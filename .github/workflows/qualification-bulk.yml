@@ -5,24 +5,83 @@ on:
 permissions:
   contents: read
 jobs:
-  parite:
+  naxa:
     runs-on: ubuntu-latest
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          sparse-checkout: integration/NAXA
+          sparse-checkout: |
+            integration/NAXA
+            sources/NAXA/supabase/migrations
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
       - working-directory: integration/NAXA
         run: |
-          npm install --prefix /tmp/parity typescript@5.9.3
-          NODE_PATH=/tmp/parity/node_modules node scripts/test-naxa-surface-parity.cjs
+          cp -r ../../sources/NAXA/supabase/migrations supabase/
+          npm ci --no-audit --no-fund
+          bash scripts/cloudflare-qualify.sh > /tmp/naxa 2>&1 || { grep -E 'AssertionError|not ok|ENOENT|error TS|Error:|Error |failed' /tmp/naxa | cut -c1-200 | head -30; tail -15 /tmp/naxa; exit 1; }
+          tail -12 /tmp/naxa
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: naxa-web
+          path: /tmp/naxa
+          retention-days: 3
+  sql:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        repo: [NAXA, FAMILLE-NAXA]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: integration
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+      - run: |
+          mkdir -p /tmp/qa
+          cd /tmp/qa
+          supabase init
+          supabase start -x studio,edge-runtime,logflare,vector,imgproxy,inbucket,supavisor > /tmp/start 2>&1 || { tail -15 /tmp/start; exit 1; }
+          export PGHOST=127.0.0.1 PGPORT=54322 PGUSER=postgres PGPASSWORD=postgres PGDATABASE=postgres
+          for f in "$GITHUB_WORKSPACE"/integration/historique-valide/${{ matrix.repo }}/*.sql; do
+          if [[ "$(basename "$f")" == *033_caisse* ]]; then
+          (if [[ "${{ matrix.repo }}" == NAXA ]]; then
+            cd "$GITHUB_WORKSPACE/integration/NAXA/supabase"
+            for f in migration_012a* migration_01[3-9]* migration_02* migration_03[02]_*; do
+              echo "$f"
+              psql -1 -X -v ON_ERROR_STOP=1 -f "$f" > /tmp/result 2>&1 || { tail -6 /tmp/result; exit 1; }
+            done
+          fi)
+          fi
+            case "$(basename "$f")" in
+              *035_pilotage*) psql -X -1 -v ON_ERROR_STOP=1 -f "$GITHUB_WORKSPACE/integration/NAXA/supabase/migration_034b_reservations_ca_view_compat.sql" ;;
+              *042_stats*) psql -X -1 -v ON_ERROR_STOP=1 -f "$GITHUB_WORKSPACE/integration/NAXA/supabase/migration_041b_naxa_has_privilege_network_scope_guard.sql" ;;
+              *088_signup*)
+                (cd "$GITHUB_WORKSPACE/integration/NAXA/supabase"
+                for s in migration_042_catalogue* migration_042b* migration_04[3-9]* migration_0[5-7]* migration_08[0-6]*; do
+                  echo "$s"
+                  psql -X -1 -v ON_ERROR_STOP=1 -f "$s" > /tmp/out 2>&1 || { tail /tmp/out; exit 1; }
+                done) ;;
+              *naxa_control_loyable_password_only_v2*) psql -X -v ON_ERROR_STOP=1 -f "$GITHUB_WORKSPACE/integration/FAMILLE-NAXA/supabase/drafts/naxa_control_password_lifecycle_v5.sql" ;;
+            esac
+            echo "SQL $(basename "$f")"
+            psql -X -1 -v ON_ERROR_STOP=1 -f "$f" > /tmp/result 2>&1 || { tail -8 /tmp/result; exit 1; }
+          done
+          psql -c "select count(*) from pg_tables where schemaname='public'"
   android:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        root: [NAXA/android/payment-companion, FAMILLE-NAXA/apps/android/naxa360]
+        root: [FAMILLE-NAXA/apps/android/grillad-navigation3, FAMILLE-NAXA/apps/android/loyable-navigation3]
     steps:
       - uses: actions/checkout@v6
         with:
@@ -34,14 +93,12 @@ jobs:
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: ${{ contains(matrix.root, 'payment-companion') && '9.6.0' || '8.14.3' }}
+          gradle-version: '8.14.3'
           cache-read-only: false
       - working-directory: integration/${{ matrix.root }}
         run: |
           set -o pipefail
-          tasks="testDebugUnitTest assembleDebug assembleDebugAndroidTest"
-          if [[ "$PWD" == *payment-companion ]]; then tasks="testAdminDebugUnitTest testStandardDebugUnitTest testProfessionalDebugUnitTest assembleDebug assembleAndroidTest"; fi
-          gradle --continue --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process -PNAXA_PARALLEL_ALPHA=true $tasks > /tmp/build 2>&1 || { grep -E '^e: |^FAILURE|^Execution failed|^> |^\* What|^Build file|^Script |^Could not|^Plugin |^A problem' /tmp/build | grep -v '^> Task' | head -40 || true; tail -25 /tmp/build; exit 1; }
+          gradle --continue --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process -PNAXA_PARALLEL_ALPHA=true testDebugUnitTest assembleDebug assembleDebugAndroidTest > /tmp/build 2>&1 || { grep -E '^e: |^FAILURE|^Execution failed|^> |^\* What|^Build file|^Script |^Could not|^Plugin |^A problem' /tmp/build | grep -v '^> Task' | head -40 || true; tail -25 /tmp/build; exit 1; }
           tail /tmp/build
       - if: always()
         uses: actions/upload-artifact@v4
