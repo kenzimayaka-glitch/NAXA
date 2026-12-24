@@ -15,7 +15,10 @@ alter table public.tv_stage add column invited boolean not null default false,
  add column muted boolean not null default true,
  add column video boolean not null default false;
 alter table public.tv_catalog add column stage_open boolean not null default false;
+revoke all on public.tv_stage from service_role;
 revoke update(state,seat) on public.tv_stage from service_role;
+revoke insert,update on public.tv_catalog from service_role;
+grant insert(id,name,kind,url,valid_from,valid_until,rights_reference,worldwide_family_free,published),update(name,kind,url,valid_from,valid_until,rights_reference,worldwide_family_free,published) on public.tv_catalog to service_role;
 grant select(stage_open,valid_from) on public.tv_catalog to authenticated;
 drop policy own_request on public.tv_stage;
 create policy own_request on public.tv_stage for insert to authenticated

@@ -78,3 +78,14 @@ insert into tv_schedule(channel,title,starts_at,ends_at,published)
 select id,'Émission',now(),now()+interval '1 hour',p from tv_catalog cross join (values(true),(false)) t(p);
 set role authenticated;
 do $$ begin assert (select count(title) from tv_schedule)=1;end $$;
+reset role;
+do $$ begin
+ assert not has_function_privilege('anon','public.tv_console()','EXECUTE');
+ assert not has_function_privilege('service_role','public.tv_direct(uuid,text,uuid)','EXECUTE');
+ assert not has_column_privilege('service_role','public.tv_catalog','stage_open','UPDATE');
+ assert not has_column_privilege('service_role','public.tv_stage','seat','UPDATE');
+ assert not has_column_privilege('authenticated','public.tv_stage','confirmed','UPDATE');
+ assert not has_column_privilege('authenticated','public.tv_catalog','rights_reference','SELECT');
+ assert (select count(*) from tv_internal.journal where command='admit')=3;
+ assert (select count(*) from tv_internal.journal where command='stop')=1;
+end $$;
