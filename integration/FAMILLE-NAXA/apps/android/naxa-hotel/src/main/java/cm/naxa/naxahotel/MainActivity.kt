@@ -1,5 +1,8 @@
 package cm.naxa.naxahotel
 import android.os.Bundle
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.ui.semantics.*
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
@@ -19,10 +22,11 @@ class MainActivity: ComponentActivity() {
     private val db by lazy { Room.databaseBuilder(applicationContext,ScopedOutboxDb::class.java,"duo_synthetic_outbox_v1.db").build() }
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         // Synthetic validation only. No real account or business payload can enter this screen.
         val scope=OutboxScope("naxa-hotel","00000000-0000-4000-8000-000000000001","00000000-0000-4000-8000-000000000002","00000000-0000-4000-8000-000000000003","00000000-0000-4000-8000-000000000004")
         val outbox=ScopedOutbox(db.outbox(),scope)
-        setContent { MaterialTheme {
+        setContent { MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) { Surface(Modifier.fillMaxSize()) {
             var connected by remember { mutableStateOf(false) }
             if(connected) NativeBusinessWorkspaceScreen("naxa-hotel",(application as? NativeWorkspaceHostProvider)?.workspaceHost("naxa-hotel")) { connected=false }
             else {
@@ -36,11 +40,11 @@ class MainActivity: ComponentActivity() {
                 catch(e:kotlinx.coroutines.CancellationException){throw e}
                 catch(e:Exception){failed=true}
             }
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
-                Text("NAXA HOTEL",style=MaterialTheme.typography.headlineMedium)
+            Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
+                Text("SUITE by Naxa", modifier=Modifier.semantics { heading() },style=MaterialTheme.typography.headlineMedium)
                 Text(stringResource(R.string.duo_demo_notice))
                 OutlinedButton(onClick={connected=true}) { Text("Ouvrir l’espace professionnel") }
-                Text(stringResource(R.string.duo_queue_count,count),style=MaterialTheme.typography.titleLarge)
+                Text(stringResource(R.string.duo_queue_count,count),modifier=Modifier.semantics { liveRegion=LiveRegionMode.Polite },style=MaterialTheme.typography.titleLarge)
                 Button(enabled=ready&&!busy,onClick={
                     busy=true;failed=false
                     coroutine.launch {
@@ -55,6 +59,6 @@ class MainActivity: ComponentActivity() {
                 Text(stringResource(R.string.duo_pending))
                 if(failed)Text(stringResource(R.string.duo_error),color=MaterialTheme.colorScheme.error)
             }
-        }}}
+        }}}}
     }
 }
