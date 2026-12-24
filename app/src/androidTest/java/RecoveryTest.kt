@@ -2,8 +2,12 @@ package cm.naxa.finance
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Test
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import org.junit.Rule
 import org.junit.Assert.*
 class RecoveryTest{
+ @get:Rule val compose=createEmptyComposeRule()
  @Test fun encryptedRecovery(){
   val ctx=InstrumentationRegistry.getInstrumentation().targetContext
   val v=listOf("FAC1","601","401","500","500","2026-12-24","Siège","Fournitures")
@@ -26,5 +30,23 @@ class RecoveryTest{
   ActivityScenario.launch(MainActivity::class.java).use{it.recreate()}
   assertEquals(first,Vault(ctx).related().read())
   assertEquals(rows,Vault(ctx).read())
+ }
+
+ @Test fun filterFromHome(){
+  val ctx=InstrumentationRegistry.getInstrumentation().targetContext
+  val rows=revision(emptyList(),listOf("FAC1","601","401","500","500","2026-12-24","Siège","Fournitures"),null,"T1")
+  Vault(ctx).save(rows)
+  ActivityScenario.launch(MainActivity::class.java).use{
+   compose.waitUntil(15000){compose.onAllNodesWithText(screenTitle).fetchSemanticsNodes().isNotEmpty()}
+   compose.onNodeWithText(screenTitle).performClick()
+   compose.waitUntil(15000){compose.onAllNodesWithTag("query0").fetchSemanticsNodes().isNotEmpty()}
+   compose.onNodeWithTag("query0").performTextInput("introuvable")
+   compose.onNodeWithTag("results").performScrollToNode(hasTestTag("summary"))
+   compose.onNodeWithTag("summary").assertTextEquals("Aucun résultat")
+   compose.onNodeWithTag("results").performScrollToIndex(0)
+   compose.onNodeWithTag("query0").performTextClearance()
+   compose.onNodeWithTag("results").performScrollToNode(hasTestTag("summary"))
+   compose.onNodeWithTag("summary").assertTextEquals(report(rows))
+  }
  }
 }

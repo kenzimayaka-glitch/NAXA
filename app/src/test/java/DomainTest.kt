@@ -32,4 +32,14 @@ class DomainTest {
   assertTrue(runCatching{attach(listOf(changed,origin),origin,v,first)}.isFailure)
   assertEquals(2,attach(listOf(changed,origin),changed,v,first).size)
  }
+
+ @Test fun searching(){
+  val query=MutableList(filterNames.size){""}
+  query[0]="601"
+  assertTrue(matches(origin,query))
+  assertTrue(report(listOf(origin)).isNotBlank())
+  query[0]="absent-987"
+  assertFalse(matches(origin,query))
+  assertFalse(validFilters(listOf("","","","2026-12-25","2026-12-01")))
+ }
 }

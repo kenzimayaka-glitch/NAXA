@@ -9,3 +9,6 @@ Relecture locale, correction versionnée, conservation des cinq champs historiqu
 
 ## BULK 3 · P023 · Simuler une contrepassation
 Depuis le journal local, ouvrir la fiche et déplier le formulaire. Aperçu immédiat, versions locales rattachées à la révision source, historique en lecture seule. La date doit suivre ou égaler celle de la pièce. Aucun mouvement comptable. Tests de calcul, doublon, source périmée et relecture chiffrée. Gestes et conformité visuelle à qualifier séparément.
+
+## BULK 4 · P024 · Recherche dans le journal
+Recherche locale, résultats dépliables via fiche, filtres conservés au retour et résumé animé. Référence aux listes et transitions des vidéos de suivi et de réservation. Recette Compose de filtrage, absence de résultat et réinitialisation. Pas de confirmation distante ni de qualification graphique exhaustive.
