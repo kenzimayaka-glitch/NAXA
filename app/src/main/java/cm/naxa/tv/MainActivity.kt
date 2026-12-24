@@ -25,6 +25,7 @@ import kotlinx.coroutines.*
 class MainActivity:ComponentActivity(){
  override fun onCreate(savedInstanceState:Bundle?){
   super.onCreate(savedInstanceState)
+  if(savedInstanceState==null)noBackupFilesDir.listFiles()?.filter{it.name.startsWith("replays-")}?.forEach{it.deleteRecursively()}
   enableEdgeToEdge()
   setContent { Tv() }
  }
@@ -81,6 +82,7 @@ class MainActivity:ComponentActivity(){
 
 @Composable fun Home(t:(String,String,String)->String,token:String,exit:()->Unit){
  val context=LocalContext.current
+ var rows by remember { mutableStateOf<List<Programme>?>(null) }
  val directory=remember{java.io.File(context.noBackupFilesDir,"replays-"+java.util.UUID.randomUUID())}
  DisposableEffect(directory){onDispose{directory.deleteRecursively()}}
  val saved=remember{mutableStateMapOf<String,java.io.File>()}
@@ -102,7 +104,6 @@ class MainActivity:ComponentActivity(){
  val stack=remember { mutableStateListOf<Any>("root") }
  var tab by remember { mutableIntStateOf(0) }
  var query by remember { mutableStateOf("") }
- var rows by remember { mutableStateOf<List<Programme>?>(null) }
  var failed by remember { mutableStateOf(false) }
  var retry by remember { mutableIntStateOf(0) }
  val scope=rememberCoroutineScope()
@@ -167,7 +168,7 @@ class MainActivity:ComponentActivity(){
  failed->item{Button(onClick={retry++}){Text(t("Réessayer","Retry","إعادة المحاولة"))}}
  rows==null->item{LinearProgressIndicator()}
  visible.isEmpty()->item{Text(t("Aucun programme disponible","No programmes available","لا توجد برامج متاحة"))}
- else->items(visible){p->Card(onClick={stack.add(p)},modifier=Modifier.fillMaxWidth()){
+ else->items(visible,key={it.id}){p->Card(onClick={stack.add(p)},modifier=Modifier.fillMaxWidth()){
  Column(Modifier.padding(20.dp)){Text(p.kind.uppercase(),color=MaterialTheme.colorScheme.primary);Text(p.name,style=MaterialTheme.typography.titleLarge)
  if(p.kind=="replay"){
   if((positions[p.id]?:0)>0)Text(t("Reprendre","Resume","متابعة")+" · "+(positions.getValue(p.id)/1000)+" s")
