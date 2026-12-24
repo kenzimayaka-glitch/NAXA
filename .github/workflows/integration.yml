@@ -3,102 +3,40 @@ on:
   push:
     branches: [bulk/integration-20261225]
 permissions:
-  contents: write
+  contents: read
 jobs:
   delta:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
         with:
-          persist-credentials: true
+          persist-credentials: false
       - run: |
           python3 - <<'PY'
-          import json,subprocess as sp,hashlib,re,collections
-          from pathlib import Path as P
-          def git(*args):return sp.check_output(['git',*args])
+          import json,subprocess as sp,hashlib
+          from pathlib import Path
+          def read(p):return json.loads(Path(p).read_text())
           tree={}
-          for row in git('ls-tree','-rz','HEAD').split(b'\0'):
-              if row:
-                  meta,p=row.split(b'\t',1)
-                  mode,kind,h=meta.decode().split()
-                  tree[p.decode()]=(mode,h)
-          def read(p):return json.loads(P(p).read_text())
-          out=P('integration')
-          out.mkdir()
-          def write(name,obj):(out/name).write_text(json.dumps(obj,ensure_ascii=False,indent=1)+'\n')
-          entries=[]
-          def add(p,src):
-              mode,h=tree[src]
-              assert mode in ('100644','100755')
-              entries.append(f'{mode} {h}\t{p}\0'.encode())
-          total=0
+          for line in sp.check_output(['git','ls-tree','-rz','HEAD']).split(b'\0'):
+              if line:
+                  meta,p=line.split(b'\t',1)
+                  tree[p.decode()]=meta
+          delta=0
           for repo,db in read('audit/supabase.json').items():
-              grouped=collections.defaultdict(dict)
-              sql=collections.defaultdict(list)
-              for folder in ['sources','variantes','ecarts']:
-                  prefix=folder+'/'+repo+'/'
-                  for src,(mode,h) in tree.items():
-                      if not src.startswith(prefix):continue
-                      path=src[len(prefix):]
-                      if folder!='sources':
-                          key,path=path.split('/',1)
-                          assert key in ('unique',h)
-                      grouped[path].setdefault(h,src)
-                      if path.lower().endswith('.sql'):
-                          raw=P(src).read_bytes().replace(b'\r\n',b'\n').strip(b' \t\n;')
-                          sql[hashlib.md5(raw,usedforsecurity=False).hexdigest()].append(src)
-              refs={}
-              for key in ['ecarts-'+repo]+(['variantes'] if repo!='NAXA' else []):
-                  manifest=read('audit/'+key+'.json')
-                  for p,h,m,ids in manifest['files']:
-                      src=p if key=='variantes' else 'ecarts/'+repo+'/'+h+'/'+p
-                      refs[src]=[manifest['branches'][i][0] for i in ids]
-              ledger=[]
-              for p,choices in sorted(grouped.items()):
-                  def rank(src):
-                      names=refs.get(src,[])
-                      def score(n):
-                          date=max(re.findall('2026[01][0-9][0-3][0-9]',n) or ['0'])
-                          preferred=any(s in n for s in ['bulk8-cumulative','loyable-c01-c12','grillad-c01-c02-c03','cotiz-android-continuite','widemeet-room-recovery'])
-                          return (preferred,date,n.startswith('work/'),n)
-                      return max(map(score,names),default=(False,'0',False,''))
-                  base=next((s for s in choices.values() if s.startswith('sources/')),None)
-                  best=max(choices.values(),key=rank)
-                  selected=base or best
-                  if p.startswith('apps/android/') and rank(best)[0]:
-                      app=p.split('/')[2].split('-navigation3')[0].removeprefix('naxa-')
-                      if '/'+app+'-' in rank(best)[3]:selected=best
-                  if p.startswith('supabase/migrations/'):selected=None
-                  if selected:add('integration/'+repo+'/'+p,selected)
-                  if len(choices)>1 or not base or not selected:
-                      ledger.append(dict(path=p,selected=selected,alternatives=list(choices.values()),branch=rank(selected)[3] if selected else None))
-              write(repo+'-choix.json',ledger)
-              print(repo,'divergences',sum(len(l['alternatives'])>1 for l in ledger),'paths',len(grouped),flush=True)
-              migrations=[]
-              for m in db['migrations']:
-                  v=m['version']
-                  src=f'historique/{repo}/{v}.sql'
-                  raw=P(src).read_bytes()
-                  vals=[raw,raw.strip(),raw.rstrip(b';\r\n '),raw.replace(b'\r\n',b'\n').strip(b' \t\n;')]
-                  assert any(hashlib.md5(b,usedforsecurity=False).hexdigest()==m['digest'] for b in vals),(repo,v)
-                  exact=sql.get(m['digest'],[])
-                  if not exact:total+=1
-                  name=re.sub('[^a-zA-Z0-9_]+','_',m['name'] or 'migration')[:145]
-                  target=f'integration/historique-valide/{repo}/{v}_{name}.sql'
-                  add(target,src)
-                  migrations.append(dict(version=v,name=m['name'],source=src,canonical=target,sha256=hashlib.sha256(raw).hexdigest(),matches=exact))
-              assert len(set(m['version'] for m in migrations))==len(migrations)
-              print(repo,'SQL',len(migrations),'historical only',sum(not m['matches'] for m in migrations))
-              write(repo+'-sql.json',migrations)
-          print('SQL restored',total,flush=True)
-          assert total==211
-          sp.run(['git','update-index','-z','--index-info'],input=b''.join(entries),check=True)
-          git('add','-f','integration/*.json')
-          git('write-tree')
-          print('Integrated',len(entries))
+              root='integration/'+repo+'/'
+              choices=read('integration/'+repo+'-choix.json')
+              expected={p[len('sources/'+repo+'/'):]:p for p in tree if p.startswith('sources/'+repo+'/')}
+              for row in choices:
+                  expected[row['path']]=row['selected']
+                  assert all(p in tree for p in row['alternatives'])
+              active={root+p:tree[s] for p,s in expected.items() if s}
+              assert active=={p:m for p,m in tree.items() if p.startswith(root)}
+              sql=read('integration/'+repo+'-sql.json')
+              assert [m['version'] for m in sql]==[m['version'] for m in db['migrations']]
+              for m in sql:
+                  assert tree[m['source']]==tree[m['canonical']]
+                  assert hashlib.sha256(Path(m['canonical']).read_bytes()).hexdigest()==m['sha256']
+                  delta+=int(not m['matches'])
+              print('VERIFIED',repo,len(active),len(sql),sum(len(m['alternatives'])>1 for m in choices),sum(not m['matches'] for m in sql))
+          assert delta==211
           PY
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -qm "Intégrer les sources et les historiques Supabase par projet"
-          git push origin HEAD:refs/heads/bulk/integration-20261225
-          git rev-parse HEAD
