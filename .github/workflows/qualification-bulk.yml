@@ -5,20 +5,104 @@ on:
 permissions:
   contents: read
 jobs:
-  media:
+  pages:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
         with:
-          sparse-checkout: integration/FAMILLE-NAXA/apps/web/naxa-portal
-      - working-directory: integration/FAMILLE-NAXA/apps/web/naxa-portal
+          persist-credentials: false
+          sparse-checkout: integration/FAMILLE-NAXA
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Paramètres publics de compilation
+        env:
+          CF: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          curl -fsSL https://bootik-d7k.pages.dev/vecteezy_cctv-security-camera_1384453.jpg -o media/security-camera-hd.jpg
-          test "$(git hash-object media/security-camera-hd.jpg)" = 326a376083ae78d0f391d4beea25f8b149dfd22e
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -f media/security-camera-hd.jpg
-          git commit -qm "Restaurer la photographie de sécurité du portail vérifiée par empreinte"
-          git push origin HEAD:refs/heads/bulk/qualification-20261225
+          python3 - <<'PY'
+          import os,json,urllib.request
+          req=urllib.request.Request('https://api.cloudflare.com/client/v4/accounts/'+os.environ['ACCOUNT']+'/pages/projects',headers={'Authorization':'Bearer '+os.environ['CF']})
+          apps={'bootik':'bootik','grillad':'grillad','naxa-zipple':'zipple','famille-naxa':'naxa-services','loyable':'loyable','widemeet':'widemeet','naxa-control':'naxa-control','naxa-portal':'naxa-portal','cotiz':'cotiz'}
+          for p in json.load(urllib.request.urlopen(req))['result']:
+              if p['name'] not in apps:continue
+              variables=p['deployment_configs']['production'].get('env_vars') or {}
+              vals={k:v['value'] for k,v in variables.items() if k.startswith('VITE_') and v.get('type')=='plain_text' and v.get('value') and not any(s in k for s in ['SECRET','PASSWORD','TOKEN','SERVICE_ROLE'])}
+              print(p['name'],list(vals))
+              json.dump(vals,open('/tmp/'+apps[p['name']]+'.json','w'))
+          PY
+      - name: Compilation et vérification des points d’entrée
+        working-directory: integration/FAMILLE-NAXA
+        run: |
+          npm install --no-audit --no-fund
+          npm install --prefix /tmp/cli --no-audit --no-fund wrangler@4.164.0 playwright-core
+          mkdir -p /tmp/ready
+          python3 - <<'PY'
+          import subprocess as sp,os,json,pathlib,shutil
+          for app in 'bootik naxa-services loyable widemeet cotiz grillad zipple naxa-control naxa-portal'.split():
+              d=pathlib.Path('apps/web')/app
+              env=dict(os.environ,**json.load(open('/tmp/'+app+'.json')))
+              print('BUILD',app,flush=True)
+              if sp.call(['npm','run','build'],cwd=d,env=env):continue
+              if not (d/'dist/index.html').exists():continue
+              if (d/'functions').exists():print('FUNCTIONS',app)
+              if any(b'Socle Web responsive' in f.read_bytes() for f in (d/'dist').rglob('*.js')):continue
+              if sp.call(['npm','test','--if-present'],cwd=d,env=env,stdout=open('/tmp/'+app+'.test','w')):
+                  print('TEST_FAILED',app);continue
+              dest=pathlib.Path('/tmp/ready')/app
+              shutil.copytree(d/'dist',dest/'dist')
+              if (d/'functions').exists():
+                  shutil.copytree(d/'functions',dest/'functions')
+                  shutil.copytree(d/'src',dest/'src')
+          PY
+          ls /tmp/ready
+      - name: Promotion des versions vérifiées et contrôle des déploiements
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          cd /tmp/ready
+          python3 - <<'PY'
+          import json,os,urllib.request,subprocess as sp,time,pathlib
+          targets={"widemeet":["work/widemeet-cloudflare-firebase-20261128","32a6ea18-be2b-4498-8577-db1ae241c93f"],"famille-naxa":["work/naxa-services-completion-20261120","d3478719-37f6-43e1-a028-2f2cbf3a6232"],"loyable":["release/loyable-web-vp360-20261204","a5a3850a-f33d-4225-bb15-075253b98d1d"],"bootik":["work/bootik-n0-20261126","61aab57a-b080-4e6e-aa55-6388a6521c89"],"naxa-zipple":["work/zipple-completion-20261126","7c512d76-4997-45f4-a049-686e2321b193"],"naxa-control":["work/naxa-control-20261203","b4830569-ed95-4f3d-8400-2937fd3446e7"],"grillad":["work/grillad-foundation-20261127","660088f8-3ab0-4495-b903-a09520c701c6"],"cotiz":["cotiz-b1-closure-20261130","38605061-c4cf-41c9-9f73-af5fd96d6eda"],"naxa-portal":["main","a119abea-0add-4c73-8312-2461524775c7"]}
+          previews={'bootik':'a240a442.bootik-d7k','loyable':'ab9850c0.loyable-r0g','famille-naxa':'94619c99.famille-naxa','widemeet':'d8390be4.widemeet','naxa-zipple':'6411d16d.naxa-zipple','cotiz':'414292d5.cotiz-8ay','grillad':'88852ef1.grillad','naxa-control':'7acb5a0a.naxa-control'}
+          def api(path,method='GET'):
+              req=urllib.request.Request('https://api.cloudflare.com/client/v4/accounts/'+os.environ['CLOUDFLARE_ACCOUNT_ID']+'/pages/projects/'+path,method=method,headers={'Authorization':'Bearer '+os.environ['CLOUDFLARE_API_TOKEN']})
+              with urllib.request.urlopen(req,timeout=35) as res:return json.load(res)['result']
+          def html(host):
+              return sp.check_output(['curl','-fsSL','--retry','2','--max-time','15','https://'+host+'/?v='+os.environ['GITHUB_RUN_ID']])
+          ok=[]
+          for project,(branch,old) in targets.items():
+              app={'naxa-zipple':'zipple','famille-naxa':'naxa-services'}.get(project,project)
+              try:
+                  path=pathlib.Path(app)
+                  content=(path/'dist/index.html').read_bytes()
+                  current=api(project)
+                  assert current['canonical_deployment']['id']==old and current['production_branch']==branch,'production modifiée'
+                  if project in previews:assert html(previews[project]+'.pages.dev')==content,'version différente'
+                  cmd=['/tmp/cli/node_modules/.bin/wrangler','pages','deploy','dist','--project-name='+project,'--branch='+branch,'--commit-hash='+os.environ['GITHUB_SHA']]
+                  proc=sp.run(cmd,cwd=app,stdout=sp.PIPE,stderr=sp.STDOUT,text=True,timeout=230)
+                  if proc.returncode:
+                      print(project,proc.stdout[-420:]);continue
+                  for i in range(10):
+                      live=api(project)['canonical_deployment']
+                      if live['id']!=old:break
+                      time.sleep(3)
+                  assert live['id']!=old and live['deployment_trigger']['metadata']['commit_hash']==os.environ['GITHUB_SHA'],'version non vérifiée'
+                  healthy=False
+                  for i in range(6):
+                      try:
+                          if html(current['subdomain'])==content:
+                              healthy=True;break
+                      except Exception:pass
+                      time.sleep(4)
+                  if not healthy:
+                      if api(project)['canonical_deployment']['id']==live['id']:
+                          api(project+'/deployments/'+old+'/rollback','POST')
+                      raise RuntimeError('contrôle HTTP en échec')
+                  print('LIVE',project,live['id'],current['subdomain'],flush=True)
+                  ok.append(project)
+              except Exception as ex:print('BLOCKED',project,type(ex).__name__,str(ex)[:125],flush=True)
+          assert len(ok)==len(targets),ok
+          PY
