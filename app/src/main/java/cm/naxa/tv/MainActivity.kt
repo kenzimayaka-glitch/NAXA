@@ -88,6 +88,8 @@ class MainActivity:ComponentActivity(){
  var retry by remember { mutableIntStateOf(0) }
  val scope=rememberCoroutineScope()
  var favorites by remember { mutableStateOf(setOf<String>()) }
+ var invites by remember { mutableStateOf(setOf<String>()) }
+ var eco by remember { mutableStateOf(false) }
  var requests by remember { mutableStateOf(setOf<String>()) }
  var busy by remember { mutableStateOf(false) }
  var error by remember { mutableStateOf(false) }
@@ -112,15 +114,23 @@ class MainActivity:ComponentActivity(){
  failed=false
  withContext(Dispatchers.IO){runCatching{Triple(Api.load(token),Api.ids(token,false),Api.ids(token,true))}}.onSuccess{rows=it.first;favorites=it.second;requests=it.third}.onFailure{failed=true}
  }
+ LaunchedEffect(requests){
+  while(requests.isNotEmpty()){
+   val fresh=withContext(Dispatchers.IO){runCatching{Api.queue(token)}}
+   fresh.onSuccess { map-> invites=map.filterValues{it}.keys; if(!busy) requests=map.keys }
+   delay(5000)
+  }
+ }
  NavDisplay(backStack=stack,onBack={if(stack.size>1)stack.removeAt(stack.lastIndex)},entryProvider={key->
  NavEntry(key){
- if(key is Programme) Watch(key){if(stack.size>1)stack.removeAt(stack.lastIndex)}
+ if(key is Programme) Watch(key,eco){if(stack.size>1)stack.removeAt(stack.lastIndex)}
  else Scaffold(bottomBar={NavigationBar{
  titles.forEachIndexed{i,label->NavigationBarItem(selected=tab==i,onClick={tab=i;query=""},icon={Icon(icons[i],null,Modifier.size(if(i==2)36.dp else 24.dp),tint=if(i==2)MaterialTheme.colorScheme.primary else LocalContentColor.current)},label={Text(label)})}
  }}){pad->
  LazyColumn(Modifier.padding(pad),contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
  item { Text(titles[tab],style=MaterialTheme.typography.headlineLarge) }
- if(tab==4)item{ Tournament(t); Button(onClick=exit){Text(t("Déconnexion","Sign out","خروج"))} }
+ if(tab==4)item{ Row(verticalAlignment=Alignment.CenterVertically){Switch(eco,{eco=it});Text(t("Économie de données","Data saver","توفير البيانات"))}
+ Tournament(t); Button(onClick=exit){Text(t("Déconnexion","Sign out","خروج"))} }
  else {
  item { OutlinedTextField(query,{query=it},Modifier.fillMaxWidth(),singleLine=true,label={Text(t("Rechercher","Search","بحث"))}) }
  item { FilterChip(selected=only,onClick={only=!only},label={Text(t("Favoris","Favorites","المفضلة"))}) }
@@ -133,7 +143,16 @@ class MainActivity:ComponentActivity(){
  else->items(visible){p->Card(onClick={stack.add(p)},modifier=Modifier.fillMaxWidth()){
  Column(Modifier.padding(20.dp)){Text(p.kind.uppercase(),color=MaterialTheme.colorScheme.primary);Text(p.name,style=MaterialTheme.typography.titleLarge)
  TextButton(enabled=!busy,onClick={toggle(p,false)}){Text((if(p.id in favorites)"♥ " else "♡ ")+t("Favori","Favorite","المفضلة"))}
- if(p.kind=="tv") TextButton(enabled=!busy,onClick={toggle(p,true)}){Text(if(p.id in requests)t("Retirer ma demande","Withdraw","سحب الطلب") else t("Demander la parole","Request to speak","طلب التحدث"))}
+ if(p.id in invites){
+ TextButton(enabled=!busy,onClick={
+ busy=true
+ scope.launch{
+ withContext(Dispatchers.IO){runCatching{Api.confirm(token,p.id)}}.onSuccess{invites=invites-p.id}.onFailure{error=true}
+ busy=false
+ }
+ }){Text(t("Accepter l’invitation audio","Accept audio invitation","قبول الدعوة الصوتية"))}
+ }
+ if(p.kind=="tv" && (p.open || p.id in requests)) TextButton(enabled=!busy,onClick={toggle(p,true)}){Text(if(p.id in requests)t("Retirer ma demande","Withdraw","سحب الطلب") else t("Demander la parole","Request to speak","طلب التحدث"))}
 }
  }}
  }
@@ -143,13 +162,14 @@ class MainActivity:ComponentActivity(){
  }
  })
 }
-@Composable fun Watch(p:Programme,close:()->Unit){
+@Composable fun Watch(p:Programme,eco:Boolean,close:()->Unit){
  val context=LocalContext.current
  val player=remember(p){ExoPlayer.Builder(context).build()}
  DisposableEffect(player){onDispose{player.release()}}
  LaunchedEffect(player){
  val remaining=p.until-System.currentTimeMillis()
  if(remaining>0){
+ if(eco)player.trackSelectionParameters=player.trackSelectionParameters.buildUpon().setMaxVideoSize(854,480).setMaxVideoBitrate(700000).build()
  player.setMediaItem(MediaItem.fromUri(p.url))
  player.prepare()
  player.play()

@@ -30,9 +30,9 @@ object Api {
     return if(mode==2) "" else JSONObject(response).optString("access_token")
  }
  fun load(token:String):List<Programme> {
-    val rows=JSONArray(request("/rest/v1/tv_catalog?select=id,name,kind,url,valid_until&order=name",token=token))
+    val rows=JSONArray(request("/rest/v1/tv_catalog?select=id,name,kind,url,valid_until,stage_open&order=name",token=token))
     return List(rows.length()){ i->with(rows.getJSONObject(i)){
-        Programme(getString("name"),getString("kind"),getString("url"),Instant.parse(getString("valid_until")).toEpochMilli(),getString("id"))
+        Programme(getString("name"),getString("kind"),getString("url"),Instant.parse(getString("valid_until")).toEpochMilli(),getString("id"),getBoolean("stage_open"))
     }}
  }
 
@@ -41,6 +41,15 @@ object Api {
     val table=if(stage)"tv_stage" else "tv_favorites"
     val data=JSONArray(request("/rest/v1/$table?select=$column",token=token))
     return List(data.length()){data.getJSONObject(it).getString(column)}.toSet()
+ }
+ fun queue(token:String):Map<String,Boolean>{
+    val data=JSONArray(request("/rest/v1/tv_stage?select=room,invited,confirmed",token=token))
+    return (0 until data.length()).associate{with(data.getJSONObject(it)){
+       getString("room") to (getBoolean("invited") && !getBoolean("confirmed"))
+    }}
+ }
+ fun confirm(token:String,id:String){
+    request("/rest/v1/rpc/tv_confirm",JSONObject().put("p_room",id).put("p_video",false),token)
  }
  fun change(token:String,id:String,stage:Boolean,remove:Boolean){
     val column=if(stage)"room" else "programme"

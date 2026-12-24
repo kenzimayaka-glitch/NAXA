@@ -24,3 +24,52 @@ insert into tv_stage(room,viewer,state,seat) select room,gen_random_uuid(),'live
 begin insert into tv_stage(room,viewer,state,seat) select room,gen_random_uuid(),'live',4 from tv_stage limit 1; raise exception 'fourth seat'; exception when check_violation then null; end;
 assert (select count(*) from tv_stage)=3;
 end $$;
+truncate tv_stage;
+create table auth.users(id uuid primary key);
+insert into auth.users values ('00000000-0000-4000-8000-000000000009');
+\i supabase/migrations/20261224235900_regisseur.sql
+select id as rid from tv_catalog where published and worldwide_family_free and valid_until>now() \gset
+set app.room=:'rid';
+set role authenticated;
+do $$ begin
+ begin perform tv_console(); raise exception 'operator missing'; exception when insufficient_privilege then null; end;
+end $$;
+reset role;
+insert into tv_internal.regisseur(account) select id from auth.users;
+set role authenticated;
+do $$
+declare r uuid:=current_setting('app.room')::uuid; op text:='00000000-0000-4000-8000-000000000009'; v uuid; action text;
+begin
+ foreach action in array array['invite','open','admit','mute','return','remove','stop'] loop
+ begin perform tv_direct(r,action); raise exception 'unauthorized'; exception when insufficient_privilege then null; end;
+ end loop;
+ begin perform tv_console(); raise exception 'queue exposed'; exception when insufficient_privilege then null; end;
+ begin insert into tv_internal.regisseur(account) values(auth.uid());raise exception 'promotion';exception when insufficient_privilege then null;end;
+ perform set_config('app.viewer',op,true);
+ perform tv_direct(r,'open');
+ for i in 1..4 loop
+ v:=gen_random_uuid();
+ perform set_config('app.viewer',v::text,true);
+ insert into tv_stage(room) values(r);
+ perform set_config('app.viewer',op,true);
+ perform tv_direct(r,'invite',v);
+ begin perform tv_direct(r,'admit',v); raise exception 'no consent'; exception when raise_exception then assert sqlerrm in ('invalid transition','full'); end;
+ perform set_config('app.viewer',v::text,true);
+ perform tv_confirm(r,false);
+ perform set_config('app.viewer',op,true);
+ if i<4 then perform tv_direct(r,'admit',v);
+ else begin perform tv_direct(r,'admit',v); raise exception 'overflow'; exception when raise_exception then assert sqlerrm='full';end; end if;
+ end loop;
+ assert jsonb_array_length(tv_console()->0->'guests')=4;
+ v:=(tv_console()->0->'guests'->0->>'viewer')::uuid;
+ perform tv_direct(r,'mute',v);
+ perform tv_direct(r,'return',v);
+ perform tv_direct(r,'remove',v);
+ perform tv_direct(r,'stop');
+ assert jsonb_array_length(tv_console()->0->'guests')=0;
+end $$;
+reset role;
+delete from auth.users;
+set role authenticated;
+set app.viewer='00000000-0000-4000-8000-000000000009';
+do $$ begin begin perform tv_console(); raise exception 'deleted operator'; exception when insufficient_privilege then null;end;end $$;
