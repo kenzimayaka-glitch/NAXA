@@ -80,6 +80,25 @@ class MainActivity:ComponentActivity(){
 }
 
 @Composable fun Home(t:(String,String,String)->String,token:String,exit:()->Unit){
+ val context=LocalContext.current
+ val directory=remember{java.io.File(context.noBackupFilesDir,"replays-"+java.util.UUID.randomUUID())}
+ DisposableEffect(directory){onDispose{directory.deleteRecursively()}}
+ val saved=remember{mutableStateMapOf<String,java.io.File>()}
+ val positions=remember{mutableStateMapOf<String,Long>()}
+ val tasks=remember{mutableStateMapOf<String,Job>()}
+ var offlineOnly by remember{mutableStateOf(false)}
+ var clock by remember{mutableLongStateOf(System.currentTimeMillis())}
+ LaunchedEffect(Unit){
+  while(true){
+   clock=System.currentTimeMillis()
+   rows.orEmpty().filter{it.until<=clock}.forEach{p->
+    tasks.remove(p.id)?.cancel()
+    saved.remove(p.id)?.delete()
+    positions.remove(p.id)
+   }
+   delay(1000)
+  }
+ }
  val stack=remember { mutableStateListOf<Any>("root") }
  var tab by remember { mutableIntStateOf(0) }
  var query by remember { mutableStateOf("") }
@@ -130,25 +149,50 @@ class MainActivity:ComponentActivity(){
  }
  NavDisplay(backStack=stack,onBack={if(stack.size>1)stack.removeAt(stack.lastIndex)},entryProvider={key->
  NavEntry(key){
- if(key is Programme) Watch(key,eco){if(stack.size>1)stack.removeAt(stack.lastIndex)}
+ if(key is Programme) Watch(key,eco,saved[key.id],positions){if(stack.size>1)stack.removeAt(stack.lastIndex)}
  else Scaffold(bottomBar={NavigationBar{
  titles.forEachIndexed{i,label->NavigationBarItem(selected=tab==i,onClick={tab=i;query=""},icon={Icon(icons[i],null,Modifier.size(if(i==2)36.dp else 24.dp),tint=if(i==2)MaterialTheme.colorScheme.primary else LocalContentColor.current)},label={Text(label)})}
  }}){pad->
  LazyColumn(Modifier.padding(pad),contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
  item { Text(titles[tab],style=MaterialTheme.typography.headlineLarge) }
  if(tab==4)item{ Row(verticalAlignment=Alignment.CenterVertically){Switch(eco,{eco=it});Text(t("Économie de données","Data saver","توفير البيانات"))}
- Dominos(t); Tournament(t); Button(onClick=exit){Text(t("Déconnexion","Sign out","خروج"))} }
+ Updates(token,t); Arcade(t); Dominos(t); Tournament(t); Button(onClick=exit){Text(t("Déconnexion","Sign out","خروج"))} }
  else {
  item { OutlinedTextField(query,{query=it},Modifier.fillMaxWidth(),singleLine=true,label={Text(t("Rechercher","Search","بحث"))}) }
  item { FilterChip(selected=only,onClick={only=!only},label={Text(t("Favoris","Favorites","المفضلة"))}) }
  if(error)item{Text(t("Modification refusée","Change failed","تعذر التعديل"))}
- val visible=rows.orEmpty().filter{!only || it.id in favorites}.available(tab,query,System.currentTimeMillis())
+ if(tab==1)item{FilterChip(selected=offlineOnly,onClick={offlineOnly=!offlineOnly},label={Text(t("Hors connexion","Offline","دون اتصال"))})}
+ val visible=rows.orEmpty().filter{(!only || it.id in favorites) && (tab!=1 || !offlineOnly || it.id in saved)}.available(tab,query,clock)
  when {
  failed->item{Button(onClick={retry++}){Text(t("Réessayer","Retry","إعادة المحاولة"))}}
  rows==null->item{LinearProgressIndicator()}
  visible.isEmpty()->item{Text(t("Aucun programme disponible","No programmes available","لا توجد برامج متاحة"))}
  else->items(visible){p->Card(onClick={stack.add(p)},modifier=Modifier.fillMaxWidth()){
  Column(Modifier.padding(20.dp)){Text(p.kind.uppercase(),color=MaterialTheme.colorScheme.primary);Text(p.name,style=MaterialTheme.typography.titleLarge)
+ if(p.kind=="replay"){
+  if((positions[p.id]?:0)>0)Text(t("Reprendre","Resume","متابعة")+" · "+(positions.getValue(p.id)/1000)+" s")
+  if(p.bytes>0 && p.hash.isNotBlank())TextButton(onClick={
+   if(p.id in saved)saved.remove(p.id)?.delete()
+   else if(p.id in tasks)tasks[p.id]?.cancel()
+   else {
+    val file=java.io.File(directory,java.util.UUID.randomUUID().toString()+".mp4")
+    val job=scope.launch(start=CoroutineStart.LAZY){
+     try{
+      download(p.url,p.bytes,p.hash,file)
+      if(System.currentTimeMillis()<p.until)saved[p.id]=file else file.delete()
+     }catch(e:CancellationException){file.delete();throw e}
+     catch(e:Exception){file.delete();error=true}
+     finally{tasks.remove(p.id)}
+    }
+    tasks[p.id]=job
+    job.start()
+   }
+  }){Text(when(p.id){
+    in saved->t("Supprimer la copie","Remove copy","حذف النسخة")
+    in tasks->t("Annuler","Cancel","إلغاء")
+    else->t("Télécharger pour cette session","Download for this session","تنزيل لهذه الجلسة")+" · "+p.bytes
+  })}
+ }
  guide[p.id]?.take(3)?.forEach{Text("Douala · "+it)}
  TextButton(enabled=!busy,onClick={toggle(p,false)}){Text((if(p.id in favorites)"♥ " else "♡ ")+t("Favori","Favorite","المفضلة"))}
  if(p.id in invites){
@@ -170,15 +214,16 @@ class MainActivity:ComponentActivity(){
  }
  })
 }
-@Composable fun Watch(p:Programme,eco:Boolean,close:()->Unit){
+@Composable fun Watch(p:Programme,eco:Boolean,file:java.io.File?,positions:MutableMap<String,Long>,close:()->Unit){
  val context=LocalContext.current
  val player=remember(p){ExoPlayer.Builder(context).build()}
- DisposableEffect(player){onDispose{player.release()}}
+ DisposableEffect(player){onDispose{if(p.kind=="replay")positions[p.id]=resumePoint(player.currentPosition,player.duration);player.release()}}
  LaunchedEffect(player){
  val remaining=p.until-System.currentTimeMillis()
  if(remaining>0){
  if(eco)player.trackSelectionParameters=player.trackSelectionParameters.buildUpon().setMaxVideoSize(854,480).setMaxVideoBitrate(700000).build()
- player.setMediaItem(MediaItem.fromUri(p.url))
+ player.setMediaItem(if(file!=null)MediaItem.fromUri(android.net.Uri.fromFile(file)) else MediaItem.fromUri(p.url))
+ if(p.kind=="replay")positions[p.id]?.let{player.seekTo(it)}
  player.prepare()
  player.play()
  delay(remaining)

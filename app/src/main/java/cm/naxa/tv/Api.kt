@@ -30,9 +30,9 @@ object Api {
     return if(mode==2) "" else JSONObject(response).optString("access_token")
  }
  fun load(token:String):List<Programme> {
-    val rows=JSONArray(request("/rest/v1/tv_catalog?select=id,name,kind,url,valid_until,stage_open&order=name",token=token))
+    val rows=JSONArray(request("/rest/v1/tv_catalog?select=id,name,kind,url,valid_until,stage_open,offline_bytes,offline_sha256&order=name",token=token))
     return List(rows.length()){ i->with(rows.getJSONObject(i)){
-        Programme(getString("name"),getString("kind"),getString("url"),Instant.parse(getString("valid_until")).toEpochMilli(),getString("id"),getBoolean("stage_open"))
+        Programme(getString("name"),getString("kind"),getString("url"),Instant.parse(getString("valid_until")).toEpochMilli(),getString("id"),getBoolean("stage_open"),optLong("offline_bytes",0),optString("offline_sha256",""))
     }}
  }
 
