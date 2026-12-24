@@ -47,7 +47,7 @@ class MainActivity:ComponentActivity(){
  LaunchedEffect(lang,theme){prefs.edit().putInt("lang",lang).putInt("theme",theme).apply()}
  val t:(String,String,String)->String={f,e,a->listOf(f,e,a)[lang]}
  var token by remember { mutableStateOf(vault.restore()) }
- fun logout(){vault.clear();token="";ctx.getSystemService(android.app.NotificationManager::class.java).cancel(204)}
+ fun logout(){scheduleAlerts(ctx,emptyList(),false);vault.clear();token="";ctx.getSystemService(android.app.NotificationManager::class.java).cancel(204)}
  LaunchedEffect(token){
   if(token.isNotBlank()){
    val end=vault.expires(token)
@@ -153,9 +153,31 @@ class MainActivity:ComponentActivity(){
         busy=false
     }
  }
- var guide by remember { mutableStateOf<Map<String,List<String>>>(emptyMap()) }
+ var guide by remember { mutableStateOf<Map<String,List<Slot>>>(emptyMap()) }
+ var plans by remember{mutableStateOf(emptyList<Plan>())}
+ fun refreshPlans(next:List<Plan>){
+  plans=next
+  scheduleAlerts(context,next,display.getBoolean("alerts",false))
+ }
+ fun plan(id:String,kind:String,remove:Boolean){
+  if(busy)return
+  busy=true
+  error=false
+  scope.launch{
+   withContext(Dispatchers.IO){runCatching{changePlan(token,id,kind,remove)}}.onSuccess{refreshPlans(it)}.onFailure{error=true}
+   busy=false
+  }
+ }
+ DisposableEffect(display){
+  val listener=android.content.SharedPreferences.OnSharedPreferenceChangeListener{prefs,key->
+   if(key=="alerts")scheduleAlerts(context,plans,prefs.getBoolean("alerts",false))
+  }
+  display.registerOnSharedPreferenceChangeListener(listener)
+  onDispose{display.unregisterOnSharedPreferenceChangeListener(listener)}
+ }
  LaunchedEffect(retry){
   while(true){
+   withContext(Dispatchers.IO){runCatching{agenda(token)}}.onSuccess{if(!busy)refreshPlans(it)}
    guide=withContext(Dispatchers.IO){runCatching{Api.schedule(token)}.getOrDefault(emptyMap())}
    delay(60000)
   }
@@ -201,10 +223,27 @@ class MainActivity:ComponentActivity(){
  }}){pad->
  LazyColumn(Modifier.padding(pad),contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
  item { Text(titles[tab],style=MaterialTheme.typography.headlineLarge) }
+ if(tab==4){
+  if(error)item{Text(t("Modification refusée","Change failed","تعذر التعديل"))}
+  if(plans.isNotEmpty())item{Text(t("Mon agenda","My agenda","جدولي"),style=MaterialTheme.typography.titleLarge)}
+  items(plans,key={it.key}){entry->
+   val status=when(entry.state){
+    "ready"->t("Disponible","Ready","جاهز")
+    "withdrawn"->t("Retiré","Withdrawn","مسحوب")
+    "recording"->t("En cours","Recording","تسجيل")
+    "failed"->t("Échec","Failed","تعذر")
+    else->if(clock>=entry.end)t("Terminé","Ended","انتهى") else t("Prévu","Scheduled","مجدول")
+   }
+   Text(Slot(entry.id,entry.title,entry.start,entry.end,false).label())
+   Text((if(entry.kind=="record")t("Enregistrement","Recording","تسجيل") else t("Rappel","Reminder","تذكير"))+" · "+status)
+   rows?.find{it.id==entry.replay&&it.until>clock}?.let{media->Button(onClick={stack.add(media)}){Text(t("Lire","Play","تشغيل"))}}
+   TextButton(enabled=!busy,onClick={plan(entry.id,entry.kind,true)}){Text(t("Retirer","Remove","حذف"))}
+  }
+ }
  if(tab==4)item{ Row(verticalAlignment=Alignment.CenterVertically){Switch(eco,{eco=it});Text(t("Économie de données","Data saver","توفير البيانات"))}
  Updates(token,t)
  TextButton(onClick={setTheme((theme+1)%3)}){Text(listOf(t("Thème sombre","Dark theme","داكن"),t("Thème clair","Light theme","فاتح"),t("Thème système","System theme","النظام"))[theme])}
- Arcade(t); Dominos(t); Tournament(t); Button(onClick=exit){Text(t("Déconnexion","Sign out","خروج"))} }
+ Sudoku(t); Arcade(t); Dominos(t); Tournament(t); Button(onClick=exit){Text(t("Déconnexion","Sign out","خروج"))} }
  else {
  item { OutlinedTextField(query,{query=it},Modifier.fillMaxWidth(),singleLine=true,label={Text(t("Rechercher","Search","بحث"))}) }
  item { FilterChip(selected=only,onClick={only=!only},label={Text(t("Favoris","Favorites","المفضلة"))}) }
@@ -241,7 +280,16 @@ class MainActivity:ComponentActivity(){
     else->t("Télécharger hors ligne","Download offline","تنزيل دون اتصال")+" · "+p.bytes
   })}
  }
- guide[p.id]?.take(3)?.forEach{Text("Douala · "+it)}
+ guide[p.id]?.take(3)?.forEach{slot->
+  Text("Douala · "+slot.label())
+  if(slot.start>clock){
+   val kinds=if(slot.recordable)listOf("reminder","record") else listOf("reminder")
+   kinds.forEach{kind->
+    val chosen=plans.any{it.id==slot.id&&it.kind==kind}
+    FilterChip(selected=chosen,enabled=!busy,onClick={plan(slot.id,kind,chosen)},label={Text(if(kind=="record")t("Programmer","Schedule recording","جدولة التسجيل") else t("Rappel","Reminder","تذكير"))})
+   }
+  }
+ }
  TextButton(enabled=!busy,onClick={toggle(p,false)}){Text((if(p.id in favorites)"♥ " else "♡ ")+t("Favori","Favorite","المفضلة"))}
  if(p.id in invites){
  TextButton(enabled=!busy,onClick={

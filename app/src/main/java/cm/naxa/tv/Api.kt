@@ -44,11 +44,10 @@ object Api {
     val data=JSONArray(request("/rest/v1/$table?select=$column",token=token))
     return List(data.length()){data.getJSONObject(it).getString(column)}.toSet()
  }
- fun schedule(token:String):Map<String,List<String>>{
-  val data=JSONArray(request("/rest/v1/tv_schedule?select=channel,title,starts_at,ends_at&order=starts_at",token=token))
-  val fmt=java.time.format.DateTimeFormatter.ofPattern("dd/MM HH:mm").withZone(java.time.ZoneId.of("Africa/Douala"))
+ fun schedule(token:String):Map<String,List<Slot>>{
+  val data=JSONArray(request("/rest/v1/tv_schedule?select=id,channel,title,starts_at,ends_at,recordable&order=starts_at",token=token))
   return (0 until data.length()).map{data.getJSONObject(it)}.groupBy({it.getString("channel")},{
-    fmt.format(Instant.parse(it.getString("starts_at")))+" – "+fmt.format(Instant.parse(it.getString("ends_at")))+"  "+it.getString("title")
+   Slot(it.getString("id"),it.getString("title"),Instant.parse(it.getString("starts_at")).toEpochMilli(),Instant.parse(it.getString("ends_at")).toEpochMilli(),it.getBoolean("recordable"))
   })
  }
  fun queue(token:String):Map<String,Boolean>{
