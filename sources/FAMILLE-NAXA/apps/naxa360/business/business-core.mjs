@@ -1,0 +1,245 @@
+// Reference business aggregate. Trusted actor, time, facts and scope are injected server-side.
+// No external sending, file access, payroll, or payment mutation.
+import {validateCollectivePace,readCollectivePace} from './collective-pace-reference.mjs';
+import {validatePaceConfig,readPersonalPace} from './personal-pace-reference.mjs';
+import {validateProductReview,readProductReview} from './product-review-reference.mjs';
+import {reportPdf} from './report-pdf-reference.mjs';
+import {validateTraining,coachingView,coachingCommand,checkCoachingReplay,reportCsv,coachingSummary,compareReports} from './pilotage-reference.mjs';
+import {validateAllocation,allocateCommission} from './commission-allocation.mjs';
+import {estimateTieredCommission} from '../domain/tiered-commission.mjs';
+import {planCustomer,reconcileJobs} from '../crm/customer-workflow.mjs';
+import {loadCockpit} from '../bi/cockpit-model.mjs';
+import {createHash} from 'node:crypto';
+import {staffPortalCommand,staffPortalView,checkPortalStaffAccess} from './customer-portal.mjs';
+import {partyAccess,changePortfolio,checkObjectCommand} from './portfolio-reference.mjs';
+import {activeParty,mergeParties,restoreParty,partyTimeline,validateCalendar,workingDeadline,slaStatus} from './business-extension.mjs';
+const id=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(x);
+const iso=x=>typeof x==='string'&&Number.isFinite(Date.parse(x))&&new Date(x).toISOString()===x;
+const text=(x,max=200)=>typeof x==='string'&&x.trim().length>0&&x.length<=max;
+const uint=x=>Number.isSafeInteger(x)&&x>=0;
+const money=x=>typeof x==='string'&&/^(0|[1-9][0-9]{0,39})$/.test(x);
+const exact=(x,k)=>x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===k.length&&k.every(y=>Object.hasOwn(x,y));
+const need=(x,err='INVALID_INPUT')=>{if(!x)throw Error(err)};
+const find=(rows,id)=>rows.find(x=>x.id===id);
+const get=(rows,id)=>{const v=find(rows,id);need(v,'NOT_FOUND');return v};
+const unique=(rows,id)=>need(!find(rows,id),'ALREADY_EXISTS');
+const roles=['crm','support','documents','config-author','config-approve','finance-estimate','finance-approve','portfolio-admin','coaching-admin','workflow','commercial','supervisor','manager','director'];
+const kinds=['commission','commission-allocation','workflow','kpi','sla','training','product-review','personal-pace','collective-pace','classification','onboarding'];
+const profileRoles=['commercial','supervisor','manager','director'];
+export function emptyBusinessState(){return {parties:[],coachingPlans:[],portfolio:[],partyLinks:[],contacts:[],tickets:[],documents:[],policies:[],commissions:[],workflowRuns:[],journal:[]};}
+const canonical=x=>JSON.stringify(x,(_,v)=>v&&typeof v==='object'&&!Array.isArray(v)?Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v);
+const fingerprint=x=>createHash('sha256').update(canonical(x)).digest('hex');
+function authorize(ctx,cap){need(ctx.capabilities.includes(cap),'FORBIDDEN')}
+function validateContext(ctx){need(id(ctx?.tenantId)&&id(ctx.workspaceId)&&id(ctx.actorId)&&iso(ctx.now)&&Array.isArray(ctx.capabilities)&&ctx.capabilities.every(x=>roles.includes(x)),'FORBIDDEN')}
+function validateConfig(kind,v){
+ if(kind==='commission'){
+  need(exact(v,['commercialId','productId','currency','rounding','bands','minimumNetCount','bonusMinor','bonusNetCount','capMinor','validFrom','validTo'])&&id(v.commercialId)&&id(v.productId)&&/^[A-Z]{3}$/.test(v.currency)&&iso(v.validFrom)&&(v.validTo===null||iso(v.validTo)&&Date.parse(v.validTo)-Date.parse(v.validFrom)>1));
+  // Reuse the qualified estimator's full configuration validation with no fact.
+  estimateTieredCommission({tenantId:'validation',commercialId:v.commercialId,productId:v.productId,periodStart:v.validFrom,periodEnd:new Date(Date.parse(v.validFrom)+1).toISOString(),asOf:new Date(Date.parse(v.validFrom)+1).toISOString(),knownAt:new Date(Date.parse(v.validFrom)+1).toISOString(),configuration:{tenantId:'validation',policyId:'validation',version:1,status:'published',...v},fact:null});
+ }else if(kind==='classification'){
+  need(exact(v,['pairs'])&&Array.isArray(v.pairs)&&v.pairs.length>0&&v.pairs.length<=200);const seen=new Set();for(const p of v.pairs){need(exact(p,['segmentId','territoryId'])&&id(p.segmentId)&&id(p.territoryId));const key=JSON.stringify([p.segmentId,p.territoryId]);need(!seen.has(key));seen.add(key)}
+ }else if(kind==='onboarding'){
+  need(exact(v,['productId','title','steps'])&&id(v.productId)&&text(v.title)&&Array.isArray(v.steps)&&v.steps.length>0&&v.steps.length<=50);const seen=new Set();for(const p of v.steps){need(exact(p,['id','label','dueMinutes'])&&id(p.id)&&!seen.has(p.id)&&text(p.label)&&uint(p.dueMinutes)&&p.dueMinutes>0&&p.dueMinutes<=525600);seen.add(p.id)}
+ }else if(kind==='collective-pace'){validateCollectivePace(v);
+ }else if(kind==='personal-pace'){validatePaceConfig(v);
+ }else if(kind==='product-review'){validateProductReview(v);
+ }else if(kind==='training'){validateTraining(v);
+ }else if(kind==='commission-allocation'){validateAllocation(v);
+ }else if(kind==='workflow'){
+  need(exact(v,['productId','validFrom','validTo','maxSourceAgeDays','rules'])&&id(v.productId)&&iso(v.validFrom)&&(v.validTo===null||iso(v.validTo)&&v.validFrom<v.validTo)&&uint(v.maxSourceAgeDays)&&Array.isArray(v.rules)&&v.rules.length>0&&v.rules.length<=100);
+  const seen=new Set();for(const r of v.rules){need(exact(r,['ruleId','state','delayDays','channel','recipient'])&&id(r.ruleId)&&!seen.has(r.ruleId)&&['dormant','inactive'].includes(r.state)&&uint(r.delayDays)&&['internal','email','sms','whatsapp'].includes(r.channel)&&(r.channel==='internal'?['owner','supervisor'].includes(r.recipient):r.recipient==='customer'));seen.add(r.ruleId)}
+ }else if(kind==='kpi'){
+  need(exact(v,['profile','catalog'])&&profileRoles.includes(v.profile)&&Array.isArray(v.catalog)&&v.catalog.length&&v.catalog.length<=32);
+  const seen=new Set();for(const m of v.catalog){need(exact(m,['id','label','type','subjectId','scope'])&&id(m.id)&&!seen.has(m.id)&&text(m.label,120)&&['target','commission','score','lifecycle'].includes(m.type)&&id(m.subjectId)&&m.scope&&typeof m.scope==='object'&&!Array.isArray(m.scope)&&Object.entries(m.scope).every(([k,x])=>['organizationId','unitId','assignmentId','productId','territoryId','segmentId'].includes(k)&&id(x)));seen.add(m.id)}
+ }else if(kind==='sla'){
+  need((exact(v,['category','priority','responseMinutes','resolutionMinutes'])||exact(v,['category','priority','responseMinutes','resolutionMinutes','calendar']))&&id(v.category)&&id(v.priority)&&uint(v.responseMinutes)&&v.responseMinutes>0&&uint(v.resolutionMinutes)&&v.resolutionMinutes>=v.responseMinutes&&v.resolutionMinutes<=525600);if(Object.hasOwn(v,'calendar'))validateCalendar(v.calendar);
+ }else throw Error('INVALID_CONFIGURATION');
+}
+function published(state,kind,policyId,version){const p=state.policies.find(x=>x.id===policyId&&x.version===version&&x.kind===kind&&x.status==='published');need(p,'CONFIGURATION_REQUIRED');const newer=state.policies.some(x=>x.id===p.id&&x.kind===kind&&x.status==='published'&&x.version>p.version);if(kind==='sla'||kind==='kpi'||kind==='commission-allocation'||kind==='training'||kind==='product-review'||kind==='personal-pace'||kind==='collective-pace'||kind==='classification'||kind==='onboarding')need(!newer,'STALE_REVISION');return p}
+function quoteTotal(lines){need(Array.isArray(lines)&&lines.length>0&&lines.length<=100);return lines.reduce((sum,l)=>{need(exact(l,['label','quantity','unitMinor'])&&text(l.label)&&uint(l.quantity)&&l.quantity>0&&money(l.unitMinor));return sum+BigInt(l.quantity)*BigInt(l.unitMinor)},0n).toString()}
+function due(now,minutes){return new Date(Date.parse(now)+minutes*60000).toISOString()}
+export function businessView(state,ctx){validateContext(ctx);const caps=ctx.capabilities,has=(...x)=>x.some(c=>caps.includes(c));
+ const allowed=(partyId,cap)=>has(cap)&&partyAccess(state,ctx,partyId,cap);
+ const visible=p=>['crm','support','documents','workflow'].some(cap=>allowed(p.id,cap));
+ return {...staffPortalView(state,ctx),accessMode:ctx.accessMode??'workspace',
+ portfolio:has('crm')?(state.portfolio??[]).filter(p=>allowed(p.partyId,'crm')).map(p=>has('portfolio-admin')?p:{partyId:p.partyId,ownerId:p.ownerId,revision:p.revision}):[],
+ eligibleOwners:has('portfolio-admin')?(ctx.eligibleOwners??[]):[],
+ onboardingPlans:(state.onboardingPlans??[]).filter(p=>allowed(p.partyId,'crm')&&!(state.partyLinks??[]).some(l=>l.sourceId===p.partyId&&l.status==='active')).map(p=>({...p,steps:p.steps.map(t=>({...t,overdue:t.status!=='approved'&&ctx.now>t.dueAt}))})),
+ coachingPlans:coachingView(state,ctx),eligibleLearners:has('coaching-admin')?(ctx.eligibleLearners??[]):[],
+ parties:state.parties.filter(visible).map(p=>allowed(p.id,'crm')?p:({id:p.id,kind:p.kind,name:p.name})),contacts:state.contacts.filter(p=>allowed(p.partyId,'crm')),
+ partyLinks:has('crm')?(state.partyLinks??[]).filter(p=>allowed(p.sourceId,'crm')&&allowed(p.targetId,'crm')):[],
+ tickets:state.tickets.filter(t=>allowed(t.partyId,'support')).map(t=>({...t,sla:slaStatus(t,ctx.now)})),documents:state.documents.filter(d=>allowed(d.partyId,'documents')),
+ policies:has('config-author','config-approve')?state.policies:[],
+ availablePolicies:state.policies.filter(p=>p.status==='published'&&((p.kind==='sla'&&has('support'))||(['commission','commission-allocation'].includes(p.kind)&&has('finance-estimate'))||(p.kind==='workflow'&&has('workflow'))||(['kpi','product-review','collective-pace'].includes(p.kind)&&has(p.value.profile))||(p.kind==='personal-pace'&&has('commercial'))||(['classification','onboarding'].includes(p.kind)&&has('crm'))||(p.kind==='training'&&has('coaching-admin')))).map(p=>({id:p.id,kind:p.kind,version:p.version,profile:['kpi','training','product-review','collective-pace'].includes(p.kind)?p.value.profile:null})),
+ commissions:has('finance-estimate','finance-approve')?state.commissions:[],
+ workflowRuns:state.workflowRuns.filter(w=>allowed(w.partyId,'workflow')),capabilities:caps};}
+export async function applyBusinessCommand(state,ctx,command,ports={}){
+ validateContext(ctx);need(exact(command,['requestId','action','data'])&&id(command.requestId)&&id(command.action)&&command.data&&typeof command.data==='object'&&!Array.isArray(command.data));
+ const d=command.data,a=command.action;
+ const capability={
+ 'party-classify':'crm','onboarding-start':'crm','onboarding-submit':'crm','onboarding-approve':'crm','onboarding-return':'crm','portal-share':'documents','portal-unshare':'documents','portal-request-reply':'support','portal-request-close':'support','coaching-summary':null,'coaching-reschedule':'coaching-admin','coaching-cancel':'coaching-admin','report-compare':null,'coaching-assign':'coaching-admin','coaching-submit':null,'coaching-approve':'coaching-admin','coaching-return':'coaching-admin','collective-pace-read':null,'personal-pace-read':'commercial','profile-cockpit':null,'product-review':null,'report-pdf':null,'report-export':null,'portfolio-transfer':'portfolio-admin','portfolio-share':'portfolio-admin','portfolio-revoke':'portfolio-admin','party-merge':'crm','party-restore':'crm','party-timeline':'crm','ticket-claim':'support','ticket-escalate':'support','document-decision':'documents','party-create':'crm','contact-create':'crm','party-note':'crm','ticket-create':'support','ticket-reply':'support','ticket-close':'support','document-draft':'documents','document-issue':'documents','policy-save':'config-author','policy-publish':'config-approve','commission-allocate':'finance-estimate','commission-adjust':'finance-estimate','commission-adjust-approve':'finance-approve','commission-estimate':'finance-estimate','commission-validate':'finance-approve','commission-contest':'finance-approve','workflow-simulate':'workflow','workflow-activate':'workflow','cockpit-read':null}[a];
+ need(Object.hasOwn({'party-classify':1,'onboarding-start':1,'onboarding-submit':1,'onboarding-approve':1,'onboarding-return':1,'portal-share':1,'portal-unshare':1,'portal-request-reply':1,'portal-request-close':1,'coaching-summary':1,'coaching-reschedule':1,'coaching-cancel':1,'report-compare':1,'coaching-assign':1,'coaching-submit':1,'coaching-approve':1,'coaching-return':1,'collective-pace-read':1,'personal-pace-read':1,'profile-cockpit':1,'product-review':1,'report-pdf':1,'report-export':1,'portfolio-transfer':1,'portfolio-share':1,'portfolio-revoke':1,'party-merge':1,'party-restore':1,'party-timeline':1,'ticket-claim':1,'ticket-escalate':1,'document-decision':1,'party-create':1,'contact-create':1,'party-note':1,'ticket-create':1,'ticket-reply':1,'ticket-close':1,'document-draft':1,'document-issue':1,'policy-save':1,'policy-publish':1,'commission-allocate':1,'commission-adjust':1,'commission-adjust-approve':1,'commission-estimate':1,'commission-validate':1,'commission-contest':1,'workflow-simulate':1,'workflow-activate':1,'cockpit-read':1},a));
+ if(capability)authorize(ctx,capability);
+ if(ctx.accessMode!==undefined)need(['workspace','scoped'].includes(ctx.accessMode),'FORBIDDEN');
+ checkObjectCommand(state,ctx,a,d,capability);checkPortalStaffAccess(state,ctx,a,d);
+ checkCoachingReplay(state,ctx,a,d);
+ if(a==='party-classify'||a.startsWith('onboarding-')){need(id(d.partyId)&&partyAccess(state,ctx,d.partyId,'crm'),'FORBIDDEN');activeParty(state,d.partyId);if(a!=='party-classify'&&a!=='onboarding-start')need((state.onboardingPlans??[]).some(p=>p.id===d.id&&p.partyId===d.partyId),'FORBIDDEN');}
+ if(a==='party-timeline'){need(exact(d,['partyId'])&&id(d.partyId));const result=partyTimeline(state,d.partyId);const visible=x=>partyAccess(state,ctx,x,'crm');result.aliases=result.aliases.filter(x=>visible(x.id));result.contacts=result.contacts.filter(x=>visible(x.partyId));result.notes=result.notes.filter(x=>visible(x.partyId));return {state,result,changed:false};}
+ if(a==='collective-pace-read'){
+  need(exact(d,['policyId','version','profile','asOf','knownAt'])&&id(d.policyId)&&uint(d.version)&&['supervisor','manager','director'].includes(d.profile)&&iso(d.asOf)&&iso(d.knownAt));
+  authorize(ctx,d.profile);const p=published(state,'collective-pace',d.policyId,d.version);need(p.value.profile===d.profile,'FORBIDDEN');need(typeof ports.cascade==='function','DATA_UNAVAILABLE');
+  return {state,result:await readCollectivePace({ctx,configuration:p.value,calendarId:p.id,calendarVersion:p.version,asOf:d.asOf,knownAt:d.knownAt,read:q=>ports.cascade(ctx,q)}),changed:false};
+ }
+ if(a==='personal-pace-read'){
+  need(exact(d,['policyId','version','asOf','knownAt'])&&id(d.policyId)&&uint(d.version)&&iso(d.asOf)&&iso(d.knownAt));
+  const p=published(state,'personal-pace',d.policyId,d.version);need(typeof ports.pace==='function','DATA_UNAVAILABLE');
+  return {state,result:await readPersonalPace({ctx,configuration:p.value,calendarId:p.id,calendarVersion:p.version,asOf:d.asOf,knownAt:d.knownAt,read:ports.pace}),changed:false};
+ }
+ if(a==='product-review'||a==='profile-cockpit'){
+  need(exact(d,['policyId','version','profile','asOf'])&&id(d.policyId)&&uint(d.version)&&profileRoles.includes(d.profile)&&iso(d.asOf)&&d.asOf<=ctx.now);authorize(ctx,d.profile);
+  const p=published(state,'product-review',d.policyId,d.version);need(p.value.profile===d.profile,'FORBIDDEN');need(typeof ports.cascade==='function','DATA_UNAVAILABLE');
+  return {state,result:await readProductReview({configuration:p.value,asOf:d.asOf,actorId:ctx.actorId,read:q=>ports.cascade(ctx,q),specialized:a==='profile-cockpit'}),changed:false};
+ }
+ if(a==='coaching-summary'){
+  need(exact(d,[]));need(ctx.capabilities.some(x=>['coaching-admin','commercial','supervisor','manager','director'].includes(x)),'FORBIDDEN');
+  return {state,result:coachingSummary(state,ctx),changed:false};
+ }
+ if(a==='report-compare'){
+  need(exact(d,['policyId','version','profile','previousAsOf','asOf'])&&id(d.policyId)&&uint(d.version)&&profileRoles.includes(d.profile)&&iso(d.previousAsOf)&&iso(d.asOf)&&d.previousAsOf<d.asOf&&d.asOf<=ctx.now);
+  authorize(ctx,d.profile);const p=published(state,'kpi',d.policyId,d.version);need(p.value.profile===d.profile,'FORBIDDEN');need(typeof ports.preview==='function','DATA_UNAVAILABLE');
+  const previous=await loadCockpit({catalog:p.value.catalog,asOf:d.previousAsOf,preview:q=>ports.preview(ctx,q)}),current=await loadCockpit({catalog:p.value.catalog,asOf:d.asOf,preview:q=>ports.preview(ctx,q)});
+  return {state,result:compareReports(previous,current),changed:false};
+ }
+ if(a==='cockpit-read'||a==='report-export'||a==='report-pdf'){
+  need(exact(d,['policyId','version','profile','asOf'])&&id(d.policyId)&&uint(d.version)&&profileRoles.includes(d.profile)&&iso(d.asOf)&&d.asOf<=ctx.now);authorize(ctx,d.profile);
+  const p=published(state,'kpi',d.policyId,d.version);need(p.value.profile===d.profile,'FORBIDDEN');need(typeof ports.preview==='function','DATA_UNAVAILABLE');
+  const cockpit=await loadCockpit({catalog:p.value.catalog,asOf:d.asOf,preview:q=>ports.preview(ctx,q)});return {state,result:{profile:d.profile,...(a==='report-export'?reportCsv(cockpit):a==='report-pdf'?reportPdf(cockpit,d.profile):{status:'OK',...cockpit})},changed:false};
+ }
+ const sig=fingerprint([a,d]),prior=state.journal.find(x=>x.requestId===command.requestId&&x.actorId===ctx.actorId);
+ if(prior){need(prior.fingerprint===sig,'IDEMPOTENCY_CONFLICT');return {state,result:{...prior.result,replayed:true},changed:false}}
+ const s=structuredClone(state);let result;
+ switch(a){
+ case 'portal-share':case 'portal-unshare':case 'portal-request-reply':case 'portal-request-close':{result=staffPortalCommand(s,ctx,a,d);break;}
+ case 'coaching-assign':{const p=published(s,'training',d.policyId,d.version);result=coachingCommand(s,ctx,a,d,p);break;}
+ case 'coaching-reschedule':case 'coaching-cancel':case 'coaching-submit':case 'coaching-approve':case 'coaching-return':{result=coachingCommand(s,ctx,a,d);break;}
+ case 'portfolio-transfer':case 'portfolio-share':case 'portfolio-revoke':{result=changePortfolio(s,ctx,d,a);break;}
+ case 'party-merge':{result=mergeParties(s,ctx,d);break;}
+ case 'party-restore':{result=restoreParty(s,ctx,d);break;}
+ case 'party-classify':{
+  need(exact(d,['partyId','policyId','version','segmentId','territoryId','expectedRevision','reason'])&&[d.partyId,d.policyId,d.segmentId,d.territoryId].every(id)&&uint(d.version)&&uint(d.expectedRevision)&&text(d.reason,500));
+  const p=activeParty(s,d.partyId),rule=published(s,'classification',d.policyId,d.version);need(rule.value.pairs.some(x=>x.segmentId===d.segmentId&&x.territoryId===d.territoryId),'CONFIGURATION_REQUIRED');
+  need((p.classification?.revision??0)===d.expectedRevision,'STALE_REVISION');const previous=p.classification??null;const next={segmentId:d.segmentId,territoryId:d.territoryId,policyId:rule.id,version:rule.version,revision:d.expectedRevision+1};
+  p.classification=next;(p.classificationHistory??=[]).push({previous,next,actorId:ctx.actorId,at:ctx.now,reason:d.reason});result={status:'UPDATED',id:p.id,revision:next.revision};break;}
+ case 'onboarding-start':{
+  need(exact(d,['id','partyId','policyId','version'])&&[d.id,d.partyId,d.policyId].every(id)&&uint(d.version));const p=published(s,'onboarding',d.policyId,d.version),plans=s.onboardingPlans??=[];unique(plans,d.id);
+  need(!plans.some(x=>x.partyId===d.partyId&&x.productId===p.value.productId&&x.status==='active'),'ALREADY_EXISTS');
+  plans.push({id:d.id,partyId:d.partyId,productId:p.value.productId,title:p.value.title,policyId:p.id,version:p.version,status:'active',revision:1,createdAt:ctx.now,createdBy:ctx.actorId,steps:p.value.steps.map(t=>({id:t.id,label:t.label,dueAt:due(ctx.now,t.dueMinutes),status:'pending'})),history:[]});
+  result={status:'STARTED',id:d.id,revision:1};break;}
+ case 'onboarding-submit':case 'onboarding-approve':case 'onboarding-return':{
+  need(exact(d,['id','partyId','stepId','expectedRevision','evidenceRef'])&&[d.id,d.partyId,d.stepId,d.evidenceRef].every(id)&&uint(d.expectedRevision));const p=get(s.onboardingPlans??[],d.id);need(p.partyId===d.partyId,'FORBIDDEN');need(p.revision===d.expectedRevision,'STALE_REVISION');need(p.status==='active','INVALID_TRANSITION');const t=get(p.steps,d.stepId);
+  if(a==='onboarding-submit'){need(['pending','returned'].includes(t.status),'INVALID_TRANSITION');t.status='submitted';t.submittedBy=ctx.actorId;t.evidenceRef=d.evidenceRef;t.submittedAt=ctx.now;}
+  else{need(t.status==='submitted','INVALID_TRANSITION');need(t.submittedBy!==ctx.actorId,'SELF_APPROVAL');t.status=a==='onboarding-approve'?'approved':'returned';t.reviewedBy=ctx.actorId;t.reviewedAt=ctx.now;}
+  p.revision++;p.history.push({action:a,stepId:t.id,actorId:ctx.actorId,at:ctx.now,evidenceRef:d.evidenceRef,revision:p.revision});if(p.steps.every(t=>t.status==='approved')){p.status='completed';p.completedAt=ctx.now;}
+  result={status:p.status==='completed'?'COMPLETED':t.status.toUpperCase(),id:p.id,revision:p.revision};break;}
+ case 'party-create':{
+  need(exact(d,['id','kind','name','sourceRef'])&&id(d.id)&&['person','organization'].includes(d.kind)&&text(d.name)&&(d.sourceRef===null||id(d.sourceRef)));unique(s.parties,d.id);
+  if(d.sourceRef!==null)need(!s.parties.some(x=>x.sourceRef===d.sourceRef),'DUPLICATE_SOURCE');
+  const x={...d,createdAt:ctx.now,createdBy:ctx.actorId,notes:[]};s.parties.push(x);if(ctx.accessMode==='scoped'){(s.portfolio??=[]).push({partyId:x.id,ownerId:ctx.actorId,sharedWith:[],revision:1,history:[{action:'created',by:ctx.actorId,at:ctx.now,revision:1}]});}result={status:'CREATED',id:x.id};break;}
+ case 'contact-create':{
+  need(exact(d,['id','partyId','name','email','phone'])&&id(d.id)&&id(d.partyId)&&text(d.name)&&(d.email===null||text(d.email,254)&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(d.email))&&(d.phone===null||typeof d.phone==='string'&&/^\+[1-9]\d{7,14}$/.test(d.phone)));activeParty(s,d.partyId);unique(s.contacts,d.id);s.contacts.push({...d,createdAt:ctx.now});result={status:'CREATED',id:d.id};break;}
+ case 'party-note':{
+  need(exact(d,['partyId','note'])&&id(d.partyId)&&text(d.note,2000));const p=activeParty(s,d.partyId);p.notes.push({note:d.note,actorId:ctx.actorId,at:ctx.now});result={status:'RECORDED',id:p.id};break;}
+ case 'policy-save':{
+  need(exact(d,['id','kind','version','value'])&&id(d.id)&&kinds.includes(d.kind)&&uint(d.version)&&d.version>0);validateConfig(d.kind,d.value);
+  const related=s.policies.filter(p=>p.id===d.id);need(related.every(p=>p.kind===d.kind)&&d.version===1+Math.max(0,...related.map(p=>p.version)),'STALE_REVISION');
+  s.policies.push({...d,status:'draft',author:ctx.actorId,createdAt:ctx.now});result={status:'DRAFT',id:d.id,version:d.version};break;}
+ case 'policy-publish':{
+  need(exact(d,['id','version'])&&id(d.id)&&uint(d.version));const p=s.policies.find(x=>x.id===d.id&&x.version===d.version);need(p,'NOT_FOUND');need(p.status==='draft','ALREADY_PUBLISHED');need(p.author!==ctx.actorId,'SELF_APPROVAL');if(p.kind==='commission'||p.kind==='workflow'){
+   const scope=x=>p.kind==='commission'?x.value.commercialId===p.value.commercialId&&x.value.productId===p.value.productId&&x.value.currency===p.value.currency:x.value.productId===p.value.productId;
+   need(!s.policies.some(x=>x!==p&&x.kind===p.kind&&x.status==='published'&&scope(x)&&(x.value.validTo===null||p.value.validFrom<x.value.validTo)&&(p.value.validTo===null||x.value.validFrom<p.value.validTo)),'PUBLICATION_CONFLICT');
+  }
+  p.status='published';p.approvedBy=ctx.actorId;p.publishedAt=ctx.now;result={status:'PUBLISHED',id:d.id,version:d.version};break;}
+ case 'ticket-create':{
+  need(exact(d,['id','partyId','subject','category','priority','policyId','version'])&&id(d.id)&&id(d.partyId)&&text(d.subject)&&id(d.category)&&id(d.priority)&&id(d.policyId)&&uint(d.version));activeParty(s,d.partyId);unique(s.tickets,d.id);
+  const p=published(s,'sla',d.policyId,d.version);need(p.value.category===d.category&&p.value.priority===d.priority,'CONFIGURATION_REQUIRED');
+  s.tickets.push({...d,status:'open',createdAt:ctx.now,responseDueAt:p.value.calendar?workingDeadline(p.value.calendar,ctx.now,p.value.responseMinutes):due(ctx.now,p.value.responseMinutes),resolutionDueAt:p.value.calendar?workingDeadline(p.value.calendar,ctx.now,p.value.resolutionMinutes):due(ctx.now,p.value.resolutionMinutes),messages:[],assigneeId:null,escalations:[]});result={status:'CREATED',id:d.id};break;}
+ case 'ticket-claim':{
+  need(exact(d,['id'])&&id(d.id));const t=get(s.tickets,d.id);need(t.status==='open','TICKET_CLOSED');need(!t.assigneeId||t.assigneeId===ctx.actorId,'ALREADY_ASSIGNED');t.assigneeId=ctx.actorId;t.assignedAt=ctx.now;result={status:'ASSIGNED',id:t.id};break;}
+ case 'ticket-escalate':{
+  need(exact(d,['id','reason'])&&id(d.id)&&text(d.reason));const t=get(s.tickets,d.id);need(t.status==='open','TICKET_CLOSED');const sla=slaStatus(t,ctx.now),missed=Object.keys(sla).filter(k=>sla[k]==='BREACHED');
+  need(missed.length>0,'SLA_NOT_BREACHED');const history=t.escalations??=[];
+  const fresh=missed.filter(k=>!history.some(x=>x.dimension===k));need(fresh.length>0,'ALREADY_ESCALATED');
+  for(const dimension of fresh)history.push({dimension,reason:d.reason,actorId:ctx.actorId,at:ctx.now});t.escalations=history;result={status:'ESCALATED',id:t.id,dimensions:fresh};break;}
+ case 'ticket-reply':{
+  need(exact(d,['id','body'])&&id(d.id)&&text(d.body,4000));const t=get(s.tickets,d.id);need(t.status==='open','TICKET_CLOSED');t.messages.push({body:d.body,actorId:ctx.actorId,at:ctx.now});t.firstResponseAt??=ctx.now;result={status:'RECORDED',id:d.id};break;}
+ case 'ticket-close':{
+  need(exact(d,['id','reason'])&&id(d.id)&&text(d.reason));const t=get(s.tickets,d.id);need(t.status==='open','TICKET_CLOSED');t.status='closed';t.closedAt=ctx.now;t.closeReason=d.reason;result={status:'CLOSED',id:d.id};break;}
+ case 'document-draft':{
+  need(exact(d,['id','partyId','kind','version','title','currency','lines'])&&id(d.id)&&id(d.partyId)&&['quote','contract'].includes(d.kind)&&uint(d.version)&&d.version>0&&text(d.title)&&/^[A-Z]{3}$/.test(d.currency));activeParty(s,d.partyId);
+  const related=s.documents.filter(x=>x.id===d.id);need(related.every(x=>x.partyId===d.partyId&&x.kind===d.kind)&&d.version===1+Math.max(0,...related.map(x=>x.version)),'STALE_REVISION');
+  const totalMinor=quoteTotal(d.lines);s.documents.push({...d,totalMinor,status:'draft',createdAt:ctx.now,createdBy:ctx.actorId});result={status:'DRAFT',id:d.id,version:d.version,totalMinor};break;}
+ case 'document-issue':{
+  need(exact(d,['id','version'])&&id(d.id)&&uint(d.version));const doc=s.documents.find(x=>x.id===d.id&&x.version===d.version);need(doc,'NOT_FOUND');need(doc.status==='draft','ALREADY_ISSUED');const manifest=typeof ports.attachmentManifest==='function'?await ports.attachmentManifest(ctx,doc):[];need(Array.isArray(manifest),'DATA_UNAVAILABLE');doc.attachmentManifest=manifest;doc.digestVersion=2;doc.status='issued';doc.issuedAt=ctx.now;doc.issuedBy=ctx.actorId;doc.issuedDigest=fingerprint([ctx.tenantId,ctx.workspaceId,doc.id,doc.version,doc.partyId,doc.kind,doc.title,doc.currency,doc.lines,doc.totalMinor,doc.issuedAt,manifest]);result={status:'ISSUED',id:d.id,version:d.version};break;}
+ case 'document-decision':{
+  need(exact(d,['id','version','decision','evidenceRef'])&&id(d.id)&&uint(d.version)&&['accepted','declined'].includes(d.decision)&&id(d.evidenceRef));
+  const doc=s.documents.find(x=>x.id===d.id&&x.version===d.version);need(doc,'NOT_FOUND');need(doc.kind==='quote'&&doc.status==='issued'&&doc.issuedDigest,'INVALID_TRANSITION');
+  need(doc.issuedBy!==ctx.actorId,'SELF_APPROVAL');doc.status=d.decision;doc.decision={recordedBy:ctx.actorId,at:ctx.now,evidenceRef:d.evidenceRef,digest:doc.issuedDigest,classification:'MANUAL_RECORDED_DECISION'};
+  result={status:d.decision.toUpperCase(),id:d.id,version:d.version};break;}
+ case 'commission-estimate':{
+  need(exact(d,['id','policyId','version','periodStart','periodEnd','asOf','knownAt'])&&id(d.id)&&id(d.policyId)&&uint(d.version)&&[d.periodStart,d.periodEnd,d.asOf,d.knownAt].every(iso)&&d.knownAt<=ctx.now);unique(s.commissions,d.id);
+  const p=published(s,'commission',d.policyId,d.version),v=p.value;need(typeof ports.project==='function','DATA_UNAVAILABLE');
+  const q={tenantId:ctx.tenantId,commercialId:v.commercialId,productId:v.productId,periodStart:d.periodStart,periodEnd:d.periodEnd,asOf:d.asOf,knownAt:d.knownAt};
+  const fact=await ports.project(ctx,{...q,currency:v.currency});const estimate=estimateTieredCommission({...q,configuration:{tenantId:ctx.tenantId,policyId:p.id,version:p.version,status:'published',...v},fact:fact?.status==='OK'?{...fact,periodStart:q.periodStart,periodEnd:q.periodEnd,asOf:q.asOf,knownAt:q.knownAt}:fact});
+  need(estimate.status==='OK',estimate.status);need(!s.commissions.some(x=>x.commercialId===v.commercialId&&x.productId===v.productId&&x.estimate.periodStart<d.periodEnd&&d.periodStart<x.estimate.periodEnd&&x.estimate.currency===v.currency),'PERIOD_ALREADY_ESTIMATED');
+  s.commissions.push({id:d.id,commercialId:v.commercialId,productId:v.productId,status:'estimated',estimate,estimatedBy:ctx.actorId,estimatedAt:ctx.now,history:[]});result={status:'ESTIMATED',id:d.id,estimate};break;}
+ case 'commission-allocate':{
+  need(exact(d,['id','policyId','version'])&&id(d.id)&&id(d.policyId)&&uint(d.version));const item=get(s.commissions,d.id);
+  need(['estimated','validated'].includes(item.status)&&!item.pendingAdjustment,'INVALID_TRANSITION');
+  need(!(item.allocations??[]).some(x=>x.status==='preview'),'ALREADY_ALLOCATED');
+  const p=published(s,'commission-allocation',d.policyId,d.version);
+  const allocation=allocateCommission({commercialId:item.commercialId,productId:item.productId,estimate:item.estimate,configuration:p.value});
+  (item.allocations??=[]).push({policyId:p.id,version:p.version,status:'preview',at:ctx.now,actorId:ctx.actorId,estimateCoverage:item.estimate.coverageId,allocation});
+  result={status:'ALLOCATION_PREVIEW',id:item.id,allocation};break;}
+ case 'commission-adjust':{
+  need(exact(d,['id','adjustmentId','asOf','knownAt','reason'])&&id(d.id)&&id(d.adjustmentId)&&iso(d.asOf)&&iso(d.knownAt)&&d.knownAt<=ctx.now&&text(d.reason,500));
+  const item=get(s.commissions,d.id),old=item.estimate;need(['validated','contested'].includes(item.status)&&!item.pendingAdjustment,'INVALID_TRANSITION');
+  need(!(item.adjustments??[]).some(x=>x.id===d.adjustmentId),'ALREADY_EXISTS');
+  need(d.asOf>=old.asOf&&d.knownAt>old.knownAt&&d.asOf<=d.knownAt,'STALE_REVISION');
+  const p=published(s,'commission',old.policyId,old.policyVersion),v=p.value;
+  need(v.commercialId===item.commercialId&&v.productId===item.productId&&v.currency===old.currency,'INVALID_COMMISSION_CONFIGURATION');
+  need(typeof ports.project==='function','DATA_UNAVAILABLE');
+  const q={tenantId:ctx.tenantId,commercialId:item.commercialId,productId:item.productId,periodStart:old.periodStart,periodEnd:old.periodEnd,asOf:d.asOf,knownAt:d.knownAt};
+  const fact=await ports.project(ctx,{...q,currency:v.currency});
+  const next=estimateTieredCommission({...q,configuration:{tenantId:ctx.tenantId,policyId:p.id,version:p.version,status:'published',...v},fact:fact?.status==='OK'?{...fact,periodStart:q.periodStart,periodEnd:q.periodEnd,asOf:q.asOf,knownAt:q.knownAt}:fact});
+  need(next.status==='OK',next.status);need(next.coverageId!==old.coverageId,'STALE_REVISION');
+  const adjustment={id:d.adjustmentId,reason:d.reason,proposedBy:ctx.actorId,proposedAt:ctx.now,previous:structuredClone(old),next,deltaMinor:(BigInt(next.estimatedMinor)-BigInt(old.estimatedMinor)).toString(),status:'pending'};
+  item.pendingAdjustment=adjustment;result={status:'ADJUSTMENT_PENDING',id:item.id,adjustmentId:adjustment.id,deltaMinor:adjustment.deltaMinor};break;}
+ case 'commission-adjust-approve':{
+  need(exact(d,['id','adjustmentId','decision','reason'])&&id(d.id)&&id(d.adjustmentId)&&['approve','reject'].includes(d.decision)&&text(d.reason,500));
+  const item=get(s.commissions,d.id),adj=item.pendingAdjustment;need(adj&&adj.id===d.adjustmentId,'STALE_REVISION');need(adj.proposedBy!==ctx.actorId&&item.estimatedBy!==ctx.actorId,'SELF_APPROVAL');
+  adj.status=d.decision==='approve'?'approved':'rejected';adj.decidedBy=ctx.actorId;adj.decidedAt=ctx.now;adj.decisionReason=d.reason;
+  if(d.decision==='approve'){item.estimate=adj.next;item.status='validated';for(const row of item.allocations??[])if(row.status==='preview'){row.status='superseded';row.supersededBy=adj.id}}
+  (item.adjustments??=[]).push(adj);delete item.pendingAdjustment;result={status:adj.status.toUpperCase(),id:item.id,adjustmentId:adj.id};break;}
+ case 'commission-validate':case 'commission-contest':{
+  need(exact(d,['id','reason'])&&id(d.id)&&text(d.reason));const c=get(s.commissions,d.id);need(c.estimatedBy!==ctx.actorId,'SELF_APPROVAL');need(!c.pendingAdjustment,'INVALID_TRANSITION');
+  need(a==='commission-validate'?c.status==='estimated':['estimated','validated'].includes(c.status),'INVALID_TRANSITION');c.status=a==='commission-validate'?'validated':'contested';c.history.push({status:c.status,reason:d.reason,actorId:ctx.actorId,at:ctx.now});result={status:c.status.toUpperCase(),id:d.id};break;}
+ case 'workflow-activate':{
+  need(exact(d,['id','partyId','policyId','version'])&&[d.id,d.partyId,d.policyId].every(id)&&uint(d.version));unique(s.workflowRuns,d.id);activeParty(s,d.partyId);
+  const p=published(s,'workflow',d.policyId,d.version),v=p.value;need(ctx.now>=v.validFrom&&(v.validTo===null||ctx.now<v.validTo),'CONFIGURATION_REQUIRED');need(typeof ports.activateWorkflow==='function','DATA_UNAVAILABLE');
+  const rules=v.rules.map(r=>({tenantId:ctx.tenantId,version:p.version,productId:v.productId,status:'published',validFrom:v.validFrom,validTo:v.validTo,...r}));
+  const staged=await ports.activateWorkflow(ctx,{partyId:d.partyId,productId:v.productId,policyId:p.id,version:p.version,rules,maxSourceAgeDays:v.maxSourceAgeDays});
+  need(staged&&staged.status!=='FORBIDDEN_OR_MISSING','FORBIDDEN');
+  s.workflowRuns.push({id:d.id,partyId:d.partyId,policyId:p.id,version:p.version,asOf:ctx.now,status:'STAGED',staged});
+  result={status:'STAGED',id:d.id,reconciliation:staged};break;}
+ case 'workflow-simulate':{
+  need(exact(d,['id','partyId','policyId','version','asOf'])&&[d.id,d.partyId,d.policyId].every(id)&&uint(d.version)&&iso(d.asOf)&&d.asOf<=ctx.now);unique(s.workflowRuns,d.id);activeParty(s,d.partyId);
+  const p=published(s,'workflow',d.policyId,d.version),v=p.value;need(d.asOf>=v.validFrom&&(v.validTo===null||d.asOf<v.validTo),'CONFIGURATION_REQUIRED');need(typeof ports.customerContext==='function','DATA_UNAVAILABLE');
+  const context=await ports.customerContext(ctx,{partyId:d.partyId,productId:v.productId,asOf:d.asOf});need(context&&context.customer?.customerId===d.partyId&&context.customer?.productId===v.productId,'DATA_UNAVAILABLE');
+  const rules=v.rules.map(r=>({tenantId:ctx.tenantId,version:p.version,productId:v.productId,status:'published',validFrom:v.validFrom,validTo:v.validTo,...r}));
+  const plan=planCustomer({tenantId:ctx.tenantId,customer:context.customer,policies:context.policies,rules,asOf:d.asOf,maxSourceAgeDays:v.maxSourceAgeDays});
+  const mutations=reconcileJobs({tenantId:ctx.tenantId,customerId:d.partyId,productId:v.productId,existing:context.existing??[],plan});
+  s.workflowRuns.push({id:d.id,partyId:d.partyId,policyId:p.id,version:p.version,asOf:d.asOf,status:'SIMULATED',plan,mutations});result={status:'SIMULATED',id:d.id,plan,mutations};break;}
+ }
+ s.journal.push({requestId:command.requestId,actorId:ctx.actorId,action:a,fingerprint:sig,at:ctx.now,result});
+ return {state:s,result,changed:true};
+}
