@@ -1,0 +1,11 @@
+# Reprise Android du 25 décembre 2026
+
+Branche `work/naxa-edu` issue de `e7de4a7d`. Complément à `docs/apps/campus237/CONTINUITE_CAMPUS237.md`. Les réserves précédentes restent ouvertes.
+
+## Modification et contrôle attendu
+
+NAXA Edu conserve les identifiants Campus237. Depuis la bourse aux livres et depuis l’espace professionnel, effectuer une rotation puis revenir avec le geste système. Vérifier le retour interne avant la sortie et l’absence de duplication des opérations en attente. L’accueil reste une démonstration.
+
+## Preuves
+
+Workflow `android-campus237.yml` ajouté à la racine GitHub. Compilation, tests JVM et compilation des tests instrumentés à confirmer. Aucune exécution sur appareil attestée. Extraits du stockage consultés (Cléa, SkillUp, Wueprey). Comparaison vidéo complète en attente.
