@@ -1,0 +1,126 @@
+name: NAXA CONTROL — real local Supabase Auth acceptance
+on:
+  push:
+    branches: [work/naxa-control-20261128, work/naxa-control-20261203, work/my-naxa-loyable-identity-v2-20261208]
+    paths:
+      - '.github/workflows/naxa-control-real-auth.yml'
+      - 'docs/naxa-control/operations/bootstrap-first-support.sql'
+      - 'docs/naxa-control/operations/bootstrap-first-administrator.sql'
+      - 'supabase/local-tests/naxa_control_admin_initial_real_auth.mjs'
+      - 'supabase/local-tests/naxa_control_real_auth.mjs'
+      - 'supabase/local-tests/naxa_control_managed_password_real_auth.mjs'
+      - 'supabase/functions/naxa-control-password/**'
+      - 'apps/web/naxa-control/src/client.mjs'
+      - 'supabase/drafts/naxa_control*.sql'
+      - 'docs/naxa-control/integration/client-access-reset/activation-v2-loyable-bridge.sql'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  real-auth:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: supabase/setup-cli@v2
+        with:
+          version: 2.122.1
+      - name: Start disposable local Supabase as in NAXA SERVICES
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/control-replay"
+          cd "$RUNNER_TEMP/control-replay"
+          supabase init
+          python3 - <<'PY'
+          import pathlib,re,socket,tomllib
+          p=pathlib.Path("supabase/config.toml")
+          raw=p.read_text(); cfg=tomllib.loads(raw)
+          sections=[n for n in ("local_smtp","inbucket","mailpit") if n in cfg]
+          if len(sections)!=1: raise SystemExit("Unexpected mail catcher configuration")
+          with socket.socket() as s:
+              s.bind(("127.0.0.1",0)); port=s.getsockname()[1]
+          pat=r"(?ms)(^\["+re.escape(sections[0])+r"\]\s*\n(?:(?!^\[).)*?^port\s*=\s*)\d+"
+          updated,n=re.subn(pat,lambda m:m.group(1)+str(port),raw,count=1)
+          assert n==1
+          # CLI defaults disable TOTP in a freshly initialized disposable project.
+          # Configure the actual provider, not the application's AAL2 guard.
+          totp=tomllib.loads(updated).get("auth",{}).get("mfa",{}).get("totp")
+          if totp is None:
+              updated+="\n[auth.mfa.totp]\nenroll_enabled = true\nverify_enabled = true\n"
+          else:
+              section=r"(?ms)(^\[auth\.mfa\.totp\][^\n]*\n)(.*?)(?=^\[|\Z)"
+              def enable(m):
+                  body=m.group(2)
+                  for key in ("enroll_enabled","verify_enabled"):
+                      body,n=re.subn(r"(?m)^(\s*"+key+r"\s*=\s*)(?:true|false)\b",r"\g<1>true",body)
+                      if n==0: body=body.rstrip()+"\n"+key+" = true\n\n"
+                      elif n!=1: raise SystemExit("Ambiguous TOTP configuration")
+                  return m.group(1)+body
+              updated,n=re.subn(section,enable,updated,count=1)
+              if n!=1: raise SystemExit("TOTP section not found")
+          checked=tomllib.loads(updated)["auth"]["mfa"]["totp"]
+          assert checked["enroll_enabled"] is True and checked["verify_enabled"] is True
+          p.write_text(updated)
+          print("CONTROL_LOCAL_TOTP_CONFIG_PASS")
+          PY
+          supabase start
+          supabase status -o env > "$RUNNER_TEMP/control-replay.env"
+          chmod 600 "$RUNNER_TEMP/control-replay.env"
+      - name: Apply qualified SQL locally and run actual GoTrue / PostgREST test
+        run: |
+          set -euo pipefail
+          set -a; source "$RUNNER_TEMP/control-replay.env"; set +a
+          [[ "$API_URL" == http://127.0.0.1:54321 ]]
+          [[ "$DB_URL" == postgresql://postgres:*@127.0.0.1:54322/postgres ]]
+          psql "$DB_URL" -X -v ON_ERROR_STOP=1 -f supabase/drafts/0001_famille_core_proposed.sql
+          psql "$DB_URL" -X -v ON_ERROR_STOP=1 -c 'create schema if not exists famille_private; create table famille_private.recovery_requests(id uuid,app_code text,channel text,status text,created_at timestamptz); create table famille_private.account_app_access(user_id uuid,app_code text,organization_id uuid,role_code text,location_id uuid,status text,starts_at timestamptz,ends_at timestamptz)'
+          for file in naxa_control_v1.sql naxa_control_chat.sql naxa_control_chat_rate.sql naxa_control_mfa_enrollment.sql; do
+            psql "$DB_URL" -X -v ON_ERROR_STOP=1 -f "supabase/drafts/$file"
+          done
+          psql "$DB_URL" -X -v ON_ERROR_STOP=1 -c "notify pgrst, 'reload schema'"
+          sleep 3
+          node supabase/local-tests/naxa_control_admin_initial_real_auth.mjs
+          for file in naxa_control_staff_v2.sql naxa_control_staff_lifecycle_v3.sql naxa_control_staff_profile_v4.sql naxa_control_kyc_v1.sql naxa_control_scope_boundary_v1.sql naxa_control_kyc_image_v2.sql naxa_control_crm_v1.sql naxa_control_regional_v1.sql naxa_control_staff_governance_v7.sql naxa_control_crm_field_portfolio_v2.sql naxa_control_notifications_v1.sql naxa_control_billing_v1.sql naxa_control_ba_ledger_v1.sql naxa_control_ba_commissions_read_v2.sql naxa_control_integration_inventory_v1.sql; do
+            psql "$DB_URL" -X -v ON_ERROR_STOP=1 -f "supabase/drafts/$file"
+          done
+          psql "$DB_URL" -X -v ON_ERROR_STOP=1 -c "notify pgrst, 'reload schema'"
+          sleep 3
+          node supabase/local-tests/naxa_control_staff_hosted_delta_replay.mjs
+          node supabase/local-tests/naxa_control_real_auth.mjs
+          psql "$DB_URL" -X -v ON_ERROR_STOP=1 -f supabase/drafts/naxa_control_password_lifecycle_v5.sql
+          psql "$DB_URL" -X -v ON_ERROR_STOP=1 -f supabase/drafts/naxa_control_staff_planned_v6.sql
+          psql "$DB_URL" -X -v ON_ERROR_STOP=1 -f supabase/drafts/naxa_control_staff_finance_support_v8.sql
+          psql "$DB_URL" -X -v ON_ERROR_STOP=1 -f supabase/drafts/naxa_control_staff_password_only_v9.sql
+          psql "$DB_URL" -X -v ON_ERROR_STOP=1 -f supabase/drafts/naxa_control_staff_grant_governance_v10.sql
+          psql "$DB_URL" -X -v ON_ERROR_STOP=1 -c "notify pgrst, 'reload schema'"
+          sleep 3
+          psql "$DB_URL" -X -v ON_ERROR_STOP=1 -f supabase/local-tests/naxa_control_loyable_native_fixture.sql
+          psql "$DB_URL" -X -v ON_ERROR_STOP=1 -f supabase/drafts/naxa_control_client_loyable_v1.sql
+          psql "$DB_URL" -X -v ON_ERROR_STOP=1 -c "notify pgrst, 'reload schema'"
+          sleep 3
+          npm install --workspace @famille/naxa-control --include-workspace-root=false --ignore-scripts
+          npm install --prefix "$RUNNER_TEMP/control-browser" --no-save --ignore-scripts playwright@1.51.1
+          node "$RUNNER_TEMP/control-browser/node_modules/playwright/cli.js" install --with-deps chromium
+          VITE_CONTROL_SCOPED_STAFF_CANDIDATE=true VITE_CONTROL_RELEASE_MODE=staff-initial VITE_CONTROL_STAFF_WORKSPACE=true VITE_CONTROL_REGIONAL_WORKSPACE=true VITE_CONTROL_INTEGRATION_READS=true VITE_CONTROL_STAFF_GOVERNANCE=true VITE_CONTROL_MANAGED_PASSWORDS=true VITE_ADMIN_SUPABASE_URL=https://idupfjbkwjcavyisxteo.supabase.co VITE_ADMIN_PUBLIC_KEY=sb_publishable_fixture npm run build --workspace @famille/naxa-control
+          npm exec --workspace @famille/naxa-control -- vite preview --host 127.0.0.1 --port 4181 >"$RUNNER_TEMP/control-real-browser.log" 2>&1 &
+          for i in $(seq 1 30); do if curl -fsS http://127.0.0.1:4181/ >/dev/null; then break; fi; sleep 1; done
+          curl -fsS http://127.0.0.1:4181/ >/dev/null
+          CONTROL_REAL_BROWSER=true PLAYWRIGHT_MODULE="$RUNNER_TEMP/control-browser/node_modules/playwright" node supabase/local-tests/naxa_control_managed_password_real_auth.mjs
+          psql "$DB_URL" -X -v ON_ERROR_STOP=1 -f supabase/drafts/naxa_control_loyable_password_only_v2.sql
+          sleep 3
+          node supabase/local-tests/naxa_control_loyable_password_real_auth.mjs
+          psql "$DB_URL" -X -v ON_ERROR_STOP=1 -c "create table if not exists public.ly_auth_devices(id uuid primary key,account_id uuid not null references public.ly_auth_accounts(id),revoked boolean not null default false,remember_device boolean not null default false);"
+          for suffix in store native bridge; do
+            psql "$DB_URL" -X -v ON_ERROR_STOP=1 -f "docs/naxa-control/integration/client-access-reset/activation-v2-loyable-$suffix.sql"
+          done
+          psql "$DB_URL" -X -v ON_ERROR_STOP=1 -c "do \$\$ begin if has_function_privilege('authenticated','public.ly_v2_central_issue(uuid,uuid,uuid,text,text)','EXECUTE') or has_function_privilege('anon','public.ly_v2_gateway_resolve(text)','EXECUTE') or not has_function_privilege('service_role','public.ly_v2_gateway_resolve(text)','EXECUTE') then raise exception 'V2 bridge ACL'; end if; end \$\$;"
+      - name: Remove disposable local stack and credentials
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP/control-replay" && supabase stop --no-backup
+          rm -f "$RUNNER_TEMP/control-replay.env"

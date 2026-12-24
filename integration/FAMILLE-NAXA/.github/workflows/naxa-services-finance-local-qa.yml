@@ -1,0 +1,166 @@
+name: NAXA Services — caisse, commissions et exports isolés
+on:
+  push:
+    branches: [qa/naxa-services-finance-local-20261221]
+    paths: [.github/workflows/naxa-services-finance-local-qa.yml, qa/naxa-services/finance-local-qa.sh]
+permissions:
+  contents: read
+jobs:
+  postgres-rls-runtime:
+    name: B4 simultaneous commission events on disposable PostgreSQL
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: naxa_services_ci
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d naxa_services_ci"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: localhost
+      PGPORT: "5432"
+      PGDATABASE: naxa_services_ci
+      PGUSER: postgres
+      PGPASSWORD: postgres
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install PostgreSQL client
+        run: |
+          set -euo pipefail
+          # Prefer the client already on the runner. Do not update unrelated vendor repositories.
+          if ! command -v psql >/dev/null; then
+            sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- update
+            sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- install -y postgresql-client
+          fi
+          psql --version
+      - name: Bootstrap disposable Supabase Auth compatibility layer
+        run: psql -v ON_ERROR_STOP=1 -f supabase/tests/drafts/naxa_services_postgres_bootstrap.sql
+      - name: Apply candidate schemas to disposable PostgreSQL only
+        shell: bash
+        run: |
+          set -euo pipefail
+          for draft in \
+            supabase/drafts/naxa_services_v1.sql \
+            supabase/drafts/naxa_services_v2_activity_onboarding_management.sql \
+            supabase/drafts/naxa_services_v3_operations_rewards_sync.sql \
+            supabase/drafts/naxa_services_v4_supplier_accounting_forecast.sql \
+            supabase/drafts/naxa_services_referrals_v1.sql \
+            supabase/drafts/naxa_services_v5_customer_referrals_promotions.sql \
+            supabase/drafts/naxa_services_v6_notifications.sql \
+            supabase/drafts/naxa_services_v7_financial_controls.sql \
+            supabase/drafts/naxa_services_v8_subscription_payment.sql; do
+            echo "Applying disposable test copy of $draft"
+            # Reject any candidate that would commit when run directly.
+            test "$(tail -n 1 "$draft")" = "rollback;" || { echo "Unsafe candidate transaction: $draft" >&2; exit 1; }
+            # The repository candidate files remain ROLLBACK-by-default.
+            sed -E '$s/rollback;/commit/' "$draft" | psql -v ON_ERROR_STOP=1
+          done
+
+      - name: Check reversals and idempotence
+        run: |
+          { sed '$d' supabase/drafts/naxa_services_v24_commission_configuration.sql; cat supabase/tests/drafts/naxa_services_commission_configuration.sql; sed '1,/^begin;$/d;$d' supabase/drafts/naxa_services_v25_commission_settlement.sql; cat supabase/tests/drafts/naxa_services_commission_settlement.sql; sed '1,/^begin;$/d;$d' supabase/drafts/naxa_services_v26_transverse_operations.sql; cat supabase/tests/drafts/naxa_services_transverse_operations.sql; sed '1,/^begin;$/d;$d' supabase/drafts/naxa_services_v28_commission_multiline.sql; cat supabase/tests/drafts/naxa_services_commission_multiline.sql; sed '1,/^begin;$/d;$d' supabase/drafts/naxa_services_v29_commission_deferred.sql; cat supabase/tests/drafts/naxa_services_commission_deferred.sql; sed '1,/^begin;$/d;$d' supabase/drafts/naxa_services_v30_commission_events.sql; cat supabase/tests/drafts/naxa_services_commission_events.sql; echo 'rollback;'; } | psql -v ON_ERROR_STOP=1
+      - name: Race four workers on two paid appointments
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$PGDATABASE" = naxa_services_ci && test "$PGHOST" = localhost
+          sed '/^do .*processed boolean:=false/,$d' supabase/tests/drafts/naxa_services_commission_events.sql > "$RUNNER_TEMP/event.sql"
+          grep -q '^insert into public.ns_payments' "$RUNNER_TEMP/event.sql"
+          { sed '$d' supabase/drafts/naxa_services_v24_commission_configuration.sql; cat supabase/tests/drafts/naxa_services_commission_configuration.sql; sed '1,/^begin;$/d;$d' supabase/drafts/naxa_services_v25_commission_settlement.sql; cat supabase/tests/drafts/naxa_services_commission_settlement.sql; sed '1,/^begin;$/d;$d' supabase/drafts/naxa_services_v26_transverse_operations.sql; cat supabase/tests/drafts/naxa_services_transverse_operations.sql; sed '1,/^begin;$/d;$d' supabase/drafts/naxa_services_v28_commission_multiline.sql; cat supabase/tests/drafts/naxa_services_commission_multiline.sql; sed '1,/^begin;$/d;$d' supabase/drafts/naxa_services_v29_commission_deferred.sql; cat supabase/tests/drafts/naxa_services_commission_deferred.sql; sed '1,/^begin;$/d;$d' supabase/drafts/naxa_services_v30_commission_events.sql; cat "$RUNNER_TEMP/event.sql"; echo 'reset role;'; sed -e 's/000000000245/000000000295/g' -e 's/QA-EVENT/QA-SECOND/g' -e 's/2026-11-27 10:00/2026-11-27 09:00/g' -e 's/2026-11-27 11:00/2026-11-27 10:00/g' -e '/^do .*declare r jsonb;begin$/,/^end .*;$/d' "$RUNNER_TEMP/event.sql"; echo 'commit;'; } | psql -v ON_ERROR_STOP=1
+          psql -v ON_ERROR_STOP=1 -Atc 'select count(distinct plan_id) from ns_commission_internal.events' | grep -Fx 2
+          pids=()
+          for i in 1 2 3 4; do
+            psql -v ON_ERROR_STOP=1 -c "begin;set local role service_role;set local lock_timeout='10s';select public.ns_process_next_commission_event();select pg_sleep(0.4);commit;" &
+            pids+=("$!")
+          done
+          for pid in "${pids[@]}"; do wait "$pid"; done
+          psql -v ON_ERROR_STOP=1 <<'SQL'
+          set role service_role;
+          select public.ns_process_next_commission_event() from generate_series(1,10);
+          reset role;
+          do $$ begin
+            if exists(select from ns_commission_internal.events) then raise exception 'queue not empty';end if;
+            if (select count(*) from public.ns_commission_entries where sale_id in ('83000000-0000-4000-8000-000000000245','83000000-0000-4000-8000-000000000295'))<>2 then raise exception 'duplicate or missing entry';end if;
+            if (select count(distinct sale_id) from public.ns_commission_entries where sale_id in ('83000000-0000-4000-8000-000000000245','83000000-0000-4000-8000-000000000295') and status='pending_approval')<>2 then raise exception 'incorrect allocation';end if;
+          end $$;
+          SQL
+          echo 'PASS B4 two payments, four workers, one pending commission per sale'
+      - name: Measure 800 scoped reads and check cross-tenant isolation
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/read.sql" <<'SQL'
+          begin;
+          set local role authenticated;
+          select set_config('request.jwt.claim.sub','10000000-0000-4000-8000-000000000241',true);
+          select set_config('request.jwt.claims','{"sub":"10000000-0000-4000-8000-000000000241","session_id":"qa-com241-session","role":"authenticated"}',true);
+          select 1 / (case when count(*)=1 and bool_and(org_id='20000000-0000-4000-8000-000000000241') then 1 else 0 end)
+            from public.ns_sites where code in ('QA241','QA242');
+          commit;
+          SQL
+          pgbench -n -c 16 -j 2 -t 50 -f "$RUNNER_TEMP/read.sql" -l --log-prefix=nsload | tee "$RUNNER_TEMP/result"
+          grep -Eq 'transactions actually processed: 800/800' "$RUNNER_TEMP/result"
+          awk '{print $3}' nsload.* | sort -n | awk 'NR==760 {print "p95 ms", $1/1000} NR==792 {print "p99 ms", $1/1000} END{if(NR!=800)exit 1}'
+
+  android-finance:
+    name: Caisse, reçu PDF et exports Android sans accès hébergé
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -c /dev/kvm
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '8.13'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+      - run: sdkmanager "platforms;android-36" "platforms;android-35" "build-tools;35.0.0"
+      - name: Execute real unit exports and build debug tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash qa/naxa-services/build.sh -PNS_AUTH_FUNCTION_URL= -PNS_REFERRALS_FUNCTION_URL= -PNS_ACCOUNTING_FUNCTION_URL= :naxa-services:testDebugUnitTest --tests '*CommissionSettingsPolicyTest' --tests '*NativeReportExportTest' --tests '*NsPeriodExportTest'
+          bash qa/naxa-services/build.sh -PNS_AUTH_FUNCTION_URL= -PNS_REFERRALS_FUNCTION_URL= -PNS_ACCOUNTING_FUNCTION_URL= :naxa-services:assembleDebug :naxa-services:assembleDebugAndroidTest
+      - name: Verify Room cash records, rejected replay, bilingual receipt and commission payload
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          cores: 2
+          ram-size: 2048M
+          heap-size: 512M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          disable-linux-hw-accel: false
+          disable-animations: false
+          script: bash qa/naxa-services/finance-local-qa.sh
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: finance-local
+          path: |
+            finance-local/
+            apps/android/naxa-services/build/test-results/testDebugUnitTest/
+          retention-days: 7
+          if-no-files-found: error

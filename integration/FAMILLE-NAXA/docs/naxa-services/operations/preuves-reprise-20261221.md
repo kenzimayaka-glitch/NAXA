@@ -1,0 +1,10 @@
+# NAXA Services — preuve Android et reprise ciblée
+
+Candidat précédent : `e6c2aaaf97915921326832399978f4e35c785303`, [campagne 50698221608](https://github.com/audreymendomo23-netizen/FAMILLE-NAXA/actions/runs/50698221608). Compilation réussie, quatre recettes automatisées réussies (connexion, première connexion, Charges et en-tête).
+
+- En-tête : géométrie native vérifiée sous les deux thèmes (100 % et 150 %) et 20 captures publiées. Lors du contrôle visuel, la première image claire à 100 % montre néanmoins l'ancienne fenêtre de connexion : elle n'est pas une preuve de l'état au repos. Protéger la capture après le remplacement du contenu, sans modifier l'UI.
+- Navigation : les mesures à 48 dp et ouvertures au toucher du tiroir et de ⋮ ont franchi leurs assertions. Le message « Failed to inject touch input » enveloppe l'absence du sélecteur `Profil + isPopup ancestor`, pas une preuve d'échec tactile ou d'ANR. Identifier l'action existante au sein du menu ancré à partir de la vraie sémantique de la fenêtre et garder les assertions de pile/retour.
+- Écrans protégés : 135 PNG ont été produits, échantillons EN relus sans alerte du lanceur. Une capture Promotions FR 100 % a correctement été refusée sur observation de fenêtre vide, sans événement ANR connu. Attendre de façon bornée une observation stable, refuser une fenêtre étrangère et ne rejouer aucune action métier.
+- Les résidus FR dans certains libellés anglais ont été repérés en relisant les captures, au-delà du premier lot limité aux titres. Distinguer les traductions statiques de l'application des données de recette et des erreurs distantes.
+
+Charges n'est pas renommé ni modifié. Pas de changement de production. Couverture publiée 15/39 : cette recette ne vaut ni validation exhaustive du mouvement ou de TalkBack, ni preuve de droits hébergés.

@@ -1,0 +1,243 @@
+package cm.naxa.zipple
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.CancellationException
+import org.json.JSONObject
+import org.json.JSONArray
+import java.util.UUID
+
+internal fun JSONObject.rows(key:String):List<JSONObject> {
+    val rows=optJSONArray(key)?:return emptyList()
+    return (0 until rows.length()).mapNotNull{rows.optJSONObject(it)}
+}
+
+@Composable
+fun ZippleBusinessWorkspace(api:ZippleBusiness,session:Session,site:String,en:Boolean,onLanguage:(Boolean)->Unit={}){
+    val tr:(String,String)->String={fr,eng->if(en)eng else fr}
+    val scope=rememberCoroutineScope()
+    var snapshot by remember { mutableStateOf<JSONObject?>(null) }
+    var erp by remember { mutableStateOf<JSONObject?>(null) }
+    var tab by remember { mutableStateOf("orders") }
+    val focusManager=LocalFocusManager.current
+    fun navigate(next:String){if(tab!=next){focusManager.clearFocus();tab=next}}
+    var busy by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf("") }
+    var cart by remember(session.member,site) { mutableStateOf<Map<String,Int>>(emptyMap()) }
+    var menuSearch by remember(session.member,site){mutableStateOf("")};var orderSearch by remember(session.member,site){mutableStateOf("")};var cashSearch by remember(session.member,site){mutableStateOf("")};var stockSearch by remember(session.member,site){mutableStateOf("")};var lowOnly by remember(session.member,site){mutableStateOf(false)}
+    var orderKey by remember { mutableStateOf(UUID.randomUUID().toString()) }
+    var quoteKey by remember { mutableStateOf(UUID.randomUUID().toString()) }
+    var plan by remember { mutableStateOf("ACCESS") }
+    var cadence by remember { mutableStateOf("monthly") }
+    var provider by remember { mutableStateOf("mtn_momo") }
+    var quoted by remember { mutableStateOf<JSONObject?>(null) }
+    var opening by remember { mutableStateOf("") };var counted by remember { mutableStateOf("") };var cashMethod by remember { mutableStateOf("cash") };var cashRef by remember { mutableStateOf("") };var closeResult by remember { mutableStateOf<JSONObject?>(null) }
+    val settlementKeys=remember { mutableMapOf<String,Pair<String,String>>() }
+    var channel by remember { mutableStateOf("counter") };var tableSession by remember { mutableStateOf("") }
+    var tableLabel by remember(session.member,site){mutableStateOf("")}
+    var pickup by remember(session.member,site){mutableStateOf(false)}
+    var tableQr by remember(session.member,site){mutableStateOf<Pair<String,String>?>(null)}
+    val canManage=session.role in setOf("promoteur","manager")
+    suspend fun load(){snapshot=api.call(session,site,"snapshot") as? JSONObject}
+    suspend fun loadErp(){erp=api.call(session,site,"erp_snapshot") as? JSONObject}
+    fun run(block:suspend ()->Unit){if(busy||!session.permits(site))return;busy=true;message="";scope.launch{
+        try{block()}catch(c:CancellationException){throw c}catch(_:Exception){message=tr("Opération non confirmée","Operation unconfirmed")}finally{busy=false}
+    }}
+    LaunchedEffect(session.token,site,tab){
+        do{if(!busy)try{load()}catch(c:CancellationException){throw c}catch(_:Exception){snapshot=null};if(tab=="orders")delay(5000)}while(tab=="orders")
+    }
+    val operationalRoles=snapshot?.optJSONArray("operation_roles")
+    val canServe=canManage||(operationalRoles!=null&&(0 until operationalRoles.length()).any{operationalRoles.optString(it) in setOf("server","floor")})
+    val canFloor=canManage||(operationalRoles!=null&&(0 until operationalRoles.length()).any{operationalRoles.optString(it)=="floor"})
+    val canTable=canManage||(operationalRoles!=null&&(0 until operationalRoles.length()).any{operationalRoles.optString(it) in setOf("floor","server")})
+    val canWrite=canManage&&!busy&&session.permits(site)
+    val canCash=canManage||(operationalRoles!=null&&(0 until operationalRoles.length()).any{operationalRoles.optString(it)=="cashier"})
+    Text(tr("Gestion ZIPPLE","ZIPPLE management"),style=MaterialTheme.typography.titleLarge)
+    Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+        OutlinedButton(onClick={navigate("orders")}){Text(tr("Commandes","Orders"))}
+        OutlinedButton(onClick={navigate("stock");run{loadErp()}}){Text(tr("Stock","Stock"))}
+    }
+    Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+        OutlinedButton(onClick={navigate("billing")}){Text(tr("Abonnement","Subscription"))}
+        OutlinedButton(enabled=!busy,onClick={run{if(tab=="stock")loadErp() else load()}}){Text(tr("Actualiser","Refresh"))}
+    }
+    Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+        OutlinedButton(onClick={navigate("tables");run{load()}}){Text(tr("Tables","Tables"))}
+        OutlinedButton(onClick={navigate("cash");run{load()}}){Text(tr("Caisse","Cash"))}
+    }
+    Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+        OutlinedButton(onClick={navigate("erp_write")}){Text(tr("Opérations stock","Stock operations"))}
+        OutlinedButton(onClick={navigate("crm")}){Text(tr("Clients","Customers"))}
+    }
+    if(canFloor)OutlinedButton(onClick={navigate("floor")}){Text(tr("Salles et réservations","Rooms and reservations"))}
+    if(canTable||canCash)OutlinedButton(onClick={navigate("table_bill")}){Text(tr("Additions de table","Table bills"))}
+    OutlinedButton(onClick={navigate("stations")}){Text(tr("Postes de préparation","Preparation stations"))}
+    if(canCash)OutlinedButton(onClick={navigate("split")}){Text(tr("Addition fractionnée","Split bill"))}
+    if(canManage){OutlinedButton(onClick={navigate("bulk3")}){Text(tr("ERP 360° — gestion complète","ERP 360° — management"))};OutlinedButton(onClick={navigate("credit")}){Text(tr("Ardoises et recouvrement","Credit and collections"))}}
+    if(canServe)OutlinedButton(onClick={navigate("support")}){Text(tr("Assistance commandes","Order assistance"))}
+    if(canManage)OutlinedButton(onClick={navigate("pilotage")}){Text(tr("Performance service","Service performance"))}
+    if(canManage)OutlinedButton(onClick={navigate("documents")}){Text(tr("Justificatifs","Documents"))}
+    if(canManage)OutlinedButton(onClick={navigate("offline_review")}){Text(tr("Revue hors connexion","Offline review"))}
+    OutlinedButton(onClick={navigate("attendance")}){Text(tr("Pointage","Attendance"))}
+    for(page in portalPages.filter{!it.manager||canManage})OutlinedButton(onClick={navigate(page.id)}){Text(if(en)page.en else page.fr)}
+    OutlinedButton(onClick={navigate("missions")}){Text(if(en)"Delivery missions" else "Missions livraison")}
+    if(canManage)for(page in commercePages)OutlinedButton(onClick={navigate(page.id)}){Text(if(en)page.en else page.fr)}
+    when(tab){
+        "missions"->{key(session.member,site,tab){ZippleMissionWorkspace(api,session,site,en)}}
+        "loyalty","delivery","connections"->{if(canManage)key(session.member,site,tab){ZippleCommerceWorkspace(api,session,site,en,tab)}}
+        "hr","profile","tickets","notifications","team","planning","objectives","training","incidents","intelligence"->{key(session.member,site,tab){ZipplePortalWorkspace(api,session,site,en,tab,onLanguage){next->when(next){"station"->navigate("stations");"erp"->if(canManage)navigate("bulk3");"cash"->if(canCash)navigate("cash");"crm","billing"->if(canManage)navigate(next);else->if(portalPages.any{it.id==next&&(!it.manager||canManage)})navigate(next)}}}}
+        "split"->{key(session.member,site){ZippleNativeSplitBill(api,session,site,en)}}
+        "stations"->{key(session.member,site){ZippleNativeStations(api,session,site,en)}}
+        "floor"->{if(canFloor)key(session.member,site){ZippleNativeFloor(api,session,site,en,snapshot?.optJSONObject("mode")?.optString("space")=="restaurant",canFloor,canManage)}}
+        "table_bill"->{if(canTable||canCash)key(session.member,site){ZippleNativeTableBill(api,session,site,en,canFloor||canCash,canCash)}}
+        "offline_review"->{key(session.member,site){ZippleNativeOfflineReview(api,session,site,en)}}
+        "attendance"->{key(session.member,site){ZippleAttendance(api,session,site,en)}}
+        "support"->{key(session.member,site){ZippleNativeOrderSupport(api,session,site,en)}}
+        "pilotage"->{key(session.member,site){ZippleNativeServicePerformance(api,session,site,en)}}
+        "documents"->{key(session.member,site){ZippleNativeDocuments(api,session,site,en)}}
+        "bulk3","credit"->{if(canManage)key(session.member,site,tab){ZippleNativeBulk3(api,session,site,en,if(tab=="credit")"credit" else "purchases")}}
+        "erp_write","crm"->{key(session.member,site,tab){ZippleNativeErp(api,session,site,en,tab)}}
+        "tables"->{
+            Text(tr("Tables et sessions","Tables and sessions"))
+            snapshot?.rows("tables")?.forEach{x->
+                val active=x.optString("session_id").takeIf{it.isNotBlank()&&it!="null"}
+                Text(x.optString("label")+" · "+if(active!=null)tr("Ouverte","Open")else tr("Libre","Free"))
+                OutlinedButton(enabled=canTable&&!busy&&session.permits(site),onClick={run{
+                    if(active==null)api.call(session,site,"table_open",JSONObject().put("table_id",x.optString("id")))
+                    else api.call(session,site,"table_close",JSONObject().put("table_session_id",active))
+                    load()
+                }}){Text(if(active==null)tr("Ouvrir","Open")else tr("Fermer","Close"))}
+                if(canManage&&active==null)OutlinedButton(enabled=canWrite,onClick={run{
+                    val result=api.call(session,site,"table_rotate_qr",JSONObject().put("table_id",x.getString("id"))) as JSONObject
+                    tableQr=result.getString("id") to requireNotNull(zippleTableLink(result.getString("qr")))
+                    load()
+                }}){Text(tr("Renouveler le QR : ","Rotate QR: ")+x.optString("label"))}
+            }
+            if(canManage){
+                val snack=snapshot?.optJSONObject("mode")?.optString("space")=="snack_bar"
+                if(snack)Row{Checkbox(checked=pickup,onCheckedChange={pickup=it},enabled=canWrite);Text(tr("Comptoir / retrait","Counter / pickup"))}
+                OutlinedTextField(tableLabel,{tableLabel=it.take(80)},label={Text(tr("Nom de la table ou du point","Table or pickup label"))},enabled=canWrite)
+                Button(enabled=canWrite&&snapshot?.optJSONObject("mode")!=null&&tableLabel.trim().isNotEmpty(),onClick={run{
+                    val result=api.call(session,site,if(snack&&pickup)"pickup_create" else "table_create",JSONObject().put("label",tableLabel.trim())) as JSONObject
+                    tableQr=result.getString("id") to requireNotNull(zippleTableLink(result.getString("qr")))
+                    tableLabel="";load()
+                }}){Text(tr("Créer un point de commande","Create order point"))}
+                tableQr?.let{(id,link)->
+                    if(snapshot?.rows("tables")?.any{it.optString("id")==id}==true){
+                        Text(tr("Lien invité à conserver — code affiché une seule fois","Guest link — displayed once"))
+                        Text(link)
+                        ZippleOpaqueQr(link,tr("QR de commande","Order QR"),table=true)
+                        key(link){ZippleQrActions(link,false,en,canWrite,table=true)}
+                    }
+                }
+            }
+        }
+        "cash"->{
+            Text(tr("Caisse et clôture","Cash session and closing"))
+            val cash=snapshot?.optJSONObject("cash_session")?.optString("id").orEmpty()
+            if(cash.isBlank()){
+                OutlinedTextField(opening,{opening=it.filter(Char::isDigit).take(10)},label={Text(tr("Fond initial FCFA","Opening cash XAF"))},keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number))
+                Button(enabled=canWrite&&opening.toLongOrNull()?.let{it in 0..2147483647L}==true,onClick={run{api.call(session,site,"cash_open",JSONObject().put("opening_xaf",opening.toLong()));load()}}){Text(tr("Ouvrir la caisse","Open cash session"))}
+            }else{
+                Text(tr("Caisse ouverte","Cash session open"))
+                Text(tr("Règlement déjà reçu, aucun débit API.","Payment already received, no API charge."))
+                listOf("cash","mtn_momo","orange_money","bank","card").forEach{method->OutlinedButton(enabled=canWrite,onClick={cashMethod=method;cashRef=""}){Text((if(cashMethod==method)"✓ " else "")+method)}}
+                if(cashMethod!="cash")OutlinedTextField(cashRef,{cashRef=it.take(160)},label={Text(tr("Référence","Reference"))})
+                val payable=snapshot?.rows("orders").orEmpty().filter{it.optString("status")=="served"&&!it.optBoolean("settled",it.optBoolean("paid"))}
+                Text(tr("Commandes à encaisser","Orders awaiting payment")+" : "+payable.size+" · "+payable.sumOf{it.optLong("total_xaf")}+" FCFA")
+                OutlinedTextField(cashSearch,{cashSearch=it.take(100)},label={Text(tr("Rechercher une commande à encaisser","Search order to collect"))},modifier=Modifier.fillMaxWidth())
+                val visible=payable.filter{it.optString("number").contains(cashSearch.trim(),ignoreCase=true)||it.optString("id").contains(cashSearch.trim(),ignoreCase=true)}
+                if(visible.isEmpty())Text(tr("Aucune commande correspondante.","No matching order."))
+                visible.forEach{o->
+                    val oid=o.optString("id")
+                    Text("#"+o.optString("number")+" · "+o.optLong("total_xaf")+" FCFA")
+                    Button(enabled=canWrite&&(cashMethod=="cash"||cashRef.trim().length>=4),onClick={run{
+                        val body=JSONObject().put("cash_id",cash).put("order_id",oid).put("method",cashMethod).put("amount_xaf",o.optLong("total_xaf")).put("reference",if(cashMethod=="cash")JSONObject.NULL else cashRef.trim())
+                        val encoded=body.toString();val saved=settlementKeys[oid];val request=if(saved?.first==encoded)saved.second else UUID.randomUUID().toString().also{settlementKeys[oid]=encoded to it}
+                        api.call(session,site,"cash_record",body.put("request_id",request));settlementKeys.remove(oid);cashRef="";load()
+                    }}){Text(tr("Confirmer le règlement reçu","Confirm payment received"))}
+                }
+                OutlinedTextField(counted,{counted=it.filter(Char::isDigit).take(10)},label={Text(tr("Espèces comptées","Counted cash"))},keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number))
+                Button(enabled=canWrite&&counted.toLongOrNull()?.let{it in 0..2147483647L}==true,onClick={run{closeResult=api.call(session,site,"cash_close",JSONObject().put("cash_id",cash).put("counted_xaf",counted.toLong())) as? JSONObject;load()}}){Text(tr("Clôturer","Close cash session"))}
+            }
+            closeResult?.let{Text(tr("Écart de caisse","Cash variance")+" : "+it.optLong("variance_xaf")+" FCFA")}
+        }
+        "billing"->{
+            Text(tr("Offre et période","Plan and period"))
+            Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){listOf("ACCESS","PREMIUM").forEach{p->OutlinedButton(onClick={plan=p;quoteKey=UUID.randomUUID().toString();quoted=null}){Text((if(plan==p)"✓ " else "")+p)}}}
+            Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){listOf("monthly","annual").forEach{c->OutlinedButton(onClick={cadence=c;quoteKey=UUID.randomUUID().toString();quoted=null}){Text((if(cadence==c)"✓ " else "")+if(c=="monthly")tr("Mensuel","Monthly")else tr("Annuel","Annual"))}}}
+            Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){listOf("mtn_momo","orange_money").forEach{p->OutlinedButton(onClick={provider=p;quoteKey=UUID.randomUUID().toString();quoted=null}){Text((if(provider==p)"✓ " else "")+if(p=="mtn_momo")"MTN" else "Orange")}}}
+            Button(enabled=!busy&&session.role=="promoteur",onClick={run{quoted=api.call(session,site,"quote",JSONObject().put("plan",plan).put("cadence",cadence).put("provider",provider).put("request_id",quoteKey)) as? JSONObject}}){Text(tr("Devis serveur","Server quote"))}
+            quoted?.let{Text(it.optLong("amount_xaf").toString()+" FCFA");Text(tr("Intention en attente : aucun débit effectué.","Pending intent: no charge made."))}
+        }
+        "stock"->{
+            Text(tr("Matières disponibles","Available ingredients"))
+            val ingredients=erp?.rows("ingredients").orEmpty()
+            OutlinedTextField(stockSearch,{stockSearch=it.take(160)},label={Text(tr("Rechercher une matière","Search ingredient"))},modifier=Modifier.fillMaxWidth())
+            Row{Checkbox(checked=lowOnly,onCheckedChange={lowOnly=it});Text(tr("Uniquement les seuils atteints","Only reorder thresholds reached"))}
+            val visible=ingredients.filter{i->(!lowOnly||i.optLong("available_milli")<=i.optLong("reorder_milli"))&&listOf("name","sku").any{i.optString(it).contains(stockSearch.trim(),ignoreCase=true)}}
+            Text(visible.size.toString()+" / "+ingredients.size+" "+tr("matières reçues","received ingredients"));if(erp!=null&&visible.isEmpty())Text(tr("Aucune matière correspondante.","No matching ingredient."))
+            visible.forEach{i->
+                val qty=i.optLong("available_milli");Text(i.optString("name")+" · "+java.math.BigDecimal.valueOf(qty,3).stripTrailingZeros().toPlainString()+" "+i.optString("unit"))
+                if(qty<=i.optLong("reorder_milli"))Text(tr("Seuil atteint","Reorder threshold reached"))
+            }
+            erp?.let{Text(tr("Ventes enregistrées","Recorded sales")+" : "+it.optLong("recorded_sales_xaf")+" FCFA");Text(tr("Encaissements enregistrés","Recorded collections")+" : "+it.optLong("recorded_receipts_xaf",it.optLong("recorded_sales_xaf"))+" FCFA");Text(tr("Charges enregistrées","Recorded expenses")+" : "+it.optLong("recorded_expenses_xaf")+" FCFA");if(it.isNull("recorded_cost_xaf"))Text(tr("Marge non déterminée sans coût des ventes.","Margin unavailable without cost of sales."))else{Text(tr("Coût des ventes enregistrées","Cost of recorded sales")+" : "+it.optLong("recorded_cost_xaf")+" FCFA");Text(tr("Marge brute enregistrée","Recorded gross margin")+" : "+(it.optLong("recorded_sales_xaf")-it.optLong("recorded_cost_xaf"))+" FCFA")}}
+        }
+        else->{
+            val current=snapshot
+            if(current==null){Text(tr("Droits métier non confirmés. Consultez Abonnement.","Business rights unconfirmed. See Subscription."))}
+            else if(current.isNull("mode")){Text(tr("Configurer l'établissement sur le Web.","Configure the site on Web."))}
+            else{
+                Text(tr("Nouvelle commande","New order"),style=MaterialTheme.typography.titleMedium)
+                listOf("counter","takeaway","table").forEach{c->OutlinedButton(enabled=canWrite,onClick={channel=c;tableSession="";orderKey=UUID.randomUUID().toString()}){Text((if(channel==c)"✓ " else "")+when(c){"counter"->tr("Comptoir","Counter");"takeaway"->tr("À emporter","Takeaway");else->tr("À table","Table")})}}
+                if(channel=="table")current.rows("tables").filter{!it.isNull("session_id")&&it.optString("kind")!="pickup"}.forEach{x->val ts=x.optString("session_id");OutlinedButton(enabled=canWrite,onClick={tableSession=ts;orderKey=UUID.randomUUID().toString()}){Text((if(tableSession==ts)"✓ " else "")+x.optString("label"))}}
+                val items=current.rows("items").filter{it.optBoolean("active")&&it.optInt("available_qty")>0}
+                OutlinedTextField(menuSearch,{menuSearch=it.take(160)},label={Text(tr("Rechercher un produit","Search product"))},modifier=Modifier.fillMaxWidth())
+                val visibleItems=items.filter{i->listOf("name","category","post").any{i.optString(it).contains(menuSearch.trim(),ignoreCase=true)}}
+                if(visibleItems.isEmpty())Text(tr("Aucun produit correspondant.","No matching product."))
+                visibleItems.forEach{i->
+                    val id=i.optString("id");val count=cart[id]?:0;Text(i.optString("name")+" · "+i.optLong("price_xaf")+" FCFA")
+                    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                        OutlinedButton(enabled=canWrite&&count>0,onClick={cart=cart+(id to (count-1));orderKey=UUID.randomUUID().toString()}){Text("−")}
+                        Text(count.toString(),modifier=Modifier.padding(top=14.dp))
+                        OutlinedButton(enabled=canWrite&&count<minOf(1000,i.optInt("available_qty")),onClick={cart=cart+(id to (count+1));orderKey=UUID.randomUUID().toString()}){Text("+")}
+                    }
+                }
+                val selected=items.filter{(cart[it.optString("id")]?:0)>0}
+                if(selected.isNotEmpty()){Text(tr("Récapitulatif du panier","Cart summary"));selected.forEach{i->val id=i.optString("id");Text(i.optString("name")+" × "+(cart[id]?:0)+" · "+(i.optLong("price_xaf")*(cart[id]?:0))+" FCFA")};OutlinedButton(enabled=canWrite,onClick={cart=emptyMap();orderKey=UUID.randomUUID().toString()}){Text(tr("Vider le panier","Clear cart"))}}
+                Text(tr("Total indicatif","Estimated total")+" : "+selected.sumOf{it.optLong("price_xaf")*(cart[it.optString("id")]?:0)}+" FCFA")
+                Button(enabled=canWrite&&selected.isNotEmpty()&&(channel!="table"||tableSession.isNotBlank()),onClick={run{
+                    val lines=JSONArray();selected.forEach{val id=it.optString("id");lines.put(JSONObject().put("item_id",id).put("qty",cart[id]))}
+                    val result=api.call(session,site,"order_create",JSONObject().put("channel",channel).put("table_session_id",if(channel=="table")tableSession else JSONObject.NULL).put("request_id",orderKey).put("lines",lines)) as? JSONObject?:error("Missing receipt")
+                    message=tr("Commande confirmée","Order confirmed")+" : "+result.getLong("total_xaf")+" FCFA"
+                    cart=emptyMap();orderKey=UUID.randomUUID().toString();load()
+                }}){Text(tr("Envoyer en préparation","Send to preparation"))}
+                Text(tr("Tickets et préparation","Tickets and preparation"),style=MaterialTheme.typography.titleMedium)
+                OutlinedTextField(orderSearch,{orderSearch=it.take(100)},label={Text(tr("Rechercher un ticket","Search ticket"))},modifier=Modifier.fillMaxWidth())
+                val matchingOrders=current.rows("orders").filter{o->listOf("number","id","status").any{o.optString(it).contains(orderSearch.trim(),ignoreCase=true)}}
+                if(matchingOrders.isEmpty())Text(tr("Aucun ticket correspondant.","No matching ticket."))
+                matchingOrders.forEach{o->
+                    Text("#"+o.optString("number")+" · "+o.optString("status")+" · "+o.optLong("total_xaf")+" FCFA")
+                    ZippleServerClock(o,current.optString("server_now"),en)
+                    if(o.optString("channel")=="table")Text(tr("Table : ","Table: ")+(current.rows("tables").find{it.optString("session_id")==o.optString("table_session_id")}?.optString("label")?:"—"))
+                    o.rows("lines").forEach{l->
+                        val state=l.optString("state");val next=mapOf("received" to "preparing","preparing" to "ready","ready" to "served")[state]
+                        Text(l.optString("name")+" × "+l.optInt("qty")+" · "+l.optString("substation_label").takeUnless{it.isBlank()||it=="null"}.orEmpty().ifBlank{l.optString("post")}+" · "+state)
+                        if(next!=null&&o.optString("status")!="cancelled"&&(canManage||(canServe&&next=="served")))OutlinedButton(enabled=!busy&&session.permits(site),onClick={run{
+                            api.call(session,site,"line_advance",JSONObject().put("order_id",o.optString("id")).put("item_id",l.optString("item_id")).put("next",next));load()
+                        }}){Text(if(current.optJSONObject("mode")?.optString("space")=="snack_bar"&&o.optString("channel")=="table"&&next=="served")tr("Remettre au client","Hand to customer")else tr("Étape suivante","Next step"))}
+                    }
+                    HorizontalDivider()
+                }
+            }
+        }
+    }
+    if(message.isNotBlank())Text(message)
+}

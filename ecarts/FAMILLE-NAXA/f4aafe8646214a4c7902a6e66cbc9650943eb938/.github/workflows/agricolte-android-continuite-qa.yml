@@ -1,0 +1,89 @@
+name: AGRICOLTE native navigation QA
+on:
+  push:
+    branches: ['qa/agricolte-android-continuite-20261221']
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: temurin
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          cache-read-only: true
+      - name: Android compile SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$manager" ]; then
+            manager="$(find "$sdk/cmdline-tools" -type f -name sdkmanager -print -quit)"
+          fi
+          test -x "$manager"
+          "$manager" --sdk_root="$sdk" 'platforms;android-36' 'build-tools;36.0.0'
+      - name: Check bounded local backup reads
+        run: gradle --no-daemon --max-workers=2 -p apps/android/kultiva testDebugUnitTest --tests 'cm.naxa.kultiva.NativeBackupReadProgressTest' --tests 'cm.naxa.kultiva.NativeOrganizationTest'
+      - name: Confirm local backup test count
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          reports = list(Path('apps/android/kultiva/build/test-results/testDebugUnitTest').glob('TEST-*NativeBackupReadProgressTest.xml'))
+          assert len(reports) == 1
+          r = ET.parse(reports[0]).getroot()
+          assert len(r.findall('testcase')) == 2
+          assert not (r.findall('.//failure') or r.findall('.//error') or r.findall('.//skipped'))
+          scope = list(Path('apps/android/kultiva/build/test-results/testDebugUnitTest').glob('TEST-*NativeOrganizationTest.xml'))
+          assert len(scope) == 1
+          o = ET.parse(scope[0]).getroot()
+          assert len(o.findall('testcase')) == 3
+          assert not (o.findall('.//failure') or o.findall('.//error') or o.findall('.//skipped'))
+          print('Exact local backup test count: 2; local organization: 3')
+          PY
+      - name: Enable emulator KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: |
+            adb shell cmd uimode night yes
+            adb shell dumpsys uimode | grep 'mNightMode=2'
+            gradle --no-daemon --max-workers=2 -p apps/android/kultiva connectedDebugAndroidTest '-Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.kultiva.LargeTextNavigationTest#navigationAt200PercentThroughAccessibilityTree,cm.naxa.kultiva.LargeTextNavigationTest#englishNavigationUsesEnglishAccessibilityLabelsAt200Percent,cm.naxa.kultiva.LargeTextNavigationTest#profileStackResumesAfterTabSwitchAndPopsOnSystemBack,cm.naxa.kultiva.RoomFarmRepositoryTest'
+            mkdir -p qa-bulk2-agr-screens
+            for snapshot in profile market home-restored; do adb exec-out run-as cm.naxa.kultiva cat "files/agricolte-bulk2-$snapshot.png" > "qa-bulk2-agr-screens/$snapshot.png"; test -s "qa-bulk2-agr-screens/$snapshot.png"; done
+      - name: Confirm expected test count
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          roots = [ET.parse(p).getroot() for p in Path('apps/android/kultiva/build/outputs/androidTest-results').rglob('TEST-*.xml')]
+          assert roots, 'No instrumented test reports'
+          assert sum(len(r.findall('testcase')) for r in roots) == 6
+          assert not any(r.findall('.//failure') or r.findall('.//error') or r.findall('.//skipped') for r in roots)
+          print('Exact targeted Android test count: 6')
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: agricolte-android-qa-test-reports
+          path: |
+            apps/android/kultiva/build/outputs/androidTest-results
+            qa-bulk2-agr-screens
+          retention-days: 3
+          if-no-files-found: warn

@@ -1,0 +1,61 @@
+name: Loyable Firebase Spark
+on:
+  push:
+    branches: [work/loyable-c01-c12-20261224]
+    paths: ['.github/workflows/loyable-spark.yml','docs/loyable/qualification/spark-run.txt']
+permissions:
+  contents: read
+  id-token: write
+concurrency: loyable-spark
+jobs:
+  physical:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      PROJECT: loyable-5a66e
+      PROVIDER: ${{ vars.LOYABLE_WIF_PROVIDER }}
+      ACCOUNT: ${{ vars.LOYABLE_TEST_ACCOUNT }}
+      DEVICE: ${{ vars.LOYABLE_PHYSICAL_MODEL }}
+      API: ${{ vars.LOYABLE_PHYSICAL_API }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Require dedicated federation and device selection
+        shell: bash
+        run: |
+          set -eu
+          [[ "$PROVIDER" == projects/389109647265/locations/global/workloadIdentityPools/*/providers/* ]]
+          [[ "$ACCOUNT" == loyable-testlab@loyable-5a66e.iam.gserviceaccount.com ]]
+          [[ "$DEVICE" =~ ^[a-zA-Z0-9_-]+$ && "$API" =~ ^[0-9]+$ ]]
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Build two APKs with Firebase identity and no business endpoint
+        env:
+          LOYABLE_FIREBASE_PROJECT: loyable-5a66e
+          LOYABLE_FIREBASE_SENDER: '389109647265'
+          LOYABLE_FIREBASE_APP_ID: '1:389109647265:android:fb43e02c37dcf0f3042de0'
+          LOYABLE_FIREBASE_API_KEY: ${{ vars.LOYABLE_FIREBASE_API_KEY || secrets.LOYABLE_FIREBASE_API_KEY }}
+        run: |
+          set -eu
+          test -n "$LOYABLE_FIREBASE_API_KEY"
+          gradle -p apps/android/loyable-navigation3 :loyable:assembleDebug :loyable:assembleDebugAndroidTest
+      - uses: google-github-actions/auth@v3
+        with:
+          project_id: loyable-5a66e
+          workload_identity_provider: ${{ env.PROVIDER }}
+          service_account: ${{ env.ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v3
+      - name: Verify physical model and reject billing before one test
+        shell: bash
+        run: |
+          set -euo pipefail
+          gcloud firebase test android models describe "$DEVICE" --project="$PROJECT" --format=json | jq -e --arg api "$API" '.form == "PHYSICAL" and (.supportedVersionIds | index($api) != null)' >/dev/null
+          gcloud billing projects describe "$PROJECT" --format=json | jq -e --arg p "$PROJECT" '.projectId == $p and .billingEnabled == false and (.billingAccountName // "") == ""' >/dev/null
+          cd apps/android/loyable/build/outputs/apk
+          gcloud firebase test android run --project="$PROJECT" --type=instrumentation --app=debug/loyable-debug.apk --test=androidTest/debug/loyable-debug-androidTest.apk --test-targets="class cm.naxa.loyable.LocalAccessPinManagerInstrumentedTest" --device="model=$DEVICE,version=$API,locale=fr,orientation=portrait" --timeout=5m --num-flaky-test-attempts=0

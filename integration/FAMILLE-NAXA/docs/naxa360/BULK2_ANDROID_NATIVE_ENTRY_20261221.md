@@ -1,0 +1,5 @@
+# Bulk 2 : entrée Android native
+
+Base QA e9ebb1ba0a764292429f6ba9675b3522e1293b88. Périmètre unique actuellement raccordé au lanceur : écran natif sans transport configuré. Nouvelle recette de sortie avec le bouton Retour Android puis réouverture par le lanceur système ; captures du rendu réel avant et après, hiérarchies UI du paquet vérifiées. Les trois scénarios instrumentés de droits antérieurs restent obligatoires. Le verdict du rejeu reste attendu. Ce scénario ne constitue ni une démonstration du retour prédictif gestuel, ni une qualification de tiroir, d’onglets ou de destinations métier. Aucun fournisseur réel ni nouvelle route ; le raccordement relève du Bulk 9.
+
+Vérifié sur `0aaaad02` : [campagne 50791932072](https://github.com/audreymendomo23-netizen/FAMILLE-NAXA/actions/runs/50791932072) réussie, marqueur de sortie et réouverture de l’entrée confirmé et 3/3 tests Compose antérieurs. [Captures et hiérarchies UI](https://github.com/audreymendomo23-netizen/FAMILLE-NAXA/actions/runs/50791932072/artifacts/17433893391). Ce commit documentaire ne relance pas la campagne.

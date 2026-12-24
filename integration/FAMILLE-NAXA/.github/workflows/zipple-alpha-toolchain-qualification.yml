@@ -1,0 +1,139 @@
+name: ZIPPLE ALPHA — isolated SDK 36 and Navigation 3 qualification
+on:
+  push:
+    branches: [work/zipple-refonte-experiences-metier-20261208]
+    paths:
+      - 'docs/apps/zipple/BULK6_FINAL_GATE.md'
+      - '.github/workflows/zipple-alpha-toolchain-qualification.yml'
+      - 'apps/android/zipple/**'
+      - 'docs/apps/zipple/n2-n5/ZippleRouteHostNav3.kt'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  candidate:
+    if: github.ref == 'refs/heads/work/zipple-refonte-experiences-metier-20261208'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+      - run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          cache-disabled: true
+      - name: Create isolated candidate project (no changes to repository build files)
+        run: |
+          python3 - <<'PY'
+          import pathlib, shutil
+          root=pathlib.Path.cwd()
+          p=pathlib.Path('/tmp/zipple-alpha-project')
+          p.mkdir()
+          for d in ('apps/android/zipple','packages/core-android'):
+              shutil.copytree(root/d,p/d)
+          shutil.copy2(root/'gradle.properties',p/'gradle.properties')
+          (p/'settings.gradle.kts').write_text('''pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }
+          rootProject.name = "ZippleAlphaQualification"
+          include(":zipple", ":core-android")
+          project(":zipple").projectDir = file("apps/android/zipple")
+          project(":core-android").projectDir = file("packages/core-android")
+          ''')
+          source=(root/'build.gradle.kts').read_text()
+          assert '8.6.1' in source and '2.0.20' in source
+          (p/'build.gradle.kts').write_text(source.replace('8.6.1','8.12.3').replace('2.0.20','2.2.21'))
+          module=p/'apps/android/zipple/build.gradle.kts'
+          s=module.read_text()
+          assert 'compileSdk=35' in s and 'targetSdk=35' in s and 'minSdk=26' in s
+          s=s.replace('compileSdk=35','compileSdk=36').replace('2025.02.00','2025.11.00').replace('activity-compose:1.9.3','activity-compose:1.11.0')
+          # Room 2.x candidate compiler/runtime aligned with the newer Kotlin metadata. No DB schema changes.
+          assert s.count('2.6.1')==3
+          s=s.replace('2.6.1','2.8.4')
+          s+='\ndependencies { implementation("androidx.navigation3:navigation3-runtime:1.0.1"); implementation("androidx.navigation3:navigation3-ui:1.0.1") }\n'
+          module.write_text(s)
+          # Replace only the host adapter, never the business screen or shared build.
+          target=p/'apps/android/zipple/src/main/java/cm/naxa/zipple/ZippleRouteHost.kt'
+          shutil.copy2(root/'docs/apps/zipple/n2-n5/ZippleRouteHostNav3.kt',target)
+          assert 'ZIPPLE_NAV3_HOST = true' in target.read_text()
+          PY
+      - name: Resolve actual AAR metadata, compile, execute unit tests and assemble candidate
+        run: |
+          gradle -p /tmp/zipple-alpha-project --no-daemon --stacktrace :zipple:checkDebugAarMetadata :zipple:compileDebugKotlin :zipple:testDebugUnitTest :zipple:assembleDebug :zipple:assembleDebugAndroidTest -PZIPPLE_EXPERIENCE_CANDIDATE=true
+      - name: Verify APK signature, manifest and checksum
+        run: |
+          mkdir -p /tmp/zipple-alpha-evidence
+          apk=/tmp/zipple-alpha-project/apps/android/zipple/build/outputs/apk/debug/zipple-debug.apk
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk" > /tmp/zipple-alpha-evidence/signature.txt
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" > /tmp/zipple-alpha-evidence/manifest.txt
+          grep -F "sdkVersion:'26'" /tmp/zipple-alpha-evidence/manifest.txt
+          grep -F "targetSdkVersion:'35'" /tmp/zipple-alpha-evidence/manifest.txt
+          sha256sum "$apk" > /tmp/zipple-alpha-evidence/apk-sha256.txt
+          testapk=/tmp/zipple-alpha-project/apps/android/zipple/build/outputs/apk/androidTest/debug/zipple-debug-androidTest.apk
+          test -s "$testapk"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify "$testapk"
+          sha256sum "$testapk" > /tmp/zipple-alpha-evidence/test-apk-sha256.txt
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          printf 'source_sha=%s\nrun_id=%s\nrun_attempt=%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > /tmp/zipple-alpha-evidence/provenance.txt
+      - name: Record resolved dependencies
+        if: always()
+        run: |
+          test -d /tmp/zipple-alpha-project || exit 0
+          mkdir -p /tmp/zipple-alpha-evidence
+          gradle -p /tmp/zipple-alpha-project --no-daemon :zipple:dependencies --configuration debugRuntimeClasspath > /tmp/zipple-alpha-evidence/dependencies.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: zipple-alpha-toolchain-evidence
+          path: |
+            /tmp/zipple-alpha-evidence/
+            /tmp/zipple-alpha-project/apps/android/zipple/build/test-results/testDebugUnitTest/
+            /tmp/zipple-alpha-project/apps/android/zipple/build/outputs/apk/debug/
+            /tmp/zipple-alpha-project/apps/android/zipple/build/outputs/apk/androidTest/debug/
+          if-no-files-found: warn
+          retention-days: 14
+  emulator:
+    needs: candidate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [26,35]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: zipple-alpha-toolchain-evidence
+          path: /tmp/zipple-alpha-apks
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Enable KVM for emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: |
+            mkdir -p /tmp/zipple-emulator-proof
+            bash -euo pipefail -c 'app=$(find /tmp/zipple-alpha-apks -name zipple-debug.apk -print -quit); testapk=$(find /tmp/zipple-alpha-apks -name zipple-debug-androidTest.apk -print -quit); test -f "$app"; test -f "$testapk"; apphash=$(find /tmp/zipple-alpha-apks -name apk-sha256.txt -print -quit); testhash=$(find /tmp/zipple-alpha-apks -name test-apk-sha256.txt -print -quit); provenance=$(find /tmp/zipple-alpha-apks -name provenance.txt -print -quit); test -f "$apphash"; test -f "$testhash"; test -f "$provenance"; grep -Fx "source_sha=$GITHUB_SHA" "$provenance"; test "$(sha256sum "$app" | cut -d" " -f1)" = "$(cut -d" " -f1 "$apphash")"; test "$(sha256sum "$testapk" | cut -d" " -f1)" = "$(cut -d" " -f1 "$testhash")"; adb install "$app"; adb install "$testapk"'
+            bash -euo pipefail -c 'adb shell am instrument -w -r -e class cm.naxa.zipple.ZippleOfflineIntentInstrumentedTest,cm.naxa.zipple.ZippleOfflineDurabilityInstrumentedTest cm.naxa.zipple.test/androidx.test.runner.AndroidJUnitRunner | tee /tmp/zipple-emulator-proof/offline-instrumentation.txt; grep -F "OK (4 tests)" /tmp/zipple-emulator-proof/offline-instrumentation.txt'
+            bash -euo pipefail -c 'adb shell am instrument -w -r -e class cm.naxa.zipple.ZippleRouteHostInstrumentedTest cm.naxa.zipple.test/androidx.test.runner.AndroidJUnitRunner | tee /tmp/zipple-emulator-proof/navigation-instrumentation.txt; grep -F "OK (3 tests)" /tmp/zipple-emulator-proof/navigation-instrumentation.txt'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: zipple-alpha-emulator-api-${{ matrix.api }}
+          path: /tmp/zipple-emulator-proof/
+          if-no-files-found: warn

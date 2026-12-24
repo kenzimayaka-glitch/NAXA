@@ -1,0 +1,202 @@
+package cm.naxa.loyable
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.material3.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CancellationException
+private val copy=mapOf("fr" to mapOf("login_title" to "Bienvenue","login_subtitle" to "Connecte-toi à ton espace professionnel.","login_identifier" to "Identifiant LOYABLE","password" to "Mot de passe","remember_me" to "Rester connecté sur cet appareil","sign_in" to "Se connecter","sign_out" to "Se déconnecter","forgot_password" to "Mot de passe oublié ?","show" to "Afficher","hide" to "Masquer","recovery_title" to "Récupérer mon accès","recovery_explainer" to "Ton responsable t’aidera à retrouver ton accès après vérification de ton identité.","recovery_note" to "Note pour le responsable (facultatif)","send_recovery" to "Envoyer la demande","back_to_login" to "Retour à la connexion","change_password_title" to "Sécurise ton compte","change_password_explainer" to "Change le mot de passe temporaire avant de continuer.","current_password" to "Mot de passe temporaire / actuel","new_password" to "Nouveau mot de passe (10 caractères minimum)","confirm_password" to "Confirmer le nouveau mot de passe","save_password" to "Enregistrer le nouveau mot de passe"),
+"en" to mapOf("login_title" to "Welcome","login_subtitle" to "Sign in to your professional workspace.","login_identifier" to "LOYABLE ID","password" to "Password","remember_me" to "Stay signed in on this device","sign_in" to "Sign in","sign_out" to "Sign out","forgot_password" to "Forgot password?","show" to "Show","hide" to "Hide","recovery_title" to "Recover access","recovery_explainer" to "Your manager will help you regain access after verifying your identity.","recovery_note" to "Note for the manager (optional)","send_recovery" to "Submit request","back_to_login" to "Back to sign in","change_password_title" to "Secure your account","change_password_explainer" to "Change the temporary password before continuing.","current_password" to "Temporary / current password","new_password" to "New password (at least 10 characters)","confirm_password" to "Confirm new password","save_password" to "Save new password"),
+"ff-CM" to mapOf("login_title" to "A jaɓɓaama","login_subtitle" to "Naatu e nokkuure golle maa.","login_identifier" to "Innol LOYABLE","password" to "Finnde","remember_me" to "Heddo e naatugol e kaɓirgol ngol","sign_in" to "Naatu","sign_out" to "Yaltu","forgot_password" to "A yejjitii finnde maa?","show" to "Hollu","hide" to "Suuɗu","recovery_title" to "Heɓtu naatugol maa","recovery_explainer" to "Hooreejo maa maa wallu ma heɓtude naatugol maa.","recovery_note" to "Ɓatakuru to hooreejo (so a yiɗi)","send_recovery" to "Neldu ɗaɓɓitannde","back_to_login" to "Rutto to naatugol","change_password_title" to "Reenu konte maa","change_password_explainer" to "Waylu finnde arande hade naatugol.","current_password" to "Finnde jooni","new_password" to "Finnde hesere (binndi sappo walla ɓuri)","confirm_password" to "Tabbitin finnde hesere","save_password" to "Danndu finnde hesere"),"ar" to mapOf("login_title" to "مرحبًا","login_subtitle" to "سجّل الدخول إلى مساحتك المهنية.","login_identifier" to "معرّف LOYABLE","password" to "كلمة المرور","remember_me" to "البقاء متصلًا على هذا الجهاز","sign_in" to "تسجيل الدخول","sign_out" to "تسجيل الخروج","forgot_password" to "نسيت كلمة المرور؟","show" to "إظهار","hide" to "إخفاء","recovery_title" to "استعادة الوصول","recovery_explainer" to "سيساعدك المسؤول على استعادة الوصول بعد التحقق من هويتك.","recovery_note" to "ملاحظة للمسؤول (اختيارية)","send_recovery" to "إرسال الطلب","back_to_login" to "العودة إلى تسجيل الدخول","change_password_title" to "أمّن حسابك","change_password_explainer" to "غيّر كلمة المرور المؤقتة قبل المتابعة.","current_password" to "كلمة المرور المؤقتة أو الحالية","new_password" to "كلمة مرور جديدة (10 أحرف على الأقل)","confirm_password" to "تأكيد كلمة المرور الجديدة","save_password" to "حفظ كلمة المرور الجديدة"))
+private val pinCopy=mapOf("fr" to mapOf("local_pin_title" to "Protection de l’application","local_pin_setup_explainer" to "Crée un code personnel à 4 chiffres. Il sera demandé à chaque retour dans LOYABLE.","local_pin_unlock_explainer" to "Saisis ton code personnel pour retrouver ton espace sécurisé.","local_pin_entry" to "Code à 4 chiffres","local_pin_confirmation" to "Confirmer le code","local_pin_create" to "Enregistrer mon code","local_pin_unlock" to "Déverrouiller","local_pin_four_digits" to "Le code doit contenir exactement 4 chiffres.","local_pin_mismatch" to "Les deux codes ne correspondent pas.","local_pin_invalid_attempts" to "Code incorrect. Il reste %1\$d tentative(s) avant le blocage temporaire.","local_pin_blocked" to "Trop de tentatives. Réessaie dans %1\$d seconde(s).","local_pin_storage_error" to "Protection indisponible. Reconnectez-vous pour réinitialiser le code."),
+"en" to mapOf("local_pin_title" to "App protection","local_pin_setup_explainer" to "Create your personal 4-digit code. It will be requested whenever you return to LOYABLE.","local_pin_unlock_explainer" to "Enter your personal code to reopen your secure workspace.","local_pin_entry" to "4-digit code","local_pin_confirmation" to "Confirm code","local_pin_create" to "Save my code","local_pin_unlock" to "Unlock","local_pin_four_digits" to "The code must contain exactly 4 digits.","local_pin_mismatch" to "The two codes do not match.","local_pin_invalid_attempts" to "Incorrect code. %1\$d attempt(s) remain before a temporary lockout.","local_pin_blocked" to "Too many attempts. Try again in %1\$d second(s).","local_pin_storage_error" to "Protection unavailable. Sign in again to reset your code."),
+"ff-CM" to mapOf("local_pin_title" to "Kisal aplikasiyoŋ","local_pin_setup_explainer" to "Sos kode maa limoore nay. Ɗaɓɓetee nde a ruttata LOYABLE.","local_pin_unlock_explainer" to "Winndu kode maa ngam naatude e nokkuure maa.","local_pin_entry" to "Kode limoore nay","local_pin_confirmation" to "Tabbitin kode","local_pin_create" to "Danndu kode am","local_pin_unlock" to "Uddit","local_pin_four_digits" to "Kode ngol foti jogaade limoore nay tan.","local_pin_mismatch" to "Kode ɗiɗi ɗin nanndaani.","local_pin_invalid_attempts" to "Kode feewaani. A heddii e etaali %1\$d hade uddude seeɗa.","local_pin_blocked" to "Etaali ɓurii. Eto kadi caggal sekon %1\$d.","local_pin_storage_error" to "Kisal heɓotaako. Naatu kadi ngam waylude kode."),"ar" to mapOf("local_pin_title" to "حماية التطبيق","local_pin_setup_explainer" to "أنشئ رمزًا شخصيًا من أربعة أرقام.","local_pin_unlock_explainer" to "أدخل رمزك الشخصي لفتح مساحتك الآمنة.","local_pin_entry" to "رمز من 4 أرقام","local_pin_confirmation" to "تأكيد الرمز","local_pin_create" to "حفظ الرمز","local_pin_unlock" to "فتح","local_pin_four_digits" to "يجب أن يتكون الرمز من أربعة أرقام.","local_pin_mismatch" to "الرمزان غير متطابقين.","local_pin_invalid_attempts" to "رمز خاطئ. تبقى %1\$d محاولة.","local_pin_blocked" to "محاولات كثيرة. حاول مجددًا بعد %1\$d ثانية.","local_pin_storage_error" to "الحماية غير متاحة. سجّل الدخول لإعادة ضبط الرمز."))
+private val flowCopy=mapOf("fr" to mapOf("legal" to "Conditions d’utilisation et confidentialité — acceptation requise.","read" to "Lire les documents","terms" to "Conditions d’utilisation","privacy" to "Politique de confidentialité","accept" to "J’ai lu et j’accepte","continue" to "Continuer","discovery" to "Découvrir LOYABLE","tour" to "Prise en main","discoveryText" to "Gérez votre patrimoine et retrouvez les services correspondant à vos droits.","tourText" to "Retrouvez votre espace personnel. Vos données et vos accès restent protégés.","owner" to "Espace bailleur","manager" to "Espace responsable","associate" to "Espace associé","concierge" to "Espace concierge","tenant" to "Espace locataire","publisher" to "Publication immobilière","support" to "Assistance"),
+"en" to mapOf("legal" to "Terms of use and privacy policy — acceptance required.","read" to "Read documents","terms" to "Terms of use","privacy" to "Privacy policy","accept" to "I have read and accept","continue" to "Continue","discovery" to "Discover LOYABLE","tour" to "Getting started","discoveryText" to "Manage your property and find the services available to your role.","tourText" to "Open your personal workspace. Your data and access remain protected.","owner" to "Landlord workspace","manager" to "Manager workspace","associate" to "Associate workspace","concierge" to "Caretaker workspace","tenant" to "Tenant workspace","publisher" to "Property listings","support" to "Support"),
+"ff-CM" to mapOf("legal" to "Sarɗiiji kuutorgol e kisal keɓe.","read" to "Janngu ɗerewol","terms" to "Sarɗiiji kuutorgol","privacy" to "Kisal keɓe","accept" to "Mi janngii, mi jaɓii","continue" to "Jokku","discovery" to "Anndu LOYABLE","tour" to "Fuɗɗo","discoveryText" to "Naatu e nokkuure golle maa.","tourText" to "Reenu konte maa.","owner" to "Nokkuure joom suudu","manager" to "Nokkuure hooreejo","associate" to "Nokkuure renndiiɗo","concierge" to "Nokkuure reenooɗo","tenant" to "Nokkuure jooɗiiɗo","publisher" to "Hollude suudu","support" to "Ballal"),"ar" to mapOf("legal" to "يجب قبول شروط الاستخدام وسياسة الخصوصية.","read" to "قراءة المستندات","terms" to "شروط الاستخدام","privacy" to "سياسة الخصوصية","accept" to "قرأت وأوافق","continue" to "متابعة","discovery" to "اكتشف LOYABLE","tour" to "البدء","discoveryText" to "أدر ممتلكاتك واستخدم الخدمات المتاحة حسب صلاحياتك.","tourText" to "مساحتك الشخصية وبياناتك محمية.","owner" to "مساحة المؤجر","manager" to "مساحة المسؤول","associate" to "مساحة الشريك","concierge" to "مساحة المشرف","tenant" to "مساحة المستأجر","publisher" to "الإعلانات العقارية","support" to "الدعم"))
+class MainActivity:ComponentActivity(){
+ private var lockGeneration by mutableIntStateOf(0)
+ private var incomingTenantEntry by mutableStateOf<String?>(null)
+ private fun acceptLink(value:android.content.Intent){
+  if(value.action==android.content.Intent.ACTION_VIEW){incomingTenantEntry=value.dataString?.takeIf{TenantEntry.isEntry(it)||ReferralEntry.parse(it)!=null};setIntent(android.content.Intent(android.content.Intent.ACTION_MAIN))}
+ }
+ override fun onCreate(savedInstanceState:Bundle?){super.onCreate(savedInstanceState);acceptLink(intent);setContent{LoyableEntry(lockGeneration,incomingTenantEntry){incomingTenantEntry=null}}}
+ override fun onNewIntent(intent:android.content.Intent){super.onNewIntent(intent);acceptLink(intent)}
+ override fun onStop(){lockGeneration++;super.onStop()}
+}
+@Composable private fun LoyableEntry(lockGeneration:Int,incomingTenantEntry:String?=null,onLinkConsumed:()->Unit={}){
+ val context=LocalContext.current
+ val api=remember{LoyableAuth(context)}
+ val vault=remember{SessionVault(context)}
+ val pinManager=remember{LocalAccessPinManager(context)}
+ val biometric=remember{LocalBiometric(context as android.app.Activity)}
+ var biometricSignal by remember{mutableStateOf<android.os.CancellationSignal?>(null)}
+ DisposableEffect(Unit){onDispose{biometricSignal?.cancel()}}
+ var unlocked by remember{mutableStateOf<String?>(null)}
+ var pinReset by remember{mutableStateOf(false)}
+ var pinResetPassword by remember{mutableStateOf("")}
+ var pinRevision by remember{mutableIntStateOf(0)}
+ LaunchedEffect(lockGeneration){unlocked=null;pinReset=false;pinResetPassword="";biometricSignal?.cancel();biometricSignal=null}
+ fun localScope(s:NativeSession)=s.org+":"+s.member+":"+s.device
+ val scope=rememberCoroutineScope()
+ var locale by remember{mutableStateOf(context.getSharedPreferences("loyable_locale",0).getString("locale","fr")?.takeIf{it in setOf("fr","en","ff-CM","ar")} ?: "fr")}
+ val legacyLocale=if(locale=="ar")"fr" else locale
+ val t=copy.getValue(locale)
+ val f=flowCopy.getValue(locale)
+ LaunchedEffect(locale){context.getSharedPreferences("loyable_locale",0).edit().putString("locale",locale).apply()}
+ fun tr(key:String)=t.getValue(key)
+ var dark by remember{mutableStateOf(false)}
+ var identifier by remember{mutableStateOf("")}
+
+ var password by remember{mutableStateOf("")}
+ var next by remember{mutableStateOf("")}
+ var confirm by remember{mutableStateOf("")}
+ var note by remember{mutableStateOf("")}
+ var rememberMe by remember{mutableStateOf(false)}
+ var reveal by remember{mutableStateOf(false)}
+ var recovery by remember{mutableStateOf(false)}
+ var session by remember{mutableStateOf<NativeSession?>(null)}
+ var assistantOpen by remember(session?.org,session?.member,session?.device,lockGeneration){mutableStateOf(false)}
+ var busy by remember{mutableStateOf(true)}
+ var message by remember{mutableStateOf("")}
+ var landlordFocus by remember{mutableStateOf<String?>(null)}
+ var referralFocus by remember{mutableStateOf("")}
+ LaunchedEffect(incomingTenantEntry){if(incomingTenantEntry!=null){landlordFocus=TenantEntry.landlordCode(incomingTenantEntry);referralFocus=ReferralEntry.parse(incomingTenantEntry)?:"";recovery=false;onLinkConsumed()}}
+ fun errorText()=when(locale){"en"->"Unable to complete your request. Please try again or contact support.";"ff-CM"->"Rutto to naatugol.";else->"Impossible de traiter votre demande. Réessayez ou contactez l’assistance."}
+ fun persist(s:NativeSession){if(rememberMe)vault.save(s) else vault.clear();unlocked=null;session=s}
+ var restoreAttempt by remember{mutableIntStateOf(0)}
+ var restoreRetry by remember{mutableStateOf(false)}
+ LaunchedEffect(restoreAttempt){
+  busy=true;restoreRetry=false
+  try{val binding=withContext(Dispatchers.IO){vault.loadBinding()};if(binding!=null){
+    val s=withContext(Dispatchers.IO){api.refresh(binding.getString("token"))}
+    require(s.member==binding.getString("member")&&s.org==binding.getString("org")&&s.device==binding.getString("device"))
+    rememberMe=true;persist(s);message=""
+  }}catch(e:CancellationException){throw e}catch(e:Exception){
+   if(SessionRestorePolicy.retryable(e)){restoreRetry=true;message=errorText()}
+   else{runCatching{vault.clear()}}
+  }finally{busy=false}
+ }
+ LaunchedEffect(session){val s=session?:return@LaunchedEffect;kotlinx.coroutines.delay((s.expiresAt-System.currentTimeMillis()).coerceAtLeast(0));session=null}
+ fun submit(){if(busy)return;busy=true;message="";scope.launch{
+  try{val s=session
+   if(s!=null&&s.mustChange){val out=withContext(Dispatchers.IO){api.changePassword(s,password,next,rememberMe)};require(out.member==s.member&&out.org==s.org&&out.device==s.device&&!out.mustChange);persist(out)}
+   else if(recovery){withContext(Dispatchers.IO){api.recovery(identifier,note)};message=tr("recovery_explainer")}
+   else{val out=withContext(Dispatchers.IO){api.login(identifier,password,rememberMe)};persist(out)}
+  }catch(e:CancellationException){throw e}catch(e:Exception){message=errorText()}finally{password="";next="";confirm="";busy=false}
+ }}
+ val colors=if(dark)LoyableDark else LoyableLight
+ CompositionLocalProvider(LocalLayoutDirection provides if(locale=="ar") LayoutDirection.Rtl else LayoutDirection.Ltr){MaterialTheme(colorScheme=colors,shapes=LoyableShapes,typography=loyableTypography(locale)){Surface(Modifier.fillMaxSize(),color=colors.background){Box(Modifier.fillMaxSize(),contentAlignment=Alignment.TopCenter){Column(Modifier.widthIn(max=920.dp).fillMaxWidth().fillMaxHeight().imePadding().verticalScroll(rememberScrollState()).padding(start=16.dp,end=16.dp,top=20.dp,bottom=if(session?.role=="owner")88.dp else 20.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)){
+ LoyableModule {
+ Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){
+  Image(painterResource(R.drawable.loyable_ui_wordmark),"LOYABLE",modifier=Modifier.width(172.dp).height(44.dp),contentScale=ContentScale.Fit)
+  TextButton(onClick={dark=!dark}){Text(if(dark)"☀" else "☾")}
+ }
+ Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly){listOf("fr","en","ff-CM","ar").forEach{l->TextButton(onClick={locale=l;message=""},enabled=locale!=l,modifier=Modifier.weight(1f)){Text(if(l=="ff-CM")"FF" else l.uppercase())}}}
+ }
+ val s=session
+ Text(tr(if(s?.mustChange==true)"change_password_title" else if(recovery)"recovery_title" else "login_title"),style=MaterialTheme.typography.headlineMedium)
+ Spacer(Modifier.height(12.dp))
+ if(s==null||s.mustChange){
+ Text(tr(if(s?.mustChange==true)"change_password_explainer" else if(recovery)"recovery_explainer" else "login_subtitle"))
+ if(s==null&&restoreRetry)TextButton(onClick={restoreAttempt++},enabled=!busy){Text(when(locale){"en"->"Retry saved session";"ff-CM"->"Fuɗɗito naatugol";else->"Réessayer la session enregistrée"})}
+ 
+ if(s==null)OutlinedTextField(identifier,{identifier=it.uppercase()},label={Text(tr("login_identifier"))},placeholder={Text("LY-000000")},singleLine=true,modifier=Modifier.fillMaxWidth())
+
+ if(recovery&&s==null)OutlinedTextField(note,{note=it.take(500)},label={Text(tr("recovery_note"))},modifier=Modifier.fillMaxWidth())
+ else{
+ OutlinedTextField(password,{password=it},label={Text(tr(if(s?.mustChange==true)"current_password" else "password"))},singleLine=true,visualTransformation=if(reveal)VisualTransformation.None else PasswordVisualTransformation(),trailingIcon={TextButton(onClick={reveal=!reveal}){Text(tr(if(reveal)"hide" else "show"))}},modifier=Modifier.fillMaxWidth())
+ if(s?.mustChange==true){OutlinedTextField(next,{next=it},label={Text(tr("new_password"))},visualTransformation=PasswordVisualTransformation(),modifier=Modifier.fillMaxWidth());OutlinedTextField(confirm,{confirm=it},label={Text(tr("confirm_password"))},visualTransformation=PasswordVisualTransformation(),modifier=Modifier.fillMaxWidth())}
+ else Row(verticalAlignment=Alignment.CenterVertically){Checkbox(rememberMe,{rememberMe=it});Text(tr("remember_me"))}
+ }
+ Button(onClick={submit()},enabled=!busy&&(if(s?.mustChange==true)password.isNotBlank()&&next.length>=10&&next==confirm else identifier.isNotBlank()&&(recovery||password.isNotBlank())),colors=ButtonDefaults.buttonColors(containerColor=colors.tertiary,contentColor=colors.onTertiary),modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)){if(busy)CircularProgressIndicator(Modifier.size(20.dp))else Text(tr(if(s?.mustChange==true)"save_password" else if(recovery)"send_recovery" else "sign_in"))}
+ if(s==null)TextButton(onClick={recovery=!recovery;password="";message=""},enabled=!busy){Text(tr(if(recovery)"back_to_login" else "forgot_password"))}
+ if(s==null){LoyableModule{LoyableEditorialPhoto(locale)};LoyableModule{B5PublicMarketplace(api,locale)};LoyableModule{LoyableFaq(locale)}}
+ }else if(unlocked!=localScope(s)){
+ val pinScope=localScope(s)
+ val resetLabel=when(locale){"en"->"Reset forgotten PIN";"ff-CM"->"Waylu kode yejjitaande";else->"Réinitialiser le code oublié"}
+ if(pinReset){
+  Text(resetLabel)
+  OutlinedTextField(pinResetPassword,{pinResetPassword=it.take(256)},label={Text(tr("password"))},enabled=!busy,visualTransformation=PasswordVisualTransformation(),singleLine=true,modifier=Modifier.fillMaxWidth())
+  Button(enabled=!busy&&pinResetPassword.isNotBlank(),onClick={
+   busy=true;message="";val expected=lockGeneration;val proof=pinResetPassword;pinResetPassword=""
+   scope.launch{try{
+    withContext(Dispatchers.IO){api.verifyPinReset(s.access,proof)}
+    if(session==s&&expected==lockGeneration&&s.expiresAt>System.currentTimeMillis()){
+     biometric.set(pinScope,false);check(pinManager.resetAfterValidatedLogin(pinScope));pinRevision++;pinReset=false
+    }
+   }catch(e:CancellationException){throw e}catch(e:Exception){message=errorText()}finally{busy=false}}
+  }){Text(f.getValue("continue"))}
+  TextButton(enabled=!busy,onClick={pinReset=false;pinResetPassword=""}){Text(tr("back_to_login"))}
+ }else{
+  key(pinScope,pinRevision){LocalPinPanel(pinManager,pinScope,locale){if(session==s&&s.expiresAt>System.currentTimeMillis())unlocked=pinScope}}
+  if(pinManager.isConfigured(pinScope))TextButton(enabled=!busy,onClick={biometricSignal?.cancel();pinReset=true;pinResetPassword=""}){Text(resetLabel)}
+  if(LocalBiometricPolicy.allowed(pinManager.canUseBiometric(pinScope),biometric.enabled(pinScope),biometric.available(),session==s,s.expiresAt,System.currentTimeMillis()))TextButton(enabled=!busy,onClick={if(pinManager.canUseBiometric(pinScope)){biometricSignal?.cancel();val expected=lockGeneration;biometricSignal=biometric.authenticate("LOYABLE",tr("back_to_login")){if(session==s&&lockGeneration==expected&&s.expiresAt>System.currentTimeMillis()&&pinManager.canUseBiometric(pinScope))unlocked=pinScope}}}){Text(if(locale=="en")"Use biometrics" else if(locale=="ff-CM")"Uddit" else "Déverrouillage biométrique")}
+ }
+ }else{
+ if(biometric.available()){var opted by remember(localScope(s)){mutableStateOf(biometric.enabled(localScope(s)))};Row(verticalAlignment=Alignment.CenterVertically){Checkbox(opted,{biometric.set(localScope(s),it);opted=it});Text(if(locale=="en")"Enable biometrics" else if(locale=="ff-CM")"Kisal kaɓirgol" else "Activer la biométrie")}}
+ if(s.role!="owner"&&(!s.discoveryCompleted||!s.tourCompleted)){val step=if(s.discoveryCompleted)"tour" else "discovery";Text(f.getValue(step),style=MaterialTheme.typography.titleLarge);Text(f.getValue(if(step=="tour")"tourText" else "discoveryText"));Button(enabled=!busy,onClick={busy=true;scope.launch{try{withContext(Dispatchers.IO){api.onboard(s.access,step)};if(session==s)session=if(step=="tour")s.copy(tourCompleted=true)else s.copy(discoveryCompleted=true)}catch(e:CancellationException){throw e}catch(e:Exception){message=errorText()}finally{busy=false}}}){Text(f.getValue("continue"))}}else{LoyableModule{Text(f.getValue(s.role),style=MaterialTheme.typography.headlineSmall,color=colors.primary);Text(tr("login_subtitle"),style=MaterialTheme.typography.bodyMedium)};key("n6:"+localScope(s),lockGeneration){LoyableModule{LoyableTransverse(api,s,locale)}};if(locale=="ar")Text("بعض الشاشات القديمة متاحة حاليًا باللغة الفرنسية.");key("b5:"+localScope(s),lockGeneration){LoyableModule{B5Pages(api,s,locale)}};if(s.role in setOf("owner","tenant","manager"))key("receipt:"+localScope(s),lockGeneration){LoyableModule{ReceiptArchive(api,s,legacyLocale)};LoyableModule{ReceiptHistory(api,s,legacyLocale)}};if(s.role=="owner")key(localScope(s),lockGeneration){LoyableModule{BillingPanel(api,s,legacyLocale,referralFocus)};LoyableModule{OwnerAccounts(api,s,legacyLocale)};LoyableModule{TenantAccounts(api,s,legacyLocale)};LoyableModule{PropertyWorkspace(api,s,locale)};LoyableModule{PropertyDraftPanel(api,s,locale)};LoyableModule{PropertyAdvanced(api,s,legacyLocale)}};if(s.role=="concierge")key("concierge:"+localScope(s),lockGeneration){LoyableModule{SupervisionTaskPanel(api,s,legacyLocale)}};if(s.role=="manager")key("manager:"+localScope(s),lockGeneration){LoyableModule{ManagerPanel(api,s,legacyLocale)}};if(s.role=="associate")key("associate:"+localScope(s),lockGeneration){LoyableModule{AssociatePanel(api,s,legacyLocale)}};if(s.role=="tenant")key(localScope(s),lockGeneration,landlordFocus){TenantMemberships(api,s,legacyLocale,landlordFocus){landlordFocus=null};LoyableModule{TenantDossiers(api,s,locale)};LoyableModule{PrivateDraftPanel(s,legacyLocale)};LoyableModule{PropertyAdvanced(api,s,legacyLocale)}};if(s.role=="support")key(localScope(s),lockGeneration){SupportAccounts(api,s,legacyLocale){verified->if(session==s){if(rememberMe)vault.save(verified) else vault.clear();session=verified}}}}
+ }
+ if(s!=null)TextButton(onClick={if(!busy){busy=true;biometricSignal?.cancel();biometricSignal=null;session=null;unlocked=null;pinReset=false;pinResetPassword="";scope.launch{try{withContext(Dispatchers.IO){runCatching{api.transverse(s,"n6_push_unregister")};vault.clear();api.logout(s.access)}}catch(e:Exception){message=errorText()}finally{busy=false}}}},enabled=!busy){Text(tr("sign_out"))}
+ if(message.isNotEmpty())Text(message)
+ }
+ val assistantOwner=session?.takeIf{it.role=="owner"&&!it.mustChange&&unlocked==localScope(it)&&it.expiresAt>System.currentTimeMillis()}
+ if(assistantOwner!=null){val label=when(locale){"en"->"Open property assistant";"ar"->"افتح المساعد العقاري";"ff-CM"->"Uddit ballal cuudi";else->"Ouvrir l’assistant immobilier"};OutlinedButton(onClick={assistantOpen=true},modifier=Modifier.align(Alignment.BottomEnd).padding(16.dp).semantics{contentDescription=label},shape=MaterialTheme.shapes.small,colors=ButtonDefaults.outlinedButtonColors(containerColor=colors.surface,contentColor=colors.primary)){Text(when(locale){"en"->"Property assistant";"ar"->"المساعد العقاري";"ff-CM"->"Ballal cuudi";else->"Assistant immobilier"})};if(assistantOpen)Dialog(onDismissRequest={assistantOpen=false},properties=DialogProperties(usePlatformDefaultWidth=false)){Surface(modifier=Modifier.fillMaxWidth(0.94f).fillMaxHeight(0.85f),shape=MaterialTheme.shapes.large){Column(Modifier.fillMaxSize().padding(16.dp)){Text(label,style=MaterialTheme.typography.titleLarge);TextButton(onClick={assistantOpen=false}){Text(when(locale){"en"->"Close";"ar"->"إغلاق";"ff-CM"->"Uddu";else->"Fermer"})};Column(Modifier.weight(1f).verticalScroll(rememberScrollState())){OwnerInsightPanel(api,assistantOwner,locale)}}}}}
+ }}}}}
+
+@Composable private fun LocalPinPanel(manager:LocalAccessPinManager,memberScope:String,locale:String,onUnlocked:()->Unit){
+ val t=pinCopy.getValue(locale)
+ var enrolled by remember(memberScope){mutableStateOf(manager.isConfigured(memberScope))}
+ var pin by remember(memberScope){mutableStateOf("")}
+ var confirm by remember(memberScope){mutableStateOf("")}
+ var message by remember(memberScope){mutableStateOf("")}
+ Text(t.getValue("local_pin_title"),style=MaterialTheme.typography.titleLarge)
+ Text(t.getValue(if(enrolled)"local_pin_unlock_explainer" else "local_pin_setup_explainer"))
+ OutlinedTextField(pin,{pin=it.filter{c->c in '0'..'9'}.take(4)},label={Text(t.getValue("local_pin_entry"))},visualTransformation=PasswordVisualTransformation(),singleLine=true,modifier=Modifier.fillMaxWidth())
+ if(!enrolled)OutlinedTextField(confirm,{confirm=it.filter{c->c in '0'..'9'}.take(4)},label={Text(t.getValue("local_pin_confirmation"))},visualTransformation=PasswordVisualTransformation(),singleLine=true,modifier=Modifier.fillMaxWidth())
+ Button(enabled=LocalAccessPinPolicy.isValid(pin)&&(enrolled||pin==confirm),onClick={
+  val result=if(enrolled)manager.verify(memberScope,pin)else manager.enroll(memberScope,pin)
+  pin="";confirm=""
+  when(result.code){
+   LocalAccessPinCode.SUCCESS->{enrolled=true;message="";onUnlocked()}
+   LocalAccessPinCode.INVALID->message=String.format(t.getValue("local_pin_invalid_attempts"),result.attemptsRemaining)
+   LocalAccessPinCode.LOCKED->message=String.format(t.getValue("local_pin_blocked"),((result.retryAtMillis-System.currentTimeMillis()+999)/1000).coerceAtLeast(1))
+   else->message=t.getValue("local_pin_storage_error")
+  }
+ },modifier=Modifier.fillMaxWidth()){Text(t.getValue(if(enrolled)"local_pin_unlock" else "local_pin_create"))}
+ if(message.isNotBlank())Text(message,color=MaterialTheme.colorScheme.error)
+}
+
+@Composable private fun LoyableEditorialPhoto(locale:String){
+ val context=LocalContext.current
+ val photograph=remember(context){
+  runCatching{context.assets.open("images/editorial/cuisine-bleue.jpg").use{android.graphics.BitmapFactory.decodeStream(it)?.asImageBitmap()}}.getOrNull()
+ }
+ if(photograph!=null){
+  Image(bitmap=photograph,contentDescription=null,modifier=Modifier.fillMaxWidth().aspectRatio(557f/441f),contentScale=ContentScale.Fit)
+  Text(when(locale){"en"->"Illustrative photograph";"ar"->"صورة توضيحية";"ff-CM"->"Natal hollirgal";else->"Photographie d’illustration"},style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+ }
+}

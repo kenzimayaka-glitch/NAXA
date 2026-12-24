@@ -1,0 +1,12 @@
+# NAXA Services — investigation et rejeu des lots visuels
+
+Approche ciblée, sans changement des droits, du paiement, de l'infrastructure de production ni des cas à passer. Les analyses ci-dessous séparent le défaut constaté de l'hypothèse qui doit encore être testée.
+
+| Lot | Motif démontré | Réponse et preuve requise |
+|---|---|---|
+| En-tête | Le sélecteur ScrollBy trouvait le tableau de bord et le tiroir fermé à x négatif. Le test s'arrêtait avant la mesure du défilement. | Cibler la zone visible et exiger son unicité, écarter le tiroir sans masquer les échecs. Capturer avant/après/retour, mesurer la position du corps et des commandes par rapport à la barre système. |
+| Public | Le retour Connexion à 150 % est déjà passé. Deux images FR à 100 % étaient masquées. Le rôle exact de l'effet de lampe n'est pas démontré ; l'ancien test vérifiait l'arbre Compose, pas les images effectivement peintes. | Couper la lampe **dans le jeu de recette** avant la création de l'activité et vérifier contrastes de thème, plusieurs images stables et retour réel, sans supprimer l'effet en production. 16 PNG. |
+| Promotions | Le titre de l'écran et l'entrée du tiroir fermé ont le même libellé FR/EN. Deux correspondances ont bloqué les huit images de Promotions ; 128 captures existent déjà pour les 16 autres écrans. | Repérer le titre du contenu et conserver le contrôle exact du texte localisé et de sa visibilité. Rejouer sur le même APK. Les états protégés restent des rendus sur données fictives, pas une preuve serveur. 136 PNG. |
+| Charges et première connexion | Le même SHA a compilé sur deux jobs mais Gradle n'a pas récupéré le marqueur KSP 2.3.2 sur les deux autres, en trois tentatives. Le POM du module KSP 2.3.2 a pu être lu indépendamment ; des requêtes du marqueur ont expiré. La disponibilité intermittente est plausible, mais les logs ne prouvent pas une cause réseau unique. | Pour ce workflow seulement, résoudre directement le module KSP officiel de la **même version**. Construire une fois, vérifier l'APK et le SHA, partager uniquement via cache du run avec sommes SHA-256, puis lancer les cinq recettes sans fail-fast. Pas d'APK public ni d'artefact contenant des secrets. |
+
+La CI utilise l'APK debug sans accès hébergé. Les captures et journaux sont les seules pièces exportées. La CI commerciale, la livraison et le test physique sont distincts. Ne pas annoncer le 39/39 à partir du nombre de captures, d'un seul écran ou d'un job vert.

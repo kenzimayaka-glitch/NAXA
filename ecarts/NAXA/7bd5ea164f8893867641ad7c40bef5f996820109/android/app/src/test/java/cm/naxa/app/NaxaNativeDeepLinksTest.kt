@@ -1,0 +1,158 @@
+package cm.naxa.app
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class NaxaNativeDeepLinksTest {
+    @Test fun sectionRequiresActualRole() {
+        val user="f21d9ad2-9c94-48ed-96bf-27cdb7891788"
+        val accountant=NaxaProfile(user,"comptable",true,activePharmacyId=user)
+        val manager=NaxaProfile(user,"promoteur",true)
+        val advisor=NaxaProfile(user,"pharmacien",true,activePharmacyId=user)
+        val client=NaxaProfile(user,"client",true)
+        assertTrue(canOpenModule(accountant,ModuleRoute("office","REPORTS")))
+        assertFalse(canOpenModule(accountant,ModuleRoute("office","RIGHTS")))
+        assertFalse(canOpenModule(manager,ModuleRoute("office","REPORTS")))
+        assertTrue(canOpenModule(manager,ModuleRoute("office","RIGHTS")))
+        assertTrue(canOpenModule(advisor,ModuleRoute("tools","FOLLOW")))
+        assertFalse(canOpenModule(advisor,ModuleRoute("tools","SECURITY")))
+        assertFalse(canOpenModule(manager,ModuleRoute("reports","TERMS")))
+        assertFalse(canOpenModule(client,ModuleRoute("govern","SETTINGS")))
+        assertFalse(canOpenModule(accountant.copy(ageVerified=false),ModuleRoute("office","REPORTS")))
+    }
+    @Test fun exactWorkspaceOnly() {
+        assertEquals(32,workspaceLinks.size)
+        assertEquals("pharmacy" to "office.RECONCILIATION",workspaceLinks["/pharmacie/comptable/rapprochements"])
+        assertEquals("pharmacy" to "office.INSURERS",workspaceLinks["/pharmacie/comptable/creances-bordereaux"])
+        workspaceLinks.forEach { (path, pair) ->
+            val (space,target) = pair
+            assertEquals(NaxaNativeDeepLink.Module(target.substringBefore('.'),target.substringAfter('.', "")),
+                NaxaNativeDeepLinks.resolve(path,space))
+            listOf("guest","client","admin","medical_exams","pharmacy","partner").filterNot { it == space }.forEach {
+                assertTrue(path,NaxaNativeDeepLinks.resolve(path,it) is NaxaNativeDeepLink.Unsupported)
+            }
+        }
+    }
+    @Test fun partnerOperationsValidation() {
+        assertEquals("2.5",PartnerOperationsValidation.delta("2,5")?.toPlainString())
+        assertEquals(null,PartnerOperationsValidation.delta("1.0002"))
+        assertEquals(null,PartnerOperationsValidation.delta("NaN"))
+        assertEquals(null,PartnerOperationsValidation.delta("1000001"))
+        assertFalse(PartnerOperationsValidation.allowedAssociation("bebe-maman",true))
+        assertFalse(PartnerOperationsValidation.allowedAssociation("suivi",true))
+        assertTrue(PartnerOperationsValidation.allowedAssociation("suivi",false))
+        assertTrue(PartnerOperationsValidation.allowedAssociation("parapharmacie",true))
+    }
+    @Test fun personalLinks() {
+        mapOf("/assistance" to SupportRoute,"/achats/credit/suivi" to ClientCreditRoute,
+            "/client/profil/apparence" to DisplayRoute,"/faq" to HelpRoute,"/aide" to HelpRoute).forEach { (path,page) ->
+            assertEquals(NaxaNativeDeepLink.ClientPage(page),NaxaNativeDeepLinks.resolve(path,"client"))
+            assertTrue(NaxaNativeDeepLinks.resolve(path,"admin") is NaxaNativeDeepLink.Unsupported)
+        }
+    }
+    @Test
+    fun notificationsAreAvailableFromEveryAuthenticatedWorkspace() {
+        listOf("client", "admin", "pharmacy", "medical_exams", "unresolved").forEach { workspace ->
+            assertTrue(
+                NaxaNativeDeepLinks.resolve("/notifications", workspace) is NaxaNativeDeepLink.Notifications
+            )
+        }
+    }
+
+    @Test
+    fun adminRouteRequiresAdminWorkspace() {
+        assertTrue(
+            NaxaNativeDeepLinks.resolve("/admin", "admin") is NaxaNativeDeepLink.AdminDashboard
+        )
+        assertTrue(
+            NaxaNativeDeepLinks.resolve("/admin", "client") is NaxaNativeDeepLink.Unsupported
+        )
+        assertTrue(
+            NaxaNativeDeepLinks.resolve("/admin/pilotage", "admin") == NaxaNativeDeepLink.Module("reports","")
+        )
+    }
+
+    @Test
+    fun clientRoutesResolveOnlyInClientWorkspace() {
+        assertEquals(
+            NaxaNativeDeepLink.ClientTab(2),
+            NaxaNativeDeepLinks.resolve("/scanner", "client")
+        )
+        assertEquals(
+            NaxaNativeDeepLink.ClientTab(3),
+            NaxaNativeDeepLinks.resolve("/achats", "client")
+        )
+        assertTrue(
+            NaxaNativeDeepLinks.resolve("/scanner", "pharmacy") is NaxaNativeDeepLink.Unsupported
+        )
+        assertTrue(
+            NaxaNativeDeepLinks.resolve("/profil", "medical_exams") is NaxaNativeDeepLink.Unsupported
+        )
+    }
+
+    @Test
+    fun searchQueryIsPreservedButBounded() {
+        val result = NaxaNativeDeepLinks.resolve("/resultats?q=paracetamol", "client")
+        assertEquals(NaxaNativeDeepLink.ClientTab(1, "paracetamol"), result)
+
+        val longQuery = "x".repeat(150)
+        val bounded = NaxaNativeDeepLinks.resolve("/recherche?q=$longQuery", "client")
+        assertEquals(120, (bounded as NaxaNativeDeepLink.ClientTab).query?.length)
+    }
+
+    @Test
+    fun externalAndTraversalLinksAreRejected() {
+        val rejected = listOf(
+            "https://evil.example",
+            "//evil.example/path",
+            "/%2e%2e/admin",
+            "/client/../admin",
+            "/admin\\\\settings",
+            "/admin%5csettings",
+            "javascript:alert(1)"
+        )
+        rejected.forEach { value ->
+            assertTrue(
+                "$value must be rejected",
+                NaxaNativeDeepLinks.resolve(value, "admin") is NaxaNativeDeepLink.Unsupported
+            )
+        }
+    }
+
+    @Test
+    fun professionalPathsDoNotFallThroughToClientNavigation() {
+        listOf("/pharmacie/livreur", "/centre-examens/agenda", "/partenaire/examens")
+            .forEach { path ->
+                val result = NaxaNativeDeepLinks.resolve(path, "client")
+                assertFalse(result is NaxaNativeDeepLink.ClientTab)
+                assertTrue(result is NaxaNativeDeepLink.Unsupported)
+            }
+    }
+    @Test fun invitationLinksRouteOnlyToTheVerifiedClientWorkspace() {
+        val token = "f21d9ad2-9c94-48ed-96bf-27cdb7891788"
+        for (kind in listOf("livreur", "personnel-examen")) {
+            val path = "/invitation/$kind?token=$token"
+            val result = NaxaNativeDeepLinks.resolve(path, "client")
+            // Loopback builds must reject HTTP invitations, even on their own origin.
+            val origin = BuildConfig.NAXA_BASE_URL.trimEnd('/')
+            if (java.net.URI(origin).scheme == "https") {
+                assertTrue(result is NaxaNativeDeepLink.Invitation)
+                assertEquals(origin + path, (result as NaxaNativeDeepLink.Invitation).raw)
+            } else {
+                assertTrue(result is NaxaNativeDeepLink.Unsupported)
+            }
+            val cloudflare = "https://naxa-plus.naxa-home.workers.dev"
+            val validated = requireNotNull(invitationLink(cloudflare + path, cloudflare))
+            assertEquals(token, validated.token)
+            assertEquals(kind == "personnel-examen", validated.center)
+            assertEquals(null, invitationLink("http://naxa-plus.naxa-home.workers.dev" + path, cloudflare))
+            assertEquals(null, invitationLink("https://other.invalid" + path, cloudflare))
+            for (workspace in listOf("guest", "admin", "pharmacy", "medical_exams", "partner")) {
+                assertTrue(NaxaNativeDeepLinks.resolve(path, workspace) is NaxaNativeDeepLink.Unsupported)
+            }
+            assertTrue(NaxaNativeDeepLinks.resolve("/invitation/$kind?token=invalid", "client") is NaxaNativeDeepLink.Unsupported)
+        }
+    }
+}

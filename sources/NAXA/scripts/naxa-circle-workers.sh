@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+set -euo pipefail
+test -n "$CLOUDFLARE_API_TOKEN"
+[[ "$CLOUDFLARE_ACCOUNT_ID" =~ ^[a-fA-F0-9]{32}$ ]]
+node -e 'const c=JSON.parse(require("node:fs").readFileSync("wrangler.jsonc","utf8")); if(c.name!=="naxa-plus"||c.keep_vars!==true||JSON.stringify(c.triggers?.crons)!==JSON.stringify(["*/5 * * * *"])) process.exit(1)'
+umask 077
+tmp="$(mktemp -d)"
+base="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/naxa-plus"
+get() { curl -fsS --connect-timeout 10 --max-time 30 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$base/$1" > "$tmp/$1"; }
+get settings
+jq -e '.success and ((.result.bindings // []) as $b | all(["GOOGLE_APPS_SCRIPT_URL","GOOGLE_APPS_SCRIPT_SECRET","CRON_SECRET","SUPABASE_SECRET_KEY"][]; . as $n | any($b[]; .name == $n)) and any($b[]; .name=="NAXA_EMAIL_CRON_ENABLED" and .text=="true") and any($b[]; .name=="NAXA_EMAIL_PROBE_ENABLED" and .text=="false") and any($b[]; .name=="NAXA_EMAIL_CANARY_ENABLED" and .text=="false") and all($b[]; .name!="NAXA_EMAIL_CANARY_TEST_TOKEN"))' "$tmp/settings" >/dev/null
+jq -r '.result.bindings[] | [.name,.type] | @tsv' "$tmp/settings" | sort -u > "$tmp/before"
+get deployments
+previous="$(jq -er '.result.deployments[0].versions | select(length==1 and .[0].percentage==100) | .[0].version_id' "$tmp/deployments")"
+[[ "$previous" =~ ^[a-f0-9-]{36}$ ]]
+echo "ROLLBACK_VERSION_CAPTURED=true"
+rollback=false
+finish() {
+  rc=$?
+  trap - EXIT
+  if [[ "$rollback" == true && "$rc" != 0 ]]; then
+    if npx --no-install wrangler rollback "$previous" --name naxa-plus --message "NAXA invitation maintenance safety rollback" --yes > "$tmp/rollback" 2>&1; then
+      if get settings && jq -e 'any(.result.bindings[]; .name=="NAXA_EMAIL_CRON_ENABLED" and .text=="true")' "$tmp/settings" >/dev/null; then echo "ROLLBACK_DISPATCH_PRESERVED=true"; else echo "ROLLBACK_GATE_UNVERIFIED=true"; fi
+    else echo "ROLLBACK_FAILED=true"; fi
+  fi
+  rm -rf "$tmp"
+  exit "$rc"
+}
+trap finish EXIT
+rollback=true
+if ! npx --no-install wrangler deploy --keep-vars --var NAXA_EMAIL_CANARY_ENABLED:false --var NAXA_EMAIL_PROBE_ENABLED:false --var NAXA_EMAIL_CRON_ENABLED:true > "$tmp/deploy" 2>&1; then
+  echo "Wrangler deployment failed"; grep -Eo 'code: [0-9]+|HTTP [45][0-9]{2}' "$tmp/deploy" | sort -u || true; exit 1
+fi
+echo "WRANGLER_DEPLOY_SUCCESS=true"
+get settings
+jq -e '.success and ((.result.bindings // []) as $b | any($b[]; .name=="NAXA_EMAIL_CRON_ENABLED" and .text=="true") and any($b[]; .name=="NAXA_EMAIL_PROBE_ENABLED" and .text=="false") and any($b[]; .name=="NAXA_EMAIL_CANARY_ENABLED" and .text=="false") and all($b[]; .name!="NAXA_EMAIL_CANARY_TEST_TOKEN"))' "$tmp/settings" >/dev/null
+jq -r '.result.bindings[] | [.name,.type] | @tsv' "$tmp/settings" | sort -u > "$tmp/after"
+test -z "$(comm -23 "$tmp/before" "$tmp/after")"
+echo "PRODUCTION_EMAIL_FLAGS_VERIFIED=true"
+echo "EXISTING_BINDINGS_PRESERVED=true"
+get schedules
+jq -e '.success and any(.result.schedules[]?; .cron=="*/5 * * * *")' "$tmp/schedules" >/dev/null
+echo "SCHEDULE_PRESENT=true"
+status="$(curl -sS --max-time 25 -o "$tmp/public" -w '%{http_code}' 'https://naxa-plus.naxa-home.workers.dev/api/cron/validite?probe=1')"
+test "$status" = 401
+jq -e '.contract=="naxa-email-worker-v2"' "$tmp/public" >/dev/null
+echo "PUBLIC_AUTH_NEGATIVE=true"
+origin='https://naxa-plus.naxa-home.workers.dev'
+curl -fsS --max-time 30 -o "$tmp/gardes" "$origin/api/pharmacies/gardes"
+jq -e '.ok == true and (.pharmacies | type == "array" and length > 0)' "$tmp/gardes" >/dev/null
+echo "NAXA_DUTY_LIVE_COUNT=$(jq '.pharmacies | length' "$tmp/gardes")"
+for kind in livreur personnel-examen; do
+  # Age gate remains mandatory: use an explicit adult declaration for the fixture.
+  code="$(curl -sS --max-time 25 -o "$tmp/page" -w '%{http_code}' --cookie 'naxa-age-status-v2=adult' "$origin/invitation/$kind?token=f21d9ad2-9c94-48ed-96bf-27cdb7891788")"
+  echo "HOSTED_INVITATION_${kind}_HTTP=$code"
+  test "$code" = 200
+  grep -q 'Ouvrir dans NAXA+ sur Android' "$tmp/page"
+done
+echo "HOSTED_NATIVE_HANDOFF_VERIFIED=true"
+# Observe up to three scheduled cycles. No raw logs or private identifiers printed.
+set +e
+timeout 910s npx --no-install wrangler tail naxa-plus --format json 2>/dev/null | jq --unbuffered -c 'select(type=="object") | .logs[]? | .message | select(type=="array" and .[0]=="NAXA email cron") | .[1] | if type=="string" then fromjson? else . end | select(type=="object") | {claimed,sent,retried,dead,syncErrors,deliveryErrors} | select(all(.[]; type=="number"))' | head -n 1 > "$tmp/cycle"
+set -e
+if [[ ! -s "$tmp/cycle" ]]; then echo "NO_SCHEDULED_DISPATCH_EVIDENCE=true"; exit 1; fi
+cat "$tmp/cycle"
+jq -e '.syncErrors==0 and .deliveryErrors==0 and .retried==0 and .dead==0 and .claimed==.sent' "$tmp/cycle" >/dev/null
+echo "PRODUCTION_EMAIL_CYCLE_VERIFIED=true"
+rollback=false

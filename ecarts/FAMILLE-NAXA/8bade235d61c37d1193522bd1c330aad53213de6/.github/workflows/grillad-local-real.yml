@@ -1,0 +1,91 @@
+name: GRILLAD — isolated real Auth E2E (local, public runner)
+on:
+  push:
+    branches: [work/grillad-foundation-20261127]
+    paths:
+      - 'apps/android/grillad/**'
+      - 'scripts/grillad/gradle-ci.sh'
+      - 'supabase/drafts/grillad*.sql'
+      - 'apps/web/admin-console/src/GrilladAdmin.tsx'
+      - 'supabase/local-tests/grillad_transverse_assertions.sql'
+      - '.github/workflows/grillad-*.yml'
+      - 'scripts/grillad/local-real-*'
+      - 'apps/web/grillad/e2e-local-real/**'
+      - 'apps/web/grillad/playwright.local-real.config.ts'
+      - 'apps/web/grillad/e2e-replay/**'
+      - 'apps/web/grillad/playwright.replay.config.ts'
+      - 'scripts/grillad/replay-preflight.mjs'
+      - 'supabase/local-tests/grillad_real_auth_seed.sql'
+      - 'supabase/drafts/grillad_transverse_v1.sql'
+      - 'supabase/functions/grillad/**'
+      - 'supabase/functions/grillad-drive/**'
+      - 'apps/web/grillad/src/**'
+      - 'scripts/grillad/replay-business-archive.sql'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: grillad-local-real-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  local-real:
+    name: real (${{ matrix.suite }})
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [journey, identity, catalogue, cash, read-models, resilience, manager, zipple, security, billing-recovery, push, device, finance-review, attendance-review, push-worker, zipple-mobile, central-review, transverse, signup, replay]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: supabase/setup-cli@v3
+        with:
+          version: '2.122.1'
+      - name: Local Supabase and real isolated test identities
+        run: bash scripts/grillad/local-real-setup.sh
+      - run: npm install --workspace @famille/grillad-web --include-workspace-root=false --ignore-scripts
+      - name: Install Chromium and verify actual launch
+        shell: bash
+        run: |
+          set -euo pipefail
+          npx --workspace @famille/grillad-web playwright install chromium
+          probe() {
+            (cd apps/web/grillad && node --input-type=module -e 'import { chromium } from "@playwright/test"; const browser = await chromium.launch({headless:true}); try { const page = await browser.newPage(); await page.goto("about:blank"); } finally { await browser.close(); }')
+          }
+          if ! probe; then
+            npx --workspace @famille/grillad-web playwright install --with-deps chromium
+            probe
+          fi
+      - name: Build and run local browser E2E
+        env:
+          VITE_GRILLAD_API_URL: https://grillad-local-ci.supabase.co/functions/v1/grillad
+        run: |
+          export VITE_GRILLAD_PUBLIC_KEY="$GRILLAD_LOCAL_ANON"
+          node scripts/grillad/cloudflare-pages-build.mjs
+          if [ "${{ matrix.suite }}" = replay ]; then
+            GRILLAD_REPLAY_LOCAL=1 npm exec --workspace @famille/grillad-web -- playwright test --config playwright.replay.config.ts
+          else
+            npm exec --workspace @famille/grillad-web -- playwright test --config playwright.local-real.config.ts --grep '@${{ matrix.suite }}( |$)'
+          fi
+      - name: Destroy isolated stack and credentials
+        if: always()
+        run: |
+          set -euo pipefail
+          trap 'rm -f "$RUNNER_TEMP/grillad-local.env" "$RUNNER_TEMP/grillad-real-accounts.json"' EXIT
+          if [ -d "$RUNNER_TEMP/grillad-local-stack/supabase" ]; then
+            (cd "$RUNNER_TEMP/grillad-local-stack" && supabase stop --no-backup)
+          fi
+          if docker ps -a --format '{{.Names}}' | grep -E '^supabase_.*_grillad-local-stack$'; then
+            echo 'BLOCKED: isolated stack containers remain'; exit 1
+          fi
+          if docker volume ls --format '{{.Name}}' | grep -E '^supabase_.*_grillad-local-stack$'; then
+            echo 'BLOCKED: isolated stack volumes remain'; exit 1
+          fi
+          rm -f "$RUNNER_TEMP/grillad-local.env" "$RUNNER_TEMP/grillad-real-accounts.json"
+          test ! -e "$RUNNER_TEMP/grillad-real-accounts.json" && test ! -e "$RUNNER_TEMP/grillad-local.env"
+          echo 'PASS: isolated stack and credential files removed'

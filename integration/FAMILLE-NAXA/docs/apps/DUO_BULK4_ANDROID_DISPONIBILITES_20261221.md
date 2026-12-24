@@ -1,0 +1,12 @@
+# Bulk 4 Android — disponibilités, réservations et tournées
+
+État au 21 décembre 2026. Périmètre QA ; aucun accès ou règlement réel.
+
+| Application | Acquis réutilisable | Réserve et preuve de sortie |
+| --- | --- | --- |
+| NAXA Hotel | Continuite Hôtel `docs/apps/naxa-hotel/CONTINUITE_NAXA_HOTEL.md` : `2eb6b528` et campagne `48338129843`, réservation concurrente exclusive et bloc de maintenance daté dans le banc SQLite. `MainActivity.kt` du candidat Duo ne propose qu’un outbox de démonstration `booking_review` et les surfaces de travail autorisées, pas un parcours Android d’allocation de chambre. | Raccorder le cycle disponibilité → choix de chambre/date → réservation versionnée → référence et relecture → libération après annulation autorisée, puis vérifier en Android le conflit concurrent et le cloisonnement par établissement. Le départ testé en Bulk 3 ne prouve pas cette réservation. |
+| Campus237 | Cahier V3.0.6 §16.1–16.2 : cantine (commandes/repas) et bibliothèque physique (prêts, retours, réservations). `BookNativeUiInstrumentedTest` couvre catalogue des échanges entre familles, planification de remise et recours. | La remise entre familles n’est pas une réservation d’exemplaire scolaire. Identifier et raccorder les surfaces autoritatives de créneaux/stock de cantine et de disponibilité d’exemplaires avant recette Android ; prouver relecture, disponibilité décrémentée et refus concurrent par école. Aucune opération financière dans ce lot. |
+| Loyable | `491812e6` : `MarketNativeDetail.kt` transmet une offre avec identifiant et révision de l’annonce, et propose un contact facultatif. Ce n’est pas une réservation de visite. | Ne pas inventer un agenda de visites ni déclarer réservée une simple demande ou un contact. Confirmer l’existence d'une source et d’un contrat de créneau natif avant toute recette ; ne pas ouvrir la messagerie externe dans le test. |
+| Agricolte/Kultiva | `05fed14a` : `NativeFieldPanel.kt` et `NativeField.kt` qualifient la saisie terrain ordinaire par exploitation ; le test Room Bulk 3 cible la persistance et l’isolation des observations. | Pas de tournée à réserver ni de capacité de tournée identifiée sur ce candidat. Ne pas recycler l’observation comme preuve de tournée ; ne rien ajouter sans exigence validée. |
+
+Aucune recette relancée à l’identique : les preuves citées ne clôturent pas un parcours de réservation Android. Les références de code sont relevées sur les branches QA Duo, Loyable et Agricolte du registre.

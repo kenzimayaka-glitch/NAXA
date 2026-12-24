@@ -1,0 +1,247 @@
+name: COTIZ B2 — qualification isolée sans déploiement
+on:
+  push:
+    branches: [main, cotiz-b1-closure-20261130]
+    paths:
+      - 'docs/cotiz/b1/candidat-2026-11-29/apps/android/cotiz/src/main/java/cm/naxa/cotiz/MainActivity.kt'
+      - 'docs/cotiz/b2/qualification-bulk24/**'
+      - 'infra/cotiz/private-scanner/**'
+      - 'supabase/functions/cotiz-gateway/index.ts'
+      - 'docs/cotiz/b2/candidat-2026-11-29/**'
+      - 'docs/cotiz/b1/candidat-2026-11-29/apps/web/cotiz/package.json'
+      - 'docs/cotiz/ci/gradle-precompile.sh'
+      - '.github/workflows/cotiz-b2-isolated-qualification.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: cotiz-b2-isolated-qualification-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Rejouer les contrats HTTP et les invariants hors ligne
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash docs/cotiz/b2/candidat-2026-11-29/qualification/prepare.sh "$RUNNER_TEMP/cotiz-lab"
+          cmp apps/web/cotiz/src/Finance.tsx "$RUNNER_TEMP/cotiz-lab/apps/web/cotiz/src/Finance.tsx"
+          cmp apps/android/cotiz/src/main/java/cm/naxa/cotiz/Finance.kt "$RUNNER_TEMP/cotiz-lab/apps/android/cotiz/src/main/java/cm/naxa/cotiz/Finance.kt"
+          # B3 is a separate, default-locked route; compare every B1/B2 byte.
+          python3 - "$RUNNER_TEMP/cotiz-lab/docs/cotiz/b1/gateway/index.ts" <<'PY'
+          from pathlib import Path
+          import sys
+          active=Path('supabase/functions/cotiz-gateway/index.ts').read_bytes()
+          candidate=Path(sys.argv[1]).read_bytes()
+          start=b" if(action.startsWith('b3_')){\n"
+          stop=b" if(action.startsWith('b2_')){\n"
+          assert active.count(start)==1 and active.count(stop)==1
+          assert start not in candidate and candidate.count(stop)==1
+          lo=active.index(start); hi=active.index(stop)
+          assert lo<hi
+          block=active[lo:hi].splitlines()
+          assert len(block)==7 and block[0]==start.rstrip(b'\n') and block[-1]==b" }"
+          assert block[1]==b" // Disabled by default. This is a candidate route, not authorization to activate B3."
+          assert block[2]==b" if(Deno.env.get('COTIZ_B3_BUSINESS_APPROVED')!=='true')return reply({error:'b3_not_enabled'},403);"
+          assert block[3].startswith(b" const routes:Record<string,string>={") and block[3].endswith(b"};")
+          assert block[4]==b" const op=action.slice(3);if(!Object.hasOwn(routes,op)||!uuid.test(String(payload.group_id||'')))return reply({error:'invalid_request'},400);"
+          assert block[5]==b" return reply(await rpc(routes[op],{p_actor:user.id,p_session:claims.session_id,p_action:op,p_payload:payload,p_request:request_id}));"
+          assert active[:lo]+active[hi:]==candidate, 'B1/B2 gateway parity mismatch outside the locked B3 route'
+          print('COTIZ_B1_B2_GATEWAY_BYTE_PARITY_PASS (locked B3 route excluded)')
+          PY
+          cmp supabase/drafts/cotiz/07-finance.sql "$RUNNER_TEMP/cotiz-lab/docs/cotiz/b1/finance.sql"
+          npm install --prefix "$RUNNER_TEMP/cotiz-tools" --no-save --ignore-scripts --no-audit --no-fund typescript@5.6.3
+          export NODE_PATH="$RUNNER_TEMP/cotiz-tools/node_modules"
+          cd "$RUNNER_TEMP/cotiz-lab"
+          "$NODE_PATH/.bin/tsc" --noEmit --strict --target es2022 --lib es2022,dom apps/web/cotiz/src/offline.ts apps/web/cotiz/src/session-vault.ts preuves/deno-env.d.ts docs/cotiz/b1/gateway/index.ts
+          node preuves/gateway-expanded.cjs
+          node preuves/offline-security.cjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cotiz-b2-contracts-proof
+          path: ${{ runner.temp }}/cotiz-lab/preuves/*-results.json
+          if-no-files-found: error
+  web-local-supabase:
+    needs: contracts
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: supabase/setup-cli@v3
+        with:
+          version: 2.75.0
+      - name: Installer le moteur ClamAV pour la qualification locale privée
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clamav-daemon openssl
+      - name: Build Web/PWA candidat et navigateur
+        shell: bash
+        run: |
+          set -euo pipefail
+          COTIZ_BULK24=1 bash docs/cotiz/b2/candidat-2026-11-29/qualification/prepare.sh "$RUNNER_TEMP/cotiz-lab"
+          cd "$RUNNER_TEMP/cotiz-lab"
+          npm install --prefix apps/web/cotiz --ignore-scripts --no-audit --no-fund
+          npm install --no-save --ignore-scripts --no-audit --no-fund pg@8.13.3 playwright@1.51.1 pngjs@7.0.0 jsqr@1.4.0
+          ./node_modules/.bin/playwright install --with-deps chromium
+          printf '<!doctype html><title>Fixture CGU</title>Conditions synthétiques du laboratoire seulement.' > apps/web/cotiz/public/terms.html
+          cp apps/web/cotiz/public/terms.html apps/web/cotiz/public/privacy.html
+          VITE_COTIZ_B1_API=https://127.0.0.1:4443/gateway VITE_COTIZ_TERMS_VERSION=fixture-b1 VITE_COTIZ_TERMS_URL=http://127.0.0.1:4173/terms.html VITE_COTIZ_PRIVACY_URL=http://127.0.0.1:4173/privacy.html npm run build --prefix apps/web/cotiz
+          test -s apps/web/cotiz/dist/index.html
+          node qualification/prepare-browser-modules.cjs
+      - name: Démarrer Supabase local jetable et configurer MFA de test
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/cotiz-local"
+          cd "$RUNNER_TEMP/cotiz-local"
+          supabase init
+          sed -i 's/^project_id = .*/project_id = "cotiz-b1-ci"/' supabase/config.toml
+          sed -i 's/^major_version = .*/major_version = 17/' supabase/config.toml
+          python3 - <<'PY'
+          from pathlib import Path
+          import re, tomllib, socket
+          p=Path('supabase/config.toml'); s=p.read_text()
+          pat=r'(?m)^\[auth\.mfa\.totp\]\s*\n(?:(?!^\[)[^\n]*\n)*'
+          assert len(list(re.finditer(pat,s)))==1
+          s=re.sub(pat,'[auth.mfa.totp]\nenroll_enabled = true\nverify_enabled = true\n\n',s)
+          # Avoid the default 54322 port (already occupied on a previous runner).
+          reserved=[]
+          try:
+              for section,key in [('api','port'),('db','port'),('db','shadow_port')]:
+                  sock=socket.socket();sock.bind(('127.0.0.1',0));reserved.append(sock)
+                  pattern=r'(?m)(^\['+re.escape(section)+r'\]\s*\n(?:(?!^\[)[^\n]*\n)*?^'+key+r'\s*=\s*)\d+'
+                  s,n=re.subn(pattern,lambda m:m.group(1)+str(sock.getsockname()[1]),s)
+                  assert n==1,(section,key)
+          finally:
+              for sock in reserved:sock.close()
+          cfg=tomllib.loads(s);assert cfg['auth']['mfa']['totp']['verify_enabled'] is True
+          p.write_text(s)
+          PY
+          cat >> supabase/config.toml <<'TOML'
+          [functions.cotiz-b1]
+          verify_jwt = false
+          TOML
+          mkdir -p supabase/functions/cotiz-b1
+          cp "$RUNNER_TEMP/cotiz-lab/docs/cotiz/b1/gateway/index.ts" supabase/functions/cotiz-b1/index.ts
+          printf 'COTIZ_ALLOWED_ORIGINS=http://127.0.0.1:4173\nCOTIZ_TERMS_VERSION=fixture-b1\nCOTIZ_KYC_APPROVED=false\nCOTIZ_KYC_UPLOAD_APPROVED=false\n' > supabase/functions/.env
+          supabase start -x studio,imgproxy,inbucket,logflare,vector,supavisor
+          supabase status -o env > "$RUNNER_TEMP/cotiz-local.env"
+          chmod 600 "$RUNNER_TEMP/cotiz-local.env"
+      - name: Six migrations candidates dans la base locale et E2E Web/Auth/SQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          set -a
+          source "$RUNNER_TEMP/cotiz-local.env"
+          set +a
+          case "$DB_URL" in *127.0.0.1*|*localhost*) ;; *) exit 1;; esac
+          case "$API_URL" in http://127.0.0.1:*|http://localhost:*) ;; *) exit 1;; esac
+          SCANNER_FIXTURE="$RUNNER_TEMP/cotiz-private-scanner.json"
+          python3 "$GITHUB_WORKSPACE/infra/cotiz/private-scanner/test_scanner.py" --serve-fixture "$SCANNER_FIXTURE" &
+          SCANNER_PID=$!
+          trap 'kill "$SCANNER_PID" 2>/dev/null || true; wait "$SCANNER_PID" 2>/dev/null || true' EXIT
+          for i in $(seq 1 100); do if [ -s "$SCANNER_FIXTURE" ]; then break; fi; kill -0 "$SCANNER_PID"; sleep 0.2; done
+          test -s "$SCANNER_FIXTURE"
+          export COTIZ_SCANNER_FIXTURE_FILE="$SCANNER_FIXTURE"
+          export NODE_EXTRA_CA_CERTS="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["ca"])' "$SCANNER_FIXTURE")"
+          cd "$RUNNER_TEMP/cotiz-lab"
+          for migration in schema.sql schema-extension.sql private-storage.sql capacity-and-suspended-history.sql invitation-links.sql mandate-integrity.sql finance.sql; do
+            psql "$DB_URL" -X -v ON_ERROR_STOP=1 -f "docs/cotiz/b1/$migration"
+          done
+          psql "$DB_URL" -X -v ON_ERROR_STOP=1 -c "NOTIFY pgrst, 'reload schema'"
+          openssl req -x509 -nodes -newkey rsa:2048 -days 1 -subj '/CN=localhost' -addext 'subjectAltName=IP:127.0.0.1,DNS:localhost' -keyout "$RUNNER_TEMP/cotiz-ci.key" -out "$RUNNER_TEMP/cotiz-ci.crt" >/dev/null 2>&1
+          export COTIZ_TLS_KEY="$RUNNER_TEMP/cotiz-ci.key" COTIZ_TLS_CERT="$RUNNER_TEMP/cotiz-ci.crt"
+          node qualification/local-live.cjs
+      - name: Bilan individuel des 24 critères jaunes, y compris non atteints
+        if: always()
+        run: node docs/cotiz/b2/qualification-bulk24/report.cjs "$RUNNER_TEMP/cotiz-lab/qualification/local-live-results.json" "$RUNNER_TEMP/cotiz-bulk24-results.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cotiz-bulk24-criteria-proof
+          path: ${{ runner.temp }}/cotiz-bulk24-results.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cotiz-b2-web-local-proof
+          path: ${{ runner.temp }}/cotiz-lab/qualification/local-live-results.json
+          if-no-files-found: warn
+      - name: Arrêter uniquement le stack local
+        if: always()
+        shell: bash
+        run: |
+          if [ -f "$RUNNER_TEMP/cotiz-local/supabase/config.toml" ]; then cd "$RUNNER_TEMP/cotiz-local"; supabase stop --no-backup; fi
+  android:
+    needs: contracts
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Utiliser le SDK Android préinstallé du runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          test -d "$SDK_ROOT"
+          SDK_MANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDK_MANAGER" ]; then SDK_MANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -path '*/bin/sdkmanager' -print | sort -V | tail -1)"; fi
+          test -x "$SDK_MANAGER"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          printf '%s\n' "$(dirname "$SDK_MANAGER")" "$SDK_ROOT/platform-tools" "$SDK_ROOT/emulator" >> "$GITHUB_PATH"
+          if [ ! -f "$SDK_ROOT/platforms/android-35/android.jar" ] || [ ! -d "$SDK_ROOT/build-tools/35.0.0" ]; then "$SDK_MANAGER" --install 'platforms;android-35' 'build-tools;35.0.0' 'platform-tools'; fi
+          test -f "$SDK_ROOT/platforms/android-35/android.jar"
+      - name: Préparer le build COTIZ seulement
+        run: |
+          set -euo pipefail
+          bash docs/cotiz/b2/candidat-2026-11-29/qualification/prepare.sh "$RUNNER_TEMP/cotiz-lab"
+          bash docs/cotiz/ci/gradle-precompile.sh -p "$RUNNER_TEMP/cotiz-lab" --no-daemon :cotiz:assembleDebug :cotiz:testDebugUnitTest
+      - name: Activer KVM pour le runner éphémère
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Navigation native Compose réelle sur émulateur
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: gradle -p "$RUNNER_TEMP/cotiz-lab" --no-daemon :cotiz:connectedDebugAndroidTest
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cotiz-b2-android-navigation-proof
+          path: ${{ runner.temp }}/cotiz-lab/apps/android/cotiz/build/outputs/androidTest-results/**
+          if-no-files-found: warn
+
+# Full COTIZ requalification: DRAW and B2 interaction expansion, 2026-11-30.
+
+# Requalification B2 hors DRAW : HEAD 753df349, 2026-11-30.

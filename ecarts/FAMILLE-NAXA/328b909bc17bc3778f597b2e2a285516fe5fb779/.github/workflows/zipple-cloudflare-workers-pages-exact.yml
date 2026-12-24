@@ -1,0 +1,94 @@
+name: ZIPPLE — Workers on the exact live Pages commit
+on:
+  push:
+    branches: [qa/zipple-workers-dual-origin-20261219]
+permissions:
+  contents: read
+jobs:
+  pages-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 6
+      - name: Verify exact Pages provenance before build
+        run: |
+          git merge-base --is-ancestor bdd1f5825abdf482b727d79e8568f9e37c13a47f HEAD
+          git diff --exit-code bdd1f5825abdf482b727d79e8568f9e37c13a47f HEAD -- apps/web/zipple ':!apps/web/zipple/wrangler.json' ':!apps/web/zipple/public/_worker.js' scripts/zipple packages docs/apps/zipple
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.npm/_cacache
+          key: zipple-npm-v3-${{ runner.os }}-${{ hashFiles('docs/apps/zipple/n1/ci-npm-install.sh', 'docs/apps/zipple/n1/prepare-ci-npm.mjs', 'apps/web/zipple/package.json', 'apps/web/admin-console/package.json', 'packages/*/package.json') }}-zipple-cloudflare-pages
+          restore-keys: |
+            zipple-npm-v3-${{ runner.os }}-${{ hashFiles('docs/apps/zipple/n1/ci-npm-install.sh', 'docs/apps/zipple/n1/prepare-ci-npm.mjs', 'apps/web/zipple/package.json', 'apps/web/admin-console/package.json', 'packages/*/package.json') }}-
+      - name: Isolate ZIPPLE CI npm resolution
+        run: node docs/apps/zipple/n1/prepare-ci-npm.mjs web
+      - run: node --test scripts/zipple/cloudflare-pages-build.test.mjs .github/fixtures/zipple-workers-dual-origin.test.mjs docs/apps/zipple/n1/pages-session.test.mjs
+      - run: bash docs/apps/zipple/n1/ci-npm-install.sh workspace @famille/zipple-web
+      - run: node scripts/zipple/cloudflare-pages-build.mjs
+        env:
+          VITE_ZIPPLE_API_URL: https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/zipple-n1
+          VITE_ZIPPLE_BUSINESS_API_URL: https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/zipple-business
+      - run: |
+          test -s apps/web/zipple/dist/index.html
+          grep -R -l -F 'https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/zipple-n1' apps/web/zipple/dist/assets >/dev/null
+          grep -R -l -F 'https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/zipple-business' apps/web/zipple/dist/assets >/dev/null
+          echo ZIPPLE_CLOUDFLARE_BUILD_PASS
+
+      - name: Check Workers package and routing locally (no deploy)
+        shell: bash
+        env:
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          set -euo pipefail
+          cmp apps/web/zipple/public/_worker.js apps/web/zipple/dist/_worker.js
+          rm apps/web/zipple/dist/_worker.js
+          npm install --prefix /tmp/zipple-wrangler --no-audit --no-fund wrangler@4.176.0
+          w=/tmp/zipple-wrangler/node_modules/.bin/wrangler
+          "$w" deploy --dry-run --config apps/web/zipple/wrangler.json --outdir /tmp/zipple-workers-output
+          "$w" dev --local --config apps/web/zipple/wrangler.json --port 8789 > /tmp/zipple-workers.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; cat /tmp/zipple-workers.log' EXIT
+          for tries in {1..30}; do
+            if curl -fsS http://127.0.0.1:8789/ > /tmp/zipple-home.html; then break; fi
+            sleep 1
+          done
+          test -s /tmp/zipple-home.html
+          curl -fsS -H 'Sec-Fetch-Mode: navigate' http://127.0.0.1:8789/__zipple_candidate_deep_route > /tmp/zipple-route.html
+          cmp /tmp/zipple-home.html /tmp/zipple-route.html
+          curl -fsS http://127.0.0.1:8789/manifest.webmanifest | grep -qi zipple
+          curl -fsS http://127.0.0.1:8789/sw.js | grep -q zipple-shell
+          asset="$(grep -oE '/assets/[^"]+\.js' /tmp/zipple-home.html | head -n1)"
+          curl -fsS -D /tmp/zipple-bundle.headers -o /tmp/zipple-bundle.js "http://127.0.0.1:8789$asset"
+          grep -qi 'content-type: .*javascript' /tmp/zipple-bundle.headers
+          cmp /tmp/zipple-bundle.js "apps/web/zipple/dist$asset"
+          missing="$(curl -s -o /tmp/zipple-missing -w '%{http_code}' -H 'Sec-Fetch-Mode: cors' http://127.0.0.1:8789/assets/not-a-real-file.js)"
+          echo "Missing file with cors header (local Wrangler adapter): $missing; repeat on hosted browser before cutover"
+          test "$missing" = 404 || { test "$missing" = 200 && cmp /tmp/zipple-home.html /tmp/zipple-missing; }
+          session="$(curl -sS -D /tmp/zipple-session.headers -o /tmp/zipple-session.body -w '%{http_code}' -H 'Origin: http://127.0.0.1:8789' -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8789/session/login)"
+          test "$session" = 403
+          grep -qi 'x-zipple-session-revision: 3' /tmp/zipple-session.headers
+          grep -q 'DENIED' /tmp/zipple-session.body
+          echo ZIPPLE_WORKERS_EXACT_ASSETS_AND_SESSION_GATE_LOCAL_PASS
+
+      - name: Prepare static assets and provenance for authorized preview upload
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/zipple-preview
+          (cd apps/web/zipple/dist && zip -q -r /tmp/zipple-preview/zipple-pages-exact-dist.zip .)
+          mkdir -p /tmp/zipple-preview/public
+          cp apps/web/zipple/public/_worker.js /tmp/zipple-preview/public/_worker.js
+          cp apps/web/zipple/wrangler.json /tmp/zipple-preview/wrangler.json
+          (cd /tmp/zipple-preview && sha256sum zipple-pages-exact-dist.zip wrangler.json public/_worker.js > SHA256SUMS)
+          printf '%s\n%s\n' "Pages source: bdd1f5825abdf482b727d79e8568f9e37c13a47f" "QA packaging: $(git rev-parse HEAD)" > /tmp/zipple-preview/SOURCE.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zipple-workers-dual-origin-bdd1f582
+          path: /tmp/zipple-preview
+          retention-days: 7
+          if-no-files-found: error

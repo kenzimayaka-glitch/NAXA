@@ -1,0 +1,1 @@
+revoke all on function public.journaliser_pharmacie_document() from public, anon, authenticated;

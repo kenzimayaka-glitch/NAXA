@@ -1,0 +1,289 @@
+name: AGRICOLTE — Android only qualification
+on:
+  push:
+    branches: ['work/kultiva']
+    paths: ['apps/android/kultiva/**','apps/kultiva/**','.github/workflows/kultiva-gate.yml','.github/workflows/agricolte-instrumented.yml','docs/apps/kultiva/MATRICE_QUALIFICATION_CL02.json']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  # Qualify each exact revision without blocking behind an older emulator job.
+  group: kultiva-general-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  android:
+    # Avoid a burst of Gradle downloads across consecutive revisions.
+    concurrency:
+      group: agricolte-android-build-${{ github.ref }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          # This trusted push/dispatch workflow runs on a long-lived non-default branch.
+          cache-read-only: false
+          cache-cleanup: on-success
+      - name: Resolve Android SDK and install compile platform
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$manager" ]; then
+            manager="$(find "$sdk/cmdline-tools" -type f -name sdkmanager -print -quit)"
+          fi
+          test -x "$manager"
+          echo "SDK root: $sdk ; manager: $manager"
+          set +o pipefail
+          yes | "$manager" --sdk_root="$sdk" --licenses > /tmp/kultiva-sdk-licenses.log
+          set -o pipefail
+          "$manager" --sdk_root="$sdk" "platforms;android-36" "build-tools;35.0.0" "build-tools;36.0.0"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+      - name: Acquire and verify licensed HD photo
+        run: bash apps/android/kultiva/prepare-hero.sh
+      - name: Android qualification with cache-first and bounded Maven recovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          tasks=(testDebugUnitTest assembleDebug assembleDebugAndroidTest)
+          gradle_build() {
+            gradle --no-daemon --max-workers=2 -p apps/android/kultiva "$@" "${tasks[@]}"
+          }
+          # The same complete qualification runs with or without a dependency cache.
+          # A compilation/test failure is never retried as a cache miss.
+          if [ "${GRADLE_BUILD_ACTION_CACHE_RESTORED:-false}" = true ]; then
+            echo 'Gradle cache restored: try exact qualification without dependency network'
+            if gradle_build --offline 2>&1 | tee /tmp/agricolte-gradle-offline.log; then
+              echo 'Complete Android qualification passed using cached dependencies'
+              exit 0
+            fi
+            if ! grep -Eiq 'No cached (version|resource|artifact).*(offline mode|available)|not available in offline mode|Cannot access .* in offline mode|Plugin Repositories \(could not resolve plugin artifact' /tmp/agricolte-gradle-offline.log; then
+              echo 'Offline qualification failed for a reason other than a missing cached dependency'
+              exit 1
+            fi
+            echo 'Cache incomplete; controlled online dependency resolution required'
+          fi
+          # Probe one previously blocked official artifact rather than flooding Central.
+          # curl retries transient responses, including 429, and respects Retry-After.
+          central_probe() {
+            curl --fail --silent --show-error --location --retry 3 --retry-max-time 240 --connect-timeout 10 --max-time 30 --output /dev/null --write-out 'Maven Central probe HTTP %{http_code}\n' 'https://repo.maven.apache.org/maven2/org/jetbrains/kotlinx/kotlinx-coroutines-core/1.9.0/kotlinx-coroutines-core-1.9.0.pom'
+          }
+          for attempt in 1 2 3 4; do
+            echo "Gradle online qualification attempt $attempt/4"
+            if ! central_probe 2>&1 | tee "/tmp/agricolte-gradle-probe-$attempt.log"; then
+              echo 'Official Maven Central probe failed; stop rather than amplify external throttling'
+              exit 1
+            fi
+            if gradle_build 2>&1 | tee "/tmp/agricolte-gradle-$attempt.log"; then exit 0; fi
+            if ! grep -Eq 'Received status code 429 from server|HTTP (status )?429' "/tmp/agricolte-gradle-$attempt.log"; then exit 1; fi
+            if [ "$attempt" = 4 ]; then exit 1; fi
+            sleep "$((attempt * 60 + RANDOM % 16))"
+          done
+          exit 1
+
+      - name: Preserve Gradle diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agricolte-gradle-diagnostics
+          path: /tmp/agricolte-gradle-*.log
+          retention-days: 7
+          if-no-files-found: warn
+
+      - name: Stage exact-SHA APKs for offline instrumentation
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/agricolte-apks
+          mapfile -t app < <(find apps/android/kultiva/build/outputs/apk/debug -maxdepth 1 -name '*.apk')
+          mapfile -t testapk < <(find apps/android/kultiva/build/outputs/apk/androidTest/debug -maxdepth 1 -name '*.apk')
+          test "${#app[@]}" = 1
+          test "${#testapk[@]}" = 1
+          cp "${app[0]}" /tmp/agricolte-apks/app.apk
+          cp "${testapk[0]}" /tmp/agricolte-apks/test.apk
+      - name: Verify debug APK signatures and exact artifact hashes (not production signing)
+        shell: bash
+        run: |
+          set -euo pipefail
+          signer="$ANDROID_SDK_ROOT/build-tools/36.0.0/apksigner"
+          test -x "$signer"
+          for apk in app test; do "$signer" verify --verbose --print-certs "/tmp/agricolte-apks/$apk.apk" > "/tmp/agricolte-apks/$apk-signature.txt"; done
+          unzip -p /tmp/agricolte-apks/app.apk assets/agricolte_hero.jpg | sha1sum | grep -F "bc016a92b7371ab5b393a7d07a2ef8a8e89fd4db"
+          (cd /tmp/agricolte-apks && sha256sum app.apk test.apk > SHA256SUMS)
+          printf 'sha=%s\nkind=debug-only\nproductionAuthorized=false\n' "$GITHUB_SHA" > /tmp/agricolte-apks/build-scope.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agricolte-exact-sha-apks
+          path: /tmp/agricolte-apks
+          retention-days: 1
+          if-no-files-found: error
+  android-instrumented:
+    needs: android
+    uses: ./.github/workflows/agricolte-instrumented.yml
+
+  expert-rls-candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: local-fixture-only
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Disposable PostgreSQL authorization tests (mock auth.uid)
+        run: |
+          set -euo pipefail
+          cat apps/kultiva/backend-candidate/fixture-auth.sql apps/kultiva/backend-candidate/expert-read.sql apps/kultiva/backend-candidate/fixture-tests.sql | docker exec -i ${{ job.services.postgres.id }} psql -U postgres -d postgres -v ON_ERROR_STOP=1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Isolated signed-token expert HTTP and observation sync qualification
+        run: python3 apps/kultiva/backend-candidate/isolated_bridge_test.py ${{ job.services.postgres.id }}
+      - name: Isolated site roles and finance event journal
+        run: |
+          set -euo pipefail
+          cat apps/kultiva/backend-candidate/finance-sync.sql apps/kultiva/backend-candidate/finance-sync-test.sql | docker exec -i ${{ job.services.postgres.id }} psql -U postgres -d postgres -v ON_ERROR_STOP=1
+      - name: Finance journal HTTP roundtrip and revocation
+        run: python3 apps/kultiva/backend-candidate/finance_http_test.py ${{ job.services.postgres.id }}
+      - name: Site operational roles and activity journal
+        run: |
+          set -euo pipefail
+          cat apps/kultiva/backend-candidate/site-activity.sql apps/kultiva/backend-candidate/site-activity-test.sql | docker exec -i ${{ job.services.postgres.id }} psql -U postgres -d postgres -v ON_ERROR_STOP=1
+      - name: Operational journal HTTP roundtrip and role isolation
+        run: python3 apps/kultiva/backend-candidate/activity_http_test.py ${{ job.services.postgres.id }}
+      - name: My NAXA donor subscription contract candidate
+        run: node --test apps/kultiva/backend-candidate/subscription-candidate.test.mjs
+      - name: Canonical site journal and shared reducer HTTP qualification
+        run: |
+          set -euo pipefail
+          cat apps/kultiva/backend-candidate/canonical.sql | docker exec -i ${{ job.services.postgres.id }} psql -U postgres -d postgres -v ON_ERROR_STOP=1
+          python3 apps/kultiva/backend-candidate/canonical_http_test.py ${{ job.services.postgres.id }}
+      - name: Asymmetric identity and scoped role administration
+        run: |
+          set -euo pipefail
+          cat apps/kultiva/backend-candidate/identity-session.sql | docker exec -i ${{ job.services.postgres.id }} psql -U postgres -d postgres -v ON_ERROR_STOP=1
+          python3 apps/kultiva/backend-candidate/identity_http_test.py ${{ job.services.postgres.id }}
+      - name: Vision evaluation metrics fixture
+        run: python3 apps/kultiva/backend-candidate/vision_eval_test.py
+
+      - name: Corpus license and extraction fixture
+        run: |
+          python3 apps/kultiva/backend-candidate/corpus_ingest_test.py
+          python3 apps/kultiva/backend-candidate/corpus_failover_test.py
+  research-corpus:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch two attributed open access publications
+        run: python3 apps/kultiva/backend-candidate/corpus_ingest.py --out /tmp/agricolte-research-corpus.json
+      - name: Catalog and scientific fixtures
+        run: |
+          python3 apps/kultiva/backend-candidate/corpus_discovery_test.py
+          python3 apps/kultiva/backend-candidate/corpus_catalog_test.py
+          python3 apps/kultiva/backend-candidate/corpus_seed_contract_test.py
+      - name: Bounded additional OA discovery and rights-checked XML
+        id: lot1
+        run: |
+          python3 apps/kultiva/backend-candidate/corpus_catalog.py --prior docs/apps/kultiva/CORPUS_CATALOG.json --out /tmp/agricolte-catalog-start.json --exclude /tmp/agricolte-exclude.json --run "$GITHUB_RUN_ID" --sha "$GITHUB_SHA" /tmp/agricolte-research-corpus.json
+          python3 apps/kultiva/backend-candidate/corpus_discovery.py --exclude-manifest /tmp/agricolte-exclude.json --out /tmp/agricolte-research-expansion.json
+      - name: Second distinct lot using verified partial or complete manifest
+        if: ${{ !cancelled() && (steps.lot1.outcome == 'success' || steps.lot1.outcome == 'failure') }}
+        run: |
+          test -f /tmp/agricolte-research-expansion.json
+          python3 apps/kultiva/backend-candidate/corpus_catalog.py --prior /tmp/agricolte-catalog-start.json --out /tmp/agricolte-catalog-interim.json --exclude /tmp/agricolte-exclude.json --run "$GITHUB_RUN_ID" --sha "$GITHUB_SHA" /tmp/agricolte-research-expansion.json
+          python3 apps/kultiva/backend-candidate/corpus_discovery.py --exclude-manifest /tmp/agricolte-exclude.json --exclude-attempts /tmp/agricolte-research-expansion.json --out /tmp/agricolte-research-expansion-2.json
+      - name: Preserve cumulative catalog candidate even on partial collection
+        if: ${{ !cancelled() }}
+        run: |
+          python3 apps/kultiva/backend-candidate/corpus_catalog.py --prior docs/apps/kultiva/CORPUS_CATALOG.json --out /tmp/agricolte-catalog.json --exclude /tmp/agricolte-exclude.json --run "$GITHUB_RUN_ID" --sha "$GITHUB_SHA" /tmp/agricolte-research-corpus.json /tmp/agricolte-research-expansion.json /tmp/agricolte-research-expansion-2.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: agricolte-oa-research-corpus
+          path: |
+            /tmp/agricolte-research-corpus.json
+            /tmp/agricolte-research-expansion.json
+            /tmp/agricolte-research-expansion-2.json
+            /tmp/agricolte-exclude.json
+            /tmp/agricolte-catalog.json
+          retention-days: 30
+  research-vision-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: CPU inference dependencies
+        run: |
+          python3 -m venv /tmp/agricolte-vision
+          /tmp/agricolte-vision/bin/pip install --index-url https://download.pytorch.org/whl/cpu torch==2.6.0 torchvision==0.21.0
+          /tmp/agricolte-vision/bin/pip install transformers==4.51.3 pillow==11.2.1
+      - name: Research only model integrity and synthetic negative inference
+        run: /tmp/agricolte-vision/bin/python apps/kultiva/backend-candidate/vision_smoke.py
+
+  android-evidence-inventory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test apps/kultiva/backend-candidate/qualification-android-scope.test.mjs
+      - run: node apps/kultiva/backend-candidate/qualification-worklist.mjs "$GITHUB_SHA" /tmp/agricolte-android-worklist.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agricolte-android-worklist
+          path: /tmp/agricolte-android-worklist.json
+  alpha-release:
+    if: github.event_name == 'push'
+    needs: [android, android-instrumented, android-evidence-inventory]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: agricolte-exact-sha-apks
+          path: /tmp/apks
+      - name: Publish verified Android-only test APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cd /tmp/apks
+          grep -Fx "sha=$GITHUB_SHA" build-scope.txt
+          grep -Fx 'kind=debug-only' build-scope.txt
+          sha256sum -c SHA256SUMS
+          cp app.apk AGRICOLTE-Alpha-0.2.1.apk
+          sha256sum AGRICOLTE-Alpha-0.2.1.apk > AGRICOLTE-Alpha-0.2.1.sha256
+          tag="agricolte-alpha-0.2.1-${GITHUB_SHA:0:8}"
+          gh release create "$tag" AGRICOLTE-Alpha-0.2.1.apk AGRICOLTE-Alpha-0.2.1.sha256 --target "$GITHUB_SHA" --prerelease --latest=false --title "AGRICOLTE Alpha 0.2.1 — Android First" --notes "APK de test debug. Navigation par cartes et écrans métiers. Pas une version commerciale. Vérifier l'ergonomie sur appareil; revue scientifique humaine en attente."
+          gh release view "$tag" --json url,assets,isPrerelease

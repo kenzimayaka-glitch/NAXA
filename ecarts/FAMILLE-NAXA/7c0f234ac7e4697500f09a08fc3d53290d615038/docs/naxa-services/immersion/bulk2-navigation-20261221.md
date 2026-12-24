@@ -1,0 +1,7 @@
+# NAXA Services Bulk 2 — retour Charges et en-tête
+
+Candidat dérivé de `47601ee9`. Libellés et produit inchangés. QA sans réseau, comptes de test synthétiques. La recette nouvelle vérifie le retour système de Charges vers Profil et sauvegarde les deux rendus. L’en-tête sur le même APK conserve les contrôles pixel existants. Le retour avec glissement prédictif et annulation reste étayé par la [preuve antérieure](https://github.com/audreymendomo23-netizen/FAMILLE-NAXA/actions/runs/50774876793), pas par le bouton système de ce nouveau trajet. Les 17 destinations protégées déjà rendues ne sont pas comptées comme des parcours métier, et [Promotions](https://github.com/audreymendomo23-netizen/FAMILLE-NAXA/actions/runs/50777970546) conserve sa preuve pixels sur le candidat source.
+
+## Verdict
+
+[Campagne 50791882839](https://github.com/audreymendomo23-netizen/FAMILLE-NAXA/actions/runs/50791882839) : 3 jobs sur 3 verts pour `436610ce`, compilation vérifiée, retour système Charges → Profil et en-tête contrôlés sur l’APK de cette campagne. Les archives [Charges et Profil](https://github.com/audreymendomo23-netizen/FAMILLE-NAXA/actions/runs/50791882839/artifacts/17434935451) et [en-tête](https://github.com/audreymendomo23-netizen/FAMILLE-NAXA/actions/runs/50791882839/artifacts/17434567168) sont disponibles. Ce test observe le résultat d’une touche Retour native, pas le progrès du glissement sur Charges. Le rôle réel hébergé, l’exhaustivité de toutes les routes et la restauration après arrêt d’Android restent distincts.

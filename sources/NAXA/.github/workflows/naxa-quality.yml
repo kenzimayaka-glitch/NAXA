@@ -1,0 +1,289 @@
+name: NAXA quality
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: naxa-quality-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: Tests, TypeScript et lint
+    runs-on: ubuntu-latest
+    env:
+      NEXT_PUBLIC_SUPABASE_URL: https://build-test.supabase.co
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: build-test-anon-key
+      SUPABASE_SERVICE_ROLE_KEY: build-test-service-role-key
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Installer Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+      - name: Installer les dépendances
+        run: npm ci --no-audit --no-fund
+      - name: Installer Playwright pour les contrats E2E Auth
+        run: bash scripts/e2e/install-playwright-isolated.sh --modules-only
+      - name: Qualité complète + build Next.js (Node 22)
+        run: npm run quality && npm run build
+
+  workflow-validation:
+    name: GitHub Actions syntax and expression checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install actionlint
+        shell: bash
+        run: |
+          set -euo pipefail
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.11
+      - name: Validate all active workflows
+        run: |
+          "$HOME/go/bin/actionlint" -color .github/workflows/*.yml
+
+  b2-inventory-postgres-lab:
+    name: B2 inventory cost — disposable PostgreSQL 17
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Execute B2 inventory candidate against synthetic local schema
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash .github/scripts/naxa-prepare-postgres17.sh
+          lab="naxa-b2-cost-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          trap 'docker rm -f "$lab" >/dev/null 2>&1 || true' EXIT
+          docker run -d --name "$lab" --network none \
+            -e POSTGRES_PASSWORD=local-disposable-only \
+            -v "$GITHUB_WORKSPACE:/repo:ro" postgres:17
+          ready=false
+          for attempt in $(seq 1 60); do
+            echo "B2 PostgreSQL readiness $attempt/60"
+            if docker exec "$lab" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; then ready=true; break; fi
+            sleep 1
+          done
+          test "$ready" = true
+          docker exec "$lab" psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'select version();'
+          docker exec "$lab" psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 -f /repo/scripts/e2e/b2-inventory-cost-lab.sql
+
+  professional-activation-postgres-lab:
+    name: IAM activation store — disposable PostgreSQL 17
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Execute IAM activation store against synthetic local schema
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash .github/scripts/naxa-prepare-postgres17.sh
+          lab="naxa-iam-store-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          trap 'docker rm -f "$lab" >/dev/null 2>&1 || true' EXIT
+          docker run -d --name "$lab" --network none \
+            -e POSTGRES_PASSWORD=local-disposable-only \
+            -v "$GITHUB_WORKSPACE:/repo:ro" postgres:17
+          ready=false
+          for attempt in $(seq 1 60); do
+            echo "IAM PostgreSQL readiness $attempt/60"
+            if docker exec "$lab" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; then ready=true; break; fi
+            sleep 1
+          done
+          test "$ready" = true
+          docker exec "$lab" psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'select version();'
+          docker exec "$lab" psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 -f /repo/scripts/e2e/professional-activation-store-lab.sql
+          # Independent synthetic account, two concurrent sessions, same revision.
+          docker exec "$lab" psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 -c "set role service_role; insert into naxa_iam_internal.aliases(alias,account_id,state) values ('nxrace','00000000-0000-4000-8000-000000000006','reserved'); insert into naxa_iam_internal.challenges(id,account_id,initial_alias,code_digest,code_expires_at,invitation_expires_at) values ('10000000-0000-4000-8000-000000000006','00000000-0000-4000-8000-000000000006','nxrace',repeat('a',64),now()+interval '10 minutes',now()+interval '72 hours');"
+          tmp="$(mktemp -d)"
+          race="begin; set local role service_role; select naxa_iam_internal.exchange_code('10000000-0000-4000-8000-000000000006',0,repeat('a',64),repeat('b',64)); select pg_sleep(1); commit;"
+          docker exec "$lab" psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 -Atq -c "$race" >"$tmp/one" &
+          first=$!
+          docker exec "$lab" psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 -Atq -c "$race" >"$tmp/two" &
+          second=$!
+          wait "$first"
+          wait "$second"
+          test "$(grep -hE '^(denied|setup)$' "$tmp/one" "$tmp/two" | sort | paste -sd, -)" = "denied,setup"
+          rm -rf "$tmp"
+          echo NAXA_PROFESSIONAL_ACTIVATION_CONCURRENT_EXCHANGE_PASS
+
+  google-profile-postgres-lab:
+    name: Google profile completion — disposable PostgreSQL 17
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Execute existing Google profile completion migration in isolated lab
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash .github/scripts/naxa-prepare-postgres17.sh
+          lab="naxa-google-profile-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          trap 'docker rm -f "$lab" >/dev/null 2>&1 || true' EXIT
+          docker run -d --name "$lab" --network none \
+            -e POSTGRES_PASSWORD=local-disposable-only \
+            -v "$GITHUB_WORKSPACE:/repo:ro" postgres:17
+          ready=false
+          for attempt in $(seq 1 60); do
+            echo "Google PostgreSQL readiness $attempt/60"
+            if docker exec "$lab" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; then ready=true; break; fi
+            sleep 1
+          done
+          test "$ready" = true
+          docker exec "$lab" psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'select version();'
+          docker exec "$lab" psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 -f /repo/scripts/e2e/google-profile-completion-lab.sql
+
+  professional-support-postgres-lab:
+    name: IAM Support adapter — disposable PostgreSQL 17
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Execute Support activation adapter in isolated lab
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash .github/scripts/naxa-prepare-postgres17.sh
+          lab="naxa-iam-support-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          trap 'docker rm -f "$lab" >/dev/null 2>&1 || true' EXIT
+          docker run -d --name "$lab" --network none \
+            -e POSTGRES_PASSWORD=local-disposable-only \
+            -v "$GITHUB_WORKSPACE:/repo:ro" postgres:17
+          ready=false
+          for attempt in $(seq 1 60); do
+            echo "IAM Support PostgreSQL readiness $attempt/60"
+            if docker exec "$lab" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; then ready=true; break; fi
+            sleep 1
+          done
+          test "$ready" = true
+          docker exec "$lab" psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'select version();'
+          docker exec "$lab" psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 -f /repo/scripts/e2e/professional-activation-support-lab.sql
+
+  android-release-postgres-lab:
+    name: Android release ledger — disposable PostgreSQL 17
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Execute Android release ledger in isolated lab
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash .github/scripts/naxa-prepare-postgres17.sh
+          lab="naxa-android-release-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          trap 'docker rm -f "$lab" >/dev/null 2>&1 || true' EXIT
+          docker run -d --name "$lab" --network none \
+            -e POSTGRES_PASSWORD=local-disposable-only \
+            -v "$GITHUB_WORKSPACE:/repo:ro" postgres:17
+          ready=false
+          for attempt in $(seq 1 60); do
+            echo "Android release PostgreSQL readiness $attempt/60"
+            if docker exec "$lab" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; then ready=true; break; fi
+            sleep 1
+          done
+          test "$ready" = true
+          docker exec "$lab" psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'select version();'
+          docker exec "$lab" psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 -f /repo/scripts/e2e/android-release-ledger-lab.sql
+
+  fiscal-registry-postgres-lab:
+    name: Fiscal registry — disposable PostgreSQL 17
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Test immutable fiscal draft and version registry
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash .github/scripts/naxa-prepare-postgres17.sh
+          lab="naxa-fiscal-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          trap 'docker rm -f "$lab" >/dev/null 2>&1 || true' EXIT
+          docker run -d --name "$lab" --network none -e POSTGRES_PASSWORD=local-disposable-only -v "$GITHUB_WORKSPACE:/repo:ro" postgres:17
+          ready=false
+          for attempt in $(seq 1 60); do
+            echo "Fiscal PostgreSQL readiness $attempt/60"
+            if docker exec "$lab" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; then ready=true; break; fi
+            sleep 1
+          done
+          test "$ready" = true
+          docker exec "$lab" psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 -f /repo/scripts/e2e/fiscal-draft-registry-lab.sql
+
+  dsf-local-registry-postgres-lab:
+    name: DSF local revision registry — disposable PostgreSQL 17
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Test isolated DSF registry
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash .github/scripts/naxa-prepare-postgres17.sh
+          lab="naxa-dsf-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          trap 'docker rm -f "$lab" >/dev/null 2>&1 || true' EXIT
+          docker run -d --name "$lab" --network none -e POSTGRES_PASSWORD=local-disposable-only -v "$GITHUB_WORKSPACE:/repo:ro" postgres:17
+          ready=false
+          for attempt in $(seq 1 60); do
+            echo "DSF PostgreSQL readiness $attempt/60"
+            if docker exec "$lab" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; then ready=true; break; fi
+            sleep 1
+          done
+          test "$ready" = true
+          docker exec "$lab" psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 -f /repo/scripts/e2e/dsf-local-registry-lab.sql
+
+  drive-exam-metadata-postgres-lab:
+    name: DRIVE exam metadata restoration — disposable PostgreSQL 17
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Test atomic catalog metadata restoration under synthetic RLS
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash .github/scripts/naxa-prepare-postgres17.sh
+          lab="naxa-drive-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          trap 'docker rm -f "$lab" >/dev/null 2>&1 || true' EXIT
+          docker run -d --name "$lab" --network none -e POSTGRES_PASSWORD=local-disposable-only -v "$GITHUB_WORKSPACE:/repo:ro" postgres:17
+          ready=false
+          for attempt in $(seq 1 60); do
+            echo "DRIVE PostgreSQL readiness $attempt/60"
+            if docker exec "$lab" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; then ready=true; break; fi
+            sleep 1
+          done
+          test "$ready" = true
+          docker exec "$lab" psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 -f /repo/scripts/e2e/drive-exam-metadata-restore-lab.sql

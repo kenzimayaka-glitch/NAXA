@@ -1,0 +1,65 @@
+name: NAXA - réconciliation des sources
+on:
+  push:
+    branches: [audit/bulk-20261224]
+permissions: {}
+jobs:
+  audit:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - repo: NAXA
+            ref: 3ec06d4eca3e98372211a3b2ed7393ecfd71f569
+          - repo: FAMILLE-NAXA
+            ref: 69486e018aecf6c8e772f5ad62c5efa568061599
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      REPO: ${{ matrix.repo }}
+      BASE: ${{ matrix.ref }}
+    steps:
+      - name: Inspect deployment prerequisites without publishing
+        if: matrix.repo == 'NAXA'
+        env:
+          CF: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          test -n "$CF" || echo "::warning::Cloudflare token missing"
+          test -n "$ACCOUNT" || echo "::warning::Cloudflare account missing"
+      - name: Compare branches without executing source code
+        env:
+          SOURCE: ${{ secrets.FAMILLE_NAXA_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ "$REPO" == FAMILLE-NAXA || -n "$SOURCE" ]]; then
+            test -n "$SOURCE" || { echo "::error::FAMILLE_NAXA_READ_TOKEN missing"; exit 1; }
+            auth=$(printf 'x-access-token:%s' "$SOURCE" | base64 -w0)
+            echo "::add-mask::$auth"
+            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader GIT_CONFIG_VALUE_0="Authorization: Basic $auth"
+          fi
+          git clone --bare --no-tags "https://github.com/audreymendomo23-netizen/$REPO.git" src
+          unset SOURCE auth GIT_CONFIG_COUNT GIT_CONFIG_VALUE_0
+          cd src
+          test "$(git rev-parse refs/heads/main)" = "$BASE"
+          git ls-tree -r "$BASE" > ../tree.txt
+          git for-each-ref --format='%(objectname) %(refname:short)' refs/heads > ../refs.txt
+          while read -r sha branch; do
+            if git merge-base --is-ancestor "$sha" "$BASE"; then kind=merged
+            elif git diff --quiet "$BASE" "$sha"; then kind=same
+            elif ! git merge-base "$BASE" "$sha" >/dev/null; then kind=unrelated
+            elif [[ -z "$(git rev-list --cherry-pick --right-only --no-merges "$BASE...$sha")" ]]; then kind=check_merges
+            else kind=review; fi
+            printf '%s %s %s\n' "$kind" "$sha" "$branch" >> ../result.txt
+          done < ../refs.txt
+          cut -d' ' -f1 ../result.txt | sort | uniq -c
+          grep -E '^(review|unrelated|check_merges) ' ../result.txt | cut -d' ' -f3 | sed 's/^/branch /' || true
+          grep -Ei 'supabase/migrations/.*sql$' ../tree.txt | wc -l || true
+          git grep -hoE '[a-z]{20}\.supabase\.co' "$BASE" -- '*.kt' '*.ts' '*.toml' '*.js' | sort | uniq -c || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: inventory-${{ matrix.repo }}
+          path: |
+            tree.txt
+            result.txt
+          retention-days: 7

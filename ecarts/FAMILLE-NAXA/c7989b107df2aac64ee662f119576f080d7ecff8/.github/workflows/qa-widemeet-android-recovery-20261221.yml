@@ -1,0 +1,93 @@
+name: QA Android widemeet — reprise native
+on:
+  push:
+    branches: ['qa/widemeet-room-recovery-android-20261221']
+    paths:
+      - 'apps/android/widemeet/**'
+      - '.github/workflows/qa-widemeet-android-recovery-20261221.yml'
+permissions:
+  contents: read
+jobs:
+  android:
+    if: github.repository == 'audreymendomo23-netizen/FAMILLE-NAXA' && github.ref == 'refs/heads/qa/widemeet-room-recovery-android-20261221'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+          cache-read-only: true
+      - name: Ensure Android SDK 35
+        shell: bash
+        run: |
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?SDK absent}}"
+          if [[ ! -s "$sdk/platforms/android-35/android.jar" || ! -x "$sdk/build-tools/35.0.0/aapt2" ]]; then
+            "$sdk/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk" "platforms;android-35" "build-tools;35.0.0"
+          fi
+          test -s "$sdk/platforms/android-35/android.jar"
+      - name: Compile Android module and run JVM regression suite
+        run: gradle --no-daemon :widemeet:assembleDebug :widemeet:assembleDebugAndroidTest :widemeet:testDebugUnitTest
+      - name: Confirm the added scenarios actually ran
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          matches = glob.glob('apps/android/widemeet/build/test-results/testDebugUnitTest/TEST-*RoomReloadReferenceTest.xml')
+          assert len(matches) == 1, matches
+          suite = ET.parse(matches[0]).getroot()
+          assert int(suite.attrib['tests']) == 2, suite.attrib
+          assert all(int(suite.attrib[x]) == 0 for x in ('failures', 'errors', 'skipped')), suite.attrib
+          print(suite.attrib)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: widemeet-android-jvm-results
+          path: apps/android/widemeet/build/test-results/testDebugUnitTest/*.xml
+          if-no-files-found: warn
+      - name: Enable hardware acceleration on the ephemeral runner
+        shell: bash
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Instrument recovery on Android API 35 with synthetic data only
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          cores: 2
+          ram-size: 2048M
+          heap-size: 512M
+          emulator-boot-timeout: 600
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: gradle --no-daemon :widemeet:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.widemeet.RoomRecoveryComposeTest,cm.naxa.widemeet.NoticeScopeComposeTest,cm.naxa.widemeet.MeetingFiltersComposeTest,cm.naxa.widemeet.PublicSystemBackNavigationTest
+      - name: Check new instrumented scenarios were executed
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          matches = []
+          for path in Path('apps/android/widemeet/build/outputs/androidTest-results').rglob('TEST-*.xml'):
+              matches.extend(c for c in ET.parse(path).getroot().iter('testcase') if c.get('classname') in ('cm.naxa.widemeet.RoomRecoveryComposeTest','cm.naxa.widemeet.NoticeScopeComposeTest','cm.naxa.widemeet.MeetingFiltersComposeTest','cm.naxa.widemeet.PublicSystemBackNavigationTest'))
+          assert {case.get('classname') for case in matches} == {'cm.naxa.widemeet.RoomRecoveryComposeTest','cm.naxa.widemeet.NoticeScopeComposeTest','cm.naxa.widemeet.MeetingFiltersComposeTest','cm.naxa.widemeet.PublicSystemBackNavigationTest'} and len(matches) == 7, [case.attrib for case in matches]
+          assert all(case.find('failure') is None and case.find('error') is None and case.find('skipped') is None for case in matches)
+          print([case.get('name') for case in matches])
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: widemeet-android-instrumented-results
+          path: apps/android/widemeet/build/outputs/androidTest-results/
+          if-no-files-found: warn

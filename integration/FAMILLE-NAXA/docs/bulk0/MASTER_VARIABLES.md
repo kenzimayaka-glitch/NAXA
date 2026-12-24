@@ -1,0 +1,19 @@
+# Variables et secrets — BULK 0
+Date : 01/12/2026. Préparation uniquement. Les propositions ne valent ni autorisation ni qualification.
+
+Ne stocker ni valeurs ni identités réelles. Noms attestés dans la fin de continuité LOYABLE : LOYABLE_GEMINI_API_KEY, LOYABLE_GEMINI_ENABLED; présence et validité non vérifiées. Schéma d'inventaire : app | env | nom exact | fichier:ligne/SHA | public/serveur | service | présence (unknown/yes/no) | validité | dépendance | action. Extraire les lectures env et noms secrets des workflows sans valeurs; ne pas déduire une variable du nom du service. Tous autres noms restent à auditer. Interdiction de requête Gemini payante ou activation de flag.
+
+## 01/12 — Extraction statique Android et serveur
+Les deux preuves Gradle (evidence/android-gradle-declarations.json, evidence/android-gradle-minified-extraction.json) consignent noms et références de propriétés pour huit apps; les préfixes dynamiques (LOYABLE_FIREBASE_, LOYABLE_SIGNING_, WM_FIREBASE_) ne sont pas des noms de clés complets. Aucun secret ni valeur inventorié. NS auth index (blob 68e8dcf7af53997f1d6a2b7e60b5d355f3081151) : SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY (serveur uniquement), NS_ALLOWED_ORIGINS, NS_AUTH_ALIAS_DOMAIN. Présence/validité non vérifiées. Examiner les déclarations dynamiques, usages Web et workflows, puis comparer aux noms réellement configurés sans lire les valeurs. Pas d'activation de KYC, Gemini, Firebase, publication ni signature commerciale.
+
+## 01/12 — Remise externe et échantillon workflows
+Voir [workflow-env-sample.json](evidence/workflow-env-sample.json) : huit fichiers workflow à SHA exact, noms secrets/vars/env extraits sans valeurs; BOOTIK variables de banc local ne sont pas nécessairement des secrets de production. Rapprocher noms dynamiques Gradle, front et serveur avant instructions finales. Pour chaque variable réellement exigée : nom EXACT, type public/secret/flag, source de valeur, destination précise (GitHub vars/secrets, Supabase Edge secrets, Cloudflare Pages, Firebase, etc.), environnement, app, référence code, présence et validité distinctes. Ne jamais donner une valeur inventée ou recopier service_role côté client. Fiches candidates dans evidence/external-handover.json.
+
+## BOOTIK — external handover correction
+No payment provider API key, webhook secret or account setup required for BK-PAY-20261201. Record authorized manual merchant and NAXA beneficiary/device configuration separately; exact internal config fields/roles to audit. No sensitive values in public repo. Supabase/Cloudflare etc. remain separate if required.
+
+## 01/12 — Inventaire statique de huit points d'entrée et huit workflows
+evidence/web-entrypoint-workflow-scan.json : noms de variables env/secrets/vars et lignes de marqueurs uniquement, blobs exacts des 16 fichiers. Aucun secret, URL privée ou valeur copiée. Les noms détectés ne sont pas preuve de configuration; les imports corrigés sont dans evidence/web-entrypoint-imports-corrected.json. Ne pas déduire absence de variable des points d'entrée sans suivre les imports. Release NS et signed APK LOYABLE à exclure des déclenchements Work tant que publication/signature non autorisées. Handover exact par fonctionnalité reste ouvert; aucun réglage console activé.
+
+## Recentrage CTO — variables et remise
+Les cinq dossiers D03–D07 sont transférés en remise externe (Firebase, Gemini, Drive, Google Auth, Cloudflare), sans exclusion du code et tests locaux. Supabase/GitHub et autres familles applicables restent dans evidence/external-handover.json. Compléter uniquement noms exacts attestés par le code réellement raccordé, au contact du lot; vérifier présence sans valeur, aucun secret en clair. Pas de nouveau compte/projet/API ni appel payant. Les fiches non finalisées ne sont pas présentées comme configurations faites.
