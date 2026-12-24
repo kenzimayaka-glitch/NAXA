@@ -1,6 +1,7 @@
 package cm.naxa.kultiva
 
 import android.os.Bundle
+import androidx.compose.foundation.selection.toggleable
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -146,11 +147,11 @@ class MainActivity : ComponentActivity() {
     val open: (String) -> Unit = { if (stack.lastOrNull() != Detail(it)) stack.add(Detail(it)) }
     val drawerState=rememberDrawerState(DrawerValue.Closed)
     val drawerScope=rememberCoroutineScope()
-    if (showTask) AlertDialog(onDismissRequest = { showTask = false }, title = { Text("Nouvelle tâche de démonstration") },
-        text = { OutlinedTextField(value = input, onValueChange = { input = it.take(120) }, label = { Text("Libellé fictif") }) },
+    if (showTask) AlertDialog(onDismissRequest = { input = ""; showTask = false }, title = { Text(if (shellEnglish) "New demo task" else "Nouvelle tâche de démonstration") },
+        text = { OutlinedTextField(value = input, onValueChange = { input = it.take(120) }, label = { Text(if (shellEnglish) "Sample label" else "Libellé fictif") }) },
         confirmButton = { TextButton(enabled = input.isNotBlank(), onClick = {
             tasks = tasks + DemoTask(UUID.randomUUID().toString(), input.trim(), createdAt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }.format(Date())); store.save(tasks); input = ""; showTask = false
-        }) { Text("Enregistrer") } }, dismissButton = { TextButton(onClick = { showTask = false }) { Text("Annuler") } })
+        }) { Text(if (shellEnglish) "Save" else "Enregistrer") } }, dismissButton = { TextButton(onClick = { input = ""; showTask = false }) { Text(if (shellEnglish) "Cancel" else "Annuler") } })
     ModalNavigationDrawer(drawerState=drawerState,drawerContent={ModalDrawerSheet{Column(Modifier.verticalScroll(rememberScrollState()).padding(14.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){Text("AGRICOLTE",style=MaterialTheme.typography.headlineSmall,color=MaterialTheme.colorScheme.primary,modifier=Modifier.padding(12.dp));(AgrNavigation.spaces+AgrNavigation.market.take(1)).forEach{o->NavigationDrawerItem(label={Text(o.title)},selected=stack.lastOrNull()==Detail(o.route),icon={Icon(o.icon,null)},onClick={open(o.route);drawerScope.launch{drawerState.close()}})};HorizontalDivider();NavigationDrawerItem(label={Text(if(shellEnglish) "Backup" else "Sauvegarde")},selected=stack.lastOrNull()==Detail("Local backup"),onClick={open("Local backup");drawerScope.launch{drawerState.close()}})}}}) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 840.dp
@@ -158,7 +159,7 @@ class MainActivity : ComponentActivity() {
         Scaffold(containerColor = MaterialTheme.colorScheme.background,
             topBar = { Row(Modifier.fillMaxWidth().statusBarsPadding().padding(16.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                 IconButton(onClick={if(stack.size>1)stack.removeAt(stack.lastIndex) else drawerScope.launch{drawerState.open()}}){Icon(if(stack.size>1)Icons.Default.ArrowBack else Icons.Default.Menu,if(stack.size>1) { if(shellEnglish) "Back" else "Retour" } else "Menu")}; Column(Modifier.weight(1f)) { Text("AGRICOLTE", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary); farmError?.let{Text(it,color=MaterialTheme.colorScheme.error)} }
-                Row { IconButton(onClick = { open("Notifications") }) { Icon(Icons.Default.Notifications, "Notifications") }; IconButton(onClick = { open("Profil") }) { Icon(Icons.Default.Person, "Profil") } }
+                Row { IconButton(onClick = { open("Notifications") }) { Icon(Icons.Default.Notifications, "Notifications") }; IconButton(onClick = { open("Profil") }) { Icon(Icons.Default.Person, if(shellEnglish) "Profile" else "Profil") } }
             } },
             bottomBar = { if (!wide) {
                 if(enlargedText) Column(Modifier.navigationBarsPadding()) {
@@ -224,11 +225,11 @@ class MainActivity : ComponentActivity() {
     var showJournal by rememberSaveable { mutableStateOf(false) }
     LazyColumn(state=rememberLazyListState(),contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(16.dp)){
         item{AgrHero()}
-        item{Text("Mes actions rapides",style=MaterialTheme.typography.titleLarge);Spacer(Modifier.height(8.dp));AgrQuickActions(add,open)}
-        item{Text("Mes espaces",style=MaterialTheme.typography.titleLarge)}
+        item{Text(if (english) "Quick actions" else "Mes actions rapides",style=MaterialTheme.typography.titleLarge);Spacer(Modifier.height(8.dp));AgrQuickActions(add,open)}
+        item{Text(if (english) "My spaces" else "Mes espaces",style=MaterialTheme.typography.titleLarge)}
         item{AgrMenuGrid(AgrNavigation.spaces,open)}
-        item{Card(onClick={showJournal=!showJournal},modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(20.dp)){Row(Modifier.padding(16.dp),horizontalArrangement=Arrangement.SpaceBetween){Text("Mes tâches",style=MaterialTheme.typography.titleMedium);Text(tasks.count{!it.completed}.toString())}}}
-        if(showJournal){if(tasks.isEmpty())item{Text("Aucune tâche enregistrée.")};items(tasks,key={it.id}){task->Row{Checkbox(task.completed,{toggle(task.id)});Text(task.title,Modifier.padding(top=12.dp))}}}
+        item{Card(onClick={showJournal=!showJournal},modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(20.dp)){Row(Modifier.padding(16.dp),horizontalArrangement=Arrangement.SpaceBetween){Text(if (english) "My tasks" else "Mes tâches",style=MaterialTheme.typography.titleMedium);Text(tasks.count{!it.completed}.toString())}}}
+        if(showJournal){if(tasks.isEmpty())item{Text(if (english) "No tasks saved." else "Aucune tâche enregistrée.")};items(tasks,key={it.id}){task->Row(Modifier.fillMaxWidth().toggleable(value=task.completed, role=androidx.compose.ui.semantics.Role.Checkbox, onValueChange={toggle(task.id)}).heightIn(min=48.dp)){Checkbox(task.completed,null);Text(task.title,Modifier.padding(top=12.dp))}}}
     }
 }
 @Composable private fun Module(title: String, body: String, action: () -> Unit, label: String = "Ouvrir") {
