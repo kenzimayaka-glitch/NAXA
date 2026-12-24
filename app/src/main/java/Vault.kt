@@ -1,0 +1,39 @@
+package cm.naxa.logistics
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.AtomicFile
+import org.json.JSONArray
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+class Vault(context:Context){
+ private val file=AtomicFile(context.filesDir.resolve("drafts"))
+ private fun key():SecretKey{
+  val ks=KeyStore.getInstance("AndroidKeyStore").apply{load(null)}
+  return ks.getKey("drafts",null) as? SecretKey ?: KeyGenerator.getInstance("AES","AndroidKeyStore").run{
+   init(KeyGenParameterSpec.Builder("drafts",KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+    .setBlockModes("GCM").setEncryptionPaddings("NoPadding").build())
+   generateKey()
+  }
+ }
+ fun read():List<List<String>>{
+  if(!file.baseFile.exists())return emptyList()
+  val data=file.readFully()
+  val cipher=Cipher.getInstance("AES/GCM/NoPadding")
+  cipher.init(Cipher.DECRYPT_MODE,key(),GCMParameterSpec(128,data,0,12))
+  val rows=JSONArray(String(cipher.doFinal(data,12,data.size-12),Charsets.UTF_8))
+  return List(rows.length()){i-> List(5){rows.getJSONArray(i).getString(it)} }
+ }
+ fun save(rows:List<List<String>>){
+  val cipher=Cipher.getInstance("AES/GCM/NoPadding")
+  cipher.init(Cipher.ENCRYPT_MODE,key())
+  val data=cipher.iv+cipher.doFinal(JSONArray(rows).toString().toByteArray())
+  val out=file.startWrite()
+  try{out.write(data);file.finishWrite(out)}catch(e:Exception){file.failWrite(out);throw e}
+ }
+}
