@@ -156,3 +156,21 @@ Candidat cumulé 251cfeed. Les recettes ci-dessous ont tourné exclusivement sur
 Le service recorder/capture.py traite une demande disponible par appel. Il attend un flux local fourni par la régie via un tube nommé par identifiant de chaîne. Le fichier de contrôle ne vaut pas publication. Seul un replay publié avec droits et empreinte correspondants peut être associé par finish_recording. Prévoir en exploitation le service de déclenchement, les flux autorisés, la surveillance du stockage et la purge périodique. L’accès au chat est fermé sans habilitation nominative active dans tv_internal.chat_access. La modération du direct appartient au seul Régisseur.
 
 Les rappels WorkManager sont soumis au réseau et aux délais Android. Le test ADB ne valide ni l’installateur utilisateur, ni une clé commerciale, ni la livraison push. À poursuivre sur les services réels, les médias autorisés, l’intégration My NAXA et TURN, les jeux et compétitions manquants, les parcours de modération et d’accessibilité, ainsi que les recettes métier et visuelles des 207 parcours et 252 interfaces. Ne pas compter un lien documentaire comme une recette. 
+
+## BULK 7 · 25 décembre 2026 · reprise e16e221c
+
+Candidat cumulé 2b72f150. Branche work/naxa-tv du compte kenzimayaka-glitch. Supabase dédié en attente, aucune publication externe, aucun changement de main ni des consoles des autres produits.
+
+| Candidat | Résultats GitHub Actions | Limites |
+|---|---|---|
+| c1098919 | [Android et API 35](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51689029498) · compilation, règles solo, test d’ouverture et de mise à jour debug | Jeux P171, P173 et P176 en solo contre un adversaire automatique. P069 ajoute le panneau chat au lecteur TV. Le test de l’émulateur ne couvre pas toutes les interactions de ces nouveautés. |
+| 11ace115 | [PostgreSQL et capture](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51688777929) · tournoi privé, refus des coups invalides, arbitrage, démarrage et retrait de capture | Identités de recette, base isolée et mire MPEG-TS. Aucun service de production démarré. |
+| 2b72f150 | [Web, trois clients, régie et accessibilité](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51689471641) · quatre tâches réussies | Tournoi de morpion, deux joueurs et un organisateur arbitre distinct. PostgreSQL réel en CI, appels interceptés par un adaptateur de test. Contrôle automatisé de six vues sur deux formats et trois langues, soit 36 configurations et non 36 interfaces distinctes. |
+
+Le classement du tournoi repose sur les résultats confirmés ou arbitrés. La publication est privée aux membres du tournoi. La simulation de recours et décision motivée est exécutée en SQL. Les clients Chromium jouent une partie, confirment le résultat et publient le palmarès. Le compte organisateur de tournoi n’obtient aucun privilège de régie.
+
+Le raccord my-naxa/host.mjs attend une session utilisateur, un abonnement aux changements de compte, un transport de publication et éventuellement les serveurs ICE fournis par l’hôte. Le contrôle serveur du Régisseur reste obligatoire. La prévisualisation reste privée jusqu’à action explicite. Le test contrôle la coupure sur déconnexion avec une sortie simulée. Raccordement à l’hôte réel, transport et TURN en conditions terrain à qualifier.
+
+Le service recorder/service.py orchestre le moteur de capture, avec trois tâches simultanées par défaut et exclusion des lectures concurrentes d’une même chaîne. Les entrées doivent être des flux locaux dédiés et autorisés. La recette a vérifié la capture automatique, le retrait et la purge, sans mesure de charge multi-chaînes.
+
+Réserves ouvertes : justificatifs de diffusion et catalogue réel, exploitation de la régie et de l’enregistrement, push et installation commerciale, formats de jeu et de compétition restants, recette Android des jeux et du chat, revue manuelle TalkBack, médias privés et qualification générale des 207 parcours et 252 surfaces. Ne pas étendre les résultats de ces tests à ces réserves.
