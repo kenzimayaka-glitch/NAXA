@@ -247,3 +247,4 @@ begin
  assert position(host in snapshot::text)=0;
 end $$;
 reset role;
+\i supabase/migrations/20261225000800_tv_claim.sql

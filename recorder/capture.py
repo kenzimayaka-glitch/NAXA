@@ -17,7 +17,7 @@ def purge(destination):
                     raise RuntimeError('archive identity changed')
             file.unlink()
         query(f"delete from tv_internal.captures where event='{event}' and checksum='{digest}'")
-def capture(source,destination):
+def capture(source,destination,stop=None):
     destination.mkdir(exist_ok=True,mode=0o700)
     query("update public.tv_agenda set status='failed' where kind='record' and ((status='scheduled' and ends_at<=now()) or (status='recording' and ends_at<now()-interval '5 minutes'))")
     job=query("select tv_internal.claim_recording()")
@@ -37,6 +37,7 @@ def capture(source,destination):
         end=time.monotonic()+seconds
         proc=sp.Popen(['ffmpeg','-nostdin','-v','error','-n','-protocol_whitelist','file,pipe','-f','mpegts','-i',str(stream),'-map','0:v:0','-map','0:a?','-t',str(seconds),'-c','copy','-movflags','+faststart','-f','mp4',str(tmp)])
         while proc.poll() is None:
+            if stop and stop.is_set():raise RuntimeError('stopped')
             if time.monotonic()>end+5:raise TimeoutError('feed timeout')
             if query(f"select exists(select from tv_agenda where event='{job}' and status='recording')")!='t':
                 raise RuntimeError('capture cancelled')
@@ -45,7 +46,9 @@ def capture(source,destination):
         duration=float(sp.check_output(['ffprobe','-v','error','-show_entries','format=duration','-of','csv=p=0',str(tmp)],timeout=8))
         if not math.isfinite(duration) or duration<=0 or abs(duration-seconds)>min(seconds*.15,2):raise RuntimeError('incomplete capture')
         with tmp.open('rb') as fp:digest=hashlib.file_digest(fp,'sha256').hexdigest()
-        time.sleep(max(0,end-time.monotonic()))
+        delay=max(0,end-time.monotonic())
+        if stop is None:time.sleep(delay)
+        elif stop.wait(delay):raise RuntimeError('stopped')
         tmp.chmod(0o600)
         tmp.rename(output)
         moved=True

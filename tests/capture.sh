@@ -17,19 +17,30 @@ SQL
  ffmpeg -v error -y -re -f lavfi -i testsrc2=size=320x180:rate=25 -t 10 -an -c:v libx264 -g 25 -preset ultrafast -f mpegts "feeds/$channel.ts" 2>/dev/null &
  feeder=$!
 }
+python3 recorder/service.py feeds captures --workers 2 &
+service=$!
+trap 'kill "$service" 2>/dev/null || true' EXIT
 schedule_capture 'OK'
-python3 recorder/capture.py feeds captures
+for i in {1..30}; do
+ if test "$(psql -XAtqc "select status from tv_agenda where title='OK'")" = review; then break; fi
+ sleep .5
+done
+kill "$feeder" 2>/dev/null || true
 wait "$feeder" || true
 test "$(psql -XAtqc "select status from tv_agenda where title='OK'")" = review
 test "$(psql -XAtqc "select count(*) from tv_internal.captures")" = 1
 test "$(find captures -name '*.mp4' | wc -l)" = 1
 schedule_capture 'Withdraw'
-python3 recorder/capture.py feeds captures &
-job=$!
 sleep 2
 test "$(psql -XAtqc "select status from tv_agenda where title='Withdraw'")" = recording
 psql -X -v ON_ERROR_STOP=1 -c "delete from tv_internal.licenses where programme='$channel'"
-if wait "$job"; then exit 1; fi
+for i in {1..30}; do
+ if test -z "$(find captures -name '*.part')" && test -z "$(find captures -name '*.mp4')"; then break; fi
+ sleep .5
+done
+kill -TERM "$service"
+wait "$service"
+trap - EXIT
 kill "$feeder" 2>/dev/null || true
 test "$(psql -XAtqc "select status from tv_agenda where title='Withdraw'")" = withdrawn
 test -z "$(find captures -name '*.part')"
