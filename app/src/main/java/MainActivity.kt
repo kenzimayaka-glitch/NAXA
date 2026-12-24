@@ -1,6 +1,7 @@
 package cm.naxa.collect
 
 import android.os.Bundle
+import androidx.compose.animation.animateContentSize
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -38,11 +39,14 @@ class MainActivity:ComponentActivity(){
  var rows by remember{mutableStateOf(listOf<List<String>>())}
  var busy by remember{mutableStateOf(true)}
  var failed by remember{mutableStateOf(false)}
- var fields by rememberSaveable{mutableStateOf(ArrayList(List(5){""}))}
+ var fields by rememberSaveable{mutableStateOf(ArrayList(List(labels.size){""}))}
+ var edit by rememberSaveable{mutableStateOf<String?>(null)}
+ var selected by rememberSaveable{mutableStateOf("")}
+ var expanded by remember{mutableStateOf(false)}
  var message by remember{mutableStateOf("")}
  var menu by remember{mutableStateOf(false)}
  val drawer=rememberDrawerState(DrawerValue.Closed)
- fun go(i:Int){if(stack.last()!=i){if(i==0)stack.removeRangeSafe() else stack.add(i)}}
+ fun go(i:Int){if(stack.last()!=i){if(i==0)stack.removeRangeSafe() else if(i in stack){while(stack.last()!=i)stack.removeAt(stack.lastIndex)}else stack.add(i)}}
  LaunchedEffect(Unit){
   try{rows=withContext(Dispatchers.IO){vault.read()}}catch(e:Exception){failed=true}
   busy=false
@@ -64,7 +68,7 @@ class MainActivity:ComponentActivity(){
  }}){pad->
  NavDisplay(backStack=stack,onBack={if(stack.size>1)stack.removeAt(stack.lastIndex)},modifier=Modifier.padding(pad).imePadding(),entryProvider={i:Int->NavEntry(i){
   LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)){
-   item{Text(if(i==2)operation else tabs[i],style=MaterialTheme.typography.headlineMedium)
+   item{Text(if(i==2)operation else if(i>=5)"Brouillon" else tabs[i],style=MaterialTheme.typography.headlineMedium)
     Text("Essai hors ligne · données fictives uniquement",style=MaterialTheme.typography.bodySmall)}
    if(failed)item{Text("Lecture impossible. Écriture bloquée pour protéger les données.")}
    else if(busy)item{LinearProgressIndicator(Modifier.fillMaxWidth())}
@@ -73,34 +77,82 @@ class MainActivity:ComponentActivity(){
      if(i==0)item{Surface(shape=MaterialTheme.shapes.large,color=navy,contentColor=Color.White){Column(Modifier.fillMaxWidth().padding(22.dp)){
       Image(painterResource(R.drawable.brand),null,Modifier.size(64.dp))
       Text(operation,style=MaterialTheme.typography.titleLarge)
-      Text("Brouillons locaux · "+rows.size)
+      Text("Brouillons locaux · "+current(rows).size)
       Button(onClick={go(2)},colors=ButtonDefaults.buttonColors(containerColor=accent,contentColor=Color.White)){Text("Préparer")}
      }}}
      item{Text(if(rows.isEmpty())"Aucun brouillon" else "Journal local",style=MaterialTheme.typography.titleMedium)}
-     items(rows){r->Column{Text(r.take(3).joinToString(" · "));Text(summary(r).orEmpty());HorizontalDivider(Modifier.padding(top=12.dp))}}
+     items(current(rows)){r->Column(Modifier.fillMaxWidth().clickable{selected=r[labels.size];expanded=false;go(6)}.padding(vertical=12.dp)){Text(r.take(3).joinToString(" · "));Text(display(r));HorizontalDivider(Modifier.padding(top=12.dp))}}
     }
     2->{
-     items(5){k->OutlinedTextField(value=fields[k],onValueChange={v->if(v.length<=100){fields=ArrayList(fields).apply{set(k,v)};message=""}},label={Text(labels[k])},singleLine=true,modifier=Modifier.fillMaxWidth())}
-     item{val v=fields.map{it.trim()}
-      val result=summary(v)
-      Text(result?:hint)
-      Button(enabled=result!=null,onClick={
-       if(rows.contains(v))message="Brouillon déjà enregistré"
-       else{busy=true;scope.launch{
-        try{val next=listOf(v)+rows;withContext(Dispatchers.IO){vault.save(next)}
-         rows=next;fields=ArrayList(List(5){""});message="";go(0)
-        }catch(e:Exception){message="Échec de sauvegarde"}finally{busy=false}
-       }}
-      }){Text("Enregistrer le brouillon")}
+     item{Text(if(edit==null)"Nouveau brouillon" else "Correction · historique conservé")}
+     items(labels.size){k->
+      fun change(value:String){fields=ArrayList(fields).apply{set(k,value)};message=""}
+      if(k==5){
+       outcomes.forEach{outcome->FilterChip(selected=fields[k]==outcome,onClick={
+        change(outcome);fields=ArrayList(fields).apply{set(4,if(outcome=="Présent")"" else "0")}
+       },label={Text(outcome)})}
+      }else if(k==4 && fields[5] in listOf("Absent","Refus"))Text("Aucune collecte") else
+      OutlinedTextField(value=fields[k],onValueChange={v->if(v.length<=100)change(v)},label={Text(labels[k])},singleLine=true,modifier=Modifier.fillMaxWidth())
+     }
+     item{
+      val v=fields.map{it.trim()}
+      val result=review(v)
+      Text(result?:(hint+" "+extraHint))
+      Button(enabled=result!=null,onClick={go(5)}){Text("Relire")}
+      TextButton(onClick={fields=ArrayList(List(labels.size){""});edit=null;message=""}){Text("Réinitialiser la saisie")}
+     }
+    }
+    5->{
+     val v=fields.map{it.trim()}
+     item{Text("Vérifier avant enregistrement",style=MaterialTheme.typography.titleLarge)}
+     items(labels.size){k->Text(labels[k]+" · "+v[k])}
+     item{
+      Text(display(v))
+      Text("Brouillon local uniquement · aucune transmission")
       Text(message)
+      Button(enabled=!busy && review(v)!=null,onClick={
+       if(!busy){
+        busy=true
+        scope.launch{
+         try{
+          val next=revision(rows,v,edit,java.time.OffsetDateTime.now().withNano(0).toString())
+          rows=withContext(Dispatchers.IO){vault.save(next);vault.read().also{check(it==next)}}
+          fields=ArrayList(List(labels.size){""});edit=null;message="";go(0)
+         }catch(e:IllegalArgumentException){message="Brouillon identique ou invalide"}
+         catch(e:Exception){message="Échec de sauvegarde ou de relecture"}
+         finally{busy=false}
+        }
+       }
+      }){Text("Enregistrer le brouillon")}
+      TextButton(onClick={stack.removeAt(stack.lastIndex);message=""}){Text("Modifier")}
+     }
+    }
+    6->{
+     val history=rows.filter{it[labels.size]==selected}
+     items(history.size){j->
+      val r=history[j]
+      Column(Modifier.fillMaxWidth().animateContentSize()){
+       Text("Version "+r[labels.size+1]+" · "+r.last(),style=MaterialTheme.typography.titleMedium)
+       Text(display(r))
+       if(j==0 || expanded){
+        labels.forEachIndexed{k,label->Text(label+" · "+r[k].ifBlank{"Non renseigné"})}
+       }
+       if(j==0){
+        Button(enabled=fields.all{it.isBlank()} || edit==selected,onClick={
+         fields=ArrayList(r.take(labels.size));edit=selected;message="";go(2)
+        }){Text("Corriger")}
+        if(history.size>1)TextButton(onClick={expanded=!expanded}){Text(if(expanded)"Réduire" else "Afficher les anciennes valeurs")}
+       }
+       HorizontalDivider()
+      }
      }
     }
     3->{
-     val groups=rows.groupBy{it[1]}
+     val groups=current(rows).groupBy{it[1]}
      if(groups.isEmpty())item{Text("Aucune donnée enregistrée")}
-     groups.forEach{(name,list)->item{Text(name,style=MaterialTheme.typography.titleMedium);Text("Brouillons · "+list.size);list.forEach{Text(summary(it).orEmpty())}}}
+     groups.forEach{(name,list)->item{Text(name,style=MaterialTheme.typography.titleMedium);Text("Brouillons · "+list.size);list.forEach{Text(display(it))}}}
     }
-    else->item{Text("Stockage chiffré sur cet appareil. Aucun envoi au serveur.");Text("Version 0.1 · Test interne")}
+    else->item{Text("Stockage chiffré sur cet appareil. Aucun envoi au serveur.");Text("Version 0.2 · Test interne")}
    }
   }
  }})
