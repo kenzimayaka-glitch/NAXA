@@ -1,0 +1,32 @@
+plugins {
+ id("com.android.application") version "8.11.1"
+ id("org.jetbrains.kotlin.android") version "2.2.21"
+ id("org.jetbrains.kotlin.plugin.compose") version "2.2.21"
+}
+android {
+ namespace="cm.naxa.tv"
+ compileSdk=36
+ defaultConfig {
+  minSdk=26
+  targetSdk=36
+  versionCode=1
+  versionName="0.1"
+  for (key in listOf("TV_URL","TV_PUBLIC_KEY")) {
+   val value=System.getenv(key).orEmpty()
+   require(value.matches(Regex("[a-zA-Z0-9:/._-]*")))
+   buildConfigField("String",key,"\"$value\"")
+  }
+ }
+ buildFeatures { compose=true; buildConfig=true }
+}
+dependencies {
+ implementation(platform("androidx.compose:compose-bom:2025.12.00"))
+ implementation("androidx.compose.material3:material3")
+ implementation("androidx.compose.material:material-icons-core")
+ implementation("androidx.activity:activity-compose:1.12.1")
+ implementation("androidx.navigation3:navigation3-ui:1.0.0")
+ implementation("androidx.media3:media3-exoplayer:1.8.0")
+ implementation("androidx.media3:media3-exoplayer-hls:1.8.0")
+ implementation("androidx.media3:media3-ui:1.8.0")
+ testImplementation("junit:junit:4.13.2")
+}
