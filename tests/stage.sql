@@ -205,3 +205,45 @@ end $$;
 reset role;
 delete from tv_internal.licenses where programme=:'rid';
 do $$ begin assert not exists(select from tv_internal.messages);end $$;
+\i supabase/migrations/20261225000700_tv_play.sql
+set role authenticated;
+do $$
+declare host text:='00000000-0000-4000-8000-000000000009';a text:='00000000-0000-4000-8000-000000000001';b text:='00000000-0000-4000-8000-000000000002'; cup uuid; duel uuid; snapshot jsonb; pos int;
+begin
+ perform set_config('app.viewer',host,true);
+ cup:=(tv_play('create',null,null,'{"title":"Morpion","capacity":2}')->>'id')::uuid;
+ begin perform tv_play('join',cup,null,'{"nick":"Ref"}');raise exception 'ref joined';exception when raise_exception then assert sqlerrm='closed';end;
+ perform set_config('app.viewer',a,true);
+ begin perform tv_play('read',cup);raise exception 'private';exception when insufficient_privilege then null;end;
+ perform tv_play('join',cup,null,'{"nick":"A"}');
+ perform tv_play('ready',cup);
+ perform set_config('app.viewer',b,true);
+ perform tv_play('join',cup,null,'{"nick":"B"}');
+ perform set_config('app.viewer',host,true);
+ begin perform tv_play('start',cup);raise exception 'unchecked';exception when raise_exception then assert sqlerrm='check-in';end;
+ perform set_config('app.viewer',b,true);
+ perform tv_play('ready',cup);
+ perform set_config('app.viewer',host,true);
+ snapshot:=tv_play('start',cup);
+ assert jsonb_array_length(snapshot->'matches')=1;
+ duel:=(snapshot->'matches'->0->>'id')::uuid;
+ perform set_config('app.viewer',b,true);
+ begin perform tv_play('move',cup,duel,'{"cell":5}');raise exception 'out of turn';exception when raise_exception then assert sqlerrm='illegal move';end;
+ foreach pos in array array[1,4,2,5,3] loop
+  perform set_config('app.viewer',case when pos<4 then a else b end,true);
+  snapshot:=tv_play('move',cup,duel,jsonb_build_object('cell',pos));
+ end loop;
+ assert snapshot->'matches'->0->>'result'='X';
+ perform tv_play('accept',cup,duel);
+ perform set_config('app.viewer',b,true);
+ perform tv_play('challenge',cup,duel,'{"reason":"Revoir le coup"}');
+ begin perform tv_play('resolve',cup,duel,'{"result":"O","reason":"Oui"}');raise exception 'self';exception when insufficient_privilege then null;end;
+ perform set_config('app.viewer',host,true);
+ begin perform tv_play('publish',cup);raise exception 'early';exception when raise_exception then assert sqlerrm='pending';end;
+ perform tv_play('resolve',cup,duel,'{"result":"=","reason":"Décision de test"}');
+ snapshot:=tv_play('publish',cup);
+ assert snapshot->>'phase'='published';
+ assert snapshot->'players'->0->>'points'='1' and snapshot->'players'->1->>'points'='1';
+ assert position(host in snapshot::text)=0;
+end $$;
+reset role;
