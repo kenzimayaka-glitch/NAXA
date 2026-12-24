@@ -1,0 +1,83 @@
+name: grillad B8 — candidat Android consolidé
+on:
+  push:
+    branches: ['qa/grillad-bulk8-cumulative-20261221']
+    paths: ['apps/android/grillad/**', '.github/workflows/grillad-bulk8-cumulative-20261221.yml']
+permissions:
+  contents: read
+jobs:
+  android:
+    if: github.repository == 'audreymendomo23-netizen/FAMILLE-NAXA' && github.ref == 'refs/heads/qa/grillad-bulk8-cumulative-20261221'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: '8.13', cache-read-only: true}
+      - uses: android-actions/setup-android@v4
+      - run: sdkmanager 'platforms;android-36' 'build-tools;35.0.0'
+      - name: Build isolated Nav3 Android and test APKs
+        shell: bash
+        run: |
+          set -euo pipefail
+          tasks=(:grillad:assembleDebug :grillad:assembleDebugAndroidTest :grillad:testDebugUnitTest)
+          for attempt in 1 2; do
+            if gradle --no-daemon --max-workers=2 -p apps/android/grillad-navigation3 "${tasks[@]}" 2>&1 | tee "$RUNNER_TEMP/grillad-gradle.log"; then exit 0; fi
+            if [[ "$attempt" == 2 ]] || ! grep -Eiq 'status code (429|502|503)|429[[:space:]]+Too Many Requests' "$RUNNER_TEMP/grillad-gradle.log"; then exit 1; fi
+            sleep 20
+          done
+      - name: Enable KVM on ephemeral runner
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run Compose timeline with synthetic states only
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          cores: 2
+          ram-size: 2048M
+          heap-size: 512M
+          emulator-boot-timeout: 600
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          disable-animations: false
+          script: |
+            gradle --no-daemon --max-workers=2 -p apps/android/grillad-navigation3 :grillad:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.grillad.GrilladTimelineAccessibilityTest,cm.naxa.grillad.GrilladActivationGateTest,cm.naxa.grillad.GrilladPageHostNavigationTest
+            bash .github/grillad-bulk7-motion.sh
+      - name: Confirm instrumented scenario executed
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          unit=[c for p in Path('apps/android/grillad/build').rglob('TEST-*.xml') for c in ET.parse(p).getroot().iter('testcase') if c.get('name')=='retainedRoutesRemainAvailableAfterRoleOrOperatingModeChange']
+          assert len(unit)==1 and all(unit[0].find(tag) is None for tag in ('failure','error','skipped')), [c.attrib for c in unit]
+          print(unit[0].attrib)
+          stock=[c for p in Path('apps/android/grillad/build/test-results').rglob('TEST-cm.naxa.grillad.GrilladBulk4StockLiaisonTest.xml') for c in ET.parse(p).getroot().iter('testcase')]
+          expected={'latestCatalogRechecksPriceAndAvailabilityWithoutMutatingBasket','replayedOrForeignAllocationCannotBecomeLocalPreparation'}
+          assert expected <= {c.get('name') for c in stock}, [c.attrib for c in stock]
+          assert not any(c.find(tag) is not None for c in stock for tag in ('failure','error','skipped'))
+          tests=[]
+          for root in (Path('apps/android/grillad/build'), Path('apps/android/grillad-navigation3/build')):
+              for path in root.rglob('TEST-*.xml'):
+                  tests.extend(c for c in ET.parse(path).getroot().iter('testcase') if c.get('classname') in ('cm.naxa.grillad.GrilladTimelineAccessibilityTest','cm.naxa.grillad.GrilladActivationGateTest','cm.naxa.grillad.GrilladPageHostNavigationTest'))
+          assert len(tests)==3 and len({t.get('classname') for t in tests})==3, [c.attrib for c in tests]
+          assert all(t.find(tag) is None for t in tests for tag in ('failure', 'error', 'skipped'))
+          print([t.attrib for t in tests])
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: grillad-timeline-android-results
+          path: |
+            apps/android/grillad/build/outputs/androidTest-results/
+            apps/android/grillad/build/test-results/
+            apps/android/grillad-navigation3/build/outputs/androidTest-results/
+            ui-review/
+          if-no-files-found: warn

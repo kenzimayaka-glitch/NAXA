@@ -1,0 +1,65 @@
+name: Agricolte Android — geste système et pile native
+on:
+  push:
+    branches: ['qa/agricolte-android-bulk2-edge-20261221']
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: temurin
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          cache-read-only: true
+      - name: Android compile SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$manager" ]; then
+            manager="$(find "$sdk/cmdline-tools" -type f -name sdkmanager -print -quit)"
+          fi
+          test -x "$manager"
+          "$manager" --sdk_root="$sdk" 'platforms;android-36' 'build-tools;36.0.0'
+      - name: Enable emulator KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          cores: 2
+          ram-size: 2048M
+          disable-animations: false
+          script: |
+            adb shell cmd overlay enable-exclusive --user 0 --category com.android.internal.systemui.navbar.gestural
+            adb shell settings put global enable_back_animation 1
+            sleep 3
+            test "$(adb shell settings get secure navigation_mode | tr -d '\r')" = 2
+            gradle --no-daemon --max-workers=2 -p apps/android/kultiva connectedDebugAndroidTest '-Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.kultiva.LargeTextNavigationTest#cancelledAndCommittedSystemEdgeBackAffectExactlyOneNativeEntry'
+            mkdir -p qa-bulk2-agr-edge
+            for snapshot in before held cancelled return; do adb exec-out run-as cm.naxa.kultiva cat "files/agr-edge-$snapshot.png" > "qa-bulk2-agr-edge/$snapshot.png"; test -s "qa-bulk2-agr-edge/$snapshot.png"; done
+            adb logcat -d -s AgrEdgeQA:I > qa-bulk2-agr-edge/gesture.log
+            grep -q AGR_EDGE_CANCEL_AND_SINGLE_POP_PASS qa-bulk2-agr-edge/gesture.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: agricolte-native-system-edge-bulk2
+          path: |
+            apps/android/kultiva/build/outputs/androidTest-results
+            qa-bulk2-agr-edge
+          retention-days: 3

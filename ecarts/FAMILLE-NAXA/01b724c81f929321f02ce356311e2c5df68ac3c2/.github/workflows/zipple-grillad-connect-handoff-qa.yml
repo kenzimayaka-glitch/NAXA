@@ -1,0 +1,120 @@
+name: ZippLe GrillaD — acceptation et remise SQL isolées
+on:
+  push:
+    branches: [qa/zipple-grillad-connect-sql-20261221]
+    paths: ['.github/workflows/zipple-grillad-connect-handoff-qa.yml']
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: local-ci-only
+          POSTGRES_DB: connect_qa
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGUSER: postgres
+      PGPASSWORD: local-ci-only
+      PGDATABASE: connect_qa
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install checked-in candidate schema only in disposable Postgres
+        run: |
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/0002_bootstrap_local_auth.sql
+          psql -X -v ON_ERROR_STOP=1 -c 'create role service_role nologin'
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/0001_famille_core_proposed.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/migrations/0002_famille_core_rls.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/0003_prompt_0_3_contextual_rls.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/grillad_business_v1.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/grillad_connect_v1.sql
+      - name: Verify authorized acceptance, scoped stock and handoff readback
+        run: |
+          psql -X -v ON_ERROR_STOP=1 <<'SQL'
+          begin;
+          do $$
+          declare
+            g uuid := gen_random_uuid(); z uuid := gen_random_uuid();
+            gs uuid := gen_random_uuid(); zs uuid := gen_random_uuid();
+            link uuid := gen_random_uuid(); i uuid := gen_random_uuid(); ord uuid := gen_random_uuid();
+            ga uuid; za uuid; zp uuid;
+            token text := repeat('1',64);
+            request_lines jsonb;
+            actor uuid := gen_random_uuid(); sid uuid := gen_random_uuid();
+            till uuid := gen_random_uuid(); mid uuid; e uuid := gen_random_uuid();
+            receipt jsonb; ops jsonb;
+          begin
+            update famille_core.applications set status='active' where code in ('grillad','zipple');
+            select id into strict ga from famille_core.applications where code='grillad';
+            select id into strict za from famille_core.applications where code='zipple';
+            insert into famille_core.organizations(id,legal_name,organization_type,status) values
+              (g,'GrillaD QA','retail','active'),(z,'ZippLe QA','retail','active');
+            insert into famille_core.organization_apps(organization_id,app_id,status) values (g,ga,'active'),(z,za,'active');
+            insert into famille_core.locations(id,organization_id,name) values (gs,g,'GrillaD QA'),(zs,z,'ZippLe QA');
+            insert into grillad_private.enabled_sites(org,site) values (g,gs);
+            insert into famille_core.plans(app_id,code,name,amount_fcfa,billing_period) values
+              (za,'zipple_connect_isolated_test','ZippLe local test plan',1,'monthly') returning id into zp;
+            insert into famille_core.subscriptions(organization_id,app_id,plan_id,status,starts_at,ends_at)
+              select g,ga,id,'active',now()-interval '1 day',now()+interval '1 day' from famille_core.plans where app_id=ga and code='grillad_premium_month';
+            insert into famille_core.subscriptions(organization_id,app_id,plan_id,status,starts_at,ends_at)
+              values(z,za,zp,'active',now()-interval '1 day',now()+interval '1 day');
+            insert into grillad_private.items(id,org,site,name,family,price,prepared) values(i,g,gs,'Test item','Poulet',1000,5);
+            insert into grillad_private.connect_links(id,org,site,zipple_org,zipple_site,token_hash,enabled,grillad_approved,zipple_approved,expires_at)
+              values(link,g,gs,z,zs,token,true,true,true,now()+interval '1 day');
+            insert into grillad_private.connect_catalog(link,org,site,item) values(link,g,gs,i);
+            insert into auth.users(id,email) values (actor,'connect-owner@test.invalid');
+            insert into auth.sessions(id,user_id) values (sid,actor);
+            insert into famille_core.client_app_access(user_id,app_id,status) values(actor,ga,'granted');
+            insert into famille_core.memberships(user_id,organization_id,app_id,status) values(actor,g,ga,'active') returning id into mid;
+            insert into famille_core.role_assignments(membership_id,app_id,organization_id,role_code,location_id)
+              values(mid,ga,g,'owner',null);
+            insert into grillad_private.cash(id,org,site,opening,opened_by) values(till,g,gs,0,actor);
+            request_lines := jsonb_build_array(jsonb_build_object('item',i,'qty',2));
+            perform public.grillad_connect_submit(token,ord,request_lines);
+            perform set_config('request.jwt.claim.sub',actor::text,true);
+            perform set_config('request.jwt.claims',jsonb_build_object('session_id',sid,'app_metadata',jsonb_build_object('active_app_id',ga))::text,true);
+            execute 'set local role authenticated';
+            begin
+              perform public.grillad_connect_transition(z,zs,ord,e,'accepted',null,null);
+              raise exception 'Wrong-organization acceptance';
+            exception when insufficient_privilege then null; end;
+            receipt := public.grillad_connect_transition(g,gs,ord,e,'accepted',null,null);
+            if receipt->>'status' is distinct from 'accepted' then raise exception 'Missing acceptance'; end if;
+            execute 'reset role';
+            if (select connect_reserved from grillad_private.items where id=i) is distinct from 2
+              or (select sold from grillad_private.items where id=i) is distinct from 0
+              or public.grillad_connect_status(token,ord)->>'status' is distinct from 'accepted'
+              then raise exception 'Incorrect stock or ZippLe-side accepted status'; end if;
+            execute 'set local role authenticated';
+            perform public.grillad_connect_transition(g,gs,ord,gen_random_uuid(),'preparing',null,null);
+            perform public.grillad_connect_transition(g,gs,ord,gen_random_uuid(),'ready',null,null);
+            begin
+              perform public.grillad_connect_transition(g,gs,ord,gen_random_uuid(),'handed',1999,null);
+              raise exception 'Accepted wrong cashier amount';
+            exception when invalid_parameter_value then null; end;
+            e := gen_random_uuid();
+            receipt := public.grillad_connect_transition(g,gs,ord,e,'handed',2000,null);
+            if public.grillad_connect_transition(g,gs,ord,e,'handed',2000,null) is distinct from receipt
+              then raise exception 'Handoff replay changed result'; end if;
+            ops := public.grillad_connect_list(g,gs);
+            if not exists(select 1 from jsonb_array_elements(ops->'orders') x where x->>'id'=ord::text and x->>'status'='handed' and x->>'total'='2000')
+              then raise exception 'GrillaD authorized readback missing'; end if;
+            execute 'reset role';
+            if public.grillad_connect_status(token,ord)->>'status' is distinct from 'handed'
+              or (select connect_reserved from grillad_private.items where id=i) is distinct from 0
+              or (select sold from grillad_private.items where id=i) is distinct from 2
+              or (select count(*) from grillad_private.sales where connect_order=ord and org=g and site=gs and cash=till) <> 1
+              or (select count(*) from grillad_private.cash_receipts where id=ord and amount=2000 and org=g and site=gs and cash=till) <> 1
+              or (select count(*) from grillad_private.cash_receipts where org=z) <> 0
+              then raise exception 'Final status, scoped stock or single receipt mismatch'; end if;
+            raise notice 'CONNECT_SQL_HANDOFF_READBACK_OK';
+          end $$;
+          rollback;
+          SQL
