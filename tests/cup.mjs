@@ -2,7 +2,7 @@ import {chromium} from 'playwright'
 import {execFileSync} from 'node:child_process'
 import assert from 'node:assert/strict'
 const db=(sql,args=[])=>execFileSync('psql',['-XAtq','-v','ON_ERROR_STOP=1',...args],{input:sql,encoding:'utf8'}).trim()
-db("create role anon; create role authenticated;create role service_role;create schema auth;create table auth.users(id uuid primary key);create function auth.uid() returns uuid language sql as $$select current_setting('app.viewer')::uuid$$;insert into auth.users select ('00000000-0000-4000-8000-00000000000'||i)::uuid from generate_series(1,3)i;\n\\i supabase/migrations/20261225000700_tv_play.sql\n")
+db("create role anon; create role authenticated;create role service_role;create schema auth;create schema tv_internal;create table auth.users(id uuid primary key);create function auth.uid() returns uuid language sql as $$select current_setting('app.viewer')::uuid$$;insert into auth.users select ('00000000-0000-4000-8000-00000000000'||i)::uuid from generate_series(1,3)i;\n\\i supabase/migrations/20261225000700_tv_play.sql\n")
 const browser=await chromium.launch()
 try{
  async function client(id){
