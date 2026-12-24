@@ -37,6 +37,10 @@ class MainActivity:ComponentActivity(){
  val stack=remember{mutableStateListOf(0)}
  val scope=rememberCoroutineScope()
  var rows by remember{mutableStateOf(listOf<List<String>>())}
+ val ledger=remember{vault.related()}
+ var records by remember{mutableStateOf(listOf<List<String>>())}
+ var saving by remember{mutableStateOf(false)}
+ var warning by remember{mutableStateOf("")}
  var busy by remember{mutableStateOf(true)}
  var failed by remember{mutableStateOf(false)}
  var fields by rememberSaveable{mutableStateOf(ArrayList(List(labels.size){""}))}
@@ -48,7 +52,7 @@ class MainActivity:ComponentActivity(){
  val drawer=rememberDrawerState(DrawerValue.Closed)
  fun go(i:Int){if(stack.last()!=i){if(i==0)stack.removeRangeSafe() else if(i in stack){while(stack.last()!=i)stack.removeAt(stack.lastIndex)}else stack.add(i)}}
  LaunchedEffect(Unit){
-  try{rows=withContext(Dispatchers.IO){vault.read()}}catch(e:Exception){failed=true}
+  try{rows=withContext(Dispatchers.IO){vault.read()};records=withContext(Dispatchers.IO){ledger.read()}}catch(e:Exception){failed=true}
   busy=false
  }
  MaterialTheme(colorScheme=if(dark)darkColorScheme(primary=Color(0xFFB3D9FF)) else lightColorScheme(primary=navy,background=Color(0xFFFFFFFF))){
@@ -81,7 +85,7 @@ class MainActivity:ComponentActivity(){
       Button(onClick={go(2)},colors=ButtonDefaults.buttonColors(containerColor=accent,contentColor=Color.White)){Text("Préparer")}
      }}}
      item{Text(if(rows.isEmpty())"Aucun brouillon" else "Journal local",style=MaterialTheme.typography.titleMedium)}
-     items(current(rows)){r->Column(Modifier.fillMaxWidth().clickable{selected=r[labels.size];expanded=false;go(6)}.padding(vertical=12.dp)){Text(r.take(3).joinToString(" · "));Text(display(r));HorizontalDivider(Modifier.padding(top=12.dp))}}
+     items(current(rows)){r->Column(Modifier.fillMaxWidth().clickable{selected=r[labels.size];expanded=false;go(6)}.padding(vertical=12.dp)){Text(r.take(3).joinToString(" · "));Text(display(r));Text("Ouvrir le dossier",style=MaterialTheme.typography.labelLarge);HorizontalDivider(Modifier.padding(top=12.dp))}}
     }
     2->{
      item{Text(if(edit==null)"Nouveau brouillon" else "Correction · historique conservé")}
@@ -133,6 +137,21 @@ class MainActivity:ComponentActivity(){
        if(j==0 || expanded){
         labels.forEachIndexed{k,label->Text(label+" · "+r[k].ifBlank{"Non renseigné"})}
        }
+       if(j==0 || expanded){
+        LinkedPanel(r,j==0,records,saving){v->
+         if(!saving && !busy){
+          saving=true;warning=""
+          scope.launch{
+           try{
+            val next=attach(rows,r,v,records)
+            records=withContext(Dispatchers.IO){ledger.save(next);ledger.read().also{check(it==next)}}
+           }catch(e:Exception){warning="Enregistrement non confirmé. Vérifiez les données et la date."}
+           finally{saving=false}
+          }
+         }
+        }
+        if(j==0 && warning.isNotEmpty())Text(warning)
+       }
        if(j==0){
         Button(enabled=fields.all{it.isBlank()} || edit==selected,onClick={
          fields=ArrayList(r.take(labels.size));edit=selected;message="";go(2)
@@ -148,7 +167,7 @@ class MainActivity:ComponentActivity(){
      if(groups.isEmpty())item{Text("Aucune donnée enregistrée")}
      groups.forEach{(name,list)->item{Text(name,style=MaterialTheme.typography.titleMedium);Text("Brouillons · "+list.size);list.forEach{Text(display(it))}}}
     }
-    else->item{Text("Stockage chiffré sur cet appareil. Aucun envoi au serveur.");Text("Version 0.2 · Test interne")}
+    else->item{Text("Stockage chiffré sur cet appareil. Aucun envoi au serveur.");Text("Version 0.3 · Test interne")}
    }
   }
  }})
