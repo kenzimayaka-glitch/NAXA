@@ -16,7 +16,7 @@ alter table public.tv_stage add column invited boolean not null default false,
  add column video boolean not null default false;
 alter table public.tv_catalog add column stage_open boolean not null default false;
 revoke update(state,seat) on public.tv_stage from service_role;
-grant select(stage_open) on public.tv_catalog to authenticated;
+grant select(stage_open,valid_from) on public.tv_catalog to authenticated;
 drop policy own_request on public.tv_stage;
 create policy own_request on public.tv_stage for insert to authenticated
 with check(viewer=auth.uid() and exists(select 1 from public.tv_catalog where id=room and kind='tv' and stage_open));
