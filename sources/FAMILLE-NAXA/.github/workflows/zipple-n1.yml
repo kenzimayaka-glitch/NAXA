@@ -1,0 +1,86 @@
+name: ZIPPLE N1 — isolated foundation
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docs/apps/zipple/n1/**"
+      - ".github/workflows/zipple-n1.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: node --test docs/apps/zipple/n1/session.test.mjs docs/apps/zipple/n1/auth-boundary.test.mjs docs/apps/zipple/n1/generator-guard.test.mjs
+      - name: Build only ZIPPLE web
+        run: |
+          npm install --workspace @famille/zipple-web --include-workspace-root=false --ignore-scripts
+          npm run build --workspace @famille/zipple-web
+      - name: Browser smoke and responsive layout
+        run: |
+          npm install --no-save --ignore-scripts playwright@1.51.1 fake-indexeddb@6.0.0
+          node --experimental-strip-types --test docs/apps/zipple/n1/outbox.test.mjs
+          npx playwright install --with-deps chromium
+          npm run --workspace @famille/zipple-web build
+          (cd apps/web/zipple && npx vite preview --host 127.0.0.1 --port 4173) > /tmp/zipple-preview.log 2>&1 &
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:4173/ >/dev/null && break; sleep 1; done
+          node docs/apps/zipple/n1/browser.mjs
+      - name: Verify ZIPPLE PWA assets
+        run: |
+          test -s apps/web/zipple/dist/manifest.webmanifest
+          test -s apps/web/zipple/dist/sw.js
+          test -s apps/web/zipple/dist/zipple-logo.jpg
+          node -e 'const fs=require("fs");const m=JSON.parse(fs.readFileSync("apps/web/zipple/dist/manifest.webmanifest"));if(m.theme_color!=="#0E224D"||m.display!=="standalone")process.exit(1)'
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+      - name: Build and unit-test ZIPPLE native only
+        run: gradle --no-daemon :zipple:testDebugUnitTest :zipple:assembleDebug
+      - name: Verify APK exists without publishing
+        run: test -s apps/android/zipple/build/outputs/apk/debug/zipple-debug.apk
+  android-device:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: ZIPPLE Android 35 instrumented recipe
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: gradle --no-daemon :zipple:connectedDebugAndroidTest
