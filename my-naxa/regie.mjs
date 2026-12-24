@@ -1,8 +1,11 @@
+import {createMixer} from './mixer.mjs'
 import {receivers} from '../web/rtc.mjs'
 import {endpoint,key} from '../web/config.mjs'
-export function mountRegie(root,session){
+export function mountRegie(root,session,onOutput){
  const node=(tag,text)=>{const el=document.createElement(tag);el.textContent=text;return el}
  const media=node('div','')
+ const preview=node('div','')
+ const mixer=createMixer(preview,media,onOutput)
  const links=receivers(media,(method,body)=>rpc(method,body))
  const status=node('p',''),list=node('div','')
  status.role='status'
@@ -27,6 +30,7 @@ export function mountRegie(root,session){
    run({p_room:c.id,p_command:command,p_guest:guest})
   })
   section.append(node('h2',c.name),c.active?cmd('Arrêt d’urgence','stop'):cmd('Ouvrir les demandes','open'))
+  if(c.active)section.append(button('Prévisualiser et mixer',()=>{mixer.select(c.id);mixer.update([c])}))
   for(const [i,g] of c.guests.entries()){
    const row=node('article','')
    const live=g.state==='live'
@@ -49,21 +53,22 @@ export function mountRegie(root,session){
   if(running){if(command)setTimeout(()=>run(command),200);return}
   running=true
   try{
-   if(command?.p_command==='stop')links.clear()
+   if(command?.p_command==='stop'){mixer.halt();links.clear()}
    if(command)await rpc('direct',command)
    const rooms=await rpc('console',{})
    if(disposed)return
    list.replaceChildren(...rooms.map(room))
    await links.sync(rooms)
+   mixer.update(rooms)
    status.textContent=rooms.length?'':'Aucun direct autorisé'
   }catch{
-   links.clear()
+   mixer.halt();links.clear()
    list.replaceChildren()
    status.textContent='Commande ou accès indisponible. Vérifiez la session Régisseur.'
   }finally{running=false}
  }
- root.replaceChildren(node('h1','My NAXA · Régie TV'),status,media,button('Actualiser',()=>run()),list)
+ root.replaceChildren(node('h1','My NAXA · Régie TV'),status,preview,media,button('Actualiser',()=>run()),list)
  run()
  const timer=setInterval(()=>run(),5000)
- return ()=>{disposed=true;links.clear();clearInterval(timer);root.replaceChildren()}
+ return ()=>{disposed=true;mixer.halt();links.clear();clearInterval(timer);root.replaceChildren()}
 }

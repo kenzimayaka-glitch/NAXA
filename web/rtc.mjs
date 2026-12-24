@@ -65,7 +65,7 @@ export function receivers(root,call,iceServers=[]){
     const pc=new RTCPeerConnection({iceServers})
     const view=document.createElement('video')
     view.autoplay=true;view.playsInline=true;view.muted=g.muted
-    view.width=280;view.setAttribute('aria-label','Place '+g.seat)
+    view.dataset.room=g.room;view.dataset.guest=g.viewer;view.width=280;view.setAttribute('aria-label','Place '+g.seat)
     const tracks=new MediaStream()
     view.srcObject=tracks
     root.append(view)
