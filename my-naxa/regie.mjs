@@ -2,7 +2,7 @@ import {chat} from '../web/chat.mjs'
 import {createMixer} from './mixer.mjs'
 import {receivers} from '../web/rtc.mjs'
 import {endpoint,key} from '../web/config.mjs'
-export function mountRegie(root,session,onOutput){
+export function mountRegie(root,session,onOutput,iceServers=[]){
  const node=(tag,text)=>{const el=document.createElement(tag);el.textContent=text;return el}
  const moderation=node('div','')
  let activeChat=null,disposeChat
@@ -10,7 +10,7 @@ export function mountRegie(root,session,onOutput){
  const media=node('div','')
  const preview=node('div','')
  const mixer=createMixer(preview,media,onOutput)
- const links=receivers(media,(method,body)=>rpc(method,body))
+ const links=receivers(media,(method,body)=>rpc(method,body),iceServers)
  const status=node('p',''),list=node('div','')
  status.role='status'
  let running=false,disposed=false
@@ -55,6 +55,7 @@ export function mountRegie(root,session,onOutput){
  }
  async function run(command){
   if(disposed)return
+  if(command?.p_command==='stop'){mixer.halt();links.clear()}
   if(running){if(command)setTimeout(()=>run(command),200);return}
   running=true
   try{

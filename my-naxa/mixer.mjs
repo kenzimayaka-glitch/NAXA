@@ -8,6 +8,7 @@ export function createMixer(container,media,onOutput){
  const controls=document.createElement('div')
  const stop=document.createElement('button')
  stop.textContent='Couper la sortie'
+ let finishOutput
  let room=null,lead=null,output=null,context=null,destination=null,timer
  const inputs=new Map()
  function disconnect(id){
@@ -16,6 +17,7 @@ export function createMixer(container,media,onOutput){
   item.source.disconnect();item.gain.disconnect();inputs.delete(id)
  }
  function halt(){
+  finishOutput?.();finishOutput=null
   clearInterval(timer)
   for(const key of inputs.keys())disconnect(key)
   output?.getTracks().forEach(t=>t.stop())
@@ -68,7 +70,8 @@ export function createMixer(container,media,onOutput){
   render()
   timer=setInterval(render,50)
   output=new MediaStream([...canvas.captureStream(20).getVideoTracks(),...destination.stream.getAudioTracks()])
-  onOutput?.(room,output)
+  const finish=onOutput?.(room,output)
+  if(typeof finish==="function")finishOutput=finish
  }
  function focus(id){lead=id;render()}
  function update(rooms){
