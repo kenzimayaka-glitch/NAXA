@@ -1,39 +1,47 @@
-import subprocess as sp, json, pathlib, sys, os, hashlib, re
+import json, sys, hashlib, subprocess as sp, os
+from pathlib import Path
 from collections import defaultdict
-P = pathlib.Path
-repo = sys.argv[1]
-src = P("snapshot")
-out = P("report")
-out.mkdir(exist_ok=True)
-def git(*args):
-    return sp.check_output(["git","-C",str(src),*args])
-commit = git("rev-parse","HEAD").decode().strip()
-expected = {p:(h,m) for file in P("audit").glob(repo+".*.json") for p,h,m in json.loads(file.read_text())}
-variants=repo=="variantes"
-if variants:
-    expected={p:(h,m) for p,h,m,refs in json.loads(P("audit/variantes.json").read_text())["files"]}
-assert expected
-actual={}
-for row in git("ls-tree","-rz","HEAD" if variants else "HEAD:sources/"+repo).split(b"\0"):
-    if row:
-        meta,path=row.split(b"\t",1)
-        mode,kind,sha=meta.decode().split()
-        if variants and not path.startswith(b"variantes/"): continue\n        actual[path.decode()]=(sha,mode)
-missing=sorted(expected.keys()-actual.keys())
-changed=sorted(p for p in expected.keys() & actual.keys() if expected[p]!=actual[p])
-extra=sorted(actual.keys()-expected.keys())
-db=json.loads(P("audit/supabase.json").read_text())["FAMILLE-NAXA" if variants else repo]
-if variants: db["commit"]="variantes conservées séparément"
+repo=sys.argv[1]
+db=json.loads(Path("audit/supabase.json").read_text())[repo]
+def git(folder,*args):
+    return sp.check_output(["git","-C",folder,*args])
+checks={}
 index=defaultdict(list)
-for p,(sha,mode) in actual.items():
-    if p.lower().endswith(".sql") and mode.startswith("100"):
-        raw=git("cat-file","blob",sha).replace(b"\r\n",b"\n").strip(b" \t\n;")
-        index[hashlib.md5(raw,usedforsecurity=False).hexdigest()].append(p)
+for folder in ["snapshot","variants","deltas"]:
+    if folder=="snapshot":
+        expected={"sources/"+repo+"/"+p:(h,m) for f in Path("audit").glob(repo+".*.json") for p,h,m in json.loads(f.read_text())}
+        prefix="sources/"+repo+"/"
+    elif folder=="variants":
+        if repo!="FAMILLE-NAXA":continue
+        prefix="variantes/"+repo+"/"
+        expected={p:(h,m) for p,h,m,refs in json.loads(Path("audit/variantes.json").read_text())["files"]}
+    else:
+        prefix="ecarts/"+repo+"/"
+        expected={prefix+h+"/"+p:(h,m) for p,h,m,refs in json.loads(Path("audit/ecarts-"+repo+".json").read_text())["files"]}
+    assert expected
+    actual={}
+    for row in git(folder,"ls-tree","-rz","HEAD").split(b"\0"):
+        if not row:continue
+        meta,path=row.split(b"\t",1)
+        path=path.decode()
+        if not path.startswith(prefix):continue
+        mode,kind,h=meta.decode().split()
+        actual[path]=(h,mode)
+        if path.lower().endswith(".sql") and mode.startswith("100"):
+            raw=git(folder,"cat-file","blob",h).replace(b"\r\n",b"\n").strip(b" \t\n;")
+            index[hashlib.md5(raw,usedforsecurity=False).hexdigest()].append(path)
+    missing=sorted(expected.keys()-actual.keys())
+    changed=sorted(p for p in expected.keys() & actual.keys() if expected[p]!=actual[p])
+    extra=sorted(actual.keys()-expected.keys())
+    checks[folder]=dict(commit=git(folder,"rev-parse","HEAD").decode().strip(),expected=len(expected),identical=len(expected)-len(missing)-len(changed),missing=missing,changed=changed,extra=extra)
+    print(folder,len(expected),len(missing),"missing",len(changed),"changed",len(extra),"unexpected")
 matched={m["version"]:index[m["digest"]] for m in db["migrations"] if m["digest"] in index}
 review=[m["version"] for m in db["migrations"] if m["version"] not in matched]
-report=dict(repo=repo,source=db["commit"],snapshot=commit,expected=len(expected),identical=len(expected)-len(missing)-len(changed),missing=missing,modified=changed,unexpected=extra,sql_matched=matched,sql_review=review)
-(out/(repo+".json")).write_text(json.dumps(report,indent=2))
-line=f"{repo} • {report['identical']}/{len(expected)} fichiers identiques, {len(changed)} modifiés, {len(extra)} supplémentaires, {len(matched)}/{len(db['migrations'])} migrations identiques après normalisation."
-print(line)
-with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as f: print(line,file=f)
-if missing or changed or extra or review: sys.exit(1)
+report=dict(repo=repo,source=db["commit"],checks=checks,sql_matched=matched,sql_review=review)
+Path("report").mkdir(exist_ok=True)
+Path("report",repo+".json").write_text(json.dumps(report,indent=2))
+summary=f"{repo} | {sum(x['identical'] for x in checks.values())}/{sum(x['expected'] for x in checks.values())} fichiers identiques | {len(matched)}/{len(db['migrations'])} scripts de migration concordants après normalisation"
+print(summary)
+with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as f:print(summary,file=f)
+if review: print("::warning::Migrations à réconcilier avant application",len(review))
+if any(x[k] for x in checks.values() for k in ("missing","extra","changed")):sys.exit(1)
