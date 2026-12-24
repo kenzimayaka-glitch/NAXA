@@ -39,16 +39,19 @@ fun pending(rows:List<List<String>>):List<Pending>{
    FilterChip(selected=blockedOnly,onClick={blockedOnly=!blockedOnly},label={Text("À vérifier · "+entries.count{!it.ready})})
   }
   if(entries.isEmpty())item{Text("Aucune version enregistrée")}
+  if(blockedOnly && entries.isNotEmpty() && entries.all{it.ready})item{Text("Aucune anomalie locale détectée")}
   items(entries.filter{!blockedOnly || !it.ready},key={it.id}){entry->
    var expanded by rememberSaveable{mutableStateOf(false)}
    Column(Modifier.fillMaxWidth()){
     Text(entry.row[0]+" · V"+entry.revision,style=MaterialTheme.typography.titleMedium)
     Text(if(entry.ready)"En attente de connexion" else "Source incomplète ou historique à vérifier")
+    if(!entry.ready)Text(if(runCatching{UUID.fromString(entry.doc)}.isFailure)"Ancienne référence · reprise manuelle requise" else if(review(entry.row.take(labels.size))==null)"Champs incomplets ou invalides" else "Vérifier les versions antérieures")
     TextButton(onClick={expanded=!expanded}){Text(if(expanded)"Réduire" else "Voir la version")}
     AnimatedVisibility(expanded){
      Column{
       Text(display(entry.row))
       Text(entry.row.last())
+      labels.forEachIndexed{k,label->Text(label+" · "+entry.row[k].ifBlank{"Non renseigné"})}
       Text("Événement "+entry.id,style=MaterialTheme.typography.bodySmall)
       OutlinedButton(onClick={open(entry.doc)}){Text("Ouvrir le dossier")}
      }
