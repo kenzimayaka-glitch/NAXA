@@ -12,3 +12,6 @@ Depuis le journal local, ouvrir la fiche et déplier le formulaire. Aperçu imm�
 
 ## BULK 4 · P024 · Recherche dans le journal
 Recherche locale, résultats dépliables via fiche, filtres conservés au retour et résumé animé. Référence aux listes et transitions des vidéos de suivi et de réservation. Recette Compose de filtrage, absence de résultat et réinitialisation. Pas de confirmation distante ni de qualification graphique exhaustive.
+
+## BULK 5 · P107
+File dérivée des versions chiffrées, source principale seulement. Geste de dépliage, accès au dossier, navigation deux traits et libellés accessibles. Contrat Auth et RPC limité aux brouillons dans Supabase local éphémère en CI. Aucune activation réseau Android. À raccorder après définition du site, de la session et des droits métier. Anciennes clés non UUID bloquées. Restent les objets liés, la purge par session, les conflits métier, la qualification visuelle et le déploiement.

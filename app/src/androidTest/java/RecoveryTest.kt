@@ -49,4 +49,19 @@ class RecoveryTest{
    compose.onNodeWithTag("summary").assertTextEquals(report(rows))
   }
  }
+
+ @Test fun queueFromHome(){
+  val ctx=InstrumentationRegistry.getInstrumentation().targetContext
+  Vault(ctx).save(revision(emptyList(),listOf("FAC1","601","401","500","500","2026-12-24","Siège","Fournitures"),null,"T1"))
+  ActivityScenario.launch(MainActivity::class.java).use{
+   compose.waitUntil(15000){compose.onAllNodesWithText("File hors ligne").fetchSemanticsNodes().isNotEmpty()}
+   compose.onNodeWithText("File hors ligne").performClick()
+   compose.waitUntil(15000){compose.onAllNodesWithTag("versions").fetchSemanticsNodes().isNotEmpty()}
+   compose.onNodeWithTag("versions").assertTextEquals("Versions locales · 1")
+   compose.onNodeWithText("Voir la version").performScrollTo().performClick()
+   compose.waitUntil(15000){compose.onAllNodesWithText("Ouvrir le dossier").fetchSemanticsNodes().isNotEmpty()}
+   compose.onNodeWithText("Ouvrir le dossier").performScrollTo().performClick()
+   compose.waitUntil(15000){compose.onAllNodesWithText("Brouillon").fetchSemanticsNodes().isNotEmpty()}
+  }
+ }
 }
