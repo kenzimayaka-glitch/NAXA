@@ -1,0 +1,56 @@
+name: Qualification en écriture Cloudflare
+on:
+  push:
+    branches: [bulk/controle-20261224]
+    paths: ['.github/workflows/qualification-cf.yml']
+permissions: {}
+jobs:
+  ecriture:
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [workers, pages]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Création isolée, lecture, suppression et contrôle final
+        env:
+          CF: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
+          SERVICE: ${{ matrix.service }}
+        run: |
+          python3 - <<'PY'
+          import subprocess,json,os,secrets,time
+          worker=os.environ['SERVICE']=='workers'
+          name='naxa-qa-'+secrets.token_hex(9)
+          print('Contrôle',name,flush=True)
+          root='https://api.cloudflare.com/client/v4/accounts/'+os.environ['ACCOUNT']+('/workers/scripts' if worker else '/pages/projects')
+          target=root+'/'+name
+          read=target+'/settings' if worker else target
+          def call(method,url,*args):
+              p=subprocess.run(['curl','-sS','--max-time','22','-X',method,'-H','Authorization: Bearer '+os.environ['CF'],'-w','\n%{http_code}',*args,url],capture_output=True,text=True)
+              raw,_,status=p.stdout.rpartition('\n')
+              try: data=json.loads(raw)
+              except ValueError: data={}
+              print(method,status,[x.get('code') for x in data.get('errors',[])],flush=True)
+              return status,data.get('success') is True
+          assert call('GET',read)[0]=='404'
+          if worker:
+              open('index.js','w').write('export default {fetch(){return new Response(null,{status:404})}}')
+              result=call('PUT',target,'-F','metadata={"main_module":"index.js","compatibility_date":"2025-01-01"};type=application/json','-F','index.js=@index.js;type=application/javascript+module')
+          else:
+              result=call('POST',root,'-H','Content-Type: application/json','-d',json.dumps({'name':name,'production_branch':'main'}))
+          assert result[1],result
+          try:
+              for _ in range(4):
+                  if call('GET',read)[1]: break
+                  time.sleep(2)
+              else: raise RuntimeError('lecture')
+          finally:
+              for _ in range(4):
+                  call('DELETE',target)
+                  time.sleep(2)
+                  if call('GET',read)[0]=='404': break
+              else: raise RuntimeError('suppression')
+          print('Création, relecture et suppression validées.')
+          PY
