@@ -9,17 +9,21 @@ def git(*args):
     return sp.check_output(["git","-C",str(src),*args])
 commit = git("rev-parse","HEAD").decode().strip()
 expected = {p:(h,m) for file in P("audit").glob(repo+".*.json") for p,h,m in json.loads(file.read_text())}
+variants=repo=="variantes"
+if variants:
+    expected={p:(h,m) for p,h,m,refs in json.loads(P("audit/variantes.json").read_text())["files"]}
 assert expected
 actual={}
-for row in git("ls-tree","-rz","HEAD:sources/"+repo).split(b"\0"):
+for row in git("ls-tree","-rz","HEAD" if variants else "HEAD:sources/"+repo).split(b"\0"):
     if row:
         meta,path=row.split(b"\t",1)
         mode,kind,sha=meta.decode().split()
-        actual[path.decode()]=(sha,mode)
+        if variants and not path.startswith(b"variantes/"): continue\n        actual[path.decode()]=(sha,mode)
 missing=sorted(expected.keys()-actual.keys())
 changed=sorted(p for p in expected.keys() & actual.keys() if expected[p]!=actual[p])
 extra=sorted(actual.keys()-expected.keys())
-db=json.loads(P("audit/supabase.json").read_text())[repo]
+db=json.loads(P("audit/supabase.json").read_text())["FAMILLE-NAXA" if variants else repo]
+if variants: db["commit"]="variantes conservées séparément"
 index=defaultdict(list)
 for p,(sha,mode) in actual.items():
     if p.lower().endswith(".sql") and mode.startswith("100"):
