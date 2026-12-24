@@ -5,33 +5,87 @@ on:
 permissions:
   contents: read
 jobs:
-  inventaire:
+  android:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        root: [NAXA/android, FAMILLE-NAXA, NAXA/android/payment-companion, FAMILLE-NAXA/apps/android/kultiva, FAMILLE-NAXA/apps/android/my-naxa, FAMILLE-NAXA/apps/android/naxa-rh, FAMILLE-NAXA/apps/android/naxa360]
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
           sparse-checkout: integration
-      - run: |
-          cd integration
-          find NAXA FAMILLE-NAXA \( -name 'settings.gradle*' -o -name gradlew -o -name 'wrangler*' -o -name 'config.toml' -o -name 'package-lock.json' -o -name 'pnpm-lock.yaml' \) | sort
-          find NAXA FAMILLE-NAXA -name '*.yml' | grep -Ei 'deploy|cloudflare|release|supabase'
-          find NAXA FAMILLE-NAXA -name '*Test.kt' | cut -d/ -f1-4 | sort | uniq -c
-          python3 - <<'PY'
-          import json,collections
-          for r in ['NAXA','FAMILLE-NAXA']:
-              a=json.load(open(r+'-choix.json'))
-              print(r,collections.Counter('/'.join(x['path'].split('/')[:3]) for x in a if len(x['alternatives'])>1).most_common(30))
-          PY
-      - env:
-          CF: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
-          SB: ${{ secrets.SUPABASE_ACCESS_TOKEN != '' }}
-          DB: ${{ secrets.SUPABASE_DB_PASSWORD != '' }}
-          URL: ${{ secrets.SUPABASE_URL != '' }}
-          ANON: ${{ secrets.SUPABASE_ANON_KEY != '' }}
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-read-only: false
+      - working-directory: integration/${{ matrix.root }}
         run: |
-          echo "management=$SB db=$DB url=$URL anon=$ANON"
-          for path in workers/scripts pages/projects; do
-            curl -fsS -H "Authorization: Bearer $CF" "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT/$path" | jq -c '[.result[] | (.name // .id)]'
+          set -o pipefail
+          gradle --continue --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process -PNAXA_PARALLEL_ALPHA=true testDebugUnitTest assembleDebug assembleDebugAndroidTest > /tmp/build 2>&1 || { grep -E '^e: |^FAILURE|^Execution failed|^> |^\* What|^Build file|^Script |^Could not|^Plugin |^A problem' /tmp/build | grep -v '^> Task' | head -40 || true; tail -25 /tmp/build; exit 1; }
+          tail /tmp/build
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-${{ strategy.job-index }}
+          path: |
+            /tmp/build
+            integration/${{ matrix.root }}/**/build/test-results/**/*.xml
+            integration/${{ matrix.root }}/**/build/outputs/apk/debug/*.apk
+          retention-days: 5
+  web:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        repo: [NAXA, FAMILLE-NAXA]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: integration
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - working-directory: integration/${{ matrix.repo }}
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+            npm test > /tmp/tests 2>&1 || { grep '^not ok' /tmp/tests | head -40; tail /tmp/tests; exit 1; }
+            bash scripts/cloudflare-qualify.sh
+          else
+            node -e 'for(let f of require("fs").readdirSync("apps/web"))try{let p=require("./apps/web/"+f+"/package.json");console.log(f,p.scripts?.build)}catch{}'
+            npm install --no-fund --no-audit
+            npm run build:web
+          fi
+  sql:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        repo: [NAXA, FAMILLE-NAXA]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: integration
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+      - run: |
+          mkdir -p /tmp/qa
+          cd /tmp/qa
+          supabase init
+          supabase start -x studio,edge-runtime,logflare,vector,imgproxy,inbucket,supavisor > /tmp/start 2>&1 || { tail -15 /tmp/start; exit 1; }
+          export PGHOST=127.0.0.1 PGPORT=54322 PGUSER=postgres PGPASSWORD=postgres PGDATABASE=postgres
+          for f in "$GITHUB_WORKSPACE"/integration/historique-valide/${{ matrix.repo }}/*.sql; do
+            echo "SQL $(basename "$f")"
+            psql -X -v ON_ERROR_STOP=1 -f "$f" > /tmp/result 2>&1 || { tail -8 /tmp/result; exit 1; }
           done
+          psql -c "select count(*) from pg_tables where schemaname='public'"
