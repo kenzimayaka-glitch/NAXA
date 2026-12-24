@@ -1,0 +1,11 @@
+# Hôtel et Campus237 — B2-NATIVE-NAV-RENDER
+
+Base 95171568 et parcours launcher native déjà qualifié. Cette passe attache des captures d’émulateur sur le même candidat que les assertions : accueil démonstration, destination espace professionnel après recréation, et destination Bourse après recréation pour Campus. Aucun état protégé ne doit être déduit de ces images : les écrans restent sur le refus de session et le retour Android est un appui système, pas un geste prédictif. Aucun compte ni appel réel. Le test partagé conserve l’aller-retour des deux APK et les tests de brouillons/Room restent requis par la chaîne. Verdict en attente.
+
+## Correction du collecteur
+
+Le [rejeu 50791803114](https://github.com/audreymendomo23-netizen/FAMILLE-NAXA/actions/runs/50791803114) a exécuté 1/1 test de navigation dans chacun des APK. Le collecteur séparé a échoué sur les deux jobs avec `adb: command not found` (code 127) : le chemin du SDK n’était pas exporté dans cette étape. Le collecteur utilise maintenant l’exécutable platform-tools du SDK déjà installé et vérifie l’émulateur avant lecture. Les mêmes deux/trois captures, validations PNG, tests de navigation et tests Room restent exigés. Verdict de la relance en attente.
+
+## Conservation des images durant l’instrumentation
+
+Le [rejeu 50794639743](https://github.com/audreymendomo23-netizen/FAMILLE-NAXA/actions/runs/50794639743) a atteint l’AVD et exécuté le test de navigation, mais chacun des fichiers prétendument PNG dans les deux archives contenait 43 octets de texte : `run-as: unknown package` (package exact vérifié pour les deux APK). Les APK ne sont plus installés à la fin de `connectedDebugAndroidTest`. La capture exige maintenant la fenêtre active du bon APK puis transmet ses octets au shell de l’AVD avant la fin du test. La CI récupère les fichiers dans la zone temporaire de l’émulateur, exige la liste exacte des états par module ainsi que les mêmes en-têtes PNG, dimensions et différences. Toute assertion métier et de retour est préservée. Aucun compte ni changement produit. [API Android utilisée](https://developer.android.com/reference/android/app/UiAutomation#executeShellCommandRw(java.lang.String)). Verdict du correctif en attente.

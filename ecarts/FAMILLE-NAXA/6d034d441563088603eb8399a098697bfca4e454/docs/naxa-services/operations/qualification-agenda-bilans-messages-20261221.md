@@ -1,0 +1,23 @@
+# NAXA Services — Agenda, bilans et messagerie V1 : reprise isolée
+
+Candidat de départ : `0e8671b099df03f96cb54f7548db42ef9fe0af97`. 
+Campagne de référence [50700181562](https://github.com/audreymendomo23-netizen/FAMILLE-NAXA/actions/runs/50700181562) : **3/3** sur code produit inchangé (`5cb4967c`).
+Candidat correctif Agenda : `449c35a54341a696834e445f85b42e1cc37b69b4`, [campagne 50700548887](https://github.com/audreymendomo23-netizen/FAMILLE-NAXA/actions/runs/50700548887) : **3/3**, dont 8 tests JVM sans échec ni omission dans l'[artefact 17395419160](https://github.com/audreymendomo23-netizen/FAMILLE-NAXA/actions/runs/50700548887/artifacts/17395419160).
+
+## Recettes
+
+- Web : `npm test --workspace @famille/naxa-services-web`, `npm run test:offline-web`, et `node scripts/naxa-services/retired-media.test.mjs` ; 115 tests Web et 8 offline dans les journaux de CI. Le test Web réutilise le même événement de chat en cas d'accusé perdu et refuse un événement différent tant qu'il est en attente. Le journal Web général couvre les baux expirés, l’ordre/atomicité des accusés et le cloisonnement par membre ; ce n'est pas une preuve de persistance de l'ID de chat au démontage de l'écran.
+- Android : `bash qa/naxa-services/build.sh -PNS_AUTH_FUNCTION_URL= -PNS_SUPABASE_ANON_KEY= -PNS_REFERRALS_FUNCTION_URL= -PNS_ACCOUNTING_FUNCTION_URL= :naxa-services:testDebugUnitTest --tests '*MeetingRecoveryTest' --tests '*BriefingDatePolicyTest' --tests '*NativeReportExportTest' --tests '*NsPeriodExportTest'`. Ancien [artefact JVM](https://github.com/audreymendomo23-netizen/FAMILLE-NAXA/actions/runs/50700181562/artifacts/17395154406) : 7 tests, zéro échec. Le candidat ajoute le redémarrage d'un cache sur stockage local et l'invalidation d'un ancien accusé.
+- PostgreSQL : service 17 séparé, Auth de recette, transactions annulées et vérifications d’absence de tables après chaque fixture. Les cinq lots couvrent rendez-vous internes/réunions, RSVP/révocation, création atomique/annulation de séries, rôle et période des bilans, autorisations de chat et rejeu sous même identifiant. Les fixtures historiques de série contiennent aussi des assertions sur anciens droits d'enregistrement ; elles ne constituent pas une preuve V1. Aucun worker, transport média, courriel, push ou vraie personne n'est mobilisé. L'exclusion des fonctions vidéo/partage/enregistrement est contrôlée séparément côté Web.
+
+## Correctif Agenda Android
+
+Avant un envoi **explicitement déclenché**, réserver sur disque le digest, l'UUID et l'instant exact. Aucun intitulé, agenda, appareil, site, token ou participant n'est enregistré en clair. Le nom du fichier est dérivé de l'organisation, du membre, du rôle, de l'appareil et du site. Un même brouillon réintroduit après recréation reprend l'ID et l'instant ; une soumission délibérément différente réserve un autre ID. Un accusé ancien ne peut effacer la clé d'une opération qui l'a remplacé. Le cache est écrit atomiquement avant tout RPC, exclu des sauvegardes et vidé après accusé vérifié. Aucun rejeu automatique.
+
+## Réserves à garder ouvertes
+
+- Le RPC valide la fenêtre de 5 minutes avant lookup ; un état de réunion déjà avancé peut aussi conduire à un refus. Aucune preuve de rapprochement tardif n'est revendiquée. L'ID ne change pas pour contourner ce refus. Pas de test natif complet avec fermeture du processus et interruption réseau réelle entre commit et réponse.
+- Chat : clé seulement en mémoire d'écran (`remember` / `useRef`). Lot séparé : scope par org/membre/site/réunion et au minimum appareil/rôle sur Android, digest de l'action sans texte persisté, identifiant stable jusqu'à ACK ou renonciation explicite ; revalider droits actuels et réunion ouverte. Les RPC de chat/réaction dédupliquent la même réunion/acteur/valeur ; la modération inclut hôte et cible. Main levée/abaissée reste une mise à jour d'état sans journal p_event. Pas de preuve de reprise après fermeture d'onglet/processus.
+- Les réservations clients B4 concurrentes ne font pas partie des cinq fixtures de réunions de cette campagne : ne pas les déclarer rejouées sur ce candidat.
+- Bilans : confirmations JVM/Web (dates/format/confidentialité/export), preuve SQL d'isolation de la fixture, mais pas de parcours natif complet jusqu'à l'ouverture d'un fichier exporté sur ce candidat.
+- Aucun changement Web, backend ou Charges. Pas de production, ni clé ni vrais comptes/notifications.

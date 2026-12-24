@@ -1,0 +1,65 @@
+name: LOYABLE N1 — isolated foundation
+on:
+  push:
+    branches: [work/loyable-capitalisation-20261129]
+    paths:
+      - 'docs/loyable/qualification/b7/campaign.json'
+      - 'docs/loyable/qualification/bulk-n0-n2.md'
+      - 'docs/loyable/qualification/n2/**'
+      - 'apps/android/loyable/**'
+      - 'apps/web/loyable/**'
+      - 'docs/loyable/qualification/n1*'
+      - '.github/workflows/loyable-n1.yml'
+permissions:
+  contents: read
+jobs:
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test docs/loyable/qualification/n1-session.test.mjs docs/loyable/qualification/n1-browser-bridge.test.mjs
+      - run: bash docs/loyable/qualification/install-web-ci.sh
+      - run: npm --prefix apps/web/loyable --workspaces=false run build
+      - run: test -s apps/web/loyable/dist/loyable-logo.jpg && test -s apps/web/loyable/dist/sw.js
+      - name: Chromium authentication journey (mocked gateway, no real accounts)
+        run: |
+          apps/web/loyable/node_modules/.bin/playwright install --with-deps chromium
+          (cd apps/web/loyable && npx vite preview --host 127.0.0.1 --port 4173) > /tmp/loyable-preview.log 2>&1 &
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:4173/ >/dev/null && break; sleep 1; done
+          node docs/loyable/qualification/n1-browser.mjs
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Build and test Android with bounded Maven Central retry
+        run: |
+          set -euo pipefail
+          log="$(mktemp "$RUNNER_TEMP/loyable-gradle.XXXXXX")"
+          trap 'rm -f "$log"' EXIT
+          for attempt in 1 2 3; do
+            set +e
+            gradle --no-daemon --stacktrace :loyable:testDebugUnitTest :loyable:assembleDebug 2>&1 | tee "$log"
+            status=${PIPESTATUS[0]}
+            set -e
+            if test "$status" -eq 0; then break; fi
+            if test "$attempt" -eq 3 || ! grep -Eq 'repo\.maven\.apache\.org/.*(429|Too Many Requests)' "$log"; then exit "$status"; fi
+            echo "LOYABLE_MAVEN_429_RETRY: transient Maven Central dependency download; attempt $attempt/3"
+            sleep "$((attempt * 20))"
+          done
+      - run: test -s apps/android/loyable/build/outputs/apk/debug/loyable-debug.apk

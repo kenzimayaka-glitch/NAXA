@@ -1,0 +1,109 @@
+name: ZippLe GrillaD — contrat SQL isolé
+on:
+  push:
+    branches: [qa/zipple-grillad-connect-sql-20261221]
+    paths: ['.github/workflows/zipple-grillad-connect-contract-qa.yml']
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: local-ci-only
+          POSTGRES_DB: connect_qa
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGUSER: postgres
+      PGPASSWORD: local-ci-only
+      PGDATABASE: connect_qa
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install checked-in candidate schema only in disposable Postgres
+        run: |
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/0002_bootstrap_local_auth.sql
+          psql -X -v ON_ERROR_STOP=1 -c 'create role service_role nologin'
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/0001_famille_core_proposed.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/migrations/0002_famille_core_rls.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/0003_prompt_0_3_contextual_rls.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/grillad_business_v1.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/grillad_connect_v1.sql
+      - name: Verify bilateral gate, authoritative amount, replay and status
+        run: |
+          psql -X -v ON_ERROR_STOP=1 <<'SQL'
+          begin;
+          do $$
+          declare
+            g uuid := gen_random_uuid(); z uuid := gen_random_uuid();
+            gs uuid := gen_random_uuid(); zs uuid := gen_random_uuid();
+            link uuid := gen_random_uuid(); i uuid := gen_random_uuid(); ord uuid := gen_random_uuid();
+            ga uuid; za uuid; zp uuid;
+            token text := repeat('1',64);
+            request_lines jsonb;
+            receipt jsonb;
+          begin
+            if has_function_privilege('authenticated','public.grillad_connect_submit(text,uuid,jsonb)','EXECUTE')
+                or has_function_privilege('anon','public.grillad_connect_status(text,uuid)','EXECUTE')
+                or not has_function_privilege('service_role','public.grillad_connect_submit(text,uuid,jsonb)','EXECUTE')
+            then raise exception 'Unexpected public client privileges'; end if;
+            update famille_core.applications set status='active' where code in ('grillad','zipple');
+            select id into strict ga from famille_core.applications where code='grillad';
+            select id into strict za from famille_core.applications where code='zipple';
+            insert into famille_core.organizations(id,legal_name,organization_type,status) values
+              (g,'GrillaD QA','retail','active'),(z,'ZippLe QA','retail','active');
+            insert into famille_core.organization_apps(organization_id,app_id,status) values (g,ga,'active'),(z,za,'active');
+            insert into famille_core.locations(id,organization_id,name) values (gs,g,'GrillaD QA'),(zs,z,'ZippLe QA');
+            insert into grillad_private.enabled_sites(org,site) values (g,gs);
+            insert into famille_core.plans(app_id,code,name,amount_fcfa,billing_period) values
+              (za,'zipple_connect_isolated_test','ZippLe local test plan',1,'monthly') returning id into zp;
+            insert into famille_core.subscriptions(organization_id,app_id,plan_id,status,starts_at,ends_at)
+              select g,ga,id,'active',now()-interval '1 day',now()+interval '1 day' from famille_core.plans where app_id=ga and code='grillad_premium_month';
+            insert into famille_core.subscriptions(organization_id,app_id,plan_id,status,starts_at,ends_at)
+              values(z,za,zp,'active',now()-interval '1 day',now()+interval '1 day');
+            insert into grillad_private.items(id,org,site,name,family,price,prepared) values(i,g,gs,'Test item','Poulet',1000,5);
+            insert into grillad_private.connect_links(id,org,site,zipple_org,zipple_site,token_hash,enabled,grillad_approved,zipple_approved,expires_at)
+              values(link,g,gs,z,zs,token,true,true,false,now()+interval '1 day');
+            insert into grillad_private.connect_catalog(link,org,site,item) values(link,g,gs,i);
+            begin
+              perform public.grillad_connect_catalog(token);
+              raise exception 'Catalog visible without bilateral approval';
+            exception when insufficient_privilege then null; end;
+            update grillad_private.connect_links cl set zipple_approved=true where cl.id=link;
+            if jsonb_array_length(public.grillad_connect_catalog(token)->'items') is distinct from 1 then
+              raise exception 'Missing scoped item'; end if;
+            request_lines:=jsonb_build_array(jsonb_build_object('item',i,'qty',2));
+            receipt:=public.grillad_connect_submit(token,ord,request_lines);
+            if receipt->>'id' is distinct from ord::text then raise exception 'Unexpected submit ID: %', receipt; end if;
+            if receipt->>'status' is distinct from 'submitted' then raise exception 'Unexpected submit state: %', receipt; end if;
+            if receipt->>'total' is distinct from '2000' then raise exception 'Unexpected submit total: %', receipt; end if;
+            declare
+              replay_receipt jsonb;
+              stored_status jsonb;
+              stored_count bigint;
+              reserved_count bigint;
+            begin
+              replay_receipt := public.grillad_connect_submit(token,ord,request_lines);
+              stored_status := public.grillad_connect_status(token,ord);
+              select count(*) into stored_count from grillad_private.connect_orders where id=ord;
+              select connect_reserved into strict reserved_count from grillad_private.items where id=i;
+              if receipt->'reserved' is distinct from 'false'::jsonb then raise exception 'Submit did not attest no reservation: %', receipt; end if;
+              if replay_receipt is distinct from (receipt - 'reserved') then raise exception 'Unexpected replay: % versus %', replay_receipt, receipt; end if;
+              if stored_status->>'status' is distinct from 'submitted' then raise exception 'Unexpected readback: %', stored_status; end if;
+              if stored_count is distinct from 1 then raise exception 'Unexpected persisted order count: %', stored_count; end if;
+              if reserved_count is distinct from 0 then raise exception 'Unexpected reservation at submit: %', reserved_count; end if;
+            end;
+            begin
+              perform public.grillad_connect_submit(token,ord,jsonb_build_array(jsonb_build_object('item',i,'qty',3)));
+              raise exception 'Altered replay accepted';
+            exception when invalid_parameter_value then null; end;
+            raise notice 'CONNECT_SQL_CATALOG_SUBMISSION_READBACK_OK';
+          end $$;
+          rollback;
+          SQL

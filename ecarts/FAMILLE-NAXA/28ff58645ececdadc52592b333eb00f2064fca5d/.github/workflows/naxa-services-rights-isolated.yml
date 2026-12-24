@@ -1,0 +1,195 @@
+name: NAXA Services — contrats droits et équipe isolés
+on:
+  push:
+    branches: [qa/naxa-services-droits-equipe-20261221]
+    paths:
+      - .github/workflows/naxa-services-rights-isolated.yml
+      - qa/naxa-services/rights-team-isolated.mjs
+permissions:
+  contents: read
+jobs:
+  scope-contract:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - run: deno test supabase/functions/naxa-services-auth/contract_test.ts
+  sql-contract:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: disposable_b1_only
+          POSTGRES_DB: b1
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U postgres -d b1" --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      PGHOST: localhost
+      PGUSER: postgres
+      PGPASSWORD: disposable_b1_only
+      PGDATABASE: b1
+    steps:
+      - uses: actions/checkout@v5
+      - name: Create disposable schema matching suspension columns
+        run: |
+          psql -v ON_ERROR_STOP=1 <<'SQL'
+          create role anon; create role authenticated; create role service_role;
+          create table ns_accounts(id uuid primary key,auth_user_id uuid unique,status text,password_change_required boolean);
+          create table ns_members(id uuid primary key,org_id uuid,account_id uuid references ns_accounts(id),role_code text,status text);
+          create table ns_member_scopes(member_id uuid,org_id uuid,scope_type text,can_manage boolean);
+          create table ns_devices(id uuid primary key,account_id uuid references ns_accounts(id),session_id text,revoked_at timestamptz,remember_device boolean);
+          create table ns_audit_events(org_id uuid,actor_auth_user_id uuid,actor_member_id uuid,action_code text,object_type text,object_id uuid,reason text,metadata_redacted jsonb);
+          grant select,insert,update on all tables in schema public to service_role;
+          insert into ns_accounts values
+            ('10000000-0000-0000-0000-000000000001','20000000-0000-0000-0000-000000000001','active',false),
+            ('10000000-0000-0000-0000-000000000002','20000000-0000-0000-0000-000000000002','active',false),
+            ('10000000-0000-0000-0000-000000000003','20000000-0000-0000-0000-000000000003','active',false),
+            ('10000000-0000-0000-0000-000000000004','20000000-0000-0000-0000-000000000004','active',false);
+          insert into ns_members values
+            ('30000000-0000-0000-0000-000000000001','40000000-0000-0000-0000-000000000001','10000000-0000-0000-0000-000000000001','promoter','active'),
+            ('30000000-0000-0000-0000-000000000002','40000000-0000-0000-0000-000000000001','10000000-0000-0000-0000-000000000002','receptionist','active'),
+            ('30000000-0000-0000-0000-000000000003','40000000-0000-0000-0000-000000000002','10000000-0000-0000-0000-000000000003','receptionist','active'),
+            ('30000000-0000-0000-0000-000000000004','40000000-0000-0000-0000-000000000001','10000000-0000-0000-0000-000000000004','promoter','active');
+          insert into ns_member_scopes values ('30000000-0000-0000-0000-000000000001','40000000-0000-0000-0000-000000000001','organization',true);
+          insert into ns_devices values
+            ('50000000-0000-0000-0000-000000000001','10000000-0000-0000-0000-000000000001','owner-session',null,true),
+            ('50000000-0000-0000-0000-000000000002','10000000-0000-0000-0000-000000000002','staff-session-a',null,true),
+            ('50000000-0000-0000-0000-000000000003','10000000-0000-0000-0000-000000000002','staff-session-b',null,false),
+            ('50000000-0000-0000-0000-000000000004','10000000-0000-0000-0000-000000000003','foreign-session',null,true);
+          SQL
+      - name: Apply candidate to disposable database only
+        run: psql -v ON_ERROR_STOP=1 -f scripts/naxa-services/b1-staff-deactivation-candidate.sql
+      - name: Verify denied roles, atomic suspension, idempotence and audit
+        run: |
+          psql -v ON_ERROR_STOP=1 <<'SQL'
+          do $$begin
+            if has_function_privilege('anon','public.ns_suspend_staff_b1(uuid,text,uuid)','execute') or has_function_privilege('authenticated','public.ns_suspend_staff_b1(uuid,text,uuid)','execute') then raise exception 'RPC_PRIVILEGE_LEAK'; end if;
+          end$$;
+          set role service_role;
+          do $$
+          declare result jsonb; actor uuid:='20000000-0000-0000-0000-000000000001'; staff uuid:='30000000-0000-0000-0000-000000000002';
+          begin
+            begin perform public.ns_suspend_staff_b1(actor,'wrong-session',staff); raise exception 'BAD_SESSION_ACCEPTED'; exception when insufficient_privilege then null; end;
+            begin perform public.ns_suspend_staff_b1(actor,'owner-session','30000000-0000-0000-0000-000000000003'); raise exception 'FOREIGN_ACCEPTED'; exception when insufficient_privilege then null; end;
+            begin perform public.ns_suspend_staff_b1(actor,'owner-session','30000000-0000-0000-0000-000000000004'); raise exception 'PROMOTER_ACCEPTED'; exception when insufficient_privilege then null; end;
+            begin perform public.ns_suspend_staff_b1('20000000-0000-0000-0000-000000000002','staff-session-a',staff); raise exception 'STAFF_ACCEPTED'; exception when insufficient_privilege then null; end;
+            result:=public.ns_suspend_staff_b1(actor,'owner-session',staff);
+            if result->>'suspended'<>'true' or (result->>'revoked_devices')::int<>2 then raise exception 'SUSPENSION_FAILED'; end if;
+            if not exists(select 1 from ns_accounts where id='10000000-0000-0000-0000-000000000002' and status='suspended') or not exists(select 1 from ns_members where id=staff and status='suspended') then raise exception 'STATE_FAILED'; end if;
+            if exists(select 1 from ns_devices where account_id='10000000-0000-0000-0000-000000000002' and (revoked_at is null or remember_device)) then raise exception 'SESSION_FAILED'; end if;
+            if exists(select 1 from ns_devices where account_id<>'10000000-0000-0000-0000-000000000002' and revoked_at is not null) then raise exception 'FOREIGN_SESSION_CHANGED'; end if;
+            result:=public.ns_suspend_staff_b1(actor,'owner-session',staff);
+            if result->>'already_suspended'<>'true' or (select count(*) from ns_audit_events where action_code='member.suspended' and object_id=staff)<>1 then raise exception 'IDEMPOTENCE_FAILED'; end if;
+            raise notice 'B1_SUSPENSION_SQL_CONTRACT_PASS_DISPOSABLE_FIXTURES_ONLY';
+          end$$;
+          SQL
+
+  actual-local-auth-storage:
+    name: "GoTrue local : 10 rôles, sites et postes, suspension et révocation"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - uses: supabase/setup-cli@v2
+        with:
+          version: 2.122.1
+      - name: Start disposable Supabase (no linked project or hosted secrets)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ns-replay"
+          cd "$RUNNER_TEMP/ns-replay"
+          supabase --version
+          supabase init --help >/dev/null
+          supabase start --help >/dev/null
+          supabase status --help >/dev/null
+          supabase init
+          # Email catcher is not part of the Services authentication path. Keep it
+          # enabled, but allocate a fresh loopback host port instead of 54324.
+          python3 - <<'PY'
+          import pathlib, re, socket, tomllib
+          p = pathlib.Path("supabase/config.toml")
+          raw = p.read_text()
+          parsed = tomllib.loads(raw)
+          sections = [name for name in ("local_smtp", "inbucket", "mailpit") if name in parsed]
+          if len(sections) != 1 or "port" not in parsed[sections[0]]:
+              raise SystemExit("Unexpected local mail configuration")
+          with socket.socket() as sock:
+              sock.bind(("127.0.0.1", 0))
+              port = sock.getsockname()[1]
+          section = sections[0]
+          pattern = r"(?ms)(^\[" + re.escape(section) + r"\]\s*\n(?:(?!^\[).)*?^port\s*=\s*)\d+"
+          updated, count = re.subn(pattern, lambda m: m.group(1) + str(port), raw, count=1)
+          if count != 1 or tomllib.loads(updated)[section]["port"] != port:
+              raise SystemExit("Local mail port replacement failed")
+          p.write_text(updated)
+          print("Isolated mail catcher port configured:", port)
+          PY
+          supabase start
+          supabase status -o env > "$RUNNER_TEMP/ns-replay.env"
+          chmod 600 "$RUNNER_TEMP/ns-replay.env"
+      - name: Install exact NAXA SERVICES schema only on local DB
+        shell: bash
+        run: |
+          set -euo pipefail
+          set -a; source "$RUNNER_TEMP/ns-replay.env"; set +a
+          [[ "$API_URL" == http://127.0.0.1:54321 ]] || { echo 'Unexpected API host'; exit 1; }
+          [[ "$DB_URL" == postgresql://postgres:*@127.0.0.1:54322/postgres ]] || { echo 'Unexpected DB host'; exit 1; }
+          sudo apt-get update -qq
+          sudo apt-get install -y postgresql-client
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -c "create extension if not exists pgcrypto with schema extensions"
+          for file in naxa_services_v1.sql naxa_services_v2_activity_onboarding_management.sql naxa_services_v3_operations_rewards_sync.sql naxa_services_v4_supplier_accounting_forecast.sql naxa_services_referrals_v1.sql naxa_services_v5_customer_referrals_promotions.sql naxa_services_v6_notifications.sql naxa_services_v7_financial_controls.sql naxa_services_v8_subscription_payment.sql; do
+            test "$(tail -n 1 "supabase/drafts/$file")" = "rollback;" || exit 1
+            sed -E '$s/rollback;/commit/' "supabase/drafts/$file" | psql "$DB_URL" -v ON_ERROR_STOP=1 >/dev/null
+            echo "Applied local draft: $file"
+          done
+          for file in 20261126080317_naxa_services_strict_site_management_scope.sql 20261126133458_naxa_services_push_only_notification_claim.sql 20261126133841_naxa_services_bound_push_tokens.sql 20261126140054_naxa_services_notification_device_deliveries.sql 20261126140440_naxa_services_private_profile_photo_access.sql; do
+            psql "$DB_URL" -v ON_ERROR_STOP=1 -f "docs/naxa-services/hosted-migrations/$file" >/dev/null
+            echo "Applied local archive: $file"
+          done
+          psql "$DB_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          insert into storage.buckets(id,name,public,file_size_limit,allowed_mime_types)
+          values('ns-profile-photos','ns-profile-photos',false,2097152,array['image/jpeg','image/png','image/webp']);
+          notify pgrst, 'reload schema';
+          SQL
+      - name: Install candidate staff suspension on disposable local DB only
+        shell: bash
+        run: |
+          set -euo pipefail
+          set -a; source "$RUNNER_TEMP/ns-replay.env"; set +a
+          [[ "$API_URL" == http://127.0.0.1:54321 ]] || exit 1
+          [[ "$DB_URL" == postgresql://postgres:*@127.0.0.1:54322/postgres ]] || exit 1
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f scripts/naxa-services/b1-staff-deactivation-candidate.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -c "notify pgrst, 'reload schema'"
+      - name: Verify rights matrix and suspension through actual local Auth
+        shell: bash
+        run: |
+          set -euo pipefail
+          set -a; source "$RUNNER_TEMP/ns-replay.env"; set +a
+          [[ "$API_URL" == http://127.0.0.1:54321 ]] || exit 1
+          [[ "$DB_URL" == postgresql://postgres:*@127.0.0.1:54322/postgres ]] || exit 1
+          export SUPABASE_URL="$API_URL" SUPABASE_ANON_KEY="$ANON_KEY" SUPABASE_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY"
+          export NS_ALLOWED_ORIGINS=http://127.0.0.1:4173 NS_AUTH_ALIAS_DOMAIN=example.test
+          node qa/naxa-services/rights-team-isolated.mjs
+      - name: Destroy isolated stack even if a test failed
+        if: always()
+        shell: bash
+        run: |
+          if [ -d "$RUNNER_TEMP/ns-replay/supabase" ]; then
+            cd "$RUNNER_TEMP/ns-replay"
+            supabase stop --no-backup
+          fi
+          rm -f "$RUNNER_TEMP/ns-replay.env"

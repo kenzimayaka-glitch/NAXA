@@ -1,0 +1,100 @@
+name: NAXA SERVICES — release configuration readiness
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - "work/naxa-services-completion-20261120"
+    paths:
+      - 'docs/naxa-services/NAXA_SERVICES_SUPPORT_SECURITY_BRIDGE_*.sql'
+      - 'docs/naxa-services/NAXA_SERVICES_GLOBAL_QUALIFICATION_2026-11-27.json'
+      - '.github/workflows/naxa-services-release-readiness.yml'
+      - '.github/workflows/naxa-services-release.yml'
+      - 'docs/naxa-services/NAXA_SERVICES_EXECUTION_REGISTRY.json'
+      - 'apps/android/naxa-services/**'
+      - 'apps/android/naxa-services-beneficiary/**'
+      - 'apps/web/naxa-services/**'
+      - 'assets/naxa-services/**'
+      - 'packages/core-android/**'
+      - 'packages/core-web/**'
+      - 'packages/contracts/**'
+      - 'packages/billing-core/**'
+      - 'packages/finance-core/**'
+      - 'packages/offline-web/**'
+      - 'packages/design-system/**'
+      - 'supabase/functions/naxa-services-*/**'
+      - 'supabase/drafts/naxa_services_*.sql'
+      - 'supabase/tests/drafts/naxa_services_*.sql'
+      - 'scripts/naxa-services/**'
+      - '.github/scripts/naxa-services/**'
+      - 'infra/backup/**'
+      - 'supabase/config.toml'
+      - 'settings.gradle.kts'
+      - 'build.gradle.kts'
+      - '.github/workflows/naxa-services-technical-gate.yml'
+      - '.github/workflows/naxa-services-replay-isolated.yml'
+      - '.github/workflows/naxa-services-independent-reserves.yml'
+      - '.github/workflows/naxa-services-backup-restore.yml'
+      - '.github/workflows/naxa-services-cloudflare-preflight.yml'
+      - '.github/workflows/naxa-services-hosted-device-test.yml'
+      - '.github/workflows/naxa-services-individual-qualification.yml'
+permissions:
+  contents: read
+jobs:
+  release-readiness:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+      - name: Check required signing credentials and app config without printing values
+        env:
+          NS_PROJECT_REF: "idupfjbkwjcavyisxteo"
+          NS_ANON_KEY: ${{ secrets.NAXA_SERVICES_SUPABASE_ANON_KEY }}
+          NS_FIREBASE_API_KEY: ${{ vars.NAXA_SERVICES_FIREBASE_API_KEY }}
+          NS_FIREBASE_APP_ID: "1:203144467053:android:35b6db66aa6a85bce1e564"
+          NS_FIREBASE_PROJECT_ID: "naxa-services"
+          NS_FIREBASE_SENDER_ID: "203144467053"
+          NAXA_SERVICES_RELEASE_KEYSTORE_BASE64: ${{ secrets.NAXA_SERVICES_RELEASE_KEYSTORE_BASE64 }}
+          NAXA_SERVICES_RELEASE_STORE_PASSWORD: ${{ secrets.NAXA_SERVICES_RELEASE_STORE_PASSWORD }}
+          NAXA_SERVICES_RELEASE_KEY_ALIAS: ${{ secrets.NAXA_SERVICES_RELEASE_KEY_ALIAS }}
+          NAXA_SERVICES_RELEASE_KEY_PASSWORD: ${{ secrets.NAXA_SERVICES_RELEASE_KEY_PASSWORD }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { validateReleaseConfig } from './scripts/naxa-services/release-config.mjs';
+          import { appendFileSync } from 'node:fs';
+          const required = ['NS_ANON_KEY','NS_FIREBASE_API_KEY','NAXA_SERVICES_RELEASE_KEYSTORE_BASE64','NAXA_SERVICES_RELEASE_STORE_PASSWORD','NAXA_SERVICES_RELEASE_KEY_ALIAS','NAXA_SERVICES_RELEASE_KEY_PASSWORD'];
+          let failed = false;
+          for (const name of required) {
+            const present = !!process.env[name]?.trim();
+            console.log(name + ': ' + (present ? 'PRESENT' : 'MISSING'));
+            appendFileSync(process.env.GITHUB_STEP_SUMMARY, '- ' + name + ': ' + (present ? 'PRESENT' : 'MISSING') + '\n');
+            if (!present) failed = true;
+          }
+          try { validateReleaseConfig(process.env); console.log('Public application configuration: VALID'); }
+          catch { console.log('Public application configuration: INVALID OR INCOMPLETE'); failed = true; }
+          if (failed) process.exitCode = 1;
+          NODE
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Check certificate against independently approved signer fingerprint (no APK signing)
+        env:
+          RELEASE_KEYSTORE: ${{ secrets.NAXA_SERVICES_RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.NAXA_SERVICES_RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.NAXA_SERVICES_RELEASE_KEY_ALIAS }}
+          EXPECTED_FINGERPRINT: ${{ vars.NAXA_SERVICES_APPROVED_SIGNER_SHA256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          printf '%s' "$RELEASE_KEYSTORE" | base64 --decode > "$work/signer.jks"
+          keytool -exportcert -keystore "$work/signer.jks" -storepass:env RELEASE_STORE_PASSWORD -alias "$RELEASE_KEY_ALIAS" -file "$work/signer.cer" >/dev/null
+          actual="$(sha256sum "$work/signer.cer" | cut -d ' ' -f1)"
+          echo "Configured public certificate SHA-256 (diagnostic only, not approval): $actual"
+          [[ "$EXPECTED_FINGERPRINT" =~ ^[a-fA-F0-9]{64}$ ]] || { echo "::error::Missing or invalid independently approved signer fingerprint"; exit 1; }
+          node --input-type=module -e 'import { readFileSync } from "node:fs"; import { verifyApprovedSigner } from "./scripts/naxa-services/release-config.mjs"; verifyApprovedSigner(readFileSync(process.argv[1]), process.env.EXPECTED_FINGERPRINT);' "$work/signer.cer"
+          echo "Approved signer certificate matches; no release signed."

@@ -1,0 +1,32 @@
+# Audit NAXA Finance : contexte et sources [P] – 24/12/2026
+Mandat : documentation seule, pas de code ni opération réelle. 
+## Sources primaires 
+- [AUDCIF/SYSCOHADA révisé](https://www.ohada.org/acte-uniforme-relatif-au-droit-comptable-et-a-linformation-financiere-audcif/) Normal/SMT, qualifier le référentiel applicable.
+- [DGI DSF](https://www.impots.cm/fr/declarations-statistiques-et-fiscalesdsf), [CGI 2026](https://www.impots.cm/index.php/fr/publication/code-general-des-impots-mis-jour-au-1er-janvier-2026), [guide DSF](https://impots.cm/sites/default/files/documents/GUIDE%20DE%20TRANSMISSION%20E%CC%81LECTRONIQUE%20DES%20DSF.pdf) : qualification de régime, modèle, champs et échéances pour l'exercice futur. Aucune API de soumission inventée ; pas d'agrément FNE affirmé. 
+- [BEAC 04/18 CEMAC services de paiement](https://www.beac.int/wp-content/uploads/2019/07/REGLEMENT-N-04-18-CEMAC-UMAC-COBAC-du-21-d%C3%A9cembre-2018.pdf) : aucun fonds détenu ni paiement initié, pas de crédit, prêts, compte monétaire ou placement. NAXA Collect distinct (EMF habilité).
+## Benchmark — annonces éditeur non preuve de conformité
+| Source | Positionnement documenté | Adaptation proposée |
+|---|---|---|
+|[Olive](https://olivecompta.com/), [tarif](https://olivecompta.com/tarifs), [comparatif](https://olivecompta.com/alternative-sage-cameroun)|SYSCOHADA, paie, DSF et cabinet; 9k–20k entreprise, cabinet dès 30k, accompagnement annuel obligatoire 75k FCFA|Dossier client mandaté, intégration paie RH, mobile native, transparence du coût|
+|[Omamori offres](https://www.omamori.cm/offres), [DSF](https://omamori.cm/dsf), [souscription](https://omamori.cm/souscription)|ERP OHADA, gestion/trésorerie/paie et DSF ; solo 15k et équipe 25k FCFA/mois|Finance ne duplique pas les ERP métier ; réutiliser événements et exports DSF sous preuve|
+|[NAFA ERP](https://nafaerp.com/erp-cameroun/)|NIU, DSF SMT et annexes, offline caisse, paie CNPS, mandat cabinet|Droits isolés, contrôle pièces terrain, intégration RH validée|
+|[AEC AFWARE](https://aec-cm.com/afware) [GESTIMMOS](https://www.obetaf.com/gestimmos)|DSF, GED, rapprochement, actifs et télétransmission annoncée|Préparation XLSX, actifs et contrôles; aucune prétention télétransmission, OBNL exclu V1|
+|[Proxima AlphaDSF](https://proxima.cm/)|DSF OHADA, intégration Odoo|Dossier expert et export DSF versionné|
+|[Opesware](https://opesware.com/fr/solutions/logiciel-comptabilite-syscohada-cameroun.html)|multi-sociétés, cabinets/reprise|Migration contrôlée et parallèle|
+|[Finexa](https://compta.secogesarl.com/solutions/comptable), [AUFIS](https://sfai-ca.com/nos-produits/)|sources signalées, comptabilité/fiscalité|qualification complémentaire avant allégation prix ou capacité|
+|[Tavinda](https://tavinda.com/), [Factio](https://www.getfactio.com/)|repères Afrique et autres pays ; devis/facturation/chantier, fiscalité distincte|ne pas transposer fiscalité étrangère au Cameroun|
+|[Obiterp](https://obiterp.com/fonctionnalites/comptabilite)|page bloquée, capacité non attestée|ne pas déduire fonctionnalités, ne pas contourner|
+|[Odoo](https://www.odoo.com/documentation/saas-19.3/fr/applications/finance/accounting.html), [rapprochement](https://www.odoo.com/documentation/master/applications/finance/accounting/bank/reconciliation.html)|double entrée, créances/dettes, rapprochements, actifs, budgets et analytique|contrôles utiles, ni copie UI ni conformité locale présumée|
+|[Sage 100](https://www.sage.com/fr-fr/produits/sage-100/suite-comptable-et-financiere/)|états, analytique, budgets, actifs, trésorerie|capacités, non fiscalité CM démontrée|
+## Audit interne réel en lecture seule 
+NAXA main commit 36a78953d2419876771ddb049dcbdd6f7bd923eb, FAMILLE-NAXA commit a5914112629c9ac55b97bad36d3a57abc6016436. 
+- [Moteur mapping](https://github.com/audreymendomo23-netizen/NAXA/blob/36a78953d2419876771ddb049dcbdd6f7bd923eb/src/lib/compta/moteur.ts) résout comptes/date et retourne à traiter si mapping non validé. Réutiliser logique, pas moteur comptable complet présumé.
+- [Compte Comptable](https://github.com/audreymendomo23-netizen/NAXA/blob/36a78953d2419876771ddb049dcbdd6f7bd923eb/docs/CAHIER_DES_CHARGES_COMPTE_COMPTABLE.md) autorisations par pharmacie, consultation et exports/rapprochement, pas encaissement ; ne transmettre aucune donnée santé nominative.
+- [Fiscalité 360](https://github.com/audreymendomo23-netizen/NAXA/blob/36a78953d2419876771ddb049dcbdd6f7bd923eb/docs/FISCALITE_CONFORMITE_360.md) retrait ciblé FNE et dispositif agréé. Ne pas réactiver.
+- [Continuité DSF](https://github.com/audreymendomo23-netizen/NAXA/blob/36a78953d2419876771ddb049dcbdd6f7bd923eb/docs/DSF_DGI_CONTINUITE.md), [workbook](https://github.com/audreymendomo23-netizen/NAXA/blob/36a78953d2419876771ddb049dcbdd6f7bd923eb/src/lib/dsf/workbook.ts) : Normal/SMT 2021, hashes et formules, soumission inconnue, mapping et modèle réel non qualifiés. Préremplir manuellement et export XLSX contrôlé, aucune acceptation DGI présumée.
+- [FinanceUx](https://github.com/audreymendomo23-netizen/NAXA/blob/36a78953d2419876771ddb049dcbdd6f7bd923eb/android/app/src/main/java/cm/naxa/app/FinanceUx.kt) Compose Material3/animations, patterns candidats sans rendu Finance autonome démontré.
+- [BootiK](https://github.com/audreymendomo23-netizen/FAMILLE-NAXA/blob/a5914112629c9ac55b97bad36d3a57abc6016436/7%20famille%20naxa/01-cahiers-des-charges/02-bootik.md), [Services](https://github.com/audreymendomo23-netizen/FAMILLE-NAXA/blob/a5914112629c9ac55b97bad36d3a57abc6016436/7%20famille%20naxa/01-cahiers-des-charges/04-naxa-services.md) : caisse/stock et socle journal/trésorerie/export définis; adapters à qualifier, pas preuve production.
+- [NAXA 360](https://github.com/audreymendomo23-netizen/FAMILLE-NAXA/blob/a5914112629c9ac55b97bad36d3a57abc6016436/docs/cahiers-des-charges/NAXA_360_V1_0.md) CRM/SPM/KPI ; pilotage et rôles, objectifs≠écritures.
+- [Audit visuel TV](https://github.com/audreymendomo23-netizen/FAMILLE-NAXA/blob/a5914112629c9ac55b97bad36d3a57abc6016436/docs/apps/naxa-tv/AUDIT_UI_UX_CANALPLUS_NAXA_TV_2026-12-24.md) : audit précédent 12 vidéos dépôt et 37 séquences Library ; transposer niveau d'exigence, pas prétendre nouveau visionnage.
+- [Politique transverse mise à jour](https://github.com/audreymendomo23-netizen/FAMILLE-NAXA/blob/a5914112629c9ac55b97bad36d3a57abc6016436/docs/POLITIQUE_TRANSVERSALE_MISE_A_JOUR_NAXA.md) à reprendre.
+Aucune donnée client ni fixture privée consultée, aucune exécution ni recette réelle.

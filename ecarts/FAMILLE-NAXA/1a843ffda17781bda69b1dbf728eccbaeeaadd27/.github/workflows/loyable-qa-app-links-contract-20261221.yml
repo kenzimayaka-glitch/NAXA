@@ -1,0 +1,72 @@
+name: Loyable Android QA — contrat App Links
+on:
+  push:
+    branches: [qa/loyable-bulk2-native-direct-link-20261221]
+    paths:
+      - '.github/workflows/loyable-qa-app-links-contract-20261221.yml'
+      - 'apps/android/loyable/src/main/AndroidManifest.xml'
+permissions:
+  contents: read
+jobs:
+  app-links-contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compare le manifeste natif et le contrat vérifié par Android
+        run: |
+          set -eu
+          mkdir -p loyable-link-proof
+          export EVIDENCE=loyable-link-proof/report.json
+          python3 - <<'PY'
+          import json, os, pathlib, re, subprocess, xml.etree.ElementTree as ET
+          A='{http://schemas.android.com/apk/res/android}'
+          HOST='loyable.naxa.cm'
+          PKG='cm.naxa.loyable'
+          REL='delegate_permission/common.handle_all_urls'
+          expected={'/locataire','/parrainage'}
+          x=ET.parse('apps/android/loyable/src/main/AndroidManifest.xml')
+          filters=x.findall('.//activity/intent-filter')
+          supported=set()
+          for f in filters:
+              if f.get(A+'autoVerify')!='true': continue
+              if {n.get(A+'name') for n in f.findall('action')}!={'android.intent.action.VIEW'}: continue
+              if {n.get(A+'name') for n in f.findall('category')}!={'android.intent.category.DEFAULT','android.intent.category.BROWSABLE'}: continue
+              for n in f.findall('data'):
+                  if n.get(A+'host')==HOST and n.get(A+'scheme')=='https' and n.get(A+'path'):
+                      supported.add(n.get(A+'path'))
+          def fingerprints(value):
+              if not isinstance(value,list): return set()
+              out=set()
+              for row in value:
+                  if not isinstance(row,dict) or REL not in row.get('relation',[]): continue
+                  t=row.get('target',{})
+                  if t.get('namespace')!='android_app' or t.get('package_name')!=PKG: continue
+                  for f in t.get('sha256_cert_fingerprints',[]):
+                      if isinstance(f,str) and re.fullmatch(r'[A-Fa-f0-9]{2}(?::[A-Fa-f0-9]{2}){31}',f):
+                          out.add(f.upper())
+              return out
+          source=pathlib.Path('apps/web/loyable/public/.well-known/assetlinks.json')
+          expected_certs=fingerprints(json.loads(source.read_text()))
+          out=pathlib.Path(os.environ['EVIDENCE'])
+          live=out.with_name('public-response.json')
+          p=subprocess.run(['curl','-sS','--connect-timeout','7','--max-time','20','--proto','=https','--max-filesize','131072','-o',str(live),'-w','%{http_code}\n%{content_type}','https://'+HOST+'/.well-known/assetlinks.json'],capture_output=True,text=True)
+          status, _, media=p.stdout.partition('\n')
+          try: live_certs=fingerprints(json.loads(live.read_text())) if p.returncode==0 and status=='200' and media.split(';')[0].strip().lower()=='application/json' else set()
+          except (OSError, ValueError, TypeError, AttributeError): live_certs=set()
+          live.unlink(missing_ok=True)
+          served=bool(expected_certs and expected_certs <= live_certs)
+          summary={'commit':os.environ.get('GITHUB_SHA'), 'package':PKG, 'host':HOST, 'exact_paths':sorted(supported), 'manifest_contract_ok':supported==expected, 'reference_association_available':bool(expected_certs), 'https_status':status, 'content_type':media, 'curl_exit':p.returncode, 'served_association_matches_reference':served, 'verified_signed_apk':False, 'implicit_intent_executed':False}
+          out.write_text(json.dumps(summary,indent=2)+'\n');print(out.read_text())
+          if supported!=expected or not expected_certs: raise SystemExit('Manifest or tracked association mismatch')
+          if not served: raise SystemExit('Public HTTPS association not confirmed; no signed App Links claim')
+          PY
+      - name: Publie la preuve de diagnostic
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: loyable-app-links-contract-diagnostic
+          path: loyable-link-proof/report.json
+          if-no-files-found: error

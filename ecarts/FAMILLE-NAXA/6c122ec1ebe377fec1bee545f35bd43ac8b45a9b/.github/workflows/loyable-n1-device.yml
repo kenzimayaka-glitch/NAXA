@@ -1,0 +1,67 @@
+name: LOYABLE N1 — Android device qualification
+on:
+  push:
+    branches: [work/loyable-capitalisation-20261129]
+    paths:
+      - 'docs/loyable/qualification/b7/campaign.json'
+      - 'docs/loyable/qualification/bulk-n0-n2.md'
+      - 'docs/loyable/qualification/n2/**'
+      - 'apps/android/loyable/**'
+      - 'docs/loyable/qualification/n1-auth/prepare-native-build.sh'
+      - 'docs/loyable/qualification/n1-auth/central-alternate.init.gradle'
+      - '.github/workflows/loyable-n1-device.yml'
+permissions:
+  contents: read
+jobs:
+  android-emulator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Reuse NAXA SERVICES PIN instrumentation on Android 15
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: |
+            bash docs/loyable/qualification/n1-auth/prepare-native-build.sh
+            bash -c 'args=(--no-daemon); if test -f "$RUNNER_TEMP/loyable-central-alternate"; then args+=(-I "$PWD/docs/loyable/qualification/n1-auth/central-alternate.init.gradle"); fi; gradle "${args[@]}" :loyable:connectedDebugAndroidTest'
+      - name: Assert N3 instrumentation actually executed (not skipped)
+        run: |
+          python3 - <<'PY'
+          import glob,xml.etree.ElementTree as ET
+          files=glob.glob('apps/android/loyable/build/outputs/androidTest-results/connected/**/*.xml',recursive=True)
+          passed={(c.get('classname'),c.get('name')) for f in files for c in ET.parse(f).getroot().iter('testcase') if not any(c.find(x) is not None for x in ['failure','error','skipped'])}
+          assert ('cm.naxa.loyable.ReminderReadStoreTest','persistentScopeReplayAndInvalidReceipt') in passed,passed
+          assert ('cm.naxa.loyable.PrivateDraftStoreTest','privateAttachmentPersistenceIsolationAndDeletion') in passed,passed
+          required={'emptyAndPaginatedList','folderCreationAndEncryptedUpload','plaintextAndMalformedArchivesRejectedBeforeNetwork','onlyListedFileAndSizeCanDownload','repeatedPagesAndDuplicateFoldersFailClosed','unauthorizedAndRedirectDoNotRetryOrLeak','revokeOnlyReportsSuccessOnConfirmedResponse','wrongPhraseAndTamperFail'}
+          actual={n for c,n in passed if c=='cm.naxa.loyable.OwnerDriveInstrumentedTest'}
+          assert required <= actual, (required-actual,passed)
+          required_ui={'nonOwnerCannotAccessBackup','insufficientScopeIsDenied','connectRefreshCloseAndReconnect','encryptedDownloadPreviewAndExplicitRestore','encryptedUploadRequiresMatchingPassphrase','expirationClearsDriveActions','failedRevocationNeverClaimsSuccess'}
+          actual_ui={n for c,n in passed if c=='cm.naxa.loyable.OwnerDriveUiTest'}
+          assert required_ui <= actual_ui, (required_ui-actual_ui,passed)
+          print('LOYABLE_CAP35_NATIVE_DRIVE_PASS: 8 transport + 7 UI scenarios passed without skip')
+          print('LOYABLE_N3_NATIVE_STORE_PASS: both N3 instrumentation tests passed without skip')
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: loyable-android-instrumentation-results
+          path: apps/android/loyable/build/outputs/androidTest-results/connected/
+          if-no-files-found: warn

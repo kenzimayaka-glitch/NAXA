@@ -1,0 +1,308 @@
+# Bulk replay requested 2026-12-06: same application candidate f8ac33d0; existing recipe unchanged.
+# Replay existing application qualification on N4 code 610bbce3; unchanged test cases and execution steps.
+name: LOYABLE Android — Navigation 3 isolated qualification
+on:
+  push:
+    branches: [work/loyable-android-living-experience-20261207, work/loyable-android-stable-integration-20261207, work/loyable-android-identity-v2-20261208, work/loyable-android-precommercial, work/loyable-android-gestion-services-20261212]
+    paths:
+      - 'docs/loyable/qualification/b7/campaign.json'
+      - 'docs/loyable/qualification/bulk-n0-n2.md'
+      - 'docs/loyable/qualification/n2/**'
+      - 'apps/android/loyable/**'
+      - 'apps/android/loyable-navigation3/**'
+      - 'docs/loyable/qualification/n1-auth/**'
+      - '.github/workflows/loyable-android-navigation3.yml'
+permissions:
+  contents: read
+env:
+  LOYABLE_NAV3_PROJECT: '1'
+jobs:
+  native-real-auth:
+    needs: android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Reclaim runner disk for Android emulator and local auth stack
+        run: |
+          set -euo pipefail
+          df -h
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost
+          sudo docker image prune -af
+          df -h
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        with:
+          name: loyable-nav3-instrumentation-input
+          path: ${{ runner.temp }}/loyable-instrumentation-input
+      - name: Verify exact revision and integrity of the paired APKs
+        env:
+          INPUT_DIR: ${{ runner.temp }}/loyable-instrumentation-input
+        run: |
+          set -euo pipefail
+          cd "$INPUT_DIR"
+          test "$(cat revision)" = "$GITHUB_SHA"
+          sha256sum --strict --check SHA256SUMS
+          test -s app.apk
+          test -s instrumentation.apk
+          echo "LOYABLE_PREBUILT_APKS=$INPUT_DIR" >> "$GITHUB_ENV"
+      - name: Ensure video qualification tool is installed
+        run: |
+          set -euo pipefail
+          if ! command -v ffprobe >/dev/null 2>&1; then
+            # This job uses Ubuntu 24.04. ffmpeg is packaged by Ubuntu;
+            # unrelated third-party runner feeds must not block installation.
+            ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+            test -r "$ubuntu_sources"
+            apt_sources=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o "Dir::Etc::sourceparts=-")
+            sudo apt-get "${apt_sources[@]}" update
+            sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends ffmpeg
+          fi
+          ffprobe -version
+      - uses: supabase/setup-cli@v3
+        with:
+          version: 2.75.0
+      - name: Disposable GoTrue and private fixture HTTPS
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/loyable-native"
+          cd "$RUNNER_TEMP/loyable-native"
+          supabase init
+          sed -i 's/^project_id = .*/project_id = "loyable-native-ci"/' supabase/config.toml
+          sed -i 's/^major_version = .*/major_version = 17/' supabase/config.toml
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p=Path("supabase/config.toml")
+          s=p.read_text()
+          section=r"(?m)^\[auth\.mfa\.totp\]\s*\n[^\[]*"
+          block="[auth.mfa.totp]\nenroll_enabled = true\nverify_enabled = true\n\n"
+          if re.search(section,s): s=re.sub(section,lambda _:block,s,count=1)
+          else: s+="\n"+block
+          p.write_text(s)
+          PY
+          supabase start -x studio,imgproxy,inbucket,logflare,vector,supavisor
+          supabase status -o env > "$RUNNER_TEMP/loyable-native.env"
+          chmod 600 "$RUNNER_TEMP/loyable-native.env"
+          set -a
+          source "$RUNNER_TEMP/loyable-native.env"
+          set +a
+          case "$DB_URL" in *127.0.0.1*|*localhost*) ;; *) exit 1;; esac
+          cd "$GITHUB_WORKSPACE"
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/loyable/qualification/n1-auth/schema.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/loyable/qualification/n2/schema.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/loyable/qualification/n3/schema.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/loyable/qualification/n4/schema.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/loyable/qualification/n5/schema.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/loyable/qualification/n6/schema.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/loyable/qualification/n3/storage.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -c "NOTIFY pgrst, 'reload schema'"
+          sleep 3
+          openssl req -x509 -nodes -newkey rsa:2048 -days 1 -subj "/CN=localhost" -addext "subjectAltName=DNS:localhost" -keyout "$RUNNER_TEMP/loyable-native.key" -out "$RUNNER_TEMP/loyable-native.crt" >/dev/null 2>&1
+          export LOYABLE_TEST_TLS_KEY="$RUNNER_TEMP/loyable-native.key" LOYABLE_TEST_TLS_CERT="$RUNNER_TEMP/loyable-native.crt" LOYABLE_NATIVE_FIXTURE="$RUNNER_TEMP/loyable-native-fixture.json"
+          node docs/loyable/qualification/n1-auth/native-fixture.mjs > "$RUNNER_TEMP/loyable-native.log" 2>&1 &
+          for i in $(seq 1 30); do test -s "$LOYABLE_NATIVE_FIXTURE" && curl -fsS --cacert "$LOYABLE_TEST_TLS_CERT" https://localhost:4444/ready && break; sleep 1; done
+          test -s "$LOYABLE_NATIVE_FIXTURE"
+      - name: Check remaining disk before emulator installation
+        run: |
+          df -h "$ANDROID_HOME"
+          available_kb=$(df -Pk "$ANDROID_HOME" | awk 'NR==2 {print $4}')
+          test "$available_kb" -ge 8388608
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Actual Compose and HTTPS Auth journeys
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: bash docs/loyable/qualification/n1-auth/run-navigation3-evidence.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: loyable-nav3-native-dashboards
+          path: |
+            living-evidence/*.png
+            living-evidence/*.mp4
+            living-evidence/theme-motion-metadata.json
+          if-no-files-found: error
+      - name: Redacted local fixture diagnostics
+        if: always()
+        run: test ! -f "$RUNNER_TEMP/loyable-native.log" || cat "$RUNNER_TEMP/loyable-native.log"
+      - name: Stop disposable stack
+        if: always()
+        run: |
+          if test -d "$RUNNER_TEMP/loyable-native"; then cd "$RUNNER_TEMP/loyable-native" && supabase stop --no-backup; fi
+          rm -f "$RUNNER_TEMP/loyable-native.key" "$RUNNER_TEMP/loyable-native.crt" "$RUNNER_TEMP/loyable-native.env" "$RUNNER_TEMP/loyable-native-fixture.json"
+
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Verify or install isolated stable compile SDK 36
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          test -d "$sdk"
+          if ! test -f "$sdk/platforms/android-36/android.jar"; then
+            manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+            if ! test -x "$manager"; then
+              manager="$(find "$sdk/cmdline-tools" -type f -name sdkmanager -executable | sort -V | tail -1)"
+            fi
+            test -x "$manager"
+            "$manager" --sdk_root="$sdk" --install 'platforms;android-36'
+          fi
+          test -f "$sdk/platforms/android-36/android.jar"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+          # Save the dependencies warmed by this push-only debug branch.
+          # Never share test fixture state or release signing inputs.
+          cache-read-only: ${{ github.ref != 'refs/heads/work/loyable-android-precommercial' }}
+          gradle-home-cache-excludes: |
+            caches/build-cache-1
+      - name: Build and test Android with official Maven Central failover
+        env:
+          LOYABLE_HOSTED_BUILD: ${{ github.ref == 'refs/heads/work/loyable-android-gestion-services-20261212' && 'true' || '' }}
+          LOYABLE_AUTH_URL: ${{ github.ref == 'refs/heads/work/loyable-android-gestion-services-20261212' && 'https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/loyable-auth' || '' }}
+          LOYABLE_PUBLIC_KEY: ${{ github.ref == 'refs/heads/work/loyable-android-gestion-services-20261212' && secrets.LOYABLE_PUBLIC_KEY || '' }}
+          LOYABLE_MARKETPLACE_URL: ${{ github.ref == 'refs/heads/work/loyable-android-gestion-services-20261212' && 'https://loyable-r0g.pages.dev/marketplace' || '' }}
+        run: |
+          set -euo pipefail
+          log="$(mktemp "$RUNNER_TEMP/loyable-gradle.XXXXXX")"
+          trap 'rm -f "$log"' EXIT
+          gradle_args=(-p apps/android/loyable-navigation3 --no-daemon --console=plain)
+          report_failure() {
+            python3 - "$log" <<'PY'
+          import os
+          import re
+          import sys
+
+          lines = open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines()
+          workspace = os.environ["GITHUB_WORKSPACE"] + "/"
+          emitted = 0
+          for line in lines:
+              kotlin = re.match(r"^e: file://(.+?\.kt):(\d+):(\d+)\s+(.*)$", line)
+              if kotlin and kotlin[1].startswith(workspace + "apps/android/loyable/"):
+                  file = kotlin[1][len(workspace):]
+                  msg = kotlin[4][:240].replace("%", "%25")
+                  print(f"::error file={file},line={kotlin[2]},col={kotlin[3]}::{msg}")
+                  emitted += 1
+                  if emitted >= 8:
+                      break
+          task = next((line for line in reversed(lines) if re.fullmatch(r"> Task :[\w:-]+ FAILED", line)), None)
+          if task:
+              print("::error::" + task)
+          for host in ("repo.maven.apache.org", "repo1.maven.org", "dl.google.com", "plugins.gradle.org"):
+              if any(host in line and ("status code 429" in line or "Too Many Requests" in line) for line in lines):
+                  print("::warning::HTTP 429 from " + host)
+          if not emitted and not task:
+              print("::warning::Gradle failed before reporting a Kotlin compiler error or a failed task.")
+          PY
+          }
+          tasks=(:loyable:testDebugUnitTest :loyable:assembleDebug :loyable:assembleDebugAndroidTest)
+          if gradle "${gradle_args[@]}" --offline "${tasks[@]}" >"$log" 2>&1; then
+            echo "Unit tests and both Android APKs built from cached dependencies"
+            exit 0
+          else
+            status=$?
+          fi
+          if ! grep -Eqi 'no cached .*available for offline mode|not available for offline mode|Plugin \[id: .* was not found in any of the following sources' "$log"; then
+            report_failure
+            exit "$status"
+          fi
+          echo "LOYABLE_GRADLE_CACHE_MISS: build needs dependencies from the configured official repositories"
+          alternate=()
+          for attempt in 1 2 3; do
+            set +e
+            gradle "${gradle_args[@]}" "${alternate[@]}" "${tasks[@]}" >"$log" 2>&1
+            status=$?
+            set -e
+            if test "$status" -eq 0; then echo "Unit tests and both Android APK builds succeeded"; exit 0; fi
+            if test "$attempt" -eq 3; then report_failure; exit "$status"; fi
+            if test "$attempt" -eq 1; then
+              if ! grep -Eq 'repo\.maven\.apache\.org.*(status code 429|Too Many Requests)' "$log"; then report_failure; exit "$status"; fi
+              echo "LOYABLE_MAVEN_429_FAILOVER: official alternate Maven Central host"
+              alternate=(-I "$GITHUB_WORKSPACE/docs/loyable/qualification/n1-auth/central-alternate.init.gradle")
+            else
+              if ! grep -Eq 'repo1\.maven\.org.*(status code 429|Too Many Requests)' "$log"; then report_failure; exit "$status"; fi
+              echo "LOYABLE_MAVEN_429_RETRY: alternate host throttled; one bounded retry"
+            fi
+            sleep "$((attempt * 20))"
+          done
+      - run: test -s apps/android/loyable/build/outputs/apk/debug/loyable-debug.apk
+
+      - uses: actions/upload-artifact@v4
+        if: github.ref != 'refs/heads/work/loyable-android-gestion-services-20261212'
+        with:
+          name: loyable-nav3-isolated-debug-apk
+          retention-days: 3
+          path: apps/android/loyable/build/outputs/apk/debug/loyable-debug.apk
+          if-no-files-found: error
+
+      - name: Pair the two APKs from this build
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/loyable-instrumentation-input"
+          mkdir -p "$out"
+          cp apps/android/loyable/build/outputs/apk/debug/loyable-debug.apk "$out/app.apk"
+          cp apps/android/loyable/build/outputs/apk/androidTest/debug/loyable-debug-androidTest.apk "$out/instrumentation.apk"
+          cd "$out"
+          printf '%s\n' "$GITHUB_SHA" > revision
+          sha256sum app.apk instrumentation.apk > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: loyable-nav3-instrumentation-input
+          retention-days: 1
+          path: ${{ runner.temp }}/loyable-instrumentation-input
+          if-no-files-found: error
+
+
+  qualified-android:
+    name: Export the tested Loyable APK without rebuilding
+    needs: [android, native-real-auth]
+    if: success() && github.ref == 'refs/heads/work/loyable-android-gestion-services-20261212'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: loyable-nav3-instrumentation-input
+          path: pair
+      - name: Check the pinned revision and paired app and instrumentation digests
+        working-directory: pair
+        run: |
+          set -euo pipefail
+          test "$(cat revision)" = "$GITHUB_SHA"
+          sha256sum --strict --check SHA256SUMS
+          test "$(unzip -p app.apk META-INF/androidx.navigation3_navigation3-ui.version)" = "1.0.1"
+          test "$(unzip -p app.apk META-INF/androidx.navigation3_navigation3-runtime.version)" = "1.0.1"
+          unzip -tq app.apk
+          cp app.apk Loyable-Android.apk
+          sha256sum Loyable-Android.apk > Loyable-Android.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: loyable-nav3-qualified-test-apk
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            pair/Loyable-Android.apk
+            pair/Loyable-Android.sha256
+            pair/revision
