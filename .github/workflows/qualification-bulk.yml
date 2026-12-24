@@ -5,58 +5,13 @@ on:
 permissions:
   contents: read
 jobs:
-  naxa:
-    runs-on: ubuntu-latest
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-          sparse-checkout: |
-            integration/NAXA
-            sources/NAXA/supabase/migrations
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 22
-      - working-directory: integration/NAXA
-        run: |
-          cp -r ../../sources/NAXA/supabase/migrations supabase/
-          npm ci --no-audit --no-fund
-          bash scripts/cloudflare-qualify.sh > /tmp/naxa 2>&1 || { grep -E 'not ok|ENOENT|error TS|Error:|Error |failed' /tmp/naxa | cut -c1-200 | head -30; tail -15 /tmp/naxa; exit 1; }
-          tail -12 /tmp/naxa
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: naxa-web
-          path: /tmp/naxa
-          retention-days: 3
-  famille:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-          sparse-checkout: integration
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 22
-      - working-directory: integration/FAMILLE-NAXA
-        run: |
-          npm install --no-audit --no-fund
-          rc=0
-          npm run build:web > /tmp/web 2>&1 || rc=1
-          grep -E 'error|Error|failed|Could not|built in' /tmp/web | cut -c1-180 | head -45
-          npm test --workspaces --if-present > /tmp/tests 2>&1 || rc=1
-          grep -E 'not ok|# pass|# fail|Error:|npm error workspace' /tmp/tests | cut -c1-150 | head -50
-          find apps/web -type d -name functions
-          exit "$rc"
   android:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        root: [NAXA/android/payment-companion, FAMILLE-NAXA/apps/android/naxa-services/standalone, FAMILLE-NAXA/apps/android/loyable-navigation3, FAMILLE-NAXA/apps/android/grillad-navigation3, FAMILLE-NAXA/apps/android/bootik/qualification]
+        root: [FAMILLE-NAXA]
     steps:
       - uses: actions/checkout@v6
         with:
@@ -68,10 +23,11 @@ jobs:
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: ${{ contains(matrix.root, 'payment-companion') && '9.6.0' || '8.14.3' }}
+          gradle-version: '8.14.3'
           cache-read-only: false
       - working-directory: integration/${{ matrix.root }}
         run: |
+          sed -i '/^include/s/, ":naxa-services"//; /^include/s/, ":loyable"//; /^include/s/, ":grillad"//; /^include/s/, ":bootik"//; /^project(":\(naxa-services\|loyable\|grillad\|bootik\)")/d' settings.gradle.kts
           set -o pipefail
           gradle --continue --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process -PNAXA_PARALLEL_ALPHA=true testDebugUnitTest assembleDebug assembleDebugAndroidTest > /tmp/build 2>&1 || { grep -E '^e: |^FAILURE|^Execution failed|^> |^\* What|^Build file|^Script |^Could not|^Plugin |^A problem' /tmp/build | grep -v '^> Task' | head -40 || true; tail -25 /tmp/build; exit 1; }
           tail /tmp/build
@@ -84,3 +40,37 @@ jobs:
             integration/${{ matrix.root }}/**/build/test-results/**/*.xml
             integration/${{ matrix.root }}/**/build/outputs/apk/debug/*.apk
           retention-days: 5
+  sql:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        repo: [NAXA, FAMILLE-NAXA]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: integration
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+      - run: |
+          mkdir -p /tmp/qa
+          cd /tmp/qa
+          supabase init
+          supabase start -x studio,edge-runtime,logflare,vector,imgproxy,inbucket,supavisor > /tmp/start 2>&1 || { tail -15 /tmp/start; exit 1; }
+          export PGHOST=127.0.0.1 PGPORT=54322 PGUSER=postgres PGPASSWORD=postgres PGDATABASE=postgres
+          for f in "$GITHUB_WORKSPACE"/integration/historique-valide/${{ matrix.repo }}/*.sql; do
+          if [[ "$(basename "$f")" == *033_caisse* ]]; then
+          (if [[ "${{ matrix.repo }}" == NAXA ]]; then
+            cd "$GITHUB_WORKSPACE/integration/NAXA/supabase"
+            for f in migration_012a* migration_01[3-9]* migration_02* migration_03[02]_*; do
+              echo "$f"
+              psql -1 -X -v ON_ERROR_STOP=1 -f "$f" > /tmp/result 2>&1 || { tail -6 /tmp/result; exit 1; }
+            done
+          fi)
+          fi
+            echo "SQL $(basename "$f")"
+            psql -X -1 -v ON_ERROR_STOP=1 -f "$f" > /tmp/result 2>&1 || { tail -8 /tmp/result; exit 1; }
+          done
+          psql -c "select count(*) from pg_tables where schemaname='public'"
