@@ -6,3 +6,6 @@ Premier lot local FR. Navigation réversible, bascule de thème et saisie persis
 
 ## BULK 2 · P032
 Relecture locale, correction versionnée, conservation des cinq champs historiques, détail dépliable et retour vers la saisie. Champs ajoutés : Date du journal AAAA-MM-JJ|Météo déclarée|Zone. Recette API 35 limitée au stockage et à la recréation. Aucun accusé serveur.
+
+## BULK 3 · P033 · Mesurer l’avancement
+Depuis le journal local, ouvrir la fiche et déplier le formulaire. Aperçu immédiat, versions locales rattachées à la révision source, historique en lecture seule. Cumul entre zéro et le prévu. Justificatif photo à joindre avant validation. Tests de calcul, doublon, source périmée et relecture chiffrée. Gestes et conformité visuelle à qualifier séparément.

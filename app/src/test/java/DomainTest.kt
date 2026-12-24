@@ -19,4 +19,17 @@ class DomainTest {
   val b=revision(a,complete.dropLast(1)+"Correction",a.first()[labels.size],"T3")
   assertEquals(2,b.size);assertEquals(1,current(b).size);assertEquals(a.first(),b.last())
  }
+
+ val v=listOf("A1","m²","100","35,5")
+ val origin=revision(emptyList(),listOf("Alpha","B","Coulage","4","8","2026-12-24","Pluie","Est"),null,"T1").first()
+ @Test fun calculation(){assertTrue(preview(origin,v)!!.contains("35.50 %"))}
+ @Test fun rejected(){assertNull(preview(origin,v.dropLast(1)+"101"));assertNull(preview(origin,v.drop(1)))}
+ @Test fun duplicateVersion(){
+  val rows=listOf(origin)
+  val first=attach(rows,origin,v,emptyList())
+  assertTrue(runCatching{attach(rows,origin,v,first)}.isFailure)
+  val changed=origin.toMutableList().apply{set(labels.size+1,"2")}
+  assertTrue(runCatching{attach(listOf(changed,origin),origin,v,first)}.isFailure)
+  assertEquals(2,attach(listOf(changed,origin),changed,v,first).size)
+ }
 }
