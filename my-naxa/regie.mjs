@@ -1,6 +1,9 @@
+import {receivers} from '../web/rtc.mjs'
 import {endpoint,key} from '../web/config.mjs'
 export function mountRegie(root,session){
  const node=(tag,text)=>{const el=document.createElement(tag);el.textContent=text;return el}
+ const media=node('div','')
+ const links=receivers(media,(method,body)=>rpc(method,body))
  const status=node('p',''),list=node('div','')
  status.role='status'
  let running=false,disposed=false
@@ -9,7 +12,7 @@ export function mountRegie(root,session){
   if(!token||disposed||!endpoint.startsWith('https://'))throw Error()
   const response=await fetch(endpoint+'/rest/v1/rpc/tv_'+method,{method:'POST',cache:'no-store',headers:{apikey:key,Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)})
   if(!response.ok)throw Error()
-  if(method==='console')return response.json()
+  if(method==='console'||method==='signal')return response.json()
  }
  function button(label,fn){
   const el=node('button',label)
@@ -42,21 +45,25 @@ export function mountRegie(root,session){
   return section
  }
  async function run(command){
-  if(running||disposed)return
+  if(disposed)return
+  if(running){if(command)setTimeout(()=>run(command),200);return}
   running=true
   try{
+   if(command?.p_command==='stop')links.clear()
    if(command)await rpc('direct',command)
    const rooms=await rpc('console',{})
    if(disposed)return
    list.replaceChildren(...rooms.map(room))
+   await links.sync(rooms)
    status.textContent=rooms.length?'':'Aucun direct autorisé'
   }catch{
+   links.clear()
    list.replaceChildren()
    status.textContent='Commande ou accès indisponible. Vérifiez la session Régisseur.'
   }finally{running=false}
  }
- root.replaceChildren(node('h1','My NAXA · Régie TV'),status,button('Actualiser',()=>run()),list)
+ root.replaceChildren(node('h1','My NAXA · Régie TV'),status,media,button('Actualiser',()=>run()),list)
  run()
  const timer=setInterval(()=>run(),5000)
- return ()=>{disposed=true;clearInterval(timer);root.replaceChildren()}
+ return ()=>{disposed=true;links.clear();clearInterval(timer);root.replaceChildren()}
 }

@@ -1,8 +1,10 @@
+import {participate} from './guest.mjs'
+let session,detach
 import {endpoint,key} from './config.mjs'
 import {select} from './catalog.mjs'
 const $=s=>document.querySelector(s),video=$('video'),form=$('form'),search=$('[type=search]')
 let rows=[],kind='',playing=null
-function stop(){video.pause();video.removeAttribute('src');video.load();video.hidden=true;playing=null}
+function stop(){detach?.();detach=null;video.pause();video.removeAttribute('src');video.load();video.hidden=true;playing=null}
 function draw(){
  const i=$('select').selectedIndex
  document.documentElement.lang=['fr','en','ar'][i]
@@ -13,11 +15,11 @@ function draw(){
  const b=document.createElement('button');b.textContent=name
  b.ariaPressed=String(['','replay','tv','radio'][n]===kind)
  b.onclick=()=>{stop();kind=['','replay','tv','radio',''][n];search.value=''
- if(n===4){rows=[];form.hidden=false;$('main').hidden=true}draw()};return b}))
+ if(n===4){session=null;rows=[];form.hidden=false;$('main').hidden=true}draw()};return b}))
  const items=select(rows,kind,search.value,Date.now())
  $('section').replaceChildren(...items.map(p=>{
  const b=document.createElement('button');b.textContent=p.name
- b.onclick=()=>{if(Date.parse(p.valid_until)<=Date.now())return;playing=p;video.src=p.url;video.hidden=false;video.play().catch(()=>{$('p').textContent=['Lecture impossible','Playback failed','تعذر التشغيل'][i]})};return b}))
+ b.onclick=()=>{if(Date.parse(p.valid_until)<=Date.now())return;stop();playing=p;if(p.kind==='tv'&&p.stage_open)detach=participate($('aside'),p.id,session,i);video.src=p.url;video.hidden=false;video.play().catch(()=>{$('p').textContent=['Lecture impossible','Playback failed','تعذر التشغيل'][i]})};return b}))
  if(!form.hidden)return
  $('p').textContent=items.length?'':['Aucun résultat','No results','لا نتائج'][i]
 }
@@ -29,8 +31,8 @@ form.onsubmit=async e=>{
  try{
  const auth=await fetch(endpoint+'/auth/v1/token?grant_type=password',{method:'POST',headers:{apikey:key,'Content-Type':'application/json'},body:JSON.stringify({email:form.elements[0].value,password:form.elements[1].value})})
  if(!auth.ok)throw Error()
- const {access_token}=await auth.json()
- const res=await fetch(endpoint+'/rest/v1/tv_catalog?select=name,url,kind,valid_until',{cache:'no-store',headers:{apikey:key,Authorization:'Bearer '+access_token}})
+ session=await auth.json();const {access_token}=session
+ const res=await fetch(endpoint+'/rest/v1/tv_catalog?select=id,stage_open,name,url,kind,valid_until',{cache:'no-store',headers:{apikey:key,Authorization:'Bearer '+access_token}})
  if(!res.ok)throw Error()
  rows=await res.json();form.reset();form.hidden=true;$('main').hidden=false;draw()
  }catch{$('p').textContent=['Connexion impossible','Connection failed','تعذر الاتصال'][i]}
