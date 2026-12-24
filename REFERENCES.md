@@ -6,3 +6,6 @@ Premier lot local FR. Navigation réversible, bascule de thème et saisie persis
 
 ## BULK 2 · P042
 Relecture locale, correction versionnée, conservation des cinq champs historiques, détail dépliable et retour vers la saisie. Champs ajoutés : Issue de visite|Motif. Recette API 35 limitée au stockage et à la recréation. Aucun accusé serveur.
+
+## BULK 3 · P043 · Reprogrammer la visite
+Depuis le journal local, ouvrir la fiche et déplier le formulaire. Aperçu immédiat, versions locales rattachées à la révision source, historique en lecture seule. Uniquement après une absence ou un refus. Indiquez un créneau futur. Tests de calcul, doublon, source périmée et relecture chiffrée. Gestes et conformité visuelle à qualifier séparément.

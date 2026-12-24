@@ -16,4 +16,15 @@ class RecoveryTest{
   ActivityScenario.launch(MainActivity::class.java).use{it.recreate()}
   assertEquals(rows,Vault(ctx).read())
  }
+
+ @Test fun linkedRecovery(){
+  val ctx=InstrumentationRegistry.getInstrumentation().targetContext
+  val rows=revision(emptyList(),listOf("Nord","C1","A1","V1","0","Absent","Passage prévu"),null,"T1")
+  val first=attach(rows,rows.first(),listOf("2099-01-02","08:30","Agent A","Fermeture"),emptyList())
+  Vault(ctx).save(rows)
+  Vault(ctx).related().save(first)
+  ActivityScenario.launch(MainActivity::class.java).use{it.recreate()}
+  assertEquals(first,Vault(ctx).related().read())
+  assertEquals(rows,Vault(ctx).read())
+ }
 }
