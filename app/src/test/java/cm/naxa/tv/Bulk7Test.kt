@@ -9,8 +9,14 @@ class Bulk7Test{
   assertTrue(runCatching{game.sow(0)}.isFailure)
  }
  @Test fun noStarvation(){
-  val g=Oware(listOf(0,0,0,0,0,1,1,0,0,0,0,0),listOf(23,23)).sow(5)
+  val g=Oware(listOf(1,0,0,0,0,1,1,0,0,0,0,0),listOf(23,22)).sow(5)
   assertEquals(2,g.pits[6]);assertEquals(23,g.score.first())
+ }
+ @Test fun noStarvationAtBlockage(){
+  val g=Oware(listOf(0,0,0,0,0,1,1,0,0,0,0,0),listOf(23,23)).sow(5)
+  assertTrue(g.ended)
+  assertEquals(listOf(23,25),g.score)
+  assertEquals(0,g.pits.sum())
  }
  @Test fun seeds(){
   repeat(32){seed->
