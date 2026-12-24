@@ -46,6 +46,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 internal fun ReadScreen(state: CockpitReadState, onRetry: (() -> Unit)? = null) {
+    val verifiedValue = state.value?.takeIf { it.isNotBlank() }
     val message = when (state.status) {
         CockpitReadState.Status.NOT_CONFIGURED -> R.string.not_configured
         CockpitReadState.Status.ACCESS_DENIED -> R.string.access_denied
@@ -53,7 +54,7 @@ internal fun ReadScreen(state: CockpitReadState, onRetry: (() -> Unit)? = null) 
         CockpitReadState.Status.CONFIGURATION_REQUIRED -> R.string.configuration_required
         CockpitReadState.Status.NOT_APPLICABLE -> R.string.not_applicable
         CockpitReadState.Status.SERVICE_UNAVAILABLE -> R.string.service_unavailable
-        CockpitReadState.Status.VALIDATED_PREVIEW -> R.string.verified_scope
+        CockpitReadState.Status.VALIDATED_PREVIEW -> if (verifiedValue == null) R.string.data_unavailable else R.string.verified_scope
         else -> R.string.service_unavailable
     }
     Surface(Modifier.fillMaxSize()) {
@@ -78,7 +79,7 @@ internal fun ReadScreen(state: CockpitReadState, onRetry: (() -> Unit)? = null) 
                 }
             }
             if (state.status == CockpitReadState.Status.VALIDATED_PREVIEW) {
-                state.value?.let { Text(it, style = MaterialTheme.typography.titleLarge) }
+                verifiedValue?.let { Text(it, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.titleLarge) }
             }
         }
     }
