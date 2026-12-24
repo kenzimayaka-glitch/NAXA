@@ -86,11 +86,31 @@ class MainActivity:ComponentActivity(){
  var rows by remember { mutableStateOf<List<Programme>?>(null) }
  var failed by remember { mutableStateOf(false) }
  var retry by remember { mutableIntStateOf(0) }
+ val scope=rememberCoroutineScope()
+ var favorites by remember { mutableStateOf(setOf<String>()) }
+ var requests by remember { mutableStateOf(setOf<String>()) }
+ var busy by remember { mutableStateOf(false) }
+ var error by remember { mutableStateOf(false) }
+ var only by remember { mutableStateOf(false) }
+ fun toggle(p:Programme,stage:Boolean){
+    if(busy)return
+    busy=true
+    error=false
+    val old=if(stage)requests else favorites
+    val removing=p.id in old
+    scope.launch {
+        withContext(Dispatchers.IO){runCatching{Api.change(token,p.id,stage,removing)}}.onSuccess {
+            val next=if(removing) old-p.id else old+p.id
+            if(stage) requests=next else favorites=next
+        }.onFailure { error=true }
+        busy=false
+    }
+ }
  val titles=listOf(t("Accueil","Home","الرئيسية"),t("Replay","Replay","إعادة"),"TV",t("Radio","Radio","راديو"),t("Mon espace","Account","حسابي"))
  val icons=listOf(Icons.Default.Home,Icons.Default.Refresh,Icons.Default.PlayArrow,Icons.Default.Favorite,Icons.Default.Person)
  LaunchedEffect(retry){
  failed=false
- withContext(Dispatchers.IO){runCatching{Api.load(token)}}.onSuccess{rows=it}.onFailure{failed=true}
+ withContext(Dispatchers.IO){runCatching{Triple(Api.load(token),Api.ids(token,false),Api.ids(token,true))}}.onSuccess{rows=it.first;favorites=it.second;requests=it.third}.onFailure{failed=true}
  }
  NavDisplay(backStack=stack,onBack={if(stack.size>1)stack.removeAt(stack.lastIndex)},entryProvider={key->
  NavEntry(key){
@@ -100,16 +120,21 @@ class MainActivity:ComponentActivity(){
  }}){pad->
  LazyColumn(Modifier.padding(pad),contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
  item { Text(titles[tab],style=MaterialTheme.typography.headlineLarge) }
- if(tab==4)item{ Button(onClick=exit){Text(t("Déconnexion","Sign out","خروج"))} }
+ if(tab==4)item{ Tournament(t); Button(onClick=exit){Text(t("Déconnexion","Sign out","خروج"))} }
  else {
  item { OutlinedTextField(query,{query=it},Modifier.fillMaxWidth(),singleLine=true,label={Text(t("Rechercher","Search","بحث"))}) }
- val visible=rows.orEmpty().available(tab,query,System.currentTimeMillis())
+ item { FilterChip(selected=only,onClick={only=!only},label={Text(t("Favoris","Favorites","المفضلة"))}) }
+ if(error)item{Text(t("Modification refusée","Change failed","تعذر التعديل"))}
+ val visible=rows.orEmpty().filter{!only || it.id in favorites}.available(tab,query,System.currentTimeMillis())
  when {
  failed->item{Button(onClick={retry++}){Text(t("Réessayer","Retry","إعادة المحاولة"))}}
  rows==null->item{LinearProgressIndicator()}
  visible.isEmpty()->item{Text(t("Aucun programme disponible","No programmes available","لا توجد برامج متاحة"))}
  else->items(visible){p->Card(onClick={stack.add(p)},modifier=Modifier.fillMaxWidth()){
- Column(Modifier.padding(20.dp)){Text(p.kind.uppercase(),color=MaterialTheme.colorScheme.primary);Text(p.name,style=MaterialTheme.typography.titleLarge)}
+ Column(Modifier.padding(20.dp)){Text(p.kind.uppercase(),color=MaterialTheme.colorScheme.primary);Text(p.name,style=MaterialTheme.typography.titleLarge)
+ TextButton(enabled=!busy,onClick={toggle(p,false)}){Text((if(p.id in favorites)"♥ " else "♡ ")+t("Favori","Favorite","المفضلة"))}
+ if(p.kind=="tv") TextButton(enabled=!busy,onClick={toggle(p,true)}){Text(if(p.id in requests)t("Retirer ma demande","Withdraw","سحب الطلب") else t("Demander la parole","Request to speak","طلب التحدث"))}
+}
  }}
  }
  }
