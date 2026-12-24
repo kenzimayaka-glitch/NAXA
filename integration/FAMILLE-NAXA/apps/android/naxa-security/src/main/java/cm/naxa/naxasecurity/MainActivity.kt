@@ -1,5 +1,6 @@
 package cm.naxa.naxasecurity
 import android.os.Bundle
+import androidx.compose.ui.semantics.*
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
@@ -25,12 +26,18 @@ class MainActivity:ComponentActivity(){
  var selected by rememberSaveable { mutableStateOf("") }
  var search by rememberSaveable { mutableStateOf("") }
  val screen=securityScreens.firstOrNull{it.id==selected}
- BackHandler(screen!=null){selected=""}
+ BackHandler(screen!=null || search.isNotEmpty() || tab!="Accueil"){
+  when {
+   screen!=null -> selected=""
+   search.isNotEmpty() -> search=""
+   else -> tab="Accueil"
+  }
+ }
  Scaffold(bottomBar={NavigationBar {securityTabs.forEach { item ->
   NavigationBarItem(selected=tab==item,onClick={tab=item;selected="";search=""},icon={Text(item.take(1))},label={Text(item)})
  } }}) { padding ->
   Column(Modifier.fillMaxSize().padding(padding).padding(16.dp)){
-   Text("NAXA SECURITY",style=MaterialTheme.typography.headlineSmall)
+   Text("Vigil by Naxa",style=MaterialTheme.typography.headlineSmall)
    Text("Navigation de préparation — aucune session ni équipement connecté",style=MaterialTheme.typography.bodySmall)
    Spacer(Modifier.height(12.dp))
    if(screen!=null){
@@ -45,8 +52,9 @@ class MainActivity:ComponentActivity(){
    }else{
     Text(tab,style=MaterialTheme.typography.headlineMedium)
     OutlinedTextField(value=search,onValueChange={search=it},label={Text("Rechercher un écran")},singleLine=true,modifier=Modifier.fillMaxWidth())
-    val visible=securityScreens.filter{it.tab==tab&&(it.title.contains(search,true)||it.id.contains(search,true))}
-    Text("${visible.size} écrans",Modifier.padding(vertical=8.dp))
+    val query=search.trim()
+    val visible=securityScreens.filter{it.tab==tab&&(it.title.contains(query,true)||it.id.contains(query,true))}
+    Text(when(visible.size){0->"Aucun écran trouvé";1->"1 écran";else->"${visible.size} écrans"},modifier=Modifier.semantics { liveRegion = LiveRegionMode.Polite }.padding(vertical=8.dp))
     LazyColumn(verticalArrangement=Arrangement.spacedBy(8.dp)){items(visible,key={it.id}){item->
      OutlinedButton(onClick={selected=item.id},modifier=Modifier.fillMaxWidth()){Text(item.title+" · "+item.id)}
     }}
