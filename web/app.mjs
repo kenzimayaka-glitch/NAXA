@@ -26,10 +26,15 @@ function draw(){
  document.documentElement.lang=['fr','en','ar'][i]
  document.documentElement.dir=i===2?'rtl':'ltr'
  const t=(...labels)=>labels[i]
+ $('select').setAttribute('aria-label',t('Langue','Language','اللغة'))
+ form.elements[0].setAttribute('aria-label',t('Adresse e-mail','Email address','البريد الإلكتروني'))
  const login=mode==='login',recover=mode==='recover',verify=mode==='verify'
  const signup=mode==='signup'
  const pw=form.elements[1],code=$('#code')
  pw.hidden=recover;pw.required=!recover;pw.autocomplete=login?'current-password':'new-password'
+ pw.setAttribute('aria-label',verify?t('Nouveau mot de passe','New password','كلمة المرور الجديدة'):t('Mot de passe','Password','كلمة المرور'))
+ code.setAttribute('aria-label',t('Code reçu','Email code','الرمز'))
+ search.setAttribute('aria-label',t('Recherche','Search','بحث'))
  code.hidden=!verify;code.required=verify
  code.placeholder=t('Code reçu','Email code','الرمز')
  $('#signup').hidden=!login
