@@ -1,0 +1,11 @@
+# Reprise Android du 25 décembre 2026
+
+Branche `work/widemeet` issue de `e7de4a7d`. Complément à `docs/widemeet/CONTINUITE_WIDEMEET.md`. Les réserves précédentes restent ouvertes.
+
+## Modification et contrôle attendu
+
+Dans les notifications, contrôler les filtres sur petit écran avec police agrandie, puis les annonces TalkBack des actions sur deux notifications de titres différents. Vérifier la progression et le retour d’erreur hors ligne. Conserver les tests de changement d’espace et de confirmation de lecture.
+
+## Preuves
+
+Workflow `android-widemeet.yml` ajouté à la racine GitHub. Compilation, tests JVM et compilation des tests instrumentés à confirmer. Aucune exécution sur appareil attestée. Extraits du stockage consultés (Cléa, SkillUp, Wueprey). Comparaison vidéo complète en attente.
