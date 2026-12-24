@@ -1,6 +1,6 @@
 // Public editorial catalogue. Availability and release URLs must be separately verified.
 export const products = [
- ["naxa","NAXA","sante","ERP pharmacie et marketplace de santé : gestion des officines, recherche et réservation de médicaments."],
+ ["naxa","NAXA+","sante","Gérez votre pharmacie ou recherchez et réservez vos médicaments auprès des pharmacies participantes."],
  ["naxa-security","NAXA SECURITY","entreprise","Sécurité, surveillance et pointage."],
  ["naxa-hotel","NAXA HOTEL","restauration","Gestion des établissements hôteliers."],
  ["naxa-services","NAXA SERVICES","services","Gestion des pressings, salons et parfumeries."],
@@ -11,7 +11,9 @@ export const products = [
  ["kiosko","KIOSKO","finance","Gestion des activités de callbox."],
  ["cotiz","COTIZ","finance","Gestion des cotisations."],
  ["campus237","CAMPUS237","education","Services numériques pour les établissements scolaires et les parents."],
- ["jobly","JOBLY","education","Emploi et recrutement."],
+ ["jobly","JOBLY","education","Agrégation des opportunités d’emploi en Afrique, accompagnement des talents et recrutement intelligent."],
+ ["my-naxa","My NAXA","entreprise","My NAXA vous permet de rejoindre l’écosystème NAXA, de collaborer avec ses équipes et de développer des opportunités de partenariat."],
+ ["naxa360","NAXA 360","entreprise","Pilotage commercial, relation client et suivi des performances de vos équipes."],
  ["widemeet","WideMeet","entreprise","Communication et réunions professionnelles."]
 ].map(([slug,name,sector,description])=>({slug,name,sector,description,release:null}));
 export const sectors = [
@@ -59,7 +61,9 @@ export const synonyms={
  kiosko:"callbox mobile money kiosque recharge",
  cotiz:"tontine cotisation association contributions savings",
  campus237:"école parent bulletin classement school education",
- jobly:"emploi recrutement candidat job hiring recruitment",
+ jobly:"emploi recrutement candidat job hiring recruitment afrique africa carrière career opportunités opportunities talents",
+ "my-naxa":"staff collaborateurs partenaires partenariat ambassadeur rejoindre collaboration opportunities partnership staff team join",
+ naxa360:"crm prospection vente commerciale objectifs performance équipe reporting business intelligence sales customer relationship",
  widemeet:"visioconférence réunion traduction video meeting"
 };
 export function searchProducts(query,sector='all'){const words=normalize(query).split(/\s+/).filter(Boolean);return products.filter(p=>(sector==='all'||p.sector===sector)&&words.every(w=>normalize(p.name+' '+p.description+' '+sectors.find(s=>s.slug===p.sector).name+' '+synonyms[p.slug]).includes(w)));}
@@ -71,3 +75,6 @@ export function advise(sectorIds,needs=[],sites=1){
  for(const need of needs){const slug=options[need];if(!slug)throw Error('Unknown need');if(!primary.some(p=>p.slug===slug))primary.push({...products.find(p=>p.slug===slug),optional:true});}
  return primary;
 }
+
+// CAT-04: explicitly documented web entry points, not signed commercial releases.
+export const knownWebEntries=Object.freeze({"my-naxa":"https://naxa-control.pages.dev/","loyable":"https://loyable-r0g.pages.dev/","jobly":"https://jobly-c0651.vercel.app/","grillad":"https://grillad.pages.dev/","widemeet":"https://widemeet.pages.dev/"});

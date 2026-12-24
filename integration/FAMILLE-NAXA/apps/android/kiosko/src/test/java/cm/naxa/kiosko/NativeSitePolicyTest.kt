@@ -10,4 +10,14 @@ class NativeSitePolicyTest {
   try{NativeSitePolicy.authorized(u(2),u(4),listOf(a.copy(scope=s.copy(userId=u(9)))));fail("foreign actor")}catch(e:IllegalArgumentException){}
   try{NativeSitePolicy.authorized(u(2),u(4),listOf(a,a));fail("duplicate")}catch(e:IllegalArgumentException){}
  }
+ @Test fun changedGrantsNeverRetainFormerSiteOrElevateReadOnly(){
+  val s=TreasuryScope(u(1),u(2),u(3),u(4))
+  val former=AuthorizedSite(s,"Former",true,true)
+  val now=AuthorizedSite(s.copy(siteId=u(5)),"Current",true,false)
+  assertEquals(listOf(former),NativeSitePolicy.authorized(u(2),u(4),listOf(former)))
+  assertEquals(listOf(now),NativeSitePolicy.authorized(u(2),u(4),listOf(now)))
+  assertFalse(NativeSitePolicy.authorized(u(2),u(4),listOf(now)).single().canWrite)
+  assertTrue(NativeSitePolicy.authorized(u(2),u(4),emptyList()).isEmpty())
+  try{NativeSitePolicy.authorized(u(2),u(4),listOf(now.copy(scope=now.scope.copy(appId=u(6)))));fail("foreign product")}catch(e:IllegalArgumentException){}
+ }
 }

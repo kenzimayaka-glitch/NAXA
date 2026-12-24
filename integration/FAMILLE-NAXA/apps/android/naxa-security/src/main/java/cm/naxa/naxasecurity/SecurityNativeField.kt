@@ -9,10 +9,6 @@ import org.json.JSONObject
 import org.json.JSONArray
 import java.util.UUID
 
-internal fun patrolReadbackMatches(id:String,expectedId:String,state:String,expectedState:String,reviewer:String,expectedReviewer:String?):Boolean =
- id==expectedId && state==expectedState && state in setOf("planned","running","submitted","reviewed","cancelled") &&
- (expectedReviewer==null || (state=="reviewed" && reviewer==expectedReviewer))
-
 internal data class FieldChoice(val op:String,val label:String)
 internal fun nativeFieldChoices(mode:String,state:String,mine:Boolean,completed:Boolean=false):List<FieldChoice> = when(mode){
  "patrol"->when(state){"planned"->if(mine)listOf(FieldChoice("patrol_start","Démarrer")) else listOf(FieldChoice("patrol_cancel","Annuler"));"running"->if(mine)listOf(FieldChoice("patrol_check","Déclarer le checkpoint"),FieldChoice("patrol_submit","Soumettre")) else emptyList();"submitted"->if(!mine)listOf(FieldChoice("patrol_review","Examiner la ronde")) else emptyList();else->emptyList()}
@@ -50,17 +46,7 @@ internal fun nativeFieldChoices(mode:String,state:String,mine:Boolean,completed:
    if(!erp&&op!="patrol_create"){require(reason.isNotBlank());payload.put("reason",reason.trim())}
    val sig=op+":"+target+":"+payload.toString();if(pendingId.isBlank()||pendingSig!=sig){pendingId=UUID.randomUUID().toString();pendingSig=sig};val event=pendingId
    val body=JSONObject().put("p_event",event).put(if(erp)"p_op" else "p_operation",op).put("p_target",target?:JSONObject.NULL).put("p_detail",payload)
-   busy=true;scope.launch{try{val v=SecurityNativeApi.action(s,site,if(erp)"sec_erp_action" else "sec_field_action",body);val reloaded=if(mode=="patrol"){
-      val patrolId=SecurityNativeContract.uuid(v.getString("target_id"))
-      val persisted=SecurityNativeApi.records(s,site,"sec_patrols",patrolId).single()
-      check(patrolReadbackMatches(persisted.optString("id"),patrolId,persisted.optString("state"),v.getString("state"),persisted.optString("reviewed_by"),if(op=="patrol_review")s.user else null))
-      persisted
-    }else null
-    if(native.generation==gen){
-      status=if(reloaded!=null)"Ronde relue : "+reloaded.optString("state") else "Opération confirmée : "+v.optString("state")+" — actualisez."
-      rows=if(reloaded!=null) listOf(reloaded)+rows.filterNot{it.optString("id")==reloaded.optString("id")} else emptyList()
-      details=emptyList();selected=reloaded?.optString("id").orEmpty();pendingId="";reason=""
-    }}catch(e:CancellationException){throw e}catch(_:Exception){if(native.generation==gen)status=if(mode=="patrol")"Ronde non confirmée à la relecture. Réessayez ou actualisez." else "Action refusée ou non confirmée."}finally{if(native.generation==gen)busy=false}}
+   busy=true;scope.launch{try{val v=SecurityNativeApi.action(s,site,if(erp)"sec_erp_action" else "sec_field_action",body);if(native.generation==gen){status="Opération confirmée : "+v.optString("state")+" — actualisez.";rows=emptyList();details=emptyList();selected="";pendingId="";reason=""}}catch(e:CancellationException){throw e}catch(_:Exception){if(native.generation==gen)status="Action refusée ou non confirmée."}finally{if(native.generation==gen)busy=false}}
   }catch(_:Exception){status="Vérifiez les champs et dates UTC (ISO 8601)."}
  }
  Text("Opérations métier — "+mode,style=MaterialTheme.typography.titleMedium)

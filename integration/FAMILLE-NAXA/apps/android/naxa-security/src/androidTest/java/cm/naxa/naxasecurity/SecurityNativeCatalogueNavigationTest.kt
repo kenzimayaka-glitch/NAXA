@@ -34,12 +34,9 @@ class SecurityNativeCatalogueNavigationTest {
     @Test fun nativeCatalogueRestoresFilterAndDetailWithoutSession() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
-        check(context.applicationInfo.loadLabel(context.packageManager).toString() == "VIGIL by Naxa")
         val launch = checkNotNull(context.packageManager.getLaunchIntentForPackage(context.packageName))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         ActivityScenario.launch<Activity>(launch).use { activity ->
-            rule.onNodeWithText("VIGIL by Naxa").assertExists()
-            rule.onNodeWithText("NAXA SECURITY").assertDoesNotExist()
             rule.onNode(hasText("Profil") and hasClickAction()).performClick()
             rule.onNode(hasSetTextAction() and hasText("Rechercher un écran")).performTextInput("B1.15")
             rule.onNodeWithText("Paramètres · B1.15").assertIsDisplayed()

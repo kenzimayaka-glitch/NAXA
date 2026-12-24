@@ -8,14 +8,68 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.util.UUID
 
 // Host must supply scope from verified workspace context. No automatic demo fallback.
 @Composable fun ConnectedTreasuryScreen(scope:TreasuryScope,gateway:NativeTreasuryGateway,canWrite:Boolean,onBusiness:()->Unit={},onBilling:()->Unit={}){
- key(scope){ TreasuryContent(scope,gateway,canWrite,onBusiness,onBilling) }
+ key(scope){
+  val context=LocalContext.current
+  val port=remember(scope,gateway){
+   val recovery=NativeDurableTreasury(scope,gateway,NativeRecoveryDatabase.get(context))
+   object: TreasuryScreenPort {
+    override suspend fun read()=gateway.read(scope)
+    override suspend fun restore()=recovery.restore()
+    override suspend fun stage(command:TreasuryCommand)=recovery.stage(command)
+    override suspend fun send(event:String)=recovery.send(event)
+   }
+  }
+  val exportScope=rememberCoroutineScope()
+  var selectedReceipt by remember{mutableStateOf<TreasuryReceipt?>(null)}
+  var exporting by remember{mutableStateOf(false)}
+  var exportStatus by remember{mutableStateOf("")}
+  val saveReceipt=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")){uri->
+   val receipt=selectedReceipt
+   selectedReceipt=null
+   if(uri!=null&&receipt!=null){
+    exportScope.launch{
+     try {
+      withContext(Dispatchers.IO){
+       val stream=checkNotNull(context.contentResolver.openOutputStream(uri))
+       stream.use{writeTreasuryReceiptPdf(receipt,it)}
+      }
+      exportStatus="PDF du reçu enregistré."
+     }catch(e:CancellationException){throw e}
+     catch(e:Exception){exportStatus="Le PDF n’a pas pu être enregistré."}
+     finally{exporting=false}
+    }
+   }else exporting=false
+  }
+  TreasuryContent(scope,port,canWrite,onBusiness,onBilling,exporting,exportStatus){receipt->
+   if(!exporting){
+    selectedReceipt=receipt
+    exporting=true
+    exportStatus=""
+    try{saveReceipt.launch("kiosko-recu-${receipt.eventId}.pdf")}
+    catch(e:Exception){selectedReceipt=null;exporting=false;exportStatus="Le sélecteur de document est indisponible."}
+   }
+  }
+ }
 }
-@Composable private fun TreasuryContent(scope:TreasuryScope,gateway:NativeTreasuryGateway,canWrite:Boolean,onBusiness:()->Unit,onBilling:()->Unit){
+
+internal interface TreasuryScreenPort {
+ suspend fun read():NativeTreasurySnapshot
+ suspend fun restore():TreasuryCommand?
+ suspend fun stage(command:TreasuryCommand)
+ suspend fun send(event:String):TreasuryReceipt
+}
+
+@Composable internal fun TreasuryContent(scope:TreasuryScope,port:TreasuryScreenPort,canWrite:Boolean,onBusiness:()->Unit={},onBilling:()->Unit={},exporting:Boolean=false,exportStatus:String="",onExport:((TreasuryReceipt)->Unit)?=null){
  var snapshot by remember{mutableStateOf<NativeTreasurySnapshot?>(null)}
  var pending by remember{mutableStateOf<TreasuryCommand?>(null)}
  var network by remember{mutableStateOf("OM")}
@@ -23,24 +77,36 @@ import java.util.UUID
  var varianceReason by remember{mutableStateOf("")}
  var busy by remember{mutableStateOf(false)}
  var status by remember{mutableStateOf("")}
- val context=LocalContext.current
- val recovery=remember(scope,gateway){NativeDurableTreasury(scope,gateway,NativeRecoveryDatabase.get(context))}
+ var lastReceipt by remember{mutableStateOf<TreasuryReceipt?>(null)}
  var ready by remember{mutableStateOf(false)}
  val coroutine=rememberCoroutineScope()
- suspend fun load(){snapshot=gateway.read(scope)}
- LaunchedEffect(Unit){busy=true;try{load();pending=recovery.restore();ready=true;if(pending!=null)status="Demande précédente à confirmer"}catch(e:Exception){status="Accès ou récupération indisponible"}finally{busy=false}}
+ suspend fun load(){snapshot=port.read()}
+ LaunchedEffect(Unit){busy=true;try{load();pending=port.restore();ready=true;if(pending!=null)status="Demande précédente à confirmer"}catch(e:Exception){status="Accès ou récupération indisponible"}finally{busy=false}}
  fun submit(kind:String?){
   if(busy||!canWrite||!ready)return
-  val s=snapshot?:return
   val c=pending?:run{
+   val s=snapshot?:return
    val k=kind?:return;val n=if(k=="open")0L else amount.toLongOrNull()?:return
    if(k=="close"&&n!=s.cash&&varianceReason.isEmpty()){status="Sélectionnez le motif de l’écart.";return}
    TreasuryCommand(UUID.randomUUID().toString(),k,if(k=="open"||k=="close")null else network,n,s.version,if(k=="close"&&n!=s.cash)varianceReason else null).also{if(!TreasuryContract.valid(scope,it))return}
   }
   val newRequest=pending==null;busy=true
   coroutine.launch{
-   try{if(newRequest){recovery.stage(c);pending=c};recovery.send(c.eventId);pending=null;snapshot=null;amount="";varianceReason="";status="Opération déclarative enregistrée";load()}
-   catch(e:Exception){status="Réponse non confirmée : reprendre la même demande"}
+   try {
+    if(newRequest){port.stage(c);pending=c}
+    val receipt=port.send(c.eventId)
+    check(TreasuryContract.accepts(scope,c,receipt))
+    lastReceipt=receipt
+    pending=null;snapshot=null;amount="";varianceReason=""
+    status="Opération déclarative enregistrée"
+    if(!refreshVerifiedTreasurySnapshot { load() }) {
+     status="Opération déclarative enregistrée. Soldes indisponibles : actualisez."
+    }
+   }catch(e:CancellationException){throw e}
+   catch(e:Exception){
+    if(pending!=null){snapshot=null;status="Réponse non confirmée : reprendre la même demande"}
+    else {ready=false;snapshot=null;status="Demande non envoyée. Vérifiez la récupération sécurisée."}
+   }
    finally{busy=false}
   }
  }
@@ -50,7 +116,7 @@ import java.util.UUID
   Button(enabled=ready&&!busy&&pending==null,onClick=onBilling){Text("Abonnement My NAXA")}
   snapshot?.let{s->Text("Espèces : ${s.cash} FCFA");Text("Orange Money : ${s.om} FCFA");Text("MTN MoMo : ${s.mtn} FCFA");Text(if(s.open)"Caisse ouverte" else "Caisse fermée")}
   Button(enabled=!busy&&pending==null,onClick={busy=true;coroutine.launch{try{load();status=""}catch(e:Exception){snapshot=null;status="Accès indisponible"}finally{busy=false}}}){Text("Actualiser")}
-  if(canWrite&&snapshot!=null){
+  if(canWrite&&ready&&snapshot!=null&&pending==null){
    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){listOf("OM","MTN").forEach{n->FilterChip(selected=network==n,enabled=!busy&&pending==null,onClick={network=n},label={Text(n)})}}
    OutlinedTextField(value=amount,onValueChange={amount=it},enabled=!busy&&pending==null,label={Text("Montant FCFA")},modifier=Modifier.fillMaxWidth())
    val counted=amount.toLongOrNull();val theoretical=snapshot?.cash
@@ -58,9 +124,30 @@ import java.util.UUID
    if(snapshot?.declarativeEnabled==true)Text("Utilisez les déclarations opérateurs dans Gestion métier.")
    val ops=if(snapshot?.open==true)listOf("deposit" to "Dépôt","withdrawal" to "Retrait","supply" to "Approvisionnement","close" to "Clôturer (montant compté)")else listOf("open" to "Ouvrir")
    ops.filter{snapshot?.declarativeEnabled!=true||it.first in listOf("open","close")}.forEach{(k,l)->Button(enabled=!busy&&pending==null,onClick={submit(k)},modifier=Modifier.fillMaxWidth()){Text(l)}}
-   if(pending!=null)Button(enabled=!busy,onClick={submit(null)}){Text("Reprendre la même demande")}
   }
-  if(!ready&&!busy)Button(onClick={busy=true;coroutine.launch{try{load();pending=recovery.restore();ready=true;status=if(pending!=null)"Demande précédente à confirmer" else ""}catch(e:Exception){status="Récupération indisponible"}finally{busy=false}}}){Text("Réessayer la récupération sécurisée")}
-  Text(status);Text("Aucun paiement opérateur confirmé.")
+  if(canWrite&&ready&&pending!=null)Button(enabled=!busy,onClick={submit(null)}){Text("Reprendre la même demande")}
+  if(!ready&&!busy)Button(onClick={busy=true;coroutine.launch{try{load();pending=port.restore();ready=true;status=if(pending!=null)"Demande précédente à confirmer" else ""}catch(e:Exception){status="Récupération indisponible"}finally{busy=false}}}){Text("Réessayer la récupération sécurisée")}
+  Text(status)
+  lastReceipt?.let{receipt->
+   OutlinedCard(Modifier.fillMaxWidth()){
+    Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
+     Text("Dernier reçu déclaratif",style=MaterialTheme.typography.titleMedium)
+     Text("Référence : ${receipt.eventId}")
+     if(receipt.kind=="close"){
+      Text("Espèces comptées : ${receipt.counted} FCFA")
+      Text("Écart déclaré : ${receipt.variance} FCFA")
+     }else Text("Montant déclaré : ${receipt.amount} FCFA")
+     if(onExport!=null)OutlinedButton(enabled=!exporting,onClick={onExport(receipt)}){Text("Enregistrer le reçu en PDF")}
+     if(exportStatus.isNotEmpty())Text(exportStatus)
+    }
+   }
+  }
+  Text("Aucun paiement opérateur confirmé.")
  }
 }
+
+// This read happens only after the write receipt has been verified and consumed.
+internal suspend fun refreshVerifiedTreasurySnapshot(read: suspend () -> Unit): Boolean =
+ try { read(); true }
+ catch(e:CancellationException){throw e}
+ catch(e:Exception){false}

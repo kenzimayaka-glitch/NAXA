@@ -86,6 +86,9 @@ import java.util.UUID
   if(actionAllowed&&ready&&pending!=null)Button(enabled=!busy,onClick={submit()}){Text("Reprendre la demande précédente")}
   if(!ready&&!busy)Text("Quittez puis rouvrez l’application pour retenter la récupération.")
   Text(status)
-  rows?.let{result->if(result.truncated)Text("100 premiers enregistrements uniquement");if(result.rows.isEmpty())Text("Aucun enregistrement");result.rows.forEach{row->Card(Modifier.fillMaxWidth()){Column(Modifier.padding(12.dp)){row.filterKeys{!it.endsWith("_id")&&it!="version"&&it!="actor"}.values.forEach{Text(it)}}}}}
+  rows?.let{result->if(result.truncated)Text("100 premiers enregistrements uniquement");if(result.rows.isEmpty())Text("Aucun enregistrement");result.rows.forEach{row->Card(Modifier.fillMaxWidth()){Column(Modifier.padding(12.dp)){
+    if(section=="journal") TreasuryJournalReadFields(row)
+    else row.filterKeys{!it.endsWith("_id")&&it!="version"&&it!="actor"}.values.forEach{Text(it)}
+   }}}}
  }
 }

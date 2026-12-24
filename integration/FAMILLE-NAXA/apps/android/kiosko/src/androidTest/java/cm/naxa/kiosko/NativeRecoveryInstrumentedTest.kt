@@ -27,6 +27,7 @@ class NativeRecoveryInstrumentedTest {
    val second=db();try{
     val k=TreasuryKeyStore.key(s,stamp);val slot=TreasuryEncryption.scopeKey(s,stamp);val row=second.queue().list(slot).single()
     assertEquals(c,TreasuryEncryption.open(s,stamp,row,k));assertFalse(row.ciphertext.toString(Charsets.UTF_8).contains("deposit"));assertTrue(second.queue().list(TreasuryEncryption.scopeKey(s.copy(userId=id()),stamp)).isEmpty())
+    assertTrue(second.queue().list(TreasuryEncryption.scopeKey(s.copy(siteId=id()),stamp)).isEmpty())
     val q=SecureTreasuryQueue(second.queue(),{_,_,_->true},{_,_->k})
     val good=TreasuryReceipt(s.orgId,s.appId,s.siteId,s.userId,c.eventId,c.kind,c.network,c.amount,c.version,c.version+1,"recorded_unverified",50500,49500,50000,true,null,null)
     try{q.replay(s,stamp){_,_->good.copy(actor=id())};fail("wrong actor accepted")}catch(e:IllegalStateException){}
@@ -50,6 +51,8 @@ class NativeRecoveryInstrumentedTest {
     try{BusinessEncryption.open(s,stamp,row.copy(ciphertext=row.ciphertext.copyOf().apply{this[0]=(this[0].toInt() xor 1).toByte()}),k);fail("tamper accepted")}catch(e:Exception){}
     assertEquals(0,second.queue().remove(slot,id()));assertEquals(1,second.queue().list(slot).size);assertEquals(1,second.queue().remove(slot,c.id))
    }finally{second.close()}
+   val third=db();try{assertTrue(third.queue().list(BusinessEncryption.slot(s,stamp)).isEmpty())
+   }finally{third.close()}
   }finally{ctx.deleteDatabase(name);deleteKey(s,stamp)}
   Unit
  }

@@ -47,9 +47,10 @@ class BookNativeUiInstrumentedTest {
   }
   val vault=BookDraftVault(rule.activity);vault.clear(scope)
   try{
-   rule.setContent{MaterialTheme{BookExchangeNativeScreen(host){}}};rule.waitForIdle()
+   rule.setContent{CampusTheme(dark=false){BookExchangeNativeScreen(host){}}};rule.waitForIdle()
    click("English")
    rule.onNodeWithText("Connected session").assertExists()
+   captureCampusUnslop("book-parent")
    click("Donation")
    rule.onNodeWithTag("book-offer-"+id(6)).performScrollTo().performClick()
    click("Good");rule.onNodeWithText("Damaged").performClick();rule.waitForIdle()
@@ -80,7 +81,7 @@ class BookNativeUiInstrumentedTest {
     else->error(action)
    }
   }
-  rule.setContent{MaterialTheme{val coroutine=rememberCoroutineScope();val run:BookRun={block->coroutine.launch{block()}};Column(Modifier.verticalScroll(rememberScrollState())){BookNativeMeeting(exchange,false,call,run,false){};BookNativeAppeal(offer,false,call,run,false){}}}}
+  rule.setContent{CampusTheme(dark=false){val coroutine=rememberCoroutineScope();val run:BookRun={block->coroutine.launch{block()}};Column(Modifier.verticalScroll(rememberScrollState())){BookNativeMeeting(exchange,false,call,run,false){};BookNativeAppeal(offer,false,call,run,false){}}}}
   click("Meeting");click("Propose")
   val plan=calls.last{it.first=="planMeeting"}.second
   assertEquals("propose",plan.getString("meetingAction"));assertEquals(id(10),plan.getString("exchangeId"));assertTrue(plan.getLong("at")>System.currentTimeMillis())
@@ -107,8 +108,9 @@ class BookNativeUiInstrumentedTest {
     return res.put("status",if(action=="reviewExchangeAppeal")"committed" else "available").put("sessionExpiresAt",sessions.value!!.expiresAt)
    }
   }
-  rule.setContent{MaterialTheme{BookExchangeNativeScreen(host){}}};rule.waitForIdle();click("English")
+  rule.setContent{CampusTheme(dark=true){androidx.compose.material3.Surface(color=MaterialTheme.colorScheme.background){BookExchangeNativeScreen(host){}}}};rule.waitForIdle();click("English")
   rule.onNodeWithTag("director-transaction-appeals").performScrollTo().performClick();rule.waitForIdle()
+  captureCampusUnslop("book-moderation-dark")
   click("Reopened")
   assertEquals("reopened",calls.last{it.first=="reviewExchangeAppeal"}.second.getString("outcome"))
   assertEquals(id(20),calls.last{it.first=="reviewExchangeAppeal"}.second.getString("reportId"))

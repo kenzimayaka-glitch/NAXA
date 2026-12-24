@@ -13,7 +13,7 @@ export function openCommunityP04Lab({filename,failBeforeNotice=false}={}){
   const changed=db.prepare('UPDATE posts SET version=?,body=? WHERE school=? AND id=? AND version=?').run(next.version,JSON.stringify(next),school,post.id,post.version);if(changed.changes!==1)throw Error('VERSION');
   db.prepare('INSERT INTO audit VALUES(?,?,?,?)').run(school,event.id,post.id,JSON.stringify({kind,actorId:actor.id,from:post.state,to:next.state,version:next.version,at:event.at,reasonRef:event.reasonRef??null,reviewRef:event.reviewRef??null}));
   if(failBeforeNotice)throw Error('INJECTED_NOTICE_FAILURE');
-  db.prepare('INSERT INTO notices VALUES(?,?,?)').run(school,event.id,JSON.stringify({recipientId:post.authorId,template:'community_'+kind,lockScreenText:'Nouvelle information disponible dans CAMPUS237.'}));
+  db.prepare('INSERT INTO notices VALUES(?,?,?)').run(school,event.id,JSON.stringify({recipientId:post.authorId,template:'community_'+kind,lockScreenText:'Nouvelle information disponible dans NAXA Edu.'}));
  }
  return {
   seedPost(post){if(!id(post?.schoolId)||!id(post.id)||!id(post.authorId)||!id(post.groupId)||post.state!=='draft'||post.version!==0)throw Error('FIXTURE');db.prepare('INSERT INTO posts VALUES(?,?,?,?)').run(post.schoolId,post.id,post.version,JSON.stringify(post))},
@@ -62,7 +62,7 @@ export function openCommunityP04Lab({filename,failBeforeNotice=false}={}){
     db.prepare('UPDATE reports SET version=?,body=? WHERE school=? AND id=? AND version=?').run(next.version,JSON.stringify(next),schoolId,reference,report.version);
     db.prepare('INSERT INTO audit VALUES(?,?,?,?)').run(schoolId,event.id,post.id,JSON.stringify({kind:'report_review',actorId:actor.id,at:event.at,reviewRef:event.reviewRef,reasonRef:event.reasonRef}));
     if(failBeforeNotice)throw Error('INJECTED_NOTICE_FAILURE');
-    db.prepare('INSERT INTO notices VALUES(?,?,?)').run(schoolId,event.id,JSON.stringify({recipientId:report.reporterId,template:'community_report_review',lockScreenText:'Nouvelle information disponible dans CAMPUS237.'}));
+    db.prepare('INSERT INTO notices VALUES(?,?,?)').run(schoolId,event.id,JSON.stringify({recipientId:report.reporterId,template:'community_report_review',lockScreenText:'Nouvelle information disponible dans NAXA Edu.'}));
     return {status:'committed',state:next.state,version:next.version,publicationChanged:false};
    });
   },
