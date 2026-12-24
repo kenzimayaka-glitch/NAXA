@@ -47,6 +47,8 @@ export function participate(root,room,auth,lang){
  }
  function buttonLeave(){button(t('Quitter','Leave','خروج'),()=>{peer?.stop();peer=null;return api(path,'DELETE')})}
  const timer=setInterval(refresh,2500)
+ const halt=()=>{peer?.stop();peer=null}
+ window.addEventListener('pagehide',halt)
  refresh()
- return ()=>{stopped=true;clearInterval(timer);peer?.stop();root.replaceChildren()}
+ return ()=>{stopped=true;window.removeEventListener("pagehide",halt);clearInterval(timer);peer?.stop();root.replaceChildren()}
 }

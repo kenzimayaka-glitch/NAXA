@@ -1,3 +1,4 @@
+import {notice} from './notice.mjs'
 import {participate} from './guest.mjs'
 let session,detach
 import {endpoint,key} from './config.mjs'
@@ -5,6 +6,11 @@ import {select} from './catalog.mjs'
 const $=s=>document.querySelector(s),video=$('video'),form=$('form'),search=$('[type=search]')
 let rows=[],kind='',playing=null
 function stop(){detach?.();detach=null;video.pause();video.removeAttribute('src');video.load();video.hidden=true;playing=null}
+function showNotice(){
+ const root=document.createElement('div')
+ $('header').replaceChildren(root)
+ if(session)notice(root,session,$('select').selectedIndex).catch(()=>{})
+}
 function draw(){
  const i=$('select').selectedIndex
  document.documentElement.lang=['fr','en','ar'][i]
@@ -15,7 +21,7 @@ function draw(){
  const b=document.createElement('button');b.textContent=name
  b.ariaPressed=String(['','replay','tv','radio'][n]===kind)
  b.onclick=()=>{stop();kind=['','replay','tv','radio',''][n];search.value=''
- if(n===4){session=null;rows=[];form.hidden=false;$('main').hidden=true}draw()};return b}))
+ if(n===4){session=null;showNotice();rows=[];form.hidden=false;$('main').hidden=true}draw()};return b}))
  const items=select(rows,kind,search.value,Date.now())
  $('section').replaceChildren(...items.map(p=>{
  const b=document.createElement('button');b.textContent=p.name
@@ -34,11 +40,11 @@ form.onsubmit=async e=>{
  session=await auth.json();const {access_token}=session
  const res=await fetch(endpoint+'/rest/v1/tv_catalog?select=id,stage_open,name,url,kind,valid_until',{cache:'no-store',headers:{apikey:key,Authorization:'Bearer '+access_token}})
  if(!res.ok)throw Error()
- rows=await res.json();form.reset();form.hidden=true;$('main').hidden=false;draw()
+ rows=await res.json();form.reset();form.hidden=true;$('main').hidden=false;draw();showNotice()
  }catch{$('p').textContent=['Connexion impossible','Connection failed','تعذر الاتصال'][i]}
  finally{form.querySelector('button').disabled=false}
 }
-$('select').onchange=search.oninput=draw
+$('select').onchange=()=>{draw();showNotice()};search.oninput=draw
 setInterval(()=>{if(playing&&Date.parse(playing.valid_until)<=Date.now()){stop();draw()}},500)
 draw()
 if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js')
