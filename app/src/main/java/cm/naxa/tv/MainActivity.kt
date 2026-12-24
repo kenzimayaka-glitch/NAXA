@@ -23,29 +23,52 @@ import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.*
 
 class MainActivity:ComponentActivity(){
+ private var release by mutableIntStateOf(0)
+ override fun onNewIntent(intent:android.content.Intent){
+  super.onNewIntent(intent)
+  if(intent.action=="cm.naxa.tv.RELEASE")release++
+ }
  override fun onCreate(savedInstanceState:Bundle?){
   super.onCreate(savedInstanceState)
   if(savedInstanceState==null)noBackupFilesDir.listFiles()?.filter{it.name.startsWith("replays-")}?.forEach{it.deleteRecursively()}
   enableEdgeToEdge()
-  setContent { Tv() }
+  if(intent.action=="cm.naxa.tv.RELEASE")release++
+  setContent { Tv(release) }
  }
 }
 
-@Composable fun Tv(){
- var lang by remember { mutableIntStateOf(0) }
+@Composable fun Tv(release:Int=0){
+ val ctx=LocalContext.current
+ val prefs=remember{ctx.getSharedPreferences("display",0)}
+ val vault=remember{Vault(ctx)}
+ var lang by remember { mutableIntStateOf(prefs.getInt("lang",0)) }
+ var theme by remember{mutableIntStateOf(prefs.getInt("theme",0))}
+ val dark=theme==0 || (theme==2 && androidx.compose.foundation.isSystemInDarkTheme())
+ LaunchedEffect(lang,theme){prefs.edit().putInt("lang",lang).putInt("theme",theme).apply()}
  val t:(String,String,String)->String={f,e,a->listOf(f,e,a)[lang]}
- var token by remember { mutableStateOf("") }
+ var token by remember { mutableStateOf(vault.restore()) }
+ fun logout(){vault.clear();token="";ctx.getSystemService(android.app.NotificationManager::class.java).cancel(204)}
+ LaunchedEffect(token){
+  if(token.isNotBlank()){
+   val end=vault.expires(token)
+   while(System.currentTimeMillis()<end)delay(minOf(30000L,(end-System.currentTimeMillis()).coerceAtLeast(1L)))
+   logout()
+  }
+ }
  val gold=Color(0xFFF9D923)
  val navy=Color(0xFF111B35)
  CompositionLocalProvider(LocalLayoutDirection provides if(lang==2) LayoutDirection.Rtl else LayoutDirection.Ltr){
- MaterialTheme(colorScheme=darkColorScheme(primary=gold,onPrimary=navy,background=Color.Black,surface=navy,onBackground=Color(0xFFFFFDF6))){
- Surface(Modifier.fillMaxSize(),color=Color.Black){
+ MaterialTheme(colorScheme=if(!dark)lightColorScheme(primary=navy,onPrimary=Color.White,background=Color(0xFFFFFDF6),surface=Color.White) else darkColorScheme(primary=gold,onPrimary=navy,background=Color.Black,surface=navy,onBackground=Color(0xFFFFFDF6))){
+ Surface(Modifier.fillMaxSize(),color=MaterialTheme.colorScheme.background){
  Column(Modifier.safeDrawingPadding()){
  Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically){
- Text("NAXA TV",Modifier.weight(1f),color=gold,style=MaterialTheme.typography.titleLarge)
- listOf("FR","EN","عربي").forEachIndexed { i,s-> TextButton(onClick={lang=i}){ Text(s,color=if(i==lang)gold else Color.White) } }
+ Text("NAXA TV",Modifier.weight(1f),color=MaterialTheme.colorScheme.primary,style=MaterialTheme.typography.titleLarge)
+ listOf("FR","EN","عربي").forEachIndexed { i,s-> TextButton(onClick={lang=i}){ Text(s,color=if(i==lang)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground) } }
  }
- if(token.isBlank()) Login(t){token=it} else Home(t,token){token=""}
+ if(token.isBlank()) Login(t){if(vault.expires(it)>System.currentTimeMillis()){vault.start(it);token=it}} else {
+ Alerts(token,t)
+ Home(t,token,vault,release,theme,{theme=it}){logout()}
+ }
  }
  }
  }
@@ -80,11 +103,10 @@ class MainActivity:ComponentActivity(){
  }
 }
 
-@Composable fun Home(t:(String,String,String)->String,token:String,exit:()->Unit){
+@Composable fun Home(t:(String,String,String)->String,token:String,vault:Vault,release:Int,theme:Int,setTheme:(Int)->Unit,exit:()->Unit){
  val context=LocalContext.current
  var rows by remember { mutableStateOf<List<Programme>?>(null) }
- val directory=remember{java.io.File(context.noBackupFilesDir,"replays-"+java.util.UUID.randomUUID())}
- DisposableEffect(directory){onDispose{directory.deleteRecursively()}}
+ val directory=vault.dir
  val saved=remember{mutableStateMapOf<String,java.io.File>()}
  val positions=remember{mutableStateMapOf<String,Long>()}
  val tasks=remember{mutableStateMapOf<String,Job>()}
@@ -103,13 +125,16 @@ class MainActivity:ComponentActivity(){
  }
  val stack=remember { mutableStateListOf<Any>("root") }
  var tab by remember { mutableIntStateOf(0) }
+ LaunchedEffect(release){if(release>0){while(stack.size>1)stack.removeAt(stack.lastIndex);tab=4}}
  var query by remember { mutableStateOf("") }
  var failed by remember { mutableStateOf(false) }
  var retry by remember { mutableIntStateOf(0) }
  val scope=rememberCoroutineScope()
  var favorites by remember { mutableStateOf(setOf<String>()) }
  var invites by remember { mutableStateOf(setOf<String>()) }
- var eco by remember { mutableStateOf(false) }
+ val display=remember{context.getSharedPreferences("display",0)}
+ var eco by remember { mutableStateOf(display.getBoolean("eco",false)) }
+ LaunchedEffect(eco){display.edit().putBoolean("eco",eco).apply()}
  var requests by remember { mutableStateOf(setOf<String>()) }
  var busy by remember { mutableStateOf(false) }
  var error by remember { mutableStateOf(false) }
@@ -139,7 +164,27 @@ class MainActivity:ComponentActivity(){
  val icons=listOf(Icons.Default.Home,Icons.Default.Refresh,Icons.Default.PlayArrow,Icons.Default.Favorite,Icons.Default.Person)
  LaunchedEffect(retry){
  failed=false
- withContext(Dispatchers.IO){runCatching{Triple(Api.load(token),Api.ids(token,false),Api.ids(token,true))}}.onSuccess{rows=it.first;favorites=it.second;requests=it.third}.onFailure{failed=true}
+ val result=withContext(Dispatchers.IO){runCatching{Api.load(token)}}
+ if(result.exceptionOrNull() is AccessDenied){exit();return@LaunchedEffect}
+ val current=result.getOrNull()
+ if(current!=null){
+  vault.store(current)
+  rows=current
+ }else if(result.exceptionOrNull() is java.io.IOException){
+  rows=vault.local()
+  failed=rows.isNullOrEmpty()
+  if(!failed){tab=1;offlineOnly=true}
+ }
+ if(current==null && rows==null){failed=true;return@LaunchedEffect}
+ val valid=vault.local()
+ val files=valid.map{vault.file(it)}.toSet()
+ directory.listFiles()?.filter{it !in files}?.forEach{it.delete()}
+ saved.clear()
+ valid.forEach{saved[it.id]=vault.file(it)}
+ if(current!=null){
+  favorites=withContext(Dispatchers.IO){runCatching{Api.ids(token,false)}.getOrDefault(emptySet())}
+  requests=withContext(Dispatchers.IO){runCatching{Api.ids(token,true)}.getOrDefault(emptySet())}
+ }
  }
  LaunchedEffect(requests){
   while(requests.isNotEmpty()){
@@ -157,7 +202,9 @@ class MainActivity:ComponentActivity(){
  LazyColumn(Modifier.padding(pad),contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
  item { Text(titles[tab],style=MaterialTheme.typography.headlineLarge) }
  if(tab==4)item{ Row(verticalAlignment=Alignment.CenterVertically){Switch(eco,{eco=it});Text(t("Économie de données","Data saver","توفير البيانات"))}
- Updates(token,t); Arcade(t); Dominos(t); Tournament(t); Button(onClick=exit){Text(t("Déconnexion","Sign out","خروج"))} }
+ Updates(token,t)
+ TextButton(onClick={setTheme((theme+1)%3)}){Text(listOf(t("Thème sombre","Dark theme","داكن"),t("Thème clair","Light theme","فاتح"),t("Thème système","System theme","النظام"))[theme])}
+ Arcade(t); Dominos(t); Tournament(t); Button(onClick=exit){Text(t("Déconnexion","Sign out","خروج"))} }
  else {
  item { OutlinedTextField(query,{query=it},Modifier.fillMaxWidth(),singleLine=true,label={Text(t("Rechercher","Search","بحث"))}) }
  item { FilterChip(selected=only,onClick={only=!only},label={Text(t("Favoris","Favorites","المفضلة"))}) }
@@ -176,7 +223,7 @@ class MainActivity:ComponentActivity(){
    if(p.id in saved)saved.remove(p.id)?.delete()
    else if(p.id in tasks)tasks[p.id]?.cancel()
    else {
-    val file=java.io.File(directory,java.util.UUID.randomUUID().toString()+".mp4")
+    val file=vault.file(p)
     val job=scope.launch(start=CoroutineStart.LAZY){
      try{
       download(p.url,p.bytes,p.hash,file)
@@ -191,7 +238,7 @@ class MainActivity:ComponentActivity(){
   }){Text(when(p.id){
     in saved->t("Supprimer la copie","Remove copy","حذف النسخة")
     in tasks->t("Annuler","Cancel","إلغاء")
-    else->t("Télécharger pour cette session","Download for this session","تنزيل لهذه الجلسة")+" · "+p.bytes
+    else->t("Télécharger hors ligne","Download offline","تنزيل دون اتصال")+" · "+p.bytes
   })}
  }
  guide[p.id]?.take(3)?.forEach{Text("Douala · "+it)}

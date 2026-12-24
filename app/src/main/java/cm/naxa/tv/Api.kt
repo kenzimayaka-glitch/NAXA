@@ -3,6 +3,7 @@ import java.net.*
 import org.json.*
 import java.time.Instant
 
+class AccessDenied:Exception()
 object Api {
  fun request(path:String, body:JSONObject?=null, token:String?=null,delete:Boolean=false):String {
     require(BuildConfig.TV_URL.startsWith("https://") && BuildConfig.TV_PUBLIC_KEY.isNotBlank())
@@ -19,6 +20,7 @@ object Api {
             c.setRequestProperty("Content-Type","application/json")
             c.outputStream.use { out->out.write(it.toString().toByteArray()) }
         }
+        if(c.responseCode==401||c.responseCode==403)throw AccessDenied()
         check(c.responseCode in 200..299)
         return c.inputStream.bufferedReader().use { it.readText() }
     } finally { c.disconnect() }
