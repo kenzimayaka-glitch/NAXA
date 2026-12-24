@@ -1,0 +1,138 @@
+package cm.naxa.tv
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.material3.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.ui.*
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.*
+import androidx.compose.ui.platform.*
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.navigation3.ui.NavDisplay
+import androidx.navigation3.runtime.NavEntry
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.common.MediaItem
+import androidx.media3.ui.PlayerView
+import kotlinx.coroutines.*
+
+class MainActivity:ComponentActivity(){
+ override fun onCreate(savedInstanceState:Bundle?){
+  super.onCreate(savedInstanceState)
+  enableEdgeToEdge()
+  setContent { Tv() }
+ }
+}
+
+@Composable fun Tv(){
+ var lang by remember { mutableIntStateOf(0) }
+ val t:(String,String,String)->String={f,e,a->listOf(f,e,a)[lang]}
+ var token by remember { mutableStateOf("") }
+ val gold=Color(0xFFF9D923)
+ val navy=Color(0xFF111B35)
+ CompositionLocalProvider(LocalLayoutDirection provides if(lang==2) LayoutDirection.Rtl else LayoutDirection.Ltr){
+ MaterialTheme(colorScheme=darkColorScheme(primary=gold,onPrimary=navy,background=Color.Black,surface=navy,onBackground=Color(0xFFFFFDF6))){
+ Surface(Modifier.fillMaxSize(),color=Color.Black){
+ Column(Modifier.safeDrawingPadding()){
+ Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically){
+ Text("NAXA TV",Modifier.weight(1f),color=gold,style=MaterialTheme.typography.titleLarge)
+ listOf("FR","EN","عربي").forEachIndexed { i,s-> TextButton(onClick={lang=i}){ Text(s,color=if(i==lang)gold else Color.White) } }
+ }
+ if(token.isBlank()) Login(t){token=it} else Home(t,token){token=""}
+ }
+ }
+ }
+ }
+}
+@Composable fun Login(t:(String,String,String)->String,accept:(String)->Unit){
+ var email by remember { mutableStateOf("") }
+ var password by remember { mutableStateOf("") }
+ var mode by remember { mutableIntStateOf(0) }
+ var state by remember { mutableIntStateOf(0) }
+ val scope=rememberCoroutineScope()
+ val labels=listOf(t("Connexion","Sign in","تسجيل الدخول"),t("Créer un compte","Sign up","إنشاء حساب"),t("Mot de passe oublié","Reset password","نسيت كلمة المرور"))
+ LazyColumn(Modifier.fillMaxSize().imePadding(),contentPadding=PaddingValues(24.dp),verticalArrangement=Arrangement.spacedBy(16.dp)){
+ item { Text(t("Le divertissement sans frontières.","Entertainment without borders.","ترفيه بلا حدود"),style=MaterialTheme.typography.displaySmall) }
+ item { OutlinedTextField(email,{email=it},Modifier.fillMaxWidth(),enabled=state!=1,singleLine=true,label={Text(t("Adresse e-mail","Email","البريد الإلكتروني"))}) }
+ if(mode!=2)item { OutlinedTextField(password,{password=it},Modifier.fillMaxWidth(),enabled=state!=1,singleLine=true,visualTransformation=PasswordVisualTransformation(),label={Text(t("Mot de passe","Password","كلمة المرور"))}) }
+ item {
+ if(state==2) Text(t("Consultez votre messagerie.","Check your inbox.","تحقق من بريدك."))
+ if(state==3) Text(t("Échec. Vérifiez vos informations et votre connexion.","Check your details and connection.","تحقق من بياناتك والاتصال."))
+ if(BuildConfig.TV_URL.isBlank() || BuildConfig.TV_PUBLIC_KEY.isBlank()) Text(t("Service non configuré","Service not configured","الخدمة غير مهيأة"))
+ Button(onClick={
+ state=1
+ scope.launch {
+ val result=withContext(Dispatchers.IO){runCatching{Api.login(email,password,mode)}}
+ result.onSuccess { password="";state=2;if(it.isNotBlank())accept(it) }.onFailure { state=3 }
+ }
+ },modifier=Modifier.fillMaxWidth().heightIn(min=54.dp),enabled=state!=1 && email.contains('@') && (mode==2 || password.isNotEmpty()) && BuildConfig.TV_URL.isNotBlank() && BuildConfig.TV_PUBLIC_KEY.isNotBlank()){
+ if(state==1) CircularProgressIndicator(Modifier.size(22.dp),color=Color.Black) else Text(labels[mode])
+ }
+ }
+ items(3){i->if(i!=mode)TextButton(onClick={mode=i;password="";state=0},enabled=state!=1){Text(labels[i])}}
+ }
+}
+
+@Composable fun Home(t:(String,String,String)->String,token:String,exit:()->Unit){
+ val stack=remember { mutableStateListOf<Any>("root") }
+ var tab by remember { mutableIntStateOf(0) }
+ var query by remember { mutableStateOf("") }
+ var rows by remember { mutableStateOf<List<Programme>?>(null) }
+ var failed by remember { mutableStateOf(false) }
+ var retry by remember { mutableIntStateOf(0) }
+ val titles=listOf(t("Accueil","Home","الرئيسية"),t("Replay","Replay","إعادة"),"TV",t("Radio","Radio","راديو"),t("Mon espace","Account","حسابي"))
+ val icons=listOf(Icons.Default.Home,Icons.Default.Refresh,Icons.Default.PlayArrow,Icons.Default.Favorite,Icons.Default.Person)
+ LaunchedEffect(retry){
+ failed=false
+ withContext(Dispatchers.IO){runCatching{Api.load(token)}}.onSuccess{rows=it}.onFailure{failed=true}
+ }
+ NavDisplay(backStack=stack,onBack={if(stack.size>1)stack.removeAt(stack.lastIndex)},entryProvider={key->
+ NavEntry(key){
+ if(key is Programme) Watch(key){if(stack.size>1)stack.removeAt(stack.lastIndex)}
+ else Scaffold(bottomBar={NavigationBar{
+ titles.forEachIndexed{i,label->NavigationBarItem(selected=tab==i,onClick={tab=i;query=""},icon={Icon(icons[i],null,Modifier.size(if(i==2)36.dp else 24.dp),tint=if(i==2)MaterialTheme.colorScheme.primary else LocalContentColor.current)},label={Text(label)})}
+ }}){pad->
+ LazyColumn(Modifier.padding(pad),contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+ item { Text(titles[tab],style=MaterialTheme.typography.headlineLarge) }
+ if(tab==4)item{ Button(onClick=exit){Text(t("Déconnexion","Sign out","خروج"))} }
+ else {
+ item { OutlinedTextField(query,{query=it},Modifier.fillMaxWidth(),singleLine=true,label={Text(t("Rechercher","Search","بحث"))}) }
+ val visible=rows.orEmpty().available(tab,query,System.currentTimeMillis())
+ when {
+ failed->item{Button(onClick={retry++}){Text(t("Réessayer","Retry","إعادة المحاولة"))}}
+ rows==null->item{LinearProgressIndicator()}
+ visible.isEmpty()->item{Text(t("Aucun programme disponible","No programmes available","لا توجد برامج متاحة"))}
+ else->items(visible){p->Card(onClick={stack.add(p)},modifier=Modifier.fillMaxWidth()){
+ Column(Modifier.padding(20.dp)){Text(p.kind.uppercase(),color=MaterialTheme.colorScheme.primary);Text(p.name,style=MaterialTheme.typography.titleLarge)}
+ }}
+ }
+ }
+ }
+ }
+ }
+ })
+}
+@Composable fun Watch(p:Programme,close:()->Unit){
+ val context=LocalContext.current
+ val player=remember(p){ExoPlayer.Builder(context).build()}
+ DisposableEffect(player){onDispose{player.release()}}
+ LaunchedEffect(player){
+ val remaining=p.until-System.currentTimeMillis()
+ if(remaining>0){
+ player.setMediaItem(MediaItem.fromUri(p.url))
+ player.prepare()
+ player.play()
+ delay(remaining)
+ }
+ player.stop()
+ close()
+ }
+ Column { TextButton(onClick=close){Text("×  "+p.name)}
+ AndroidView(factory={PlayerView(it).apply{this.player=player}},modifier=Modifier.fillMaxSize()) }
+}
