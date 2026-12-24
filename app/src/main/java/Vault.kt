@@ -27,7 +27,7 @@ class Vault(context:Context){
   val cipher=Cipher.getInstance("AES/GCM/NoPadding")
   cipher.init(Cipher.DECRYPT_MODE,key(),GCMParameterSpec(128,data,0,12))
   val rows=JSONArray(String(cipher.doFinal(data,12,data.size-12),Charsets.UTF_8))
-  return List(rows.length()){i-> List(5){rows.getJSONArray(i).getString(it)} }
+  return List(rows.length()){i-> migrate(List(rows.getJSONArray(i).length()){rows.getJSONArray(i).getString(it)},i) }
  }
  fun save(rows:List<List<String>>){
   val cipher=Cipher.getInstance("AES/GCM/NoPadding")
