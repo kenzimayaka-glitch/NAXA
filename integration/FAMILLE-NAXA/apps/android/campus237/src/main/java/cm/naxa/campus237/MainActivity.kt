@@ -2,6 +2,8 @@ package cm.naxa.campus237
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -23,15 +25,18 @@ class MainActivity: ComponentActivity() {
         val scope=OutboxScope("campus237","00000000-0000-4000-8000-000000000001","00000000-0000-4000-8000-000000000002","00000000-0000-4000-8000-000000000003","00000000-0000-4000-8000-000000000004")
         val outbox=ScopedOutbox(db.outbox(),scope)
         setContent { MaterialTheme {
-            var connected by remember { mutableStateOf(false) }
-            var books by remember { mutableStateOf(false) }
+            var connected by rememberSaveable { mutableStateOf(false) }
+            var books by rememberSaveable { mutableStateOf(false) }
+            BackHandler(enabled = books || connected) {
+                if (books) books = false else connected = false
+            }
             if(books) BookExchangeNativeScreen(remember { resolveBookNativeHost(application) }) {books=false}
             else if(connected) NativeBusinessWorkspaceScreen("campus237",(application as? NativeWorkspaceHostProvider)?.workspaceHost("campus237")) { connected=false }
             else {
             var count by remember { mutableIntStateOf(0) }
             var ready by remember { mutableStateOf(false) }
             var busy by remember { mutableStateOf(false) }
-            var failed by remember { mutableStateOf(false) }
+            var failed by rememberSaveable { mutableStateOf(false) }
             val coroutine=rememberCoroutineScope()
             LaunchedEffect(Unit) {
                 try { count=outbox.list().count { it.state=="queued" };ready=true }
@@ -39,7 +44,7 @@ class MainActivity: ComponentActivity() {
                 catch(e:Exception){failed=true}
             }
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
-                Text("CAMPUS237",style=MaterialTheme.typography.headlineMedium)
+                Text("NAXA Edu",style=MaterialTheme.typography.headlineMedium)
                 Text(stringResource(R.string.duo_demo_notice))
                 OutlinedButton(onClick={books=true}) { Text("Bourse aux manuels scolaires") }
                 OutlinedButton(onClick={connected=true}) { Text("Ouvrir l’espace professionnel") }
