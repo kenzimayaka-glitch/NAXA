@@ -1,0 +1,39 @@
+-- NAXA SERVICES RLS acceptance contract (test-only, not executed here).
+-- Run only in an ephemeral database after an approved reviewed migration and deterministic fixtures.
+-- Required negative tests:
+-- 1. Anonymous cannot read ns_accounts, ns_members, customers, payments or audit.
+-- 2. Member A cannot read organization B.
+-- 3. Site Manager A cannot read or mutate Site B inside the same network.
+-- 4. Workstation Manager A cannot read an unassigned workstation in Site A.
+-- 5. Network Manager reads only explicitly delegated sites.
+-- 6. Promoter reads all sites in own organization, never another tenant.
+-- 7. Central Family Control Plane cannot select customer, ticket, sale, cash or staff records.
+-- 8. Recovery requester cannot approve or close own request.
+-- 9. Client cannot insert confirmed payment or alter cash closing.
+-- 10. Client cannot rewrite pressing history or delete audit events.
+-- Required positive tests:
+-- 11. PME Owner creates site-local service, customer and sale.
+-- 12. Workstation Manager reads/updates assigned appointment only.
+-- 13. Pressing Operator transitions allowed ticket states with a reason for exceptions.
+-- 14. Cashier operates only an assigned register/session.
+-- 15. Promoter aggregates site totals while all writes remain site-scoped.
+-- Required Auth/device tests:
+-- 16. Login IDs resolve only within NAXA Services.
+-- 17. Alias resolution is rate limited and non-enumerable.
+-- 18. Remember-me stores refresh material only via Android Keystore-backed storage.
+-- 19. Reset includes identity-check audit, session revocation and forced password change.
+-- 20. No email, SMS, OTP or magic-link provider is called by login/recovery.
+select 'NOT_EXECUTED: requires reviewed migration, isolated fixtures and RLS execution' as status;
+
+-- Additional device/session binding tests:
+-- 21. A refresh token hash must match the enrolled device row before the new token is returned.
+-- 22. A revoked device must fail refresh even if a client supplies a different installation id.
+-- 23. A new password login may re-enroll the same device and replaces its previous session_id.
+-- 24. RLS ns_current_account_id() requires an active ns_accounts row and a non-revoked ns_devices row
+--     whose session_id equals auth.jwt()->>'session_id'.
+-- 25. A newly issued JWT from an old session_id is denied after device/session rotation.
+-- 26. A site manager cannot provision network_manager/promoter or another site outside delegated scope.
+-- 27. A failed provisioning step removes partial ns_accounts/ns_members/ns_member_scopes and Auth identity.
+-- 28. Recovery from a different tenant or unmanaged site is rejected.
+-- 29. Recovery temporary password is returned only to the authorized actor once.
+-- 30. Pending Mobile Money payments may be created by cashier; confirmed state cannot be set by the client.
