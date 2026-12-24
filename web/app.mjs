@@ -1,3 +1,5 @@
+import {planner} from './planner.mjs'
+let disposePlanner,mode='login',submitting=false
 import {notice} from './notice.mjs'
 import {participate} from './guest.mjs'
 let session,detach
@@ -15,13 +17,29 @@ function draw(){
  const i=$('select').selectedIndex
  document.documentElement.lang=['fr','en','ar'][i]
  document.documentElement.dir=i===2?'rtl':'ltr'
+ const t=(...labels)=>labels[i]
+ const login=mode==='login',recover=mode==='recover',verify=mode==='verify'
+ const signup=mode==='signup'
+ const pw=form.elements[1],code=$('#code')
+ pw.hidden=recover;pw.required=!recover;pw.autocomplete=login?'current-password':'new-password'
+ code.hidden=!verify;code.required=verify
+ code.placeholder=t('Code reçu','Email code','الرمز')
+ $('#signup').hidden=!login
+ $('#signup').textContent=t('Créer un compte','Create account','إنشاء حساب')
+ $('#recover').hidden=!login
+ $('#recover').textContent=t('Mot de passe oublié','Forgot password','نسيت كلمة المرور')
+ $('#back').hidden=login
+ $('#back').textContent=t('Retour','Back','رجوع')
+ $('#guide').textContent=t('Guide et agenda','Guide and schedule','الدليل والجدول')
+ $('#tag').textContent=t('Le divertissement sans frontières.','Entertainment without borders.','ترفيه بلا حدود')
+ $('#tag').hidden=form.hidden
  const words=[['Connexion','Mot de passe','Recherche','Accueil','Replay','TV','Radio','Déconnexion'],['Sign in','Password','Search','Home','Replay','TV','Radio','Sign out'],['دخول','كلمة المرور','بحث','الرئيسية','إعادة','تلفاز','راديو','خروج']][i]
- form.querySelector('button').textContent=words[0];form.elements[1].placeholder=words[1];search.placeholder=words[2]
+ form.querySelector('button').textContent=login?words[0]:signup?$('#signup').textContent:recover?t('Envoyer le code','Send code','إرسال الرمز'):t('Valider','Confirm','تأكيد');form.elements[1].placeholder=verify?t('Nouveau mot de passe','New password','كلمة المرور الجديدة'):words[1];search.placeholder=words[2]
  $('nav').replaceChildren(...words.slice(3).map((name,n)=>{
  const b=document.createElement('button');b.textContent=name
  b.ariaPressed=String(['','replay','tv','radio'][n]===kind)
  b.onclick=()=>{stop();kind=['','replay','tv','radio',''][n];search.value=''
- if(n===4){session=null;showNotice();rows=[];form.hidden=false;$('main').hidden=true}draw()};return b}))
+ if(n===4){disposePlanner?.();$('#planning').hidden=true;fetch(endpoint+'/auth/v1/logout?scope=local',{method:'POST',headers:{apikey:key,Authorization:'Bearer '+session.access_token}}).catch(()=>{});session=null;showNotice();rows=[];form.hidden=false;$('main').hidden=true}draw()};return b}))
  const items=select(rows,kind,search.value,Date.now())
  $('section').replaceChildren(...items.map(p=>{
  const b=document.createElement('button');b.textContent=p.name
@@ -29,22 +47,51 @@ function draw(){
  if(!form.hidden)return
  $('p').textContent=items.length?'':['Aucun résultat','No results','لا نتائج'][i]
 }
+function change(modeNext){
+ if(submitting)return
+ mode=modeNext;form.elements[1].value='';$('#code').value='';$('p').textContent='';draw()
+}
+$('#signup').onclick=()=>change('signup')
+$('#recover').onclick=()=>change('recover')
+$('#back').onclick=()=>change('login')
+function showGuide(){
+ disposePlanner?.()
+ if(session&&!$('#planning').hidden)disposePlanner=planner($('#planning'),session,$('select').selectedIndex,rows)
+}
+$('#guide').onclick=()=>{$('#planning').hidden=!$('#planning').hidden;showGuide()}
 form.onsubmit=async e=>{
  e.preventDefault()
  const i=$('select').selectedIndex
  if(!endpoint.startsWith('https://')||!key){$('p').textContent=['Service non configuré','Service not configured','الخدمة غير مهيأة'][i];return}
+ if(submitting)return
+ submitting=true
  form.querySelector('button').disabled=true
  try{
- const auth=await fetch(endpoint+'/auth/v1/token?grant_type=password',{method:'POST',headers:{apikey:key,'Content-Type':'application/json'},body:JSON.stringify({email:form.elements[0].value,password:form.elements[1].value})})
- if(!auth.ok)throw Error()
- session=await auth.json();const {access_token}=session
+ const email=form.elements[0].value.trim(),password=form.elements[1].value
+ async function authRequest(path,data,access){
+  const response=await fetch(endpoint+'/auth/v1/'+path,{method:access?'PUT':'POST',headers:{apikey:key,'Content-Type':'application/json',...(access?{Authorization:'Bearer '+access}:{})},body:JSON.stringify(data)})
+  if(!response.ok)throw Error()
+  const text=await response.text()
+  return text?JSON.parse(text):{}
+ }
+ const verified=mode==='verify'
+ const result=mode==='recover'?await authRequest('recover',{email}):verified?await authRequest('verify',{email,type:'recovery',token:$('#code').value.trim()}):await authRequest(mode==='signup'?'signup':'token?grant_type=password',{email,password})
+ if(mode==='recover'||(mode==='signup'&&!result.access_token)){
+  mode=mode==='recover'?'verify':'login'
+  form.elements[1].value='';draw()
+  $('p').textContent=['Consultez votre messagerie','Check your email','تحقق من بريدك'][i]
+  return
+ }
+ if(!result.access_token)throw Error()
+ if(verified)await authRequest('user',{password},result.access_token)
+ const {access_token}=result
  const res=await fetch(endpoint+'/rest/v1/tv_catalog?select=id,stage_open,name,url,kind,valid_until',{cache:'no-store',headers:{apikey:key,Authorization:'Bearer '+access_token}})
  if(!res.ok)throw Error()
- rows=await res.json();form.reset();form.hidden=true;$('main').hidden=false;draw();showNotice()
+ rows=await res.json();session=result;mode="login";form.reset();form.hidden=true;$('main').hidden=false;draw();showNotice()
  }catch{$('p').textContent=['Connexion impossible','Connection failed','تعذر الاتصال'][i]}
- finally{form.querySelector('button').disabled=false}
+ finally{submitting=false;form.querySelector('button').disabled=false}
 }
-$('select').onchange=()=>{draw();showNotice()};search.oninput=draw
+$('select').onchange=()=>{draw();showNotice();showGuide()};search.oninput=draw
 setInterval(()=>{if(playing&&Date.parse(playing.valid_until)<=Date.now()){stop();draw()}},500)
 draw()
 if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js')
