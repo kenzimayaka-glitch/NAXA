@@ -6,3 +6,6 @@ Premier lot local FR. Navigation réversible, bascule de thème et saisie persis
 
 ## BULK 2 · P006
 Relecture locale, correction versionnée, conservation des cinq champs historiques, détail dépliable et retour vers la saisie. Champs ajoutés : Adresse de départ|Adresse de livraison|Nature du chargement. Recette API 35 limitée au stockage et à la recréation. Aucun accusé serveur.
+
+## BULK 3 · P007 · Préparer un devis
+Depuis le journal local, ouvrir la fiche et déplier le formulaire. Aperçu immédiat, versions locales rattachées à la révision source, historique en lecture seule. Poids connu, prix et taxe explicites, total entier en XAF et date valide requis. Tests de calcul, doublon, source périmée et relecture chiffrée. Gestes et conformité visuelle à qualifier séparément.

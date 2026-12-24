@@ -11,8 +11,9 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-class Vault(context:Context){
- private val file=AtomicFile(context.filesDir.resolve("drafts"))
+class Vault(private val context:Context,private val linked:Boolean=false){
+ private val file=AtomicFile(context.filesDir.resolve(if(linked)"linked" else "drafts"))
+ fun related()=Vault(context,true)
  private fun key():SecretKey{
   val ks=KeyStore.getInstance("AndroidKeyStore").apply{load(null)}
   return ks.getKey("drafts",null) as? SecretKey ?: KeyGenerator.getInstance("AES","AndroidKeyStore").run{
@@ -27,7 +28,7 @@ class Vault(context:Context){
   val cipher=Cipher.getInstance("AES/GCM/NoPadding")
   cipher.init(Cipher.DECRYPT_MODE,key(),GCMParameterSpec(128,data,0,12))
   val rows=JSONArray(String(cipher.doFinal(data,12,data.size-12),Charsets.UTF_8))
-  return List(rows.length()){i-> migrate(List(rows.getJSONArray(i).length()){rows.getJSONArray(i).getString(it)},i) }
+  return List(rows.length()){i-> val row=List(rows.getJSONArray(i).length()){rows.getJSONArray(i).getString(it)}; if(linked)row.also{require(it.size==5+prompts.size)} else migrate(row,i) }
  }
  fun save(rows:List<List<String>>){
   val cipher=Cipher.getInstance("AES/GCM/NoPadding")
