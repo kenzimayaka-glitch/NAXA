@@ -1,0 +1,5 @@
+# Écriture simple
+
+[Clips du dépôt](https://github.com/kenzimayaka-glitch/NAXA/tree/3cf18bda507d8229397532bb5f973796f32a9c65/VIDEOS) · [Audit des animations et séquences de stockage](https://github.com/kenzimayaka-glitch/NAXA/blob/3cf18bda507d8229397532bb5f973796f32a9c65/docs/apps/naxa-tv/AUDIT_UI_UX_CANALPLUS_NAXA_TV_2026-12-24.md)
+
+Premier lot local FR. Navigation réversible, bascule de thème et saisie persistante après enregistrement. Les transitions spécifiques, la revue visuelle, les rôles, la synchronisation et les parcours restants sont ouverts. Aucun transfert réel.
