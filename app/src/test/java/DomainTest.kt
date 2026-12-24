@@ -42,4 +42,17 @@ class DomainTest {
   assertFalse(matches(origin,query))
   
  }
+
+ @Test fun strictAck(){
+  val entry=pending(listOf(origin)).single()
+  assertEquals(entry,pending(listOf(origin)).single())
+  val ack=Ack("user","site",entry.doc,entry.id,1,"2026-12-25T00:00:00Z")
+  assertTrue(entry.accepts(ack,"user","site"))
+  listOf(ack.copy(actor="other"),ack.copy(site="other"),ack.copy(revision=2),ack.copy(event="other"),ack.copy(doc="other"),ack.copy(receivedAt="")).forEach{assertFalse(entry.accepts(it,"user","site"))}
+ }
+ @Test fun revisionGap(){
+  val later=origin.toMutableList().apply{set(labels.size+1,"3")}
+  val q=pending(listOf(later,origin))
+  assertTrue(q.first().ready);assertFalse(q.last().ready);assertNotEquals(q.first().id,q.last().id)
+ }
 }
