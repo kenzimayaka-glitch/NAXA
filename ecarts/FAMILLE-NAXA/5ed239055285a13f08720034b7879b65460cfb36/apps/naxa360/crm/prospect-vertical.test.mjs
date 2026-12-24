@@ -1,0 +1,66 @@
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {signedFixture} from '../api/signed-session-fixture.mjs';
+import {createCollectHandler} from '../collect/collect-http.mjs';
+import {createPipelineHandler} from './pipeline-http-reference.mjs';
+import {createProspectHandler} from './prospect-http-reference.mjs';
+import {createBusinessProspectPort,createBusinessCollectEvidencePort,createBusinessOpportunityPort} from '../business/business-reference.mjs';
+const sql=(q,role='postgres')=>execFileSync('psql',['-X','-q','-A','-t','-v','ON_ERROR_STOP=1','-c',q],{encoding:'utf8',env:{...process.env,PGUSER:role},stdio:['ignore','pipe','pipe']}).trim();
+sql("update naxa360_ref.identity_session set active=true where session_id='s-a'; create role n360_collect_vertical login password 'disposable-ci-only'; grant n360_collector,n360_crm to n360_collect_vertical; insert into naxa360_ref.membership values('A','n360_collect_vertical','read'); insert into naxa360_ref.collect_device values('A','alice','phone','n360_collect_vertical',true); insert into naxa360_ref.collect_grant values('A','alice','P','n360_collect_vertical')");
+const fields=[{id:'kind',type:'choice',required:true,choices:['prospect','visit']},{id:'name',type:'text',required:true,maxLength:100}];
+for(const form of ['report','unmapped'])sql("insert into naxa360_ref.collect_form values('A','"+form+"',1,'P','[2026-01-01,2027-01-01)','"+JSON.stringify(fields)+"',7)");
+sql("insert into naxa360_ref.crm_collect_mapping values('A','report',1,'kind','prospect','name'); update naxa360_ref.crm_pipeline_policy set config=config||'{\"initialStageId\":\"new\"}' where tenant_id='A'");
+const clock=()=>new Date('2026-12-06T00:00:00.000Z'),{token,authenticate}=signedFixture({subject:'alice',sessionId:'s-a',clock});
+const ports={authenticate,roleFor:async p=>p.subject==='alice'?'n360_collect_vertical':null,clock};
+const collect=createCollectHandler(ports),prospects=createProspectHandler(ports),pipeline=createPipelineHandler(ports);
+const req=async(handler,path,body,jwt=token())=>{const r=await handler(new Request('https://reference.test/v1/tenants/'+path,{method:body===null?'GET':'POST',headers:{authorization:'Bearer '+jwt,'content-type':'application/json'},...(body===null?{}:{body:JSON.stringify(body)})}));return {code:r.status,...await r.json()}};
+const event=(i,kind='prospect',formId='report')=>({tenantId:'A',actorId:'alice',deviceId:'phone',appId:'naxa360',schemaVersion:1,eventId:'vertical-'+i,deviceSequence:i,formId,formVersion:1,productId:'P',occurredAt:'2026-12-05T00:00:00.000Z',payload:{kind,name:'Synthetic prospect '+i}});
+const ingest=e=>req(collect,'A/collect/events',e);
+const convert=(i,tenant='A')=>req(prospects,tenant+'/crm/prospects',{eventId:'vertical-'+i});
+let n=0,prospectId,opportunityId;async function check(label,f){await f();n++;console.log('PASS',label)}
+await check('accepted Smart Collect source',async()=>assert.equal((await ingest(event(1))).code,201));
+await check('source converted to persisted prospect',async()=>{const r=await convert(1);assert.equal(r.code,201);prospectId=r.prospect.id;assert.equal(r.prospect.label,'Synthetic prospect 1');assert.equal(r.prospect.sourceEventId,'vertical-1')});
+await check('concurrent source replay no duplicate',async()=>{const rs=await Promise.all([convert(1),convert(1)]);assert.ok(rs.every(r=>r.replayed&&r.prospect.id===prospectId));assert.equal(sql('select count(*) from naxa360_ref.crm_prospect'),'1')});
+await check('source absent refused',async()=>assert.equal((await convert(99)).code,403));
+await check('visit not silently promoted',async()=>{assert.equal((await ingest(event(2,'visit'))).code,201);assert.equal((await convert(2)).status,'NOT_A_PROSPECT')});
+await check('missing mapping explicit',async()=>{assert.equal((await ingest(event(3,'prospect','unmapped'))).code,201);assert.equal((await convert(3)).status,'CONFIGURATION_REQUIRED')});
+await check('cross tenant refused',async()=>assert.equal((await convert(1,'B')).code,403));
+const create=(requestId,id=prospectId)=>req(prospects,'A/crm/prospects/'+id+'/opportunities',{requestId});
+await check('configured opportunity creation and owner grant',async()=>{const r=await create('op-create-1');assert.equal(r.code,201);opportunityId=r.opportunityId;const read=await req(pipeline,'A/crm/opportunities/'+opportunityId,null);assert.equal(read.opportunity.stageId,'new');assert.equal(read.opportunity.prospectRef,prospectId)});
+await check('concurrent opportunity replay exactly once',async()=>{const rs=await Promise.all([create('op-create-1'),create('op-create-1')]);assert.ok(rs.every(r=>r.replayed&&r.opportunityId===opportunityId));assert.equal(sql("select count(*) from naxa360_ref.crm_opportunity_creation"),'1')});
+await check('multiple opportunities per prospect permitted',async()=>{const r=await create('op-create-2');assert.equal(r.code,201);assert.notEqual(r.opportunityId,opportunityId);const view=await req(prospects,'A/crm/prospects/'+prospectId,null);assert.equal(view.opportunities.length,2)});
+await check('new opportunity follows existing pipeline',async()=>{const r=await req(pipeline,'A/crm/opportunities/'+opportunityId,{requestId:'move1',toStageId:'qualified',expectedRevision:1,reason:null});assert.equal(r.code,201);assert.equal(r.opportunity.stageId,'qualified')});
+await check('another actor cannot see prospect',()=>assert.equal(sql('select count(*) from naxa360_ref.crm_prospect','n360_crm_b'),'0'));
+await check('cannot alter prospect provenance',()=>assert.throws(()=>sql("update naxa360_ref.crm_prospect set event_id='other'",'n360_collect_vertical'),/permission denied/));
+await check('business prospect adapter preserves tenant owner and source event',async()=>{
+ const read=createBusinessProspectPort({roleFor:async()=> 'n360_collect_vertical'});
+ const c={tenantId:'A',actorId:'alice'};const q={prospectId};
+ const result=await read(c,q);assert.equal(result.status,'OK');assert.equal(result.sourceEventId,'vertical-1');
+ assert.equal((await read({...c,actorId:'bob'},q)).status,'FORBIDDEN');
+ assert.equal((await read({...c,tenantId:'B'},q)).status,'FORBIDDEN');
+});
+await check('collect evidence port counts only authorized accepted declarations',async()=>{
+ const read=createBusinessCollectEvidencePort({roleFor:async()=> 'n360_collect_vertical'}),c={tenantId:'A',actorId:'alice',now:'2027-01-01T00:00:00.000Z'},q={productId:'P',formId:'report',formVersion:1,periodStart:'2026-12-05T00:00:00.000Z',periodEnd:'2026-12-06T00:00:00.000Z'};
+ const r=await read(c,q);assert.equal(r.status,'OK');assert.equal(r.count,'2');
+ assert.equal((await read({...c,actorId:'bob'},q)).status,'FORBIDDEN');
+ assert.equal((await read(c,{...q,formId:'absent'})).status,'DATA_UNAVAILABLE');
+});
+await check('native opportunity read retains source and live actor grant',async()=>{
+ const read=createBusinessOpportunityPort({roleFor:async()=> 'n360_collect_vertical'}),ctx={tenantId:'A',actorId:'alice'},q={prospectId,opportunityId};
+ const r=await read(ctx,q);assert.equal(r.status,'OK');assert.equal(r.stageId,'qualified');assert.equal(r.revision,2);assert.equal(r.sourceEventId,'vertical-1');
+ assert.equal((await read({...ctx,actorId:'bob'},q)).status,'FORBIDDEN');
+ assert.equal((await read(ctx,{...q,prospectId:'wrong'})).status,'FORBIDDEN');
+});
+await check('native opportunity snapshot covers authorized actor product in one transaction',async()=>{
+ const read=createBusinessOpportunityPort({roleFor:async()=> 'n360_collect_vertical'}),ctx={tenantId:'A',actorId:'alice',now:'2026-12-06T00:00:00.000Z'},req={productId:'P',asOf:ctx.now};
+ const r=await read.snapshot(ctx,req);assert.equal(r.status,'OK');assert.equal(r.consistency,'REPEATABLE_READ_SINGLE_TRANSACTION');assert.equal(r.rows.length,2);assert.ok(r.rows.some(x=>x.opportunityId===opportunityId&&x.revision===2));
+ assert.equal((await read.snapshot({...ctx,actorId:'bob'},req)).status,'FORBIDDEN');
+});
+await check('product permission revoked prevents creation',async()=>{sql("delete from naxa360_ref.collect_grant where db_login='n360_collect_vertical'");assert.equal((await create('op-create-3')).code,403)});
+await check('business prospect adapter denies revoked product grant',async()=>{const read=createBusinessProspectPort({roleFor:async()=> 'n360_collect_vertical'});assert.equal((await read({tenantId:'A',actorId:'alice'},{prospectId})).status,'FORBIDDEN')});
+await check('collect evidence denies revoked grant',async()=>{const read=createBusinessCollectEvidencePort({roleFor:async()=> 'n360_collect_vertical'});assert.equal((await read({tenantId:'A',actorId:'alice',now:'2027-01-01T00:00:00.000Z'},{productId:'P',formId:'report',formVersion:1,periodStart:'2026-12-05T00:00:00.000Z',periodEnd:'2026-12-06T00:00:00.000Z'})).status,'FORBIDDEN')});
+await check('native opportunity read denies withdrawn product grant',async()=>{const read=createBusinessOpportunityPort({roleFor:async()=> 'n360_collect_vertical'});assert.equal((await read({tenantId:'A',actorId:'alice'},{prospectId,opportunityId})).status,'FORBIDDEN')});
+await check('native snapshot denies revoked product access',async()=>{const read=createBusinessOpportunityPort({roleFor:async()=> 'n360_collect_vertical'}),ctx={tenantId:'A',actorId:'alice',now:'2026-12-06T00:00:00.000Z'};assert.equal((await read.snapshot(ctx,{productId:'P',asOf:ctx.now})).status,'FORBIDDEN')});
+await check('no confirmed sale in activity or transition',()=>{assert.equal(sql("select count(*) from naxa360_ref.collect_submission where event_type<>'activity.declared'"),'0');assert.equal(sql("select count(*) from naxa360_ref.crm_transition_log where event->>'eventType'<>'opportunity.stage_changed'"),'0')});
+await check('revoked session stops reads',async()=>{sql("update naxa360_ref.identity_session set active=false where session_id='s-a'");assert.equal((await req(prospects,'A/crm/prospects/'+prospectId,null)).code,401)});
+console.log('NAXA360_PROSPECT_VERTICAL_PASS '+n);
