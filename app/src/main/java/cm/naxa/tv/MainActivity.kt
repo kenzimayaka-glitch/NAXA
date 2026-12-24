@@ -228,6 +228,7 @@ class MainActivity:ComponentActivity(){
   if(plans.isNotEmpty())item{Text(t("Mon agenda","My agenda","جدولي"),style=MaterialTheme.typography.titleLarge)}
   items(plans,key={it.key}){entry->
    val status=when(entry.state){
+    "review"->t("En attente de contrôle","Pending review","قيد المراجعة")
     "ready"->t("Disponible","Ready","جاهز")
     "withdrawn"->t("Retiré","Withdrawn","مسحوب")
     "recording"->t("En cours","Recording","تسجيل")

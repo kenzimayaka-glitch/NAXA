@@ -11,8 +11,9 @@ android {
   testInstrumentationRunner="androidx.test.runner.AndroidJUnitRunner"
   minSdk=26
   targetSdk=36
-  versionCode=1
-  versionName="0.1"
+  val updateTest=project.providers.gradleProperty("tvQaUpdate").orNull=="true"
+  versionCode=if(updateTest)2 else 1
+  versionName=if(updateTest)"0.2-ci" else "0.1"
   for (key in listOf("TV_URL","TV_PUBLIC_KEY")) {
    val value=System.getenv(key).orEmpty()
    require(value.matches(Regex("[a-zA-Z0-9:/._-]*")))
