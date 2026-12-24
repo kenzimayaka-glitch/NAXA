@@ -5,13 +5,21 @@ on:
 permissions:
   contents: read
 jobs:
+  destinations:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          CF: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          curl -fsS -H "Authorization: Bearer $CF" "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT/pages/projects" | jq -c '.result[] | select(.name!="mayaka") | [.name,.production_branch,.build_config.root_dir,.build_config.destination_dir,.canonical_deployment.created_on, .canonical_deployment.deployment_trigger.metadata.commit_hash,.source.config.repo_name,.canonical_deployment.id]'
   android:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        root: [FAMILLE-NAXA/apps/android/loyable-navigation3]
+        root: [FAMILLE-NAXA/apps/android/naxa-services/standalone]
     steps:
       - uses: actions/checkout@v6
         with:
@@ -39,74 +47,3 @@ jobs:
             integration/${{ matrix.root }}/**/build/test-results/**/*.xml
             integration/${{ matrix.root }}/**/build/outputs/apk/debug/*.apk
           retention-days: 5
-  sql:
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        repo: [FAMILLE-NAXA]
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-          sparse-checkout: integration
-      - uses: supabase/setup-cli@v1
-        with:
-          version: 2.75.0
-      - run: |
-          mkdir -p /tmp/qa
-          cd /tmp/qa
-          supabase init
-          supabase start -x studio,edge-runtime,logflare,vector,imgproxy,inbucket,supavisor > /tmp/start 2>&1 || { tail -15 /tmp/start; exit 1; }
-          export PGHOST=127.0.0.1 PGPORT=54322 PGUSER=postgres PGPASSWORD=postgres PGDATABASE=postgres
-          for f in "$GITHUB_WORKSPACE"/integration/historique-valide/${{ matrix.repo }}/*.sql; do
-          if [[ "$(basename "$f")" == *033_caisse* ]]; then
-          (if [[ "${{ matrix.repo }}" == NAXA ]]; then
-            cd "$GITHUB_WORKSPACE/integration/NAXA/supabase"
-            for f in migration_012a* migration_01[3-9]* migration_020_architecture* migration_020[b-c]* migration_02[1-9]* migration_03[02]_*; do
-              echo "$f"
-              psql -1 -X -v ON_ERROR_STOP=1 -f "$f" > /tmp/result 2>&1 || { tail -6 /tmp/result; exit 1; }
-            done
-          fi)
-          fi
-            case "$(basename "$f")" in
-              *035_pilotage*) psql -X -1 -v ON_ERROR_STOP=1 -f "$GITHUB_WORKSPACE/integration/NAXA/supabase/migration_034b_reservations_ca_view_compat.sql" ;;
-              *042_stats*) psql -X -1 -v ON_ERROR_STOP=1 -f "$GITHUB_WORKSPACE/integration/NAXA/supabase/migration_041b_naxa_has_privilege_network_scope_guard.sql" ;;
-              *088_signup*)
-                (cd "$GITHUB_WORKSPACE/integration/NAXA/supabase"
-                for s in migration_042_catalogue* migration_042b* migration_04[3-9]* migration_0[5-7]* migration_08[0-6]*; do
-                  echo "$s"
-                  psql -X -1 -v ON_ERROR_STOP=1 -f "$s" > /tmp/out 2>&1 || { tail /tmp/out; exit 1; }
-                done) ;;
-              *naxa_control_loyable_password_only_v2*)
-                for s in staff_v2 staff_lifecycle_v3 staff_profile_v4 password_lifecycle_v5; do
-                  psql -X -v ON_ERROR_STOP=1 -f "$GITHUB_WORKSPACE/integration/FAMILLE-NAXA/supabase/drafts/naxa_control_$s.sql"
-                done ;;
-            esac
-            echo "SQL $(basename "$f")"
-            psql -X -1 -v ON_ERROR_STOP=1 -f "$f" > /tmp/result 2>&1 || { tail -8 /tmp/result; exit 1; }
-          done
-          psql -c "select count(*) from pg_tables where schemaname='public'"
-  portal:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-          sparse-checkout: integration/FAMILLE-NAXA/apps/web/naxa-portal
-      - working-directory: integration/FAMILLE-NAXA/apps/web/naxa-portal
-        run: |
-          python3 - <<'PY'
-          import json,subprocess as sp,pathlib
-          for x in json.load(open('media.json'))['assets']:
-              p=pathlib.Path(x['file'])
-              if not p.exists():
-                  for url in ['https://bootik-d7k.pages.dev/vecteezy_cctv-security-camera_1384453.jpg','https://naxa-portal.pages.dev/media/light/naxa-security.webp']:
-                      if sp.call(['curl','-fsSL',url,'-o',str(p)])==0:
-                          print(url,sp.check_output(['git','hash-object',str(p)]).decode().strip(),p.stat().st_size)
-                          if sp.check_output(['git','hash-object',str(p)]).decode().strip()==x['gitBlob']:break
-              print(p,sp.check_output(['git','hash-object',str(p)]).decode().strip()==x['gitBlob'])
-          PY
-          npm install --workspaces=false --no-fund --no-audit
-          npm run build
-          npm test
