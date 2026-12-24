@@ -217,7 +217,8 @@ class MainActivity:ComponentActivity(){
  }
  NavDisplay(backStack=stack,onBack={if(stack.size>1)stack.removeAt(stack.lastIndex)},entryProvider={key->
  NavEntry(key){
- if(key is Programme) Watch(key,eco,saved[key.id],positions){if(stack.size>1)stack.removeAt(stack.lastIndex)}
+ if(key is Int) MatchScreen(key,t){if(stack.size>1)stack.removeAt(stack.lastIndex)}
+ else if(key is Programme) Watch(key,token,t,eco,saved[key.id],positions){if(stack.size>1)stack.removeAt(stack.lastIndex)}
  else Scaffold(bottomBar={NavigationBar{
  titles.forEachIndexed{i,label->NavigationBarItem(selected=tab==i,onClick={tab=i;query=""},icon={Icon(icons[i],null,Modifier.size(if(i==2)36.dp else 24.dp),tint=if(i==2)MaterialTheme.colorScheme.primary else LocalContentColor.current)},label={Text(label)})}
  }}){pad->
@@ -244,6 +245,7 @@ class MainActivity:ComponentActivity(){
  if(tab==4)item{ Row(verticalAlignment=Alignment.CenterVertically){Switch(eco,{eco=it});Text(t("Économie de données","Data saver","توفير البيانات"))}
  Updates(token,t)
  TextButton(onClick={setTheme((theme+1)%3)}){Text(listOf(t("Thème sombre","Dark theme","داكن"),t("Thème clair","Light theme","فاتح"),t("Thème système","System theme","النظام"))[theme])}
+ gameLabels(t).forEachIndexed{i,label->TextButton(onClick={stack.add(i)}){Text(label+" · "+t("Solo","Solo","فردي"))}}
  Sudoku(t); Arcade(t); Dominos(t); Tournament(t); Button(onClick=exit){Text(t("Déconnexion","Sign out","خروج"))} }
  else {
  item { OutlinedTextField(query,{query=it},Modifier.fillMaxWidth(),singleLine=true,label={Text(t("Rechercher","Search","بحث"))}) }
@@ -311,7 +313,7 @@ class MainActivity:ComponentActivity(){
  }
  })
 }
-@Composable fun Watch(p:Programme,eco:Boolean,file:java.io.File?,positions:MutableMap<String,Long>,close:()->Unit){
+@Composable fun Watch(p:Programme,token:String,t:TranslateTV,eco:Boolean,file:java.io.File?,positions:MutableMap<String,Long>,close:()->Unit){
  val context=LocalContext.current
  val player=remember(p){ExoPlayer.Builder(context).build()}
  DisposableEffect(player){onDispose{if(p.kind=="replay")positions[p.id]=resumePoint(player.currentPosition,player.duration);player.release()}}
@@ -328,6 +330,10 @@ class MainActivity:ComponentActivity(){
  player.stop()
  close()
  }
- Column { TextButton(onClick=close){Text("×  "+p.name)}
- AndroidView(factory={PlayerView(it).apply{this.player=player}},modifier=Modifier.fillMaxSize()) }
+ var chat by remember{mutableStateOf(false)}
+ Column(Modifier.fillMaxSize()) { TextButton(onClick=close){Text("×  "+p.name)}
+ if(p.kind=="tv"&&p.open)TextButton(onClick={chat=!chat}){Text(if(chat)t("Masquer le chat","Hide chat","إخفاء الدردشة") else t("Discussion en direct","Live chat","الدردشة المباشرة"))}
+ AndroidView(factory={PlayerView(it).apply{this.player=player}},modifier=Modifier.fillMaxWidth().weight(if(chat)0.4f else 1f))
+ if(chat)Box(Modifier.weight(0.6f)){LivePanel(token,p.id,t)}
+ }
 }
