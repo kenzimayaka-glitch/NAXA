@@ -32,4 +32,22 @@ class DomainTest {
   assertTrue(runCatching{attach(listOf(changed,origin),origin,v,first)}.isFailure)
   assertEquals(2,attach(listOf(changed,origin),changed,v,first).size)
  }
+
+ @Test fun extraDraft(){
+  val v=listOf("Ciment","Sac","5","4000","25000","Dalle")
+  assertTrue(nextPreview(origin,v)!!.contains("20000 XAF"))
+  assertNull(nextPreview(origin,v.toMutableList().apply{set(2,"0")}))
+  val history=nextAttach(listOf(origin),origin,v,emptyList())
+  assertTrue(runCatching{nextAttach(listOf(origin),origin,v,history)}.isFailure)
+ }
+
+ @Test fun searching(){
+  val query=MutableList(filterNames.size){""}
+  query[0]="Alpha"
+  assertTrue(matches(origin,query))
+  assertTrue(report(listOf(origin)).isNotBlank())
+  query[0]="absent-987"
+  assertFalse(matches(origin,query))
+  
+ }
 }
