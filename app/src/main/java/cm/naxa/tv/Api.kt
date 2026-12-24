@@ -42,6 +42,13 @@ object Api {
     val data=JSONArray(request("/rest/v1/$table?select=$column",token=token))
     return List(data.length()){data.getJSONObject(it).getString(column)}.toSet()
  }
+ fun schedule(token:String):Map<String,List<String>>{
+  val data=JSONArray(request("/rest/v1/tv_schedule?select=channel,title,starts_at,ends_at&order=starts_at",token=token))
+  val fmt=java.time.format.DateTimeFormatter.ofPattern("dd/MM HH:mm").withZone(java.time.ZoneId.of("Africa/Douala"))
+  return (0 until data.length()).map{data.getJSONObject(it)}.groupBy({it.getString("channel")},{
+    fmt.format(Instant.parse(it.getString("starts_at")))+" – "+fmt.format(Instant.parse(it.getString("ends_at")))+"  "+it.getString("title")
+  })
+ }
  fun queue(token:String):Map<String,Boolean>{
     val data=JSONArray(request("/rest/v1/tv_stage?select=room,invited,confirmed",token=token))
     return (0 until data.length()).associate{with(data.getJSONObject(it)){

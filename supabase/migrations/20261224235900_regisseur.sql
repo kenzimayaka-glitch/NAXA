@@ -75,11 +75,26 @@ begin
 end $$;
 revoke all on function public.tv_console(),public.tv_direct(uuid,text,uuid),public.tv_confirm(uuid,boolean) from public,anon,service_role;
 grant execute on function public.tv_console(),public.tv_direct(uuid,text,uuid),public.tv_confirm(uuid,boolean) to authenticated;
-create function tv_internal.guard_request() returns trigger language plpgsql security definer set search_path='' as $
+create function tv_internal.guard_request() returns trigger language plpgsql security definer set search_path='' as $$
 begin
  perform 1 from public.tv_catalog where id=new.room and stage_open and kind='tv' and published and worldwide_family_free and now()>=valid_from and now()<valid_until for share;
  if not found then raise exception 'closed'; end if;
  return new;
-end $;
+end $$;
 create trigger guard_request before insert on public.tv_stage for each row execute function tv_internal.guard_request();
+create table public.tv_schedule(
+ id uuid primary key default gen_random_uuid(),
+ channel uuid not null references public.tv_catalog(id) on delete cascade,
+ title text not null check(length(trim(title))>0),
+ starts_at timestamptz not null,
+ ends_at timestamptz not null check(ends_at>starts_at),
+ published boolean not null default false
+);
+create index tv_schedule_window on public.tv_schedule(channel,starts_at,ends_at);
+alter table public.tv_schedule enable row level security;
+revoke all on public.tv_schedule from public,anon,authenticated;
+grant select(channel,title,starts_at,ends_at) on public.tv_schedule to authenticated;
+create policy tv_schedule_view on public.tv_schedule for select to authenticated using(
+ published and ends_at>now() and exists(select from public.tv_catalog c where c.id=channel and c.kind in ('tv','radio') and starts_at>=c.valid_from and ends_at<=c.valid_until)
+);
 commit;

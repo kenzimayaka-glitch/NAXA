@@ -73,3 +73,8 @@ delete from auth.users;
 set role authenticated;
 set app.viewer='00000000-0000-4000-8000-000000000009';
 do $$ begin begin perform tv_console(); raise exception 'deleted operator'; exception when insufficient_privilege then null;end;end $$;
+reset role;
+insert into tv_schedule(channel,title,starts_at,ends_at,published)
+select id,'Émission',now(),now()+interval '1 hour',p from tv_catalog cross join (values(true),(false)) t(p);
+set role authenticated;
+do $$ begin assert (select count(title) from tv_schedule)=1;end $$;

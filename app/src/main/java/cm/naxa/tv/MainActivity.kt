@@ -108,6 +108,13 @@ class MainActivity:ComponentActivity(){
         busy=false
     }
  }
+ var guide by remember { mutableStateOf<Map<String,List<String>>>(emptyMap()) }
+ LaunchedEffect(retry){
+  while(true){
+   guide=withContext(Dispatchers.IO){runCatching{Api.schedule(token)}.getOrDefault(emptyMap())}
+   delay(60000)
+  }
+ }
  val titles=listOf(t("Accueil","Home","الرئيسية"),t("Replay","Replay","إعادة"),"TV",t("Radio","Radio","راديو"),t("Mon espace","Account","حسابي"))
  val icons=listOf(Icons.Default.Home,Icons.Default.Refresh,Icons.Default.PlayArrow,Icons.Default.Favorite,Icons.Default.Person)
  LaunchedEffect(retry){
@@ -130,7 +137,7 @@ class MainActivity:ComponentActivity(){
  LazyColumn(Modifier.padding(pad),contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
  item { Text(titles[tab],style=MaterialTheme.typography.headlineLarge) }
  if(tab==4)item{ Row(verticalAlignment=Alignment.CenterVertically){Switch(eco,{eco=it});Text(t("Économie de données","Data saver","توفير البيانات"))}
- Tournament(t); Button(onClick=exit){Text(t("Déconnexion","Sign out","خروج"))} }
+ Dominos(t); Tournament(t); Button(onClick=exit){Text(t("Déconnexion","Sign out","خروج"))} }
  else {
  item { OutlinedTextField(query,{query=it},Modifier.fillMaxWidth(),singleLine=true,label={Text(t("Rechercher","Search","بحث"))}) }
  item { FilterChip(selected=only,onClick={only=!only},label={Text(t("Favoris","Favorites","المفضلة"))}) }
@@ -142,6 +149,7 @@ class MainActivity:ComponentActivity(){
  visible.isEmpty()->item{Text(t("Aucun programme disponible","No programmes available","لا توجد برامج متاحة"))}
  else->items(visible){p->Card(onClick={stack.add(p)},modifier=Modifier.fillMaxWidth()){
  Column(Modifier.padding(20.dp)){Text(p.kind.uppercase(),color=MaterialTheme.colorScheme.primary);Text(p.name,style=MaterialTheme.typography.titleLarge)
+ guide[p.id]?.take(3)?.forEach{Text("Douala · "+it)}
  TextButton(enabled=!busy,onClick={toggle(p,false)}){Text((if(p.id in favorites)"♥ " else "♡ ")+t("Favori","Favorite","المفضلة"))}
  if(p.id in invites){
  TextButton(enabled=!busy,onClick={
