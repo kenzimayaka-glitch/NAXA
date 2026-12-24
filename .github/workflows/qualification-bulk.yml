@@ -5,72 +5,72 @@ on:
 permissions:
   contents: read
 jobs:
-  android:
+  pages:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        root: [FAMILLE-NAXA]
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          sparse-checkout: integration
-      - uses: actions/setup-java@v5
+          sparse-checkout: integration/FAMILLE-NAXA
+      - uses: actions/setup-node@v6
         with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.14.3'
-          cache-read-only: false
-      - working-directory: integration/${{ matrix.root }}
+          node-version: 22
+      - name: Paramètres publics de compilation
+        env:
+          CF: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          sed -i '/^include/s/, ":naxa-services"//; /^include/s/, ":loyable"//; /^include/s/, ":grillad"//; /^include/s/, ":bootik"//; /^project(":\(naxa-services\|loyable\|grillad\|bootik\)")/d' settings.gradle.kts
-          set -o pipefail
-          gradle --continue --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process -PNAXA_PARALLEL_ALPHA=true testDebugUnitTest assembleDebug assembleDebugAndroidTest > /tmp/build 2>&1 || { grep -E '^e: |^FAILURE|^Execution failed|^> |^\* What|^Build file|^Script |^Could not|^Plugin |^A problem' /tmp/build | grep -v '^> Task' | head -40 || true; tail -25 /tmp/build; exit 1; }
-          tail /tmp/build
-      - if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: android-${{ strategy.job-index }}
-          path: |
-            /tmp/build
-            integration/${{ matrix.root }}/**/build/test-results/**/*.xml
-            integration/${{ matrix.root }}/**/build/outputs/apk/debug/*.apk
-          retention-days: 5
-  sql:
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        repo: [NAXA, FAMILLE-NAXA]
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-          sparse-checkout: integration
-      - uses: supabase/setup-cli@v1
-        with:
-          version: latest
-      - run: |
-          mkdir -p /tmp/qa
-          cd /tmp/qa
-          supabase init
-          supabase start -x studio,edge-runtime,logflare,vector,imgproxy,inbucket,supavisor > /tmp/start 2>&1 || { tail -15 /tmp/start; exit 1; }
-          export PGHOST=127.0.0.1 PGPORT=54322 PGUSER=postgres PGPASSWORD=postgres PGDATABASE=postgres
-          for f in "$GITHUB_WORKSPACE"/integration/historique-valide/${{ matrix.repo }}/*.sql; do
-          if [[ "$(basename "$f")" == *033_caisse* ]]; then
-          (if [[ "${{ matrix.repo }}" == NAXA ]]; then
-            cd "$GITHUB_WORKSPACE/integration/NAXA/supabase"
-            for f in migration_012a* migration_01[3-9]* migration_02* migration_03[02]_*; do
-              echo "$f"
-              psql -1 -X -v ON_ERROR_STOP=1 -f "$f" > /tmp/result 2>&1 || { tail -6 /tmp/result; exit 1; }
-            done
-          fi)
-          fi
-            echo "SQL $(basename "$f")"
-            psql -X -1 -v ON_ERROR_STOP=1 -f "$f" > /tmp/result 2>&1 || { tail -8 /tmp/result; exit 1; }
+          python3 - <<'PY'
+          import os,json,urllib.request
+          req=urllib.request.Request('https://api.cloudflare.com/client/v4/accounts/'+os.environ['ACCOUNT']+'/pages/projects',headers={'Authorization':'Bearer '+os.environ['CF']})
+          apps={'bootik':'bootik','grillad':'grillad','naxa-zipple':'zipple','famille-naxa':'naxa-services','loyable':'loyable','widemeet':'widemeet','naxa-control':'naxa-control','naxa-portal':'naxa-portal','cotiz':'cotiz'}
+          for p in json.load(urllib.request.urlopen(req))['result']:
+              if p['name'] not in apps:continue
+              variables=p['deployment_configs']['production'].get('env_vars') or {}
+              vals={k:v['value'] for k,v in variables.items() if k.startswith('VITE_') and v.get('type')=='plain_text' and v.get('value') and not any(s in k for s in ['SECRET','PASSWORD','TOKEN','SERVICE_ROLE'])}
+              print(p['name'],list(vals))
+              json.dump(vals,open('/tmp/'+apps[p['name']]+'.json','w'))
+          PY
+      - name: Compilation et vérification des points d’entrée
+        working-directory: integration/FAMILLE-NAXA
+        run: |
+          npm install --no-audit --no-fund
+          npm install --prefix /tmp/cli --no-audit --no-fund wrangler@4.164.0 playwright-core
+          mkdir -p /tmp/ready
+          python3 - <<'PY'
+          import subprocess as sp,os,json,pathlib,shutil
+          for app in 'bootik grillad zipple naxa-services loyable widemeet naxa-control naxa-portal cotiz'.split():
+              d=pathlib.Path('apps/web')/app
+              env=dict(os.environ,**json.load(open('/tmp/'+app+'.json')))
+              print('BUILD',app,flush=True)
+              if sp.call(['npm','run','build'],cwd=d,env=env):continue
+              if not (d/'dist/index.html').exists():continue
+              if (d/'functions').exists():print('FUNCTIONS',app)
+              if any(b'Socle Web responsive' in f.read_bytes() for f in (d/'dist').rglob('*.js')):continue
+              if sp.call(['npm','test','--if-present'],cwd=d,env=env,stdout=open('/tmp/'+app+'.test','w')):
+                  print('TEST_FAILED',app);continue
+              dest=pathlib.Path('/tmp/ready')/app
+              shutil.copytree(d/'dist',dest/'dist')
+              if (d/'functions').exists():shutil.copytree(d/'functions',dest/'functions')
+          PY
+          ls /tmp/ready
+      - name: Déploiements de prévisualisation indépendants
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -uo pipefail
+          cd /tmp/ready
+          rc=0
+          for app in *; do
+            project=$app
+            case $app in zipple) project=naxa-zipple;; naxa-services) project=famille-naxa;; esac
+            echo "PREVIEW $app"
+            (cd "$app" && /tmp/cli/node_modules/.bin/wrangler pages deploy dist --project-name="$project" --branch="qa-jobly-$GITHUB_RUN_ID" --commit-hash="$GITHUB_SHA") > /tmp/"$app".log 2>&1 || { tail -12 /tmp/"$app".log; rc=1; continue; }
+            url=$(grep -Eo 'https://[a-z0-9]{8,}\.[a-z0-9-]+\.pages.dev' /tmp/"$app".log | head -1)
+            echo "$app $url"
+            curl -fsSL --retry 4 --retry-all-errors --max-time 20 "$url/" -o /tmp/check && cmp -s /tmp/check "$app/dist/index.html" || rc=1
           done
-          psql -c "select count(*) from pg_tables where schemaname='public'"
+          test "$(ls | wc -l)" = 9
+          exit "$rc"
