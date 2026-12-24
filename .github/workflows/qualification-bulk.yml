@@ -5,57 +5,82 @@ on:
 permissions:
   contents: read
 jobs:
-  correction:
+  naxa:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v6
         with:
+          persist-credentials: false
           sparse-checkout: |
-            integration
-            audit
-            ecarts/FAMILLE-NAXA
-            variantes/FAMILLE-NAXA
-      - run: |
-          python3 - <<'PY'
-          import json,shutil,collections
-          from pathlib import Path
-          targets={'bootik':'qa/bootik-bulk8-cumulative-20261221','grillad':'qa/grillad-c01-c02-c03-20261224','loyable':'work/loyable-c01-c12-20261224','zipple':'qa/zipple-bulk8-cumulative-20261221','widemeet':'qa/widemeet-room-recovery-android-20261221','naxa-services':'qa/services-bulk8-cumulative-20261221','naxa-security':'qa/naxa-security-incident-native-20261221','kiosko':'qa/kiosko-treasury-android-20261221','campus237':'qa/campus-library-reservation-20261221','naxa-control':'work/my-naxa-pwa-hotfix-20261207','naxa-portal':'work/naxa-portal-compose-web-alpha-20261212'}
-          root=Path('integration/FAMILLE-NAXA')
-          reg=Path('integration/FAMILLE-NAXA-choix.json')
-          rows=json.loads(reg.read_text())
-          index={x['path']:x for x in rows}
-          counts=collections.Counter()
-          for folder in ['ecarts-FAMILLE-NAXA','variantes']:
-              data=json.load(open('audit/'+folder+'.json'))
-              for p,h,m,refs in data['files']:
-                  src=p if folder=='variantes' else 'ecarts/FAMILLE-NAXA/'+h+'/'+p
-                  p=src.split('/',3)[3]
-                  if not p.startswith(('apps/web/','apps/android/')):continue
-                  app=p.split('/')[2]
-                  branch=targets.get(app)
-                  if not branch or branch not in [data['branches'][i][0] for i in refs]:continue
-                  if p not in index or index[p]['selected']==src:continue
-                  if p.startswith('apps/android/') and app in ['bootik','grillad','loyable','zipple','naxa-services','widemeet']:continue
-                  assert src in index[p]['alternatives']
-                  if b'Socle Web responsive' in Path(src).read_bytes():continue
-                  shutil.copyfile(src,root/p)
-                  index[p].update(selected=src,branch=branch)
-                  counts['/'.join(p.split('/')[:3])]+=1
-          print(counts)
-          reg.write_text(json.dumps(rows,ensure_ascii=False,indent=1)+'\n')
-          PY
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -u integration
-          git commit -qm "Reconnecter les entrées Web et les modules Android à leurs branches métier"
-          git push origin HEAD:refs/heads/bulk/qualification-20261225
-  destinations:
+            integration/NAXA
+            sources/NAXA/supabase/migrations
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - working-directory: integration/NAXA
+        run: |
+          cp -r ../../sources/NAXA/supabase/migrations supabase/
+          npm ci --no-audit --no-fund
+          bash scripts/cloudflare-qualify.sh > /tmp/naxa 2>&1 || { grep -E 'not ok|ENOENT|error TS|Error:|Error |failed' /tmp/naxa | cut -c1-200 | head -30; tail -15 /tmp/naxa; exit 1; }
+          tail -12 /tmp/naxa
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: naxa-web
+          path: /tmp/naxa
+          retention-days: 3
+  famille:
     runs-on: ubuntu-latest
     steps:
-      - env:
-          CF: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: integration
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - working-directory: integration/FAMILLE-NAXA
         run: |
-          curl -fsS -H "Authorization: Bearer $CF" "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT/pages/projects" | jq -c '.result[] | select(.name!="mayaka") | [.name,.production_branch,.build_config.root_dir,.build_config.destination_dir,.canonical_deployment.created_on, (.deployment_configs.production.env_vars // {} |keys),.domains]'
+          npm install --no-audit --no-fund
+          rc=0
+          npm run build:web > /tmp/web 2>&1 || rc=1
+          grep -E 'error|Error|failed|Could not|built in' /tmp/web | cut -c1-180 | head -45
+          npm test --workspaces --if-present > /tmp/tests 2>&1 || rc=1
+          grep -E 'not ok|# pass|# fail|Error:|npm error workspace' /tmp/tests | cut -c1-150 | head -50
+          find apps/web -type d -name functions
+          exit "$rc"
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        root: [NAXA/android/payment-companion, FAMILLE-NAXA/apps/android/naxa-services/standalone, FAMILLE-NAXA/apps/android/loyable-navigation3, FAMILLE-NAXA/apps/android/grillad-navigation3, FAMILLE-NAXA/apps/android/bootik/qualification]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: integration
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ contains(matrix.root, 'payment-companion') && '9.6.0' || '8.14.3' }}
+          cache-read-only: false
+      - working-directory: integration/${{ matrix.root }}
+        run: |
+          set -o pipefail
+          gradle --continue --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process -PNAXA_PARALLEL_ALPHA=true testDebugUnitTest assembleDebug assembleDebugAndroidTest > /tmp/build 2>&1 || { grep -E '^e: |^FAILURE|^Execution failed|^> |^\* What|^Build file|^Script |^Could not|^Plugin |^A problem' /tmp/build | grep -v '^> Task' | head -40 || true; tail -25 /tmp/build; exit 1; }
+          tail /tmp/build
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-${{ strategy.job-index }}
+          path: |
+            /tmp/build
+            integration/${{ matrix.root }}/**/build/test-results/**/*.xml
+            integration/${{ matrix.root }}/**/build/outputs/apk/debug/*.apk
+          retention-days: 5
