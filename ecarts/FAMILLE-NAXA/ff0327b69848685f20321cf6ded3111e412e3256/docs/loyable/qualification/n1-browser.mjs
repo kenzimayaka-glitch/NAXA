@@ -1,0 +1,76 @@
+import assert from "node:assert/strict";
+import {chromium} from "playwright";
+const browser=await chromium.launch({headless:true});
+try{
+ const context=await browser.newContext({viewport:{width:360,height:780},serviceWorkers:"block"});
+ const page=await context.newPage();const observed=[],propertyOperations=[];
+ const session={app_code:"loyable",device_id:"device-test",expires_in:3600,require_password_change:true,account:{member_id:"member-test",organization_id:"org-test",role_code:"owner",active_site_ids:[],accepted_legal_documents:[]}};
+ await page.route("**/session/*",async route=>{
+  const action=route.request().url().split("/").pop(),body=route.request().postDataJSON();observed.push(action);
+  assert.equal(body.app_code,"loyable");assert.equal(body.action,action);
+  if(action==="refresh")return route.fulfill({status:401,json:{message:"Session expirée."}});
+  if(action==="request_recovery"){assert.equal(body.request_note,"Note test");return route.fulfill({json:{accepted:true}})}
+  if(action==="login"){assert.equal(body.identifier,"LY-TEST01");if(body.password!=="fixture-only")return route.fulfill({status:401,json:{message:"Refus"}});return route.fulfill({json:session})}
+  if(action==="change_password"){assert.equal(body.current_password,"fixture-only");assert.equal(body.new_password,"new-fixture-only");return route.fulfill({json:{...session,require_password_change:false}})}
+  if(action==="get_legal_documents")return route.fulfill({json:{documents:["terms","privacy"].map(kind=>({kind,version:"2026-11-v1",locale:"fr",body:"Synthetic fixture "+kind}))}});
+  if(action==="accept_legal_document"){assert.equal(body.accepted,true);return route.fulfill({json:{accepted:true}})}
+  if(action==="complete_onboarding_step")return route.fulfill({json:{completed:true,step:body.step}});
+  if(action==="landlord_qr_status")return route.fulfill({json:{code:null,funding_mode:"unconfirmed",sticker_name:null}});
+  if(action==="property_workspace"){
+   propertyOperations.push(body.operation);
+   if(body.operation==="list"){assert.deepEqual(body.input,{});return route.fulfill({json:{ok:true,data:{sites:[],units:[],memberships:[],leases:[],dues:[],payments:[],charges:[],deposits:[],architecture:{multi_owner:false}}}})}
+   if(body.operation==="architecture_status")return route.fulfill({json:{ok:true,data:{premium_entitled:false,multisite:false,multi_owner:false,multi_associate:false,revision:0}}});
+   if(body.operation==="architecture_members")return route.fulfill({json:{ok:true,data:{members:[],sites:[],units:[],buildings:[],grants:[],associate_scopes:[],proofs:[],proof_access:[],hierarchy:[],shares:[],payments:[]}}});
+   if(body.operation==="supervision_tasks")return route.fulfill({json:{ok:true,data:{tasks:[]}}});
+   throw Error("unexpected property operation: "+body.operation);
+  }
+  if(action==="logout")return route.fulfill({json:{signed_out:true}});
+  throw Error("unexpected action");
+ });
+ await page.goto("http://127.0.0.1:4173/");
+ await page.getByRole("button",{name:"Se connecter",exact:true}).waitFor();
+ await page.locator("select").selectOption("ff-CM");await page.getByRole("heading",{name:"Nokkuure jeyɗo suudu"}).waitFor();
+ await page.locator("select").selectOption("en");await page.getByRole("heading",{name:"Owner workspace"}).waitFor();
+ await page.locator("select").selectOption("fr");
+ await page.getByRole("button",{name:"Mot de passe oublié ?"}).click();
+ await page.getByLabel("Identifiant LOYABLE").fill("LY-TEST01");
+ await page.locator("textarea").fill("Note test");await page.getByRole("button",{name:"Envoyer la demande"}).click();
+ await page.waitForFunction(()=>document.querySelector('[role=status]')?.textContent?.length>0);
+ await page.getByRole("button",{name:"Retour à la connexion"}).click();
+ await page.getByLabel("Mot de passe",{exact:true}).fill("wrong");await page.getByRole("button",{name:"Se connecter",exact:true}).click();
+ await page.getByRole("status").filter({hasText:"Réessayez"}).waitFor();
+ await page.getByLabel("Mot de passe",{exact:true}).fill("fixture-only");await page.getByRole("button",{name:"Afficher",exact:true}).click();
+ assert.equal(await page.getByLabel("Mot de passe",{exact:true}).getAttribute("type"),"text");
+ await page.getByRole("button",{name:"Masquer",exact:true}).click();await page.getByRole("button",{name:"Se connecter",exact:true}).click();
+ await page.getByRole("heading",{name:"Sécurise ton compte"}).waitFor();
+ await page.getByLabel("Mot de passe temporaire / actuel").fill("fixture-only");
+ await page.getByLabel("Nouveau mot de passe (10 caractères minimum)",{exact:true}).fill("new-fixture-only");
+ await page.getByLabel("Confirmer le nouveau mot de passe").fill("new-fixture-only");
+ await page.getByRole("button",{name:"Enregistrer le nouveau mot de passe"}).click();
+ await page.getByRole("heading",{name:"Conditions générales d\u0027utilisation et Politique de confidentialité",exact:true}).waitFor();assert.equal(await page.getByRole("checkbox",{name:"Conditions générales d\u0027utilisation et Politique de confidentialité"}).isDisabled(),true);
+ await page.getByRole("button",{name:"Lire les documents"}).click();await page.getByText("Synthetic fixture terms").waitFor();assert.equal(await page.getByRole("checkbox").count(),1);await page.getByRole("checkbox",{name:"Conditions générales d\u0027utilisation et Politique de confidentialité"}).check();await page.getByRole("heading",{name:"Découvrir LOYABLE"}).waitFor();await page.getByRole("heading",{name:"Prise en main"}).waitFor();await page.getByRole("button",{name:"Continuer",exact:true}).click();await page.getByRole("heading",{name:"Espace bailleur"}).waitFor();assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+ await page.locator(".owner-rent-copy strong").getByText(/0\s*FCFA/).waitFor();
+ await page.getByRole("region",{name:"Architecture du patrimoine"}).getByText("Droit Premium : Non activé",{exact:true}).waitFor();
+ const arc=page.getByRole("region",{name:"Architecture du patrimoine"});assert.ok(await arc.getByRole("checkbox",{name:"Multi-associés"}).isDisabled());await arc.getByRole("region",{name:"Tâches des concierges"}).waitFor();
+ await page.getByRole("button",{name:"Se déconnecter"}).click();
+ await page.getByRole("button",{name:"Se connecter",exact:true}).waitFor();
+ assert.ok(await page.evaluate(()=>!Object.keys(localStorage).some(k=>/token|password|refresh/i.test(k))));
+ await page.setViewportSize({width:1280,height:800});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+ assert.deepEqual(observed.filter(x=>x!=="property_workspace"),["refresh","request_recovery","login","login","change_password","get_legal_documents","accept_legal_document","accept_legal_document","complete_onboarding_step","complete_onboarding_step","landlord_qr_status","logout"]);assert.equal(observed.filter(x=>x==="property_workspace").length,4);assert.deepEqual(propertyOperations.sort(),["architecture_members","architecture_status","list","supervision_tasks"]);
+ console.log("LOYABLE_CHROMIUM_AUTH_UI_PASS: responsive FR EN FF, recovery, failed login, password visibility, forced password change, legal gate, logout; mocked gateway only");
+
+ // Separate context: real service worker, no identity or mocked session.
+ const pwa=await browser.newContext({serviceWorkers:"allow"});
+ const offline=await pwa.newPage();
+ await offline.goto("http://127.0.0.1:4173/");
+ await offline.evaluate(async()=>{await navigator.serviceWorker.ready});
+ await offline.waitForFunction(()=>Boolean(navigator.serviceWorker.controller));
+ const manifest=await (await pwa.request.get("http://127.0.0.1:4173/manifest.webmanifest")).json();
+ assert.equal(manifest.display,"standalone");assert.equal(manifest.scope,"/");
+ for(const size of [192,512]){const icon=manifest.icons.find(i=>i.sizes===size+"x"+size);assert.ok(icon);const r=await pwa.request.get("http://127.0.0.1:4173"+icon.src);assert.equal(r.status(),200);assert.match(await r.text(),new RegExp('width="'+size+'"'))}
+ const cached=await offline.evaluate(async()=>{const names=(await caches.keys()).filter(k=>k.startsWith("loyable-shell-"));return (await Promise.all(names.map(async n=>(await (await caches.open(n)).keys()).map(r=>new URL(r.url).pathname)))).flat()});
+ assert.ok(cached.includes("/")&&cached.includes("/manifest.webmanifest")&&cached.some(p=>p.startsWith("/assets/")&&p.endsWith(".js")));assert.ok(!cached.some(p=>p.startsWith("/session/")||p.startsWith("/api/")));
+ await pwa.setOffline(true);await offline.reload();await offline.getByRole("button",{name:"Se connecter",exact:true}).waitFor();await offline.getByLabel("Identifiant LOYABLE").waitFor();
+ await pwa.close();
+ console.log("LOYABLE_PWA_SHELL_PASS: manifest, branded icons, actual service worker, offline shell and no session cache");
+}finally{await browser.close()}
