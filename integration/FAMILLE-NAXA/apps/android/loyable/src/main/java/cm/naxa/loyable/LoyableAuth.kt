@@ -85,23 +85,23 @@ internal class LoyableAuth(private val context:Context,private val endpoint:Stri
   return r
  }
  fun receiptHistory(s:NativeSession,offset:Int):org.json.JSONArray{
-  require(s.role in setOf("owner","tenant","manager")&&!s.mustChange&&(s.role=="owner"||s.discoveryCompleted&&s.tourCompleted)&&s.expiresAt>System.currentTimeMillis()&&offset in 0..1000000)
+  require(s.role in setOf("owner","tenant","manager")&&nativeBusinessSessionValid(s)&&offset in 0..1000000)
   val a=request("property_receipt_list",JSONObject().put("offset",offset),s.access).getJSONArray("documents");require(a.length()<=50);return a
  }
  fun receipt(s:NativeSession,lookup:String):JSONObject{
-  require(s.role in setOf("owner","tenant","manager")&&!s.mustChange&&(s.role=="owner"||s.discoveryCompleted&&s.tourCompleted)&&s.expiresAt>System.currentTimeMillis())
+  require(s.role in setOf("owner","tenant","manager")&&nativeBusinessSessionValid(s))
   UUID.fromString(lookup)
   val r=request("property_receipt",JSONObject().put("lookup_id",lookup),s.access).getJSONObject("receipt")
   require(r.getString("lookup_id")==lookup&&r.getInt("template_version")==1);return r
  }
  fun property(s:NativeSession,operation:String,input:JSONObject=JSONObject()):JSONObject{
-  require((s.role=="owner"||s.role=="manager"||(s.role=="concierge"&&operation in setOf("supervision_tasks","supervision_task_state"))||(s.role=="support"&&operation=="architecture_entitlement_set")||(s.role=="associate"&&operation in setOf("associate_view","associate_proof_get","associate_notification_read"))||(s.role=="tenant"&&operation in setOf("bulk_list","declare_rent","contract_get","read_rent_reminder","proof_put","proof_get","submit_lease_request","n5_dossiers","n5_maintenance_list","n5_maintenance_create","n5_maintenance_similar")))&&!s.mustChange&&(s.role=="owner"||s.discoveryCompleted&&s.tourCompleted)&&s.expiresAt>System.currentTimeMillis())
+  require((s.role=="owner"||s.role=="manager"||(s.role=="concierge"&&operation in setOf("supervision_tasks","supervision_task_state"))||(s.role=="support"&&operation=="architecture_entitlement_set")||(s.role=="associate"&&operation in setOf("associate_view","associate_proof_get","associate_notification_read"))||(s.role=="tenant"&&operation in setOf("bulk_list","declare_rent","contract_get","read_rent_reminder","proof_put","proof_get","submit_lease_request","n5_dossiers","n5_maintenance_list","n5_maintenance_create","n5_maintenance_similar")))&&nativeBusinessSessionValid(s))
   val r=request("property_workspace",JSONObject().put("operation",operation).put("input",input),s.access)
   require(r.optBoolean("ok"));return r.getJSONObject("data")
  }
  /** Own profile only: operation and identity are derived from the authenticated role, never user input. */
  fun ownProfile(s:NativeSession,action:String,content:String?=null):JSONObject{
-  require(s.role in setOf("owner","tenant")&&!s.mustChange&&(s.role=="owner"||s.discoveryCompleted&&s.tourCompleted)&&s.expiresAt>System.currentTimeMillis())
+  require(s.role in setOf("owner","tenant")&&nativeBusinessSessionValid(s))
   require(action in setOf("get","put","delete"))
   require(if(action=="put")content!=null&&content.length in 4..349528&&content.matches(Regex("[A-Za-z0-9+/]+={0,2}")) else content==null)
   val input=JSONObject();if(content!=null)input.put("content",content)
@@ -109,7 +109,7 @@ internal class LoyableAuth(private val context:Context,private val endpoint:Stri
   require(r.optBoolean("ok"));return r.getJSONObject("data")
  }
  fun transverse(s:NativeSession,operation:String,input:JSONObject=JSONObject()):JSONObject{
-  require(operation.startsWith("n6_")&&!s.mustChange&&(s.role=="owner"||s.discoveryCompleted&&s.tourCompleted)&&s.expiresAt>System.currentTimeMillis())
+  require(operation.startsWith("n6_")&&nativeBusinessSessionValid(s))
   val r=request("property_workspace",JSONObject().put("operation",operation).put("input",input),s.access)
   require(r.optBoolean("ok"));return r.getJSONObject("data")
  }
@@ -120,15 +120,15 @@ internal class LoyableAuth(private val context:Context,private val endpoint:Stri
  fun marketPublicPhoto(id:String,photo:String?=null):JSONObject{UUID.fromString(id);val input=JSONObject().put("listing_id",id);if(photo!=null){UUID.fromString(photo);input.put("photo_id",photo)};val r=request("n6_public_photo",JSONObject().put("input",input));require(r.optBoolean("ok"));return r.getJSONObject("data")}
  fun marketPublicProposal(input:JSONObject):JSONObject{val r=request("n6_market_proposal",JSONObject().put("input",input));require(r.optBoolean("ok"));return r.getJSONObject("data")}
  fun marketOwner(s:NativeSession,operation:String,input:JSONObject=JSONObject()):JSONObject{
- require(s.role=="owner"&&operation in setOf("n5_listing_list","n5_listing_configure","n5_listing_edit","n5_listing_stats","n6_market_proposals","n6_market_decide")&&!s.mustChange&&(s.role=="owner"||s.discoveryCompleted&&s.tourCompleted)&&s.expiresAt>System.currentTimeMillis());val r=request("property_workspace",JSONObject().put("operation",operation).put("input",input),s.access);require(r.optBoolean("ok"));return r.getJSONObject("data")
+ require(s.role=="owner"&&operation in setOf("n5_listing_list","n5_listing_configure","n5_listing_edit","n5_listing_stats","n6_market_proposals","n6_market_decide")&&nativeBusinessSessionValid(s));val r=request("property_workspace",JSONObject().put("operation",operation).put("input",input),s.access);require(r.optBoolean("ok"));return r.getJSONObject("data")
  }
  fun b5Page(s:NativeSession,operation:String,input:JSONObject):JSONObject{
-  require(b5PageAllowed(s.role,operation)&&!s.mustChange&&(s.role=="owner"||s.discoveryCompleted&&s.tourCompleted)&&s.expiresAt>System.currentTimeMillis())
+  require(b5PageAllowed(s.role,operation)&&nativeBusinessSessionValid(s))
   val r=request("property_workspace",JSONObject().put("operation",operation).put("input",input),s.access)
   require(r.optBoolean("ok"));return r.getJSONObject("data")
  }
  fun syncReminderRead(s:NativeSession,event:ReminderReadEvent):JSONObject{
-  require(s.role=="owner"&&!s.mustChange&&(s.role=="owner"||s.discoveryCompleted&&s.tourCompleted)&&s.expiresAt>System.currentTimeMillis()&&event.org==s.org&&event.member==s.member&&event.device==s.device)
+  require(s.role=="owner"&&nativeBusinessSessionValid(s)&&event.org==s.org&&event.member==s.member&&event.device==s.device)
   return request("sync_reminder_read",JSONObject().put("event_id",event.eventId).put("deadline",event.deadline),s.access)
  }
  fun operatorSetup(s:NativeSession):JSONObject{
@@ -160,7 +160,7 @@ internal class LoyableAuth(private val context:Context,private val endpoint:Stri
   requireOperator(s);require(identifier.matches(Regex("LY-[A-Z0-9]{4,12}"))&&mode in setOf("owner","naxa")&&note.trim().length in 10..500)
   check(request("sticker_funding_set",JSONObject().put("identifier",identifier).put("funding_mode",mode).put("verification_note",note),s.access).getBoolean("saved"))
  }
- private fun requireOperator(s:NativeSession){require(s.role=="support"&&!s.mustChange&&(s.role=="owner"||s.discoveryCompleted&&s.tourCompleted)&&s.expiresAt>System.currentTimeMillis())}
+ private fun requireOperator(s:NativeSession){require(s.role=="support"&&nativeBusinessSessionValid(s))}
  fun tenantAction(s:NativeSession,action:String,body:JSONObject=JSONObject()):JSONObject{
   val allowed=if(s.role=="owner")setOf("tenant_create","tenant_invite","tenant_list","tenant_membership_end","landlord_qr_status","landlord_qr_generate","landlord_qr_rotate","landlord_qr_revoke")else if(s.role=="tenant")setOf("tenant_memberships","tenant_membership_accept","tenant_membership_decline","tenant_membership_end")else emptySet()
   require(!s.mustChange&&(s.role=="owner"||s.discoveryCompleted&&s.tourCompleted)&&action in allowed)
@@ -201,3 +201,6 @@ internal class LoyableAuth(private val context:Context,private val endpoint:Stri
   }finally{c.disconnect()}
  }
 }
+
+internal fun nativeBusinessSessionValid(s:NativeSession,now:Long=System.currentTimeMillis()):Boolean =
+ !s.mustChange&&s.expiresAt>now&&(s.role=="owner"||s.discoveryCompleted&&s.tourCompleted)
