@@ -10,7 +10,7 @@ import kotlinx.coroutines.delay
 import kotlin.random.Random
 
 typealias TranslateTV=(String,String,String)->String
-fun gameLabels(t:TranslateTV)=listOf(t("Awalé","Oware","أوالي"),t("Bataille navale","Fleet duel","المعركة البحرية"),t("8 américain","Crazy Eights","ثمانيات"))
+fun gameLabels(t:TranslateTV)=listOf(t("Awalé","Oware","أوالي"),t("Bataille navale","Fleet duel","المعركة البحرية"),t("8 américain","Crazy Eights","ثمانيات"),"Ludo","Solitaire")
 @Composable fun MatchScreen(game:Int,t:TranslateTV,leave:()->Unit){
  var edition by remember{mutableIntStateOf(0)}
  Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
@@ -20,7 +20,9 @@ fun gameLabels(t:TranslateTV)=listOf(t("Awalé","Oware","أوالي"),t("Bataill
    when(game){
     0->SeedGame(t)
     1->FleetGame(t)
-    else->CardGame(t)
+    2->CardGame(t)
+    3->RacePanel(t)
+    else->PatiencePanel(t)
    }
   }
   TextButton(onClick={edition++}){Text(t("Nouvelle manche","New round","جولة جديدة"))}

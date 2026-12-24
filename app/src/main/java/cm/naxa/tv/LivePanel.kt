@@ -19,7 +19,7 @@ fun chatRequest(token:String,room:String,command:String,message:String?=null,bod
  val entries=JSONArray(response)
  return List(entries.length()){with(entries.getJSONObject(it)){LiveLine(getString("id"),getString("body"),getBoolean("mine"),getString("state")=="pending")}}
 }
-@Composable fun LivePanel(token:String,room:String,t:TranslateTV){
+@Composable fun LivePanel(token:String,room:String,t:TranslateTV,request:(String,String,String,String?,String?)->List<LiveLine> = ::chatRequest){
  var draft by remember{mutableStateOf("")}
  var lines by remember{mutableStateOf(emptyList<LiveLine>())}
  var error by remember{mutableStateOf(false)}
@@ -29,7 +29,7 @@ fun chatRequest(token:String,room:String,command:String,message:String?=null,bod
  val listState=rememberLazyListState()
  LaunchedEffect(room,revision){
   while(true){
-   val result=withContext(Dispatchers.IO){runCatching{chatRequest(token,room,"list")}}
+   val result=withContext(Dispatchers.IO){runCatching{request(token,room,"list",null,null)}}
    result.onSuccess{fresh->
     val follow=lines.isEmpty() || (listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1)==lines.lastIndex
     val changed=lines.lastOrNull()?.id!=fresh.lastOrNull()?.id
@@ -43,7 +43,7 @@ fun chatRequest(token:String,room:String,command:String,message:String?=null,bod
   if(busy)return
   busy=true
   scope.launch{
-   val result=withContext(Dispatchers.IO){runCatching{chatRequest(token,room,command,id,text)}}
+   val result=withContext(Dispatchers.IO){runCatching{request(token,room,command,id,text)}}
    error=result.isFailure
    if(!error&&text==draft)draft=""
    busy=false;revision++
