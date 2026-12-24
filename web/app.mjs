@@ -1,3 +1,9 @@
+import {mountCup} from './cup.mjs'
+let closeCup
+function drawCup(){
+ closeCup?.()
+ if(session&&!$('#cup').hidden)closeCup=mountCup($('#cup'),session,$('select').selectedIndex)
+}
 import {chat} from './chat.mjs'
 let leaveChat
 import {planner} from './planner.mjs'
@@ -41,7 +47,7 @@ function draw(){
  const b=document.createElement('button');b.textContent=name
  b.ariaPressed=String(['','replay','tv','radio'][n]===kind)
  b.onclick=()=>{stop();kind=['','replay','tv','radio',''][n];search.value=''
- if(n===4){disposePlanner?.();$('#planning').hidden=true;fetch(endpoint+'/auth/v1/logout?scope=local',{method:'POST',headers:{apikey:key,Authorization:'Bearer '+session.access_token}}).catch(()=>{});session=null;showNotice();rows=[];form.hidden=false;$('main').hidden=true}draw()};return b}))
+ if(n===4){closeCup?.();$("#cup").hidden=true;disposePlanner?.();$('#planning').hidden=true;fetch(endpoint+'/auth/v1/logout?scope=local',{method:'POST',headers:{apikey:key,Authorization:'Bearer '+session.access_token}}).catch(()=>{});session=null;showNotice();rows=[];form.hidden=false;$('main').hidden=true}draw()};return b}))
  const items=select(rows,kind,search.value,Date.now())
  $('section').replaceChildren(...items.map(p=>{
  const b=document.createElement('button');b.textContent=p.name
@@ -68,6 +74,7 @@ function showGuide(){
  disposePlanner?.()
  if(session&&!$('#planning').hidden)disposePlanner=planner($('#planning'),session,$('select').selectedIndex,rows)
 }
+$('#play').onclick=()=>{$('#cup').hidden=!$('#cup').hidden;drawCup()}
 $('#guide').onclick=()=>{$('#planning').hidden=!$('#planning').hidden;showGuide()}
 form.onsubmit=async e=>{
  e.preventDefault()
@@ -101,7 +108,7 @@ form.onsubmit=async e=>{
  }catch{$('p').textContent=['Connexion impossible','Connection failed','تعذر الاتصال'][i]}
  finally{submitting=false;form.querySelector('button').disabled=false}
 }
-$('select').onchange=()=>{draw();showNotice();showGuide()};search.oninput=draw
+$('select').onchange=()=>{draw();showNotice();showGuide();drawCup()};search.oninput=draw
 setInterval(()=>{if(playing&&Date.parse(playing.valid_until)<=Date.now()){stop();draw()}},500)
 draw()
 if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js')
