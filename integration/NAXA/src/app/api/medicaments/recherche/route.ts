@@ -1,0 +1,674 @@
+import { NextRequest, NextResponse } from "next/server";
+import { normaliserTerme, termesRecherche, trouverMedicamentPilote } from "@/lib/medicaments/catalogue-pilote";
+import { supabaseAdmin, supabaseServer, supabasePublic } from "@/lib/supabase/server";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+type AnyRecord = Record<string, unknown>;
+type Candidate = { product?:LocalProduct; rawName: string; rxcui?: string; tty?: string };
+
+function strings(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  if (Array.isArray(value)) return value.filter((item): item is string => typeof item === "string");
+  return [];
+}
+
+function cleanName(value: unknown): string {
+  if (typeof value !== "string") return "";
+  return value
+    .replace(/\b\d+(?:[.,]\d+)?\s*(?:mg|mcg|µg|g|kg|ml|mL|l|iu|ui|meq|mmol)(?:\s*\/\s*\d+(?:[.,]\d+)?\s*(?:mg|mcg|µg|g|kg|ml|mL|l))?\b/gi, " ")
+    .replace(/\b\d+(?:[.,]\d+)?\s*%/g, " ")
+    .replace(/\s*\/\s*/g, " + ")
+    .replace(/\s+/g, " ")
+    .replace(/^[\s,+-]+|[\s,+-]+$/g, "")
+    .trim();
+}
+
+function cleanPublicText(value: unknown, max = 520): string | null {
+  const raw = strings(value)[0];
+  if (!raw) return null;
+  const withoutMarkup = raw.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+  // Une URL malformée rend toute la description peu fiable : masquer la description entière.
+  if (/https?:\s*(?:\+\s*)+/i.test(withoutMarkup)) return null;
+  const safeSentences = withoutMarkup
+    .split(/(?<=[.!?])\s+/)
+    // Masquer les URL malformées issues d'anciennes données importées.
+    .filter((sentence) => !/https?:\s*(?:\+\s*)+/i.test(sentence))
+    .filter((sentence) => !/\b(dosage|dose|mg|mcg|µg|milligram|milliliter|take\b|administer|daily|every\b|once\b|twice\b|posologie)\b/i.test(sentence))
+    .map((sentence) => cleanName(sentence))
+    .filter(Boolean);
+  const result = safeSentences.join(" ").slice(0, max).trim();
+  return result || null;
+}
+
+function formFromText(value: string): string | null {
+  const forms: Array<[RegExp, string]> = [
+    [/\b(tablet|tablets|comprim[eé]s?)\b/i, "Comprimé"],
+    [/\b(capsule|capsules|g[eé]lule)s?\b/i, "Gélule"],
+    [/\b(oral suspension|suspension buvable)\b/i, "Suspension buvable"],
+    [/\b(syrup|sirop)\b/i, "Sirop"],
+    [/\b(oral solution|solution buvable)\b/i, "Solution buvable"],
+    [/\b(cream|cr[eè]me)\b/i, "Crème"],
+    [/\b(ointment|pommade)\b/i, "Pommade"],
+    [/\b(eye drops|collyre)\b/i, "Collyre"],
+    [/\b(injection|injectable)\b/i, "Injectable"],
+    [/\b(oral powder|powder)\b/i, "Poudre orale"]
+  ];
+  return forms.find(([pattern]) => pattern.test(value))?.[1] ?? null;
+}
+
+
+type LocalProduct = {
+  dosage:string|null;
+  photo_path:string|null;
+  photo_source_url:string|null;
+  photo_licence:string|null;
+  photo_verifiee_le:string|null;
+  id: string;
+  nom: string;
+  dci: string | null;
+  code_barre: string | null;
+  forme: string | null;
+  synonymes: string[] | null;
+  photo_url: string | null;
+  description: string | null;
+  indications: string | null;
+  precautions: string | null;
+  source_fiche: string | null;
+};
+
+type StockPair = { produit_id: string; pharmacie_id: string; pharmacie_nom?: string };
+type PartnerOffer = { pharmacyId: string; pharmacyName: string; maxQuantity: number; unitPrice: number | null };
+type PartnerAvailability = {
+  pharmacies: number;
+  quantity: number;
+  lowestPrice: number | null;
+  offers: PartnerOffer[];
+};
+type BdpmProduct = {
+  cis: string; nom: string; forme: string | null; voies_administration: string | null;
+  statut_amm: string | null; etat_commercialisation: string | null; date_amm: string | null;
+  titulaires: string | null; substances_actives: string | null; source_nom: string;
+  source_url: string; source_dataset_updated_at: string | null;
+};
+
+
+async function localProductsFor(term: string): Promise<LocalProduct[]> {
+  const sb = supabaseServer();
+  const needle = term.trim().slice(0, 80);
+  if (needle.length < 2) return [];
+  try {
+    const fields = "id,nom,dosage,dci,code_barre,forme,synonymes,photo_url,photo_path,photo_source_url,photo_licence,photo_verifiee_le,description,indications,precautions,source_fiche";
+    const [byName, byDci, bySynonym] = await Promise.all([
+      sb.from("produits").select(fields).ilike("nom", "%" + needle + "%").limit(12),
+      sb.from("produits").select(fields).ilike("dci", "%" + needle + "%").limit(12),
+      sb.from("produits").select(fields).contains("synonymes", [needle]).limit(12)
+    ]);
+    if (byName.error && byDci.error && bySynonym.error) return [];
+    const unique = new Map<string, LocalProduct>();
+    for (const product of [...(byName.data ?? []), ...(byDci.data ?? []), ...(bySynonym.data ?? [])] as LocalProduct[]) {
+      unique.set(product.id, product);
+    }
+    return [...unique.values()].slice(0, 20);
+  } catch {
+    return [];
+  }
+}
+
+
+async function bdpmProductsFor(term: string): Promise<BdpmProduct[]> {
+  const needle = term.trim().replace(/[%,_()]/g, " ").replace(/\s+/g, " ").slice(0, 80);
+  if (needle.length < 2) return [];
+  try {
+    const sb = supabaseServer();
+    const fields = "cis,nom,forme,voies_administration,statut_amm,etat_commercialisation,date_amm,titulaires,substances_actives,source_nom,source_url,source_dataset_updated_at";
+    const [byName, bySubstance] = await Promise.all([
+      sb.from("medicaments_referentiel_sources").select(fields).ilike("nom", "%" + needle + "%").limit(8),
+      sb.from("medicaments_referentiel_sources").select(fields).ilike("substances_actives", "%" + needle + "%").limit(8)
+    ]);
+    const unique = new Map<string, BdpmProduct>();
+    for (const item of [...(byName.data ?? []), ...(bySubstance.data ?? [])] as BdpmProduct[]) unique.set(item.cis, item);
+    const products = [...unique.values()].slice(0, 10);
+    if (!products.length) return [];
+
+    // Le référentiel BDPM fournit uniquement les métadonnées; aucune photo CIMA n'est chargée.
+    return products;
+  } catch {
+    return [];
+  }
+}
+
+function publicPharmacyName(value: unknown): string | undefined {
+  if (!value || typeof value !== "object" || !("pharmacies" in value)) return undefined;
+  const joined = Array.isArray(value.pharmacies) ? value.pharmacies[0] : value.pharmacies;
+  if (!joined || typeof joined !== "object" || !("nom" in joined)) return undefined;
+  return typeof joined.nom === "string" ? joined.nom.trim().slice(0, 160) || undefined : undefined;
+}
+
+async function realPartnerAvailability(productIds: string[], includeOffers: boolean): Promise<{ verified: boolean; byProduct: Map<string, PartnerAvailability> }> {
+  const result = new Map<string, PartnerAvailability>();
+  if (!productIds.length) return { verified: false, byProduct: result };
+
+  try {
+    // Les visiteurs publics ne disposent volontairement pas de SELECT sur stocks.
+    // Le serveur identifie les couples produit/pharmacie avec la clé privilégiée,
+    // puis ne lit que l'offre calculée par la RPC publique existante.
+    const db = supabaseAdmin();
+    const pairs = new Map<string, StockPair>();
+    const pageSize = 1000;
+    const maxPairs = 5000;
+
+    for (let from = 0; ; from += pageSize) {
+      const { data, error } = await db.from("stocks")
+        .select("produit_id,pharmacie_id,pharmacies!inner(nom,est_demo)")
+        .in("produit_id", productIds)
+        .eq("pharmacies.actif", true)
+        .eq("pharmacies.visible_recherche", true)
+        .is("pharmacies.archivee_le", null)
+        .eq("pharmacies.est_demo", false)
+        .not("pharmacies.nom", "ilike", "%test%")
+        .not("pharmacies.nom", "ilike", "%demo%")
+        .not("pharmacies.nom", "ilike", "%démo%")
+        .range(from, from + pageSize - 1);
+
+      if (error || !data) {
+        console.error("NAXA_MARKETPLACE_STOCK_PAIR_LOOKUP_FAILED", error?.message ?? "empty response");
+        return { verified: false, byProduct: new Map() };
+      }
+
+      for (const row of data as unknown as StockPair[]) {
+        if (!row.produit_id || !row.pharmacie_id) continue;
+        pairs.set(row.produit_id + ":" + row.pharmacie_id, {
+          produit_id: row.produit_id,
+          pharmacie_id: row.pharmacie_id,
+          pharmacie_nom: publicPharmacyName(row),
+        });
+      }
+
+      if (pairs.size > maxPairs) {
+        console.error("NAXA_MARKETPLACE_STOCK_PAIR_LIMIT_EXCEEDED", { limit: maxPairs });
+        return { verified: false, byProduct: new Map() };
+      }
+      if (data.length < pageSize) break;
+    }
+
+    const grouped = new Map<string, Omit<PartnerAvailability, "pharmacies"> & { pharmacies: Set<string> }>();
+    const work = [...pairs.values()];
+    let cursor = 0;
+    let lookupFailed = false;
+
+    const worker = async () => {
+      while (true) {
+        const index = cursor++;
+        if (index >= work.length) return;
+        const pair = work[index];
+        const { data, error } = await db.rpc("marketplace_offre_stock_disponible", {
+          p_pharmacie: pair.pharmacie_id,
+          p_produit: pair.produit_id,
+        });
+
+        if (error) {
+          lookupFailed = true;
+          console.error("NAXA_MARKETPLACE_STOCK_OFFER_FAILED", {
+            productId: pair.produit_id,
+            message: error.message,
+          });
+          continue;
+        }
+
+        const row = Array.isArray(data) ? data[0] : data;
+        if (!row || typeof row !== "object") continue;
+        const offer = row as { prix?: unknown; quantite?: unknown };
+        const quantity = Number(offer.quantite);
+        if (!Number.isFinite(quantity) || quantity <= 0) continue;
+
+        const current = grouped.get(pair.produit_id) ?? {
+          pharmacies: new Set<string>(),
+          quantity: 0,
+          lowestPrice: null,
+          offers: [],
+        };
+        current.pharmacies.add(pair.pharmacie_id);
+        current.quantity += Math.max(0, Math.floor(quantity));
+
+        const price = offer.prix === null || offer.prix === undefined
+          ? Number.NaN
+          : Number(offer.prix);
+        if (Number.isFinite(price) && price >= 0
+          && (current.lowestPrice === null || price < current.lowestPrice)) {
+          current.lowestPrice = price;
+        }
+        if (includeOffers && pair.pharmacie_nom && quantity >= 1) {
+          current.offers.push({
+            pharmacyId: pair.pharmacie_id,
+            pharmacyName: pair.pharmacie_nom,
+            maxQuantity: Math.min(10, Math.floor(quantity)),
+            unitPrice: Number.isSafeInteger(price) && price >= 0 ? price : null,
+          });
+        }
+        grouped.set(pair.produit_id, current);
+      }
+    };
+
+    await Promise.all(
+      Array.from({ length: Math.min(8, work.length) }, () => worker())
+    );
+
+    if (lookupFailed) return { verified: false, byProduct: new Map() };
+
+    for (const [id, stock] of grouped) {
+      result.set(id, {
+        pharmacies: stock.pharmacies.size,
+        quantity: stock.quantity,
+        lowestPrice: stock.lowestPrice,
+        offers: stock.offers.sort((a, b) =>
+          a.pharmacyName.localeCompare(b.pharmacyName, "fr") || a.pharmacyId.localeCompare(b.pharmacyId)
+        ),
+      });
+    }
+    return { verified: true, byProduct: result };
+  } catch (error) {
+    console.error("NAXA_MARKETPLACE_STOCK_LOOKUP_FAILED", error instanceof Error ? error.message : "unknown error");
+    return { verified: false, byProduct: new Map() };
+  }
+}
+
+async function jsonFetch(url: string): Promise<AnyRecord | null> {
+  try {
+    const response = await fetch(url, {
+      headers: { Accept: "application/json" },
+      signal: AbortSignal.timeout(4500),
+      next: { revalidate: 3600 }
+    });
+    if (!response.ok) return null;
+    const data: unknown = await response.json();
+    return data && typeof data === "object" ? data as AnyRecord : null;
+  } catch {
+    return null;
+  }
+}
+
+async function rxNormSearch(term: string): Promise<Candidate[]> {
+  const json = await jsonFetch("https://rxnav.nlm.nih.gov/REST/drugs.json?name=" + encodeURIComponent(term));
+  const group = json?.drugGroup as AnyRecord | undefined;
+  const groups = Array.isArray(group?.conceptGroup) ? group.conceptGroup as AnyRecord[] : [];
+  const candidates: Candidate[] = [];
+  for (const item of groups) {
+    const concepts = Array.isArray(item.conceptProperties) ? item.conceptProperties as AnyRecord[] : [];
+    for (const concept of concepts) {
+      if (typeof concept.name !== "string") continue;
+      candidates.push({
+        rawName: concept.name,
+        rxcui: typeof concept.rxcui === "string" ? concept.rxcui : undefined,
+        tty: typeof concept.tty === "string" ? concept.tty : undefined
+      });
+    }
+  }
+  const rank = (tty?: string) => tty === "IN" || tty === "PIN" || tty === "MIN" ? 0 : tty === "BN" ? 1 : 2;
+  return candidates.sort((a, b) => rank(a.tty) - rank(b.tty)).slice(0, 20);
+}
+
+async function openFdaSearch(term: string): Promise<AnyRecord[]> {
+  const safe = term.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  const search = 'openfda.generic_name:"' + safe + '" OR openfda.brand_name:"' + safe + '"';
+  const apiKey = process.env.OPENFDA_API_KEY;
+  const url = "https://api.fda.gov/drug/label.json?limit=10" +
+    (apiKey ? "&api_key=" + encodeURIComponent(apiKey) : "") +
+    "&search=" + encodeURIComponent(search);
+  const json = await jsonFetch(url);
+  return Array.isArray(json?.results) ? json.results as AnyRecord[] : [];
+}
+
+function cleanLabelSection(value: unknown, max = 420): string | null {
+  const raw = strings(value)[0];
+  if (!raw) return null;
+  const cleaned = raw
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<[^>]*>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&quot;/gi, '"')
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned ? cleaned.slice(0, max).trim() : null;
+}
+
+async function dailyMedSearch(term: string): Promise<AnyRecord[]> {
+  const json = await jsonFetch("https://dailymed.nlm.nih.gov/dailymed/services/v2/spls.json?pagesize=10&page=1&drug_name=" + encodeURIComponent(term));
+  return Array.isArray(json?.data) ? json.data as AnyRecord[] : [];
+}
+
+function fdaField(record: AnyRecord | undefined, field: string): string[] {
+  if (!record) return [];
+  const openfda = record.openfda as AnyRecord | undefined;
+  return strings(openfda?.[field]);
+}
+
+const catalogueFields = "id,nom,dosage,dci,forme,photo_path,photo_source_url,photo_licence,photo_verifiee_le,description,indications,source_fiche";
+type CatalogueRow = Pick<LocalProduct,"id"|"nom"|"forme"|"dci"|"description"|"indications"|"source_fiche"> & {
+  dosage:string|null; photo_path:string|null; photo_source_url:string|null; photo_licence:string|null; photo_verifiee_le:string|null;
+};
+
+function verifiedImage(p:Pick<CatalogueRow,"photo_path"|"photo_source_url"|"photo_licence"|"photo_verifiee_le">) {
+  if(!p.photo_path || p.photo_path.includes("..") || !p.photo_licence?.trim() || !p.photo_verifiee_le ||
+    !p.photo_source_url?.startsWith("https://") ||
+    /cima\.aemps\.es|commons\.wikimedia\.org|openproductsfacts\.org|openfoodfacts\.org|dailymed\.nlm\.nih\.gov/i.test(p.photo_source_url)) return null;
+  return supabasePublic().storage.from("medicaments").getPublicUrl(p.photo_path).data.publicUrl;
+}
+
+async function catalogue(query:string, top:boolean, includeOffers:boolean) {
+  const db = supabaseServer();
+  const needle = query.replace(/[%_*(),\\]/g," ").trim();
+  if (!top && needle.length < 2) return NextResponse.json({ results: [] });
+  const ids:string[] = [];
+  if (top) {
+    try {
+      const ranking = await supabaseAdmin().rpc("naxa_top_medicaments");
+      if (!ranking.error) for (const row of ranking.data ?? []) ids.push(row.produit_id);
+    } catch { /* Le catalogue public reste accessible sans classement. */ }
+  }
+  const products = () => db.from("produits").select(catalogueFields);
+  const refs = () => db.from("medicaments_referentiel_sources").select("cis,nom,forme,substances_actives");
+  const [primary, secondary, reference, substances] = await Promise.all([
+    top ? (ids.length ? products().in("id",ids) : products().order("nom").limit(10))
+      : products().ilike("nom",needle+"%").order("nom").limit(10),
+    top ? null : products().ilike("dci",needle+"%").order("nom").limit(6),
+    top ? null : refs().ilike("nom",needle+"%").order("nom").limit(8),
+    top ? null : refs().ilike("substances_actives",needle+"%").order("nom").limit(4)
+  ]);
+  if (primary.error && (top || reference?.error)) throw Error("Catalogue indisponible");
+  const local = [...new Map<string,CatalogueRow>([...(primary.data??[]),...(secondary?.data??[])].map(p=>[p.id,p] as const)).values()];
+  if (top) local.sort((a,b)=>ids.indexOf(a.id)-ids.indexOf(b.id));
+  const stocks = await realPartnerAvailability(local.map(p=>p.id),includeOffers);
+  const results = local.map(p=>{
+    const stock=stocks.byProduct.get(p.id);
+    const imageUrl=verifiedImage(p);
+    return {
+      id:p.id,localProductId:p.id,name:p.nom,form:p.forme,dosage:p.dosage,activeIngredient:p.dci,
+      definition:cleanPublicText(p.description,460), indications:cleanPublicText(p.indications,620),
+      imageUrl,source:[p.source_fiche || "Catalogue NAXA+"],
+      availability:!stocks.verified?"non_verifiee":stock?.pharmacies?"disponible":"indisponible",
+      partnerPharmacyCount:stocks.verified ? stock?.pharmacies??0 : null,
+      lowestPartnerPrice:stocks.verified ? stock?.lowestPrice??null : null,
+      partnerOffers:stocks.verified ? stock?.offers??[] : []
+    };
+  });
+  const seen=new Set<string>();
+  const other=[...(reference?.data??[]),...(substances?.data??[])].filter(p=>{
+    if(seen.has(p.cis)) return false;
+    seen.add(p.cis);
+    return true;
+  }).map(p=>({id:"bdpm-"+p.cis,name:p.nom,activeIngredient:p.substances_actives,
+    form:p.forme,source:["BDPM France"],availability:"non_verifiee"}));
+  return NextResponse.json({ranked:ids.length>0,results:[...results,...other].slice(0,12),
+    notice:other.length?"BDPM France · La référence seule ne confirme ni autorisation locale ni stock.":null},
+    {headers:{"Cache-Control":"no-store"}});
+}
+
+export async function POST(request:NextRequest) {
+  if(!request.headers.get("content-type")?.startsWith("application/x-www-form-urlencoded") ||
+    request.headers.get("sec-fetch-site")==="cross-site") return new NextResponse(null,{status:400});
+  const id = (await request.formData()).get("id");
+  if(typeof id!=="string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id))
+    return new NextResponse(null,{status:400});
+  const {error}=await supabaseAdmin().rpc("naxa_selection_medicament",{p_id:id});
+  return new NextResponse(null,{status:error?503:204});
+}
+
+export async function GET(request: NextRequest) {
+  const query = (request.nextUrl.searchParams.get("q") ?? "").trim().slice(0, 100);
+  if (request.nextUrl.searchParams.get("exactGtin") === "1") {
+    // Exact public catalogue lookup only. No medical-search fallback or privileged client.
+    if (!/^(?:\d{8}|\d{12}|\d{13}|\d{14})$/.test(query)) {
+      return NextResponse.json({ status: "unknown" });
+    }
+    try {
+      const { data, error } = await supabasePublic().from("produits")
+        .select("id,nom,code_barre").eq("code_barre",query).limit(2);
+      if (error) return NextResponse.json({ status: "unavailable" }, { status: 503 });
+      if ((data?.length ?? 0) > 1) return NextResponse.json({ status: "ambiguous" });
+      const row = data?.[0];
+      if (!row || row.code_barre !== query || !row.id || !row.nom?.trim()) {
+        return NextResponse.json({ status: "unknown" });
+      }
+      return NextResponse.json({ status: "matched", productId: row.id, name: row.nom, gtin: row.code_barre });
+    } catch {
+      return NextResponse.json({ status: "unavailable" }, { status: 503 });
+    }
+  }
+  const includeOffers = request.nextUrl.searchParams.get("partnerOffers") === "1";
+  const mode = request.nextUrl.searchParams.get("mode");
+  if (mode==="top" || (mode==="catalogue" && !/^\d{8,14}$/.test(query))) {
+    try { return await catalogue(query,mode==="top",includeOffers); }
+    catch { return NextResponse.json({results:[],message:"Catalogue indisponible"},{status:503}); }
+  }
+  if (query.length < 2) {
+    return NextResponse.json({ results: [], message: "Saisissez au moins deux caractères." });
+  }
+  // Un EAN/GTIN ne doit pas partir vers RxNorm, openFDA ou DailyMed comme terme médical.
+  // L'interface le transmet uniquement à l'endpoint photo du catalogue local NAXA.
+  if (/^(?:\d{8}|\d{12}|\d{13}|\d{14})$/.test(query)) {
+    return NextResponse.json({ results: [], barcodeLookup: true });
+  }
+
+  const pilot = trouverMedicamentPilote(query);
+  const terms = termesRecherche(query);
+  const batches = await Promise.all(terms.map(async (term) => {
+    const [rx, fda, daily] = await Promise.all([rxNormSearch(term), openFdaSearch(term), dailyMedSearch(term)]);
+    return { rx, fda, daily };
+  }));
+
+  const rxCandidates = batches.flatMap((batch) => batch.rx);
+  const fdaRecords = batches.flatMap((batch) => batch.fda);
+  const dailyRecords = batches.flatMap((batch) => batch.daily);
+  const matchTerms = [...new Set([query, ...terms].map(normaliserTerme).filter((term) => term.length >= 4))];
+  const preferredFda = fdaRecords.find((record) => {
+    const names = [...fdaField(record, "generic_name"), ...fdaField(record, "brand_name")].map(normaliserTerme);
+    return names.some((name) => matchTerms.some((term) => name === term || name.includes(term)));
+  });
+  const genericName = fdaField(preferredFda, "generic_name")[0] ?? pilot?.substanceFr ?? query;
+  const form = fdaField(preferredFda, "dosage_form")[0] ?? "";
+
+  const uniqueCandidates = new Map<string, Candidate>();
+  for (const candidate of rxCandidates) {
+    const cleaned = cleanName(candidate.rawName);
+    if (!cleaned) continue;
+    if (pilot && pilot.alias[0].trim().split(/\s+/).length === 1 && cleaned.includes(" + ")) continue;
+    const key = normaliserTerme(cleaned);
+    if (!uniqueCandidates.has(key)) uniqueCandidates.set(key, { ...candidate, rawName: cleaned });
+  }
+
+  if (uniqueCandidates.size === 0) {
+    for (const record of fdaRecords) {
+      const brand = fdaField(record, "brand_name")[0];
+      const generic = fdaField(record, "generic_name")[0];
+      const name = cleanName(brand ?? generic ?? "");
+      if (name && !uniqueCandidates.has(normaliserTerme(name))) uniqueCandidates.set(normaliserTerme(name), { rawName: name });
+    }
+  }
+  if (uniqueCandidates.size === 0) {
+    for (const record of dailyRecords) {
+      const title = typeof record.title === "string" ? record.title : "";
+      const name = cleanName(title.split("[")[0].replace(/\([^)]*\)/g, ""));
+      if (name && !uniqueCandidates.has(normaliserTerme(name))) uniqueCandidates.set(normaliserTerme(name), { rawName: name });
+    }
+  }
+
+  const termsFlat = terms.map((term) => normaliserTerme(term).replace(/\s/g, ""));
+  const matchedDaily = dailyRecords.find((record) => {
+    const title = normaliserTerme(typeof record.title === "string" ? record.title : "").replace(/\s/g, "");
+    return termsFlat.some((term) => term.length > 3 && title.includes(term));
+  });
+  // Les images SPL de tiers ne sont pas copiées ni affichées sans licence commerciale vérifiée.
+
+  const [localProducts, bdpmProducts] = await Promise.all([localProductsFor(query), bdpmProductsFor(query)]);
+  const localStocks = await realPartnerAvailability(localProducts.map((product) => product.id), includeOffers);
+  const normalizedQuery = normaliserTerme(query);
+  const candidates: Candidate[] = [];
+  for (const product of localProducts) candidates.push({ rawName: product.nom, product });
+  for (const candidate of uniqueCandidates.values()) {
+    if (!candidates.some((existing) => normaliserTerme(existing.rawName) === normaliserTerme(candidate.rawName))) candidates.push(candidate);
+  }
+  const results = candidates.map((candidate, index) => {
+    const raw = candidate.rawName;
+    const localizedGeneric = Boolean(pilot && pilot.alias.some((alias) => normaliserTerme(raw).includes(normaliserTerme(alias))));
+    const formInName = formFromText(raw);
+    const name = candidate.product?.nom ?? (localizedGeneric ? pilot!.nomFr + (formInName ? " — " + formInName.toLowerCase() : "") : raw);
+    const candidateNorm = normaliserTerme(raw);
+    // Seul le candidat issu de la ligne locale possède son stock et sa photo.
+    const localProduct = candidate.product;
+    const stock = localProduct ? localStocks.byProduct.get(localProduct.id) : undefined;
+    // Une lecture réussie sans ligne de stock signifie zéro pharmacie partenaire pour ce produit.
+    // Une erreur de lecture ne doit jamais être présentée comme une indisponibilité confirmée.
+    const availability = !localProduct || !localStocks.verified
+      ? "non_verifiee"
+      : stock !== undefined && stock.pharmacies > 0
+        ? "disponible"
+        : "indisponible";
+    const brand = fdaField(preferredFda, "brand_name").find((value) => candidateNorm.includes(normaliserTerme(value))) ?? null;
+    const activeIngredient = pilot?.substanceFr ?? cleanName(genericName) ?? null;
+    const formValue = formFromText(form) || formInName || (form ? cleanName(form) : null);
+    const candidateHasIngredient = normaliserTerme(raw).includes(normaliserTerme(genericName)) || Boolean(pilot && pilot.alias.some((alias) => normaliserTerme(raw).includes(normaliserTerme(alias))));
+    const storagePhotoUrl = localProduct ? verifiedImage(localProduct) : null;
+    return {
+      id: localProduct?.id ?? candidate.rxcui ?? normaliserTerme(name).replace(/\s+/g, "-") + "-" + index,
+      name,
+      brand: brand ? cleanName(brand) : null,
+      activeIngredient: localProduct?.dci || activeIngredient || null,
+      dosage: localProduct?.dosage ?? null,
+      barcode: localProduct?.code_barre ?? null,
+      form: localProduct?.forme || (formValue ? cleanName(formValue) : null),
+      definition: cleanPublicText(localProduct?.description, 460) ?? (candidateHasIngredient ? cleanPublicText(preferredFda?.description, 460) : null),
+      indications: cleanPublicText(localProduct?.indications, 620) ?? (candidateHasIngredient ? cleanPublicText(preferredFda?.indications_and_usage, 620) : null),
+      safetyInformation: candidateHasIngredient ? {
+        warnings: cleanLabelSection(preferredFda?.warnings, 560),
+        adverseReactions: cleanLabelSection(preferredFda?.adverse_reactions, 560),
+        contraindications: cleanLabelSection(preferredFda?.contraindications, 560),
+        precautions: cleanLabelSection(preferredFda?.precautions, 560),
+        source: preferredFda ? "openFDA — notice américaine, non spécifique à l’autorisation camerounaise" : null,
+        sourceUrl: "https://open.fda.gov/apis/drug/label/",
+        updatedAt: typeof preferredFda?.effective_time === "string" ? preferredFda.effective_time : null
+      } : null,
+      sourceDetails: [
+        ...(candidate.rxcui ? [{ name: "RxNorm", role: "normalisation du nom", url: "https://rxnav.nlm.nih.gov/REST/rxcui/" + candidate.rxcui + "/allProperties.json" }] : []),
+        ...(preferredFda ? [{ name: "openFDA", role: "notice et rubriques de sécurité", url: "https://open.fda.gov/apis/drug/label/", updatedAt: typeof preferredFda.effective_time === "string" ? preferredFda.effective_time : null }] : []),
+        ...(matchedDaily && typeof matchedDaily.setid === "string" ? [{ name: "DailyMed", role: "notice structurée SPL", url: "https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=" + matchedDaily.setid }] : []),
+        ...(localProduct?.source_fiche ? [{ name: localProduct.source_fiche.toLowerCase().includes("bdpm") ? "BDPM / catalogue local" : "Catalogue local NAXA", role: "informations du catalogue partenaire; NAXA ne certifie ni ne valide cette fiche", url: "https://dpml.cm/repertoireDesAmm/index.php" }] : []),
+        { name: "DPML Cameroun", role: "référence à consulter pour vérifier l’autorisation locale", url: "https://dpml.cm/repertoireDesAmm/index.php" }
+      ],
+      imageUrl: storagePhotoUrl,
+      imageSource: storagePhotoUrl ? "Photo hébergée par NAXA — licence et correspondance vérifiées" : localProduct?.photo_url ? "Photo masquée jusqu’à validation de sa provenance et de ses droits" : null,
+      imageSourceUrl: null,
+      imageLicense: null,
+      imageAttribution: null,
+      imageTitle: null,
+      source: [
+        candidate.rxcui ? "RxNorm" : null,
+        preferredFda ? "OpenFDA" : null,
+        matchedDaily ? "DailyMed" : null
+      ].filter(Boolean),
+      sourceUrl: candidate.rxcui
+        ? "https://rxnav.nlm.nih.gov/REST/rxcui/" + candidate.rxcui + "/allProperties.json"
+        : matchedDaily && typeof matchedDaily.setid === "string"
+          ? "https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=" + matchedDaily.setid
+          : "https://open.fda.gov/apis/drug/label/",
+      availability,
+      partnerPharmacyCount: localProduct && localStocks.verified ? (stock?.pharmacies ?? 0) : null,
+      lowestPartnerPrice: stock?.lowestPrice ?? null,
+      ...(includeOffers ? { partnerOffers: stock?.offers ?? [] } : {}),
+      localProductId: localProduct?.id ?? null,
+      localInformationSource: localProduct?.source_fiche ?? null,
+      cameroonRegulatoryStatus: "a_verifier",
+      cameroonRegulatoryReference: "https://dpml.cm/repertoireDesAmm/index.php"
+    };
+  });
+
+  const mergedResults = results.map((item) => {
+    const exactBdpmMatch = bdpmProducts.find((bdpm) =>
+      normaliserTerme(bdpm.nom) === normaliserTerme(item.name)
+    );
+    const ingredientBdpmMatch = bdpmProducts.find((bdpm) =>
+      bdpm.substances_actives && item.activeIngredient
+      && normaliserTerme(bdpm.substances_actives).includes(normaliserTerme(item.activeIngredient))
+    );
+    const match = exactBdpmMatch ?? ingredientBdpmMatch;
+    if (!match) return item;
+    const bdpmSource = {
+      name: match.source_nom || "BDPM",
+      role: "référentiel français importé dans NAXA; ne confirme pas l’autorisation au Cameroun",
+      url: match.source_url || "https://base-donnees-publique.medicaments.gouv.fr/telechargement",
+      updatedAt: match.source_dataset_updated_at
+    };
+    return {
+      ...item,
+      sourceDetails: [...item.sourceDetails, bdpmSource]
+    };
+  });
+  const existingNames = new Set(mergedResults.map((item) => normaliserTerme(item.name)));
+  const bdpmResults = bdpmProducts
+    .filter((item) => !existingNames.has(normaliserTerme(item.nom)))
+    .slice(0, Math.max(0, 10 - mergedResults.length))
+    .map((item) => ({
+      id: "bdpm-" + item.cis,
+      name: item.nom,
+      brand: null,
+      activeIngredient: item.substances_actives,
+      form: item.forme,
+      definition: null,
+      indications: null,
+      safetyInformation: null,
+      sourceDetails: [
+        { name: item.source_nom || "BDPM", role: "référentiel français importé dans NAXA", url: item.source_url || "https://base-donnees-publique.medicaments.gouv.fr/telechargement", updatedAt: item.source_dataset_updated_at },
+        { name: "DPML Cameroun", role: "à consulter pour vérifier l’autorisation au Cameroun", url: "https://dpml.cm/repertoireDesAmm/index.php" }
+      ],
+      imageUrl: null,
+      imageSource: null,
+      imageSourceUrl: null,
+      imageLicense: null,
+      imageAttribution: null,
+      imageTitle: null,
+      source: [item.source_nom || "BDPM"],
+      sourceUrl: item.source_url || "https://base-donnees-publique.medicaments.gouv.fr/telechargement",
+      availability: "non_verifiee" as const,
+      partnerPharmacyCount: null,
+      lowestPartnerPrice: null,
+      localProductId: null,
+      localInformationSource: item.source_nom,
+      cameroonRegulatoryStatus: "a_verifier" as const,
+      cameroonRegulatoryReference: "https://dpml.cm/repertoireDesAmm/index.php",
+      bdpmCis: item.cis,
+      bdpmCommercialStatus: item.etat_commercialisation,
+      bdpmAmmaStatus: item.statut_amm,
+      bdpmRoutes: item.voies_administration,
+      bdpmHolder: item.titulaires,
+      bdpmSourceDatasetUpdatedAt: item.source_dataset_updated_at
+    }));
+
+  // Les sources externes peuvent décrire plusieurs fois le même médicament et
+  // le rapprochement local peut attribuer un même produit à plusieurs variantes.
+  // Dédupliquer avant la limite et conserver la première fiche, mieux priorisée.
+  const seenIds = new Set<string>();
+  const seenNames = new Set<string>();
+  const combinedResults = [...mergedResults, ...bdpmResults].filter((item) => {
+    const id = typeof item.id === "string" ? item.id.trim() : "";
+    const name = normaliserTerme(typeof item.name === "string" ? item.name : "");
+    if ((id && seenIds.has(id)) || (!item.localProductId && name && seenNames.has(name))) return false;
+    if (id) seenIds.add(id);
+    if (name) seenNames.add(name);
+    return true;
+  }).slice(0, 10);
+
+  return NextResponse.json({
+    query,
+    results: combinedResults,
+    sourcesChecked: ["RxNorm", "openFDA", "DailyMed", ...(bdpmProducts.length || localProducts.some((product) => (product.source_fiche ?? "").toLowerCase().includes("bdpm")) ? ["BDPM (référentiel français importé)"] : [])],
+    prototypeTerms: pilot ? [pilot.nomFr] : [],
+    cameroonRegulatoryReference: "https://dpml.cm/repertoireDesAmm/index.php",
+    notice: "Catalogue informatif. Disponibilité et prix affichés uniquement lorsqu’ils sont issus des stocks réels des pharmacies partenaires NAXA. Si le stock ne peut pas être vérifié, son statut reste non vérifié."
+  }, { headers: { "Cache-Control": "public, s-maxage=3600, stale-while-revalidate=86400" } });
+}

@@ -1,0 +1,70 @@
+package cm.naxa.rh
+
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class HrDirectoryScreenTest {
+    @get:Rule val compose = createComposeRule()
+
+    @Test fun withdrawingAccessImmediatelyRemovesEmployeeRows() {
+        val fixture = "Synthetic QA employee"
+        val shown = mutableStateOf<DirectoryState>(
+            DirectoryState.Ready(listOf(DirectoryEntry("qa-only", fixture)))
+        )
+        compose.setContent {
+            val density = LocalDensity.current.density
+            CompositionLocalProvider(LocalDensity provides Density(density, fontScale = 2f)) {
+                MaterialTheme { HrDirectoryScreen(shown.value) }
+            }
+        }
+        compose.onNodeWithText(fixture).assertIsDisplayed()
+        compose.runOnIdle { shown.value = DirectoryState.Denied }
+        compose.onNodeWithText(fixture).assertDoesNotExist()
+        val expected = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
+            .targetContext.getString(R.string.hr_denied)
+        compose.onNodeWithText(expected).assertIsDisplayed()
+    }
+
+    @Test fun legitimateEmptyAndFailureAreDifferentMessages() {
+        val shown = mutableStateOf<DirectoryState>(DirectoryState.Empty)
+        val ctx = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+        compose.setContent {
+            val density = LocalDensity.current.density
+            CompositionLocalProvider(LocalDensity provides Density(density, fontScale = 2f)) {
+                MaterialTheme { HrDirectoryScreen(shown.value) }
+            }
+        }
+        compose.onNodeWithText(ctx.getString(R.string.hr_empty)).assertIsDisplayed()
+        compose.runOnIdle { shown.value = DirectoryState.Unavailable }
+        compose.onNodeWithText(ctx.getString(R.string.hr_empty)).assertDoesNotExist()
+        compose.onNodeWithText(ctx.getString(R.string.hr_unavailable)).assertIsDisplayed()
+        compose.runOnIdle {
+            val reader = DirectoryReadLifecycle()
+            val oldSite = DirectoryScope("org", "member", "old-site")
+            val newSite = oldSite.copy(site = "new-site")
+            reader.replaceSession(oldSite, directoryGranted = true)
+            val obsolete = requireNotNull(reader.startRead())
+            reader.replaceSession(newSite, directoryGranted = true)
+            val retry = requireNotNull(reader.startRead())
+            reader.acceptResponse(obsolete, DirectoryResponse.Page(DirectoryPage(oldSite,
+                listOf(DirectoryEntry("old", "Stale employee fixture")))))
+            reader.acceptResponse(retry, DirectoryResponse.Page(DirectoryPage(newSite,
+                listOf(DirectoryEntry("new", "Current employee fixture")))))
+            shown.value = reader.state
+        }
+        compose.onNodeWithText("Stale employee fixture").assertDoesNotExist()
+        compose.onNodeWithText("Current employee fixture").assertIsDisplayed()
+        compose.onNodeWithText(ctx.getString(R.string.hr_unavailable)).assertDoesNotExist()
+    }
+}

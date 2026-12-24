@@ -1,0 +1,137 @@
+name: NAXA Services — Bulk 7 actions accessibles à 200 %
+on:
+  push:
+    branches: [qa/services-bulk8-cumulative-20261221]
+    paths:
+      - .github/workflows/naxa-services-bulk7-large-text.yml
+      - apps/android/naxa-services/**
+      - qa/naxa-services/**
+permissions:
+  contents: read
+concurrency:
+  group: ns-discovery-font-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '8.13'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+      - run: sdkmanager "platforms;android-36" "platforms;android-35" "build-tools;35.0.0"
+      - name: Inspect the pinned KSP repository response
+        shell: bash
+        run: |
+          for p in com.google.devtools.ksp.gradle.plugin symbol-processing-gradle-plugin; do
+            code=$(curl -sSL --max-time 15 -o /dev/null -w '%{http_code}' "https://repo.maven.apache.org/maven2/com/google/devtools/ksp/$p/2.3.2/$p-2.3.2.pom") || code='transport-error'
+            printf 'KSP %s: %s\n' "$p" "$code"
+          done
+      - name: Build once and verify the exact offline APKs
+        env:
+          NS_CI_DIRECT_KSP: '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n qa/naxa-services/visual-bulk.sh
+          bash -n qa/naxa-services/native-header.sh
+          bash -n qa/naxa-services/visual-gate.sh
+          bash -n qa/naxa-services/interaction.sh
+          bash -n qa/naxa-services/system-gesture.sh
+          bash -n qa/naxa-services/combined-visual-entry.sh
+          # A legacy debug APK is tracked in this repository. Require fresh Gradle outputs.
+          root=apps/android/naxa-services/build/outputs/apk
+          rm -f "$root/debug/naxa-services-debug.apk"
+          bash qa/naxa-services/build.sh -PNS_AUTH_FUNCTION_URL= -PNS_SUPABASE_ANON_KEY= -PNS_REFERRALS_FUNCTION_URL= -PNS_ACCOUNTING_FUNCTION_URL= :naxa-services:assembleDebug :naxa-services:assembleDebugAndroidTest :naxa-services:testDebugUnitTest --tests cm.naxa.naxaservices.AuthLocalCopyTest
+          apk="$root/debug/naxa-services-debug.apk"
+          testapk="$root/androidTest/debug/naxa-services-debug-androidTest.apk"
+          test -s "$apk"; test -s "$testapk"
+          signer="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          cert() { "$signer" verify --print-certs "$1" | awk -F': ' '/^Signer #1 certificate SHA-256 digest: / {print $2}'; }
+          app_cert=$(cert "$apk")
+          test_cert=$(cert "$testapk")
+          test -n "$app_cert"
+          test "$app_cert" = "$test_cert"
+          echo 'NS_RECIPE_APK_PAIR_CERTIFIED_EQUAL'
+          bash scripts/naxa-services/verify-navigation3-acceptance-apk.sh "$apk"
+          mkdir -p .recipe-apks
+          cp "$apk" .recipe-apks/app.apk
+          cp "$testapk" .recipe-apks/instrumentation.apk
+          git rev-parse HEAD > .recipe-apks/commit.txt
+          (cd .recipe-apks && sha256sum app.apk instrumentation.apk > SHA256SUMS)
+      - uses: actions/cache/save@v4
+        with:
+          path: .recipe-apks
+          key: ns-offline-apks-${{ github.run_id }}-${{ github.sha }}
+  visual:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        lane: [interaction]
+    env:
+      NS_VISUAL_LANE: ${{ matrix.lane }}
+      NS_RECIPE_APK_DIR: .recipe-apks
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@v4
+        with:
+          path: .recipe-apks
+          key: ns-offline-apks-${{ github.run_id }}-${{ github.sha }}
+          fail-on-cache-miss: true
+      - name: Verify exact APK checksums, then enable emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(cat .recipe-apks/commit.txt)" = "$(git rev-parse HEAD)"
+          (cd .recipe-apks && sha256sum --check SHA256SUMS)
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -c /dev/kvm
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          cores: 2
+          ram-size: ${{ contains(fromJSON('["public","protected","charges"]'), matrix.lane) && '3072M' || '2048M' }}
+          heap-size: 512M
+          emulator-boot-timeout: 900
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          disable-linux-hw-accel: false
+          disable-animations: false
+          script: bash qa/naxa-services/bulk7-large-text.sh
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: replay-${{ matrix.lane }}
+          path: |
+            visual-evidence/
+            header-evidence/
+            emulator-evidence/
+          retention-days: 7
+          if-no-files-found: warn

@@ -1,0 +1,146 @@
+name: NAXA Services — Agenda, bilans et messagerie V1 en replay isolé
+on:
+  push:
+    branches: [qa/naxa-services-agenda-bilans-messages-20261221]
+    paths:
+      - .github/workflows/naxa-services-agenda-bilans-messages-qa.yml
+      - apps/web/naxa-services/**
+      - apps/android/naxa-services/**
+      - supabase/drafts/**
+      - supabase/tests/drafts/**
+permissions:
+  contents: read
+jobs:
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - run: npm install --no-audit --no-fund
+      - run: npm test --workspace @famille/naxa-services-web
+      - run: npm run test:offline-web
+      - run: node scripts/naxa-services/retired-media.test.mjs
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '8.13'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+      - run: sdkmanager "platforms;android-36" "platforms;android-35" "build-tools;35.0.0"
+      - env:
+          NS_CI_DIRECT_KSP: '1'
+        run: |
+          bash qa/naxa-services/build.sh -PNS_AUTH_FUNCTION_URL= -PNS_SUPABASE_ANON_KEY= -PNS_REFERRALS_FUNCTION_URL= -PNS_ACCOUNTING_FUNCTION_URL= :naxa-services:testDebugUnitTest --tests '*MeetingRecoveryTest' --tests '*BriefingDatePolicyTest' --tests '*NativeReportExportTest' --tests '*NsPeriodExportTest'
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: agenda-bilans-messages-jvm
+          path: apps/android/naxa-services/build/test-results/testDebugUnitTest/
+          if-no-files-found: warn
+  sql:
+    name: Agenda, bilans et messagerie — PostgreSQL 17 jetable
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: naxa_services_ci
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d naxa_services_ci"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: localhost
+      PGPORT: "5432"
+      PGDATABASE: naxa_services_ci
+      PGUSER: postgres
+      PGPASSWORD: postgres
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install PostgreSQL client
+        run: |
+          set -euo pipefail
+          # Prefer the client already on the runner. Do not update unrelated vendor repositories.
+          if ! command -v psql >/dev/null; then
+            sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- update
+            sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- install -y postgresql-client
+          fi
+          psql --version
+      - name: Bootstrap disposable Supabase Auth compatibility layer
+        run: psql -v ON_ERROR_STOP=1 -f supabase/tests/drafts/naxa_services_postgres_bootstrap.sql
+      - name: Apply candidate schemas to disposable PostgreSQL only
+        shell: bash
+        run: |
+          set -euo pipefail
+          for draft in \
+            supabase/drafts/naxa_services_v1.sql \
+            supabase/drafts/naxa_services_v2_activity_onboarding_management.sql \
+            supabase/drafts/naxa_services_v3_operations_rewards_sync.sql \
+            supabase/drafts/naxa_services_v4_supplier_accounting_forecast.sql \
+            supabase/drafts/naxa_services_referrals_v1.sql \
+            supabase/drafts/naxa_services_v5_customer_referrals_promotions.sql \
+            supabase/drafts/naxa_services_v6_notifications.sql \
+            supabase/drafts/naxa_services_v7_financial_controls.sql \
+            supabase/drafts/naxa_services_v8_subscription_payment.sql; do
+            echo "Applying disposable test copy of $draft"
+            # Reject any candidate that would commit when run directly.
+            test "$(tail -n 1 "$draft")" = "rollback;" || { echo "Unsafe candidate transaction: $draft" >&2; exit 1; }
+            # The repository candidate files remain ROLLBACK-by-default.
+            sed -E '$s/rollback;/commit/' "$draft" | psql -v ON_ERROR_STOP=1
+          done
+      - name: Qualify meetings and scoped briefing with rollback
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$PGHOST/$PGDATABASE" = localhost/naxa_services_ci
+          psql -v ON_ERROR_STOP=1 -f supabase/tests/drafts/naxa_services_meeting_briefing.sql
+          psql -v ON_ERROR_STOP=1 -Atc "select to_regclass('public.ns_internal_meetings') is null and to_regprocedure('public.ns_daily_briefing(uuid,uuid,date)') is null" | grep -Fx t
+      - name: Qualify meeting invitation lifecycle and revocation with rollback
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$PGHOST/$PGDATABASE" = localhost/naxa_services_ci
+          psql -v ON_ERROR_STOP=1 -f supabase/tests/drafts/naxa_services_meeting_lifecycle.sql
+          psql -v ON_ERROR_STOP=1 -Atc "select to_regclass('public.ns_internal_meeting_history') is null" | grep -Fx t
+      - name: Qualify collaboration and moderation with rollback
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$PGHOST/$PGDATABASE" = localhost/naxa_services_ci
+          psql -v ON_ERROR_STOP=1 -f supabase/tests/drafts/naxa_services_meeting_collaboration.sql
+          psql -v ON_ERROR_STOP=1 -Atc "select to_regclass('public.ns_meeting_chat') is null and to_regclass('public.ns_meeting_moderation') is null" | grep -Fx t
+      - name: Qualify meeting creation details with rollback
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$PGHOST/$PGDATABASE" = localhost/naxa_services_ci
+          psql -v ON_ERROR_STOP=1 -f supabase/tests/drafts/naxa_services_meeting_creation.sql
+          psql -v ON_ERROR_STOP=1 -Atc "select to_regprocedure('public.ns_schedule_internal_meeting_details(uuid,uuid,uuid,uuid,text,timestamptz,uuid[],text,integer)') is null" | grep -Fx t
+      - name: Qualify recurring meetings with rollback
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$PGHOST/$PGDATABASE" = localhost/naxa_services_ci
+          psql -v ON_ERROR_STOP=1 -f supabase/tests/drafts/naxa_services_meeting_series.sql
+          psql -v ON_ERROR_STOP=1 -Atc "select to_regclass('public.ns_meeting_series') is null" | grep -Fx t

@@ -1,0 +1,250 @@
+name: GRILLAD — construction locale et qualification
+on:
+  push:
+    branches: [work/grillad-foundation-20261127]
+    paths:
+      - 'scripts/grillad/gradle-ci.sh'
+      - 'apps/web/grillad/src/**'
+      - 'apps/web/admin-console/src/GrilladAdmin.tsx'
+      - 'supabase/local-tests/grillad_transverse_assertions.sql'
+      - 'apps/android/grillad/**'
+      - 'apps/web/grillad/**'
+      - 'scripts/grillad/**'
+      - 'supabase/functions/grillad/**'
+      - 'supabase/functions/grillad-daily/**'
+      - 'supabase/functions/grillad-push/**'
+      - 'supabase/functions/grillad-drive/**'
+      - 'supabase/drafts/grillad*.sql'
+      - 'supabase/local-tests/grillad*.sql'
+      - '.github/workflows/grillad-*.yml'
+      - 'apps/web/grillad/e2e-local-real/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  identity-v2-isolated-sql:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: grillad_identity_v2_fixture
+        ports: [5432:5432]
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      PGHOST: localhost
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGDATABASE: grillad_identity_v2_fixture
+    steps:
+      - uses: actions/checkout@v4
+      - name: Durable V2 native store, collision, reservation and access gate
+        run: psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/grillad_identity_v2_isolated.sql -f supabase/drafts/grillad_identity_v2_runtime.sql -f supabase/local-tests/grillad_identity_v2_runtime_acl.sql
+  infrastructure:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test scripts/grillad/infrastructure.test.mjs scripts/grillad/android-design-system.test.mjs scripts/grillad/menu-publication-contract.test.mjs scripts/grillad/central-identity.test.mjs scripts/grillad/naxa-runner-reuse.test.mjs scripts/grillad/grillad-admin.test.mjs supabase/functions/grillad/handler.test.mjs supabase/functions/grillad/employee-delegation.test.mjs supabase/functions/grillad/naxa-identity.test.mjs supabase/functions/grillad/naxa-session.test.mjs supabase/functions/grillad/identity-v2-candidate/native-adapter.test.mjs supabase/functions/grillad/identity-v2-candidate/http-routes.test.mjs supabase/functions/grillad/identity-v2-candidate/runtime.test.mjs supabase/functions/grillad-push/worker.test.mjs supabase/functions/grillad-drive/worker.test.mjs
+      - run: npm install --workspace @famille/admin-console --include-workspace-root=false --ignore-scripts
+      - run: npm run build --workspace @famille/admin-console
+  web:
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [unit-build, demo, connected, business-connected]
+    name: web (${{ matrix.suite }})
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --workspace @famille/grillad-web --include-workspace-root=false --ignore-scripts
+      - if: matrix.suite == 'unit-build'
+        run: npm test --workspace @famille/grillad-web
+      - if: matrix.suite == 'unit-build' || matrix.suite == 'demo'
+        run: VITE_GRILLAD_DEMO=1 node scripts/grillad/cloudflare-pages-build.mjs
+      - if: matrix.suite == 'unit-build'
+        run: test -s apps/web/grillad/dist/index.html && test -s apps/web/grillad/dist/_headers && test -s apps/web/grillad/dist/manifest.webmanifest && ! grep -q '__GRILLAD_ASSETS__' apps/web/grillad/dist/sw.js
+      - name: Install Chromium and verify actual launch
+        if: matrix.suite != 'unit-build'
+        shell: bash
+        run: |
+          set -euo pipefail
+          npx --workspace @famille/grillad-web playwright install chromium
+          probe() {
+            (cd apps/web/grillad && node --input-type=module -e 'import { chromium } from "@playwright/test"; const browser = await chromium.launch({headless:true}); try { const page = await browser.newPage(); await page.goto("about:blank"); } finally { await browser.close(); }')
+          }
+          if ! probe; then
+            npx --workspace @famille/grillad-web playwright install --with-deps chromium
+            probe
+          fi
+      - if: matrix.suite == 'demo'
+        run: npm run test:e2e --workspace @famille/grillad-web
+      - name: Connected candidate browser contract (mock HTTP only)
+        if: matrix.suite == 'connected' || matrix.suite == 'business-connected'
+        env:
+          VITE_GRILLAD_API_URL: https://grillad-fixture.supabase.co/functions/v1/grillad
+          VITE_GRILLAD_PUBLIC_KEY: sb_publishable_fixture
+        run: |
+          node scripts/grillad/cloudflare-pages-build.mjs
+          if [ '${{ matrix.suite }}' = connected ]; then
+            npm exec --workspace @famille/grillad-web -- playwright test --config playwright.connected.config.ts connected.spec.ts
+          else
+            npm exec --workspace @famille/grillad-web -- playwright test --config playwright.connected.config.ts business.spec.ts
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: grillad-web-test-results-${{ matrix.suite }}
+          path: apps/web/grillad/test-results/
+          if-no-files-found: ignore
+  android:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - uses: android-actions/setup-android@v4
+      - run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+      - name: Android build and tests (retry transient plugin resolution only)
+        env:
+          GRILLAD_FIREBASE_PROJECT: ${{ vars.GRILLAD_FIREBASE_PROJECT || secrets.GRILLAD_FIREBASE_PROJECT }}
+          GRILLAD_FIREBASE_SENDER: ${{ vars.GRILLAD_FIREBASE_SENDER || secrets.GRILLAD_FIREBASE_SENDER }}
+          GRILLAD_FIREBASE_APP_ID: ${{ vars.GRILLAD_FIREBASE_APP_ID || secrets.GRILLAD_FIREBASE_APP_ID }}
+          GRILLAD_FIREBASE_API_KEY: ${{ vars.GRILLAD_FIREBASE_API_KEY || secrets.GRILLAD_FIREBASE_API_KEY }}
+        shell: bash
+        run: |
+          bash scripts/grillad/gradle-ci.sh :grillad:testDebugUnitTest :grillad:assembleDebug
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: grillad-android-test-results
+          path: apps/android/grillad/build/test-results/
+          if-no-files-found: ignore
+  server:
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [business, attendance, lifecycle, backup, product-race]
+    name: server (${{ matrix.suite }})
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: grillad_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d grillad_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      PGHOST: localhost
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGDATABASE: grillad_test
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/0002_bootstrap_local_auth.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/0001_famille_core_proposed.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/migrations/0002_famille_core_rls.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/0003_prompt_0_3_contextual_rls.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/grillad_business_v1.sql
+          if [ '${{ matrix.suite }}' = business ]; then
+            psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/grillad_business_v1_assertions.sql
+            exit 0
+          fi
+          if [ '${{ matrix.suite }}' = product-race ]; then
+            bash scripts/grillad/product-race.sh
+            exit 0
+          fi
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/grillad_attendance_v1.sql
+          if [ '${{ matrix.suite }}' = attendance ]; then
+            psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/grillad_attendance_v1_assertions.sql
+            exit 0
+          fi
+          psql -X -v ON_ERROR_STOP=1 -c 'create role service_role nologin bypassrls'
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/0004_prompt_0_4_account_lifecycle.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/grillad_auth_bridge_v1.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/grillad_daily_v1.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/grillad_connect_v1.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/grillad_pilotage_v1.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/grillad_security_v1.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/grillad_push_v1.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/grillad_prediction_v1.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/grillad_profile_v1.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/grillad_operations_v1.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/grillad_lifecycle_followup_v1.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/grillad_lifecycle_guards_v1.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/grillad_manual_tenders_v1.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/grillad_subscription_proofs_v1.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/grillad_connect_tenders_v1.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/grillad_subscription_claims_v1.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/grillad_identity_review_v1.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/grillad_capture_devices_v1.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/grillad_connect_pairs_v1.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/grillad_menu_design_v1.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/grillad_connect_multi_partner_v1.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/grillad_menu_variants_v1.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/grillad_capture_match_v1.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/grillad_push_transport_v1.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/grillad_transverse_v1.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/grillad_entrepreneur_v1.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/grillad_garnish_v1.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/grillad_commercial_extensions_v1.sql
+          if [ '${{ matrix.suite }}' = backup ]; then
+            bash scripts/grillad/backup-restore-drill.sh
+          else
+            psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/grillad_auth_bridge_assertions.sql
+            psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/grillad_operations_assertions.sql
+            psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/grillad_transverse_assertions.sql
+          fi
+  api-contracts:
+    name: lot-01 (50 API contracts)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test --test-reporter=spec scripts/grillad/recettes/lot-01.test.mjs
+
+  api-supplement:
+    strategy:
+      fail-fast: false
+      matrix:
+        lot: ['02','03','04']
+    name: lot-${{ matrix.lot }} (API supplement)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test --test-reporter=spec scripts/grillad/recettes/lot-${{ matrix.lot }}.test.mjs

@@ -1,0 +1,7 @@
+# ZippLe · QA Android navigation B2
+
+- ZPL-B2-DIRECTORY-HOST : le tiroir natif ouvre Commandes, l’hôte autorisé ne garde pas Accueil dans l’arbre actif et la réouverture montre Commandes sélectionné. L’entrée Caisse non attribuée n’apparaît pas. Le corps est une fixture ; ne pas compter comme capture métier de Commandes.
+- 50786401862, candidat 9243d43e : Maven Central HTTP 429 sur ZXing et coroutines-play-services avant instrumentation. Un seul rejeu borné sur 429 vérifié, uniquement avant instrumentation. Les quatre anciennes assertions sont gardées et la CI exige cinq cas. Aucun résultat de la nouvelle recette anticipé.
+- Le shell testé est SDK35 ; ni Navigation 3 ni un vrai geste prédictif annulé/confirmé ne sont prouvés ici. Le registre HOME + 32 reste à relier par rôle et état.
+- 50791762382 sur 9fdbd397 : compilation des tests bloquée par l’import Compose `onNodeWithText` manquant. Import ajouté, mêmes cinq tests, aucune assertion ni comportement d’application modifiés.
+- [Recette 50794635129](https://github.com/audreymendomo23-netizen/FAMILLE-NAXA/actions/runs/50794635129) sur `481fb471` : démarrage et fin des cinq tests sur API35, garde XML stricte 5/5 sans erreur ni cas ignoré, archive 17436025408. Le tiroir ouvre l’hôte Commandes et conserve la destination sélectionnée en se rouvrant ; preuve par sémantique du shell sur contenu de test, pas capture métier ni geste prédictif.
