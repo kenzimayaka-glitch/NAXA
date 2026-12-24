@@ -3,6 +3,20 @@ from pathlib import Path
 import os,sys,uuid,subprocess as sp,time,hashlib,stat,math
 def query(sql):
     return sp.check_output(['psql','-XAtq','-v','ON_ERROR_STOP=1','-c',sql],text=True,timeout=8).strip()
+def purge(destination):
+    jobs=query("""select event,checksum from tv_internal.captures f where not exists(
+    select from tv_agenda a where a.event=f.event and a.kind='record' and a.status in ('review','ready'))""")
+    for line in jobs.splitlines():
+        event,digest=line.split('|')
+        event=str(uuid.UUID(event))
+        file=destination/(event+'.mp4')
+        if file.is_symlink():raise RuntimeError('invalid archive path')
+        if file.exists():
+            with file.open('rb') as fp:
+                if hashlib.file_digest(fp,'sha256').hexdigest()!=digest:
+                    raise RuntimeError('archive identity changed')
+            file.unlink()
+        query(f"delete from tv_internal.captures where event='{event}' and checksum='{digest}'")
 def capture(source,destination):
     destination.mkdir(exist_ok=True,mode=0o700)
     query("update public.tv_agenda set status='failed' where kind='record' and ((status='scheduled' and ends_at<=now()) or (status='recording' and ends_at<now()-interval '5 minutes'))")
@@ -47,4 +61,7 @@ def capture(source,destination):
             query(f"update tv_agenda set status='failed' where event='{job}' and kind='record' and status='recording'")
 if __name__=='__main__':
     os.umask(0o077)
-    capture(Path(sys.argv[1]),Path(sys.argv[2]))
+    destination=Path(sys.argv[2])
+    purge(destination)
+    try:capture(Path(sys.argv[1]),destination)
+    finally:purge(destination)

@@ -22,6 +22,7 @@ python3 recorder/capture.py feeds captures
 wait "$feeder" || true
 test "$(psql -XAtqc "select status from tv_agenda where title='OK'")" = review
 test "$(psql -XAtqc "select count(*) from tv_internal.captures")" = 1
+test "$(find captures -name '*.mp4' | wc -l)" = 1
 schedule_capture 'Withdraw'
 python3 recorder/capture.py feeds captures &
 job=$!
@@ -32,4 +33,5 @@ if wait "$job"; then exit 1; fi
 kill "$feeder" 2>/dev/null || true
 test "$(psql -XAtqc "select status from tv_agenda where title='Withdraw'")" = withdrawn
 test -z "$(find captures -name '*.part')"
-test "$(find captures -name '*.mp4' | wc -l)" = 1
+test "$(find captures -name '*.mp4' | wc -l)" = 0
+test "$(psql -XAtqc 'select count(*) from tv_internal.captures')" = 0
