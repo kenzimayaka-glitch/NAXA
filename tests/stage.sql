@@ -100,3 +100,38 @@ set role authenticated;
 do $$ begin assert (select array_agg(version_code) from tv_releases)=array[1];
 begin delete from tv_releases; raise exception 'reader can remove';exception when insufficient_privilege then null;end;
 end $$;
+reset role;
+\i supabase/migrations/20261225000200_tv_signal.sql
+insert into auth.users values ('00000000-0000-4000-8000-000000000009');
+insert into tv_internal.regisseur(account) select id from auth.users;
+set role authenticated;
+do $$ declare
+ op text:='00000000-0000-4000-8000-000000000009';
+ v uuid:=gen_random_uuid(); r uuid:=current_setting('app.room')::uuid; k uuid;
+begin
+ perform set_config('app.viewer',op,true);
+ perform tv_direct(r,'open');
+ perform set_config('app.viewer',v::text,true);
+ insert into tv_stage(room) values(r);
+ begin perform tv_signal(r,v,'offer','x');raise exception 'waiting';exception when insufficient_privilege then null;end;
+ perform set_config('app.viewer',op,true);
+ perform tv_direct(r,'invite',v);
+ perform set_config('app.viewer',v::text,true);
+ perform tv_confirm(r,true);
+ perform set_config('app.viewer',op,true);
+ perform tv_direct(r,'admit',v);
+ perform set_config('app.viewer',v::text,true);
+ k:=(tv_signal(r,v,'offer','sdp1')->>'ticket')::uuid;
+ begin perform tv_signal(r,v,'answer','x',k);raise exception 'wrong operator';exception when insufficient_privilege then null;end;
+ perform set_config('app.viewer',gen_random_uuid()::text,true);
+ begin perform tv_signal(r,v,'response');raise exception 'other viewer';exception when insufficient_privilege then null;end;
+ perform set_config('app.viewer',op,true);
+ assert tv_signal(r,v,'read')->>'sdp'='sdp1';
+ perform tv_signal(r,v,'answer','sdp2',k);
+ perform set_config('app.viewer',v::text,true);
+ assert tv_signal(r,v,'response')->>'sdp'='sdp2';
+ perform set_config('app.viewer',op,true);
+ perform tv_direct(r,'return',v);
+end $$;
+reset role;
+do $$ begin assert not exists(select from tv_internal.signal);end $$;
