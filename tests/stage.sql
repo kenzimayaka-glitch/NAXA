@@ -135,3 +135,18 @@ begin
 end $$;
 reset role;
 do $$ begin assert not exists(select from tv_internal.signal);end $$;
+\i supabase/migrations/20261225000300_tv_licenses.sql
+do $$ declare r uuid:=current_setting('app.room')::uuid;
+begin
+ assert not exists(select from tv_catalog where published);
+ begin update tv_catalog set published=true where id=r;raise exception 'unverified';exception when raise_exception then assert sqlerrm='license mismatch';end;
+ insert into tv_internal.licenses(programme,source_url,kind,reference,proof_sha256,reviewed_by,begins,expires,family_worldwide)
+ select id,url,kind,rights_reference,repeat('f',64),'00000000-0000-4000-8000-000000000009',valid_from,valid_until,true from tv_catalog where id=r;
+ update tv_catalog set published=true where id=r;
+ assert exists(select from tv_catalog where id=r and published);
+ begin update tv_catalog set url='https://example.org/other' where id=r;raise exception 'url changed';exception when raise_exception then assert sqlerrm='license mismatch';end;
+ begin update tv_catalog set valid_until=valid_until+interval '1 day' where id=r;raise exception 'extended';exception when raise_exception then assert sqlerrm='license mismatch';end;
+ delete from tv_internal.licenses where programme=r;
+ assert not exists(select from tv_catalog where id=r and published);
+ assert not has_table_privilege('authenticated','tv_internal.licenses','INSERT');
+end $$;
