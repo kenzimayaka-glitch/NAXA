@@ -176,3 +176,32 @@ do $$ begin assert tv_internal.claim_recording() is null;end $$;
 delete from tv_internal.licenses where programme=:'rid';
 do $$ begin assert (select count(*) from tv_agenda where status='withdrawn')=2;end $$;
 \i supabase/migrations/20261225000500_tv_capture.sql
+
+\i supabase/migrations/20261225000600_tv_chat.sql
+insert into auth.users values('00000000-0000-4000-8000-000000000001'),('00000000-0000-4000-8000-000000000002');
+insert into tv_internal.chat_access select id,now()+interval '1 hour' from auth.users;
+insert into tv_internal.licenses(programme,source_url,kind,reference,proof_sha256,reviewed_by,begins,expires,family_worldwide)
+ select id,url,kind,rights_reference,repeat('f',64),'00000000-0000-4000-8000-000000000009',valid_from,valid_until,true from tv_catalog where id=:'rid';
+update tv_catalog set published=true where id=:'rid';
+set role authenticated;
+do $$ declare r uuid:=current_setting('app.room')::uuid;op text:='00000000-0000-4000-8000-000000000009';v text:='00000000-0000-4000-8000-000000000001';other text:='00000000-0000-4000-8000-000000000002';msg uuid;
+begin
+ perform set_config('app.viewer',op,true);perform tv_direct(r,'open');
+ perform set_config('app.viewer',gen_random_uuid()::text,true);
+ begin perform tv_chat(r,'list');raise exception 'unknown';exception when insufficient_privilege then null;end;
+ perform set_config('app.viewer',v,true);perform tv_chat(r,'post',null,'Bonjour');
+ msg:=(tv_chat(r,'list')->0->>'id')::uuid;
+ begin perform tv_chat(r,'approve',msg);raise exception 'self approve';exception when insufficient_privilege then null;end;
+ perform set_config('app.viewer',other,true);assert tv_chat(r,'list')='[]'::jsonb;
+ perform set_config('app.viewer',op,true);perform tv_chat(r,'approve',msg);
+ perform set_config('app.viewer',other,true);assert tv_chat(r,'list')->0->>'body'='Bonjour';
+ perform tv_chat(r,'report',msg);perform tv_chat(r,'block',msg);assert tv_chat(r,'list')='[]'::jsonb;
+ perform set_config('app.viewer',op,true);assert tv_chat(r,'queue')->0->>'flagged'='true';
+ perform tv_chat(r,'ban',msg);
+ perform set_config('app.viewer',v,true);
+ begin perform tv_chat(r,'post',null,'test');raise exception 'banned';exception when insufficient_privilege then null;end;
+ perform set_config('app.viewer',op,true);perform tv_direct(r,'stop');
+end $$;
+reset role;
+delete from tv_internal.licenses where programme=:'rid';
+do $$ begin assert not exists(select from tv_internal.messages);end $$;
