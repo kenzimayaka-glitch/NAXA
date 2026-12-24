@@ -15,3 +15,6 @@ Recherche locale, résultats dépliables via fiche, filtres conservés au retour
 
 ## BULK 5 · P107
 File dérivée des versions chiffrées, source principale seulement. Geste de dépliage, accès au dossier, navigation deux traits et libellés accessibles. Contrat Auth et RPC limité aux brouillons dans Supabase local éphémère en CI. Aucune activation réseau Android. À raccorder après définition du site, de la session et des droits métier. Anciennes clés non UUID bloquées. Restent les objets liés, la purge par session, les conflits métier, la qualification visuelle et le déploiement.
+
+## BULK 6 · Android vers Supabase dans GitHub Actions
+Recette sur émulateur via adb reverse et compte jetable hors APK distribué. Contrôle du site, identifiant événement, relecture du contenu, rejeu après nouvelle connexion et révision suivante. Les règles serveur ciblent les champs critiques du brouillon. Détail de file dépliable et causes de blocage. Aucun serveur distant branché. La reprise automatique réelle, les pièces liées, les autorisations métier complètes et la revue visuelle exhaustive restent à qualifier.
