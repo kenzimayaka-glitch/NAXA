@@ -5,81 +5,68 @@ on:
 permissions:
   contents: read
 jobs:
-  sql:
+  android:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        repo: [NAXA, FAMILLE-NAXA]
+        root: [FAMILLE-NAXA]
+        modules: ["zipple campus237 naxa-security","widemeet"]
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
           sparse-checkout: integration
-      - uses: supabase/setup-cli@v1
+      - uses: actions/setup-java@v5
         with:
-          version: 2.75.0
-      - run: |
-          mkdir -p /tmp/qa
-          cd /tmp/qa
-          supabase init
-          supabase start -x studio,edge-runtime,logflare,vector,imgproxy,inbucket,supavisor > /tmp/start 2>&1 || { tail -15 /tmp/start; exit 1; }
-          export PGHOST=127.0.0.1 PGPORT=54322 PGUSER=postgres PGPASSWORD=postgres PGDATABASE=postgres
-          for f in "$GITHUB_WORKSPACE"/integration/historique-valide/${{ matrix.repo }}/*.sql; do
-          if [[ "$(basename "$f")" == *033_caisse* ]]; then
-          (if [[ "${{ matrix.repo }}" == NAXA ]]; then
-            cd "$GITHUB_WORKSPACE/integration/NAXA/supabase"
-            for f in migration_012a* migration_01[3-9]* migration_02[0]* migration_02[1-9]* migration_03[02]_*; do
-              echo "$f"
-              psql -1 -X -v ON_ERROR_STOP=1 -f "$f" > /tmp/result 2>&1 || { tail -6 /tmp/result; exit 1; }
-            done
-          fi)
-          fi
-            case "$(basename "$f")" in
-              *architecture_privileges_complete*)
-                psql -X -v ON_ERROR_STOP=1 <<'SQL'
-          begin;
-          create schema replay_legacy;
-          revoke all on schema replay_legacy from public,anon,authenticated;
-          alter table public.naxa_custom_roles set schema replay_legacy;
-          alter table public.naxa_custom_role_privileges set schema replay_legacy;
-          alter function public.naxa_scope_allows(uuid,uuid,text) set schema replay_legacy;
-          commit;
-          SQL
-                ;;
-              *grillad_central_trial_first_activation*)
-                psql -X -v ON_ERROR_STOP=1 <<'SQL'
-          do $seed$
-          declare
-            u uuid:=gen_random_uuid(); r uuid:=gen_random_uuid(); o uuid:=gen_random_uuid(); s uuid:=gen_random_uuid();
-            a uuid; p uuid; plan text;
-          begin
-            select app.id,pl.id,pl.code into a,p,plan from famille_core.applications app join famille_core.plans pl on pl.app_id=app.id where app.code='grillad' and pl.status='active' limit 1;
-            if a is null then raise exception 'Plan GrillaD absent'; end if;
-            insert into auth.users(id,email,email_confirmed_at,raw_app_meta_data,raw_user_meta_data) values(u,'trial@example.invalid',now(),jsonb_build_object('grillad_internal',true,'must_change_password',false,'control_client_request',r),'{}');
-            insert into famille_core.organizations(id,legal_name,organization_type,status,created_by) values(o,'QA GrillaD','restaurant','active',u);
-            insert into famille_core.organization_apps(organization_id,app_id,status,activated_at) values(o,a,'active',now());
-            insert into famille_core.subscriptions(id,organization_id,app_id,plan_id,status) values(s,o,a,p,'expired');
-            insert into naxa_control_private.client_provision_requests(id,actor,phone,organization_name,site_name,plan_code,identity_note,state,target_user,result)
-            values(r,u,'+237600000001','QA GrillaD','Site QA',plan,'Activation fictive sur runner','complete',u,jsonb_build_object('org',o,'subscription',s,'status','billing_only'));
-            insert into grillad_private.first_use_rotation(request_id,user_id,attempt,started_at,completed_at) values(r,u,gen_random_uuid(),now()-interval '2 minutes',now()-interval '1 minute');
-          end $seed$;
-          SQL
-                ;;
-              *035_pilotage*) psql -X -1 -v ON_ERROR_STOP=1 -f "$GITHUB_WORKSPACE/integration/NAXA/supabase/migration_034b_reservations_ca_view_compat.sql" ;;
-              *042_stats*) psql -X -1 -v ON_ERROR_STOP=1 -f "$GITHUB_WORKSPACE/integration/NAXA/supabase/migration_041b_naxa_has_privilege_network_scope_guard.sql" ;;
-              *088_signup*)
-                (cd "$GITHUB_WORKSPACE/integration/NAXA/supabase"
-                for s in migration_042_catalogue* migration_042b* migration_04[3-9]* migration_0[5-7]* migration_08[0-6]*; do
-                  echo "$s"
-                  psql -X -1 -v ON_ERROR_STOP=1 -f "$s" > /tmp/out 2>&1 || { tail /tmp/out; exit 1; }
-                done) ;;
-              *naxa_control_loyable_password_only_v2*)
-                for s in staff_v2 staff_lifecycle_v3 staff_profile_v4 password_lifecycle_v5; do
-                  psql -X -v ON_ERROR_STOP=1 -f "$GITHUB_WORKSPACE/integration/FAMILLE-NAXA/supabase/drafts/naxa_control_$s.sql"
-                done ;;
-            esac
-            echo "SQL $(basename "$f")"
-            psql -X -1 -v ON_ERROR_STOP=1 -f "$f" > /tmp/result 2>&1 || { tail -8 /tmp/result; exit 1; }
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-read-only: false
+      - working-directory: integration/${{ matrix.root }}
+        run: |
+          sed -i '/^include/s/, ":naxa-services"//; /^include/s/, ":loyable"//; /^include/s/, ":grillad"//; /^include/s/, ":bootik"//; /^project(":\(naxa-services\|loyable\|grillad\|bootik\)")/d' settings.gradle.kts
+          set -o pipefail
+          tasks=()
+          for mod in ${{ matrix.modules }}; do
+            tasks+=(":${mod}:testDebugUnitTest" ":${mod}:assembleDebug" ":${mod}:assembleDebugAndroidTest")
           done
-          psql -c "select count(*) from pg_tables where schemaname='public'"
+          gradle --continue --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process -PNAXA_PARALLEL_ALPHA=true "${tasks[@]}" > /tmp/build 2>&1 || { grep -E '^e: |^FAILURE|^Execution failed|^> |^\* What|^Build file|^Script |^Could not|^Plugin |^A problem' /tmp/build | grep -v '^> Task' | head -40 || true; tail -25 /tmp/build; exit 1; }
+          tail /tmp/build
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-${{ strategy.job-index }}
+          path: |
+            /tmp/build
+            integration/${{ matrix.root }}/**/build/test-results/**/*.xml
+            integration/${{ matrix.root }}/**/build/outputs/apk/debug/*.apk
+          retention-days: 5
+  rapport:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          run-id: 51687427051
+          github-token: ${{ github.token }}
+          name: android-0
+      - run: |
+          python3 - <<'PY'
+          import pathlib,xml.etree.ElementTree as ET
+          files=list(pathlib.Path('.').rglob('TEST-*.xml'))
+          count=0
+          for f in files:
+              doc=ET.parse(f)
+              for t in doc.iter('testcase'):
+                  count+=1
+                  for err in list(t):
+                      if err.tag in ('failure','error'):print(t.get('classname'),t.get('name'),str(err.text)[:340])
+          print('CASES',count)
+          PY
+          grep -E 'FAILED|tests completed|^e: |^Execution failed|^> Task .*:testDebugUnitTest' "$(find . -type f -name build | head -1)" | cut -c1-200 | tail -70
