@@ -1,0 +1,111 @@
+import test from "node:test";import assert from "node:assert/strict";import {createHash,randomUUID} from "node:crypto";import {createBusinessGateway} from "./business-gateway.mjs";
+const origin="https://zipple.test",site=randomUUID(),raw="a".repeat(64),digest=createHash("sha256").update(raw).digest("hex");
+const request=(action,body={},auth="Bearer "+raw,source=origin)=>new Request(origin+"/zipple-business/"+action,{method:"POST",headers:{origin:source,"content-type":"application/json",authorization:auth},body:JSON.stringify({app_id:"ZIPPLE",site_id:site,...body})});
+test("gateway hashes opaque session, uses fixed RPC, refuses exposed confirmation and cross origin",async()=>{const calls=[];const handler=createBusinessGateway({origins:[origin],rpc:async(name,args)=>{calls.push({name,args});return {ok:true}}});assert.equal((await handler(request("snapshot"))).status,200);assert.deepEqual(calls,[{name:"zp_business_snapshot",args:{p_access:digest,p_site:site}}]);assert.equal((await handler(request("confirm_subscription",{verified:true}))).status,403);assert.equal((await handler(request("snapshot",{},"Bearer bad"))).status,401);assert.equal((await handler(request("snapshot",{},"Bearer "+raw,"https://evil.test"))).status,403);assert.equal((await handler(request("guest_open",{qr:raw}))).status,503);assert.equal(calls.length,1)});
+test("order ignores client pricing, rejects noninteger qty and delivery",async()=>{let seen;const handler=createBusinessGateway({origins:[origin],rpc:async(name,args)=>{seen={name,args};return {id:randomUUID()}}});const item=randomUUID(),key=randomUUID();assert.equal((await handler(request("order_create",{channel:"counter",request_id:key,lines:[{item_id:item,qty:2,price_xaf:1}]}))).status,200);assert.deepEqual(seen.args.p_lines,[{item_id:item,qty:2}]);assert.equal((await handler(request("order_create",{channel:"counter",request_id:key,lines:[{item_id:item,qty:-1}]}))).status,400);assert.equal((await handler(request("order_create",{channel:"delivery",request_id:key,lines:[{item_id:item,qty:1}]}))).status,400)});
+
+test("guest open must pass persisted guard and never creates session on refusal",async()=>{const calls=[];const handler=createBusinessGateway({origins:[origin],allowGuestOpen:true,rpc:async(name,args)=>{calls.push({name,args});return false}});const result=await handler(request("guest_open",{qr:raw},""));assert.equal(result.status,429);assert.deepEqual(calls,[{name:"zp_guest_open_guard",args:{p_qr_hash:digest}}]);});
+test("guest open uses opaque tokens and separate guard",async()=>{const calls=[];const handler=createBusinessGateway({origins:[origin],allowGuestOpen:true,rpc:async(name,args)=>{calls.push({name,args});return name==="zp_guest_open_guard"?true:name==="zp_guest_menu"?{site_id:site}:randomUUID()}});const response=await handler(request("guest_open",{qr:raw},""));assert.equal(response.status,200);const value=await response.json();assert.match(value.guest_token,/^[0-9a-f]{64}$/);assert.equal(calls[1].args.p_guest_hash,createHash("sha256").update(value.guest_token).digest("hex"));assert.equal(calls[0].args.p_qr_hash,digest);assert.equal(calls[2].name,"zp_guest_menu");assert.equal(response.headers.get("cache-control"),"no-store");});
+
+test("multi-line purchase gateway rejects invalid quantities and passes normalized lines to existing scoped RPC",async()=>{
+ let seen;const handler=createBusinessGateway({origins:[origin],rpc:async(name,args)=>{seen={name,args};return {id:randomUUID(),purchase_ids:[randomUUID(),randomUUID()]}}});
+ const item=randomUUID(),line={ingredient_id:item,qty_milli:1000,total_xaf:300};
+ const body={supplier_id:randomUUID(),request_id:randomUUID(),reference:"BC-2",lines:[line,{...line,total_xaf:400}]};
+ assert.equal((await handler(request("purchase_batch_create",body))).status,200);assert.equal(seen.name,"zp_purchase_batch_create");assert.deepEqual(seen.args.p_lines,body.lines);assert.equal(seen.args.p_access,digest);
+ assert.equal((await handler(request("purchase_batch_create",{...body,lines:[line]}))).status,400);
+ assert.equal((await handler(request("purchase_batch_create",{...body,lines:[line,{...line,qty_milli:0}]}))).status,400);
+});
+
+test("converted purchases and receipt forward exact RPC names, units, site and idempotency",async()=>{let seen;const resultId=randomUUID(),handler=createBusinessGateway({origins:[origin],rpc:async(name,args)=>{seen={name,args};return resultId}});const supplier_id=randomUUID(),ingredient_id=randomUUID(),conversion_id=randomUUID(),request_id=randomUUID();const body={supplier_id,ingredient_id,conversion_id,request_id,reference:"ACH-CONV-EDGE",qty_milli:2000,total_xaf:10000};let r=await handler(request("purchase_create_converted",body));assert.equal(r.status,200);assert.equal((await r.json()).data,resultId);assert.deepEqual(seen,{name:"zp_purchase_create_converted",args:{p_access:digest,p_site:site,p_supplier:supplier_id,p_ingredient:ingredient_id,p_conversion:conversion_id,p_request:request_id,p_ref:body.reference,p_qty:2000,p_total:10000}});r=await handler(request("purchase_receive_converted",{purchase_id:resultId,conversion_id,request_id,label:"LOT-CONV-EDGE",qty_milli:1000,expires_on:null}));assert.equal(r.status,200);assert.deepEqual(seen,{name:"zp_purchase_receive_converted",args:{p_access:digest,p_site:site,p_purchase:resultId,p_conversion:conversion_id,p_request:request_id,p_label:"LOT-CONV-EDGE",p_qty:1000,p_expiry:null}});assert.equal((await handler(request("purchase_create_converted",{...body,qty_milli:0}))).status,400);});
+
+const merchantSms = amount => "Payment de 237699123456 Commerce par 237677123456 Client reussi. Informations detaillees: ID transaction: OM.A12345, Montant transaction: " + amount + " FCFA";
+const mtnCredit = (amount, date) => "You have received " + amount + " XAF from Client (237677123456) to your Mobile Money account at " + date + ". Financial transaction ID: MTN-A12345";
+const mtnDebit = (amount, date) => "Your payment of " + amount + " XAF to Commerce (237699123456) was successfully completed at " + date + ". Financial transaction ID: MTN-A12345";
+const receiverRequest = (channel, sender, sms) => new Request(origin + "/zipple-business/sms_delivery_receive", {
+  method: "POST",
+  headers: {"content-type": "application/json", authorization: "Receiver " + raw},
+  body: JSON.stringify({app_id: "ZIPPLE", channel, sender, sms}),
+});
+const payerRequest = (channel, sms) => request("guest_delivery_payment", {
+  delivery: true, operation: "declare", consent: true,
+  order_id: randomUUID(), intent_id: randomUUID(), channel, sms,
+}, "Guest " + raw);
+
+test("trusted receiver sends exact whole FCFA amounts and normalized proof to RPC", async () => {
+  const calls = [];
+  const handler = createBusinessGateway({
+    origins: [origin],
+    rpc: async (name, args) => { calls.push({name, args}); return {status: "received"}; },
+  });
+  const orange = merchantSms("1 500");
+  const mtn = mtnCredit("1,500", "2026-12-03 12:30:45");
+  assert.equal((await handler(receiverRequest("orange_money", "OrangeMoney", orange))).status, 200);
+  assert.equal((await handler(receiverRequest("mtn_momo", "MobileMoney", mtn))).status, 200);
+  assert.deepEqual(calls, [
+    {name: "zp_delivery_receive_sms", args: {
+      p_device_hash: digest, p_channel: "orange_money", p_reference: "OMA12345", p_amount: 1500,
+      p_payer_tail: "677123456", p_merchant_tail: "699123456", p_provider_at: null,
+      p_sms_hash: createHash("sha256").update(orange).digest("hex"),
+    }},
+    {name: "zp_delivery_receive_sms", args: {
+      p_device_hash: digest, p_channel: "mtn_momo", p_reference: "MTNA12345", p_amount: 1500,
+      p_payer_tail: "677123456", p_merchant_tail: null, p_provider_at: "2026-12-03T11:30:45.000Z",
+      p_sms_hash: createHash("sha256").update(mtn).digest("hex"),
+    }},
+  ]);
+});
+
+test("delivery SMS rejects ambiguous amounts, invalid MTN dates and secret codes before RPC", async () => {
+  const calls = [];
+  const handler = createBusinessGateway({
+    origins: [origin], allowGuestOpen: true,
+    rpc: async (name, args) => { calls.push({name, args}); return {status: "received"}; },
+  });
+  const invalid = [
+    receiverRequest("orange_money", "OrangeMoney", merchantSms("1.00")),
+    receiverRequest("orange_money", "OrangeMoney", merchantSms("1,00")),
+    receiverRequest("orange_money", "OrangeMoney", merchantSms("1 50")),
+    receiverRequest("orange_money", "OrangeMoney", merchantSms("1,000.000")),
+    receiverRequest("orange_money", "OrangeMoney", merchantSms("1500") + " OTP : 123456"),
+    receiverRequest("mtn_momo", "MobileMoney", mtnCredit("1500", "2026-02-30 12:30:45")),
+    payerRequest("mtn_momo", mtnDebit("1500", "2026-02-30 12:30:45")),
+    payerRequest("mtn_momo", mtnDebit("1.00", "2026-12-03 12:30:45")),
+    payerRequest("mtn_momo", mtnDebit("1500", "2026-12-03 12:30:45") + " Code secret : 4321"),
+  ];
+  for (const input of invalid) assert.equal((await handler(input)).status, 400);
+  assert.deepEqual(calls, []);
+});
+
+test("MTN payer declaration accepts supported French and English forms without recognizing payment itself", async () => {
+  const calls = [];
+  const handler = createBusinessGateway({
+    origins: [origin], allowGuestOpen: true,
+    rpc: async (name, args) => {
+      calls.push({name, args});
+      return {status: name === "zp_delivery_guest_payment" ? "declaration_received" : "waiting_for_merchant_sms"};
+    },
+  });
+  const date = "2026-12-03 12:30:45";
+  const examples = [
+    mtnDebit("1.500", date),
+    "Votre paiement de 1 500 XAF a Commerce (237699123456) a ete finalise a " + date + ". Identifiant de transaction financiere: MTN-A12345",
+  ];
+  for (const sms of examples) {
+    const response = await handler(payerRequest("mtn_momo", sms));
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {data: {status: "waiting_for_merchant_sms"}});
+  }
+  assert.deepEqual(calls.map(call => call.name), [
+    "zp_delivery_guest_payment", "zp_delivery_guest_reconcile",
+    "zp_delivery_guest_payment", "zp_delivery_guest_reconcile",
+  ]);
+  for (const [index, call] of [calls[0], calls[2]].entries()) {
+    const {intent_id, ...proof} = call.args.p_payload;
+    assert.match(intent_id, /^[0-9a-f-]{36}$/);
+    assert.deepEqual(proof, {
+      channel: "mtn_momo", amount: 1500, reference: "MTNA12345",
+      payer_tail: null, merchant_tail: "699123456", occurred_at: "2026-12-03T11:30:45.000Z",
+      sms_hash: createHash("sha256").update(examples[index]).digest("hex"),
+    });
+  }
+});
