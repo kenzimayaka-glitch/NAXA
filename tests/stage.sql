@@ -89,3 +89,14 @@ do $$ begin
  assert (select count(*) from tv_internal.journal where command='admit')=3;
  assert (select count(*) from tv_internal.journal where command='stop')=1;
 end $$;
+reset role;
+\i supabase/migrations/20261225000100_tv_replay.sql
+do $$ declare n jsonb:='{"new":"A","improved":"B","fixed":"C"}';begin
+ begin update tv_catalog set offline_bytes=10,offline_sha256=repeat('a',64) where kind='tv';raise exception 'live download';exception when check_violation then null;end;
+ begin insert into tv_releases values(9,'9',5,repeat('a',64),'https://example.org',jsonb_build_object('fr',n,'en',n,'ar',''),now(),null); raise exception 'bad publication';exception when raise_exception then assert sqlerrm='incomplete release';end;
+ insert into tv_releases select i,i::text,5,repeat('a',64),'https://example.org',jsonb_build_object('fr',n,'en',n,'ar',n),case when i=3 then null else now() end,case when i=2 then now() end from generate_series(1,3)i;
+end $$;
+set role authenticated;
+do $$ begin assert (select array_agg(version_code) from tv_releases)=array[1];
+begin delete from tv_releases; raise exception 'reader can remove';exception when insufficient_privilege then null;end;
+end $$;
