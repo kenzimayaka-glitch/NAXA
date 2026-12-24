@@ -1,5 +1,8 @@
 package cm.naxa.widemeet
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.semantics.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -40,7 +43,8 @@ import org.json.JSONObject
  Card(Modifier.fillMaxWidth()){Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
  Text(tr("Notifications","Notifications"),style=MaterialTheme.typography.titleMedium);TextButton(enabled=!busy,onClick={work{refresh()}}){Text(tr("Actualiser","Refresh"))}
  val visible=items.filter{filter=="all"||(if(filter=="unread")it.isNull("read_at") else !it.isNull("read_at"))}
- if(error)Text(tr("Notifications indisponibles.","Notifications unavailable."))else{Text(tr("Non lues : ","Unread: ")+items.count{it.isNull("read_at")}+" / "+items.size);Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){for((k,label) in listOf("all" to tr("Toutes","All"),"unread" to tr("Non lues","Unread"),"read" to tr("Lues","Read"))){FilterChip(selected=filter==k,onClick={filter=k},label={Text(label)})}};if(!busy&&visible.isEmpty())Text(tr("Aucune notification dans cette vue.","No notifications in this view."))}
+ if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+ if(error)Text(tr("Notifications indisponibles.","Notifications unavailable."),Modifier.semantics { liveRegion=LiveRegionMode.Polite })else{Text(tr("Non lues : ","Unread: ")+items.count{it.isNull("read_at")}+" / "+items.size);Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)){for((k,label) in listOf("all" to tr("Toutes","All"),"unread" to tr("Non lues","Unread"),"read" to tr("Lues","Read"))){FilterChip(selected=filter==k,onClick={filter=k},label={Text(label)})}};if(!busy&&visible.isEmpty())Text(tr("Aucune notification dans cette vue.","No notifications in this view."))}
  for(x in visible){val kind=x.getString("kind");val label=when(kind){"company_news"->tr("Nouvelle actualité","New post");"company_announcement"->tr("Nouvelle annonce","New announcement");"invitation"->tr("Invitation","Invitation");"meeting_reminder"->tr("Rappel de réunion","Meeting reminder");"minutes_published"->tr("Compte rendu publié","Minutes published");"task_assigned"->tr("Tâche attribuée","Task assigned");"task_overdue"->tr("Tâche en retard","Overdue task");"task_review"->tr("Tâche à valider","Task to review");"task_done"->tr("Tâche validée","Task approved");"periodic_report"->tr("Nouveau bilan périodique","New periodic summary");"subscription_expiring"->tr("Abonnement bientôt expiré","Subscription expiring");else->tr("Notification","Notification")}
  Text(label+(if(x.isNull("read_at"))" · "+tr("Nouveau","New")else ""));Text((if(x.isNull("title"))""else x.getString("title"))+" · "+x.optString("due").take(16))
  TextButton(enabled=!busy,onClick={work{
@@ -48,10 +52,10 @@ import org.json.JSONObject
   val confirmed=confirmReadNotice(id,needsWrite=x.isNull("read_at"))
   coroutineContext.ensureActive()
   onOpen(confirmed.getString("kind"))
- }}){Text(tr("Ouvrir","Open"))}
+ }}){Text(tr("Ouvrir","Open"),Modifier.semantics { contentDescription=tr("Ouvrir","Open")+" · "+label+" · "+x.optString("title","") })}
  if(x.isNull("read_at"))TextButton(enabled=!busy,onClick={work{
   confirmReadNotice(x.getString("k"),needsWrite=true)
- }}){Text(tr("Marquer comme lu","Mark as read"))}
+ }}){Text(tr("Marquer comme lu","Mark as read"),Modifier.semantics { contentDescription=tr("Marquer comme lu","Mark as read")+" · "+label+" · "+x.optString("title","") })}
  }
  }}
 }
