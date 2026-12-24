@@ -1,3 +1,5 @@
+import {chat} from './chat.mjs'
+let leaveChat
 import {planner} from './planner.mjs'
 let disposePlanner,mode='login',submitting=false
 import {notice} from './notice.mjs'
@@ -7,7 +9,7 @@ import {endpoint,key} from './config.mjs'
 import {select} from './catalog.mjs'
 const $=s=>document.querySelector(s),video=$('video'),form=$('form'),search=$('[type=search]')
 let rows=[],kind='',playing=null
-function stop(){detach?.();detach=null;video.pause();video.removeAttribute('src');video.load();video.hidden=true;playing=null}
+function stop(){leaveChat?.();leaveChat=null;detach?.();detach=null;video.pause();video.removeAttribute('src');video.load();video.hidden=true;playing=null}
 function showNotice(){
  const root=document.createElement('div')
  $('header').replaceChildren(root)
@@ -43,7 +45,15 @@ function draw(){
  const items=select(rows,kind,search.value,Date.now())
  $('section').replaceChildren(...items.map(p=>{
  const b=document.createElement('button');b.textContent=p.name
- b.onclick=()=>{if(Date.parse(p.valid_until)<=Date.now())return;stop();playing=p;if(p.kind==='tv'&&p.stage_open)detach=participate($('aside'),p.id,session,i);video.src=p.url;video.hidden=false;video.play().catch(()=>{$('p').textContent=['Lecture impossible','Playback failed','تعذر التشغيل'][i]})};return b}))
+ b.onclick=()=>{if(Date.parse(p.valid_until)<=Date.now())return;stop();playing=p;if(p.kind==='tv'&&p.stage_open){
+  detach=participate($('aside'),p.id,session,i)
+  const auth=session
+  leaveChat=chat($('#chat'),p.id,async(name,body)=>{
+   const res=await fetch(endpoint+'/rest/v1/rpc/tv_chat',{method:'POST',cache:'no-store',headers:{apikey:key,Authorization:'Bearer '+auth.access_token,'Content-Type':'application/json'},body:JSON.stringify(body)})
+   if(!res.ok)throw Error()
+   return res.json()
+  },i)
+ }video.src=p.url;video.hidden=false;video.play().catch(()=>{$('p').textContent=['Lecture impossible','Playback failed','تعذر التشغيل'][i]})};return b}))
  if(!form.hidden)return
  $('p').textContent=items.length?'':['Aucun résultat','No results','لا نتائج'][i]
 }

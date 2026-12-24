@@ -1,8 +1,12 @@
+import {chat} from '../web/chat.mjs'
 import {createMixer} from './mixer.mjs'
 import {receivers} from '../web/rtc.mjs'
 import {endpoint,key} from '../web/config.mjs'
 export function mountRegie(root,session,onOutput){
  const node=(tag,text)=>{const el=document.createElement(tag);el.textContent=text;return el}
+ const moderation=node('div','')
+ let activeChat=null,disposeChat
+ function stopChat(){disposeChat?.();activeChat=null}
  const media=node('div','')
  const preview=node('div','')
  const mixer=createMixer(preview,media,onOutput)
@@ -15,7 +19,7 @@ export function mountRegie(root,session,onOutput){
   if(!token||disposed||!endpoint.startsWith('https://'))throw Error()
   const response=await fetch(endpoint+'/rest/v1/rpc/tv_'+method,{method:'POST',cache:'no-store',headers:{apikey:key,Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)})
   if(!response.ok)throw Error()
-  if(method==='console'||method==='signal')return response.json()
+  if(method==='console'||method==='signal'||method==='chat')return response.json()
  }
  function button(label,fn){
   const el=node('button',label)
@@ -31,6 +35,7 @@ export function mountRegie(root,session,onOutput){
   })
   section.append(node('h2',c.name),c.active?cmd('Arrêt d’urgence','stop'):cmd('Ouvrir les demandes','open'))
   if(c.active)section.append(button('Prévisualiser et mixer',()=>{mixer.select(c.id);mixer.update([c])}))
+  if(c.active)section.append(button('Modérer · '+c.name,()=>{stopChat();activeChat=c.id;disposeChat=chat(moderation,c.id,rpc,0,true)}))
   for(const [i,g] of c.guests.entries()){
    const row=node('article','')
    const live=g.state==='live'
@@ -57,18 +62,19 @@ export function mountRegie(root,session,onOutput){
    if(command)await rpc('direct',command)
    const rooms=await rpc('console',{})
    if(disposed)return
+   if(activeChat&&!rooms.some(c=>c.id===activeChat&&c.active))stopChat()
    list.replaceChildren(...rooms.map(room))
    await links.sync(rooms)
    mixer.update(rooms)
    status.textContent=rooms.length?'':'Aucun direct autorisé'
   }catch{
-   mixer.halt();links.clear()
+   stopChat();mixer.halt();links.clear()
    list.replaceChildren()
    status.textContent='Commande ou accès indisponible. Vérifiez la session Régisseur.'
   }finally{running=false}
  }
- root.replaceChildren(node('h1','My NAXA · Régie TV'),status,preview,media,button('Actualiser',()=>run()),list)
+ root.replaceChildren(node('h1','My NAXA · Régie TV'),status,preview,media,moderation,button('Actualiser',()=>run()),list)
  run()
  const timer=setInterval(()=>run(),5000)
- return ()=>{disposed=true;mixer.halt();links.clear();clearInterval(timer);root.replaceChildren()}
+ return ()=>{disposed=true;stopChat();mixer.halt();links.clear();clearInterval(timer);root.replaceChildren()}
 }
