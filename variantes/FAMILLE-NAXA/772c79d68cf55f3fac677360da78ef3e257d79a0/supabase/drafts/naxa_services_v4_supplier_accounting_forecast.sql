@@ -1,0 +1,1042 @@
+-- NAXA SERVICES v4 — supplier purchasing, accounting ledger, COGS and objectives.
+-- DRAFT ONLY: depends on v1 + v2 + v3 candidate drafts. Review/apply only to a dedicated
+-- NAXA SERVICES staging project after schema diff, RLS review, provider and rollback plan.
+begin;
+
+alter table public.ns_inventory_items
+  add column if not exists average_unit_cost_xaf bigint not null default 0 check (average_unit_cost_xaf >= 0),
+  add column if not exists selling_price_xaf bigint not null default 0 check (selling_price_xaf >= 0);
+
+alter table public.ns_sales
+  add column if not exists cost_of_goods_xaf bigint not null default 0 check (cost_of_goods_xaf >= 0),
+  add column if not exists cost_snapshot_complete boolean not null default false,
+  add column if not exists inventory_posting_key uuid;
+create unique index if not exists ns_sales_inventory_posting_key_idx
+  on public.ns_sales(org_id, inventory_posting_key) where inventory_posting_key is not null;
+
+create table if not exists public.ns_suppliers (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null,
+  site_id uuid not null,
+  name text not null check (length(trim(name)) between 2 and 120),
+  normalized_name text not null,
+  phone text not null default '',
+  whatsapp text not null default '',
+  email text not null default '',
+  address text not null default '',
+  payment_terms_days integer not null default 0 check (payment_terms_days between 0 and 365),
+  notes text not null default '',
+  active boolean not null default true,
+  created_by uuid not null,
+  updated_by uuid not null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  foreign key (site_id, org_id) references public.ns_sites(id, org_id) on delete restrict,
+  foreign key (created_by, org_id) references public.ns_members(id, org_id) on delete restrict,
+  foreign key (updated_by, org_id) references public.ns_members(id, org_id) on delete restrict,
+  unique (id, site_id, org_id),
+  unique (org_id, site_id, normalized_name)
+);
+
+create table if not exists public.ns_purchase_documents (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null,
+  site_id uuid not null,
+  supplier_id uuid not null,
+  supplier_name_snapshot text not null,
+  reference text not null,
+  supplier_invoice_number text not null default '',
+  status text not null default 'ordered' check (status in ('draft','ordered','partially_received','received','closed','cancelled')),
+  idempotency_key uuid not null,
+  payload_sha256 text not null check (payload_sha256 ~ '^[0-9a-f]{64}$'),
+  subtotal_xaf bigint not null check (subtotal_xaf > 0),
+  recoverable_tax_xaf bigint not null default 0 check (recoverable_tax_xaf >= 0),
+  non_recoverable_tax_xaf bigint not null default 0 check (non_recoverable_tax_xaf >= 0),
+  shipping_xaf bigint not null default 0 check (shipping_xaf >= 0),
+  other_fees_xaf bigint not null default 0 check (other_fees_xaf >= 0),
+  received_base_xaf bigint not null default 0 check (received_base_xaf between 0 and subtotal_xaf),
+  recognized_non_recoverable_xaf bigint not null default 0 check (recognized_non_recoverable_xaf >= 0),
+  recognized_recoverable_tax_xaf bigint not null default 0 check (recognized_recoverable_tax_xaf >= 0),
+  received_total_xaf bigint not null default 0 check (received_total_xaf >= 0),
+  paid_total_xaf bigint not null default 0 check (paid_total_xaf between 0 and received_total_xaf),
+  due_at timestamptz,
+  notes text not null default '',
+  created_by uuid not null,
+  updated_by uuid not null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  foreign key (supplier_id, site_id, org_id) references public.ns_suppliers(id, site_id, org_id) on delete restrict,
+  foreign key (site_id, org_id) references public.ns_sites(id, org_id) on delete restrict,
+  foreign key (created_by, org_id) references public.ns_members(id, org_id) on delete restrict,
+  foreign key (updated_by, org_id) references public.ns_members(id, org_id) on delete restrict,
+  unique (id, site_id, org_id),
+  unique (site_id, reference),
+  unique (org_id, idempotency_key)
+);
+
+create index if not exists ns_purchase_documents_due_idx
+  on public.ns_purchase_documents(org_id, site_id, due_at) where status not in ('closed','cancelled');
+
+create table if not exists public.ns_purchase_lines (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null,
+  site_id uuid not null,
+  purchase_id uuid not null,
+  inventory_item_id uuid,
+  description text not null check (length(trim(description)) between 1 and 240),
+  item_type text not null check (item_type in ('stock','operating_expense','fixed_asset')),
+  unit text not null default 'unité',
+  quantity_ordered numeric(14,3) not null check (quantity_ordered > 0),
+  quantity_received numeric(14,3) not null default 0 check (quantity_received between 0 and quantity_ordered),
+  unit_cost_xaf bigint not null check (unit_cost_xaf > 0),
+  created_at timestamptz not null default now(),
+  foreign key (purchase_id, site_id, org_id) references public.ns_purchase_documents(id, site_id, org_id) on delete restrict,
+  foreign key (site_id, org_id) references public.ns_sites(id, org_id) on delete restrict,
+  foreign key (inventory_item_id) references public.ns_inventory_items(id) on delete restrict,
+  check ((item_type = 'stock' and inventory_item_id is not null) or (item_type <> 'stock' and inventory_item_id is null)),
+  unique (id, purchase_id, site_id, org_id)
+);
+create index if not exists ns_purchase_lines_item_idx
+  on public.ns_purchase_lines(org_id, site_id, inventory_item_id);
+
+create table if not exists public.ns_purchase_receipts (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null,
+  site_id uuid not null,
+  purchase_id uuid not null,
+  purchase_line_id uuid not null,
+  quantity_received numeric(14,3) not null check (quantity_received > 0),
+  base_cost_xaf bigint not null check (base_cost_xaf > 0),
+  non_recoverable_cost_xaf bigint not null default 0 check (non_recoverable_cost_xaf >= 0),
+  recoverable_tax_xaf bigint not null default 0 check (recoverable_tax_xaf >= 0),
+  idempotency_key uuid not null,
+  payload_sha256 text not null check (payload_sha256 ~ '^[0-9a-f]{64}$'),
+  actor_member_id uuid not null,
+  received_at timestamptz not null default now(),
+  foreign key (purchase_id, site_id, org_id) references public.ns_purchase_documents(id, site_id, org_id) on delete restrict,
+  foreign key (purchase_line_id, purchase_id, site_id, org_id) references public.ns_purchase_lines(id, purchase_id, site_id, org_id) on delete restrict,
+  foreign key (actor_member_id, org_id) references public.ns_members(id, org_id) on delete restrict,
+  unique (org_id, idempotency_key)
+);
+
+create table if not exists public.ns_supplier_payments (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null,
+  site_id uuid not null,
+  purchase_id uuid not null,
+  supplier_id uuid not null,
+  cash_session_id uuid references public.ns_cash_sessions(id) on delete restrict,
+  amount_xaf bigint not null check (amount_xaf > 0),
+  payment_method text not null check (payment_method in ('cash','bank','mobile_money','other')),
+  payment_reference text not null default '',
+  idempotency_key uuid not null,
+  payload_sha256 text not null check (payload_sha256 ~ '^[0-9a-f]{64}$'),
+  paid_by uuid not null,
+  paid_at timestamptz not null default now(),
+  foreign key (purchase_id, site_id, org_id) references public.ns_purchase_documents(id, site_id, org_id) on delete restrict,
+  foreign key (supplier_id, site_id, org_id) references public.ns_suppliers(id, site_id, org_id) on delete restrict,
+  foreign key (site_id, org_id) references public.ns_sites(id, org_id) on delete restrict,
+  foreign key (paid_by, org_id) references public.ns_members(id, org_id) on delete restrict,
+  check ((payment_method = 'cash' and cash_session_id is not null) or (payment_method <> 'cash' and cash_session_id is null)),
+  unique (org_id, idempotency_key)
+);
+create index if not exists ns_supplier_payments_history_idx
+  on public.ns_supplier_payments(org_id, site_id, paid_at desc);
+
+create table if not exists public.ns_sale_lines (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null,
+  site_id uuid not null,
+  sale_id uuid not null references public.ns_sales(id) on delete restrict,
+  item_type text not null check (item_type in ('stock','service')),
+  inventory_item_id uuid,
+  description text not null,
+  quantity numeric(14,3) not null check (quantity > 0),
+  unit_price_xaf bigint not null check (unit_price_xaf >= 0),
+  discount_xaf bigint not null default 0 check (discount_xaf >= 0),
+  unit_cost_at_sale_xaf bigint,
+  cost_of_goods_xaf bigint,
+  cost_snapshot_complete boolean not null default false,
+  cogs_posted_at timestamptz,
+  idempotency_key uuid not null,
+  foreign key (site_id, org_id) references public.ns_sites(id, org_id) on delete restrict,
+  unique (org_id, idempotency_key),
+  check (
+    (item_type = 'stock' and inventory_item_id is not null)
+    or (item_type = 'service' and inventory_item_id is null)
+  ),
+  check (
+    (cogs_posted_at is null and unit_cost_at_sale_xaf is null and cost_of_goods_xaf is null)
+    or (cogs_posted_at is not null and unit_cost_at_sale_xaf is not null and cost_of_goods_xaf is not null)
+  )
+);
+create index if not exists ns_sale_lines_sale_idx
+  on public.ns_sale_lines(org_id, site_id, sale_id);
+
+create table if not exists public.ns_accounting_entries (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null,
+  site_id uuid not null,
+  journal_batch_id uuid not null,
+  source_type text not null,
+  source_id uuid not null,
+  event_code text not null,
+  debit_account text not null,
+  credit_account text not null,
+  amount_xaf bigint not null check (amount_xaf > 0),
+  description text not null,
+  actor_member_id uuid not null,
+  occurred_at timestamptz not null default now(),
+  foreign key (site_id, org_id) references public.ns_sites(id, org_id) on delete restrict,
+  foreign key (actor_member_id, org_id) references public.ns_members(id, org_id) on delete restrict,
+  check (debit_account <> credit_account),
+  unique (org_id, source_type, source_id, event_code)
+);
+create index if not exists ns_accounting_entries_date_idx
+  on public.ns_accounting_entries(org_id, site_id, occurred_at);
+create index if not exists ns_accounting_entries_debit_idx
+  on public.ns_accounting_entries(org_id, site_id, debit_account, occurred_at);
+
+create table if not exists public.ns_performance_objectives (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null,
+  site_id uuid not null,
+  period_type text not null check (period_type in ('daily','monthly','annual')),
+  period_start date not null,
+  period_end date not null,
+  version integer not null check (version > 0),
+  target_revenue_xaf bigint not null check (target_revenue_xaf > 0),
+  baseline_locked boolean not null default true,
+  reason text not null default '',
+  created_by uuid not null,
+  created_at timestamptz not null default now(),
+  foreign key (site_id, org_id) references public.ns_sites(id, org_id) on delete restrict,
+  foreign key (created_by, org_id) references public.ns_members(id, org_id) on delete restrict,
+  check (period_end >= period_start),
+  unique (org_id, site_id, period_type, period_start, version)
+);
+create index if not exists ns_performance_objectives_period_idx
+  on public.ns_performance_objectives(org_id, site_id, period_type, period_start desc);
+
+-- RLS: site visibility is scoped; writes are constrained to members who can manage that site.
+alter table public.ns_suppliers enable row level security;
+alter table public.ns_purchase_documents enable row level security;
+alter table public.ns_purchase_lines enable row level security;
+alter table public.ns_purchase_receipts enable row level security;
+alter table public.ns_supplier_payments enable row level security;
+alter table public.ns_sale_lines enable row level security;
+alter table public.ns_accounting_entries enable row level security;
+alter table public.ns_performance_objectives enable row level security;
+
+create policy ns_suppliers_select on public.ns_suppliers
+  for select to authenticated using (public.ns_can_access_site(org_id, site_id));
+create policy ns_suppliers_manage on public.ns_suppliers
+  for all to authenticated using (public.ns_can_manage_site(org_id, site_id))
+  with check (public.ns_can_manage_site(org_id, site_id));
+
+create policy ns_purchase_documents_select on public.ns_purchase_documents
+  for select to authenticated using (public.ns_can_access_site(org_id, site_id));
+-- Purchase headers and lines are created only through ns_create_supplier_purchase().
+
+create policy ns_purchase_lines_select on public.ns_purchase_lines
+  for select to authenticated using (public.ns_can_access_site(org_id, site_id));
+create policy ns_purchase_receipts_select on public.ns_purchase_receipts
+  for select to authenticated using (public.ns_can_access_site(org_id, site_id));
+create policy ns_supplier_payments_select on public.ns_supplier_payments
+  for select to authenticated using (public.ns_can_access_site(org_id, site_id));
+create policy ns_sale_lines_select on public.ns_sale_lines
+  for select to authenticated using (public.ns_can_access_site(org_id, site_id));
+create policy ns_accounting_entries_select on public.ns_accounting_entries
+  for select to authenticated using (public.ns_can_access_site(org_id, site_id));
+create policy ns_performance_objectives_select on public.ns_performance_objectives
+  for select to authenticated using (public.ns_can_access_site(org_id, site_id));
+-- Objective baselines are appended only through ns_create_performance_objective().
+
+revoke all on public.ns_purchase_receipts, public.ns_supplier_payments, public.ns_accounting_entries from anon, authenticated;
+grant select on public.ns_purchase_receipts, public.ns_supplier_payments, public.ns_accounting_entries to authenticated;
+grant all on public.ns_suppliers, public.ns_purchase_documents, public.ns_purchase_lines,
+  public.ns_purchase_receipts, public.ns_supplier_payments, public.ns_sale_lines,
+  public.ns_accounting_entries, public.ns_performance_objectives to service_role;
+
+
+drop policy if exists ns_purchase_lines_manage on public.ns_purchase_lines;
+create policy ns_purchase_lines_insert on public.ns_purchase_lines
+  for insert to authenticated with check (
+    public.ns_can_manage_site(org_id, site_id)
+    and exists (
+      select 1 from public.ns_purchase_documents d
+      where d.id = purchase_id
+        and d.org_id = ns_purchase_lines.org_id
+        and d.site_id = ns_purchase_lines.site_id
+        and d.status = 'ordered'
+    )
+  );
+
+drop policy if exists ns_sale_lines_insert on public.ns_sale_lines;
+create policy ns_sale_lines_insert on public.ns_sale_lines
+  for insert to authenticated with check (
+    public.ns_can_operate_site(org_id, site_id)
+    and unit_cost_at_sale_xaf is null and cost_of_goods_xaf is null
+    and cost_snapshot_complete = false and cogs_posted_at is null
+    and exists (
+      select 1 from public.ns_sales sale
+      where sale.id = sale_id and sale.org_id = org_id and sale.site_id = site_id
+        and sale.status = 'draft'
+    )
+    and ((item_type = 'stock' and inventory_item_id is not null)
+      or (item_type = 'service' and inventory_item_id is null))
+  );
+
+revoke all on public.ns_suppliers, public.ns_purchase_documents, public.ns_purchase_lines,
+  public.ns_purchase_receipts, public.ns_supplier_payments, public.ns_sale_lines,
+  public.ns_accounting_entries, public.ns_performance_objectives from public, anon, authenticated;
+grant select on public.ns_suppliers, public.ns_purchase_documents, public.ns_purchase_lines,
+  public.ns_purchase_receipts, public.ns_supplier_payments, public.ns_sale_lines,
+  public.ns_accounting_entries, public.ns_performance_objectives to authenticated;
+grant insert, update on public.ns_suppliers to authenticated;
+grant insert on public.ns_sale_lines to authenticated;
+grant all on public.ns_suppliers, public.ns_purchase_documents, public.ns_purchase_lines,
+  public.ns_purchase_receipts, public.ns_supplier_payments, public.ns_sale_lines,
+  public.ns_accounting_entries, public.ns_performance_objectives to service_role;
+
+
+create or replace function public.ns_save_supplier(
+  p_supplier_id uuid, p_org_id uuid, p_site_id uuid, p_name text,
+  p_phone text default '', p_whatsapp text default '', p_email text default '',
+  p_address text default '', p_payment_terms_days integer default 0, p_notes text default ''
+) returns jsonb
+language plpgsql security definer set search_path = ''
+as $naxa$
+declare
+  v_member uuid;
+  v_existing public.ns_suppliers%rowtype;
+  v_name text;
+  v_normalized text;
+  v_whatsapp text;
+  v_result public.ns_suppliers%rowtype;
+begin
+  v_member := public.ns_current_member_id(p_org_id);
+  if v_member is null or not public.ns_can_manage_site(p_org_id, p_site_id) then
+    raise exception 'NAXA_SUPPLIER_SAVE_FORBIDDEN';
+  end if;
+  v_name := trim(coalesce(p_name, ''));
+  v_normalized := lower(regexp_replace(v_name, '\s+', ' ', 'g'));
+  v_whatsapp := regexp_replace(coalesce(p_whatsapp, ''), '\D', '', 'g');
+  if p_supplier_id is null or length(v_name) not between 2 and 120
+     or length(coalesce(p_phone,'')) > 32 or length(v_whatsapp) not in (0,9,10,11,12,13,14,15)
+     or length(coalesce(p_email,'')) > 254 or length(coalesce(p_address,'')) > 200
+     or length(coalesce(p_notes,'')) > 1000
+     or coalesce(p_payment_terms_days,0) not between 0 and 365 then
+    raise exception 'NAXA_SUPPLIER_SAVE_INVALID';
+  end if;
+  select * into v_existing from public.ns_suppliers where id = p_supplier_id for update;
+  if found then
+    if v_existing.org_id <> p_org_id or v_existing.site_id <> p_site_id then
+      raise exception 'NAXA_SUPPLIER_ID_SCOPE_CONFLICT';
+    end if;
+    update public.ns_suppliers
+      set name = v_name, normalized_name = v_normalized,
+          phone = trim(coalesce(p_phone,'')), whatsapp = v_whatsapp,
+          email = trim(coalesce(p_email,'')), address = trim(coalesce(p_address,'')),
+          payment_terms_days = p_payment_terms_days, notes = trim(coalesce(p_notes,'')),
+          active = true, updated_by = v_member, updated_at = now()
+      where id = p_supplier_id returning * into v_result;
+  else
+    insert into public.ns_suppliers(
+      id, org_id, site_id, name, normalized_name, phone, whatsapp, email, address,
+      payment_terms_days, notes, active, created_by, updated_by
+    ) values (
+      p_supplier_id, p_org_id, p_site_id, v_name, v_normalized,
+      trim(coalesce(p_phone,'')), v_whatsapp, trim(coalesce(p_email,'')),
+      trim(coalesce(p_address,'')), p_payment_terms_days, trim(coalesce(p_notes,'')),
+      true, v_member, v_member
+    ) returning * into v_result;
+  end if;
+  return jsonb_build_object('supplier_id', v_result.id, 'org_id', v_result.org_id,
+    'site_id', v_result.site_id, 'name', v_result.name, 'whatsapp', v_result.whatsapp,
+    'updated_at', v_result.updated_at, 'idempotent_identity', true);
+end;
+$naxa$;
+
+create or replace function public.ns_create_supplier_purchase(
+  p_org_id uuid,
+  p_site_id uuid,
+  p_supplier_id uuid,
+  p_reference text,
+  p_supplier_invoice_number text,
+  p_idempotency_key uuid,
+  p_payload_sha256 text,
+  p_lines jsonb,
+  p_recoverable_tax_xaf bigint default 0,
+  p_non_recoverable_tax_xaf bigint default 0,
+  p_shipping_xaf bigint default 0,
+  p_other_fees_xaf bigint default 0,
+  p_due_at timestamptz default null,
+  p_notes text default ''
+) returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $naxa$
+declare
+  v_member uuid;
+  v_supplier public.ns_suppliers%rowtype;
+  v_existing public.ns_purchase_documents%rowtype;
+  v_purchase_id uuid;
+  v_subtotal bigint := 0;
+  v_line record;
+  v_line_amount bigint;
+  v_count integer := 0;
+  v_total bigint;
+begin
+  v_member := public.ns_current_member_id(p_org_id);
+  if v_member is null or not public.ns_can_manage_site(p_org_id, p_site_id) then
+    raise exception 'NAXA_PURCHASE_CREATE_FORBIDDEN';
+  end if;
+  if p_reference is null or length(trim(p_reference)) not between 3 and 80
+     or p_idempotency_key is null or p_payload_sha256 is null
+     or p_payload_sha256 !~ '^[0-9a-f]{64}$'
+     or p_lines is null or jsonb_typeof(p_lines) <> 'array'
+     or jsonb_array_length(p_lines) < 1 or jsonb_array_length(p_lines) > 100
+     or coalesce(p_recoverable_tax_xaf,0) < 0
+     or coalesce(p_non_recoverable_tax_xaf,0) < 0
+     or coalesce(p_shipping_xaf,0) < 0 or coalesce(p_other_fees_xaf,0) < 0 then
+    raise exception 'NAXA_PURCHASE_CREATE_INVALID';
+  end if;
+
+  perform pg_advisory_xact_lock(hashtextextended(p_org_id::text || ':supplier-purchase:' || p_idempotency_key::text, 0));
+  select * into v_existing from public.ns_purchase_documents
+    where org_id = p_org_id and idempotency_key = p_idempotency_key;
+  if found then
+    if v_existing.id = p_idempotency_key and v_existing.site_id = p_site_id
+       and v_existing.supplier_id = p_supplier_id and v_existing.payload_sha256 = p_payload_sha256 then
+      return jsonb_build_object(
+        'idempotent', true,
+        'purchase_id', v_existing.id,
+        'line_ids', coalesce((
+          select jsonb_agg(jsonb_build_object('line_id', l.id) order by l.id)
+          from public.ns_purchase_lines l
+          where l.org_id = p_org_id and l.site_id = p_site_id and l.purchase_id = v_existing.id
+        ), '[]'::jsonb),
+        'subtotal_xaf', v_existing.subtotal_xaf,
+        'total_ordered_xaf', v_existing.subtotal_xaf + v_existing.recoverable_tax_xaf
+          + v_existing.non_recoverable_tax_xaf + v_existing.shipping_xaf + v_existing.other_fees_xaf,
+        'status', v_existing.status
+      );
+    end if;
+    raise exception 'NAXA_PURCHASE_CREATE_IDEMPOTENCY_REUSED';
+  end if;
+
+  select * into v_supplier from public.ns_suppliers
+    where id = p_supplier_id and org_id = p_org_id and site_id = p_site_id and active
+    for share;
+  if not found then raise exception 'NAXA_PURCHASE_SUPPLIER_NOT_FOUND'; end if;
+
+  for v_line in
+    select * from jsonb_to_recordset(p_lines) as x(
+      line_id uuid,
+      inventory_item_id uuid,
+      description text,
+      item_type text,
+      unit text,
+      quantity_ordered numeric,
+      unit_cost_xaf bigint
+    )
+  loop
+    v_count := v_count + 1;
+    if v_line.line_id is null
+       or exists (select 1 from public.ns_purchase_lines l where l.id = v_line.line_id)
+       or v_line.description is null or length(trim(v_line.description)) not between 1 and 240
+       or v_line.item_type not in ('stock','operating_expense','fixed_asset')
+       or v_line.quantity_ordered is null or v_line.quantity_ordered <= 0
+       or v_line.quantity_ordered > 100000000
+       or v_line.unit_cost_xaf is null or v_line.unit_cost_xaf <= 0 then
+      raise exception 'NAXA_PURCHASE_LINE_INVALID';
+    end if;
+    if v_line.item_type = 'stock' then
+      if v_line.inventory_item_id is null or not exists (
+        select 1 from public.ns_inventory_items i
+        where i.id = v_line.inventory_item_id and i.org_id = p_org_id
+          and i.site_id = p_site_id and i.active
+      ) then
+        raise exception 'NAXA_PURCHASE_LINE_STOCK_SCOPE_INVALID';
+      end if;
+    elsif v_line.inventory_item_id is not null then
+      raise exception 'NAXA_PURCHASE_NONSTOCK_ITEM_LINK_INVALID';
+    end if;
+    v_line_amount := round(v_line.quantity_ordered * v_line.unit_cost_xaf)::bigint;
+    if v_line_amount <= 0 or v_subtotal > 9000000000000000000::bigint - v_line_amount then
+      raise exception 'NAXA_PURCHASE_SUBTOTAL_OVERFLOW';
+    end if;
+    v_subtotal := v_subtotal + v_line_amount;
+  end loop;
+  if v_count < 1 or v_subtotal <= 0 then raise exception 'NAXA_PURCHASE_EMPTY'; end if;
+
+  v_total := v_subtotal + coalesce(p_recoverable_tax_xaf,0)
+      + coalesce(p_non_recoverable_tax_xaf,0)
+      + coalesce(p_shipping_xaf,0) + coalesce(p_other_fees_xaf,0);
+  if v_total <= 0 then raise exception 'NAXA_PURCHASE_TOTAL_INVALID'; end if;
+
+  insert into public.ns_purchase_documents(
+    id, org_id, site_id, supplier_id, supplier_name_snapshot, reference, supplier_invoice_number,
+    status, subtotal_xaf, recoverable_tax_xaf, non_recoverable_tax_xaf, shipping_xaf, other_fees_xaf,
+    idempotency_key, payload_sha256,
+    received_base_xaf, recognized_non_recoverable_xaf, recognized_recoverable_tax_xaf,
+    received_total_xaf, paid_total_xaf, due_at, notes, created_by, updated_by
+  ) values (
+    p_idempotency_key, p_org_id, p_site_id, p_supplier_id, v_supplier.name, trim(p_reference),
+    coalesce(trim(p_supplier_invoice_number),''), 'ordered', v_subtotal,
+    coalesce(p_recoverable_tax_xaf,0), coalesce(p_non_recoverable_tax_xaf,0),
+    coalesce(p_shipping_xaf,0), coalesce(p_other_fees_xaf,0), p_idempotency_key, p_payload_sha256,
+    0, 0, 0, 0, 0, p_due_at, coalesce(trim(p_notes),''), v_member, v_member
+  ) returning id into v_purchase_id;
+
+  insert into public.ns_purchase_lines(
+    id, org_id, site_id, purchase_id, inventory_item_id, description, item_type, unit,
+    quantity_ordered, quantity_received, unit_cost_xaf
+  )
+  select x.line_id, p_org_id, p_site_id, v_purchase_id, x.inventory_item_id, trim(x.description),
+         x.item_type, coalesce(nullif(trim(x.unit),''),'unité'),
+         x.quantity_ordered, 0, x.unit_cost_xaf
+  from jsonb_to_recordset(p_lines) as x(
+    line_id uuid, inventory_item_id uuid, description text, item_type text, unit text,
+    quantity_ordered numeric, unit_cost_xaf bigint
+  );
+
+  return jsonb_build_object(
+    'purchase_id', v_purchase_id,
+    'line_ids', coalesce((
+      select jsonb_agg(jsonb_build_object('line_id', l.id) order by l.id)
+      from public.ns_purchase_lines l
+      where l.org_id = p_org_id and l.site_id = p_site_id and l.purchase_id = v_purchase_id
+    ), '[]'::jsonb),
+    'supplier_id', p_supplier_id,
+    'subtotal_xaf', v_subtotal,
+    'total_ordered_xaf', v_total,
+    'line_count', v_count,
+    'status', 'ordered',
+    'stock_and_payables_posted', false
+  );
+end;
+$naxa$;
+
+create or replace function public.ns_post_accounting_entry(
+  p_org_id uuid, p_site_id uuid, p_source_type text, p_source_id uuid, p_event_code text,
+  p_debit_account text, p_credit_account text, p_amount_xaf bigint, p_description text
+) returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $naxa$
+declare
+  v_member uuid;
+  v_id uuid;
+  v_existing public.ns_accounting_entries%rowtype;
+begin
+  v_member := public.ns_current_member_id(p_org_id);
+  if v_member is null or not public.ns_can_operate_site(p_org_id, p_site_id) then
+    raise exception 'NAXA_ACCOUNTING_POST_FORBIDDEN';
+  end if;
+  if p_source_id is null or p_source_type is null or p_event_code is null
+     or p_debit_account is null or p_credit_account is null
+     or p_amount_xaf is null or p_amount_xaf <= 0 or p_debit_account = p_credit_account
+     or length(trim(p_source_type)) = 0 or length(trim(p_event_code)) = 0 then
+    raise exception 'NAXA_ACCOUNTING_ENTRY_INVALID';
+  end if;
+  perform pg_advisory_xact_lock(hashtextextended(
+    p_org_id::text || ':' || p_source_type || ':' || p_source_id::text || ':' || p_event_code, 0
+  ));
+  select * into v_existing from public.ns_accounting_entries
+    where org_id = p_org_id and source_type = p_source_type and source_id = p_source_id and event_code = p_event_code
+    for update;
+  if found then
+    if v_existing.site_id = p_site_id and v_existing.debit_account = p_debit_account
+       and v_existing.credit_account = p_credit_account and v_existing.amount_xaf = p_amount_xaf
+       and v_existing.description = trim(p_description) then
+      return v_existing.id;
+    end if;
+    raise exception 'NAXA_ACCOUNTING_IDEMPOTENCY_CONFLICT';
+  end if;
+  v_id := gen_random_uuid();
+  insert into public.ns_accounting_entries(
+    id, org_id, site_id, journal_batch_id, source_type, source_id, event_code,
+    debit_account, credit_account, amount_xaf, description, actor_member_id
+  ) values (
+    v_id, p_org_id, p_site_id,
+    md5(p_org_id::text || ':' || p_source_type || ':' || p_source_id::text)::uuid,
+    p_source_type, p_source_id, p_event_code,
+    p_debit_account, p_credit_account, p_amount_xaf, trim(p_description), v_member
+  );
+  return v_id;
+end;
+$naxa$;
+
+create or replace function public.ns_receive_supplier_purchase_line(
+  p_org_id uuid, p_site_id uuid, p_purchase_id uuid, p_line_id uuid,
+  p_quantity numeric, p_idempotency_key uuid, p_payload_sha256 text
+) returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $naxa$
+declare
+  v_member uuid;
+  v_purchase public.ns_purchase_documents%rowtype;
+  v_line public.ns_purchase_lines%rowtype;
+  v_receipt public.ns_purchase_receipts%rowtype;
+  v_item public.ns_inventory_items%rowtype;
+  v_base bigint;
+  v_next_base bigint;
+  v_new_nonrecoverable bigint;
+  v_new_recoverable bigint;
+  v_nonrecoverable_delta bigint;
+  v_recoverable_delta bigint;
+  v_expense_base bigint;
+  v_old_cost bigint;
+  v_new_qty numeric(14,3);
+  v_new_cost bigint;
+  v_received_total bigint;
+  v_complete boolean;
+  v_receipt_id uuid;
+  v_now timestamptz := now();
+begin
+  v_member := public.ns_current_member_id(p_org_id);
+  if v_member is null or not public.ns_can_operate_site(p_org_id, p_site_id) then
+    raise exception 'NAXA_PURCHASE_RECEIVE_FORBIDDEN';
+  end if;
+  if p_quantity is null or p_quantity <= 0 or p_idempotency_key is null
+     or p_payload_sha256 is null or p_payload_sha256 !~ '^[0-9a-f]{64}$' then
+    raise exception 'NAXA_PURCHASE_RECEIVE_INVALID';
+  end if;
+
+  select * into v_receipt from public.ns_purchase_receipts
+    where org_id = p_org_id and idempotency_key = p_idempotency_key;
+  if found then
+    if v_receipt.purchase_id = p_purchase_id and v_receipt.purchase_line_id = p_line_id
+       and v_receipt.quantity_received = p_quantity and v_receipt.payload_sha256 = p_payload_sha256 then
+      return jsonb_build_object('idempotent', true, 'receipt_id', v_receipt.id);
+    end if;
+    raise exception 'NAXA_PURCHASE_RECEIPT_IDEMPOTENCY_REUSED';
+  end if;
+
+  select * into v_purchase from public.ns_purchase_documents
+    where id = p_purchase_id and org_id = p_org_id and site_id = p_site_id for update;
+  if not found or v_purchase.status in ('cancelled','closed') then raise exception 'NAXA_PURCHASE_NOT_RECEIVABLE'; end if;
+  select * into v_line from public.ns_purchase_lines
+    where id = p_line_id and purchase_id = p_purchase_id and org_id = p_org_id and site_id = p_site_id for update;
+  if not found or p_quantity > v_line.quantity_ordered - v_line.quantity_received then
+    raise exception 'NAXA_PURCHASE_RECEIPT_EXCEEDS_ORDER';
+  end if;
+
+  v_base := round(p_quantity * v_line.unit_cost_xaf)::bigint;
+  v_next_base := v_purchase.received_base_xaf + v_base;
+  if v_base <= 0 or v_next_base > v_purchase.subtotal_xaf then raise exception 'NAXA_PURCHASE_RECEIPT_VALUE_INVALID'; end if;
+
+  v_new_nonrecoverable := round(
+    (v_purchase.non_recoverable_tax_xaf + v_purchase.shipping_xaf + v_purchase.other_fees_xaf)::numeric
+    * v_next_base / v_purchase.subtotal_xaf
+  )::bigint;
+  v_new_recoverable := round(v_purchase.recoverable_tax_xaf::numeric * v_next_base / v_purchase.subtotal_xaf)::bigint;
+  v_nonrecoverable_delta := greatest(0, v_new_nonrecoverable - v_purchase.recognized_non_recoverable_xaf);
+  v_recoverable_delta := greatest(0, v_new_recoverable - v_purchase.recognized_recoverable_tax_xaf);
+  v_expense_base := v_base + v_nonrecoverable_delta;
+
+  insert into public.ns_purchase_receipts(
+    org_id, site_id, purchase_id, purchase_line_id, quantity_received,
+    base_cost_xaf, non_recoverable_cost_xaf, recoverable_tax_xaf,
+    idempotency_key, payload_sha256, actor_member_id
+  ) values (
+    p_org_id, p_site_id, p_purchase_id, p_line_id, p_quantity,
+    v_base, v_nonrecoverable_delta, v_recoverable_delta,
+    p_idempotency_key, p_payload_sha256, v_member
+  ) returning id into v_receipt_id;
+
+  if v_line.item_type = 'stock' then
+    select * into v_item from public.ns_inventory_items
+      where id = v_line.inventory_item_id and org_id = p_org_id and site_id = p_site_id and active for update;
+    if not found then raise exception 'NAXA_PURCHASE_STOCK_ITEM_NOT_FOUND'; end if;
+    v_old_cost := v_item.average_unit_cost_xaf;
+    v_new_qty := v_item.quantity + p_quantity;
+    v_new_cost := round((v_item.quantity * v_old_cost + v_expense_base)::numeric / v_new_qty)::bigint;
+    update public.ns_inventory_items
+      set quantity = v_new_qty, average_unit_cost_xaf = v_new_cost
+      where id = v_item.id and org_id = p_org_id and site_id = p_site_id;
+    insert into public.ns_inventory_movements(
+      org_id, site_id, item_id, movement_type, quantity_delta, reason, idempotency_key, actor_member_id
+    ) values (
+      p_org_id, p_site_id, v_item.id, 'in', p_quantity, 'Réception fournisseur ' || v_purchase.reference,
+      p_idempotency_key, v_member
+    );
+    perform public.ns_post_accounting_entry(p_org_id, p_site_id, 'purchase_receipt', v_receipt_id, 'inventory_received',
+      'INVENTORY_ASSET', 'SUPPLIER_PAYABLE', v_expense_base, 'Réception stock ' || v_line.description);
+  elsif v_line.item_type = 'operating_expense' then
+    perform public.ns_post_accounting_entry(p_org_id, p_site_id, 'purchase_receipt', v_receipt_id, 'expense_received',
+      'OPERATING_EXPENSE_PURCHASE', 'SUPPLIER_PAYABLE', v_expense_base, 'Achat consommable/service ' || v_line.description);
+  else
+    perform public.ns_post_accounting_entry(p_org_id, p_site_id, 'purchase_receipt', v_receipt_id, 'asset_received',
+      'FIXED_ASSET', 'SUPPLIER_PAYABLE', v_expense_base, 'Immobilisation reçue ' || v_line.description);
+  end if;
+
+  if v_recoverable_delta > 0 then
+    perform public.ns_post_accounting_entry(p_org_id, p_site_id, 'purchase_receipt', v_receipt_id, 'recoverable_input_tax',
+      'INPUT_TAX_RECEIVABLE', 'SUPPLIER_PAYABLE', v_recoverable_delta, 'Taxe récupérable facture ' || v_purchase.reference);
+  end if;
+
+  update public.ns_purchase_lines set quantity_received = quantity_received + p_quantity where id = p_line_id;
+  select bool_and(quantity_received >= quantity_ordered - 0.000001) into v_complete
+    from public.ns_purchase_lines where purchase_id = p_purchase_id;
+  v_received_total := v_purchase.received_total_xaf + v_expense_base + v_recoverable_delta;
+  update public.ns_purchase_documents
+    set received_base_xaf = v_next_base,
+        recognized_non_recoverable_xaf = v_new_nonrecoverable,
+        recognized_recoverable_tax_xaf = v_new_recoverable,
+        received_total_xaf = v_received_total,
+        status = case when v_complete and v_purchase.paid_total_xaf >= v_received_total then 'closed'
+                      when v_complete then 'received' else 'partially_received' end,
+        updated_by = v_member, updated_at = v_now
+    where id = p_purchase_id;
+  return jsonb_build_object('idempotent', false, 'receipt_id', v_receipt_id, 'received_total_xaf', v_received_total,
+    'supplier_payable_xaf', greatest(0, v_received_total - v_purchase.paid_total_xaf));
+end;
+$naxa$;
+
+create or replace function public.ns_record_supplier_payment(
+  p_org_id uuid, p_site_id uuid, p_purchase_id uuid, p_amount_xaf bigint,
+  p_payment_method text, p_cash_session_id uuid, p_payment_reference text,
+  p_idempotency_key uuid, p_payload_sha256 text
+) returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $naxa$
+declare
+  v_member uuid;
+  v_purchase public.ns_purchase_documents%rowtype;
+  v_payment public.ns_supplier_payments%rowtype;
+  v_cash_session public.ns_cash_sessions%rowtype;
+  v_payment_id uuid;
+  v_balance bigint;
+  v_treasury text;
+begin
+  v_member := public.ns_current_member_id(p_org_id);
+  if v_member is null or not public.ns_can_operate_site(p_org_id, p_site_id) then
+    raise exception 'NAXA_SUPPLIER_PAYMENT_FORBIDDEN';
+  end if;
+  if p_amount_xaf is null or p_amount_xaf <= 0 or p_idempotency_key is null
+     or p_payload_sha256 is null or p_payload_sha256 !~ '^[0-9a-f]{64}$'
+     or p_payment_method not in ('cash','bank','mobile_money','other') then
+    raise exception 'NAXA_SUPPLIER_PAYMENT_INVALID';
+  end if;
+  select * into v_payment from public.ns_supplier_payments
+    where org_id = p_org_id and idempotency_key = p_idempotency_key;
+  if found then
+    if v_payment.site_id = p_site_id and v_payment.purchase_id = p_purchase_id
+       and v_payment.amount_xaf = p_amount_xaf and v_payment.payment_method = p_payment_method
+       and v_payment.cash_session_id is not distinct from p_cash_session_id
+       and v_payment.payload_sha256 = p_payload_sha256 then
+      return jsonb_build_object('idempotent', true, 'payment_id', v_payment.id);
+    end if;
+    raise exception 'NAXA_SUPPLIER_PAYMENT_IDEMPOTENCY_REUSED';
+  end if;
+
+  select * into v_purchase from public.ns_purchase_documents
+    where id = p_purchase_id and org_id = p_org_id and site_id = p_site_id for update;
+  if not found or v_purchase.status not in ('partially_received','received') then
+    raise exception 'NAXA_SUPPLIER_PAYMENT_NOT_PAYABLE';
+  end if;
+  v_balance := v_purchase.received_total_xaf - v_purchase.paid_total_xaf;
+  if p_amount_xaf > v_balance then raise exception 'NAXA_SUPPLIER_PAYMENT_EXCEEDS_BALANCE'; end if;
+
+  if p_payment_method = 'cash' then
+    if p_cash_session_id is null then raise exception 'NAXA_SUPPLIER_PAYMENT_CASH_SESSION_REQUIRED'; end if;
+    select * into v_cash_session from public.ns_cash_sessions c
+      where c.id = p_cash_session_id and c.org_id = p_org_id and c.site_id = p_site_id
+      and c.status = 'open' for update;
+    if not found or not public.ns_can_access_cash_register(p_org_id, p_site_id, v_cash_session.register_id, true) then
+      raise exception 'NAXA_SUPPLIER_PAYMENT_CASH_SESSION_FORBIDDEN';
+    end if;
+  elsif p_cash_session_id is not null then
+    raise exception 'NAXA_SUPPLIER_PAYMENT_CASH_SESSION_NOT_ALLOWED';
+  end if;
+
+  insert into public.ns_supplier_payments(
+    org_id, site_id, purchase_id, supplier_id, cash_session_id, amount_xaf, payment_method,
+    payment_reference, idempotency_key, payload_sha256, paid_by
+  ) values (
+    p_org_id, p_site_id, p_purchase_id, v_purchase.supplier_id, p_cash_session_id, p_amount_xaf,
+    p_payment_method, coalesce(trim(p_payment_reference), ''), p_idempotency_key, p_payload_sha256, v_member
+  ) returning id into v_payment_id;
+
+  if p_payment_method = 'cash' then
+    insert into public.ns_expenses(org_id, site_id, cash_session_id, category, description, amount_xaf, reason, created_by)
+    values (p_org_id, p_site_id, p_cash_session_id, 'supplier_payment',
+      'Règlement fournisseur ' || v_purchase.reference, p_amount_xaf,
+      'Paiement enregistré dans le journal fournisseur', v_member);
+  end if;
+  v_treasury := case p_payment_method
+    when 'cash' then 'CASH_REGISTER'
+    when 'bank' then 'BANK'
+    when 'mobile_money' then 'MOBILE_MONEY_CLEARING'
+    else 'OTHER_TREASURY'
+  end;
+  perform public.ns_post_accounting_entry(p_org_id, p_site_id, 'supplier_payment', v_payment_id,
+    'payable_settlement', 'SUPPLIER_PAYABLE', v_treasury, p_amount_xaf,
+    'Règlement fournisseur ' || v_purchase.reference);
+  update public.ns_purchase_documents
+    set paid_total_xaf = paid_total_xaf + p_amount_xaf,
+        status = case when received_base_xaf >= subtotal_xaf - 1
+                           and paid_total_xaf + p_amount_xaf >= received_total_xaf then 'closed'
+                      else status end,
+        updated_by = v_member, updated_at = now()
+    where id = p_purchase_id;
+  return jsonb_build_object('idempotent', false, 'payment_id', v_payment_id,
+    'remaining_supplier_payable_xaf', greatest(0, v_balance - p_amount_xaf));
+end;
+$naxa$;
+
+-- Approved objectives are versioned, never overwritten retroactively.
+
+create or replace function public.ns_post_sale_inventory(
+  p_org_id uuid, p_site_id uuid, p_sale_id uuid, p_inventory_posting_key uuid
+) returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $naxa$
+declare
+  v_member uuid;
+  v_sale public.ns_sales%rowtype;
+  v_line public.ns_sale_lines%rowtype;
+  v_item public.ns_inventory_items%rowtype;
+  v_payment record;
+  v_confirmed bigint;
+  v_unit_cost bigint;
+  v_line_cogs bigint;
+  v_total_cogs bigint := 0;
+  v_treasury text;
+  v_line_count integer := 0;
+  v_all_costed boolean := true;
+  v_now timestamptz := now();
+begin
+  v_member := public.ns_current_member_id(p_org_id);
+  if v_member is null or not public.ns_can_operate_site(p_org_id, p_site_id) then
+    raise exception 'NAXA_SALE_INVENTORY_FORBIDDEN';
+  end if;
+  if p_sale_id is null or p_inventory_posting_key is null then
+    raise exception 'NAXA_SALE_INVENTORY_INVALID';
+  end if;
+
+  select * into v_sale
+  from public.ns_sales
+  where id = p_sale_id and org_id = p_org_id and site_id = p_site_id
+  for update;
+  if not found or v_sale.status <> 'posted' then
+    raise exception 'NAXA_SALE_NOT_POSTED';
+  end if;
+
+  if v_sale.inventory_posting_key is not null then
+    if v_sale.inventory_posting_key = p_inventory_posting_key then
+      return jsonb_build_object(
+        'idempotent', true, 'sale_id', v_sale.id,
+        'revenue_xaf', v_sale.total_xaf,
+        'cost_of_goods_xaf', v_sale.cost_of_goods_xaf,
+        'cost_snapshot_complete', v_sale.cost_snapshot_complete
+      );
+    end if;
+    raise exception 'NAXA_SALE_INVENTORY_ALREADY_POSTED';
+  end if;
+
+  select coalesce(sum(amount_xaf),0)::bigint into v_confirmed
+  from public.ns_payments
+  where sale_id = p_sale_id and org_id = p_org_id and site_id = p_site_id and status = 'confirmed';
+  if v_confirmed < v_sale.total_xaf then raise exception 'NAXA_SALE_NOT_FULLY_SETTLED'; end if;
+  if v_confirmed > v_sale.total_xaf then raise exception 'NAXA_SALE_PAYMENT_MISMATCH'; end if;
+
+  for v_line in
+    select * from public.ns_sale_lines
+    where sale_id = p_sale_id and org_id = p_org_id and site_id = p_site_id
+    order by id
+    for update
+  loop
+    v_line_count := v_line_count + 1;
+    if v_line.cogs_posted_at is not null then raise exception 'NAXA_SALE_LINE_ALREADY_COSTED'; end if;
+
+    if v_line.item_type = 'stock' then
+      select * into v_item
+      from public.ns_inventory_items
+      where id = v_line.inventory_item_id and org_id = p_org_id and site_id = p_site_id and active
+      for update;
+      if not found or v_item.quantity < v_line.quantity then raise exception 'NAXA_SALE_STOCK_INSUFFICIENT'; end if;
+
+      v_unit_cost := v_item.average_unit_cost_xaf;
+      v_line_cogs := round(v_line.quantity * v_unit_cost)::bigint;
+      update public.ns_inventory_items
+        set quantity = quantity - v_line.quantity
+        where id = v_item.id and org_id = p_org_id and site_id = p_site_id;
+      update public.ns_sale_lines
+        set unit_cost_at_sale_xaf = v_unit_cost,
+            cost_of_goods_xaf = v_line_cogs,
+            cost_snapshot_complete = true,
+            cogs_posted_at = v_now
+        where id = v_line.id and org_id = p_org_id and site_id = p_site_id;
+
+      insert into public.ns_inventory_movements(
+        org_id, site_id, item_id, movement_type, quantity_delta, reason, idempotency_key, actor_member_id
+      ) values (
+        p_org_id, p_site_id, v_item.id, 'consumption', -v_line.quantity,
+        'Vente confirmée ' || v_sale.sale_number, v_line.idempotency_key, v_member
+      );
+
+      if v_line_cogs > 0 then
+        perform public.ns_post_accounting_entry(p_org_id, p_site_id, 'sale_line', v_line.id, 'cost_of_goods_sold',
+          'COST_OF_GOODS_SOLD', 'INVENTORY_ASSET', v_line_cogs, 'Coût des ventes ' || v_line.description);
+      end if;
+    else
+      -- Service revenue remains turnover, but no gross margin is claimed until its direct labour/material cost is documented.
+      v_all_costed := false;
+      v_line_cogs := 0;
+      update public.ns_sale_lines
+        set unit_cost_at_sale_xaf = 0,
+            cost_of_goods_xaf = 0,
+            cost_snapshot_complete = false,
+            cogs_posted_at = v_now
+        where id = v_line.id and org_id = p_org_id and site_id = p_site_id;
+    end if;
+    v_total_cogs := v_total_cogs + v_line_cogs;
+  end loop;
+
+  for v_payment in
+    select * from public.ns_payments
+    where sale_id = p_sale_id and org_id = p_org_id and site_id = p_site_id and status = 'confirmed'
+    order by confirmed_at nulls last, created_at, id
+  loop
+    v_treasury := case v_payment.payment_method
+      when 'cash' then 'CASH_REGISTER'
+      when 'mobile_money' then 'MOBILE_MONEY_CLEARING'
+      when 'mixed' then 'TREASURY_MIXED_CLEARING'
+      else 'OTHER_TREASURY'
+    end;
+    perform public.ns_post_accounting_entry(p_org_id, p_site_id, 'sale_payment', v_payment.id, 'revenue_recognized',
+      v_treasury, 'SALES_REVENUE', v_payment.amount_xaf, 'Encaissement vente ' || v_sale.sale_number);
+  end loop;
+
+  update public.ns_sales
+    set cost_of_goods_xaf = v_total_cogs,
+        cost_snapshot_complete = (v_line_count > 0 and v_all_costed),
+        inventory_posting_key = p_inventory_posting_key
+    where id = p_sale_id and org_id = p_org_id and site_id = p_site_id;
+  return jsonb_build_object(
+    'idempotent', false,
+    'sale_id', p_sale_id,
+    'revenue_xaf', v_confirmed,
+    'cost_of_goods_xaf', v_total_cogs,
+    'cost_snapshot_complete', (v_line_count > 0 and v_all_costed),
+    'gross_profit_xaf', case when v_line_count > 0 and v_all_costed then v_confirmed - v_total_cogs else null end
+  );
+end;
+$naxa$;;
+
+create or replace function public.ns_create_performance_objective(
+  p_org_id uuid, p_site_id uuid, p_period_type text, p_period_start date,
+  p_period_end date, p_target_revenue_xaf bigint, p_reason text
+) returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $naxa$
+declare
+  v_member uuid;
+  v_version integer;
+  v_id uuid;
+begin
+  v_member := public.ns_current_member_id(p_org_id);
+  if v_member is null or not public.ns_can_manage_site(p_org_id, p_site_id) then
+    raise exception 'NAXA_OBJECTIVE_FORBIDDEN';
+  end if;
+  if p_period_type not in ('daily','monthly','annual') or p_period_start is null or p_period_end is null
+     or p_period_end < p_period_start or p_target_revenue_xaf is null or p_target_revenue_xaf <= 0 then
+    raise exception 'NAXA_OBJECTIVE_INVALID';
+  end if;
+  perform pg_advisory_xact_lock(hashtextextended(p_org_id::text || ':' || p_site_id::text || ':' || p_period_type || ':' || p_period_start::text, 0));
+  select coalesce(max(version),0) + 1 into v_version
+  from public.ns_performance_objectives
+  where org_id = p_org_id and site_id = p_site_id and period_type = p_period_type and period_start = p_period_start;
+  insert into public.ns_performance_objectives(
+    org_id, site_id, period_type, period_start, period_end, version, target_revenue_xaf, reason, created_by
+  ) values (
+    p_org_id, p_site_id, p_period_type, p_period_start, p_period_end, v_version,
+    p_target_revenue_xaf, coalesce(trim(p_reason), ''), v_member
+  ) returning id into v_id;
+  return v_id;
+end;
+$naxa$;
+
+-- Read models are security-invoker views: they inherit the caller's table RLS policies.
+create or replace view public.ns_performance_daily
+with (security_invoker = true)
+as
+with settled_sales as (
+  select s.id, s.org_id, s.site_id, s.created_at, s.total_xaf, s.cost_of_goods_xaf, s.cost_snapshot_complete
+  from public.ns_sales s
+  join lateral (
+    select coalesce(sum(p.amount_xaf),0)::bigint as confirmed_amount
+    from public.ns_payments p
+    where p.sale_id = s.id and p.org_id = s.org_id and p.site_id = s.site_id and p.status = 'confirmed'
+  ) paid on paid.confirmed_amount >= s.total_xaf
+  where s.status = 'posted'
+)
+select
+  s.org_id,
+  s.site_id,
+  (s.created_at at time zone 'Africa/Douala')::date as performance_day,
+  sum(s.total_xaf)::bigint as revenue_xaf,
+  sum(coalesce(s.cost_of_goods_xaf,0))::bigint as cost_of_goods_xaf,
+  case when bool_and(s.cost_snapshot_complete)
+    then sum(s.total_xaf - coalesce(s.cost_of_goods_xaf,0))::bigint else null end as gross_profit_xaf,
+  count(*) filter (where not s.cost_snapshot_complete)::integer as uncosted_sales_count,
+  count(*)::integer as confirmed_sales_count
+from settled_sales s
+group by s.org_id, s.site_id, (s.created_at at time zone 'Africa/Douala')::date;
+
+create or replace view public.ns_performance_monthly
+with (security_invoker = true)
+as
+select org_id, site_id, date_trunc('month', performance_day)::date as performance_month,
+       sum(revenue_xaf)::bigint as revenue_xaf,
+       sum(cost_of_goods_xaf)::bigint as known_cost_of_goods_xaf,
+       case when sum(uncosted_sales_count) = 0 then sum(gross_profit_xaf)::bigint else null end as gross_profit_xaf,
+       sum(uncosted_sales_count)::integer as uncosted_sales_count,
+       sum(confirmed_sales_count)::integer as confirmed_sales_count
+from public.ns_performance_daily
+group by org_id, site_id, date_trunc('month', performance_day)::date;
+
+create or replace view public.ns_performance_annual
+with (security_invoker = true)
+as
+select org_id, site_id, date_trunc('year', performance_day)::date as performance_year,
+       sum(revenue_xaf)::bigint as revenue_xaf,
+       sum(cost_of_goods_xaf)::bigint as known_cost_of_goods_xaf,
+       case when sum(uncosted_sales_count) = 0 then sum(gross_profit_xaf)::bigint else null end as gross_profit_xaf,
+       sum(uncosted_sales_count)::integer as uncosted_sales_count,
+       sum(confirmed_sales_count)::integer as confirmed_sales_count
+from public.ns_performance_daily
+group by org_id, site_id, date_trunc('year', performance_day)::date;
+
+grant select on public.ns_performance_daily, public.ns_performance_monthly, public.ns_performance_annual to authenticated, service_role;
+revoke all on function public.ns_post_sale_inventory(uuid,uuid,uuid,uuid) from public, anon;
+grant execute on function public.ns_post_sale_inventory(uuid,uuid,uuid,uuid) to authenticated, service_role;
+
+revoke all on function public.ns_save_supplier(uuid,uuid,uuid,text,text,text,text,text,integer,text) from public, anon;
+grant execute on function public.ns_save_supplier(uuid,uuid,uuid,text,text,text,text,text,integer,text) to authenticated, service_role;
+revoke all on function public.ns_create_supplier_purchase(uuid,uuid,uuid,text,text,uuid,text,jsonb,bigint,bigint,bigint,bigint,timestamptz,text) from public, anon;
+grant execute on function public.ns_create_supplier_purchase(uuid,uuid,uuid,text,text,uuid,text,jsonb,bigint,bigint,bigint,bigint,timestamptz,text) to authenticated, service_role;
+revoke all on function public.ns_post_accounting_entry(uuid,uuid,text,uuid,text,text,text,bigint,text) from public, anon, authenticated;
+grant execute on function public.ns_post_accounting_entry(uuid,uuid,text,uuid,text,text,text,bigint,text) to service_role;
+revoke all on function public.ns_receive_supplier_purchase_line(uuid,uuid,uuid,uuid,numeric,uuid,text) from public, anon;
+grant execute on function public.ns_receive_supplier_purchase_line(uuid,uuid,uuid,uuid,numeric,uuid,text) to authenticated, service_role;
+revoke all on function public.ns_record_supplier_payment(uuid,uuid,uuid,bigint,text,uuid,text,uuid,text) from public, anon;
+grant execute on function public.ns_record_supplier_payment(uuid,uuid,uuid,bigint,text,uuid,text,uuid,text) to authenticated, service_role;
+revoke all on function public.ns_create_performance_objective(uuid,uuid,text,date,date,bigint,text) from public, anon;
+grant execute on function public.ns_create_performance_objective(uuid,uuid,text,date,date,bigint,text) to authenticated, service_role;
+
+rollback;
