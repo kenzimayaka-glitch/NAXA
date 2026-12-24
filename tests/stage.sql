@@ -248,3 +248,28 @@ begin
 end $$;
 reset role;
 \i supabase/migrations/20261225000800_tv_claim.sql
+
+\i supabase/migrations/20261225000900_tv_push.sql
+do $$ declare req jsonb:=jsonb_build_object('endpoint','https://fcm.googleapis.com/fcm/send/test','keys',jsonb_build_object('auth',repeat('x',22),'p256dh',repeat('y',87)));task jsonb;
+begin
+ perform set_config('app.viewer','00000000-0000-4000-8000-000000000001',true);
+ perform public.tv_subscribe(req,'fr',true);
+ perform public.tv_subscribe(req,'en',true);
+ assert (select count(*) from tv_internal.web_devices)=1;
+ assert tv_internal.next_release() is null;
+ perform set_config('app.viewer','00000000-0000-4000-8000-000000000002',true);
+ begin perform public.tv_subscribe(req,'ar',true);raise exception 'stolen';exception when insufficient_privilege then null;end;
+ perform public.tv_subscribe(req,'en',false);
+ assert exists(select from tv_internal.web_devices);
+ update tv_releases set published_at=now() where version_code=3;
+ task:=tv_internal.next_release();
+ assert task->>'code'='3' and task->'notice'->>'locale'='en';
+ assert tv_internal.next_release() is null;
+ update tv_internal.release_delivery set retry_after=now();
+ update tv_releases set withdrawn_at=now() where version_code=3;
+ assert tv_internal.next_release() is null;
+ perform set_config('app.viewer','00000000-0000-4000-8000-000000000001',true);
+ perform public.tv_subscribe(req,'en',false);
+ assert not exists(select from tv_internal.release_delivery);
+ assert not has_table_privilege('authenticated','tv_internal.web_devices','SELECT');
+end $$;
