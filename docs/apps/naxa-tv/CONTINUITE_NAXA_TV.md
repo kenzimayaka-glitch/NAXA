@@ -97,3 +97,15 @@ CDC §40, prompt, audit notifications et matrices synchronisés. Une mise à jou
 
 ## 24/12 — généralisation à toutes les applications
 Le 24/12/2026 à 01 h 10–11, Mayak généralise la règle à toutes les applications NAXA (18 avec NAXA TV). [Politique transverse obligatoire](../../POLITIQUE_TRANSVERSALE_MISE_A_JOUR_NAXA.md). Chaque notification de nouvelle version contient impérativement le numéro de version, le poids exact de l'APK et ses ajouts/nouveautés, améliorations et corrections ; bouton Télécharger et Plus tard. Les notes complètes sont disponibles au dépliage/détail. Même mécanisme sécurisé et preuve, appId/certificat/version distincts par produit. Aucun code ni mise à jour réelle. NAXA TV : P001–P207/S001–S252 préservés.
+
+## 24 décembre 2026 · reprise sur kenzimayaka-glitch/NAXA, work/naxa-tv
+
+Le code applicatif est à 8dc3fed6. Les recettes complémentaires vont jusqu’à 894998c5. Les mentions antérieures de projet documentaire décrivent la période avant développement.
+
+- [Actions 51678613505](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51678613505) — compilation debug et tests JVM, contrôles de catalogue Node, PostgreSQL 16 isolé et extraction d’images des 12 références GitHub. Les tests SQL simulent auth.uid et les rôles de la plateforme.
+- [Émulateur API 35](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51679362744/job/159750730363) — ouverture de l’APK, EN, arabe puis FR. L’autre tâche du même lancement a échoué avant Chromium sur Ubuntu 26.04.
+- [Chromium sous Ubuntu 24.04](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51679746961/job/159752006732) — fenêtre 360 × 780, langues, direction, largeur et rechargement hors ligne du formulaire. Pas de test de flux hors ligne.
+
+Décision du propriétaire : garder les deux migrations en attente pour une base dédiée. Aucune base partagée à modifier. Les clients attendent une URL et une clé publique (variables TV_URL et TV_PUBLIC_KEY sur Android, web/config.mjs sur le Web). Aucun secret serveur côté client.
+
+Restent partiels P001–008 (session en mémoire, récupération sans retour de lien), P012 (favoris Android), P065/P151 (génération du calendrier local toutes rondes uniquement), régie (file et contrainte de trois places, sans transport audiovisuel). Ne pas assimiler les essais de requêtes SQL à la validation de bout en bout. La validation des droits de diffusion et la mise à disposition de programmes réels restent ouvertes. La grille 207 parcours / 252 surfaces demeure le référentiel, sans validation exhaustive. Poursuivre les jeux, le guide, les profils, les notifications, la synchronisation, l’accessibilité, la lecture et les recettes après connexion. Revue visuelle des planches et références privées à effectuer.
