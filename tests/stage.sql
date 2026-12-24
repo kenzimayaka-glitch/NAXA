@@ -142,6 +142,7 @@ begin
  begin update tv_catalog set published=true where id=r;raise exception 'unverified';exception when raise_exception then assert sqlerrm='license mismatch';end;
  insert into tv_internal.licenses(programme,source_url,kind,reference,proof_sha256,reviewed_by,begins,expires,family_worldwide)
  select id,url,kind,rights_reference,repeat('f',64),'00000000-0000-4000-8000-000000000009',valid_from,valid_until,true from tv_catalog where id=r;
+ begin update tv_internal.licenses set offline_hash=repeat('b',64) where programme=r;raise exception 'live copy';exception when check_violation then null;end;
  update tv_catalog set published=true where id=r;
  assert exists(select from tv_catalog where id=r and published);
  begin update tv_catalog set url='https://example.org/other' where id=r;raise exception 'url changed';exception when raise_exception then assert sqlerrm='license mismatch';end;
