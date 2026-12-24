@@ -1,16 +1,27 @@
 # NAXA+ et FAMILLE-NAXA
 
-Cette branche rassemble les deux instantanés du 24 décembre 2026. La branche principale et les bases de production restent inchangées.
+## Arbres de travail du 25 décembre 2026
 
-| Dossier | Provenance |
-| --- | --- |
-| sources/NAXA | NAXA+ au commit 3ec06d4eca3e98372211a3b2ed7393ecfd71f569 |
-| sources/FAMILLE-NAXA | Applications de la famille au commit 69486e018aecf6c8e772f5ad62c5efa568061599 |
-| variantes/FAMILLE-NAXA | Versions complémentaires, dont les variantes Android |
-| ecarts | Fichiers des branches de travail, classés par dépôt, empreinte Git et chemin |
-| historique | Instructions SQL enregistrées par Supabase, par projet et version |
-| audit | Inventaires, correspondances entre les fichiers et leurs branches, versions et empreintes de migration |
+- [NAXA+](integration/NAXA)
+- [FAMILLE-NAXA](integration/FAMILLE-NAXA)
 
-Les index de branches dans les listes de fichiers commencent à zéro. Chaque index correspond à une entrée du tableau branches du même manifeste. Les fichiers de même chemin dont les contenus divergent sont conservés séparément. Les historiques SQL servent au rapprochement documentaire. Vérifier les dépendances et les éventuels conflits avant toute application à une base.
+Les originaux du [point de reprise](https://github.com/kenzimayaka-glitch/NAXA/tree/b4cbc494325ac7b1ff322686c9a460d66a53dc90) restent dans sources, variantes et ecarts. Les workflows imbriqués ne sont pas actifs. Les autres branches de développement du compte Jobly restent indépendantes.
 
-La copie exclut les sorties de compilation Android déjà générées, le dossier Jobly indépendant et les fragments de distribution de l’APK sur la branche de test NAXA+. Les workflows copiés dans les sous-dossiers restent inactifs. Les contrôles de parité sont exécutés sur GitHub Actions depuis la branche bulk/controle-20261224.
+## Choix des versions
+
+Les registres [NAXA+](integration/NAXA-choix.json) et [FAMILLE-NAXA](integration/FAMILLE-NAXA-choix.json) indiquent les chemins retenus et les alternatives. Chaque fichier conserve son contenu Git original. Les versions de référence priment, avec priorité aux branches Android cumulatives ou ciblées reconnues pour le module correspondant. Pour les chemins absents de la référence, le classement privilégie les branches ciblées, puis la date inscrite dans le nom de branche, les branches work et enfin l’ordre lexical. Ce classement ne garantit pas que chaque correctif exclusif à une autre version soit actif. Vérifier les parcours métier avant livraison.
+
+## Supabase
+
+| Projet | Versions | Correspondances SQL | Restituées depuis l’historique |
+| --- | ---: | ---: | ---: |
+| [NAXA+](integration/NAXA-sql.json) | 590 | 463 | 127 |
+| [FAMILLE-NAXA](integration/FAMILLE-NAXA-sql.json) | 110 | 26 | 84 |
+
+Les fichiers de [l’historique validé](integration/historique-valide) sont classés par projet et version. Les registres associent chaque version au fichier historique, à son empreinte SHA-256 et aux correspondances trouvées. Les scripts de supabase/migrations restent dans les originaux, hors des arbres intégrés, afin d’éviter un double passage. Ne pas rejouer cet historique en production. Les empreintes attestent le contenu enregistré, sans garantir la reconstruction d’une base vierge.
+
+## Preuves GitHub Actions
+
+- [Assemblage des sources et rapprochement SQL](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51686194844)
+- [Contrôle des arbres et des versions](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51686392840)
+- [Écriture, relecture et suppression sur Workers et Pages](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51685550894)
