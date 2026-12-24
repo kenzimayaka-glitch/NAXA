@@ -1,6 +1,8 @@
 package cm.naxa.btp
 
 import android.os.Bundle
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.animation.animateContentSize
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -60,10 +62,11 @@ class MainActivity:ComponentActivity(){
  MaterialTheme(colorScheme=if(dark)darkColorScheme(primary=Color(0xFFB3D9FF)) else lightColorScheme(primary=navy,background=Color(0xFFFAF8F2))){
  ModalNavigationDrawer(drawerState=drawer,drawerContent={ModalDrawerSheet{
   Text(product,Modifier.padding(24.dp),style=MaterialTheme.typography.headlineSmall)
+  NavigationDrawerItem(label={Text("Synchronisation")},selected=stack.last()==8,onClick={go(8);scope.launch{drawer.close()}})
   tabs.forEachIndexed{i,t->NavigationDrawerItem(label={Text(t)},selected=stack.last()==i,onClick={go(i);scope.launch{drawer.close()}})}
  }}){
- Scaffold(topBar={TopAppBar(title={Text(product)},navigationIcon={IconButton(onClick={scope.launch{drawer.open()}}){Text("☰")}},actions={
-  IconButton(onClick={menu=true}){Text("⋮",style=MaterialTheme.typography.headlineMedium)}
+ Scaffold(topBar={TopAppBar(title={Text(product)},navigationIcon={IconButton(onClick={scope.launch{drawer.open()}}){Column(Modifier.semantics{contentDescription="Ouvrir la navigation"}){HorizontalDivider(Modifier.width(22.dp),2.dp,LocalContentColor.current);Spacer(Modifier.height(5.dp));HorizontalDivider(Modifier.width(14.dp),2.dp,LocalContentColor.current)}}},actions={
+  IconButton(onClick={menu=true}){Text("⋮",modifier=Modifier.semantics{contentDescription="Options"},style=MaterialTheme.typography.headlineMedium)}
   DropdownMenu(expanded=menu,onDismissRequest={menu=false}){DropdownMenuItem(text={Text(if(dark)"Mode clair" else "Mode sombre")},onClick={dark=!dark;menu=false})}
  })},bottomBar={NavigationBar{
   tabs.forEachIndexed{i,t->NavigationBarItem(selected=stack.last()==i,onClick={go(i)},icon={
@@ -73,7 +76,8 @@ class MainActivity:ComponentActivity(){
   },label={Text(t,style=MaterialTheme.typography.labelSmall)})}
  }}){pad->
  NavDisplay(backStack=stack,onBack={if(stack.size>1)stack.removeAt(stack.lastIndex)},modifier=Modifier.padding(pad).imePadding(),entryProvider={i:Int->NavEntry(i){
-  if(i==7)SearchPage(rows){r->selected=r[labels.size];expanded=false;go(6)}
+  if(i==8)QueuePage(rows){key->selected=key;expanded=false;go(6)}
+  else if(i==7)SearchPage(rows){r->selected=r[labels.size];expanded=false;go(6)}
   else LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)){
    item{Text(if(i==2)operation else if(i>=5)"Brouillon" else tabs[i],style=MaterialTheme.typography.headlineMedium)
     Text("Essai hors ligne · données fictives uniquement",style=MaterialTheme.typography.bodySmall)}
@@ -82,6 +86,7 @@ class MainActivity:ComponentActivity(){
    else when(i){
     0,1->{
      item{OutlinedButton(onClick={go(7)},modifier=Modifier.fillMaxWidth()){Text(screenTitle)}}
+     if(i==0)item{TextButton(onClick={go(8)}){Text("File hors ligne")}}
      if(i==0)item{Surface(shape=MaterialTheme.shapes.large,color=navy,contentColor=Color.White){Column(Modifier.fillMaxWidth().padding(22.dp)){
       Image(painterResource(R.drawable.brand),null,Modifier.size(64.dp))
       Text(operation,style=MaterialTheme.typography.titleLarge)
@@ -184,7 +189,7 @@ class MainActivity:ComponentActivity(){
      if(groups.isEmpty())item{Text("Aucune donnée enregistrée")}
      groups.forEach{(name,list)->item{Text(name,style=MaterialTheme.typography.titleMedium);Text("Brouillons · "+list.size);list.forEach{Text(display(it))}}}
     }
-    else->item{Text("Stockage chiffré sur cet appareil. Aucun envoi au serveur.");Text("Version 0.4 · Test interne")}
+    else->item{Text("Stockage chiffré sur cet appareil. Aucun envoi au serveur.");Text("Version 0.5 · Test interne")}
    }
   }
  }})
