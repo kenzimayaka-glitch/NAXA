@@ -38,6 +38,8 @@ class MainActivity:ComponentActivity(){
  val scope=rememberCoroutineScope()
  var rows by remember{mutableStateOf(listOf<List<String>>())}
  val ledger=remember{vault.related()}
+ val other=remember{vault.extraLedger()}
+ var more by remember{mutableStateOf(listOf<List<String>>())}
  var records by remember{mutableStateOf(listOf<List<String>>())}
  var saving by remember{mutableStateOf(false)}
  var warning by remember{mutableStateOf("")}
@@ -52,7 +54,7 @@ class MainActivity:ComponentActivity(){
  val drawer=rememberDrawerState(DrawerValue.Closed)
  fun go(i:Int){if(stack.last()!=i){if(i==0)stack.removeRangeSafe() else if(i in stack){while(stack.last()!=i)stack.removeAt(stack.lastIndex)}else stack.add(i)}}
  LaunchedEffect(Unit){
-  try{rows=withContext(Dispatchers.IO){vault.read()};records=withContext(Dispatchers.IO){ledger.read()}}catch(e:Exception){failed=true}
+  try{rows=withContext(Dispatchers.IO){vault.read()};records=withContext(Dispatchers.IO){ledger.read()};more=withContext(Dispatchers.IO){other.read()}}catch(e:Exception){failed=true}
   busy=false
  }
  MaterialTheme(colorScheme=if(dark)darkColorScheme(primary=Color(0xFFB3D9FF)) else lightColorScheme(primary=navy,background=Color(0xFFF8FAFC))){
@@ -71,13 +73,15 @@ class MainActivity:ComponentActivity(){
   },label={Text(t,style=MaterialTheme.typography.labelSmall)})}
  }}){pad->
  NavDisplay(backStack=stack,onBack={if(stack.size>1)stack.removeAt(stack.lastIndex)},modifier=Modifier.padding(pad).imePadding(),entryProvider={i:Int->NavEntry(i){
-  LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)){
+  if(i==7)SearchPage(rows){r->selected=r[labels.size];expanded=false;go(6)}
+  else LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)){
    item{Text(if(i==2)operation else if(i>=5)"Brouillon" else tabs[i],style=MaterialTheme.typography.headlineMedium)
     Text("Essai hors ligne · données fictives uniquement",style=MaterialTheme.typography.bodySmall)}
    if(failed)item{Text("Lecture impossible. Écriture bloquée pour protéger les données.")}
    else if(busy)item{LinearProgressIndicator(Modifier.fillMaxWidth())}
    else when(i){
     0,1->{
+     item{OutlinedButton(onClick={go(7)},modifier=Modifier.fillMaxWidth()){Text(screenTitle)}}
      if(i==0)item{Surface(shape=MaterialTheme.shapes.large,color=navy,contentColor=Color.White){Column(Modifier.fillMaxWidth().padding(22.dp)){
       Image(painterResource(R.drawable.brand),null,Modifier.size(64.dp))
       Text(operation,style=MaterialTheme.typography.titleLarge)
@@ -138,6 +142,18 @@ class MainActivity:ComponentActivity(){
         labels.forEachIndexed{k,label->Text(label+" · "+r[k].ifBlank{"Non renseigné"})}
        }
        if(j==0 || expanded){
+        NextPanel(r,j==0,more,saving){v->
+         if(!saving && !busy){
+          saving=true;warning=""
+          scope.launch{
+           try{
+            val next=nextAttach(rows,r,v,more)
+            more=withContext(Dispatchers.IO){other.save(next);other.read().also{check(it==next)}}
+           }catch(e:Exception){warning="Enregistrement non confirmé. Vérifiez les données et la date."}
+           finally{saving=false}
+          }
+         }
+        }
         LinkedPanel(r,j==0,records,saving){v->
          if(!saving && !busy){
           saving=true;warning=""
@@ -167,7 +183,7 @@ class MainActivity:ComponentActivity(){
      if(groups.isEmpty())item{Text("Aucune donnée enregistrée")}
      groups.forEach{(name,list)->item{Text(name,style=MaterialTheme.typography.titleMedium);Text("Brouillons · "+list.size);list.forEach{Text(display(it))}}}
     }
-    else->item{Text("Stockage chiffré sur cet appareil. Aucun envoi au serveur.");Text("Version 0.3 · Test interne")}
+    else->item{Text("Stockage chiffré sur cet appareil. Aucun envoi au serveur.");Text("Version 0.4 · Test interne")}
    }
   }
  }})

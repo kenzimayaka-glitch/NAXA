@@ -32,4 +32,22 @@ class DomainTest {
   assertTrue(runCatching{attach(listOf(changed,origin),origin,v,first)}.isFailure)
   assertEquals(2,attach(listOf(changed,origin),changed,v,first).size)
  }
+
+ @Test fun extraDraft(){
+  val v=listOf("2099-01-05","09:00","11:00","Portail ouest","Appeler avant arrivée")
+  assertTrue(nextPreview(origin,v)!!.contains("09:00 à 11:00"))
+  assertNull(nextPreview(origin,v.toMutableList().apply{set(2,"08:30")}))
+  val history=nextAttach(listOf(origin),origin,v,emptyList())
+  assertTrue(runCatching{nextAttach(listOf(origin),origin,v,history)}.isFailure)
+ }
+
+ @Test fun searching(){
+  val query=MutableList(filterNames.size){""}
+  query[0]="Douala"
+  assertTrue(matches(origin,query))
+  assertTrue(report(listOf(origin)).isNotBlank())
+  query[0]="absent-987"
+  assertFalse(matches(origin,query))
+  
+ }
 }
