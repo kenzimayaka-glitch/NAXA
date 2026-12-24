@@ -1,0 +1,50 @@
+"""One job per call. Input is an operator-provisioned MPEG-TS feed per channel."""
+from pathlib import Path
+import os,sys,uuid,subprocess as sp,time,hashlib,stat,math
+def query(sql):
+    return sp.check_output(['psql','-XAtq','-v','ON_ERROR_STOP=1','-c',sql],text=True,timeout=8).strip()
+def capture(source,destination):
+    destination.mkdir(exist_ok=True,mode=0o700)
+    query("update public.tv_agenda set status='failed' where kind='record' and ((status='scheduled' and ends_at<=now()) or (status='recording' and ends_at<now()-interval '5 minutes'))")
+    job=query("select tv_internal.claim_recording()")
+    if not job:return
+    job=str(uuid.UUID(job))
+    tmp=destination/(job+'.part')
+    output=destination/(job+'.mp4')
+    proc=None
+    sealed=False
+    moved=False
+    try:
+        channel,remaining=query(f"select channel,extract(epoch from ends_at-clock_timestamp()) from tv_schedule where id='{job}'").split('|')
+        stream=source/(str(uuid.UUID(channel))+'.ts')
+        if not stat.S_ISFIFO(stream.lstat().st_mode):raise RuntimeError('dedicated local FIFO required')
+        seconds=float(remaining)
+        if not math.isfinite(seconds) or seconds<=0:raise RuntimeError('slot ended')
+        end=time.monotonic()+seconds
+        proc=sp.Popen(['ffmpeg','-nostdin','-v','error','-n','-protocol_whitelist','file,pipe','-f','mpegts','-i',str(stream),'-map','0:v:0','-map','0:a?','-t',str(seconds),'-c','copy','-movflags','+faststart','-f','mp4',str(tmp)])
+        while proc.poll() is None:
+            if time.monotonic()>end+5:raise TimeoutError('feed timeout')
+            if query(f"select exists(select from tv_agenda where event='{job}' and status='recording')")!='t':
+                raise RuntimeError('capture cancelled')
+            time.sleep(.3)
+        if proc.returncode:raise RuntimeError('feed failed')
+        duration=float(sp.check_output(['ffprobe','-v','error','-show_entries','format=duration','-of','csv=p=0',str(tmp)],timeout=8))
+        if not math.isfinite(duration) or duration<=0 or abs(duration-seconds)>min(seconds*.15,2):raise RuntimeError('incomplete capture')
+        with tmp.open('rb') as fp:digest=hashlib.file_digest(fp,'sha256').hexdigest()
+        time.sleep(max(0,end-time.monotonic()))
+        tmp.chmod(0o600)
+        tmp.rename(output)
+        moved=True
+        query(f"select tv_internal.seal_capture('{job}','{digest}',{output.stat().st_size})")
+        sealed=True
+    finally:
+        if proc and proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        tmp.unlink(missing_ok=True)
+        if not sealed:
+            if moved:output.unlink(missing_ok=True)
+            query(f"update tv_agenda set status='failed' where event='{job}' and kind='record' and status='recording'")
+if __name__=='__main__':
+    os.umask(0o077)
+    capture(Path(sys.argv[1]),Path(sys.argv[2]))

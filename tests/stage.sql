@@ -175,3 +175,4 @@ reset role;
 do $$ begin assert tv_internal.claim_recording() is null;end $$;
 delete from tv_internal.licenses where programme=:'rid';
 do $$ begin assert (select count(*) from tv_agenda where status='withdrawn')=2;end $$;
+\i supabase/migrations/20261225000500_tv_capture.sql
