@@ -71,13 +71,15 @@ class MainActivity:ComponentActivity(){
   },label={Text(t,style=MaterialTheme.typography.labelSmall)})}
  }}){pad->
  NavDisplay(backStack=stack,onBack={if(stack.size>1)stack.removeAt(stack.lastIndex)},modifier=Modifier.padding(pad).imePadding(),entryProvider={i:Int->NavEntry(i){
-  LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)){
+  if(i==7)SearchPage(rows){r->selected=r[labels.size];expanded=false;go(6)}
+  else LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)){
    item{Text(if(i==2)operation else if(i>=5)"Brouillon" else tabs[i],style=MaterialTheme.typography.headlineMedium)
     Text("Essai hors ligne · données fictives uniquement",style=MaterialTheme.typography.bodySmall)}
    if(failed)item{Text("Lecture impossible. Écriture bloquée pour protéger les données.")}
    else if(busy)item{LinearProgressIndicator(Modifier.fillMaxWidth())}
    else when(i){
     0,1->{
+     item{OutlinedButton(onClick={go(7)},modifier=Modifier.fillMaxWidth()){Text(screenTitle)}}
      if(i==0)item{Surface(shape=MaterialTheme.shapes.large,color=navy,contentColor=Color.White){Column(Modifier.fillMaxWidth().padding(22.dp)){
       Image(painterResource(R.drawable.brand),null,Modifier.size(64.dp))
       Text(operation,style=MaterialTheme.typography.titleLarge)
@@ -171,7 +173,7 @@ class MainActivity:ComponentActivity(){
      if(groups.isEmpty())item{Text("Aucune donnée enregistrée")}
      groups.forEach{(name,list)->item{Text(name,style=MaterialTheme.typography.titleMedium);Text("Brouillons · "+list.size);list.forEach{Text(display(it))}}}
     }
-    else->item{Text("Stockage chiffré sur cet appareil. Aucun envoi au serveur.");Text("Version 0.3 · Test interne")}
+    else->item{Text("Stockage chiffré sur cet appareil. Aucun envoi au serveur.");Text("Version 0.4 · Test interne")}
    }
   }
  }})
