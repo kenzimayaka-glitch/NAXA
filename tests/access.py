@@ -26,6 +26,10 @@ def read(headers):
     return r.json()
 assert send(payload,{'apikey':key}).status_code in (401,403)
 assert send(dict(payload,s=uid())).status_code==403
+bad=payload['b'].copy()
+bad[4]='-1'
+assert 'invalid_draft' in send(dict(payload,b=bad)).text
+assert read(h)==[]
 with concurrent.futures.ThreadPoolExecutor(4) as pool:
     replies=list(pool.map(send,[payload]*4))
 for r in replies:r.raise_for_status()

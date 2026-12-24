@@ -32,6 +32,19 @@ begin
   if old.doc is distinct from d or old.revision is distinct from v or old.body is distinct from b then raise exception 'event_conflict'; end if;
  else
   if v is distinct from (select coalesce(max(revision),0)+1 from public.btp_events where actor=a and site=s and doc=d) then raise exception 'version_conflict'; end if;
+  if exists(select 1 from jsonb_array_elements(b) t(val) where jsonb_typeof(val)<>'string' or length(btrim(val#>>'{}')) not between 1 and 100) or (b->>3) !~ '^[0-9]{1,6}btp_events(actor,site,event_id,doc,revision,body) values(a,s,e,d,v,b) returning * into old;
+ end if;
+ return jsonb_build_object('event_id',old.event_id,'doc',old.doc,'revision',old.revision,'site',old.site,'actor',old.actor,'received_at',old.received_at);
+end $$;
+revoke all on function public.btp_submit(uuid,uuid,uuid,integer,jsonb) from public,anon;
+grant execute on function public.btp_submit(uuid,uuid,uuid,integer,jsonb) to authenticated;
+ or (b->>3)::numeric not between 1 and 100000 or (b->>4) !~ '^[0-9]{1,2}btp_events(actor,site,event_id,doc,revision,body) values(a,s,e,d,v,b) returning * into old;
+ end if;
+ return jsonb_build_object('event_id',old.event_id,'doc',old.doc,'revision',old.revision,'site',old.site,'actor',old.actor,'received_at',old.received_at);
+end $$;
+revoke all on function public.btp_submit(uuid,uuid,uuid,integer,jsonb) from public,anon;
+grant execute on function public.btp_submit(uuid,uuid,uuid,integer,jsonb) to authenticated;
+ or (b->>4)::numeric not between 1 and 24 then raise exception 'invalid_draft'; end if;
   insert into public.btp_events(actor,site,event_id,doc,revision,body) values(a,s,e,d,v,b) returning * into old;
  end if;
  return jsonb_build_object('event_id',old.event_id,'doc',old.doc,'revision',old.revision,'site',old.site,'actor',old.actor,'received_at',old.received_at);
