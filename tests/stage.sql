@@ -151,3 +151,27 @@ begin
  assert not exists(select from tv_catalog where id=r and published);
  assert not has_table_privilege('authenticated','tv_internal.licenses','INSERT');
 end $$;
+\i supabase/migrations/20261225000400_tv_agenda.sql
+insert into tv_internal.licenses(programme,source_url,kind,reference,proof_sha256,reviewed_by,begins,expires,family_worldwide,recording)
+select id,url,kind,rights_reference,repeat('a',64),'00000000-0000-4000-8000-000000000009',valid_from,valid_until,true,true from tv_catalog where id=:'rid';
+update tv_catalog set published=true where id=:'rid';
+insert into tv_schedule(channel,title,starts_at,ends_at,published,recordable) values(:'rid','Test',now()+interval '1 hour',now()+interval '2 hours',true,false) returning id as eid \gset
+set app.slot=:'eid';
+set role authenticated;
+set app.viewer='00000000-0000-4000-8000-000000000009';
+insert into tv_agenda(event,kind) values(:'eid','reminder');
+do $$ begin
+ begin insert into tv_agenda(event,kind) values(current_setting('app.slot')::uuid,'record');raise exception 'missing grant';exception when insufficient_privilege then null;end;
+ begin update tv_agenda set status='ready';raise exception 'self certification';exception when insufficient_privilege then null;end;
+end $$;
+reset role;
+update tv_schedule set title='Reprogrammé',recordable=true where id=:'eid';
+set role authenticated;
+insert into tv_agenda(event,kind) values(:'eid','record');
+do $$ begin assert (select count(*) from tv_agenda where title='Reprogrammé')=2;end $$;
+set app.viewer='00000000-0000-4000-8000-000000000002';
+do $$ begin assert not exists(select from tv_agenda);end $$;
+reset role;
+do $$ begin assert tv_internal.claim_recording() is null;end $$;
+delete from tv_internal.licenses where programme=:'rid';
+do $$ begin assert (select count(*) from tv_agenda where status='withdrawn')=2;end $$;
