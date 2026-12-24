@@ -128,3 +128,17 @@ Candidat 862f150e, suivi des correctifs de recette 3cf18bda et 0cff4a69. La base
 - [Traçabilité](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51682263966) — 420 associations entre 207 parcours et 252 interfaces. Structure uniquement.
 
 Les copies locales sont limitées à la session Android et aux fichiers explicitement autorisés. Le contrôle des mises à jour se fait dans Mon espace. Restent à vérifier ou à compléter la session persistante, les notifications système, l’installation réelle, la gestion de file, les droits territoriaux, les sources réelles, la régie hébergée, les autres jeux et compétitions, les parcours éditoriaux, la modération et la qualification exhaustive UI/UX et accessibilité. Conserver les résultats de la BULK 3 sans les extrapoler.
+
+## BULK 5 · 25 décembre 2026 · reprise b601d98a
+
+Le dernier candidat cumulé avant cette mise à jour est f3aea52b. Les recettes sont séparées par composant. Supabase dédié reste en attente. Aucune base distante modifiée, aucune chaîne activée ni diffusion publique. L’accès de régie est réservé au Régisseur.
+
+| Composant | Preuve GitHub Actions | Limite |
+|---|---|---|
+| Android d5ac8d42 | [Compilation, tests JVM et appareil API 35](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51684469702) | Le test VaultDeviceTest réouvre le stockage dans le même processus avec jeton et fichier fictifs. Il contrôle expiration des droits et purge à la déconnexion. Redémarrage réel, session distante, média réel et récupération après interruption restent ouverts. |
+| Web et régie dcd26e33 | [Tests Chromium](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51684649735) | Trois mires dans la composition, changement de cadre, exclusion d’une autre salle et arrêt. Pas de voix humaines, de régie My NAXA hébergée, de relais TURN ni de diffusion publique vérifiés. |
+| Catalogue f3aea52b | [PostgreSQL isolé](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51684825211) | Preuves de licence simulées. Aucun droit réel déduit. La migration replace les publications existantes en brouillon. Préparer les justificatifs et une republication contrôlée avant migration d’une base existante. |
+
+Le jeton de session et les métadonnées hors ligne sont chiffrés via Android Keystore. Les fichiers média restent dans le stockage privé de l’application. La durée autorisée est bornée par le jeton et les droits. Le mode de repli local est limité aux erreurs réseau. Thèmes et préférences mémorisés. Les alertes de mise à jour sont volontaires et vérifiées en session ouverte. La distribution push et l’installation réelle ne sont pas qualifiées. Les classements locaux donnent 3 points pour une victoire, 1 pour une égalité et 0 pour une défaite. Ce barème est un choix provisoire pour le tournoi local, pas une règle générale officielle.
+
+La console fournit le flux composé via le troisième argument de mountRegie, onOutput(room,stream). L’hôte My NAXA et son transport de production doivent encore le raccorder et arrêter toute diffusion quand les pistes se terminent. Pour les prochaines recettes, conserver les preuves structurelles de la BULK 4. Restent ouverts le catalogue réel, les enregistrements programmés, les autres jeux et formats, la modération, l’accessibilité et la recette visuelle et fonctionnelle des 207 parcours et 252 surfaces.
