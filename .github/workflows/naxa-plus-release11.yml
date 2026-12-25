@@ -1,0 +1,239 @@
+name: NAXA+ · candidat 1.0.0 (11)
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/naxa-plus-release11.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      NAXA_ANDROID_VERSION_CODE: '11'
+      NAXA_ANDROID_VERSION_NAME: 1.0.0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 0ee2dc63dec2bcff50be52072364eb207a726b58
+      - uses: ./.github/actions/original-clients
+        with:
+          source: plus
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Compile and test
+        working-directory: integration/NAXA/android
+        run: |
+          set -eo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          changed=Path("app/src/main/java/cm/naxa/app/NativeOperations.kt").read_text()
+          assert '.addQueryParameter("id", "in.(" + group.joinToString(",") + ")")' in changed
+          for f in Path("app/src/main").rglob("*.kt"):
+              for n,l in enumerate(f.read_text().splitlines(),1):
+                  if re.search(r'(?:["\x27=])(?:not\.)?in\(',l.replace("\\\"","")): print("INSPECT",f.name,n)
+          PY
+          cd ..
+          export NAXA_CROSS_FAV_ROOT="$PWD" NAXA_FAVORITES_PARITY_ORIGIN=http://127.0.0.1:34579
+          npm install --prefix "$RUNNER_TEMP/web" --ignore-scripts --no-audit --no-fund playwright@1.55.1 @supabase/supabase-js@2.57.4
+          ln -s "$RUNNER_TEMP/web/node_modules" node_modules
+          node_modules/.bin/playwright install chromium --only-shell
+          cat > scripts/e2e/rx-shared-web.cjs <<'JS'
+          const assert=require('node:assert/strict');
+          const {createClient}=require('@supabase/supabase-js');
+          function client(token){return createClient('http://127.0.0.1:18741','fixture-key',{
+           auth:{persistSession:false,autoRefreshToken:false},global:{headers:{Authorization:'Bearer '+token}}
+          });}
+          (async()=>{
+           const owner=await client('fixture-owner').rpc('naxa_client_mes_ordonnances');
+           assert.ifError(owner.error);assert.equal(owner.data.length,1);
+           assert.equal(owner.data[0].id,'8807c044-da82-4b6d-8959-e2ac6ff4b174');
+           assert.equal(owner.data[0].statut,'en_attente');assert.equal(owner.data[0].pharmacie_nom,'Pharmacie fictive');
+           const other=await client('fixture-other').rpc('naxa_client_mes_ordonnances');
+           assert.ifError(other.error);assert.deepEqual(other.data,[]);
+           const staff=await client('fixture-staff').rpc('naxa_client_mes_ordonnances');
+           assert.equal(staff.status,403);assert.ok(staff.error);
+           console.log('Transport ordonnance Android -> lecture SDK Web et isolation de la fixture : OK');
+          })().catch(error=>{console.error(error);process.exitCode=1;});
+          JS
+          cat > scripts/e2e/rx-shared-fixture.cjs <<'JS'
+          const http=require('node:http');
+          const pending=new Map(),rows=new Map();
+          const owner='41c7c975-bf55-4c52-92ff-daa252cc262d',ph='8fff324a-70e5-4898-baa4-37563c072996',id='8807c044-da82-4b6d-8959-e2ac6ff4b174';
+          const scope={ 'fixture-owner':owner,'fixture-other':'2ec51069-ebd4-4db4-8df5-50700ea962f5' };
+          http.createServer(async(req,res)=>{
+           const send=(status,value)=>{res.writeHead(status,{'content-type':'application/json'});res.end(JSON.stringify(value));};
+           const user=scope[req.headers.authorization?.replace(/^Bearer /,'')];
+           if(!user)return send(403,{message:'fixture: patient role required'});
+           const chunks=[];for await(const chunk of req)chunks.push(chunk);
+           const raw=Buffer.concat(chunks);const url=new URL(req.url,'http://127.0.0.1');
+           const prefix='/storage/v1/object/naxa-client-prescriptions/';
+           if (url.pathname.startsWith(prefix) && req.method==='POST') {
+            const path=url.pathname.slice(prefix.length);
+            if(!path.startsWith(user+'/'+ph+'/')||req.headers['x-upsert']!=='false'||req.headers['content-type']!=='application/pdf'||!raw.subarray(0,5).equals(Buffer.from('%PDF-')))return send(403,{message:'fixture: private file required'});
+            pending.set(path,user);return send(200,{Key:path});
+           }
+           if (url.pathname==='/rest/v1/rpc/naxa_client_soumettre_ordonnance' && req.method==='POST'){
+            const body=JSON.parse(raw);
+            if(body.p_pharmacie!==ph||body.p_note!=='note de recette'||pending.get(body.p_document_path)!==user)return send(403,{message:'fixture: own private file required'});
+            rows.set(user,[{id,pharmacie_id:ph,pharmacie_nom:'Pharmacie fictive',document_ref:body.p_document_path,statut:'en_attente'}]);
+            return send(200,id);
+           }
+           if(url.pathname==='/rest/v1/rpc/naxa_client_mes_ordonnances')return send(200,rows.get(user)||[]);
+           return send(404,{message:'fixture: unknown path'});
+          }).listen(18741,'127.0.0.1');
+          JS
+          cat > scripts/qa-favorites-cross-platform.cjs <<'JS'
+          const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict'),{stripTypeScriptTypes}=require('node:module');
+          const [base,uid,command,cache,id]=process.argv.slice(2);
+          const source=stripTypeScriptTypes(fs.readFileSync('src/lib/favoris-client.ts','utf8')).replace(/^import .*;$/m,'').replace(/export /g,'');
+          const window=new EventTarget(), memory=new Map(fs.existsSync(cache)?JSON.parse(fs.readFileSync(cache,'utf8')):[]);
+          window.localStorage={getItem:k=>memory.get(k)??null,setItem:(k,v)=>memory.set(k,v)};
+          async function send(method,params,body){
+           try{
+            const r=await fetch(base+'/rest/v1/favoris_client?'+new URLSearchParams(params),{method,headers:{Authorization:'Bearer '+uid,Prefer:'resolution=ignore-duplicates,return=minimal','Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});
+            return r.ok?{data:method==='GET'?await r.json():null,error:null}:{data:null,error:{message:'rejet '+r.status}};
+           }catch(error){return {data:null,error};}
+          }
+          const sb={auth:{getUser:async()=>({data:{user:{id:uid}},error:null}),onAuthStateChange:()=>{}},
+           from:table=>{assert.equal(table,'favoris_client');return {
+            select:()=>({eq:(_,user)=>({order:()=>({limit:()=>send('GET',{user_id:'eq.'+user})})})}),
+            upsert:row=>send('POST',{on_conflict:'user_id,produit_ref'},row),
+            delete:()=>({eq:(_,user)=>({eq:(_,ref)=>send('DELETE',{user_id:'eq.'+user,produit_ref:'eq.'+ref})})})
+           };}};
+          const api=vm.runInNewContext(source+'\n({lireFavoris,synchroniserFavorisCompte,basculerFavori})',{window,CustomEvent,supabaseBrowser:()=>sb});
+          (async()=>{
+           const med={id,nom:'Produit synthétique',dosage:'100 mg',photo_url:null,prix:0,pharmacie:'',demo:false};
+           if(command==='add')assert.equal((await api.basculerFavori(med,true)).filter(f=>f.id===id).length,1);
+           else if(command==='absent')assert.equal((await api.synchroniserFavorisCompte()).filter(f=>f.id===id).length,0);
+           else throw Error('unknown command');
+           fs.writeFileSync(cache,JSON.stringify([...memory]));
+          })().catch(e=>{console.error(e);process.exitCode=1;});
+          JS
+          cat > scripts/qa-favorites-http-fixture.cjs <<'JS'
+          const fs=require('node:fs'),http=require('node:http');
+          const [portFile,...accounts]=process.argv.slice(2), rows=new Map();
+          let writes=0;
+          const server=http.createServer(async(req,res)=>{
+           const url=new URL(req.url,'http://127.0.0.1');
+           const json=(code,body)=>{res.writeHead(code,{'content-type':'application/json'});res.end(JSON.stringify(body));};
+           if(req.method==='GET'&&url.pathname==='/__writes')return json(200,writes);
+           if(url.pathname!=='/rest/v1/favoris_client')return json(404,{});
+           const subject=req.headers.authorization?.replace(/^Bearer /,'');
+           if(!accounts.includes(subject))return json(403,{});
+           const ref=url.searchParams.get('produit_ref')?.replace(/^eq\./,'');
+           try {
+             if(req.method==='POST'){
+               let raw='';for await(const chunk of req)raw+=chunk;
+               const row=JSON.parse(raw);
+               if(row.user_id!==subject)return json(403,{});
+               if(url.searchParams.get('on_conflict')!=='user_id,produit_ref')return json(400,{});
+               writes++;
+               const key=subject+':'+row.produit_ref;
+               if(!rows.has(key))rows.set(key,row);
+               return json(201,{});
+             }
+             if(url.searchParams.get('user_id')!=='eq.'+subject)return json(403,{});
+             if(req.method==='GET')return json(200,[...rows.values()].filter(row=>row.user_id===subject&&(ref===undefined||row.produit_ref===ref)));
+             if(req.method==='DELETE'&&ref)return json(200,{removed:rows.delete(subject+':'+ref)});
+             return json(405,{});
+           }catch(error){console.error(error);return json(500,{});}
+          });
+          server.listen(0,'127.0.0.1',()=>{fs.writeFileSync(portFile+'.tmp',String(server.address().port));fs.renameSync(portFile+'.tmp',portFile);});
+          JS
+          node scripts/e2e/rx-shared-fixture.cjs &
+          rx=$!
+          node scripts/e2e/favorites-shared-parity.mjs serve &
+          fav=$!
+          trap 'kill "$rx" "$fav" || true' EXIT
+          sleep 2
+          node scripts/e2e/favorites-shared-parity.mjs web-before
+          cd android
+          gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process -PNAXA_COUNTER_DECREMENT=true :app:testReleaseUnitTest :app:assembleRelease
+          python3 - <<'PY'
+          import glob,xml.etree.ElementTree as ET
+          n=sum(int(ET.parse(p).getroot().get('tests')) for p in glob.glob('app/build/test-results/testReleaseUnitTest/*.xml'))
+          print("TESTS",n)
+          assert n>=269
+          assert not any(int(ET.parse(p).getroot().get("skipped",0)) for p in glob.glob('app/build/test-results/testReleaseUnitTest/*.xml'))
+          PY
+          (cd .. && node scripts/e2e/rx-shared-web.cjs && node scripts/e2e/favorites-shared-parity.mjs web-after)
+          cp app/build/outputs/apk/release/app-release-unsigned.apk "$GITHUB_WORKSPACE/input.apk"
+      - if: failure()
+        run: |
+          cd integration/NAXA/android
+          grep -oh '<failure message="[^"]*"' app/build/test-results/testReleaseUnitTest/*.xml | cut -c1-220 | head -30 || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: input-${{ github.run_attempt }}
+          path: input.apk
+          retention-days: 1
+  origins:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/original-clients
+        with:
+          source: plus
+      - run: |
+          curl --fail --silent --show-error -H "apikey: $SUPABASE_ANON_KEY" "$SUPABASE_URL/auth/v1/settings" | jq -e '.external|type=="object"'
+          curl -fsS --max-time 30 https://naxa-plus.naxa-home.workers.dev/ -o /dev/null
+  sign:
+    needs: [build, origins]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: production
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: input-${{ github.run_attempt }}
+      - name: Inspect
+        run: |
+          set -eo pipefail
+          echo "$ANDROID_HOME/build-tools/35.0.0" >> "$GITHUB_PATH"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging input.apk | grep "^package: name='cm.naxa.app' versionCode='11' versionName='1.0.0'"
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 input.apk
+      - name: Official signature
+        env:
+          KS: ${{ secrets.NAXA_ANDROID_KEYSTORE_BASE64 }}
+          STORE: ${{ secrets.NAXA_STORE_PASS }}
+          ENTRY: ${{ secrets.NAXA_KEY_PASS }}
+          ALIAS: ${{ vars.NAXA_KEY_ALIAS || secrets.NAXA_KEY_ALIAS || 'naxa-plus-release' }}
+        run: |
+          set -eu
+          umask 077
+          k=$(mktemp)
+          trap 'rm -f "$k"' EXIT
+          printf '%s' "$KS" | tr -d '[:space:]' | base64 -d > "$k"
+          unset KS
+          apksigner sign --ks "$k" --ks-type PKCS12 --ks-key-alias "$ALIAS" --ks-pass env:STORE --key-pass env:ENTRY --out NAXA-Plus-1.0.0-11.apk input.apk
+      - name: Verify
+        run: |
+          set -eo pipefail
+          apksigner verify --verbose --print-certs NAXA-Plus-1.0.0-11.apk > proof
+          grep -Fx 'Signer #1 certificate SHA-256 digest: 7a63082628aaeceee3d0965adb678939f5ef2c5de18d666172d3e300736c52b0' proof
+          grep 'Verified using v2 scheme .*true' proof
+          grep 'Verified using v3 scheme .*true' proof
+          zipalign -c -P 16 4 NAXA-Plus-1.0.0-11.apk
+          sha256sum NAXA-Plus-1.0.0-11.apk | tee SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NAXA-Plus-1.0.0-11
+          path: |
+            NAXA-Plus-1.0.0-11.apk
+            SHA256SUMS
+          retention-days: 30
