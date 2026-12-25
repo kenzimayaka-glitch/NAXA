@@ -35,7 +35,12 @@ class JournalEntryTest {
     ui.waitForIdle()
     ui.onNodeWithTag("business").performScrollToIndex(index)
     ui.waitForIdle()
-    return ui.onNodeWithTag(tag).assertIsDisplayed()
+    // A summary and the submit button share one lazy item. When the
+    // keyboard is visible the button can still be below the viewport.
+    val target=ui.onNodeWithTag(tag)
+    target.performScrollTo()
+    ui.waitForIdle()
+    return target.assertIsDisplayed()
    }
    var hasTrip=false
    fun enter(position:Int,content:String){find("businessField"+position,(if(hasTrip)3 else 2)+position).performTextReplacement(content)}
