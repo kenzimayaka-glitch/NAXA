@@ -1,6 +1,30 @@
 # NAXA Logistics · Continuité du 25 décembre 2026
 
-## BULK 13 · LOG-10 · Disponibilité et blocage des places
+## BULK 14 · LOG-10 et LOG-12 · Capacité et horaires d’un véhicule de remplacement
+
+**🟢 Contrôles ciblés réussis · 🟡 Produit technique partiel · 🔴 Mise en service non validée**
+
+| Contrôle et révision | Résultat sur GitHub Actions Jobly |
+| --- | --- |
+| 🟢 [Correction tactile · 26c7a2af](https://github.com/kenzimayaka-glitch/NAXA/commit/26c7a2af893aae7a65b1b1e647cd0907f5492e8e) · [GitHub Actions](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51752738041/job/159989172609) · [Rapport de contrôle](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51752738041/artifacts/17835911508) | P099, P124, S175 · Deux guichets convoitent le siège 1 du même départ. Le choix refusé devient le siège 2 après confirmation. La relecture conserve le siège 1 du premier guichet. |
+| 🟢 [Android 0.14 · 3f5a8cc1](https://github.com/kenzimayaka-glitch/NAXA/commit/3f5a8cc11aa09d6281313fec75697c4badc386c8) · [GitHub Actions](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51753324950/job/159991061351) · [Rapport de contrôle](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51753324950/artifacts/17835627341) | P120, P121, P135, S268 et S300 · Les sièges 1 et 23 sont sélectionnés. Un véhicule d’une place est refusé pour deux voyageurs. Après fermeture et réouverture, le contrôle d’un véhicule de 20 places signale le siège 23 à déplacer. Le calcul ne réaffecte ni ne vend aucune place. |
+
+**Correction de la dernière ligne refusée.** Deux agents fictifs opèrent sur le même site. PostgreSQL refuse le doublon (PT409). L’interface bloque une valeur inchangée et présente l’ancien et le nouveau champ avant confirmation. Après annulation, une nouvelle tentative reçoit une erreur HTTP 503 au contrôle d’accès. La saisie reste disponible et le journal reste inchangé. La confirmation suivante réussit. Les assertions comparent les deux journaux relus sur le serveur, le refus archivé dans le coffre local et la séparation du compte invité. Les conflits antérieurs et les modifications de plusieurs champs demandent encore une revue.
+
+**Recette métier.** Les cinq contrôles couvrent les numéros incompatibles, la capacité, les conflits avant et après minuit, la limite de l’intervalle saisi, l’annulation et la libération des groupes. Le scénario Android vérifie aussi l’absence d’altération du journal métier relu sur le serveur. La correction tactile a sa propre preuve sur la première révision. La seconde campagne cible les nouveaux calculs et leur interface.
+
+**Livrable.** [APK de démonstration 0.14 et somme SHA-256](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51753324950/artifacts/17834509841). Le paquet hors ligne est construit avant ajout des données de connexion du laboratoire. Le contrôle de l’archive vérifie leur absence. Les essais instrumentés utilisent ensuite une compilation de recette issue du même code, configurée pour la boucle locale.
+
+- Révision du candidat Android 0.14 · `3f5a8cc11aa09d6281313fec75697c4badc386c8`
+- SHA-256 de naxa-logistics.apk · `e5ac7cb3dea4651e2cda3e1e155f2ea90d51c2a1baf079ce357941a8d70174a9`
+- Révision de la correction · `26c7a2af893aae7a65b1b1e647cd0907f5492e8e`
+
+**Limites de la preuve.** Émulateur Android 15, PostgreSQL 17 éphémère et définitions SQL du projet sur runner GitHub hébergé. Le service HTTP et les identités sont simulés. Aucun accès hébergé, aucune migration Supabase ni opération réelle dans cette passe. Les campagnes antérieures sont conservées sur leurs révisions propres. Les artefacts GitHub ont une durée de conservation limitée.
+
+**À reprendre.** L’exploitation doit préciser temps de rotation, horaires d’arrivée et capacité homologuée. L’équipe transport doit arbitrer entre tous les guichets sur le serveur, valider la réaffectation et contrôler la chaîne paiement, billet, QR unique et remboursement. L’équipe Android doit encore qualifier langues, thèmes, grands caractères, TalkBack, gestes de retour, comparaison vidéo et mise à niveau sur appareil. La distribution signée et la réception commerciale exigent une validation distincte.
+
+
+## Historique des preuves BULK 13 · LOG-10 · Disponibilité et blocage des places
 
 **🟢 Trois contrôles techniques réussis · 🟡 Métier et interfaces à compléter · 🔴 Mise en service à qualifier**
 
@@ -13,15 +37,15 @@
 | 🟢 Refus et correction entre deux comptes | Après le refus du siège 1 déjà occupé par un autre compte, le second guichet choisit le siège 2 sans changer le nombre de voyageurs. Le serveur indique deux sièges occupés et un seul blocage propre à chaque compte. |
 | 🟡 Parcours à compléter | Les blocages de recette expirent au bout de dix minutes au maximum et au plus tard au départ, en heure de Douala. La durée est un choix de test à valider. Restent le canal client, le changement de véhicule, les classes, l’accessibilité, les horaires qui se chevauchent, les paiements et les billets. |
 
-La campagne valide [la compilation et les tests unitaires](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51746710424/job/159969968708), [les douze tests instrumentés sous Android 15](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51746710424/job/159969968739) et [les essais sur Supabase temporaire](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51746710424/job/159969968411). Le rapport répertorie 26 tests unitaires réussis, sans échec ni test ignoré. Le premier parcours utilise les contrôles de saisie Compose. Le scénario de correction appelle directement le client Android et le serveur isolé avec deux comptes fictifs. Un essai tactile du formulaire de correction reste à faire.
+La campagne valide [la compilation et les tests unitaires](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51746710424/job/159969968708), [les douze tests instrumentés sous Android 15](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51746710424/job/159969968739) et [les essais sur Supabase temporaire](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51746710424/job/159969968411). Le rapport répertorie 26 tests unitaires réussis, sans échec ni test ignoré. Le premier parcours utilise les contrôles de saisie Compose. Le scénario de correction appelle directement le client Android et le serveur isolé avec deux comptes fictifs. Le formulaire de correction a ensuite été contrôlé dans la campagne BULK 14, décrite plus haut.
 
 Le serveur arbitre les tentatives concurrentes. Un refus de doublon ou de réservation reste visible dans le dossier local et les autres dossiers indépendants peuvent avancer. La correction vérifie les droits et les opérations antérieures. Elle porte sur un seul champ de la dernière ligne refusée. L’ancienne valeur reste dans le coffre local jusqu’à la déconnexion. Les refus plus anciens ou les dossiers dépendants nécessitent une revue.
 
-GitHub Actions exécute les contrôles sur une base neuve et jetable avec la CLI Supabase 3.8.0. Le fichier `database/004_book.sql` est une définition de laboratoire. Une cible qui a déjà appliqué cette version nécessiterait une migration distincte et un contrôle des données existantes. L’APK distribué ici fonctionne en démonstration locale. Aucun service permanent n’a été modifié. Les artefacts GitHub peuvent expirer.
+Pour BULK 13, GitHub Actions a exécuté les contrôles sur une base neuve et jetable avec la CLI Supabase 3.8.0. Le fichier `database/004_book.sql` est une définition de laboratoire. Une cible qui a déjà appliqué cette version nécessiterait une migration distincte et un contrôle des données existantes. L’APK distribué ici fonctionne en démonstration locale. Aucun service permanent n’a été modifié. Les artefacts GitHub peuvent expirer.
 
 ## Tableau de continuité au 25 décembre 2026
 
-**🟢 Recette technique BULK 13 · 🟡 Couverture métier et UI · 🔴 Mise en service non validée**
+**🟢 Contrôles historiques BULK 13 · 🟡 Couverture métier et UI · 🔴 Mise en service non validée**
 
 🟢 Vert signifie que la preuve couvre le contrôle nommé. 🟡 Jaune indique un acquis partiel ou une préparation documentée. 🔴 Rouge indique qu’aucune preuve suffisante du résultat demandé n’est identifiée. Vérifier l’existant avant de développer un point rouge. Aucun échec technique n’est déduit d’une preuve absente.
 
@@ -32,7 +56,7 @@ GitHub Actions exécute les contrôles sur une base neuve et jetable avec la CLI
 | Supabase isolé | 🟢 Validé | Contrôles de migration, isolation et rejet des doublons réussis sur runner temporaire | Réutiliser les preuves pour ce périmètre. |
 | Journal métier | 🟢 Validé | Saisie depuis l’écran, relecture après chaque envoi, rejeu, correction après refus et refus de divergence | Reste à qualifier la saisie de bout en bout par rôle sous R01. |
 
-## Priorités métier
+## Priorités métier au terme de BULK 14
 
 | Point | Statut | Domaine | Acquis | Reste à faire ou à démontrer |
 | --- | --- | --- | --- | --- |
@@ -45,9 +69,9 @@ GitHub Actions exécute les contrôles sur une base neuve et jetable avec la CLI
 | LOG-07 | 🔴 À prouver | Terrain · P047–P062 | Aucun résultat spécifique confirmé | Qualifier scans, consentement, suivi, preuves et livraison partielle. |
 | LOG-08 | 🔴 À prouver | Incidents · P063–P065 | Aucun résultat spécifique confirmé | Tracer incidents, dommages, réclamations et résolution. |
 | LOG-09 | 🔴 À prouver | International · P066–P081 | Aucun résultat spécifique confirmé | Vérifier segments multimodaux, douanes, corridors et pièces par étape. |
-| LOG-10 | 🟡 Partiel | Sièges · P118–P125 | Plan local, inventaire partagé entre guichets, blocage court et expiration qualifiés en recette | Tester le canal client, les changements de véhicule, les classes et l’accessibilité. |
+| LOG-10 | 🟡 Partiel | Sièges · P118–P125 | Plan local, verrou court partagé, correction tactile, contrôle des sièges à déplacer en cas de changement de capacité | Tester canal client, réaffectation approuvée, classes et accessibilité. |
 | LOG-11 | 🔴 À prouver | Billets · P126–P131 | Aucun résultat spécifique confirmé | Valider le paiement, signer le billet, tester QR et embarquement unique. |
-| LOG-12 | 🔴 À prouver | Voyage · P132–P135 | Aucun résultat spécifique confirmé | Contrôler bagages, manifeste, escales et remplacement du véhicule. |
+| LOG-12 | 🟡 Partiel | Voyage · P132–P135 | Contrôle local de la capacité et des horaires d’un véhicule de remplacement | Qualifier changement effectif sur serveur, manifeste, bagages, escales et information des voyageurs. |
 | LOG-13 | 🟡 Partiel | Après-vente · P136–P142 | Libération de groupe, retrait de départ et disponibilité | Gérer reports, remboursement autorisé, arrivée, rapprochement et clôture. |
 | LOG-14 | 🟡 Partiel | Gestion et partenaires · P082–P117 | File locale et contrôles serveur ciblés | Qualifier frais, encaissements, preuves, SLA, indicateurs, intégrations et My NAXA. |
 
@@ -55,14 +79,14 @@ GitHub Actions exécute les contrôles sur une base neuve et jetable avec la CLI
 
 | Point | Statut | Contrôle | Acquis | Condition de clôture |
 | --- | --- | --- | --- | --- |
-| R01 | 🟡 Partiel | Parcours métier | Deux saisies sur écran connecté et essai de correction avec deux comptes | Tester chaque rôle, refus et correction puis relire les effets serveur. |
+| R01 | 🟡 Partiel | Parcours métier | Saisie sur écran et correction tactile avec deux comptes, annulation et reprise contrôlées | Tester les autres rôles et branches du registre puis relire les effets serveur. |
 | R02 | 🟡 Partiel | Écrans et états | Navigation et fiches ciblées | Associer chaque S à son écran, ses états et ses captures. |
 | R03 | 🟡 Partiel | Interface immersive | Navigation Android existante | Vérifier en-têtes, gestes, transitions et retour prédictif avec conservation du contexte. |
 | R04 | 🟡 Partiel | Vidéos de référence | Références documentées | Comparer les gestes filmés aux vidéos du dépôt et du stockage, consigner et corriger les écarts. |
 | R05 | 🟡 Partiel | FR et EN | Libellés français présents | Contrôler les deux langues, les erreurs, les formats et les textes longs. |
 | R06 | 🟡 Partiel | Accessibilité | Socle Compose | Prouver TalkBack, focus, cibles tactiles, contraste clair/sombre, texte à 200 % et mouvement réduit. |
 | R07 | 🟡 Partiel | Identités et rôles | Session isolée et restrictions ciblées | Tester la matrice des droits, les invitations, expirations et révocations. |
-| R08 | 🟡 Partiel | Hors ligne | Rejeu, refus ciblé, conservation locale et correction de la dernière saisie refusée | Prouver conflits multiappareils, restauration et absence de perte après interruption. |
+| R08 | 🟡 Partiel | Hors ligne | Conservation du refus et correction après une interruption HTTP 503 | Contrôler les conflits multiappareils, la restauration et l’arrêt du processus pendant la correction. |
 | R09 | 🟡 Partiel | Notifications et mises à jour | Exigences documentées uniquement | Démontrer réception, refus de permission, ouverture ciblée et mise à jour sans perte. |
 | R10 | 🔴 À prouver | My NAXA | Aucune validation de cette étape | Prouver les habilitations, la supervision et la traçabilité depuis le pilotage central. |
 | R11 | 🔴 À prouver | Supabase permanent | Aucune validation de cette étape | Qualifier migrations, isolation et restauration sur la cible durable du monorepo. |
@@ -76,10 +100,10 @@ GitHub Actions exécute les contrôles sur une base neuve et jetable avec la CLI
 
 | Périmètre | Total | 🟢 Intégralement validés | 🟡 Partiels | 🔴 À prouver |
 | --- | --- | --- | --- | --- |
-| Parcours | 142 | 0 | 17 | 125 |
-| Interfaces et états | 314 | 0 | 27 | 287 |
+| Parcours | 142 | 0 | 18 | 124 |
+| Interfaces et états | 314 | 0 | 28 | 286 |
 
-Les états de conflit ou de réservation reclassés en jaune disposent de contrôles dans la fiche métier. Les essais de correction vérifient le comportement du client et du serveur. Leur rendu complet reste à qualifier.
+Les fiches en jaune incluent les contrôles ciblés de BULK 14. Toutes les variantes, les rôles et les écrans de référence ne sont pas encore justifiés.
 
 Ce classement documentaire est provisoire. Les scénarios techniques verts ne certifient aucun parcours complet à eux seuls. Pour passer au vert, associer à chaque ligne le SHA, le rôle, le résultat attendu et observé, le lien GitHub Actions et la preuve de relecture ou de rendu. Ne relancer que les contrôles manquants ou concernés par une modification.
 
@@ -188,7 +212,7 @@ Chaque parcours doit couvrir le cas nominal, les variantes et les refus du regis
 | P096 | 🔴 À prouver | Comparer devis partenaires, durée/devise/contrats et décision humaine | Non démontré | Offre non vérifiée, coût inconnu · Décision et preuve, pas réservation/paiement auto |
 | P097 | 🟡 Partiel | Préparer cache privé missions/colis autorisés et liste texte | Brouillons chiffrés uniquement | Droits expirés, quota, carte offline non licenciée · Pack limité et chiffré |
 | P098 | 🟡 Partiel | Brouillon/event unique, reprise à reconnexion | Identifiant stable, accusé et reprise en recette | Rejeu, conflit, horloge divergence · Pending ≠ ACK serveur |
-| P099 | 🟡 Partiel | Revue conflit versions, double attribution et preuve | Détection de l’attribution concurrente et correction des sièges après vérification du journal accepté | Valider la revue par rôle, les changements de site et la reprise après interruption |
+| P099 | 🟡 Partiel | Revue conflit versions, double attribution et preuve | Correction tactile après prise concurrente de siège, panne d’accès et relecture après reprise | Qualifier changements de site, revue habilitée et refus portant sur plusieurs lignes |
 | P100 | 🟡 Partiel | Révoquer appareil et purger cache selon session, limites offline | Purge volontaire et refus serveur après révocation | Appareil hors réseau, accès ancien scope · Aucune lecture après révocation connue, preuve délai réel |
 | P101 | 🔴 À prouver | Cockpit opérations et alertes, source/période/unité et détail | Non démontré | Source manquante, aucun indicateur valide · KPIs réconciliés, jamais faux 0 |
 | P102 | 🔴 À prouver | Rapport flotte/maintenance/km/coût/dispo | Non démontré | Compteur absent, site non autorisé · Valeurs et export scope exact |
@@ -209,11 +233,11 @@ Chaque parcours doit couvrir le cas nominal, les variantes et les refus du regis
 | P117 | 🔴 À prouver | Qualité, quotas, diagnostic intégration et preuve | Non démontré | Provider non configuré, secrets interdits · Pas raccord fictif ou dépense automatique |
 | P118 | 🔴 À prouver | Créer ligne, gares/arrêts ordonnés, origine-destination, horaires et classe ; publier seulement horaires fournis | Non démontré | Trajet non autorisé, gare inconnue, changement d'horaire · Version ligne et gares, horaires exacts et état de publication |
 | P119 | 🔴 À prouver | Gérer terminaux, guichets, adresse, heures, responsable et point de rencontre | Non démontré | Site fermé, adresse complexe, rôle non habilité · Informations validées du terminal et scope |
-| P120 | 🟡 Partiel | Programmer départ, véhicule admissible, équipage autorisé, capacité et fenêtres d'escales | Concordance du trajet, de la capacité et du tarif par site, véhicule et départ | Contrôler les chevauchements de missions, les conducteurs et les changements de véhicule |
-| P121 | 🟡 Partiel | Configurer plan sièges et classes, accessibilité et bagages, capacité homologuée contrôlée | Plan numéroté local de 80 places maximum | Sièges indisponibles, maintenance, véhicule remplacé · Numérotation unique, aucun siège excédentaire |
+| P120 | 🟡 Partiel | Programmer départ, véhicule admissible, équipage autorisé, capacité et fenêtres d'escales | Concordance par site, véhicule et départ. Contrôle de l’intervalle minimal saisi entre les départs locaux | Valider les heures d’arrivée, les équipages et les chevauchements de tous les guichets côté serveur |
+| P121 | 🟡 Partiel | Configurer plan sièges et classes, accessibilité et bagages, capacité homologuée contrôlée | Plan numéroté de 80 places maximum et repérage des sièges dépassant la nouvelle capacité | Sièges indisponibles, maintenance, véhicule remplacé · Numérotation unique, aucun siège excédentaire |
 | P122 | 🟡 Partiel | Définir tarifs par départ/classe/catégorie autorisée, droits et bagages, date d'effet, modifications/annulation et pénalités | Tarif simple par départ | Tarif ambigu, règle contestée, promotion expirée · Version tarifaire affichée et acceptée, aucune règle légale inventée |
 | P123 | 🟡 Partiel | Rechercher départ par date, gare, origine/destination et passagers; afficher disponibilités réelles | Relevé horodaté des places occupées sur le départ et actualisation manuelle | Tester les recherches côté client, les changements et la fraîcheur sur réseau dégradé |
-| P124 | 🟡 Partiel | Sélectionner siège(s) ou place non numérotée, verrou temporaire serveur et durée affichée; réservation individuelle | Blocage exclusif entre guichets, expiration, libération et rejeu sans prolongation | Qualifier les changements de véhicule, les places non numérotées et le canal client |
+| P124 | 🟡 Partiel | Sélectionner siège(s) ou place non numérotée, verrou temporaire serveur et durée affichée; réservation individuelle | Blocage entre guichets, expiration et correction tactile après refus d’une place sans prolonger le verrou | Qualifier les changements de véhicule, les places non numérotées et le canal client |
 | P125 | 🟡 Partiel | Saisir groupe, voyageurs et données strictement nécessaires, attribuer places, contact et conditions | Demande groupée atomique avec nombre de voyageurs et contrôle des numéros de siège | Vérifier les conditions d’accès, les autorisations et les données nécessaires par voyageur |
 | P126 | 🔴 À prouver | Déclarer mode paiement ou référence, tenir en attente ou confirmer après preuve de source autorisée | Non démontré | Paiement incertain, payé partiel, réseau ou référence invalide · Réservation en attente distincte de billet émis; aucun débit réel |
 | P127 | 🔴 À prouver | Émettre billet après état autorisé et preuve ; ID signé, QR, départ, siège/classe, devis et conditions, reçu séparé | Non démontré | Non payé si règle exige preuve, signature absente, réédition contrôlée · Billet unique, relecture serveur et authenticité |
@@ -224,7 +248,7 @@ Chaque parcours doit couvrir le cas nominal, les variantes et les refus du regis
 | P132 | 🔴 À prouver | Enregistrer bagage(s), quantité/poids déclaré, règles de franchise et supplément documenté, étiquette et lien billet | Non démontré | Objet interdit, bagage manquant, supplément contesté · Chaîne de garde et étiquette unique, aucune facturation automatique |
 | P133 | 🔴 À prouver | Vérifier capacité, manifeste embarqués, véhicule et contrôle avant départ; départ réellement déclaré et relu | Non démontré | Surcapacité, défaut critique, check-in pending · Capacité et liste cohérentes, aucune mise en circulation fictive |
 | P134 | 🔴 À prouver | Suivre départ, escales, ETA si source qualifiée et arrivée; recevoir notification retard/annulation/route changée | Non démontré | Aucune donnée GPS, alerte hors-ligne, permission refusée · Statut et horodatage vrais, aucune trace d'autre voyageur |
-| P135 | 🔴 À prouver | Reporter départ/remplacer véhicule et replanifier places, traiter droits et informer | Non démontré | Place supprimée, retard, nouveau trajet, refus · Réaffectation approuvée; pas siège double ni droit perdu |
+| P135 | 🟡 Partiel | Reporter départ/remplacer véhicule et replanifier places, traiter droits et informer | Comparaison d’un véhicule envisagé avec les départs locaux. Refus de capacité insuffisante et liste des sièges à déplacer | Approuver la réaffectation côté serveur et préserver les droits des voyageurs sans double attribution |
 | P136 | 🔴 À prouver | Modifier date/siège/personne si contrat le permet, comparer différence et conditions, acceptation explicite | Non démontré | Règle expirée, place indisponible, billet consommé · Ancien billet révoqué seulement après nouveau titre validé, lien entre versions |
 | P137 | 🟡 Partiel | Annuler réservation ou billet selon règle affichée, libérer place après validation ; calculer éventuel droit remboursement | Libération de groupe et retrait de départ en simulation | Déjà embarqué, délai/frais contestés, partenaire doit décider · Annulation et siège libéré atomiquement; jamais remboursement présumé |
 | P138 | 🔴 À prouver | Traiter remboursement autorisé, documenter preuve réelle de paiement et rapprocher | Non démontré | Rejet, partiel, doublon, absence preuve · Aucune transaction réelle déclenchée, remboursement confirmé uniquement sur preuve |
@@ -416,7 +440,7 @@ Le jaune indique une fonction ou un composant apparenté, sans confirmation visu
 | S172 | 🔴 À prouver | my-naxa/logistics/subscription-detail | P115 | Rendu non prouvé · localiser ou réaliser puis tester |
 | S173 | 🔴 À prouver | my-naxa/logistics/subscriptions | P115 | Rendu non prouvé · localiser ou réaliser puis tester |
 | S174 | 🔴 À prouver | my-naxa/logistics/ticket | P116 | Rendu non prouvé · localiser ou réaliser puis tester |
-| S175 | 🟡 Partiel | offline/conflict-detail | P099 | Correction d’une sélection refusée sur la fiche. Tester la correction tactile et les changements de site. |
+| S175 | 🟡 Partiel | offline/conflict-detail | P099 | Correction tactile validée après interruption. Restent la revue des conflits antérieurs et les changements de site. |
 | S176 | 🟡 Partiel | offline/conflicts | P099 | Nombre de dossiers en conflit et avertissement sur chaque départ concerné. Reste la file dédiée et sa validation tactile. |
 | S177 | 🟡 Partiel | offline/event-detail | P098 | Fonction apparentée · qualifier le rendu |
 | S178 | 🔴 À prouver | offline/pack | P097 | Rendu non prouvé · localiser ou réaliser puis tester |
@@ -509,7 +533,7 @@ Le jaune indique une fonction ou un composant apparenté, sans confirmation visu
 | S265 | 🔴 À prouver | voyageurs/station-detail | P119 | Rendu non prouvé · localiser ou réaliser puis tester |
 | S266 | 🔴 À prouver | voyageurs/station-edit | P119 | Rendu non prouvé · localiser ou réaliser puis tester |
 | S267 | 🟡 Partiel | voyageurs/departures | P120 | Fonction apparentée · qualifier le rendu |
-| S268 | 🟡 Partiel | voyageurs/departure-detail | P120,P123,P124,P135 | Détail de la sélection et coût simulé contrôlés sur écran. Reste le remplacement du véhicule. |
+| S268 | 🟡 Partiel | voyageurs/departure-detail | P120,P123,P124,P135 | Vérification de la capacité et liste des sièges à déplacer. Reste le changement approuvé. |
 | S269 | 🔴 À prouver | voyageurs/vehicles | P121 | Rendu non prouvé · localiser ou réaliser puis tester |
 | S270 | 🟡 Partiel | voyageurs/seatplan | P121 | Fonction apparentée · qualifier le rendu |
 | S271 | 🔴 À prouver | voyageurs/seatplan-review | P121 | Rendu non prouvé · localiser ou réaliser puis tester |
@@ -519,7 +543,7 @@ Le jaune indique une fonction ou un composant apparenté, sans confirmation visu
 | S275 | 🟡 Partiel | voyageurs/search | P123 | Fonction apparentée · qualifier le rendu |
 | S276 | 🟡 Partiel | voyageurs/results | P123 | Fonction apparentée · qualifier le rendu |
 | S277 | 🟡 Partiel | voyageurs/seat-select | P124 | Sélection et décompte de sièges sur émulateur. Reste le parcours client. |
-| S278 | 🟡 Partiel | voyageurs/reservation | P124,P125 | Blocage temporaire sur le serveur, échéance individuelle et actualisation intégrés. Tester le changement de véhicule sur écran. |
+| S278 | 🟡 Partiel | voyageurs/reservation | P124,P125 | Verrou temporaire et correction tactile. Reste la relecture d’une réservation sur le nouveau véhicule. |
 | S279 | 🟡 Partiel | voyageurs/passengers | P125 | Fonction apparentée · qualifier le rendu |
 | S280 | 🟡 Partiel | voyageurs/booking-summary | P125,P126 | Groupe, places et prix simulé présentés avant enregistrement. Restent les conditions et le parcours de paiement. |
 | S281 | 🔴 À prouver | voyageurs/payment-status | P126 | Rendu non prouvé · localiser ou réaliser puis tester |
@@ -541,7 +565,7 @@ Le jaune indique une fonction ou un composant apparenté, sans confirmation visu
 | S297 | 🔴 À prouver | voyageurs/run | P133,P134,P139 | Rendu non prouvé · localiser ou réaliser puis tester |
 | S298 | 🔴 À prouver | voyageurs/run-status | P134 | Rendu non prouvé · localiser ou réaliser puis tester |
 | S299 | 🔴 À prouver | voyageurs/notifications | P134 | Rendu non prouvé · localiser ou réaliser puis tester |
-| S300 | 🔴 À prouver | voyageurs/replan | P135 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S300 | 🟡 Partiel | voyageurs/replan | P135 | Préparation du remplacement depuis la fiche. Qualifier la replanification confirmée. |
 | S301 | 🔴 À prouver | voyageurs/change-request | P136 | Rendu non prouvé · localiser ou réaliser puis tester |
 | S302 | 🔴 À prouver | voyageurs/change-review | P136 | Rendu non prouvé · localiser ou réaliser puis tester |
 | S303 | 🔴 À prouver | voyageurs/cancel-request | P137 | Rendu non prouvé · localiser ou réaliser puis tester |
