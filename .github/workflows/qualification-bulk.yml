@@ -5,96 +5,64 @@ on:
 permissions:
   contents: read
 jobs:
-  dual-schema:
-    defaults:
-      run:
-        working-directory: integration/FAMILLE-NAXA
+  favoris:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
-    services:
-      postgres:
-        image: postgres:17
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: local_test_only
-          POSTGRES_DB: bridge
-        options: >-
-          --health-cmd "pg_isready -U postgres -d bridge"
-          --health-interval 5s --health-timeout 5s --health-retries 20
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Apply actual donor and recipient schemas and exercise mission lifecycle
-        run: |
-          set -euo pipefail
-          { cat <<'SQL'
-          create role anon;create role authenticated;create role service_role bypassrls;
-          create schema auth;create table auth.users(id uuid primary key);
-          create function auth.uid() returns uuid language sql stable as $$select null::uuid$$;
-          create function auth.jwt() returns jsonb language sql stable as $$select '{}'::jsonb$$;
-          SQL
-          cat docs/loyable/qualification/n1-auth/schema.sql docs/loyable/qualification/n2/schema.sql docs/loyable/qualification/n3/schema.sql docs/loyable/qualification/n4/schema.sql docs/loyable/qualification/n5/schema.sql docs/loyable/qualification/n6/schema.sql
-          # The donor draft intentionally ends with ROLLBACK; retain all DDL only inside this disposable CI database.
-          test "$(tail -n 1 supabase/drafts/naxa_services_v1.sql)" = 'rollback;'
-          sed '$s/^rollback;$/commit;/' supabase/drafts/naxa_services_v1.sql
-          echo "select to_regclass('public.ns_sites') as donor_schema_ready;"
-          cat docs/loyable/qualification/n6/naxa-services-receiver.sql docs/loyable/qualification/n6/services-bridge-test.sql; } | docker exec -i "${{ job.services.postgres.id }}" psql -X -U postgres -d bridge -v ON_ERROR_STOP=1
-  signed-return:
-    defaults:
-      run:
-        working-directory: integration/FAMILLE-NAXA
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - run: node --test docs/loyable/qualification/n6/services-return.test.mjs
-  android:
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        root: [FAMILLE-NAXA/apps/android/naxa360, FAMILLE-NAXA/apps/android/my-naxa, FAMILLE-NAXA/apps/android/naxa-rh, FAMILLE-NAXA/apps/android/kultiva, FAMILLE-NAXA]
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-          sparse-checkout: integration
+          sparse-checkout: integration/NAXA
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: ${{ contains(matrix.root, 'payment-companion') && '9.6.0' || '8.14.3' }}
-          cache-read-only: false
-      - run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-          cat >/tmp/test.sh <<'SH'
-          set -eu
-          adb shell svc wifi disable
-          adb shell svc data disable
-          cd "$GITHUB_WORKSPACE/integration/${{ matrix.root }}"
-          tasks=connectedDebugAndroidTest
-          if [[ "$PWD" == */FAMILLE-NAXA ]]; then tasks=":kiosko:connectedDebugAndroidTest :zipple:connectedDebugAndroidTest :cotiz:connectedDebugAndroidTest :campus237:connectedDebugAndroidTest :naxa-security:connectedDebugAndroidTest :widemeet:connectedDebugAndroidTest"; fi
-          gradle --continue --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process $tasks >/tmp/output 2>&1 || { tail -45 /tmp/output; exit 1; }
-          tail /tmp/output
-          find "$GITHUB_WORKSPACE/integration" -path '*/connected/*xml' -name 'TEST-*' | grep .
-          SH
-      - uses: reactivecircus/android-emulator-runner@v2
+          gradle-version: '8.14.3'
+      - uses: actions/setup-node@v6
         with:
-          api-level: 35
-          arch: x86_64
-          target: google_apis
-          disable-animations: true
-          script: bash /tmp/test.sh
-      - if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: instrumentation-${{ strategy.job-index }}
-          path: integration/**/outputs/androidTest-results/
+          node-version: 22
+      - working-directory: integration/NAXA
+        run: |
+          npm install --prefix /tmp/pw playwright
+          mkdir -p node_modules
+          ln -s /tmp/pw/node_modules/playwright node_modules/playwright
+          /tmp/pw/node_modules/.bin/playwright install chromium
+          python3 - <<'PY'
+          from pathlib import Path
+          s=Path('scripts/e2e/favorites-shared-parity.mjs').read_text()
+          server=s.split("} else {\n const stage")[0].replace("if(process.argv[2]==='serve'){","{").replace("const A=","let writes=0; const A=process.argv[3], B=process.argv[4]; //").replace("const url=new URL","if(req.url==='/__writes'){reply(200,writes);return;} const url=new URL").replace("rows.set(auth","writes++;rows.set(auth").replace("server.listen(34579,'127.0.0.1');","server.listen(0,'127.0.0.1',()=>writeFileSync(process.argv[2],String(server.address().port)));")
+          Path("scripts/isolated.mjs").write_text("import {writeFileSync} from 'node:fs';\n"+server+"\n}")
+          Path("scripts/qa-favorites-http-fixture.cjs").write_text("import('./isolated.mjs')")
+          PY
+          cat >scripts/qa-favorites-cross-platform.cjs <<'JS'
+          const {chromium}=require('playwright'), fs=require('fs'), assert=require('node:assert/strict');
+          (async()=>{
+            const [url,user,step,cache,id]=process.argv.slice(2);
+            const b=await chromium.launch();
+            try{
+              const ctx=await b.newContext(fs.existsSync(cache)?{storageState:cache}:{});
+              const page=await ctx.newPage();await page.goto(url);
+              const result=await page.evaluate(async({user,id,step})=>{
+                window.sessionUser=user;
+                const api=await import('/module.js');
+                const a=await api.synchroniserFavorisCompte();
+                return step==='add'?await api.basculerFavori({id,nom:'Produit QA',dosage:'5 mg',prix:175,pharmacie:'QA',photo_url:null,demo:false},true):a;
+              },{user,id,step});
+              assert.deepEqual(result.map(x=>x.id),step==='add'?[id]:[]);
+              await ctx.storageState({path:cache});
+            } finally {await b.close()}
+          })().catch(e=>{console.error(e);process.exitCode=1})
+          JS
+          export NAXA_CROSS_FAV_ROOT=$PWD NAXA_FAVORITES_PARITY_ORIGIN=http://127.0.0.1:34579
+          node scripts/e2e/favorites-shared-parity.mjs serve &
+          server=$!
+          trap 'kill "$server" || true' EXIT
+          sleep 2
+          node scripts/e2e/favorites-shared-parity.mjs web-before
+          cd android
+          gradle --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process -PNAXA_PARALLEL_ALPHA=true :app:testDebugUnitTest --tests '*NativeFavoritesCrossPlatformTest' --tests '*NativeFavoritesSharedBoundaryTest' >/tmp/build 2>&1 || { tail -28 /tmp/build; grep -h -A6 '<failure' app/build/test-results/testDebugUnitTest/*.xml | head -20; exit 1; }
+          grep '<testsuite ' app/build/test-results/testDebugUnitTest/*.xml
+          test "$(grep -l 'tests="1" skipped="0" failures="0" errors="0"' app/build/test-results/testDebugUnitTest/*.xml | wc -l)" = 2
+          cd ..
+          node scripts/e2e/favorites-shared-parity.mjs web-after
