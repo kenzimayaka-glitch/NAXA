@@ -35,4 +35,29 @@ class BusinessTest{
   assertTrue(info.flags[1])
   assertTrue(info.note.isNotBlank())
  }
+
+ @Test fun independentBooksKeepConflictsAndStopOnRevocation(){
+  val second=first.toMutableList().apply{set(1,"b")}
+  val rows=listOf(first,second)
+  val progress=syncIndependentBooks(rows){
+   if(it.first()[1]=="a")throw RemoteFailure(409)
+   it.size
+  }
+  assertEquals(setOf("a"),progress.conflicts)
+  assertEquals(1,progress.confirmed)
+  var n=0
+  val denial=runCatching{syncIndependentBooks(rows){n++;throw RemoteFailure(403)}}.exceptionOrNull()
+  assertTrue(denial is RemoteFailure)
+  assertEquals(1,n)
+ }
+
+ @Test fun referencesSpanDocumentsButDoNotConsumeDisputeReasons(){
+  val quote=first.drop(3).toMutableList().apply{set(0," dev1 ")}
+  assertTrue(runCatching{propose(listOf(first),"b",0,quote)}.isFailure)
+  val ledger=mutableListOf(first)
+  ledger+=propose(ledger,"a",1,listOf("FAC1","2026-12-25","2027-01-31"))
+  ledger+=propose(ledger,"a",4,listOf("D2","Agent"))
+  assertTrue(runCatching{propose(ledger,"b",0,quote.apply{set(0,"fac1")})}.isFailure)
+  assertEquals("b",propose(ledger,"b",0,quote.apply{set(0,"D2")})[1])
+ }
 }

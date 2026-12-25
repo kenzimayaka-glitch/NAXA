@@ -108,3 +108,21 @@ internal fun <T> retryTransient(pause:(Long)->Unit={Thread.sleep(it)},send:()->T
  }
  error("unreachable")
 }
+
+internal data class BookReport(val confirmed:Int,val conflicts:Set<String>)
+
+// Keep each document in order. An explicit business conflict may not
+// prevent independent documents from reaching the server.
+internal fun syncIndependentBooks(rows:Journal,send:(Journal)->Int):BookReport{
+ var confirmed=0
+ val conflicts=mutableSetOf<String>()
+ for((id,history) in rows.groupBy{it[1]}){
+  try{confirmed+=send(history)}
+  catch(e:RemoteFailure){
+   if(e.status!=409)throw e
+   conflicts.add(id)
+  }
+ }
+ return BookReport(confirmed,conflicts)
+}
+internal fun DraftSession.syncIndependent(rows:Journal)=syncIndependentBooks(rows){syncBook(it)}

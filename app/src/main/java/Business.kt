@@ -28,7 +28,10 @@ fun propose(all:Journal,id:String,op:Int,v:Line):Line{
  val root=h.firstOrNull()?:emptyList()
  require(h.none{it[0]==op.toString()&&it.drop(3)==v}){"Opération déjà enregistrée"}
  val invoice=h.firstOrNull{it[0]=="1"}
- if(op<4)require(all.none{it[3].equals(v[0],true)}){"Référence déjà utilisée"}
+ if(op<4){
+  require(v[0].none{it.isISOControl()}){"Référence invalide"}
+  require(all.none{it[0]!="4" && it[3].trim().equals(v[0].trim(),true)}){"Référence déjà utilisée"}
+ }
  when(op){
  0->{positive(v[2]);natural(v[3]);date(v[5])}
  1->{require(invoice==null){"Facture déjà préparée"};date(v[1]);date(v[2])

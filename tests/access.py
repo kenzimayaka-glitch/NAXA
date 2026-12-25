@@ -79,6 +79,40 @@ for n,line in enumerate(events[1:],2):
 assert ledger(h)==events and ledger(h2)==[]
 assert requests.delete(base+'finance_book?site=eq.'+site,headers=h,timeout=15).status_code==403
 
+
+def post_book(headers,doc,seq,op,fields,scope=site):
+    row=[str(op),doc,"2026-12-25T11:00:00Z"]+fields
+    return requests.post(base+'rpc/finance_record',json=dict(s=scope,d=doc,n=seq,b=row),headers=headers,timeout=15)
+def compete(attempts):
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        results=list(pool.map(lambda args:post_book(*args),attempts))
+    assert sorted(r.status_code for r in results)==[200,409], [r.status_code for r in results]
+    winner=0 if results[0].ok else 1
+    assert post_book(*attempts[winner]).json()==results[winner].json()
+    return winner
+another_site=uid()
+sql(f"insert into private.finance_access values('{actor}','{another_site}',true,now()+interval '1 hour')")
+
+def quote(ref):
+    return [ref,'Test','100000','0','V1','2099-12-31']
+assert post_book(h2,uid(),1,0,quote(' fac1 ')).status_code==409
+assert post_book(h,uid(),1,0,quote('FAC1'),another_site).ok
+assert not post_book(h,uid(),1,0,quote('Q1')[:2]+['NaN']+quote('Q1')[3:]).ok
+docs=[uid(),uid()]
+agents=[h,h2]
+for k in range(2):post_book(agents[k],docs[k],1,0,quote('D'+str(k))).raise_for_status()
+race=[(headers,doc,2,1,[ref,'2026-12-25','2027-01-31']) for headers,doc,ref in zip(agents,docs,['F-A',' f-a '])]
+winner=compete(race)
+assert post_book(*race[1-winner]).json()['message']=='reference_already_used'
+assert post_book(agents[1-winner],docs[1-winner],2,1,['F-B','2026-12-25','2027-01-31']).ok
+assert post_book(h,docs[0],3,3,['P1','60000','2026-12-26']).ok
+assert post_book(h2,docs[1],3,3,['p1','100','2026-12-26']).status_code==409
+assert post_book(h,docs[0],4,2,['CR1','10000','Retour']).ok
+assert not post_book(h,docs[0],5,3,['P2','30001','2026-12-26']).ok
+assert post_book(h,docs[0],5,3,['P2','30000','2026-12-26']).ok
+assert not post_book(h,book,6,4,['Autre','Agent']).ok
+print('Finance: two agents, invoice race, external payment reference and remaining balance passed')
+
 sql(f"update private.finance_access set can_write=false where actor='{actor}'")
 assert send(payload).status_code==403 and read(h)==[]
 print('finance: Auth, RLS, exact replay, concurrency, conflicts and revocation passed')
