@@ -21,7 +21,7 @@ npm install --no-fund --no-audit --ignore-scripts --legacy-peer-deps &
 npm_pid=$!
 supabase init >/dev/null
 trap 'if [[ -n "${server:-}" ]]; then kill "$server" || true; fi; supabase stop --no-backup >/dev/null 2>&1 || true; rm -f .test.env' EXIT
-supabase start -x studio,inbucket,edge-runtime,storage-api,imgproxy,realtime,logflare,vector,postgres-meta,supavisor >startup.log 2>&1 || { grep -E 'failed|Error response|not healthy' startup.log | cut -c1-100 | tail -3; exit 1; }
+supabase start -x studio,inbucket,edge-runtime,storage-api,imgproxy,realtime,logflare,vector,postgres-meta,supavisor >startup.log 2>&1 || { echo 'Local test failure'; exit 1; }
 supabase status -o env >.test.env 2>/dev/null
 source .test.env
 [[ "$API_URL" == http://127.0.0.1:54321 && "$DB_URL" == *@127.0.0.1:54322/postgres ]]
@@ -32,4 +32,4 @@ export NAXA_RATE_LIMIT_SECRET="$(openssl rand -hex 32)" NEXT_TELEMETRY_DISABLED=
 node_modules/.bin/next dev --webpack -H 127.0.0.1 -p 3100 >app.log 2>&1 &
 server=$!
 for i in {1..60};do if curl -s -o /dev/null http://127.0.0.1:3100/api/who;then break;fi;sleep 1;done
-node check.mjs || { grep -E 'phase:|errorCode:|Module not found|Error: ' app.log | head -8 | cut -c1-99; exit 1; }
+node check.mjs || { echo 'Local test failure'; exit 1; }

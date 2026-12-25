@@ -1,0 +1,74 @@
+name: Jobly - original gateway contracts
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  deployed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [bootik, loyable, cotiz]
+    steps:
+      - name: Check the native route contracts without login or business data
+        shell: python
+        env:
+          SERVICE: ${{ matrix.service }}
+          CLIENT: ${{ vars.LOYABLE_PUBLIC_KEY }}
+        run: |
+          import os, http.client, json, sys, base64
+          ref = "idupfjbkwjcavyisxteo"
+          client = os.environ["CLIENT"]
+          app = os.environ["SERVICE"]
+          if len(client.split(".")) != 3:
+              sys.exit("Family public anon key required.")
+          claims = json.loads(base64.urlsafe_b64decode(client.split(".")[1] + "==="))
+          if claims.get("role") != "anon" or claims.get("ref") != ref:
+              sys.exit("Unexpected credential scope.")
+          def request(method, route):
+              c = http.client.HTTPSConnection(ref + ".supabase.co", timeout=18)
+              headers = {"apikey": client, "Content-Type": "application/json"}
+              # An empty envelope cannot select any business action. Never use credentials or session cookies.
+              c.request(method, "/functions/v1/" + route, b"{}" if method == "POST" else None, headers)
+              r = c.getresponse()
+              print("HTTP", app, method, route, r.status, flush=True)
+              data = r.read(4096)
+              c.close()
+              try:
+                  result = json.loads(data)
+                  return r.status, result if isinstance(result, dict) else {}
+              except (ValueError, UnicodeError):
+                  return r.status, {}
+          if app == "bootik":
+              status, data = request("GET", "bootik-gateway/healthz")
+              preflight, _ = request("OPTIONS", "bootik-gateway/login")
+              if status != 200 or data.get("status") not in ("ready", "configured"):
+                  sys.exit("BOOTIK health check unavailable.")
+              if preflight != 204:
+                  sys.exit("BOOTIK login preflight failed.")
+              if data.get("transport") == "fixed-rpc-v2-candidate":
+                  print("PASS BOOTIK fixed RPC runtime and security pools initialized")
+              denied, err = request("POST", "bootik-gateway/operation")
+              if denied != 400 or err.get("error") != "REQUEST_REJECTED":
+                  sys.exit("Unexpected empty-envelope response.")
+              print("PASS BOOTIK route and request validation")
+          elif app == "loyable":
+              status, _ = request("OPTIONS", "loyable-auth")
+              reject, data = request("POST", "loyable-auth")
+              if status != 405 or reject != 403 or data.get("message") != "Requête refusée.":
+                  sys.exit("Unexpected LOYABLE POST-only boundary.")
+              print("PASS LOYABLE POST-only route rejects empty envelopes")
+          elif app == "cotiz":
+              status, data = request("OPTIONS", "cotiz-gateway")
+              if status == 503 and data.get("error") == "release_locked":
+                  print("LOCKED COTIZ launch not authorized on the original project")
+                  sys.exit("COTIZ_HOSTED_ENABLED is not active, no business requests sent.")
+              if status != 204:
+                  sys.exit("COTIZ preflight unavailable.")
+              reject, data = request("POST", "cotiz-gateway")
+              if reject != 400 or data.get("error") != "invalid_request":
+                  sys.exit("COTIZ gateway not configured or unexpected validation response.")
+              print("PASS COTIZ preflight and empty envelope validation")
+          else:
+              sys.exit("Unsupported service")
