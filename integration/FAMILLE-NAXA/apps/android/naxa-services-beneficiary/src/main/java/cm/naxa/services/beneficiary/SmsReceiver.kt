@@ -24,7 +24,7 @@ class SmsReceiver:BroadcastReceiver() {
         val parts=runCatching { Telephony.Sms.Intents.getMessagesFromIntent(intent) }.getOrNull()?:return
         val origin=parts.firstOrNull()?.originatingAddress?:return
         if(!allowed(origin)||parts.any { it.originatingAddress!=origin })return
-        val message=parts.joinToString("") { it.messageBody.orEmpty() }
+        val message=CapturePolicy.multipart(parts.map { it.messageBody }) ?: return
         if(!CapturePolicy.creditCandidate(channel,message))return
         val received=System.currentTimeMillis()
         // Persist only an unresolved counter, before handing work to the process.

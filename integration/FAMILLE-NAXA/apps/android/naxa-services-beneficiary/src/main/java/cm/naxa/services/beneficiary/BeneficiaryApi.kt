@@ -41,8 +41,9 @@ internal object BeneficiaryApi {
         UUID.fromString(device)
         val (endpoint,key)=configuration()
         val token=SupabaseSession.getAccessToken(context)
-        check(valid()) { "Session modifiée." }
-        return HttpClient.post(endpoint,token,key,body.put("app_code","naxa-services").put("action",action).put("device_id",device))
+        return CapturePolicy.guardedExchange(valid) {
+            HttpClient.post(endpoint,token,key,body.put("app_code","naxa-services").put("action",action).put("device_id",device))
+        }
     }
     fun verify(context:Context,device:String):String {
         val result=call(context,"subscription_admin_device_status",device).optJSONObject("device_status")

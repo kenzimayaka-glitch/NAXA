@@ -38,3 +38,26 @@ internal class CaptureDestination(
         current.user==user && current.role==role && current.partner==partner &&
         current.device==device && current.credential==credential && current.base==base
 }
+
+/** A successful HTTP status alone cannot attest capture or settlement. */
+internal object CaptureReply {
+    fun status(admin:Boolean, received:Boolean, status:String?, event:String?, receipt:Boolean):String {
+        check(received) { "Réception du SMS non confirmée." }
+        val linked=!event.isNullOrBlank() && event!="null"
+        if (!admin) {
+            check(status=="duplicate" || (status=="waiting_for_pair" && linked)) { "Rapprochement non confirmé." }
+            return "received_for_matching"
+        }
+        return when(status) {
+            "manual_review","filtered_out","ambiguous","duplicate" -> status
+            "auto_confirmed_partner_subscription","auto_confirmed_admin_sms" -> {
+                check(linked && receipt) { "Reçu de règlement manquant." }
+                status
+            }
+            else -> error("État de collecte inconnu.")
+        }
+    }
+
+    fun notification(received:Boolean,status:String?,event:String?) = received &&
+        (status=="duplicate" || (status=="manual_review" && !event.isNullOrBlank() && event!="null"))
+}
