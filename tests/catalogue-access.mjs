@@ -27,6 +27,7 @@ try{
   window.fetch=async(url,options)=>{
    if(!String(url).startsWith('https://mock.invalid/'))return ordinary(url,options)
    if(url.includes('auth/v1/token'))return Response.json({access_token:'mock',user:{id:'fixture'}})
+   if(url.includes('auth/v1/user'))return Response.json({id:'fixture'})
    if(url.includes('tv_catalog')){
     if(window.waitOnNext){window.waitOnNext=false;return new Promise(r=>{window.release=()=>r(Response.json([item]))})}
     return Response.json(window.catalog)

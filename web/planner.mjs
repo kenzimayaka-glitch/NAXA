@@ -31,7 +31,10 @@ export function planner(root,session,lang,channels){
    fragment.append(node('h2',t('Mon agenda','My schedule','جدولي')))
    const states={scheduled:t('Prévu','Scheduled','مجدول'),recording:t('En cours','Recording','تسجيل'),ready:t('Disponible','Ready','جاهز'),withdrawn:t('Retiré','Withdrawn','مسحوب'),failed:t('Échec','Failed','فشل')}
    for(const p of plans){
-    const row=node('article',formatter.format(new Date(p.starts_at))+' · '+p.title+' · '+states[p.status])
+    const slot=shows.find(s=>s.id===p.event)
+    const visible=slot&&channels.some(c=>c.id===slot.channel&&Date.parse(c.valid_until)>=Date.parse(slot.ends_at))
+    const label=visible?p.title:t('Programme indisponible','Programme unavailable','البرنامج غير متاح')
+    const row=node('article',formatter.format(new Date(p.starts_at))+' · '+label+' · '+states[p.status])
     row.append(action(p.event,p.kind,true));fragment.append(row)
    }
    if(!plans.length)fragment.append(node('small',t('Agenda vide','No plans','لا مواعيد')))

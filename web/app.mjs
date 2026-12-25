@@ -16,7 +16,7 @@ import {endpoint,key} from './config.mjs'
 import {select,sameProgramme} from './catalog.mjs'
 const $=s=>document.querySelector(s),video=$('video'),form=$('form'),search=$('[type=search]')
 let rows=[],kind='',playing=null
-let playbackEpoch=0,checking=false
+let playbackEpoch=0,checking=false,accessLost=false
 const policy=auth=>auth?.user?.app_metadata?.tv_policy
 async function catalogue(auth){
  const controller=new AbortController()
@@ -28,6 +28,39 @@ async function catalogue(auth){
   const result=await res.json()
   if(!Array.isArray(result))throw Error()
   return result
+ }finally{clearTimeout(timeout)}
+}
+// Re-read the authenticated account together with catalogue rights. A late
+// response from a previous selection or account never updates this session.
+async function refreshAccess(auth,stamp){
+ const controller=new AbortController()
+ const timeout=setTimeout(()=>controller.abort(),6000)
+ try{
+  const [items,profile]=await Promise.all([
+   catalogue(auth),
+   fetch(endpoint+'/auth/v1/user',{cache:'no-store',signal:controller.signal,
+    headers:{apikey:key,Authorization:'Bearer '+auth.access_token}}).then(res=>{
+      if(!res.ok)throw Error()
+      return res.json()
+    })
+  ])
+  if(session!==auth||stamp!==playbackEpoch)return false
+  if(!auth.user?.id||profile?.id!==auth.user.id)throw Error()
+  // Losing an existing policy cannot unlock the unclassified family feed.
+  if(policy(auth)!==undefined&&profile.app_metadata?.tv_policy===undefined)throw Error()
+  auth.user=profile
+  rows=items
+  accessLost=false
+  return true
+ }catch{
+  if(session===auth&&stamp===playbackEpoch){
+   stop()
+   rows=[]
+   accessLost=true
+   draw()
+   showGuide()
+  }
+  return false
  }finally{clearTimeout(timeout)}
 }
 function stop(){playbackEpoch++;leaveChat?.();leaveChat=null;detach?.();detach=null;video.pause();video.removeAttribute('src');video.load();video.hidden=true;playing=null}
@@ -72,7 +105,7 @@ function draw(){
  const b=document.createElement('button');b.textContent=name
  b.ariaPressed=String(['','replay','tv','radio'][n]===kind)
  b.onclick=()=>{stop();kind=['','replay','tv','radio',''][n];search.value=''
- if(n===4){closeCup?.();$("#cup").hidden=true;disposePlanner?.();$('#planning').hidden=true;fetch(endpoint+'/auth/v1/logout?scope=local',{method:'POST',headers:{apikey:key,Authorization:'Bearer '+session.access_token}}).catch(()=>{});session=null;visibleIds="";showNotice();rows=[];form.hidden=false;$('main').hidden=true}draw()};return b}))
+ if(n===4){closeCup?.();$("#cup").hidden=true;disposePlanner?.();$('#planning').hidden=true;fetch(endpoint+'/auth/v1/logout?scope=local',{method:'POST',headers:{apikey:key,Authorization:'Bearer '+session.access_token}}).catch(()=>{});session=null;accessLost=false;visibleIds="";showNotice();rows=[];form.hidden=false;$('main').hidden=true}draw()};return b}))
  const items=select(rows,kind,search.value,Date.now(),policy(session))
  $('section').replaceChildren(...items.map(p=>{
  const b=document.createElement('button');b.textContent=p.name
@@ -80,11 +113,10 @@ function draw(){
   stop()
   const auth=session,stamp=playbackEpoch
   if(!auth)return
-  let fresh
-  try{fresh=await catalogue(auth)}catch{fresh=null}
-  if(session!==auth||stamp!==playbackEpoch)return
-  const verified=sameProgramme(p,fresh,Date.now(),policy(auth))
-  if(fresh){rows=fresh;draw();showGuide()}
+  if(!await refreshAccess(auth,stamp)||session!==auth||stamp!==playbackEpoch)return
+  const verified=sameProgramme(p,rows,Date.now(),policy(auth))
+  draw()
+  showGuide()
   if(!verified){$('p').textContent=t('Accès non confirmé','Access unconfirmed','لم يتم تأكيد الوصول');return}
   p=verified;playing=p
   if(p.kind==='tv'&&p.stage_open){
@@ -96,6 +128,18 @@ function draw(){
    return res.json()
   },i)
  }video.src=p.url;video.hidden=false;video.play().catch(()=>{$('p').textContent=['Lecture impossible','Playback failed','تعذر التشغيل'][i]})};return b}))
+ if(accessLost&&session){
+  $('p').textContent=t('Accès non confirmé','Access unconfirmed','لم يتم تأكيد الوصول')
+  const retry=document.createElement('button')
+  retry.textContent=t('Revérifier mes accès','Check access again','إعادة التحقق من الوصول')
+  retry.onclick=async()=>{
+   retry.disabled=true
+   stop()
+   if(await refreshAccess(session,playbackEpoch)){draw();showGuide()}
+  }
+  $('section').append(retry)
+  return
+ }
  if(!form.hidden)return
  $('p').textContent=items.length?'':['Aucun résultat','No results','لا نتائج'][i]
 }
@@ -108,7 +152,7 @@ $('#recover').onclick=()=>change('recover')
 $('#back').onclick=()=>change('login')
 function showGuide(){
  disposePlanner?.()
- if(session&&!$('#planning').hidden)disposePlanner=planner($('#planning'),session,$('select').selectedIndex,select(rows,'','',Date.now(),policy(session)))
+ if(session&&!accessLost&&!$('#planning').hidden)disposePlanner=planner($('#planning'),session,$('select').selectedIndex,select(rows,'','',Date.now(),policy(session)))
 }
 $('#play').onclick=()=>{$('#cup').hidden=!$('#cup').hidden;drawCup()}
 $('#guide').onclick=()=>{$('#planning').hidden=!$('#planning').hidden;showGuide()}
@@ -154,19 +198,19 @@ setInterval(()=>{
  }
 },500)
 setInterval(async()=>{
- if(checking||!playing||!session)return
+ if(checking||!session||accessLost||(!playing&&$('#planning').hidden))return
  checking=true
  const auth=session,stamp=playbackEpoch
  try{
-  const fresh=await catalogue(auth)
-  if(session!==auth||stamp!==playbackEpoch)return
-  rows=fresh
-  const verified=sameProgramme(playing,rows,Date.now(),policy(auth))
-  if(!verified)stop()
-  else playing=verified
+  const before=JSON.stringify(select(rows,'','',Date.now(),policy(auth)))
+  if(!await refreshAccess(auth,stamp)||session!==auth||stamp!==playbackEpoch)return
+  if(playing){
+   const verified=sameProgramme(playing,rows,Date.now(),policy(auth))
+   if(!verified)stop()
+   else playing=verified
+  }
   draw()
- }catch{
-  if(session===auth&&stamp===playbackEpoch){stop();draw()}
+  if(before!==JSON.stringify(select(rows,'','',Date.now(),policy(auth))))showGuide()
  }finally{checking=false}
 },15000)
 draw()
