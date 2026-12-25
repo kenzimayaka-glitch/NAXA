@@ -67,7 +67,7 @@ class MainActivity:ComponentActivity(){
  }
  if(token.isBlank()) Login(t){if(vault.expires(it)>System.currentTimeMillis()){vault.start(it);token=it}} else {
  Alerts(token,t)
- Home(t,token,vault,release,theme,{theme=it}){logout()}
+ key(token){ Home(t,token,vault,release,theme,{theme=it}){logout()} }
  }
  }
  }
@@ -131,26 +131,55 @@ class MainActivity:ComponentActivity(){
  var retry by remember { mutableIntStateOf(0) }
  val scope=rememberCoroutineScope()
  var favorites by remember { mutableStateOf(setOf<String>()) }
- var invites by remember { mutableStateOf(setOf<String>()) }
+ var stageRows by remember { mutableStateOf<Map<String,StageEntry>?>(null) }
+ var stageRevision by remember { mutableIntStateOf(0) }
+ var stageChanging by remember { mutableStateOf(false) }
+ var stageFailed by remember { mutableStateOf(false) }
  val display=remember{context.getSharedPreferences("display",0)}
  var eco by remember { mutableStateOf(display.getBoolean("eco",false)) }
  LaunchedEffect(eco){display.edit().putBoolean("eco",eco).apply()}
- var requests by remember { mutableStateOf(setOf<String>()) }
+
  var busy by remember { mutableStateOf(false) }
  var error by remember { mutableStateOf(false) }
  var only by remember { mutableStateOf(false) }
- fun toggle(p:Programme,stage:Boolean){
+ fun favorite(p:Programme){
     if(busy)return
     busy=true
     error=false
-    val old=if(stage)requests else favorites
+    val old=favorites
     val removing=p.id in old
     scope.launch {
-        withContext(Dispatchers.IO){runCatching{Api.change(token,p.id,stage,removing)}}.onSuccess {
+        withContext(Dispatchers.IO){runCatching{Api.change(token,p.id,false,removing)}}.onSuccess {
             val next=if(removing) old-p.id else old+p.id
-            if(stage) requests=next else favorites=next
+            favorites=next
         }.onFailure { error=true }
         busy=false
+    }
+ }
+ fun stageAction(room:String,action:StageAction){
+    if(busy)return
+    val current=stageRows ?: return
+    if(action==StageAction.ACCEPT_AUDIO && current[room]?.canAccept!=true)return
+    if(action==StageAction.REQUEST && room in current)return
+    if(action==StageAction.WITHDRAW && room !in current)return
+    busy=true
+    error=false
+    stageChanging=true
+    stageRevision++
+    stageRows=null
+    stageFailed=false
+    scope.launch {
+       val result=withContext(Dispatchers.IO){runCatching{
+          reconcileStage(room,action,{
+             if(action==StageAction.ACCEPT_AUDIO)Api.confirm(token,room)
+             else Api.change(token,room,true,action==StageAction.WITHDRAW)
+          },{Api.queue(token)})
+       }}
+       result.onSuccess{(fresh,ok)->stageRows=fresh;error=!ok}
+          .onFailure{stageFailed=true}
+       busy=false
+       stageChanging=false
+       stageRevision++
     }
  }
  var guide by remember { mutableStateOf<Map<String,List<Slot>>>(emptyMap()) }
@@ -205,14 +234,18 @@ class MainActivity:ComponentActivity(){
  valid.forEach{saved[it.id]=vault.file(it)}
  if(current!=null){
   favorites=withContext(Dispatchers.IO){runCatching{Api.ids(token,false)}.getOrDefault(emptySet())}
-  requests=withContext(Dispatchers.IO){runCatching{Api.ids(token,true)}.getOrDefault(emptySet())}
+
  }
  }
- LaunchedEffect(requests){
-  while(requests.isNotEmpty()){
+ LaunchedEffect(token,retry,stageRevision,rows!=null){
+  if(rows==null || stageChanging)return@LaunchedEffect
+  val revision=stageRevision
+  while(true){
    val fresh=withContext(Dispatchers.IO){runCatching{Api.queue(token)}}
-   fresh.onSuccess { map-> invites=map.filterValues{it}.keys; if(!busy) requests=map.keys }
-   delay(5000)
+   if(revision!=stageRevision)return@LaunchedEffect
+   stageRows=fresh.getOrNull()
+   stageFailed=fresh.isFailure
+   delay(if(stageRows.isNullOrEmpty())15000L else 5000L)
   }
  }
  NavDisplay(backStack=stack,onBack={if(stack.size>1)stack.removeAt(stack.lastIndex)},entryProvider={key->
@@ -293,17 +326,25 @@ class MainActivity:ComponentActivity(){
    }
   }
  }
- TextButton(enabled=!busy,onClick={toggle(p,false)}){Text((if(p.id in favorites)"♥ " else "♡ ")+t("Favori","Favorite","المفضلة"))}
- if(p.id in invites){
- TextButton(enabled=!busy,onClick={
- busy=true
- scope.launch{
- withContext(Dispatchers.IO){runCatching{Api.confirm(token,p.id)}}.onSuccess{invites=invites-p.id}.onFailure{error=true}
- busy=false
+ TextButton(enabled=!busy,onClick={favorite(p)}){Text((if(p.id in favorites)"♥ " else "♡ ")+t("Favori","Favorite","المفضلة"))}
+ if(p.kind=="tv"){
+  val queue=stageRows
+  val entry=queue?.get(p.id)
+  if(stageFailed)TextButton(enabled=!busy,onClick={stageRevision++}){
+   Text(t("Revérifier la file","Check queue again","إعادة التحقق من قائمة الانتظار"))
+  }
+  if(entry?.canAccept==true)TextButton(enabled=!busy,onClick={stageAction(p.id,StageAction.ACCEPT_AUDIO)}){
+   Text(t("Accepter l’invitation audio","Accept audio invitation","قبول الدعوة الصوتية"))
+  }
+  if(entry?.accepted==true){
+   Text(if(entry.state=="waiting")t("Accord enregistré · En attente","Consent recorded · Waiting","تمت الموافقة · في الانتظار")
+    else if(entry.muted)t("Micro coupé en régie","Muted by studio","الاستوديو كتم الصوت")
+    else t("Place attribuée · Activez le micro sur le Web","Seat assigned · Start mic on the web","تم تخصيص مكان · فعّل الميكروفون على الويب"))
+  }
+  if(queue!=null && (p.open || entry!=null))TextButton(enabled=!busy,onClick={stageAction(p.id,if(entry!=null)StageAction.WITHDRAW else StageAction.REQUEST)}){
+   Text(if(entry!=null)t("Retirer ma demande","Withdraw","سحب الطلب") else t("Demander la parole","Request to speak","طلب التحدث"))
+  }
  }
- }){Text(t("Accepter l’invitation audio","Accept audio invitation","قبول الدعوة الصوتية"))}
- }
- if(p.kind=="tv" && (p.open || p.id in requests)) TextButton(enabled=!busy,onClick={toggle(p,true)}){Text(if(p.id in requests)t("Retirer ma demande","Withdraw","سحب الطلب") else t("Demander la parole","Request to speak","طلب التحدث"))}
 }
  }}
  }

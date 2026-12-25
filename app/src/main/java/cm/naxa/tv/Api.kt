@@ -50,11 +50,15 @@ object Api {
    Slot(it.getString("id"),it.getString("title"),Instant.parse(it.getString("starts_at")).toEpochMilli(),Instant.parse(it.getString("ends_at")).toEpochMilli(),it.getBoolean("recordable"))
   })
  }
- fun queue(token:String):Map<String,Boolean>{
-    val data=JSONArray(request("/rest/v1/tv_stage?select=room,invited,confirmed",token=token))
-    return (0 until data.length()).associate{with(data.getJSONObject(it)){
-       getString("room") to (getBoolean("invited") && !getBoolean("confirmed"))
-    }}
+ fun queue(token:String):Map<String,StageEntry>{
+    val data=JSONArray(request("/rest/v1/tv_stage?select=room,state,invited,confirmed,video,muted",token=token))
+    return buildMap {
+       for(index in 0 until data.length())with(data.getJSONObject(index)){
+          val room=getString("room")
+          check(!containsKey(room))
+          put(room,StageEntry(getString("state"),getBoolean("invited"),getBoolean("confirmed"),getBoolean("video"),getBoolean("muted")))
+       }
+    }
  }
  fun confirm(token:String,id:String){
     request("/rest/v1/rpc/tv_confirm",JSONObject().put("p_room",id).put("p_video",false),token)

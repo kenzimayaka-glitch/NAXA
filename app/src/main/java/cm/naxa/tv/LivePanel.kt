@@ -20,8 +20,10 @@ fun chatRequest(token:String,room:String,command:String,message:String?=null,bod
  return List(entries.length()){with(entries.getJSONObject(it)){LiveLine(getString("id"),getString("body"),getBoolean("mine"),getString("state")=="pending")}}
 }
 @Composable fun LivePanel(token:String,room:String,t:TranslateTV,request:(String,String,String,String?,String?)->List<LiveLine> = ::chatRequest){
+ key(token,room){
  var draft by remember{mutableStateOf("")}
  var lines by remember{mutableStateOf(emptyList<LiveLine>())}
+ var readError by remember{mutableStateOf(false)}
  var error by remember{mutableStateOf(false)}
  var busy by remember{mutableStateOf(false)}
  var revision by remember{mutableIntStateOf(0)}
@@ -33,9 +35,10 @@ fun chatRequest(token:String,room:String,command:String,message:String?=null,bod
    result.onSuccess{fresh->
     val follow=lines.isEmpty() || (listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1)==lines.lastIndex
     val changed=lines.lastOrNull()?.id!=fresh.lastOrNull()?.id
+    readError=false
     lines=fresh
     if(changed&&follow&&fresh.isNotEmpty())listState.scrollToItem(fresh.lastIndex)
-   }.onFailure{error=true;lines=emptyList()}
+   }.onFailure{readError=true;lines=emptyList()}
    delay(3500)
   }
  }
@@ -50,7 +53,7 @@ fun chatRequest(token:String,room:String,command:String,message:String?=null,bod
   }
  }
  Column(Modifier.fillMaxSize().imePadding().padding(horizontal=12.dp)){
-  if(error)Text(t("Accès ou action refusée","Chat or action unavailable","الدردشة غير متاحة"))
+  if(error||readError)Text(t("Accès ou action refusée","Chat or action unavailable","الدردشة غير متاحة"))
   LazyColumn(Modifier.weight(1f),state=listState){
    items(lines,key={it.id}){line->
     Text(line.text)
@@ -69,4 +72,5 @@ fun chatRequest(token:String,room:String,command:String,message:String?=null,bod
    TextButton(enabled=!busy&&draft.isNotBlank(),onClick={act("post",text=draft)}){Text(t("Envoyer","Send","إرسال"))}
   }
  }
+}
 }
