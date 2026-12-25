@@ -274,6 +274,7 @@ begin
  assert not has_table_privilege('authenticated','tv_internal.web_devices','SELECT');
 end $$;
 \i supabase/migrations/20261225001000_tv_quiz.sql
+\i supabase/migrations/20261225001100_tv_review.sql
 do $$ declare a text:='00000000-0000-4000-8000-000000000001';b text:='00000000-0000-4000-8000-000000000002';idq uuid; s jsonb; win int;
 begin
  assert not has_table_privilege('authenticated','tv_internal.bank_v1','select');
@@ -281,7 +282,7 @@ begin
  idq:=(tv_quiz('create',7)->>'id')::uuid;
  perform set_config('app.viewer',b,true);
  s:=tv_quiz('join',6,idq);
- assert s->>'round'='1' and not s?'mine' and jsonb_array_length(s->'options')=3;
+ assert s->>'round'='1' and not s?'review' and not s?'mine' and jsonb_array_length(s->'options')=3;
  select i into strict win from tv_internal.quiz_rooms cross join generate_series(0,2)i where id=idq and permutations->0->>i='0';
  perform tv_quiz('answer',6,idq,1,win);
  perform tv_quiz('answer',6,idq,1,win);
@@ -294,4 +295,10 @@ begin
  update tv_internal.quiz_rooms set started=clock_timestamp()-interval '101 seconds' where id=idq;
  s:=tv_quiz('read',7,idq);
  assert s->>'mine'='0' and s->>'other'='1' and s->>'done'='true';
+ assert jsonb_array_length(s->'review')=5 and s#>'{review,0,picked}'='null'::jsonb;
+ perform set_config('app.viewer',b,true);
+ s:=tv_quiz('read',7,idq);
+ assert s#>'{review,0,picked}'=s#>'{review,0,answer}' and s#>>'{review,0,correct}'='true';
+ perform set_config('app.viewer','00000000-0000-4000-8000-000000000009',true);
+ begin perform tv_quiz('read',7,idq);raise exception 'leak';exception when insufficient_privilege then null;end;
 end $$;
