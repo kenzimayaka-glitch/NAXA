@@ -1,14 +1,16 @@
 import {chromium} from 'playwright'
 import assert from 'node:assert/strict'
 import {deliver} from '../my-naxa/dispatch.mjs'
-const browser=await chromium.launch()
+const browser=await chromium.launchPersistentContext('',{channel:'chromium'})
 try{
- const context=await browser.newContext({permissions:['notifications']})
+ const context=browser
+ await context.grantPermissions(['notifications'],{origin:'http://localhost:8111'})
  const page=await context.newPage()
  await page.goto('http://localhost:8111/')
  await page.evaluate(()=>navigator.serviceWorker.ready.then(()=>true))
  const worker=context.serviceWorkers()[0]
  assert.ok(worker)
+ assert.equal(await worker.evaluate(()=>Notification.permission),'granted')
  const job={code:3,lease:'test',device:'dev',subscription:{},notice:{version:'3.1',size:123456,locale:'fr',notes:{new:'Agenda',improved:'Guide',fixed:'Son'}}}
  let ack=''
  const db={query:async sql=>{if(sql.startsWith('select'))return {rows:[{task:job}]};ack=sql}}
