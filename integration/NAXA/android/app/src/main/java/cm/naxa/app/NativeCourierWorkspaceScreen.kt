@@ -327,7 +327,7 @@ private fun openCourierIntent(context: Context, intent: Intent, onError: (String
     }
 }
 
-private fun courierStatus(status: String): String = when (status) {
+internal fun courierStatus(status: String): String = when (status) {
     "available" -> "À accepter"
     "accepted" -> "Retrait à la pharmacie"
     "picked_up" -> "En cours de livraison"
