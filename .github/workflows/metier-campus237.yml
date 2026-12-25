@@ -1,0 +1,86 @@
+name: Métier campus237
+on:
+  push:
+    branches: ['work/naxa-edu']
+    paths:
+      - '.github/workflows/metier-campus237.yml'
+      - 'integration/FAMILLE-NAXA/apps/web/campus237/**'
+      - 'integration/FAMILLE-NAXA/docs/campus237/**'
+      - 'integration/FAMILLE-NAXA/packages/campus237-domain/**'
+permissions:
+  contents: read
+jobs:
+  contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: isolated
+          POSTGRES_DB: qa
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d qa"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      DATABASE_URL: postgresql://postgres:isolated@127.0.0.1:5432/qa
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: integration/FAMILLE-NAXA
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Vérifications métier
+        working-directory: integration/FAMILLE-NAXA
+        shell: bash
+        run: |
+          node --test apps/web/campus237/test/*.test.mjs
+          git ls-files | grep -Ei 'campus.*(books|library).*sql|books.*sql' || true
+          git grep -ilE 'create (schema|table).*campus_books_candidate' -- '*.sql' || true
+          psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -c 'SELECT current_database()'
+  references:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            integration/FAMILLE-NAXA/VIDEOS
+            sources/FAMILLE-NAXA/VIDEOS
+      - name: Comparer les empreintes des références du 22 décembre
+        run: |
+          git ls-files | grep -Ei '/VIDEOS/.*[.]mp4$' | head -30 || true
+          python3 - <<'PY'
+          import hashlib, pathlib, json
+          expected={"2eda44aa93def2a9191288c8c1a609973fc6efe7dbd7d86b4f4c404f91054d4e":1,"caf1325dd3576c350eb9d99dc0f7de480897c772fa3f565d72874df5b7ad8f14":2,"002723cfc6c5ed413e294572c40d16af4040f6db598929cf886721b0036f2bf7":3,"35ea669fda522c78f405ea00d5cdf281b187997c35b0284904eb826f71bdcd40":4,"c48e7be84ccaf855ba93bb54d79d70f1ef25ccfc5e5bbf8de1e933f5051efff7":5,"3466a38679cc38b43335c50d876154b94e478f60e317569017b5e09c7e499b99":6,"bc4a220f3790aeb8da00fb19561a67e92787dea27c0f27cabe7f023ae99f811d":7,"a25cdc77c9fbc5c35be292e058204d989ae3cb92b902734c67710e9156111b0f":12,"36ca79d273a40a64d0bbd9a03402dfcbb04b11f9534200aa7d9690c0ae6d7673":14,"524ee596c3664ba36109e9ee243befe5f4849f0c39292de0f2f9c666b5ea542a":19,"1b8afcb94ddd9be3408688888927456d3bfc42d12ba2871feeea8f2749e57c0e":22,"9c4bea52281b873a650fc89d5a379ea4be771fcde9370cb1fe15aaf06f4adc0e":23}
+          matches={}
+          for folder in ['integration','sources']:
+              for p in pathlib.Path(folder+'/FAMILLE-NAXA/VIDEOS').rglob('*.mp4'):
+                  key=hashlib.sha256(p.read_bytes()).hexdigest()
+                  if key in expected:
+                      matches[expected[key]]=str(p)
+          print('REFERENCES', sorted(matches))
+          pathlib.Path('matched.json').write_text(json.dumps(matches))
+          PY
+      - name: Planches de référence horodatées
+        run: |
+          if ! command -v ffmpeg >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg; fi
+          python3 - <<'PY'
+          import json,subprocess,pathlib
+          out=pathlib.Path('planches')
+          out.mkdir()
+          for n,path in json.load(open('matched.json')).items():
+              d=float(subprocess.check_output(['ffprobe','-v','error','-show_entries','format=duration','-of','csv=p=0',path]))
+              subprocess.run(['ffmpeg','-loglevel','error','-i',path,'-vf',f'fps={8/d},scale=180:-2,drawtext=text=%{{pts}}:fontsize=11:fontcolor=white:box=1:boxcolor=black,tile=4x2:padding=2','-frames:v','1',str(out/(n+'.jpg'))],check=True)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: references-android
+          path: |
+            matched.json
+            planches/*.jpg
