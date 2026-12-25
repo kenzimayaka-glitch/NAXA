@@ -5,12 +5,167 @@ on:
 permissions:
   contents: read
 jobs:
-  index:
+  zipple:
+    defaults:
+      run:
+        working-directory: integration/FAMILLE-NAXA
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+          sparse-checkout: integration/FAMILLE-NAXA
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-read-only: false
       - run: |
-          git grep -lE 'zipple/n1/backend/local-device.sh|local-business-device.sh|bootik-n0/runtime-grants.sql|bootik-n0/operations.sql' -- '*.yml' | grep -v jobly-reserves | head -24 || true
-          git ls-files integration/FAMILLE-NAXA/supabase | grep -E '(bootik|zipple).*sql' | head -55
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          df -h /
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sed -i '/^include/s/, ":naxa-services"//; /^include/s/, ":loyable"//; /^include/s/, ":grillad"//; /^include/s/, ":bootik"//; /^project(":\(naxa-services\|loyable\|grillad\|bootik\)")/d' settings.gradle.kts
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.75.0
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Reuse N1 local GoTrue, PostgreSQL and Edge recipe
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/zipple-business-local"
+          cd "$RUNNER_TEMP/zipple-business-local"
+          supabase init
+          sed -i 's/^major_version = .*/major_version = 17/' supabase/config.toml
+          sed -i '/^\[auth.mfa.totp\]/,/^\[/{s/enroll_enabled = false/enroll_enabled = true/;s/verify_enabled = false/verify_enabled = true/;}' supabase/config.toml
+          cat >> supabase/config.toml <<'TOML'
+          [functions.zipple-n1]
+          verify_jwt = false
+          [functions.zipple-business]
+          verify_jwt = false
+          TOML
+          mkdir -p supabase/functions/zipple-n1 supabase/functions/zipple-business
+          cp "$GITHUB_WORKSPACE/integration/FAMILLE-NAXA/docs/apps/zipple/n1/backend/local-index.ts" supabase/functions/zipple-n1/index.ts
+          cp "$GITHUB_WORKSPACE/integration/FAMILLE-NAXA/docs/apps/zipple/n1/backend/adapter.mjs" supabase/functions/zipple-n1/adapter.mjs
+          cp "$GITHUB_WORKSPACE/integration/FAMILLE-NAXA/docs/apps/zipple/n1/backend/owner-onboarding.mjs" supabase/functions/zipple-n1/owner-onboarding.mjs
+          test -s supabase/functions/zipple-n1/owner-onboarding.mjs
+          cp "$GITHUB_WORKSPACE/integration/FAMILLE-NAXA/docs/apps/zipple/n1/auth-boundary.mjs" supabase/functions/auth-boundary.mjs
+          cp "$GITHUB_WORKSPACE/integration/FAMILLE-NAXA/docs/apps/zipple/n2-n5/local-index.ts" supabase/functions/zipple-business/index.ts
+          # Only enable candidate routes in the disposable refonte API matrix, never a hosted deployment.
+          if [[ "$GITHUB_REF_NAME" == "work/zipple-refonte-experiences-metier-20261208" && "android-native" == api-* ]]; then
+            sed -i 's/allowGuestOpen:true/allowGuestOpen:true,allowExperienceCandidate:true,allowCollaborationCandidate:true/' supabase/functions/zipple-business/index.ts
+            grep -Fq 'allowExperienceCandidate:true,allowCollaborationCandidate:true' supabase/functions/zipple-business/index.ts
+          fi
+          cp "$GITHUB_WORKSPACE/integration/FAMILLE-NAXA/docs/apps/zipple/n2-n5/business-gateway.mjs" supabase/functions/zipple-business/business-gateway.mjs
+          printf 'ZIPPLE_ALLOWED_ORIGINS=https://zipple.test\nZIPPLE_BUSINESS_DISPOSABLE=1\n' > supabase/functions/.env
+          supabase start -x studio,imgproxy,inbucket,logflare,vector,supavisor >/tmp/start 2>&1 || { tail -8 /tmp/start; exit 1; }
+          supabase status -o env > "$RUNNER_TEMP/zipple-business.env"
+          cp "$RUNNER_TEMP/zipple-business.env" "$RUNNER_TEMP/zipple-local.env"
+      - name: Apply business schema only to loopback database
+        run: |
+          set -euo pipefail
+          set -a
+          source "$RUNNER_TEMP/zipple-business.env"
+          set +a
+          case "$DB_URL" in *127.0.0.1*|*localhost*) ;; *) exit 1;; esac
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n1/backend/schema.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/schema.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/operations.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/inventory-finance.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/procurement.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/customer-service.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/transfers.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/containers.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/pilotage.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/bulk1-boundary.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/bulk2-core.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/bulk2-formulas.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/bulk2-group-pay.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/bulk2-choices-pricing.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/bulk2-queue.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/bulk2-operational-roles.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/bulk3-cash.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/bulk3-prepared-transfer.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/bulk3-ledger.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/bulk3-credit.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/bulk3-braise.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/bulk3-offline.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/bulk3-documents.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/bulk3-ledger-split.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/bulk3-outflows.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/bulk3-expiry.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/bulk3-inventory-gains.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/bulk3-direct-sale.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/bulk3-financial-statements.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/bulk3-weighted-preparation.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/bulk3-treasury-reconciliation.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/bulk3-commercial-notes.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/bulk3-intermediates.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/bulk3-purchase-consolidation.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/bulk3-controls.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/bulk3-supplier-returns.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/bulk3-tax.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/bulk4-5-workspaces.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/bulk4-commerce.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/bulk5-hr.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/guest-receipt.sql
+          # Refonte contracts are applied only in this disposable loopback stack.
+          if [ "$GITHUB_REF_NAME" = "work/zipple-refonte-experiences-metier-20261208" ]; then
+            psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/refonte-own-preferences.sql
+            psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/refonte-table-collaboration.sql
+            psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/refonte-collaboration-settlement.sql
+            psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/refonte-collaboration-admission.sql
+            psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/refonte-collaboration-guest-bill.sql
+            psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/refonte-collaboration-payment-policy.sql
+            psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/refonte-collaboration-recovery.sql
+            psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/refonte-experience-context.sql
+            psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/refonte-site-design.sql
+          fi
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -c "NOTIFY pgrst, 'reload schema'"
+      - name: Prepare browser and temporary CI-only Android TLS trust
+        run: |
+          set -euo pipefail
+          npm install --workspace @famille/zipple-web --include-workspace-root=false --ignore-scripts
+          npm install --no-save --ignore-scripts pg@8.13.3 playwright@1.51.1
+          npx playwright install --with-deps chromium
+          VITE_ZIPPLE_API_URL=https://127.0.0.1:4443/gateway npm run build --workspace @famille/zipple-web
+          openssl req -x509 -nodes -newkey rsa:2048 -days 1 -subj "/CN=localhost" -addext "subjectAltName=IP:127.0.0.1,DNS:localhost" -addext "basicConstraints=critical,CA:TRUE" -keyout "$RUNNER_TEMP/zipple-ci.key" -out "$RUNNER_TEMP/zipple-ci.crt" >/dev/null 2>&1
+          # Only in the temporary CI checkout, never committed or packaged for release.
+          mkdir -p apps/android/zipple/src/debug/res/raw apps/android/zipple/src/debug/res/xml
+          cp "$RUNNER_TEMP/zipple-ci.crt" apps/android/zipple/src/debug/res/raw/zipple_ci_ca.pem
+          cat > apps/android/zipple/src/debug/res/xml/zipple_ci_network.xml <<'XML'
+          <network-security-config><domain-config cleartextTrafficPermitted="false"><domain includeSubdomains="false">127.0.0.1</domain><trust-anchors><certificates src="@raw/zipple_ci_ca"/><certificates src="system"/></trust-anchors></domain-config></network-security-config>
+          XML
+          cat > apps/android/zipple/src/debug/AndroidManifest.xml <<'XML'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:networkSecurityConfig="@xml/zipple_ci_network"/></manifest>
+          XML
+
+          cat >/tmp/test.sh <<'SH'
+          set -eu
+          cd "$GITHUB_WORKSPACE/integration/FAMILLE-NAXA"
+          adb shell svc wifi disable
+          adb shell svc data disable
+          rc=0
+          for script in n1/backend/local-device.sh n2-n5/local-business-device.sh; do
+            echo "$script"
+            ZIPPLE_NATIVE_CASE=bills bash "docs/apps/zipple/$script" >/tmp/testlog 2>&1 || rc=1
+            grep -E '^ok |^not ok |^BUILD |^  error:|^# ZIPPLE_.*PASS|^# Execution failed|^# .*Error:' /tmp/testlog | cut -c1-125 | tail -16 || true
+          done
+          exit "$rc"
+          SH
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          emulator-boot-timeout: 360
+          disk-size: 3072M
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: bash /tmp/test.sh
