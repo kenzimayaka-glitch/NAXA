@@ -13,10 +13,24 @@ import {notice} from './notice.mjs'
 import {participate} from './guest.mjs'
 let session,detach
 import {endpoint,key} from './config.mjs'
-import {select} from './catalog.mjs'
+import {select,sameProgramme} from './catalog.mjs'
 const $=s=>document.querySelector(s),video=$('video'),form=$('form'),search=$('[type=search]')
 let rows=[],kind='',playing=null
-function stop(){leaveChat?.();leaveChat=null;detach?.();detach=null;video.pause();video.removeAttribute('src');video.load();video.hidden=true;playing=null}
+let playbackEpoch=0,checking=false
+const policy=auth=>auth?.user?.app_metadata?.tv_policy
+async function catalogue(auth){
+ const controller=new AbortController()
+ const timeout=setTimeout(()=>controller.abort(),6000)
+ try{
+  const res=await fetch(endpoint+'/rest/v1/tv_catalog?select=id,stage_open,name,url,kind,valid_until',
+   {cache:'no-store',headers:{apikey:key,Authorization:'Bearer '+auth.access_token},signal:controller.signal})
+  if(!res.ok)throw Error()
+  const result=await res.json()
+  if(!Array.isArray(result))throw Error()
+  return result
+ }finally{clearTimeout(timeout)}
+}
+function stop(){playbackEpoch++;leaveChat?.();leaveChat=null;detach?.();detach=null;video.pause();video.removeAttribute('src');video.load();video.hidden=true;playing=null}
 function showNotice(){
  const root=document.createElement('div')
  const box=document.createElement('div')
@@ -58,11 +72,22 @@ function draw(){
  const b=document.createElement('button');b.textContent=name
  b.ariaPressed=String(['','replay','tv','radio'][n]===kind)
  b.onclick=()=>{stop();kind=['','replay','tv','radio',''][n];search.value=''
- if(n===4){closeCup?.();$("#cup").hidden=true;disposePlanner?.();$('#planning').hidden=true;fetch(endpoint+'/auth/v1/logout?scope=local',{method:'POST',headers:{apikey:key,Authorization:'Bearer '+session.access_token}}).catch(()=>{});session=null;showNotice();rows=[];form.hidden=false;$('main').hidden=true}draw()};return b}))
- const items=select(rows,kind,search.value,Date.now())
+ if(n===4){closeCup?.();$("#cup").hidden=true;disposePlanner?.();$('#planning').hidden=true;fetch(endpoint+'/auth/v1/logout?scope=local',{method:'POST',headers:{apikey:key,Authorization:'Bearer '+session.access_token}}).catch(()=>{});session=null;visibleIds="";showNotice();rows=[];form.hidden=false;$('main').hidden=true}draw()};return b}))
+ const items=select(rows,kind,search.value,Date.now(),policy(session))
  $('section').replaceChildren(...items.map(p=>{
  const b=document.createElement('button');b.textContent=p.name
- b.onclick=()=>{if(Date.parse(p.valid_until)<=Date.now())return;stop();playing=p;if(p.kind==='tv'&&p.stage_open){
+ b.onclick=async()=>{
+  stop()
+  const auth=session,stamp=playbackEpoch
+  if(!auth)return
+  let fresh
+  try{fresh=await catalogue(auth)}catch{fresh=null}
+  if(session!==auth||stamp!==playbackEpoch)return
+  const verified=sameProgramme(p,fresh,Date.now(),policy(auth))
+  if(fresh){rows=fresh;draw();showGuide()}
+  if(!verified){$('p').textContent=t('Accès non confirmé','Access unconfirmed','لم يتم تأكيد الوصول');return}
+  p=verified;playing=p
+  if(p.kind==='tv'&&p.stage_open){
   detach=participate($('aside'),p.id,session,i)
   const auth=session
   leaveChat=chat($('#chat'),p.id,async(name,body)=>{
@@ -83,7 +108,7 @@ $('#recover').onclick=()=>change('recover')
 $('#back').onclick=()=>change('login')
 function showGuide(){
  disposePlanner?.()
- if(session&&!$('#planning').hidden)disposePlanner=planner($('#planning'),session,$('select').selectedIndex,rows)
+ if(session&&!$('#planning').hidden)disposePlanner=planner($('#planning'),session,$('select').selectedIndex,select(rows,'','',Date.now(),policy(session)))
 }
 $('#play').onclick=()=>{$('#cup').hidden=!$('#cup').hidden;drawCup()}
 $('#guide').onclick=()=>{$('#planning').hidden=!$('#planning').hidden;showGuide()}
@@ -112,15 +137,38 @@ form.onsubmit=async e=>{
  }
  if(!result.access_token)throw Error()
  if(verified)await authRequest('user',{password},result.access_token)
- const {access_token}=result
- const res=await fetch(endpoint+'/rest/v1/tv_catalog?select=id,stage_open,name,url,kind,valid_until',{cache:'no-store',headers:{apikey:key,Authorization:'Bearer '+access_token}})
- if(!res.ok)throw Error()
- rows=await res.json();session=result;mode="login";form.reset();form.hidden=true;$('main').hidden=false;draw();showNotice()
+ rows=await catalogue(result);session=result;mode="login";form.reset();form.hidden=true;$('main').hidden=false;draw();showNotice()
  }catch{$('p').textContent=['Connexion impossible','Connection failed','تعذر الاتصال'][i]}
  finally{submitting=false;form.querySelector('button').disabled=false}
 }
 $('select').onchange=()=>{draw();showNotice();showGuide();drawCup()};search.oninput=draw
-setInterval(()=>{if(playing&&Date.parse(playing.valid_until)<=Date.now()){stop();draw()}},500)
+let visibleIds=''
+setInterval(()=>{
+ if(!session)return
+ const now=Date.now(),limits=policy(session)
+ if(playing&&!sameProgramme(playing,rows,now,limits)){stop();draw()}
+ const visible=JSON.stringify(select(rows,'','',now,limits).map(p=>p.id))
+ if(visible!==visibleIds){
+  if(visibleIds){draw();showGuide()}
+  visibleIds=visible
+ }
+},500)
+setInterval(async()=>{
+ if(checking||!playing||!session)return
+ checking=true
+ const auth=session,stamp=playbackEpoch
+ try{
+  const fresh=await catalogue(auth)
+  if(session!==auth||stamp!==playbackEpoch)return
+  rows=fresh
+  const verified=sameProgramme(playing,rows,Date.now(),policy(auth))
+  if(!verified)stop()
+  else playing=verified
+  draw()
+ }catch{
+  if(session===auth&&stamp===playbackEpoch){stop();draw()}
+ }finally{checking=false}
+},15000)
 draw()
 if('serviceWorker' in navigator){
  navigator.serviceWorker.addEventListener('message',e=>{if(e.data==='release'){location.hash='release';showNotice()}})
