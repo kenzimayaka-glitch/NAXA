@@ -1,4 +1,31 @@
 # COTIZ 360° — Document de continuité du projet
+
+## État au 25 décembre 2026 — BULK 5
+
+Branche `work/cotiz` · [Bilan et preuves](https://github.com/kenzimayaka-glitch/NAXA/blob/work/cotiz/integration/FAMILLE-NAXA/docs/continuite-bulk5/cotiz.md)
+
+**3 points verts · 5 jaunes · 5 rouges.** Vert signifie vérifié sur le périmètre indiqué. Jaune signifie partiellement réalisé ou vérifié. Rouge signifie bloqué ou sans preuve indispensable. Ces décomptes concernent les points suivis ici et ne mesurent pas un pourcentage de réalisation du produit.
+
+| Statut | Point | Acquis ou constat | Suite ou preuve |
+|---|---|---|---|
+| 🟢 Vert | Android 14 | 4 tests JVM et un scénario instrumenté réussis, sans échec ni test ignoré. | [Rapport GitHub Actions](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51727269421). |
+| 🟢 Vert | Connexion et récupération | Blocage des actions si le service manque, message FR/EN et changement de formulaire contrôlés. | Acquis pour le scénario testé. |
+| 🟢 Vert | DRAW en réunion | Modes physique simulé et assisté, annulation et restauration réussis sous PostgreSQL 17 isolé. | [Preuve des quatre contrôles](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51727387315). |
+| 🟡 Jaune | Recherche de tontines | État vide et réinitialisation ajoutés. | Vérifier le parcours avec un catalogue autorisé. |
+| 🟡 Jaune | PIN | Saisie masquée et effacement mis en place. | Tester limites, collage invalide et persistance du verrouillage avec les paramètres approuvés. |
+| 🟡 Jaune | DRAW B2-16.01 et B2-16.02 | Des contrôles de gouvernance sont acquis en laboratoire. **61/61 non acquis**. | Terminer P1–P6, variantes de gouvernance, publication unique et recours sur web et Android. |
+| 🔴 Rouge | Configuration | Sept paramètres absents au dernier [inventaire](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51701971125). | Raccorder à Gradle les valeurs approuvées listées ci-dessous et vérifier la cible. |
+| 🔴 Rouge | KYC et droits | Qualification réelle sans preuve dans cette passe. | Vérifier identité, pièces, scanner et habilitations par rôle. |
+| 🔴 Rouge | Paiement | Aucun débit réel qualifié ici. | Valider paiement, rapprochement et reçu sur cible autorisée. |
+| 🟡 Jaune | Médias et notifications | Couverture de bout en bout à établir. | Vérifier voix, médias et réception FCM. |
+| 🔴 Rouge | Signature | Clé de distribution non identifiée dans les preuves. | Confirmer la clé existante et tester le paquet signé. |
+| 🟡 Jaune | Interface et accessibilité | Des extraits vidéo ont été consultés. La comparaison reste partielle. | Comparer les variantes du dépôt et du stockage, puis vérifier clair et sombre, petite largeur, texte agrandi et TalkBack. |
+| 🔴 Rouge | Validation commerciale | La recette ciblée ne suffit pas pour autoriser la diffusion. | Lever les réserves, documenter les essais physiques et valider le candidat final. |
+
+**Paramètres COTIZ** — `COTIZ_B1_ENDPOINT`, `COTIZ_DRAW_URL`, `COTIZ_INVITE_URL`, `COTIZ_PIN_MIN`, `COTIZ_PIN_ATTEMPTS`, `COTIZ_PIN_LOCK_MS`, `COTIZ_TERMS_VERSION`.
+
+## Historique conservé — les anciens points de reprise sont datés
+
 **Initialisation : 29 novembre 2026 (Africa/Douala).** Dépôt `audreymendomo23-netizen/FAMILLE-NAXA`, branche `main` conformément à AGENTS.md. Révision de départ `d2b2d6e955a8d349f25109cbfc8637217d2cb446`. Chantier exclusivement COTIZ.
 
 ## 1. Référentiel intangible
