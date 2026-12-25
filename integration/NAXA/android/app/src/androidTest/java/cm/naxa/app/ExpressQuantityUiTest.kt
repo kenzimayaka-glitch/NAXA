@@ -87,6 +87,13 @@ class ExpressQuantityUiTest {
             locate("express-minus-$product","Retirer une unité de Produit test").click()
             requireTotal(200,"Moins doit afficher le vrai total confirmé")
             assertEquals(1,minus.get())
+            if (InstrumentationRegistry.getArguments().getString("naxaVisualEvidence")=="guest") {
+                val ctx=InstrumentationRegistry.getInstrumentation().targetContext
+                check(BuildConfig.DEBUG && BuildConfig.NAXA_BASE_URL.trimEnd('/')=="https://naxa.invalid")
+                device.waitForIdle()
+                check(ctx.packageName=="cm.naxa.app.alpha4" && device.currentPackageName==ctx.packageName)
+                check(device.takeScreenshot(File(ctx.filesDir,"095-$fontScale.png")))
+            }
             if(!includeScanner) return
             locate("express-scanner-alternative","Scanner alternatif").click()
             assertTrue("Libellé du lecteur alternatif attendu",device.wait(Until.hasObject(By.text("Lecteur de codes-barres · Entrée")),10000))
