@@ -19,3 +19,9 @@ Le filtre push confirme le déclenchement. Échec initial KSP dans naxa-services
 ## BULK 3 — Android 14
 
 [Preuve JVM de la BULK 2](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51691866774) sur 4c30bd38bc16a9683ce0e73245e0ca3acdb13e43 avec 23 tests réussis. Le workflow de branche poursuit avec les tests instrumentés et leur rapport XML. Contrôler le catalogue, la restauration et les équipements virtuels. Les équipements physiques restent à qualifier.
+
+## BULK 4 — 25 décembre 2026
+
+Recherche insensible aux accents, effacement et sortie de la liste vide.
+
+Reprise du candidat 0a503b59ef7fbb2a177773100a1a6a4b3bbb4c94 après le [contrôle Android ciblé](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51698304966). Scénarios instrumentés cumulés précédents 15/15. Les tests de cette passe ciblent Bulk4JourneyTest et la navigation concernée. Ne pas assimiler ces résultats à une qualification en production.

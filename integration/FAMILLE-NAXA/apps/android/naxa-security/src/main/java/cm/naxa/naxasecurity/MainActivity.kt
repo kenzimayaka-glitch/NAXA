@@ -1,5 +1,6 @@
 package cm.naxa.naxasecurity
 import android.os.Bundle
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -13,6 +14,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+
+private fun searchKey(value: String): String =
+    java.text.Normalizer.normalize(value.trim(), java.text.Normalizer.Form.NFD)
+        .replace(Regex("\\p{M}+"), "").lowercase(java.util.Locale.ROOT)
 
 class MainActivity:ComponentActivity(){
  override fun onCreate(savedInstanceState:Bundle?){super.onCreate(savedInstanceState);setContent{
@@ -60,10 +65,11 @@ class MainActivity:ComponentActivity(){
     }}
    }else tabState.SaveableStateProvider(tab){
     Text(tab,style=MaterialTheme.typography.headlineMedium)
-    OutlinedTextField(value=search,onValueChange={updateSearch(it)},label={Text("Rechercher un écran")},singleLine=true,modifier=Modifier.fillMaxWidth())
-    val query=search.trim()
-    val visible=securityScreens.filter{it.tab==tab&&(it.title.contains(query,true)||it.id.contains(query,true))}
+    OutlinedTextField(value=search,onValueChange={updateSearch(it)},label={Text("Rechercher un écran")},singleLine=true,modifier=Modifier.fillMaxWidth().testTag("vigil-query"),trailingIcon={if(search.isNotEmpty()) TextButton(onClick={updateSearch("")},modifier=Modifier.testTag("vigil-clear")){Text("Effacer")}})
+    val query=searchKey(search)
+    val visible=securityScreens.filter{it.tab==tab&&(searchKey(it.title).contains(query)||searchKey(it.id).contains(query))}
     Text(when(visible.size){0->"Aucun écran trouvé";1->"1 écran";else->"${visible.size} écrans"},modifier=Modifier.semantics { liveRegion = LiveRegionMode.Polite }.padding(vertical=8.dp))
+    if(visible.isEmpty()) TextButton(onClick={updateSearch("")}) { Text("Afficher tout l’onglet") }
     LazyColumn(verticalArrangement=Arrangement.spacedBy(8.dp)){items(visible,key={it.id}){item->
      OutlinedButton(onClick={selected=item.id},modifier=Modifier.fillMaxWidth()){Text(item.title+" · "+item.id)}
     }}
