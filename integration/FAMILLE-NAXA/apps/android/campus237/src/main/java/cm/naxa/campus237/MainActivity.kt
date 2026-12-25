@@ -24,7 +24,7 @@ class MainActivity: ComponentActivity() {
         // Synthetic validation only. No real account or business payload can enter this screen.
         val scope=OutboxScope("campus237","00000000-0000-4000-8000-000000000001","00000000-0000-4000-8000-000000000002","00000000-0000-4000-8000-000000000003","00000000-0000-4000-8000-000000000004")
         val outbox=ScopedOutbox(db.outbox(),scope)
-        setContent { MaterialTheme {
+        setContent { CampusTheme { Surface(Modifier.fillMaxSize()) {
             var connected by rememberSaveable { mutableStateOf(false) }
             var books by rememberSaveable { mutableStateOf(false) }
             BackHandler(enabled = books || connected) {
@@ -36,15 +36,17 @@ class MainActivity: ComponentActivity() {
             var count by remember { mutableIntStateOf(0) }
             var ready by remember { mutableStateOf(false) }
             var busy by remember { mutableStateOf(false) }
-            var failed by rememberSaveable { mutableStateOf(false) }
+            var failed by remember { mutableStateOf(false) }
             val coroutine=rememberCoroutineScope()
-            LaunchedEffect(Unit) {
+            var retry by remember { mutableIntStateOf(0) }
+            LaunchedEffect(retry) {
+                failed=false
                 try { count=outbox.list().count { it.state=="queued" };ready=true }
                 catch(e:kotlinx.coroutines.CancellationException){throw e}
                 catch(e:Exception){failed=true}
             }
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
-                Text("NAXA Edu",style=MaterialTheme.typography.headlineMedium)
+                CampusHeading("NAXA Edu")
                 Text(stringResource(R.string.duo_demo_notice))
                 OutlinedButton(onClick={books=true}) { Text("Bourse aux manuels scolaires") }
                 OutlinedButton(onClick={connected=true}) { Text("Ouvrir l’espace professionnel") }
@@ -61,8 +63,11 @@ class MainActivity: ComponentActivity() {
                     }
                 }) {Text(stringResource(R.string.duo_enqueue))}
                 Text(stringResource(R.string.duo_pending))
-                if(failed)Text(stringResource(R.string.duo_error),color=MaterialTheme.colorScheme.error)
+                if(failed) {
+                    Text(stringResource(R.string.duo_error),color=MaterialTheme.colorScheme.error)
+                    TextButton(onClick={retry++}) { Text(stringResource(R.string.edu_reload_queue)) }
+                }
             }
-        }}}
+        }}}}
     }
 }

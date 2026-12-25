@@ -9,3 +9,9 @@ NAXA Edu conserve les identifiants Campus237. Depuis la bourse aux livres et dep
 ## Preuves
 
 Workflow `android-campus237.yml` ajouté à la racine GitHub. Compilation, tests JVM et compilation des tests instrumentés à confirmer. Aucune exécution sur appareil attestée. Extraits du stockage consultés (Cléa, SkillUp, Wueprey). Comparaison vidéo complète en attente.
+
+## BULK 2
+
+Thème Campus sur la racine et actualisation de la file locale sans réinsertion. Vérifier une rotation et une erreur de lecture.
+
+Le filtre push confirme le déclenchement. Échec initial KSP dans naxa-services. Configuration Gradle à la demande sur les modules ciblés. [Contrôle de configuration](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51690518610). Les tests instrumentés doivent encore être exécutés sur appareil ou émulateur.
