@@ -1,0 +1,115 @@
+name: WideMeet · contrôle assembleRelease
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/wm-assemble-check.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: wm-assemble-check-main
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 32
+    steps:
+      - name: Check out reviewed revision
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: 0f80de52a908facf320db86e1a0cf770f56cef2a
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: integration/FAMILLE-NAXA
+          show-progress: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+          overwrite-settings: false
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+        with:
+          gradle-version: 8.14.3
+          cache-disabled: true
+          dependency-graph: disabled
+          build-scan-publish: false
+          add-job-summary: never
+      - name: Verify the full release lifecycle without publishing
+        working-directory: integration/FAMILLE-NAXA
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git rev-parse HEAD)" = "0f80de52a908facf320db86e1a0cf770f56cef2a"
+          tmp="$(mktemp -d "$RUNNER_TEMP/wm-check.XXXXXXXX")"
+          trap 'rm -rf -- "$tmp"; rm -rf -- apps/android/widemeet/build/outputs/apk' EXIT
+          mkdir "$tmp/home" "$tmp/gradle"
+          export JAVA_HOME ANDROID_HOME
+          python3 -I - "$tmp" <<'PYTHON'
+          from pathlib import Path
+          import os, re, subprocess as sp, sys, time
+          tmp=Path(sys.argv[1])
+          env={k:os.environ[k] for k in ("PATH","JAVA_HOME","ANDROID_HOME")}
+          env.update(HOME=str(tmp/"home"),GRADLE_USER_HOME=str(tmp/"gradle"),ANDROID_USER_HOME=str(tmp/"home/.android"),ANDROID_SDK_ROOT=env["ANDROID_HOME"],LANG="C.UTF-8")
+          cmd=["timeout","-k","20s","9m","gradle","--console=plain","--info","--no-watch-fs","--no-daemon","--no-scan","--no-build-cache","--no-configuration-cache","--configure-on-demand","--max-workers=2","-Dorg.gradle.jvmargs=-Xmx6g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8","-Dorg.gradle.internal.http.connectionTimeout=16000","-Dorg.gradle.internal.http.socketTimeout=30000","-Pkotlin.compiler.execution.strategy=in-process","-Pandroid.useAndroidX=true",":widemeet:assembleRelease"]
+          def stacks():
+              # Never emit JVM arguments, paths, URLs, stack frames or exception text.
+              try:
+                  procs=sp.check_output(["jcmd","-l"],env=env,stderr=sp.DEVNULL,timeout=6)
+                  tags=set()
+                  for p in re.findall(rb"(?m)^(\d+) (?:org.gradle.launcher.daemon.bootstrap.GradleDaemon|worker.org.gradle.process.internal.worker.GradleWorkerMain)",procs):
+                      stack=sp.check_output(["jcmd",p.decode(),"Thread.print"],env=env,stderr=sp.DEVNULL,timeout=7)
+                      for tag,marker in [('LINT',b'com.android.tools.lint.'),('HTTP',b'org.apache.http.'),('REPOSITORY',b'org.gradle.internal.resource.transport.http'),('STDIN',b'java.io.Console.read'),('LOCK',b'FileLockManager'),('R8',b'com.android.tools.r8.'),('KOTLIN',b'org.jetbrains.kotlin.'),('NETWORK',b'sun.nio.ch.Net.poll'),('DEADLOCK',b'Java-level deadlock')]:
+                          if marker in stack:tags.add(tag)
+                  print("JVM_SAMPLE",*sorted(tags),flush=True)
+              except Exception:print("JVM_SAMPLE_UNAVAILABLE",flush=True)
+          def attempt(alt):
+              env["WM_CI_CENTRAL_ALTERNATE"]=alt
+              log=tmp/"gradle-output"
+              with log.open("wb") as out:
+                  p=sp.Popen(cmd,env=env,stdin=sp.DEVNULL,stdout=out,stderr=sp.STDOUT)
+                  start=changed=sample=time.monotonic()
+                  seen=set()
+                  while True:
+                      try:p.wait(timeout=15)
+                      except sp.TimeoutExpired:pass
+                      now=time.monotonic()
+                      text=log.read_text(errors="replace")
+                      for task in re.findall(r"(?m)^(?:> Task )?(:(?:widemeet|core-android):[A-Za-z][A-Za-z0-9_]{1,100})(?: |$)",text):
+                          if task not in seen:
+                              print("TASK",task,flush=True)
+                              changed=now
+                              seen.add(task)
+                      if p.poll() is not None:break
+                      if now-changed>=55 and now-sample>=55:
+                          print("NO_NEW_TASK_SECONDS",int(now-changed),flush=True)
+                          stacks()
+                          sample=now
+              if p.returncode==0:
+                  if ":widemeet:assembleRelease" not in seen or ":widemeet:packageRelease" not in seen or "BUILD SUCCESSFUL" not in text:sys.exit("MISSING_COMPLETION")
+                  return True
+              transient=re.search(r"Received status code (403|429|502|503|504)|Could not (GET|HEAD)|Could not find (io.github.webrtc-sdk|org.jetbrains.kotlin|com.google.protobuf|com.google.dagger)|Read timed out", text)
+              if transient and alt=="false" and p.returncode not in (124,137) and ":widemeet:packageRelease" not in seen:
+                  print("DEPENDENCY_RETRY",flush=True)
+                  return False
+              for word in ("lintVitalAnalyzeRelease","lintVitalReportRelease","lintVitalRelease","packageRelease","createReleaseApkListingFileRedirect","assembleRelease","mergeReleaseNativeLibs","stripReleaseDebugSymbols","extractReleaseNativeSymbolTables","mergeReleaseNativeDebugMetadata"):
+                  if word in text:
+                      print("TRACE",word,"failed" if word+" FAILED" in text else "task" if ":widemeet:"+word in seen else "planned")
+              for tag,pattern in [('MEMORY','OutOfMemory|daemon disappeared'),('LINT','Lint found|Lint infrastructure|lintVital.*FAILED'),('DOWNLOAD','Could not resolve|Could not GET|Could not HEAD'),('INPUT','Cannot read input|end of input|non-interactive'),('LOCK','Timeout waiting to lock')]:
+                  if re.search(pattern,text,re.I):print(tag)
+              sys.exit("TIMEOUT" if p.returncode in (124,137) else "ASSEMBLE_FAILED")
+          if not attempt("false"):attempt("true")
+          PYTHON
+          tools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          mapfile -t apks < <(find apps/android/widemeet/build/outputs/apk/release -type f -name '*.apk')
+          [[ ${#apks[@]} == 1 && "${apks[0]}" == *-unsigned.apk ]]
+          unzip -tq "${apks[0]}" >/dev/null 2>&1
+          "$tools/aapt" dump badging "${apks[0]}" >"$tmp/info" 2>/dev/null
+          ! grep -q '^application-debuggable' "$tmp/info" || exit 1
+          id="$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" "$tmp/info")"
+          test "$(printf %s "$id" | sha256sum | cut -d' ' -f1)" = "5946d4a738ed62c1e691fcb2dcb86210eb407eb6f62963e1426a5dc85712868b"
+          rc=0
+          "$tools/apksigner" verify "${apks[0]}" >"$tmp/result" 2>&1 || rc=$?
+          [[ $rc == 1 ]] && grep -q 'DOES NOT VERIFY' "$tmp/result" || exit 1
+          echo 'WIDEMEET_ASSEMBLE_RELEASE_VERIFIED'
