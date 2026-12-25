@@ -104,10 +104,16 @@ internal open class NaxaBackupDriveClient(owner:String,private val connection:(U
         val meta=JSONObject().put("name","NAXA+ — Sauvegardes").put("mimeType","application/vnd.google-apps.folder").put("appProperties",JSONObject().put("naxa_plus",folderMarker))
         return safeId(json(token,base+"?fields=id","POST","application/json",meta.toString().toByteArray()).getString("id"))
     }
+    private fun exactDriveSize(raw:Any?):Long = when(raw) {
+        is Long -> raw
+        is Int -> raw.toLong()
+        is String -> raw.takeIf { it.matches(Regex("[0-9]{1,19}")) }?.toLongOrNull() ?: -1L
+        else -> -1L
+    }
     fun list(token:String):List<NaxaBackupDriveFile>{
         val parent=folder(token,false)?:return emptyList()
         return query(token,"trashed = false and '"+safeId(parent)+"' in parents and appProperties has { key='naxa_plus' and value='$archiveMarker' }").map {
-            NaxaBackupDriveFile(safeId(it.getString("id")),it.getString("name"),it.optString("size","").takeIf { text -> text.matches(Regex("[0-9]{1,19}")) }?.toLongOrNull() ?: -1L,it.optString("createdTime"))
+            NaxaBackupDriveFile(safeId(it.getString("id")),it.getString("name"),exactDriveSize(it.opt("size")),it.optString("createdTime"))
         }
     }
     fun account(token:String):String {

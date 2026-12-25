@@ -35,7 +35,7 @@ class DriveArchiveBoundaryTest {
         for (rows in listOf(entry("4.99"),entry("4e0"),entry("9223372036854775809"),entry("4")+","+entry("4"))) {
             val seen=mutableListOf<URL>()
             val remote=client("test",seen,"""{"files":[$rows]}""")
-            assertTrue(runCatching { remote.get("fixture-token","fixture-file") }.isFailure)
+            assertTrue(rows,runCatching { remote.get("fixture-token","fixture-file") }.isFailure)
             assertFalse(seen.any { it.query=="alt=media" })
         }
     }
