@@ -1,0 +1,80 @@
+name: Jobly · assembler les 14 branches en lecture seule
+on:
+  push:
+    branches: [bulk/qualification-20261225]
+    paths: [.github/workflows/jobly-coherence-apps.yml]
+permissions:
+  contents: read
+jobs:
+  coherence:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          sparse-checkout: .github/workflows
+          show-progress: false
+      - name: Contrôler les 14 sources sans pousser de fusion
+        run: |
+          python3 - <<'PY'
+          from subprocess import run,check_output
+          import os
+          os.environ.update(GIT_AUTHOR_NAME="Jobly CI",GIT_COMMITTER_NAME="Jobly CI",
+                            GIT_AUTHOR_EMAIL="ci@localhost",GIT_COMMITTER_EMAIL="ci@localhost")
+          def git(*args, data=None):
+              return check_output(['git',*args],input=data,text=True).strip()
+          shared='e0379d7012c3a46faceb30aa2e3b8883a11be335'
+          base='5aeee83a583d036a10bd50731d0eb854e9cd75fb'
+          modules={"agricolte":"6162956f25f5f8a4c6777619322e7ec899a4a562","cotiz":"8d3ae3bfd0982cb21b40a0ed34f10385b76d4e2d","naxa360":"bd5610ecb8ea4a15a9307df6ff5df8846a807798","naxa-edu":"8553ba691c158d925e752f40b01b34dffdc0920a","naxa-rh":"a17975a4797eb169eac11340adc115f577035f4b","suite-by-naxa":"a65b6d7012a0221542bc0206c779efed9d44d130","vigil-by-naxa":"15a3254c0d337da80ffff5e4d7fb7b279aa679dc","widemeet":"3ffbb5d6b1fea4bf8c1de719c290ee2010118dfa"}
+          standalone={"naxa-btp":"f66ae88259f72d4f68eb8171e939e7bc950b7259","naxa-collect":"e4c969ee654f5daf6717ff90851148f19b8aef84","naxa-finance":"1661ea728f8119d503f9465ada5804f9f9d25237","naxa-logistics":"08d8c0560019cba376437ecc427204b4c72d1b90","naxa-tv":"decad7eb547dc36d6dee3d254c0383bc6226d645"}
+          def add_dir(root,name,tree):
+              # Keep exact mode and object id, including filenames with non-ASCII bytes.
+              assert not git('ls-tree',root,'--',name),name
+              contents=check_output(['git','ls-tree','-z',root])
+              return check_output(['git','mktree','--missing','-z'],input=contents+f'040000 tree {tree}\t{name}\0'.encode()).decode().strip()
+          current=base
+          errors=[]
+          observed=set()
+          for name,ref in {'qualification':shared,**modules}.items():
+              head=git('rev-parse','origin/'+('bulk/qualification-20261225' if name=='qualification' else 'work/'+name))
+              print('PIN',name,ref,'HEAD' if ref==head else 'SNAPSHOT')
+              p=run(['git','merge-tree','--write-tree','--name-only','--no-messages',current,ref],text=True,capture_output=True)
+              lines=p.stdout.splitlines()
+              if p.returncode!=0:
+                  if p.returncode!=1: raise RuntimeError(p.stderr[:160])
+                  for path in lines[1:]: print('CONFLICT',name,path)
+                  errors.append(name)
+                  continue
+              result=lines[0]
+              current=git('commit-tree',result,'-p',current,'-p',ref,'-m','local composition '+name)
+              print('COMPOSED',name,result)
+              observed.add(name)
+          root=git('rev-parse',current+'^{tree}')
+          child=git('rev-parse',current+':integration')
+          detached=git('mktree',data='')
+          for name,ref in standalone.items():
+              tree=git('rev-parse',ref+'^{tree}')
+              git('cat-file','-e',ref+':app/src/main/AndroidManifest.xml')
+              git('cat-file','-e',ref+':settings.gradle.kts')
+              detached=add_dir(detached,name,tree)
+              print('ISOLATED',name,ref,tree)
+              observed.add(name)
+          child_new=add_dir(child,'autonomes',detached)
+          new=check_output(['git','ls-tree','-z',root]).replace((child+'\tintegration\0').encode(),(child_new+'\tintegration\0').encode())
+          whole=check_output(['git','mktree','--missing','-z'],input=new).decode().strip()
+          for name,ref in standalone.items():
+              assert git('rev-parse',whole+':integration/autonomes/'+name)==git('rev-parse',ref+'^{tree}')
+          for name,ref in modules.items():
+              if name in errors: continue
+              files=git('diff','--no-renames','--name-only','--diff-filter=AM',git('merge-base',base,ref),ref,'--','integration').splitlines()
+              for path in files:
+                  if not path.endswith(('.kt','.java','.kts','.xml','.tsx','.ts','.mjs','.py','.sql')): continue
+                  orig=git('rev-parse',ref+':'+path)
+                  dest=git('rev-parse',whole+':'+path)
+                  if orig!=dest: print('REVIEW',name,path)
+          print('TOTAL',len(observed),'OF 14','CONFLICTING_MODULES',len(errors))
+          if errors: raise SystemExit('Unresolved source conflicts: '+', '.join(errors))
+          assert len(observed)==14
+          print('LOCAL_TREE',whole)
+          PY
