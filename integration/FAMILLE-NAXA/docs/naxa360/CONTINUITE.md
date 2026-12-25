@@ -449,3 +449,12 @@ Branche `work/naxa360`, candidat `2cbe0d01542178fcfc9bd27d5d918b112261057e`. [Gi
 Lecture du cockpit en français et en anglais, états de cycle de vie traduits et format des pourcentages adapté sans modifier le calcul. Première campagne FR 51691704158, campagne EN ci-dessus. Vérifications sur données de test de la révocation, de la reprise après indisponibilité et du rejet d’une ancienne unité. La source de données réelle B9 reste à raccorder.
 
 Corpus commun vérifié au manifeste Campus237 du 22 décembre. 22 originaux de la bibliothèque contrôlés sur SHA-256 complet, 2 objets GitHub [contrôlés par Actions](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51692763846). Les originaux sont la référence en cas de divergence du PDF. Les captures d’entrée en clair et en sombre à 200 % ne couvrent ni tous les écrans ni les transitions. TalkBack réel, qualification physique et parité exhaustive restent ouverts. Aucune publication.
+
+
+## 25 décembre 2026 — BULK 3 Android
+
+Branche `work/naxa360`, reprise `387d1194`, candidat `53053a81849edbd21264f1246192f22acfe998b8`. [GitHub Actions 51699311476](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51699311476) sur Android 15 API 35, 4/4 tests instrumentés ciblés, aucun ignoré. [Captures et rapport](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51699311476/artifacts/17815080653) à conservation limitée. Classe `cm.naxa.naxa360.ReadScreenFixtureTest`. Ne pas additionner aux tests de BULK 2.
+
+Lecture asynchrone liée à la session fournie par CockpitHost, renouvellement du contexte, masquage et retrait de la valeur après révocation. Scénarios sur transport de test. Le manifeste ne déclare pas Internet et aucune implémentation de production de CockpitHost n’est installée. B9 reste à raccorder aux sources autorisées.
+
+Les 24 références de la BULK 2 restent le corpus. Les captures de lancement clair et sombre à 200 % ne permettent pas de conclure sur la parité complète, les animations ou TalkBack réel. Restent ouverts les espaces authentifiés à cinq onglets selon droits, la validation métier connectée et le contrôle physique. Aucune publication ni migration.
