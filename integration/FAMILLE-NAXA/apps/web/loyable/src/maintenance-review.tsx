@@ -3,34 +3,23 @@ import {businessLabel} from "./business-display.mjs";
 import React,{useState,useRef} from "react";
 import {request} from "./session.mjs";
 const copy={fr:["Devis et qualité","Actualiser les devis","Indicateurs du site","Version","Diagnostic","Travaux","Délai","Garantie","Total (FCFA)","Décision","Approuver","Demander une révision","Refuser","Motif","Confirmer","Transmission en attente","Service indisponible","Demandes","Clôturées","Reprises","Triage moyen (h)","Clôture moyenne (h)","Échantillons"],en:["Quotes and quality","Refresh quotes","Site metrics","Version","Diagnosis","Work","Duration","Warranty","Total (XAF)","Decision","Approve","Request revision","Decline","Reason","Confirm","Transmission pending","Unavailable","Requests","Closed","Reworks","Mean triage (h)","Mean closure (h)","Samples"],ar:["عروض الأسعار والجودة","تحديث العروض","مؤشرات الموقع","الإصدار","التشخيص","الأعمال","المدة","الضمان","المجموع (XAF)","القرار","الموافقة","طلب مراجعة","رفض","السبب","تأكيد","بانتظار الإرسال","الخدمة غير متاحة","الطلبات","المغلقة","إعادة العمل","متوسط الفرز (ساعات)","متوسط الإغلاق (ساعات)","العينات"]};
-type ReviewProps={role:string,locale:"fr"|"en"|"ar"|"ff-CM",id:string};
-export function MaintenanceReview(props:ReviewProps){
- return <ScopedReview key={JSON.stringify([props.id,props.role])} {...props}/>;
+export function MaintenanceReview({role,locale,id}:{role:string,locale:"fr"|"en"|"ar"|"ff-CM",id:string}){
+ return <ReviewSession key={JSON.stringify([id,role])} role={role} locale={locale} id={id}/>
 }
-function ScopedReview({role,locale,id}:ReviewProps){
+function ReviewSession({role,locale,id}:{role:string,locale:"fr"|"en"|"ar"|"ff-CM",id:string}){
  const t=locale==="ff-CM"&&role==="owner"?["Limto ceede e moƴƴugol","Hesɗitin limto ceede","Limɗe nokkuure","Bayyinaare","Ƴeewtagol","Golle","Sahaa","Tabbitinol","Fuu (FCFA)","Cuɓol","Jaɓ","Ɗaɓɓu waylugol","Sala","Daliilu","Tabbitin","Neldol ena faddu","Gollal heɓotaako","Ɗaɓɓitanɗe","Udduɗe","Waɗtugol","Sahaa ƴeewtagol (h)","Sahaa udditagol (h)","Limɗe"]:copy[locale==="ff-CM"?"fr":locale],[rows,setRows]=useState<any[]>([]),[loaded,setLoaded]=useState(false),[failed,setFailed]=useState(false),[metrics,setMetrics]=useState<any>(null),[selected,setSelected]=useState(""),[decision,setDecision]=useState(""),[reason,setReason]=useState(""),[busy,setBusy]=useState(false),[status,setStatus]=useState("");const pending=useRef<{key:string,id:string}|null>(null);
  async function call(operation:string,input:any={}){const r=await request("property_workspace",{operation,input:{request_id:id,...input}});if(!r?.ok||!r.data)throw Error();return r.data}
- const active=useRef(true);
- React.useEffect(()=>{active.current=true;return ()=>{active.current=false}},[]);
- const current=(q:any,list:any[])=>role==="owner"&&q?.id&&q.mission_id&&Number.isInteger(q.version)&&q.version>0&&
-   q.state==="submitted"&&Date.parse(q.valid_until)>Date.now()&&
-   !list.some(other=>other!==q&&other.mission_id===q.mission_id&&other.version>=q.version);
- const clearChoice=()=>{setSelected("");setDecision("");setReason("")};
- async function load(check=true){
-  const d=await call("n6_maintenance_quote_list");
-  if(!Array.isArray(d.rows)||!active.current)throw Error();
-  setRows(d.rows);setLoaded(true);
-  if(!selected||!check)return true;
-  const matches=d.rows.filter((r:any)=>r.id===selected);
-  if(matches.length!==1||!current(matches[0],d.rows)||
-     JSON.stringify(rows.find(r=>r.id===selected))!==JSON.stringify(matches[0])){
-   clearChoice();
-   setStatus({fr:"Le devis a changé. Vérifiez-le à nouveau.",en:"Quote changed. Check it again.",ar:"تم تغيير العرض. راجعه مجدداً.","ff-CM":"Hesɗitin ngam yiyde keɓe."}[locale]);
-   return false;
-  }
-  return true;
+ function reviewable(q:any,list:any[]){
+  return role==="owner" && q.state==="submitted" && !!q.id && !!q.mission_id &&
+   Number.isInteger(q.version) && q.version>0 && typeof q.valid_until==="string" && Date.parse(q.valid_until)>Date.now() &&
+   !list.some(other=>other.mission_id===q.mission_id && other.version>q.version)
  }
- async function run(f:()=>Promise<void>){if(busy)return;setBusy(true);setStatus("");setFailed(false);try{await f()}catch{setFailed(true);setLoaded(false);setRows([]);setMetrics(null);clearChoice();setStatus(t[16])}finally{setBusy(false)}}
- async function save(){if(!selected||role!=="owner"||!(await load()))return;const p={quote_id:selected,decision,reason:reason.trim(),confirmed:true};const k=JSON.stringify(p);if(pending.current?.key!==k)pending.current={key:k,id:crypto.randomUUID()};const r=await call("n6_maintenance_quote_decide",{...p,event_id:pending.current.id});if(r.state!==decision)throw Error();pending.current=null;setStatus(t[15]);clearChoice();await load(false)}
- return <section aria-busy={role==="owner"?busy:undefined}><h4>{t[0]}</h4><button disabled={busy} onClick={()=>run(async()=>{await load()})}>{t[1]}</button><button disabled={busy} onClick={()=>run(async()=>setMetrics(await call("n6_maintenance_quality")))}>{t[2]}</button>{role==="owner"&&<OwnerFeedback locale={locale} busy={busy} initial={!loaded&&!metrics} empty={loaded&&!rows.length} error={failed}/>} {metrics&&<p>{t[17]}: {metrics.requests} · {t[18]}: {metrics.closed} · {t[19]}: {metrics.reworked} · {t[20]}: {metrics.avg_triage_hours??"—"} ({metrics.triage_samples}) · {t[21]}: {metrics.avg_closure_hours??"—"} ({metrics.closure_samples})</p>}{rows.map(q=><article key={q.id}><strong>{t[3]} {q.version??"—"} · {role==="owner"?businessLabel(q.state,locale):q.state}</strong>{q.detail&&<><p>{t[4]}: {q.detail.diagnosis}</p><p>{t[5]}: {q.detail.scope}</p><p>{t[6]}: {q.detail.duration} · {t[7]}: {q.detail.warranty}</p>{q.detail.lines?.map((x:any,i:number)=><p key={i}>{x.label} · {x.quantity} × {x.unit_price} FCFA</p>)}</>}<p>{t[8]}: {q.amount} · {q.valid_until}</p><p>{q.transmission??"—"}</p>{current(q,rows)&&<button disabled={busy} onClick={()=>{setSelected(q.id);setDecision("");setReason("")}}>{t[9]}</button>}</article>)}{selected&&<form onSubmit={e=>{e.preventDefault();void run(save)}}><label>{t[9]}<select disabled={busy} aria-label={t[9]} value={decision} onChange={e=>setDecision(e.target.value)}><option value="">—</option>{["approved","revision_requested","declined"].map((x,i)=><option value={x} key={x}>{t[10+i]}</option>)}</select></label><label>{t[13]}<textarea disabled={busy} maxLength={500} value={reason} onChange={e=>setReason(e.target.value)}/></label><button disabled={busy||!decision||reason.trim().length<3}>{t[14]}</button></form>}{status&&<p role={role==="owner"&&failed?"alert":"status"}>{status}</p>}</section>
+ function clearChoice(){setSelected("");setDecision("");setReason("")}
+ async function load(){const d=await call("n6_maintenance_quote_list");if(!Array.isArray(d.rows))throw Error();setRows(d.rows);setLoaded(true);clearChoice()}
+ async function run(f:()=>Promise<void>){if(busy)return;setBusy(true);setStatus("");setFailed(false);try{await f()}catch{setFailed(true);setLoaded(false);setRows([]);setMetrics(null);setSelected("");setStatus(t[16])}finally{setBusy(false)}}
+ async function save(){
+  const current=rows.find(q=>q.id===selected)
+  if(!current||!reviewable(current,rows)){clearChoice();await load();return}
+  const p={quote_id:selected,decision,reason:reason.trim(),confirmed:true};const k=JSON.stringify(p);if(pending.current?.key!==k)pending.current={key:k,id:crypto.randomUUID()};const r=await call("n6_maintenance_quote_decide",{...p,event_id:pending.current.id});if(r.id!==selected||r.state!==decision||r.transmission!=="queued")throw Error();pending.current=null;setStatus(t[15]);setSelected("");setReason("");setDecision("");await load()}
+ return <section aria-busy={role==="owner"?busy:undefined}><h4>{t[0]}</h4><button disabled={busy} onClick={()=>run(load)}>{t[1]}</button><button disabled={busy} onClick={()=>run(async()=>setMetrics(await call("n6_maintenance_quality")))}>{t[2]}</button>{role==="owner"&&<OwnerFeedback locale={locale} busy={busy} initial={!loaded&&!metrics} empty={loaded&&!rows.length} error={failed}/>} {metrics&&<p>{t[17]}: {metrics.requests} · {t[18]}: {metrics.closed} · {t[19]}: {metrics.reworked} · {t[20]}: {metrics.avg_triage_hours??"—"} ({metrics.triage_samples}) · {t[21]}: {metrics.avg_closure_hours??"—"} ({metrics.closure_samples})</p>}{rows.map(q=><article key={q.id}><strong>{t[3]} {q.version??"—"} · {role==="owner"?businessLabel(q.state,locale):q.state}</strong>{q.detail&&<><p>{t[4]}: {q.detail.diagnosis}</p><p>{t[5]}: {q.detail.scope}</p><p>{t[6]}: {q.detail.duration} · {t[7]}: {q.detail.warranty}</p>{q.detail.lines?.map((x:any,i:number)=><p key={i}>{x.label} · {x.quantity} × {x.unit_price} FCFA</p>)}</>}<p>{t[8]}: {q.amount} · {q.valid_until}</p><p>{q.transmission??"—"}</p>{reviewable(q,rows)&&<button disabled={busy} onClick={()=>{setSelected(q.id);setDecision("");setReason("")}}>{t[9]}</button>}</article>)}{selected&&<form onSubmit={e=>{e.preventDefault();void run(save)}}><label>{t[9]}<select aria-label={t[9]} value={decision} onChange={e=>setDecision(e.target.value)}><option value="">—</option>{["approved","revision_requested","declined"].map((x,i)=><option value={x} key={x}>{t[10+i]}</option>)}</select></label><label>{t[13]}<textarea maxLength={500} value={reason} onChange={e=>setReason(e.target.value)}/></label><button disabled={busy||!decision||reason.trim().length<3}>{t[14]}</button></form>}{status&&<p role={role==="owner"&&failed?"alert":"status"}>{status}</p>}</section>
 }
