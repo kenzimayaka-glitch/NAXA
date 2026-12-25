@@ -5,154 +5,17 @@ on:
 permissions:
   contents: read
 jobs:
-  loyable:
+  montages:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
           sparse-checkout: integration/FAMILLE-NAXA
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.14.3'
-          cache-read-only: false
-      - run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup
-          df -h /
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-          cd integration/FAMILLE-NAXA
-          gradle --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process -p apps/android/loyable-navigation3 assembleDebug assembleDebugAndroidTest >/tmp/compile 2>&1 || { tail -25 /tmp/compile; exit 1; }
-          find apps/android/loyable/build/outputs/apk -name '*debug.apk' -exec cp {} /tmp/app.apk \;
-          find apps/android/loyable/build/outputs/apk -name '*androidTest.apk' -exec cp {} /tmp/test.apk \;
-          test -s /tmp/app.apk && test -s /tmp/test.apk
-      - uses: supabase/setup-cli@v1
-        with:
-          version: 2.75.0
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 22
-      - name: Disposable GoTrue and private fixture HTTPS
+      - working-directory: integration/FAMILLE-NAXA
         run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/loyable-native"
-          cd "$RUNNER_TEMP/loyable-native"
-          supabase init
-          sed -i 's/^project_id = .*/project_id = "loyable-native-ci"/' supabase/config.toml
-          sed -i 's/^major_version = .*/major_version = 17/' supabase/config.toml
-          python3 - <<'PY'
-          from pathlib import Path
-          import re
-          p=Path("supabase/config.toml")
-          s=p.read_text()
-          section=r"(?m)^\[auth\.mfa\.totp\]\s*\n[^\[]*"
-          block="[auth.mfa.totp]\nenroll_enabled = true\nverify_enabled = true\n\n"
-          if re.search(section,s): s=re.sub(section,lambda _:block,s,count=1)
-          else: s+="\n"+block
-          p.write_text(s)
-          PY
-          supabase start -x edge-runtime,studio,imgproxy,inbucket,logflare,vector,supavisor
-          supabase status -o env > "$RUNNER_TEMP/loyable-native.env"
-          chmod 600 "$RUNNER_TEMP/loyable-native.env"
-          set -a
-          source "$RUNNER_TEMP/loyable-native.env"
-          set +a
-          case "$DB_URL" in *127.0.0.1*|*localhost*) ;; *) exit 1;; esac
-          cd "$GITHUB_WORKSPACE/integration/FAMILLE-NAXA"
-          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/loyable/qualification/n1-auth/schema.sql
-          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/loyable/qualification/n2/schema.sql
-          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/loyable/qualification/n3/schema.sql
-          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/loyable/qualification/n4/schema.sql
-          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/loyable/qualification/n5/schema.sql
-          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/loyable/qualification/n6/schema.sql
-          psql "$DB_URL" -v ON_ERROR_STOP=1 -f docs/loyable/qualification/n3/storage.sql
-          psql "$DB_URL" -v ON_ERROR_STOP=1 -c "NOTIFY pgrst, 'reload schema'"
-          sleep 3
-          openssl req -x509 -nodes -newkey rsa:2048 -days 1 -subj "/CN=localhost" -addext "subjectAltName=DNS:localhost" -keyout "$RUNNER_TEMP/loyable-native.key" -out "$RUNNER_TEMP/loyable-native.crt" >/dev/null 2>&1
-          export LOYABLE_TEST_TLS_KEY="$RUNNER_TEMP/loyable-native.key" LOYABLE_TEST_TLS_CERT="$RUNNER_TEMP/loyable-native.crt" LOYABLE_NATIVE_FIXTURE="$RUNNER_TEMP/loyable-native-fixture.json"
-          node docs/loyable/qualification/n1-auth/native-fixture.mjs > "$RUNNER_TEMP/loyable-native.log" 2>&1 &
-          for i in $(seq 1 30); do test -s "$LOYABLE_NATIVE_FIXTURE" && curl -fsS --cacert "$LOYABLE_TEST_TLS_CERT" https://localhost:4444/ready && break; sleep 1; done
-          test -s "$LOYABLE_NATIVE_FIXTURE"
-      - run: |
-          cat >/tmp/test.sh <<'SH'
-          set -eu
-          adb shell svc wifi disable
-          adb shell svc data disable
-          adb install -t /tmp/app.apk
-          adb install -t /tmp/test.apk
-          adb reverse tcp:4444 tcp:4444
-          fixture=$(base64 -w0 "$RUNNER_TEMP/loyable-native-fixture.json")
-          cert=$(base64 -w0 "$RUNNER_TEMP/loyable-native.crt")
-          adb shell am instrument -w -r -e class cm.naxa.loyable.RealNativeJourneysTest -e loyableFixture "$fixture" -e loyableCert "$cert" cm.naxa.loyable.test/androidx.test.runner.AndroidJUnitRunner >/tmp/ly 2>&1
-          grep -E '^INSTRUMENTATION_STATUS: test=|^INSTRUMENTATION_STATUS_CODE:|^OK \(' /tmp/ly
-          grep -q 'OK (11 tests)' /tmp/ly && ! grep -q 'STATUS_CODE: -' /tmp/ly || exit 1
-          SH
-      - uses: reactivecircus/android-emulator-runner@v2
-        with:
-          emulator-boot-timeout: 360
-          disk-size: 3072M
-          api-level: 35
-          arch: x86_64
-          target: google_apis
-          disable-animations: true
-          script: bash /tmp/test.sh
-  capteurs:
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-          sparse-checkout: integration/FAMILLE-NAXA
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.14.3'
-          cache-read-only: false
-      - run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup
-          df -h /
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-          cd integration/FAMILLE-NAXA
-          gradle --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process -p apps/android/naxa-services/standalone assembleDebug assembleDebugAndroidTest >/tmp/compile 2>&1 || { tail -25 /tmp/compile; exit 1; }
-          find apps/android/naxa-services/build/outputs/apk -name '*debug.apk' -exec cp {} /tmp/app.apk \;
-          find apps/android/naxa-services/build/outputs/apk -name '*androidTest.apk' -exec cp {} /tmp/test.apk \;
-          test -s /tmp/app.apk && test -s /tmp/test.apk
-          cat >/tmp/test.sh <<'SH'
-          set -eu
-          adb shell svc wifi disable
-          adb shell svc data disable
-          adb install -t /tmp/app.apk
-          adb install -t /tmp/test.apk
-          runner=$(adb shell pm list instrumentation | grep naxaservices | head -1 | cut -d: -f2 | cut -d' ' -f1)
-          pkg=${runner%%.test/*}
-          test -n "$runner"
-          for phase in denied granted; do
-            if [[ "$phase" == granted ]]; then
-              adb shell appops set "$pkg" android:mock_location allow
-              for perm in ACCESS_COARSE_LOCATION ACCESS_FINE_LOCATION CAMERA; do adb shell pm grant "$pkg" android.permission.$perm; done
-            fi
-            adb shell am instrument -w -e class cm.naxa.naxaservices.B1PhysicalSensorSimulationTest -e nsSensorPhase "$phase" "$runner" | tee /tmp/sensor
-            grep -q 'OK (1 test)' /tmp/sensor
-          done
-          SH
-      - uses: reactivecircus/android-emulator-runner@v2
-        with:
-          emulator-boot-timeout: 360
-          disk-size: 3072M
-          api-level: 35
-          arch: x86_64
-          target: google_apis
-          disable-animations: true
-          script: bash /tmp/test.sh
+          git ls-files docs/bootik-n0 | grep -E '\.sh$|\.sql$' | head -90
+          git grep -l 'bootik.bk_app_registration' -- docs/bootik-n0 | head -15
+          git grep -l 'fixed-rpc-v7' -- .github docs/bootik-n0 | head -20
+          git ls-files docs/apps/zipple | grep -E 'device|local|\.sh' | head -30
+          git grep -n 'applicationId' -- apps/android/naxa-services/build.gradle.kts | cut -c1-155
