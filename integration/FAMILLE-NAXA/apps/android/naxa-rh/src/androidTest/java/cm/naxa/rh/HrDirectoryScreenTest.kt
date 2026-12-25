@@ -8,6 +8,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -18,6 +19,20 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class HrDirectoryScreenTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun searchHandlesAccentsAndClearsWithoutChangingNames() {
+        val data = DirectoryState.Ready(listOf(
+            DirectoryEntry("a", "Élise Témoin"), DirectoryEntry("b", "Alice Exemple")
+        ))
+        compose.setContent { MaterialTheme { HrDirectoryScreen(data) } }
+        compose.onNodeWithTag("directory-search").performTextInput("TEM  elis")
+        compose.onNodeWithText("Élise Témoin").assertIsDisplayed()
+        compose.onNodeWithText("Alice Exemple").assertDoesNotExist()
+        compose.onNodeWithTag("directory-count").assertIsDisplayed()
+        compose.onNodeWithTag("directory-clear").performClick()
+        compose.onNodeWithTag("directory-count").assertDoesNotExist()
+        compose.onNodeWithText("Alice Exemple").assertIsDisplayed()
+    }
 
     @Test fun searchIsClearedWhenAccessIsWithdrawn() {
         val page = DirectoryState.Ready(listOf(DirectoryEntry("one","Alpha QA"), DirectoryEntry("two","Beta QA")))
