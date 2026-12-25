@@ -55,7 +55,7 @@ class Outbox(private val context:Context,actor:String,site:String){
   check(session.actor==owner && session.site==location)
   var sent=0
   for(item in pending(state.second)){
-   val links=state.third.filter{it[1]==item.doc && it[2]==item.revision.toString()}.map{it.first to it.drop(1)}
+   val links=state.third.filter{it[1]==item.doc && it[2]==item.revision.toString()}.map{it.first() to it.drop(1)}
    val stamp=listOf(item.id,JSONArray(item.row).toString(),JSONArray(links.map{listOf(it.first)+it.second}).toString())
    if(confirmed().any{it.take(3)==stamp})continue
    check(synchronized(lock){credentials.read().singleOrNull()==state.first})
