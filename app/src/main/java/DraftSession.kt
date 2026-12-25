@@ -49,4 +49,30 @@ class DraftSession private constructor(private val endpoint:String,private val k
   check(body.length()==labels.size && labels.indices.all{body.getString(it)==item.row[it]})
   return ack
  }
+ fun flush(source:Pending,links:List<Pair<String,List<String>>>):Int{
+  require(links.all{it.second.take(2)==listOf(source.doc,source.revision.toString())})
+  retryTransient{submit(source)}
+  for((kind,row) in links.sortedBy{it.second[2].toInt()}){
+   val seq=row[2].toInt()
+   val values=row.drop(5)
+   val data=JSONObject().put("s",site).put("d",source.doc).put("v",source.revision).put("k",kind).put("n",seq).put("b",JSONArray(values))
+   retryTransient{
+    val result=JSONObject(request(endpoint,key,token,"/rest/v1/rpc/logistics_link",data))
+    check(result.getString("actor")==actor && result.getString("site")==site && result.getString("doc")==source.doc)
+    check(result.getInt("parent_rev")==source.revision && result.getInt("seq")==seq && result.getString("kind")==kind)
+    val stored=result.getJSONArray("payload")
+    check(stored.length()==values.size && values.indices.all{stored.getString(it)==values[it]})
+   }
+  }
+  return links.size
+ }
+}
+internal fun <T> retryTransient(pause:(Long)->Unit={Thread.sleep(it)},send:()->T):T{
+ for(attempt in 0..2){
+  try{return send()}catch(e:Exception){
+   if(attempt==2 || !(e is java.io.IOException || e is RemoteFailure && e.status in listOf(502,503,504)))throw e
+   pause(300L shl attempt)
+  }
+ }
+ error("unreachable")
 }
