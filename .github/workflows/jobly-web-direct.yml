@@ -1,0 +1,64 @@
+name: Jobly - clients Web directs, points d’entrée actifs
+on:
+  workflow_dispatch:
+  push:
+    branches: [jobly-original-supabase-20261225]
+    paths: [.github/workflows/jobly-web-direct.yml]
+permissions: {contents: read}
+jobs:
+  clients:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions
+            integration/FAMILLE-NAXA/apps/web
+            integration/FAMILLE-NAXA/packages
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: ./.github/actions/original-clients
+        env:
+          FAMILY_ANON: ${{ vars.LOYABLE_PUBLIC_KEY }}
+        with:
+          source: family
+      - name: Vérifier les routes et les clés du code actif
+        working-directory: integration/FAMILLE-NAXA/apps/web
+        shell: python
+        run: |
+          from concurrent.futures import ThreadPoolExecutor
+          from pathlib import Path
+          import subprocess as sp,os,re
+          key=os.environ['SECURITY_PUBLISHABLE_KEY']
+          base=os.environ['SUPABASE_URL']
+          assert base=='https://idupfjbkwjcavyisxteo.supabase.co' and key.startswith('sb_publishable_')
+          checks={
+            'zipple':[base+'/functions/v1/zipple-n1','/login','LOGIN_REJECTED'],
+            'naxa-control':[base,key,'/functions/v1/naxa-control-password'],
+            'admin-console':[base,key,'/functions/v1/zipple-n1/admin/recovery/'],
+            'naxa-security':[base,key,'/auth/v1/token','sec_sites']
+          }
+          def check(name):
+              root=Path(name)
+              for args in (['install','--ignore-scripts','--no-audit','--no-fund','--legacy-peer-deps'],['run','build']):
+                  r=sp.run(['npm',*args,'--workspaces=false'],cwd=root,capture_output=True,timeout=240)
+                  if r.returncode:
+                      print('FAILED',name,args[0])
+                      return False
+              dist=root/'dist'
+              html=(dist/'index.html').read_text()
+              scripts=re.findall(r'''<script[^>]+src=["']([^"']+\.js)["']''',html)
+              entries=[dist/url.lstrip('/') for url in scripts if not url.startswith(('https:','http:','//'))]
+              assert entries and all(p.is_file() and not p.is_symlink() for p in entries),name
+              code=''.join(p.read_text(errors='ignore') for p in entries)
+              bundle=''.join(p.read_text(errors='ignore') for p in dist.rglob('*.js') if not p.is_symlink())
+              assert 'Socle Web responsive et PWA Famille NAXA' not in code,name
+              assert 'sb_secret_' not in bundle,name
+              flags=[item in bundle for item in checks[name]]
+              print('ACTIVE',name,'entrypoints',len(entries),'markers',flags)
+              return all(flags)
+          with ThreadPoolExecutor(max_workers=3) as pool:results=list(pool.map(check,checks))
+          if not all(results):raise SystemExit('Routes incomplètes')
