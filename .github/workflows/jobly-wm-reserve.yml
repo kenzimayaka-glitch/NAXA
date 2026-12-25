@@ -25,13 +25,6 @@ jobs:
             integration/FAMILLE-NAXA/apps/android/widemeet
             integration/FAMILLE-NAXA/packages/core-android
             integration/FAMILLE-NAXA/packages/widemeet-domain
-      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
-        with:
-          gradle-version: '8.14.3'
       - name: Vérifier les identités dédiées à WideMeet
         id: sender
         env:
@@ -65,6 +58,45 @@ jobs:
           access_token_lifetime: 900s
           create_credentials_file: false
           export_environment_variables: false
+      - name: Contrôler le droit d’envoi FCM avant toute compilation sans livrer de message
+        if: steps.sender.outputs.wif == 'true'
+        env:
+          WM_SHORT_ACCESS: ${{ steps.federation.outputs.access_token }}
+        run: |
+          set -eu
+          node --input-type=module <<'JS'
+          const access=process.env.WM_SHORT_ACCESS
+          delete process.env.WM_SHORT_ACCESS
+          if(!access) throw Error('FCM_OAUTH_MISSING')
+          // validate_only verifies permission without delivering anything or using a device identifier.
+          const check=await fetch('https://fcm.googleapis.com/v1/projects/naxameet/messages:send',{
+            method:'POST',headers:{Authorization:'Bearer '+access,'Content-Type':'application/json'},
+            body:JSON.stringify({validate_only:true,message:{topic:'wm-ci-validation-'+crypto.randomUUID(),data:{probe:'permission'}}}),
+            redirect:'error',signal:AbortSignal.timeout(15000)
+          })
+          if(check.ok) {
+            console.log('FCM_PERMISSION_VERIFIED')
+          } else {
+            // Allowlisted diagnostics only. Never log headers, payloads or raw responses.
+            const {error={}}=await check.json().catch(()=>({}))
+            const info=Array.isArray(error.details) ? error.details.find(d=>d?.['@type']==='type.googleapis.com/google.rpc.ErrorInfo') : null
+            const codes=['IAM_PERMISSION_DENIED','ACCESS_TOKEN_SCOPE_INSUFFICIENT','SERVICE_DISABLED','CONSUMER_INVALID','PROJECT_DELETED','BILLING_DISABLED','ACCESS_TOKEN_EXPIRED','SECURITY_POLICY_VIOLATED','API_KEY_SERVICE_BLOCKED']
+            const reason=codes.includes(info?.reason)?info.reason:'UNCLASSIFIED'
+            console.log('FCM_PERMISSION_HTTP_'+check.status)
+            console.log('FCM_REASON_'+reason)
+            if (info?.metadata?.permission==='cloudmessaging.messages.create'||/\bcloudmessaging\.messages\.create\b/.test(String(error.message||''))) {
+              console.log('FCM_MISSING_SEND_PERMISSION')
+            }
+            process.exitCode=1
+          }
+          JS
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          gradle-version: '8.14.3'
       - name: Construire les APK de test et isoler la qualification du relais hébergé
         run: |
           set -eu
@@ -118,10 +150,24 @@ jobs:
           gradle --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process -PWM_PUSH_ENABLED=true :widemeet:assembleDebug :widemeet:assembleDebugAndroidTest >/tmp/build 2>&1 || { grep -E '^e:|^FAILURE|^> |^\* What|Could not resolve' /tmp/build | tail -20 | cut -c1-155; exit 1; }
           cp apps/android/widemeet/build/outputs/apk/debug/widemeet-debug.apk /tmp/wm.apk
           cp apps/android/widemeet/build/outputs/apk/androidTest/debug/widemeet-debug-androidTest.apk /tmp/wmt.apk
+      - name: Renouveler l’autorisation courte après compilation
+        id: delivery
+        if: steps.sender.outputs.wif == 'true'
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77
+        with:
+          workload_identity_provider: ${{ vars.WM_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.WM_SERVICE_ACCOUNT }}
+          project_id: naxameet
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/firebase.messaging
+          access_token_lifetime: 900s
+          create_credentials_file: false
+          export_environment_variables: false
       - name: Préparer un envoi unique par le compte WideMeet autorisé
         if: steps.sender.outputs.ready == 'true'
         env:
-          WM_SHORT_ACCESS: ${{ steps.federation.outputs.access_token }}
+          WM_NEEDS_CHECK: ${{ steps.sender.outputs.wif != 'true' }}
+          WM_SHORT_ACCESS: ${{ steps.delivery.outputs.access_token }}
           WM_ACCOUNT: ${{ steps.sender.outputs.wif != 'true' && (secrets.WM_FCM_SERVICE_ACCOUNT_JSON || secrets.WIDEMEET_FCM_SERVICE_ACCOUNT_JSON) || '' }}
         run: |
           set -eu
@@ -133,14 +179,16 @@ jobs:
           delete process.env.WM_SHORT_ACCESS
           delete process.env.WM_ACCOUNT
           if (!access) throw Error()
-          // validate_only verifies permission without delivering anything or using a device identifier.
-          const check=await fetch('https://fcm.googleapis.com/v1/projects/naxameet/messages:send',{
-            method:'POST',headers:{Authorization:'Bearer '+access,'Content-Type':'application/json'},
-            body:JSON.stringify({validate_only:true,message:{topic:'wm-ci-validation-'+crypto.randomUUID(),data:{probe:'permission'}}}),
-            redirect:'error',signal:AbortSignal.timeout(15000)
-          })
-          if(!check.ok){ console.log('FCM_PERMISSION_HTTP_'+check.status); process.exit(1) }
-          console.log('FCM_PERMISSION_VERIFIED')
+          if(process.env.WM_NEEDS_CHECK==='true'){
+            // validate_only verifies permission without delivering anything or using a device identifier.
+            const check=await fetch('https://fcm.googleapis.com/v1/projects/naxameet/messages:send',{
+              method:'POST',headers:{Authorization:'Bearer '+access,'Content-Type':'application/json'},
+              body:JSON.stringify({validate_only:true,message:{topic:'wm-ci-validation-'+crypto.randomUUID(),data:{probe:'permission'}}}),
+              redirect:'error',signal:AbortSignal.timeout(15000)
+            })
+            if(!check.ok){ console.log('FCM_PERMISSION_HTTP_'+check.status); process.exit(1) }
+            console.log('FCM_PERMISSION_VERIFIED')
+          } else { console.log('FCM_PERMISSION_VERIFIED') }
           let used=false
           const server=createServer(async (req,res)=>{
             if(used||req.method!=='POST'||req.url!=='/one'){res.writeHead(403).end();return}
