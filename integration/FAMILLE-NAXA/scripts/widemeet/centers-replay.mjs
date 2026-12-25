@@ -37,10 +37,22 @@ async function login(f){return ok(auth+"/login",{identifier:f.login,password:f.p
 try{
  const w=await createWorkspace("Replay A"),other=await createWorkspace("Replay B");
  const h=await fixture(w,"promoteur"),g=await fixture(w,"staff"),o=await fixture(other,"promoteur");
+ const suite=process.env.WM_REPLAY_SUITE??"centers";
+ assert.ok(["centers","enterprise"].includes(suite));
  process.env.WM_DIRECT_CALL_SIGNAL_QUALIFIED="true";
+ if(suite==="enterprise") Object.assign(process.env,{
+   WM_BILLING_TEST:"true", WM_CHAT_MEDIA_QUALIFIED:"true", WM_SUPPORT_QUALIFIED:"true",
+   WM_NOTICES_QUALIFIED:"true", WM_MINUTES_QUALIFIED:"true", WM_REPORTS_QUALIFIED:"true",
+   WM_SUPPORT_MEDIA_QUALIFIED:"false",
+ });
  await launch("supabase/functions/widemeet-auth/index.ts",8000);
  const hs=await login(h),gs=await login(g),os=await login(o);
  assert.equal(hs.member_id,h.id);assert.equal(gs.member_id,g.id);assert.equal(os.active_workspace_id,other);
+ if(suite==="enterprise"){
+   const {enterprise}=await import("./enterprise-replay.mjs");
+   await enterprise({auth,base,anon,service,rest,success,createWorkspace,fixture,
+     request,ok,login,pass,launch,h,g,o,hs,gs,os,other});
+ }else{
  const centerReq=(token,action,data={})=>request(auth+"/identity",{action:"center-"+action,data},token);
  const centerOk=(token,action,data={})=>ok(auth+"/identity",{action:"center-"+action,data},token);
  const privateData={peer_id:g.id,message_id:randomUUID(),body:"Synthetic private workspace message"};
@@ -198,6 +210,7 @@ try{
  assert.equal((await centerOk(hs.access_token,"call-read",id)).state,"expired");
  assert.equal((await centerReq(loser.access_token,"call-accept",id)).status,403);
  pass("Signaling: concurrent acceptance, per-device ownership, logout and forced expiry");
+ }
 }finally{
  for(const child of children)if(child.exitCode===null && child.signalCode===null){
    const done=new Promise(resolve=>child.once("exit",resolve));
