@@ -19,7 +19,7 @@ class VerifiedAlarmDeviceTest {
  private val other=SecurityNativeSite("south","foreign","Sud")
  private val id="12345678-alarm"
  private val actor=SecurityNativeSession("test","agent",System.currentTimeMillis()+300000,listOf(site,other))
- private val scope=SecurityNativeState().apply{session=actor;select(site)}
+ private val scope=SecurityNativeState().apply{session=actor;select(this@VerifiedAlarmDeviceTest.site)}
  private fun item(state:String,where:SecurityNativeSite=site)=JSONObject().put("id",id).put("site_id",where.id)
   .put("organization_id",where.organization).put("triage_state",state).put("source_state","intrusion")
  private fun action(label:String)=ui.onNodeWithText(label).performScrollTo().performClick()
@@ -38,7 +38,7 @@ class VerifiedAlarmDeviceTest {
   }}}
   action("Actualiser les alarmes")
   action("Sélectionner 12345678")
-  ui.onNodeWithText("Motif de traitement").performTextInput("Incident P1")
+  ui.onNode(hasSetTextAction()).performScrollTo().performTextInput("Incident P1")
   action("Escalader en interne")
  }
  @Test fun onlyConfirmedScopeCanEscalate(){
