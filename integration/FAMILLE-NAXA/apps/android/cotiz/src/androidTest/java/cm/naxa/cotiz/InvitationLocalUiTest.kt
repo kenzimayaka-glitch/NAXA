@@ -40,12 +40,13 @@ class InvitationLocalUiTest {
                 InvitationLinks(null, null, false, { action, data, done ->
                     calls.add(action)
                     if (action == "invite_link_resolve") {
-                        done(JSONObject().put("state", "available").put("group_name", "Groupe de recette").put("version", 7))
+                        done(JSONObject().put("state", "available").put("group_name", "Groupe de recette").put("version", 7)
+                            .put("rules","Règlement du groupe").put("expires_at",java.time.Instant.now().plusSeconds(600).toString()))
                     } else {
                         assertEquals("invite_link_accept", action)
                         assertEquals(7, data.getInt("version"))
                         assertEquals(true, data.getBoolean("accept_rules"))
-                        done(JSONObject())
+                        done(JSONObject().put("state","acknowledged").put("id","00000000-0000-4000-8000-000000000001"))
                     }
                 }, { refreshes++ })
             } }
@@ -61,5 +62,34 @@ class InvitationLocalUiTest {
             assertEquals(listOf("invite_link_resolve", "invite_link_accept"), calls)
             assertEquals(1, refreshes)
         }
+    }
+    @Test fun oldInvitationCannotApproveANewCode() {
+        var reply: ((Any) -> Unit)? = null
+        compose.setContent {
+            MaterialTheme { Column {
+                InvitationLinks(null, null, false, { _, _, done -> reply = done }, {})
+            } }
+        }
+        val input = compose.onNodeWithText("Lien ou code reçu")
+        input.performTextInput("a".repeat(64))
+        compose.onNodeWithText("Consulter l’invitation").performClick()
+        input.performTextReplacement("b".repeat(64))
+        compose.runOnIdle {
+            checkNotNull(reply).invoke(JSONObject().put("state","available").put("version",3)
+                .put("group_name","Ancienne invitation").put("rules","Ancien règlement")
+                .put("expires_at", java.time.Instant.now().plusSeconds(600).toString()))
+        }
+        compose.onNodeWithText("Ancienne invitation").assertDoesNotExist()
+        compose.onNodeWithText("Accepter cette invitation").assertDoesNotExist()
+    }
+
+    @Test fun rejectExpiredUnconfirmedOrIncompleteMembership() {
+        val r = JSONObject().put("state","available").put("version",3).put("group_name","Groupe")
+            .put("expires_at","2020-01-01T00:00:00Z").put("rules","Règlement")
+        assertEquals(false, CotizInvite.available(r))
+        r.put("expires_at",java.time.Instant.now().plusSeconds(600).toString()).put("rules"," ")
+        assertEquals(false, CotizInvite.available(r))
+        assertEquals(false, CotizInvite.receipt(JSONObject()))
+        assertEquals(false, CotizInvite.receipt(JSONObject().put("state","acknowledged")))
     }
 }
