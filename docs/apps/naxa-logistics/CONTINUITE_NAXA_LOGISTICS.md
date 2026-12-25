@@ -1,6 +1,31 @@
 # NAXA Logistics · Continuité du 25 décembre 2026
 
-## Point de reprise BULK 9
+## Point de reprise BULK 10 · Départs routiers
+
+[Branche work/naxa-logistics](https://github.com/kenzimayaka-glitch/NAXA/tree/work/naxa-logistics) · [candidat 0.10 68c14db0](https://github.com/kenzimayaka-glitch/NAXA/commit/68c14db02704b8b775da5399725cceb4cf5f01ab) · [continuité précédente](https://github.com/kenzimayaka-glitch/NAXA/commit/5208473b22ddc9814f6fa4ef3ed6e40b6a3871f4). Le commit documentaire suivant conserve le code testé.
+
+### Fonctions ajoutées
+
+Depuis l’accueil ou le tiroir, ouvrir « Départs routiers ». Créer un dossier par « Départ », vérifier les valeurs calculées puis enregistrer localement. Rechercher le dossier, ouvrir sa fiche et toucher une ligne pour lire ses valeurs. Plan de sièges local. Aucun verrou serveur, billet ou encaissement.
+
+| Opération | Données |
+|---|---|
+| Départ | Origine, Destination, Date AAAA-MM-JJ, Heure HH:mm, Véhicule, Places, Tarif XAF |
+| Places | Sièges, Référence groupe, Nombre de voyageurs |
+| Libérer | Référence groupe, Motif |
+| Annuler | Motif du retrait |
+
+Les références P120–P125 indiquent la partie du registre abordée. Ces opérations ne constituent pas des parcours intégralement qualifiés. Les données de ce module utilisent un fichier chiffré séparé pour la démonstration et pour chaque espace connecté. La déconnexion avec effacement supprime aussi ce journal local.
+
+### Preuves et réserves
+
+[GitHub Actions](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51700697176) · [APK de démonstration](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51700697176/artifacts/17814727664) · [Rapport Android 15](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51700697176/artifacts/17814553230). Les trois tâches ont réussi. Cinq tests unitaires supplémentaires couvrent l’enchaînement, un cas invalide, une référence absente, le rejeu et le résumé. Le neuvième test instrumenté ouvre le module depuis l’accueil, consulte une fiche préremplie et compare le résumé au journal relu. La saisie de chaque formulaire et les animations ne sont pas intégralement testées.
+
+Le plan limite les sélections locales à 80 places et détecte les doublons sur le même départ. Restent les classes et places adaptées, la vérification de l’équipage, les conflits horaires, les verrous concurrents avec expiration serveur, le paiement et le billet signé.
+
+Le journal ajouté en BULK 10 ne passe pas par la file serveur des brouillons antérieurs. Ajouter les habilitations, les contrôles de version et les accusés serveur propres au module avant usage partagé. Garder les instances de recette isolées sur GitHub Actions. Vérifier le geste de retour, les listes, l’historique dépliable et les mouvements sur appareil, avec les références vidéo du dépôt et du stockage citées plus bas. Conserver les réserves non fermées des lots précédents, notamment la couverture du registre, les langues, les essais physiques et la production.
+
+## Historique BULK 9
 
 Branche [work/naxa-logistics](https://github.com/kenzimayaka-glitch/NAXA/tree/work/naxa-logistics) · [candidat Android 0.9 74bf9477](https://github.com/kenzimayaka-glitch/NAXA/commit/74bf9477fdde04393ccb286fb9a20488c766cd46) · [base documentaire 9743d374](https://github.com/kenzimayaka-glitch/NAXA/commit/9743d374238beabe75a45db427d7ccac0e88a681). La mise à jour documentaire suit le code testé. Vérifier ces deux références à la reprise.
 
