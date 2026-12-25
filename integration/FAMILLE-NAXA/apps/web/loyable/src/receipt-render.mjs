@@ -13,6 +13,11 @@ export async function receiptCanvas(r){
  const link=receiptLink(r);if(r.template_version!==1||!/^(LY-RCP|LY-QT|LY-CAU|LY-AVC|LY-RAV|LY-CHG)-[0-9a-f]{32}$/i.test(r.number)||!(r.document_kind==="deposit"?r.channel==="unspecified":["cash","mtn_momo","orange_money"].includes(r.channel)))throw Error("invalid receipt");
  for(const k of ["arrears","rent","due_balance_before","total_before","paid","remaining"])if(!Number.isSafeInteger(r[k])||r[k]<0)throw Error("invalid amount");
  if((r.document_kind==="deposit"?r.total_before!==r.paid||r.due_balance_before!==0:r.total_before!==r.arrears+r.due_balance_before)||r.remaining!==r.total_before-r.paid||r.paid<1)throw Error("invalid totals");
+ // The label "period settled" is reserved for a fully paid rent due.
+ if(r.document_kind==="quittance"||/^LY-QT-/i.test(r.number)){
+  if(r.document_kind!=="quittance"||!/^LY-QT-/i.test(r.number)||r.period_settled!==true||
+     r.remaining!==0||r.arrears!==0||r.paid!==r.rent||r.due_balance_before!==r.rent)throw Error("invalid rent discharge");
+ }
  const dep=r.document_kind==="deposit",finance=["advance","advance_refund","rebill"].includes(r.document_kind),adv=r.document_kind==="advance",refund=r.document_kind==="advance_refund";if(finance&&(!Number.isSafeInteger(r.balance_before)||r.balance_before<0||!Number.isSafeInteger(r.balance_after)||r.balance_after<0||r.balance_after!==(adv?r.balance_before+r.paid:r.balance_before-r.paid)))throw Error("invalid finance balances");if(dep&&(!Number.isSafeInteger(r.deposit_before)||r.deposit_before<0||r.deposit_after!==r.deposit_before+r.paid))throw Error("invalid deposit");
  const canvas=document.createElement("canvas");canvas.width=1055;canvas.height=1491;const x=canvas.getContext("2d",{alpha:false});if(!x)throw Error("canvas");
  const rect=(a,b,w,h,color)=>{x.fillStyle=color;x.fillRect(a,b,w,h)};
