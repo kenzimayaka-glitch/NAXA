@@ -11,6 +11,8 @@ class Handler(h.BaseHTTPRequestHandler):
   def send(self,code,data):
     buf=json.dumps(data).encode()
     self.send_response(code)
+    self.close_connection=True
+    self.send_header("Connection","close")
     self.send_header("Content-Type","application/json")
     self.send_header("Content-Length",str(len(buf)))
     self.end_headers()
