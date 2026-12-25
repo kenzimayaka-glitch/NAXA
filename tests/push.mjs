@@ -13,7 +13,7 @@ try{
  assert.equal(await worker.evaluate(()=>Notification.permission),'granted')
  const job={code:3,lease:'test',device:'dev',subscription:{},notice:{version:'3.1',size:123456,locale:'fr',notes:{new:'Agenda',improved:'Guide',fixed:'Son'}}}
  let ack=''
- const db={query:async sql=>{if(sql.startsWith('select'))return {rows:[{task:job}]};ack=sql}}
+ const db={query:async sql=>{if(sql.startsWith('select'))return {rows:[{task:job,active:true}]};ack=sql}}
  const info=await worker.evaluate(async data=>{
   const native=self.registration.showNotification.bind(self.registration)
   let result

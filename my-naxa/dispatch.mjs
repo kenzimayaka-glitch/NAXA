@@ -7,6 +7,17 @@ export async function deliver(db,push){
  try{
   const {version,size,locale,notes}=job.notice
   const compact=Object.fromEntries(['new','improved','fixed'].map(k=>[k,Array.from(notes[k]).slice(0,180).join('')]))
+  const current=await db.query(`select exists(
+    select from tv_internal.release_delivery q
+    join tv_internal.web_devices d on d.id=q.device
+    join public.tv_releases r using(version_code)
+    where q.device=$1 and q.version_code=$2 and q.lease=$3 and q.sent_at is null
+      and q.retry_after>now() and r.withdrawn_at is null and r.published_at<=now()
+      and d.keys=$4::jsonb and d.locale=$5
+      and not exists(select from public.tv_releases n where n.version_code>r.version_code
+        and n.withdrawn_at is null and n.published_at<=now())
+  ) as active`,[...params,job.subscription.keys,locale])
+  if(!current.rows[0]?.active)return true
   await push(job.subscription,JSON.stringify({version:version.slice(0,60),size,locale,notes:compact}),{TTL:3600,timeout:10000})
   await db.query('update tv_internal.release_delivery set sent_at=now() where device=$1 and version_code=$2 and lease=$3',params)
  }catch(error){
