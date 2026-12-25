@@ -1,0 +1,220 @@
+name: Jobly · WideMeet · inscription FCM uniquement
+on:
+  push:
+    branches: [bulk/qualification-20261225]
+    paths: [.github/workflows/jobly-wm-registration.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  registration:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/bulk/qualification-20261225'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: integration/FAMILLE-NAXA
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            integration/FAMILLE-NAXA/apps/android/widemeet
+            integration/FAMILLE-NAXA/packages/core-android
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+      - name: Préparer uniquement le test d’inscription WideMeet
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sed -i '/^include(/d; /^project(/ { /core-android/b; /widemeet/b; d; }' settings.gradle.kts
+          sed -i '/^rootProject.name/a include(":core-android", ":widemeet")' settings.gradle.kts
+          d=apps/android/widemeet
+          cat >>"$d/build.gradle.kts" <<'KTS'
+
+          dependencies {
+              androidTestImplementation(platform("com.google.firebase:firebase-bom:35.2.0"))
+              androidTestImplementation("com.google.firebase:firebase-installations")
+              androidTestImplementation("com.google.android.gms:play-services-basement:18.5.0")
+          }
+          KTS
+          cat >"$d/src/androidTest/java/cm/naxa/widemeet/RegistrationOnlyTest.kt" <<'KT'
+          package cm.naxa.widemeet
+
+          import android.Manifest
+          import android.app.NotificationManager
+          import android.content.Context
+          import android.content.pm.PackageManager
+          import android.net.ConnectivityManager
+          import android.net.NetworkCapabilities
+          import android.os.Build
+          import android.os.Bundle
+          import android.os.SystemClock
+          import androidx.test.core.app.ActivityScenario
+          import androidx.test.ext.junit.runners.AndroidJUnit4
+          import androidx.test.platform.app.InstrumentationRegistry
+          import com.google.android.gms.common.GoogleApiAvailabilityLight
+          import com.google.android.gms.tasks.Tasks
+          import com.google.firebase.installations.FirebaseInstallations
+          import com.google.firebase.installations.FirebaseInstallationsException
+          import java.net.InetSocketAddress
+          import java.net.Socket
+          import java.net.URL
+          import java.util.concurrent.ExecutionException
+          import java.util.concurrent.TimeUnit
+          import java.util.concurrent.TimeoutException
+          import javax.net.ssl.HttpsURLConnection
+          import org.junit.Assert.*
+          import org.junit.Test
+          import org.junit.runner.RunWith
+
+          @RunWith(AndroidJUnit4::class)
+          class RegistrationOnlyTest {
+            private val inst = InstrumentationRegistry.getInstrumentation()
+            private val context = inst.targetContext
+            // Event codes only. Do not emit HTTP content, token, ID, or exception message.
+            private fun event(code: String) = inst.sendStatus(2, Bundle().apply { putString("wm_check",code) })
+            private fun ready() {
+              val cm=context.getSystemService(ConnectivityManager::class.java)
+              val gms=GoogleApiAvailabilityLight.getInstance()
+              val end=SystemClock.elapsedRealtime()+120000L
+              var code=-1
+              do {
+                code=gms.isGooglePlayServicesAvailable(context)
+                val net=cm.getNetworkCapabilities(cm.activeNetwork)
+                if (code==0 && net?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)==true) {
+                  event("GMS_READY_NETWORK_VALIDATED")
+                  return
+                }
+                SystemClock.sleep(3000)
+              } while (SystemClock.elapsedRealtime()<end)
+              event("GMS_OR_NETWORK_NOT_READY_"+code)
+              throw AssertionError()
+            }
+            private fun reachable(host:String, label:String) {
+              val c=URL("https://"+host+"/").openConnection() as HttpsURLConnection
+              c.requestMethod="HEAD";c.connectTimeout=8000;c.readTimeout=8000;c.instanceFollowRedirects=false
+              try {
+                // A valid TLS response, even a 4xx on the bare host, establishes reachability only.
+                val status=c.responseCode
+                event(label+if(status in 100..599) "_TLS_OK" else "_NO_RESPONSE")
+              } catch(e:Exception) {
+                event(label+"_UNREACHABLE")
+              } finally { c.disconnect() }
+            }
+            private fun transport() {
+              reachable("firebaseinstallations.googleapis.com","INSTALLATIONS")
+              reachable("fcmregistrations.googleapis.com","REGISTRATIONS")
+              var connected=false
+              for(port in listOf(5228,5229,5230)) {
+                if(runCatching { Socket().use { it.connect(InetSocketAddress("mtalk.google.com",port),5000) } }.isSuccess){
+                  connected=true
+                  break
+                }
+              }
+              event(if(connected)"MTALK_TCP_OK" else "MTALK_TCP_UNAVAILABLE")
+            }
+            private fun classify(e:Exception):String {
+              val causes=generateSequence<Throwable>(e){it.cause}.take(6).toList()
+              val problem=causes.filterIsInstance<FirebaseInstallationsException>().firstOrNull()
+              if(problem!=null)return "FIS_"+problem.status.name
+              val code=listOf("AUTHENTICATION_FAILED","SERVICE_NOT_AVAILABLE","INTERNAL_SERVER_ERROR","FIS_AUTH_ERROR","INVALID_SENDER","MISSING_INSTANCEID_SERVICE","TOO_MANY_REGISTRATIONS","BAD_CONFIG","API_KEY_INVALID").firstOrNull{t->causes.any{it.message?.contains(t)==true}}
+              if(code!=null)return code
+              return when{
+                causes.any{it is TimeoutException}->"TIMEOUT"
+                e is ExecutionException && causes.any{it is IllegalStateException}->"EXECUTION_ILLEGAL_STATE"
+                else->"OTHER"
+              }
+            }
+
+            @Test fun realRegistrationAndDeletion() {
+              assertTrue(BuildConfig.DEBUG && BuildConfig.WIDEMEET_PUSH_ENABLED)
+              assertEquals(33,Build.VERSION.SDK_INT)
+              assertEquals(PackageManager.PERMISSION_GRANTED,context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS))
+              ready()
+              transport()
+              val prefs=context.getSharedPreferences("wm-push-consent",Context.MODE_PRIVATE)
+              val manager=context.getSystemService(NotificationManager::class.java)
+              val app=ActivityScenario.launch(MainActivity::class.java)
+              try {
+                val fcm=messaging(context)
+                val fis=FirebaseInstallations.getInstance()
+                var registered=false
+                try {
+                  prefs.edit().putBoolean("device-enabled",true).commit()
+                  manager.cancelAll()
+                  val installationId=Tasks.await(fis.id,40,TimeUnit.SECONDS)
+                  assertTrue(installationId.isNotBlank())
+                  assertTrue(Tasks.await(fis.getToken(true),45,TimeUnit.SECONDS).token.isNotBlank())
+                  event("INSTALLATION_AUTHORIZED")
+                  for(attempt in 1..3){
+                    try {
+                      val token=Tasks.await(fcm.token,60,TimeUnit.SECONDS)
+                      assertTrue(token.length>=30)
+                      registered=true
+                      event("TOKEN_REGISTERED_ATTEMPT_"+attempt)
+                      break
+                    } catch(e:Exception) {
+                      val code=classify(e)
+                      event("TOKEN_ATTEMPT_"+attempt+"_"+code)
+                      if(attempt==3 || code !in setOf("EXECUTION_ILLEGAL_STATE","AUTHENTICATION_FAILED","SERVICE_NOT_AVAILABLE","INTERNAL_SERVER_ERROR","FIS_AUTH_ERROR","TIMEOUT"))throw AssertionError()
+                      SystemClock.sleep(20000L*attempt)
+                      ready()
+                      assertTrue(Tasks.await(fis.getToken(true),45,TimeUnit.SECONDS).token.isNotBlank())
+                    }
+                  }
+                  assertTrue(registered)
+                } finally {
+                  prefs.edit().remove("device-enabled").commit()
+                  manager.cancelAll()
+                  try {
+                    Tasks.await(fcm.deleteToken(),35,TimeUnit.SECONDS)
+                    event("TOKEN_DELETE_COMPLETED")
+                  }catch(e:Exception){
+                    event("TOKEN_DELETE_"+classify(e))
+                    if(registered)throw AssertionError()
+                  }
+                }
+              } finally { app.close() }
+            }
+          }
+          KT
+          gradle --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process -PWM_PUSH_ENABLED=true :widemeet:assembleDebug :widemeet:assembleDebugAndroidTest >/tmp/wm-build 2>&1 || { grep -E '^e:|^FAILURE|^> |^\* What|Could not resolve' /tmp/wm-build | tail -16 | cut -c1-150; exit 1; }
+          cp "$d/build/outputs/apk/debug/widemeet-debug.apk" /tmp/wm.apk
+          cp "$d/build/outputs/apk/androidTest/debug/widemeet-debug-androidTest.apk" /tmp/wmt.apk
+          cat >/tmp/wm-inscription.sh <<'SH'
+          set -euo pipefail
+          umask 077
+          pkg=cm.naxa.widemeet
+          trap 'adb uninstall "$pkg.test" >/dev/null || :; adb uninstall "$pkg" >/dev/null || :; rm -f /tmp/wm-check' EXIT
+          adb shell pm path com.google.android.gms | grep -q '^package:'
+          adb shell pm path com.android.vending | grep -q '^package:'
+          adb install /tmp/wm.apk
+          adb install /tmp/wmt.apk
+          adb shell pm grant "$pkg" android.permission.POST_NOTIFICATIONS
+          adb shell am instrument -w -r -e class "$pkg.RegistrationOnlyTest" "$pkg.test/androidx.test.runner.AndroidJUnitRunner" >/tmp/wm-check 2>&1
+          grep -oE '^INSTRUMENTATION_STATUS: wm_check=[A-Z0-9_-]+' /tmp/wm-check || true
+          grep -q '^INSTRUMENTATION_STATUS: wm_check=TOKEN_REGISTERED_ATTEMPT_' /tmp/wm-check
+          grep -q '^INSTRUMENTATION_STATUS: wm_check=TOKEN_DELETE_COMPLETED' /tmp/wm-check
+          grep -q 'OK (1 test)' /tmp/wm-check
+          if grep -qE 'FAILURES!!!|shortMsg=|INSTRUMENTATION_FAILED|INSTRUMENTATION_STATUS_CODE: -[1234]' /tmp/wm-check; then exit 1; fi
+          echo "Inscription et suppression FCM réussies. Livraison non testée."
+          SH
+      - name: Android 13 Google Play sans instantané
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 33
+          arch: x86_64
+          target: google_apis_playstore
+          force-avd-creation: true
+          disk-size: 3072M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -wipe-data
+          disable-animations: true
+          script: bash /tmp/wm-inscription.sh
