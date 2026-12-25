@@ -1,6 +1,10 @@
 package cm.naxa.kultiva
 
 import android.os.Bundle
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected as tabSelected
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -142,6 +146,7 @@ class MainActivity : ComponentActivity() {
     val assistant = rememberNavBackStack(Assistant)
     val journal = rememberNavBackStack(Detail("task-journal"))
     val stacks = listOf(today, farm, market, assistant, journal)
+    var pendingOnly by rememberSaveable { mutableStateOf(false) }
     val stack = stacks[selected]
     val holder = rememberSaveableStateHolder()
     var shellEnglish by rememberSaveable { mutableStateOf(context.getSharedPreferences("agricolte-ui",0).getBoolean("shellEnglish",false)) }
@@ -170,14 +175,29 @@ class MainActivity : ComponentActivity() {
                 if(enlargedText) Column(Modifier.navigationBarsPadding()) {
                     listOf(listOf(0,1),listOf(2,3,4)).forEach { group ->
                         NavigationBar(windowInsets=WindowInsets(0,0,0,0)) {
-                            group.forEach { index -> NavigationBarItem(selected == index, { selected = index }, { if (index == 2) Surface(shape=RoundedCornerShape(12.dp),color=MaterialTheme.colorScheme.primary) { Icon(icons[index],null,Modifier.padding(horizontal=9.dp,vertical=3.dp)) } else Icon(icons[index], null) }, modifier=Modifier.semantics{contentDescription=(if(shellEnglish) "Tab " else "Onglet ")+labels[index]}, label = { Text(labels[index]) }) }
+                            group.forEach { index -> NavigationBarItem(selected == index, { selected = index }, { if (index == 2) Surface(shape=RoundedCornerShape(12.dp),color=MaterialTheme.colorScheme.primary) { Icon(icons[index],null,Modifier.padding(horizontal=9.dp,vertical=3.dp)) } else Icon(icons[index], null) }, modifier=Modifier.clearAndSetSemantics {
+                            contentDescription=(if(shellEnglish) "Tab " else "Onglet ")+labels[index]
+                            role=androidx.compose.ui.semantics.Role.Tab
+                            tabSelected = selected == index
+                            onClick { selected = index; true }
+                        }, label = { Text(labels[index]) }) }
                         }
                     }
-                } else NavigationBar { labels.forEachIndexed { index, label -> NavigationBarItem(selected == index, { selected = index }, { if (index == 2) Surface(shape=RoundedCornerShape(12.dp),color=MaterialTheme.colorScheme.primary) { Icon(icons[index],null,Modifier.padding(horizontal=9.dp,vertical=3.dp)) } else Icon(icons[index], null) }, modifier=Modifier.semantics{contentDescription=(if(shellEnglish) "Tab " else "Onglet ")+label}, label = { Text(label) }) } }
+                } else NavigationBar { labels.forEachIndexed { index, label -> NavigationBarItem(selected == index, { selected = index }, { if (index == 2) Surface(shape=RoundedCornerShape(12.dp),color=MaterialTheme.colorScheme.primary) { Icon(icons[index],null,Modifier.padding(horizontal=9.dp,vertical=3.dp)) } else Icon(icons[index], null) }, modifier=Modifier.clearAndSetSemantics {
+                            contentDescription=(if(shellEnglish) "Tab " else "Onglet ")+label
+                            role=androidx.compose.ui.semantics.Role.Tab
+                            tabSelected = selected == index
+                            onClick { selected = index; true }
+                        }, label = { Text(label) }) } }
             } }
         ) { padding ->
             Row(Modifier.fillMaxSize().padding(padding)) {
-                if (wide) NavigationRail { labels.forEachIndexed { index, label -> NavigationRailItem(selected == index, { selected = index }, { if (index == 2) Surface(shape=RoundedCornerShape(12.dp),color=MaterialTheme.colorScheme.primary) { Icon(icons[index],null,Modifier.padding(horizontal=9.dp,vertical=3.dp)) } else Icon(icons[index], null) }, modifier=Modifier.semantics{contentDescription=(if(shellEnglish) "Tab " else "Onglet ")+label}, label = { Text(label) }) } }
+                if (wide) NavigationRail { labels.forEachIndexed { index, label -> NavigationRailItem(selected == index, { selected = index }, { if (index == 2) Surface(shape=RoundedCornerShape(12.dp),color=MaterialTheme.colorScheme.primary) { Icon(icons[index],null,Modifier.padding(horizontal=9.dp,vertical=3.dp)) } else Icon(icons[index], null) }, modifier=Modifier.clearAndSetSemantics {
+                            contentDescription=(if(shellEnglish) "Tab " else "Onglet ")+label
+                            role=androidx.compose.ui.semantics.Role.Tab
+                            tabSelected = selected == index
+                            onClick { selected = index; true }
+                        }, label = { Text(label) }) } }
                 Box(Modifier.weight(1f).fillMaxHeight()) {
                     holder.SaveableStateProvider(selected) {
                         NavDisplay(backStack = stack, onBack = { if (stack.size > 1) stack.removeAt(stack.lastIndex) },
@@ -189,7 +209,7 @@ class MainActivity : ComponentActivity() {
                                 entry<Assistant> { AgrHub("Assistant agricole","Vos services et outils intelligents",AgrNavigation.groups.getValue("hub:assistant"),open,shellEnglish) }
                                 entry<Detail> { key ->
                                     if (key.section == "task-journal") {
-                                        TaskJournal(tasks, shellEnglish, { showTask = true }) { id ->
+                                        TaskJournal(tasks, shellEnglish, pendingOnly, { pendingOnly = it }, { showTask = true }) { id ->
                                             tasks = tasks.map { if (it.id == id) it.copy(completed = !it.completed) else it }
                                             store.save(tasks)
                                         }
@@ -250,8 +270,7 @@ class MainActivity : ComponentActivity() {
 
 
 @Composable
-private fun TaskJournal(tasks: List<DemoTask>, en: Boolean, add: () -> Unit, toggle: (String) -> Unit) {
-    var pendingOnly by rememberSaveable { mutableStateOf(false) }
+private fun TaskJournal(tasks: List<DemoTask>, en: Boolean, pendingOnly: Boolean, setPending: (Boolean) -> Unit, add: () -> Unit, toggle: (String) -> Unit) {
     var lastCompleted by rememberSaveable { mutableStateOf<String?>(null) }
     val undo = tasks.firstOrNull { it.id == lastCompleted && it.completed }
     val rows = tasks.asReversed().filter { !pendingOnly || !it.completed }
@@ -266,7 +285,7 @@ private fun TaskJournal(tasks: List<DemoTask>, en: Boolean, add: () -> Unit, tog
         }
         item {
             Button(onClick = add) { Text(if (en) "Add a task" else "Ajouter une tâche") }
-            FilterChip(selected = pendingOnly, onClick = { pendingOnly = !pendingOnly },
+            FilterChip(selected = pendingOnly, onClick = { setPending(!pendingOnly) },
                 label = { Text(if (en) "Pending only" else "À faire uniquement") })
         }
         if (undo != null) item {
