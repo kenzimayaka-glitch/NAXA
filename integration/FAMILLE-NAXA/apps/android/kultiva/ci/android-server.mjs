@@ -1,4 +1,5 @@
 // Local-only Android interop. No cloud identity or business data.
+import {lab} from './accounts.mjs';
 import {createServer} from 'node:http';
 import assert from 'node:assert/strict';
 
@@ -23,9 +24,9 @@ const server = createServer(async(req,res)=>{
   try {
     const payload=[];
     for await(const chunk of req) payload.push(chunk);
-    const response=await handle(new Request('http://127.0.0.1'+req.url,{
+    const response=await lab(new Request('http://127.0.0.1'+req.url,{
       method:req.method, headers:req.headers, body:Buffer.concat(payload)
-    }));
+    }),handle);
     res.writeHead(response.status,Object.fromEntries(response.headers));
     res.end(await response.text());
   }catch {res.writeHead(500);res.end();}

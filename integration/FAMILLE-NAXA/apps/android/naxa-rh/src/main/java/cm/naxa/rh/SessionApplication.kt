@@ -105,7 +105,10 @@ internal class SessionApplication : Application(), DirectoryHost {
                 }
                 body == null -> DirectoryResponse.Unavailable
                 body.get("organization") != scope.organization || body.get("member") != scope.member ||
-                    body.get("site") != scope.site -> DirectoryResponse.Unavailable
+                    body.get("site") != scope.site -> {
+                    invalidate(session)
+                    DirectoryResponse.Denied
+                }
                 else -> {
                     val array = body.getJSONArray("entries")
                     require(array.length() <= 1000)

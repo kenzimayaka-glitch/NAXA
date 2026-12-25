@@ -28,7 +28,10 @@ export function openSchoolPaymentLab(path,{authorize,clock=Date.now,failAfterFee
  const u=db.prepare('UPDATE fee SET version=?,body=? WHERE k=? AND version=?').run(fee.version,JSON.stringify(fee),key(c.schoolId,fee.id),c.expectedVersion);if(u.changes!==1)throw Error('STALE_FEE');
  if(failAfterFeeWrite)throw Error('SYNTHETIC_ROLLBACK');
  insert('payment_commit',ck,{command:c,actorId:a.id,deviceId:a.deviceId,receiptRef:ref,audit});
- insert('receipt',ck,{receiptRef:ref,schoolId:c.schoolId,studentId:c.studentId,feeId:fee.id,amountXaf:audit.amountXaf,dueBefore:before.outstanding,dueAfter:fee.outstanding,documentType:'synthetic_qualification_receipt'});
+ insert('receipt',ck,{receiptRef:ref,...(audit.provider==='minesecpay'?{
+  provider:audit.provider,yearId:c.yearId,feeStatementId:audit.feeStatementId,transactionRef:audit.transactionRef,
+  paymentId:c.id,status:'committed',currency:'XAF'
+ }:{}),schoolId:c.schoolId,studentId:c.studentId,feeId:fee.id,amountXaf:audit.amountXaf,dueBefore:before.outstanding,dueAfter:fee.outstanding,documentType:'synthetic_qualification_receipt'});
  const notices=prepareCommittedSchoolNotices({payment:{id:c.id,schoolId:c.schoolId,studentId:c.studentId,receiptRef:ref,status:'committed'},recipients:ctx.recipients??[],now:clock()});if(notices.status!=='ready_for_atomic_outbox')throw Error('NOTICE_REVIEW');
  for(const n of notices.entries)db.prepare('INSERT INTO notice(k,commit_key,body) VALUES(?,?,?)').run(JSON.stringify([c.schoolId,n.eventId,n.recipientId]),ck,JSON.stringify(n));
  return {receiptRef:ref,feeVersion:fee.version};}};

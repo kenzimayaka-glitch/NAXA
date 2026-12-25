@@ -18,6 +18,19 @@ export function createReservationGateway({resolve,inventory,calendar}){
       }
       let p;
       try{p=JSON.parse(Buffer.concat(chunks).toString('utf8'))}catch{return reply(400)}
+      if(p?.action==='receipts'){
+        const fields=['action','organizationId','siteId','roomId'];
+        if(Object.hasOwn(p,'requestId'))fields.push('requestId');
+        if(Object.keys(p).length!==fields.length||fields.slice(1).some(k=>!uuid(p[k])))return reply(400);
+        const actor=await current();
+        if(!actor)return reply(403);
+        const {room}=await inventory(actor,p.roomId);
+        if(room?.id!==p.roomId||room.organizationId!==p.organizationId||room.siteId!==p.siteId)return reply(403);
+        const answer=await calendar.receipts({room,actor,reference:p.requestId});
+        const after=await current();
+        if(answer.status!=='available'||after?.id!==actor.id||after.role!==actor.role)return reply(403);
+        return reply(200,{organizationId:p.organizationId,siteId:p.siteId,roomId:p.roomId,receipts:answer.receipts});
+      }
       const confirm=p?.action==='confirm';
       const keys=['action','organizationId','siteId','roomId','arrival','departure','guests'];
       if(confirm)keys.push('requestId','expectedTotal');

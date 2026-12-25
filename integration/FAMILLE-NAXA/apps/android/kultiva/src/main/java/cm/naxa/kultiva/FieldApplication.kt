@@ -1,6 +1,7 @@
 package cm.naxa.kultiva
 
 import android.app.Application
+import androidx.compose.ui.platform.testTag
 import androidx.compose.runtime.*
 import androidx.compose.material3.*
 import androidx.compose.foundation.layout.*
@@ -18,11 +19,21 @@ internal data class FieldSnapshot(val identity: NativeSiteSession, val view: Nat
 // The verified workspace never imports demo tasks, the local notebook or a saved route.
 internal class FieldApplication : Application() {
     internal class Account(val scope: FinanceScope, val actor: String, private val expires: Long,
-                           private val port: NativeFieldPort, private val token: suspend () -> String?) {
+                           private val port: NativeFieldPort, private val token: suspend () -> String?,
+                           private val revoke: (Account) -> Unit) {
         @Volatile private var stopped = false
         fun stop() { stopped = true }
         private fun valid() = !stopped && expires > System.currentTimeMillis()
-        suspend fun reload(): FieldSnapshot = withContext(Dispatchers.IO) {
+        suspend fun reload(): FieldSnapshot = try {
+            loadVerified()
+        } catch (denied: SecurityException) {
+            revoke(this)
+            throw denied
+        } catch (badScope: IllegalArgumentException) {
+            revoke(this)
+            throw badScope
+        }
+        private suspend fun loadVerified(): FieldSnapshot = withContext(Dispatchers.IO) {
             check(valid())
             val access = requireNotNull(token())
             check(valid())
@@ -31,7 +42,9 @@ internal class FieldApplication : Application() {
                 identity.siteId == scope.siteId && identity.roleVersion > 0 && identity.role in setOf("administrator", "field"))
             val view = port.view(access)
             require(view.siteId == scope.siteId && view.organizationId == scope.organizationId)
-            check(valid() && port.session(access) == identity && valid())
+            check(valid())
+            require(port.session(access) == identity)
+            check(valid())
             FieldSnapshot(identity,view)
         }
     }
@@ -55,7 +68,7 @@ internal class FieldApplication : Application() {
             (BuildConfig.DEBUG && origin == "http://127.0.0.1:17863"))
         val ttl=expiresAt-System.currentTimeMillis()
         require(ttl>0 && actorId.isNotBlank())
-        val item=Account(scope,actorId,expiresAt,LoopbackNativeFieldPort(origin,scope),token)
+        val item=Account(scope,actorId,expiresAt,LoopbackNativeFieldPort(origin,scope),token,::disconnect)
         state.value=item
         expiry=timer.launch { delay(minOf(ttl,86_400_000L)); disconnect(item) }
     }
@@ -74,7 +87,7 @@ internal fun LiveField(account: FieldApplication.Account, app: FieldApplication,
     }
     val value=current
     Surface(Modifier.fillMaxSize()) {
-        LazyColumn(Modifier.safeDrawingPadding().padding(20.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+        LazyColumn(Modifier.testTag("field-scroll").safeDrawingPadding().padding(20.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
             item { Text("AGRICOLTE",style=MaterialTheme.typography.titleMedium,color=MaterialTheme.colorScheme.primary) }
             item { Text(if(en)"Field notebook" else "Carnet de terrain",style=MaterialTheme.typography.headlineMedium,
                 modifier=Modifier.semantics { heading() }) }
@@ -95,7 +108,7 @@ internal fun LiveField(account: FieldApplication.Account, app: FieldApplication,
                     Modifier.semantics { liveRegion=LiveRegionMode.Polite }, color=MaterialTheme.colorScheme.error)
             } else item { LinearProgressIndicator() }
             if(value!=null || failed) item {
-                Button(onClick={current=null; failed=false; generation++}) { Text(if(en)"Refresh" else "Actualiser") }
+                Button(modifier=Modifier.testTag("field-refresh"),onClick={current=null; failed=false; generation++}) { Text(if(en)"Refresh" else "Actualiser") }
             }
             item { OutlinedButton(onClick={ app.disconnect(account) }) { Text(if(en)"Sign out" else "Déconnexion") } }
         }

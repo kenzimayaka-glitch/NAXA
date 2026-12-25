@@ -30,6 +30,8 @@ class MainActivity: ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent { CampusTheme { Surface(Modifier.fillMaxSize(), color=MaterialTheme.colorScheme.background) { Box(Modifier.fillMaxSize().safeDrawingPadding()) {
+            val portal=remember{(application as? CampusPortalProvider)?.campusPortal}
+            var showPortal by rememberSaveable{mutableStateOf(false)}
             var connected by rememberSaveable { mutableStateOf(false) }
             var books by rememberSaveable { mutableStateOf(false) }
             var library by rememberSaveable { mutableStateOf(false) }
@@ -37,7 +39,8 @@ class MainActivity: ComponentActivity() {
             BackHandler(enabled=books||connected||library) {
                 if(library) library=false else if(books) books=false else connected=false
             }
-            if(library) CampusPhysicalLibraryScreen(libraryHost) { library=false }
+            if(showPortal && portal!=null) CampusPortal(portal){showPortal=false}
+            else if(library) CampusPhysicalLibraryScreen(libraryHost) { library=false }
             else if(books) BookExchangeNativeScreen(remember { resolveBookNativeHost(application) }) {books=false}
             else if(connected) NativeBusinessWorkspaceScreen("campus237",(application as? NativeWorkspaceHostProvider)?.workspaceHost("campus237")) { connected=false }
             else {
@@ -61,6 +64,8 @@ class MainActivity: ComponentActivity() {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
                 CampusHeading("NAXA Edu")
                 CampusSection(stringResource(R.string.campus_spaces))
+                if(portal!=null)CampusDestination(if(french)"Mon école" else "My school",
+                    if(french)"Accéder aux publications de mon espace" else "Open my school updates"){showPortal=true}
                 CampusDestination(stringResource(R.string.campus_books_title), stringResource(R.string.campus_books_detail)) { books=true }
                 if (libraryHost != null) CampusDestination(stringResource(R.string.campus_library_title), stringResource(R.string.campus_library_detail)) { library=true }
                 CampusDestination(stringResource(R.string.campus_professional_title), stringResource(R.string.campus_professional_detail)) { connected=true }

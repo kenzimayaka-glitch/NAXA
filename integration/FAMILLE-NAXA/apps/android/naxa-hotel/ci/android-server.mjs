@@ -2,8 +2,8 @@
 import {createServer} from 'node:http';
 import {make} from '../../../web/naxa-hotel/server/reservation-concurrency.test.mjs';
 import {openBookingP04Lab} from '../../../web/naxa-hotel/server/booking-p04-lab.mjs';
-let dropFirst=true;
-const handle=make(openBookingP04Lab({filename:':memory:'}));
+let dropFirst=true,dropRestart=true;
+const handle=make(openBookingP04Lab({filename:process.env.SUITE_DB||':memory:'}));
 const server = createServer(async(req,res)=>{
   try {
     const payload=[];
@@ -12,10 +12,10 @@ const server = createServer(async(req,res)=>{
       method:req.method, headers:req.headers, body:Buffer.concat(payload)
     }));
     // Simulate a lost acknowledgement after persisting, only for this test stay.
-    if(response.status===200 && dropFirst) {
+    if(response.status===200 && (dropFirst || dropRestart)) {
       const body=await response.clone().json();
-      if(body.arrival==='2027-03-04' && body.confirmed===true) {
-        dropFirst=false;
+      if(body.confirmed===true && ((dropFirst&&body.arrival==='2027-03-04')||(dropRestart&&body.arrival==='2027-04-04'))) {
+        if(body.arrival==='2027-03-04') dropFirst=false; else dropRestart=false;
         res.writeHead(503);
         res.end();
         return;

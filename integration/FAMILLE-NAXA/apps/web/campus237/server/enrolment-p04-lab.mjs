@@ -4,7 +4,7 @@ import {enrolmentException} from '../src/enrolment-exception.mjs';
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9_.:-]{1,128}$/.test(x);
 const reject=reason=>({status:'rejected',reason});
 // Synthetic isolated lab. Identity/official references must be verified by a trusted resolver.
-export function openEnrolmentP04Lab({filename,clock=Date.now,resolveIdentity,resolveProof}={}){
+export function openEnrolmentP04Lab({filename,clock=Date.now,resolveIdentity,resolveProof,resolveSettlement}={}){
  if(typeof resolveIdentity!=='function'||typeof resolveProof!=='function')throw Error('TRUSTED_RESOLVERS_REQUIRED');
  const db=new DatabaseSync(filename);db.exec('PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS enrolments(school TEXT NOT NULL,id TEXT NOT NULL,student TEXT NOT NULL,year TEXT NOT NULL,body TEXT NOT NULL,PRIMARY KEY(school,id),UNIQUE(school,student,year)); CREATE TABLE IF NOT EXISTS enrolment_events(school TEXT NOT NULL,id TEXT NOT NULL,record TEXT NOT NULL,body TEXT NOT NULL,PRIMARY KEY(school,id)); CREATE TABLE IF NOT EXISTS settlement_claims(school TEXT NOT NULL,ref TEXT NOT NULL,record TEXT NOT NULL,PRIMARY KEY(school,ref))');
  const atomic=fn=>{db.exec('BEGIN IMMEDIATE');try{const r=fn();db.exec(r.status==='committed'||r.status==='existing'?'COMMIT':'ROLLBACK');return r}catch(e){db.exec('ROLLBACK');throw e}};
@@ -26,6 +26,12 @@ export function openEnrolmentP04Lab({filename,clock=Date.now,resolveIdentity,res
     const r=load(schoolId,recordId);if(!r||r.version!==event.expectedVersion||r.version>=Number.MAX_SAFE_INTEGER)return reject('VERSION');
     const proof=resolveProof({schoolId,recordId,proofRef:event.proofRef,action:event.action});
     if(!proof||proof.verified!==true||proof.reference!==event.proofRef)return reject('PROOF_REQUIRED');
+    if(event.action==='complete_identity'&&proof.ocr!==undefined){
+     const o=proof.ocr;
+     if(o?.reviewed!==true||o.schoolId!==r.schoolId||o.studentId!==r.studentId||
+      o.recordId!==r.id||!id(o.reviewerId)||!id(o.sourceRef)||o.conflict!==false)
+      return reject('OCR_REVIEW_REQUIRED');
+    }
     if(event.action==='resolve_identity'&&r.transferRequired)return reject('OFFICIAL_TRANSFER_REQUIRED');
     if(event.action==='resolve_official'&&r.transferRequired&&(proof.officialRequired!==true||proof.officialTransferVerified!==true))return reject('OFFICIAL_TRANSFER_REQUIRED');
     if(['admit','declare_payment','review_payment','confirm_payment','confirm_enrolment','waive_and_enrol','activate_card'].includes(event.action)&&r.transferRequired&&!r.officialResolved)return reject('OFFICIAL_TRANSFER_REQUIRED');
@@ -34,10 +40,24 @@ export function openEnrolmentP04Lab({filename,clock=Date.now,resolveIdentity,res
     if(decision.reason==='INVALID_ACTION')decision=enrolmentException({...input,event});
     if(decision.status!=='ready_for_server_transaction')return decision;
     if(event.action==='confirm_payment'){
+     // A declared Minesecpay settlement needs a second read from the trusted school ledger.
+     if(r.paymentProvider==='minesecpay'||String(proof.provider).trim().toLowerCase()==='minesecpay'){
+      let receipt;
+      try{receipt=resolveSettlement({schoolId,studentId:r.studentId,yearId:r.yearId,paymentId:proof.paymentId})}
+      catch{return reject('SETTLEMENT_READ_REQUIRED')}
+      if(!id(proof.paymentId)||!id(proof.receiptRef)||receipt?.status!=='committed'||receipt.provider!=='minesecpay'||
+       receipt.currency!=='XAF'||receipt.paymentId!==proof.paymentId||receipt.receiptRef!==proof.receiptRef||
+       receipt.schoolId!==r.schoolId||receipt.studentId!==r.studentId||receipt.yearId!==r.yearId||
+       receipt.feeStatementId!==r.feeStatementId||receipt.transactionRef!==proof.settlementId||
+       !Number.isSafeInteger(proof.amountXaf)||proof.amountXaf<=0||receipt.amountXaf!==proof.amountXaf||
+       !Number.isSafeInteger(receipt.dueBefore)||!Number.isSafeInteger(receipt.dueAfter)||receipt.dueAfter<0||
+       receipt.dueBefore-receipt.dueAfter!==receipt.amountXaf)return reject('SETTLEMENT_RECEIPT_MISMATCH');
+     }
      if(db.prepare('SELECT ref FROM settlement_claims WHERE school=? AND ref=?').get(schoolId,proof.settlementId))return reject('SETTLEMENT_ALREADY_USED');
      db.prepare('INSERT INTO settlement_claims VALUES(?,?,?)').run(schoolId,proof.settlementId,recordId);
     }
-    const next={...r,state:decision.to,version:r.version+1,...(event.action==='resolve_official'?{officialResolved:true}:{}),...(event.action==='confirm_payment'?{settlementId:proof.settlementId}:{}),...(event.action==='admit'?{feeStatementId:proof.feeStatementId,classId:proof.classId}:{})};
+    const next={...r,state:decision.to,version:r.version+1,
+     ...(event.action==='declare_payment'&&String(proof.provider).trim().toLowerCase()==='minesecpay'?{paymentProvider:'minesecpay'}:{}),...(event.action==='resolve_official'?{officialResolved:true}:{}),...(event.action==='confirm_payment'?{settlementId:proof.settlementId}:{}),...(event.action==='admit'?{feeStatementId:proof.feeStatementId,classId:proof.classId}:{})};
     if(['ENR-03','ENR-04','ENR-12','ENR-13'].includes(next.state)&&r.transferRequired)next.officialResolved=false;
     db.prepare('UPDATE enrolments SET body=? WHERE school=? AND id=?').run(JSON.stringify(next),schoolId,recordId);db.prepare('INSERT INTO enrolment_events VALUES(?,?,?,?)').run(schoolId,event.id,recordId,JSON.stringify(decision));return {status:'committed',state:next.state,version:next.version};
    });

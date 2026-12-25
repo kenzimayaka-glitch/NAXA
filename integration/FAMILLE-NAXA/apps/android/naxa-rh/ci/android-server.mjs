@@ -1,4 +1,5 @@
 // Local-only Android interop. No cloud identity or business data.
+import {lab} from './accounts.mjs';
 import {createServer} from 'node:http';
 import assert from 'node:assert/strict';
 import {directoryHandler} from '../server/directory.mjs';
@@ -13,6 +14,7 @@ const handle=directoryHandler({
      return [{organization,site:wrongSite?'away':site,id:'row',displayName:'Agent QA',privateNote:'not-for-client'}]
   }
 });
+if(process.env.FOCUS!=='true'){
 const call=(data,org='farm')=>handle(new Request('http://127.0.0.1/v1/organizations/'+org+'/directory',{
  method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify(data)}));
 const good={site:'north'};
@@ -25,13 +27,14 @@ wrongSite=false; revokedInFlight=true;
 assert.equal((await call(good)).status,403);
 enabled=true;revokedInFlight=false;
 assert.deepEqual((await (await call(good)).json()).entries,[{id:'row',displayName:'Agent QA'}]);
+}
 const server = createServer(async(req,res)=>{
   try {
     const payload=[];
     for await(const chunk of req) payload.push(chunk);
-    const response=await handle(new Request('http://127.0.0.1'+req.url,{
+    const response=await lab(new Request('http://127.0.0.1'+req.url,{
       method:req.method, headers:req.headers, body:Buffer.concat(payload)
-    }));
+    }),handle);
     res.writeHead(response.status,Object.fromEntries(response.headers));
     res.end(await response.text());
   }catch {res.writeHead(500);res.end();}

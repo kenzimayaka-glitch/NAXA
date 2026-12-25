@@ -56,7 +56,10 @@ object NativeCanonical {
   require((loopback||fieldReader)&&u.rawPath.isNullOrEmpty()&&u.rawUserInfo==null&&u.rawQuery==null&&u.rawFragment==null&&token.length in 1..8192&&token.all{it.code in 33..126&&it!=','})
   val c=URI(base+path).toURL().openConnection() as HttpURLConnection
   try{c.useCaches=false;c.instanceFollowRedirects=false;c.connectTimeout=5000;c.readTimeout=15000;c.requestMethod="POST";c.doOutput=true;c.setRequestProperty("Content-Type","application/json");c.setRequestProperty("Authorization","Bearer "+token)
-   c.outputStream.use{it.write(p.toString().toByteArray(Charsets.UTF_8))};require(c.responseCode==200)
+   c.outputStream.use{it.write(p.toString().toByteArray(Charsets.UTF_8))}
+   val code=c.responseCode
+   if(code==401||code==403)throw SecurityException("Field access denied")
+   if(code!=200)throw java.io.IOException("Unexpected HTTP status")
    return c.inputStream.use{input->val out=java.io.ByteArrayOutputStream();val buf=ByteArray(1024);while(true){val n=input.read(buf);if(n<0)break;require(out.size()+n<=4_000_000);out.write(buf,0,n)};out.toString("UTF-8")}
   }finally{c.disconnect()}
  }

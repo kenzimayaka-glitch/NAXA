@@ -13,7 +13,7 @@ const actor={organizationId:id(1),siteId:id(2),id:id(4),role:'reception',verifie
 const rates=[{id:'base',roomType:'standard',from:'2027-01-01',until:'2028-01-01',priority:0,amount:15000,minNights:1,
   weekdays:[0,1,2,3,4,5,6],siteId:id(2),organizationId:id(1)}];
 const input={action:'availability',roomId:id(3),organizationId:id(1),siteId:id(2),arrival:'2027-01-07',departure:'2027-01-09',guests:1};
-export const make=calendar=>createReservationGateway({resolve:t=>t==='android-isolated-fixture'?actor:null,inventory:()=>({room,rates}),calendar});
+export const make=calendar=>createReservationGateway({resolve:t=>t==='android-isolated-fixture'?actor:t==='android-other-desk'?{...actor,id:id(9)}:null,inventory:()=>({room,rates}),calendar});
 const call=(handle,data,token='android-isolated-fixture')=>handle(new Request('http://localhost/api/hotel/reservation',{
  method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+token},body:JSON.stringify(data)}));
 if(!isMainThread){
