@@ -26,6 +26,27 @@ class ReadScreenFixtureTest {
         if (context.resources.configuration.locales[0].language == "en") english else french
     @get:Rule val compose = createComposeRule()
 
+    @Test fun boundReadCanHideAndRevokeWithoutLeakingPreviousValue() {
+        val request = CockpitPreviewRead.Request("fixture-a", CockpitReadState.Type.SCORE, "fixture-actor",
+            mapOf("unitId" to "fixture-unit"), "2026-12-21T08:00:00.000Z")
+        val port = CockpitPreviewRead.Port { req ->
+            CockpitPreviewRead.Reply(req, 200, mapOf("status" to "PREVIEW", "policyId" to "fixture-policy",
+                "policyVersion" to 1, "calculation" to mapOf("status" to "OK", "scoreBps" to "17")))
+        }
+        val binding = mutableStateOf<CockpitBinding?>(CockpitBinding("fixture-a", request, port))
+        val value = score("0,17 %","0.17%")
+        compose.setContent { MaterialTheme { BoundCockpit(binding.value) } }
+        compose.waitUntil(10000) { compose.onAllNodesWithText(value).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("cockpit-privacy").performClick()
+        compose.onAllNodesWithText(value).assertCountEquals(0)
+        compose.onNodeWithTag("cockpit-privacy").performClick()
+        compose.onNodeWithText(value).assertIsDisplayed()
+        compose.runOnIdle { binding.value = null }
+        compose.onNodeWithText(localized(R.string.not_configured)).assertIsDisplayed()
+        compose.onNodeWithTag("cockpit-privacy").assertDoesNotExist()
+        compose.onAllNodesWithText(value).assertCountEquals(0)
+    }
+
     @Test fun approvedFixtureThenRevocationRemovesTheApprovedState() {
         val request = CockpitPreviewRead.Request("fixture-a", CockpitReadState.Type.SCORE, "fixture-actor", mapOf("unitId" to "fixture-unit"), "2026-12-21T08:00:00.000Z")
         val allowed = CockpitPreviewRead.Port { req ->
