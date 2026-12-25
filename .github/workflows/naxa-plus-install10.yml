@@ -1,0 +1,108 @@
+name: NAXA+ · installation et passage du code 9 au code 10
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/naxa-plus-install10.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  upgrade:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: NAXA-Plus-1.0.0-9
+          github-token: ${{ github.token }}
+          run-id: 51786359600
+      - uses: actions/download-artifact@v4
+        with:
+          name: NAXA-Plus-1.0.0-10
+          github-token: ${{ github.token }}
+          run-id: 51792136919
+          path: release10
+      - run: |
+          echo '414f5b6ec96497d8de36e84f3e3f16ea7dff35ceb427088d3040f612ac206c9a  release10/NAXA-Plus-1.0.0-10.apk' | sha256sum -c -
+      - name: Vérifier les deux APK, leurs certificats et versions
+        run: |
+          set -eo pipefail
+          echo "c3835db6388c89d0e94e49339dd7d0f097abe5507f74f80d0a3caa14a5e59cbf  NAXA-Plus-1.0.0-9.apk" | sha256sum -c -
+          mv NAXA-Plus-1.0.0-9.apk old.apk
+          mv release10/NAXA-Plus-1.0.0-10.apk new.apk
+          for code in 9 10; do
+            apk=old.apk
+            if [[ "$code" == 10 ]]; then apk=new.apk; fi
+            "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk" | grep -Fx 'Signer #1 certificate SHA-256 digest: 7a63082628aaeceee3d0965adb678939f5ef2c5de18d666172d3e300736c52b0'
+            "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" | grep "^package: name='cm.naxa.app' versionCode='$code' "
+          done
+          sudo chmod 666 /dev/kvm
+          cat > upgrade.sh <<'EOF'
+          set -eu
+          adb root
+          adb wait-for-device
+          adb shell svc wifi disable
+          adb shell svc data disable
+          p=cm.naxa.app
+          base=/data/user/0/$p
+          launch() {
+            adb shell am start -S -W -n "$p/.MainActivity" | grep 'Status: ok'
+            sleep 8
+            adb shell pidof "$p"
+            adb shell dumpsys activity activities | grep -E 'ResumedActivity.*cm.naxa.app|topResumedActivity.*cm.naxa.app'
+            adb shell uiautomator dump /sdcard/qa.xml
+            adb exec-out cat /sdcard/qa.xml > "view-$1.xml"
+            grep -q 'package="cm.naxa.app"' "view-$1.xml"
+            adb exec-out screencap -p > "upgrade-$1.png"
+          }
+          adb install old.apk
+          adb shell dumpsys package "$p" | grep 'versionCode=9 '
+          launch 9
+          adb shell am force-stop "$p"
+          uid1=$(adb shell stat -c %u "$base")
+          first=$(adb shell dumpsys package "$p" | grep firstInstallTime | head -1)
+          test -n "$first"
+          stamp=$(openssl rand -hex 20)
+          adb shell "mkdir -p $base/files; echo $stamp > $base/files/upgrade-proof; chown $uid1:$uid1 $base/files/upgrade-proof"
+          adb shell pm grant "$p" android.permission.POST_NOTIFICATIONS
+          adb shell dumpsys package "$p" | grep 'android.permission.POST_NOTIFICATIONS: granted=true'
+          adb shell settings put system font_scale 2.0
+          adb shell cmd uimode night yes
+          adb install -r new.apk
+          adb shell dumpsys package "$p" | grep 'versionCode=10 '
+          launch 10
+          test "$uid1" = "$(adb shell stat -c %u "$base")"
+          test "$first" = "$(adb shell dumpsys package "$p" | grep firstInstallTime | head -1)"
+          test "$stamp" = "$(adb shell cat "$base/files/upgrade-proof")"
+          adb shell dumpsys package "$p" | grep 'android.permission.POST_NOTIFICATIONS: granted=true'
+          echo UID_FIRST_INSTALL_PERMISSION_FILE_PRESERVED
+          if adb install -r old.apk > rollback.txt 2>&1; then exit 1; fi
+          grep INSTALL_FAILED_VERSION_DOWNGRADE rollback.txt
+          adb shell dumpsys package "$p" | grep 'versionCode=10 '
+          if adb logcat -b crash -d | grep -q 'Process: cm.naxa.app,'; then exit 1; fi
+          echo OFFICIAL_UPGRADE_9_10_OK
+          adb shell am force-stop "$p"
+          adb shell pm clear "$p" | grep Success
+          adb shell settings put system font_scale 1.0
+          adb shell cmd uimode night no
+          launch clean
+          if adb logcat -b crash -d | grep -q 'Process: cm.naxa.app,'; then exit 1; fi
+          echo CLEAN_START_OK
+          EOF
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: default
+          arch: x86_64
+          disable-animations: true
+          script: bash upgrade.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: passage-9-10
+          path: |
+            upgrade-*.png
+            view-*.xml
+          retention-days: 7
+      - if: always()
+        run: rm -f old.apk new.apk
