@@ -101,3 +101,17 @@ Reprise `94016e21` sur `work/naxa-rh`, candidat `8c8319e1a9e935a87e5357f30504eca
 La mise à jour de l’annuaire retire les données visibles dès la demande, puis applique la nouvelle décision d’accès. Contrôle d’un refus après actualisation et de la disparition de la recherche. Les vérifications reposent sur un fournisseur de test. L’identité, le transport RH et les cinq destinations par rôle restent à raccorder.
 
 Référentiel inchangé des 24 vidéos. Les captures clair et sombre à texte agrandi concernent l’entrée. La conformité visuelle exhaustive, le mouvement, la lecture TalkBack sur appareil, les parcours réels par rôle et le test physique restent ouverts. Aucune migration, publication ou fusion.
+
+## 25 décembre 2026 — BULK 6 · Android et service isolé
+
+Branche `work/naxa-rh` · [code testé 31307b32a343f8d018ff9d6392802f2d4ebf663f](https://github.com/kenzimayaka-glitch/NAXA/commit/31307b32a343f8d018ff9d6392802f2d4ebf663f) · [GitHub Actions 51742878570](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51742878570) · [rapports et captures à rétention limitée](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51742878570/artifacts/17832371585).
+
+Assemblages debug et AndroidTest, étape de tests unitaires et **8/8 tests instrumentés** réussis sur émulateur API 35, sans échec ni omission. Ce décompte remplace les campagnes antérieures.
+
+🟢 L’annuaire se charge depuis l’activité de lancement via `SessionApplication`, le client HTTP et le gestionnaire de référence `server/directory.mjs`. Le serveur vérifie le périmètre, limite la réponse à l’identifiant et au nom des personnes et contrôle encore les droits après la lecture. Le banc de test a rejeté une ligne hors site et une révocation en cours de lecture. Sur émulateur, la session du banc permet de consulter et d’actualiser l’annuaire. La perte des droits retire l’accès. Le jeton invalide et l’échéance déjà dépassée sont refusés.
+
+🟡 Le transport est raccordé à un service isolé du runner. La configuration `NAXA_RH_API_ORIGIN` attend une origine HTTPS validée. Sans fournisseur d’identité interne appelant `connect` et `disconnect`, le démarrage reste déconnecté. Les données sont synthétiques et aucune fiche RH réelle n’a été traitée.
+
+🔴 L’exercice des cinq destinations par rôle, la recette complète des 60 modules et des campagnes transversales restent ouverts. Prochain rôle recommandé, spécialiste intégration identité et habilitations RH. Raccorder l’authentification validée et la source d’annuaire à cette API, puis faire vérifier indépendamment deux sites, une mutation de rôle et l’absence de données résiduelles après déconnexion.
+
+Les 24 références vidéo demeurent applicables. La vérification manuelle des références, la parité visuelle et gestuelle exhaustive, TalkBack et la recette sur appareil physique restent à prouver. Aucun accès hébergé, changement de production, déploiement, paiement, migration ou fusion.
