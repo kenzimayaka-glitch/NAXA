@@ -88,14 +88,14 @@ import java.util.UUID
     if(choices.isNotEmpty()){
      Text(spec.names[i])
      Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-      choices.forEach{value->FilterChip(selected=fields[i]==value,onClick={update(value)},enabled=!saving,label={Text(value)})}
+      choices.forEach{value->FilterChip(selected=fields[i]==value,onClick={update(value)},enabled=!saving,label={Text(value)},modifier=Modifier.testTag("choice"+i+value))}
      }
     }else 
     OutlinedTextField(fields[i],{if(it.length<=100)update(it)},enabled=!saving,label={Text(spec.names[i])},singleLine=true,modifier=Modifier.fillMaxWidth().testTag("businessField"+i))
    }
    item{
     Column(Modifier.fillMaxWidth().animateContentSize()){
-     Text(proposal.fold({balanceText((if(op==0)emptyList() else history)+listOf(it))},{it.message?:"Données invalides"}),modifier=Modifier.semantics{liveRegion=LiveRegionMode.Polite})
+     Text(proposal.fold({decisionSummary((if(op==0)emptyList() else history)+listOf(it))},{it.message?:"Données invalides"}),modifier=Modifier.semantics{liveRegion=LiveRegionMode.Polite})
      if(message.isNotEmpty())Text(message,color=MaterialTheme.colorScheme.error)
      Button(modifier=Modifier.fillMaxWidth().testTag("saveBusiness"),enabled=!saving&&proposal.isSuccess,onClick={
       if(!saving){
@@ -127,9 +127,12 @@ import java.util.UUID
     }
    }
    item{
+    Text(decisionSummary(history),modifier=Modifier.testTag("detailSummary"),style=MaterialTheme.typography.bodyMedium)
+   }
+   item{
     Column{catalogue.indices.drop(1).chunked(2).forEach{pair->
      Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-      pair.forEach{n->OutlinedButton(modifier=Modifier.weight(1f),onClick={edit(n)}){Text(catalogue[n].title)}}
+      pair.forEach{n->OutlinedButton(modifier=Modifier.weight(1f).testTag("operation"+n),onClick={edit(n)}){Text(catalogue[n].title)}}
      }
     }}
    }

@@ -59,3 +59,20 @@ fun attention(h:Journal,now:java.time.LocalDateTime=java.time.LocalDateTime.now(
  next<=today->"Rendez-vous à traiter · canal déclaré "+r[6]
  else->"Prochain rendez-vous · "+next})
 }
+
+
+fun decisionSummary(h:Journal):String{
+ val visit=h.first()
+ val meeting=h.lastOrNull{it[0]=="3"}?.get(3) ?: visit[7]
+ val promise=h.firstOrNull{it[0]=="1"}
+ val channel=visit[6]
+ return buildString {
+  append("Client "+visit[3]+" · Visite du "+visit[4]+"\n")
+  append("Prochain rendez-vous · "+meeting)
+  if(promise!=null){
+   append("\n"+promise[3]+" XAF promis pour le "+promise[4]+" · Aucun encaissement")
+   append(if(promise[5]=="Oui" && channel!="Aucun")"\nRappel demandé par "+channel+" · non envoyé" else "\nAucun rappel autorisé")
+  }
+  h.firstOrNull{it[0]=="2"}?.let{append("\nRevue à transmettre à "+it[5])}
+ }
+}
