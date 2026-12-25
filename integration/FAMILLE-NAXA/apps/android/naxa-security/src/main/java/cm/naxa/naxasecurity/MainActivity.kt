@@ -1,6 +1,11 @@
 package cm.naxa.naxasecurity
 import android.os.Bundle
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.Alignment
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
@@ -49,8 +54,13 @@ class MainActivity:ComponentActivity(){
    else -> tab="Accueil"
   }
  }
- Scaffold(bottomBar={NavigationBar {securityTabs.forEach { item ->
-  NavigationBarItem(selected=tab==item,onClick={tab=item;selected=""},icon={Text(item.take(1),Modifier.clearAndSetSemantics { })},label={Text(if(item=="Surveillance") "Suivi" else item,modifier=Modifier.semantics { contentDescription=item },maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)})
+ Scaffold(bottomBar={NavigationBar {securityTabs.forEachIndexed { i,item ->
+  NavigationBarItem(modifier=Modifier.testTag("vigil-tab-$i"),selected=tab==item,onClick={tab=item;selected=""},icon={
+    Box(Modifier.size(32.dp),contentAlignment=Alignment.Center){
+     if(item=="Alertes")AlertTabIcon(tab==item)
+     else Text(item.take(1),Modifier.clearAndSetSemantics { })
+    }
+   },label={Text(if(item=="Surveillance") "Suivi" else item,modifier=Modifier.semantics { contentDescription=item },maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)})
  } }}) { padding ->
   Column(Modifier.fillMaxSize().padding(padding).padding(16.dp)){
    Text("VIGIL by Naxa",style=MaterialTheme.typography.headlineSmall)
@@ -106,4 +116,15 @@ class MainActivity:ComponentActivity(){
     Text("Capacités déclarées par Android. La lecture d’un badge, la position et les échanges avec une balise restent à vérifier sur site.")
   }},
   confirmButton={TextButton(onClick={open=false},modifier=Modifier.testTag("hardware-close")){Text("Fermer")}})
+}
+
+@Composable private fun AlertTabIcon(active:Boolean){
+ val colors=MaterialTheme.colorScheme
+ Canvas(Modifier.size(32.dp).testTag("vigil-alert-icon")){
+  val d=size.minDimension
+  drawCircle(colors.primary,d*.44f)
+  drawLine(colors.onPrimary,Offset(d*.5f,d*.27f),Offset(d*.5f,d*.53f),d*.105f,StrokeCap.Round)
+  drawCircle(colors.onPrimary,d*.06f,Offset(d*.5f,d*.72f))
+  if(active)drawCircle(colors.onPrimary,d*.39f,style=Stroke(width=d*.04f))
+ }
 }

@@ -2,6 +2,8 @@ package cm.naxa.naxasecurity
 
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.unit.dp
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 
@@ -20,6 +22,23 @@ class Bulk4JourneyTest {
                 check(input.read()==-1)
             }
         } finally { image.recycle() }
+    }
+    @Test fun centerActionIsDistinctAndKeepsItsTarget(){
+        val center=rule.onNodeWithTag("vigil-tab-2")
+        center.assertIsDisplayed().assertIsNotSelected().assertHasClickAction()
+        center.assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+        val icon=rule.onNodeWithTag("vigil-alert-icon",useUnmergedTree=true)
+        icon.assertIsDisplayed().assertWidthIsEqualTo(32.dp).assertHeightIsEqualTo(32.dp)
+        val before=center.getUnclippedBoundsInRoot()
+        center.performClick()
+        rule.waitForIdle()
+        center.assertIsSelected()
+        icon.assertIsDisplayed()
+        assertEquals(before,center.getUnclippedBoundsInRoot())
+        rule.onNode(hasText("Alertes") and hasClickAction()).assertIsSelected()
+        rule.onNodeWithTag("vigil-tab-0").performClick()
+        center.assertIsNotSelected()
+        icon.assertIsDisplayed()
     }
     @Test fun journey() {
         rule.onNode(hasText("Profil") and hasClickAction()).performClick()
