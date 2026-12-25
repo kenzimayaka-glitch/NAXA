@@ -116,9 +116,9 @@ private class PersonalData(private val ops:NativeOperations):ClientAccountStore 
 }
 
 @Composable
-internal fun NativePersonalSections(ops:NativeOperations,back:()->Unit,logout:()->Unit) = key(ops) {
-    if(!canManagePersonalAccount(ops.profile)) { LaunchedEffect(ops){back()};return@key }
-    ClientAccountContent(remember { PersonalData(ops) },back,logout)
+internal fun NativePersonalSections(ops:NativeOperations,back:()->Unit,logout:()->Unit) {
+    if(!canManagePersonalAccount(ops.profile)) { LaunchedEffect(ops){back()};return }
+    key(ops) { ClientAccountContent(remember(ops) { PersonalData(ops) },back,logout) }
 }
 
 @Composable
@@ -131,10 +131,10 @@ internal fun ClientAccountContent(data:ClientAccountStore,back:()->Unit,logout:(
     var retry by remember { mutableIntStateOf(0) }
     var note by remember { mutableStateOf("") }
     val scope=rememberCoroutineScope()
-    fun leave(){ if(!busy) { if(page==0) back() else { page=0; note="" } } }
+    val leave:()->Unit = { if(!busy) { if(page==0) back() else { page=0; note="" } } }
     BackHandler { leave() }
     Column(Modifier.fillMaxSize().padding(horizontal=16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-        TextButton(::leave,enabled=!busy){ Text(t("Retour","Back")) }
+        TextButton(leave,enabled=!busy){ Text(t("Retour","Back")) }
         Text(titles[page],style=MaterialTheme.typography.headlineSmall)
         if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         if(note.isNotBlank()) Text(note)
