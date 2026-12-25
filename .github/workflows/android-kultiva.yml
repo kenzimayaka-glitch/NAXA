@@ -3,13 +3,59 @@ on:
   push:
     branches: ['work/agricolte']
   workflow_dispatch:
+    inputs:
+      identity:
+        type: boolean
+        description: 'Isoler l’authentification et les refus entre sites'
+        default: false
 permissions:
   contents: read
 concurrency:
   group: android-kultiva-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  business:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    outputs:
+      business_only: ${{ steps.delta.outputs.business_only }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+          sparse-checkout: integration/FAMILLE-NAXA/apps/web/kultiva
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - id: delta
+        name: Scope the business integration changes
+        env:
+          BASE: ${{ github.event.before }}
+        run: |
+          if [[ "$BASE" == "$(git rev-parse HEAD^)" ]]; then
+            git diff --name-only "$BASE" HEAD > "$RUNNER_TEMP/paths"
+            if grep -qF 'integration/FAMILLE-NAXA/apps/web/kultiva/test/delivery-comparison' "$RUNNER_TEMP/paths" &&
+                ! grep -Ev '^(integration/FAMILLE-NAXA/apps/web/kultiva/(delivery-comparison\.mjs|session-controller\.mjs|session-ui\.mjs|sw\.js|test/delivery-comparison\.test\.mjs|test/delivery-comparison\.html)|\.github/workflows/android-kultiva\.yml)$' "$RUNNER_TEMP/paths"; then
+              echo 'business_only=true' >> "$GITHUB_OUTPUT"
+            fi
+          fi
+      - name: Delivery and income readback
+        working-directory: integration/FAMILLE-NAXA/apps/web/kultiva
+        run: |
+          node --check sw.js
+          node test/delivery-comparison.test.mjs
+          set -euo pipefail
+          python3 -m http.server 18701 --bind 127.0.0.1 > "$RUNNER_TEMP/fixture.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" || true' EXIT
+          for i in {1..10}; do if curl --silent --fail http://127.0.0.1:18701/test/delivery-comparison.html > /dev/null; then break; fi; sleep 1; done
+          google-chrome --headless --no-first-run --disable-background-networking --disable-sync --user-data-dir="$RUNNER_TEMP/farm-chrome" --virtual-time-budget=8000 --dump-dom http://127.0.0.1:18701/test/delivery-comparison.html > "$RUNNER_TEMP/farm-dom"
+          grep -q 'data-checked="yes"' "$RUNNER_TEMP/farm-dom"
+          echo 'AGRICOLTE_PANEL_PASS · FR, EN, denied role, readback and clear on failure'
   android:
+    needs: business
+    if: needs.business.outputs.business_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -30,10 +76,10 @@ jobs:
         run: bash integration/FAMILLE-NAXA/apps/android/kultiva/prepare-hero.sh
       - name: Prepare Android packages
         working-directory: integration/FAMILLE-NAXA/apps/android/kultiva
-        if: github.event.before != '6162956f25f5f8a4c6777619322e7ec899a4a562'
+        if: inputs.identity != true
         run: gradle --no-daemon -Pandroid.useAndroidX=true testDebugUnitTest assembleDebug assembleDebugAndroidTest
       - name: Compile targeted Android packages
-        if: github.event.before == '6162956f25f5f8a4c6777619322e7ec899a4a562'
+        if: inputs.identity == true
         working-directory: integration/FAMILLE-NAXA/apps/android/kultiva
         run: gradle --no-daemon -Pandroid.useAndroidX=true assembleDebug assembleDebugAndroidTest
       - name: Check packaged photo
@@ -46,7 +92,7 @@ jobs:
           version: 2.75.0
       - name: Start isolated HTTP integration service
         env:
-          FOCUS: ${{ github.event.before == '6162956f25f5f8a4c6777619322e7ec899a4a562' }}
+          FOCUS: ${{ inputs.identity == true }}
         working-directory: integration/FAMILLE-NAXA/apps/android/kultiva
         run: |
           test "$RUNNER_ENVIRONMENT" = github-hosted
@@ -67,7 +113,7 @@ jobs:
       - name: Enable KVM
         run: sudo chmod 666 /dev/kvm
       - name: New targeted qualification API 35
-        if: github.event.before == '6162956f25f5f8a4c6777619322e7ec899a4a562'
+        if: inputs.identity == true
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
@@ -82,7 +128,7 @@ jobs:
             sleep 8
             cd integration/FAMILLE-NAXA/apps/android/kultiva && bash ci/multi.sh
       - name: Emulator API 35
-        if: github.event.before != '6162956f25f5f8a4c6777619322e7ec899a4a562'
+        if: inputs.identity != true
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
@@ -117,7 +163,7 @@ jobs:
             adb shell am force-stop cm.naxa.kultiva
             cd integration/FAMILLE-NAXA/apps/android/kultiva && gradle --no-daemon -Pandroid.useAndroidX=true connectedDebugAndroidTest
       - name: Check instrumented test counts
-        if: always() && github.event.before != '6162956f25f5f8a4c6777619322e7ec899a4a562'
+        if: always() && inputs.identity != true
         run: |
           python3 - <<'PY'
           import pathlib, xml.etree.ElementTree as ET
@@ -128,7 +174,7 @@ jobs:
           assert len(cases) >= 14 and not any(t.find(tag) is not None for t in cases for tag in ('failure','error','skipped'))
           PY
       - uses: actions/upload-artifact@v4
-        if: always() && github.event.before != '6162956f25f5f8a4c6777619322e7ec899a4a562'
+        if: always() && inputs.identity != true
         with:
           name: emulator-kultiva
           path: |

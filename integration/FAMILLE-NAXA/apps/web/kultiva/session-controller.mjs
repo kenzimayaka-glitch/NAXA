@@ -1,4 +1,5 @@
 // Candidate integration only. Trusted host supplies an in-memory token provider and site binding.
+import {compareDeliveries} from './delivery-comparison.mjs';
 import {canonicalPreflight} from './canonical-core.mjs';
 import {readSiteSession,readSiteRoles,changeSiteRole,readCanonical} from './canonical-transport.mjs';
 import {planCanonicalReconciliation,executeCanonicalSync,openCanonicalCheckpointStore} from './canonical-sync.mjs';
@@ -15,6 +16,16 @@ export function createSessionController({base,scope,getToken,fetcher=globalThis.
   scope:binding,
   close(){closed=true;review=null},
   async session(){return (await session()).identity},
+  async compareDeliveries(){
+   review=null;
+   const initial=await admin();
+   const result=await compareDeliveries({base,scope:binding,token:initial.token,fetcher,active});
+   const current=await admin();
+   if(current.identity.actorId!==initial.identity.actorId||current.identity.roleVersion!==initial.identity.roleVersion||
+      current.token!==initial.token)throw Error('IDENTITY_CHANGED');
+   active();
+   return result;
+  },
   async directory(){const x=await admin();return readSiteRoles(base,x.token,binding,fetcher)},
   async change(change){review=null;const x=await admin();return changeSiteRole(base,x.token,binding,change,fetcher)},
   async preview(local){review=null;const x=await admin();const remote=await readCanonical(base,x.token,binding,fetcher);active();const preflight=canonicalPreflight(local,binding.siteId);const plan=planCanonicalReconciliation(remote,binding,preflight);if(!plan?.ready)return {ready:false,unsupported:preflight?.unsupported.length??0,conflict:plan?.conflict??null};review={actorId:x.identity.actorId,roleVersion:x.identity.roleVersion,revision:remote.revision,preflight:JSON.parse(JSON.stringify(preflight))};return {ready:true,revision:remote.revision,pending:plan.pending.length,observed:plan.observed.length}},
