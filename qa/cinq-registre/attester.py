@@ -23,7 +23,11 @@ need(set(ledger['clients']) == clients, 'Scope')
 
 @cache
 def read(path):
-    return subprocess.check_output(['gh','api','repos/'+repo+'/'+path], timeout=60)
+    args=['gh','api','repos/'+repo+'/'+path]
+    # Binary log data is captured in memory and is never printed to a terminal.
+    if path.endswith('/logs'):
+        args.append('--allow-escape-sequences')
+    return subprocess.check_output(args, timeout=60)
 @cache
 def module_trees(sha):
     need(re.fullmatch('[a-f0-9]{40}',sha), 'Expected immutable commit')
