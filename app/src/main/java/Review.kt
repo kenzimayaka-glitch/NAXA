@@ -18,21 +18,27 @@ internal fun review(h:Journal,all:Journal,fields:Line):String{
  require(h.none{it[0]=="4"}){"Facture contestée · revue humaine nécessaire"}
  val lines=fields.single().trim().lines().filter{it.isNotBlank()}
  require(lines.isNotEmpty()){"Saisissez une ligne du relevé"}
+ // Use exactly the same canonical key for lookup, duplicates and residue.
+ // equals(ignoreCase=true) also treats dotless i as I, unlike lowercase.
+ fun reference(text:String)=text.trim().lowercase()
+ val payments=h.filter{it[0]=="3"}
+ val index=all.filter{it[0]=="3"}.groupBy{reference(it[3])}
  val matched=mutableSetOf<String>()
  var paid=0L
  for((i,row) in lines.withIndex()){
   val ref=row.substringBeforeLast("|","").trim()
   require(ref.isNotBlank() && ref.none{it.isISOControl()}){"Référence absente en ligne "+(i+1)}
   val amount=positive(row.substringAfterLast("|").trim())
-  require(matched.add(ref.lowercase())){"Référence en double en ligne "+(i+1)}
-  val payment=requireNotNull(all.singleOrNull{it[0]=="3" && it[3].trim().equals(ref,true)}){"Règlement absent ou ambigu en ligne "+(i+1)}
+  val key=reference(ref)
+  require(matched.add(key)){"Référence en double en ligne "+(i+1)}
+  val payment=requireNotNull(index[key]?.singleOrNull()){"Règlement absent ou ambigu en ligne "+(i+1)}
   require(payment[1]==invoice[1]){"Autre facture en ligne "+(i+1)}
   require(amount==payment[4].toLong()){"Montant discordant en ligne "+(i+1)}
   paid=Math.addExact(paid,amount)
  }
  val base=h.first()[5].toLong()+h.first()[6].toLong()-h.filter{it[0]=="2"}.sumOf{it[4].toLong()}
  require(paid<=base){"Le relevé dépasse le net de la facture"}
- val pending=h.filter{it[0]=="3" && it[3].trim().lowercase() !in matched}
+ val pending=payments.filter{reference(it[3]) !in matched}
  return "Facture "+invoice[3]+" · net des avoirs "+base+" XAF\n"+
   "Concordances · "+matched.size+" · "+paid+" XAF\n"+
   "Reste à justifier · "+(base-paid)+" XAF\n"+

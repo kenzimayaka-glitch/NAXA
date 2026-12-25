@@ -23,4 +23,15 @@ class ReviewTest{
   assertTrue(runCatching{point("R1|3000",h+listOf(listOf("4","a","t")))}.isFailure)
   assertTrue(runCatching{point("R1|3000\nR2|6500",h+listOf(listOf("2","a","t","A2","1")))}.isFailure)
  }
+
+ @Test fun oneLedgerLineCannotBeCountedTwiceViaCaseAliases(){
+  val entries=h.take(3)+listOf(listOf("3","a","t","PI01","3000"))
+  assertTrue(runCatching{point("PI01|3000\nPı01|3000",entries)}.isFailure)
+  assertTrue(runCatching{point("PI01|3000\nPi01|3000",entries)}.isFailure)
+  assertTrue(point(" pi01 | 3000",entries).contains("Reste à justifier · 6500 XAF"))
+ }
+ @Test fun rejectAmbiguousReferenceAcrossJournals(){
+  val entries=h+listOf(listOf("3","b","t"," r1 ","3000"))
+  assertTrue(runCatching{point("R1 | 3000",h,entries)}.isFailure)
+ }
 }

@@ -28,7 +28,7 @@ class ReviewTouchTest {
   rows=rows+listOf(propose(rows,id,0,listOf("DV772","Client","1500","300","V1","2099-12-31")))
   rows=rows+listOf(propose(rows,id,1,listOf("FA772","2026-12-21","2027-01-31")))
   rows=rows+listOf(propose(rows,id,2,listOf("AV772","300","Retour")))
-  rows=rows+listOf(propose(rows,id,3,listOf("PAY772","1500","2026-12-22")))
+  rows=rows+listOf(propose(rows,id,3,listOf("PI772","1500","2026-12-22")))
   vault.save(rows)
   
   ActivityScenario.launch(MainActivity::class.java).use{
@@ -74,14 +74,16 @@ class ReviewTouchTest {
    fun openReview(){find("openReview",2).performClick()}
    fun enter(i:Int,v:String){node("reviewField"+i).performScrollTo().performTextReplacement(v)}
    openReview()
-   enter(0,"PAY772 | 1501")
+   enter(0,"PI772 | 1501")
    node("reviewError").assertExists()
+   enter(0,"PI772 | 1500\nPı772 | 1500")
+   node("reviewError").assertTextContains("Règlement absent ou ambigu en ligne 2",substring=true)
    node("closeReview").performTouchInput{click()}
    ui.waitForIdle()
    assertEquals(rows,vault.read())
    openReview()
    node("reviewField0").assertTextContains("")
-   enter(0,"pay772 | 1500")
+   enter(0,"pi772 | 1500")
    node("reviewResult").performScrollTo().assertIsDisplayed().assertTextContains("Reste à justifier · 0 XAF",substring=true)
    node("closeReview").performClick()
    ui.waitForIdle()
