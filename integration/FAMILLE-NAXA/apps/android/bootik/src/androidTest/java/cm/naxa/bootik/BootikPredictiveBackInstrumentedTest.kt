@@ -119,6 +119,8 @@ class BootikPredictiveBackInstrumentedTest {
    assertEquals(before,screen.runOnIdle{visits.toList()})
    gesture.drag()
    gesture.commit()
+   // The framework dispatches the back callback after the system animation.
+   screen.waitUntil(5_000) { screen.runOnIdle { history.stack == expectedBase } }
    screen.waitForIdle()
    assertEquals(expectedBase,screen.runOnIdle{history.stack})
    assertEquals(before+previousRoute,screen.runOnIdle{visits.toList()})
