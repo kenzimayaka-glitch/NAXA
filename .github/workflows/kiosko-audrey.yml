@@ -1,16 +1,273 @@
-name: KIOSKO · Audrey Production c5c7a04a · contrôle hébergé
+name: KIOSKO · Audrey 77476dbb
 on:
   push:
     branches: ['main']
     paths: ['.github/workflows/kiosko-audrey.yml']
 permissions:
   contents: read
+  actions: read
+env:
+  SOURCE: 77476dbb2ab278a035ea05b7a11c323881b71a4f
+  CHECKSUM: d779681c149c0aa34eb44dc19c342e93e0dc5b145a939592923caa6718c2564f
 jobs:
-  hosted:
-    name: KIOSKO · Accès hébergé sans compte ni écriture
+  room:
+    name: KIOSKO Room and Keystore API 35
     runs-on: ubuntu-24.04
-    timeout-minutes: 6
+    timeout-minutes: 40
     steps:
+      - name: Prepare single-use CI recipient
+        id: recipient
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          import os,pathlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          key=X25519PrivateKey.generate()
+          pathlib.Path(os.environ["RUNNER_TEMP"],"kiosko-key").write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          public=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          pathlib.Path('recipient.txt').write_text(public)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f:print("pub="+public,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ github.job }}-${{ steps.recipient.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Verify the KIOSKO inputs from Audrey, including every Git blob
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,pathlib,urllib.request,urllib.parse,base64,json,hashlib,time,zlib,re
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes,serialization as s
+          def parse(ref):
+              path="https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/contents/.github/workflows/kiosko-audrey.yml?ref="+urllib.parse.quote(ref,safe='')
+              req=urllib.request.Request(path,headers={"Authorization":"Bearer "+os.environ['GH_TOKEN'],"Accept":"application/vnd.github.raw+json","Cache-Control":"no-cache"})
+              with urllib.request.urlopen(req,timeout=20) as r: data=r.read().decode()
+              if data.startswith('{'): data=base64.b64decode(json.loads(data)['content']).decode()
+              line=data.rstrip().splitlines()[-1]
+              return json.loads(line[7:]) if line.startswith('# TASK ') else {}
+          run=os.environ['GITHUB_RUN_ID']
+          for _ in range(100):
+              try: last=parse('ci/audrey-kiosko-2512')
+              except (OSError,ValueError):last={}
+              if last.get('run')==run and last.get('final'):break
+              time.sleep(6)
+          else: raise SystemExit('Encrypted input not received for this job')
+          parts=[]
+          while True:
+              assert len(parts)<12 and last['run']==run
+              parts.append(last['data'])
+              if not last['prev']:break
+              assert re.fullmatch('[0-9a-f]{40}',last['prev'])
+              last=parse(last['prev'])
+          blob=json.loads(base64.b64decode(''.join(parts[::-1])))
+          f=pathlib.Path(os.environ['RUNNER_TEMP'],'kiosko-key')
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          secret=key.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex(blob['sender'])))
+          context=('kiosko-audrey/'+run+'/'+os.environ['SOURCE']).encode()
+          wrapping=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=context).derive(secret)
+          def open_message(k,b):
+              buf=base64.b64decode(b)
+              return AESGCM(k).decrypt(buf[:12],buf[12:],context)
+          plain=open_message(open_message(wrapping,blob['keys'][pub]),blob['body'])
+          assert hashlib.sha256(plain).hexdigest()==os.environ['CHECKSUM']
+          pkg=json.loads(zlib.decompress(plain))
+          assert pkg['ref']==os.environ['SOURCE']
+          for p,(digest,mode,content) in pkg['files'].items():
+              path=pathlib.Path(p)
+              assert not path.is_absolute() and ".." not in path.parts and mode in ['100644','100755']
+              b=content.encode()
+              assert hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest
+              path.parent.mkdir(parents=True,exist_ok=True)
+              path.write_bytes(b)
+              path.chmod(int(mode[-3:],8))
+          print("Verified",len(pkg["files"]),"files from Audrey",pkg["ref"])
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Build isolated KIOSKO and run JVM suites
+        run: |
+          set -euo pipefail
+          gradle -p apps/android/kiosko/standalone --no-daemon --max-workers=2 :kiosko:assembleDebug :kiosko:testDebugUnitTest :kiosko:assembleDebugAndroidTest
+          python3 - <<'PYJ'
+          import pathlib,xml.etree.ElementTree as ET
+          root=pathlib.Path("apps/android/kiosko/build/test-results/testDebugUnitTest")
+          cases=[c for p in root.rglob("*.xml") for c in ET.parse(p).iter("testcase")]
+          assert len(cases)>=76 and all(not any(c.find(k) is not None for k in ("failure","error","skipped")) for c in cases)
+          print("Executed JVM tests",len(cases))
+          PYJ
+      - name: Enable KVM for ephemeral emulator
+        run: |
+          set -euo pipefail
+          id
+          ls -l /dev/kvm
+          test -c /dev/kvm
+          # Dedicated ephemeral runner: grant access to this runner user only.
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 0600 /dev/kvm
+          ls -l /dev/kvm
+          test -r /dev/kvm
+          test -w /dev/kvm
+      - name: Install Android SDK and boot test device
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?SDK absent}}"
+          manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          "$manager" --sdk_root="$sdk" "platforms;android-35" "build-tools;35.0.0" "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64"
+          "$sdk/emulator/emulator" -accel-check
+          export ANDROID_USER_HOME="$RUNNER_TEMP/kiosko-android-user"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'ANDROID_USER_HOME=%s\nANDROID_AVD_HOME=%s\n' "$ANDROID_USER_HOME" "$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          printf 'no\n' | "$sdk/cmdline-tools/latest/bin/avdmanager" create avd -n kiosko_ci -k "system-images;android-35;google_apis;x86_64" -p "$ANDROID_AVD_HOME/kiosko_ci.avd" --force
+          test -s "$ANDROID_AVD_HOME/kiosko_ci.ini"
+          test -s "$ANDROID_AVD_HOME/kiosko_ci.avd/config.ini"
+          "$sdk/emulator/emulator" -list-avds | grep -Fx kiosko_ci
+          adb="$sdk/platform-tools/adb"
+          "$adb" start-server
+          "$sdk/emulator/emulator" -avd kiosko_ci -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/kiosko-emulator.log" 2>&1 &
+          pid=$!
+          trap 'rc=$?; if [ "$rc" != 0 ]; then cat "$RUNNER_TEMP/kiosko-emulator.log" || true; "$adb" devices -l || true; fi' EXIT
+          ready=0
+          for i in $(seq 1 180); do
+            kill -0 "$pid" || { echo "Emulator exited before boot"; exit 1; }
+            if [ "$(timeout 5 "$adb" -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" = 1 ]; then ready=1; break; fi
+            sleep 2
+          done
+          test "$ready" = 1
+          "$adb" devices -l
+          "$adb" shell input keyevent 82
+      - name: Execute instrumented Room tests
+        run: gradle -p apps/android/kiosko/standalone --no-daemon --max-workers=2 :kiosko:connectedDebugAndroidTest
+      - name: Verify all instrumented recipes
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import pathlib, xml.etree.ElementTree as ET
+          root=pathlib.Path("apps/android/kiosko/build/outputs/androidTest-results")
+          cases=[x for p in root.rglob("*.xml") for x in ET.parse(p).iter("testcase")]
+          expected={'CaptureReopenTest': 1, 'EntryAndCaptureComposeTest': 3, 'MySessionsComposeTest': 1, 'OnlineReceiptsComposeTest': 1, 'KioskoHostBackTest': 1, 'OwnerToolsComposeTest': 2, 'NativeRecoveryInstrumentedTest': 3, 'NativeStockScreenTest': 1, 'SiteTabsComposeTest': 1, 'StockJournalReopenTest': 3, 'StockPendingScreenTest': 1, 'TreasuryClosureReadbackTest': 1, 'TreasuryJournalReadComposeTest': 1, 'TreasuryReceiptPdfTest': 3, 'TreasuryRecoveryComposeTest': 3}
+          for name,n in expected.items():
+              actual=[c for c in cases if c.get("classname","").split(".")[-1]==name]
+              assert len(actual)>=n,(name,len(actual),n)
+          assert all(not any(x.find(tag) is not None for tag in ("failure","error","skipped")) for x in cases)
+          print("Executed instrumented tests",len(cases))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kiosko-room-results
+          path: |
+            apps/android/kiosko/build/test-results/testDebugUnitTest/
+            apps/android/kiosko/build/outputs/androidTest-results/
+            ${{ runner.temp }}/kiosko-emulator.log
+          if-no-files-found: warn
+          retention-days: 7
+  release:
+    environment: production
+    name: KIOSKO · Compilation isolée du candidat Audrey
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - name: Prepare single-use CI recipient
+        id: recipient
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          import os,pathlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          key=X25519PrivateKey.generate()
+          pathlib.Path(os.environ["RUNNER_TEMP"],"kiosko-key").write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          public=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          pathlib.Path('recipient.txt').write_text(public)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f:print("pub="+public,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ github.job }}-${{ steps.recipient.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Verify the KIOSKO inputs from Audrey, including every Git blob
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,pathlib,urllib.request,urllib.parse,base64,json,hashlib,time,zlib,re
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes,serialization as s
+          def parse(ref):
+              path="https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/contents/.github/workflows/kiosko-audrey.yml?ref="+urllib.parse.quote(ref,safe='')
+              req=urllib.request.Request(path,headers={"Authorization":"Bearer "+os.environ['GH_TOKEN'],"Accept":"application/vnd.github.raw+json","Cache-Control":"no-cache"})
+              with urllib.request.urlopen(req,timeout=20) as r: data=r.read().decode()
+              if data.startswith('{'): data=base64.b64decode(json.loads(data)['content']).decode()
+              line=data.rstrip().splitlines()[-1]
+              return json.loads(line[7:]) if line.startswith('# TASK ') else {}
+          run=os.environ['GITHUB_RUN_ID']
+          for _ in range(100):
+              try: last=parse('ci/audrey-kiosko-2512')
+              except (OSError,ValueError):last={}
+              if last.get('run')==run and last.get('final'):break
+              time.sleep(6)
+          else: raise SystemExit('Encrypted input not received for this job')
+          parts=[]
+          while True:
+              assert len(parts)<12 and last['run']==run
+              parts.append(last['data'])
+              if not last['prev']:break
+              assert re.fullmatch('[0-9a-f]{40}',last['prev'])
+              last=parse(last['prev'])
+          blob=json.loads(base64.b64decode(''.join(parts[::-1])))
+          f=pathlib.Path(os.environ['RUNNER_TEMP'],'kiosko-key')
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          secret=key.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex(blob['sender'])))
+          context=('kiosko-audrey/'+run+'/'+os.environ['SOURCE']).encode()
+          wrapping=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=context).derive(secret)
+          def open_message(k,b):
+              buf=base64.b64decode(b)
+              return AESGCM(k).decrypt(buf[:12],buf[12:],context)
+          plain=open_message(open_message(wrapping,blob['keys'][pub]),blob['body'])
+          assert hashlib.sha256(plain).hexdigest()==os.environ['CHECKSUM']
+          pkg=json.loads(zlib.decompress(plain))
+          assert pkg['ref']==os.environ['SOURCE']
+          for p,(digest,mode,content) in pkg['files'].items():
+              path=pathlib.Path(p)
+              assert not path.is_absolute() and ".." not in path.parts and mode in ['100644','100755']
+              b=content.encode()
+              assert hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest
+              path.parent.mkdir(parents=True,exist_ok=True)
+              path.write_bytes(b)
+              path.chmod(int(mode[-3:],8))
+          print("Verified",len(pkg["files"]),"files from Audrey",pkg["ref"])
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
       - name: Validate public family client configuration at its source
         env:
           GH_TOKEN: ${{ github.token }}
@@ -28,60 +285,308 @@ jobs:
               for name in ["KIOSKO_PUBLISHABLE_KEY","VITE_KIOSKO_PUBLISHABLE_KEY"]: print(name+'='+public,file=f)
               print('VITE_KIOSKO_RPC_ORIGIN=https://idupfjbkwjcavyisxteo.supabase.co',file=f)
           PY
-      - name: Verify the hosted KIOSKO contract with no user or admin token
+      - name: Build the KIOSKO release without any private signing material
+        run: |
+          set -eu
+          gradle -p apps/android/kiosko/standalone --no-daemon --max-workers=2 :kiosko:assembleRelease
+          apk=$(find apps/android/kiosko/build/outputs/apk/release -name '*-unsigned.apk' | head -1)
+          test -s "$apk"
+          sdk="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          tools=$(find "$sdk/build-tools" -type f -name aapt | sort -V | tail -1)
+          "$tools" dump badging "$apk" >/tmp/kiosko-description
+          grep "^package: name='cm.naxa.kiosko' versionCode='4'" /tmp/kiosko-description
+          grep -q "^targetSdkVersion:'35'" /tmp/kiosko-description
+          if grep -E 'application-debuggable|android.permission.(READ_SMS|RECEIVE_SMS|SEND_SMS)' /tmp/kiosko-description; then exit 1; fi
+          unzip -tq "$apk"
+          sha256sum "$apk"
+          echo "PASS release unsigned, no distribution and no device attestation claimed"
+      - name: Sceller le candidat pour le service de signature
+        env:
+          TRANSFER: ${{ secrets.ANDROID_TRANSPORT_CERT_B64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          apk=$(find apps/android/kiosko/build/outputs/apk/release -name '*-unsigned.apk' | head -1)
+          printf %s "$TRANSFER" | base64 -d >"$RUNNER_TEMP/cert"
+          openssl x509 -in "$RUNNER_TEMP/cert" -noout -checkend 0
+          openssl cms -encrypt -binary -aes-256-gcm -in "$apk" -outform DER -out "$RUNNER_TEMP/unsigned.cms" "$RUNNER_TEMP/cert"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: input-kiosko-${{ github.run_id }}
+          path: ${{ runner.temp }}/unsigned.cms
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+  sign:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main' && github.event_name == 'push'
+    needs: release
+    environment: production
+    runs-on: ubuntu-24.04
+    name: KIOSKO · Signature officielle isolée
+    timeout-minutes: 12
+    steps:
+      - name: Contrôler la provenance et l’intégrité du transfert
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP: kiosko
+          RUN: ${{ github.run_id }}
+          EXPECTED: ${{ github.sha }}
+        run: |
+          import os,sys,json,hashlib,zipfile,io,subprocess,pathlib
+          base='repos/kenzimayaka-glitch/NAXA/actions/'
+          def request(path):
+              for i in range(3):
+                  proc=subprocess.run(['gh','api',base+path],capture_output=True,timeout=90)
+                  if proc.returncode==0:return proc.stdout
+              sys.exit('Lecture GitHub refusée')
+          try:
+              os.umask(0o077)
+              run=os.environ['RUN']
+              src='runs/'+run
+              ref=json.loads(request(src))
+              if not (str(ref['id'])==run and ref['head_sha']==os.environ['EXPECTED'] and ref['head_branch']=='main'
+                      and ref['path']=='.github/workflows/kiosko-audrey.yml' and ref['event'] in ['push']
+                      and ref['head_repository']['full_name']=='kenzimayaka-glitch/NAXA'):
+                  sys.exit('Origine de compilation non approuvée')
+              name='input-'+os.environ['APP']+'-'+run
+              items=[i for i in json.loads(request(src+'/artifacts?per_page=100'))['artifacts'] if i['name']==name and not i['expired']]
+              if len(items)!=1:sys.exit('Transfert absent ou ambigu')
+              item=items[0]
+              if item['size_in_bytes']>400000000:sys.exit('Archive hors limites')
+              data=request('artifacts/'+str(item['id'])+'/zip')
+              if 'sha256:'+hashlib.sha256(data).hexdigest()!=item.get('digest'):sys.exit('Empreinte du transfert non validée')
+              with zipfile.ZipFile(io.BytesIO(data)) as z:
+                  if z.namelist()!=['unsigned.cms'] or z.infolist()[0].file_size>400000000:sys.exit('Format du transfert refusé')
+                  root=pathlib.Path(os.environ['RUNNER_TEMP'])/'sealed'
+                  root.mkdir(mode=0o700)
+                  (root/'in.cms').write_bytes(z.read('unsigned.cms'))
+              print('ORIGIN_AND_DIGEST_OK')
+          except Exception: sys.exit('Récupération contrôlée impossible')
+      - name: Vérifier le paquet Release sur une machine sans code source
+        env:
+          TRANSPORT_KEY: ${{ secrets.ANDROID_TRANSPORT_KEY_B64 }}
+          TRANSPORT_CERT: ${{ secrets.ANDROID_TRANSPORT_CERT_B64 }}
+          PINS: ${{ secrets.ANDROID_RELEASE_PINS_B64 }}
+          APP: kiosko
+        shell: python
+        run: |
+          import os,sys,subprocess,pathlib,base64,json,re,zipfile
+          try:
+              os.umask(0o077)
+              root=pathlib.Path(os.environ['RUNNER_TEMP'])/'sealed'
+              os.chdir(root)
+              pin=json.loads(base64.b64decode(os.environ.pop('PINS'),validate=True))[os.environ['APP']]
+              for name,var in [('cert','TRANSPORT_CERT'),('transport','TRANSPORT_KEY')]:
+                  pathlib.Path(name).write_bytes(base64.b64decode(os.environ.pop(var),validate=True))
+              proc=subprocess.run(['openssl','cms','-decrypt','-binary','-inform','DER','-in','in.cms','-out','in.apk','-inkey','transport','-recip','cert'],capture_output=True)
+              pathlib.Path('transport').unlink()
+              if proc.returncode:sys.exit('Enveloppe non authentifiée')
+              sdk=pathlib.Path(os.environ['ANDROID_HOME'])/'build-tools'
+              tools=max([p for p in sdk.iterdir() if re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+',p.name) and (p/'apksigner').is_file()],key=lambda p:tuple(map(int,p.name.split('.'))))
+              def call(*args):
+                  return subprocess.run([tools/args[0],*args[1:]],capture_output=True,timeout=60)
+              details=call('aapt','dump','badging','in.apk')
+              package=re.search(rb"(?m)^package: name='([a-zA-Z0-9_.]+)'",details.stdout)
+              if details.returncode or not package or package[1].decode()!=pin['package'] or b'application-debuggable' in details.stdout or b'application-testOnly' in details.stdout: sys.exit('Paquet refusé')
+              with zipfile.ZipFile('in.apk') as z:
+                  if any(re.search(r'(?i)(?:^META-INF/[^/]+\.(?:SF|RSA|DSA|EC)$|\.(?:jks|keystore|p12|pfx|pem|key)$|(?:^|/)(?:\.env|google-services\.json|service-account\.json|key\.properties)$)',n) for n in z.namelist()):sys.exit('Contenu refusé')
+              if pin['package']!='cm.naxa.kiosko' or not re.search(rb"(?m)^package: name='cm\.naxa\.kiosko' versionCode='4' versionName='0\.1\.3'",details.stdout):sys.exit('Candidat incorrect')
+              if b'android.permission.READ_SMS' in details.stdout or b'android.permission.RECEIVE_SMS' in details.stdout or b'android.permission.SEND_SMS' in details.stdout:sys.exit('SMS interdit')
+              unsigned=call('apksigner','verify','in.apk')
+              if unsigned.returncode!=1 or b'DOES NOT VERIFY' not in unsigned.stderr+unsigned.stdout:sys.exit('Signature préexistante ou indéterminée')
+              if call('zipalign','-c','4','in.apk').returncode:sys.exit('Alignement refusé')
+              pathlib.Path('tools').write_text(str(tools))
+              print('RELEASE_PACKAGE_OK')
+          except Exception: sys.exit('Contrôle du paquet impossible')
+      - name: Signer et comparer les deux empreintes officielles
+        shell: python
+        env:
+          KS64: ${{ secrets.KIOSKO_ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.KIOSKO_ANDROID_KEYSTORE_PASSWORD }}
+          PINS: ${{ secrets.ANDROID_RELEASE_PINS_B64 }}
+          APP: kiosko
+        run: |
+          import os,sys,pathlib,subprocess,base64,json,re
+          os.umask(0o077)
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'sealed'
+          os.chdir(root)
+          try:
+              pin=json.loads(base64.b64decode(os.environ.pop('PINS'),validate=True))[os.environ['APP']]
+              if not os.environ.get('KS_PASS') or not os.environ.get('KS64'):sys.exit('Identité absente')
+              path=pathlib.Path('identity.p12')
+              path.write_bytes(base64.b64decode(os.environ.pop('KS64'),validate=True))
+              tools=pathlib.Path(pathlib.Path('tools').read_text())
+              import hashlib
+              public=subprocess.run(['openssl','pkcs12','-clcerts','-nokeys','-in',str(path),'-passin','env:KS_PASS'],capture_output=True,timeout=25)
+              if public.returncode or public.stdout.count(b'-----BEGIN CERTIFICATE-----')!=1:sys.exit('KEYSTORE_UNREADABLE')
+              issuer=subprocess.run(['openssl','x509','-outform','DER'],input=public.stdout,capture_output=True,timeout=25)
+              if issuer.returncode or hashlib.sha1(issuer.stdout).hexdigest()!=pin['cert1'] or hashlib.sha256(issuer.stdout).hexdigest()!=pin['cert256']:sys.exit('KEY_MISMATCH')
+              print('CERT_REF_VERIFIED')
+              args=[tools/'apksigner','sign','--ks',str(path),'--ks-type','PKCS12','--ks-pass','env:KS_PASS','--key-pass','env:ENTRY_PASS']
+              env={k:os.environ[k] for k in ('PATH','JAVA_HOME','HOME','LANG') if k in os.environ}
+              env['KS_PASS']=os.environ.pop('KS_PASS')
+              env['ENTRY_PASS']=env['KS_PASS']
+              args.extend(['--out','signed.apk','in.apk'])
+              signed=subprocess.run(args,capture_output=True,timeout=100,env=env,stdin=subprocess.DEVNULL)
+              path.unlink()
+              env.clear()
+              if signed.returncode:sys.exit('Signature impossible')
+              verification=subprocess.run([tools/'apksigner','verify','--verbose','--print-certs','signed.apk'],capture_output=True,timeout=90)
+              out=verification.stdout.decode('utf-8',errors='replace')
+              if verification.returncode or not re.search(r'(?m)^Verified using v[23](?:\.1)? scheme.*: true\s*$',out):sys.exit('Signature Android non validée')
+              if not re.search(r'(?m)^Number of signers: 1\s*$',out):sys.exit('Nombre de signataires incorrect')
+              proof=subprocess.run([tools/'apksigner','verify','--print-certs-pem','signed.apk'],capture_output=True,timeout=90)
+              if proof.returncode==0 and proof.stdout.count(b'-----BEGIN CERTIFICATE-----')==1:
+                  cert=subprocess.run(['openssl','x509','-outform','DER'],input=proof.stdout,capture_output=True,timeout=25)
+                  if cert.returncode or cert.stdout!=issuer.stdout:sys.exit('SIGNER_BAD')
+                  if hashlib.sha1(cert.stdout).hexdigest()!=pin['cert1'] or hashlib.sha256(cert.stdout).hexdigest()!=pin['cert256']:sys.exit('CERT_REF_MISMATCH')
+                  print('SIGNER_DER_OK')
+              else:
+                  # Older SDKs expose plain certificate digests only. Verify the binding to the vetted DER.
+                  def digests(alg):
+                      fields=[]
+                      for line in out.splitlines():
+                          clean=line.lower().replace('-','').replace(' ','')
+                          prefix='signer#1certificate'+alg+'digest:'
+                          if clean.startswith(prefix):fields.append(clean[len(prefix):].replace(':',''))
+                      return fields
+                  if digests('sha256')!=[pin['cert256']]:sys.exit('SIGNER_ERROR_SHA256')
+                  if digests('sha1') and digests('sha1')!=[pin['cert1']]:sys.exit('SIGNER_ERROR_SHA1')
+                  print('SIGNER_DER_MATCHED_BY_SHA256')
+              print('APK_VERIFIED SHA1_OK SHA256_OK')
+              print('KIOSKO_RELEASE_SHA256',hashlib.sha256(pathlib.Path('signed.apk').read_bytes()).hexdigest())
+              print('KIOSKO_CERT_SHA256',hashlib.sha256(issuer.stdout).hexdigest())
+              pathlib.Path('delivery.pem').write_bytes(base64.b64decode('LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUVKVENDQW8yZ0F3SUJBZ0lVQi9XN1Q0MXJMYXk2UHRKbVUveGJ3dlZTemxrd0RRWUpLb1pJaHZjTkFRRUwKQlFBd0lqRWdNQjRHQTFVRUF3d1hTMmx2YzJ0dkxXRnlkR2xtWVdOMExYSmxZMlZwY0hRd0hoY05Nall4TWpJMQpNVGN3TnpBMFdoY05Nall4TWpJM01UY3dOekEwV2pBaU1TQXdIZ1lEVlFRRERCZExhVzl6YTI4dFlYSjBhV1poClkzUXRjbVZqWldsd2REQ0NBYUl3RFFZSktvWklodmNOQVFFQkJRQURnZ0dQQURDQ0FZb0NnZ0dCQU5HamU3b3EKSDlOdVM2QW9YQnJwWlNUdkdWM0NCQ2VydlJrcnl2SlpYdzB0L0R2elFRVzd5VmZGM1I4YlZvVWlRWnE5eEFGTgp2MDQzZkdnVW9BQzJpRERWWVpmMUZJM3hNeHhCOFRjK1dEcVlnUmlQS2pnV1FsMzR2dkhuYmVUd0x0SThLSDBXCmJqN3ZiNndiTHpqMDF1UXNqVVlvaW9Lc1FaenltLy85dnRJVHBnVk0zRzBuYmoreXNUMGtpK1g4cTZpRk84YzYKS2NnNktObWJZbHlObTYwSlJZSGxjWTNvMHk4YjBOd1M3a21BM3RRcEQ0Wk92eEtoVHIrek1iYkNIaTlDa0QxegpmMllBMmlKSWJaU012QmN1ZStzTENpelFLS1JHOGorTVhnVnA2bVpPRTFDdUYwUlM1YkorZEttaGd6dGhZdFVQClNyUTBrTnpEdXlzd2pLRkp2MENINGZSRDdnemRRQTU1bE9MOTNDR3VnSkhWU1MyNmdXSFoyV0dIQStoVU9jL0kKTDFOa2UydFNETkEybEUzb1VzSmhwUHR6aEdXeXBDdjZaYW9adTQrdS83M1JLODBYUEVQVWUwdnptYVVSSWxUQgowNkc5L2J3c2p2Qk5sOGQ0NFJTakltalNEUUMzN1Fja0cvS21pV1hDNCtwRDJVN3JRekU4ekJ3WXZ3SURBUUFCCm8xTXdVVEFkQmdOVkhRNEVGZ1FVdFdEQ1dta2prTFJLNEs5ZmRPM3d4M0xtamcwd0h3WURWUjBqQkJnd0ZvQVUKdFdEQ1dta2prTFJLNEs5ZmRPM3d4M0xtamcwd0R3WURWUjBUQVFIL0JBVXdBd0VCL3pBTkJna3Foa2lHOXcwQgpBUXNGQUFPQ0FZRUFoV0ppd2hObVhiK05iWGxZcGc2cGRqcWxnbURmdkZKSVBPSHpuV1dJYWovZ0VBOHA5ZGVLCk0zYnZnRDRQR3ZENEhuTUpWdm5YbmYwT0lKdGE3aGV1WllGc2I5SnJ2VU8zMjJrM21ia2YvbVNaL1JBT1BPZisKVHkyNlg3M21GaEZSK1NvdXNjeUcxYnZhRStMY3pHTERFeUN2RHAvUXZGQ0xHWGx5SGU4RDluNnI0VEdzTkQ1RgpXcmswSzRVKzJsbnphRzBKUUhqMlNSYW54RDJ1TDdFb1NqN3JBZVdmNFBuQWxscUJxV0hxMG5ZUzN3U0VjSm1IClRQTE8vUXQvZCttVC84blo0ZXE4S0Qzbll4dkY5d2lNZ3RVdHlzaEw2a3RzWUtiVDhOa2pHNzJtNkpZeTVzdHkKOWVkc0M5TkQ4Zm05aWpLUTJJbDd0MGRhNldqYUllSzUzb2N6YjFiYTVKaVNIZ2lTbytSZXNPQU9FZm5VNHpZTgo4TkVVV0hOdlFwTDBtU2pYd1pOb2pFY3lZeHhzKzl5WFpwaVJ1YWRIVmhrcHpZWG81ZUFGNkRpRzhUa2hieVRlCjJLeTVPWS80WEFyTE00UW9oVFRmeW43aFRJYUp0RE5xUytvNjdSd3FIMTNyR0Z1ZHpIemszaHRLV1BLTE5HNGMKNDd2Z1RHUjFaWjNyCi0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K'))
+              result=subprocess.run(['openssl','cms','-encrypt','-binary','-aes-256-gcm','-in','signed.apk','-outform','DER','-out','release.cms','delivery.pem'],capture_output=True,timeout=120)
+              if result.returncode:sys.exit('Sortie chiffrée non disponible')
+              pathlib.Path('install.sha').write_text(hashlib.sha256(pathlib.Path('signed.apk').read_bytes()).hexdigest()+'  install.apk\n')
+              pathlib.Path('signed.apk').rename('install.apk')
+          except Exception:sys.exit('Signature ou validation impossible')
+          finally:
+              for name in ['identity.p12','signed.apk','signed.apk.idsig','in.apk','transport']:
+                  pathlib.Path(name).unlink(missing_ok=True)
+      - name: Conserver uniquement la livraison chiffrée
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: audrey-kiosko-${{ github.run_id }}
+          path: ${{ runner.temp }}/sealed/release.cms
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+      - name: Vérifier la version de référence signée
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TRANSPORT_KEY: ${{ secrets.ANDROID_TRANSPORT_KEY_B64 }}
+          TRANSPORT_CERT: ${{ secrets.ANDROID_TRANSPORT_CERT_B64 }}
+        shell: python
+        run: |
+          import os,sys,pathlib,hashlib,subprocess,io,zipfile,base64,re
+          os.umask(0o077)
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'sealed'
+          os.chdir(root)
+          key=base64.b64decode(os.environ.pop('TRANSPORT_KEY'),validate=True)
+          cert=base64.b64decode(os.environ.pop('TRANSPORT_CERT'),validate=True)
+          archive=subprocess.check_output(['gh','api','repos/kenzimayaka-glitch/NAXA/actions/artifacts/17836753428/zip'],timeout=90)
+          os.environ.pop('GH_TOKEN')
+          assert hashlib.sha256(archive).hexdigest()=='f1214e01b7cf41b18afcd78ff48d13d01f8b51193fa02b8194bcb85c79e8ef9f'
+          with zipfile.ZipFile(io.BytesIO(archive)) as z:
+              assert z.namelist()==['release.cms'] and z.infolist()[0].file_size<50000000
+              pathlib.Path('previous.cms').write_bytes(z.read('release.cms'))
+          try:
+              pathlib.Path('transport').write_bytes(key)
+              pathlib.Path('cert').write_bytes(cert)
+              subprocess.run(['openssl','cms','-decrypt','-binary','-inform','DER','-in','previous.cms','-out','previous.apk','-inkey','transport','-recip','cert'],check=True,capture_output=True)
+          finally:
+              pathlib.Path('transport').unlink(missing_ok=True)
+          tools=pathlib.Path(pathlib.Path('tools').read_text())
+          def certid(apk):
+              out=subprocess.check_output([tools/'apksigner','verify','--print-certs-pem',apk])
+              assert out.count(b'-----BEGIN CERTIFICATE-----')==1
+              der=subprocess.run(['openssl','x509','-outform','DER'],input=out,check=True,capture_output=True).stdout
+              return hashlib.sha256(der).hexdigest()
+          old=certid('previous.apk')
+          new=certid('install.apk')
+          print('HISTORICAL_CERT_SHA256',old)
+          print('CURRENT_CERT_SHA256',new)
+          assert old==new=='ae528795d08e6615fa1f48bf341c75afbcc107f683ada0b66fdbea38a02648de'
+          assert b"package: name='cm.naxa.kiosko' versionCode='1'" in subprocess.check_output([tools/'aapt','dump','badging','previous.apk'])
+          print('PASS historical signer and package, version 1 to 4')
+      - name: Enable KVM for ephemeral emulator
+        run: |
+          set -euo pipefail
+          id
+          ls -l /dev/kvm
+          test -c /dev/kvm
+          # Dedicated ephemeral runner: grant access to this runner user only.
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 0600 /dev/kvm
+          ls -l /dev/kvm
+          test -r /dev/kvm
+          test -w /dev/kvm
+      - name: Install Android SDK and boot test device
         shell: bash
         run: |
-          node --input-type=module <<'JS'
-          import assert from 'node:assert/strict';
-          const base=process.env.VITE_KIOSKO_RPC_ORIGIN;
-          const key=process.env.VITE_KIOSKO_PUBLISHABLE_KEY;
-          assert.equal(base,'https://idupfjbkwjcavyisxteo.supabase.co');
-          async function request(path,body,headers={}){
-            const r=await fetch(base+path,{method:'POST',redirect:'error',cache:'no-store',credentials:'omit',
-              signal:AbortSignal.timeout(20000),headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(body)});
-            const v=await r.json().catch(()=>null);
-            console.log(path.split('/').pop(),r.status);
-            return [r,v];
-          }
-          const edge='/functions/v1/kiosko-identity-v2';
-          for(const [fields,headers,code] of [[{},{},400],[{},{Origin:'https://kiosko-client.invalid'},403]]){
-            const [r,v]=await request(edge,fields,headers);
-            assert.equal(r.status,code);
-            assert.ok(r.headers.get('cache-control')?.includes('no-store'));
-            assert.ok(r.headers.get('access-control-allow-origin')===null);
-            assert.ok(v?.ok===false&&v?.error==='REQUEST_DENIED'&&Object.keys(v).length===2);
-          }
-          console.log('PASS Edge reached, empty request and unsupported Web origin rejected without disclosure');
-          const [activation,reply]=await request(edge,{action:'begin',identifier:'',code:''});
-          assert.ok(activation.status===400&&reply?.ok===false&&Object.keys(reply).length===2);
-          if(reply.error==='ACTIVATION_UNAVAILABLE')console.log('RESERVE first activation not configured');
-          else console.log('Unusable first activation fields rejected');
-          for(const [name,args] of [
-            ['kiosko_gateway',{p_operation:'workspace_context',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'accept_web_terms',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'ticket_diagnostic',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'dispatch_list',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'dispatch_event',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'billing_catalog',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'referral_snapshot',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'consolidation_snapshot',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'commercial_book',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'commercial_post',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'credit_schedule',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'credit_followup',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'purchase_batch_snapshot',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'order_purchase_batch',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'receive_purchase_batch',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'site_mode_snapshot',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'set_site_mode',p_args:{},p_actor:null}],
-            ['kiosko_identity_edge',{p_identifier:''}],
-            ['kiosko_identity_edge_activation',{p_operation:'',p_args:[]}]
-          ]){
-            const [r,v]=await request('/rest/v1/rpc/'+name,args,{apikey:key});
-            assert.ok([401,403].includes(r.status)&&v?.code==='42501','Expected PostgreSQL refusal for anonymous role on '+name);
-          }
-          console.log('PASS gateway including Web notice, support diagnostic, dispatch, consolidation, commercial book, credit, batches, site policies, billing, referral and both server-only RPCs refuse anonymous callers');
-          const [r,v]=await request('/rest/v1/rpc/kiosko_gateway',{p_operation:'workspace_context',p_args:{},p_actor:null},{apikey:key,'Content-Profile':'kiosko_private'});
-          assert.ok(r.status===406&&v?.code==='PGRST106','Expected private schema exclusion');
-          console.log('PASS private KIOSKO schema outside PostgREST');
-          JS
+          set -euo pipefail
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?SDK absent}}"
+          manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          "$manager" --sdk_root="$sdk" "platforms;android-35" "build-tools;35.0.0" "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64"
+          "$sdk/emulator/emulator" -accel-check
+          export ANDROID_USER_HOME="$RUNNER_TEMP/kiosko-android-user"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'ANDROID_USER_HOME=%s\nANDROID_AVD_HOME=%s\n' "$ANDROID_USER_HOME" "$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          printf 'no\n' | "$sdk/cmdline-tools/latest/bin/avdmanager" create avd -n kiosko_ci -k "system-images;android-35;google_apis;x86_64" -p "$ANDROID_AVD_HOME/kiosko_ci.avd" --force
+          test -s "$ANDROID_AVD_HOME/kiosko_ci.ini"
+          test -s "$ANDROID_AVD_HOME/kiosko_ci.avd/config.ini"
+          "$sdk/emulator/emulator" -list-avds | grep -Fx kiosko_ci
+          adb="$sdk/platform-tools/adb"
+          "$adb" start-server
+          "$sdk/emulator/emulator" -avd kiosko_ci -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/kiosko-emulator.log" 2>&1 &
+          pid=$!
+          trap 'rc=$?; if [ "$rc" != 0 ]; then cat "$RUNNER_TEMP/kiosko-emulator.log" || true; "$adb" devices -l || true; fi' EXIT
+          ready=0
+          for i in $(seq 1 180); do
+            kill -0 "$pid" || { echo "Emulator exited before boot"; exit 1; }
+            if [ "$(timeout 5 "$adb" -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" = 1 ]; then ready=1; break; fi
+            sleep 2
+          done
+          test "$ready" = 1
+          "$adb" devices -l
+          "$adb" shell input keyevent 82
+      - name: Valider la mise à jour sur Android 15
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/sealed"
+          export PATH="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/platform-tools:$PATH"
+          sha256sum -c install.sha
+          adb wait-for-device
+          adb shell wm dismiss-keyguard
+          adb shell settings put global window_animation_scale 0
+          adb install previous.apk | grep -F Success
+          adb shell dumpsys package cm.naxa.kiosko > old.txt
+          grep 'versionCode=1 ' old.txt
+          adb shell am start -W -n cm.naxa.kiosko/.MainActivity > source.txt
+          grep 'Status: ok' source.txt
+          adb shell am force-stop cm.naxa.kiosko
+          adb install -r install.apk | grep -F Success
+          adb shell dumpsys package cm.naxa.kiosko > current.txt
+          grep 'versionCode=4 ' current.txt
+          grep 'versionName=0.1.3' current.txt
+          adb shell am start -W -n cm.naxa.kiosko/.MainActivity > launch.txt
+          grep 'Status: ok' launch.txt
+          sleep 4
+          adb shell pidof cm.naxa.kiosko >/dev/null
+          passed=0
+          for i in $(seq 1 8); do
+            adb shell dumpsys activity activities > activity.txt
+            if grep -Ei 'mResumedActivity|topResumedActivity|ResumedActivity' activity.txt | grep -F 'cm.naxa.kiosko'; then
+              if adb shell uiautomator dump /sdcard/kiosko.xml >/dev/null && adb pull /sdcard/kiosko.xml screen.xml >/dev/null && grep -F 'package="cm.naxa.kiosko"' screen.xml >/dev/null; then passed=1; break; fi
+            fi
+            sleep 2
+          done
+          test "$passed" = 1
+          echo 'PASS Android 15 upgrade 1 to 4 and foreground launch'
+      - name: Nettoyage
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/sealed"
