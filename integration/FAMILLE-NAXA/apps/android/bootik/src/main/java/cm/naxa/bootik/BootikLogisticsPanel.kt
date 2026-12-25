@@ -49,7 +49,16 @@ internal fun bootikLogisticsDocuments(order:String,response:JSONObject):List<JSO
   require(doc.getString("document_type") in labels)
   require(jsonText(doc,"document_no").isNotBlank()&&jsonText(doc,"issued_at").isNotBlank())
   require(jsonText(doc,"item").isNotBlank()&&jsonText(doc,"unit").isNotBlank())
-  require(doc.getString("quantity").toBigDecimalOrNull()?.signum()==1)
+  val quantity=bootikPositiveQuantity(doc.getString("quantity"))
+  if(doc.has("currency")) require(doc.get("currency")=="XAF")
+  // The current B2B contract issues exactly one line per order or delivery event.
+  val line=rows(doc,"lines").single()
+  require(line.getString("item")==doc.getString("item") && line.getString("unit")==doc.getString("unit"))
+  require(bootikPositiveQuantity(line.getString("quantity")).compareTo(quantity)==0)
+  if(!doc.isNull("signature")) {
+   val signed=doc.getJSONObject("signature")
+   require(jsonText(signed,"signed_at").isNotBlank() && jsonText(signed,"signer_name").isNotBlank())
+  }
   doc.getJSONObject("issuer_header")
  }
  require(docs.map{it.getString("document_type") to it.getString("document_no")}.distinct().size==docs.size)
@@ -206,6 +215,9 @@ private fun prepareBootikLogo(resolver:ContentResolver,uri:Uri):String{
    val response=api.networkDeliveryDocument(session,site,activity,action,fields)
    val checked=bootikLogisticsDocuments(order,JSONObject().put("order_id",order).put("logistics_documents",org.json.JSONArray().put(response))).single()
    require(checked.getString("document_no")==no&&checked.getString("document_type")==kind)
+   require(checked.getString("item")==doc.getString("item") && checked.getString("unit")==doc.getString("unit") &&
+    checked.getString("issued_at")==doc.getString("issued_at") &&
+    bootikPositiveQuantity(checked.getString("quantity")).compareTo(bootikPositiveQuantity(doc.getString("quantity")))==0)
    val signed=checked.optJSONObject("signature")?.let{jsonText(it,"signed_at").isNotBlank()}==true
    if(action=="logistics-sign")require(signed)
    preview=checked

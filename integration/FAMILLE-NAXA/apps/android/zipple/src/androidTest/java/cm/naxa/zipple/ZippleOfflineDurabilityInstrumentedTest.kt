@@ -56,6 +56,16 @@ class ZippleOfflineDurabilityInstrumentedTest {
    assertTrue(runCatching{ZippleOrderDraftPolicy.decode(ZippleOrderDraftPolicy.encode(row).replace("\"version\":1","\"token\":\"secret\",\"version\":1"),now)}.isFailure)
   }finally{vault.clearOrderDraft(scope)}
  }
+ @Test fun exactDraftFieldsPreserveUncertainty(){
+  val now=1766658888000L
+  val row=ZippleOrderDraft(mapOf("dish" to 1),"table","test-id",now,true)
+  val text=ZippleOrderDraftPolicy.encode(row)
+  assertEquals(row,ZippleOrderDraftPolicy.decode(text,now+ZippleOrderDraftPolicy.TTL+1))
+  for((key,wrong) in listOf("uncertain" to "false","saved_at" to 999.75,"request_id" to 55,"version" to "1")){
+   val changed=org.json.JSONObject(text).put(key,wrong).toString()
+   assertTrue(runCatching{ZippleOrderDraftPolicy.decode(changed,now)}.isFailure)
+  }
+ }
  @Test fun syntheticV1RowsAreQuarantinedWithoutDestruction():Unit=runBlocking {
   val context=InstrumentationRegistry.getInstrumentation().targetContext
   val name="zipple-legacy-"+UUID.randomUUID()+".db"

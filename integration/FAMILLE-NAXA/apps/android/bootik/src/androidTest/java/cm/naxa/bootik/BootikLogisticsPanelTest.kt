@@ -28,6 +28,19 @@ class BootikLogisticsPanelTest {
   .put("issued_at","2026-12-20T12:00:00Z").put("fiscal",false).put("item","Carton").put("unit","unit").put("quantity","2")
   .put("lines",JSONArray().put(JSONObject().put("item","Carton").put("unit","unit").put("quantity","2")))
   .put("issuer_header",JSONObject().put("display_name","Organisation témoin").put("purchase_order_label","bon_achat"))
+ @Test fun inconsistentOrderLinesNeverReachSigningOrPrinting(){
+  fun read(doc:JSONObject)=bootikLogisticsDocuments(order,JSONObject().put("order_id",order)
+    .put("logistics_documents",JSONArray().put(doc)))
+  for(kind in listOf("bc","ba","bl","br")){
+   assertEquals(1,read(document(kind).put("quantity","2.000000")).size)
+   for((key,wrong) in listOf("quantity" to "3","quantity" to "2E0","unit" to "kg","item" to "Autre")){
+    val doc=document(kind)
+    doc.getJSONArray("lines").getJSONObject(0).put(key,wrong)
+    assertTrue(runCatching{read(doc)}.isFailure)
+   }
+   assertTrue(runCatching{read(document(kind).put("signature",JSONObject()))}.isFailure)
+  }
+ }
  @Test fun fourDocumentsReopenWithDistinctSignedCopies(){
   val context=androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
   fun reopen(doc:JSONObject):android.graphics.Bitmap{

@@ -43,11 +43,14 @@ internal fun receiptReference(raw:String,method:String,amount:Long):String?{
     if(raw.length !in 12..2048||amount<=0)return null
     val text=Normalizer.normalize(raw,Normalizer.Form.NFD).replace(Regex("\\p{M}+"),"").lowercase().trim().replace(Regex("\\s+")," ")
     if(Regex("\\b(pin|otp|password|secret)\\b").containsMatchIn(text))return null
+    if(Regex("""\b(?:you have received|vous avez recu|payment de)\b""").findAll(text).count()!=1)return null
     val ref:String
     val value:String
     when(method){
         "mtn_momo"->{
             val match=Regex("""^(?:vous avez recu|you have received) ([0-9][0-9 .,]*)\s*(?:xaf|fcfa) (?:de|from) .+?\([0-9]{9,15}\) (?:sur votre compte mobile money|to your mobile money account) (?:a|at) \d{4}-\d\d-\d\d \d\d:\d\d:\d\d""").find(text)?:return null
+            val date=match.value.takeLast(19).replace(' ','T')
+            if(runCatching{java.time.LocalDateTime.parse(date)}.isFailure)return null
             value=match.groupValues[1]
             ref=Regex("""(?:financial transaction id|identifiant de transaction financiere)\s*:\s*([a-z0-9-]+)""").findAll(text).singleOrNull()?.groupValues?.get(1)?:return null
         }
@@ -59,8 +62,9 @@ internal fun receiptReference(raw:String,method:String,amount:Long):String?{
         }
         else->return null
     }
-    if(!Regex("""(?:\d+|[1-9]\d{0,2}([ .,])\d{3}(?:\1\d{3})*)""").matches(value.trim()))return null
-    if(value.filter(Char::isDigit).toLongOrNull()!=amount)return null
+    val whole=value.trim().replace(Regex("[,.]00$"),"")
+    if(!Regex("""(?:\d+|[1-9]\d{0,2}([ .,])\d{3}(?:\1\d{3})*)""").matches(whole))return null
+    if(whole.filter(Char::isDigit).toLongOrNull()!=amount)return null
     return ref.uppercase().filter(Char::isLetterOrDigit).takeIf{it.length in 5..120}
 }
 
