@@ -11,13 +11,16 @@ export function createMixer(container,media,onOutput){
  let finishOutput
  let room=null,lead=null,output=null,context=null,destination=null,timer
  const inputs=new Map()
+ const permissions=new Map()
  function disconnect(id){
   const item=inputs.get(id)
   if(!item)return
   item.source.disconnect();item.gain.disconnect();inputs.delete(id)
  }
  function halt(){
-  finishOutput?.();finishOutput=null
+  permissions.clear()
+  const finish=finishOutput;finishOutput=null
+  try{finish?.()}catch{console.warn('Transport shutdown failed')}
   clearInterval(timer)
   for(const key of inputs.keys())disconnect(key)
   output?.getTracks().forEach(t=>t.stop())
@@ -28,7 +31,7 @@ export function createMixer(container,media,onOutput){
   controls.replaceChildren();monitor.hidden=true
  }
  function render(){
-  const views=[...media.querySelectorAll('video')].filter(v=>v.dataset.room===room&&v.srcObject)
+  const views=[...media.querySelectorAll('video')].filter(v=>v.dataset.room===room&&v.srcObject&&permissions.has(v.dataset.guest))
   views.sort((a,b)=>Number(b.dataset.guest===lead)-Number(a.dataset.guest===lead))
   const guests=views.slice(0,3)
   ctx.fillStyle='#111b35';ctx.fillRect(0,0,1280,720)
@@ -39,7 +42,7 @@ export function createMixer(container,media,onOutput){
    const width=guests.length===1?1280:index===0?856:416
    const height=index===0?720:356
    ctx.fillStyle='#080c18';ctx.fillRect(x,y,width,height)
-   if(view.videoWidth&&view.readyState>=2){
+   if(permissions.get(id).video===true&&view.videoWidth&&view.readyState>=2){
     const scale=Math.min(width/view.videoWidth,height/view.videoHeight)
     const w=view.videoWidth*scale,h=view.videoHeight*scale
     ctx.drawImage(view,x+(width-w)/2,y+(height-h)/2,w,h)
@@ -47,7 +50,7 @@ export function createMixer(container,media,onOutput){
    ctx.font='bold 24px sans-serif';ctx.fillStyle='#f9d923'
    ctx.fillText('NAXA TV  ·  '+view.getAttribute('aria-label'),x+20,y+height-24)
    const track=view.srcObject.getAudioTracks().find(t=>t.readyState==='live')
-   if(!track||view.muted){disconnect(id);return}
+   if(!track||view.muted||permissions.get(id).muted!==false){disconnect(id);return}
    active.add(id)
    if(inputs.get(id)?.track!==track){
     disconnect(id)
@@ -78,7 +81,10 @@ export function createMixer(container,media,onOutput){
   if(!room)return
   const current=rooms.find(r=>r.active&&r.id===room)
   if(!current){halt();return}
-  const guests=current.guests.filter(g=>g.state==='live'&&g.confirmed)
+  const guests=current.guests.filter(g=>g.state==='live'&&g.confirmed===true&&Number.isInteger(g.seat)&&g.seat>=1&&g.seat<=3)
+  permissions.clear()
+  if(guests.length>3||new Set(guests.map(g=>g.seat)).size!==guests.length){halt();return}
+  for(const g of guests)permissions.set(String(g.viewer),{video:g.video,muted:g.muted})
   controls.replaceChildren()
   for(const g of guests){
    const b=document.createElement('button')

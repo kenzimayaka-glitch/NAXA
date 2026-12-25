@@ -65,6 +65,7 @@ export function mountRegie(root,session,onOutput,iceServers=[]){
    if(disposed)return
    if(activeChat&&!rooms.some(c=>c.id===activeChat&&c.active))stopChat()
    list.replaceChildren(...rooms.map(room))
+   mixer.update(rooms)
    await links.sync(rooms)
    mixer.update(rooms)
    status.textContent=rooms.length?'':'Aucun direct autorisé'

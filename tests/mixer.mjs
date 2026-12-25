@@ -22,7 +22,7 @@ try{
    ctx.fillStyle=['white','red','green','blue'][i];ctx.fillRect(0,0,320,180)
    media.append(video)
    await video.play()
-   if(i)guests.push({viewer:String(i),seat:i,state:'live',confirmed:true})
+   if(i)guests.push({viewer:String(i),seat:i,state:'live',confirmed:true,video:true,muted:false})
   }
   const mixer=createMixer(root,media,(id,s)=>{stream=s})
   mixer.select('studio')
@@ -33,6 +33,13 @@ try{
   root.querySelectorAll('button')[3].click()
   const b=pixel()
   const count=stream.getVideoTracks().length
+  guests[2].video=false
+  mixer.update([{id:'studio',active:true,guests}])
+  const hidden=pixel()
+  guests[2].confirmed=false
+  mixer.update([{id:'studio',active:true,guests}])
+  const next=pixel()
+  if(hidden[2]>60||next[0]<180||media.querySelectorAll('video').length!==4)throw Error('stale camera')
   mixer.update([])
   return [a[0]>180&&a[2]<70,b[2]>180&&b[0]<70,count,stream.getTracks().every(t=>t.readyState==='ended')]
  })
