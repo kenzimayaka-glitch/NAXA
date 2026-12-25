@@ -1,0 +1,84 @@
+name: Jobly - rehearsal of application boundaries
+on:
+  push:
+    branches: [migration/naxa-jobly-bulk-20261225]
+    paths: [.github/workflows/jobly-isolation-20261225.yml]
+permissions: {}
+jobs:
+  access:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check delegated access without exposing credentials
+        env:
+          PLUS: ${{ secrets.NAXA_SOURCE_DB_URL != '' }}
+          FAMILY: ${{ secrets.FAMILLE_NAXA_SOURCE_DB_URL != '' }}
+          TARGET: ${{ secrets.NAXA_JOBLY_DB_URL != '' }}
+          PLUS_PAT: ${{ secrets.NAXA_SUPABASE_PAT != '' }}
+          FAMILY_PAT: ${{ secrets.FAMILLE_NAXA_SUPABASE_PAT != '' }}
+          TARGET_PAT: ${{ secrets.JOBLY_SUPABASE_PAT != '' }}
+          SHARED_PAT: ${{ secrets.SUPABASE_ACCESS_TOKEN != '' }}
+          STORAGE: ${{ secrets.NAXA_SOURCE_SERVICE_ROLE_KEY != '' && secrets.FAMILLE_NAXA_SOURCE_SERVICE_ROLE_KEY != '' && secrets.NAXA_JOBLY_SERVICE_ROLE_KEY != '' }}
+        run: |
+          for key in PLUS FAMILY TARGET PLUS_PAT FAMILY_PAT TARGET_PAT SHARED_PAT STORAGE; do echo "READY $key=${!key}"; done
+          test "$PLUS$FAMILY$TARGET$STORAGE" = truetruetruetrue
+  boundaries:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: disposable_local
+        ports: [5432/tcp]
+        options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
+    steps:
+      - name: Test isolated schemas on empty ephemeral PostgreSQL with synthetic records
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: ${{ job.services.postgres.ports[5432] }}
+          PGUSER: postgres
+          PGPASSWORD: disposable_local
+        shell: python
+        run: |
+          import subprocess, re
+          groups={"plus":[292,0],"ns":[106,0],"zp":[162,0],"ns_private":[1,0],"wm":[47,0],"sec":[46,0],"famille_core":[22,0],"grillad_private":[80,0],"famille_private":[6,0],"naxa_control_private":[47,0],"cz":[50,0],"ly":[144,0],"sec_private":[17,17],"ns_control_private":[1,0],"bootik":[115,0],"zipple_push_private":[3,0],"ns_briefing_internal":[1,0],"ns_commission_internal":[4,0]}
+          scope={'plus':'naxa_plus','ns':'services','zp':'zipple','wm':'widemeet','sec':'vigil','cz':'cotiz','ly':'loyable','bootik':'bootik','grillad':'grillad','zipple':'zipple','naxa':'control','famille':'family_shared'}
+          routes={k:scope[k.split('_')[0]] for k in groups}
+          apps=sorted(set(routes.values()))
+          assert sum(x[0] for x in groups.values())==sum(sum(groups[k][0] for k,v in routes.items() if v==app) for app in apps)
+          sql=['BEGIN;', 'REVOKE CREATE ON SCHEMA public FROM PUBLIC;']
+          for a in apps:
+              assert re.fullmatch('[a-z_]+',a)
+              sql.append(f"""
+              CREATE ROLE reader_{a} NOLOGIN NOSUPERUSER NOBYPASSRLS;
+              CREATE SCHEMA app_{a};
+              REVOKE ALL ON SCHEMA app_{a} FROM PUBLIC;
+              GRANT USAGE ON SCHEMA app_{a} TO reader_{a};
+              CREATE TABLE app_{a}.probe (tenant text NOT NULL, value integer);
+              INSERT INTO app_{a}.probe VALUES ('one',1),('two',2);
+              ALTER TABLE app_{a}.probe ENABLE ROW LEVEL SECURITY;
+              ALTER TABLE app_{a}.probe FORCE ROW LEVEL SECURITY;
+              GRANT SELECT, INSERT, UPDATE, DELETE ON app_{a}.probe TO reader_{a};
+              CREATE POLICY scope ON app_{a}.probe TO reader_{a}
+              USING (tenant='one') WITH CHECK (tenant='one');
+              """)
+          for a in apps:
+              sql.append(f"""SET LOCAL ROLE reader_{a};
+              DO $$ BEGIN
+                IF (SELECT count(*) FROM app_{a}.probe) <> 1 THEN RAISE EXCEPTION 'tenant read'; END IF;
+                BEGIN INSERT INTO app_{a}.probe VALUES ('two',3); RAISE EXCEPTION 'tenant write'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+                UPDATE app_{a}.probe SET value=9 WHERE tenant='two';
+                IF FOUND THEN RAISE EXCEPTION 'tenant update'; END IF;
+                DELETE FROM app_{a}.probe WHERE tenant='two';
+                IF FOUND THEN RAISE EXCEPTION 'tenant delete'; END IF;
+                INSERT INTO app_{a}.probe VALUES ('one',4);
+              END $$;""")
+              for b in apps:
+                  if a==b: continue
+                  for cmd in [f'PERFORM 1 FROM app_{b}.probe',f'INSERT INTO app_{b}.probe VALUES (\'one\',9)',f'UPDATE app_{b}.probe SET value=3',f'DELETE FROM app_{b}.probe']:
+                      sql.append(f"DO $$ BEGIN {cmd}; RAISE EXCEPTION 'cross-app grant'; EXCEPTION WHEN insufficient_privilege THEN NULL; END $$;")
+              sql.append('RESET ROLE;')
+          sql.append('ROLLBACK;')
+          subprocess.run(['psql','-Xq','-v','ON_ERROR_STOP=1'],input='\n'.join(sql),text=True,check=True)
+          print('SYNTHETIC ONLY',len(apps),'domains',4*len(apps)*(len(apps)-1),'cross-domain denials',4*len(apps),'tenant denials')
