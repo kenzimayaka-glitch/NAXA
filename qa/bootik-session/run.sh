@@ -11,11 +11,11 @@ unset PGHOSTADDR PGSERVICE PGPASSWORD PGPORT
 initdb -D data --no-locale --encoding=UTF8 --auth-local=trust --auth-host=reject >/dev/null
 trap 'pg_ctl -D data -m immediate stop >/dev/null 2>&1 || true; rm -f local.key local.crt' EXIT
 pg_ctl -D data -w -o "-k $base -c listen_addresses=''" -l pg.log start
-# Extract the three actual invoker functions, never execute a whole migration.
+# Extract the actual invoker functions, never execute a whole migration.
 python3 - "$src/supabase/drafts" <<'PY'
 import pathlib as p, re, sys
 out=[]
-for source, names in [('bootik_auth.sql',['bk_issue_session','bk_scope_stamp']),('bootik_operations.sql',['bk_assert_scope'])]:
+for source, names in [('bootik_auth.sql',['bk_issue_session','bk_scope_stamp','bk_permits_operation']),('bootik_operations.sql',['bk_assert_scope']),('bootik_stock_events.sql',['bk_resource_gate'])]:
     sql=(p.Path(sys.argv[1])/source).read_text()
     for name in names:
         body=re.findall(r'create function bootik\.'+name+r'\([^;]*?as \$\$.*?\$\$;',sql,re.S|re.I)

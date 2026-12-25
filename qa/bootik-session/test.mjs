@@ -15,7 +15,8 @@ async function run(){
   if(process.env.PGHOST!==process.cwd())throw Error()
   pool=new pg.Pool({host:process.cwd(),database:'postgres',max:4})
   const query=(sql,args)=>pool.query(sql,args)
-  const service=createBootikService(pool,{requireLegalDocuments:true})
+  const measured={query:async(...args)=>{try{return await pool.query(...args)}catch(e){if(/^[0-9A-Z]{5}$/.test(e.code))console.log("PostgreSQL",e.code);throw e}}}
+  const service=createBootikService(measured,{requireLegalDocuments:true})
   const handler=createEdgeHandler({origin,enabled:true,getService:async()=>service})
   server=createServer({key:readFileSync('local.key'),cert:readFileSync('local.crt')},async (req,res)=>{
     try{
@@ -39,8 +40,10 @@ async function run(){
     const org=uuid(),id=uuid(),site=uuid(),identifier='bk-'+uuid(),password=uuid()+'Az!',salt=randomBytes(16).toString('hex')
     const values=[org,app,id]
     await query("insert into bootik.bk_members values($1,$2,$3,true,'manager')",values)
+    await query("insert into bootik.bk_member_functions values($1,$2,$3,'site_manager')",values)
     await query("insert into bootik.bk_locations values($1,$2,$3,'Demo')",[site,org,app])
     await query("insert into bootik.bk_member_sites(organization_id,app_id,user_id,location_id) values($1,$2,$3,$4)",[...values,site])
+    await query("insert into bootik.bk_member_resource_rules values($1,$2,$3,$4,'territory',array[]::uuid[])",[...values,site])
     await query("insert into bootik.bk_credentials values($1,$2,$3,$4,$5,$6)",[...values,identifier,salt,await verifier(password,salt)])
     await query("insert into bootik.bk_onboarding values($1,$2,$3,now(),now())",values)
     return {org,id,site,identifier,password}
