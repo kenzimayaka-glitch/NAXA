@@ -10,6 +10,12 @@ run_case cm.naxa.tv.VaultDeviceTest
 for method in ludo cards chat editorial duel; do
  run_case "cm.naxa.tv.ScreenDeviceTest#$method"
 done
+adb reverse tcp:8931 tcp:8931
+adb shell am instrument -w -e player1 "$(cat /tmp/player1)" -e player2 "$(cat /tmp/player2)" -e class cm.naxa.tv.OnlineQuizTest cm.naxa.tv.test/androidx.test.runner.AndroidJUnitRunner | tee -a instrument.log > online.log
+cat online.log
+grep -F 'OK (1 test)' online.log
+test "$(PGPASSWORD=ci_local psql -h localhost -U postgres -XAtqc 'select count(*) from tv_internal.quiz_answers')" = 10
+adb reverse --remove tcp:8931
 adb shell pm grant cm.naxa.tv android.permission.POST_NOTIFICATIONS
 run_case cm.naxa.tv.AlertDeviceTest
 run_case 'cm.naxa.tv.BootTest#prepare'

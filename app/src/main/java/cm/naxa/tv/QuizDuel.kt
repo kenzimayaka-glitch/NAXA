@@ -55,7 +55,17 @@ import org.json.JSONObject
    val s=state
    if(s!=null){
     when{
-     s.getBoolean("done")->Text(t("Score · vous / adversaire","Score · you / opponent","النتيجة · أنت / الخصم")+" "+s.getInt("mine")+" / "+s.getInt("other"))
+     s.getBoolean("done")->{
+      Text(t("Score · vous / adversaire","Score · you / opponent","النتيجة · أنت / الخصم")+" "+s.getInt("mine")+" / "+s.getInt("other"))
+      val lang=t("0","1","2").toInt()
+      val review=s.optJSONArray("review")
+      if(review!=null)for(i in 0 until review.length()){
+       val item=review.getJSONObject(i)
+       Text("${i+1}. "+item.getJSONArray("prompt").getString(lang))
+       Text(t("Votre réponse","Your answer","إجابتك")+" · "+(item.optJSONArray("picked")?.getString(lang)?:t("Sans réponse","No answer","بدون إجابة")))
+       Text(t("Bonne réponse","Correct answer","الإجابة الصحيحة")+" · "+item.getJSONArray("answer").getString(lang))
+      }
+     }
      s.getBoolean("waiting")->Text(t("En attente du second joueur","Waiting for challenger","بانتظار اللاعب الثاني"))
      else->{
       val lang=t("0","1","2").toInt()
