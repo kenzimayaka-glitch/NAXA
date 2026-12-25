@@ -1,5 +1,26 @@
 # Reprise Android du 25 décembre 2026
 
+## Bouclage ciblé du 25 décembre 2026 · GitHub Actions Jobly
+
+**Verdict technique 🟡 partiel. Verdict commercial 🔴 non validé.**
+
+Reprise de [3ffbb5d6](https://github.com/kenzimayaka-glitch/NAXA/commit/3ffbb5d6b1fea4bf8c1de719c290ee2010118dfa) sur `work/widemeet`. Contrôles nouveaux sur données synthétiques et runners isolés. Aucune migration Supabase, publication ni opération réelle. Les résultats ci-dessous remplacent seulement les constats correspondants dans l’historique. Les autres preuves restent attachées à leur version.
+
+| Exigence | État | Résultat vérifié ou contrôle restant | Révision et preuve, ou responsable |
+|---|---|---|---|
+| Réunion et reprise réseau | 🟢 | Android 14, 3 tests instrumentés réussis dans RoomResumeIsolationTest. La salle ouverte doit correspondre à la dernière révision observée, y compris après coupure, changement de salle et retour à un agenda périmé. Un autre espace est refusé avant lecture. | [b4b6a8aa](https://github.com/kenzimayaka-glitch/NAXA/commit/b4b6a8aa28d255f401356c9b715d50aed06f0d31) · [Actions 51752681006](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51752681006/job/159988986544) |
+| Appel et autorisation média | 🟢 | Une réponse tardive à la demande de micro ou caméra est refusée si l’appel ou son état a changé. Un accord ne peut servir qu’une fois. Aucune capture réelle pendant ce contrôle. | [b4b6a8aa](https://github.com/kenzimayaka-glitch/NAXA/commit/b4b6a8aa28d255f401356c9b715d50aed06f0d31) · [Actions 51752681006](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51752681006/job/159988986544) |
+| Présence et accusés privés | 🟢 | Android 15, 4 tests instrumentés réussis dans CommunicationReceiptDeviceTest. Après réponse perdue, le statut et le message sont relus. La vérification ne réémet pas le message. Les preuves divergentes et les doublons sont refusés. Une annulation interrompt le parcours. | [b7880409](https://github.com/kenzimayaka-glitch/NAXA/commit/b7880409f847ee18f81bd77d6601ffa9bb9a8aae) · [Actions 51753790301](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51753790301/job/159992545919) |
+| FCM et WM09 | 🟡 | La preuve antérieure d’ouverture d’une salle avec référence fraîche est conservée. Le suivi FCM réel est séparé. Rattacher au même candidat la réception Android par le service et l’ouverture effective de la bonne salle. | Responsable des notifications et QA Android |
+| Appel, présence, partage et reconnexion | 🟡 | Vérifier la remise réelle du message au destinataire, deux utilisateurs simultanés, le changement de salle en cours de partage et le retour de réseau avec le service média autorisé. | Exploitation WideMeet et QA sur deux appareils |
+| Consentement audio, traduction, transcription et procès-verbal | 🟡 | Tracer le retrait pendant la capture, vérifier les traductions, puis la remise et la restauration du PDF avec comptes habilités. L’autorisation Android seule ne couvre pas ce consentement. | Responsable métier et service média |
+| Distribution | 🔴 | Rapprocher version, signature et preuves du candidat commun avant toute publication. | Responsable de livraison |
+
+Les campagnes ciblées ne certifient ni la qualification complète du produit, ni le candidat commun, ni le fonctionnement sur matériel réel. Les contrôles ordinaires des workflows restent prévus pour les modifications ultérieures.
+
+## Historique de qualification
+
+
 ## Correctifs du 25 décembre 2026 · Jobly
 
 **🟡 Notifications et salles de réunion. 🔴 Sortie commerciale non validée.**
