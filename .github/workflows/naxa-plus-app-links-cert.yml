@@ -1,0 +1,55 @@
+name: NAXA+ · associer le certificat officiel aux invitations
+on:
+  push:
+    paths: ['.github/workflows/naxa-plus-app-links-cert.yml']
+    branches: [main]
+permissions: {}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Compléter uniquement le paramètre absent du Worker NAXA+
+        env:
+          ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
+          TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import os,re,http.client,json
+          a=os.environ.pop("ACCOUNT")
+          token=os.environ.pop("TOKEN")
+          if not re.fullmatch("[a-f0-9]{32}",a) or not token: raise SystemExit("Accès Cloudflare absent")
+          def get(path):
+              c=http.client.HTTPSConnection("api.cloudflare.com",timeout=25)
+              c.request("GET","/client/v4/accounts/"+a+"/workers/scripts/naxa-plus"+path,headers={"Authorization":"Bearer "+token})
+              r=c.getresponse()
+              if r.status!=200:raise SystemExit("HTTP "+str(r.status))
+              return r.read()
+          k="NAXA_ANDROID_SIGNING_CERT_SHA256"
+          b=json.loads(get("/settings"))["result"]["bindings"]
+          print("BINDING_PRESENT",any(x.get("name")==k for x in b))
+          src=get("")
+          print("HANDLER_PRESENT",k.encode() in src and b"/.well-known/assetlinks.json" in src)
+          pin="7a63082628aaeceee3d0965adb678939f5ef2c5de18d666172d3e300736c52b0"
+          if not all(mark in src for mark in (k.encode(),b"/.well-known/assetlinks.json",b"cm.naxa.app",b"naxa-plus.naxa-home.workers.dev")):raise SystemExit("Cible non confirmée")
+          if not any(x.get("name")==k for x in b):
+              c=http.client.HTTPSConnection("api.cloudflare.com",timeout=25)
+              c.request("PUT","/client/v4/accounts/"+a+"/workers/scripts/naxa-plus/secrets",json.dumps({"name":k,"text":pin,"type":"secret_text"}),{"Authorization":"Bearer "+token,"Content-Type":"application/json"})
+              r=c.getresponse()
+              if r.status!=200 or not json.loads(r.read())["success"]:raise SystemExit("Échec HTTP "+str(r.status))
+          PY
+      - name: Vérifier le domaine et le certificat publiés
+        run: |
+          python3 - <<'PY'
+          import http.client,json,time
+          for i in range(24):
+              c=http.client.HTTPSConnection("naxa-plus.naxa-home.workers.dev",timeout=10)
+              c.request("GET","/.well-known/assetlinks.json",headers={"Cache-Control":"no-cache"})
+              r=c.getresponse()
+              if r.status==200 and "application/json" in r.getheader("Content-Type",""):
+                  for link in json.loads(r.read()):
+                      t=link["target"]
+                      if t.get("package_name")=="cm.naxa.app" and "delegate_permission/common.handle_all_urls" in link["relation"] and "7a63082628aaeceee3d0965adb678939f5ef2c5de18d666172d3e300736c52b0" in [x.replace(":","").lower() for x in t["sha256_cert_fingerprints"]]:print("APP_LINK_VERIFIED");exit()
+              time.sleep(5)
+          raise SystemExit("Domaine non validé")
+          PY
