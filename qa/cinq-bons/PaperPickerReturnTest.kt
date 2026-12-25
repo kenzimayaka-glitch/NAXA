@@ -1,5 +1,7 @@
 package cm.naxa.bootik
 
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import android.content.ContentValues
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -60,15 +62,31 @@ class PaperPickerReturnTest {
    SystemClock.sleep(75)
   }
  }
+ private val automation by lazy { instrumentation.uiAutomation }
+
+ private fun observeWindows(){
+  val info=automation.serviceInfo
+  info.flags=info.flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
+   AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
+  automation.serviceInfo=info
+ }
+ private fun documentsPackage(name:String):Boolean =
+  name.endsWith(".documentsui",true) || name.endsWith(".documentsui.module",true)
+
  private fun chooseLocalPng(){
   val start=SystemClock.uptimeMillis()
+  val seen=linkedSetOf<String>()
   var chooser=false
   var tapped=false
   var drawer=false
   var downloads=false
   var opened=false
-  while(SystemClock.uptimeMillis()-start<35000){
-   SystemClock.sleep(350)
+  var selectedAt=0L
+  var lastNav=0L
+  var lastIds=emptyList<String>()
+  while(SystemClock.uptimeMillis()-start<45000){
+   SystemClock.sleep(300)
+   val now=SystemClock.uptimeMillis()
    if(tapped){
     var resumed=false
     instrumentation.runOnMainSync{
@@ -77,35 +95,44 @@ class PaperPickerReturnTest {
     }
     if(resumed)return
    }
-   val root=instrumentation.uiAutomation.rootInActiveWindow?:continue
-   val pkg=root.packageName?.toString()?:continue
-   if(tapped&&pkg=="cm.naxa.bootik")return
-   if(!pkg.endsWith(".documentsui"))continue
+   // On API 35 the active accessibility root can still refer to BOOTIK, an
+   // overlay or the system chooser. Track every visible application window.
+   val roots=(automation.windows.filter{it.type==AccessibilityWindowInfo.TYPE_APPLICATION}
+    .mapNotNull{it.root}+listOfNotNull(automation.rootInActiveWindow)).distinctBy{it.windowId}
+   roots.mapNotNullTo(seen){it.packageName?.toString()}
+   val root=roots.firstOrNull{documentsPackage(it.packageName?.toString().orEmpty())}?:continue
    chooser=true
+   if(now-lastNav<900)continue
+   val ids=linkedSetOf<String>()
+   val own=find(root){
+    it.viewIdResourceName?.let{res->ids.add(res.substringAfter(":id/"))}
+    it.text?.toString()?.contains(stem)==true||it.contentDescription?.toString()?.contains(stem)==true
+   }
+   lastIds=ids.take(40)
    if(!tapped){
-    val own=find(root){it.text?.toString()?.contains(stem)==true||it.contentDescription?.toString()?.contains(stem)==true}
     if(own!=null){
      tap(own)
      tapped=true
-     SystemClock.sleep(900)
+     selectedAt=now
      continue
     }
-    // Recents normally shows the freshly published PNG. On a tablet the
-    // Downloads root may already be visible without opening the drawer.
-    if(SystemClock.uptimeMillis()-start>6000&&!downloads){
-     val folder=find(root){it.text?.toString()=="Downloads"}
-     if(folder!=null){tap(folder);downloads=true;continue}
+    // Files can be published to Downloads before Recents refreshes.
+    if(now-start>4000&&!downloads){
+     val folder=find(root){it.text?.toString() in listOf("Downloads","Téléchargements")&&it.isEnabled}
+     if(folder!=null){tap(folder);downloads=true;lastNav=now;continue}
      if(!drawer){
-      val menu=find(root){it.contentDescription?.toString() in listOf("Show roots","Show navigation drawer","Open navigation drawer","Navigate up")}
-      if(menu!=null){tap(menu);drawer=true}
+      val menu=find(root){
+       it.contentDescription?.toString() in listOf("Show roots","Show navigation drawer","Open navigation drawer","Navigate up")
+      }
+      if(menu!=null){tap(menu);drawer=true;lastNav=now}
      }
     }
-   }else if(!opened){
+   }else if(!opened&&now-selectedAt>1000){
     val confirm=find(root){it.isEnabled&&(it.text?.toString()?.equals("Open",true)==true||it.viewIdResourceName?.endsWith(":id/button_select")==true)}
     if(confirm!=null){tap(confirm);opened=true}
    }
   }
-  error("DocumentsUI picker timed out: chooser=$chooser, Downloads=$downloads, file tapped=$tapped, Open=$opened")
+  error("DocumentsUI timeout: windows=$seen, ids=$lastIds, chooser=$chooser, Downloads=$downloads, file tapped=$tapped, Open=$opened")
  }
 
  @Test fun localFileReturnsToBootikBeforeConfirmationAndCanBeRead(){
@@ -179,7 +206,9 @@ class PaperPickerReturnTest {
     rule.onNodeWithTag(tag).assertIsDisplayed()
    }
    fun click(tag:String){rule.onNodeWithTag(tag).assertIsEnabled().performClick()}
-   click("bootik-paper-pick")
+   observeWindows()
+   waitFor("bootik-paper-pick")
+   rule.onNodeWithTag("bootik-paper-pick").assertIsEnabled().performTouchInput { click() }
    chooseLocalPng()
    waitFor("bootik-paper-upload")
    assertEquals(0,uploads.get())
