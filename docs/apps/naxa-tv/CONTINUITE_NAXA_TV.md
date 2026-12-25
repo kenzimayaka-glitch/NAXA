@@ -1,5 +1,27 @@
 # NAXA TV — Continuité au 25 décembre 2026
 
+## Bouclage ciblé du 25 décembre 2026 · GitHub Actions Jobly
+
+**Verdict technique 🟡 partiel. Verdict commercial 🔴 non validé.**
+
+Reprise de [decad7eb](https://github.com/kenzimayaka-glitch/NAXA/commit/decad7eb547dc36d6dee3d254c0383bc6226d645) sur `work/naxa-tv`. Contrôles nouveaux sur données synthétiques et runners isolés. Aucune migration Supabase, publication ni opération réelle. Les résultats ci-dessous remplacent seulement les constats correspondants dans l’historique. Les autres preuves restent attachées à leur version.
+
+| Exigence | État | Résultat vérifié ou contrôle restant | Révision et preuve, ou responsable |
+|---|---|---|---|
+| Invitation audio ou vidéo et capture native | 🟢 | Android 15, APK de débogage compilé avec WebRTC. 9 tests instrumentés de StudioConsentDeviceTest avec signalisation et média simulés. Le consentement, la permission Android et le démarrage sont des gestes distincts. Relecture avant offre, réponse et partage, refus d’un autre ticket, arrêt sur retrait ou coupure du micro par la régie. | [cd3cde0d](https://github.com/kenzimayaka-glitch/NAXA/commit/cd3cde0d6de5b46cf03e288e0fdca3d3a8076ee2) · [Actions 51753276697](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51753276697/job/159990905973) |
+| Trois invités et arrêt d’urgence | 🟢 | Node et Chromium, 7 contrôles de places, identités et autorisations. La régie ignore une réponse antérieure à l’arrêt, coupe localement et attend la confirmation de fermeture. Trois invités synthétiques, aucun flux public. | [e8c019f5](https://github.com/kenzimayaka-glitch/NAXA/commit/e8c019f5cf23401afedbfa94d771964a6b5f8251) · [Actions 51753672765](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51753672765/job/159992165833) |
+| Gratuité et limites du catalogue Web | 🟢 | 19 contrôles de sélection et deux parcours Chromium. La lecture est refusée après déconnexion ou retrait du contenu. Le lecteur relit le catalogue avant lecture et périodiquement. Le guide applique le même filtrage des chaînes. | [bbc1c356](https://github.com/kenzimayaka-glitch/NAXA/commit/bbc1c356bc626bcf45e2f051ddb5b92ad7179e30) · [Actions 51754180930](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51754180930/job/159993822890) |
+| Contrôle parental et 18+ | 🟡 | Le filtre facultatif de profil tv_policy limite la classification, le déverrouillage et les droits gratuits par contenu. Sans projection, le catalogue historique autorisé par le serveur reste la référence. Raccorder les règles vérifiées par le serveur, le PIN et les profils Android, puis contrôler guide, affiches et réglages. | Équipe identité et responsable éditorial |
+| Capture native, régie et réseau | 🟡 | La couche Android est compilée. Le transport a été doublé pour les tests. Contrôler micro et caméra physiques, réception en régie, traversée réseau et coupure mesurée avec trois comptes. Le test TURN Web antérieur ne qualifie pas la liaison native. | Régisseur My NAXA et QA média |
+| Direct, replay, radio, guide, téléchargements | 🟡 | Rapprocher le titre de chaque autorisation gratuite, le territoire, les supports et les usages, puis vérifier retrait, copie autorisée et expiration sur le candidat. | Ayants droit et équipe catalogue |
+| Jeux, tournois, audience et notifications | 🟡 | Conserver les preuves antérieures, relier chaque résultat aux 207 parcours, vérifier l’éligibilité des profils, la mesure autorisée et la réception des alertes. | Produit et QA |
+| Distribution et droits de diffusion | 🔴 | Aucune autorisation externe ni signature de distribution n’a été établie pendant cette passe. | Éditeur et responsable de publication |
+
+Les campagnes ciblées ne certifient ni la qualification complète du produit, ni le candidat commun, ni le fonctionnement sur matériel réel. Les contrôles ordinaires des workflows restent prévus pour les modifications ultérieures.
+
+## Historique de qualification
+
+
 ## Correctifs du 25 décembre 2026 · Jobly
 
 **🟡 Intervention des invités et régie. 🔴 Mise en production toujours bloquée.**
