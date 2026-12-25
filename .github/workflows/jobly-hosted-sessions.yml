@@ -1,0 +1,65 @@
+name: Jobly · session hébergée déjà délivrée
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/jobly-hosted-sessions.yml']
+permissions: {}
+jobs:
+  session:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 3
+    steps:
+      - name: Rechercher les sessions dédiées sans utiliser de compte client
+        shell: python
+        env:
+          PLUS: ${{ secrets.NAXA_SUPPORT_E2E_ACCESS_TOKEN != '' }}
+          NS: ${{ secrets.NS_E2E_PROMOTER_LOGIN != '' && secrets.NS_E2E_PROMOTER_PASSWORD != '' }}
+          NS_SECOND: ${{ secrets.NS_E2E_OTHER_TENANT_LOGIN != '' && secrets.NS_E2E_OTHER_TENANT_PASSWORD != '' }}
+          LOYABLE: ${{ secrets.LOYABLE_E2E_PASSWORD != '' && (secrets.LOYABLE_TEST_ACCOUNT != '' || vars.LOYABLE_TEST_ACCOUNT != '') }}
+          GRILLAD: ${{ secrets.NAXA_REPLAY_GRILLAD_OWNER_PHONE != '' && secrets.NAXA_REPLAY_GRILLAD_OWNER_PASSWORD != '' }}
+          FAMILY_SESSION: ${{ secrets.FAMILLE_NAXA_E2E_ACCESS_TOKEN != '' }}
+        run: |
+          import os
+          for k in ('PLUS','NS','NS_SECOND','LOYABLE','GRILLAD','FAMILY_SESSION'):
+              print('SESSION',k,os.environ[k])
+      - name: Vérifier les sessions existantes auprès de leur émetteur sans renouvellement
+        shell: python
+        env:
+          PLUS_TOKEN: ${{ secrets.NAXA_SUPPORT_E2E_ACCESS_TOKEN }}
+          FAMILY_TOKEN: ${{ secrets.FAMILLE_NAXA_E2E_ACCESS_TOKEN }}
+        run: |
+          import os, base64, json, re, http.client, time
+          targets=('eouwtuusnsuxaejsxknf','idupfjbkwjcavyisxteo')
+          tokens=[os.environ[k].strip() for k in ('PLUS_TOKEN','FAMILY_TOKEN')]
+          if not any(tokens): raise SystemExit('Aucune session de test disponible')
+          def verify(index):
+              ref=targets[index]
+              token=tokens[index]
+              if not token:return False
+              host=ref+'.supabase.co'
+              try:
+                  if not re.fullmatch(r'[\w-]+\.[\w-]+\.[\w-]+',token):return False
+                  claims=json.loads(base64.urlsafe_b64decode(token.split('.')[1]+'==='))
+                  if claims.get('iss')!='https://'+host+'/auth/v1' or claims.get('role')!='authenticated' or claims.get('exp',0)<=time.time():return False
+                  if not claims.get('sub') or not claims.get('session_id'):return False
+                  # Only read the public client configuration pinned to this run.
+                  c=http.client.HTTPSConnection('raw.githubusercontent.com',timeout=12)
+                  c.request('GET','/kenzimayaka-glitch/NAXA/'+os.environ['GITHUB_SHA']+'/.github/actions/original-clients/action.yml')
+                  r=c.getresponse()
+                  if r.status!=200:return False
+                  keys=re.findall(r"key='(sb_publishable_[\w-]+)' if plus else '(sb_publishable_[\w-]+)'",r.read().decode())
+                  c.close()
+                  if len(keys)!=1:return False
+                  c=http.client.HTTPSConnection(host,timeout=12)
+                  c.request('GET','/auth/v1/user',headers={'apikey':keys[0][index],'Authorization':'Bearer '+token})
+                  r=c.getresponse()
+                  ok=r.status==200 and json.load(r).get('id')==claims['sub']
+                  c.close()
+                  return ok
+              except Exception:return False
+          confirmed=[verify(i) for i in range(2)]
+          for name,ok in zip(('plus','family'),confirmed): print('AUTH',name,'confirmed' if ok else 'unconfirmed')
+          if not all(confirmed):raise SystemExit('Sessions incomplètes')
