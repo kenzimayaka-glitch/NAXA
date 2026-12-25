@@ -1,0 +1,223 @@
+name: NAXA+ · contrôle étendu des écritures fictives DSF Normal et SMT
+on:
+  push:
+    branches: ['qa/naxa-plus-poste-r9-2512']
+    paths: ['.github/workflows/naxa-plus-fichiers-r9-calcul.yml']
+permissions:
+  contents: read
+jobs:
+  formulas:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {template: normal, glob: Normal, count: 1448, sheets: 74, hash: '62ab79a85e4e8fc0681c0be3a3b20dbb31304e8eeb28dd2b6e2eae43a26e220a'}
+          - {template: smt, glob: SMT, count: 272, sheets: 28, hash: 'ae9715e11e629ba3212f3a9215a8875d51d64488f4457bd7e06a44e085ba8204'}
+    env:
+      MODEL: ${{ matrix.template }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: b43d185c68a68bc23924231d00bf5fa6a6096bd4
+          sparse-checkout: |
+            integration/NAXA/android/app/src/main/assets/dsf
+            integration/NAXA/src/lib/dsf
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - working-directory: integration/NAXA
+        run: |
+          set -euo pipefail
+          python3 -m pip install --only-binary=:all: --quiet --disable-pip-version-check openpyxl==3.1.5 lxml==5.4.0
+          python3 - <<'PY'
+          from lxml import etree as E
+          from pathlib import Path
+          from fractions import Fraction
+          from openpyxl import load_workbook
+          from zipfile import ZipFile
+          import hashlib, re, json
+          path=next(Path('android/app/src/main/assets/dsf').glob('DSF_${{ matrix.glob }}*.xlsx'))
+          assert hashlib.sha256(path.read_bytes()).hexdigest()=='${{ matrix.hash }}'
+          wb=load_workbook(path)
+          source=ZipFile(path)
+          import os
+          from collections import defaultdict
+          from openpyxl.utils import get_column_letter
+          from openpyxl.utils.cell import range_boundaries
+          targets=defaultdict(set)
+          ratios=defaultdict(set)
+          labels=[]
+          for sheet in wb:
+              name=sheet.title
+              for c in list(sheet._cells.values()):
+                  if c.data_type!='f':continue
+                  exp=c.value.replace('$','')
+                  if '!' in exp:
+                      links=list(re.finditer(r"(?:'([^']+)'|([A-Za-z0-9_]+))!([A-Z]{1,3}\d+)",exp))
+                      assert links,(name,c.coordinate,exp)
+                      for m in links:targets[m[1] or m[2]].add(m[3])
+                  elif 'SUM(' in exp:
+                      r=re.search(r'SUM\(([^)]+)\)',exp)[1]
+                      c1,r1,c2,r2=range_boundaries(r)
+                      targets[name].update(get_column_letter(col)+str(row) for col in range(c1,c2+1) for row in range(r1,r2+1))
+                  else:targets[name].update(re.findall(r'[A-Z]{1,3}\d+',exp))
+                  if '/' in exp:ratios[name].add(exp.split('/')[-1].strip(')'))
+          # Fixture only. All named ledgers and comparative amounts are synthetic.
+          seed=defaultdict(dict)
+          for name,keys in targets.items():
+              for key in keys:
+                  if wb[name][key].value is None:seed[name][key]=0
+                  elif wb[name][key].data_type not in ('n','f'):labels.append([name,key,wb[name][key].data_type])
+          print('TEXT_TARGETS',len(labels),labels[:10])
+          for name,fields in ratios.items():
+              for key in fields:
+                  if key in seed[name]:seed[name][key]=100
+          def inputCell(sheet,key,amount):
+              assert wb[sheet][key].value is None,(sheet,key,wb[sheet][key].value)
+              seed[sheet][key]=amount
+          if os.getenv('MODEL')=='normal':
+              for row in range(10,16):
+                  for col,amount in dict(D=350,E=310,G=150,H=110).items():
+                      inputCell('C1-NOTE 17 ',col+str(row),amount)
+              inputCell('NOTE 34','C27',500)
+              inputCell('NOTE 34','C48',300)
+              for key,amount in {'K19':500,'L19':400,'G37':400}.items():
+                  inputCell('BILAN PAYSAGE',key,amount)
+              inputCell('NOTE 11 ','B9',500)
+              inputCell('COMPTE DE RESULTAT','E52',500)
+              inputCell('COMPTE DE RESULTAT','F52',400)
+          else:
+              for key,amount in {'E11':500,'F11':400,'J12':500,'K12':400,'E42':500,'F42':400}.items():
+                  inputCell('MOD BILAN',key,amount)
+          for key in ('L10','L11','L25'):
+              name='CF1' if os.getenv('MODEL')=='normal' else 'T6'
+              print('FISCAL',name,key,wb[name][key].value)
+          raw={}
+          inputs=0
+          for i,name in enumerate(wb.sheetnames,1):
+              if not seed[name]:continue
+              filename='xl/worksheets/sheet%d.xml'%i
+              doc=E.fromstring(source.read(filename))
+              cells={c.get('r'):c for c in doc.findall('.//{*}c')}
+              for key,amount in sorted(seed[name].items()):
+                  assert wb[name][key].value is None,(name,key)
+                  if key not in cells:
+                      print('NON_EXISTENT',name,key)
+                      continue
+                  c=cells[key]
+                  assert c.find('{*}f') is None
+                  c.set('t','n')
+                  v=c.find('{*}v')
+                  if v is None:v=E.SubElement(c,'{http://schemas.openxmlformats.org/spreadsheetml/2006/main}v')
+                  v.text=str(amount)
+                  inputs+=1
+              raw[filename]=E.tostring(doc,xml_declaration=True,encoding='UTF-8',standalone=True)
+          print('SYNTHETIC_INPUTS',inputs)
+          with ZipFile('synthetic.xlsx','w') as out:
+              for entry in source.infolist():out.writestr(entry,raw.get(entry.filename) if entry.filename in raw else source.read(entry))
+          PY
+          sudo apt-get update -qq
+          sudo apt-get install --no-install-recommends -qq libreoffice-calc python3-uno >/dev/null
+          libreoffice -env:UserInstallation=file:///tmp/naxa-dsf-profile --headless --accept='socket,host=127.0.0.1,port=2083;urp;StarOffice.ComponentContext' --norestore --nodefault --nofirststartwizard &
+          pid=$!
+          trap 'kill "$pid" || true' EXIT
+          /usr/bin/python3 - <<'PY'
+          import uno, time, json
+          from pathlib import Path
+          from com.sun.star.beans import PropertyValue
+          local=uno.getComponentContext()
+          resolver=local.ServiceManager.createInstanceWithContext("com.sun.star.bridge.UnoUrlResolver",local)
+          for i in range(50):
+              try:
+                  ctx=resolver.resolve("uno:socket,host=127.0.0.1,port=2083;urp;StarOffice.ComponentContext")
+                  break
+              except Exception:time.sleep(0.3)
+          desktop=ctx.ServiceManager.createInstanceWithContext("com.sun.star.frame.Desktop",ctx)
+          def prop(k,v):
+              item=PropertyValue()
+              item.Name=k
+              item.Value=v
+              return item
+          book=desktop.loadComponentFromURL(Path("synthetic.xlsx").absolute().as_uri(),"_blank",0,(prop("Hidden",True),prop("ReadOnly",True),prop("MacroExecutionMode",0),prop("UpdateDocMode",0)))
+          assert book is not None
+          book.calculateAll()
+          cache=[]
+          for i,sheet in enumerate(book.Sheets):
+              cells=sheet.queryContentCells(16)
+              for r in cells.RangeAddresses:
+                  for col in range(r.StartColumn,r.EndColumn+1):
+                      for row in range(r.StartRow,r.EndRow+1):
+                          c=sheet.getCellByPosition(col,row)
+                          assert c.Error==0,(i,col,row,c.Error)
+                          num=c.FormulaResultType.value=="VALUE"
+                          cache.append([i+1,col+1,row+1,c.Value if num else c.String])
+          book.close(True)
+          print("LIBREOFFICE_RECALCULATED",len(cache))
+          assert len(cache)==${{ matrix.count }}
+          Path("values.json").write_text(json.dumps(cache))
+          PY
+          python3 - <<'PY'
+          from zipfile import ZipFile
+          from lxml import etree as E
+          import json,math
+          from openpyxl.utils import get_column_letter
+          from openpyxl import load_workbook
+          values=json.load(open("values.json"))
+          with ZipFile("synthetic.xlsx") as src, ZipFile("recalculated.xlsx","w") as dst:
+              for entry in src.infolist():
+                  name=entry.filename
+                  raw=src.read(entry)
+                  rows=[(get_column_letter(c)+str(r),v) for i,c,r,v in values if name==f"xl/worksheets/sheet{i}.xml"]
+                  if rows:
+                      doc=E.fromstring(raw)
+                      cells={c.get('r'):c for c in doc.findall('.//{*}c')}
+                      for key,value in rows:
+                          cell=cells[key]
+                          assert cell.find('{*}f') is not None
+                          v=cell.find('{*}v')
+                          if v is None:v=E.SubElement(cell,'{http://schemas.openxmlformats.org/spreadsheetml/2006/main}v')
+                          if isinstance(value,str):cell.set('t','str')
+                          else:
+                              assert math.isfinite(value)
+                              cell.set('t','n')
+                          v.text=str(value)
+                      raw=E.tostring(doc,xml_declaration=True,encoding='UTF-8',standalone=True)
+                  dst.writestr(entry,raw)
+          PY
+          mkdir -p "$RUNNER_TEMP/review"
+          npm install --prefix "$RUNNER_TEMP/review" --ignore-scripts --no-audit --no-fund tsx@4.20.6 https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz
+          ln -s "$RUNNER_TEMP/review/node_modules" node_modules
+          cat > qa-r9.ts <<'TS'
+          import {readFileSync} from 'node:fs'
+          import {strict as assert} from 'node:assert'
+          import {workbookTemplates,inspectWorkbook,annexSheets} from './src/lib/dsf/workbook'
+          async function run(){
+              const t=workbookTemplates.${{ matrix.template }}
+              const raw=new Uint8Array(readFileSync('android/app/src/main/assets/dsf/'+t.filename))
+              const sample=new Uint8Array(readFileSync('recalculated.xlsx'))
+              const r=await inspectWorkbook(sample,t,raw)
+              console.log('REVIEW',JSON.stringify({sheets:r.sheetCount,annexes:annexSheets(t).length,formulas:r.formulas,errors:r.cachedErrors,changed:r.formulaDifferences,arithmetic:r.arithmetic,statement:r.statementChecks,links:r.reconciliation,submitted:r.submitted}))
+              assert.equal(r.arithmetic?.mismatch,0)
+              assert.equal(r.statementChecks?.missing,0)
+              assert.equal(r.statementChecks?.mismatch,0)
+              assert.equal(r.reconciliation?.mismatch,0)
+              assert.equal(r.reconciliation?.missing,0)
+              assert.equal(r.arithmetic?.missing,0)
+              assert.equal(r.arithmetic?.matched,t.originalFormulas)
+              assert.equal(r.sheetCount,${{ matrix.sheets }})
+              assert.equal(r.formulaDifferences,0)
+              assert.equal(r.cachedErrors,0)
+              assert.equal(r.formulas,${{ matrix.count }})
+              assert.equal(r.submitted,false)
+              assert.equal(r.official,false)
+              assert.ok(r.arithmetic && r.arithmetic.matched>=20)
+          }
+          run().catch(e=>{console.error(e);process.exitCode=1})
+          TS
+          node_modules/.bin/tsx qa-r9.ts
