@@ -1,5 +1,33 @@
 # NAXA Collect · Continuité du 25 décembre 2026
 
+## BULK 16 · Comptage d’espèces et préparation du bordereau · 25 décembre 2026
+
+**🟢 Recette ciblée réussie · 🟡 Technique partielle · 🔴 Commercial non validé**
+
+Branche `work/naxa-collect` · [Reprise ad2f7d8e](https://github.com/kenzimayaka-glitch/NAXA/commit/ad2f7d8e427ae3b23f8ac72043b118d970934db4) · [Révision testée 60347a3d400035a9130c1abacebf5ac8d45c37af](https://github.com/kenzimayaka-glitch/NAXA/commit/60347a3d400035a9130c1abacebf5ac8d45c37af) · [GitHub Actions Jobly 51772959878 · tâche 160054510726](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51772959878/job/160054510726)
+
+| Parcours partiel | Résultat observé | Reste à qualifier |
+| --- | --- | --- |
+| P061 | L’agent compte trois billets de 1 000 et quatre de 500 XAF. Un écart de 500 XAF bloque le bordereau. Une autre référence, une permutation ou un autre signe de multiplication ne masquent pas un comptage identique dans le même dossier. | La caisse doit rapprocher la session, traiter le partiel et signer séparément. Aucun reçu ni encaissement. |
+
+Le montant déclaré sur le bordereau est comparé aux espèces saisies. Une promesse existante de 5 000 XAF reste une promesse. Une seconde remise de composition identique nécessite une vérification humaine avant toute décision. Le premier essai de compilation a été remplacé par la recette sur la version corrigée du contrôle des coupures.
+
+Le détail du dossier ouvre un registre local chiffré par espace de travail. Les références sont contrôlées avant enregistrement. La pièce est séparée du journal synchronisé. La déconnexion avec effacement la supprime de cet appareil.
+
+5 tests JVM et 1 parcours tactile sur émulateur Android 15. La recette saisit une valeur invalide, ferme sans enregistrer, enregistre une pièce valide, rouvre le coffre, vérifie la séparation des espaces, bloque le doublon et confirme le retrait avec conservation de l’historique. Une ancienne version ne peut pas écraser le registre. Le journal métier reste inchangé et les opérations sont relues sur PostgreSQL 17 éphémère avec une identité de laboratoire.
+
+[APK de démonstration hors ligne 0.16 et empreinte](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51772959878/artifacts/17844255252) · [Rapports JVM et Android](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51772959878/artifacts/17844135690)
+
+SHA-256 de naxa-collect.apk · `ca779875007ab481d7b1b659ef2360daf565c5f3d11e0c845efe3ab8413112e9`
+
+La démonstration est compilée sans les fichiers de configuration de recette. Le scénario connecté utilise une compilation distincte du même code et des données synthétiques. La signature de distribution et les essais sur terminaux physiques restent ouverts.
+
+### Écart aux critères de livraison
+
+Sur 99 parcours distincts, le registre de reprise recense 0 validation intégrale, 20 parcours partiels et 79 sans qualification suffisante. Le seuil de 90 % exige encore 90 dossiers de preuve complets. Un appui de code ou un essai limité à un seul rôle reste partiel. Aucun pourcentage d’avancement produit ne se déduit du nombre de tests réussis. Les bilans plus anciens conservent leur date et leur périmètre.
+
+Aucune migration, modification de droits, écriture sur une base hébergée ou publication.
+
 ## BULK 15 · Retrait du consentement et correction de visite · 25 décembre 2026
 
 **Technique 🟡 partiel · Commercial 🔴 non validé**
