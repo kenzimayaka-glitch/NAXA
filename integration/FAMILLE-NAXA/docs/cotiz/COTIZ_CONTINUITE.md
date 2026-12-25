@@ -1,5 +1,13 @@
 # COTIZ 360° — Document de continuité du projet
 
+## BULK Jobly du 25 décembre 2026 · B1, lot 07, invitations
+
+🟢 Sur [a0140fd6](https://github.com/kenzimayaka-glitch/NAXA/commit/a0140fd6132149b578cb8ebc7d1a7d92df725c83), le compte destinataire doit avoir consulté la même invitation. Le changement de code annule le consentement, une ancienne réponse ne peut plus montrer un autre règlement. L’adhésion attend le reçu du serveur. [Android 14, 18 cas confirmés](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51744410922) sur émulateur avec réponses de test.
+
+🟡 Le [contrôle Jobly de présence](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51746380799) au commit [c21a7c67](https://github.com/kenzimayaka-glitch/NAXA/commit/c21a7c67b17d04267abd81164d90ec0c8acdc3b7) relève désormais le paramètre du service B1. Les six autres prérequis de base et les deux réglages KYC ne sont pas renseignés dans cette campagne. La présence du paramètre ne prouve ni la validité ni la disponibilité du service.
+
+🔴 L’activation réelle, la totalité de B1 et la qualification de DRAW B2-16.01 et B2-16.02 restent ouvertes. Aucun changement en production. [Détail des six portes, preuves et reprise](./JOBLY_B1_INVITATIONS_20261225.md).
+
 ## Audit contradictoire du 25 décembre 2026
 
 **COTIZ · work/cotiz · 🔴 Sortie commerciale ouverte**
