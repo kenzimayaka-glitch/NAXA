@@ -1,0 +1,62 @@
+name: Jobly · Services · vérification de la PWA sans publication
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/cinq-pwa-protegee.yml']
+permissions:
+  contents: read
+jobs:
+  pwa:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment: production
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 9d6bef0ae0a7e5d93159ac32aee22ac89787f139
+          persist-credentials: false
+          sparse-checkout: |
+            integration/FAMILLE-NAXA/apps/web/naxa-services
+            integration/FAMILLE-NAXA/packages
+            integration/FAMILLE-NAXA/scripts/naxa-services
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Préparer le projet Services seul sans déployer
+        working-directory: integration/FAMILLE-NAXA
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "9d6bef0ae0a7e5d93159ac32aee22ac89787f139"
+          echo "SOURCE_REVISION=$(git rev-parse HEAD)"
+          npm install --ignore-scripts --no-audit --no-fund --workspace @famille/naxa-services-web
+      - name: Construire avec le seul paramètre client public sur le projet historique
+        working-directory: integration/FAMILLE-NAXA
+        env:
+          VITE_NAXA_SERVICES_AUTH_URL: https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/naxa-services-auth
+          VITE_NAXA_SERVICES_ACCOUNTING_URL: https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/naxa-services-accounting
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.NAXA_SERVICES_SUPABASE_ANON_KEY || vars.NAXA_SERVICES_SUPABASE_ANON_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$VITE_SUPABASE_ANON_KEY" || { echo 'MISSING_PUBLIC_CLIENT_CONFIGURATION'; exit 1; }
+          node scripts/naxa-services/cloudflare-pages-build.mjs
+          cd apps/web/naxa-services/dist
+          for f in index.html sw.js manifest.webmanifest naxa-services-icon.svg; do test -s "$f"; done
+          test -d assets && test -d media || exit 1
+          grep -rlF "$VITE_NAXA_SERVICES_AUTH_URL" assets/ >/dev/null
+          echo 'CANDIDATE_PWA_OK'
+      - name: Comparer la page, le manifeste et le cache à l’alias officiel en lecture seule
+        working-directory: integration/FAMILLE-NAXA/apps/web/naxa-services/dist
+        run: |
+          set -euo pipefail
+          failed=0
+          for file in index.html manifest.webmanifest sw.js; do
+            request_path="/$file"
+            if [[ "$file" == index.html ]]; then request_path=/; fi
+            sha256sum "$file"
+            if curl -fsS --max-time 20 -H 'Cache-Control: no-cache' "https://famille-naxa.pages.dev$request_path" -o "$RUNNER_TEMP/current" && cmp -s "$file" "$RUNNER_TEMP/current"; then
+              echo "ALIAS_MATCH $file"
+            else
+              echo "ALIAS_UNVERIFIED $file"; failed=1
+            fi
+          done
+          exit "$failed"
