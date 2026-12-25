@@ -117,7 +117,7 @@ class PaperPickerReturnTest {
     if(pkg=="android"){
      // Only dismiss a benign first-use hint or wait for a slow process.
      val hint=find(foreground){it.isEnabled&&it.text?.toString()?.lowercase() in
-      listOf("got it","wait","ok","continue","compris","attendre")}
+      listOf("got it","compris")}
      if(hint!=null){tap(hint);lastNav=now;continue}
     }
    }
