@@ -1,0 +1,50 @@
+name: Jobly - isolation des cinq nouveaux clients Supabase
+on:
+  workflow_dispatch:
+  push:
+    branches: [qa/jobly-five-clients-20261225]
+    paths: [.github/workflows/jobly-five-clients.yml, 'qa/jobly-five/**']
+permissions: {contents: read}
+jobs:
+  shared:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: qa/jobly-five
+      - name: Identify the pinned contracts (read-only)
+        run: |
+          set -euo pipefail
+          while read -r app revision; do
+            git fetch --depth=1 --filter=blob:none origin "$revision"
+            test "$(git rev-parse FETCH_HEAD)" = "$revision"
+            dest="$RUNNER_TEMP/contracts/$app"
+            mkdir -p "$dest"
+            if [[ "$app" == tv ]]; then
+              files=(app/src/main/java/cm/naxa/tv/Api.kt web/app.mjs web/config.mjs supabase/shared/naxa_tv.sql)
+            else
+              files=(app/src/main/java/DraftSession.kt database/001_drafts.sql database/003_session.sql database/004_book.sql)
+            fi
+            for f in "${files[@]}"; do
+              git show "$revision:$f" > "$dest/$(basename "$f").txt"
+            done
+          done < qa/jobly-five/revisions.txt
+          git config --local --unset-all http.https://github.com/.extraheader || true
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.75.0
+      - name: One disposable stack, five Auth sessions, shared site and isolated rights
+        run: |
+          set -euo pipefail
+          umask 077
+          suite="$PWD/qa/jobly-five"
+          cd "$(mktemp -d)"
+          supabase init >/dev/null
+          trap 'supabase stop --no-backup >/dev/null 2>&1 || true; rm -f .local.env startup.log' EXIT
+          supabase start -x studio,inbucket,edge-runtime,storage-api,imgproxy,realtime,logflare,vector,postgres-meta,supavisor > startup.log 2>&1 || { echo 'Disposable stack failed to start'; exit 1; }
+          supabase status -o env >.local.env 2>/dev/null
+          source .local.env
+          [[ "$API_URL" == http://127.0.0.1:54321 && "$DB_URL" == *@127.0.0.1:54322/postgres ]]
+          export API_URL DB_URL ANON_KEY SERVICE_ROLE_KEY
+          python3 -u "$suite/verify.py" "$RUNNER_TEMP/contracts"
