@@ -8,7 +8,12 @@ import java.util.UUID
 
 class RemoteFailure(val status:Int):Exception("HTTP $status")
 class DraftSession private constructor(private val endpoint:String,private val key:String,private val token:String,val actor:String,val site:String){
+ internal fun snapshot()=listOf(endpoint,key,token,actor,site)
  companion object{
+  internal fun resume(v:List<String>):DraftSession{
+   require(BuildConfig.DEBUG && v.size==5 && v[0]=="http://127.0.0.1:54321")
+   return DraftSession(v[0],v[1],v[2],v[3],v[4])
+  }
   private fun request(endpoint:String,key:String,token:String?,path:String,data:JSONObject?):String{
    val c=URL(endpoint+path).openConnection() as HttpURLConnection
    try{
@@ -51,7 +56,12 @@ class DraftSession private constructor(private val endpoint:String,private val k
  }
  fun flush(source:Pending,links:List<Pair<String,List<String>>>):Int{
   require(links.all{it.second.take(2)==listOf(source.doc,source.revision.toString())})
-  retryTransient{submit(source)}
+  deliverVerified(source,links)
+  return links.size
+ }
+ fun deliverVerified(source:Pending,links:List<Pair<String,List<String>>>):Ack{
+  require(links.all{it.second.take(2)==listOf(source.doc,source.revision.toString())})
+  val ack=retryTransient{submit(source)}
   for((kind,row) in links.sortedBy{it.second[2].toInt()}){
    val seq=row[2].toInt()
    val values=row.drop(5)
@@ -64,7 +74,7 @@ class DraftSession private constructor(private val endpoint:String,private val k
     check(stored.length()==values.size && values.indices.all{stored.getString(it)==values[it]})
    }
   }
-  return links.size
+  return ack
  }
 }
 internal fun <T> retryTransient(pause:(Long)->Unit={Thread.sleep(it)},send:()->T):T{

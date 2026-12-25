@@ -59,4 +59,46 @@ class SyncTest{
   val failure=runCatching{session.flush(parent,listOf(links.first().first to bad))}.exceptionOrNull()
   assertTrue(failure is RemoteFailure)
  }
+
+ @Test fun backgroundDelivery(){
+  val ins=InstrumentationRegistry.getInstrumentation()
+  val cfg=JSONObject(ins.context.assets.open("fixture.json").bufferedReader().use{it.readText()})
+  val session=DraftSession.signIn("http://127.0.0.1:54321",cfg.getString("key"),cfg.getString("email"),cfg.getString("password"),cfg.getString("site"))
+  val rows=revision(emptyList(),listOf("Alpha","B","Coulage","4","8","2026-12-24","Pluie","Est"),null,"T1")
+  val vault=Vault(ins.targetContext)
+  vault.save(rows)
+  val links=mutableListOf<Pair<String,List<String>>>()
+  vault.related().save(attach(rows,rows.single(),listOf("A1","m²","100","35,5"),emptyList()))
+  links.add("P033" to vault.related().read().single())
+  vault.extraLedger().save(nextAttach(rows,rows.single(),listOf("Ciment","Sac","5","4000","25000","Dalle"),emptyList()))
+  links.add("P036" to vault.extraLedger().read().single())
+
+  val ctx=ins.targetContext
+  val queue=Outbox(ctx,session.actor,session.site)
+  val manager=androidx.work.WorkManager.getInstance(ctx)
+  fun awaitResult(id:UUID):Int{
+   repeat(240){
+    val status=manager.getWorkInfoById(id).get()!!
+    if(status.state.isFinished){
+     assertEquals(androidx.work.WorkInfo.State.SUCCEEDED,status.state)
+     return status.outputData.getInt("sent",-1)
+    }
+    Thread.sleep(250)
+   }
+   error("WorkManager timeout")
+  }
+  assertEquals(1,awaitResult(queue.stage(session,rows,links)))
+  val reopened=Outbox(ctx,session.actor,session.site)
+  assertEquals(pending(rows).single().id,reopened.confirmed().single().first())
+  assertEquals(0,awaitResult(reopened.schedule()))
+  val other=Outbox(ctx,session.actor,UUID.randomUUID().toString())
+  assertTrue(other.confirmed().isEmpty())
+  assertTrue(runCatching{other.stage(session,rows,links)}.isFailure)
+  assertTrue(Outbox(ctx,UUID.randomUUID().toString(),session.site).confirmed().isEmpty())
+  val next=revision(rows,rows.single().take(labels.size).toMutableList().apply{set(0,"Nouvelle version")},rows.single()[labels.size],"T2")
+  assertEquals(1,awaitResult(reopened.stage(session,next,links)))
+  assertEquals(2,reopened.confirmed().size)
+  reopened.clear()
+  assertTrue(queue.confirmed().isEmpty())
+ }
 }

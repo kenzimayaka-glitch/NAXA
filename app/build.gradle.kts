@@ -10,14 +10,15 @@ android {
  defaultConfig {
   minSdk=26
   targetSdk=36
-  versionCode=7
+  versionCode=8
   testInstrumentationRunner="androidx.test.runner.AndroidJUnitRunner"
-  versionName="0.7"
+  versionName="0.8"
 
  }
  buildFeatures { compose=true; buildConfig=true }
 }
 dependencies {
+ implementation("androidx.work:work-runtime:2.10.1")
  androidTestImplementation(platform("androidx.compose:compose-bom:2025.12.00"))
  androidTestImplementation("androidx.compose.ui:ui-test-junit4")
  androidTestImplementation("androidx.test.ext:junit:1.2.1")

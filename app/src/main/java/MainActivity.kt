@@ -1,6 +1,7 @@
 package cm.naxa.btp
 
 import android.os.Bundle
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.animation.animateContentSize
@@ -69,9 +70,9 @@ class MainActivity:ComponentActivity(){
   IconButton(onClick={menu=true}){Text("⋮",modifier=Modifier.semantics{contentDescription="Options"},style=MaterialTheme.typography.headlineMedium)}
   DropdownMenu(expanded=menu,onDismissRequest={menu=false}){DropdownMenuItem(text={Text(if(dark)"Mode clair" else "Mode sombre")},onClick={dark=!dark;menu=false})}
  })},bottomBar={NavigationBar{
-  tabs.forEachIndexed{i,t->NavigationBarItem(selected=stack.last()==i,onClick={go(i)},icon={
+  tabs.forEachIndexed{i,t->NavigationBarItem(selected=stack.lastOrNull{it in tabs.indices}==i,onClick={go(i)},icon={
    Surface(shape=MaterialTheme.shapes.large,color=if(i==2)accent else Color.Transparent){
-    Text(listOf("⌂","≡","+","◎","⋯")[i],Modifier.padding(horizontal=12.dp,vertical=3.dp),color=if(i==2)navy else LocalContentColor.current,style=MaterialTheme.typography.titleLarge)
+    Text(listOf("⌂","≡","+","◎","⋯")[i],Modifier.clearAndSetSemantics{}.padding(horizontal=12.dp,vertical=3.dp),color=if(i==2)navy else LocalContentColor.current,style=MaterialTheme.typography.titleLarge)
    }
   },label={Text(t,style=MaterialTheme.typography.labelSmall)})}
  }}){pad->
@@ -189,7 +190,7 @@ class MainActivity:ComponentActivity(){
      if(groups.isEmpty())item{Text("Aucune donnée enregistrée")}
      groups.forEach{(name,list)->item{Text(name,style=MaterialTheme.typography.titleMedium);Text("Brouillons · "+list.size);list.forEach{Text(display(it))}}}
     }
-    else->item{Text("Stockage chiffré sur cet appareil. Aucun envoi au serveur.");Text("Version 0.7 · Test interne")}
+    else->item{Text("Stockage chiffré sur cet appareil. Aucun envoi au serveur.");Text("Version 0.8 · Test interne")}
    }
   }
  }})
