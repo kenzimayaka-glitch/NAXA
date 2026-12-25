@@ -29,7 +29,7 @@ class JoblySurfaceTest {
         val ledger=File(context.filesDir,"surfaces.tsv").apply { writeText("") }
         val errors=mutableListOf<String>()
         val seen=mutableSetOf<String>()
-        ActivityScenario.launch(MotionQaHostActivity::class.java).use { scenario ->
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             val active=mutableStateOf<Pair<String,@Composable () -> Unit>?>(null)
             scenario.onActivity { activity ->
                 activity.setContent {
@@ -101,7 +101,7 @@ class JoblySurfaceTest {
             for((id,title) in mapOf("101" to "Clôtures","102" to "Créances et bordereaux","103" to "Documents",
                 "104" to "Journal d’audit","111" to "Rejets et relances"))
                 register(id,"comptable",title,accountingPages.getValue(title))
-            for((id,role,title) in listOf(Triple("099","pharmacie","Commandes"),Triple("105","caisse","Historique"),
+            for((id,role,title) in listOf(Triple("099","pharmacie","Commandes"),Triple("105","comptable","Recettes"),
                 Triple("109","comptable","Rapprochements"),Triple("114","gestionnaire_stock","Réceptions"),
                 Triple("116","gestionnaire_stock","Inventaires"),Triple("117","gestionnaire_stock","Péremptions"),
                 Triple("129","pharmacien","Dispensation")))

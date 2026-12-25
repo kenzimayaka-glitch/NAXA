@@ -25,7 +25,7 @@ class JoblyTicketScaleTest {
         check(ctx.packageName=="cm.naxa.app.alpha4")
         val device=UiDevice.getInstance(inst)
         val product="30000000-0000-0000-8000-000000000001"
-        ActivityScenario.launch(MotionQaHostActivity::class.java).use { scenario ->
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { activity ->
                 check(activity.resources.configuration.fontScale==expected)
                 activity.setContent {
