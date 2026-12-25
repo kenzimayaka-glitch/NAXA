@@ -11,7 +11,7 @@ select id,url,kind,rights_reference,repeat('f',64),'${account(9)}',valid_from,va
 update tv_catalog set published=true where id='${room}';
 create role gateway login password 'runner_only' noinherit;
 grant anon,authenticated to gateway;
-create or replace function auth.uid() returns uuid language sql stable as $select (current_setting('request.jwt.claims',true)::jsonb->>'sub')::uuid$;`)
+create or replace function auth.uid() returns uuid language sql stable as $$select (current_setting('request.jwt.claims',true)::jsonb->>'sub')::uuid$$;`)
 execFileSync('bash',['-eu','-c',`export PGRST_JWT_SECRET=$(openssl rand -hex 32)
 python3 -m venv /tmp/quiz-ci
 /tmp/quiz-ci/bin/pip install -q PyJWT==2.10.1
@@ -73,5 +73,5 @@ try{
 }finally{
  await browser.close()
  execFileSync('docker',['rm','-f','quiz-api'])
- db("create or replace function auth.uid() returns uuid language sql stable as $ select current_setting('app.viewer')::uuid $;")
+ db("create or replace function auth.uid() returns uuid language sql stable as $$ select current_setting('app.viewer')::uuid $$;")
 }
