@@ -14,6 +14,11 @@ try{
   p.on('pageerror',e=>errors.push(e.message))
   await p.route('**/web/config.mjs',r=>r.fulfill({contentType:'text/javascript',body:"export const endpoint='https://test.invalid',key='local'"}))
   await p.addInitScript(()=>{
+   const every=window.setInterval.bind(window)
+   window.setInterval=(fn,ms,...args)=>{
+    if(ms===15000){window.recheck=fn;return -1}
+    return every(fn,ms,...args)
+   }
    const real=window.fetch
    const channel={id:'c',url:'https://media.invalid/channel',kind:'tv',name:'Station',valid_until:'2099-01-01T00:00:00Z'}
    const slot={id:'s',channel:'c',title:'Journal',recordable:true,starts_at:'2040-01-02T11:00:00Z',ends_at:'2040-01-02T12:00:00Z'}
@@ -26,6 +31,7 @@ try{
     if(url.includes('auth/v1/token'))return Response.json({user:profile,access_token:'synthetic'})
     if(url.includes('auth/v1/user')){
      state.checks++
+     if(state.mode==='revoked')return new Response(null,{status:401})
      if(state.mode==='child')return Response.json({id:'user',app_metadata:{tv_policy:{age_limit:6,grants:[grant]}}})
      if(state.mode==='licence')return Response.json({id:'user',app_metadata:{tv_policy:{age_limit:17,grants:[{...grant,valid_until:'2040-01-02T11:05:00Z'}]}}})
      if(state.mode==='hold')return new Promise(resolve=>{window.release=()=>resolve(Response.json(profile))})
@@ -72,7 +78,9 @@ try{
    await p.locator('#guide').click()
    await p.locator('#planning [role=status]').waitFor({state:'attached'})
   }
-  await reopen()
+  // Returning rights are not trusted until the next server recheck.
+  await p.evaluate(()=>window.recheck())
+  await button(record).waitFor()
   await mode('retimed')
   await button(record).click()
   await p.getByRole('heading',{name:'Matin'}).waitFor()
@@ -115,8 +123,13 @@ try{
   await button(record).waitFor({state:'hidden'})
   assert.equal(await p.locator('#planning h3').count(),0)
   assert.deepEqual(await writes(),['POST','DELETE'])
+  await mode('revoked')
+  await p.evaluate(()=>window.recheck())
+  assert.equal(await p.locator('#planning').isVisible(),false)
+  assert.equal(await p.locator('#planning article').count(),0)
+  assert.deepEqual(await writes(),['POST','DELETE'])
   assert.deepEqual(errors,[])
-  console.log('PASS agenda expiry, changed programme, stale title, refusal, disabled recording, outage, duplicate tap, lost POST and DELETE replies, closed guide and child profile',lang)
+  console.log('PASS agenda expiry, changed programme, stale title, refusal, disabled recording, outage, duplicate tap, lost POST and DELETE replies, closed guide, child profile and revocation',lang)
   await p.close()
  }
 }finally{await browser.close()}

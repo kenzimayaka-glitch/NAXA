@@ -216,7 +216,7 @@ setInterval(async()=>{
  checking=true
  const auth=session,stamp=playbackEpoch
  try{
-  const before=JSON.stringify(select(rows,'','',Date.now(),policy(auth)))
+  const before=JSON.stringify([select(rows,'','',Date.now(),policy(auth)),policy(auth)])
   if(!await refreshAccess(auth,stamp)||session!==auth||stamp!==playbackEpoch)return
   if(playing){
    const verified=sameProgramme(playing,rows,Date.now(),policy(auth))
@@ -224,7 +224,7 @@ setInterval(async()=>{
    else playing=verified
   }
   draw()
-  if(before!==JSON.stringify(select(rows,'','',Date.now(),policy(auth))))showGuide()
+  if(before!==JSON.stringify([select(rows,'','',Date.now(),policy(auth)),policy(auth)]))showGuide()
  }finally{checking=false}
 },15000)
 draw()
