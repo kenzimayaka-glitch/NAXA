@@ -1,3 +1,4 @@
+import {hotelPermission} from './hotel-permissions-p04.mjs';
 import {DatabaseSync} from 'node:sqlite';
 import {executeZippleFolio} from './zipple-folio-transaction.mjs';
 import {prepareFolioCharge} from '../src/folio-policy.mjs';
@@ -80,6 +81,31 @@ const k=[stay.organizationId,stay.siteId],ref='cash:'+proof.reference,prior=db.p
    return {status:'committed',stayStatus:'closed',roomStatus:d.roomTo,replayed:false};
   }).catch(e=>{if(e.checkoutReason)return {status:'rejected',reason:e.checkoutReason};throw e});
  },
+ completeRoomTask({organizationId,siteId,roomId,actor,event}={}){
+  const deny=reason=>({status:'rejected',reason});
+  if(!cashControl||![organizationId,siteId,roomId,event?.id,actor?.id].every(id)||
+      actor.verified!==true||actor.organizationId!==organizationId||actor.siteId!==siteId||
+      !['clean','inspect'].includes(event.action)||!Number.isSafeInteger(event.expectedVersion))return Promise.resolve(deny('SCOPE'));
+  return serial(()=>{
+   const k=[organizationId,siteId],room=persisted('reception_rooms',k,roomId);
+   if(!room||!hotelPermission({actor,action:'room.clean',row:room})||
+      (event.action==='inspect'&&!['manager','governor'].includes(actor.role)))return deny('SCOPE');
+   const ref='room:'+event.id,prior=db.prepare('SELECT body FROM folio_outbox WHERE org=? AND site=? AND ref=?').get(...k,ref);
+   if(prior){
+    const p=JSON.parse(prior.body);
+    return p.type==='room_task_committed'&&p.roomId===roomId&&p.actorId===actor.id&&p.action===event.action&&
+      p.expectedVersion===event.expectedVersion ? {status:'committed',replayed:true,roomStatus:p.to}:deny('COMMAND_COLLISION');
+   }
+   const decision=prepareRoomTransition({room,actor,action:event.action,expectedVersion:event.expectedVersion});
+   if(decision.status!=='ready_for_server_transaction')return deny('ROOM_OR_VERSION');
+   const updated={...room,version:room.version+1,status:decision.to};
+   db.prepare('UPDATE reception_rooms SET body=? WHERE org=? AND site=? AND id=?').run(JSON.stringify(updated),...k,roomId);
+   if(failBeforeOutbox)throw Error('INJECTED_OUTBOX_FAILURE');
+   const notice={type:'room_task_committed',roomId,actorId:actor.id,action:event.action,expectedVersion:event.expectedVersion,to:decision.to};
+   db.prepare('INSERT INTO folio_outbox VALUES(?,?,?,?)').run(...k,ref,JSON.stringify(notice));
+   return {status:'committed',roomStatus:decision.to,replayed:false};
+  });
+ },
  receptionView({organizationId,siteId,stayId,roomId,actor}={}){if(actor?.verified!==true||actor.organizationId!==organizationId||actor.siteId!==siteId||!['manager','reception'].includes(actor.role))return {status:'rejected',reason:'SCOPE'};const k=[organizationId,siteId];return {status:'available',stay:persisted('reception_stays',k,stayId),room:persisted('reception_rooms',k,roomId)}},
  openCashSession({session,opening,actor}={}){
   if(!cashControl||actor?.verified!==true||actor.role!=='manager'||actor.organizationId!==session?.organizationId||actor.siteId!==session?.siteId||!id(session?.id)||!date(session.businessDate)||session.state!=='open'||session.version!==0||opening?.verified!==true||opening.sessionId!==session.id||opening.organizationId!==session.organizationId||opening.siteId!==session.siteId||opening.businessDate!==session.businessDate||opening.status!=='confirmed'||!Number.isSafeInteger(opening.amountXaf)||opening.amountXaf<0||!id(opening.ref))return Promise.resolve({status:'rejected',reason:'OPENING_PROOF'});
@@ -96,6 +122,9 @@ const k=[stay.organizationId,stay.siteId],ref='cash:'+proof.reference,prior=db.p
  },issueLabInvoice({stay,actor,document,policy,now}={}){
   if(!authorized(stay,actor)||document?.kind!=='invoice'||document.organizationId!==stay.organizationId||document.siteId!==stay.siteId||document.customerRef!==stay.customerRef||document.stayId!==stay.id)return Promise.resolve({status:'rejected',reason:'SCOPE'});
   return serial(()=>{const k=[stay.organizationId,stay.siteId],existing=db.prepare('SELECT body FROM invoices WHERE org=? AND site=? AND stay=?').get(...k,stay.id);if(existing)return {status:'rejected',reason:'ALREADY_INVOICED'};
+   const recorded=persisted('reception_stays',k,stay.id);
+   if(recorded&&(recorded.status!=='open'||recorded.customerRef!==stay.customerRef||recorded.roomId!==stay.roomId||
+      recorded.version!==stay.version))return {status:'rejected',reason:'STAY_CHANGED'};
    const ledger=folioBalance({stay,entries:rows(stay)}),quote=commercialDocument({document,policy,actor,now});if(ledger.status!=='calculated'||quote.status!=='ready_for_server_document_review'||ledger.balance!==0||ledger.depositOutstanding!==0||quote.totalXaf!==ledger.netCharges||!rows(stay).length)return {status:'rejected',reason:'LEDGER_OR_DOCUMENT_MISMATCH'};
    const body={status:'committed',labOnly:true,officialInvoiceIssued:false,documentId:document.id,totalXaf:quote.totalXaf,stayId:stay.id};db.prepare('INSERT INTO invoices VALUES(?,?,?,?,?)').run(...k,document.id,stay.id,JSON.stringify(body));return body;
   });

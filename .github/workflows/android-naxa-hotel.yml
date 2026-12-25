@@ -3,13 +3,49 @@ on:
   push:
     branches: ['work/suite-by-naxa']
   workflow_dispatch:
+    inputs:
+      recovery:
+        type: boolean
+        description: 'Isoler la reprise interprocessus sur émulateur'
+        default: false
 permissions:
   contents: read
 concurrency:
   group: android-naxa-hotel-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  reception:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    outputs:
+      folio_only: ${{ steps.delta.outputs.folio_only }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+          sparse-checkout: integration/FAMILLE-NAXA/apps/web/naxa-hotel
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - id: delta
+        name: Scope the checkout and housekeeping changes
+        env:
+          BASE: ${{ github.event.before }}
+        run: |
+          if [[ "$BASE" == "$(git rev-parse HEAD^)" ]]; then
+            git diff --name-only "$BASE" HEAD > "$RUNNER_TEMP/paths"
+            if grep -qE '/(folio-p04-lab|folio-housekeeping.test)\.mjs$' "$RUNNER_TEMP/paths" &&
+                ! grep -Ev '^(integration/FAMILLE-NAXA/apps/web/naxa-hotel/server/(folio-p04-lab|folio-housekeeping\.test|hotel-permissions-p04)\.mjs|\.github/workflows/android-naxa-hotel\.yml)$' "$RUNNER_TEMP/paths"; then
+              echo 'folio_only=true' >> "$GITHUB_OUTPUT"
+            fi
+          fi
+      - name: Folio, cash, checkout, housekeeping, hotel access and interruption
+        working-directory: integration/FAMILLE-NAXA/apps/web/naxa-hotel/server
+        run: node folio-housekeeping.test.mjs
   android:
+    needs: reception
+    if: needs.reception.outputs.folio_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -32,10 +68,10 @@ jobs:
           gradle-version: '8.13'
       - name: Prepare Android packages
         working-directory: integration/FAMILLE-NAXA
-        if: github.event.before != 'a65b6d7012a0221542bc0206c779efed9d44d130'
+        if: inputs.recovery != true
         run: gradle --no-daemon -Pandroid.useAndroidX=true --configure-on-demand :naxa-hotel:testDebugUnitTest :naxa-hotel:assembleDebug :naxa-hotel:assembleDebugAndroidTest
       - name: Compile targeted Android packages
-        if: github.event.before == 'a65b6d7012a0221542bc0206c779efed9d44d130'
+        if: inputs.recovery == true
         working-directory: integration/FAMILLE-NAXA
         run: gradle --no-daemon -Pandroid.useAndroidX=true --configure-on-demand :naxa-hotel:assembleDebug :naxa-hotel:assembleDebugAndroidTest
       - name: Reserve Android emulator space on disposable GitHub runner
@@ -50,7 +86,7 @@ jobs:
           node-version: 22
       - name: Start isolated HTTP integration service
         env:
-          FOCUS: ${{ github.event.before == 'a65b6d7012a0221542bc0206c779efed9d44d130' }}
+          FOCUS: ${{ inputs.recovery == true }}
         working-directory: integration/FAMILLE-NAXA/apps/android/naxa-hotel
         run: |
           if [[ "$FOCUS" == true ]]; then export SUITE_DB="$RUNNER_TEMP/recovery.sqlite"; else node ../../web/naxa-hotel/server/reservation-concurrency.test.mjs; fi
@@ -66,7 +102,7 @@ jobs:
       - name: Enable KVM
         run: sudo chmod 666 /dev/kvm
       - name: New targeted qualification API 35
-        if: github.event.before == 'a65b6d7012a0221542bc0206c779efed9d44d130'
+        if: inputs.recovery == true
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
@@ -82,7 +118,7 @@ jobs:
             sleep 8
             cd integration/FAMILLE-NAXA/apps/android/naxa-hotel && bash ci/recover.sh
       - name: Emulator API 35
-        if: github.event.before != 'a65b6d7012a0221542bc0206c779efed9d44d130'
+        if: inputs.recovery != true
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
@@ -116,7 +152,7 @@ jobs:
             adb shell am force-stop cm.naxa.naxahotel
             cd integration/FAMILLE-NAXA && gradle --no-daemon -Pandroid.useAndroidX=true --configure-on-demand :naxa-hotel:connectedDebugAndroidTest
       - name: Check instrumented test counts
-        if: always() && github.event.before != 'a65b6d7012a0221542bc0206c779efed9d44d130'
+        if: always() && inputs.recovery != true
         run: |
           python3 - <<'PY'
           import pathlib, xml.etree.ElementTree as ET
@@ -127,7 +163,7 @@ jobs:
           assert len(cases) >= 22 and not any(t.find(tag) is not None for t in cases for tag in ('failure','error','skipped'))
           PY
       - uses: actions/upload-artifact@v4
-        if: always() && github.event.before != 'a65b6d7012a0221542bc0206c779efed9d44d130'
+        if: always() && inputs.recovery != true
         with:
           name: emulator-naxa-hotel
           path: |
