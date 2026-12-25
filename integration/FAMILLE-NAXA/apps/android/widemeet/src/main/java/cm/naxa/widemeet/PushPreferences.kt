@@ -26,11 +26,16 @@ import com.google.firebase.messaging.FirebaseMessaging
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 private const val Channel="widemeet-notices"
 private fun prefs(context:Context)=context.getSharedPreferences("wm-push-consent",Context.MODE_PRIVATE)
@@ -44,37 +49,166 @@ internal fun messaging(context:Context):FirebaseMessaging{
  require(app.options.projectId==BuildConfig.WM_FIREBASE_PROJECT_ID&&app.options.applicationId==BuildConfig.WM_FIREBASE_APP_ID)
  channel(context);return FirebaseMessaging.getInstance()
 }
+private fun transientTokenFailure(error: Exception): Boolean {
+    val seen = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Throwable, Boolean>())
+    var cause: Throwable? = error
+    var transient = false
+    while (cause != null && seen.add(cause)) {
+        when (cause) {
+            is CancellationException, is IllegalStateException, is IllegalArgumentException,
+            is SecurityException, is Error -> return false
+            is TimeoutException, is java.net.SocketTimeoutException -> transient = true
+        }
+        when (cause.message?.trim()) {
+            "AUTHENTICATION_FAILED", "SERVICE_NOT_AVAILABLE", "INTERNAL_SERVER_ERROR" -> transient = true
+            "BAD_CONFIG", "API_KEY_INVALID", "INVALID_SENDER", "INVALID_PARAMETERS",
+            "TOO_MANY_REGISTRATIONS", "MISSING_INSTANCEID_SERVICE" -> return false
+        }
+        cause = cause.cause
+    }
+    return transient
+}
+
+internal suspend fun acquireWideMeetToken(context: Context): String {
+    val app = context.applicationContext
+    repeat(3) { attempt ->
+        currentCoroutineContext().ensureActive()
+        require(permission(app) && configured())
+        try {
+            val token = runInterruptible(Dispatchers.IO) {
+                Tasks.await(messaging(app).token, 60, TimeUnit.SECONDS)
+            }
+            currentCoroutineContext().ensureActive()
+            require(permission(app) && token.isNotBlank())
+            return token
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            if (attempt == 2 || !transientTokenFailure(e)) throw e
+            require(permission(app))
+            delay(20_000L * (attempt + 1))
+        }
+    }
+    error("FCM registration exhausted")
+}
+
 @Composable fun PushPreferences(english:Boolean,gateway:AuthGateway,session:Session){
  fun tr(fr:String,en:String)=if(english)en else fr
  val context=LocalContext.current.applicationContext;val scope=rememberCoroutineScope();val store=prefs(context);val k=scopeKey(session)
- var enabled by remember(k){mutableStateOf(false)};var busy by remember{mutableStateOf(false)};var error by remember{mutableStateOf(false)}
- suspend fun register(){
-  require(permission(context)&&configured())
-  val token=withContext(Dispatchers.IO){Tasks.await(messaging(context).token,15,TimeUnit.SECONDS)}
-  require(gateway.push(session,"register",token).optBoolean("enabled"));store.edit().putBoolean(k,true).putBoolean("device-enabled",true).apply();enabled=true
- }
- fun enable(){if(busy)return;busy=true;error=false;scope.launch{try{register()}catch(e:CancellationException){throw e}catch(e:Exception){error=true}finally{busy=false}}}
- val ask=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){granted->if(granted)enable()else error=true}
- LaunchedEffect(session.accessToken){
-  try{enabled=gateway.push(session,"status").optBoolean("enabled");while(true){
-   if(!busy&&store.getBoolean(k,false)){
-    if(permission(context)&&configured()){try{register();error=false}catch(e:CancellationException){throw e}catch(e:Exception){enabled=false;error=true}}
-    else{gateway.push(session,"revoke");store.edit().putBoolean(k,false).putBoolean("device-enabled",false).apply();enabled=false}
-   };delay(60000)
-  }}catch(e:CancellationException){throw e}catch(e:Exception){error=true}
- }
- Card(Modifier.fillMaxWidth()){Column(Modifier.padding(12.dp)){
+  var enabled by remember(k){mutableStateOf(false)}
+  var error by remember { mutableStateOf(false) }
+  var registration by remember { mutableStateOf<Job?>(null) }
+  var revoking by remember { mutableStateOf(false) }
+  var asking by remember { mutableStateOf(false) }
+  var revision by remember { mutableIntStateOf(0) }
+
+  fun revoke(deleteToken: Boolean) {
+      if (revoking) return
+      revision++
+      revoking = true
+      asking = false
+      enabled = false
+      error = false
+      store.edit().putBoolean(k, false).putBoolean("device-enabled", false).apply()
+      val previous = registration
+      registration = null
+      previous?.cancel()
+      scope.launch {
+          try {
+              // A register POST already in flight must finish before the revoke POST.
+              previous?.join()
+              require(gateway.push(session, "revoke").optBoolean("revoked"))
+              if (deleteToken) {
+                  context.getSystemService(NotificationManager::class.java).cancelAll()
+                  if (configured()) runInterruptible(Dispatchers.IO) {
+                      Tasks.await(messaging(context).deleteToken(), 15, TimeUnit.SECONDS)
+                  }
+              }
+          } catch (e: CancellationException) {
+              throw e
+          } catch (_: Exception) {
+              error = true
+          } finally {
+              revoking = false
+          }
+      }
+  }
+
+  fun register() {
+      if (registration != null || revoking || asking) return
+      revision++
+      val request = revision
+      error = false
+      val job = scope.launch(start = CoroutineStart.LAZY) {
+          try {
+              val token = acquireWideMeetToken(context)
+              if (request != revision) return@launch
+              require(permission(context))
+              // Only the SDK call is retried. Send the returned token to the gateway once.
+              require(gateway.push(session, "register", token).optBoolean("enabled"))
+              if (request != revision) return@launch
+              if (!permission(context)) {
+                  revoke(false)
+                  return@launch
+              }
+              store.edit().putBoolean(k, true).putBoolean("device-enabled", true).apply()
+              enabled = true
+          } catch (e: CancellationException) {
+              throw e
+          } catch (_: Exception) {
+              if (request == revision) {
+                  enabled = false
+                  error = true
+              }
+          } finally {
+              if (request == revision) registration = null
+          }
+      }
+      registration = job
+      job.start()
+  }
+
+  val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+      if (asking) {
+          asking = false
+          if (granted) register() else error = true
+      }
+  }
+  DisposableEffect(session.accessToken) {
+      onDispose { registration?.cancel() }
+  }
+  LaunchedEffect(session.accessToken) {
+      val start = revision
+      try {
+          val status = gateway.push(session, "status").optBoolean("enabled")
+          if (start == revision && registration == null && !revoking) enabled = status
+      } catch (e: CancellationException) {
+          throw e
+      } catch (_: Exception) {
+          if (start == revision) error = true
+      }
+      if (start != revision) delay(60_000)
+      while (true) {
+          if (registration == null && !revoking && !asking && store.getBoolean(k, false)) {
+              if (permission(context) && configured()) {
+                  register()
+                  registration?.join()
+              } else revoke(false)
+          }
+          delay(60_000)
+      }
+  }
+  Card(Modifier.fillMaxWidth()){Column(Modifier.padding(12.dp)){
   Text(tr("Notifications push","Push notifications"),style=MaterialTheme.typography.titleMedium)
   Text(if(enabled)tr("Activées pour cette session","Enabled for this session")else tr("Désactivées","Disabled"))
   if(!configured())Text(tr("Les notifications sont momentanément indisponibles.","Notifications are temporarily unavailable."))
   if(error)Text(tr("Activation ou révocation non confirmée.","Activation or revocation unconfirmed."),color=MaterialTheme.colorScheme.error)
-  Button(enabled=!busy&&configured()&&!enabled,onClick={if(permission(context))enable()else ask.launch(Manifest.permission.POST_NOTIFICATIONS)}){Text(tr("Activer","Enable"))}
-  TextButton(enabled=!busy,onClick={busy=true;scope.launch{try{
-    store.edit().putBoolean(k,false).putBoolean("device-enabled",false).apply()
-    require(gateway.push(session,"revoke").optBoolean("revoked"));enabled=false
-    context.getSystemService(NotificationManager::class.java).cancelAll()
-    if(configured())withContext(Dispatchers.IO){runCatching{Tasks.await(messaging(context).deleteToken(),15,TimeUnit.SECONDS)}}
-   }catch(e:CancellationException){throw e}catch(e:Exception){error=true}finally{busy=false}}}){Text(tr("Désactiver","Disable"))}
+  Button(enabled = !asking && !revoking && registration == null && configured() && !enabled, onClick = {
+      if (permission(context)) register() else {
+          asking = true
+          ask.launch(Manifest.permission.POST_NOTIFICATIONS)
+      }
+  }){Text(tr("Activer","Enable"))}
+  TextButton(enabled = !revoking, onClick = { revoke(true) }){Text(tr("Désactiver","Disable"))}
  }}
 }
 class WideMeetMessagingService:FirebaseMessagingService(){
