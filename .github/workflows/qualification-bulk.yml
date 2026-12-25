@@ -5,190 +5,57 @@ on:
 permissions:
   contents: read
 jobs:
-  sql:
+  security:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        repo: [FAMILLE-NAXA]
+    defaults:
+      run:
+        working-directory: integration/FAMILLE-NAXA
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          sparse-checkout: integration
-      - uses: supabase/setup-cli@v1
+          sparse-checkout: integration/FAMILLE-NAXA
+      - uses: actions/setup-node@v6
         with:
-          version: 2.75.0
+          node-version: 22
       - run: |
-          mkdir -p /tmp/qa
-          cd /tmp/qa
-          supabase init
-          supabase start -x studio,edge-runtime,logflare,vector,imgproxy,inbucket,supavisor > /tmp/start 2>&1 || { tail -15 /tmp/start; exit 1; }
-          export PGHOST=127.0.0.1 PGPORT=54322 PGUSER=postgres PGPASSWORD=postgres PGDATABASE=postgres
-          for f in "$GITHUB_WORKSPACE"/integration/historique-valide/${{ matrix.repo }}/*.sql; do
-          if [[ "$(basename "$f")" == *033_caisse* ]]; then
-          (if [[ "${{ matrix.repo }}" == NAXA ]]; then
-            cd "$GITHUB_WORKSPACE/integration/NAXA/supabase"
-            for f in migration_012a* migration_01[3-9]* migration_02[0]* migration_02[1-9]* migration_03[02]_*; do
-              echo "$f"
-              psql -1 -X -v ON_ERROR_STOP=1 -f "$f" > /tmp/result 2>&1 || { tail -6 /tmp/result; exit 1; }
-            done
-          fi)
+          sed 's|^cd .*show-toplevel.*|cd "$GITHUB_WORKSPACE/integration/FAMILLE-NAXA"|' docs/naxa-security/deployment/build-pages.sh | bash
+          npm install --prefix /tmp/cli --no-audit --no-fund wrangler@4.173.1 playwright-core
+          test ! -d apps/web/naxa-security/functions
+          cp -r apps/web/naxa-security/dist /tmp/security
+      - env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          cd /tmp/cli
+          cli=node_modules/.bin/wrangler
+          project=naxa-security-preproduction
+          code=$(curl -sS -o /tmp/status -w '%{http_code}' -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/pages/projects/$project")
+          if [ "$code" = 404 ]; then
+            "$cli" pages project create "$project" --production-branch=main
+          else
+            test "$code" = 200 && jq -e '.result.canonical_deployment==null' /tmp/status || exit 1
           fi
-            case "$(basename "$f")" in
-              *architecture_privileges_complete*)
-                psql -X -v ON_ERROR_STOP=1 <<'SQL'
-          begin;
-          create schema replay_legacy;
-          revoke all on schema replay_legacy from public,anon,authenticated;
-          alter table public.naxa_custom_roles set schema replay_legacy;
-          alter table public.naxa_custom_role_privileges set schema replay_legacy;
-          alter function public.naxa_scope_allows(uuid,uuid,text) set schema replay_legacy;
-          commit;
-          SQL
-                ;;
-              *grillad_central_trial_first_activation*)
-                psql -X -v ON_ERROR_STOP=1 <<'SQL'
-          do $seed$
-          declare
-            u uuid:=gen_random_uuid(); r uuid:=gen_random_uuid(); o uuid:=gen_random_uuid(); s uuid:=gen_random_uuid();
-            a uuid; p uuid; plan text;
-          begin
-            select app.id,pl.id,pl.code into a,p,plan from famille_core.applications app join famille_core.plans pl on pl.app_id=app.id where app.code='grillad' and pl.status='active' limit 1;
-            if a is null then raise exception 'Plan GrillaD absent'; end if;
-            insert into auth.users(id,email,email_confirmed_at,raw_app_meta_data,raw_user_meta_data) values(u,'trial@example.invalid',now(),jsonb_build_object('grillad_internal',true,'must_change_password',false,'control_client_request',r),'{}');
-            insert into famille_core.organizations(id,legal_name,organization_type,status,created_by) values(o,'QA GrillaD','restaurant','active',u);
-            insert into famille_core.organization_apps(organization_id,app_id,status,activated_at) values(o,a,'active',now());
-            insert into famille_core.subscriptions(id,organization_id,app_id,plan_id,status) values(s,o,a,p,'expired');
-            insert into naxa_control_private.client_provision_requests(id,actor,phone,organization_name,site_name,plan_code,identity_note,state,target_user,result)
-            values(r,u,'+237600000001','QA GrillaD','Site QA',plan,'Activation fictive sur runner','complete',u,jsonb_build_object('org',o,'subscription',s,'status','billing_only'));
-            insert into grillad_private.first_use_rotation(request_id,user_id,attempt,started_at,completed_at) values(r,u,gen_random_uuid(),now()-interval '2 minutes',now()-interval '1 minute');
-          end $seed$;
-          SQL
-                ;;
-              *zipple_central_trial_first_activation*)
-                if [ "$(psql -Atc "select to_regclass('naxa_control_private.native_client_requests') is null")" = t ]; then
-                  psql -X -v ON_ERROR_STOP=1 -f "$GITHUB_WORKSPACE/integration/FAMILLE-NAXA/supabase/drafts/naxa_control_native_client_requests_v1.sql"
-                fi
-                psql -X -v ON_ERROR_STOP=1 <<'SQL'
-          do $seed$
-          declare
-            u uuid:=gen_random_uuid(); q uuid:=gen_random_uuid(); o uuid:=gen_random_uuid(); site uuid:=gen_random_uuid(); m uuid:=gen_random_uuid(); rot uuid:=gen_random_uuid();
-          begin
-            insert into auth.users(id,email,email_confirmed_at,raw_app_meta_data,raw_user_meta_data) values(u,'zipple@example.invalid',now(),jsonb_build_object('app_code','zipple','zipple_provision_request',q,'zipple_owner_rotation',rot),'{}');
-            insert into public.zp_organizations(id,name) values(o,'ZIPPLE fictif');
-            insert into public.zp_sites(id,org_id,name) values(site,o,'QA');
-            insert into public.zp_members(id,org_id,auth_user_id,login_id,auth_alias,role_code) values(m,o,u,'qa-zipple','zipple@example.invalid','promoteur');
-            insert into public.zp_owner_staging_requests(id,operator_id,member_id,org_id,site_id,request_digest,staged_at,rotation_attempt,completed_at)
-            values(q,u,m,o,site,sha256('qa'::bytea),now()-interval '2 minutes',rot,now()-interval '1 minute');
-            insert into naxa_control_private.native_client_requests(id,app_code,actor,auth_session,state,native_user,native_organization) values(q,'zipple',u,gen_random_uuid(),'complete',u,o);
-            insert into public.zp_owner_legal_acceptances(request_id,kind,locale,version) select q,kind,locale,version from public.zp_owner_legal_documents where current_version and locale='fr';
-          end $seed$;
-          SQL
-                ;;
-              *035_pilotage*) psql -X -1 -v ON_ERROR_STOP=1 -f "$GITHUB_WORKSPACE/integration/NAXA/supabase/migration_034b_reservations_ca_view_compat.sql" ;;
-              *042_stats*) psql -X -1 -v ON_ERROR_STOP=1 -f "$GITHUB_WORKSPACE/integration/NAXA/supabase/migration_041b_naxa_has_privilege_network_scope_guard.sql" ;;
-              *088_signup*)
-                (cd "$GITHUB_WORKSPACE/integration/NAXA/supabase"
-                for s in migration_042_catalogue* migration_042b* migration_04[3-9]* migration_0[5-7]* migration_08[0-6]*; do
-                  echo "$s"
-                  psql -X -1 -v ON_ERROR_STOP=1 -f "$s" > /tmp/out 2>&1 || { tail /tmp/out; exit 1; }
-                done) ;;
-              *naxa_control_loyable_password_only_v2*)
-                for s in staff_v2 staff_lifecycle_v3 staff_profile_v4 password_lifecycle_v5; do
-                  psql -X -v ON_ERROR_STOP=1 -f "$GITHUB_WORKSPACE/integration/FAMILLE-NAXA/supabase/drafts/naxa_control_$s.sql"
-                done ;;
-            esac
-            echo "SQL $(basename "$f")"
-            psql -X -1 -v ON_ERROR_STOP=1 -f "$f" > /tmp/result 2>&1 || { tail -8 /tmp/result; exit 1; }
+          "$cli" pages deploy /tmp/security --project-name="$project" --branch=main --commit-hash="$GITHUB_SHA"
+      - env:
+          SECURITY_HOSTED_ORIGIN: https://naxa-security-preproduction.pages.dev
+        run: |
+          for i in {1..8}; do
+            if node docs/naxa-security/deployment/verify-hosted.mjs; then break; fi
+            sleep 5
           done
-          psql -c "select count(*) from pg_tables where schemaname='public'"
-  appareil:
-    runs-on: ubuntu-latest
-    permissions:
-      actions: read
-      contents: read
-    steps:
-      - uses: actions/download-artifact@v5
-        with:
-          run-id: 51687045137
-          github-token: ${{ github.token }}
-          name: android-5
-          path: apks/51687045137-5
-      - uses: actions/download-artifact@v5
-        with:
-          run-id: 51687045137
-          github-token: ${{ github.token }}
-          name: android-3
-          path: apks/51687045137-6
-      - uses: actions/download-artifact@v5
-        with:
-          run-id: 51687045137
-          github-token: ${{ github.token }}
-          name: android-4
-          path: apks/51687045137-9
-      - uses: actions/download-artifact@v5
-        with:
-          run-id: 51687795025
-          github-token: ${{ github.token }}
-          name: android-1
-          path: apks/51687795025-1
-      - uses: actions/download-artifact@v5
-        with:
-          run-id: 51688482014
-          github-token: ${{ github.token }}
-          name: android-0
-          path: apks/51688482014-0
-      - uses: actions/download-artifact@v5
-        with:
-          run-id: 51687427051
-          github-token: ${{ github.token }}
-          name: android-0
-          path: apks/51687427051-1
-      - run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-          mkdir images
-          cat > /tmp/launch.sh <<'SH'
-          set -eu
-          adb shell svc wifi disable
-          adb shell svc data disable
-          aapt=$(find "$ANDROID_HOME/build-tools" -name aapt | sort -V | tail -1)
-          count=0
-          rc=0
-          mapfile -t apklist < <(find apks -name '*.apk' | sort)
-          for file in "${apklist[@]}"; do
-            pkg=$("$aapt" dump badging "$file" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
-            [[ "$pkg" =~ ^[a-zA-Z0-9_.]+$ ]] || exit 1
-            if [ "$pkg" = cm.naxa.rh ]; then continue; fi
-            echo "INSTALL $pkg"
-            adb install -r "$file" || { rc=1; continue; }
-            adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null
-            sleep 8
-            adb exec-out screencap -p > "images/$pkg.png"
-            if adb shell pidof "$pkg" && adb shell dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity|mFocusedApp' | grep -F "$pkg/"; then
-              echo "FOREGROUND $pkg"
-              count=$((count+1))
-            else
-              rc=1
-              adb logcat -b crash -d | tail -10
-            fi
-            adb shell am force-stop "$pkg"
-          done
-          echo "Launched $count"
-          test "$count" -ge 4
-          exit "$rc"
-          SH
-      - uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 35
-          arch: x86_64
-          target: google_apis
-          disable-animations: true
-          script: bash /tmp/launch.sh
-      - if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ecrans-android
-          path: images/
+          node docs/naxa-security/deployment/verify-hosted.mjs
+          cd /tmp/cli
+          node --input-type=module <<'JS'
+          import {chromium} from 'playwright-core'
+          let b=await chromium.launch({channel:'chrome'})
+          for(let width of [360,768,1440]){
+            let p=await b.newPage({viewport:{width,height:880}})
+            await p.goto(process.env.SECURITY_HOSTED_ORIGIN)
+            await p.waitForTimeout(2200)
+            if(!await p.locator('input,button').count()||await p.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1))throw Error('Rendu '+width)
+            console.log('OK',width)
+            await p.close()
+          }
+          await b.close()
+          JS
