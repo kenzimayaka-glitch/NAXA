@@ -152,7 +152,7 @@ class MainActivity : ComponentActivity() {
         confirmButton = { TextButton(enabled = input.isNotBlank(), onClick = {
             tasks = tasks + DemoTask(UUID.randomUUID().toString(), input.trim(), createdAt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }.format(Date())); store.save(tasks); input = ""; showTask = false
         }) { Text(if (shellEnglish) "Save" else "Enregistrer") } }, dismissButton = { TextButton(onClick = { input = ""; showTask = false }) { Text(if (shellEnglish) "Cancel" else "Annuler") } })
-    ModalNavigationDrawer(drawerState=drawerState,drawerContent={ModalDrawerSheet{Column(Modifier.verticalScroll(rememberScrollState()).padding(14.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){Text("AGRICOLTE",style=MaterialTheme.typography.headlineSmall,color=MaterialTheme.colorScheme.primary,modifier=Modifier.padding(12.dp));(AgrNavigation.spaces+AgrNavigation.market.take(1)).forEach{o->NavigationDrawerItem(label={Text(o.title)},selected=stack.lastOrNull()==Detail(o.route),icon={Icon(o.icon,null)},onClick={open(o.route);drawerScope.launch{drawerState.close()}})};HorizontalDivider();NavigationDrawerItem(label={Text(if(shellEnglish) "Backup" else "Sauvegarde")},selected=stack.lastOrNull()==Detail("Local backup"),onClick={open("Local backup");drawerScope.launch{drawerState.close()}})}}}) {
+    ModalNavigationDrawer(drawerState=drawerState,drawerContent={ModalDrawerSheet{Column(Modifier.verticalScroll(rememberScrollState()).padding(14.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){Text("AGRICOLTE",style=MaterialTheme.typography.headlineSmall,color=MaterialTheme.colorScheme.primary,modifier=Modifier.padding(12.dp));(AgrNavigation.spaces+AgrNavigation.market.take(1)).forEach{o->NavigationDrawerItem(label={Text(o.title.agricolteLabel(shellEnglish))},selected=stack.lastOrNull()==Detail(o.route),icon={Icon(o.icon,null)},onClick={open(o.route);drawerScope.launch{drawerState.close()}})};HorizontalDivider();NavigationDrawerItem(label={Text(if(shellEnglish) "Backup" else "Sauvegarde")},selected=stack.lastOrNull()==Detail("Local backup"),onClick={open("Local backup");drawerScope.launch{drawerState.close()}})}}}) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 840.dp
         val enlargedText = LocalDensity.current.fontScale >= 1.5f
@@ -179,12 +179,12 @@ class MainActivity : ComponentActivity() {
                             entryDecorators = listOf(rememberSaveableStateHolderNavEntryDecorator()),
                             entryProvider = entryProvider {
                                 entry<Today> { Dashboard(tasks, shellEnglish, { showTask = true }, open, { id -> tasks = tasks.map { if (it.id == id) it.copy(completed = !it.completed) else it }; store.save(tasks) }) }
-                                entry<Farm> { AgrHub("Mon exploitation","Choisissez une activité",AgrNavigation.farm,open) }
-                                entry<Market> { AgrHub("Marché agricole","Vendre et gérer vos échanges",AgrNavigation.market,open) }
-                                entry<Assistant> { AgrHub("Assistant agricole","Vos services et outils intelligents",AgrNavigation.groups.getValue("hub:assistant"),open) }
+                                entry<Farm> { AgrHub("Mon exploitation","Choisissez une activité",AgrNavigation.farm,open,shellEnglish) }
+                                entry<Market> { AgrHub("Marché agricole","Vendre et gérer vos échanges",AgrNavigation.market,open,shellEnglish) }
+                                entry<Assistant> { AgrHub("Assistant agricole","Vos services et outils intelligents",AgrNavigation.groups.getValue("hub:assistant"),open,shellEnglish) }
                                 entry<Detail> { key ->
                                     if (key.section in AgrNavigation.groups) {
-                                        AgrHub(AgrNavigation.title(key.section),"Choisissez une option",AgrNavigation.groups.getValue(key.section),open)
+                                        AgrHub(AgrNavigation.title(key.section),"Choisissez une option",AgrNavigation.groups.getValue(key.section),open,shellEnglish)
                                     } else if(key.section.startsWith("farm:")) { FarmScreen(farmState,farmEnabled,applyFarm,key.section.substringAfter(":")) }
                                     else if(key.section.startsWith("market:")) { MarketScreen(farmState,farmEnabled,applyFarm,key.section.substringAfter(":")) }
                                     else if(key.section.startsWith("studio:")) { NativeStudioScreen(farmState,farmEnabled,applyFarm,{open("Local backup")},{open("Farm Twin")},key.section.substringAfter(":")) }
@@ -192,8 +192,8 @@ class MainActivity : ComponentActivity() {
                                         NativeBackupScreen(shellEnglish, farmEnabled, exportNotebook, restoreNotebook) { if (stack.size > 1) stack.removeAt(stack.lastIndex) }
                                     } else if (key.section == "Farm Twin") { FarmTwinScreen(farmState) } else if (key.section == "Profil") {
                                         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                                            Text("Profil", style = MaterialTheme.typography.headlineMedium)
-                                            Text("Espace de démonstration — aucun compte connecté.")
+                                            Text(if(shellEnglish) "Profile" else "Profil", style = MaterialTheme.typography.headlineMedium)
+                                            Text(if(shellEnglish) "Demo workspace — no account connected." else "Espace de démonstration — aucun compte connecté.")
                                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                                 Text("English navigation / Navigation anglaise", Modifier.weight(1f))
                                                 Switch(checked = shellEnglish, onCheckedChange = { shellEnglish=it;context.getSharedPreferences("agricolte-ui",0).edit().putBoolean("shellEnglish",it).apply() })
@@ -201,10 +201,10 @@ class MainActivity : ComponentActivity() {
                                             Text(if(shellEnglish) "Business screens remain partly in French." else "Les écrans métier restent partiellement en français.")
                                             OutlinedButton(onClick = { open("Local backup") }) { Text(if(shellEnglish) "Local backup" else "Sauvegarde locale") }
                                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                Text("Couleurs du téléphone", Modifier.weight(1f))
+                                                Text(if(shellEnglish) "Device colours" else "Couleurs du téléphone", Modifier.weight(1f))
                                                 Switch(checked = dynamic, onCheckedChange = setDynamic, enabled = android.os.Build.VERSION.SDK_INT >= 31)
                                             }
-                                            Button(onClick = { if (stack.size > 1) stack.removeAt(stack.lastIndex) }) { Text("Retour") }
+                                            Button(onClick = { if (stack.size > 1) stack.removeAt(stack.lastIndex) }) { Text(if(shellEnglish) "Back" else "Retour") }
                                         }
                                     } else Module(key.section, "Fonction de démonstration ; intégration métier à construire.", { if (stack.size > 1) stack.removeAt(stack.lastIndex) }, "Retour")
                                 }
@@ -212,9 +212,9 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 if (wide) Column(Modifier.weight(0.65f).fillMaxHeight().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("Vue complémentaire", style = MaterialTheme.typography.headlineSmall)
-                    Text("Tâches locales : ${tasks.count { !it.completed }} à faire")
-                    Text("Aucune donnée serveur ni satellite connectée.")
+                    Text(if(shellEnglish) "Additional details" else "Vue complémentaire", style = MaterialTheme.typography.headlineSmall)
+                    Text(if(shellEnglish) "Local tasks remaining: ${tasks.count { !it.completed }}" else "Tâches locales : ${tasks.count { !it.completed }} à faire")
+                    Text(if(shellEnglish) "No server or satellite data connected." else "Aucune donnée serveur ni satellite connectée.")
                 }
             }
         }
@@ -224,10 +224,10 @@ class MainActivity : ComponentActivity() {
 @Composable private fun Dashboard(tasks: List<DemoTask>, english: Boolean, add: () -> Unit, open: (String) -> Unit, toggle: (String) -> Unit) {
     var showJournal by rememberSaveable { mutableStateOf(false) }
     LazyColumn(state=rememberLazyListState(),contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(16.dp)){
-        item{AgrHero()}
-        item{Text(if (english) "Quick actions" else "Mes actions rapides",style=MaterialTheme.typography.titleLarge);Spacer(Modifier.height(8.dp));AgrQuickActions(add,open)}
+        item{AgrHero(english)}
+        item{Text(if (english) "Quick actions" else "Mes actions rapides",style=MaterialTheme.typography.titleLarge);Spacer(Modifier.height(8.dp));AgrQuickActions(add,open,english)}
         item{Text(if (english) "My spaces" else "Mes espaces",style=MaterialTheme.typography.titleLarge)}
-        item{AgrMenuGrid(AgrNavigation.spaces,open)}
+        item{AgrMenuGrid(AgrNavigation.spaces,open,english)}
         item{Card(onClick={showJournal=!showJournal},modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(20.dp)){Row(Modifier.padding(16.dp),horizontalArrangement=Arrangement.SpaceBetween){Text(if (english) "My tasks" else "Mes tâches",style=MaterialTheme.typography.titleMedium);Text(tasks.count{!it.completed}.toString())}}}
         if(showJournal){if(tasks.isEmpty())item{Text(if (english) "No tasks saved." else "Aucune tâche enregistrée.")};items(tasks,key={it.id}){task->Row(Modifier.fillMaxWidth().toggleable(value=task.completed, role=androidx.compose.ui.semantics.Role.Checkbox, onValueChange={toggle(task.id)}).heightIn(min=48.dp)){Checkbox(task.completed,null);Text(task.title,Modifier.padding(top=12.dp))}}}
     }
