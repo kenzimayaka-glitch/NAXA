@@ -23,6 +23,8 @@ android {
  buildFeatures { compose=true; buildConfig=true }
 }
 dependencies {
+ implementation("io.github.webrtc-sdk:android:125.6422.06")
+ implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
  androidTestImplementation(platform("androidx.compose:compose-bom:2025.12.00"))
  androidTestImplementation("androidx.compose.ui:ui-test-junit4")
  debugImplementation("androidx.compose.ui:ui-test-manifest")

@@ -60,8 +60,8 @@ object Api {
        }
     }
  }
- fun confirm(token:String,id:String){
-    request("/rest/v1/rpc/tv_confirm",JSONObject().put("p_room",id).put("p_video",false),token)
+ fun confirm(token:String,id:String,video:Boolean=false){
+    request("/rest/v1/rpc/tv_confirm",JSONObject().put("p_room",id).put("p_video",video),token)
  }
  fun change(token:String,id:String,stage:Boolean,remove:Boolean){
     val column=if(stage)"room" else "programme"

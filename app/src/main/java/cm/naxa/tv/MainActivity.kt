@@ -132,6 +132,7 @@ class MainActivity:ComponentActivity(){
  val scope=rememberCoroutineScope()
  var favorites by remember { mutableStateOf(setOf<String>()) }
  var stageRows by remember { mutableStateOf<Map<String,StageEntry>?>(null) }
+ val mediaRoom=remember(token){mutableStateOf<String?>(null)}
  var stageRevision by remember { mutableIntStateOf(0) }
  var stageChanging by remember { mutableStateOf(false) }
  var stageFailed by remember { mutableStateOf(false) }
@@ -159,7 +160,7 @@ class MainActivity:ComponentActivity(){
  fun stageAction(room:String,action:StageAction){
     if(busy)return
     val current=stageRows ?: return
-    if(action==StageAction.ACCEPT_AUDIO && current[room]?.canAccept!=true)return
+    if(action in setOf(StageAction.ACCEPT_AUDIO,StageAction.ACCEPT_VIDEO) && current[room]?.canAccept!=true)return
     if(action==StageAction.REQUEST && room in current)return
     if(action==StageAction.WITHDRAW && room !in current)return
     busy=true
@@ -171,7 +172,7 @@ class MainActivity:ComponentActivity(){
     scope.launch {
        val result=withContext(Dispatchers.IO){runCatching{
           reconcileStage(room,action,{
-             if(action==StageAction.ACCEPT_AUDIO)Api.confirm(token,room)
+             if(action in setOf(StageAction.ACCEPT_AUDIO,StageAction.ACCEPT_VIDEO))Api.confirm(token,room,action==StageAction.ACCEPT_VIDEO)
              else Api.change(token,room,true,action==StageAction.WITHDRAW)
           },{Api.queue(token)})
        }}
@@ -333,13 +334,11 @@ class MainActivity:ComponentActivity(){
   if(stageFailed)TextButton(enabled=!busy,onClick={stageRevision++}){
    Text(t("Revérifier la file","Check queue again","إعادة التحقق من قائمة الانتظار"))
   }
-  if(entry?.canAccept==true)TextButton(enabled=!busy,onClick={stageAction(p.id,StageAction.ACCEPT_AUDIO)}){
-   Text(t("Accepter l’invitation audio","Accept audio invitation","قبول الدعوة الصوتية"))
-  }
+  if(entry?.canAccept==true)StageConsent(t,busy){stageAction(p.id,it)}
   if(entry?.accepted==true){
-   Text(if(entry.state=="waiting")t("Accord enregistré · En attente","Consent recorded · Waiting","تمت الموافقة · في الانتظار")
-    else if(entry.muted)t("Micro coupé en régie","Muted by studio","الاستوديو كتم الصوت")
-    else t("Place attribuée · Activez le micro sur le Web","Seat assigned · Start mic on the web","تم تخصيص مكان · فعّل الميكروفون على الويب"))
+   if(entry.state=="waiting")Text(t("Accord enregistré · En attente","Consent recorded · Waiting","تمت الموافقة · في الانتظار"))
+   else if(entry.muted)Text(t("Micro coupé en régie","Muted by studio","الاستوديو كتم الصوت"))
+   else if(entry.allows(entry.video)&&p.open&&p.until>clock)GuestControls(token,p.id,entry.video,t,mediaRoom)
   }
   if(queue!=null && (p.open || entry!=null))TextButton(enabled=!busy,onClick={stageAction(p.id,if(entry!=null)StageAction.WITHDRAW else StageAction.REQUEST)}){
    Text(if(entry!=null)t("Retirer ma demande","Withdraw","سحب الطلب") else t("Demander la parole","Request to speak","طلب التحدث"))
