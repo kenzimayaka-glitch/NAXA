@@ -7,6 +7,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -40,9 +41,14 @@ class ReadScreenFixtureTest {
         compose.setContent { MaterialTheme { BoundCockpit(binding) } }
         val previous = score("0,17 %","0.17%")
         compose.waitUntil(10000) { compose.onAllNodesWithText(previous).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("cockpit-privacy").performClick()
+        compose.onAllNodesWithText(previous).assertCountEquals(0)
         compose.onNodeWithTag("choose-indicator").performClick()
         compose.onNodeWithTag("indicator-TARGET").assertDoesNotExist()
         compose.onNodeWithTag("indicator-COMMISSION").performClick()
+        compose.waitUntil(10000) { compose.onAllNodesWithTag("cockpit-privacy").fetchSemanticsNodes().isNotEmpty() }
+        compose.onAllNodesWithText("6500 · XAF").assertCountEquals(0)
+        compose.onNodeWithTag("cockpit-privacy").performClick()
         compose.waitUntil(10000) { compose.onAllNodesWithText("6500 · XAF").fetchSemanticsNodes().isNotEmpty() }
         compose.onAllNodesWithText(previous).assertCountEquals(0)
     }
