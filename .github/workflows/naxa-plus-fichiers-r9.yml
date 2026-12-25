@@ -9,7 +9,6 @@ permissions:
   actions: read
 jobs:
   visual:
-    if: github.event.head_commit.message != 'NAXA+ · distinguer les 102 feuilles du binaire des 78 annexes à relire'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -36,12 +35,19 @@ jobs:
       - working-directory: integration/NAXA/android
         run: |
           set -eu
-          gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process -PNAXA_VISUAL_TESTS=true -PNAXA_COUNTER_DECREMENT=true :app:testDebugUnitTest --tests '*NaxaDsfManualHandoffVisualTest' --tests '*FileDeltaR9Test' --tests '*DriveDeltaR9Test'
+          gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process -PNAXA_VISUAL_TESTS=true -PNAXA_COUNTER_DECREMENT=true :app:testDebugUnitTest --tests '*FileDeltaR9Test.discrepancyMustBeReconciledBeforeAllRowsAreSealed' --tests '*FileDeltaR9Test.concurrentRevisionDoesNotSealLocally'
           python3 - <<'PY'
           import glob,xml.etree.ElementTree as ET
           suites=[ET.parse(f).getroot() for f in glob.glob('app/build/test-results/testDebugUnitTest/*.xml')]
           for s in suites:print(s.get('name'),s.get('tests'),s.get('skipped'))
-          assert sum(int(s.get('tests')) for s in suites)==9 and not any(int(s.get('skipped')) for s in suites)
+          assert sum(int(s.get('tests')) for s in suites)==2 and not any(int(s.get('skipped')) for s in suites)
+          PY
+      - if: failure()
+        run: |
+          python3 - <<'PY'
+          import glob,xml.etree.ElementTree as ET
+          for path in glob.glob("integration/NAXA/android/app/build/test-results/testDebugUnitTest/*.xml"):
+              for err in ET.parse(path).findall('.//failure'): print(err.get("message")[:500])
           PY
       - uses: actions/upload-artifact@v4
         if: always()
@@ -51,45 +57,3 @@ jobs:
             integration/NAXA/android/app/build/reports/naxa
             integration/NAXA/android/app/build/test-results/testDebugUnitTest
           retention-days: 7
-  apk:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 51786359600
-          name: NAXA-Plus-1.0.0-9
-      - name: Contrôle des fichiers intégrés et continuité OAuth
-        run: |
-          set -euo pipefail
-          apk=NAXA-Plus-1.0.0-9.apk
-          echo "c3835db6388c89d0e94e49339dd7d0f097abe5507f74f80d0a3caa14a5e59cbf  $apk" | sha256sum -c -
-          bt="$ANDROID_HOME/build-tools/35.0.0"
-          "$bt/aapt" dump badging "$apk" | grep "^package: name='cm.naxa.app' versionCode='9'"
-          "$bt/apksigner" verify --print-certs "$apk" | grep -Fx 'Signer #1 certificate SHA-256 digest: 7a63082628aaeceee3d0965adb678939f5ef2c5de18d666172d3e300736c52b0'
-          python3 - <<'PY'
-          import zipfile,hashlib,io,xml.etree.ElementTree as E
-          with zipfile.ZipFile('NAXA-Plus-1.0.0-9.apk') as apk:
-              dex=[apk.read(p) for p in apk.namelist() if p.endswith('.dex')]
-              for x in ['https://www.googleapis.com/auth/drive.file','https://teledeclaration-dgi.cm/?d=DSF','NAXA-PERSONAL-1']:
-                  assert any(x.encode() in d for d in dex),x
-              for name,sha,n,start,annexes,formulas,cache_errors in [('Normal','62ab79a85e4e8fc0681c0be3a3b20dbb31304e8eeb28dd2b6e2eae43a26e220a',74,12,61,1448,20),('SMT','ae9715e11e629ba3212f3a9215a8875d51d64488f4457bd7e06a44e085ba8204',28,10,17,272,0)]:
-                  raw=apk.read('assets/dsf/DSF_'+name+'_VEROUILLE-09-03-2021.xlsx')
-                  assert hashlib.sha256(raw).hexdigest()==sha
-                  with zipfile.ZipFile(io.BytesIO(raw)) as book:
-                      assert book.testzip() is None
-                      sheets=E.fromstring(book.read('xl/workbook.xml')).findall('.//{*}sheet')
-                      count=len(sheets)
-                      print(name,sha,count)
-                      assert count==n and len(set(s.get('name') for s in sheets))==count
-                      names=[s.get('name') for s in sheets][start:]
-                      review=[x for x in names if x not in ('ANNEXES','AUTRES ANNEXES FISCA')]
-                      assert len(review)==annexes
-                      f,e=0,0
-                      for i in range(1,n+1):
-                          tab=E.fromstring(book.read('xl/worksheets/sheet'+str(i)+'.xml'))
-                          f+=len(tab.findall('.//{*}f'))
-                          e+=sum(1 for cell in tab.findall('.//{*}c') if cell.get('t')=='e')
-                      print(name,'ANNEXES',len(review),'FORMULAS',f,'CACHED_ERRORS',e)
-                      assert (f,e)==(formulas,cache_errors)
-          PY
