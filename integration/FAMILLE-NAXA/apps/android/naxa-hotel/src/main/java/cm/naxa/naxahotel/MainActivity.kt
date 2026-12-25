@@ -1,5 +1,8 @@
 package cm.naxa.naxahotel
 import android.os.Bundle
+import androidx.compose.ui.platform.testTag
+import java.time.LocalDate
+import java.time.temporal.ChronoUnit
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.activity.enableEdgeToEdge
@@ -48,6 +51,7 @@ class MainActivity: ComponentActivity() {
                 Text("SUITE by Naxa", modifier=Modifier.semantics { heading() },style=MaterialTheme.typography.headlineMedium)
                 Text(stringResource(R.string.duo_demo_notice))
                 OutlinedButton(onClick={connected=true}) { Text(if (androidx.compose.ui.platform.LocalConfiguration.current.locales[0].language == "en") "Open professional workspace" else "Ouvrir l’espace professionnel") }
+                StayEstimate()
                 Text(stringResource(R.string.duo_queue_count,count),modifier=Modifier.semantics { liveRegion=LiveRegionMode.Polite },style=MaterialTheme.typography.titleLarge)
                 Button(enabled=ready&&!busy,onClick={
                     busy=true;failed=false
@@ -64,5 +68,57 @@ class MainActivity: ComponentActivity() {
                 if(failed)Text(stringResource(R.string.duo_error),color=MaterialTheme.colorScheme.error)
             }
         }}}}
+    }
+}
+
+@Composable
+private fun StayEstimate() {
+    val en = androidx.compose.ui.platform.LocalConfiguration.current.locales[0].language == "en"
+    var open by rememberSaveable { mutableStateOf(false) }
+    var start by rememberSaveable { mutableStateOf("") }
+    var end by rememberSaveable { mutableStateOf("") }
+    var rate by rememberSaveable { mutableStateOf("") }
+    OutlinedButton(onClick = { open = !open }, modifier = Modifier.testTag("stay-open")) {
+        Text(if (open) { if (en) "Close estimate" else "Fermer l’estimation" }
+            else if (en) "Estimate a stay" else "Estimer un séjour")
+    }
+    if (!open) return
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(if (en) "Room only · no booking" else "Chambre seule · sans réservation",
+                Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+            OutlinedTextField(start, { start = it.trim() }, singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("stay-start"),
+                label = { Text(if (en) "Arrival (YYYY-MM-DD)" else "Arrivée (AAAA-MM-JJ)") })
+            OutlinedTextField(end, { end = it.trim() }, singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("stay-end"),
+                label = { Text(if (en) "Departure (YYYY-MM-DD)" else "Départ (AAAA-MM-JJ)") })
+            OutlinedTextField(rate, { rate = it.trim() }, singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("stay-price"),
+                label = { Text(if (en) "Nightly rate (FCFA)" else "Prix par nuit (FCFA)") })
+            val nights = runCatching {
+                require(start.length == 10 && end.length == 10)
+                ChronoUnit.DAYS.between(LocalDate.parse(start), LocalDate.parse(end))
+            }.getOrNull()
+            val price = rate.takeIf { it.matches(Regex("[0-9]{1,18}")) }?.toLongOrNull()
+            val total = if (nights != null && nights > 0 && price != null && price > 0)
+                runCatching { Math.multiplyExact(nights, price) }.getOrNull() else null
+            val message = when {
+                start.isBlank() || end.isBlank() || rate.isBlank() ->
+                    if (en) "Enter dates and nightly rate." else "Renseignez les dates et le prix."
+                nights == null -> if (en) "Check both dates." else "Vérifiez les deux dates."
+                nights <= 0 -> if (en) "Departure must follow arrival." else "Le départ doit suivre l’arrivée."
+                total == null -> if (en) "Check the nightly rate." else "Vérifiez le tarif de la nuit."
+                else -> (if (en) "Nights: " else "Nuitées : ") + nights + " · " +
+                    total.toString().reversed().chunked(3).joinToString(" ").reversed() + " FCFA"
+            }
+            Text(message, Modifier.testTag("stay-result").semantics { liveRegion = LiveRegionMode.Polite },
+                style = MaterialTheme.typography.titleMedium)
+            Text(if (en) "Excludes taxes and extras. Availability has not been checked."
+                else "Hors taxes et suppléments. Disponibilité non vérifiée.")
+            TextButton(onClick = { start = ""; end = ""; rate = "" }, modifier = Modifier.testTag("stay-reset")) {
+                Text(if (en) "Clear estimate" else "Effacer l’estimation")
+            }
+        }
     }
 }
