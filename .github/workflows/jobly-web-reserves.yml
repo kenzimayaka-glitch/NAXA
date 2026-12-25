@@ -8,13 +8,128 @@ on:
       control:
         type: choice
         description: Contrôle ciblé non publiant
-        options: [profil, configuration, interfaces, vigil]
+        options: [relais-kiosko, profil, configuration, interfaces, vigil]
         required: true
 permissions:
   contents: read
 jobs:
+  relais-kiosko:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && (github.event_name == 'push' || inputs.control == 'relais-kiosko')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    defaults:
+      run:
+        working-directory: integration/FAMILLE-NAXA
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: 74319838f68b069b6b6af401902585271d948ea5
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/original-clients
+            integration/FAMILLE-NAXA/apps/web/kiosko
+            integration/FAMILLE-NAXA/packages
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Préparer le client et le navigateur isolé
+        run: |
+          npm install --workspace @famille/kiosko-web --include-workspace-root=false --ignore-scripts --no-audit --no-fund
+          npm install --prefix /tmp/qualif --ignore-scripts --no-fund --no-audit playwright@1.51.1
+          /tmp/qualif/node_modules/.bin/playwright install chromium > /tmp/installation
+      - uses: ./.github/actions/original-clients
+        with:
+          source: family
+        env:
+          FAMILY_ANON: ${{ vars.LOYABLE_PUBLIC_KEY }}
+      - name: Client connecté et véritable fonction Pages sur runner, Auth et RPC simulés
+        run: |
+          node_modules/.bin/vite build apps/web/kiosko >/tmp/vite 2>&1 || { echo BUNDLE_FAILED; exit 1; }
+          cat >/tmp/qualif/kiosko.mjs <<'JS'
+          import {chromium} from 'playwright'
+          import {strict as assert} from 'node:assert'
+          import {resolve} from 'node:path'
+          const {onRequest}=await import(resolve('apps/web/kiosko/functions/api/session.mjs'))
+          const origin='https://kiosko.invalid'
+          const env={KIOSKO_WEB_ORIGIN:origin,VITE_KIOSKO_RPC_ORIGIN:process.env.VITE_KIOSKO_RPC_ORIGIN,VITE_KIOSKO_PUBLISHABLE_KEY:process.env.VITE_KIOSKO_PUBLISHABLE_KEY}
+          const actor=crypto.randomUUID()
+          const context={actor,app_code:'kiosko',app_id:crypto.randomUUID(),sites:[],billing_orgs:[]}
+          const token='test.'+Buffer.from(JSON.stringify({sub:actor,session_id:crypto.randomUUID(),exp:Math.floor(Date.now()/1000)+240})).toString('base64url')+'.test'
+          const api=env.VITE_KIOSKO_RPC_ORIGIN+'/rest/v1/rpc/kiosko_gateway'
+          let auth=0,gateway=0,rpc=0,denied=0,unhandled=0,revoked=false
+          function checkRPC(headers,body){
+            assert(headers.get('authorization')==='Bearer '+token && headers.get('apikey')===env.VITE_KIOSKO_PUBLISHABLE_KEY)
+            assert.deepEqual(JSON.parse(body),{p_operation:'workspace_context',p_args:{},p_actor:null})
+          }
+          globalThis.fetch=async(url,options)=>{
+            if(url===env.VITE_KIOSKO_RPC_ORIGIN+'/auth/v1/user'){
+              auth++
+              return Response.json({id:actor},{status:revoked?401:200})
+            }
+            if(url===api){
+              checkRPC(new Headers(options.headers),options.body)
+              gateway++
+              return Response.json(context)
+            }
+            unhandled++
+            throw Error('UNEXPECTED_SERVER_REQUEST')
+          }
+          const req=()=>new Request(origin+'/api/session')
+          assert.equal((await onRequest({request:req(),env:{...env,KIOSKO_WEB_ORIGIN:undefined}})).status,503)
+          assert.equal((await onRequest({request:req(),env:{...env,KIOSKO_WEB_ORIGIN:'https://other.invalid'}})).status,403)
+          console.log('PASS KIOSKO_MISSING_OR_FOREIGN_ORIGIN_DENIED')
+          const browser=await chromium.launch({args:['--host-resolver-rules=MAP * ~NOTFOUND']})
+          try{
+            const page=await browser.newPage({viewport:{width:390,height:844},serviceWorkers:'block'})
+            page.setDefaultTimeout(8000)
+            page.on('pageerror',()=>unhandled++)
+            await page.route('**/*',async route=>{
+              const r=route.request(),u=new URL(r.url())
+              if(u.origin===origin && u.pathname==='/api/session'){
+                const request=new Request(r.url(),{method:r.method(),headers:await r.allHeaders(),body:r.postData()??undefined})
+                const response=await onRequest({request,env})
+                assert(response.headers.get('cache-control').includes('no-store'))
+                if(response.status===401)denied++
+                return route.fulfill({status:response.status,headers:Object.fromEntries(response.headers),body:await response.text()})
+              }
+              if(u.origin===origin && (u.pathname==='/'||u.pathname.startsWith('/assets/')||u.pathname.match(/^\/[\w-]+\.(svg|png|ico|webmanifest)$/))){
+                return route.fulfill({path:resolve('apps/web/kiosko/dist'+(u.pathname==='/'?'/index.html':u.pathname))})
+              }
+              if(u.href===api){
+                const headers={'access-control-allow-origin':origin,'access-control-allow-headers':'apikey,authorization,content-type','access-control-allow-methods':'POST,OPTIONS'}
+                if(r.method()==='OPTIONS')return route.fulfill({status:204,headers})
+                checkRPC(new Headers(await r.allHeaders()),r.postData())
+                rpc++
+                return route.fulfill({json:context,headers})
+              }
+              unhandled++
+              return route.abort()
+            })
+            const refused=()=>page.getByText('Session indisponible ou accès refusé.',{exact:false}).waitFor()
+            await page.goto(origin)
+            await refused()
+            assert(denied===1 && auth===0 && rpc===0)
+            console.log('PASS KIOSKO_NO_COOKIE_NO_BACKEND')
+            const result=await page.evaluate(async value=>(await fetch('/api/session',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({access_token:value})})).status,token)
+            assert.equal(result,200)
+            const cookies=await page.context().cookies()
+            assert(cookies.length===1 && cookies[0].httpOnly && cookies[0].secure && cookies[0].sameSite==='Strict')
+            await page.getByRole('button',{name:'Vérifier la session'}).click()
+            await page.getByText('Aucun établissement opérationnel autorisé.',{exact:false}).waitFor()
+            assert(auth===2 && gateway===2 && rpc===1)
+            assert(await page.evaluate(()=>document.cookie==='' && localStorage.length===0 && sessionStorage.length===0))
+            console.log('PASS KIOSKO_HTTPONLY_SESSION_AND_RESTRICTED_WORKSPACE')
+            revoked=true
+            await page.reload()
+            await refused()
+            assert(auth===3 && gateway===2 && rpc===1 && denied===2 && unhandled===0)
+            assert.equal((await page.context().cookies()).length,0)
+            console.log('PASS KIOSKO_REVOKED_COOKIE_CLEARED_NO_RPC')
+          }finally{await browser.close()}
+          JS
+          node /tmp/qualif/kiosko.mjs
   profil:
-    if: github.repository == 'kenzimayaka-glitch/NAXA' && (github.event_name == 'push' || inputs.control == 'profil')
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.event_name == 'workflow_dispatch' && inputs.control == 'profil'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
