@@ -16,7 +16,10 @@ import androidx.compose.ui.unit.dp
 
 class MainActivity:ComponentActivity(){
  override fun onCreate(savedInstanceState:Bundle?){super.onCreate(savedInstanceState);setContent{
-  MaterialTheme(colorScheme=darkColorScheme(primary=Color(0xFF69D1DC),background=Color(0xFF0B1426),surface=Color(0xFF152238))){
+  val palette = if (androidx.compose.foundation.isSystemInDarkTheme())
+   darkColorScheme(primary=Color(0xFF69D1DC),onPrimary=Color(0xFF0B1426),background=Color(0xFF0B1426),surface=Color(0xFF152238))
+  else lightColorScheme(primary=Color(0xFF197B8C),onPrimary=Color.White,background=Color.White,surface=Color.White,onSurface=Color(0xFF0B1426))
+  MaterialTheme(colorScheme=palette){
    SecurityNavigation()
   }
  }}
@@ -24,20 +27,25 @@ class MainActivity:ComponentActivity(){
 @Composable private fun SecurityNavigation(){
  var tab by rememberSaveable { mutableStateOf("Accueil") }
  var selected by rememberSaveable { mutableStateOf("") }
- var search by rememberSaveable { mutableStateOf("") }
+ var searches by rememberSaveable { mutableStateOf(ArrayList(List(securityTabs.size){ "" })) }
+ val index = securityTabs.indexOf(tab).coerceAtLeast(0)
+ val search = searches.getOrNull(index).orEmpty()
+ fun updateSearch(value: String) {
+  searches = ArrayList(List(securityTabs.size){ if(it == index) value else searches.getOrNull(it).orEmpty() })
+ }
  val screen=securityScreens.firstOrNull{it.id==selected}
  BackHandler(screen!=null || search.isNotEmpty() || tab!="Accueil"){
   when {
    screen!=null -> selected=""
-   search.isNotEmpty() -> search=""
+   search.isNotEmpty() -> updateSearch("")
    else -> tab="Accueil"
   }
  }
  Scaffold(bottomBar={NavigationBar {securityTabs.forEach { item ->
-  NavigationBarItem(selected=tab==item,onClick={tab=item;selected="";search=""},icon={Text(item.take(1))},label={Text(item)})
+  NavigationBarItem(selected=tab==item,onClick={tab=item;selected=""},icon={Text(item.take(1))},label={Text(item)})
  } }}) { padding ->
   Column(Modifier.fillMaxSize().padding(padding).padding(16.dp)){
-   Text("Vigil by Naxa",style=MaterialTheme.typography.headlineSmall)
+   Text("VIGIL by Naxa",style=MaterialTheme.typography.headlineSmall)
    Text("Navigation de préparation — aucune session ni équipement connecté",style=MaterialTheme.typography.bodySmall)
    Spacer(Modifier.height(12.dp))
    if(screen!=null){
@@ -51,7 +59,7 @@ class MainActivity:ComponentActivity(){
     }}
    }else{
     Text(tab,style=MaterialTheme.typography.headlineMedium)
-    OutlinedTextField(value=search,onValueChange={search=it},label={Text("Rechercher un écran")},singleLine=true,modifier=Modifier.fillMaxWidth())
+    OutlinedTextField(value=search,onValueChange={updateSearch(it)},label={Text("Rechercher un écran")},singleLine=true,modifier=Modifier.fillMaxWidth())
     val query=search.trim()
     val visible=securityScreens.filter{it.tab==tab&&(it.title.contains(query,true)||it.id.contains(query,true))}
     Text(when(visible.size){0->"Aucun écran trouvé";1->"1 écran";else->"${visible.size} écrans"},modifier=Modifier.semantics { liveRegion = LiveRegionMode.Polite }.padding(vertical=8.dp))
