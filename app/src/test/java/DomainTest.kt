@@ -63,4 +63,13 @@ class DomainTest {
   val q=pending(listOf(later,origin))
   assertTrue(q.first().ready);assertFalse(q.last().ready);assertNotEquals(q.first().id,q.last().id)
  }
+
+ @Test fun boundedRetry(){
+  for(code in listOf(403,409,503)){
+   var attempts=0
+   val failure=runCatching{retryTransient<Unit>({}){attempts++;throw RemoteFailure(code)}}.exceptionOrNull()
+   assertTrue(failure is RemoteFailure)
+   assertEquals(if(code==503)3 else 1,attempts)
+  }
+ }
 }
