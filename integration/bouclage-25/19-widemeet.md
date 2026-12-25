@@ -17,7 +17,11 @@ Le rappel ouvre la salle attendue. Les références périmées sont écartées. 
 | Retour dans la salle | 🟢 | 3 contrôles Android 14. Reprise de la salle et isolement du contexte de session. Aucune livraison FCM déduite. | [b4b6a8aa](https://github.com/kenzimayaka-glitch/NAXA/commit/b4b6a8aa28d255f401356c9b715d50aed06f0d31) · [Actions 51752681006](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51752681006/job/159988986544) |
 | Présence et messages | 🟢 | 4 contrôles Android 15 sur la présence et les accusés privés. Échanges simulés. | [b7880409](https://github.com/kenzimayaka-glitch/NAXA/commit/b7880409f847ee18f81bd77d6601ffa9bb9a8aae) · [Actions 51753790301](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51753790301/job/159992545919) |
 
-🔴 [Dernier essai FCM connu avant la passe](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51752567547/job/159988625979) sur 9df53c6b. L’enregistrement a échoué avec AUTHENTICATION_FAILED. Aucune nouvelle émission réelle.
+### Inscription et messagerie Android sur la branche de qualification
+
+🟢 [Jeton obtenu puis supprimé sous Android 13](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51757444240). Sur [l’APK précédent](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51756878367), l’accès réseau et l’installation Firebase étaient valides. Les trois appels de création et celui de suppression du jeton échouaient avec IllegalStateException. La [configuration Android](https://github.com/kenzimayaka-glitch/NAXA/commit/1c3efd285cb1a423aa5380d5b153e479f5ff818c) conserve les API de jeton attendues par le serveur et maintient l’initialisation automatique désactivée. La [reprise applicative](https://github.com/kenzimayaka-glitch/NAXA/commit/397072716e7d98145fb7c82d17ded876ee2668ed) limite les réessais aux erreurs temporaires de demande du jeton. Elle ne répète pas l’envoi. [Obtention et suppression réelles via le code de l’application](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51759167616).
+
+🔴 [Contrôle de la délégation Google](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51759182885). Le projet naxameet, le package cm.naxa.widemeet et le numéro d’expéditeur concordent. L’API FCM v1 est active. Les deux variables GitHub WM_WORKLOAD_IDENTITY_PROVIDER et WM_SERVICE_ACCOUNT identifient le fournisseur OIDC et le compte dédié. Aucune clé privée requise. L’échange OAuth est refusé sur iam.serviceAccounts.getAccessToken. Il reste à attribuer roles/iam.workloadIdentityUser au sujet GitHub du dépôt sur le compte de service et WideMeetFcmSend au compte sur le projet. Limiter cette recette au workflow jobly-wm-reserve.yml de la branche de qualification et à une installation jetable. Aucun envoi effectué.
 
 ## Conditions restant à remplir
 
@@ -25,7 +29,7 @@ Le rappel ouvre la salle attendue. Les références périmées sont écartées. 
 |:---:|---|---|
 | 🟡 | Achever WM09, appels, partage, reprise et consentement audio | Équipe produit et recette · candidat intégré et données de test |
 | 🟡 | Contrôler la traduction, la transcription, le PDF et la restauration | Équipe produit et recette · candidat intégré et données de test |
-| 🔴 | Après correction de l’enregistrement Firebase, prouver la réception FCM par le service Android et l’ouverture de la salle attendue | Référent Visioconférence et exploitation · accès, matériel ou visa requis |
+| 🔴 | Finaliser la délégation IAM, prouver la réception FCM par le service Android puis vérifier l’ouverture de la salle attendue | Référent Visioconférence et exploitation · accès, matériel ou visa requis |
 
 Vérifier les parcours modifiés avec les références visuelles, les langues attendues, les deux thèmes, les grands caractères, le lecteur d’écran et le retour natif selon la plateforme.
 
