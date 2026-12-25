@@ -1,0 +1,117 @@
+name: NAXA+ · recalcul ciblé des 20 divisions et réimport hors ligne
+on:
+  push:
+    branches: ['qa/naxa-plus-poste-r9-2512']
+    paths: ['.github/workflows/naxa-plus-fichiers-r9-relecture.yml']
+permissions:
+  contents: read
+jobs:
+  formulas:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: b43d185c68a68bc23924231d00bf5fa6a6096bd4
+          sparse-checkout: |
+            integration/NAXA/android/app/src/main/assets/dsf
+            integration/NAXA/src/lib/dsf
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - working-directory: integration/NAXA
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet --disable-pip-version-check openpyxl==3.1.5 lxml==5.4.0
+          python3 - <<'PY'
+          from lxml import etree as E
+          from pathlib import Path
+          from fractions import Fraction
+          from openpyxl import load_workbook
+          from zipfile import ZipFile
+          import hashlib, re, json
+          path=next(Path('android/app/src/main/assets/dsf').glob('DSF_Normal*.xlsx'))
+          assert hashlib.sha256(path.read_bytes()).hexdigest()=='62ab79a85e4e8fc0681c0be3a3b20dbb31304e8eeb28dd2b6e2eae43a26e220a'
+          wb=load_workbook(path)
+          source=ZipFile(path)
+          raw={}
+          count=0
+          for i,name in enumerate(wb.sheetnames,1):
+              if name.strip() not in ('C1-NOTE 17','NOTE 12'):continue
+              filename='xl/worksheets/sheet%d.xml'%i
+              doc=E.fromstring(source.read(filename))
+              cells={c.get('r'):c for c in doc.findall('.//{*}c')}
+              values={}
+              def write(key,result):
+                  c=cells[key]
+                  c.set('t','n')
+                  v=c.find('{*}v')
+                  if v is None:v=E.SubElement(c,'{http://schemas.openxmlformats.org/spreadsheetml/2006/main}v')
+                  v.text=str(int(result)) if result.denominator==1 else str(float(result))
+                  values[key]=result
+              def val(key):
+                  if key in values:return values[key]
+                  c=wb[name][key]
+                  if c.data_type=='f':
+                      exp=c.value.replace('$','')
+                      print('FORMULA',name,key,exp)
+                      op=re.fullmatch(r'=\+?([A-Z]+\d+)-([A-Z]+\d+)',exp)
+                      if op:
+                          write(key,val(op[1])-val(op[2]))
+                      else:
+                          ratio=re.fullmatch(r'=\+?\(([A-Z]+\d+)-([A-Z]+\d+)\)/([A-Z]+\d+)',exp)
+                          assert ratio,exp
+                          write(key,(val(ratio[1])-val(ratio[2]))/val(ratio[3]))
+                  else:
+                      assert c.value is None or c.value==0,(key,c.value)
+                      result=Fraction((ord(key[0])-64)*1000+int(key[1:])*3)
+                      write(key,result)
+                  return values[key]
+              for key,c in cells.items():
+                  if c.get('t')!='e':continue
+                  assert c.findtext('{*}v')=='#DIV/0!'
+                  assert c.find('{*}f') is not None
+                  val(key)
+                  count+=1
+              raw[filename]=E.tostring(doc,xml_declaration=True,encoding='UTF-8',standalone=True)
+          assert count==20
+          print('RECALCULATED_ORIGINAL_RATIOS',count)
+          with ZipFile('synthetic.xlsx','w') as out:
+              for entry in source.infolist():out.writestr(entry,raw.get(entry.filename) if entry.filename in raw else source.read(entry))
+          after=load_workbook('synthetic.xlsx')
+          cached=load_workbook('synthetic.xlsx',data_only=True)
+          assert after.sheetnames==wb.sheetnames
+          total=0
+          for name in wb.sheetnames:
+              for cell in wb[name]._cells.values():
+                  if cell.data_type=='f':
+                      total+=1
+                      assert cell.value==after[name][cell.coordinate].value
+                      assert cached[name][cell.coordinate].data_type!='e'
+          print('INTACT_FORMULAS',total)
+          assert total==1448
+          PY
+          mkdir -p "$RUNNER_TEMP/review"
+          npm install --prefix "$RUNNER_TEMP/review" --ignore-scripts --no-audit --no-fund tsx@4.20.6 https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz
+          ln -s "$RUNNER_TEMP/review/node_modules" node_modules
+          cat > qa-r9.ts <<'TS'
+          import {readFileSync} from 'node:fs'
+          import {strict as assert} from 'node:assert'
+          import {workbookTemplates,inspectWorkbook,annexSheets} from './src/lib/dsf/workbook'
+          async function run(){
+              const t=workbookTemplates.normal
+              const raw=new Uint8Array(readFileSync('android/app/src/main/assets/dsf/'+t.filename))
+              const sample=new Uint8Array(readFileSync('synthetic.xlsx'))
+              const r=await inspectWorkbook(sample,t,raw)
+              console.log('REVIEW',JSON.stringify({sheets:r.sheetCount,annexes:annexSheets(t).length,formulas:r.formulas,errors:r.cachedErrors,changed:r.formulaDifferences,arithmetic:r.arithmetic,submitted:r.submitted}))
+              assert.equal(r.sheetCount,74)
+              assert.equal(r.formulaDifferences,0)
+              assert.equal(r.cachedErrors,0)
+              assert.equal(r.formulas,1448)
+              assert.equal(r.submitted,false)
+              assert.equal(r.official,false)
+              assert.ok(r.arithmetic && r.arithmetic.matched>=20)
+          }
+          run().catch(e=>{console.error(e);process.exitCode=1})
+          TS
+          node_modules/.bin/tsx qa-r9.ts
