@@ -1,0 +1,73 @@
+name: Jobly · rapprochement du portail avec main
+on:
+  workflow_dispatch:
+  push:
+    branches: [bulk/qualification-20261225]
+    paths: [.github/workflows/jobly-preparer-main.yml]
+permissions:
+  contents: read
+jobs:
+  rapprochement:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          sparse-checkout: |
+            integration/qualification-14
+            .github/workflows
+      - name: Contrôler le contenu du rapprochement avant intégration
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import ast,subprocess,pathlib
+          def git(*args):
+              return subprocess.check_output(['git',*args],text=True).strip()
+          script=pathlib.Path('integration/qualification-14/compose.py')
+          refs={}
+          for n in ast.parse(script.read_text()).body:
+              if isinstance(n,ast.Assign) and getattr(n.targets[0],'id',None) in ['modules','standalone']:
+                  refs[n.targets[0].id]=ast.literal_eval(n.value)
+          assert len(refs)==2
+          prior='53256d52d06e454140cbce920000c4e2fafc5b09'
+          main=git('rev-parse','origin/main')
+          import os,yaml,fnmatch
+          trial=subprocess.run(['git','merge-tree','--write-tree','--name-only','--no-messages',main,'HEAD'],capture_output=True,text=True)
+          merged,*clashes=trial.stdout.strip().splitlines()
+          policy='integration/FAMILLE-NAXA/apps/web/naxa-portal/publication-policy.mjs'
+          print('CLASHES',clashes)
+          if trial.returncode==1:
+              assert clashes==[policy]
+              new=git('show','HEAD:'+policy)
+              before=git('show',main+':'+policy)
+              assert "review.approved === false" in new and "review.status !== 'approved'" in new
+              start=new.index('    if (!approvals')
+              end=new.index('    return typeof ref',start)
+              assert new[:start]+'    const ref = approvals?.[id]?.reference;\n'+new[end:]==before
+              os.environ['GIT_INDEX_FILE']=os.environ['RUNNER_TEMP']+'/merger'
+              git('-c','core.sparseCheckout=false','read-tree',merged)
+              git('-c','core.sparseCheckout=false','update-index','--add','--cacheinfo','100644,'+git('rev-parse','HEAD:'+policy)+','+policy)
+              merged=git('-c','core.sparseCheckout=false','write-tree')
+          else:assert trial.returncode==0
+          print('PLAN',main,git('rev-parse','HEAD'),merged)
+          patch=git('diff','--no-renames','--name-only','HEAD',merged).splitlines()
+          def blob(tree,p):return git('ls-tree',tree,'--',':(literal)'+p)
+          for p in patch:
+              assert not {'migrations','hosted-migrations'} & set(p.split('/'))
+              assert blob(main,p)==blob(merged,p),p
+              assert blob('HEAD',p)==blob(git('merge-base',main,'HEAD'),p),p
+              print('MAIN_FILE',p)
+          for p in git('ls-tree','--name-only','-r',merged,'--','.github/workflows').splitlines():
+              if not p.endswith(('.yml','.yaml')): continue
+              config=yaml.load(git('show',merged+':'+p),Loader=yaml.BaseLoader)
+              triggers=config.get('on',{})
+              if isinstance(triggers,str):triggers=[triggers]
+              if 'push' not in triggers:continue
+              push=(triggers.get('push') if isinstance(triggers,dict) else {}) or {}
+              branch='bulk/qualification-20261225'
+              if not any(fnmatch.fnmatchcase(branch,s) for s in push.get('branches',['*'])):continue
+              touched=[name for name in patch if any(fnmatch.fnmatchcase(name,pattern) for pattern in push.get('paths',['*']))]
+              if touched:print('TRIGGER',p,touched[0])
+          print('PASS',len(patch))
+          PY
