@@ -30,13 +30,13 @@ fun pending(rows:List<List<String>>):List<Pending>{
   Pending(doc?:key,event,n,r,key !in blocked)
  }
 }
-@Composable fun QueuePage(rows:List<List<String>>,linked:List<List<String>>,open:(String)->Unit){
+@Composable fun QueuePage(status:String?,rows:List<List<String>>,linked:List<List<String>>,open:(String)->Unit){
  val entries=remember(rows){pending(rows)}
  var blockedOnly by rememberSaveable{mutableStateOf(false)}
  LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(18.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
   item{
    Text("Synchronisation",modifier=Modifier.semantics{heading()},style=MaterialTheme.typography.headlineMedium)
-   Text("Mode local · aucun compte connecté")
+   Text(status?:"Mode local · aucun compte connecté")
    entries.lastOrNull()?.let{Text("Dernière saisie locale · "+it.row.last(),style=MaterialTheme.typography.bodySmall)}
    Text("Versions liées locales · "+linked.size+"")
    Text("Versions locales · "+entries.size,modifier=Modifier.testTag("versions"))
@@ -48,7 +48,7 @@ fun pending(rows:List<List<String>>):List<Pending>{
    var expanded by rememberSaveable{mutableStateOf(false)}
    Column(Modifier.fillMaxWidth()){
     Text(entry.row[0]+" · V"+entry.revision,style=MaterialTheme.typography.titleMedium)
-    Text(if(entry.ready)"En attente de connexion" else "Source incomplète ou historique à vérifier")
+    Text(if(entry.ready)status?:"En attente de connexion" else "Source incomplète ou historique à vérifier")
     if(!entry.ready)Text(if(runCatching{UUID.fromString(entry.doc)}.isFailure)"Ancienne référence · reprise manuelle requise" else if(review(entry.row.take(labels.size))==null)"Champs incomplets ou invalides" else "Vérifier les versions antérieures")
     TextButton(onClick={expanded=!expanded},modifier=Modifier.semantics{stateDescription=if(expanded)"Version affichée" else "Version repliée"}){Text(if(expanded)"Réduire" else "Voir la version")}
     AnimatedVisibility(expanded){
