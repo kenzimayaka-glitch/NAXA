@@ -22,6 +22,29 @@ import org.junit.runner.RunWith
 class HrDirectoryScreenTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun refreshRemovesRowsBeforeReplyAndHonoursDenial() {
+        val scope = DirectoryScope("tenant", "member", "site")
+        val reply = kotlinx.coroutines.CompletableDeferred<DirectoryResponse>()
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        val binding = DirectoryBinding(scope, true) {
+            if (calls.incrementAndGet() == 1) DirectoryResponse.Page(
+                DirectoryPage(scope, listOf(DirectoryEntry("one", "Visible QA"))))
+            else reply.await()
+        }
+        compose.setContent { MaterialTheme { BoundDirectory(binding) } }
+        compose.waitUntil(10000) { compose.onAllNodesWithText("Visible QA").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("directory-refresh").performClick()
+        compose.onNodeWithText("Visible QA").assertDoesNotExist()
+        compose.onNodeWithTag("directory-search").assertDoesNotExist()
+        reply.complete(DirectoryResponse.Denied)
+        val denied = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
+            .targetContext.getString(R.string.hr_denied)
+        compose.waitUntil(10000) { compose.onAllNodesWithText(denied).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("directory-refresh").assertDoesNotExist()
+        compose.onNodeWithTag("directory-retry").assertDoesNotExist()
+        compose.runOnIdle { check(calls.get() == 2) }
+    }
+
     @Test fun hostRejectsCrossSiteThenRetriesAndRemovesAccess() {
         val scope = DirectoryScope("tenant","member","site")
         val calls = java.util.concurrent.atomic.AtomicInteger()
