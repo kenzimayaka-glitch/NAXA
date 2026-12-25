@@ -106,8 +106,8 @@ jobs:
           target="$MODULE:assemble$VARIANT"
           transport=()
           if [[ "$MODULE" == ":widemeet" ]]; then
-            # Use the second official Maven Central route already declared by the WideMeet project.
-            transport=(WM_CI_CENTRAL_ALTERNATE=true)
+            # Use the project default endpoint first and change it only after a transient response.
+            transport=(WM_CI_CENTRAL_ALTERNATE=false)
             # Build the Release APK itself. Do not report any aggregate assemble or lint outcome here.
             target=":widemeet:packageRelease"
           fi
@@ -142,13 +142,27 @@ jobs:
           }
           EOF
           echo 'RELEASE_APK_TARGET'
-          if env -i "${transport[@]}"  HOME="$tmp/home" PATH="$PATH" LANG=C.UTF-8 JAVA_HOME="$JAVA_HOME" \
+          run_gradle() {
+            env -i "${transport[@]}"  HOME="$tmp/home" PATH="$PATH" LANG=C.UTF-8 JAVA_HOME="$JAVA_HOME" \
             ANDROID_HOME="$ANDROID_HOME" ANDROID_SDK_ROOT="$ANDROID_HOME" \
             GRADLE_USER_HOME="$tmp/gradle" ANDROID_USER_HOME="$tmp/home/.android" \
             timeout -k 30s 8m gradle --console=plain --info --no-watch-fs -Dorg.gradle.internal.http.connectionTimeout=16000 -Dorg.gradle.internal.http.socketTimeout=30000 --no-daemon --no-scan --no-build-cache --no-configuration-cache \
             --configure-on-demand --max-workers=2 "-Dorg.gradle.jvmargs=-Xmx6g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" \
             -Pkotlin.compiler.execution.strategy=in-process -Pandroid.useAndroidX=true \
-            "$target" >"$tmp/build" 2>&1; then
+            "$target" >"$tmp/build" 2>&1
+          }
+          attempt_release() {
+            local rc=0
+            run_gradle && return 0 || rc=$?
+            if [[ "$MODULE" == ":widemeet" ]] && grep -Eqi 'Received status code (403|429|502|503|504)|Could not (GET|HEAD)|Could not find (io.github.webrtc-sdk|org.jetbrains.kotlin|com.google.protobuf|com.google.dagger)' "$tmp/build"; then
+              echo TRANSIENT_MAVEN_RETRY
+              transport=(WM_CI_CENTRAL_ALTERNATE=true)
+              run_gradle
+              return $?
+            fi
+            return "$rc"
+          }
+          if attempt_release; then
             if [[ "$MODULE" == ":widemeet" ]]; then
               grep -q '^PACKAGE_TASK_SUCCESS$' "$tmp/build"
               grep -q 'BUILD SUCCESSFUL' "$tmp/build"
@@ -172,6 +186,7 @@ jobs:
             done
             if grep -Eqi 'Received status code (429|502|503|504)' "$tmp/build"; then echo TRANSIENT_HTTP; fi
             if grep -qi 'GC overhead limit' "$tmp/build"; then echo GC_PRESSURE; fi
+            if grep -Fq 'Could not resolve all files' "$tmp/build"; then echo RESOLUTION_FAILURE; fi
             if grep -qi 'OutOfMemoryError' "$tmp/build"; then echo JVM_MEMORY; fi
             category=GRADLE
             if [[ "$rc" == 124 || "$rc" == 137 ]]; then category=TIMEOUT; fi
