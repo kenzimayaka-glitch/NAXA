@@ -1,6 +1,11 @@
 package cm.naxa.rh
 
 import android.os.Bundle
+import androidx.compose.runtime.*
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.material3.OutlinedTextField
@@ -33,7 +38,53 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
+/** Supplied by an authenticated host. A new binding is required on every session change. */
+internal class DirectoryBinding(
+    val scope: DirectoryScope,
+    val granted: Boolean,
+    val fetch: suspend (DirectoryRequest) -> DirectoryResponse
+)
+internal interface DirectoryHost {
+    val directorySession: StateFlow<DirectoryBinding?>
+}
+
+@Composable
+internal fun BoundDirectory(binding: DirectoryBinding?) {
+    if (binding == null) {
+        HrDirectoryScreen(DirectoryState.NotConnected)
+        return
+    }
+    key(binding) {
+        val reader = remember {
+            DirectoryReadLifecycle().apply {
+                val scope = binding.scope
+                replaceSession(scope, binding.granted && scope.organization.isNotBlank() &&
+                    scope.site.isNotBlank() && scope.member.isNotBlank())
+            }
+        }
+        var attempt by remember { mutableIntStateOf(0) }
+        var page by remember { mutableStateOf(reader.state) }
+        LaunchedEffect(attempt) {
+            val request = reader.startRead() ?: return@LaunchedEffect
+            val response = try {
+                withContext(Dispatchers.IO) { binding.fetch(request) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                DirectoryResponse.Unavailable
+            }
+            reader.acceptResponse(request, response)
+            page = reader.state
+        }
+        HrDirectoryScreen(page) { page = DirectoryState.Loading; attempt++ }
+    }
+}
+
 class MainActivity : ComponentActivity() {
+    private val visible = mutableStateOf(false)
+    override fun onStart() { super.onStart(); visible.value = true }
+    override fun onStop() { visible.value = false; super.onStop() }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -45,8 +96,11 @@ class MainActivity : ComponentActivity() {
             }
             MaterialTheme(colorScheme = scheme) {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    // No identity adapter has been qualified yet. Never load staff data from this build.
-                    HrDirectoryScreen(DirectoryState.NotConnected)
+                    if (visible.value) {
+                        val host = application as? DirectoryHost
+                        if (host == null) BoundDirectory(null)
+                        else BoundDirectory(host.directorySession.collectAsState().value)
+                    }
                 }
             }
         }
@@ -58,7 +112,7 @@ private fun String.searchKey() = java.text.Normalizer.normalize(this, java.text.
     .replace(accents, "").lowercase(java.util.Locale.ROOT)
 
 @Composable
-internal fun HrDirectoryScreen(state: DirectoryState) {
+internal fun HrDirectoryScreen(state: DirectoryState, retry: (() -> Unit)? = null) {
     // Do not persist employee names or searches in saved instance state.
     val query = remember(state) { mutableStateOf("") }
     val filtered = remember(state, query.value) {
@@ -114,6 +168,11 @@ internal fun HrDirectoryScreen(state: DirectoryState) {
                 DirectoryState.Empty -> R.string.hr_empty
                 is DirectoryState.Ready -> error("Rendered as a list")
             }), modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
+        }
+        if (state == DirectoryState.Unavailable && retry != null) item {
+            androidx.compose.material3.Button(onClick = retry, modifier = Modifier.testTag("directory-retry")) {
+                Text(if (androidx.compose.ui.platform.LocalConfiguration.current.locales[0].language == "en") "Try again" else "Réessayer")
+            }
         }
     }
 }
