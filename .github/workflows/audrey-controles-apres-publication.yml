@@ -1,0 +1,50 @@
+name: Audrey · vérifications après publication des fonctions
+on:
+  push:
+    branches: [ci/audrey-origines-2512]
+    paths: ['.github/workflows/audrey-controles-apres-publication.yml']
+permissions: {}
+jobs:
+  endpoints:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - name: Refus sans session, ticket invalide et catalogue vide
+        shell: python
+        env:
+          CLIENT: ${{ vars.LOYABLE_PUBLIC_KEY }}
+        run: |
+          import base64,http.client,json,os,sys,uuid
+          ref='idupfjbkwjcavyisxteo'
+          client=os.environ.get('CLIENT','')
+          failed=[]
+          def check(path,body,status,expected=None,headers=None,method='POST',market=False):
+              c=http.client.HTTPSConnection(ref+'.supabase.co',timeout=15)
+              try:
+                  h={'Content-Type':'application/json',**(headers or {})}
+                  c.request(method,'/functions/v1/'+path,None if body is None else json.dumps(body),h)
+                  r=c.getresponse()
+                  data=json.loads(r.read(8192))
+                  good=r.status==status and isinstance(data,dict)
+                  if expected:good=good and data.get('error')==expected
+                  if market:
+                      v=data.get('data',{})
+                      good=good and data.get('ok') is True and v.get('rows')==[] and v.get('has_more') is False
+                  if path=='bootik-gateway/healthz':good=good and data.get('status') in ['ready','configured']
+                  print(path,'HTTP',r.status,'conforme',good)
+                  if not good:failed.append(path)
+              except Exception as e:
+                  print(path,type(e).__name__);failed.append(path)
+              finally:c.close()
+          check('bootik-gateway/healthz',None,200,method='GET')
+          check('naxa-services-auth',{'app_code':'naxa-services','action':'list_own_devices'},401)
+          check('naxa-services-notifications',{'app_code':'naxa-services','action':'list_inbox'},401,'AUTHENTICATION_REQUIRED')
+          check('grillad',{'action':'market_list','table':'fixture'},403,'PARTNER_UNAVAILABLE')
+          check('zipple-business/guest_receipt',{'app_id':'ZIPPLE','order_id':str(uuid.uuid4())},401,'DENIED')
+          check('zipple-business/guest_grillad_ticket',{'app_id':'ZIPPLE','consent':True},401,'DENIED')
+          check('zipple-business/guest_receipt',{'app_id':'ZIPPLE','order_id':str(uuid.uuid4())},403,'DENIED',{'Authorization':'Guest '+uuid.uuid4().hex+uuid.uuid4().hex})
+          if len(client.split('.'))!=3:sys.exit('Configuration publique Loyable indisponible')
+          claims=json.loads(base64.urlsafe_b64decode(client.split('.')[1]+'==='))
+          if claims.get('role')!='anon' or claims.get('ref')!=ref:sys.exit('Cible Loyable incorrecte')
+          check('loyable-auth',dict(app_code='loyable',device=dict(installation_id=str(uuid.uuid4())),action='n5_marketplace_public',input=dict(listing_id=str(uuid.uuid4()),min_rent=2,max_rent=1,limit=1)),200,headers={'apikey':client},market=True)
+          if failed:sys.exit('Divergences '+','.join(failed))
