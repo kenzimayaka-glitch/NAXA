@@ -1,0 +1,50 @@
+package cm.naxa.logistics
+
+data class Operation(val title:String,val names:List<String>)
+val catalogue=listOf(
+Operation("Départ",listOf("Origine","Destination","Date AAAA-MM-JJ","Heure HH:mm","Véhicule","Places","Tarif XAF")),
+Operation("Places",listOf("Sièges","Référence groupe","Nombre de voyageurs")),
+Operation("Libérer",listOf("Référence groupe","Motif")),
+Operation("Annuler",listOf("Motif du retrait"))
+)
+const val serviceTitle="Départs routiers"
+const val notice="Plan de sièges local. Aucun verrou serveur, billet ou encaissement."
+typealias Line=List<String>
+typealias Journal=List<Line>
+fun natural(s:String):Long{
+ require(s.matches(Regex("[0-9]{1,12}"))){"Entier positif ou nul requis"}
+ return s.toLong()
+}
+fun positive(s:String)=natural(s).also{require(it>0){"Valeur supérieure à zéro requise"}}
+fun date(s:String){require(dateOk(s)){"Date invalide · AAAA-MM-JJ"}}
+fun caption(r:Line)=r[3]+" → "+r[4]
+fun activeGroups(h:Journal)=h.filter{it[0]=="1" && h.none{a->a[0]=="2"&&a[3]==it[4]}}
+fun occupied(h:Journal)=activeGroups(h).flatMap{it[3].split(",")}.toSet()
+fun options(op:Int,i:Int):List<String> = emptyList()
+fun propose(all:Journal,id:String,op:Int,v:Line):Line{
+ require(v.size==catalogue[op].names.size && v.none{it.isBlank()||it.length>100}){"Complétez les champs"}
+ val h=all.filter{it[1]==id}
+ require((op==0)==h.isEmpty()){"Dossier non disponible"}
+ val root=h.firstOrNull()?:emptyList()
+ require(h.none{it[0]==op.toString()&&it.drop(3)==v}){"Opération déjà enregistrée"}
+ when(op){
+ 0->{date(v[2]);require(!v[0].equals(v[1],true)){"Choisir deux villes distinctes"}
+ val time=runCatching{java.time.LocalDateTime.parse(v[2]+"T"+v[3])}.getOrNull()
+ require(v[3].length==5 && time!=null && time.isAfter(java.time.LocalDateTime.now())){"Départ futur requis"}
+ require(positive(v[5])<=80){"Maximum 80 places"};positive(v[6])
+ require(all.none{it[0]=="0"&&it[7].equals(v[4],true)&&it[5]==v[2]&&it[6]==v[3]&&all.none{a->a[1]==it[1]&&a[0]=="3"}}){"Véhicule déjà prévu à cette heure"}}
+ 1->{val seats=v[0].split(",").map{positive(it)}
+ require(seats.distinct().size==seats.size && seats.size.toLong()==positive(v[2])){"Un siège distinct par voyageur"}
+ require(seats.all{it<=root[8].toLong() && it.toString() !in occupied(h)}){"Siège indisponible"}
+ require(h.none{it[0]=="1"&&it[4]==v[1]}){"Groupe déjà saisi"}}
+ 2->require(activeGroups(h).any{it[4]==v[0]}){"Groupe absent ou déjà libéré"}
+ }
+ require(h.none{it[0]=="3"}){"Départ retiré"}
+ return listOf(op.toString(),id,java.time.OffsetDateTime.now().withNano(0).toString())+v
+}
+fun balanceText(h:Journal):String{
+ val r=h.first()
+ val last=h.last()
+ val used=occupied(h).size
+ return if(last[0]=="3")"Départ retiré" else "${r[5]} · ${r[6]} · ${r[8].toInt()-used} places libres · ${used*r[9].toLong()} XAF simulés"
+}

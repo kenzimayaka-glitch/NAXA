@@ -21,6 +21,7 @@ class Vault(private val context:Context,private val linked:Boolean=false,private
  }
  private val file=AtomicFile(context.filesDir.resolve(partition?:if(extra)"extra" else if(linked)"linked" else "drafts"))
  fun extraLedger()=Vault(context,true,true,partition=partition?.plus("-extra"))
+ fun business()=Vault(context,partition=(partition?:"sync-demo")+"-business")
  fun related()=Vault(context,true,partition=partition?.plus("-linked"))
  private fun key():SecretKey{
   val ks=KeyStore.getInstance("AndroidKeyStore").apply{load(null)}
