@@ -5,64 +5,100 @@ on:
 permissions:
   contents: read
 jobs:
-  favoris:
+  security:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: integration/FAMILLE-NAXA
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: integration/FAMILLE-NAXA
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - env:
+          VITE_SECURITY_PUBLISHABLE_KEY: ${{ secrets.VITE_SECURITY_PUBLISHABLE_KEY || vars.VITE_SECURITY_PUBLISHABLE_KEY || secrets.SECURITY_QA_PUBLISHABLE_KEY }}
+        run: |
+          [[ "$VITE_SECURITY_PUBLISHABLE_KEY" =~ ^sb_publishable_[A-Za-z0-9_-]+$ && "$VITE_SECURITY_PUBLISHABLE_KEY" != *fixture* ]] || { echo "Configuration SECURITY absente"; exit 1; }
+          sed 's|^cd .*show-toplevel.*|cd "$GITHUB_WORKSPACE/integration/FAMILLE-NAXA"|' docs/naxa-security/deployment/build-pages.sh | bash
+          grep -Fl "$VITE_SECURITY_PUBLISHABLE_KEY" apps/web/naxa-security/dist/assets/*.js >/dev/null
+          sed -i 's/preproduction/production/g' apps/web/naxa-security/dist/release.json docs/naxa-security/deployment/verify-hosted.mjs
+          npm install --prefix /tmp/cli --no-audit --no-fund wrangler@4.173.1 playwright-core
+          test ! -d apps/web/naxa-security/functions
+          cp -r apps/web/naxa-security/dist /tmp/security
+      - env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          cd /tmp/cli
+          cli=node_modules/.bin/wrangler
+          project=naxa-security-web
+          code=$(curl -sS -o /tmp/status -w '%{http_code}' -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/pages/projects/$project")
+          if [ "$code" = 404 ]; then
+            "$cli" pages project create "$project" --production-branch=main
+          else
+            test "$code" = 200 && jq -e '.result.canonical_deployment==null' /tmp/status || exit 1
+          fi
+          "$cli" pages deploy /tmp/security --project-name="$project" --branch=main --commit-hash="$GITHUB_SHA"
+      - env:
+          SECURITY_HOSTED_ORIGIN: https://naxa-security-web.pages.dev
+        run: |
+          for i in {1..8}; do
+            if node docs/naxa-security/deployment/verify-hosted.mjs; then break; fi
+            sleep 5
+          done
+          node docs/naxa-security/deployment/verify-hosted.mjs
+          cd /tmp/cli
+          node --input-type=module <<'JS'
+          import {chromium} from 'playwright-core'
+          let b=await chromium.launch({channel:'chrome'})
+          for(let width of [360,768,1440]){
+            let p=await b.newPage({viewport:{width,height:880}})
+            await p.route('**/*',route=>new URL(route.request().url()).origin===process.env.SECURITY_HOSTED_ORIGIN?route.continue():route.abort())
+            await p.goto(process.env.SECURITY_HOSTED_ORIGIN)
+            await p.waitForTimeout(2200)
+            if(!await p.locator('input,button').count()||await p.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1))throw Error('Rendu '+width)
+            console.log('OK',width)
+            await p.close()
+          }
+          await b.close()
+          JS
+  provenance:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          sparse-checkout: integration/NAXA
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.14.3'
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 22
-      - working-directory: integration/NAXA
+          sparse-checkout: integration
+      - working-directory: integration
         run: |
-          npm install --prefix /tmp/pw playwright
-          mkdir -p node_modules
-          ln -s /tmp/pw/node_modules/playwright node_modules/playwright
-          /tmp/pw/node_modules/.bin/playwright install chromium
           python3 - <<'PY'
-          from pathlib import Path
-          s=Path('scripts/e2e/favorites-shared-parity.mjs').read_text()
-          server=s.split("} else {\n const stage")[0].replace("if(process.argv[2]==='serve'){","{").replace("const A=","let writes=0; const A=process.argv[3], B=process.argv[4]; //").replace("const url=new URL","if(req.url==='/__writes'){reply(200,writes);return;} const url=new URL").replace("rows.set(auth","writes++;rows.set(auth").replace("server.listen(34579,'127.0.0.1');","server.listen(0,'127.0.0.1',()=>writeFileSync(process.argv[2],String(server.address().port)));")
-          Path("scripts/isolated.mjs").write_text("import {writeFileSync} from 'node:fs';\n"+server+"\n}")
-          Path("scripts/qa-favorites-http-fixture.cjs").write_text("import('./isolated.mjs')")
+          import re,pathlib,json,collections
+          P=pathlib.Path
+          targets={s.split('(')[0].split('.')[-1] for s in P('NAXA-resolveur-20261211160533.tsv').read_text().splitlines()[1:]}
+          defs=collections.defaultdict(list)
+          for f in sorted(P('historique-valide/NAXA').glob('*.sql')):
+            if f.name>='20261211160533':break
+            for fn in re.findall(r'create\s+(?:or\s+replace\s+)?function\s+(?:[\w"]+\.)?"?(\w+)',f.read_text().lower()):
+              defs[fn].append(f.name)
+          for fn in sorted(targets):print('ORIGIN',fn,(defs[fn] or ['NO_DDL'])[-1])
+          for repo in ['NAXA','FAMILLE-NAXA']:
+            rows=json.load(open(repo+'-delta.json'))
+            index=collections.defaultdict(set)
+            for path in P(repo).rglob('*'):
+              if path.suffix not in ['.kt','.ts','.tsx','.js','.mjs','.cjs'] or not path.is_file():continue
+              for name in re.findall(r'\b(?:function|class|fun|const|interface|object|type)\s+(\w+)',path.read_text(errors='replace')):
+                index[name].add(str(path))
+            for row in rows:
+              names=set(sum(row['symbols_only_in_alternatives'].values(),[]))
+              if not names:continue
+              print('REVIEW',repo,row['path'],','.join(sorted(n for n in names if not index[n])))
           PY
-          cat >scripts/qa-favorites-cross-platform.cjs <<'JS'
-          const {chromium}=require('playwright'), fs=require('fs'), assert=require('node:assert/strict');
-          (async()=>{
-            const [url,user,step,cache,id]=process.argv.slice(2);
-            const b=await chromium.launch();
-            try{
-              const ctx=await b.newContext(fs.existsSync(cache)?{storageState:cache}:{});
-              const page=await ctx.newPage();await page.goto(url);
-              const result=await page.evaluate(async({user,id,step})=>{
-                window.sessionUser=user;
-                const api=await import('/module.js');
-                const a=await api.synchroniserFavorisCompte();
-                return step==='add'?await api.basculerFavori({id,nom:'Produit QA',dosage:'5 mg',prix:175,pharmacie:'QA',photo_url:null,demo:false},true):a;
-              },{user,id,step});
-              assert.deepEqual(result.map(x=>x.id),step==='add'?[id]:[]);
-              await ctx.storageState({path:cache});
-            } finally {await b.close()}
-          })().catch(e=>{console.error(e);process.exitCode=1})
-          JS
-          export NAXA_CROSS_FAV_ROOT=$PWD NAXA_FAVORITES_PARITY_ORIGIN=http://127.0.0.1:34579
-          node scripts/e2e/favorites-shared-parity.mjs serve &
-          server=$!
-          trap 'kill "$server" || true' EXIT
-          sleep 2
-          node scripts/e2e/favorites-shared-parity.mjs web-before
-          cd android
-          gradle --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process -PNAXA_PARALLEL_ALPHA=true :app:testDebugUnitTest --tests '*NativeFavoritesCrossPlatformTest' --tests '*NativeFavoritesSharedBoundaryTest' >/tmp/build 2>&1 || { tail -28 /tmp/build; grep -h -A6 '<failure' app/build/test-results/testDebugUnitTest/*.xml | head -20; exit 1; }
-          grep '<testsuite ' app/build/test-results/testDebugUnitTest/*.xml
-          test "$(grep -l 'tests="1" skipped="0" failures="0" errors="0"' app/build/test-results/testDebugUnitTest/*.xml | wc -l)" = 2
-          cd ..
-          node scripts/e2e/favorites-shared-parity.mjs web-after
+          for app in campus237 kiosko kultiva naxa-hotel admin-console; do
+            cd "$GITHUB_WORKSPACE/integration/FAMILLE-NAXA/apps/web/$app"
+            echo "WEB $app"
+            if test -f package.json; then jq '.scripts.build' package.json; fi
+            git grep -ohE 'VITE_[A-Z_0-9]+' -- . | sort -u | head -15 || true
+          done
