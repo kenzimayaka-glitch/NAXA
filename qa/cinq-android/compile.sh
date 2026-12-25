@@ -13,11 +13,12 @@ esac
 echo "CANDIDATE source=$PRODUCT_SHA app=$CLIENT kind=QA"
 gradle -p "$PROJECT" --console=plain --no-daemon --no-scan --configure-on-demand \
   --max-workers=2 '-Dorg.gradle.jvmargs=-Xmx5g -XX:ActiveProcessorCount=2' \
-  -Pkotlin.compiler.execution.strategy=in-process "${args[@]}" ":$CLIENT:assembleDebug" \
+  -Pkotlin.compiler.execution.strategy=in-process "${args[@]}" ":$CLIENT:assembleDebug" ":$CLIENT:signingReport" \
   > "$RUNNER_TEMP/build.log" 2>&1 || {
     grep -E '^(FAILURE|e: |Execution failed|\* What went wrong|Could not|> )' "$RUNNER_TEMP/build.log" | tail -20 | cut -c1-210 || true
     exit 1
   }
+cp "$RUNNER_TEMP/build.log" "$RUNNER_TEMP/signing.report"
 mapfile -t apks < <(find "apps/android/$CLIENT/build/outputs/apk/debug" -type f -name '*.apk')
 [[ "${#apks[@]}" == 1 ]]
 cp "${apks[0]}" "$RUNNER_TEMP/client.apk"

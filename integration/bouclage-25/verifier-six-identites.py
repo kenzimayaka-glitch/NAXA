@@ -41,6 +41,23 @@ def accept(app, package, fingerprint):
     check(norm(fingerprint) == norm(expected), 'Certificat commercial différent')
 
 
+def single_signer_sha256(output):
+    """Read the signer from a successful verbose apksigner invocation."""
+    counts = re.findall(r'^Number of signers:\s*(\d+)\s*$', output, re.M)
+    check(counts == ['1'], 'Un seul signataire est attendu')
+    lines = [s.strip() for s in output.splitlines() if re.search(
+        r'\bSigner\b.*\bcertificate SHA-256 digest:', s, re.I)]
+    check(lines, 'Empreinte de signature absente')
+    digests = set()
+    for line in lines:
+        found = re.fullmatch(
+            r'(?:Signer #1|V[1234](?:\.\d+)? Signer:) certificate SHA-256 digest:\s*([0-9a-fA-F:]+)', line)
+        check(found, 'Description de signataire non reconnue')
+        digests.add(norm(found[1]))
+    check(len(digests) == 1, 'Empreintes contradictoires')
+    return digests.pop()
+
+
 def inspect_signed(app, apk):
     check(app in origins and Path(apk).is_file(), 'Application ou APK inconnu')
     # Run in an Android build job with the SDK build-tools on PATH.
@@ -49,9 +66,13 @@ def inspect_signed(app, apk):
     name = re.search("^package: name='([^']+)'", manifest, re.M)
     check(name and not re.search('^application-debuggable', manifest, re.M), 'Manifeste de recette ou invalide')
     out = subprocess.check_output(['apksigner','verify','--verbose','--print-certs',path],text=True)
-    pins = re.findall(r'^Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F:]+)$', out, re.M)
-    check(len(pins) == 1, 'Un seul signataire est attendu')
-    accept(app, name.group(1), pins[0])
+    if app == 'naxa-plus':
+        # Separate release circuit. Preserve the previous SDK contract for that client.
+        pins = re.findall(r'^Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F:]+)$', out, re.M)
+        check(len(pins) == 1, 'Un seul signataire est attendu')
+        accept(app, name.group(1), pins[0])
+    else:
+        accept(app, name.group(1), single_signer_sha256(out))
     print('APK_SIGNATURE_MATCH', app)
 
 
