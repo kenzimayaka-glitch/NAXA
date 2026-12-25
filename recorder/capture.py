@@ -31,7 +31,8 @@ def recover(destination):
                     src.rename(destination/(job+suffix+'.'+str(int(time.time()))+'.'+digest+'.quarantine'))
         marker.unlink()
 
-def purge_quarantine(destination,now=None):
+def purge_quarantine(destination,now=None,retention_seconds=86400):
+    if not 0<=retention_seconds<=86400:raise ValueError('invalid retention window')
     # Only remove single-link regular files created and fingerprinted by recover().
     now=time.time() if now is None else now
     for file in destination.glob('*.quarantine'):
@@ -43,7 +44,7 @@ def purge_quarantine(destination,now=None):
             if not stamp.isdecimal() or len(stamp)>12 or len(digest)!=64:continue
             meta=file.lstat()
             if not stat.S_ISREG(meta.st_mode) or meta.st_nlink!=1:continue
-            if now<int(stamp)+86400:
+            if now<int(stamp)+retention_seconds:
                 licensed=query(f"""select exists(select from public.tv_schedule s
                    join tv_internal.licenses l on l.programme=s.channel
                    where s.id='{job}' and l.recording and l.begins<=now() and l.expires>now())""")
@@ -53,8 +54,8 @@ def purge_quarantine(destination,now=None):
             if file.lstat()==meta:file.unlink()
         except (ValueError,FileNotFoundError):continue
 
-def purge(destination):
-    purge_quarantine(destination)
+def purge(destination,retention_seconds=86400):
+    purge_quarantine(destination,retention_seconds=retention_seconds)
     expire()
     jobs=query("""select event,checksum from tv_internal.captures f where not exists(
     select from tv_agenda a where a.event=f.event and a.kind='record' and a.status in ('review','ready'))""")
@@ -64,9 +65,12 @@ def purge(destination):
         file=destination/(event+'.mp4')
         if file.is_symlink():raise RuntimeError('invalid archive path')
         if file.exists():
+            identity=file.lstat()
+            if not stat.S_ISREG(identity.st_mode) or identity.st_nlink!=1:raise RuntimeError('not a private archive')
             with file.open('rb') as fp:
                 if hashlib.file_digest(fp,'sha256').hexdigest()!=digest:
                     raise RuntimeError('archive identity changed')
+            if file.lstat()!=identity:raise RuntimeError('archive changed during purge')
             file.unlink()
         query(f"delete from tv_internal.captures where event='{event}' and checksum='{digest}'")
 def capture(source,destination,stop=None):

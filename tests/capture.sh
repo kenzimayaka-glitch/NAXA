@@ -86,6 +86,20 @@ purge_quarantine(base)
 assert not expired.exists()
 assert modified.read_bytes()==b"other" and unknown.exists()
 assert len(list(base.glob(sys.argv[1]+".part.*.quarantine")))==1
+pending=next(base.glob(sys.argv[1]+".part.*.quarantine"))
+stamp=int(pending.name.split('.')[2])
+purge_quarantine(base,now=stamp+3599,retention_seconds=3600)
+assert pending.exists()
+sample_file=base/(sys.argv[1]+".mp4."+str(stamp)+"."+digest+".quarantine")
+sample_file.write_bytes(b"sample")
+purge_quarantine(base,now=stamp+3600,retention_seconds=3600)
+assert not sample_file.exists() and not pending.exists()
+pending.write_bytes(b"incomplete")
+try:
+    purge_quarantine(base,retention_seconds=86401)
+    raise AssertionError('unsafe retention')
+except ValueError:pass
+assert pending.exists()
 modified.unlink()
 unknown.unlink()
 PY
