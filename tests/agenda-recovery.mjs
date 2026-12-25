@@ -34,10 +34,12 @@ try{
     if(url.includes('tv_catalog'))return Response.json([channel])
     if(url.includes('tv_schedule')){
      if(state.mode==='offline')throw Error()
+     if(state.mode==='retimed')return Response.json([{...slot,title:'Matin',starts_at:'2040-01-02T11:30:00Z'}])
      return Response.json([{...slot,recordable:state.mode!=='unavailable'}])
     }
     if(url.includes('tv_agenda')){
      if(options.method==='GET')return Response.json(state.plans)
+     if(state.mode==='refusal'){state.refused=true;return new Response(null,{status:409})}
      state.writes.push(options.method)
      if(options.method==='POST'){
       const body=JSON.parse(options.body)
@@ -63,6 +65,25 @@ try{
   await button(record).click()
   await p.waitForFunction(()=>window.trace.checks===1&&document.querySelector('#planning [role=status]').textContent)
   assert.deepEqual(await writes(),[])
+  assert.equal(await p.locator('#planning h3').count(),0)
+  await mode('normal')
+  const reopen=async()=>{
+   await p.locator('#guide').click()
+   await p.locator('#guide').click()
+   await p.locator('#planning [role=status]').waitFor({state:'attached'})
+  }
+  await reopen()
+  await mode('retimed')
+  await button(record).click()
+  await p.getByRole('heading',{name:'Matin'}).waitFor()
+  assert.deepEqual(await writes(),[])
+  await mode('normal')
+  await reopen()
+  await button(record).waitFor()
+  await mode('refusal')
+  await button(record).click()
+  await p.waitForFunction(()=>window.trace.refused&&document.querySelector('#planning [role=status]').textContent)
+  assert.deepEqual(await writes(),[])
   await mode('unavailable')
   await button(record).click()
   await button(record).waitFor({state:'hidden'})
@@ -75,6 +96,10 @@ try{
   await button(record).evaluate(b=>{b.click();b.click()})
   await button(remove+' · '+record).waitFor()
   assert.deepEqual(await writes(),['POST'])
+  await p.evaluate(()=>{window.trace.plans[0].title='Ancien titre confidentiel'})
+  await reopen()
+  await button(remove+' · '+record).waitFor()
+  assert.equal((await p.locator('#planning').innerText()).includes('Ancien titre confidentiel'),false)
   await button(remove+' · '+record).click()
   await button(record).waitFor()
   assert.deepEqual(await writes(),['POST','DELETE'])
@@ -91,7 +116,7 @@ try{
   assert.equal(await p.locator('#planning h3').count(),0)
   assert.deepEqual(await writes(),['POST','DELETE'])
   assert.deepEqual(errors,[])
-  console.log('PASS agenda expiry, disabled recording, outage, duplicate tap, lost POST and DELETE replies, closed guide and child profile',lang)
+  console.log('PASS agenda expiry, changed programme, stale title, refusal, disabled recording, outage, duplicate tap, lost POST and DELETE replies, closed guide and child profile',lang)
   await p.close()
  }
 }finally{await browser.close()}

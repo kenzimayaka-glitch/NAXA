@@ -18,7 +18,14 @@ export function planner(root,session,lang,channels,recheck){
  const panel=node('div','')
  root.replaceChildren(status,panel)
  const matching=(plans,id,kind)=>plans.filter(p=>p.event===id&&p.kind===kind)
- const permitted=(slot,list)=>list.filter(c=>c.id===slot.channel&&Date.parse(c.valid_until)>=Date.parse(slot.ends_at))
+ const permitted=(slot,list)=>{
+  const limits=session.user?.app_metadata?.tv_policy
+  if(limits!==undefined){
+   const rights=limits?.grants?.filter(g=>g.id===slot.channel)
+   if(rights?.length!==1||!(Date.parse(rights[0].valid_until)>=Date.parse(slot.ends_at)))return []
+  }
+  return list.filter(c=>c.id===slot.channel&&Date.parse(c.valid_until)>=Date.parse(slot.ends_at))
+ }
  function action(id,kind,remove,slot){
   const label=kind==='reminder'?t('Rappel','Reminder','تذكير'):t('Enregistrement','Recording','تسجيل')
   const b=node('button',remove?t('Retirer','Remove','حذف')+' · '+label:label)
@@ -55,11 +62,6 @@ export function planner(root,session,lang,channels,recheck){
         Date.parse(show.starts_at)<=Date.now()||!(Date.parse(show.ends_at)>Date.parse(show.starts_at))||
         (kind==='record'&&show.recordable!==true))return false
      const allowed=permitted(show,channels)
-     const limits=session.user?.app_metadata?.tv_policy
-     if(limits!==undefined){
-      const rights=limits?.grants?.filter(g=>g.id===show.channel)
-      if(rights?.length!==1||!(Date.parse(rights[0].valid_until)>=Date.parse(show.ends_at)))return false
-     }
      return allowed.length===1&&allowed[0].url===prior[0].url&&allowed[0].kind===prior[0].kind
     }
     if(!remove&&!sameSlot())message=changed
@@ -79,17 +81,22 @@ export function planner(root,session,lang,channels,recheck){
    fragment.append(node('h2',t('Mon agenda','My schedule','جدولي')))
    const states={scheduled:t('Prévu','Scheduled','مجدول'),recording:t('En cours','Recording','تسجيل'),ready:t('Disponible','Ready','جاهز'),withdrawn:t('Retiré','Withdrawn','مسحوب'),failed:t('Échec','Failed','فشل')}
    for(const p of plans){
-    const slot=shows.find(s=>s.id===p.event)
-    const visible=slot&&channels.some(c=>c.id===slot.channel&&Date.parse(c.valid_until)>=Date.parse(slot.ends_at))
-    const label=visible?p.title:t('Programme indisponible','Programme unavailable','البرنامج غير متاح')
+    const candidates=shows.filter(s=>s.id===p.event)
+    const slot=candidates[0]
+    const visible=candidates.length===1&&permitted(slot,channels).length===1
+    const changed=visible&&(p.title!==slot.title||Date.parse(p.starts_at)!==Date.parse(slot.starts_at))
+    const label=!visible?t('Programme indisponible','Programme unavailable','البرنامج غير متاح')
+     :changed?t('Programme modifié · Vérifiez le guide','Programme changed · Check the guide','تغيّر البرنامج · تحقق من الدليل')
+     :slot.title
     const row=node('article',formatter.format(new Date(p.starts_at))+' · '+label+' · '+states[p.status])
     row.append(action(p.event,p.kind,true));fragment.append(row)
    }
    if(!plans.length)fragment.append(node('small',t('Agenda vide','No plans','لا مواعيد')))
    fragment.append(node('h2',t('Guide · Douala','Guide · Douala','دليل دوالا')))
    for(const s of shows){
-    const channel=channels.find(c=>c.id===s.channel && Date.parse(c.valid_until)>=Date.parse(s.ends_at))
-    if(!channel||Date.parse(s.ends_at)<=Date.now())continue
+    const allowed=permitted(s,channels)
+    if(allowed.length!==1||!(Date.parse(s.ends_at)>Date.now()))continue
+    const channel=allowed[0]
     const row=node('article','')
     row.append(node('small',channel.name+' · '+formatter.format(new Date(s.starts_at))),node('h3',s.title))
     if(Date.parse(s.starts_at)>Date.now())for(const k of s.recordable===true?['reminder','record']:['reminder']){
