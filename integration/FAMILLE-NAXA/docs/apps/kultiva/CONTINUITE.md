@@ -756,3 +756,12 @@ Branche `work/agricolte`, base intégrée `e7de4a7d`, candidat `b4cbbcb2f097e763
 [GitHub Actions 51689692042](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51689692042) — success. Les tâches assembleDebug et assembleDebugAndroidTest ne constituent pas une exécution sur appareil. Recette visuelle, TalkBack et parcours réels ouverts.
 
 Références 06, 07, 19 et 23 contrôlées par échantillonnage des originaux (préfixes SHA-256 3466a38679cc, bc4a220f3790, 524ee596c366, 9c4bea52281b). Les 24 planches consultées portent une empreinte PDF 9334901f88cc différente de 7ea1f12006b2. Ne pas certifier la parité sur cette seule base.
+
+
+## 25 décembre 2026 — BULK 2 Android
+
+Branche `work/agricolte`, candidat `9f5ef172a22c43476e11a1be1e3bda8f455e1d9c`. [GitHub Actions 51693236405](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51693236405) · Android 15 API 35, 9/9 tests instrumentés réussis, sans omission. [Rapports et captures](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51693236405/artifacts/17812452632) conservés 14 jours.
+
+Après le premier passage 8/9 (photo absente), réactivation de prepare-hero.sh et contrôle de l’image Tea Farm in Cameroon par Adesolive (CC0) dans le paquet. Inclusion du répertoire scientifique utilisé par Gradle. Tests de navigation, profil et retour système, arbre d’accessibilité FR/EN à 200 %, persistance des écritures, restauration, conflits, finance et clôture des cycles. Le mode de démonstration affiche quatre onglets. Il reste à qualifier les cinq onglets du périmètre authentifié et les services réels.
+
+Corpus commun vérifié au manifeste Campus237 du 22 décembre. 22 originaux de la bibliothèque contrôlés sur SHA-256 complet, 2 objets GitHub [contrôlés par Actions](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51692763846). Les originaux sont la référence en cas de divergence du PDF. Les captures d’entrée en clair et en sombre à 200 % ne couvrent ni tous les écrans ni les transitions. TalkBack réel, qualification physique et parité exhaustive restent ouverts. Aucune publication.
