@@ -2,8 +2,8 @@ name: Jobly · invitation Loyable et réponse Services
 on:
   workflow_dispatch:
   push:
-    branches: [bulk/qualification-20261225]
-    paths: [.github/workflows/jobly-liaison-e2e.yml]
+    branches: [bulk/qualification-20261225, bulk/commerce-suite-2512]
+    paths: [.github/workflows/jobly-liaison-e2e.yml, integration/FAMILLE-NAXA/apps/web/naxa-services/src/erp/loyable-missions.tsx, integration/FAMILLE-NAXA/apps/web/loyable/src/maintenance-review.tsx]
 permissions:
   contents: read
 jobs:
@@ -80,6 +80,7 @@ jobs:
           import {createRoot} from 'react-dom/client'
           import {login,request} from './owner/session.mjs'
           import {parseWebSession} from './provider/auth/session'
+          import {MaintenanceReview} from './owner/maintenance-review'
           import Missions from './provider/erp/loyable-missions'
           const device={installation_id:crypto.randomUUID(),platform:'web'}
           let bearer=''
@@ -101,6 +102,7 @@ jobs:
            createRoot(document.getElementById('app')).render(<Missions locale="en" call={call}/>)
            return true
           }
+          window.showReview=id=>createRoot(document.getElementById('app')).render(<MaintenanceReview id={id} role="owner" locale="en"/>)
           window.invite=async(ids)=>(await request('property_workspace',{operation:'n5_mission_invite',input:{event_id:crypto.randomUUID(),record_id:ids.mission,provider_id:ids.provider,confirmed:true}})).data.state
           window.wrong=()=>api('loyable_maintenance',{operation:'missions',input:{}},true)
           window.ownerAction=async([operation,input])=>(await request('property_workspace',{operation,input})).data
@@ -210,10 +212,36 @@ jobs:
            const complete={...common,event_id:crypto.randomUUID(),state:'completed',reason:'Work complete fixture'}
            assert.equal((await ns('decide',complete)).denied,true)
            console.log('PASS unique quote 10000, completion blocked before approval')
-           const approve=await ly('n6_maintenance_quote_decide',{request_id:ids.repair,quote_id:quote.event_id,event_id:crypto.randomUUID(),decision:'approved',reason:'Owner approval fixture',confirmed:true})
-           assert.equal(approve.transmission,'queued')
+           await owner.evaluate(id=>{window.showReview(id)},ids.repair)
+           const button=(p,name)=>p.getByRole('button',{name,exact:true})
+           const choose=async()=>{
+            await button(owner,'Decision').click({timeout:9000})
+            await owner.getByRole('combobox').selectOption('approved')
+            await owner.getByRole('textbox').fill('Owner approval fixture')
+           }
+           await button(owner,'Refresh quotes').click()
+           await choose()
+           // The operator sees a quote, then receives an updated server snapshot before confirming.
+           const previousValidity=(await db.query('select valid_until::text as until from ly_n5_quote where id=$1',[quote.event_id])).rows[0].until
+           await db.query("update ly_n5_quote set valid_until=valid_until+interval '1 hour' where id=$1",[quote.event_id])
+           await button(owner,'Confirm').click()
+           await owner.getByText('Quote changed. Check it again.').waitFor({timeout:9000})
+           assert.equal((await db.query('select state from ly_n5_quote where id=$1',[quote.event_id])).rows[0].state,'submitted')
+           await db.query('update ly_n5_quote set valid_until=$2 where id=$1',[quote.event_id,previousValidity])
+           await button(owner,'Refresh quotes').click()
+           await owner.waitForFunction(()=>!document.querySelector('section[aria-busy=true]'))
+           await choose()
+           await button(owner,'Confirm').click()
+           await owner.getByText('Transmission pending').waitFor({timeout:9000})
+           assert.equal((await db.query('select state from ly_n5_quote where id=$1',[quote.event_id])).rows[0].state,'approved')
+           console.log('PASS owner screen rereads the quote, blocks stale approval and commits fresh approval')
            assert.equal(await dispatchExternal({rpc,destination:'naxa_services',transport:send}),'acknowledged')
-           assert.equal((await ns('decide',complete)).transmission,'queued')
+           // Close from the provider UI only after the new terms have been read.
+           await button(provider,'Refresh missions').click()
+           await provider.getByRole('button',{name:/Repair leak fixture/}).click({timeout:9000})
+           await provider.getByLabel('Reason / report').fill('Work complete fixture')
+           await button(provider,'Complete').click()
+           await provider.getByText(/Recorded .*queued/).waitFor({timeout:9000})
            assert.equal(await cycle(),'acknowledged')
            assert.equal(await cycle(),'empty')
            const repairState=async()=>(await db.query('select state from ly_n5_maintenance_request where id=$1',[ids.repair])).rows[0].state
