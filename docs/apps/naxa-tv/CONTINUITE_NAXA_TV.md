@@ -273,3 +273,16 @@ Réserves à reprendre
 - Notifications distantes, identité de signature commerciale, distribution et installation sur appareil physique.
 - Duel entre deux appareils avec authentification et transport hébergés, extension et relecture des corpus, compétitions et modes restants.
 - TalkBack manuel et qualification exhaustive des 207 parcours et 252 interfaces. Les preuves partielles ne certifient pas une liaison complète.
+
+
+## BULK 13 — 25 décembre 2026
+
+Reprise séquentielle de 21b107ec. Recettes GitHub Actions exclusivement. Aucune base dédiée touchée, aucun déploiement ni changement de facturation. Ne pas certifier le candidat 57d23b0e. Dernière révision ayant obtenu le succès de son workflow ciblé · 555c6304.
+
+1. [Droits et captures, 0c515a5c](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51700636837) · succès. recorder/audit_rights.py compare en lecture seule les entrées du catalogue et les licences avec un dossier privé de fichiers UUID.proof. Les cas de données absentes, altérées, conformes et de lien symbolique sont contrôlés sur pièces synthétiques. Aucune autorisation de chaîne réelle obtenue.
+2. [Régie et Web, eb9b5a80](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51700924812) · sept jobs réussis. Trois identités JWT temporaires, appels PostgREST sur runner, refus des spectateurs et révocation effective du Régisseur. Restent exploitation My NAXA, audio sur réseaux terrain, sources autorisées et validation de la rétention.
+3. [Transport Web Push, 555c6304](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51701446623) · succès TLS local avec réponses 503, 201 et 410. Aucun envoi fournisseur. Paramètres non disponibles sous les noms TV_CONTACT, TV_VAPID_PUBLIC, TV_VAPID_PRIVATE, TV_KEYSTORE_BASE64, TV_KEY_ALIAS, TV_KEYSTORE_PASSWORD, TV_KEY_PASSWORD dans ce workflow. Noms de signature proposés pour le diagnostic. Ne pas créer une identité de remplacement. Signature commerciale, distribution et réception sur téléphone restent ouvertes.
+4. [Première recette deux émulateurs](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51701599268) · compilation et PostgREST réussis, attente ADB expirée avant le duel. [Correctif 02fd4fbf](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51702967681) · initialisation échelonnée des deux appareils préparée. Deux tentatives sans démarrage du runner. Duel Culture générale FR/EN sur deux appareils non validé. Corpus et modes de compétition restants ouverts.
+5. [Accessibilité 57d23b0e](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51703318027) · annonces de manche, compteur silencieux et navigation clavier du salon préparés. Sept jobs avec zéro étape exécutée. Objectif 66 configurations Web, 60 précédemment validées. Maintenir le précédent bilan de 41 preuves partielles sur 420 liaisons. TalkBack manuel et preuves complètes sur 207 parcours et 252 interfaces non acquis.
+
+Arrêt et ordre de reprise · GitHub Actions refuse les démarrages pour facturation. Calcul inclus épuisé, réinitialisation indiquée dans sept jours au moment du contrôle. Reprendre le duel 51702967681 puis le Web 51703318027, chacun jusqu’au succès, avant de revoir la matrice. Ne pas relancer les trois premières campagnes sans changement pertinent.
