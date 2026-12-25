@@ -1,6 +1,7 @@
 // WideMeet internal login candidate. Adapted from NS internal aliases and ZIPPLE opaque sessions.
 // No deployment until disposable Replay and rate-limit qualification; default disabled.
 import {chatMedia} from "./chat-media.ts";
+import {createWideMeetDirectAdmission,directSessionBinding,issueDirectJoin} from "../../../packages/media-core/widemeet-direct-admission.mjs";
 import {encryptToken,validPushToken,serviceAccount,accessToken,dispatchPush} from "../../../packages/widemeet-domain/push-delivery.mjs";
 const url=(Deno.env.get("SUPABASE_URL")??"").replace(/\/$/,"");
 const service=Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")??"";
@@ -342,7 +343,7 @@ Deno.serve(async request=>{
  if(!/^[a-f0-9]{64}$/.test(access))return send(401,{error:"credentials"});
  const name=body.action,data=body.data??{};
  if(name!=="photo-save"&&raw.length>16384)return send(413,{error:"request_too_large"});
- if(!["profile","profile-update","professional-title-update","professional-agency-update","language-preferences","language-save","language-reset","photo-read","photo-save","photo-delete","onboarding-step","contacts","favorite","groups","group-save","group-delete","invite","invitations","respond-invite","member-role","manager-assign","revoke-member","billing","billing-list","billing-create","billing-cancel","devices","revoke-device","dashboard","support-capabilities","support-list","support-queue","support-create","support-read","support-claim","support-reply","support-close","center-company-list","center-company-publish","center-company-remove","center-company-confirm","center-company-reaction","center-company-favorite","center-company-comments","center-company-comment","center-company-comment-remove","center-company-vote","center-company-poll-close","center-company-profile","center-contacts","center-contact-profile","center-thread","center-send","center-seen","center-delete-self","center-delete-all","center-statistics","center-periodic-list","center-periodic-save","group-chat-list","group-chat-create","group-chat-members","group-chat-remove","group-chat-add","group-chat-rename","group-chat-thread","group-chat-watch","group-chat-send","group-chat-seen","group-chat-delete-self","group-chat-delete-all","group-chat-report","group-chat-reports","group-chat-resolve-report","support-feedback","support-privacy-review","support-release","support-call-read","support-call-request","support-call-accept","support-call-decline","support-call-end","support-call-heartbeat","support-call-grant","support-screen-consent","support-screen-start","support-screen-stop","support-recovery-queue","support-recovery-review"].includes(name)||typeof data!=="object"||Array.isArray(data))return send(400,{error:"invalid_request"});
+ if(!["profile","profile-update","professional-title-update","professional-agency-update","language-preferences","language-save","language-reset","photo-read","photo-save","photo-delete","onboarding-step","contacts","favorite","groups","group-save","group-delete","invite","invitations","respond-invite","member-role","manager-assign","revoke-member","billing","billing-list","billing-create","billing-cancel","devices","revoke-device","dashboard","support-capabilities","support-list","support-queue","support-create","support-read","support-claim","support-reply","support-close","center-company-list","center-company-publish","center-company-remove","center-company-confirm","center-company-reaction","center-company-favorite","center-company-comments","center-company-comment","center-company-comment-remove","center-company-vote","center-company-poll-close","center-company-profile","center-contacts","center-presence","center-presence-save","center-presence-beat","center-call-list","center-call-request","center-call-read","center-call-accept","center-call-decline","center-call-cancel","center-call-end","center-call-grant","center-contact-profile","center-thread","center-send","center-seen","center-delete-self","center-delete-all","center-statistics","center-periodic-list","center-periodic-save","group-chat-list","group-chat-create","group-chat-members","group-chat-remove","group-chat-add","group-chat-rename","group-chat-thread","group-chat-watch","group-chat-send","group-chat-seen","group-chat-delete-self","group-chat-delete-all","group-chat-report","group-chat-reports","group-chat-resolve-report","support-feedback","support-privacy-review","support-release","support-call-read","support-call-request","support-call-accept","support-call-decline","support-call-end","support-call-heartbeat","support-call-grant","support-screen-consent","support-screen-start","support-screen-stop","support-recovery-queue","support-recovery-review"].includes(name)||typeof data!=="object"||Array.isArray(data))return send(400,{error:"invalid_request"});
  const p_hash=await digest(access);
  const context=(await rest("rpc/wm_session_context",{method:"POST",body:JSON.stringify({p_hash})}))?.[0];
  if(!context||context.password_change_required)return send(403,{error:"scope"});
@@ -372,7 +373,25 @@ Deno.serve(async request=>{
  }
  if(typeof name==="string"&&name.startsWith("center-")){
  if(Deno.env.get("WM_WORKSPACE_CENTERS_QUALIFIED")!=="true")return send(503,{error:"unavailable"});
- const rpc=name.startsWith("center-company-")?"rpc/wm_company_action":name==="center-periodic-list"||name==="center-periodic-save"?"rpc/wm_periodic_action":"rpc/wm_workspace_center";
+ if(name.startsWith("center-call-")&&Deno.env.get("WM_DIRECT_CALL_SIGNAL_QUALIFIED")!=="true")return send(503,{error:"unavailable"});
+ if(name==="center-call-grant"){
+  if(Deno.env.get("WM_DIRECT_CALL_MEDIA_QUALIFIED")!=="true")return send(503,{error:"unavailable"});
+  if(Object.keys(data).length!==1||typeof data.call_id!=="string"||!uuid.test(data.call_id))return send(400,{error:"invalid_request"});
+  const room="wm-direct-"+data.call_id.toLowerCase();
+  const sessionHash=await directSessionBinding(room,context.session_id);
+  const readAdmission=createWideMeetDirectAdmission({supabaseUrl:url,serviceKey:service});
+  const admission=await readAdmission({app:"wm",room,identity:context.account_id,sessionHash});
+  if(!admission)return send(403,{error:"scope"});
+  const key=Deno.env.get("WM_DIRECT_LIVEKIT_API_KEY")??"";
+  const secret=Deno.env.get("WM_DIRECT_LIVEKIT_API_SECRET")??"";
+  const endpoint=Deno.env.get("WM_DIRECT_LIVEKIT_URL")??"";
+  // Dedicated proxy only. Never share credentials or signaling URLs with meetings or support.
+  for(const prefix of ["WM_LIVEKIT","WM_SUPPORT_LIVEKIT"]){
+   if(!key||!secret||!endpoint||key===Deno.env.get(prefix+"_API_KEY")||secret===Deno.env.get(prefix+"_API_SECRET")||endpoint===Deno.env.get(prefix+"_URL"))return send(503,{error:"unavailable"});
+  }
+  return send(200,await issueDirectJoin({admission,sessionHash,key,secret,endpoint}));
+ }
+ const rpc=name.startsWith("center-call-")?"rpc/wm_direct_call_action":name.startsWith("center-company-")?"rpc/wm_company_action":name==="center-periodic-list"||name==="center-periodic-save"?"rpc/wm_periodic_action":"rpc/wm_workspace_center";
  const result=await rest(rpc,{method:"POST",body:JSON.stringify({p_hash,p_action:name,p_data:data})});
  return result?send(200,result):send(403,{error:"scope"});
  }

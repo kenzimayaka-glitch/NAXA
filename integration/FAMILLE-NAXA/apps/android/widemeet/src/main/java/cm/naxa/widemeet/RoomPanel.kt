@@ -18,6 +18,8 @@ import androidx.compose.ui.unit.dp
 import cm.naxa.widemeet.auth.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlin.coroutines.coroutineContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -70,12 +72,24 @@ private fun RecordingAnnouncement(active: Boolean, english: Boolean) {
         color = MaterialTheme.colorScheme.error
     )
 }
-@Composable fun RoomPanel(english:Boolean,gateway:RoomGateway,session:Session,workspace:Workspace,initialCreate:Boolean=false,center:String="agenda",chatGateway:AuthGateway?=null){
- RoomPanelContent(english,gateway,session,workspace,initialCreate,center,chatGateway,gateway::request)
+@Composable fun RoomPanel(english:Boolean,gateway:RoomGateway,session:Session,workspace:Workspace,initialCreate:Boolean=false,center:String="agenda",chatGateway:AuthGateway?=null,requestedMeeting:String?=null,onMeetingConsumed:()->Unit={}){
+ key(session.deviceId,session.memberId,session.activeWorkspaceId,workspace.id,workspace.role,workspace.enabled){
+  RoomPanelContent(english,gateway,session,workspace,initialCreate,center,chatGateway,requestedMeeting,onMeetingConsumed,gateway::request)
+ }
 }
 
-@Composable internal fun RoomPanelContent(english:Boolean,gateway:RoomGateway,session:Session,workspace:Workspace,initialCreate:Boolean=false,center:String="agenda",chatGateway:AuthGateway?=null,request:suspend (String,JSONObject,Session)->Any){
+@Composable internal fun RoomPanelContent(english:Boolean,gateway:RoomGateway,session:Session,workspace:Workspace,initialCreate:Boolean=false,center:String="agenda",chatGateway:AuthGateway?=null,requestedMeeting:String?=null,onMeetingConsumed:()->Unit={},request:suspend (String,JSONObject,Session)->Any){
  fun tr(fr:String,en:String)=if(english)en else fr
+ if(!workspace.enabled || session.activeWorkspaceId!=workspace.id){
+  Text(tr("Accès à la salle retiré.","Room access revoked."))
+  return
+ }
+ val revisions=remember(session.deviceId,session.memberId,workspace.id){mutableMapOf<String,Long>()}
+ fun verifySnapshot(id:String,next:JSONObject,minimum:Long=0L){
+  val floor=maxOf(minimum,revisions[id]?:0L)
+  require(id.isNotBlank() && !next.isNull("revision") && RoomReloadReference(id,floor).accepts(next.getString("id"),next.getLong("revision")))
+  revisions[id]=next.getLong("revision")
+ }
  val hostRole=workspace.role in setOf("owner","promoteur","manager")
  val scope=rememberCoroutineScope()
  val window=(LocalContext.current as? Activity)?.window
@@ -96,8 +110,13 @@ private fun RecordingAnnouncement(active: Boolean, english: Boolean) {
  var recurrence by remember{mutableStateOf("none")};var occurrences by remember{mutableStateOf("2")};var interval by remember{mutableStateOf("1")};var seriesPending by remember{mutableStateOf<JSONObject?>(null)};var creationPending by remember{mutableStateOf<JSONObject?>(null)};var seriesCancelConfirm by remember{mutableStateOf(false)}
  var pollSeconds by remember{mutableStateOf("")};var surveySeconds by remember{mutableStateOf("")}
  var extension by remember{mutableStateOf("15")};var surveyQuestion by remember{mutableStateOf("")};var surveyOptions by remember{mutableStateOf("")};var surveyKind by remember{mutableStateOf("single")};var surveyVisibility by remember{mutableStateOf("closed")};var surveyAudience by remember{mutableStateOf<Set<String>>(emptySet())};var decisionMode by remember{mutableStateOf("threshold")};var allowAbstention by remember{mutableStateOf(false)};var surveyQuorum by remember{mutableStateOf("50")};var surveyThreshold by remember{mutableStateOf("50")};var surveySelections by remember{mutableStateOf<Map<String,Set<Int>>>(emptyMap())}
- suspend fun refresh(){busy=true;error=false;try{if(workspace.kind=="individual"){val all=rows(request("pass-list",JSONObject(),session) as JSONArray);passes=all.filter{it.isNull("room_id")};if(passes.none{it.optString("id")==passId})passId=passes.firstOrNull()?.optString("id")?:"";if(all.isEmpty()&&!BuildConfig.WIDEMEET_EXTERNAL_ENABLED){list=emptyList();contacts=emptyList();return}};list=rows(request("list",JSONObject(),session) as JSONArray);if(hostRole)try{contacts=rows(request("contacts",JSONObject(),session) as JSONArray)}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){contacts=emptyList()}}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){error=true;list=emptyList();contacts=emptyList()}finally{busy=false}}
- LaunchedEffect(session.deviceId){refresh()}
+ suspend fun refresh(){busy=true;error=false;try{if(workspace.kind=="individual"){val all=rows(request("pass-list",JSONObject(),session) as JSONArray);passes=all.filter{it.isNull("room_id")};if(passes.none{it.optString("id")==passId})passId=passes.firstOrNull()?.optString("id")?:"";if(all.isEmpty()&&!BuildConfig.WIDEMEET_EXTERNAL_ENABLED){list=emptyList();contacts=emptyList();return}};list=rows(request("list",JSONObject(),session) as JSONArray)
+   for(entry in list){
+      val id=entry.optString("id")
+      if(id.isNotBlank()) revisions[id]=maxOf(revisions[id]?:0L,entry.optLong("revision",0L))
+   }
+   if(hostRole)try{contacts=rows(request("contacts",JSONObject(),session) as JSONArray)}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){contacts=emptyList()}}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){error=true;list=emptyList();contacts=emptyList()}finally{busy=false}}
+
  // Refresh only the selected authorized room. Cancels during writes, selection or session change.
  LaunchedEffect(session.deviceId,mode,room?.optString("id"),room?.optString("status"),busy){
   val id=room?.optString("id")?:return@LaunchedEffect
@@ -109,7 +128,9 @@ private fun RecordingAnnouncement(active: Boolean, english: Boolean) {
     require(next.optString("id")==id&&next.has("revision"))
     val current=room
     if(current?.optString("id")!=id||busy)return@LaunchedEffect
-    if(next.getLong("revision")>=current.getLong("revision"))room=next
+    coroutineContext.ensureActive()
+    verifySnapshot(id,next,current.getLong("revision"))
+    room=next
     error=false
    }catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){
     if(room?.optString("id")==id){roomToReload=RoomReloadReference(id,room?.optLong("revision")?:0L);room=null;mode="list";error=true}
@@ -117,9 +138,30 @@ private fun RecordingAnnouncement(active: Boolean, english: Boolean) {
    }
   }
  }
- fun execute(action:String,body:JSONObject){if(busy)return;busy=true;error=false;scope.launch{try{val next=request(action,body,session) as JSONObject;require(next.has("id")&&next.has("revision"));if(action=="read"){val id=body.getString("room_id");val minimum=room?.takeIf{it.optString("id")==id}?.optLong("revision")?:0L;require(RoomReloadReference(id,minimum).accepts(next.getString("id"),next.getLong("revision")))};roomToReload=null;room=next;mode="room";if(action=="create")creationPending=null;chat="";poll="";editing=false}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){error=true;if(action=="command"||(action=="read"&&room?.optString("id")==body.optString("room_id"))){roomToReload=room?.let{RoomReloadReference(it.optString("id"),it.optLong("revision"))};room=null;mode="list"}}finally{busy=false}}}
+ fun execute(action:String,body:JSONObject){if(busy)return;busy=true;error=false;scope.launch{try{val next=request(action,body,session) as JSONObject
+  coroutineContext.ensureActive()
+  require(next.has("id")&&next.has("revision"))
+  if(action=="command"){
+    require(next.getString("id")==body.getString("room_id") &&
+       next.getLong("revision")>body.getLong("expected_revision"))
+  }
+  verifySnapshot(body.optString("room_id",next.getString("id")),next)
+  roomToReload=null;room=next;mode="room";if(action=="create")creationPending=null;chat="";poll="";editing=false}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){error=true;if(action=="command"||action=="read"){
+    val id=body.optString("room_id")
+    if(id.isNotBlank())roomToReload=RoomReloadReference(id,revisions[id]?:0L)
+    room=null;mode="list"
+   }}finally{busy=false}}}
  fun seriesAction(action:String,body:JSONObject){if(busy)return;busy=true;error=false;scope.launch{try{request(action,body,session);seriesPending=null;room=null;mode="list";refresh()}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){error=true}finally{busy=false}}}
- suspend fun openInvited(id:String,minimumRevision:Long?=null):Boolean{if(busy)return false;busy=true;error=false;return try{val next=request("read",JSONObject().put("room_id",id),session) as JSONObject;require(next.optString("id")==id&&next.has("revision")&&(minimumRevision==null||RoomReloadReference(id,minimumRevision).accepts(next.optString("id"),next.getLong("revision"))));roomToReload=null;room=next;mode="room";chat="";poll="";editing=false;true}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){error=true;false}finally{busy=false}}
+ suspend fun openInvited(id:String,minimumRevision:Long?=null):Boolean{if(busy)return false;busy=true;error=false;return try{val next=request("read",JSONObject().put("room_id",id),session) as JSONObject;coroutineContext.ensureActive();verifySnapshot(id,next,minimumRevision?:0L);roomToReload=null;room=next;mode="room";chat="";poll="";editing=false;true}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){error=true;false}finally{busy=false}}
+ LaunchedEffect(session.deviceId){
+  val id=requestedMeeting
+  if(id!=null)onMeetingConsumed()
+  refresh()
+  if(id!=null && !error){
+   val selected=list.firstOrNull{it.optString("id")==id}
+   openInvited(id,selected?.optLong("revision") ?: 0L)
+  }
+ }
  fun command(action:String,value:Any?=null,target:String?=null){val r=room?:return;execute("command",JSONObject().put("room_id",r.getString("id")).put("request_id",UUID.randomUUID().toString()).put("expected_revision",r.getLong("revision")).put("action",action).put("value",value?:JSONObject.NULL).put("target",target?:JSONObject.NULL))}
  fun displayName(id:String)=if(id==session.memberId)tr("Moi","Me") else contacts.firstOrNull{it.optString("member_id")==id}?.optString("display_name")?:tr("Participant","Participant")
  fun stateLabel(s:String)=when(s){"scheduled"->tr("Programmée","Scheduled");"open"->tr("Ouverte","Open");"paused"->tr("En pause","Paused");"ended"->tr("Terminée","Ended");else->tr("Indisponible","Unavailable")}

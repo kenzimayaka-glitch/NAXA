@@ -85,4 +85,33 @@ class RoomRecoveryComposeTest {
   compose.onNodeWithText(reload).assertDoesNotExist()
   compose.runOnIdle{assertEquals(3,exactRead);assertEquals(1,commands)}
  }
+
+ @Test fun reminderOpensExactRoomAndForeignCommandReceiptIsRejected(){
+  val actor=UUID.randomUUID().toString()
+  val room=UUID.randomUUID().toString()
+  val now=System.currentTimeMillis()
+  val workspace=Workspace(UUID.randomUUID().toString(),"enterprise","Fixture","promoteur",true)
+  val session=Session("WIDEMEET","a".repeat(64),actor,UUID.randomUUID().toString(),now+300000,now,now,SystemClock.elapsedRealtime(),false,workspace.id,listOf(workspace))
+  val gateway=RoomGateway("https://127.0.0.1/widemeet-auth")
+  var consumed=0
+  var commands=0
+  fun record(id:String,title:String,rev:Int)=JSONObject().put("id",id).put("title",title).put("revision",rev)
+     .put("status","scheduled").put("hostId",actor).put("response","accepted")
+  val transport:suspend (String,JSONObject,Session)->Any={action,body,_->
+   when(action){
+    "list"->JSONArray().put(record(room,"Rappel",5))
+    "contacts"->JSONArray()
+    "read"->{assertEquals(room,body.getString("room_id"));record(room,"Rappel",5)}
+    "command"->{commands++;record(UUID.randomUUID().toString(),"Autre salle",6)}
+    else->error(action)
+   }
+  }
+  compose.setContent { MaterialTheme { Column(Modifier.verticalScroll(rememberScrollState())){
+    RoomPanelContent(false,gateway,session,workspace,requestedMeeting=room,onMeetingConsumed={consumed++},request=transport)
+  } } }
+  click("Ouvrir la salle")
+  waitText("Relire la réunion")
+  compose.onNodeWithText("Autre salle").assertDoesNotExist()
+  compose.runOnIdle{assertEquals(1,consumed);assertEquals(1,commands)}
+ }
 }

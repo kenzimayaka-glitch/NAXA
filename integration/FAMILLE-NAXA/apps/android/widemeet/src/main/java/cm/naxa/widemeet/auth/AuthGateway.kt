@@ -12,6 +12,12 @@ import java.util.UUID
 import javax.crypto.Cipher
 
 internal class AuthRequestRejected(val status:Int):IllegalStateException("request_rejected")
+// Retry only failures raised before a request could reach the endpoint.
+// A timeout may have consumed the rotating secret. It must not be replayed.
+internal fun canRetryLockedSession(cause:Throwable):Boolean =
+ cause is java.net.UnknownHostException || cause is java.net.NoRouteToHostException ||
+ cause is java.net.ConnectException
+
 class AuthGateway(private val context:Context,private val base:String){
  private val lifecycle=Mutex()
  private val vault=SessionVault(context)
@@ -22,6 +28,14 @@ class AuthGateway(private val context:Context,private val base:String){
  fun hasRememberedSession()=unlock.configured()
  fun canRefresh()=refreshSecret!=null
  fun clearLocalSession(){refreshSecret=null;remembered=false;unlock.clear()}
+ private fun failedRotation(error:Exception):Nothing {
+  if (remembered && unlock.configured() && canRetryLockedSession(error)) {
+   // Keep only the encrypted, opt-in vault. Unlock always requires another server check.
+   refreshSecret=null
+   remembered=false
+  } else clearLocalSession()
+  throw error
+ }
  private fun remember(s:Session){val secret=refreshSecret?:return;if(remembered)vault.save(VaultSession(s.accessToken,secret,s.deviceId),true)}
  private fun endpoint(action:String):URI{
   val u=URI(base)
@@ -67,11 +81,11 @@ class AuthGateway(private val context:Context,private val base:String){
   refreshSecret=replacement;remember(s);return s
  }
  suspend fun refresh(s:Session):Session=withContext(Dispatchers.IO){lifecycle.withLock{
-  try{val next=rotate(refreshSecret?:error("no refresh"));require(next.memberId==s.memberId&&next.activeWorkspaceId==s.activeWorkspaceId);next}catch(e:Exception){clearLocalSession();throw e}
+  try{val next=rotate(refreshSecret?:error("no refresh"));require(next.memberId==s.memberId&&next.activeWorkspaceId==s.activeWorkspaceId);next}catch(e:Exception){failedRotation(e)}
  }}
  suspend fun restoreWithPin(pin:String):Session=withContext(Dispatchers.IO){lifecycle.withLock{
   require(unlock.verify(pin)){"unlock_failed"}
-  try{remembered=true;rotate(vault.loadRefreshToken()?:error("no saved session"))}catch(e:Exception){clearLocalSession();throw e}
+  try{remembered=true;rotate(vault.loadRefreshToken()?:error("no saved session"))}catch(e:Exception){failedRotation(e)}
  }}
  internal fun biometricAvailable()=unlock.configured()&&biometric.available()
  internal fun prepareBiometric()=if(unlock.configured())biometric.prepare() else null
@@ -79,7 +93,7 @@ class AuthGateway(private val context:Context,private val base:String){
   require(unlock.configured())
   val secret=biometric.complete(attempt,authenticated)
   require(secret==vault.loadRefreshToken()){ "biometric_session_changed" }
-  try{remembered=true;rotate(secret)}catch(e:Exception){clearLocalSession();throw e}
+  try{remembered=true;rotate(secret)}catch(e:Exception){failedRotation(e)}
  }}
  suspend fun requestRecovery(identifier:String):Unit=withContext(Dispatchers.IO){
   val normalized=identifier.trim().uppercase(java.util.Locale.ROOT)
@@ -141,3 +155,4 @@ class AuthGateway(private val context:Context,private val base:String){
  }}
  suspend fun logout(s:Session)=withContext(Dispatchers.IO){lifecycle.withLock{clearLocalSession();request("logout",JSONObject().put("app_id","WIDEMEET"),s.accessToken);Unit}}
 }
+
