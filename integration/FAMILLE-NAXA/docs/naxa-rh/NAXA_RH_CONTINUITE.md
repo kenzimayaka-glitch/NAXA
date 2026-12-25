@@ -92,3 +92,12 @@ Branche `work/naxa-rh`, reprise `09b66013`, candidat `0ad8676fecf344bb9c368385c8
 DirectoryHost permet de charger une page autorisée en arrière-plan, de rejeter les réponses hors site et de réessayer. Le nouveau test couvre une mauvaise réponse, un retour conforme puis la révocation sans nouvelle lecture. Le fournisseur d’identité et le transport réel ne sont pas installés. Sans session, l’écran reste déconnecté. Les cinq destinations authentifiées ne sont pas qualifiées.
 
 Les 24 références vidéo restent applicables. La parité immersive exhaustive, les parcours authentifiés selon rôles, TalkBack sur appareil et la recette physique restent ouverts. Aucun déploiement.
+
+
+## 25 décembre 2026 — BULK 5 Android
+
+Reprise `94016e21` sur `work/naxa-rh`, candidat `8c8319e1a9e935a87e5357f30504eca7ae242620`. [GitHub Actions 51728130146](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51728130146) · tests unitaires réussis, assemblages debug et AndroidTest, 6/6 tests instrumentés sans filtre ni omission, API 35. [Rapports et captures](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51728130146/artifacts/17826750678) à rétention limitée. Ne pas cumuler avec les campagnes antérieures.
+
+La mise à jour de l’annuaire retire les données visibles dès la demande, puis applique la nouvelle décision d’accès. Contrôle d’un refus après actualisation et de la disparition de la recherche. Les vérifications reposent sur un fournisseur de test. L’identité, le transport RH et les cinq destinations par rôle restent à raccorder.
+
+Référentiel inchangé des 24 vidéos. Les captures clair et sombre à texte agrandi concernent l’entrée. La conformité visuelle exhaustive, le mouvement, la lecture TalkBack sur appareil, les parcours réels par rôle et le test physique restent ouverts. Aucune migration, publication ou fusion.
