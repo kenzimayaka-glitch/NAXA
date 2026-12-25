@@ -41,6 +41,33 @@ test "$(psql -XAtqc "select count(*) from tv_agenda where title in ('OK','Parall
 test "$(psql -XAtqc "select count(*) from tv_internal.captures")" = 2
 test "$(find captures -name '*.mp4' | wc -l)" = 2
 wait "$parallel"
+kill -TERM "$service"
+wait "$service"
+# Recreate the precise on-disk boundary between a claim and a sealed archive.
+lost=$(psql -XAtq -v ON_ERROR_STOP=1 <<SQL
+insert into tv_schedule(channel,title,starts_at,ends_at,published,recordable) values('$channel','Interrupted',now()+interval '2 seconds',now()+interval '10 seconds',true,true) returning id as event \gset
+set app.viewer='00000000-0000-4000-8000-000000000009';
+insert into tv_agenda(event,kind) values(:'event','record');
+select pg_sleep(2.1);
+select tv_internal.claim_recording();
+SQL
+)
+lost=$(echo "$lost" | tail -1)
+test -n "$lost"
+printf naxa-tv-v1 > "captures/$lost.claim"
+printf incomplete > "captures/$lost.part"
+sealed=$(psql -XAtqc 'select event from tv_internal.captures limit 1')
+printf naxa-tv-v1 > "captures/$sealed.claim"
+python3 recorder/service.py feeds captures --workers 2 &
+service=$!
+for i in {1..30}; do
+ if test ! -e "captures/$lost.claim" && test ! -e "captures/$sealed.claim"; then break; fi
+ sleep .25
+done
+test -s "captures/$sealed.mp4"
+test ! -e "captures/$lost.part"
+test "$(find captures -name "$lost.part.*.quarantine" | wc -l)" = 1
+test "$(psql -XAtqc "select status from tv_agenda where title='Interrupted'")" = failed
 psql -X -v ON_ERROR_STOP=1 -c "delete from tv_internal.licenses where programme='$second'"
 schedule_capture 'Withdraw'
 sleep 2

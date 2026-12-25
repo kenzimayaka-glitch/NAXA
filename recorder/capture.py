@@ -3,7 +3,34 @@ from pathlib import Path
 import os,sys,uuid,subprocess as sp,time,hashlib,stat,math
 def query(sql):
     return sp.check_output(['psql','-XAtq','-v','ON_ERROR_STOP=1','-c',sql],text=True,timeout=8).strip()
+def expire():
+    query("update public.tv_agenda set status='failed' where kind='record' and ((status='scheduled' and ends_at<=now()) or (status='recording' and ends_at<now()-interval '5 minutes'))")
+
+def recover(destination):
+    # Only process claims journalled by the owner of this locked directory.
+    for marker in destination.glob('*.claim'):
+        try: job=str(uuid.UUID(marker.stem))
+        except ValueError: continue
+        if marker.name!=job+'.claim' or marker.is_symlink() or not marker.is_file():continue
+        if marker.read_bytes()!=b'naxa-tv-v1':continue
+        state=query(f"""with lost as (
+            update public.tv_agenda set status='failed'
+            where event='{job}' and kind='record' and status='recording'
+            and not exists(select from tv_internal.captures where event='{job}')
+            returning event)
+            select exists(select from tv_internal.captures where event='{job}')""")
+        if state not in ('t','f'):raise RuntimeError('unknown capture state')
+        if state=='f':
+            for suffix in ('.part','.mp4'):
+                src=destination/(job+suffix)
+                if src.is_symlink():raise RuntimeError('invalid recovery path')
+                if src.is_file():
+                    src.chmod(0o600)
+                    src.rename(destination/(job+suffix+'.'+uuid.uuid4().hex+'.quarantine'))
+        marker.unlink()
+
 def purge(destination):
+    expire()
     jobs=query("""select event,checksum from tv_internal.captures f where not exists(
     select from tv_agenda a where a.event=f.event and a.kind='record' and a.status in ('review','ready'))""")
     for line in jobs.splitlines():
@@ -19,7 +46,6 @@ def purge(destination):
         query(f"delete from tv_internal.captures where event='{event}' and checksum='{digest}'")
 def capture(source,destination,stop=None):
     destination.mkdir(exist_ok=True,mode=0o700)
-    query("update public.tv_agenda set status='failed' where kind='record' and ((status='scheduled' and ends_at<=now()) or (status='recording' and ends_at<now()-interval '5 minutes'))")
     job=query("select tv_internal.claim_recording()")
     if not job:return
     job=str(uuid.UUID(job))
@@ -28,6 +54,11 @@ def capture(source,destination,stop=None):
     proc=None
     sealed=False
     moved=False
+    marker=destination/(job+'.claim')
+    with marker.open('xb') as journal:
+        journal.write(b'naxa-tv-v1')
+        journal.flush()
+        os.fsync(journal.fileno())
     try:
         channel,remaining=query(f"select channel,extract(epoch from ends_at-clock_timestamp()) from tv_schedule where id='{job}'").split('|')
         stream=source/(str(uuid.UUID(channel))+'.ts')
@@ -62,6 +93,7 @@ def capture(source,destination,stop=None):
         if not sealed:
             if moved:output.unlink(missing_ok=True)
             query(f"update tv_agenda set status='failed' where event='{job}' and kind='record' and status='recording'")
+        marker.unlink(missing_ok=True)
 if __name__=='__main__':
     os.umask(0o077)
     destination=Path(sys.argv[2])

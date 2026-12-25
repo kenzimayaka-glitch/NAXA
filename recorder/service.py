@@ -1,13 +1,14 @@
 """Run from the repository root with a trusted feed directory and a dedicated archive."""
 import argparse, concurrent.futures, fcntl, logging, os, signal, threading, time
 from pathlib import Path
-from capture import capture, purge, query
+from capture import capture, purge, query, recover
 
 def run(source, destination, workers):
     os.umask(0o077)
     destination.mkdir(exist_ok=True,mode=0o700)
     lock=(destination/'.recorder.lock').open('w')
     fcntl.flock(lock,fcntl.LOCK_EX | fcntl.LOCK_NB)
+    recover(destination)
     stop=threading.Event()
     for sig in (signal.SIGINT,signal.SIGTERM):
         signal.signal(sig,lambda *_:stop.set())
