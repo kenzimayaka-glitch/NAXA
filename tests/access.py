@@ -42,6 +42,23 @@ assert 'version_conflict' in send(dict(payload,e=uid(),v=3)).text
 assert 'version_conflict' in send(dict(payload,e=uid())).text
 assert send(dict(payload,e=uid(),v=2)).ok and len(read(h))==2
 assert requests.delete(base+'finance_events?site=eq.'+site,headers=h,timeout=15).status_code==403
+parent=dict(payload,e=uid(),d=uid(),b=["FAC1","601","401","500","500","2026-12-24","Siège","Fournitures"])
+assert send(parent).ok
+link=dict(s=site,d=parent['d'],v=1,k='P023',n=1,b=["Imputation erronée","2026-12-25"])
+def push_link(data,headers=h):
+    return requests.post(base+'rpc/finance_link',headers=headers,json=data,timeout=15)
+assert 'parent_conflict' in push_link(link,h2).text
+assert 'link_gap' in push_link(dict(link,n=2)).text
+assert 'invalid_link' in push_link(dict(link,k='unknown')).text
+first=push_link(link)
+first.raise_for_status()
+assert first.json()==push_link(link).json()
+assert requests.get(base+'finance_links',headers=h2,timeout=15).json()==[]
+assert len(requests.get(base+'finance_links',headers=h,timeout=15).json())==1
+assert send(dict(parent,e=uid(),v=2)).ok
+assert 'parent_conflict' in push_link(dict(link,n=2)).text
 sql(f"update private.finance_access set can_write=false where actor='{actor}'")
 assert send(payload).status_code==403 and read(h)==[]
 print('finance: Auth, RLS, exact replay, concurrency, conflicts and revocation passed')
+
+assert push_link(link).status_code==403

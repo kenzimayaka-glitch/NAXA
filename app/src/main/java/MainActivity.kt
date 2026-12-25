@@ -74,7 +74,7 @@ class MainActivity:ComponentActivity(){
   },label={Text(t,style=MaterialTheme.typography.labelSmall)})}
  }}){pad->
  NavDisplay(backStack=stack,onBack={if(stack.size>1)stack.removeAt(stack.lastIndex)},modifier=Modifier.padding(pad).imePadding(),entryProvider={i:Int->NavEntry(i){
-  if(i==8)QueuePage(rows){key->selected=key;expanded=false;go(6)}
+  if(i==8)QueuePage(rows,records){key->selected=key;expanded=false;go(6)}
   else if(i==7)SearchPage(rows){r->selected=r[labels.size];expanded=false;go(6)}
   else LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)){
    item{Text(if(i==2)operation else if(i>=5)"Brouillon" else tabs[i],style=MaterialTheme.typography.headlineMedium)
@@ -175,7 +175,7 @@ class MainActivity:ComponentActivity(){
      if(groups.isEmpty())item{Text("Aucune donnée enregistrée")}
      groups.forEach{(name,list)->item{Text(name,style=MaterialTheme.typography.titleMedium);Text("Brouillons · "+list.size);list.forEach{Text(display(it))}}}
     }
-    else->item{Text("Stockage chiffré sur cet appareil. Aucun envoi au serveur.");Text("Version 0.6 · Test interne")}
+    else->item{Text("Stockage chiffré sur cet appareil. Aucun envoi au serveur.");Text("Version 0.7 · Test interne")}
    }
   }
  }})

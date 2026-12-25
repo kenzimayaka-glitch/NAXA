@@ -33,4 +33,28 @@ class SyncTest{
   assertNotEquals(original.event,ack.event)
   assertEquals(original.doc,ack.doc)
  }
+
+ @Test fun linkedReplay(){
+  val ins=InstrumentationRegistry.getInstrumentation()
+  val cfg=JSONObject(ins.context.assets.open("fixture.json").bufferedReader().use{it.readText()})
+  val session=DraftSession.signIn("http://127.0.0.1:54321",cfg.getString("key"),cfg.getString("email"),cfg.getString("password"),cfg.getString("site"))
+  val rows=revision(emptyList(),listOf("FAC1","601","401","500","500","2026-12-24","Siège","Fournitures"),null,"T1")
+  val vault=Vault(ins.targetContext)
+  vault.save(rows)
+  val links=mutableListOf<Pair<String,List<String>>>()
+  vault.related().save(attach(rows,rows.single(),listOf("Imputation erronée","2026-12-25"),emptyList()))
+  links.add("P023" to vault.related().read().single())
+  val parent=pending(vault.read()).single()
+  var tries=0
+  val count=retryTransient({}){
+   val result=session.flush(parent,links)
+   if(++tries==1)throw java.io.IOException("Réponse perdue après écriture")
+   result
+  }
+  assertEquals(2,tries)
+  assertEquals(links.size,count)
+  val bad=links.first().second.toMutableList().apply{set(5,"modifié")}
+  val failure=runCatching{session.flush(parent,listOf(links.first().first to bad))}.exceptionOrNull()
+  assertTrue(failure is RemoteFailure)
+ }
 }
