@@ -1,0 +1,48 @@
+# Vigil by Naxa — CDC · 5
+
+[Source de référence](https://github.com/kenzimayaka-glitch/NAXA/blob/0180744f020d1e7de630bae8c4386105f7c92e7c/integration/FAMILLE-NAXA/docs/naxa-security/NAXA_SECURITY_CAHIER_DES_CHARGES_V1.1.md) · [Cas numérotés](Registre.md) · [Preuves](Preuves.md) · [Visuel](Videos.md)
+
+Les liens L renvoient au texte intégral. Un passage long peut porter plusieurs conditions. Les tests nommés, décisions récentes et limites du registre priment sur cet index de lecture. 🟡 Le sujet a un socle ou une référence identifiée, à vérifier. 🔴 La preuve du parcours complet manque dans le périmètre revu. Une piste de code est un rapprochement thématique, jamais une validation. Les propositions et sources historiques restent du contexte.
+
+
+## 28.4 Recette commande distante
+
+Joindre la preuve spécifique au scénario
+
+| État | Source | Point ou début du passage | Piste à vérifier |
+|---|---|---|---|
+| 🔴 | [L1661](https://github.com/kenzimayaka-glitch/NAXA/blob/0180744f020d1e7de630bae8c4386105f7c92e7c/integration/FAMILLE-NAXA/docs/naxa-security/NAXA_SECURITY_CAHIER_DES_CHARGES_V1.1.md#L1661) | rejeu bloqué ; | Contrôle de section |
+| 🔴 | [L1662](https://github.com/kenzimayaka-glitch/NAXA/blob/0180744f020d1e7de630bae8c4386105f7c92e7c/integration/FAMILLE-NAXA/docs/naxa-security/NAXA_SECURITY_CAHIER_DES_CHARGES_V1.1.md#L1662) | appareil hors ligne ; | Contrôle de section |
+| 🔴 | [L1663](https://github.com/kenzimayaka-glitch/NAXA/blob/0180744f020d1e7de630bae8c4386105f7c92e7c/integration/FAMILLE-NAXA/docs/naxa-security/NAXA_SECURITY_CAHIER_DES_CHARGES_V1.1.md#L1663) | réponse tardive ; | Contrôle de section |
+| 🔴 | [L1664](https://github.com/kenzimayaka-glitch/NAXA/blob/0180744f020d1e7de630bae8c4386105f7c92e7c/integration/FAMILLE-NAXA/docs/naxa-security/NAXA_SECURITY_CAHIER_DES_CHARGES_V1.1.md#L1664) | commande reçue sans exécution ; | Contrôle de section |
+| 🔴 | [L1665](https://github.com/kenzimayaka-glitch/NAXA/blob/0180744f020d1e7de630bae8c4386105f7c92e7c/integration/FAMILLE-NAXA/docs/naxa-security/NAXA_SECURITY_CAHIER_DES_CHARGES_V1.1.md#L1665) | état confirmé ; | Contrôle de section |
+| 🔴 | [L1666](https://github.com/kenzimayaka-glitch/NAXA/blob/0180744f020d1e7de630bae8c4386105f7c92e7c/integration/FAMILLE-NAXA/docs/naxa-security/NAXA_SECURITY_CAHIER_DES_CHARGES_V1.1.md#L1666) | journal complet ; | Contrôle de section |
+| 🔴 | [L1667](https://github.com/kenzimayaka-glitch/NAXA/blob/0180744f020d1e7de630bae8c4386105f7c92e7c/integration/FAMILLE-NAXA/docs/naxa-security/NAXA_SECURITY_CAHIER_DES_CHARGES_V1.1.md#L1667) | annulation ; | Contrôle de section |
+| 🔴 | [L1668](https://github.com/kenzimayaka-glitch/NAXA/blob/0180744f020d1e7de630bae8c4386105f7c92e7c/integration/FAMILLE-NAXA/docs/naxa-security/NAXA_SECURITY_CAHIER_DES_CHARGES_V1.1.md#L1668) | comportement fail-safe ; | Contrôle de section |
+| 🔴 | [L1669](https://github.com/kenzimayaka-glitch/NAXA/blob/0180744f020d1e7de630bae8c4386105f7c92e7c/integration/FAMILLE-NAXA/docs/naxa-security/NAXA_SECURITY_CAHIER_DES_CHARGES_V1.1.md#L1669) | priorité incendie. | Qualification matérielle par modèle et site requise. Simulation insuffisante. |
+
+## 28.5 Critères VERT GLOBAL
+
+Joindre la preuve spécifique au scénario
+
+| État | Source | Point ou début du passage | Piste à vérifier |
+|---|---|---|---|
+| 🔴 | [L1673](https://github.com/kenzimayaka-glitch/NAXA/blob/0180744f020d1e7de630bae8c4386105f7c92e7c/integration/FAMILLE-NAXA/docs/naxa-security/NAXA_SECURITY_CAHIER_DES_CHARGES_V1.1.md#L1673) | NAXA SECURITY ne peut être déclaré VERT GLOBAL que si : | Contrôle de section |
+| 🔴 | [L1674](https://github.com/kenzimayaka-glitch/NAXA/blob/0180744f020d1e7de630bae8c4386105f7c92e7c/integration/FAMILLE-NAXA/docs/naxa-security/NAXA_SECURITY_CAHIER_DES_CHARGES_V1.1.md#L1674) | toutes les fonctionnalités du périmètre approuvé sont développées ou explicitement exclues par une décision tracée ; | Contrôle de section |
+| 🔴 | [L1675](https://github.com/kenzimayaka-glitch/NAXA/blob/0180744f020d1e7de630bae8c4386105f7c92e7c/integration/FAMILLE-NAXA/docs/naxa-security/NAXA_SECURITY_CAHIER_DES_CHARGES_V1.1.md#L1675) | toutes les formules et règles d'abonnement sont testées ; | Contrôle de section |
+| 🔴 | [L1676](https://github.com/kenzimayaka-glitch/NAXA/blob/0180744f020d1e7de630bae8c4386105f7c92e7c/integration/FAMILLE-NAXA/docs/naxa-security/NAXA_SECURITY_CAHIER_DES_CHARGES_V1.1.md#L1676) | les paiements et entitlements sont réellement connectés et vérifiés ; | Contrôle de section |
+| 🟡 | [L1677](https://github.com/kenzimayaka-glitch/NAXA/blob/0180744f020d1e7de630bae8c4386105f7c92e7c/integration/FAMILLE-NAXA/docs/naxa-security/NAXA_SECURITY_CAHIER_DES_CHARGES_V1.1.md#L1677) | les appareils certifiés dans le catalogue ont des preuves de tests ; | [SecurityNativeEvidencePolicy](https://github.com/kenzimayaka-glitch/NAXA/blob/0180744f020d1e7de630bae8c4386105f7c92e7c/integration/FAMILLE-NAXA/apps/android/naxa-security/src/main/java/cm/naxa/naxasecurity/SecurityNativeEvidencePolicy.kt) |
+| 🔴 | [L1678](https://github.com/kenzimayaka-glitch/NAXA/blob/0180744f020d1e7de630bae8c4386105f7c92e7c/integration/FAMILLE-NAXA/docs/naxa-security/NAXA_SECURITY_CAHIER_DES_CHARGES_V1.1.md#L1678) | les alarmes locales fonctionnent indépendamment de NAXA ; | Qualification matérielle par modèle et site requise. Simulation insuffisante. |
+| 🔴 | [L1679](https://github.com/kenzimayaka-glitch/NAXA/blob/0180744f020d1e7de630bae8c4386105f7c92e7c/integration/FAMILLE-NAXA/docs/naxa-security/NAXA_SECURITY_CAHIER_DES_CHARGES_V1.1.md#L1679) | les scénarios fumée/incendie sont testés avec centrale et matériel adaptés ; | Qualification matérielle par modèle et site requise. Simulation insuffisante. |
+| 🔴 | [L1680](https://github.com/kenzimayaka-glitch/NAXA/blob/0180744f020d1e7de630bae8c4386105f7c92e7c/integration/FAMILLE-NAXA/docs/naxa-security/NAXA_SECURITY_CAHIER_DES_CHARGES_V1.1.md#L1680) | les commandes distantes sont sécurisées et leurs états prouvés ; | Contrôle de section |
+| 🟡 | [L1681](https://github.com/kenzimayaka-glitch/NAXA/blob/0180744f020d1e7de630bae8c4386105f7c92e7c/integration/FAMILLE-NAXA/docs/naxa-security/NAXA_SECURITY_CAHIER_DES_CHARGES_V1.1.md#L1681) | les droits et l'isolation inter-organisations sont testés côté serveur ; | [SecurityNativeWorkspace](https://github.com/kenzimayaka-glitch/NAXA/blob/0180744f020d1e7de630bae8c4386105f7c92e7c/integration/FAMILLE-NAXA/apps/android/naxa-security/src/main/java/cm/naxa/naxasecurity/SecurityNativeWorkspace.kt) |
+| 🟡 | [L1682](https://github.com/kenzimayaka-glitch/NAXA/blob/0180744f020d1e7de630bae8c4386105f7c92e7c/integration/FAMILLE-NAXA/docs/naxa-security/NAXA_SECURITY_CAHIER_DES_CHARGES_V1.1.md#L1682) | le GPS et les présences sont recettés ; | [SecurityAttendanceCapture](https://github.com/kenzimayaka-glitch/NAXA/blob/0180744f020d1e7de630bae8c4386105f7c92e7c/integration/FAMILLE-NAXA/apps/android/naxa-security/src/main/java/cm/naxa/naxasecurity/SecurityAttendanceCapture.kt) |
+| 🔴 | [L1683](https://github.com/kenzimayaka-glitch/NAXA/blob/0180744f020d1e7de630bae8c4386105f7c92e7c/integration/FAMILLE-NAXA/docs/naxa-security/NAXA_SECURITY_CAHIER_DES_CHARGES_V1.1.md#L1683) | les langues FR/EN/Fulfulde sont complètes et relues ; | Vérifier annonce, focus, texte agrandi, langues, sens de lecture et thèmes. |
+| 🔴 | [L1684](https://github.com/kenzimayaka-glitch/NAXA/blob/0180744f020d1e7de630bae8c4386105f7c92e7c/integration/FAMILLE-NAXA/docs/naxa-security/NAXA_SECURITY_CAHIER_DES_CHARGES_V1.1.md#L1684) | le support/livechat est réellement connecté ; | Contrôle de section |
+| 🔴 | [L1685](https://github.com/kenzimayaka-glitch/NAXA/blob/0180744f020d1e7de630bae8c4386105f7c92e7c/integration/FAMILLE-NAXA/docs/naxa-security/NAXA_SECURITY_CAHIER_DES_CHARGES_V1.1.md#L1685) | Android et Web/PWA sont testés distinctement ; | Contrôle de section |
+| 🔴 | [L1686](https://github.com/kenzimayaka-glitch/NAXA/blob/0180744f020d1e7de630bae8c4386105f7c92e7c/integration/FAMILLE-NAXA/docs/naxa-security/NAXA_SECURITY_CAHIER_DES_CHARGES_V1.1.md#L1686) | les notifications réelles sont reçues ; | Contrôle de section |
+| 🔴 | [L1687](https://github.com/kenzimayaka-glitch/NAXA/blob/0180744f020d1e7de630bae8c4386105f7c92e7c/integration/FAMILLE-NAXA/docs/naxa-security/NAXA_SECURITY_CAHIER_DES_CHARGES_V1.1.md#L1687) | les tests de charge, restauration et sécurité sont passés ; | Contrôle de section |
+| 🔴 | [L1688](https://github.com/kenzimayaka-glitch/NAXA/blob/0180744f020d1e7de630bae8c4386105f7c92e7c/integration/FAMILLE-NAXA/docs/naxa-security/NAXA_SECURITY_CAHIER_DES_CHARGES_V1.1.md#L1688) | les intégrations famille sont prouvées ; | Contrôle de section |
+| 🔴 | [L1689](https://github.com/kenzimayaka-glitch/NAXA/blob/0180744f020d1e7de630bae8c4386105f7c92e7c/integration/FAMILLE-NAXA/docs/naxa-security/NAXA_SECURITY_CAHIER_DES_CHARGES_V1.1.md#L1689) | les réserves sont fermées ou formellement acceptées avec risque ; | Contrôle de section |
+| 🔴 | [L1690](https://github.com/kenzimayaka-glitch/NAXA/blob/0180744f020d1e7de630bae8c4386105f7c92e7c/integration/FAMILLE-NAXA/docs/naxa-security/NAXA_SECURITY_CAHIER_DES_CHARGES_V1.1.md#L1690) | les rapports de recette et documents de continuité sont mis à jour. | Contrôle de section |
+| 🟡 | [L1692](https://github.com/kenzimayaka-glitch/NAXA/blob/0180744f020d1e7de630bae8c4386105f7c92e7c/integration/FAMILLE-NAXA/docs/naxa-security/NAXA_SECURITY_CAHIER_DES_CHARGES_V1.1.md#L1692) | Aucun pourcentage de complétude basé sur le nombre d'écrans ne vaut preuve d'achèvement. | [SecurityNativeEvidencePolicy](https://github.com/kenzimayaka-glitch/NAXA/blob/0180744f020d1e7de630bae8c4386105f7c92e7c/integration/FAMILLE-NAXA/apps/android/naxa-security/src/main/java/cm/naxa/naxasecurity/SecurityNativeEvidencePolicy.kt) |
