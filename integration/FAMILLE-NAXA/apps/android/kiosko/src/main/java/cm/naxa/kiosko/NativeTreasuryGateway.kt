@@ -16,7 +16,7 @@ class NativeTreasuryGateway(origin:String,private val publishableKey:String,priv
   endpoint=URL(u,"/rest/v1/rpc/kiosko_gateway")
  }
  private suspend fun call(op:String,args:JSONObject,actor:String?):JSONObject{
-  require(op in setOf("workspace_context","read_treasury","post_manual","close_with_reason","workspace_records","service_reminder_center","mark_service_contacted","support_snapshot","support_agent_context","support_agent_queue","support_transition","support_send_message","support_messages_snapshot","support_attachment","security_camera_snapshot","support_timeline","close_support_ticket","advisor_snapshot","service_financial_summary","billing_snapshot","billing_history","billing_claim_snapshot","declare_billing_claim","acknowledge_billing_match")||op in NativeBusinessWritePolicy.fields)
+  require(op in setOf("workspace_context","post_stock","read_treasury","post_manual","close_with_reason","workspace_records","service_reminder_center","mark_service_contacted","support_snapshot","support_agent_context","support_agent_queue","support_transition","support_send_message","support_messages_snapshot","support_attachment","security_camera_snapshot","support_timeline","close_support_ticket","advisor_snapshot","service_financial_summary","billing_snapshot","billing_history","billing_claim_snapshot","declare_billing_claim","acknowledge_billing_match")||op in NativeBusinessWritePolicy.fields)
   val access=token();require(access.length>=20&&access.none{it.isWhitespace()})
   val body=JSONObject().put("p_operation",op).put("p_args",args).put("p_actor",actor?:JSONObject.NULL).toString().toByteArray(Charsets.UTF_8)
   return withContext(Dispatchers.IO){
@@ -54,6 +54,26 @@ class NativeTreasuryGateway(origin:String,private val publishableKey:String,priv
   check(j.get("truncated") is Boolean)
   val fields=NativeBusinessPolicy.fields.getValue(section)
   return NativeBusinessRecords((0 until rows.length()).map{i->val row=rows.getJSONObject(i);fields.associateWith{k->val v=row.get(k);check(v==JSONObject.NULL||v is String||v is Int||v is Long||v is Boolean);if(v==JSONObject.NULL)"—" else if(v is Boolean)if(v)"Oui" else "Non" else v.toString()}},j.getBoolean("truncated"))
+ }
+ /** No optimistic confirmation: compare the write receipt and the exact scoped product re-read. */
+ suspend fun postStock(s:TreasuryScope,command:NativeStockCommand):NativeStockReadback{
+  require(command.valid()&&TreasuryContract.valid(s,TreasuryCommand(s.userId,"open",null,0,0)))
+  val cmd=args(s).put("p_event",command.eventId).put("p_product",command.productId)
+   .put("p_kind",command.kind).put("p_supplier",command.supplierId?:JSONObject.NULL)
+   .put("p_qty",command.quantity).put("p_unit",command.unit).put("p_version",command.expectedVersion)
+  val receipt=call("post_stock",cmd,s.userId)
+  val receiptFields=receipt.keys().asSequence().associateWith { key -> receipt.get(key).let { if(it==JSONObject.NULL)null else it } }
+  check(NativeStockPolicy.accepts(s,command,receiptFields)){"STOCK_RECEIPT_MISMATCH"}
+  val envelope=call("workspace_records",args(s).put("p_section","products").put("p_limit",100),s.userId)
+  val rows=envelope.getJSONArray("rows")
+  check(NativeBusinessPolicy.accepts(s,envelope.getString("org_id"),envelope.getString("app_id"),envelope.getString("site_id"),"products",envelope.getString("section"),100,rows.length()))
+  check(envelope.get("truncated") is Boolean)
+  val row=(0 until rows.length()).map(rows::getJSONObject).singleOrNull{
+   it.getString("product_id")==command.productId
+  }?:error("STOCK_READBACK_UNAVAILABLE")
+  val confirmed=NativeStockReadback(command.productId,exact(row,"stock"),exact(row,"version"))
+  check(NativeStockPolicy.rereadConfirmed(command,confirmed)){"STOCK_READBACK_UNCONFIRMED"}
+  return confirmed
  }
  private fun billingArgs(s:NativeBillingScope):JSONObject{require(NativeBillingPolicy.validScope(s));return JSONObject().put("p_org",s.orgId).put("p_app",s.appId)}
  private fun scopedBilling(s:NativeBillingScope,j:JSONObject):JSONObject{check(j.getString("org_id")==s.orgId&&j.getString("app_id")==s.appId);return j}

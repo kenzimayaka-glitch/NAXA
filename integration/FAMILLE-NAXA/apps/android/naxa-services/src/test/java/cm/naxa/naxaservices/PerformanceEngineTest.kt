@@ -3,6 +3,18 @@ package cm.naxa.naxaservices
 import cm.naxa.naxaservices.data.LocalAccountingEntry
 import cm.naxa.naxaservices.data.LocalManagementRecord
 import cm.naxa.naxaservices.data.LocalSale
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
 import java.time.LocalDate
 import java.time.ZoneId
 import org.junit.Assert.assertEquals
@@ -332,5 +344,101 @@ class PerformanceEngineTest {
         assertEquals(1000L,result.operatingExpensesXaf)
         assertEquals(10000L,result.day.actualXaf)
         assertEquals(10000L,result.month.actualXaf)
+    }
+
+    private fun loadedInputs(): PerformanceInputs = PerformanceInputs(
+        sales = List(10_000) { i ->
+            sale("fixture-$i", today, 100L, 60L).copy(
+                status = if (i % 5 == 0) "pending" else "confirmed",
+                paymentMethod = when (i % 4) { 0 -> "cash"; 1 -> "mobile_money"; else -> "card" },
+            )
+        },
+        accounting = List(2_000) { i -> expense(20).copy(id = "expense-$i") },
+        objectives = listOf(goal("month", 1_000_000L)),
+        supplierPayablesXaf = 90_000L, lowStockCount = 17,
+    )
+
+    @Test fun baselineLargeFixtureProducesExpectedTotalsAndTimings() {
+        val input = loadedInputs()
+        val start = System.nanoTime()
+        val original = NaxaPerformanceEngine.analyze(
+            input.sales, input.accounting, input.objectives, input.supplierPayablesXaf,
+            input.lowStockCount, now, zone,
+        )
+        println("BASELINE_ENGINE elapsed_ms=${(System.nanoTime() - start) / 1_000_000.0} sales=10000 entries=2000 no_device_threshold")
+        assertEquals(800_000L, original.revenueXaf)
+        assertEquals(480_000L, original.costOfGoodsXaf)
+        assertEquals(40_000L, original.operatingExpensesXaf)
+        assertEquals(280_000L, original.operatingProfitProxyXaf)
+        assertEquals(listOf(14, 12, 5), listOf(
+            original.dailyFinancialTrend.size, original.monthlyFinancialTrend.size, original.yearlyFinancialTrend.size,
+        ))
+    }
+
+    @Test fun backgroundSnapshotMatchesEveryBaselineFieldAndKeepsMetering() = runBlocking<Unit> {
+        val input = loadedInputs()
+        val baseline = NaxaPerformanceEngine.analyze(input.sales, input.accounting, input.objectives,
+            input.supplierPayablesXaf, input.lowStockCount, now, zone)
+        val caller = Thread.currentThread()
+        val worker = AtomicReference<Thread>()
+        Executors.newSingleThreadExecutor { task ->
+            Thread(task, "qualified-pilotage-worker").also(worker::set)
+        }
+            .asCoroutineDispatcher().use { dispatcher ->
+                val observedThreads = mutableSetOf<Thread>()
+                val observed = input.copy(sales = object : AbstractList<LocalSale>() {
+                    override val size = input.sales.size
+                    override fun get(index: Int): LocalSale {
+                        observedThreads += Thread.currentThread()
+                        return input.sales[index]
+                    }
+                })
+                val start = System.nanoTime()
+                val actual = computePerformanceSnapshot(observed, now, zone, dispatcher)
+                println("BACKGROUND_SNAPSHOT elapsed_ms=${(System.nanoTime() - start) / 1_000_000.0} sales=10000 entries=2000 no_device_threshold")
+                assertEquals(1, observedThreads.size)
+                assertSame(worker.get(), observedThreads.single())
+                assertNotSame(caller, observedThreads.single())
+                assertEquals(baseline, actual.dashboard)
+                assertEquals(listOf(200_000L, 200_000L, 400_000L), actual.channels)
+                assertEquals(now, actual.measuredAt)
+            }
+    }
+
+    @Test fun newerSnapshotCancelsAnOlderCalculationBeforePublication() = runBlocking<Unit> {
+        withTimeout(10_000L) {
+            val inputs = MutableSharedFlow<PerformanceInputs>()
+            val a = PerformanceInputs(listOf(sale("from-a", today, 100L)), emptyList(), emptyList(), 0, 0)
+            val b = PerformanceInputs(listOf(sale("from-b", today, 250L).copy(siteId = "site-b")), emptyList(), emptyList(), 0, 0)
+            val started = CompletableDeferred<Unit>()
+            val cancelled = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val outcome = CompletableDeferred<PerformanceSnapshot>()
+            val calculate: suspend (PerformanceInputs, Long, ZoneId) -> PerformanceSnapshot = { input, time, z ->
+                if (input == a) {
+                    try {
+                        started.complete(Unit)
+                        release.await()
+                    } finally {
+                        if (!release.isCompleted) cancelled.complete(Unit)
+                    }
+                }
+                computePerformanceSnapshot(input, time, z)
+            }
+            val collect = launch(start = CoroutineStart.UNDISPATCHED) {
+                outcome.complete(inputs.latestPerformance(zone, { now }, calculate).first())
+            }
+            try {
+                inputs.subscriptionCount.first { it > 0 }
+                inputs.emit(a)
+                started.await()
+                inputs.emit(b)
+                cancelled.await()
+                assertEquals(250L, outcome.await().dashboard.revenueXaf)
+                release.complete(Unit)
+            } finally {
+                collect.cancel()
+            }
+        }
     }
 }
