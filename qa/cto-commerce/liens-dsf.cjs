@@ -36,6 +36,19 @@ const trace={links:[],statements:[]};
 reconcileLinks(model,model,t,trace);
 assert.equal(trace.links.length,95);
 
+// Distinct signed values per connected pair expose swapped columns and avoid counting zero as blank.
+const groups=new Map();
+for(const {from,to} of trace.links){
+ const a=groups.get(from)??new Set([from]), b=groups.get(to)??new Set([to]);
+ const union=new Set([...a,...b]);
+ for(const key of union)groups.set(key,union);
+}
+const amounts=new Map();
+for(const [i,keys] of [...new Set(groups.values())].entries()){
+ const value=i===0?0:i%2===0?87543+i:-87543-i;
+ for(const key of keys)amounts.set(key,value);
+}
+assert.ok(new Set(amounts.values()).size>10);
 function linkedBook(change){
  const book=XLSX.utils.book_new();
  t.sheets.forEach((name,i)=>XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([["Exercice fictif "+i]]),name));
@@ -44,7 +57,7 @@ function linkedBook(change){
   const [sheet,address]=key.split("!");
   XLSX.utils.sheet_add_aoa(book.Sheets[sheet],[[value]],{origin:address});
  }
- for(const {from,to} of trace.links){put(from,87654);put(to,87654)}
+ for(const {from,to} of trace.links){put(from,amounts.get(from));put(to,amounts.get(to))}
  for(const {from} of trace.links){
   const [sheet,address]=from.split("!");
   book.Sheets[sheet][address].f=model.Sheets[sheet][address].f;
@@ -65,14 +78,14 @@ test("Normal | reopen and reconcile all 95 direct links with exact amounts and s
  const rows=await exported();
  assert.equal(rows.length,95);
  for(const [i,r] of rows.entries()){
-  const link=trace.links[i];
-  assert.deepEqual(r,[link.from,link.to,"87654","87654","0","Concordant"]);
+  const link=trace.links[i],value=String(amounts.get(link.from));
+  assert.deepEqual(r,[link.from,link.to,value,value,"0","Concordant"]);
  }
 });
 test("Normal | foreign cached total and changed expression are distinguishable on re-reading",async()=>{
  const [one,two]=trace.links;
  function source(book,key){const [s,k]=key.split("!");return book.Sheets[s][k]}
- const rows=await exported(book=>{source(book,one.from).v=87655;source(book,two.from).f="1+1"});
- assert.deepEqual(rows[0].slice(2),["87655","87654","1","Écart"]);
- assert.deepEqual(rows[1].slice(2),["87654","87654","","Non vérifié"]);
+ const rows=await exported(book=>{source(book,one.from).v=-111;source(book,two.from).f="1+1"});
+ assert.deepEqual(rows[0].slice(2),["-111","0","-111","Écart"]);
+ assert.deepEqual(rows[1].slice(2),[String(amounts.get(two.from)),String(amounts.get(two.to)),"","Non vérifié"]);
 });
