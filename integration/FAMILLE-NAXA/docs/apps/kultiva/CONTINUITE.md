@@ -774,3 +774,12 @@ Branche `work/agricolte`, reprise `de99619e`, candidat `83cbb1a34b2f111375da0202
 Traduction du bandeau, des actions rapides, des cartes des espaces, du tiroir et des intitulés de navigation. Contrôle anglais renforcé sur les cartes Parcelles et Vendre, retour accueil et grande police, sans modifier les clés de route. Les écrans métier profonds restent partiellement en français. Le mode démo conserve ses quatre onglets sans inventer une session.
 
 Les 24 références de la BULK 2 restent le corpus. Les captures de lancement clair et sombre à 200 % ne permettent pas de conclure sur la parité complète, les animations ou TalkBack réel. Restent ouverts les espaces authentifiés à cinq onglets selon droits, la validation métier connectée et le contrôle physique. Aucune publication ni migration.
+
+
+## 25 décembre 2026 — BULK 4 Android
+
+Branche `work/agricolte`, reprise `9af3226a`, candidat `626ebd7d744a59b391845dc8c1d0610d1ea63641`. [GitHub Actions 51703204467](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51703204467) sans validation complète. Ne pas compter les tests non exécutés comme réussis. Classe `cm.naxa.kultiva.LargeTextNavigationTest`.
+
+Cinq destinations locales avec Marché mis en avant et Tâches sur sa propre pile. Filtre des tâches restantes, ajout et coche sur le journal existant. [Première recette](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51701622963) sur 981dfcfb, 4/5. Menu FR/EN et parcours à 200 % réussis. Au retour du Marché, le test taskJournalKeepsFilterAcrossTabs n’a pas retrouvé le parent cliquable de Tâches. Correction du test pour relire le nœud avant le clic sans répéter son action. Recette du correctif bloquée avant démarrage par le plafond Actions. Relancer le run 51703204467. Le rendu à grande police répartit les onglets sur deux lignes. Vérifier le filtre et le rendu sur appareil. Les accès serveur restent à raccorder.
+
+Les 24 références vidéo restent applicables. La parité immersive exhaustive, les parcours authentifiés selon rôles, TalkBack sur appareil et la recette physique restent ouverts. Aucun déploiement.
