@@ -31,6 +31,12 @@ def recover(destination):
                     src.rename(destination/(job+suffix+'.'+str(int(time.time()))+'.'+digest+'.quarantine'))
         marker.unlink()
 
+def unchanged(path, original):
+    # Reading the digest can itself update atime. Detect changes to the inode or content.
+    def key(s):
+        return (s.st_dev,s.st_ino,s.st_mode,s.st_nlink,s.st_size,s.st_mtime_ns,s.st_ctime_ns)
+    return key(path.lstat())==key(original)
+
 def purge_quarantine(destination,now=None,retention_seconds=86400):
     if not 0<=retention_seconds<=86400:raise ValueError('invalid retention window')
     # Only remove single-link regular files created and fingerprinted by recover().
@@ -51,7 +57,7 @@ def purge_quarantine(destination,now=None,retention_seconds=86400):
                 if licensed!='f':continue
             with file.open('rb') as fp:
                 if hashlib.file_digest(fp,'sha256').hexdigest()!=digest:continue
-            if file.lstat()==meta:file.unlink()
+            if unchanged(file,meta):file.unlink()
         except (ValueError,FileNotFoundError):continue
 
 def purge(destination,retention_seconds=86400):
@@ -70,7 +76,7 @@ def purge(destination,retention_seconds=86400):
             with file.open('rb') as fp:
                 if hashlib.file_digest(fp,'sha256').hexdigest()!=digest:
                     raise RuntimeError('archive identity changed')
-            if file.lstat()!=identity:raise RuntimeError('archive changed during purge')
+            if not unchanged(file,identity):raise RuntimeError('archive changed during purge')
             file.unlink()
         query(f"delete from tv_internal.captures where event='{event}' and checksum='{digest}'")
 def capture(source,destination,stop=None):
