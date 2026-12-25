@@ -20,8 +20,13 @@ internal object CapturePolicy {
     fun creditCandidate(channel: String, message: String): Boolean {
         if (message.length !in 12..8000) return false
         val text = java.text.Normalizer.normalize(message, java.text.Normalizer.Form.NFD)
-            .replace(Regex("\\p{M}+"), "").lowercase(java.util.Locale.ROOT)
-        if (Regex("\\b(?:otp|pin|code de confirmation|code de securite|code de verification|mot de passe|passcode|verification code|security code|one.time (?:password|code)|code secret|code confidentiel)\\b").containsMatchIn(text)) return false
+            .replace(Regex("""[\p{M}\p{Cf}]+"""), "").lowercase(java.util.Locale.ROOT)
+            .replace(Regex("""[\s\u00a0\u202f]+"""), " ")
+        if (Regex("""\b(?:o[\s.-]*t[\s.-]*p|p[\s.-]*i[\s.-]*n|passcode|password|secret|mot\s+de\s+passe|code\s+(?:(?:de\s+|d['’]\s*)?(?:verification|confirmation|securite|authentification|connexion)|confidentiel|(?:a\s+)?usage\s+unique)|(?:verification|security|authentication|login|confirmation|one[\s-]+time)\s+(?:password|code))\b""").containsMatchIn(text)) return false
+        if (Regex("""\b(?:financial transaction id|identifiant de transaction financiere|id transaction)\s*:""").findAll(text).take(2).count() > 1 ||
+            Regex("""\b(?:you have received|vous avez recu|your payment(?: of)?|votre paiement de|paiement de|payment de)\b""").findAll(text).take(2).count() > 1) return false
+        val reference=Regex("""\b(?:financial transaction id|identifiant de transaction financiere|id transaction)\s*:\s*([a-z0-9.-]+)""").find(text) ?: return false
+        if (reference.groupValues[1].none { it.isLetterOrDigit() }) return false
         return when (channel) {
             "mtn_momo" -> (text.contains("vous avez recu") || text.contains("you have received")) &&
                 (text.contains("financial transaction id") || text.contains("identifiant de transaction financiere"))

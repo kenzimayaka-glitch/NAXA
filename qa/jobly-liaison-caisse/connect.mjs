@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {zippleLab} from './zipple-lab.mjs';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
@@ -27,9 +28,10 @@ const endpoint='https://fixture.invalid/functions/v1/grillad';
 const json=(value,status=200)=>new Response(JSON.stringify(value),{status,headers:{'Content-Type':'application/json'}});
 const identity={url:'https://storage.invalid',key:'fixture-public',service:'fixture-laboratory',origins:[origin]};
 const lines=[{item,qty:2}];
+const zipItem=id(30),zipSession=id(31),zipTable=id(32),zipAccess='d'.repeat(64),accessHash=digest(zipAccess);
 
 // Select only the business functions by name. Never load a complete SQL
-// draft. Views of identity, scope, partner availability and ZIPPLE inventory
+// draft. Views of identity, scope, partner availability
 // are fixtures. The GrillaD order, stock and replay code is the project code.
 function business(file,name){
  const source=content('supabase/drafts/grillad_connect_'+file+'.sql');
@@ -54,8 +56,7 @@ const baseline=[
  'create table grillad_private.connect_lines(order_id uuid,org uuid,site uuid,item uuid,qty bigint,price bigint,cost bigint);',
  'create table grillad_private.connect_history(order_id uuid,event uuid,actor uuid,status text,request jsonb,primary key(order_id,event));',
  'create table grillad_private.cash(id uuid,org uuid,site uuid,closed_at timestamptz);',
- 'create table zipple_inventory_fixture(available int,guest_hash text);',
- "insert into zipple_inventory_fixture values(17,'"+guestHash+"');",
+ zippleLab({org,site,actor,item:zipItem,guestHash,accessHash,session:zipSession,table:zipTable}),
  "insert into famille_core.locations values('"+site+"','"+org+"','Partenaire test');",
  "insert into grillad_private.connect_links values('"+link+"','"+org+"','"+site+"','fixture-link',true);",
  "insert into grillad_private.connect_table_pairs values('"+link+"','"+table+"',true);",
@@ -66,12 +67,24 @@ const baseline=[
  ...['market_link','market_list','market_request'].map(n=>business('multi_partner_v1',n))
 ];
 function inventory(){
- return JSON.parse(db("select json_build_array(prepared-sold-connect_reserved,connect_reserved,sold,(select available from zipple_inventory_fixture),(select count(*) from grillad_private.connect_orders),(select count(*) from grillad_private.connect_history)) from grillad_private.items;"));
+ return JSON.parse(db("select json_build_array(prepared-sold-connect_reserved,connect_reserved,sold,(select available_qty from zp_menu_items),(select count(*) from grillad_private.connect_orders),(select count(*) from grillad_private.connect_history)) from grillad_private.items;"));
 }
 let replyMode='normal',ticketMode='normal';
 const zipple=createBusinessGateway({origins:[origin],allowGuestOpen:true,rpc:async(name,args)=>{
+ if(name==='zp_create_order'||name==='zp_cancel_unprepared_order'||name==='zp_guest_menu'){
+  const fields={zp_create_order:['p_access','p_guest_hash','p_site','p_channel','p_table_session','p_request','p_lines'],
+   zp_cancel_unprepared_order:['p_access','p_site','p_order','p_reason'],zp_guest_menu:['p_guest_hash']}[name];
+  assert.deepEqual(Object.keys(args).sort(),[...fields].sort());
+  try{
+   const value=db('select to_jsonb(public.'+name+'('+fields.map(f=>quote(args[f])).join(',')+'));');
+   return value?JSON.parse(value):null;
+  }catch(e){
+   const code=e.stderr.match(/ERROR:\s+(DENIED|ITEM_UNAVAILABLE|IDEMPOTENCY_CONFLICT)\b/)?.[1];
+   if(code)throw Error(code);
+   console.error(e.stderr.slice(0,320));throw e;
+  }
+ }
  assert.deepEqual(args,{p_guest_hash:guestHash});
- if(name==='zp_guest_menu')return {remaining:Number(db("select available from zipple_inventory_fixture where guest_hash="+quote(args.p_guest_hash)))};
  assert.equal(name,'grillad_zipple_issue_ticket');
  return {ticket:ticketMode==='alias'?args.p_guest_hash:ticket,expires_at:new Date(Date.now()+300000).toISOString(),partner_count:1};
 }});
@@ -81,7 +94,12 @@ const zip=(action,payload={})=>zipple(new Request(origin+'/zipple-business/'+act
 }));
 async function zipStock(){
  const r=await zip('guest_menu');assert.equal(r.status,200);
- return (await r.json()).data.remaining;
+ const menu=(await r.json()).data;
+ assert.equal(menu.site_id,site);assert.equal(menu.table_session_id,zipSession);
+ assert.equal(menu.menu.length,1);assert.equal(menu.menu[0].id,zipItem);
+ const remaining=Number(db("select zp_sellable_channel_qty("+quote(zipItem)+",'table');"));
+ assert.equal(menu.menu[0].available,remaining>0);
+ return remaining;
 }
 const adapters={
  grillad_market_list:['p_table'],
@@ -179,6 +197,29 @@ test('ZIPPLE to GrillaD: explicit sharing, interrupted submit, cancellation and 
    await assert.rejects(seller(step('cancelled',11,{reason:' '})),{status:400});
    assert.deepEqual(inventory(),[0,2,1,17,2,1]);
   });
+  await t.test('ZIPPLE order, lost reply, retry and cancellation preserve the active GrillaD reservation',async()=>{
+   const body={site_id:site,table_session_id:zipSession,request_id:id(33),lines:[{item_id:zipItem,qty:3}]};
+   const create=payload=>zip('guest_order_create',payload);
+   assert.equal((await create({...body,site_id:id(99)})).status,403);
+   assert.equal((await create(body)).status,200); // First HTTP body lost after commit.
+   const retry=await create(body);
+   assert.equal(retry.status,200);
+   const saved=(await retry.json()).data;
+   assert.equal(saved.status,'received');assert.equal(saved.total_xaf,1500);
+   assert.equal((await create({...body,lines:[{item_id:zipItem,qty:1}]})).status,409);
+   assert.equal(await zipStock(),14);
+   assert.deepEqual(inventory(),[0,2,1,14,2,1]);
+   assert.equal(db("select count(*) from zp_orders;"),"1");
+   const cancel=()=>zipple(new Request(origin+'/zipple-business/cancel',{
+    method:'POST',headers:{origin,authorization:'Bearer '+zipAccess,'Content-Type':'application/json'},
+    body:JSON.stringify({app_id:'ZIPPLE',site_id:site,order_id:saved.id,reason:'Annulation de test'})
+   }));
+   assert.equal((await (await cancel()).json()).data,true);
+   assert.equal((await (await cancel()).json()).data,false);
+   assert.equal(db("select count(*) from zp_order_events where event_type='cancel';"),"1");
+   assert.equal(await zipStock(),17);assert.deepEqual(inventory(),[0,2,1,17,2,1]);
+   console.log('PASS · deux stocks SQL, ZIPPLE 17 → 14 → 17, GrillaD reste réservé');
+  });
   await t.test('lost cancellation, wrong and stale receipts: only one stock release',async()=>{
    const cancel=step('cancelled',12,{reason:'Demande de test'});
    for(const mode of ['drop','wrong','stale']){
@@ -212,5 +253,5 @@ test('ZIPPLE to GrillaD: explicit sharing, interrupted submit, cancellation and 
   });
  }finally{await browser.close()}
 
- console.log('PASS · 2 commandes, 1 réservation puis 1 restitution, zéro vente supplémentaire');
+ console.log('PASS · 2 commandes GrillaD, 1 commande ZIPPLE, annulations et restitutions uniques');
 });

@@ -15,4 +15,7 @@ class BootikPaymentEvidenceTest {
   assertNull(payer("5000",suffix=" PIN 0000"))
   assertNull(payer("5000",suffix=" Financial transaction ID: 123456789"))
  }
+ @Test fun refuseMixedOrdersAndPrivateCodes(){
+  for(s in listOf(" ID transaction : ABCD23", " Financial Transaction ID: TEST234", " Code de sécurité 1234", " O.T.P. 1234", " one-time password 1234", " vous avez reçu 200 XAF"))assertNull(payer("5000",suffix=s))
+ }
 }

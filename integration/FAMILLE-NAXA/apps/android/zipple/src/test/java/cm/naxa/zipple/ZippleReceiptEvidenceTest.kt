@@ -13,4 +13,7 @@ class ZippleReceiptEvidenceTest {
   assertNull(receiptReference(msg("5000")+" "+msg("5000"),"mtn_momo",5000))
   assertNull(receiptReference(msg("5000")+" OTP 1234","mtn_momo",5000))
  }
+ @Test fun refuseMixedOrdersAndPrivateCodes(){
+  for(s in listOf(" ID transaction : ABCD23", " Financial Transaction ID: TEST234", " Code de sécurité 1234", " O.T.P. 1234", " one-time password 1234", " vous avez reçu 200 XAF"))assertNull(receiptReference(msg("5000")+s,"mtn_momo",5000))
+ }
 }

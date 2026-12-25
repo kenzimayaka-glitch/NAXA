@@ -22,7 +22,9 @@ object SmsPaymentParser {
     fun parsePayer(raw: String, channel: String): PayerSmsData? {
         if (raw.length !in 12..8000) return null
         val text = normalize(raw)
-        if (Regex("""\b(?:otp|pin|password|secret|mot de passe|code de verification)\b""").containsMatchIn(text)) return null
+        if (Regex("""\b(?:o[\s.-]*t[\s.-]*p|p[\s.-]*i[\s.-]*n|passcode|password|secret|mot\s+de\s+passe|code\s+(?:(?:de\s+|d['’]\s*)?(?:verification|confirmation|securite|authentification|connexion)|confidentiel|(?:a\s+)?usage\s+unique)|(?:verification|security|authentication|login|confirmation|one[\s-]+time)\s+(?:password|code))\b""").containsMatchIn(text)) return null
+        if (Regex("""\b(?:financial transaction id|identifiant de transaction financiere|id transaction)\s*:""").findAll(text).take(2).count() > 1 ||
+            Regex("""\b(?:you have received|vous avez recu|your payment(?: of)?|votre paiement de|paiement de|payment de)\b""").findAll(text).take(2).count() > 1) return null
         if (channel == "orange_money") {
             val payer = Regex("paiement de (.+?) reussi par ([0-9]{8,15})\\s+[^.]*[.]?\\s*id transaction:\\s*([a-z0-9.]+),\\s*montant:\\s*([0-9][0-9 .,]*)\\s*fcfa").find(text)
             if (payer != null && text.indexOf("id transaction:") == text.lastIndexOf("id transaction:")) return PayerSmsData(
@@ -57,7 +59,7 @@ object SmsPaymentParser {
     }
 
     private fun normalize(value: String): String = Normalizer.normalize(value, Normalizer.Form.NFD)
-        .replace(Regex("\\p{Mn}+"), "")
+        .replace(Regex("[\\p{M}\\p{Cf}]+"), "")
         .replace('\u00a0', ' ').replace('\u202f', ' ')
         .lowercase()
         .replace(Regex("\\s+"), " ")

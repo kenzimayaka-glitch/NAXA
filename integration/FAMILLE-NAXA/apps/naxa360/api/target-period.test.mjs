@@ -55,3 +55,32 @@ assert.deepEqual(await preview('farm',23),[403,{status:'FORBIDDEN'}]);
 expires=0;
 assert.equal((await preview('farm',23))[0],401);
 console.log('NAXA360_PERIOD_PASS · 2 tenants, target 100 then 200, end exclusive, incomplete facts, retry, grant expires mid-read');
+
+for(const stage of ['lookup','facts','refresh']){
+ let revoked=false,writes=0,existing=false;
+ const handler=createCalculationHandler({
+  clock:()=>new Date(at(26)),
+  authenticate:()=>revoked&&stage==='refresh'?null:{subject:'user',tenantId:'farm'},
+  repository:{
+   membership:(actorId,tenantId)=>({actorId,tenantId,active:true,grants:[{
+    scope,subjectId:'north',types:['target'],capabilities:revoked?['preview']:['record','preview']}]}),
+   lookupRecord:()=>{if(stage==='lookup')revoked=true;return existing?{status:'REPLAYED',snapshotId:'snap'}:null},
+   policies:()=>policies('farm'),
+   facts:async(q,p)=>{const value=await facts(q,p);revoked=true;return value},
+   recordOnce:()=>{writes++;return {status:'CREATED',snapshotId:'snap'}}
+  }
+ });
+ const submit=async()=>{const response=await handler(new Request('http://127.0.0.1/v1/tenants/farm/calculations/record',{
+  method:'POST',headers:{authorization:'Bearer test','content-type':'application/json'},
+  body:JSON.stringify({requestId:'one',type:'target',scope,subjectId:'north',asOf:at(23)})}));
+  return [response.status,await response.json()]};
+ existing=stage==='lookup';
+ assert.deepEqual(await submit(),[403,{status:'FORBIDDEN'}]);
+ assert.equal(writes,0);
+ if(stage!=='lookup'){
+  revoked=false;existing=true;
+  assert.deepEqual(await submit(),[200,{status:'REPLAYED',snapshotId:'snap'}]);
+  assert.equal(writes,0);
+ }
+}
+console.log('NAXA360_RECORD_PASS · suspended session, lost write grant, replay and restored read');

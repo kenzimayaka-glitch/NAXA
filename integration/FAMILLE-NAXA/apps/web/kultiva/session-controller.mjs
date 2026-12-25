@@ -12,6 +12,12 @@ export function createSessionController({base,scope,getToken,fetcher=globalThis.
  const active=()=>{if(closed)throw Error('SESSION_CLOSED')};
  async function session(){active();const token=await getToken();active();const identity=await readSiteSession(base,token,binding,fetcher);active();return {token,identity}}
  async function admin(){const x=await session();if(x.identity.role!=='administrator')throw Error('ADMIN_REQUIRED');return x}
+ async function currentAdmin(initial){
+  const current=await admin();
+  if(current.identity.actorId!==initial.identity.actorId||current.identity.roleVersion!==initial.identity.roleVersion||
+    current.token!==initial.token)throw Error('IDENTITY_CHANGED');
+  active();
+ }
  return {
   scope:binding,
   close(){closed=true;review=null},
@@ -20,15 +26,12 @@ export function createSessionController({base,scope,getToken,fetcher=globalThis.
    review=null;
    const initial=await admin();
    const result=await compareDeliveries({base,scope:binding,token:initial.token,fetcher,active});
-   const current=await admin();
-   if(current.identity.actorId!==initial.identity.actorId||current.identity.roleVersion!==initial.identity.roleVersion||
-      current.token!==initial.token)throw Error('IDENTITY_CHANGED');
-   active();
+   await currentAdmin(initial);
    return result;
   },
-  async directory(){const x=await admin();return readSiteRoles(base,x.token,binding,fetcher)},
-  async change(change){review=null;const x=await admin();return changeSiteRole(base,x.token,binding,change,fetcher)},
-  async preview(local){review=null;const x=await admin();const remote=await readCanonical(base,x.token,binding,fetcher);active();const preflight=canonicalPreflight(local,binding.siteId);const plan=planCanonicalReconciliation(remote,binding,preflight);if(!plan?.ready)return {ready:false,unsupported:preflight?.unsupported.length??0,conflict:plan?.conflict??null};review={actorId:x.identity.actorId,roleVersion:x.identity.roleVersion,revision:remote.revision,preflight:JSON.parse(JSON.stringify(preflight))};return {ready:true,revision:remote.revision,pending:plan.pending.length,observed:plan.observed.length}},
-  async confirm(local){const expected=review;review=null;if(!expected)throw Error('REVIEW_REQUIRED');const x=await admin();if(x.identity.actorId!==expected.actorId||x.identity.roleVersion!==expected.roleVersion)throw Error('IDENTITY_CHANGED');const pf=canonicalPreflight(local,binding.siteId);if(!equal(pf,expected.preflight))throw Error('LOCAL_JOURNAL_CHANGED');const store=await openStore(binding,x.identity.actorId);try{active();return await executeCanonicalSync({base,token:x.token,scope:binding,actorId:x.identity.actorId,preflight:pf,knownRevision:expected.revision,confirm:true,store,fetcher})}finally{store.close?.()} }
+  async directory(){const x=await admin();const result=await readSiteRoles(base,x.token,binding,fetcher);await currentAdmin(x);return result},
+  async change(change){review=null;const x=await admin();const result=await changeSiteRole(base,x.token,binding,change,fetcher);await currentAdmin(x);return result},
+  async preview(local){review=null;const x=await admin();const remote=await readCanonical(base,x.token,binding,fetcher);await currentAdmin(x);const preflight=canonicalPreflight(local,binding.siteId);const plan=planCanonicalReconciliation(remote,binding,preflight);if(!plan?.ready)return {ready:false,unsupported:preflight?.unsupported.length??0,conflict:plan?.conflict??null};review={actorId:x.identity.actorId,roleVersion:x.identity.roleVersion,revision:remote.revision,preflight:JSON.parse(JSON.stringify(preflight))};return {ready:true,revision:remote.revision,pending:plan.pending.length,observed:plan.observed.length}},
+  async confirm(local){const expected=review;review=null;if(!expected)throw Error('REVIEW_REQUIRED');const x=await admin();if(x.identity.actorId!==expected.actorId||x.identity.roleVersion!==expected.roleVersion)throw Error('IDENTITY_CHANGED');const pf=canonicalPreflight(local,binding.siteId);if(!equal(pf,expected.preflight))throw Error('LOCAL_JOURNAL_CHANGED');const store=await openStore(binding,x.identity.actorId);try{await currentAdmin(x);const outcome=await executeCanonicalSync({base,token:x.token,scope:binding,actorId:x.identity.actorId,preflight:pf,knownRevision:expected.revision,confirm:true,store,fetcher});await currentAdmin(x);return outcome}finally{store.close?.()} }
  };
 }

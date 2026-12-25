@@ -7,7 +7,9 @@ export function parentAccess(context,resource,child,now=Date.now()) {
  // Matricule alone never exposes personal data; generic payment entry only.
  if(context.level===1)return resource==='payment_entry';
  if(context.level!==2||context.appId!=='campus237'||context.status!=='active'||!Number.isFinite(now)||!Number.isFinite(context.expiresAt)||context.expiresAt<=now||!Array.isArray(context.grants))return false;
- const grant=context.grants.find(g=>g&&g.childId===child.id&&g.schoolId===child.schoolId&&g.active===true&&Array.isArray(g.permissions)&&g.permissions.includes(resource));
+ const grant=context.grants.find(g=>g&&g.childId===child.id&&g.schoolId===child.schoolId&&g.active===true&&
+  (!Object.hasOwn(g,'expiresAt')||Number.isFinite(g.expiresAt)&&g.expiresAt>now)&&
+  (g.revokedAt===undefined||g.revokedAt===null)&&Array.isArray(g.permissions)&&g.permissions.includes(resource));
  if(!grant)return false;
  if(free.has(resource))return true;
  if(paid.has(resource))return context.subscriptionActive===true;

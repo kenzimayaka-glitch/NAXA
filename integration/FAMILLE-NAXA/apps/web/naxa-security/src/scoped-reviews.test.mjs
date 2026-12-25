@@ -39,3 +39,33 @@ test('alarm readback requires a single matching organization and reference',asyn
   return Response.json([{...row,id:id(8)}])
  }),/READ_SCOPE/)
 })
+
+test('old alarm reads and reports are discarded after another account or credential takes over the site',async()=>{
+ for(const change of [{userId:id(20)},{accessToken:'renewed'},{publicKey:'sb_publishable_next'}]){
+  const pending={...session},reportScope={...session}
+  await assert.rejects(request(pending,'sec_alarm_events',{site,organization},async()=>{
+   Object.assign(pending,change)
+   return Response.json([row])
+  }),/SESSION_CHANGED/)
+  await assert.rejects(reviewRpc(reportScope,'sec_site_report',{...query,p_site:site},async()=>{
+   Object.assign(reportScope,change)
+   return Response.json(row)
+  }),/SESSION_CHANGED/)
+  assert.deepEqual(await request(pending,'sec_alarm_events',{site,organization},async()=>Response.json([row])),[row])
+ }
+})
+test('an interrupted request cannot be reassigned to a different active site during readback',async()=>{
+ const next=id(9)
+ const scoped={...session,sites:[...session.sites,{id:next,organization_id:organization}]}
+ const params={site,organization}
+ await assert.rejects(request(scoped,'sec_shifts',params,async()=>{throw Error('offline')}),/offline/)
+ await assert.rejects(request(scoped,'sec_shifts',params,async()=>{
+  params.site=next
+  return Response.json([{...row,site_id:next}])
+ }),/READ_SCOPE/)
+ const body={...query,p_site:site}
+ await assert.rejects(reviewRpc(scoped,'sec_site_report',body,async()=>{
+  body.p_site=next
+  return Response.json({...row,site_id:next})
+ }),/RESPONSE_SCOPE/)
+})

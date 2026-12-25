@@ -291,9 +291,29 @@ internal fun cotizDrawRosterValid(r:JSONArray):Boolean {
 internal fun cotizMeetingDate(value:String, today:java.time.LocalDate=java.time.LocalDate.now(java.time.ZoneId.of("Africa/Douala"))):Boolean=
  value.length==10&&runCatching{java.time.LocalDate.parse(value).let{it.year>0&&it<=today}}.getOrDefault(false)
 
+// Match the complete, current list of shares before offering the independent review.
+internal fun cotizCanPublishDraw(c:JSONObject,s:JSONObject):Boolean {
+ val d=c.optJSONObject("draw_record")?:return false
+ val actor=(s.opt("actor_id") as? String)?.trim()?:return false
+ val author=(d.opt("recorded_by") as? String)?.trim()?:return false
+ if(actor.isBlank()||author.isBlank()||actor.equals(author,true)||
+    s.opt("controller")!=true||s.opt("manager")!=false||
+    c.optString("state") !in listOf("draft","open")||d.optString("state")!="recorded"||
+    !d.isNull("publication_id"))return false
+ val contests=d.optJSONArray("contests")?:return false
+ if((0 until contests.length()).any{contests.optJSONObject(it)?.optString("state")!="resolved"})return false
+ fun parts(rows:JSONArray?):Set<Pair<String,Int>>? {
+  if(rows==null||!cotizDrawRosterValid(rows))return null
+  return (0 until rows.length()).map{val x=rows.getJSONObject(it)
+   x.getString("member_id") to x.getInt("part_no")}.toSet()
+ }
+ val frozen=parts(d.optJSONArray("roster"))?:return false
+ return frozen==parts(c.optJSONArray("draw_roster"))&&frozen==parts(d.optJSONArray("order"))
+}
+
 @Composable internal fun MeetingDrawNative(c:JSONObject,s:JSONObject,en:Boolean,send:(String,JSONObject)->Unit,pdf:(JSONObject)->Unit){
  // A fresh roster, decision or assignment invalidates locally entered ranks and consent.
- key(c.optString("id"),c.optString("draw_record"),c.optString("draw_roster"),s.optBoolean("manager"),s.optBoolean("controller")){
+ key(c.optString("id"),c.optString("state"),s.optString("actor_id"),c.optString("draw_record"),c.optString("draw_roster"),s.optBoolean("manager"),s.optBoolean("controller")){
   MeetingDrawForm(c,s,en,send,pdf)
  }
 }
@@ -303,7 +323,7 @@ internal fun cotizMeetingDate(value:String, today:java.time.LocalDate=java.time.
  val roster=d.optJSONArray("roster")?:c.optJSONArray("draw_roster")?:JSONArray()
  var eligibility by remember{mutableStateOf("")};var cancelNote by remember{mutableStateOf("")};var method by remember{mutableStateOf("physical")};var date by remember{mutableStateOf("")};var note by remember{mutableStateOf("")};var adopted by remember{mutableStateOf(false)};var rect by remember{mutableStateOf(false)};var contest by remember{mutableStateOf("")}
  val ranks=remember{mutableStateMapOf<Int,String>()};val resolutions=remember{mutableStateMapOf<String,String>()}
- val contests=d.optJSONArray("contests")?:JSONArray();val pending=(0 until contests.length()).any{contests.optJSONObject(it)?.optString("state")=="pending"}
+ val contests=d.optJSONArray("contests")?:JSONArray()
  Text("COTIZ DRAW",style=MaterialTheme.typography.titleMedium);Text(t("La réunion décide, COTIZ conserve.","The meeting decides, COTIZ records."))
  Text(when(state){"official"->t("Officiel — validé en réunion","Official — meeting approved");"recorded"->t("À valider","Awaiting approval");"frozen"->t("Liste figée","Roster frozen");"cancel_requested"->t("Annulation à confirmer","Cancellation awaiting approval");"cancelled"->t("Annulé par la réunion","Cancelled by meeting");else->t("Préparation","Preparation")},modifier=Modifier.testTag("draw-state"))
  for(i in 0 until roster.length()){val x=roster.getJSONObject(i);Text(x.optString("name")+" · "+t("part","share")+" "+x.optInt("part_no"))}
@@ -318,12 +338,22 @@ internal fun cotizMeetingDate(value:String, today:java.time.LocalDate=java.time.
   Button(enabled=adopted&&cotizDrawRosterValid(roster)&&cotizMeetingDate(date)&&note.trim().length in 3..500&&(method=="assisted"||valid),onClick={val p=JSONObject().put("draw_method",method).put("meeting_date",date).put("reason",note).put("adopted","yes");if(method=="physical"){val rows=JSONArray();order.forEach{val x=roster.getJSONObject(it);rows.put(JSONObject().put("member_id",x.optString("member_id")).put("part_no",x.optInt("part_no")))};p.put("draw_order",rows)};send(if(rect)"b2_draw_rectify" else "b2_draw_record",p);rect=false},modifier=Modifier.testTag("draw-record")){Text(t("Enregistrer pour validation","Record for approval"))}
  }
  val order=d.optJSONArray("order")?:JSONArray();for(i in 0 until order.length()){val x=order.getJSONObject(i);Text((i+1).toString()+". "+x.optString("name")+" · "+x.optInt("part_no"))}
- if(state=="recorded"&&s.optBoolean("controller")&&!s.optBoolean("manager"))Button(enabled=!pending,onClick={send("b2_draw_approve",JSONObject())},modifier=Modifier.testTag("draw-approve")){Text(t("Confirmer le résultat adopté et publier","Confirm adopted result and publish"))}
+ if(state=="recorded"&&s.optBoolean("controller")&&!s.optBoolean("manager")){
+  // An ambiguous response never permits an automatic retry. Re-read the snapshot first.
+  var submitted by remember(s){mutableStateOf(false)}
+  Button(enabled=!submitted&&cotizCanPublishDraw(c,s),onClick={
+   if(!submitted&&cotizCanPublishDraw(c,s)){
+    submitted=true
+    send("b2_draw_approve",JSONObject())
+   }
+  },modifier=Modifier.testTag("draw-approve")){Text(t("Confirmer le résultat adopté et publier","Confirm adopted result and publish"))}
+  if(submitted)Text(t("Actualisez le groupe pour vérifier la publication.","Refresh the group to check publication."))
+ }
  if(s.optBoolean("manager")&&c.optString("state")=="draft"&&state in listOf("frozen","recorded","official")){OutlinedTextField(cancelNote,{cancelNote=it},label={Text(t("Motif de l’annulation décidée en réunion","Meeting cancellation reason"))});Button(enabled=cancelNote.trim().length in 3..500,onClick={send("b2_draw_cancel_request",JSONObject().put("reason",cancelNote))}){Text(t("Enregistrer l’annulation","Record cancellation"))}}
  if(s.optBoolean("controller")&&!s.optBoolean("manager")&&state=="cancel_requested")Button(onClick={send("b2_draw_cancel_confirm",JSONObject())}){Text(t("Confirmer l’annulation adoptée","Confirm adopted cancellation"))}
  if(d.optString("eligibility_note").isNotBlank())Text(d.optString("eligibility_note"));if(d.optString("cancel_reason").isNotBlank())Text(d.optString("cancel_reason"))
- val history=c.optJSONArray("draw_history")?:JSONArray();val previousIds=mutableSetOf<String>();for(i in 0 until history.length()){val previous=history.optJSONObject(i)?.optJSONObject("record")?:continue;if(previous.optString("state")=="official"&&(state!="official"||previous.optString("publication_id")!=d.optString("publication_id"))&&previousIds.add(previous.optString("publication_id")))Button(onClick={pdf(JSONObject(previous.toString()).put("purpose","meeting_draw"))}){Text(t("PV précédent","Previous minutes")+" · "+previous.optString("meeting_date"))}}
- if(state=="official")Button(onClick={pdf(JSONObject(d.toString()).put("purpose","meeting_draw"))},modifier=Modifier.testTag("draw-pv")){Text(t("Télécharger le PV","Download minutes"))}
+ val history=c.optJSONArray("draw_history")?:JSONArray();val previousIds=mutableSetOf<String>();for(i in 0 until history.length()){val previous=history.optJSONObject(i)?.optJSONObject("record")?:continue;if(previous.optString("state")=="official"&&!previous.isNull("publication_id")&&previous.optString("publication_id").isNotBlank()&&(state!="official"||previous.optString("publication_id")!=d.optString("publication_id"))&&previousIds.add(previous.optString("publication_id")))Button(onClick={pdf(JSONObject(previous.toString()).put("purpose","meeting_draw"))}){Text(t("PV précédent","Previous minutes")+" · "+previous.optString("meeting_date"))}}
+ if(state=="official"&&!d.isNull("publication_id")&&d.optString("publication_id").isNotBlank())Button(onClick={pdf(JSONObject(d.toString()).put("purpose","meeting_draw"))},modifier=Modifier.testTag("draw-pv")){Text(t("Télécharger le PV","Download minutes"))}
  if(state in listOf("recorded","official","cancel_requested","cancelled")){OutlinedTextField(contest,{contest=it},modifier=Modifier.testTag("draw-contest-note"),label={Text(t("Contestation","Contest"))});Button(enabled=contest.trim().length in 3..500,onClick={send("b2_draw_contest",JSONObject().put("reason",contest))},modifier=Modifier.testTag("draw-contest")){Text(t("Signaler une erreur","Report an error"))}}
  for(i in 0 until contests.length()){val x=contests.getJSONObject(i);val id=x.optString("id");Text(x.optString("reason")+" — "+x.optString("state"));if(x.optString("state")=="pending"&&s.optBoolean("controller")&&!s.optBoolean("manager")&&x.optString("actor")!=s.optString("actor_id")){OutlinedTextField(resolutions[id]?:"",{resolutions[id]=it},label={Text(t("Décision de réunion","Meeting decision"))});Button(enabled=(resolutions[id]?:"").trim().length in 3..500,onClick={send("b2_draw_resolve",JSONObject().put("id",id).put("reason",resolutions[id]))}){Text(t("Clore la contestation","Resolve contest"))}}}
 }

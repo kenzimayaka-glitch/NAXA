@@ -49,11 +49,22 @@ export function openReferenceInbox({filename,verify,clock=Date.now,interrupt=()=
     try{
       const prior=db.prepare('SELECT body FROM incoming WHERE tenant=? AND site=? AND producer=? AND link=? AND (eid=? OR idem=?)')
         .all(...key,e.event_id,e.idempotency_key);
-      if(prior.length)return prior.length===1&&prior[0].body===body?200:409;
-      const last=db.prepare('SELECT seq,status FROM incoming WHERE tenant=? AND site=? AND producer=? AND link=? AND subject=? ORDER BY seq DESC LIMIT 1')
+      if(prior.length){
+        if(JSON.stringify(authorized(token,e))!==JSON.stringify(key))return 403;
+        return prior.length===1&&prior[0].body===body?200:409;
+      }
+      const last=db.prepare('SELECT seq,status,body FROM incoming WHERE tenant=? AND site=? AND producer=? AND link=? AND subject=? ORDER BY seq DESC LIMIT 1')
         .get(...key,e.subject_ref);
       if(e.sequence!==(last?.seq??0)+1||
           (e.producer==='jobly'&&(last?last.status!=='pending_hr_review'||status!=='withdrawn':status!=='pending_hr_review')))return 409;
+      if(last&&JSON.parse(last.body).occurred_at>e.occurred_at)return 409;
+      // Review pending time by civil day, even when separate requests use different IDs.
+      if(e.producer==='erp'){
+        const total=db.prepare(`SELECT coalesce(sum(json_extract(body,'$.payload.minutes')),0) AS minutes
+          FROM incoming WHERE tenant=? AND site=? AND producer=? AND link=? AND subject=?
+          AND json_extract(body,'$.payload.date')=?`).get(...key,e.subject_ref,e.payload.date);
+        if(total.minutes+e.payload.minutes>1440)return 409;
+      }
       db.prepare('INSERT INTO incoming VALUES(?,?,?,?,?,?,?,?,?,?)')
         .run(...key,e.subject_ref,e.sequence,e.event_id,e.idempotency_key,body,status);
       interrupt();

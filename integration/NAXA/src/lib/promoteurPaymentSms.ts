@@ -80,7 +80,11 @@ export function parsePromoteurPaymentSms(
   senderId?: string | null
 ): PaymentSmsCandidate | null {
   if (typeof rawText !== "string" || rawText.trim().length < 12 || rawText.length > 8000) return null;
-  const text = normalizePaymentSms(rawText);
+  const text = normalizePaymentSms(rawText).replace(/\p{Cf}/gu, "");
+  // Never pair the amount from one message with a reference from another.
+  if (/\b(?:o[\s.-]*t[\s.-]*p|p[\s.-]*i[\s.-]*n|passcode|password|secret|mot\s+de\s+passe|code\s+(?:(?:de\s+|d['’]\s*)?(?:verification|confirmation|securite|authentification|connexion)|confidentiel|(?:a\s+)?usage\s+unique)|(?:verification|security|authentication|login|confirmation|one[\s-]+time)\s+(?:password|code))\b/u.test(text) ||
+      (text.match(/\b(?:financial transaction id|identifiant de transaction financiere|id transaction)\s*:/gu)?.length ?? 0) > 1 ||
+      (text.match(/\b(?:you have received|vous avez recu|your payment(?: of)?|votre paiement de|paiement de|payment de)\b/gu)?.length ?? 0) > 1) return null;
   const sender = String(senderId ?? "").trim() || null;
 
   if (channel === "orange_money") {

@@ -24,16 +24,27 @@ import java.util.UUID
   reason="";diagnosis="";works="";duration="";warranty="";valid="";label="";quantity="";price="";category="labor";lines=emptyList()
  }
  fun sameMission(a:JSONObject?,b:JSONObject)=a!=null&&a.getString("id")==b.getString("id")&&a.getString("provider_id")==b.getString("provider_id")
+ fun missionTerms(m:JSONObject)=listOf("id","provider_id","state","description","city","category","quotes")
+  .map { m.opt(it)?.toString() }
  suspend fun load(){
   val a=invoke("missions",JSONObject()).getJSONArray("rows")
   val fresh=(0 until a.length()).map{a.getJSONObject(it)}
   val current=selected
   val updated=fresh.singleOrNull{sameMission(current,it)}
-  if(current!=null && (updated==null || current.optString("state")!=updated.optString("state")))resetDraft()
+  if(current!=null && (updated==null || missionTerms(current)!=missionTerms(updated)))resetDraft()
   rows=fresh;selected=updated
  }
  fun run(f:suspend ()->Unit){if(busy)return;busy=true;message="";scope.launch{try{f()}catch(e:CancellationException){throw e}catch(e:Exception){message="Opération non confirmée. Actualisez les missions."}finally{busy=false}}}
- suspend fun send(op:String,p:JSONObject){val m=requireNotNull(selected);p.put("mission_id",m.getString("id")).put("provider_id",m.getString("provider_id")).put("confirmed",true);val k=op+p.toString();val event=attempts.getOrPut(k){UUID.randomUUID().toString()};val r=invoke(op,p.put("event_id",event));val sent=r.getString("transmission");load();attempts.remove(k);message="Enregistré — transmission : "+sent}
+ suspend fun send(op:String,p:JSONObject){
+  // Evidence and decisions belong to the version the operator actually saw.
+  val original=missionTerms(requireNotNull(selected))
+  load()
+  val m=selected
+  if(m==null || missionTerms(m)!=original){
+   message="Mission modifiée ou retirée. Vérifiez les informations avant de poursuivre."
+   return
+  }
+  p.put("mission_id",m.getString("id")).put("provider_id",m.getString("provider_id")).put("confirmed",true);val k=op+p.toString();val event=attempts.getOrPut(k){UUID.randomUUID().toString()};val r=invoke(op,p.put("event_id",event));val sent=r.getString("transmission");load();attempts.remove(k);message="Enregistré — transmission : "+sent}
  Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
   TextButton(onClick=onBack){Text("Retour")};Text("Missions LOYABLE",style=MaterialTheme.typography.titleLarge);Button(enabled=!busy,onClick={run{load()}}){Text("Actualiser les missions")}
   rows.forEach{m->TextButton(enabled=!busy,onClick={if(!sameMission(selected,m))resetDraft();selected=m}){Text(m.optString("description")+" · "+m.optString("state"))}}

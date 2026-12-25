@@ -41,8 +41,10 @@ internal fun tenderBody(cash:String,order:String,total:Long,rows:List<Tender>,re
 // User-selected receipt only. Never a payment decision or a sender authentication.
 internal fun receiptReference(raw:String,method:String,amount:Long):String?{
     if(raw.length !in 12..2048||amount<=0)return null
-    val text=Normalizer.normalize(raw,Normalizer.Form.NFD).replace(Regex("\\p{M}+"),"").lowercase().trim().replace(Regex("\\s+")," ")
-    if(Regex("\\b(pin|otp|password|secret)\\b").containsMatchIn(text))return null
+    val text=Normalizer.normalize(raw,Normalizer.Form.NFD).replace(Regex("[\\p{M}\\p{Cf}]+"),"").lowercase().trim().replace(Regex("\\s+")," ")
+    if (Regex("""\b(?:o[\s.-]*t[\s.-]*p|p[\s.-]*i[\s.-]*n|passcode|password|secret|mot\s+de\s+passe|code\s+(?:(?:de\s+|d['’]\s*)?(?:verification|confirmation|securite|authentification|connexion)|confidentiel|(?:a\s+)?usage\s+unique)|(?:verification|security|authentication|login|confirmation|one[\s-]+time)\s+(?:password|code))\b""").containsMatchIn(text)) return null
+    if (Regex("""\b(?:financial transaction id|identifiant de transaction financiere|id transaction)\s*:""").findAll(text).take(2).count() > 1 ||
+            Regex("""\b(?:you have received|vous avez recu|your payment(?: of)?|votre paiement de|paiement de|payment de)\b""").findAll(text).take(2).count() > 1) return null
     if(Regex("""\b(?:you have received|vous avez recu|payment de)\b""").findAll(text).count()!=1)return null
     val ref:String
     val value:String
