@@ -23,11 +23,23 @@ class NativeWorkspaceNavigationStateInstrumentedTest {
         return ActivityScenario.launch(intent)
     }
 
+    private fun waitForTargetWindow() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val target = inst.targetContext.packageName
+        val automation = inst.uiAutomation
+        val timeout = android.os.SystemClock.elapsedRealtime() + 15_000L
+        while (automation.rootInActiveWindow?.packageName?.toString() != target) {
+            if (android.os.SystemClock.elapsedRealtime() >= timeout) {
+                error("Foreground package: " + automation.rootInActiveWindow?.packageName)
+            }
+            Thread.sleep(150)
+        }
+    }
     private fun capture(name: String) {
         check(name in setOf("home", "professional-restored", "campus-book-restored"))
         rule.waitForIdle()
         val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
-        rule.waitUntil(5_000) { automation.rootInActiveWindow?.packageName?.toString() == context.packageName }
+        waitForTargetWindow()
         val bitmap = checkNotNull(automation.takeScreenshot())
         try {
             // connectedDebugAndroidTest uninstalls the target after the test.
@@ -86,6 +98,7 @@ class NativeWorkspaceNavigationStateInstrumentedTest {
                 rule.onNodeWithText("NAXA HOTEL").assertDoesNotExist()
             }
             capture("professional-restored")
+            waitForTargetWindow()
             InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             rule.waitUntil(5_000) { rule.onAllNodesWithText(professional).fetchSemanticsNodes().size == 1 }
             rule.onNodeWithText(professional).assertExists()
@@ -100,7 +113,8 @@ class NativeWorkspaceNavigationStateInstrumentedTest {
                 scenario.recreate()
                 rule.onNodeWithText("Session vérifiée indisponible. Aucun échange possible.").assertIsDisplayed()
                 capture("campus-book-restored")
-                InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                waitForTargetWindow()
+            InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
                 rule.waitUntil(5_000) { rule.onAllNodesWithText(books).fetchSemanticsNodes().size == 1 }
                 rule.onNodeWithText(books).assertExists()
                 rule.onNodeWithText(books).performScrollTo().performClick()
