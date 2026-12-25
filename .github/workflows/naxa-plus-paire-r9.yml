@@ -1,0 +1,286 @@
+name: NAXA+ · Android vers reçu financier et ticket de caisse
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/naxa-plus-paire-r9.yml']
+permissions:
+  contents: read
+jobs:
+  receipt:
+    timeout-minutes: 20
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ff177f4bb017da4a1cfaa1af7ac19a4b7be8b3e0
+          persist-credentials: false
+          sparse-checkout: |
+            integration/NAXA/android
+            integration/NAXA/src
+            integration/historique-valide/NAXA
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.20.0'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Recette isolée avec SMS fictifs, vrais adaptateurs, rapprochement et fonctions de lecture de caisse
+        env:
+          NAXA_BASE_URL: http://127.0.0.1:18864
+          NAXA_ANDROID_VERSION_CODE: '9'
+          NAXA_ANDROID_VERSION_NAME: '1.0.0'
+        run: |
+          set -euo pipefail
+          export PATH="$(pg_config --bindir):$PATH"
+          export PGDATABASE=postgres PGHOST="$RUNNER_TEMP/pairs" PGDATA="$RUNNER_TEMP/pairs/db"
+          mkdir -m 700 "$PGHOST"
+          initdb -D "$PGDATA" --no-locale -E UTF8 --auth-local=trust --auth-host=reject
+          pg_ctl -D "$PGDATA" -l "$RUNNER_TEMP/sql.log" -o "-c listen_addresses='' -k $PGHOST" -w start
+          cat > pair9.mjs <<'JS'
+          import test from 'node:test';
+          import assert from 'node:assert/strict';
+          import {execFileSync,execFile} from 'node:child_process';
+          import {promisify} from 'node:util';
+          import {createHash,randomUUID} from 'node:crypto';
+          import {readFileSync} from 'node:fs';
+          import {stripTypeScriptTypes} from 'node:module';
+          
+          assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted');
+          assert.equal(process.env.PGHOST,process.env.RUNNER_TEMP+'/pairs');
+          const read=p=>readFileSync('integration/'+p,'utf8');
+          const args=['-XAtq','-v','ON_ERROR_STOP=1'];
+          const db=input=>execFileSync('psql',args,{input,encoding:'utf8'}).trim();
+          const sql=v=>v==null?'null':"'"+String(v).replaceAll("'","''")+"'";
+          const payment=await import('data:text/javascript,'+encodeURIComponent(stripTypeScriptTypes(read("NAXA/src/lib/promoteurPaymentSms.ts"))));
+          function route(path,method,adapter){
+           const s=read('NAXA/src/app/api/'+path+'/route.ts').replace(/^import .*?;\r?\n/gm,'');
+           const deps={...payment,NextResponse:Response,createHash,...adapter};
+           return Function(...Object.keys(deps),stripTypeScriptTypes(s).replace(/^export /gm,'')+'\nreturn '+method)(...Object.values(deps));
+          }
+          // Use the project matcher and arrival trigger as named function text only.
+          // No migration script is executed. Stand-in tables define the local laboratory.
+          function definition(name,file){
+           const s=read('historique-valide/NAXA/'+file+'.sql');
+           const start=s.indexOf('create or replace function '+name+'(');
+           const end=s.indexOf('$function$;',start);
+           assert.ok(start>=0&&end>start);
+           const body=s.slice(start,end+11);
+           assert.equal(body.split('$function$').length,3);
+           return body;
+          }
+          const match=definition('public.naxa_match_delivery_payment_sms','20261114001318_20261113191614_delivery_dual_sms_financial_confirmation');
+          const arrival=definition('private.naxa_match_delivery_sms_on_arrival','20261114001249_20261113190601_delivery_sms_trigger_submits_intent_before_match');
+          db(`
+           create schema auth;create schema private;
+           create function auth.role() returns text language sql as $$select 'service_role'::text$$;
+           create sequence naxa_delivery_payment_receipt_seq;
+           create table naxa_delivery_payment_records(id uuid primary key default gen_random_uuid(),reservation_id uuid unique,client_id uuid,pharmacie_id uuid,status text,mode text,reference text,
+            payer_number text,payment_intent_id uuid,sms_match_status text,updated_at timestamptz,proof_source text,sms_payload_sha256 text,
+            expected_amount int,declared_amount int,payment_occurred_at timestamptz,declared_at timestamptz default now(),merchant_sms_evidence_id uuid,sms_matched_at timestamptz);
+           create table naxa_payment_evidence_intake(id uuid primary key default gen_random_uuid(),workspace_type text,workspace_id uuid,canal text,source_type text,
+            direction text,success boolean,match_status text,transaction_reference text,amount int,source_payload_sha256 text unique,
+            payer_number_tail text,merchant_number_tail text,provider_occurred_at timestamptz,received_at timestamptz);
+           create table naxa_delivery_payment_intents(id uuid primary key,reservation_id uuid,pharmacie_id uuid,canal text,expected_amount int,
+            status text,destination_snapshot jsonb,matched_at timestamptz,updated_at timestamptz,submitted_at timestamptz);
+           create table naxa_delivery_payment_confirmations(id uuid primary key default gen_random_uuid(),receipt_number text unique,payment_record_id uuid unique,
+            reservation_id uuid unique,payment_intent_id uuid unique,merchant_evidence_id uuid unique,pharmacie_id uuid,client_id uuid,canal text,transaction_reference text,
+            reference_normalisee text,amount_fcfa int,destination_snapshot jsonb,payer_sms_sha256 text,merchant_sms_sha256 text,payer_number_tail text,merchant_number_tail text,
+            payer_occurred_at timestamptz,payer_declared_at timestamptz,merchant_occurred_at timestamptz,merchant_received_at timestamptz,
+            confirmed_at timestamptz default now(),unique(canal,reference_normalisee));
+           ${match}
+           ${arrival}
+           create trigger on_declaration after insert on naxa_delivery_payment_records for each row execute function private.naxa_match_delivery_sms_on_arrival();
+           create trigger on_credit after insert on naxa_payment_evidence_intake for each row execute function private.naxa_match_delivery_sms_on_arrival();
+          `);
+          function scenario(channel){
+           const orange=channel==='orange_money';
+           const mode=orange?'orange_money':'mtn_marchand';
+           const reservationId=randomUUID(),client=randomUUID(),org=randomUUID(),intent=randomUUID(),ref='QA'+randomUUID().slice(0,8);
+           const now=new Date(),stamp=d=>new Date(+d+3600000).toISOString().slice(0,19).replace('T',' ');
+           const text=orange?'Paiement de NAXA réussi par 237699000001 ID transaction: '+ref+', montant: 5 000 FCFA':'Your payment of 5,000.00 XAF to Test (237650123456) was successful at '+stamp(now)+'. Financial Transaction ID: '+ref;
+           const credit=(amount='5 000,00',time=now)=>orange?'Payment de 237650123456 TEST par 237699000001 CLIENT reussi. Informations detaillees: ID transaction: '+ref+', montant transaction: 5 000 FCFA':'Vous avez reçu '+amount+' XAF de Test (237699000001) sur votre compte Mobile Money à '+stamp(time)+'. Identifiant de transaction financière: '+ref;
+           const row={id:reservationId,mode:'commande',client_id:client,pharmacie_id:org,total:4500,frais_livraison:500,paiement_mode:mode,paiement_statut:'en_attente',commande_statut:'acceptee',livraison_confirmee_stock_at:now.toISOString()};
+           const site=sql(org),order=sql(reservationId),user=sql(client);
+           db("insert into naxa_delivery_payment_intents(id,reservation_id,pharmacie_id,canal,expected_amount,status,destination_snapshot) values("+[sql(intent),order,site,sql(channel),5000,"'active'","jsonb_build_object('merchant_phone','237650123456','merchant_code','123456')"].join(',')+");");
+           const adapter={
+            rpc:async(name,p)=>{
+             if(name==='naxa_business_function')return {data:'client'};
+             assert.equal(name,'naxa_client_declarer_paiement_livraison_v2');
+             assert.equal(p.p_client,client);assert.equal(p.p_reservation,reservationId);
+             db("insert into naxa_delivery_payment_records(reservation_id,client_id,pharmacie_id,status,mode,reference,payer_number,payment_intent_id,proof_source,sms_payload_sha256,expected_amount,declared_amount,payment_occurred_at) values("+
+              [order,user,site,"'declared'",sql(mode),sql(p.p_reference),sql(p.p_payer_number),sql(intent),sql(p.p_proof_source),sql(p.p_sms_payload_sha256),5000,p.p_declared_amount,sql(p.p_payment_occurred_at)].join(',')+");");
+             return {data:true};
+            },
+            from(name){
+             const fields={};
+             return {select(){return this},eq(k,v){fields[k]=v;return this},async maybeSingle(){
+              if(name==='profiles')return {data:{id:client,role:'client',actif:true,age_verified:true}};
+              if(name==='reservations')return {data:fields.id===reservationId&&fields.client_id===client?row:null};
+              assert.ok(['naxa_delivery_payment_confirmations','naxa_delivery_payment_records'].includes(name));
+              assert.deepEqual(fields,{reservation_id:reservationId,client_id:client});
+              return {data:JSON.parse(db('select to_jsonb(r) from '+name+' r where reservation_id='+order+' and client_id='+user+';')||'null')};
+             }};
+            }
+           };
+           const auth={supabaseAdmin:()=>adapter,authenticateSupabaseBearer:async()=>({ok:true,user:{id:client},supabase:adapter})};
+           const post=route('client/paiements/livraison/share','POST',auth);
+           const get=route('client/paiements/livraison/confirmation/[reservationId]','GET',auth);
+           const send=(patch={})=>post({json:async()=>({reservationId,canal:channel,smsText:text,...patch})});
+           const readStatus=async()=>{
+            const r=await get({headers:new Headers({authorization:'Bearer fixture'})},{params:Promise.resolve({reservationId})});
+            assert.equal(r.status,200);return r.json();
+           };
+           const receive=(raw=credit())=>{
+            const p=payment.parsePromoteurPaymentSms(raw,channel,orange?'OrangeMoney':'MobileMoney');
+            assert.equal(p.direction,'merchant_credit');assert.equal(p.quality,'complete');
+            db("insert into naxa_payment_evidence_intake(workspace_type,workspace_id,canal,source_type,direction,success,match_status,transaction_reference,amount,source_payload_sha256,payer_number_tail,merchant_number_tail,provider_occurred_at,received_at) values("+
+              ["'pharmacie'",site,sql(channel),"'sms_receiver'",sql(p.direction),"true","'manual_review'",sql(p.reference),p.amount,sql(createHash('sha256').update(raw).digest('hex')),sql(p.payerNumber.slice(-9)),sql(p.merchantNumber?.slice(-9)),sql(p.occurredAt),'now()'].join(',')+") on conflict do nothing;");
+           };
+           const replay=async()=>JSON.parse((await promisify(execFile)('psql',[...args,'-c','select naxa_match_delivery_payment_sms('+site+','+sql(ref)+');'])).stdout);
+           const count=()=>Number(db('select count(*) from naxa_delivery_payment_confirmations where reservation_id='+order+';'));
+           db("insert into reservations(id,client_id,pharmacie_id,paiement_mode) values("+[order,user,site,sql(mode)].join(',')+");");
+           return {reservationId,org,ref,post,get,readStatus,send,receive,replay,count,credit,now,text,channel};
+          }
+          import {createServer} from 'node:http';
+          const list=definition('public.naxa_delivery_pending_payment_list_v2','20261114001321_20261113191900_delivery_confirmation_caisse_read_model');
+          const snap=definition('public.naxa_reservation_receipt_snapshot','20261211101742_fix_delivery_receipt_payment_mode_20261211065500');
+          db(`
+          create function auth.uid() returns uuid language sql as $$select 'bebebebe-aabb-4000-8000-000000000001'::uuid$$;
+          create function public.naxa_caisse_actor_for_pharmacy(p uuid) returns boolean language sql as $$select p::text=current_setting('qa.pharmacy',true)$$;
+          create table reservations(id uuid primary key,client_id uuid,pharmacie_id uuid,paiement_mode text,mode text default 'commande',paiement_statut text default 'en_attente',
+           commande_statut text default 'acceptee',livraison_confirmee_stock_at timestamptz default now(),livraison_paiement_demande_at timestamptz default now(),
+           code_paiement text,telephone_livraison text,paiement_ref text,total int default 4500,frais_livraison int default 500,
+           statut text default 'acceptee',paiement_ticket_numero text,paiement_montant_percu int,paiement_monnaie_rendue int,paiement_valide_at timestamptz);
+          create table naxa_delivery_missions(id uuid,reservation_id uuid,livreur_id uuid);
+          alter table naxa_delivery_payment_records add column field_sources jsonb, add column cash_received int,add column cash_change int;
+          alter table naxa_delivery_payment_confirmations add column confirmation_status text default 'confirmed';
+          create table ventes(id uuid primary key,numero_vente text,statut text,reservation_id uuid,paid_at timestamptz,created_at timestamptz default now());
+          create table vente_paiements(id uuid default gen_random_uuid(),vente_id uuid,reference text,mode text,montant int,montant_percu int,monnaie_rendue int,created_at timestamptz default now());
+          ${list}
+          ${snap}
+          create trigger receipt_snapshot before update on reservations for each row execute function naxa_reservation_receipt_snapshot();
+          `);
+          const scenarios=new Map();
+          function cashier(s,actor=s.org){
+           return JSON.parse(db("set qa.pharmacy="+sql(actor)+";select naxa_delivery_pending_payment_list_v2("+sql(s.org)+");"));
+          }
+          async function finish(s){
+           const {reservationId:id,org,ref,channel}=s;
+           const rec=(await s.readStatus()).confirmation;
+           assert.equal(s.count(),1);
+           assert.equal(rec.amount,5000);
+           assert.equal(rec.channel,channel);
+           assert.equal(rec.transactionReference.toLowerCase(),ref.toLowerCase());
+           assert.throws(()=>cashier(s,randomUUID()),/Caisse active/);
+           const q=cashier(s);assert.equal(q.length,1);assert.equal(q[0].naxa_receipt_number,rec.receiptNumber);
+           assert.equal(q[0].expected_amount,q[0].declared_amount);assert.equal(q[0].expected_amount,5000);
+           const ticket="QA-"+randomUUID(),sale=randomUUID();
+           const state=JSON.parse(db(`begin;
+           insert into ventes(id,numero_vente,statut,reservation_id,paid_at) values('${sale}','${ticket}','payee','${id}',now());
+           insert into vente_paiements(vente_id,reference,mode,montant) values('${sale}',${sql(rec.receiptNumber)},'${channel}',5000);
+           update reservations set statut='payee',paiement_statut='effectue' where id='${id}';
+           select to_jsonb(r) from reservations r where id='${id}';commit;`));
+           assert.equal(state.paiement_ticket_numero,ticket);assert.equal(state.paiement_montant_percu,5000);
+           assert.equal(state.paiement_mode,channel==='mtn_momo'?'mtn_marchand':'orange_money');
+           assert.deepEqual(cashier(s),[]);assert.equal((await s.readStatus()).confirmation.receiptNumber,rec.receiptNumber);
+           return {ticket,receipt:rec.receiptNumber,amount:state.paiement_montant_percu};
+          }
+          createServer(async(req,res)=>{
+           const reply=(x,status=200)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(x))};
+           try{
+           const path=req.url.split('/'),tail=path.at(-1);
+           if(req.url.startsWith('/new/')){
+             assert.ok(['orange_money','mtn_momo'].includes(tail));
+             const s=scenario(tail);scenarios.set(s.reservationId,s);
+             return reply({id:s.reservationId,sms:s.text});
+           }
+           if(path[1]==='credit'){const s=scenarios.get(tail);s.receive();s.receive();return reply({count:s.count()})}
+           if(path[1]==='finish')return reply(await finish(scenarios.get(tail)));
+           assert.equal(req.headers.authorization,'Bearer isolated-client');
+           assert.equal(req.headers['cache-control'],'no-store');
+           let buf='';for await(const c of req)buf+=c;
+           const body=buf?JSON.parse(buf):null;
+           const s=scenarios.get(body?.reservationId||tail);
+           const request=new Request('http://127.0.0.1:18864'+req.url,{headers:req.headers,method:req.method,body:buf||undefined});
+           if(req.method==='POST')assert.equal(req.url,'/api/client/paiements/livraison/share');
+           else assert.equal(req.url,'/api/client/paiements/livraison/confirmation/'+s.reservationId);
+           const r=req.method==='POST'?await s.post(request):await s.get(request,{params:Promise.resolve({reservationId:s.reservationId})});
+           reply(await r.json(),r.status);
+           }catch(e){console.error(e.message.slice(0,350));reply({},500)}
+          }).listen(18864,'127.0.0.1',()=>console.log('PAIR_READY'));
+          
+          JS
+          cat > integration/NAXA/android/app/src/test/java/cm/naxa/app/DeliveryCrossReceiptR9Test.kt <<'KT'
+          package cm.naxa.app
+          import java.net.URL
+          import org.json.JSONObject
+          import org.junit.Test
+          import org.junit.Assert.*
+          import kotlinx.coroutines.runBlocking
+          
+          class DeliveryCrossReceiptR9Test {
+           private fun control(path:String) = JSONObject(URL("http://127.0.0.1:18864/"+path).readText())
+           @Test fun debitFirstMTN() = exercise("mtn_momo",false)
+           @Test fun creditFirstOrange() = exercise("orange_money",true)
+           @Test fun creditFirstMTN() = exercise("mtn_momo",true)
+           @Test fun debitFirstOrange() = exercise("orange_money",false)
+           private fun exercise(channel:String,early:Boolean) = runBlocking {
+             val x=control("new/"+channel)
+             val id=x.getString("id")
+             val repo=NativePatientOrderActionsRepository { "isolated-client" }
+             assertEquals("not_submitted",repo.confirmation(id).getString("status"))
+             if(early) assertEquals(0,control("credit/"+id).getInt("count"))
+             repo.sharePayerSms(id,channel,x.getString("sms"))
+             if(!early) {
+               assertNotEquals("financially_confirmed_waiting_pos",repo.confirmation(id).getString("status"))
+               assertEquals(1,control("credit/"+id).getInt("count"))
+             }
+             val result=repo.confirmation(id)
+             assertEquals("financially_confirmed_waiting_pos",result.getString("status"))
+             val proof=result.getJSONObject("confirmation")
+             assertEquals(5000,proof.getInt("amount"))
+             assertEquals(channel,proof.getString("channel"))
+             val receipt=proof.getString("receiptNumber")
+             val ticket=control("finish/"+id)
+             assertEquals(receipt,ticket.getString("receipt"))
+             assertEquals(proof.getInt("amount"),ticket.getInt("amount"))
+             assertTrue(ticket.getString("ticket").startsWith("QA-"))
+             assertEquals(receipt,repo.confirmation(id).getJSONObject("confirmation").getString("receiptNumber"))
+           }
+          }
+          KT
+          node pair9.mjs &
+          server=$!
+          trap 'kill "$server" || true; pg_ctl -D "$PGDATA" -m immediate -w stop' EXIT
+          sleep 2
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          const get=async(p,opts)=>{const r=await fetch('http://127.0.0.1:18864/'+p,opts);const value=await r.json();assert.ok(r.ok,JSON.stringify(value));return value};
+          for(const canal of ['mtn_momo','orange_money']){
+            const {id,sms}=await get('new/'+canal)
+            const headers={authorization:'Bearer isolated-client','cache-control':'no-store','content-type':'application/json'}
+            await get('api/client/paiements/livraison/share',{headers,method:'POST',body:JSON.stringify({reservationId:id,canal,smsText:sms})})
+            assert.equal((await get('credit/'+id)).count,1)
+            const v=await get('finish/'+id);assert.equal(v.amount,5000)
+            console.log('POSTGRES_RECEIPT_CHAIN',canal)
+          }
+          JS
+          cd integration/NAXA/android
+          gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process -PNAXA_COUNTER_DECREMENT=true :app:testReleaseUnitTest --tests '*DeliveryCrossReceiptR9Test'
+          python3 - <<'PY'
+          import glob,xml.etree.ElementTree as ET
+          x=ET.parse(glob.glob('app/build/test-results/testReleaseUnitTest/*DeliveryCrossReceiptR9Test.xml')[0]).getroot()
+          assert int(x.get("tests"))==4 and int(x.get("skipped"))==0
+          print("ANDROID_ROUTE_SQL_CAISSE_RECEIPT_4_OK")
+          PY
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rapport-paire-9
+          path: integration/NAXA/android/app/build/test-results/testReleaseUnitTest/*DeliveryCrossReceiptR9Test.xml
+          retention-days: 7
