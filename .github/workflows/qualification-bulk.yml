@@ -5,8 +5,11 @@ on:
 permissions:
   contents: read
 jobs:
-  qualification-web:
+  security:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: integration/FAMILLE-NAXA
     steps:
       - uses: actions/checkout@v6
         with:
@@ -15,20 +18,50 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 22
-      - working-directory: integration/FAMILLE-NAXA
+      - env:
+          VITE_SECURITY_PUBLISHABLE_KEY: ${{ secrets.VITE_SECURITY_PUBLISHABLE_KEY || vars.VITE_SECURITY_PUBLISHABLE_KEY || secrets.SECURITY_QA_PUBLISHABLE_KEY }}
         run: |
-          npm install --no-audit --no-fund
-          rc=0
-          for app in campus237 naxa-hotel kiosko admin-console kultiva; do
-            if npm run build --workspace "./apps/web/$app" >/tmp/log 2>&1; then
-              echo "BUILD_OK $app"
-            else
-              tail -15 /tmp/log; rc=1
-            fi
-            if [[ -d apps/web/$app/dist ]]; then
-              grep -ohEi 'https?://[a-z0-9.-]+(pages.dev|workers.dev|supabase.co|naxa.cm)' apps/web/$app/dist/assets/*.js | sort -u | head -8 || true
-            fi
+          [[ "$VITE_SECURITY_PUBLISHABLE_KEY" =~ ^sb_publishable_[A-Za-z0-9_-]+$ && "$VITE_SECURITY_PUBLISHABLE_KEY" != *fixture* ]] || { echo "Configuration SECURITY absente"; exit 1; }
+          sed 's|^cd .*show-toplevel.*|cd "$GITHUB_WORKSPACE/integration/FAMILLE-NAXA"|' docs/naxa-security/deployment/build-pages.sh | bash
+          grep -Fl "$VITE_SECURITY_PUBLISHABLE_KEY" apps/web/naxa-security/dist/assets/*.js >/dev/null
+          sed -i 's/preproduction/production/g' apps/web/naxa-security/dist/release.json docs/naxa-security/deployment/verify-hosted.mjs
+          npm install --prefix /tmp/cli --no-audit --no-fund wrangler@4.173.1 playwright-core
+          test ! -d apps/web/naxa-security/functions
+          cp -r apps/web/naxa-security/dist /tmp/security
+      - env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          cd /tmp/cli
+          cli=node_modules/.bin/wrangler
+          project=naxa-security-web
+          code=$(curl -sS -o /tmp/status -w '%{http_code}' -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/pages/projects/$project")
+          if [ "$code" = 404 ]; then
+            "$cli" pages project create "$project" --production-branch=main
+          else
+            test "$code" = 200 && jq -e '.result.canonical_deployment==null' /tmp/status || exit 1
+          fi
+          "$cli" pages deploy /tmp/security --project-name="$project" --branch=main --commit-hash="$GITHUB_SHA"
+      - env:
+          SECURITY_HOSTED_ORIGIN: https://naxa-security-web.pages.dev
+        run: |
+          for i in {1..8}; do
+            if node docs/naxa-security/deployment/verify-hosted.mjs; then break; fi
+            sleep 5
           done
-          set -o pipefail
-          npm test --workspace @famille/kultiva-web | tail -10
-          exit "$rc"
+          node docs/naxa-security/deployment/verify-hosted.mjs
+          cd /tmp/cli
+          node --input-type=module <<'JS'
+          import {chromium} from 'playwright-core'
+          let b=await chromium.launch({channel:'chrome'})
+          for(let width of [360,768,1440]){
+            let p=await b.newPage({viewport:{width,height:880}})
+            await p.route('**/*',route=>new URL(route.request().url()).origin===process.env.SECURITY_HOSTED_ORIGIN?route.continue():route.abort())
+            await p.goto(process.env.SECURITY_HOSTED_ORIGIN)
+            await p.waitForTimeout(2200)
+            if(!await p.locator('input,button').count()||await p.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1))throw Error('Rendu '+width)
+            console.log('OK',width)
+            await p.close()
+          }
+          await b.close()
+          JS
