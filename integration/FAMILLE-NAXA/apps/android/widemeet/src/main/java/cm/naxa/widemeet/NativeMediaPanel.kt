@@ -34,6 +34,20 @@ import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 import java.net.URI
 
+internal class MediaPermissionTicket {
+ private var asked:Int?=null
+ fun request(epoch:Int):Boolean {
+  if(asked!=null)return false
+  asked=epoch
+  return true
+ }
+ fun consume(epoch:Int,active:Boolean):Boolean {
+  val expected=asked
+  asked=null
+  return expected==epoch && active
+ }
+}
+
 @Composable private fun RemoteVideo(room:Room,track:VideoTrack){
  val context=LocalContext.current
  val renderer=remember(room,track){TextureViewRenderer(context).also{room.initVideoRenderer(it);track.addRenderer(it)}}
@@ -83,9 +97,9 @@ import java.net.URI
  is RoomEvent.TrackUnsubscribed->{val t=event.track;if(t is VideoTrack)tracks=tracks-t}
  is RoomEvent.TrackUnpublished->{if(event.publication.source==Track.Source.SCREEN_SHARE&&event.participant===r.localParticipant&&!changingQuality&&r.localParticipant.getTrackPublication(Track.Source.SCREEN_SHARE)==null){screen=false;applied=null;measured=null}}
  is RoomEvent.ConnectionQualityChanged->if(event.participant===r.localParticipant){network=when(event.quality){ConnectionQuality.POOR,ConnectionQuality.LOST->"low";ConnectionQuality.EXCELLENT->"high";else->"medium"}}
- is RoomEvent.Reconnecting->{network="low";status="reconnecting"}
+ is RoomEvent.Reconnecting->{generation++;network="low";status="reconnecting"}
  is RoomEvent.Reconnected->status="connected"
- is RoomEvent.Disconnected->{room=null;tracks=emptyList();mic=false;camera=false;busy=false;status="disconnected";r.release()}
+ is RoomEvent.Disconnected->{generation++;room=null;tracks=emptyList();mic=false;camera=false;screen=false;applied=null;measured=null;busy=false;status="disconnected";r.release()}
  else->Unit
  }}
  }
@@ -101,8 +115,9 @@ import java.net.URI
  }catch(e:CancellationException){throw e}catch(e:Exception){if(room===r)error=true}finally{if(room===r)busy=false}
  }
  }
- val micPermission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){if(it)toggle("mic") else error=true}
- val cameraPermission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){if(it)toggle("camera") else error=true}
+ val micTicket=remember{MediaPermissionTicket()};val cameraTicket=remember{MediaPermissionTicket()}
+ val micPermission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){if(micTicket.consume(generation,it&&status=="connected"&&micAllowed&&!mic))toggle("mic") else if(!it)error=true}
+ val cameraPermission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){if(cameraTicket.consume(generation,it&&status=="connected"&&!camera))toggle("camera") else if(!it)error=true}
  val allowedScreen by rememberUpdatedState(screenAllowed)
  fun share(data:Intent?){
  val r=room?:return
@@ -160,8 +175,8 @@ import java.net.URI
  if(c!=null&&c.optString("language")!=c.optString("source_language"))Text(c.optString("original"))
  }
  if(status=="connected")LiveListening(english,gateway,session,roomId,languagePrefs)
- Button(enabled=!busy&&micAllowed,onClick={if(mic||ContextCompat.checkSelfPermission(context,Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)toggle("mic")else micPermission.launch(Manifest.permission.RECORD_AUDIO)}){Text(if(mic)tr("Couper mon micro","Mute my microphone")else tr("Activer mon micro","Enable my microphone"))}
- Button(enabled=!busy,onClick={if(camera||ContextCompat.checkSelfPermission(context,Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED)toggle("camera")else cameraPermission.launch(Manifest.permission.CAMERA)}){Text(if(camera)tr("Couper ma caméra","Disable my camera")else tr("Activer ma caméra","Enable my camera"))}
+ Button(enabled=!busy&&micAllowed,onClick={if(mic||ContextCompat.checkSelfPermission(context,Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)toggle("mic")else if(micTicket.request(generation))micPermission.launch(Manifest.permission.RECORD_AUDIO)}){Text(if(mic)tr("Couper mon micro","Mute my microphone")else tr("Activer mon micro","Enable my microphone"))}
+ Button(enabled=!busy,onClick={if(camera||ContextCompat.checkSelfPermission(context,Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED)toggle("camera")else if(cameraTicket.request(generation))cameraPermission.launch(Manifest.permission.CAMERA)}){Text(if(camera)tr("Couper ma caméra","Disable my camera")else tr("Activer ma caméra","Enable my camera"))}
  Text(tr("Qualité de présentation","Presentation quality"));for(level in levels)Row{RadioButton(selected=preferred==level,onClick={preferred=level;preferences.edit().putString(preferenceKey,level).apply()},enabled=screenAllowed&&!busy);Text(when(level){"low"->"Low Quality";"medium"->"Medium Quality";else->"High Quality"})};Text(tr("Qualité adaptée : ","Adapted quality: ")+(when(effective){"low"->"Low Quality";"medium"->"Medium Quality";"high"->"High Quality";else->tr("Indisponible","Unavailable")})+(applied?.let{" · "+tr("Qualité appliquée","Applied quality")+": "+when(it){"low"->"Low Quality";"medium"->"Medium Quality";"high"->"High Quality";else->tr("Indisponible","Unavailable")}}?:"")+(if(screen) " · "+(measured?:tr("Qualité effective indisponible","Actual quality unavailable"))else ""))
  Button(enabled=!busy&&(screen||screenAllowed),onClick={if(screen)share(null)else{screenRequestGeneration=generation;val manager=context.getSystemService(MediaProjectionManager::class.java);if(manager==null){error=true;screenRequestGeneration=-1}else screenPermission.launch(manager.createScreenCaptureIntent())}}){Text(if(screen)tr("Arrêter le partage","Stop sharing")else tr("Partager mon écran","Share my screen"))}
  if(BuildConfig.WIDEMEET_CONNECT_ENABLED)ConnectSource(english,gateway,session,roomId,isHost)
