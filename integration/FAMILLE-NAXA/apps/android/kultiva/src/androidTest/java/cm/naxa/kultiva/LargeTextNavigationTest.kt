@@ -188,6 +188,29 @@ class LargeTextNavigationTest {
         } finally { instrumentation.runOnMainSync { activity.finish() } }
     }
 
+    @Test fun undoCompletionRestoresPendingTaskAndStorage() {
+        val ctx = instrumentation.targetContext
+        val store = DemoTasks(ctx)
+        val original = store.load()
+        val en = ctx.getSharedPreferences("agricolte-ui",0).getBoolean("shellEnglish",false)
+        val sample = DemoTask("qa-undo", "QA irrigation", createdAt = "2026-12-25T10:00:00Z")
+        try {
+            store.save(listOf(sample))
+            val activity = instrumentation.startActivitySync(Intent(ctx,MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+            try {
+                activate(if(en) "Tab Tasks" else "Onglet Tâches")
+                activate(if(en) "Pending only" else "À faire uniquement")
+                activate(sample.title)
+                waitFor(if(en) "All tasks completed." else "Toutes les tâches sont terminées.")
+                assertTrue(store.load().single().completed)
+                activate(if(en) "Undo completion" else "Annuler la clôture")
+                waitFor(sample.title)
+                assertEquals(sample,store.load().single())
+            } finally { instrumentation.runOnMainSync { activity.finish() } }
+        } finally { store.save(original) }
+    }
+
     @Test fun profileStackResumesAfterTabSwitchAndPopsOnSystemBack() {
         val ctx=instrumentation.targetContext
         val preferences=ctx.getSharedPreferences("agricolte-ui",0)
