@@ -158,8 +158,8 @@ export function ComptableDsfWorkspace({pharmacy}:{pharmacy:string}){
     setAnnex({...annex,revision:result.revision,sealed:result.locallyReviewed});setAnnexDirty(false);setReviewConfirm(false);
     await refresh();setNotice(review?"Classeur relu dans NAXA+. Aucun dépôt n’a été effectué.":"Brouillon des annexes enregistré.");
   }
-  async function downloadWorkbook(kind:"template"|"download",type:Template,id?:string){
-    const response=await fetch(workbookUrl(kind,kind==="template"?{template:type}:{id:id??""}),
+  async function downloadWorkbook(kind:"template"|"download",type:Template,id?:string,report=false){
+    const response=await fetch(workbookUrl(kind,kind==="template"?{template:type}:report?{id:id??"",view:"annexes"}:{id:id??""}),
       {cache:"no-store",credentials:"same-origin"});
     if(!response.ok){const value=await response.json();throw new Error(value?.code??"");}
     if(!response.headers.get("Content-Type")?.startsWith("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
@@ -167,7 +167,7 @@ export function ComptableDsfWorkspace({pharmacy}:{pharmacy:string}){
     const url=URL.createObjectURL(await response.blob());
     const button=document.createElement("a");
     button.href=url;
-    button.download=type==="normal"?"DSF_Normal.xlsx":"DSF_SMT.xlsx";
+    button.download=report?"DSF_"+type+"_annexes_"+id+".xlsx":type==="normal"?"DSF_Normal.xlsx":"DSF_SMT.xlsx";
     document.body.append(button);button.click();button.remove();
     window.setTimeout(()=>URL.revokeObjectURL(url),0);
   }
@@ -262,7 +262,8 @@ export function ComptableDsfWorkspace({pharmacy}:{pharmacy:string}){
         <p>{w.metadata.sheetCount} feuilles · {w.metadata.cachedErrors} erreur(s) Excel · {w.metadata.formulaDifferences} différence(s) de formule</p>
         <p>Écarts détectés : calculs {w.metadata.arithmetic?.mismatch??"non vérifiés"}, états financiers {w.metadata.statementChecks?.mismatch??"non vérifiés"}, rapports entre annexes {w.metadata.reconciliation?.mismatch??"non vérifiés"}.</p>
         <div className="flex flex-wrap gap-2"><button type="button" className={cls} disabled={busy} onClick={()=>void run(()=>chooseAnnex(w.id))}>Examiner les annexes</button>
-        <button className={cls} type="button" disabled={busy} onClick={()=>void run(()=>downloadWorkbook("download",w.template_id,w.id))}>{reviewed(w)?"Télécharger le classeur relu":"Récupérer le classeur importé"}</button></div>
+        <button className={cls} type="button" disabled={busy} onClick={()=>void run(()=>downloadWorkbook("download",w.template_id,w.id))}>{reviewed(w)?"Télécharger le classeur relu":"Récupérer le classeur importé"}</button>
+        {reviewed(w)&&<button className={cls} type="button" disabled={busy} onClick={()=>void run(()=>downloadWorkbook("download",w.template_id,w.id,true))}>Exporter les annexes et les totaux relus</button>}</div>
       </li>)}</ul>
       {workspace&&workbooks.length===0&&<p>Aucun classeur importé.</p>}
       {annex&&annexName&&<div className="space-y-3 border-t pt-4">

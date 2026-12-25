@@ -1,3 +1,4 @@
+import {annexReport} from "@/lib/dsf/annex-report";
 import {portalFingerprint,portalStatus,matchesPortalRetry} from "@/lib/dsf/portal";
 import {NextResponse} from "next/server";
 import {authenticateDsf} from "@/lib/dsf/request-auth";
@@ -91,8 +92,23 @@ async function handle(request:Request){
   const current=await latest();await guard();return reply({pharmacy,id,...portalStatus(current)});
  }
  if(request.method==="GET"&&action==="download"){
+  const report=q.get("view")==="annexes";
+  if(report)await guard();
   const file=await storage.download(item.object_path);if(file.error||!file.data)throw new DsfError("DSF_WORKBOOK_STORAGE_NOT_READY",503);
   const bytes=new Uint8Array(await file.data.arrayBuffer());if(await workbookDigest(bytes)!==item.sha256)throw new DsfError("DSF_WORKBOOK_INTEGRITY",409);
+  if(report){
+   const latest=await db.from("naxa_dsf_annex_revisions").select("revision,decisions,sealed")
+    .eq("pharmacie_id",pharmacy).eq("import_id",id).eq("sha256",item.sha256)
+    .order("revision",{ascending:false}).limit(1).maybeSingle();
+   if(latest.error)throw new DsfError("DSF_WORKBOOK_STORAGE_NOT_READY",503);
+   if(latest.data?.sealed!==true)throw new DsfError("DSF_WORKBOOK_REVIEW_REQUIRED",409);
+   const revision=latest.data;
+   const original=await storage.download(templatePath(t));
+   if(original.error||!original.data)throw new DsfError("DSF_WORKBOOK_STORAGE_NOT_READY",503);
+   const output=await annexReport(t,{id,exercise:item.exercise,sha256:item.sha256,...revision},bytes,new Uint8Array(await original.data.arrayBuffer()));
+   await guard();
+   return download(output,"DSF_"+t.id+"_annexes_r"+revision.revision+".xlsx");
+  }
   await guard();return download(bytes,t.filename);
  }
  if(request.method==="GET"&&action==="annexes"){

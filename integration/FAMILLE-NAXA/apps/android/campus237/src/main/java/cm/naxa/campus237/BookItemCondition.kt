@@ -17,7 +17,11 @@ internal fun BookNativeChoice(label:String,value:String,choices:List<Pair<String
     var open by remember{mutableStateOf(false)}
     Column{
         Text(label)
-        OutlinedButton(modifier=Modifier.testTag(tag),enabled=enabled&&choices.isNotEmpty(),onClick={open=true}){Text(choices.firstOrNull{it.first==value}?.second?:label)}
-        DropdownMenu(expanded=open,onDismissRequest={open=false}){for((key,title) in choices)DropdownMenuItem(text={Text(title)},onClick={open=false;onSelect(key)})}
+        Box {
+            OutlinedButton(modifier=Modifier.testTag(tag),enabled=enabled&&choices.isNotEmpty(),onClick={open=true}){
+                Text(choices.firstOrNull{it.first==value}?.second?:label)
+            }
+            DropdownMenu(expanded=open,onDismissRequest={open=false}){for((key,title) in choices)DropdownMenuItem(text={Text(title)},onClick={open=false;onSelect(key)})}
+        }
     }
 }

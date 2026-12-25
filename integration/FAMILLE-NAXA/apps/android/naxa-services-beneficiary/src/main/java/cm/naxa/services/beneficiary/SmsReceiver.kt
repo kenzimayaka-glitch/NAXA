@@ -13,16 +13,18 @@ class SmsReceiver:BroadcastReceiver() {
     override fun onReceive(context:Context,intent:Intent?) {
         if(intent?.action!=Telephony.Sms.Intents.SMS_RECEIVED_ACTION)return
         val app=context.applicationContext
+        val user=SecureVault.get(app,"supabase_user_id")?.takeIf { it.isNotBlank() } ?: return
         val device=SecureVault.get(app,"device")?:return
         val channel=SecureVault.get(app,"channel")?:return
-        fun allowed(origin:String?):Boolean = SecureVault.get(app,"device")==device &&
+        fun allowed(origin:String?):Boolean = SecureVault.get(app,"supabase_user_id")==user &&
+            SecureVault.get(app,"device")==device &&
             SecureVault.get(app,"channel")==channel &&
             CapturePolicy.allowed(channel,SecureVault.get(app,"consent")=="true",
                 app.checkSelfPermission(Manifest.permission.RECEIVE_SMS)==PackageManager.PERMISSION_GRANTED,origin)
         val parts=runCatching { Telephony.Sms.Intents.getMessagesFromIntent(intent) }.getOrNull()?:return
         val origin=parts.firstOrNull()?.originatingAddress?:return
         if(!allowed(origin)||parts.any { it.originatingAddress!=origin })return
-        val message=parts.joinToString("") { it.messageBody.orEmpty() }
+        val message=CapturePolicy.multipart(parts.map { it.messageBody }) ?: return
         if(!CapturePolicy.creditCandidate(channel,message))return
         val received=System.currentTimeMillis()
         // Persist only an unresolved counter, before handing work to the process.
@@ -35,12 +37,12 @@ class SmsReceiver:BroadcastReceiver() {
         executor.execute {
             try {
                 if(allowed(origin)) {
-                    BeneficiaryApi.capture(app,device,origin,message,received)
+                    BeneficiaryApi.capture(app,device,origin,message,received) { allowed(origin) }
                     check(CaptureIncidents.confirm(app,device)) { "Journal de capture indisponible." }
-                    SecureVault.put(app,"last_status","Crédit transmis au rapprochement.")
+                    if(allowed(origin)) SecureVault.put(app,"last_status","Crédit transmis au rapprochement.")
                 }
             }catch(_:Exception){
-                runCatching { SecureVault.put(app,"last_status","Transmission non confirmée : contrôle administrateur requis.") }
+                runCatching { if(allowed(origin)) SecureVault.put(app,"last_status","Transmission non confirmée : contrôle administrateur requis.") }
             }finally{pending.finish()}
         }
     }

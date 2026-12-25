@@ -7,7 +7,7 @@ test('G2 offline structure rejects short duration, online checkpoint, lost and d
  for(const bad of [{...r,endedAt:at(71)},{...r,realElapsed:false},{...r,checkpoints:r.checkpoints.map((x,i)=>i===1?{...x,activeNetwork:true}:x)},{...r,operations:r.operations.slice(1)},{...r,operations:[...r.operations,r.operations[0]]},{...r,lossCount:1},{...r,restarts:[]},{...r,sha:'c'.repeat(40)}])assert.equal(offlineEnduranceStructure(sha,bad).status,'blocked');
 });
 test('CL02 individual evidence inventory is fail closed for all 76 requirements; aggregate success cannot qualify a gate',()=>{
- const matrix=JSON.parse(readFileSync(new URL('../../../../docs/apps/kultiva/MATRICE_QUALIFICATION_CL02.json',import.meta.url),'utf8'));
+ const matrix={...JSON.parse(readFileSync(new URL('../../../../docs/apps/kultiva/MATRICE_QUALIFICATION_CL02.json',import.meta.url),'utf8')),activePlatforms:['web','android']};
  const result=individualQualificationStructure({sha,matrix});assert.equal(result.rows.length,76);assert.equal(result.qualified,0);assert.ok(result.rows.every(x=>x.status==='open'));
  const id=matrix.requirements[0].id;const evidence=[{id,gate:'G1',sha,verdict:'pass',artifactSha256:hash,reference:'fixture',reviewer:'fixture',independentReview:true,platform:'web',scenario:'nominal',allContractSubcriteriaReviewed:true}];
  const partial=individualQualificationStructure({sha,matrix,evidence});assert.ok(!partial.rows[0].missing.includes('G1:web:nominal'));assert.ok(partial.rows[0].missing.includes('G1:android:nominal'));assert.equal(partial.qualified,0);

@@ -1,1 +1,15 @@
-const CACHE="zipple-shell-v1";self.addEventListener("install",e=>e.waitUntil(caches.open(CACHE).then(c=>c.addAll(["/","/manifest.webmanifest","/zipple-logo.jpg","/icon.svg"]))));self.addEventListener("activate",e=>e.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith("zipple-shell-")&&k!==CACHE).map(k=>caches.delete(k))))));self.addEventListener("fetch",e=>{const u=new URL(e.request.url);if(e.request.method!=="GET"||u.origin!==self.location.origin||e.request.headers.has("authorization")||u.pathname.startsWith("/api/"))return;if(e.request.mode==="navigate"){e.respondWith(fetch(e.request).catch(()=>caches.match("/")));return}if(!u.pathname.startsWith("/assets/")&&!["/manifest.webmanifest","/zipple-logo.jpg","/icon.svg"].includes(u.pathname))return;e.respondWith(caches.match(e.request).then(hit=>hit||fetch(e.request).then(async r=>{if(r.ok&&r.type==="basic"){const c=await caches.open(CACHE);await c.put(e.request,r.clone())}return r})))});
+const CACHE="zipple-shell-v8";
+const STATIC=["/","/manifest.webmanifest","/zipple-logo.jpg","/naxa-startup-brand.png","/zipple-startup-logo.png","/zipple-brand.svg","/zipple-cloche.svg","/zipple-restaurant-bar.webp","/icon.svg","/icon-192.png","/icon-512.png","/zipple-precache.json"];
+self.addEventListener("install",e=>e.waitUntil((async()=>{
+ const response=await fetch("/zipple-precache.json",{cache:"no-store"});if(!response.ok)throw Error("ZIPPLE_PRECACHE_MISSING");
+ const assets=await response.json();if(!Array.isArray(assets)||!assets.length||assets.some(x=>typeof x!=="string"||!/^\/assets\/[A-Za-z0-9._/-]+$/.test(x)||x.includes("..")))throw Error("ZIPPLE_PRECACHE_INVALID");
+ const cache=await caches.open(CACHE);await cache.addAll([...STATIC,...assets]);
+})()));
+self.addEventListener("activate",e=>e.waitUntil((async()=>{const keys=await caches.keys();await Promise.all(keys.filter(k=>k.startsWith("zipple-shell-")&&k!==CACHE).map(k=>caches.delete(k)));await self.clients.claim()})()));
+self.addEventListener("fetch",e=>{const u=new URL(e.request.url);if(e.request.method!=="GET"||u.origin!==self.location.origin||e.request.headers.has("authorization")||e.request.headers.has("range")||u.pathname.startsWith("/api/")||u.pathname.startsWith("/session/")||u.pathname.startsWith("/gateway/")||u.pathname.startsWith("/zipple-business/"))return;
+ if(e.request.mode==="navigate"){e.respondWith(fetch(e.request).catch(async()=>{const c=await caches.open(CACHE);return (await c.match("/"))||Response.error()}));return}
+ if(!u.pathname.startsWith("/assets/")&&!STATIC.includes(u.pathname))return;
+ e.respondWith((async()=>{const c=await caches.open(CACHE);const hit=await c.match(e.request);if(hit)return hit;// The only cached bytes are the explicit build manifest and static shell installed above.
+ // A runtime response (including a query variant) is never persisted.
+ return fetch(e.request)})());
+});

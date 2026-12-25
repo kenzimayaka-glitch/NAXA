@@ -9,17 +9,17 @@ internal object OfflineSessionPolicy {
     const val MAX_MS=3_600_000L
     fun scopeAllowed(account:AuthAccount,proof:JSONObject?,jwtSessionId:String?):Boolean {
         val ids=account.activeSiteIds
-        if(ids.isEmpty()||ids.any{it.isBlank()}||ids.distinct().size!=ids.size)return false
+        if(ids.isEmpty()||ids.any{it.isBlank()||it!=it.trim()||it=="null"}||ids.distinct().size!=ids.size)return false
         if(account.businessMode=="solo")return account.roleCode=="promoter"&&ids.size==1
         if(account.businessMode !in setOf("single_site_multi_workstation","multi_site_network")||
             account.roleCode !in setOf("promoter","network_manager")||
             (account.businessMode=="single_site_multi_workstation"&&ids.size!=1))return false
-        if(proof==null||jwtSessionId.isNullOrBlank()||proof.optInt("version",0)!=1||proof.optString("level")!="organization"||
+        if(proof==null||jwtSessionId.isNullOrBlank()||proof.opt("version")!=1||proof.optString("level")!="organization"||
             proof.optString("member_id")!=account.memberId||proof.optString("organization_id")!=account.organizationId||
             proof.optString("role_code")!=account.roleCode||proof.optString("business_mode")!=account.businessMode||
             proof.optString("session_id")!=jwtSessionId)return false
         val arr=proof.optJSONArray("site_ids")?:return false
-        val proven=(0 until arr.length()).map{arr.optString(it)}
+        val proven=(0 until arr.length()).map { arr.opt(it) as? String ?: return false }
         return proven.size==ids.size&&proven.toSet()==ids.toSet()
     }
     fun expiresAt(session:AuthSession,access:JSONObject,jwtExpiryMs:Long,now:Long,jwtSessionId:String?=null):Long? {
@@ -29,6 +29,7 @@ internal object OfflineSessionPolicy {
            !a.acceptedLegalDocs.containsAll(setOf("terms:2026-11-v1","privacy:2026-11-v1"))||
            session.deviceId.isBlank()||a.organizationId.isBlank()||a.memberId.isBlank()||
            access.opt("paid_access")!=true||access.opt("erp_access")!=true||access.optString("state")!="active")return null
+        if(now<=0L || now>Long.MAX_VALUE-MAX_MS) return null
         val end=runCatching{LocalDate.parse(access.getString("period_end_exclusive")).atStartOfDay(ZoneId.of("Africa/Douala")).toInstant().toEpochMilli()}.getOrNull()?:return null
         return minOf(jwtExpiryMs,end,now+MAX_MS).takeIf{it>now}
     }

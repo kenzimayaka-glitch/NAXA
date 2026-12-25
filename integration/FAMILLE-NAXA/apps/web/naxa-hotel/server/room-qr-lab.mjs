@@ -23,7 +23,13 @@ export function openRoomQrLab({filename,clock=Date.now,resolveCatalogue}={}){
     db.exec('COMMIT');return {status:'committed',version,...(token?{token}:{})};
    }catch(e){db.exec('ROLLBACK');throw e}
   },
-  resolvePublic(token){if(typeof resolveCatalogue!=='function'||typeof token!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(token))return denied('UNKNOWN_PORTAL');const r=db.prepare('SELECT * FROM qr WHERE digest=?').get(hash(token));if(!r||r.status!=='active'||r.expires<=clock())return denied('UNKNOWN_PORTAL');const ctx=resolveCatalogue({organizationId:r.org,siteId:r.site,roomId:r.room});if(!ctx||ctx.hotel?.organizationId!==r.org||ctx.hotel?.siteId!==r.site)return denied('UNKNOWN_PORTAL');const result=this.resolve({token,...ctx});return result.status==='public_catalogue'?{...result,establishment:typeof ctx.hotel.publicName==='string'&&ctx.hotel.publicName.length<=120?ctx.hotel.publicName:null}:result},
+  resolvePublic(token){if(typeof resolveCatalogue!=='function'||typeof token!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(token))return denied('UNKNOWN_PORTAL');const r=db.prepare('SELECT * FROM qr WHERE digest=?').get(hash(token));if(!r||r.status!=='active'||r.expires<=clock())return denied('UNKNOWN_PORTAL');let ctx;
+   try{ctx=resolveCatalogue({organizationId:r.org,siteId:r.site,roomId:r.room})}
+   catch{return denied('CATALOGUE_UNAVAILABLE')}
+   if(!ctx||ctx.hotel?.organizationId!==r.org||ctx.hotel?.siteId!==r.site||
+      (ctx.roomId!==undefined&&ctx.roomId!==r.room)||Object.hasOwn(ctx,'token'))return denied('UNKNOWN_PORTAL');
+   // Only the scanned reference can select the room. Re-read after catalogue resolution.
+   const result=this.resolve({token,hotel:ctx.hotel,internal:ctx.internal,external:ctx.external});return result.status==='public_catalogue'?{...result,establishment:typeof ctx.hotel.publicName==='string'&&ctx.hotel.publicName.length<=120?ctx.hotel.publicName:null}:result},
   resolve({token,hotel,internal,external}={}){
    if(typeof token!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(token)||!hotel)return denied('UNKNOWN_PORTAL');
    const r=db.prepare('SELECT * FROM qr WHERE digest=?').get(hash(token));if(!r)return denied('UNKNOWN_PORTAL');

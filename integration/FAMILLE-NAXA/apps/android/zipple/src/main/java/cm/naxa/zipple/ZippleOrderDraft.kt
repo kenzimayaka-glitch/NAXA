@@ -19,9 +19,12 @@ internal object ZippleOrderDraftPolicy {
  fun decode(raw:String,now:Long):ZippleOrderDraft?{
   require(raw.length<=128000)
   val j=JSONObject(raw)
-  require(j.getInt("version")==1&&j.keys().asSequence().toSet()==setOf("version","cart","channel","request_id","saved_at","uncertain"))
+  require(j.get("version")==1&&j.keys().asSequence().toSet()==setOf("version","cart","channel","request_id","saved_at","uncertain"))
   val values=j.getJSONObject("cart")
   val cart=values.keys().asSequence().associateWith{key->val n=values.get(key);require(n is Number&&n.toDouble()%1.0==0.0&&n.toDouble() in 1.0..1000.0);n.toInt()}
+  val saved=j.get("saved_at")
+  require((saved is Long || saved is Int) && j.get("uncertain") is Boolean)
+  require(j.get("request_id") is String && j.get("channel") is String)
   val draft=ZippleOrderDraft(cart,j.getString("channel"),j.getString("request_id"),j.getLong("saved_at"),j.getBoolean("uncertain"))
   encode(draft)
   // An uncertain send must never disappear just because the normal draft TTL elapsed.

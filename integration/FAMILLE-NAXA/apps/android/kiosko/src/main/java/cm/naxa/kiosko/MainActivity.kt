@@ -11,7 +11,37 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
 class MainActivity:ComponentActivity(){
- override fun onCreate(savedInstanceState:Bundle?){super.onCreate(savedInstanceState);setContent{MaterialTheme{if(BuildConfig.KIOSKO_DEMO)KioskoDemo() else ConnectedHostScreen((application as? KioskoSessionHost)?.authenticatedTreasuryGateway())}}}
+ 
+    private val visible = androidx.compose.runtime.mutableStateOf(false)
+    override fun onStart() {
+        super.onStart()
+        visible.value = true
+    }
+    override fun onStop() {
+        visible.value = false
+        super.onStop()
+    }
+    private val server by lazy {
+        runCatching { cm.naxa.session.PublicEndpoint(BuildConfig.SESSION_ORIGIN, BuildConfig.SESSION_PUBLIC_KEY) }.getOrNull()
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        setContent {
+            MaterialTheme(colorScheme = if (androidx.compose.foundation.isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
+                if (BuildConfig.KIOSKO_DEMO) KioskoDemo()
+                else if (visible.value) {
+                    val host = (application as? KioskoSessionHost)?.authenticatedTreasuryGateway()
+                    val endpoint = server
+                    if (host != null || endpoint == null) ConnectedHostScreen(host)
+                    else cm.naxa.session.AccessForm("KIOSKO", false, { id, secret, _ ->
+                        KioskoAccess.signIn(endpoint, id, secret)
+                    }) { access, _ -> ConnectedHostScreen(access.gateway) }
+                }
+            }
+        }
+    }
 }
 @Composable private fun KioskoDemo(){
  var treasury by remember { mutableStateOf(Treasury(50000,50000,50000)) }

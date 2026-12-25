@@ -16,12 +16,20 @@ function checkCatalog(catalog){
 }
 export function createPreviewTransport({tenantId,getToken,fetcher=globalThis.fetch}){
  if(!id(tenantId)||typeof getToken!=='function'||typeof fetcher!=='function')throw Error('INVALID_TRANSPORT');
- return async body=>{
-  const token=await getToken();if(typeof token!=='string'||!token||/[\s,]/.test(token))return {code:401};
+ const send=async(body,token)=>{
+  if(typeof token!=='string'||!token||/[\s,]/.test(token))return {code:401};
   const r=await fetcher('/v1/tenants/'+encodeURIComponent(tenantId)+'/calculations/preview',{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify(body),cache:'no-store',credentials:'same-origin',redirect:'error'});
   if(r.status!==200)return {code:r.status};
-  return {code:200,body:await r.json()};
+  const data=await r.json();
+  return await getToken()===token?{code:200,body:data}:{code:403};
  };
+ const preview=async body=>send(body,await getToken());
+ // Keep independent KPI reads tied to one session through the final response.
+ preview.forSnapshot=async()=>{
+  const token=await getToken();
+  return {preview:body=>send(body,token),current:async()=>token===await getToken()};
+ };
+ return preview;
 }
 function normalize(type,r){
  if(r?.code===401||r?.code===403)return {status:'FORBIDDEN'};
@@ -38,10 +46,22 @@ function normalize(type,r){
 }
 export async function loadCockpit({catalog,asOf,preview}){
  checkCatalog(catalog);if(!iso(asOf)||typeof preview!=='function')throw Error('INVALID_COCKPIT_CONTEXT');
- const rows=await Promise.all(catalog.map(async m=>{
-  let result;try{result=normalize(m.type,await preview({type:m.type,scope:m.scope,subjectId:m.subjectId,asOf}));}catch{result={status:'SERVICE_UNAVAILABLE'};}
+ const metrics=catalog.map(m=>({...m,scope:{...m.scope}}));
+ let batch;
+ try{batch=await preview.forSnapshot?.()}catch{
+  return {asOf,consistency:'INDEPENDENT_PREVIEWS',status:'PARTIAL',
+   rows:metrics.map(m=>({...m,status:'SERVICE_UNAVAILABLE'}))};
+ }
+ const read=batch?.preview??preview;
+ let rows=await Promise.all(metrics.map(async m=>{
+  let result;try{result=normalize(m.type,await read({type:m.type,scope:{...m.scope},subjectId:m.subjectId,asOf}));}catch{result={status:'SERVICE_UNAVAILABLE'};}
   return {id:m.id,label:m.label,type:m.type,subjectId:m.subjectId,scope:{...m.scope},...result};
  }));
+ if(batch){
+  let current=false;
+  try{current=await batch.current()}catch{}
+  if(!current)rows=metrics.map(m=>({...m,status:'FORBIDDEN'}));
+ }
  // Never represent independent reads as one atomic data snapshot or aggregate ratios.
  return {asOf,consistency:'INDEPENDENT_PREVIEWS',status:rows.every(r=>r.status==='OK')?'OK':'PARTIAL',rows};
 }

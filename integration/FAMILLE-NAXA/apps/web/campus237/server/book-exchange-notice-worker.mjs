@@ -1,6 +1,7 @@
 import {createHash,randomUUID} from 'node:crypto';
 const uuid=x=>typeof x==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(x);
-const schema='campus_books_candidate.',message='Nouvelle information disponible dans CAMPUS237.';
+const schema='campus_books_candidate.',message='Nouvelle information disponible dans NAXA Edu.';
+const acceptedGenericTexts=new Set([message,'Nouvelle information disponible dans CAMPUS237.']);
 const allowedTemplates=new Set(['book_exchange_match','book_exchange_proposed','book_exchange_accept','book_exchange_decline','book_exchange_withdraw','book_exchange_confirm_handover','book_exchange_cancel']);
 // Trusted scheduler only: no HTTP action. The host must independently verify the current
 // recipient grant, offer, watch and network eligibility. Transport and receipt verifier are explicit ports.
@@ -8,7 +9,7 @@ export function createBookNoticeWorker({pool,authorizeSchool,authorizeNotice,tra
  if(typeof pool?.connect!=='function'||![authorizeSchool,authorizeNotice,transport,verifyReceipt].every(x=>typeof x==='function'))throw Error('NOTICE_CONFIGURATION');
  async function tx(s,work){const db=await pool.connect();let broken=false;try{await db.query('BEGIN');if(await authorizeSchool(db,s)!==true){await db.query('ROLLBACK');return {status:'denied'}}await db.query('SET LOCAL ROLE campus_books_runtime');await db.query("SELECT set_config('campus.books.schools',$1,true)",[s]);const v=await work(db);await db.query('COMMIT');return v}catch(e){try{await db.query('ROLLBACK')}catch{broken=true;db.release(e)}throw e}finally{if(!broken)db.release()}}
  const read=async(db,s,e,u)=>(await db.query('SELECT body FROM '+schema+"ledger WHERE school_id=$1 AND kind='notices' AND record_id=$2 AND recipient=$3",[s,e,u])).rows[0];
- const eligible=async(db,s,e,u)=>{const row=await read(db,s,e,u);if(!row)return false;const n=JSON.parse(row.body);if(!allowedTemplates.has(n.template)||n.lockScreenText!==message||n.deliveryConfirmed!==false)return false;const parent=await db.query('SELECT 1 FROM '+schema+'parent_grants WHERE school_id=$1 AND actor_id=$2 AND active AND adult_verified AND expires_at>clock_timestamp()',[s,u]);return parent.rowCount===1&&await authorizeNotice({db,schoolId:s,eventId:e,recipientId:u,notice:n})===true};
+ const eligible=async(db,s,e,u)=>{const row=await read(db,s,e,u);if(!row)return false;const n=JSON.parse(row.body);if(!allowedTemplates.has(n.template)||!acceptedGenericTexts.has(n.lockScreenText)||n.deliveryConfirmed!==false)return false;const parent=await db.query('SELECT 1 FROM '+schema+'parent_grants WHERE school_id=$1 AND actor_id=$2 AND active AND adult_verified AND expires_at>clock_timestamp()',[s,u]);return parent.rowCount===1&&await authorizeNotice({db,schoolId:s,eventId:e,recipientId:u,notice:n})===true};
  return {async dispatch({schoolId:s,eventId:e,recipientId:u}={}){
   if(!uuid(s)||!uuid(u)||typeof e!=='string'||!e||e.length>240)return {status:'denied'};
   const token=randomUUID(),now=clock();if(!Number.isSafeInteger(now))throw Error('CLOCK');

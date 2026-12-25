@@ -31,6 +31,18 @@ import java.text.NumberFormat
 import java.util.Locale
 import java.util.UUID
 
+internal fun exactReceiptXaf(raw:Any?):Long {
+    require(raw is Long || raw is Int || raw is String) { "Montant de la pièce non entier" }
+    val digits=raw.toString()
+    require(digits.matches(Regex("[0-9]{1,19}"))) { "Montant de la pièce invalide" }
+    return digits.toLong()
+}
+
+internal fun verifyReceiptBalance(before:Long,paid:Long,after:Long,increase:Boolean) {
+    require(before>=0 && paid>0 && after>=0)
+    require(after==if(increase)Math.addExact(before,paid) else Math.subtractExact(before,paid))
+}
+
 internal object ReceiptRender{
  // Preserve the exact document geometry and archival URL. A clean QR may
  // have a payload-dependent mask that a normal detector fails to locate.
@@ -58,8 +70,9 @@ internal object ReceiptRender{
  }
  fun compose(context:Context,r:JSONObject):Bitmap{
   val link=link(r);require(r.getInt("template_version")==1&&r.getString("number").matches(Regex("(LY-RCP|LY-QT|LY-CAU|LY-AVC|LY-RAV|LY-CHG)-[a-f0-9]{32}")))
-  val arrears=r.getLong("arrears");val due=r.getLong("due_balance_before");val total=r.getLong("total_before");val paid=r.getLong("paid");val remaining=r.getLong("remaining");require(arrears>=0&&due>=0&&paid>0&&(if(r.optString("document_kind")=="deposit")total==paid&&due==0L else total==arrears+due)&&remaining==total-paid&&remaining>=0)
-  val dep=r.optString("document_kind")=="deposit";val finance=r.optString("document_kind") in setOf("advance","advance_refund","rebill");val adv=r.optString("document_kind")=="advance";val refund=r.optString("document_kind")=="advance_refund";if(finance)require(r.getLong("balance_before")>=0&&r.getLong("balance_after")>=0&&r.getLong("balance_after")==if(adv)r.getLong("balance_before")+paid else r.getLong("balance_before")-paid);if(dep)require(r.getLong("deposit_before")>=0&&r.getLong("deposit_after")==r.getLong("deposit_before")+paid)
+  val arrears=exactReceiptXaf(r.opt("arrears"));val due=exactReceiptXaf(r.opt("due_balance_before"));val total=exactReceiptXaf(r.opt("total_before"));val paid=exactReceiptXaf(r.opt("paid"));val remaining=exactReceiptXaf(r.opt("remaining"));require(arrears>=0&&due>=0&&paid>0&&(if(r.optString("document_kind")=="deposit")total==paid&&due==0L else total==Math.addExact(arrears,due))&&remaining==total-paid&&remaining>=0)
+  val dep=r.optString("document_kind")=="deposit";val finance=r.optString("document_kind") in setOf("advance","advance_refund","rebill");val adv=r.optString("document_kind")=="advance";val refund=r.optString("document_kind")=="advance_refund";if(finance)verifyReceiptBalance(exactReceiptXaf(r.opt("balance_before")),paid,exactReceiptXaf(r.opt("balance_after")),adv)
+  if(dep)verifyReceiptBalance(exactReceiptXaf(r.opt("deposit_before")),paid,exactReceiptXaf(r.opt("deposit_after")),true)
   val out=Bitmap.createBitmap(1055,1491,Bitmap.Config.ARGB_8888);val x=Canvas(out);val p=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG);val yellow=Color.rgb(255,204,0)
   fun rect(a:Int,b:Int,w:Int,h:Int,color:Int){p.color=color;x.drawRect(a.toFloat(),b.toFloat(),(a+w).toFloat(),(b+h).toFloat(),p)}
   fun text(v:String,a:Int,b:Int,size:Int=28,bold:Boolean=false,max:Int=900){p.color=Color.rgb(20,20,20);p.textSize=size.toFloat();p.typeface=Typeface.create("sans-serif",if(bold)Typeface.BOLD else Typeface.NORMAL);var s=v;if(p.measureText(s)>max){while(s.length>1&&p.measureText(s+"…")>max)s=s.dropLast(1);s+="…"};x.drawText(s,a.toFloat(),b.toFloat(),p)}
@@ -73,12 +86,69 @@ internal object ReceiptRender{
   p.color=Color.WHITE;x.drawBitmap(logo,Rect(610,115,1310,840),RectF(78f,50f,178f,154f),p);x.drawBitmap(logo,Rect(405,875,1525,1200),RectF(190f,54f,520f,150f),p);text("by",190,178,20);x.drawBitmap(naxa,null,RectF(225f,154f,345f,184f),p);logo.recycle();naxa.recycle()
   text(if(finance){if(adv)"REÇU D’AVANCE" else if(refund)"REÇU DE REMBOURSEMENT" else "REÇU DE CHARGE"} else if(dep)"REÇU DE CAUTION" else if(r.optString("document_kind")=="quittance")"QUITTANCE DE LOYER" else "REÇU DE PAIEMENT",55,246,55,true);rect(55,263,945,6,yellow);rect(55,285,945,130,Color.rgb(243,243,243));text(r.getString("number"),82,326,25,true,880);text(if(finance){if(adv)"Avance non affectée reçue" else if(refund)"Remboursement effectué" else "Règlement de charge confirmé"} else if(dep)"Versement de caution confirmé" else if(r.optString("document_kind")=="quittance")"Période intégralement réglée" else if(remaining==0L)"Paiement soldé confirmé" else "Paiement confirmé — solde restant",82,369,30,true);text("Émis : "+at("issued_at"),82,400,21)
   section("PARTIES ET LOGEMENT",451);text("Bailleur : "+r.getString("landlord"),70,525,25,true,455);text("Locataire : "+r.getString("tenant"),70,563,25,true,455);text("Site : "+r.getString("site"),535,525,25,true,450);text("Logement : "+r.getString("unit"),535,563,25,true,450);text("Période : "+r.getString("period"),535,601,25,false,450);text((if(finance)"Date de l’opération : " else if(dep)"Date du versement : " else "Échéance : ")+r.getString("due_on"),535,639,25,false,450)
-  section("DÉTAIL DES MONTANTS",676);rect(55,716,945,308,Color.rgb(255,249,230));if(finance){line(if(adv||refund)"Avance disponible avant" else "Charge restant due avant",r.getLong("balance_before"),763);line(if(adv)"Avance reçue" else if(refund)"Montant remboursé" else "Montant réglé",paid,857);rect(70,966,915,48,yellow);line(if(adv||refund)"Avance disponible après" else "Charge restant due après",r.getLong("balance_after"),1002)}else if(dep){line("Caution détenue avant versement",r.getLong("deposit_before"),763);line("Versement reçu",paid,857);rect(70,966,915,48,yellow);line("Caution détenue après versement",r.getLong("deposit_after"),1002)}else{if(r.optString("document_kind")=="quittance")lineText("Arriérés hors période","Non couverts",763) else line("Arriérés antérieurs",arrears,763);line("Loyer du mois",r.getLong("rent"),810);line(if(r.optString("due_kind")=="opening_arrears")"Arriéré repris avant paiement" else "Solde du mois avant paiement",due,857);line("Total dû avant paiement",total,904);line(if(r.optString("document_kind")=="quittance")"Total payé pour la période" else "Montant payé",paid,951);rect(70,966,915,48,yellow);line(if(r.optString("document_kind")=="quittance")"Reste dû pour la période" else "Reste à payer",remaining,1002)}
+  section("DÉTAIL DES MONTANTS",676);rect(55,716,945,308,Color.rgb(255,249,230));if(finance){line(if(adv||refund)"Avance disponible avant" else "Charge restant due avant",r.getLong("balance_before"),763);line(if(adv)"Avance reçue" else if(refund)"Montant remboursé" else "Montant réglé",paid,857);rect(70,966,915,48,yellow);line(if(adv||refund)"Avance disponible après" else "Charge restant due après",r.getLong("balance_after"),1002)}else if(dep){line("Caution détenue avant versement",r.getLong("deposit_before"),763);line("Versement reçu",paid,857);rect(70,966,915,48,yellow);line("Caution détenue après versement",r.getLong("deposit_after"),1002)}else{if(r.optString("document_kind")=="quittance")lineText("Arriérés hors période","Non couverts",763) else line("Arriérés antérieurs",arrears,763);line("Loyer du mois",exactReceiptXaf(r.opt("rent")),810);line(if(r.optString("due_kind")=="opening_arrears")"Arriéré repris avant paiement" else "Solde du mois avant paiement",due,857);line("Total dû avant paiement",total,904);line(if(r.optString("document_kind")=="quittance")"Total payé pour la période" else "Montant payé",paid,951);rect(70,966,915,48,yellow);line(if(r.optString("document_kind")=="quittance")"Reste dû pour la période" else "Reste à payer",remaining,1002)}
   section("DÉTAILS DU PAIEMENT",1056);text(if(finance)(if(refund)"Sortie : " else "Mode : ")+when(r.getString("channel")){"cash"->"Espèces";"mtn_momo"->"MTN MoMo";"orange_money"->"Orange Money";else->error("channel")} else if(dep)"Dépôt de garantie — hors loyer" else if(r.optString("payment_source")=="advance_allocation")"Affectation d’avance — aucun nouvel encaissement" else (if(r.optString("document_kind")=="quittance")"Dernier règlement : " else "Mode : ")+when(r.getString("channel")){"cash"->"Espèces";"mtn_momo"->"MTN MoMo";"orange_money"->"Orange Money";else->error("channel")},70,1128,25,true,490);text("Référence :",70,1172,25,true);text(if(r.optString("payment_source")=="advance_allocation")r.getString("advance_reference") else r.getString("reference"),70,1208,25,false,490);text("Confirmé par : "+r.getString("confirmed_by"),70,1250,25,true,490);text(at("confirmed_at"),70,1288,24);text("QR D’ARCHIVAGE",660,1100,23,true,330)
   out.setPixels(archiveQrPixels(link),0,255,705,1120,255,255)
   text("Scan : connexion requise",670,1395,19,false,315);rect(55,1421,945,42,Color.rgb(243,243,243));text(if(finance)"Archive hors quittance de loyer — données privées." else if(dep)"Archive du versement de caution — référence stable, données privées." else "Archive du paiement confirmé — référence stable, données privées.",70,1450,22,false,915);return out
  }
 }
+internal class ReceiptExportState {
+    enum class Phase { IDLE, PICKING, WRITING, SHARING, SAVED, FAILED }
+    var phase by mutableStateOf(Phase.IDLE)
+        private set
+    private var pending: Pair<String, Boolean>? = null
+    val busy get() = phase == Phase.PICKING || phase == Phase.WRITING || phase == Phase.SHARING
+
+    fun beginPicker(lookup: String, pdf: Boolean): Boolean {
+        if (busy || lookup.isBlank()) return false
+        pending = lookup to pdf
+        phase = Phase.PICKING
+        return true
+    }
+
+    fun acceptResult(lookup: String?, pdf: Boolean, selected: Boolean): Boolean {
+        if (phase != Phase.PICKING || pending?.second != pdf) return false
+        val sameDocument = pending?.first == lookup
+        pending = null
+        phase = when {
+            !selected -> Phase.IDLE
+            !sameDocument -> Phase.FAILED
+            else -> Phase.WRITING
+        }
+        return phase == Phase.WRITING
+    }
+
+    fun beginShare(): Boolean {
+        if (busy) return false
+        phase = Phase.SHARING
+        return true
+    }
+
+    fun reset() {
+        pending = null
+        phase = Phase.IDLE
+    }
+
+    fun failed() {
+        pending = null
+        phase = Phase.FAILED
+    }
+
+    suspend fun complete(action: suspend () -> Unit) {
+        val writing = phase == Phase.WRITING
+        check(writing || phase == Phase.SHARING)
+        try {
+            action()
+            phase = if (writing) Phase.SAVED else Phase.IDLE
+        } catch (e: CancellationException) {
+            reset()
+            throw e
+        } catch (_: Exception) {
+            failed()
+        }
+    }
+}
+
 @Composable internal fun ReceiptArchive(api:LoyableAuth,s:NativeSession,locale:String,initialId:String="",quittance:Boolean=false,deposit:Boolean=false,kind:String="",autoOpen:Boolean=false,visualDetail:Boolean=false){
  val context=LocalContext.current;val scope=rememberCoroutineScope()
  val base=when(locale){"en"->listOf("Payment receipt","Receipt ID or link","Retrieve receipt","Download PNG","Download PDF","Share PNG","Share PDF","Receipt unavailable");"ff-CM"->listOf("Ɗerewol joɓdi","Innol walla jokkol","Heɓtu ɗerewol","Aawto PNG","Aawto PDF","Lollin PNG","Lollin PDF","Heɓotaako");else->listOf("Reçu de paiement","Identifiant ou lien du reçu","Retrouver le reçu","Télécharger le reçu (PNG)","Télécharger le reçu (PDF)","Partager le reçu (PNG)","Partager le reçu (PDF)","Reçu indisponible")}
@@ -86,17 +156,62 @@ internal object ReceiptRender{
  val financeLabel=when(record?.optString("document_kind")?:kind){"advance"->when(locale){"en"->"Advance receipt";"ff-CM"->"Ɗerewol njoɓdi yeeso";else->"Reçu d’avance"};"advance_refund"->when(locale){"en"->"Advance refund receipt";"ff-CM"->"Ɗerewol ruttagol";else->"Reçu de remboursement"};"rebill"->when(locale){"en"->"Charge receipt";"ff-CM"->"Ɗerewol ceede";else->"Reçu de charge"};else->null}
  val t=if(financeLabel!=null)base.mapIndexed{i,v->if(i==0)financeLabel else v}else if(deposit||record?.optString("document_kind")=="deposit")base.map{it.replace("Reçu de paiement","Reçu de caution").replace("Payment receipt","Deposit receipt")}else if(quittance||record?.optString("document_kind")=="quittance")base.map{it.replace("Reçu de paiement","Quittance de loyer").replace("le reçu","la quittance").replace("du reçu","de la quittance").replace("reçu","quittance").replace("Payment receipt","Rent discharge").replace("receipt","discharge")}else base
  val mail=when(locale){"en"->listOf("Request PDF receipt by email","Confirm email request?","Email request queued — not sent yet");"ff-CM"->listOf("Ɗaɓɓu ɗerewol PDF e iimeel","Tabbitin ɗaɓɓitannde?","Ɗaɓɓitannde ina sabbii — neldaaka tawo");else->listOf("Demander l’envoi du reçu PDF par email","Confirmer la demande d’envoi email ?","Demande en attente — email pas encore envoyé")}
+ val export = remember(s.access,initialId) { ReceiptExportState() }
+ val exportText=when(locale){
+  "en"->listOf("Preparing document…","Document saved","Couldn’t export the document. Try again.")
+  "ar"->listOf("جارٍ إعداد المستند…","تم حفظ المستند","تعذّر تصدير المستند. حاول مرة أخرى.")
+  "ff-CM"->listOf("Heblira ɗerewol…","Ɗerewol danndaama","Ɗerewol aawtaaka. Eto kadi.")
+  else->listOf("Préparation du document…","Document enregistré","Impossible d’exporter le document. Réessayer.")
+ }
  var mailConfirm by remember{mutableStateOf(false)};var mailQueued by remember{mutableStateOf(false)};var mailEvent by remember{mutableStateOf<Pair<String,String>?>(null)}
- fun queueMail(){val r=record?:return;if(busy)return;busy=true;failed=false;mailConfirm=false;scope.launch{try{val lookup=r.getString("lookup_id");val e=mailEvent?.takeIf{it.first==lookup}?: (lookup to UUID.randomUUID().toString());mailEvent=e;withContext(Dispatchers.IO){api.property(s,"queue_manual_receipt_email",JSONObject().put("lookup_id",lookup).put("event_id",e.second).put("confirmed",true))};mailQueued=true;mailEvent=null}catch(e:CancellationException){throw e}catch(_:Exception){failed=true}finally{busy=false}}}
+ fun queueMail(){val r=record?:return;if(busy||export.busy)return;busy=true;failed=false;mailConfirm=false;scope.launch{try{val lookup=r.getString("lookup_id");val e=mailEvent?.takeIf{it.first==lookup}?: (lookup to UUID.randomUUID().toString());mailEvent=e;withContext(Dispatchers.IO){api.property(s,"queue_manual_receipt_email",JSONObject().put("lookup_id",lookup).put("event_id",e.second).put("confirmed",true))};mailQueued=true;mailEvent=null}catch(e:CancellationException){throw e}catch(_:Exception){failed=true}finally{busy=false}}}
  fun key()=id.trim().removePrefix("https://loyable.naxa.cm/?receipt=")
- fun load(){if(busy)return;busy=true;failed=false;record=null;image=null;mailQueued=false;mailConfirm=false;scope.launch{try{val r=withContext(Dispatchers.IO){api.receipt(s,key())};val bmp=withContext(Dispatchers.IO){ReceiptRender.compose(context,r)};record=r;image=bmp}catch(e:CancellationException){throw e}catch(_:Exception){failed=true}finally{busy=false}}}
- fun save(uri:android.net.Uri?,pdf:Boolean){val r=record?:return;val bmp=image?:return;if(uri!=null)scope.launch{try{withContext(Dispatchers.IO){api.receipt(s,r.getString("lookup_id"));requireNotNull(context.contentResolver.openOutputStream(uri)).use{if(pdf)LandlordSticker.pdf(bmp,it) else LandlordSticker.png(bmp,it)}}}catch(e:CancellationException){throw e}catch(_:Exception){failed=true}}}
+ fun load(){if(busy||export.busy)return;export.reset();busy=true;failed=false;record=null;image=null;mailQueued=false;mailConfirm=false;scope.launch{try{val r=withContext(Dispatchers.IO){api.receipt(s,key())};val bmp=withContext(Dispatchers.IO){ReceiptRender.compose(context,r)};record=r;image=bmp}catch(e:CancellationException){throw e}catch(_:Exception){failed=true}finally{busy=false}}}
+ fun save(uri:android.net.Uri?,pdf:Boolean){
+  val r = record
+  val bmp = image
+  if(!export.acceptResult(r?.optString("lookup_id"),pdf,uri!=null)) return
+  if(uri==null||r==null||bmp==null||busy){export.failed();return}
+  scope.launch { export.complete {
+   withContext(Dispatchers.IO){
+    api.receipt(s,r.getString("lookup_id"))
+    requireNotNull(context.contentResolver.openOutputStream(uri)).use{
+     if(pdf)LandlordSticker.pdf(bmp,it) else LandlordSticker.png(bmp,it)
+    }
+   }
+  } }
+ }
  val png=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")){save(it,false)}
  val pdf=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")){save(it,true)}
- fun share(asPdf:Boolean){val r=record?:return;val bmp=image?:return;scope.launch{try{val file=withContext(Dispatchers.IO){api.receipt(s,r.getString("lookup_id"));val dir=File(context.cacheDir,"receipts").apply{mkdirs()};dir.listFiles()?.filter{System.currentTimeMillis()-it.lastModified()>86400000}?.forEach{it.delete()};File(dir,ReceiptRender.filename(r,if(asPdf)"pdf" else "png")).apply{outputStream().use{if(asPdf)LandlordSticker.pdf(bmp,it) else LandlordSticker.png(bmp,it)}}};val uri=FileProvider.getUriForFile(context,"cm.naxa.loyable.receiptfiles",file);val send=Intent(Intent.ACTION_SEND).setType(if(asPdf)"application/pdf" else "image/png").putExtra(Intent.EXTRA_STREAM,uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);send.clipData=android.content.ClipData.newRawUri("LOYABLE",uri);context.startActivity(Intent.createChooser(send,t[0]))}catch(e:CancellationException){throw e}catch(_:Exception){failed=true}}}
+ fun chooseExport(r:JSONObject, asPdf:Boolean){
+  if(busy||!export.beginPicker(r.optString("lookup_id"),asPdf))return
+  try {
+   if(asPdf)pdf.launch(ReceiptRender.filename(r,"pdf"))
+   else png.launch(ReceiptRender.filename(r,"png"))
+  } catch (e:CancellationException) {
+   export.reset()
+   throw e
+  } catch (_:Exception) { export.failed() }
+ }
+ fun share(asPdf:Boolean){
+  val r=record?:return
+  val bmp=image?:return
+  if(busy||!export.beginShare())return
+  scope.launch { export.complete {
+   val file=withContext(Dispatchers.IO){api.receipt(s,r.getString("lookup_id"));val dir=File(context.cacheDir,"receipts").apply{mkdirs()};dir.listFiles()?.filter{System.currentTimeMillis()-it.lastModified()>86400000}?.forEach{it.delete()};File(dir,ReceiptRender.filename(r,if(asPdf)"pdf" else "png")).apply{outputStream().use{if(asPdf)LandlordSticker.pdf(bmp,it) else LandlordSticker.png(bmp,it)}}};val uri=FileProvider.getUriForFile(context,"cm.naxa.loyable.receiptfiles",file);val send=Intent(Intent.ACTION_SEND).setType(if(asPdf)"application/pdf" else "image/png").putExtra(Intent.EXTRA_STREAM,uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);send.clipData=android.content.ClipData.newRawUri("LOYABLE",uri);context.startActivity(Intent.createChooser(send,t[0]))
+  } }
+ }
  LaunchedEffect(s.access,initialId,autoOpen){if(autoOpen&&initialId.isNotBlank())load()}
  if(busy&&visualDetail)LivingListSkeleton()
- LivingSectionTitle(t[0],compact=true);if(initialId.isBlank())OutlinedTextField(id,{id=it},label={Text(t[1])},enabled=!busy);if(!visualDetail||failed)Button(enabled=!busy&&id.isNotBlank(),onClick={load()}){Text(t[2])}
+ LivingSectionTitle(t[0],compact=true);if(initialId.isBlank())OutlinedTextField(id,{id=it},label={Text(t[1])},enabled=!busy&&!export.busy);if(!visualDetail||failed)Button(enabled=!busy&&!export.busy&&id.isNotBlank(),onClick={load()}){Text(t[2])}
+ val feedback = when {
+  export.busy -> exportText[0]
+  export.phase == ReceiptExportState.Phase.SAVED -> exportText[1]
+  export.phase == ReceiptExportState.Phase.FAILED -> exportText[2]
+  else -> null
+ }
+ if(feedback!=null)Text(feedback,Modifier.fillMaxWidth().testTag("receipt-export-status"),
+  color=if(export.phase==ReceiptExportState.Phase.FAILED)MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
  val r=record;val b=image;if(r!=null&&b!=null){
   val pdfActions=when(locale){
    "en"->listOf("Download PDF","Share PDF","Image options")
@@ -107,13 +222,13 @@ internal object ReceiptRender{
    Text(r.getString("number"),style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.onSurfaceVariant)
    Text(loyableHomeMoney(r.getLong("paid"),locale),style=MaterialTheme.typography.headlineMedium,color=MaterialTheme.colorScheme.primary)
    @Composable fun download(modifier:Modifier){
-    Button(modifier=modifier.heightIn(min=48.dp).testTag("receipt-detail-download-pdf"),
+    Button(enabled=!busy&&!export.busy,modifier=modifier.heightIn(min=48.dp).testTag("receipt-detail-download-pdf"),
      contentPadding=PaddingValues(horizontal=12.dp,vertical=8.dp),
      colors=ButtonDefaults.buttonColors(containerColor=MaterialTheme.colorScheme.primary,contentColor=MaterialTheme.colorScheme.onPrimary),
-     onClick={pdf.launch(ReceiptRender.filename(r,"pdf"))}){Text(pdfActions[0])}
+     onClick={chooseExport(r,true)}){Text(pdfActions[0])}
    }
    @Composable fun sharePdf(modifier:Modifier){
-    OutlinedButton(modifier=modifier.heightIn(min=48.dp).testTag("receipt-detail-share-pdf"),
+    OutlinedButton(enabled=!busy&&!export.busy,modifier=modifier.heightIn(min=48.dp).testTag("receipt-detail-share-pdf"),
      contentPadding=PaddingValues(horizontal=12.dp,vertical=8.dp),onClick={share(true)}){Text(pdfActions[1])}
    }
    BoxWithConstraints(Modifier.fillMaxWidth().testTag("receipt-detail-actions")){
@@ -128,24 +243,24 @@ internal object ReceiptRender{
     }
    }
    var imageOptions by remember(r.optString("lookup_id")){mutableStateOf(false)}
-   TextButton(onClick={imageOptions=!imageOptions},modifier=Modifier.heightIn(min=48.dp).testTag("receipt-detail-image-options")){
+   TextButton(enabled=!busy&&!export.busy,onClick={imageOptions=!imageOptions},modifier=Modifier.heightIn(min=48.dp).testTag("receipt-detail-image-options")){
     Text(pdfActions[2])
    }
    androidx.compose.animation.AnimatedVisibility(imageOptions){
     Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
-     OutlinedButton(onClick={png.launch(ReceiptRender.filename(r,"png"))}){Text(t[3])}
-     OutlinedButton(onClick={share(false)}){Text(t[5])}
+     OutlinedButton(enabled=!busy&&!export.busy,onClick={chooseExport(r,false)}){Text(t[3])}
+     OutlinedButton(enabled=!busy&&!export.busy,onClick={share(false)}){Text(t[5])}
     }
    }
   }
   Image(b.asImageBitmap(),t[0],Modifier.fillMaxWidth().aspectRatio(1055f/1491f))
   if(!visualDetail){
-   Button(onClick={png.launch(ReceiptRender.filename(r,"png"))}){Text(t[3])}
-   Button(onClick={pdf.launch(ReceiptRender.filename(r,"pdf"))}){Text(t[4])}
-   Button(onClick={share(false)}){Text(t[5])}
-   Button(onClick={share(true)}){Text(t[6])}
+   Button(enabled=!busy&&!export.busy,onClick={chooseExport(r,false)}){Text(t[3])}
+   Button(enabled=!busy&&!export.busy,onClick={chooseExport(r,true)}){Text(t[4])}
+   Button(enabled=!busy&&!export.busy,onClick={share(false)}){Text(t[5])}
+   Button(enabled=!busy&&!export.busy,onClick={share(true)}){Text(t[6])}
   }
-  if(s.role=="owner"&&r.getString("number").startsWith("LY-RCP-")){Button(enabled=!busy,onClick={mailConfirm=true}){Text(mail[0])};if(mailConfirm){Text(mail[1]);Button(enabled=!busy,onClick={queueMail()}){Text(mail[0])};OutlinedButton(onClick={mailConfirm=false}){Text("×")}};if(mailQueued)Text(mail[2])}}
+  if(s.role=="owner"&&r.getString("number").startsWith("LY-RCP-")){Button(enabled=!busy&&!export.busy,onClick={mailConfirm=true}){Text(mail[0])};if(mailConfirm){Text(mail[1]);Button(enabled=!busy&&!export.busy,onClick={queueMail()}){Text(mail[0])};OutlinedButton(enabled=!busy&&!export.busy,onClick={mailConfirm=false}){Text("×")}};if(mailQueued)Text(mail[2])}}
  if(failed)Text(t[7],color=MaterialTheme.colorScheme.error)
 }
 

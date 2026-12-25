@@ -12,7 +12,7 @@ export function openAssociationP04Lab({filename,clock=Date.now,resolveMandate,re
  const read=(s,i,k)=>{const r=db.prepare('SELECT body FROM records WHERE school=? AND id=? AND kind=?').get(s,i,k);return r?JSON.parse(r.body):null};
  const seen=(s,e)=>db.prepare('SELECT id FROM events WHERE school=? AND id=?').get(s,e);
  const log=(s,e)=>db.prepare('INSERT INTO events VALUES(?,?)').run(s,e);
- const notice=(s,e,recipient)=>db.prepare('INSERT INTO notices VALUES(?,?,?)').run(s,e,JSON.stringify({recipientId:recipient,lockScreenText:'Nouvelle information disponible dans CAMPUS237.',deliveryConfirmed:false}));
+ const notice=(s,e,recipient)=>db.prepare('INSERT INTO notices VALUES(?,?,?)').run(s,e,JSON.stringify({recipientId:recipient,lockScreenText:'Nouvelle information disponible dans NAXA Edu.',deliveryConfirmed:false}));
  return {
  seed(kind,row){if(!['meeting','summons'].includes(kind)||!id(row?.id)||!id(row.schoolId)||row.version!==0)throw Error('FIXTURE');db.prepare('INSERT INTO records VALUES(?,?,?,?)').run(row.schoolId,row.id,kind,JSON.stringify(row))},
  contribution({call,receipt,actor}={}){if(actor?.verified!==true||!id(call?.schoolId))return deny('SCOPE');return atomic(()=>{const r=apeContribution({call,receipt,actor,mandate:resolveMandate(call.schoolId,actor.id,call.apeId),priorRefs:db.prepare('SELECT ref FROM contributions WHERE school=?').all(call.schoolId).map(x=>x.ref)});if(r.status!=='ready_for_atomic_server_reconciliation')return r;db.prepare('INSERT INTO contributions VALUES(?,?,?)').run(call.schoolId,r.transactionRef,JSON.stringify(r));return {status:'committed',ledger:'association_only'}})},

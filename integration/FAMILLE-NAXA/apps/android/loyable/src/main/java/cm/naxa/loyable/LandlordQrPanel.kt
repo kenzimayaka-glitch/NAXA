@@ -14,19 +14,79 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 private val qrCopy=mapOf("fr" to listOf("QR de mon écosystème locataire","Générer mon QR bailleur","Partager le lien","Renouveler le QR","Désactiver le QR","Confirmer ? Les anciennes affiches ne fonctionneront plus.","Annuler","QR non généré ou désactivé","Demande non aboutie","Imprimer le QR"),"en" to listOf("My tenant ecosystem QR","Generate my landlord QR","Share link","Replace QR","Deactivate QR","Confirm? Previous posters will no longer work.","Cancel","QR not generated or disabled","Request unsuccessful","Print QR"),"ff-CM" to listOf("QR jooɗiiɓe am","Sos QR am","Lollin jokkol","Waylu QR","Ittu QR","Tabbitin? QR ɓooyɗo huuwataa.","Haaytu","QR sosaa walla ittinaama","Gollal ngal timmaaki","Winndit QR"))
 @Composable internal fun LandlordQrPanel(api:LoyableAuth,s:NativeSession,locale:String){
+ LandlordQrSession(s,locale){action->api.tenantAction(s,action)}
+}
+
+@Composable internal fun LandlordQrSession(s:NativeSession,locale:String,request:(String)->org.json.JSONObject){
+ key(s.member,s.org,s.device,s.role,s.expiresAt,s.access,s.legalAccepted,s.mustChange){
+  var live by remember { mutableStateOf(landlordSessionAllowed(s,System.currentTimeMillis())) }
+  LaunchedEffect(s.expiresAt){
+   while(live){
+    val remaining=s.expiresAt-System.currentTimeMillis()
+    if(remaining<=0){live=false;break}
+    delay(remaining.coerceAtMost(15000))
+   }
+  }
+  if(live && landlordSessionAllowed(s,System.currentTimeMillis())) ActiveLandlordQr(request,s,locale)
+  else Text(if(locale=="en") "Sign in with an active landlord account." else if(locale=="ff-CM") "Seŋo kadi." else "Reconnectez-vous avec un compte bailleur actif.")
+ }
+}
+
+internal fun landlordSessionAllowed(s:NativeSession,now:Long):Boolean =
+ s.role=="owner" && s.legalAccepted && s.member.isNotBlank() && s.org.isNotBlank() &&
+ s.access.isNotBlank() && nativeBusinessSessionValid(s,now)
+
+internal data class LandlordQrStatus(val code:String?,val mode:String,val name:String?) {
+ init {
+  if(code!=null) require(TenantEntry.landlordCode(TenantEntry.landlordLink(code))==code)
+  require(mode in setOf("owner","naxa","unconfirmed"))
+  if(mode=="owner" && code!=null) require(!name.isNullOrBlank() && name.length<=160)
+  if(mode!="owner") require(name==null)
+ }
+}
+
+private fun readLandlordQr(r:org.json.JSONObject):LandlordQrStatus = LandlordQrStatus(
+ if(r.isNull("code"))null else r.get("code") as String, r.get("funding_mode") as String,
+ if(r.isNull("sticker_name"))null else r.get("sticker_name") as String)
+
+@Composable private fun ActiveLandlordQr(request:(String)->org.json.JSONObject,s:NativeSession,locale:String){
  val t=qrCopy.getValue(locale);val context=LocalContext.current;val scope=rememberCoroutineScope()
  var code by remember{mutableStateOf<String?>(null)};var mode by remember{mutableStateOf("unconfirmed")};var stickerName by remember{mutableStateOf<String?>(null)};var busy by remember{mutableStateOf(false)};var error by remember{mutableStateOf(false)};var confirm by remember{mutableStateOf("")};var exportMessage by remember{mutableStateOf("")}
- fun act(action:String){if(busy)return;busy=true;error=false;scope.launch(Dispatchers.Main.immediate){try{val r=withContext(Dispatchers.IO){api.tenantAction(s,action)};code=if(r.isNull("code"))null else r.getString("code");mode=r.getString("funding_mode");stickerName=if(r.isNull("sticker_name"))null else r.getString("sticker_name");confirm=""}catch(e:CancellationException){throw e}catch(e:Exception){error=true;code=null;mode="unconfirmed";stickerName=null}finally{busy=false}}}
- LaunchedEffect(Unit){act("landlord_qr_status")}
+ fun act(action:String){
+  if(busy)return
+  busy=true
+  error=false
+  scope.launch(Dispatchers.Main.immediate){
+   try{
+    check(landlordSessionAllowed(s,System.currentTimeMillis()))
+    val fresh=withContext(Dispatchers.IO){readLandlordQr(request(action))}
+    check(landlordSessionAllowed(s,System.currentTimeMillis()))
+    if(code!=fresh.code || mode!=fresh.mode || stickerName!=fresh.name || action!="landlord_qr_status"){
+     confirm="";exportMessage=""
+    }
+    code=fresh.code;mode=fresh.mode;stickerName=fresh.name
+   }catch(e:CancellationException){throw e}
+   catch(e:Exception){error=true;code=null;mode="unconfirmed";stickerName=null;confirm="";exportMessage=""}
+   finally{busy=false}
+  }
+ }
+ LaunchedEffect(Unit){
+  act("landlord_qr_status")
+  while(isActive){
+   delay(60000)
+   if(!busy && code!=null) act("landlord_qr_status")
+  }
+ }
  Text(t[0],style=MaterialTheme.typography.titleMedium)
  val c=code
  var poster by remember(c,mode,stickerName){mutableStateOf<Bitmap?>(null)};var posterFailed by remember(c,mode,stickerName){mutableStateOf(false)}
  LaunchedEffect(c,mode,stickerName){withContext(Dispatchers.Main.immediate){if(c!=null)try{poster=withContext(Dispatchers.IO){LandlordSticker.compose(context,TenantEntry.landlordLink(c),mode,stickerName)}}catch(e:CancellationException){throw e}catch(e:Exception){posterFailed=true}}}
  suspend fun verifyCurrent(expectedCode:String,expectedMode:String,expectedName:String?):Boolean{
-  val r=withContext(Dispatchers.IO){api.tenantAction(s,"landlord_qr_status")}
-  val latestCode=if(r.isNull("code"))null else r.getString("code");val latestMode=r.getString("funding_mode");val latestName=if(r.isNull("sticker_name"))null else r.getString("sticker_name")
+  check(landlordSessionAllowed(s,System.currentTimeMillis()))
+  val (latestCode,latestMode,latestName)=withContext(Dispatchers.IO){readLandlordQr(request("landlord_qr_status"))}
+  check(landlordSessionAllowed(s,System.currentTimeMillis()))
   val same=latestCode==expectedCode&&latestMode==expectedMode&&latestName==expectedName
-  if(!same){code=latestCode;mode=latestMode;stickerName=latestName;error=true}
+  if(!same){code=latestCode;mode=latestMode;stickerName=latestName;confirm="";exportMessage="";error=true}
   return same
  }
  data class ExportSnapshot(val code:String,val mode:String,val name:String?,val bitmap:Bitmap)
@@ -57,6 +117,8 @@ private val qrCopy=mapOf("fr" to listOf("QR de mon écosystème locataire","Gén
   Button(enabled=!busy,onClick={busy=true;error=false;scope.launch(Dispatchers.Main.immediate){try{if(verifyCurrent(c,mode,stickerName))context.startActivity(android.content.Intent.createChooser(android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT,link),t[2]))}catch(e:CancellationException){throw e}catch(e:Exception){error=true;code=null}finally{busy=false}}}){Text(t[2])}
   if(approved!=null)Button(enabled=!busy,onClick={busy=true;error=false;scope.launch(Dispatchers.Main.immediate){try{if(verifyCurrent(c,mode,stickerName))printQr(context,approved)}catch(e:CancellationException){throw e}catch(e:Exception){error=true;code=null}finally{busy=false}}}){Text(t[9])}
   Button(enabled=!busy,onClick={confirm="landlord_qr_rotate"}){Text(t[3])};Button(enabled=!busy,onClick={confirm="landlord_qr_revoke"}){Text(t[4])}
+ }else if(error){
+  Button(enabled=!busy,onClick={act("landlord_qr_status")}){Text(if(locale=="en")"Retry" else if(locale=="ff-CM")"Hesɗitin" else "Réessayer")}
  }else{Text(t[7]);Button(enabled=!busy,onClick={act("landlord_qr_generate")}){Text(t[1])}}
  if(confirm.isNotEmpty()){Text(t[5]);Button(enabled=!busy,onClick={act(confirm)}){Text(if(confirm.endsWith("rotate"))t[3] else t[4])};TextButton(onClick={confirm=""}){Text(t[6])}}
  if(exportMessage.isNotBlank()&&!error)Text(exportMessage)

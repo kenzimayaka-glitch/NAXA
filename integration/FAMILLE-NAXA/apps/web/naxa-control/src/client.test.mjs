@@ -100,3 +100,19 @@ test('strict production password-only mode never starts MFA when policy refuses 
  }});
  await assert.rejects(c.login('admin@example.invalid','fixture'),{message:'MANAGED_PASSWORD_BLOCKED'});assert.equal(revoked,true);
 });
+
+test('staff MFA must issue a distinct token and does not retry a lost reply',async()=>{
+ const factor='10000000-0000-4000-8000-000000000001';
+ for(const value of ['provisional',' ','changed',null]){
+  let replies=0;
+  const client=createControlClient({url,key,fetcher:async u=>{
+   if(u.endsWith('/challenge'))return Response.json({id:factor});
+   assert.ok(u.endsWith('/verify'));replies++;
+   if(value===null)throw Error('offline');
+   return Response.json({access_token:value});
+  }});
+  const result=client.verify('provisional',factor,'123456');
+  if(value==='changed')assert.equal(await result,value);else await assert.rejects(result);
+  assert.equal(replies,1);
+ }
+});

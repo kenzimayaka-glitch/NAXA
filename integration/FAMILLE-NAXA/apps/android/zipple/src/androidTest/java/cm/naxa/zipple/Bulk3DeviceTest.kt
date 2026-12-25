@@ -18,11 +18,15 @@ class Bulk3DeviceTest {
  @Test fun nativeSupplierFormAndServerConfirmation(){
   val calls=mutableListOf<Pair<String,JSONObject>>()
   compose.setContent{Column(Modifier.verticalScroll(rememberScrollState())){Bulk3Screen("promoteur",true,false){a,b->calls.add(a to JSONObject(b.toString()));if(a=="supplier_add")"fixture-id" else JSONObject()}}}
-  compose.onNodeWithText("Confirmer",substring=false).assertIsNotEnabled()
+  compose.onNodeWithText("Vérifier avant validation",substring=false).assertIsNotEnabled()
+  compose.onNodeWithText("Confirmer").assertDoesNotExist()
   compose.waitUntil(10000){compose.onAllNodes(hasText("Nom",substring=false) and isEnabled()).fetchSemanticsNodes().size==1}
   compose.onNodeWithText("Nom",substring=false).performScrollTo().performTextInput("Grossiste test")
   compose.onNodeWithText("Délai en jours").performScrollTo().performTextInput("30")
-  compose.onNodeWithText("Confirmer",substring=false).assertIsEnabled().performScrollTo().performClick()
+  compose.onNodeWithText("Vérifier avant validation").assertIsEnabled().performScrollTo().performClick()
+  compose.onNode(hasText("Grossiste test") and hasAnyAncestor(isDialog())).assertExists()
+  compose.runOnIdle { assertTrue(calls.none { it.first=="supplier_add" }) }
+  compose.onNodeWithText("Confirmer",substring=false).assertIsEnabled().performClick()
   compose.waitUntil(10000){compose.onAllNodesWithText("Opération confirmée",substring=false).fetchSemanticsNodes().isNotEmpty()}
   compose.onNodeWithText("Opération confirmée",substring=false).performScrollTo().assertIsDisplayed()
   compose.runOnIdle{val saved=calls.single{it.first=="supplier_add"}.second;assertEquals("Grossiste test",saved.getString("name"));assertEquals(30,saved.getInt("terms_days"));assertTrue(saved.getString("request_id").isNotBlank())}

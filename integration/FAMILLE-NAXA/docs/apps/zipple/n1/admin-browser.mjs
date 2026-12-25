@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";import {chromium} from "playwright";
 const base="https://idupfjbkwjcavyisxteo.supabase.co",factor="10000000-0000-4000-8000-000000000001",challenge="10000000-0000-4000-8000-000000000002",id="20000000-0000-4000-8000-000000000001";
-const browser=await chromium.launch();let calls=[],resolved=false,denied=false;
+const browser=await chromium.launch();let calls=[],resolved=false,denied=false,processing=false,crossed=false;
 try{
  const ctx=await browser.newContext({viewport:{width:390,height:844}});const p=await ctx.newPage();
  await p.route(base+"/**",async route=>{
@@ -12,11 +12,12 @@ try{
   if(path==="/auth/v1/user")return json(200,{factors:[{id:factor,factor_type:"totp",status:"verified",friendly_name:"CI TOTP"}]});
   if(path.endsWith("/challenge"))return json(200,{id:challenge});
   if(path.endsWith("/verify"))return json(200,{access_token:"aal2-fixture"});
-  if(path.endsWith("/list"))return denied?json(403,{error:"DENIED"}):json(200,{requests:resolved?[]:[{id,login_id:"fixture",org_id:"org-qa",state:"pending",created_at:"2026-11-26T12:00:00Z"}]});
-  if(path.endsWith("/complete")){assert.equal(token,"Bearer aal2-fixture");assert.equal(body.request_id,id);assert.equal(body.app_id,"ZIPPLE");resolved=true;return json(200,{resolved:true})}
+  if(path.endsWith("/list"))return denied?json(403,{error:"DENIED"}):json(200,{requests:resolved?[]:[{id,login_id:"fixture",org_id:"org-qa",state:processing?"processing":"pending",created_at:"2026-11-26T12:00:00Z"}]});
+  if(path.endsWith("/complete")){assert.equal(token,"Bearer aal2-fixture");assert.equal(body.request_id,id);assert.equal(body.app_id,"ZIPPLE");if(crossed)return json(200,{resolved:true,request_id:challenge});resolved=true;return json(200,{resolved:true})}
   if(path.endsWith("/logout"))return route.fulfill({status:204,headers:{"access-control-allow-origin":"*"}});
   return json(404,{});
  });
+ p.setDefaultTimeout(10000);
  const enter=async()=>{await p.getByLabel("Adresse technique de l’opérateur").fill("operator@example.test");await p.getByLabel("Mot de passe opérateur").fill("fixture-only");await p.getByRole("button",{name:"Se connecter"}).click();await p.getByRole("heading",{name:"Authentification renforcée"}).waitFor();await p.getByLabel("Code de l’authentificateur").fill("123456");await p.getByRole("button",{name:"Vérifier"}).click()};
  await p.goto("http://127.0.0.1:4174/");await enter();await p.getByRole("heading",{name:"Demandes de récupération"}).waitFor();
  assert.ok(calls.filter(x=>x.path.includes("/admin/recovery/")).every(x=>x.token==="Bearer aal2-fixture"));
@@ -25,8 +26,51 @@ try{
  await p.getByLabel("Motif vérifié").fill("Fixture identity verified");await p.getByLabel("Nouveau mot de passe temporaire").fill("Temporary-fixture-only");
  assert.equal(await complete.isDisabled(),true);await p.getByRole("checkbox").check();await complete.click();
  await p.getByText("Aucune demande ouverte.").waitFor();
+ await p.getByText(/Récupération résolue/).waitFor();
+ assert.equal(calls.filter(r=>r.path.endsWith('/complete')).length,1);
+ assert.ok(calls.findLastIndex(r=>r.path.endsWith('/list')) > calls.findLastIndex(r=>r.path.endsWith('/complete')));
  assert.equal(await p.evaluate(()=>localStorage.length+sessionStorage.length),0);
  await p.getByRole("button",{name:"Déconnexion"}).click();await p.getByRole("heading",{name:"Connexion opérateur"}).waitFor();
- denied=true;await enter();await p.getByText("Ce compte ne dispose pas des droits ZIPPLE requis.").waitFor();await p.getByRole("heading",{name:"Connexion opérateur"}).waitFor();
+ resolved=false;
+ await enter();
+ await p.getByRole("button",{name:"Traiter",exact:true}).click();
+ await p.getByLabel("Motif vérifié").fill("Second test operator");
+ await p.getByLabel("Nouveau mot de passe temporaire").fill("Temporary-new-fixture");
+ await p.getByRole("checkbox").check();
+ resolved=true;
+ await p.getByRole('button',{name:'Actualiser'}).click();
+ await p.getByText("Aucune demande ouverte.").waitFor();
+ assert.equal(await complete.count(),0);
+ assert.equal(await p.getByLabel("Nouveau mot de passe temporaire").count(),0);
+ resolved=false;
+ await p.getByRole('button',{name:'Actualiser'}).click();
+ await p.getByRole("button",{name:"Traiter",exact:true}).click();
+ await p.getByLabel("Motif vérifié").fill("Recheck before submitting");
+ await p.getByLabel("Nouveau mot de passe temporaire").fill("Temporary-stale-fixture");
+ await p.getByRole("checkbox").check();
+ processing=true;
+ await complete.click();
+ await p.getByText(/La demande a changé/).waitFor();
+ assert.equal(await p.getByRole('button',{name:'Traiter',exact:true}).isDisabled(),true);
+ assert.equal(calls.filter(r=>r.path.endsWith('/complete')).length,1);
+ assert.equal(await complete.count(),0);
+ processing=false;
+ denied=true;
+ await p.getByRole('button',{name:'Actualiser'}).click();
+ await p.getByText(/Session ou habilitation indisponible/).waitFor();
+ assert.equal(await complete.count(),0);
+ assert.equal(await p.getByText('org-qa').count(),0);
+ assert.equal(calls.filter(r=>r.path.endsWith('/complete')).length,1);
+ await enter();await p.getByText("Ce compte ne dispose pas des droits ZIPPLE requis.").waitFor();await p.getByRole("heading",{name:"Connexion opérateur"}).waitFor();
+ denied=false;crossed=true;
+ await enter();
+ await p.getByRole("button",{name:"Traiter",exact:true}).click();
+ await p.getByLabel("Motif vérifié").fill("Second identity review");
+ await p.getByLabel("Nouveau mot de passe temporaire").fill("Temporary-other-fixture");
+ await p.getByRole("checkbox").check();await complete.click();
+ await p.getByText(/Résultat non confirmé/).waitFor();
+ assert.equal(await p.getByText("org-qa").count(),0);
+ assert.equal(await p.getByText(/Récupération résolue/).count(),0);
+ assert.equal(calls.filter(r=>r.path.endsWith('/complete')).length,2);
  console.log("ZIPPLE_ADMIN_CONSOLE_BROWSER_PASS");
 }finally{await browser.close()}

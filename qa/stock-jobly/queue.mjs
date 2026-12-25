@@ -1,0 +1,50 @@
+import {chromium} from 'playwright'
+import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
+import {stripTypeScriptTypes} from 'node:module'
+const src=stripTypeScriptTypes(readFileSync(process.argv[2],'utf8'))
+const browser=await chromium.launch()
+try{
+ const ctx=await browser.newContext()
+ await ctx.route('**/*',route=>{
+   const url=new URL(route.request().url())
+   if(url.origin!=='https://stock.invalid')return route.abort()
+   if(url.pathname==='/db.js')return route.fulfill({contentType:'text/javascript',body:src})
+   return route.fulfill({contentType:'text/html',body:'<!doctype html><title>Jobly</title>'})
+ })
+ const page=await ctx.newPage(), other=await ctx.newPage()
+ const setup=async p=>{await p.goto('https://stock.invalid/');await p.evaluate(async()=>{window.db=await import('/db.js')})}
+ await setup(page)
+ const ref={stock:[{produit_id:'a',updated_at:'2026-12-22T10:00:00Z'},{produit_id:'b',updated_at:'2026-12-22T12:00:00Z'}],lotized_product_ids:['b']}
+ await page.evaluate(reference=>db.activateLocalDevice({pin:'2481',deviceId:crypto.randomUUID(),pharmacyId:crypto.randomUUID(),pharmacyName:'Fixture',role:'pharmacie',canViewStock:true,canEditStock:true,token:crypto.randomUUID(),serverTimeMs:Date.now(),reference}),ref)
+ await setup(other)
+ const add=(produit_id,quantite)=>page.evaluate(input=>db.enregistrerOperation('stock_set_quantity',input),{produit_id,quantite})
+ const pending=()=>page.evaluate(()=>db.listPendingOperations())
+ const allow=enabled=>other.evaluate(canEditStock=>db.saveDevicePermissions({authorized:true,canViewStock:true,canEditStock}),enabled)
+ const first=await add('a',9)
+ await assert.rejects(add('b',5),/lots/)
+ await assert.rejects(add('t',1),/horodatage/)
+ await assert.rejects(add('a',-1),/invalide/)
+ await allow(false)
+ await assert.rejects(add('a',8),/Correction refusée/)
+ assert.deepEqual((await pending()).map(r=>r.id),[first])
+ assert.equal(await page.evaluate(async()=>!!(await db.readReference())),true)
+ console.log('PASS role loss in second tab blocks changes, snapshot and pending retained')
+ await allow(true)
+ const second=await add('a',6)
+ await setup(page)
+ await page.evaluate(()=>db.unlockLocalDevice('2481').then(()=>true))
+ const rows=await pending()
+ assert.deepEqual(rows.map(r=>[r.id,r.deviceSequence,r.payload.quantite,r.payload.base_updated_at]),[[first,1,9,ref.stock[0].updated_at],[second,2,6,ref.stock[0].updated_at]])
+ console.log('PASS persisted order and reference after restart, no gaps')
+ await page.evaluate(id=>db.markOperationTerminal(id,'conflict',{reason:'fixture conflict'}),first)
+ await page.evaluate(()=>db.lockLocalDevice())
+ assert.equal(await page.evaluate(async()=>(await db.listTerminalOperations())[0].terminalDetail),undefined)
+ await page.evaluate(()=>db.unlockLocalDevice('2481').then(()=>true))
+ assert.deepEqual(await page.evaluate(async()=>(await db.listTerminalOperations())[0].terminalDetail),{reason:'fixture conflict'})
+ assert.deepEqual((await pending()).map(r=>r.id),[second])
+ await other.evaluate(()=>db.markDeviceServerLocked())
+ await assert.rejects(add('a',3),/Correction refusée/)
+ assert.deepEqual((await pending()).map(r=>r.id),[second])
+ console.log('PASS persisted conflict, locked device, pending preserved')
+}finally{await browser.close()}

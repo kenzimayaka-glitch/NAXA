@@ -94,6 +94,9 @@ begin
  select * into i from public.naxa_counter_sms_intents_qa where id=p_intent;
  if not found or (p_actor is distinct from i.cashier_id and p_actor is distinct from i.client_id) or i.cancelled_at is not null then raise exception 'scope'; end if;
  if i.settled_at is not null then return 'settled'; end if;
+ if i.expires_at<=clock_timestamp() or not exists(select 1 from public.profiles
+    where id=i.client_id and actif and role::text='client' and age_verified)
+ then return 'manual_review'; end if;
  if i.debit_proof is null then return 'waiting_debit'; end if;
  return public.naxa_counter_sms_pair_review_qa(i.id,i.client_id,i.debit_proof);
 end $fn$;
@@ -188,12 +191,33 @@ begin
    and pe.direction='merchant_credit' and pe.success and pe.amount=i.amount and
    pe.source_payload_sha256 is distinct from i.payer_hash and pe.workspace_type='pharmacie' and dev.workspace_type='pharmacie' and dev.workspace_id=i.pharmacie_id and dev.user_id=pe.actor_id and dev.is_active and dev.sms_consent_at is not null
    and upper(regexp_replace(pe.transaction_reference,'[^A-Za-z0-9]','','g'))=i.operator_reference
- for update of pe;
+ for update of pe,dev;
  if not found or exists (select 1 from public.naxa_delivery_payment_confirmations where reference_normalisee=i.operator_reference)
   or exists (select 1 from public.naxa_universe_payment_confirmations where reference_normalisee=i.operator_reference)
   or exists (select 1 from public.naxa_promoteur_payment_reference_claims where reference_normalisee=i.operator_reference)
   or exists (select 1 from public.partner_subscription_payments where reference_normalisee=i.operator_reference)
  then raise exception 'evidence unavailable or already consumed'; end if;
+ -- The association may be older than the merchant window even if the sale
+ -- is not expired. The paid replay above returns the original ledger id.
+ if i.debit_proof->>'sha256' is distinct from i.payer_hash
+  or i.debit_proof->>'amount' is distinct from i.amount::text
+  or i.debit_proof->>'channel' is distinct from i.channel
+  or upper(regexp_replace(i.debit_proof->>'reference','[^A-Za-z0-9]','','g')) is distinct from i.operator_reference
+  or private.naxa_counter_windows_qa(i.created_at,i.expires_at,i.channel,i.debit_proof,e.received_at,clock_timestamp()) is not true
+  or not exists(select 1 from public.profiles where id=i.client_id and actif and role::text='client' and age_verified)
+  or not exists(select 1 from public.naxa_merchant_payment_destinations d
+     where d.id::text=i.destination_snapshot->>'id' and d.pharmacie_id=i.pharmacie_id and d.partner_id is null
+       and d.canal=i.channel and d.is_active and d.merchant_phone is not distinct from i.destination_snapshot->>'merchant_phone'
+       and d.merchant_code is not distinct from i.destination_snapshot->>'merchant_code'
+       and d.merchant_name is not distinct from i.destination_snapshot->>'merchant_name')
+  or exists(select 1 from public.naxa_payment_evidence_intake pe
+     join public.naxa_payment_notification_devices dev on dev.id=pe.device_id
+     where pe.id<>e.id and pe.workspace_type='pharmacie' and pe.workspace_id=i.pharmacie_id
+       and pe.canal=i.channel and pe.source_type='sms_receiver' and pe.direction='merchant_credit' and pe.success
+       and dev.workspace_type='pharmacie' and dev.workspace_id=i.pharmacie_id and dev.user_id=pe.actor_id
+       and dev.is_active and dev.sms_consent_at is not null
+       and upper(regexp_replace(pe.transaction_reference,'[^A-Za-z0-9]','','g'))=i.operator_reference)
+ then raise exception 'renewed review required'; end if;
  perform set_config('naxa.counter_qr_settle_qa',i.id::text,true);
  insert into public.vente_paiements(vente_id,reference,mode,montant,created_by,montant_percu,monnaie_rendue)
  values(v.id,i.operator_reference,i.channel::public.mode_paiement_caisse,i.amount,auth.uid(),i.amount,0) returning id into payment;

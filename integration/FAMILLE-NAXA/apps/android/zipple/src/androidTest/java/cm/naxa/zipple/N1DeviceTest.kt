@@ -18,15 +18,19 @@ class N1DeviceTest {
  @get:Rule val compose=createAndroidComposeRule<MainActivity>()
  private val context get()=InstrumentationRegistry.getInstrumentation().targetContext
  @Test fun loginFormNative(){
-  compose.onNodeWithText("Servez mieux, gérez en toute sécurité.").assertExists()
+  compose.onNodeWithText("Connexion professionnelle").assertExists()
   compose.onNodeWithText("Se connecter").assertIsNotEnabled()
   compose.onNode(isToggleable()).assertIsOff()
   compose.onNodeWithText("Identifiant").performTextInput("fixture")
   compose.onNodeWithText("Mot de passe",substring=false).performTextInput("test-only")
+  if (compose.onAllNodesWithText("Hors connexion",substring=true).fetchSemanticsNodes().isNotEmpty()) {
+   compose.onNodeWithTag("zipple-login-submit").assertIsNotEnabled()
+  } else {
   compose.onNodeWithText("Se connecter").assertIsEnabled().performClick()
-  compose.waitUntil(10000){compose.onAllNodesWithText("Connexion indisponible ou refusée").fetchSemanticsNodes().isNotEmpty()}
+  compose.waitUntil(10000){compose.onAllNodes(hasText("Connexion au service indisponible.",substring=true) or hasText("Service de connexion momentanément indisponible.",substring=true) or hasText("Identifiant ou mot de passe incorrect",substring=true)).fetchSemanticsNodes().isNotEmpty()}
+  }
   compose.onNodeWithText("EN",substring=false).performClick()
-  compose.onNodeWithText("Serve better, manage securely.").assertExists()
+  compose.onNodeWithText("Professional sign-in").assertExists()
  }
  @Test fun pinAndVault(){
   val pin=LocalAccessPinManager(context)

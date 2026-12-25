@@ -13,7 +13,22 @@ import java.security.MessageDigest
 
 private const val MAX_EVIDENCE=2097152
 internal fun evidenceHash(bytes:ByteArray):String=MessageDigest.getInstance("SHA-256").digest(bytes).joinToString(""){ "%02x".format(it.toInt() and 255) }
+internal fun evidenceFormatMatches(mime:String,bytes:ByteArray):Boolean {
+ if(bytes.size !in 8..MAX_EVIDENCE)return false
+ fun starts(vararg signature:Int)=signature.indices.all{(bytes[it].toInt() and 255)==signature[it]}
+ return when(mime) {
+  "application/pdf" -> starts(0x25,0x50,0x44,0x46,0x2d)
+  "image/png" -> starts(137,80,78,71,13,10,26,10)
+  "image/jpeg" -> starts(255,216,255)
+  else -> false
+ }
+}
 @Composable internal fun ZippleNativeDocuments(api:ZippleBusiness,session:Session,site:String,en:Boolean){
+ key(session.organization,session.member,site,session.role,session.permits(site)) {
+  ZippleScopedDocuments(api,session,site,en)
+ }
+}
+@Composable private fun ZippleScopedDocuments(api:ZippleBusiness,session:Session,site:String,en:Boolean){
  val tr:(String,String)->String={fr,eng->if(en)eng else fr}
  val ctx=LocalContext.current;val scope=rememberCoroutineScope();val keys=remember{RequestKeys()}
  var data by remember{mutableStateOf<JSONObject?>(null)};var source by remember{mutableStateOf("")};var label by remember{mutableStateOf("")};var mime by remember{mutableStateOf("")};var bytes by remember{mutableStateOf<ByteArray?>(null)};var download by remember{mutableStateOf<ByteArray?>(null)}
@@ -23,11 +38,12 @@ internal fun evidenceHash(bytes:ByteArray):String=MessageDigest.getInstance("SHA
  suspend fun load(){data=api.call(session,site,"finance_documents_snapshot") as? JSONObject?:error("UNAVAILABLE")}
  fun run(block:suspend()->Unit){if(busy||!allowed)return;busy=true;msg="";scope.launch{try{block()}catch(c:CancellationException){throw c}catch(_:Exception){msg=tr("Opération non confirmée","Operation unconfirmed")}finally{busy=false}}}
  val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->if(uri!=null)run{
+  bytes=null;mime=""
   val file=withContext(Dispatchers.IO){
-   val type=ctx.contentResolver.getType(uri);require(type in setOf("application/pdf","image/jpeg","image/png"))
+   val type=requireNotNull(ctx.contentResolver.getType(uri));require(type in setOf("application/pdf","image/jpeg","image/png"))
    val input=ctx.contentResolver.openInputStream(uri)?:error("FILE")
    val b=input.use{stream->val out=java.io.ByteArrayOutputStream();val buffer=ByteArray(8192);var total=0;while(true){val n=stream.read(buffer);if(n<0)break;total+=n;require(total<=MAX_EVIDENCE);out.write(buffer,0,n)};out.toByteArray()}
-   require(b.size>=8);type!! to b
+   require(evidenceFormatMatches(requireNotNull(type),b));type to b
   };mime=file.first;bytes=file.second;msg=tr("Fichier sélectionné","File selected")
  }}
  val saver=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")){uri->
@@ -65,7 +81,7 @@ internal fun evidenceHash(bytes:ByteArray):String=MessageDigest.getInstance("SHA
    val result=api.call(session,site,"finance_document_read",JSONObject().put("document_id",x.getString("id"))) as? JSONObject?:error("DOCUMENT")
    require(result.getString("id")==x.getString("id")&&result.getString("mime")==x.getString("mime")&&result.getString("sha256_hex")==x.getString("sha256_hex"))
    val ext=when(result.getString("mime")){"application/pdf"->"pdf";"image/jpeg"->"jpg";"image/png"->"png";else->error("DOCUMENT")}
-   val b=Base64.decode(result.getString("base64"),Base64.DEFAULT);require(b.size in 8..MAX_EVIDENCE&&evidenceHash(b)==x.getString("sha256_hex"))
+   val b=Base64.decode(result.getString("base64"),Base64.DEFAULT);require(evidenceFormatMatches(result.getString("mime"),b)&&evidenceHash(b)==x.getString("sha256_hex"))
    download=b;saver.launch("zipple-"+x.getString("id")+"."+ext)
   }}){Text(tr("Enregistrer le justificatif","Save document"))}
  }

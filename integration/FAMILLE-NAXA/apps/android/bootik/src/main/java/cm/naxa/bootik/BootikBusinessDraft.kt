@@ -24,12 +24,20 @@ internal object BootikBusinessDraft {
   }
   val id=p.optString(pair.first);return if(uuid.matches(id))BusinessDraftPolicy(id,pair.first,pair.second) else null
  }
+ // Dictionary order is not part of a business event. Preserve line order and distinguish null and text.
+ private fun canonical(value:Any):String=when(value){
+  is JSONObject->value.keys().asSequence().toList().sorted().joinToString(",","{","}"){JSONObject.quote(it)+":"+canonical(value.get(it))}
+  is org.json.JSONArray->(0 until value.length()).joinToString(",","[","]"){canonical(value.get(it))}
+  is String->JSONObject.quote(value)
+  else->value.toString()
+ }
  fun fingerprint(e:BootikScopedEvent):String{
   val d=JSONObject(e.payload);val p=d.getJSONObject("payload");val rule=policy(d.getString("_bootik_action"),p)?:error("INVALID_BUSINESS_DRAFT")
   require(rule.id==e.eventId);p.remove(rule.idKey)
-  return d.getString("_bootik_action")+"|"+d.getString("scopeStamp")+"|"+p.toString()
+  return d.getString("_bootik_action")+"|"+d.getString("scopeStamp")+"|"+canonical(p)
  }
  fun receipt(event:BootikScopedEvent,session:BootikSession,site:String,j:JSONObject):String{
+  require(event.state=="queued"&&event.siteId==site&&event.memberId==session.member&&event.organizationId==session.organization&&session.permits(site))
   val d=JSONObject(event.payload);val action=d.getString("_bootik_action");val rule=policy(action,d.getJSONObject("payload"))?:error("INVALID_BUSINESS_DRAFT")
   require(rule.id==event.eventId&&d.getString("scopeStamp")==session.scopeStamp&&j.getString("app_id")=="BOOTIK"&&j.getString("organization_id")==event.organizationId&&j.getString("member_id")==event.memberId&&j.getString("site_id")==site&&j.getString("action")==action&&j.getString("state")=="acknowledged")
   val result=j.getJSONObject("result");require(!result.has("approval_state")&&result.getString(rule.resultKey)==rule.id)

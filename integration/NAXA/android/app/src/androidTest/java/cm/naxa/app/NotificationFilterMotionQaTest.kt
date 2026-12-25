@@ -49,10 +49,10 @@ class NotificationFilterMotionQaTest {
                         MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
                             Surface(Modifier.fillMaxSize().safeDrawingPadding()) {
                                 Column {
-                                    NotificationReadFilter(selected.value, "Non lues · ${count.value}") {
+                                    NaxaBinarySegmentedControl(secondSelected = selected.value, firstLabel = "Toutes", secondLabel = "Non lues · ${count.value}", onSelect = {
                                         calls.add(it)
                                         selected.value = it
-                                    }
+                                    })
                                     Text(if (selected.value) "Uniquement non lues" else "Vue complète")
                                 }
                             }

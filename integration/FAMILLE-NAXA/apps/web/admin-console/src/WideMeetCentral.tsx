@@ -4,13 +4,24 @@ const labels={individuals:"Particuliers",companies:"Entreprises",active_companie
 const statuses={open:"Ouverte",assigned:"Attribuée",waiting:"En attente",closed:"Clôturée"};
 const categories={account:"Compte",meeting:"Réunion",billing:"Abonnement",other:"Autre"};
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-export function WideMeetCentral({client,token,access}){
+export function WideMeetCentral(props){
+ const {token,access}=props;
+ const key=React.useMemo(()=>crypto.randomUUID(),[token,access?.admin,access?.agent]);
+ if(!token||!(access?.admin===true||access?.agent===true))return null;
+ return <CentralSession key={key} {...props} access={{admin:access.admin===true,agent:access.agent===true}}/>;
+}
+function CentralSession({client,token,access}){
  const [mode,setMode]=useState(access.admin?"overview":"support"),[overview,setOverview]=useState(null),[agents,setAgents]=useState([]),[items,setItems]=useState([]),[ticket,setTicket]=useState(null),[reply,setReply]=useState(""),[op,setOp]=useState(""),[account,setAccount]=useState(""),[enabled,setEnabled]=useState(true),[busy,setBusy]=useState(false),[error,setError]=useState(""),[media,setMedia]=useState(false);
  const live=useRef(false),lock=useRef(false),pending=useRef(null);
- const req=(a,d={})=>client.widemeet(token,a,d);
+ const req=async(a,d={})=>{
+  if(!live.current)throw Error("SESSION_CLOSED");
+  const result=await client.widemeet(token,a,d);
+  if(!live.current)throw Error("SESSION_CLOSED");
+  return result;
+ };
  async function run(fn){if(lock.current)return;lock.current=true;setBusy(true);setError("");try{await fn()}catch{if(live.current){setError("Accès refusé ou opération non confirmée. Réessayez sans changer une réponse en cours.");setMedia(false);setTicket(null);setItems([]);setOverview(null);setAgents([])}}finally{lock.current=false;if(live.current)setBusy(false)}}
  async function load(m=mode){if(m==="overview"){const v=await req("overview");if(live.current)setOverview(v)}else if(m==="agents"){const v=await req("agent-list");if(live.current)setAgents(v.items??[])}else{const v=await req("support-queue");if(live.current){setItems(v.items??[]);setMedia(v.transport_ready===true)}}}
- async function open(id){const v=await req("support-read",{ticket_id:id});if(live.current){setTicket(v);setMedia(v.transport_ready===true)}}
+ async function open(id){const v=await req("support-read",{ticket_id:id});if(!uuid.test(id)||v?.id!==id||v.revoked_at!=null||v.assigned===false)throw Error("STALE_TICKET");if(live.current){setTicket(v);setMedia(v.transport_ready===true)}}
  useEffect(()=>{live.current=true;void run(()=>load());return()=>{live.current=false}},[mode]);
  useEffect(()=>{if(mode!=="support"||!ticket?.id||ticket.status==="closed")return;const id=ticket.id;const timer=setInterval(()=>{if(!lock.current&&!pending.current)void run(()=>open(id))},5000);return()=>clearInterval(timer)},[mode,ticket?.id,ticket?.status]);
  function change(m){if(lock.current||pending.current)return;setTicket(null);setReply("");setError("");setMode(m)}

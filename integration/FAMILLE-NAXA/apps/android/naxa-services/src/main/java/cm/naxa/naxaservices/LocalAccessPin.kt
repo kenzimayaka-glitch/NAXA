@@ -1,6 +1,11 @@
 package cm.naxa.naxaservices
 
 import android.content.Context
+import androidx.compose.ui.platform.testTag
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -219,7 +224,7 @@ internal fun LocalAccessPinGate(
     fun digits(value: String) = value.filter { it in '0'..'9' }.take(4)
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        Column(Modifier.fillMaxSize().padding(26.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(26.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
             Text("NAXA SERVICES", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Black)
             Spacer(Modifier.height(14.dp))
             Text(stringResource(R.string.local_pin_title), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
@@ -267,11 +272,11 @@ internal fun LocalAccessPinGate(
                     Text(stringResource(R.string.local_pin_reauth_back))
                 }
             } else {
-                OutlinedTextField(pin, { pin = digits(it); error = null }, Modifier.fillMaxWidth(),
+                OutlinedTextField(pin, { pin = digits(it); error = null }, Modifier.fillMaxWidth().testTag("ns-pin-input"),
                     label = { Text(stringResource(R.string.local_pin_entry)) }, visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), singleLine = true)
                 if (mode == "setup") {
-                    OutlinedTextField(confirm, { confirm = digits(it); error = null }, Modifier.fillMaxWidth(),
+                    OutlinedTextField(confirm, { confirm = digits(it); error = null }, Modifier.fillMaxWidth().testTag("ns-pin-confirm"),
                         label = { Text(stringResource(R.string.local_pin_confirmation)) }, visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), singleLine = true)
                 }
@@ -307,8 +312,8 @@ internal fun LocalAccessPinGate(
                             }
                         }
                     },
-                    enabled = !busy && pin.length == 4 && blockedSeconds == 0,
-                    modifier = Modifier.fillMaxWidth()
+                    enabled = !busy && pin.length == 4 && (mode != "setup" || confirm.length == 4) && blockedSeconds == 0,
+                    modifier = Modifier.fillMaxWidth().testTag("ns-pin-submit")
                 ) { Text(if (busy) "…" else if (mode == "setup") stringResource(R.string.local_pin_create) else stringResource(R.string.local_pin_unlock)) }
                 if (mode == "unlock") {
                     OutlinedButton(onClick = { mode = "reauth"; pin = ""; error = null }, enabled = !busy) {

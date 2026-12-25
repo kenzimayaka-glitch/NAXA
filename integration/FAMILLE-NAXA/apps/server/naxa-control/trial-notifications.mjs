@@ -24,7 +24,7 @@ export function trialSnapshot({product,accountId,firstAccessValidatedAt,firstPay
  const effective=kycValid&&!administrativeHold&&paid!==null&&entitlement!==null;
  const status=administrativeHold||!kycValid?'held':effective?'activation_effective':paid!==null?'paid_pending_activation':clock>=deadline?'trial_expired_unpaid':'trial_in_progress';
  const events=[];
- const emit=(type,occurredAt)=>events.push({type,product,accountId,occurredAt,eventId:JSON.stringify(['trial-v1',product,accountId,iso(start),type])});
+ const emit=(type,occurredAt)=>events.push(Object.freeze({type,product,accountId,occurredAt,eventId:JSON.stringify(['trial-v1',product,accountId,iso(start),type])}));
  // These are candidates to reconcile with a persistent idempotent outbox.
  // No stale reminders: use only the current phase, suppress all payment reminders after confirmation.
  if(!administrativeHold&&kycValid){
@@ -69,10 +69,33 @@ export function notificationCandidates(event,recipients){
  const allowed=audiences[event.type],unique=new Map();
  for(const r of recipients){
    if(!r||r.active!==true||r.scopeAuthorized!==true||!allowed.includes(r.role+':'+r.relation))continue;
+   if((Object.hasOwn(r,'product') && r.product!==event.product)||
+      (Object.hasOwn(r,'accountId') && r.accountId!==event.accountId))continue;
    // BI receives an aggregate subject token from a future trusted adapter only.
    if(event.type.startsWith('bi_')&&event.aggregate!==true)continue;
    requireId(r.userId);
    unique.set(r.userId,Object.freeze({key:JSON.stringify([event.eventId,r.userId]),recipientId:r.userId,type:event.type,product:event.product,subjectId:event.accountId,occurredAt:event.occurredAt}));
  }
  return Object.freeze([...unique.values()]);
+}
+
+// Recompute at hand-off time from current product facts and assignments.
+// This method never grants a right, sends a message or schedules an external call.
+export function reviewTrialReminders(facts,assignments,recordedKeys=[]){
+ if(!Array.isArray(assignments)||!Array.isArray(recordedKeys)||recordedKeys.some(k=>typeof k!=='string'||!k))
+  throw new TypeError('INVALID_REMINDER_INPUT');
+ const current=trialSnapshot(facts);
+ const live=assignments.filter(r=>r?.product===current.product&&r.accountId===current.accountId&&
+   r.revokedAt==null&&(r.expiresAt==null||timestamp(r.expiresAt)>timestamp(facts.now)));
+ const seen=new Set(recordedKeys);
+ const pending=current.events.filter(e=>['first_payment_prealarm','first_payment_due'].includes(e.type))
+   .flatMap(e=>notificationCandidates(e,live)).filter(r=>!seen.has(r.key));
+ return Object.freeze(pending);
+}
+
+export function recheckTrialReminder(queued,facts,assignments,recordedKeys=[]){
+ if(!queued)return null;
+ return reviewTrialReminders(facts,assignments,recordedKeys).find(row=>row.key===queued.key&&
+  row.recipientId===queued.recipientId&&row.product===queued.product&&row.subjectId===queued.subjectId&&
+  row.type===queued.type&&row.occurredAt===queued.occurredAt)??null;
 }

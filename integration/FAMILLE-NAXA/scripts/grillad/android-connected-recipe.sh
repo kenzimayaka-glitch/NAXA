@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
-[[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_REPOSITORY:-}" == audreymendomo23-netizen/FAMILLE-NAXA && ( "${GITHUB_REF:-}" == refs/heads/work/grillad-foundation-20261127 || "${GITHUB_REF:-}" == refs/heads/qa/grillad-c01-c02-c03-20261224 ) && "${GRILLAD_CI_LOCAL:-}" == 1 ]] || exit 1
+if [[ "${GITHUB_REPOSITORY:-}" == kenzimayaka-glitch/NAXA ]]; then
+ [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_REF:-}" == refs/heads/bulk/qualification-20261225 && "${GITHUB_EVENT_NAME:-}" == push && "${GRILLAD_CI_LOCAL:-}" == 1 ]] || exit 1
+else
+ [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_REPOSITORY:-}" == audreymendomo23-netizen/FAMILLE-NAXA && ( "${GITHUB_REF:-}" == refs/heads/work/grillad-foundation-20261127 || "${GITHUB_REF:-}" == refs/heads/qa/grillad-c01-c02-c03-20261224 ) && "${GRILLAD_CI_LOCAL:-}" == 1 ]] || exit 1
+fi
 [[ "${GRILLAD_LOCAL_API_PORT:-}" =~ ^[0-9]{1,5}$ ]] || exit 1
 [[ "${GRILLAD_LOCAL_API:-}" == "http://127.0.0.1:$GRILLAD_LOCAL_API_PORT" || "${GRILLAD_LOCAL_API:-}" == "http://localhost:$GRILLAD_LOCAL_API_PORT" ]] || exit 1
 gateway=http://127.0.0.1:4182/functions/v1/grillad
@@ -161,9 +165,10 @@ adb reverse --list | grep -Eq 'tcp:4182[[:space:]]+tcp:4182$'
 watch_transport &
 watcher=$!
 set +e
-adb shell am instrument -w -e class 'cm.naxa.grillad.NativeConnectedRecipeTest#realNativeLoginPinRolesAndDurableFifo' cm.naxa.grillad.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/grillad-native-instrumentation.log"
+adb shell am instrument -w -e class 'cm.naxa.grillad.NativeConnectedRecipeTest#realNativeLoginPinRolesAndDurableFifo' cm.naxa.grillad.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/grillad-native-instrumentation.log" 2>&1
 result=$?
 set -e
+grep -E '^OK \(1 test\)|^Tests run:|^\s*at cm\.naxa\.grillad\.' "$RUNNER_TEMP/grillad-native-instrumentation.log" | tail -10 || true
 adb logcat -d -s GRILLAD_RECIPE_STAGE:I || true
 grep -E '^GRILLAD_LOCAL_HTTP [a-z_]+ [1-5][0-9]{2}$' "$RUNNER_TEMP/grillad-android-gateway.log" | tail -n 80 || true
 # Preserve only the pre-auth, known-name visual evidence even if a later business gate fails.

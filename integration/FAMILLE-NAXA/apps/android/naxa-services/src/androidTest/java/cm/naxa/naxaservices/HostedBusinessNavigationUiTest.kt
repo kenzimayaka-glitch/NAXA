@@ -24,7 +24,7 @@ class HostedBusinessNavigationUiTest {
   val enabled=InstrumentationRegistry.getArguments().getString("nsHostedBusinessUi")=="true"
   assumeTrue("Dedicated hosted native UI recipe only",enabled)
   val c=ApplicationProvider.getApplicationContext<Context>()
-  check(BuildConfig.AUTH_FUNCTION_URL=="https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/naxa-services-auth")
+  requireRecipeEndpoint()
   val input=File(c.filesDir,"ns-hosted-ui-input.json")
   val creds=try{JSONObject(input.readText())}finally{input.delete()}
   var stage="login"
@@ -43,16 +43,20 @@ class HostedBusinessNavigationUiTest {
    compose.onNodeWithTag("login-password").performScrollTo().performTextReplacement(creds.getString("password"))
    compose.onNodeWithTag("login-submit").performScrollTo().performClick()
    stage="authentication"
-   compose.waitUntil(60000){exists(text(R.string.local_pin_entry))||exists(hasTestTag("ns-nav-menu"))}
-   if(exists(text(R.string.local_pin_entry))){
+   compose.waitUntil(60000){exists(hasTestTag("ns-pin-input"))||exists(hasTestTag("ns-nav-menu"))}
+   if(exists(hasTestTag("ns-pin-input"))){
     stage="local_pin"
-    // Fresh emulator-only PIN; no account password or legal agreement changes.
-    field(R.string.local_pin_entry,"5831")
-    if(exists(text(R.string.local_pin_confirmation))){
-     field(R.string.local_pin_confirmation,"5831")
-     click(R.string.local_pin_create)
-    }else click(R.string.local_pin_unlock)
-    compose.waitUntil(30000){!exists(text(R.string.local_pin_entry))}
+    val setup=exists(hasTestTag("ns-pin-confirm"))
+    compose.onNodeWithTag("ns-pin-input").performScrollTo().performTextReplacement("5831")
+    if(setup){
+     stage="pin_confirm"
+     compose.onNodeWithTag("ns-pin-confirm").performScrollTo().performTextReplacement("5831")
+    }
+    stage="pin_submit"
+    compose.onNodeWithTag("ns-pin-submit").performScrollTo().assertIsEnabled()
+     .assert(text(if(setup) R.string.local_pin_create else R.string.local_pin_unlock)).performClick()
+    stage="pin_unlocked"
+    compose.waitUntil(30000){!exists(hasTestTag("ns-pin-input"))}
    }
    stage="dashboard"
    val onboarding=listOf("ACTIVITY_SETUP","LEGAL_ACCEPTANCE","DISCOVERY","CHANGE_PASSWORD")
@@ -72,11 +76,16 @@ class HostedBusinessNavigationUiTest {
    // Canonical modules, using the actual role-filtered menu. Menu must disappear
    // on navigation. A missing route is a failure, not an inferred pass.
    val routes=listOf(R.string.module_services,R.string.module_customers,R.string.module_cash,R.string.module_stock,R.string.module_reports,R.string.module_help)
+   val names=listOf("SERVICES","CUSTOMERS","CASH","STOCK","REPORTS","HELP")
    for((i,id) in routes.withIndex()){
     stage="module_"+(i+1)
-    compose.onNodeWithTag("ns-module-menu").performScrollToNode(text(id))
-    click(id)
-    compose.waitUntil(10000){!exists(hasTestTag("ns-module-menu"))}
+    val item=hasTestTag("ns-module-"+names[i])
+    compose.onNodeWithTag("ns-module-menu").performScrollToNode(item)
+    compose.onNode(item).assert(text(id)).assertHasClickAction().performClick()
+    stage="open_"+names[i].lowercase(Locale.ROOT)
+    compose.waitUntil(15000){!exists(hasTestTag("ns-module-menu")) &&
+     compose.onAllNodesWithTag("ns-route-"+names[i],useUnmergedTree=true).fetchSemanticsNodes().isNotEmpty()}
+    stage="return_"+names[i].lowercase(Locale.ROOT)
     println("NS_NATIVE_HOSTED_UI_NAVIGATION_PASS_"+(i+1))
     compose.onNodeWithTag("ns-nav-menu").performClick()
     compose.waitUntil(10000){exists(hasTestTag("ns-module-menu"))}
@@ -91,7 +100,7 @@ class HostedBusinessNavigationUiTest {
    val route=listOf("LOGIN","RECOVERY","CHANGE_PASSWORD","ACTIVITY_SETUP","LEGAL_ACCEPTANCE","DISCOVERY","DASHBOARD","MENU").firstOrNull{
     runCatching{compose.onAllNodesWithTag("ns-route-"+it,useUnmergedTree=true).fetchSemanticsNodes().isNotEmpty()}.getOrDefault(false)
    }?.lowercase(Locale.ROOT)?:"other"
-   val pin=runCatching{exists(text(R.string.local_pin_entry))}.getOrDefault(false)
+   val pin=runCatching{exists(hasTestTag("ns-pin-input"))}.getOrDefault(false)
    throw AssertionError("NS_NATIVE_HOSTED_UI_FAILED_STAGE_"+stage+"_route_"+route+"_pin_"+pin)
   }
  }

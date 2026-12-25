@@ -6,7 +6,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
 import java.time.Instant
+import java.util.UUID
 
 class MeetingRecoveryTest {
     @Test fun uncertainOperationsKeepTheirOriginalRequest() {
@@ -19,6 +22,37 @@ class MeetingRecoveryTest {
         val second = requireNotNull(reserveMeetingChange(null, reaction.copy(value = "clap"), ::nextId))
         assertFalse(first.requestId == second.requestId)
         assertEquals(2, ids)
+    }
+
+    @Test fun explicitCreationRetryAfterRecreatingCacheReusesOnlyItsIdAndInstant() {
+        val folder = Files.createTempDirectory("meeting-replay-test").toFile()
+        try {
+            fun cache(owner: String) = MeetingCreationReplayCache(owner,
+                { key -> File(folder, key).takeIf(File::isFile)?.readText() },
+                { key, value -> File(folder, key).writeText(value) },
+            )
+            val sameScope = meetingReplayScope("org", "member", "promoter", "device", "site")
+            val changedSite = meetingReplayScope("org", "member", "promoter", "device", "site-2")
+            val changedMember = meetingReplayScope("org", "member-2", "promoter", "device", "site")
+            val privateDraft = "Sensitive title and agenda must not be persisted"
+            val at = Instant.parse("2026-12-20T09:00:00Z")
+            val first = cache(sameScope).reserve(privateDraft, { at })
+            assertFalse(File(folder, sameScope).readText().contains(privateDraft))
+            val recreated = cache(sameScope)
+            assertEquals(first, recreated.reserve(privateDraft, { error("Must retain original time") }) { error("Must retain original ID") })
+            assertFalse(first.requestId == cache(changedSite).reserve(privateDraft, { at }).requestId)
+            assertFalse(first.requestId == cache(changedMember).reserve(privateDraft, { at }).requestId)
+            val changed = recreated.reserve("Intentionally changed draft", { at })
+            assertFalse(first.requestId == changed.requestId)
+            recreated.acknowledge(first)
+            assertEquals(changed, cache(sameScope).reserve("Intentionally changed draft", { at }))
+            recreated.acknowledge(changed)
+            assertEquals("", File(folder, sameScope).readText())
+            val later = UUID.randomUUID()
+            assertEquals(later, cache(sameScope).reserve("Intentionally changed draft", { at }) { later }.requestId)
+        } finally {
+            folder.deleteRecursively()
+        }
     }
 
     @Test fun calendarRevisionsRetainUidAndDoNotInjectCalendarProperties() {

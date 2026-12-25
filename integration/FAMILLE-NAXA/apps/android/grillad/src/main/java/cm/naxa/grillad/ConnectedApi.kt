@@ -29,3 +29,23 @@ internal class ConnectedApi(private val url:String,private val key:String){
   }catch(e:GrilladApiError){throw e}catch(e:java.io.IOException){throw GrilladApiError(0,"Connexion indisponible — vérifier avant de répéter")}finally{c.disconnect()}
  }
 }
+
+/** The local FIFO survives incomplete or unrelated successful HTTP replies. */
+internal fun grilladBatchAcknowledged(event:String,expected:Int,id:Any?,count:Any?,results:Int) =
+ event.isNotBlank() && expected in 1..30 && id==event && count==expected && results==expected
+
+internal fun requireBatchReply(req:JSONObject,response:Any?,cancel:Boolean=false) {
+ val event=req.getString("event")
+ val envelope=response as? JSONObject ?: error("Réponse du lot absente")
+ if(cancel && envelope.opt("status")=="cancelled"){
+  check(envelope.opt("id")==event) { "Annulation d’un autre lot" }
+  return
+ }
+ val result=if(cancel) {
+  check(envelope.opt("status")=="committed")
+  envelope.getJSONObject("result")
+ } else envelope
+ val rows=result.getJSONArray("results")
+ check(grilladBatchAcknowledged(event,req.getJSONArray("lines").length(),result.opt("id"),result.opt("count"),rows.length()))
+ check((0 until rows.length()).none { rows.isNull(it) }) { "Ligne non confirmée" }
+}

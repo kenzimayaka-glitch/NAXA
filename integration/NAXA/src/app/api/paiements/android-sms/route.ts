@@ -34,13 +34,13 @@ export async function POST(request: Request) {
     const deviceId = String(body.deviceId ?? "");
     const deviceToken = String(body.deviceToken ?? "");
     const channel = body.canal;
-    const smsText = String(body.smsText ?? "").trim().slice(0, 8000);
+    const smsText = typeof body.smsText === "string" ? body.smsText.trim() : "";
     const sender = String(body.senderOriginAddress ?? "").trim();
     const smsReceivedAt = new Date(String(body.smsReceivedAt ?? ""));
     if (!deviceId || deviceToken.length < 32 ||
         (channel !== "orange_money" && channel !== "mtn_momo") ||
         SENDER_CHANNELS[sender] !== channel ||
-        smsText.length < 12 || !Number.isFinite(smsReceivedAt.getTime())) {
+        smsText.length < 12 || smsText.length > 8000 || !Number.isFinite(smsReceivedAt.getTime())) {
       return NextResponse.json({ error: "SMS reçu incomplet ou source hors liste." }, { status: 400 });
     }
 
@@ -79,9 +79,20 @@ export async function POST(request: Request) {
     if (!scopeValid) return NextResponse.json({ error: "Périmètre professionnel non autorisé." }, { status: 403 });
 
     const parsed = parsePromoteurPaymentSms(smsText, channel, sender);
-    const payloadHash = createHash("sha256").update(JSON.stringify({
-      deviceId, channel, sender, smsReceivedAt: smsReceivedAt.toISOString(), smsText,
-    })).digest("hex");
+    if (!parsed || parsed.direction !== "merchant_credit" || parsed.quality !== "complete") {
+      return NextResponse.json({ error: "Crédit illisible ou ambigu. Vérifiez le justificatif manuellement." }, { status: 422 });
+    }
+
+    // The phone timestamp only limits the intake window. A redelivery may have a
+    // new timestamp, but it is still the same message on the same installation.
+    // Keep conflicting messages separate for manual review. Never retain raw SMS.
+    const digest = (payload: object) => createHash("sha256").update(JSON.stringify(payload)).digest("hex");
+    const previousHash = digest({ deviceId, channel, sender, smsReceivedAt: smsReceivedAt.toISOString(), smsText });
+    const { data: legacy, error: previousError } = await db.from("naxa_payment_evidence_intake")
+      .select("id").eq("device_id", device.id).eq("source_payload_sha256", previousHash).maybeSingle();
+    if (previousError) return NextResponse.json({ error: "Relecture de la collecte indisponible." }, { status: 503 });
+    if (legacy) return NextResponse.json({ received: true, status: "duplicate" }, { status: 200 });
+    const payloadHash = digest({ deviceId, channel, sender, smsText });
 
     const { data: event, error: insertError } = await db.from("naxa_payment_evidence_intake").insert({
       device_id: device.id,

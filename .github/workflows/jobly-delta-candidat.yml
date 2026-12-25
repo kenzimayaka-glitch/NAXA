@@ -1,0 +1,64 @@
+name: Jobly · compatibilité des correctifs en cours
+on:
+  workflow_dispatch:
+  push:
+    branches: [bulk/qualification-20261225]
+    paths: [.github/workflows/jobly-delta-candidat.yml]
+permissions:
+  contents: read
+jobs:
+  rapprochement:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          sparse-checkout: |
+            integration/qualification-14
+            .github/workflows
+      - name: Vérifier les empreintes des fichiers candidats sans les exécuter
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import ast,subprocess,pathlib
+          def git(*args):
+              return subprocess.check_output(['git',*args],text=True).strip()
+          script=pathlib.Path('integration/qualification-14/compose.py')
+          refs={}
+          for n in ast.parse(script.read_text()).body:
+              if isinstance(n,ast.Assign) and getattr(n.targets[0],'id',None) in ['modules','standalone']:
+                  refs[n.targets[0].id]=ast.literal_eval(n.value)
+          assert len(refs)==2
+          prior='53256d52d06e454140cbce920000c4e2fafc5b09'
+          main=git('rev-parse','origin/main')
+          trial=subprocess.run(['git','merge-tree','--write-tree','--name-only','--no-messages',main,'HEAD'],capture_output=True,text=True)
+          assert trial.returncode in (0,1)
+          merged,*clashes=trial.stdout.strip().splitlines()
+          for path in clashes:print('CONFLICT',path,flush=True)
+          print('MAIN',main,'HEAD',git('rev-parse','HEAD'),'ASSEMBLY',merged,flush=True)
+          def files(tree):
+              return {row.split('\t',1)[1]:row.split('\t')[0].split() for row in git('ls-tree','-r',tree,'--','integration/FAMILLE-NAXA/apps','integration/FAMILLE-NAXA/packages').splitlines()}
+          base=files(merged)
+          for name,original in refs['modules'].items():
+              latest=git('rev-parse','origin/work/'+name)
+              print('BRANCH',name,latest,flush=True)
+              if latest==original:continue
+              assert not subprocess.call(['git','merge-base','--is-ancestor',original,latest]),name
+              print('REF',name,latest,flush=True)
+              old,new=files(original),files(latest)
+              for path in sorted(set(old)|set(new)):
+                  if old.get(path)==new.get(path):continue
+                  assert not {'migrations','hosted-migrations'} & set(path.split('/'))
+                  if new.get(path)==base.get(path):
+                      print('SAME',name,path)
+                  elif base.get(path)!=old.get(path) or not new.get(path) or new[path][1]!='blob':
+                      print('MANUAL',name,path)
+                  else:
+                      mode,_,oid=new[path]
+                      assert mode in ('100644','100755')
+                      print('READY',name,mode,oid,path)
+          assert trial.returncode==0, 'merge conflict in source tree'
+          print('BASE', git('merge-base',main,'HEAD'))
+          print('PASS compatibility inventory')
+          PY

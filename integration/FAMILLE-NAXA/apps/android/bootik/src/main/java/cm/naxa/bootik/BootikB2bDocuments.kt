@@ -9,6 +9,11 @@ internal data class BootikDeliveryDocuments(
  val amount:String?
 )
 
+internal fun bootikPositiveQuantity(value:String):java.math.BigDecimal {
+ require(value.matches(Regex("""[0-9]{1,14}(?:[.][0-9]{1,6})?""")))
+ return value.toBigDecimal().also { require(it.signum() > 0) }
+}
+
 internal fun deliveryDocuments(order:String,response:JSONObject):BootikDeliveryDocuments {
  require(response.getString("order_id")==order)
  require(response.has("proof") && response.has("billing"))
@@ -17,6 +22,8 @@ internal fun deliveryDocuments(order:String,response:JSONObject):BootikDeliveryD
  if(billing!=null){
   require(billing.opt("fiscal")==false && billing.getString("currency")=="XAF" && billing.getString("order_id")==order)
  }
+ proof?.let { bootikPositiveQuantity(it.getString("received_quantity")) }
+ if (billing != null) require(billing.getString("document_no").isNotBlank())
  val amount=billing?.getString("net_amount_fcfa")
  require(amount==null || amount.matches(Regex("[0-9]{1,30}")))
  return BootikDeliveryDocuments(proof?.getString("received_quantity"),billing?.getString("document_no"),amount)

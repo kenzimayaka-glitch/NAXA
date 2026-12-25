@@ -27,14 +27,48 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
 class MainActivity : ComponentActivity() {
+ 
+    private val visible = androidx.compose.runtime.mutableStateOf(false)
+    override fun onStart() {
+        super.onStart()
+        visible.value = true
+    }
+    override fun onStop() {
+        visible.value = false
+        super.onStop()
+    }
+    private val server by lazy {
+        runCatching { cm.naxa.session.PublicEndpoint(BuildConfig.SESSION_ORIGIN, BuildConfig.SESSION_PUBLIC_KEY) }.getOrNull()
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         enableEdgeToEdge()
         setContent {
             val colors = if (isSystemInDarkTheme()) darkColorScheme(primary = Color(0xFFA7CDC2))
             else lightColorScheme(primary = Color(0xFF185448))
             MaterialTheme(colorScheme = colors) {
-                ReadScreen(StaffWorkspaceRead.load(null, null, System::currentTimeMillis))
+                val endpoint = server
+                if (endpoint == null) {
+                    ReadScreen(StaffReadState.project(StaffReadState.Verdict.NO_TRANSPORT, null, null, 0, 0))
+                } else if (visible.value) {
+                    cm.naxa.session.AccessForm("My NAXA", true, { email, secret, code ->
+                        StaffAccess.signIn(endpoint::request, email, secret, code)
+                    }) { session, en ->
+                        val scope = session.scope
+                        Column(Modifier.verticalScroll(rememberScrollState()).padding(24.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                            Text(stringResource(R.string.verified_scope), style = MaterialTheme.typography.titleLarge)
+                            Text(scope.role)
+                            listOfNotNull(scope.region, scope.territory).forEach { Text(it) }
+                            HorizontalDivider()
+                            Text((if (en) "Assigned applications · " else "Applications affectées · ") + scope.apps.size)
+                            scope.apps.forEach { (id, status) -> Text("$id · $status") }
+                            Text((if (en) "Planned assignments · " else "Affectations prévues · ") + scope.planned.size)
+                            scope.planned.keys.forEach { Text(it) }
+                        }
+                    }
+                }
             }
         }
     }

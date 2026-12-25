@@ -4,8 +4,13 @@ import {normalizeCollectionDestination,prepareRentCollection} from './collection
 import {subscriptionUssd} from './subscription-ussd.mjs';
 import {reconcileSubscription} from './subscription-reconciliation.mjs';
 const products=new Set(['zipple','loyable','grillad','bootik','naxa-services']);
-const validId=v=>typeof v==='string'&&v.length>0&&v.length<=160;
-const timestamp=v=>typeof v==='string'?Date.parse(v):NaN;
+const validId=v=>typeof v==='string'&&v.trim()===v&&v.length>0&&v.length<=160;
+function timestamp(value){
+ // Refuse impossible dates and ambiguous local clocks. Keep the original UTC precision.
+ if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(value))return NaN;
+ const ms=Date.parse(value);
+ return Number.isFinite(ms)&&new Date(ms).toISOString().slice(0,19)===value.slice(0,19)?ms:NaN;
+}
 export async function proposeReceiver({store,session,scope,input,requestId}){
  if(!validId(requestId))throw Error('INVALID_REQUEST');
  const actor=await store.authorizeReceiverChange(session,scope);
@@ -39,6 +44,7 @@ export function matchVerifiedCredit({intent,credit,now}){
  const out=reason=>({state:'manual_review',reason});
  if(!intent||!credit||!['pending','submitted','matched'].includes(intent.status)||credit.independentlyVerified!==true||credit.direction!=='merchant_credit'||credit.status!=='confirmed')return out('UNVERIFIED_CREDIT');
  if(![clock,paid,verified,timestamp(intent.createdAt),timestamp(intent.expiresAt)].every(Number.isFinite)||paid<timestamp(intent.createdAt)||paid>timestamp(intent.expiresAt)||paid>verified||verified>clock)return out('TIME_MISMATCH');
+ if(!['mtn_momo','orange_money'].includes(intent.provider)||!['rent','subscription'].includes(intent.purpose))return out('CREDIT_MISMATCH');
  if(!validId(credit.reference)||!validId(intent.reference)||!validId(intent.receiverId)||!validId(intent.destinationId)||!validId(intent.payerPhone)||!Number.isSafeInteger(intent.destinationVersion)||intent.destinationVersion<1||!Number.isSafeInteger(intent.amountFcfa)||intent.amountFcfa<=0||credit.currency!=='XAF'||intent.currency!=='XAF'||credit.amountFcfa!==intent.amountFcfa||credit.provider!==intent.provider||credit.reference!==intent.reference||credit.receiverId!==intent.receiverId||credit.destinationId!==intent.destinationId||credit.destinationVersion!==intent.destinationVersion||credit.payerPhone!==intent.payerPhone||credit.purpose!==intent.purpose)return out('CREDIT_MISMATCH');
  return {state:'verified_match',paymentKey:JSON.stringify([credit.provider,credit.reference])};
 }
@@ -49,10 +55,20 @@ export async function processVerifiedCredit({store,adapters,session,intentId,evi
  const claim=await store.claimVerifiedCredit({session,intentId,evidenceId,now,match:matchVerifiedCredit});
  if(claim.state!=='verified_match')return claim;
  const {intent,paymentKey}=claim;
+ const review=reason=>({state:'manual_review',reason});
+ if(!intent||!validId(intent.reference)||!['mtn_momo','orange_money'].includes(intent.provider)||
+    paymentKey!==JSON.stringify([intent.provider,intent.reference])||
+    !Number.isSafeInteger(intent.amountFcfa)||intent.amountFcfa<1||intent.currency!=='XAF'||
+    (intent.intentId!==undefined && intent.intentId!==intentId))return review('CLAIM_MISMATCH');
+ if(intent.purpose==='rent'&&![intent.leaseId,intent.dueId].every(validId))return review('RENT_SCOPE_MISMATCH');
  if(intent.purpose==='subscription'){
   const before=reconcileSubscription({...claim.reconciliation,entitlement:null,now});
   if(before.state!=='paid_pending_activation')return before;
-  if(before.paymentKey!==paymentKey)return {state:'manual_review',reason:'PAYMENT_KEY_MISMATCH'};
+  if(before.paymentKey!==paymentKey)return review('PAYMENT_KEY_MISMATCH');
+  // Never forward a confirmed credit to a different product or subscription.
+  const quote=claim.reconciliation.intent;
+  if(quote.intentId!==intentId||quote.product!==intent.product||quote.expectedFcfa!==intent.amountFcfa||
+     !['accountId','planId'].every(k=>validId(intent[k])&&intent[k]===quote[k]))return review('SUBSCRIPTION_SCOPE_MISMATCH');
  }else if(intent.purpose!=='rent')return {state:'manual_review',reason:'UNKNOWN_PURPOSE'};
  const adapter=intent.purpose==='rent'?adapters.rent:products.has(intent.product)?adapters[intent.product]:null;
  if(!adapter)return {state:'paid_pending_activation',paymentKey};

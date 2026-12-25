@@ -4,6 +4,16 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose") version "2.0.20"
 }
 android {
+
+    val serverOrigin = providers.gradleProperty("MY_NAXA_AUTH_ORIGIN").orElse("").get()
+    val publicApiKey = providers.gradleProperty("MY_NAXA_PUBLISHABLE_KEY").orElse("").get()
+    require(serverOrigin.isEmpty() || Regex("https://[A-Za-z0-9-]+(?:[.][A-Za-z0-9-]+)+").matches(serverOrigin))
+    require(publicApiKey.isEmpty() || Regex("sb_publishable_[A-Za-z0-9_-]+").matches(publicApiKey))
+    sourceSets.getByName("main").java.srcDir("../../../packages/session-android/src/main/java")
+    defaultConfig {
+        buildConfigField("String", "SESSION_ORIGIN", "\"$serverOrigin\"")
+        buildConfigField("String", "SESSION_PUBLIC_KEY", "\"$publicApiKey\"")
+    }
     namespace = "cm.naxa.mynaxa"
     compileSdk = 35
     defaultConfig {
@@ -14,7 +24,7 @@ android {
         versionCode = 1
         versionName = "0.1.0"
     }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
     sourceSets.getByName("test").java.srcDir("qualification")
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -33,4 +43,9 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.material3:material3")
+}
+
+dependencies {
+    testImplementation("org.json:json:20240303")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 }

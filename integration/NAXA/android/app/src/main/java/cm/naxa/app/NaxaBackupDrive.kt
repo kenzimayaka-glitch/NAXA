@@ -54,7 +54,7 @@ internal open class NaxaBackupDriveClient(owner:String,private val connection:(U
     internal fun bounded(input:InputStream,max:Int):ByteArray=input.use { stream ->
         require(max>0)
         val out=ByteArrayOutputStream();val buf=ByteArray(8192)
-        while(true){val n=stream.read(buf);if(n<0)break;require(out.size()+n<=max);out.write(buf,0,n)}
+        while(true){val n=stream.read(buf);if(n<0)break;require(n>0&&out.size()+n<=max);out.write(buf,0,n)}
         out.toByteArray()
     }
     private fun request(token:String,url:String,method:String="GET",type:String?=null,body:ByteArray?=null,max:Int=2*1024*1024):ByteArray {
@@ -89,7 +89,9 @@ internal open class NaxaBackupDriveClient(owner:String,private val connection:(U
         var page="";val all=mutableListOf<JSONObject>();val seen=mutableSetOf<String>()
         do {
             val url=base+"?q="+enc(q)+"&fields="+enc("nextPageToken,files(id,name,createdTime,size,mimeType,appProperties)")+"&pageSize=100&spaces=drive&orderBy="+enc("createdTime desc")+(if(page.isEmpty())"" else "&pageToken="+enc(page))
-            val j=json(token,url);val rows=j.getJSONArray("files")
+            val j=json(token,url)
+            require(j.isNull("nextPageToken") || j.get("nextPageToken") is String)
+            val rows=j.getJSONArray("files")
             for(i in 0 until rows.length()){all.add(rows.getJSONObject(i));require(all.size<=2000)}
             page=j.optString("nextPageToken","");require(page.isEmpty()||seen.add(page));require(seen.size<=20)
         }while(page.isNotEmpty())
@@ -102,10 +104,16 @@ internal open class NaxaBackupDriveClient(owner:String,private val connection:(U
         val meta=JSONObject().put("name","NAXA+ — Sauvegardes").put("mimeType","application/vnd.google-apps.folder").put("appProperties",JSONObject().put("naxa_plus",folderMarker))
         return safeId(json(token,base+"?fields=id","POST","application/json",meta.toString().toByteArray()).getString("id"))
     }
+    private fun exactDriveSize(raw:Any?):Long = when(raw) {
+        is Long -> raw
+        is Int -> raw.toLong()
+        is String -> raw.takeIf { it.matches(Regex("[0-9]{1,19}")) }?.toLongOrNull() ?: -1L
+        else -> -1L
+    }
     fun list(token:String):List<NaxaBackupDriveFile>{
         val parent=folder(token,false)?:return emptyList()
         return query(token,"trashed = false and '"+safeId(parent)+"' in parents and appProperties has { key='naxa_plus' and value='$archiveMarker' }").map {
-            NaxaBackupDriveFile(safeId(it.getString("id")),it.getString("name"),it.optLong("size",-1),it.optString("createdTime"))
+            NaxaBackupDriveFile(safeId(it.getString("id")),it.getString("name"),exactDriveSize(it.opt("size")),it.optString("createdTime"))
         }
     }
     fun account(token:String):String {
@@ -157,7 +165,8 @@ internal open class NaxaBackupDriveClient(owner:String,private val connection:(U
         return verified()?:throw NaxaBackupDriveTemporary()
     }
     fun get(token:String,id:String):ByteArray{
-        val f=list(token).singleOrNull{it.id==safeId(id)}?:error("Archive")
+        val requested=safeId(id)
+        val f=list(token).singleOrNull{it.id==requested}?:error("Archive")
         require(f.size in 1..limit.toLong())
         return request(token,base+"/"+safeId(id)+"?alt=media",max=f.size.toInt()).also{require(it.size.toLong()==f.size)}
     }

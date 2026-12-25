@@ -299,37 +299,39 @@ object NaxaApi {
         return HttpClient.post(SupabaseSession.trimSlash(base) + "/api/promoteur/paiements/notification-candidate", access, null, body)
     }
 
-    fun sendNotificationCandidate(
-        context: Context, channel: String, senderTitle: String, message: String,
-        sourcePackage: String, receivedAtMillis: Long
-    ) {
-        val role = SecureVault.get(context, "companion_role")
-        if (!NotificationCaptureGate.canCapture(
-                role, SecureVault.get(context, "notification_consent_granted") == "true", sourcePackage
-            )) return
-        val devices = JSONArray()
-        val id = SecureVault.get(context, "notification_device_id")
-        val token = SecureVault.get(context, "notification_device_token")
-        if (!id.isNullOrBlank() && !token.isNullOrBlank()) {
-            devices.put(JSONObject().put("deviceId", id).put("deviceToken", token))
+    internal fun destination(context:Context, channel:String, sms:Boolean):CaptureDestination? {
+        fun get(key:String) = SecureVault.get(context,key)?.takeIf { it.isNotBlank() }
+        val user=get("supabase_user_id") ?: return null
+        val base=get("naxa_base_url") ?: return null
+        val role=get("companion_role") ?: return null
+        if(role=="partenaire"){
+            val selected=get("selected_partner_id") ?: return null
+            val registered=runCatching { JSONArray(get("notification_partner_devices") ?: "[]") }.getOrNull() ?: return null
+            if(registered.length()!=1)return null
+            val row=registered.optJSONObject(0) ?: return null
+            if(row.opt("partnerId")!=selected)return null
+            return CaptureDestination(user,role,selected,row.opt("deviceId") as? String ?: return null,
+                row.opt("deviceToken") as? String ?: return null,base)
         }
-        val partnerDevices = JSONArray(SecureVault.get(context, "notification_partner_devices") ?: "[]")
-        for (i in 0 until partnerDevices.length()) devices.put(partnerDevices.getJSONObject(i))
-        val base = SecureVault.get(context, "naxa_base_url") ?: return
-        val access = SupabaseSession.getAccessToken(context)
-        val text = listOf(senderTitle, message).filter { it.isNotBlank() }.joinToString(" · ").take(8000)
-        for (i in 0 until devices.length()) {
-            val item = devices.getJSONObject(i)
-            HttpClient.post(
-                SupabaseSession.trimSlash(base) + "/api/paiements/android-notifications",
-                access, null,
-                JSONObject().put("deviceId", item.getString("deviceId"))
-                    .put("deviceToken", item.getString("deviceToken"))
-                    .put("canal", channel).put("sourcePackage", sourcePackage)
-                    .put("notificationText", text)
-                    .put("postedAt", Instant.ofEpochMilli(receivedAtMillis).toString())
-            )
-        }
+        val adminSms=sms && role=="admin"
+        return CaptureDestination(user,role,null,get(if(adminSms) "admin_device_id_"+channel else "notification_device_id") ?: return null,
+            get(if(adminSms) "admin_device_token_"+channel else "notification_device_token") ?: return null,base)
+    }
+
+    internal fun sendNotificationCandidate(
+        context:Context,channel:String,senderTitle:String,message:String,sourcePackage:String,
+        receivedAtMillis:Long,target:CaptureDestination,permitted:()->Boolean
+    ):Boolean {
+        fun valid()=target.accepts(destination(context,channel,false),permitted())
+        if(!valid())return false
+        val access=SupabaseSession.getAccessToken(context)
+        val text=listOf(senderTitle,message).filter { it.isNotBlank() }.joinToString(" · ").take(8000)
+        if(!valid())return false
+        val response=HttpClient.post(SupabaseSession.trimSlash(target.base)+"/api/paiements/android-notifications",access,null,
+            JSONObject().put("deviceId",target.device).put("deviceToken",target.credential)
+                .put("canal",channel).put("sourcePackage",sourcePackage)
+                .put("notificationText",text).put("postedAt",Instant.ofEpochMilli(receivedAtMillis).toString()))
+        return valid() && CaptureReply.notification(response.opt("received")==true,response.opt("status") as? String,response.opt("eventId") as? String)
     }
 
     fun submitProfessionalSharedSms(context: Context, channel: String, smsText: String): JSONObject {
@@ -345,51 +347,28 @@ object NaxaApi {
         )
     }
 
-    fun sendCapturedSms(context: Context, channel: String, sender: String?, message: String, receivedAtMillis: Long) {
-        val role = SecureVault.get(context, "companion_role") ?: return
-        val base = SecureVault.get(context, "naxa_base_url") ?: return
-        val access = SupabaseSession.getAccessToken(context)
-        val receivedAt = Instant.ofEpochMilli(receivedAtMillis).toString()
-
-        // Keep the dedicated Promoteur-subscription/Admin reconciliation path unchanged.
-        if (role == "admin") {
-            val deviceId = SecureVault.get(context, "admin_device_id_" + channel) ?: return
-            val deviceToken = SecureVault.get(context, "admin_device_token_" + channel) ?: return
-            val body = JSONObject().put("deviceId", deviceId).put("deviceToken", deviceToken)
-                .put("canal", channel).put("smsText", message).put("senderOriginAddress", sender)
-                .put("smsReceivedAt", receivedAt)
-            val response = HttpClient.post(SupabaseSession.trimSlash(base) + "/api/admin/paiements/capture", access, null, body)
-            SecureVault.put(context, "last_capture_status", response.optString("status", "received"))
-            SecureVault.put(context, "last_capture_at", System.currentTimeMillis().toString())
-            return
-        }
-
-        if (role != "pharmacie" && role != "partenaire") return
-        val devices = JSONArray()
-        if (role == "pharmacie") {
-            val deviceId = SecureVault.get(context, "notification_device_id")
-            val deviceToken = SecureVault.get(context, "notification_device_token")
-            if (!deviceId.isNullOrBlank() && !deviceToken.isNullOrBlank()) {
-                devices.put(JSONObject().put("deviceId", deviceId).put("deviceToken", deviceToken))
-            }
-        } else {
-            val partnerDevices = JSONArray(SecureVault.get(context, "notification_partner_devices") ?: "[]")
-            for (i in 0 until partnerDevices.length()) devices.put(partnerDevices.getJSONObject(i))
-        }
-        if (devices.length() == 0) return
-
-        var submitted = 0
-        for (i in 0 until devices.length()) {
-            val item = devices.getJSONObject(i)
-            val body = JSONObject().put("deviceId", item.getString("deviceId"))
-                .put("deviceToken", item.getString("deviceToken"))
-                .put("canal", channel).put("smsText", message)
-                .put("senderOriginAddress", sender).put("smsReceivedAt", receivedAt)
-            HttpClient.post(SupabaseSession.trimSlash(base) + "/api/paiements/android-sms", access, null, body)
-            submitted++
-        }
-        SecureVault.put(context, "last_capture_status", if (submitted > 0) "received_for_matching" else "not_enrolled")
-        SecureVault.put(context, "last_capture_at", System.currentTimeMillis().toString())
+    internal fun sendCapturedSms(context:Context,channel:String,sender:String?,message:String,
+        receivedAtMillis:Long,target:CaptureDestination,permitted:()->Boolean) {
+        fun valid()=target.accepts(destination(context,channel,true),permitted())
+        if(!valid())return
+        val access=SupabaseSession.getAccessToken(context)
+        val admin=target.role=="admin"
+        val path=if(admin) "/api/admin/paiements/capture" else "/api/paiements/android-sms"
+        val body=JSONObject().put("deviceId",target.device).put("deviceToken",target.credential)
+            .put("canal",channel).put("smsText",message).put("senderOriginAddress",sender)
+            .put("smsReceivedAt",Instant.ofEpochMilli(receivedAtMillis).toString())
+        if(!valid())return
+        val response=HttpClient.post(SupabaseSession.trimSlash(target.base)+path,access,null,body)
+        if(!valid())return
+        val receipt=response.opt("receipt")
+        val status=CaptureReply.status(admin,response.opt("received")==true,response.opt("status") as? String,
+            response.opt("eventId") as? String,when(receipt) {
+                is String -> receipt.isNotBlank() && receipt!="null"
+                is JSONObject -> receipt.length()>0
+                else -> false
+            })
+        SecureVault.put(context,"last_capture_status",status)
+        SecureVault.put(context,"last_capture_at",System.currentTimeMillis().toString())
     }
 
     private fun getOrCreateInstallationId(context: Context): String {

@@ -1,0 +1,90 @@
+name: Jobly · Console, My NAXA et ZIPPLE · contrôle des accès et du journal
+on:
+  push:
+    branches: ['bulk/reprise-transversale-2512']
+    paths: ['.github/workflows/suite-console.yml']
+permissions:
+  contents: read
+jobs:
+  console:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - working-directory: integration/FAMILLE-NAXA
+        env:
+          VITE_ADMIN_SUPABASE_URL: https://idupfjbkwjcavyisxteo.supabase.co
+          VITE_ADMIN_PUBLIC_KEY: sb_publishable_fixture
+        run: |
+          set -eu
+          node --test docs/apps/zipple/n1/admin-client.test.mjs
+          mkdir -p "$RUNNER_TEMP/browser"
+          cd "$RUNNER_TEMP/browser"
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund playwright@1.55.1 react@18 react-dom@18 vite@5.4.21 @vitejs/plugin-react@4
+          npx playwright install chromium
+          cp -R "$GITHUB_WORKSPACE/integration/FAMILLE-NAXA/apps/web/admin-console" admin
+          cp "$GITHUB_WORKSPACE/integration/FAMILLE-NAXA/docs/apps/zipple/n1/admin-browser.mjs" .
+          npx vite build admin
+          npx vite preview admin --host 127.0.0.1 --port 4174 --strictPort &
+          trap 'kill $! || true' EXIT
+          curl -fsS --retry 10 --retry-connrefused http://127.0.0.1:4174/ >/dev/null
+          node admin-browser.mjs
+  pilotage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - working-directory: integration/FAMILLE-NAXA/apps/web/naxa-control
+        run: |
+          set -euo pipefail
+          npm install --workspaces=false --no-audit --no-fund
+          node --test src/central-overview.test.mjs src/client.test.mjs
+          VITE_CONTROL_INTEGRATION_READS=true VITE_CONTROL_STAFF_WORKSPACE=true npx vite build
+
+  adapter-sql:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: local_test_only
+          POSTGRES_DB: zipple
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d zipple"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      DATABASE_URL: postgresql://postgres:local_test_only@127.0.0.1:5432/zipple
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Draft schema on ephemeral PostgreSQL
+        run: |
+          docker exec -i "${{ job.services.postgres.id }}" psql -X -U postgres -d zipple -v ON_ERROR_STOP=1 <<'SQL'
+          create role anon nologin;
+          create role authenticated nologin;
+          create role service_role nologin bypassrls;
+          create schema auth;
+          create table auth.users(id uuid primary key);
+          SQL
+          docker exec -i "${{ job.services.postgres.id }}" psql -X -U postgres -d zipple -v ON_ERROR_STOP=1 < integration/FAMILLE-NAXA/docs/apps/zipple/n1/backend/schema.sql
+      - run: npm install --no-save --ignore-scripts pg@8.13.3
+      - run: node --test integration/FAMILLE-NAXA/docs/apps/zipple/n1/backend/adapter.test.mjs

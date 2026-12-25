@@ -30,22 +30,22 @@ class MainActivity:Activity() {
         button("Connexion du compte central"){
             if(busy)return@button
             val id=login.text.toString().trim();val secret=password.text.toString();password.text.clear()
-            consent.isChecked=false;device.text.clear();reviewRows.removeAllViews()
+            reviewEpoch++;consent.isChecked=false;device.text.clear();reviewRows.removeAllViews()
             status.text="Connexion en cours ; ancienne revue effacée."
             work {
                 BeneficiaryApi.login(this,id,secret)
                 val ref=BeneficiaryApi.sessionReference(this)
-                runOnUiThread { consent.isChecked=false;device.text.clear();reviewRows.removeAllViews();status.text="Session à enrôler hors application : "+ref }
+                runOnUiThread { reviewEpoch++;consent.isChecked=false;device.text.clear();reviewRows.removeAllViews();status.text="Session à enrôler hors application : "+ref }
             }
         }
         device=field("Identifiant UUID de l’appareil enrôlé").apply{setText(SecureVault.get(this@MainActivity,"device").orEmpty())}
         button("Vérifier l’enrôlement"){
             if(busy)return@button
             val id=device.text.toString().trim()
-            consent.isChecked=false;reviewRows.removeAllViews()
+            reviewEpoch++;consent.isChecked=false;reviewRows.removeAllViews()
             status.text="Vérification de l’enrôlement en cours."
             work {
-                SecureVault.remove(this,"consent");SecureVault.remove(this,"device");SecureVault.remove(this,"channel")
+                SecureVault.remove(this,"last_status");SecureVault.remove(this,"consent");SecureVault.remove(this,"device");SecureVault.remove(this,"channel")
                 val channel=BeneficiaryApi.verify(this,id)
                 SecureVault.put(this,"device",id);SecureVault.put(this,"channel",channel)
                 runOnUiThread { status.text="Appareil autorisé : "+channel+" ; consentement séparé requis." }
@@ -72,7 +72,14 @@ class MainActivity:Activity() {
         button("Charger les anomalies"){loadReview()}
         reviewRows=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL};column.addView(reviewRows)
         button("Désactiver et déconnecter"){
-            if(!busy){consent.isChecked=false;BeneficiaryApi.clear(this);device.text.clear();reviewRows.removeAllViews();status.text="Capture désactivée ; session locale effacée."}
+            if(!busy){reviewEpoch++;consent.isChecked=false;BeneficiaryApi.clear(this);device.text.clear();reviewRows.removeAllViews();status.text="Capture désactivée ; session locale effacée."}
+        }
+    }
+    override fun onResume(){
+        super.onResume()
+        if (::consent.isInitialized && checkSelfPermission(Manifest.permission.RECEIVE_SMS)!=PackageManager.PERMISSION_GRANTED) {
+            SecureVault.remove(this, "consent")
+            consent.isChecked=false
         }
     }
     private fun field(hintText:String)=EditText(this).apply{hint=hintText;setSingleLine(true);column.addView(this)}
@@ -86,15 +93,22 @@ class MainActivity:Activity() {
             finally{runOnUiThread{busy=false}}
         }
     }
+    private var reviewEpoch=0L
+    private fun scope():ReviewScope?=ReviewScope(
+        SecureVault.get(this,"supabase_user_id").orEmpty(), SecureVault.get(this,"device").orEmpty(),
+        SecureVault.get(this,"channel").orEmpty()).takeIf{it.valid(it)}
     private fun loadReview(){
         if(busy)return
-        val id=SecureVault.get(this,"device")?:return
+        val owner=scope() ?: return
+        val id=owner.device
+        val version=++reviewEpoch
         reviewRows.removeAllViews()
         status.text="Actualisation de la revue."
         work {
             val rows=BeneficiaryApi.review(this,id)
             runOnUiThread {
                 reviewRows.removeAllViews()
+                if(isDestroyed || isFinishing || !owner.valid(scope()) || version!=reviewEpoch)return@runOnUiThread
                 status.text="Candidats : "+rows.length()
                 for(i in 0 until rows.length()){
                     val row=rows.optJSONObject(i)?:continue
@@ -104,9 +118,19 @@ class MainActivity:Activity() {
                             AlertDialog.Builder(this@MainActivity).setTitle("Motif du rejet").setItems(reasons){_,index->
                                 AlertDialog.Builder(this@MainActivity).setMessage("Confirmer le rejet de ce candidat ? Aucun droit ne sera activé.")
                                     .setNegativeButton("Annuler",null).setPositiveButton("Confirmer"){_,_->
-                                        if(SecureVault.get(this@MainActivity,"device")!=id || SecureVault.get(this@MainActivity,"channel")==null) {
+                                        if(!owner.mayReject(scope(),row.optString("status"),row.optString("id"),version,reviewEpoch)) {
                                             reviewRows.removeAllViews();status.text="Enrôlement modifié. Actualisez la file."
-                                        } else work { BeneficiaryApi.reject(this@MainActivity,id,row.optString("id"),reasons[index]);runOnUiThread{reviewRows.removeAllViews();status.text="Rejet confirmé. Actualisez la file."} }
+                                        } else if(!busy) {
+                                            ++reviewEpoch
+                                            reviewRows.removeAllViews()
+                                            work {
+                                                check(owner.valid(scope()))
+                                                BeneficiaryApi.reject(this@MainActivity,id,row.getString("id"),reasons[index]) { owner.valid(scope()) }
+                                                runOnUiThread {
+                                                    if(!isDestroyed && owner.valid(scope())) status.text="Rejet confirmé. Actualisez la file."
+                                                }
+                                            }
+                                        }
                                     }.show()
                             }.show()
                         }})
@@ -118,7 +142,7 @@ class MainActivity:Activity() {
     override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<out String>,grantResults:IntArray){
         super.onRequestPermissionsResult(requestCode,permissions,grantResults)
         if(requestCode==100){
-            if(consent.isChecked&&grantResults.firstOrNull()==PackageManager.PERMISSION_GRANTED&&SecureVault.get(this,"device")!=null)
+            if(consent.isChecked && permissions.firstOrNull()==Manifest.permission.RECEIVE_SMS && grantResults.firstOrNull()==PackageManager.PERMISSION_GRANTED && SecureVault.get(this,"device")!=null && SecureVault.get(this,"channel")!=null)
                 SecureVault.put(this,"consent","true")
             else consent.isChecked=false
         }

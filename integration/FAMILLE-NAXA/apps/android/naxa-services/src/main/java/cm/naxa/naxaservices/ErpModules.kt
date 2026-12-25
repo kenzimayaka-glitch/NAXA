@@ -1363,6 +1363,7 @@ fun ReportsContent(
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val copy = NativeReportCopy.forLanguage(session.account.defaultLocale)
     val scopeKey=session.account.organizationId+":"+session.account.memberId+":"+session.account.activeSiteIds.sorted().joinToString(",")
     val liveScope=androidx.compose.runtime.rememberUpdatedState(scopeKey)
     var rows by remember(scopeKey) { mutableStateOf<List<SiteDailyReport>>(emptyList()) }
@@ -1370,26 +1371,25 @@ fun ReportsContent(
     var error by remember { mutableStateOf<String?>(null) }
     var generatedAt by remember(scopeKey) { mutableStateOf<String?>(null) }
     var exportNotice by remember(scopeKey) { mutableStateOf<String?>(null) }
-    var pendingExport by remember(scopeKey) { mutableStateOf<Pair<String,List<List<Any?>>>?>(null) }
+    var pendingExport by remember(scopeKey) { mutableStateOf<Triple<String,List<List<Any?>>,NativeReportCopy>?>(null) }
     var period by remember(scopeKey) { mutableStateOf("day") }
 
     fun reportRows(): List<List<Any?>> {
-        val header=listOf<Any?>("Point de vente","CA confirmé FCFA","Coûts connus FCFA","Charges FCFA","Marge brute FCFA","Résultat indicatif FCFA","Règlements fournisseurs FCFA","Ventes non chiffrées","Rendez-vous","Tickets pressing")
-        return listOf(listOf<Any?>("NAXA SERVICES — rapport local",session.account.organizationName,period,generatedAt.orEmpty()),header)+rows.map { r ->
+        return listOf(listOf<Any?>(copy.title,session.account.organizationName,copy.period(period),generatedAt.orEmpty()),copy.headers)+rows.map { r ->
             listOf<Any?>(session.account.activeSites.firstOrNull { it.id==r.siteId }?.name?:r.siteId,r.salesXaf,r.costOfGoodsXaf,r.expensesXaf,r.grossProfitXaf,r.operatingResultXaf,r.supplierPaymentsXaf,r.uncostedSalesCount,r.appointments,r.pressingTickets)
         }
     }
     val xlsx=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")) { uri ->
         val export=pendingExport;pendingExport=null
         if(uri!=null&&export!=null&&export.first==liveScope.value) runCatching {
-            context.contentResolver.openOutputStream(uri,"w")?.use { NativeReportExport.writeXlsx(it,export.second) }?:error("Destination indisponible")
-        }.onSuccess { exportNotice="Classeur XLSX enregistré." }.onFailure { error=it.message }
+            context.contentResolver.openOutputStream(uri,"w")?.use { NativeReportExport.writeXlsx(it,export.second,export.third) }?:error(export.third.exportFailed)
+        }.onSuccess { exportNotice=export.third.xlsxSaved }.onFailure { error=export.third.exportFailed }
     }
     val pdf=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
         val export=pendingExport;pendingExport=null
         if(uri!=null&&export!=null&&export.first==liveScope.value) runCatching {
-            context.contentResolver.openOutputStream(uri,"w")?.use { NativeReportExport.writePdf(it,export.second) }?:error("Destination indisponible")
-        }.onSuccess { exportNotice="Rapport PDF enregistré." }.onFailure { error=it.message }
+            context.contentResolver.openOutputStream(uri,"w")?.use { NativeReportExport.writePdf(it,export.second,export.third) }?:error(export.third.exportFailed)
+        }.onSuccess { exportNotice=export.third.pdfSaved }.onFailure { error=export.third.exportFailed }
     }
     fun refresh() {
         scope.launch {
@@ -1420,7 +1420,7 @@ fun ReportsContent(
             }.onSuccess {
                 if(requestedScope==liveScope.value){rows = it
                 generatedAt = java.text.SimpleDateFormat("dd/MM/yyyy HH:mm", java.util.Locale.getDefault()).format(java.util.Date())}
-            }.onFailure { error = it.message ?: "Calcul du rapport impossible." }
+            }.onFailure { if(requestedScope==liveScope.value) error = copy.calculationFailed }
             busy = false
         }
     }
@@ -1446,8 +1446,8 @@ fun ReportsContent(
                 Text(if (busy) localizedLabel("Calcul…","Calculating…","Limooje…") else localizedLabel("Actualiser le rapport","Refresh report","Hesɗitin limooje"))
             }
             Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(enabled=!busy&&rows.isNotEmpty()&&generatedAt!=null,onClick={pendingExport=scopeKey to reportRows();xlsx.launch("NAXA-Rapport.xlsx")}) { Text("XLSX") }
-                OutlinedButton(enabled=!busy&&rows.isNotEmpty()&&generatedAt!=null,onClick={pendingExport=scopeKey to reportRows();pdf.launch("NAXA-Rapport.pdf")}) { Text("PDF") }
+                OutlinedButton(enabled=!busy&&rows.isNotEmpty()&&generatedAt!=null,onClick={pendingExport=Triple(scopeKey,reportRows(),copy);xlsx.launch("${copy.fileStem}.xlsx")}) { Text("XLSX") }
+                OutlinedButton(enabled=!busy&&rows.isNotEmpty()&&generatedAt!=null,onClick={pendingExport=Triple(scopeKey,reportRows(),copy);pdf.launch("${copy.fileStem}.pdf")}) { Text("PDF") }
             }
             if(exportNotice!=null)Text(exportNotice!!)
             if (!error.isNullOrBlank()) Text(error!!, color = MaterialTheme.colorScheme.error)

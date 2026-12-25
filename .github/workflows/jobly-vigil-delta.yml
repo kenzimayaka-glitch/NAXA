@@ -1,0 +1,59 @@
+name: Jobly · Vigil lecture après action et droits par site
+on:
+  workflow_dispatch:
+  push:
+    branches: [bulk/qualification-20261225]
+    paths:
+      - .github/workflows/jobly-vigil-delta.yml
+      - integration/FAMILLE-NAXA/apps/web/naxa-security/src/security-api.ts
+      - integration/FAMILLE-NAXA/apps/web/naxa-security/src/AlarmWorkspace.tsx
+      - integration/FAMILLE-NAXA/apps/web/naxa-security/test/verified-alarm.mjs
+permissions:
+  contents: read
+jobs:
+  vigil:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    defaults:
+      run:
+        working-directory: integration/FAMILLE-NAXA/apps/web/naxa-security
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          sparse-checkout: |
+            integration/FAMILLE-NAXA/apps/web/naxa-security
+            integration/FAMILLE-NAXA/packages
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Vérifier les deux variantes et les contrôles de rôle
+        run: |
+          set -euo pipefail
+          git diff --exit-code --stat 3f0eba889a4a1adfb54d5b5aad093d332dd0daee HEAD -- src/AlarmWorkspace.tsx src/alarm-receipt.test.mjs test/verified-alarm.mjs
+          # Preserve every original test and the exact assertions on changes of account and site.
+          git show 3f0eba889a4a1adfb54d5b5aad093d332dd0daee:integration/FAMILLE-NAXA/apps/web/naxa-security/src/scoped-reviews.test.mjs > "$RUNNER_TEMP/prior.mjs"
+          cmp -n "$(wc -c < "$RUNNER_TEMP/prior.mjs")" "$RUNNER_TEMP/prior.mjs" src/scoped-reviews.test.mjs
+          git diff --exit-code --stat 117b17b6fb0bb012bf9fae8db652e589e732ad98 HEAD -- src/scoped-reviews.test.mjs
+          git diff --exit-code --stat bf201627402d00c1e03e5c6fc2856c7fdd1b0369 HEAD -- src/main.tsx src/BusinessPanel.tsx
+          git show bf201627402d00c1e03e5c6fc2856c7fdd1b0369:integration/FAMILLE-NAXA/apps/web/naxa-security/src/security-api.ts >/tmp/before.ts
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          a,b=[Path(f).read_text() for f in ('/tmp/before.ts','src/security-api.ts')]
+          for mark in ('export const resources=', 'export async function reviewRpc('):
+              def names(s):return set(re.findall(r'"(sec_\w+)"',s.split(mark)[1].splitlines()[0]))
+              assert names(a)==names(b) and names(a)
+              print('PRESERVED',len(names(a)))
+          PY
+          node --experimental-strip-types --test src/scoped-reviews.test.mjs src/alarm-receipt.test.mjs test/record-scope.test.mjs
+      - name: Vérifier dans Chromium avec une session de recette et des réponses simulées
+        run: |
+          set -euo pipefail
+          npm install --ignore-scripts --no-save --workspaces=false --no-audit --no-fund playwright@1.51.1
+          node_modules/.bin/playwright install chromium >/dev/null
+          VITE_SECURITY_TRUST_ENABLED=true VITE_SECURITY_PUBLISHABLE_KEY=sb_publishable_fixture npm run build
+          python3 -m http.server 4173 -b 127.0.0.1 -d dist >/tmp/vigil 2>&1 &
+          trap 'kill $! || true' EXIT
+          node test/verified-alarm.mjs

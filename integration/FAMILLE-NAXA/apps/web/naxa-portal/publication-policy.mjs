@@ -13,7 +13,11 @@ export function publicationBlockers(status, media, releases, products) {
   const approvals = status?.approvals;
   const ids = new Set([...requiredReviews, ...Object.keys(approvals ?? {})]);
   const errors = [...ids].filter(id => {
-    const ref = approvals?.[id]?.reference;
+    if (!approvals || !Object.hasOwn(approvals,id)) return true;
+    const review=approvals[id];
+    if (!review || !Object.hasOwn(review,'reference') || (Object.hasOwn(review,'approved') && review.approved !== true) ||
+        (Object.hasOwn(review,'status') && review.status !== 'approved')) return true;
+    const ref = review.reference;
     return typeof ref !== 'string' || !ref.trim();
   });
   if (!Array.isArray(media?.assets) || !media.assets.length ||

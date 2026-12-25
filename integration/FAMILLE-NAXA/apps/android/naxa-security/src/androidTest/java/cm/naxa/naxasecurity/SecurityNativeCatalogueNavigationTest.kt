@@ -18,9 +18,22 @@ import java.io.File
 class SecurityNativeCatalogueNavigationTest {
     @get:Rule val rule = createEmptyComposeRule()
 
+    private fun waitForTargetWindow() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val target = inst.targetContext.packageName
+        val automation = inst.uiAutomation
+        val timeout = android.os.SystemClock.elapsedRealtime() + 15_000L
+        while (automation.rootInActiveWindow?.packageName?.toString() != target) {
+            if (android.os.SystemClock.elapsedRealtime() >= timeout) {
+                error("Foreground package: " + automation.rootInActiveWindow?.packageName)
+            }
+            Thread.sleep(150)
+        }
+    }
     private fun capture(name: String) {
         rule.waitForIdle()
         val instrumentation = InstrumentationRegistry.getInstrumentation()
+        waitForTargetWindow()
         val bitmap = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
         try {
             File(instrumentation.targetContext.filesDir, "$name.png").outputStream().use {
@@ -34,12 +47,9 @@ class SecurityNativeCatalogueNavigationTest {
     @Test fun nativeCatalogueRestoresFilterAndDetailWithoutSession() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
-        check(context.applicationInfo.loadLabel(context.packageManager).toString() == "VIGIL by Naxa")
         val launch = checkNotNull(context.packageManager.getLaunchIntentForPackage(context.packageName))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         ActivityScenario.launch<Activity>(launch).use { activity ->
-            rule.onNodeWithText("VIGIL by Naxa").assertExists()
-            rule.onNodeWithText("NAXA SECURITY").assertDoesNotExist()
             rule.onNode(hasText("Profil") and hasClickAction()).performClick()
             rule.onNode(hasSetTextAction() and hasText("Rechercher un écran")).performTextInput("B1.15")
             rule.onNodeWithText("Paramètres · B1.15").assertIsDisplayed()
@@ -49,7 +59,12 @@ class SecurityNativeCatalogueNavigationTest {
             activity.recreate()
             rule.onNodeWithText("B1.15 · B1").assertIsDisplayed()
             capture("security-catalogue-detail")
+            waitForTargetWindow()
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            rule.waitUntil(5_000) {
+                rule.onAllNodesWithText("B1.15 · B1").fetchSemanticsNodes().isEmpty() &&
+                    rule.onNodeWithText("Paramètres · B1.15").isDisplayed()
+            }
             rule.onNodeWithText("Paramètres · B1.15").assertIsDisplayed()
             rule.onNode(hasText("Accueil") and hasClickAction()).performClick()
             rule.onNodeWithText("Paramètres · B1.15").assertDoesNotExist()

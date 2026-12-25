@@ -1,5 +1,7 @@
 package cm.naxa.naxaservices
 
+import android.content.Context
+import android.util.AtomicFile
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -17,6 +19,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.io.FileNotFoundException
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.OffsetDateTime
@@ -27,6 +31,32 @@ import java.util.UUID
 private fun JSONArray.meetingRows() = (0 until length()).mapNotNull { optJSONObject(it) }
 private fun JSONObject.optional(key:String):String?=if(isNull(key))null else optString(key).takeIf{it.isNotBlank()}
 private data class PendingCalendarExport(val meetingId: String, val revision: Int, val accessToken: String, val wasHost: Boolean, val document: String)
+private val meetingCreationReplayLock = Any()
+
+private fun meetingCreationCache(context: Context, session: AuthSession, siteId: String): MeetingCreationReplayCache {
+ val account = session.account
+ val scopedKey = meetingReplayScope(account.organizationId, account.memberId, account.roleCode, session.deviceId, siteId)
+ fun file(key: String) = AtomicFile(File(context.noBackupFilesDir, "meeting-create-retry-v1-$key"))
+ return MeetingCreationReplayCache(scopedKey, { key ->
+  try {
+   file(key).readFully().toString(Charsets.UTF_8)
+  } catch (failure: FileNotFoundException) {
+   if (file(key).baseFile.exists()) throw failure else null
+  }
+ }, { key, value ->
+  val target = file(key)
+  val output = target.startWrite()
+  try {
+   output.write(value.toByteArray(Charsets.UTF_8))
+   target.finishWrite(output)
+  } catch (failure: Exception) {
+   target.failWrite(output)
+   throw failure
+  }
+  check(target.readFully().toString(Charsets.UTF_8) == value) { "MEETING_REPLAY_NOT_SAVED" }
+ })
+}
+
 private val meetingDateFormat=DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
 private fun meetingDate(s:String)=runCatching{OffsetDateTime.parse(s).atZoneSameInstant(ZoneOffset.ofHours(1)).format(meetingDateFormat)}.getOrDefault("—")
 private fun meetingInstant(s:String)=LocalDateTime.parse(s,meetingDateFormat).toInstant(ZoneOffset.ofHours(1)).toString()
@@ -46,7 +76,6 @@ internal fun InternalMeetingsCard(session:AuthSession,siteId:String){
   var title by remember{mutableStateOf("")};var whenAt by remember{mutableStateOf("")};var agenda by remember{mutableStateOf("")};var duration by remember{mutableStateOf("30")}
   var edited by remember{mutableStateOf<JSONObject?>(null)}
   var frequency by remember{mutableStateOf("once")};var count by remember{mutableStateOf("3")}
-  var pendingCreation by remember{mutableStateOf<Pair<String,JSONObject>?>(null)}
   var seriesToCancel by remember{mutableStateOf<String?>(null)}
   var busy by remember{mutableStateOf(false)};var loaded by remember{mutableStateOf(false)};var error by remember{mutableStateOf(false)};var reload by remember{mutableIntStateOf(0)}
   var calendarExport by remember { mutableStateOf<PendingCalendarExport?>(null) }
@@ -99,7 +128,7 @@ internal fun InternalMeetingsCard(session:AuthSession,siteId:String){
    if(busy||!loaded)return;busy=true;error=false
    scope.launch{try{action();reload++}catch(c:CancellationException){throw c}catch(_:Exception){error=true}finally{busy=false}}
   }
-  fun clear(){edited=null;title="";whenAt="";agenda="";duration="30";selected=emptySet();frequency="once";count="3";pendingCreation=null}
+  fun clear(){edited=null;title="";whenAt="";agenda="";duration="30";selected=emptySet();frequency="once";count="3"}
   fun transition(m:JSONObject,next:String)=perform{StaffRosterApi.call(latest,"rpc/ns_transition_internal_meeting",JSONObject().put("p_id",m.getString("id")).put("p_revision",m.getInt("revision")).put("p_next",next))}
   seriesToCancel?.let{sid->
    AlertDialog(onDismissRequest={seriesToCancel=null},title={Text(tr("Annuler la série","Cancel series","Haaytu dentuuji"))},text={Text(tr("Annuler toutes les réunions encore programmées de cette série ?","Cancel all still-scheduled meetings in this series?","Haaytu dentuuji feewnaaɗi ɗii fof?"))},confirmButton={TextButton(onClick={seriesToCancel=null;perform{
@@ -133,9 +162,19 @@ internal fun InternalMeetingsCard(session:AuthSession,siteId:String){
       if(m==null){
        val fields=JSONObject().put("p_org",latest.account.organizationId).put("p_site",siteId).put("p_post",post.takeIf{it.isNotBlank()}?:JSONObject.NULL).put("p_title",title).put("p_at",whenAt).put("p_members",JSONArray(selected.sorted())).put("p_agenda",agenda).put("p_duration",duration.toInt())
        if(frequency!="once")fields.put("p_frequency",frequency).put("p_count",count.toInt())
+       val current=latest
+       val localTime=whenAt
        val signature=fields.toString()
-       val payload=pendingCreation?.takeIf{it.first==signature}?.second?:fields.put("p_id",UUID.randomUUID().toString()).put("p_at",if(whenAt.isBlank())Instant.now().toString() else meetingInstant(whenAt)).also{pendingCreation=signature to it}
-       StaffRosterApi.call(latest,if(frequency=="once")"rpc/ns_schedule_internal_meeting_details" else "rpc/ns_schedule_meeting_series",payload)
+       val rpc=if(frequency=="once")"rpc/ns_schedule_internal_meeting_details" else "rpc/ns_schedule_meeting_series"
+       val cache=meetingCreationCache(context.applicationContext,current,siteId)
+       val pending=withContext(Dispatchers.IO){
+        synchronized(meetingCreationReplayLock){
+         cache.reserve(signature,{if(localTime.isBlank())Instant.now() else Instant.parse(meetingInstant(localTime))})
+        }
+       }
+       val payload=fields.put("p_id",pending.requestId.toString()).put("p_at",pending.at.toString())
+       StaffRosterApi.call(current,rpc,payload)
+       withContext(Dispatchers.IO){synchronized(meetingCreationReplayLock){cache.acknowledge(pending)}}
       }
       else StaffRosterApi.call(latest,"rpc/ns_revise_meeting_invitees",JSONObject().put("p_id",m.getString("id")).put("p_revision",m.getInt("revision")).put("p_title",title).put("p_at",meetingInstant(whenAt)).put("p_agenda",agenda).put("p_duration",duration.toInt()).put("p_members",JSONArray(selected.sorted())))
       clear()

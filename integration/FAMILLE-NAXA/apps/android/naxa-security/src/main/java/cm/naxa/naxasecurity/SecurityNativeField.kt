@@ -13,6 +13,18 @@ internal fun patrolReadbackMatches(id:String,expectedId:String,state:String,expe
  id==expectedId && state==expectedState && state in setOf("planned","running","submitted","reviewed","cancelled") &&
  (expectedReviewer==null || (state=="reviewed" && reviewer==expectedReviewer))
 
+internal data class PatrolVisit(val patrol:String, val agent:String, val index:Int, val note:String)
+internal fun validatedVisits(patrol:String,agent:String,total:Int,visits:List<PatrolVisit>):List<PatrolVisit>? {
+ if(patrol.isBlank() || agent.isBlank() || total !in 1..30 || visits.size>total) return null
+ val ordered=visits.sortedBy { it.index }
+ if(ordered.withIndex().any { (pos,v) ->
+     v.patrol!=patrol || v.agent!=agent || v.index!=pos+1 || v.note.isBlank()
+ }) return null
+ return ordered
+}
+internal fun visitConfirmed(ordered:List<PatrolVisit>,declared:Int,index:Int,note:String):Boolean =
+ index>0 && index==declared && ordered.size==index && ordered.last().index==index && ordered.last().note==note
+
 internal data class FieldChoice(val op:String,val label:String)
 internal fun nativeFieldChoices(mode:String,state:String,mine:Boolean,completed:Boolean=false):List<FieldChoice> = when(mode){
  "patrol"->when(state){"planned"->if(mine)listOf(FieldChoice("patrol_start","Démarrer")) else listOf(FieldChoice("patrol_cancel","Annuler"));"running"->if(mine)listOf(FieldChoice("patrol_check","Déclarer le checkpoint"),FieldChoice("patrol_submit","Soumettre")) else emptyList();"submitted"->if(!mine)listOf(FieldChoice("patrol_review","Examiner la ronde")) else emptyList();else->emptyList()}
@@ -26,11 +38,31 @@ internal fun nativeFieldChoices(mode:String,state:String,mine:Boolean,completed:
 @Composable internal fun SecurityNativeField(screen:String){
  val mode=when(screen){"B4.13"->"attendance";"B4.14","B4.15","B4.16","B4.17","B4.18"->"patrol";"B4.24","B4.25"->"visitor";"B4.27","B4.28","B4.29"->"vehicle";"B4.23"->"logs";"B4.19"->"checks";"B4.30","B4.33"->"safety";"B5.07","B5.08","B5.09","B5.10"->"shift";"B5.11","B5.12","B5.13","B5.16","B5.17","B5.18"->"maintenance";else->return}
  val native=LocalSecurityNative.current;val s=native.session?:return;val site=native.site?:return;val gen=native.generation;val scope=rememberCoroutineScope()
- var rows by remember(screen,gen){mutableStateOf<List<JSONObject>>(emptyList())};var details by remember(screen,gen){mutableStateOf<List<JSONObject>>(emptyList())};var selected by remember(screen,gen){mutableStateOf("")};var reason by remember(screen,gen){mutableStateOf("")};var agent by remember(screen,gen){mutableStateOf("")};var device by remember(screen,gen){mutableStateOf("")};var label by remember(screen,gen){mutableStateOf("")};var points by remember(screen,gen){mutableStateOf("")};var index by remember(screen,gen){mutableStateOf("1")};var start by remember(screen,gen){mutableStateOf("")};var end by remember(screen,gen){mutableStateOf("")};var cost by remember(screen,gen){mutableStateOf("0")};var status by remember(screen,gen){mutableStateOf("")};var busy by remember(screen,gen){mutableStateOf(false)};var pendingId by remember(screen,gen){mutableStateOf("")};var pendingSig by remember(screen,gen){mutableStateOf("")}
+ var rows by remember(screen,gen){mutableStateOf<List<JSONObject>>(emptyList())};var details by remember(screen,gen){mutableStateOf<List<JSONObject>>(emptyList())};var selected by remember(screen,gen){mutableStateOf("")};var reason by remember(screen,gen){mutableStateOf("")};var agent by remember(screen,gen){mutableStateOf("")};var device by remember(screen,gen){mutableStateOf("")};var label by remember(screen,gen){mutableStateOf("")};var points by remember(screen,gen){mutableStateOf("")};var start by remember(screen,gen){mutableStateOf("")};var end by remember(screen,gen){mutableStateOf("")};var cost by remember(screen,gen){mutableStateOf("0")};var status by remember(screen,gen){mutableStateOf("")};var busy by remember(screen,gen){mutableStateOf(false)};var pendingId by remember(screen,gen){mutableStateOf("")};var pendingSig by remember(screen,gen){mutableStateOf("")}
  val erp=mode in setOf("shift","maintenance")
  val resource=when(mode){"audit"->"sec_audit_timeline";"patrol"->"sec_patrols";"attendance"->"sec_attendance_drafts";"logs"->"sec_passage_logs";"checks"->"sec_patrol_checks";"safety"->"sec_internal_safety";"visitor","vehicle"->"sec_service_register";"shift"->"sec_shifts";else->"sec_work_orders"}
  val row=rows.firstOrNull{it.optString("id")==selected};val detail=details.firstOrNull{it.optString("order_id")==selected}
  val mine=when(mode){"patrol","shift"->row?.optString("agent_id")==s.user;"maintenance"->detail?.optString("technician_id")==s.user;else->row?.optString("reporter_id")==s.user}
+ var visits by remember(screen,gen,site.id,selected){mutableStateOf<List<PatrolVisit>?>(null)}
+ var visitLoadFailed by remember(screen,gen,site.id,selected){mutableStateOf(false)}
+ var refreshVisits by remember(screen,gen,site.id,selected){mutableIntStateOf(0)}
+ suspend fun readVisits(patrol:JSONObject):List<PatrolVisit>{
+  val id=patrol.getString("id")
+  val checks=SecurityNativeApi.records(s,site,"sec_patrol_checks",id)
+  return checkNotNull(validatedVisits(id,patrol.getString("agent_id"),patrol.getJSONArray("checkpoints").length(),checks.map{
+    PatrolVisit(it.getString("patrol_id"),it.getString("agent_id"),it.getInt("checkpoint_index"),it.getString("note"))
+  }))
+ }
+ val activePatrol=mode=="patrol" && row?.optString("state")=="running"
+ val total=row?.optJSONArray("checkpoints")?.length() ?: 0
+ LaunchedEffect(gen,site.id,selected,activePatrol,refreshVisits){
+   visits=null;visitLoadFailed=false
+   if(activePatrol && row!=null){
+    try{val fresh=readVisits(row);if(native.generation==gen) visits=fresh}
+    catch(e:CancellationException){throw e}
+    catch(_:Exception){visitLoadFailed=true}
+   }
+ }
  fun perform(choice:String,target:String?){
   if(busy)return
   try{
@@ -45,7 +77,12 @@ internal fun nativeFieldChoices(mode:String,state:String,mine:Boolean,completed:
     "maintenance_complete"->{payload.put("diagnosis",reason.trim()).put("cost_fcfa",cost.toLong())}
     "attendance_reviewed","attendance_rejected"->{op="attendance";payload.put("next",choice.removePrefix("attendance_"))}
     "entry","exit"->{op="passage";payload.put("direction",choice)}
-    "patrol_check"->payload.put("index",index.toInt())
+    "patrol_check"->{
+     val next=checkNotNull(visits).size+1
+     require(mine && activePatrol && next<=total)
+     payload.put("index",next)
+    }
+    "patrol_submit"->require(mine && activePatrol && total>0 && visits?.size==total)
    }
    if(!erp&&op!="patrol_create"){require(reason.isNotBlank());payload.put("reason",reason.trim())}
    val sig=op+":"+target+":"+payload.toString();if(pendingId.isBlank()||pendingSig!=sig){pendingId=UUID.randomUUID().toString();pendingSig=sig};val event=pendingId
@@ -54,13 +91,24 @@ internal fun nativeFieldChoices(mode:String,state:String,mine:Boolean,completed:
       val patrolId=SecurityNativeContract.uuid(v.getString("target_id"))
       val persisted=SecurityNativeApi.records(s,site,"sec_patrols",patrolId).single()
       check(patrolReadbackMatches(persisted.optString("id"),patrolId,persisted.optString("state"),v.getString("state"),persisted.optString("reviewed_by"),if(op=="patrol_review")s.user else null))
+      if(op=="patrol_check"||op=="patrol_submit"){
+       check(persisted.getString("agent_id")==s.user)
+       check(v.opt("physical_presence_certified")==false && v.opt("manual_checkpoints_only")==true)
+       val checked=readVisits(persisted)
+       val declared=v.getInt("checkpoints_declared")
+       check(v.getInt("checkpoints_expected")==total && checked.size==declared)
+       if(op=="patrol_check"){
+        check(visitConfirmed(checked,declared,payload.getInt("index"),payload.getString("reason")))
+        if(native.generation==gen)visits=checked
+       }else check(declared==total)
+      }
       persisted
     }else null
     if(native.generation==gen){
       status=if(reloaded!=null)"Ronde relue : "+reloaded.optString("state") else "Opération confirmée : "+v.optString("state")+" — actualisez."
       rows=if(reloaded!=null) listOf(reloaded)+rows.filterNot{it.optString("id")==reloaded.optString("id")} else emptyList()
       details=emptyList();selected=reloaded?.optString("id").orEmpty();pendingId="";reason=""
-    }}catch(e:CancellationException){throw e}catch(_:Exception){if(native.generation==gen)status=if(mode=="patrol")"Ronde non confirmée à la relecture. Réessayez ou actualisez." else "Action refusée ou non confirmée."}finally{if(native.generation==gen)busy=false}}
+    }}catch(e:CancellationException){throw e}catch(_:Exception){if(native.generation==gen && op=="patrol_check"){visits=null;visitLoadFailed=true};if(native.generation==gen)status=if(mode=="patrol")"Ronde non confirmée à la relecture. Réessayez ou actualisez." else "Action refusée ou non confirmée."}finally{if(native.generation==gen)busy=false}}
   }catch(_:Exception){status="Vérifiez les champs et dates UTC (ISO 8601)."}
  }
  Text("Opérations métier — "+mode,style=MaterialTheme.typography.titleMedium)
@@ -68,7 +116,20 @@ internal fun nativeFieldChoices(mode:String,state:String,mine:Boolean,completed:
  Button(enabled=!busy,onClick={busy=true;scope.launch{try{val a=SecurityNativeApi.records(s,site,resource);val d=if(mode=="maintenance")SecurityNativeApi.records(s,site,"sec_maintenance_details")else emptyList();if(native.generation==gen){rows=a.filter{mode !in setOf("visitor","vehicle")||it.optString("kind")==mode};details=d;selected="";status="Registre chargé."}}catch(e:CancellationException){throw e}catch(_:Exception){if(native.generation==gen){rows=emptyList();details=emptyList();status="Lecture indisponible."}}finally{if(native.generation==gen)busy=false}}}){Text("Actualiser les opérations")}
  rows.forEach{r->if(mode=="audit"){Text(r.optString("source")+" · "+r.optString("operation")+" · "+r.optString("state")+" · "+r.optString("created_at"))}else{Text(r.optString("label",r.optString("subject",r.optString("reference",r.optString("action",r.optString("direction",r.optString("note",r.optString("detail")))))))+" · "+r.optString("state"));if(mode !in setOf("logs","checks"))TextButton(enabled=!busy,onClick={selected=r.optString("id")}){Text("Sélectionner "+r.optString("id").take(8))}}}
  if((!erp&&mode !in setOf("audit","logs","checks"))||mode=="maintenance")OutlinedTextField(reason,{reason=it},enabled=!busy,label={Text("Motif / diagnostic")},modifier=Modifier.fillMaxWidth())
- if(mode=="patrol"&&row?.optString("state")=="running"){Text(row.optJSONArray("checkpoints")?.toString().orEmpty());OutlinedTextField(index,{index=it},label={Text("Index du checkpoint")})}
+ if(mode=="patrol"&&row?.optString("state")=="running"){val completed=visits?.size
+  if(visitLoadFailed){
+   Text("Points de passage non confirmés.")
+   TextButton(enabled=!busy,onClick={refreshVisits++}){Text("Relire les passages")}
+  }else if(completed==null) LinearProgressIndicator(Modifier.fillMaxWidth())
+  else {
+   Text("$completed / $total passages déclarés. Présence physique non certifiée.")
+   val names=row.getJSONArray("checkpoints")
+   for(i in 0 until total){
+    val state=when{ i<completed->"Déclaré";i==completed->"Prochain passage";else->"À venir" }
+    Text("$state · ${i+1}. ${names.optString(i)}")
+   }
+  }
+ }
  if(mode=="patrol"&&screen=="B4.15"||mode=="shift"){
   OutlinedTextField(label,{label=it},label={Text("Libellé")});OutlinedTextField(agent,{agent=it},label={Text("Identifiant agent")})
   if(mode=="patrol"){OutlinedTextField(points,{points=it},label={Text("Checkpoints, un par ligne")});OutlinedTextField(start,{start=it},label={Text("Début UTC facultatif")});OutlinedTextField(end,{end=it},label={Text("Fin UTC facultative")})}else{OutlinedTextField(start,{start=it},label={Text("Début UTC ISO 8601")});OutlinedTextField(end,{end=it},label={Text("Fin UTC ISO 8601")})}
@@ -80,6 +141,6 @@ internal fun nativeFieldChoices(mode:String,state:String,mine:Boolean,completed:
  if(mode=="maintenance"&&row?.optString("state")=="in_progress"&&mine){OutlinedTextField(cost,{cost=it},label={Text("Coût FCFA")})}
  if(mode=="patrol"&&row!=null){if(!row.isNull("starts_at"))Text("Fenêtre : "+row.optString("starts_at")+" — "+row.optString("ends_at"));if(row.optString("state")=="planned"){OutlinedTextField(agent,{agent=it},label={Text("Agent remplaçant")});Button(enabled=!busy&&agent.isNotBlank()&&reason.isNotBlank(),onClick={perform("patrol_replace",selected)}){Text("Remplacer l’agent")}};if(row.optString("state") in setOf("planned","running","submitted"))Button(enabled=!busy&&reason.isNotBlank(),onClick={perform("patrol_anomaly",selected)}){Text("Signaler une anomalie")}}
  if(mode=="shift"&&row!=null&&row.optString("state") in setOf("planned","accepted")&&runCatching{java.time.Instant.parse(row.getString("starts_at")).isAfter(java.time.Instant.now())}.getOrDefault(false)){OutlinedTextField(agent,{agent=it},enabled=!busy,label={Text("Agent remplaçant")});OutlinedTextField(reason,{reason=it.take(200)},enabled=!busy,label={Text("Motif du remplacement")});Button(enabled=!busy&&agent.isNotBlank()&&reason.isNotBlank(),onClick={perform("shift_replace",selected)}){Text("Remplacer la vacation")}}
- if(row!=null)nativeFieldChoices(mode,row.optString("state"),mine,detail?.let{!it.isNull("completed_at")}==true).forEach{choice->Button(enabled=!busy,onClick={perform(choice.op,selected)}){Text(choice.label)}}
+ if(row!=null)nativeFieldChoices(mode,row.optString("state"),mine,detail?.let{!it.isNull("completed_at")}==true).forEach{choice->Button(enabled=!busy && when(choice.op){ "patrol_check"->visits?.let{it.size<total}==true && reason.isNotBlank(); "patrol_submit"->total>0 && visits?.size==total && reason.isNotBlank(); else->true },onClick={perform(choice.op,selected)}){Text(choice.label)}}
  Text(status)
 }

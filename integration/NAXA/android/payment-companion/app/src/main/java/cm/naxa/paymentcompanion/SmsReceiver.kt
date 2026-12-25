@@ -34,12 +34,19 @@ class SmsReceiver : BroadcastReceiver() {
 
         val body = StringBuilder()
         for (part in messages) {
+            if (part.originatingAddress != rawOrigin || part.messageBody == null) return
             if (channel != SmsOriginClassifier.channelFromRawOrigin(part.originatingAddress)) return
             part.messageBody?.let(body::append)
         }
         val smsText = body.toString().trim()
         if (smsText.length < 12 || smsText.length > 8000) return
 
+        if (!SmsCaptureGate.safeCandidate(smsText)) return
+        val account = SecureVault.get(appContext, "supabase_user_id")?.takeIf { it.isNotBlank() } ?: return
+        val target=NaxaApi.destination(appContext,channel,true) ?: return
+        if(target.user!=account || target.role!=role)return
+        fun permitted()=SmsCaptureGate.canCapture(role, SecureVault.get(appContext,"sms_consent_granted")=="true",
+            appContext.checkSelfPermission(Manifest.permission.RECEIVE_SMS)==PackageManager.PERMISSION_GRANTED,channel)
         val receivedAt = System.currentTimeMillis()
         val pending = goAsync()
         EXECUTOR.execute {
@@ -49,13 +56,15 @@ class SmsReceiver : BroadcastReceiver() {
                 val permissionNow =
                     appContext.checkSelfPermission(Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED
                 val roleNow = SecureVault.get(appContext, "companion_role")
+                if (roleNow != role || account != SecureVault.get(appContext, "supabase_user_id")) return@execute
                 if (SmsCaptureGate.canCapture(roleNow, consentNow, permissionNow, channel)) {
-                    NaxaApi.sendCapturedSms(appContext, channel, rawOrigin, smsText, receivedAt)
+                    NaxaApi.sendCapturedSms(appContext, channel, rawOrigin, smsText, receivedAt, target, ::permitted)
                 }
             } catch (error: Exception) {
                 try {
+                    if(!target.accepts(NaxaApi.destination(appContext,channel,true),permitted()))return@execute
                     SecureVault.put(appContext, "last_capture_status", "manual_review")
-                    SecureVault.put(appContext, "last_capture_error", (error.message ?: "Transmission SMS impossible").take(180))
+                    SecureVault.put(appContext, "last_capture_error", "Transmission SMS non confirmée")
                 } catch (_: Exception) { }
             } finally {
                 pending.finish()

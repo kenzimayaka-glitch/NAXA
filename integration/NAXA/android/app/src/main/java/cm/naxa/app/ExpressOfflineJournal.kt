@@ -10,6 +10,15 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
 
+// Reject truncation, coercion of arbitrary JSON and overflow before a basket can be replayed.
+private fun JSONObject.exactCounterLong(key: String): Long {
+    val n = get(key)
+    require(n is Number || n is String)
+    val token = n.toString()
+    require(token.length in 1..64 && token.matches(Regex("[0-9]+(?:[.]0+)?")))
+    return token.substringBefore('.').toLong()
+}
+
 /** Only a confirmed, scoped server draft can seed an offline journal. No offline sale or receipt. */
 internal data class ExpressOfflineCheckpoint(
     val sessionId: String, val saleId: String, val fingerprint: String, val confirmedTotal: Long
@@ -21,14 +30,14 @@ internal data class ExpressOfflineCheckpoint(
             val sessionId = session.getString("id")
             val saleId = draft.getString("id")
             require(isNaxaUuid(sessionId) && isNaxaUuid(saleId))
-            val total = draft.getLong("total_net")
+            val total = draft.exactCounterLong("total_net")
             require(total >= 0)
             val lines = draft.getJSONArray("vente_lignes")
             val canonical = (0 until lines.length()).map {
                 val row = lines.getJSONObject(it)
                 val product = row.getString("produit_id")
-                val qty = row.getInt("quantite")
-                val amount = row.getLong("total_ligne")
+                val qty = row.exactCounterLong("quantite").also { require(it <= Int.MAX_VALUE) }
+                val amount = row.exactCounterLong("total_ligne")
                 require(isNaxaUuid(product) && qty > 0 && amount >= 0)
                 "$product:$qty:$amount"
             }.sorted().joinToString("|")
@@ -78,12 +87,12 @@ internal data class ExpressOfflineJournal(
         const val CAPACITY = 100
         fun decode(raw: String): ExpressOfflineJournal {
             val j = JSONObject(raw)
-            require(j.getInt("v") == 1)
+            require(j.get("v") == 1)
             val entries = j.getJSONArray("codes")
             require(entries.length() <= CAPACITY)
             return ExpressOfflineJournal(
-                ExpressOfflineCheckpoint(j.getString("session"), j.getString("sale"), j.getString("hash"), j.getLong("total")),
-                (0 until entries.length()).map { entries.getString(it) }, j.getBoolean("attempted")
+                ExpressOfflineCheckpoint(j.getString("session"), j.getString("sale"), j.getString("hash"), j.exactCounterLong("total")),
+                (0 until entries.length()).map { entries.get(it) as String }, j.get("attempted") as Boolean
             )
         }
     }

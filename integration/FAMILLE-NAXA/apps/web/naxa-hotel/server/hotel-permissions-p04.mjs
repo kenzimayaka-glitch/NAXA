@@ -1,4 +1,5 @@
-const scoped=(actor,row)=>actor?.verified===true&&actor.id&&actor.organizationId===row?.organizationId&&actor.siteId===row?.siteId;
+const identifier=value=>typeof value==='string'&&value.trim().length>0&&value.trim()===value;
+const scoped=(actor,row)=>actor?.verified===true&&[actor.id,actor.organizationId,actor.siteId].every(identifier)&&actor.organizationId===row?.organizationId&&actor.siteId===row?.siteId;
 export function hotelPermission({actor,action,row}={}){
  if(!scoped(actor,row))return false;
  const role=actor.role;

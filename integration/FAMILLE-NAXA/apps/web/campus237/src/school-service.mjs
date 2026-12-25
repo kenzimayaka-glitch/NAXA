@@ -7,8 +7,12 @@ export function schoolService({schoolId,actor,student,resource,event,seenIds}={}
   if(actor.role!=='canteen_agent'||resource.kind!=='meal'||resource.status!=='available'||resource.studentId!==student.id||resource.entitlementVerified!==true||resource.allergenReview!=='cleared'||event.badgeVerified!==true||resource.served===true)return fail('MEAL_NOT_AUTHORIZED');
  }else if(event.action==='lend_book'){
   if(actor.role!=='librarian'||resource.kind!=='book_copy'||resource.status!=='available'||student.loanEligible!==true||!Number.isSafeInteger(event.dueAt)||event.dueAt<=event.at)return fail('LOAN_NOT_AUTHORIZED');
+ }else if(event.action==='renew_book'){
+  if(actor.role!=='librarian'||resource.kind!=='book_copy'||resource.status!=='on_loan'||!id(resource.titleId)||
+     resource.borrowerId!==student.id||student.loanEligible!==true||!id(resource.loanId)||event.loanId!==resource.loanId||
+     !Number.isSafeInteger(resource.dueAt)||event.at>=resource.dueAt||!Number.isSafeInteger(event.dueAt)||event.dueAt<=resource.dueAt)return fail('RENEWAL_NOT_AUTHORIZED');
  }else if(event.action==='return_book'){
   if(actor.role!=='librarian'||resource.kind!=='book_copy'||resource.status!=='on_loan'||resource.borrowerId!==student.id||!id(resource.loanId))return fail('RETURN_NOT_AUTHORIZED');
  }else return fail('INVALID_ACTION');
- return {status:'ready_for_server_transaction',schoolId,studentId:student.id,resourceId:resource.id,actorId:actor.id,eventId:event.id,expectedVersion:resource.version,action:event.action,at:event.at,dueAt:event.action==='lend_book'?event.dueAt:null,loanId:event.action==='return_book'?resource.loanId:null};
+ return {status:'ready_for_server_transaction',schoolId,studentId:student.id,resourceId:resource.id,actorId:actor.id,eventId:event.id,expectedVersion:resource.version,action:event.action,at:event.at,dueAt:['lend_book','renew_book'].includes(event.action)?event.dueAt:null,loanId:['return_book','renew_book'].includes(event.action)?resource.loanId:null};
 }

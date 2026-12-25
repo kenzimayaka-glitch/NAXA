@@ -215,3 +215,36 @@ test('delegation readiness exception fails closed without network or issuer call
  const noNetwork=async()=>assert.fail('unready provider must not call upstream');
  for(const action of ['employee_delegation_capability','employee_delegation_create']){const r=await handle(req({action,org:id,site:id},'caller'),{...env,employeeDelegationProvider:provider},noNetwork);assert.equal(r.status,action.endsWith('capability')?200:503);assert.deepEqual(await r.json(),action.endsWith('capability')?{result:{enabled:false}}:{error:'DELEGATION_NOT_CONFIGURED'});}
 });
+
+test('B5 Admin decimal display, disconnection and manual review of inconsistent proof',async()=>{
+ const {token,body,sms}=mtnCaptureFixture();
+ const calls=[];
+ let down=true;
+ const relay=async(u,i)=>{
+  if(u.endsWith('/auth/v1/user'))return json({id});
+  const data=JSON.parse(i.body);
+  if(u.endsWith('grillad_capture_match')){
+   assert.equal(data.p_amount,6000);
+   if(down)return json({},503);
+   return json(id);
+  }
+  if(u.endsWith('grillad_capture_context'))return json({channel:'mtn_momo',destination:'699000012',amount:6000});
+  assert.match(u,/grillad_capture_submit$/);
+  calls.push(data);
+  return json({status:'pending'});
+ };
+ const send=text=>handle(req({...body,smsText:text},token),env,relay);
+ const formatted=sms.replace("6000","6 000,00");
+ assert.ok((await send(formatted)).status>=400);
+ assert.equal(calls.length,0);
+ down=false;
+ const result=await send(formatted);
+ assert.equal(result.status,200);assert.equal((await result.json()).result.status,"pending");
+ assert.equal(calls.length,1);
+ assert.equal(calls[0].p_amount,6000);
+ for(const text of [sms+" "+sms,sms+" OTP 0000",sms.replace("6000","6 000,01"),sms+" ID transaction: TEST100"]){
+  const response=await send(text);
+  assert.equal(response.status,202);assert.equal((await response.json()).result.status,'manual_review');
+ }
+ assert.equal(calls.length,1);
+});

@@ -263,7 +263,7 @@ const c=ctx.result;const parsed=parsePromoteurPaymentSms(body.sms,c.channel,leve
   if(body.action==='renewal_status')return upstream(await post('/rest/v1/rpc/grillad_renewal_status',scope,token));
   if(body.action==='renewal_action'&&uuid.test(body.event)&&['renewal_request','central_request_cancel'].includes(body.operation)&&body.payload&&typeof body.payload==='object'&&!Array.isArray(body.payload))return upstream(await post('/rest/v1/rpc/grillad_renewal_action',{...scope,p_event:body.event,p_action:body.operation,p_payload:body.payload},token));
   if(body.action==='subscription_sms_candidate'&&uuid.test(body.request)&&['mtn_momo','orange_money'].includes(body.channel)&&typeof body.sms==='string'&&body.sms.length<=8000){
-   const {parsePromoteurPaymentSms}=await import('./naxa-payment-sms.ts');const parsed=parsePromoteurPaymentSms(body.sms,body.channel);if(!parsed||parsed.direction!=='payer_debit'||!parsed.success||!parsed.reference||!Number.isSafeInteger(parsed.amount))return reply(400,{error:'SMS_REVIEW_REQUIRED'});
+   const {parsePromoteurPaymentSms}=await import('./naxa-payment-sms.ts');const parsed=parsePromoteurPaymentSms(body.sms,body.channel);if(!parsed||parsed.direction!=='payer_debit'||parsed.quality!=='complete'||!parsed.success||!parsed.reference||!Number.isSafeInteger(parsed.amount))return reply(400,{error:'SMS_REVIEW_REQUIRED'});
    const q=await post('/rest/v1/rpc/grillad_payment_quote',{...scope,p_request:body.request,p_channel:body.channel},token);if(!q.ok)return upstream(q);if(q.result?.channel!==body.channel||q.result?.status!=='pending'||!q.result?.destination||q.result?.amount!==parsed.amount)return reply(400,{error:'SMS_REVIEW_REQUIRED'});
    return reply(200,{result:{reference:parsed.reference,amount:parsed.amount,payer:parsed.payerNumber?.slice(-9)??'',occurred:parsed.occurredAt,review_required:true,level:3}});
   }
@@ -371,7 +371,16 @@ const c=ctx.result;const parsed=parsePromoteurPaymentSms(body.sms,c.channel,leve
    return upstream(await post('/rest/v1/rpc/grillad_connect_assign',{...scope,p_order:body.order,p_event:body.event,p_revision:body.revision,p_assignee:body.assignee},token));
   }
   if(body.action==='connect_list')return upstream(await post('/rest/v1/rpc/grillad_connect_list',scope,token));
-  if(body.action==='connect_transition'&&uuid.test(body.order)&&uuid.test(body.event)&&['accepted','preparing','ready','handed','refused','cancelled'].includes(body.next))return upstream(await post(body.method&&body.method!=='cash'?'/rest/v1/rpc/grillad_connect_transition_method':'/rest/v1/rpc/grillad_connect_transition',{...scope,p_order:body.order,p_event:body.event,p_next:body.next,p_received:body.received??null,p_reason:body.reason??null,...(body.method&&body.method!=='cash'?{p_method:body.method}:{})},token));
+  if(body.action==='connect_transition'&&typeof body.order==='string'&&uuid.test(body.order)&&typeof body.event==='string'&&uuid.test(body.event)&&['accepted','preparing','ready','handed','refused','cancelled'].includes(body.next)){
+   const outcome=await post(body.method&&body.method!=='cash'?'/rest/v1/rpc/grillad_connect_transition_method':'/rest/v1/rpc/grillad_connect_transition',{...scope,p_order:body.order,p_event:body.event,p_next:body.next,p_received:body.received??null,p_reason:body.reason??null,...(body.method&&body.method!=='cash'?{p_method:body.method}:{})},token);
+   // A committed operation can have a lost, stale or malformed reply. A 503
+   // preserves the seller's original pending event for idempotent replay.
+   const receipt=outcome.result;
+   if(outcome.ok && (typeof receipt?.id!=='string'||receipt.id.toLowerCase()!==body.order.toLowerCase()||receipt.status!==body.next)){
+    return reply(503,{error:'CONNECT_TRANSITION_UNCONFIRMED'});
+   }
+   return upstream(outcome);
+  }
   if(body.action==='daily_list')return upstream(await post('/rest/v1/rpc/grillad_daily_list',scope,token));
   if(body.action==='notice_feed')return upstream(await post('/rest/v1/rpc/grillad_notice_feed',scope,token));
   if(body.action==='notice_ack'&&typeof body.id==='string'&&body.id.length<=100)return upstream(await post('/rest/v1/rpc/grillad_notice_ack',{...scope,p_id:body.id},token));

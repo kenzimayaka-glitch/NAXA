@@ -47,9 +47,10 @@ class BookNativeUiInstrumentedTest {
   }
   val vault=BookDraftVault(rule.activity);vault.clear(scope)
   try{
-   rule.setContent{MaterialTheme{BookExchangeNativeScreen(host){}}};rule.waitForIdle()
+   rule.setContent{CampusTheme(dark=false){BookExchangeNativeScreen(host){}}};rule.waitForIdle()
    click("English")
    rule.onNodeWithText("Connected session").assertExists()
+   captureCampusUnslop("book-parent")
    click("Donation")
    rule.onNodeWithTag("book-offer-"+id(6)).performScrollTo().performClick()
    click("Good");rule.onNodeWithText("Damaged").performClick();rule.waitForIdle()
@@ -63,6 +64,18 @@ class BookNativeUiInstrumentedTest {
    rule.onNodeWithTag("filter-subject").performScrollTo().performClick();rule.onNodeWithText("math").performClick();rule.waitForIdle()
    click("Search")
    assertEquals("math",calls.last{it.first=="browse"}.second.getString("subject"))
+   rule.waitUntil(10000){rule.onAllNodesWithTag("book-no-match").fetchSemanticsNodes().isNotEmpty()}
+   val price=rule.onNodeWithTag("book-price-limit")
+   price.performScrollTo().performTextReplacement("12.50")
+   rule.onNodeWithTag("book-submit-search").assertIsNotEnabled()
+   rule.onNodeWithTag("book-no-match").assertDoesNotExist()
+   rule.onNodeWithTag("book-clear-filters").performScrollTo().performClick()
+   rule.onNodeWithTag("book-submit-search").assertIsEnabled()
+   rule.onNodeWithTag("book-clear-filters").assertDoesNotExist()
+   click("Search")
+   rule.waitUntil(10000){rule.onAllNodesWithTag("book-no-match").fetchSemanticsNodes().isNotEmpty()}
+   val cleared=calls.last{it.first=="browse"}.second
+   assertFalse(cleared.has("subject")||cleared.has("maxPriceXaf"))
    rule.runOnIdle{sessions.value=null};rule.waitForIdle()
    rule.onNodeWithText("Verified session unavailable. No exchange possible.").assertExists();rule.onNodeWithText("Fixture maths",substring=true).assertDoesNotExist()
   }finally{vault.clear(scope)}
@@ -80,7 +93,7 @@ class BookNativeUiInstrumentedTest {
     else->error(action)
    }
   }
-  rule.setContent{MaterialTheme{val coroutine=rememberCoroutineScope();val run:BookRun={block->coroutine.launch{block()}};Column(Modifier.verticalScroll(rememberScrollState())){BookNativeMeeting(exchange,false,call,run,false){};BookNativeAppeal(offer,false,call,run,false){}}}}
+  rule.setContent{CampusTheme(dark=false){val coroutine=rememberCoroutineScope();val run:BookRun={block->coroutine.launch{block()}};Column(Modifier.verticalScroll(rememberScrollState())){BookNativeMeeting(exchange,false,call,run,false){};BookNativeAppeal(offer,false,call,run,false){}}}}
   click("Meeting");click("Propose")
   val plan=calls.last{it.first=="planMeeting"}.second
   assertEquals("propose",plan.getString("meetingAction"));assertEquals(id(10),plan.getString("exchangeId"));assertTrue(plan.getLong("at")>System.currentTimeMillis())
@@ -107,8 +120,9 @@ class BookNativeUiInstrumentedTest {
     return res.put("status",if(action=="reviewExchangeAppeal")"committed" else "available").put("sessionExpiresAt",sessions.value!!.expiresAt)
    }
   }
-  rule.setContent{MaterialTheme{BookExchangeNativeScreen(host){}}};rule.waitForIdle();click("English")
+  rule.setContent{CampusTheme(dark=true){androidx.compose.material3.Surface(color=MaterialTheme.colorScheme.background){BookExchangeNativeScreen(host){}}}};rule.waitForIdle();click("English")
   rule.onNodeWithTag("director-transaction-appeals").performScrollTo().performClick();rule.waitForIdle()
+  captureCampusUnslop("book-moderation-dark")
   click("Reopened")
   assertEquals("reopened",calls.last{it.first=="reviewExchangeAppeal"}.second.getString("outcome"))
   assertEquals(id(20),calls.last{it.first=="reviewExchangeAppeal"}.second.getString("reportId"))

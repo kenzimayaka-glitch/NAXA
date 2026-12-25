@@ -62,6 +62,27 @@ grant execute on function public.naxa_counter_sms_intent_qa(uuid,text) to authen
 -- Caller exclusively service_role. A future protected payer intake must authenticate p_client
 -- against sale's client; parse raw voluntary SMS via shared server parser; supply structured proof;
 -- no browser/client can call this QA RPC directly. No financial confirmation by this function.
+-- A retry must not extend either window. Orange debit messages without
+-- an operator timestamp remain bounded by the original QR expiry.
+create function private.naxa_counter_windows_qa(created timestamptz,expires timestamptz,
+  channel text,debit jsonb,received timestamptz,at_time timestamptz)
+returns boolean language plpgsql set search_path='' as $window$
+declare paid timestamptz;
+begin
+ if created is null or expires is null or at_time is null or received is null
+    or channel is null or debit is null or channel not in ('mtn_momo','orange_money')
+    or at_time>=expires or at_time<created or at_time>=created+interval '10 minutes'
+    or received<created or received<at_time-interval '5 minutes'
+    or received>at_time+interval '1 minute'
+ then return false; end if;
+ if channel='orange_money' and debit->>'occurredAt' is null then return true; end if;
+ if not coalesce(pg_input_is_valid(debit->>'occurredAt','timestamp with time zone'),false) then return false; end if;
+ paid:=(debit->>'occurredAt')::timestamptz;
+ return paid>=greatest(created-interval '1 minute',at_time-interval '10 minutes')
+    and paid<=at_time+interval '1 minute';
+end $window$;
+revoke all on function private.naxa_counter_windows_qa(timestamptz,timestamptz,text,jsonb,timestamptz,timestamptz) from public,anon,authenticated,service_role;
+
 create function public.naxa_counter_sms_pair_review_qa(p_intent uuid,p_client uuid,p_debit jsonb)
 returns text language plpgsql security definer set search_path='' as $fn$
 declare
@@ -85,11 +106,9 @@ begin
  perform pg_advisory_xact_lock(hashtextextended(ref,0));
  select * into i from public.naxa_counter_sms_intents_qa where id=p_intent for update;
  if not found or i.client_id is distinct from p_client then return 'manual_review'; end if;
- if i.review_status='paired_review' then
-   if i.operator_reference=ref and i.payer_hash=hash then return 'already_paired_review'; end if;
-   return 'manual_review';
- end if;
- if i.expires_at<clock_timestamp() or p_debit->>'channel' is distinct from i.channel
+ if i.review_status='paired_review' and (i.operator_reference is distinct from ref or i.payer_hash is distinct from hash)
+ then return 'manual_review'; end if;
+ if i.expires_at<=clock_timestamp() or p_debit->>'channel' is distinct from i.channel
    or p_debit->>'amount' is distinct from i.amount::text then return 'manual_review'; end if;
  select * into v from public.ventes where id=i.sale_id for update;
  if not found or v.statut<>'brouillon' or v.pharmacie_id is distinct from i.pharmacie_id or
@@ -137,7 +156,7 @@ begin
    and dev.workspace_type='pharmacie' and dev.workspace_id=i.pharmacie_id and dev.user_id=pe.actor_id
    and dev.is_active and dev.sms_consent_at is not null
    and upper(regexp_replace(coalesce(pe.transaction_reference,''),'[^A-Za-z0-9]','','g'))=ref;
- if event_count=0 then return 'waiting_merchant'; end if;
+ if event_count=0 and i.review_status='prepared' then return 'waiting_merchant'; end if;
  if event_count<>1 then return 'manual_review'; end if;
  select pe.* into e from public.naxa_payment_evidence_intake pe
  join public.naxa_payment_notification_devices dev on dev.id=pe.device_id
@@ -149,13 +168,16 @@ begin
  for update of pe;
  if not found or e.amount is distinct from i.amount or e.source_payload_sha256=hash or
     e.match_status not in ('manual_review','coherent_unconfirmed') or
-    e.received_at < i.created_at or e.received_at>clock_timestamp()+interval '1 minute'
-    or e.received_at<clock_timestamp()-interval '5 minutes'
+    private.naxa_counter_windows_qa(i.created_at,i.expires_at,i.channel,p_debit,e.received_at,clock_timestamp()) is not true
     or (length(payer_phone)>=8 and e.payer_number_tail is not null and e.payer_number_tail<>right(payer_phone,9))
     or (i.channel='orange_money' and e.merchant_number_tail is distinct from right(merchant_phone,9))
     or (e.merchant_number_tail is not null and e.merchant_number_tail<>right(merchant_phone,9))
     or exists(select 1 from public.naxa_counter_sms_intents_qa where id<>i.id and merchant_evidence_id=e.id)
  then return 'manual_review'; end if;
+ if i.review_status='paired_review' then
+   if i.merchant_evidence_id is distinct from e.id then return 'manual_review'; end if;
+   return 'already_paired_review';
+ end if;
  -- Explicitly still a candidate review: no sale, ledger, stock or receipt mutation.
  update public.naxa_counter_sms_intents_qa set review_status='paired_review',operator_reference=ref,
    payer_hash=hash,merchant_evidence_id=e.id where id=i.id;

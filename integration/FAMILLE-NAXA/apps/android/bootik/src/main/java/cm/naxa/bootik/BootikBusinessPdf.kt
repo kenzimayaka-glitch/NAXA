@@ -89,6 +89,12 @@ internal fun writeBootikBusinessPdf(record: JSONObject, output: OutputStream) {
  renderBootikBusinessPdf(record, output) { true }
 }
 private fun renderBootikBusinessPdf(record: JSONObject, output: OutputStream, include: (Int) -> Boolean): List<PageRange> {
+ if (!record.isNull("signature")) {
+  val signed = requireNotNull(record.optJSONObject("signature"))
+  require(bootikSignatureTimeline(record.opt("issued_at"), signed.opt("signed_at"), signed.opt("signer_name"))) {
+   "Signature ou chronologie du bon non confirmée"
+  }
+ }
  val blocks = bonBlocks(record)
  val pdf = PdfDocument()
  var unfinished: PdfDocument.Page? = null

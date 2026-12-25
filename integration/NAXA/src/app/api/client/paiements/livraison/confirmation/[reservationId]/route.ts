@@ -32,11 +32,13 @@ export async function GET(
       }
     }
 
+    let expectedAmount: number;
     {
       const { data: order, error: orderError } = await sb.from("reservations")
-        .select("id").eq("id", reservationId).eq("client_id", auth.user.id).eq("mode", "commande").maybeSingle();
+        .select("id,total,frais_livraison").eq("id", reservationId).eq("client_id", auth.user.id).eq("mode", "commande").maybeSingle();
       if (orderError) return NextResponse.json({ error: "Commande indisponible." }, { status: 503 });
       if (!order) return NextResponse.json({ error: "Commande introuvable." }, { status: 404 });
+      expectedAmount = Number(order.total) + Number(order.frais_livraison);
     }
     const db = supabaseAdmin();
     const { data: confirmation, error } = await db
@@ -51,6 +53,12 @@ export async function GET(
     }
 
     if (confirmation) {
+      if (typeof confirmation.receipt_number !== "string" || !/^NAXA-LIV-\d{8}-\d{8}$/.test(confirmation.receipt_number) ||
+          !Number.isSafeInteger(confirmation.amount_fcfa) || confirmation.amount_fcfa <= 0 || confirmation.amount_fcfa !== expectedAmount ||
+          typeof confirmation.confirmed_at !== "string" || !Number.isFinite(Date.parse(confirmation.confirmed_at))) {
+        return NextResponse.json({ error: "Reçu incomplet. Actualisez le suivi sans effectuer un autre paiement." },
+          { status: 503, headers: { "Cache-Control": "no-store" } });
+      }
       const snapshot = confirmation.destination_snapshot && typeof confirmation.destination_snapshot === "object"
         ? confirmation.destination_snapshot as Record<string, unknown>
         : {};

@@ -1,4 +1,5 @@
-// Donor: audreymendomo23-netizen/NAXA@4acbab129b403ef87e879c87e99793fb9d35e98f/src/lib/promoteurPaymentSms.ts; exact parser, no payment execution.
+// Synchronized with integration/NAXA/src/lib/promoteurPaymentSms.ts.
+// Kept self-contained for the separate GrillaD Edge function bundle.
 export type PaymentChannel = "orange_money" | "mtn_momo";
 export type PaymentSmsDirection = "payer_debit" | "merchant_credit" | "informative_only";
 export type PaymentSmsCandidate = {
@@ -37,10 +38,11 @@ function normalizePhone(value: string | null | undefined): string | null {
 }
 function parseAmount(value: string | undefined): number | null {
   if (!value) return null;
-  const digits = value.replace(/[^\d]/g, "");
-  if (!digits) return null;
-  const amount = Number(digits);
-  return Number.isSafeInteger(amount) && amount > 0 ? amount : null;
+  // Keep the same integral XAF limits and group validation as SmsPaymentParser.
+  const whole = value.trim().replace(/[,.]00$/, "");
+  if (!/^(?:[0-9]+|[0-9]{1,3}([ ,.])[0-9]{3}(?:\1[0-9]{3})*)$/.test(whole)) return null;
+  const amount = Number(whole.replace(/[^0-9]/g, ""));
+  return Number.isSafeInteger(amount) && amount > 0 && amount <= 2147483647 ? amount : null;
 }
 function parseProviderDate(value: string | undefined): string | null {
   if (!value) return null;
@@ -49,6 +51,8 @@ function parseProviderDate(value: string | undefined): string | null {
   const iso = match[1] + "-" + match[2] + "-" + match[3] + "T" + match[4] + ":" + match[5] + ":" + (match[6] ?? "00") + "+01:00";
   const date = new Date(iso);
   if (!Number.isFinite(date.getTime())) return null;
+  // JS rolls e.g. 30 February into March. Demand the exact provider wall clock.
+  if (new Date(date.getTime() + 3_600_000).toISOString().slice(0, 19) !== iso.slice(0, 19)) return null;
   return date.toISOString();
 }
 function matchesCollectionFilter(senderId: string | null, channel: PaymentChannel): boolean {
@@ -78,7 +82,11 @@ export function parsePromoteurPaymentSms(
   senderId?: string | null
 ): PaymentSmsCandidate | null {
   if (typeof rawText !== "string" || rawText.trim().length < 12 || rawText.length > 8000) return null;
-  const text = normalizePaymentSms(rawText);
+  const text = normalizePaymentSms(rawText).replace(/\p{Cf}/gu, "");
+  // Never pair the amount from one message with a reference from another.
+  if (/\b(?:o[\s.-]*t[\s.-]*p|p[\s.-]*i[\s.-]*n|passcode|password|secret|mot\s+de\s+passe|code\s+(?:(?:de\s+|d['’]\s*)?(?:verification|confirmation|securite|authentification|connexion)|confidentiel|(?:a\s+)?usage\s+unique)|(?:verification|security|authentication|login|confirmation|one[\s-]+time)\s+(?:password|code))\b/u.test(text) ||
+      (text.match(/\b(?:financial transaction id|identifiant de transaction financiere|id transaction)\s*:/gu)?.length ?? 0) > 1 ||
+      (text.match(/\b(?:you have received|vous avez recu|your payment(?: of)?|votre paiement de|paiement de|payment de)\b/gu)?.length ?? 0) > 1) return null;
   const sender = String(senderId ?? "").trim() || null;
 
   if (channel === "orange_money") {
@@ -101,7 +109,7 @@ export function parsePromoteurPaymentSms(
   }
 
   if (channel === "mtn_momo") {
-    const payer = text.match(/(?:votre paiement|your payment) de? ?([0-9][0-9 .,]*)\s*(?:xaf|fcfa)\s+(?:a|to)\s+.+?\(([0-9]{8,15})\)\s+(?:a ete finalise a|was (?:successfully )?completed at|was successful at)\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})/);
+    const payer = text.match(/(?:votre paiement de |your payment (?:of )?)([0-9][0-9 .,]*)\s*(?:xaf|fcfa)\s+(?:a|to)\s+.+?\(([0-9]{8,15})\)\s+(?:a ete finalise a|was (?:successfully )?completed at|was successful at)\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})/);
     if (payer) {
       const ref = text.match(/(?:identifiant de transaction financiere|financial transaction id)\s*:\s*([a-z0-9-]+)/);
       const amount = parseAmount(payer[1]);

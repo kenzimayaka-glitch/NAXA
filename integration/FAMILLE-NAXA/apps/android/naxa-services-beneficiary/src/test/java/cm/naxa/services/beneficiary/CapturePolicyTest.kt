@@ -30,4 +30,17 @@ class CapturePolicyTest {
         assertFalse(CapturePolicy.creditCandidate("orange_money","Vous avez envoyé 5000 FCFA"))
         assertFalse(CapturePolicy.creditCandidate("mtn_momo","Vous avez reçu 5000 FCFA. Financial Transaction ID: TEST123. Votre code PIN est 1234"))
     }
+
+    @Test fun rejectSecretsEvenInsideCreditText() {
+        val valid = "Vous avez reçu 5000 FCFA. Identifiant de transaction financière: ABC124"
+        assertTrue(CapturePolicy.creditCandidate("mtn_momo", valid))
+        for (phrase in listOf("mot de passe", "code de vérification", "Passcode", "security code", "one-time code"))
+            assertFalse(CapturePolicy.creditCandidate("mtn_momo", valid + ". " + phrase + " 0000"))
+    }
+    @Test fun oneCreditAndOneReferenceOnly(){
+        val msg="You have received 5000 XAF. Financial Transaction ID: SINGLE1"
+        assertTrue(CapturePolicy.creditCandidate("mtn_momo",msg))
+        assertFalse(CapturePolicy.creditCandidate("mtn_momo",msg.substringBefore(":")))
+        for(s in listOf(" ID transaction : ABCD23", " Financial Transaction ID: TEST234", " Code de sécurité 1234", " O.T.P. 1234", " one-time password 1234", " vous avez reçu 200 XAF"))assertFalse(CapturePolicy.creditCandidate("mtn_momo",msg+s))
+    }
 }

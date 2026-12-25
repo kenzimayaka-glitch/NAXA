@@ -41,7 +41,16 @@ class NativeTaskUiInstrumentedTest {
    return NativeTaskReceipt(scope,command.taskId,command.eventId,state,command.expectedVersion+1,"committed")
   }
  }
- private fun mount(h:Host){val initial=h.session.value!!;rule.setContent{MaterialTheme{Column(Modifier.verticalScroll(rememberScrollState())){NativeTaskActionsPanel(h,initial)}}};rule.waitForIdle()}
+ private fun mount(h:Host){val initial=h.session.value!!;rule.setContent{MaterialTheme{Column(Modifier.verticalScroll(rememberScrollState())){NativeTaskActionsPanel(h,initial)}}}
+  rule.waitForIdle()
+  // Confirm the actual initial language before exercising the French flow.
+  if (app == "naxa-hotel" && rule.activity.resources.configuration.locales[0].language == "en") {
+   rule.onNodeWithText("Operational actions").assertExists()
+   rule.onNodeWithText("Français").performScrollTo().performClick()
+   rule.waitForIdle()
+  }
+  rule.onNodeWithText("Actions opérationnelles").assertExists()
+ }
  private fun tag(a:String,ref:String="")="native-task-"+first.id+"-"+a+"-"+ref
  private fun click(a:String,ref:String=""){rule.onNodeWithTag(tag(a,ref)).performScrollTo().performClick();rule.waitForIdle()}
  @Test fun interactiveAssignStartComplete(){

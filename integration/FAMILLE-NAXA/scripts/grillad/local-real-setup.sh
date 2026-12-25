@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
-[[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_REPOSITORY:-}" == audreymendomo23-netizen/FAMILLE-NAXA && ( "${GITHUB_REF:-}" == refs/heads/work/grillad-foundation-20261127 || "${GITHUB_REF:-}" == refs/heads/qa/grillad-c01-c02-c03-20261224 ) ]] || exit 1
+if [[ "${GITHUB_REPOSITORY:-}" == kenzimayaka-glitch/NAXA ]]; then
+ [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_REF:-}" == refs/heads/bulk/qualification-20261225 && "${GITHUB_EVENT_NAME:-}" == push ]] || exit 1
+else
+ [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_REPOSITORY:-}" == audreymendomo23-netizen/FAMILLE-NAXA && ( "${GITHUB_REF:-}" == refs/heads/work/grillad-foundation-20261127 || "${GITHUB_REF:-}" == refs/heads/qa/grillad-c01-c02-c03-20261224 ) ]] || exit 1
+fi
 unset SUPABASE_ACCESS_TOKEN SUPABASE_DB_PASSWORD
 export GRILLAD_CI_LOCAL=1
 work="$RUNNER_TEMP/grillad-local-stack"
@@ -49,11 +53,18 @@ export PGHOST=127.0.0.1 PGPORT=$GRILLAD_LOCAL_DB_PORT PGUSER=postgres PGPASSWORD
 export GRILLAD_LOCAL_API_PORT GRILLAD_LOCAL_DB_PORT
 export GRILLAD_LOCAL_API="$API_URL" GRILLAD_LOCAL_ANON="$ANON_KEY" GRILLAD_LOCAL_SERVICE="$SERVICE_ROLE_KEY"
 cd "$GITHUB_WORKSPACE"
+rls="supabase/migrations/0002_famille_core_rls.sql"
+if [[ "$GITHUB_REPOSITORY" == kenzimayaka-glitch/NAXA ]]; then
+ # Read the existing baseline into the empty local test stack only. Never link a project.
+ rls="$GITHUB_WORKSPACE/sources/FAMILLE-NAXA/$rls"
+ [[ "$(git hash-object "$rls")" == bd4a63bfba53393a3bef8d3b67e4600f5663204c ]] || exit 1
+ cd integration/FAMILLE-NAXA
+fi
 # GoTrue's actual auth schema is retained; never load the mock auth bootstrap.
-docker exec supabase_db_grillad-local-stack psql -X -U supabase_admin -d postgres -v ON_ERROR_STOP=1 -c 'alter table auth.sessions add column if not exists tag text; grant select, update on auth.sessions to postgres; grant select on auth.users to postgres;'
+docker exec -e PGPASSWORD supabase_db_grillad-local-stack psql -h 127.0.0.1 -X -U supabase_admin -d postgres -v ON_ERROR_STOP=1 -c 'alter table auth.sessions add column if not exists tag text; grant select, update on auth.sessions to postgres; grant select on auth.users to postgres;'
 psql -X -v ON_ERROR_STOP=1 -c 'create extension if not exists pgcrypto;'
 psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/0001_famille_core_proposed.sql
-psql -X -v ON_ERROR_STOP=1 -f supabase/migrations/0002_famille_core_rls.sql
+psql -X -v ON_ERROR_STOP=1 -f "$rls"
 psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/0003_prompt_0_3_contextual_rls.sql
 psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/grillad_business_v1.sql
 psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/grillad_attendance_v1.sql

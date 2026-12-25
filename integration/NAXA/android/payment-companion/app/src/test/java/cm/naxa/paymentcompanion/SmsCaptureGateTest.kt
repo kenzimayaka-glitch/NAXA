@@ -42,4 +42,10 @@ class SmsCaptureGateTest {
             assertFalse(SmsCaptureGate.canCapture("admin", true, false, channel))
         }
     }
+
+    @Test fun noAuthenticationCodesInAutomaticCapture() {
+        assertTrue(SmsCaptureGate.safeCandidate("Vous avez reçu 1 500 XAF. ID transaction: TEST"))
+        listOf("OTP", "PIN", "code de vérification", "Security code", "Mot de passe", "One-time code")
+            .forEach { assertFalse(SmsCaptureGate.safeCandidate("Crédit mobile - $it 0000")) }
+    }
 }

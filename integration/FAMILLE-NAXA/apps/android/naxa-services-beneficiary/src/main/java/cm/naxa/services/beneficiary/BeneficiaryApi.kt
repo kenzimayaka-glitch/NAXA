@@ -37,11 +37,13 @@ internal object BeneficiaryApi {
         for(k in listOf("consent","device","channel","supabase_access_token","supabase_refresh_token","supabase_expires_at","supabase_user_id","supabase_url","supabase_anon_key","last_status"))
             SecureVault.remove(context,k)
     }
-    private fun call(context:Context,action:String,device:String,body:JSONObject=JSONObject()):JSONObject {
+    private fun call(context:Context,action:String,device:String,body:JSONObject=JSONObject(),valid:()->Boolean={true}):JSONObject {
         UUID.fromString(device)
         val (endpoint,key)=configuration()
         val token=SupabaseSession.getAccessToken(context)
-        return HttpClient.post(endpoint,token,key,body.put("app_code","naxa-services").put("action",action).put("device_id",device))
+        return CapturePolicy.guardedExchange(valid) {
+            HttpClient.post(endpoint,token,key,body.put("app_code","naxa-services").put("action",action).put("device_id",device))
+        }
     }
     fun verify(context:Context,device:String):String {
         val result=call(context,"subscription_admin_device_status",device).optJSONObject("device_status")
@@ -52,16 +54,16 @@ internal object BeneficiaryApi {
     }
     fun review(context:Context,device:String)=call(context,"subscription_admin_review_list",device).optJSONArray("review_result")
         ?: error("Réponse de revue incomplète.")
-    fun reject(context:Context,device:String,candidate:String,reason:String) {
+    fun reject(context:Context,device:String,candidate:String,reason:String,valid:()->Boolean) {
         UUID.fromString(candidate)
         require(reason in setOf("wrong_amount","wrong_payer","wrong_destination","ambiguous_reference","outside_window","other"))
-        val result=call(context,"subscription_admin_review_reject",device,JSONObject().put("candidate_id",candidate).put("reason_code",reason)).optJSONObject("review_result")
+        val result=call(context,"subscription_admin_review_reject",device,JSONObject().put("candidate_id",candidate).put("reason_code",reason),valid).optJSONObject("review_result")
         check(result?.optString("status")=="rejected") { "Rejet non confirmé." }
     }
-    fun capture(context:Context,device:String,origin:String,sms:String,received:Long) {
+    fun capture(context:Context,device:String,origin:String,sms:String,received:Long,valid:()->Boolean) {
         val result=call(context,"subscription_admin_capture",device,JSONObject()
             .put("capture_source","sms_receiver").put("sender_origin_id",origin)
-            .put("captured_at",java.time.Instant.ofEpochMilli(received).toString()).put("sms",sms))
+            .put("captured_at",java.time.Instant.ofEpochMilli(received).toString()).put("sms",sms),valid)
         check(CapturePolicy.acknowledged(result.optJSONObject("capture_result")?.optString("status"))) { "Réponse de capture incomplète." }
     }
     fun sessionReference(context:Context):String {

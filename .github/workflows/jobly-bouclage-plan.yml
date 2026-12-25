@@ -1,0 +1,74 @@
+name: Jobly · R10 · rapprochement contrôlé de la politique du portail
+on:
+  push:
+    branches: ['bulk/qualification-20261225']
+    paths: ['.github/workflows/jobly-bouclage-plan.yml']
+permissions:
+  contents: read
+jobs:
+  rapprochement:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          sparse-checkout: |
+            integration/qualification-14
+            .github/workflows
+      - name: Qualification des changements postérieurs à l’assemblage
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import ast,subprocess,pathlib,json
+          def git(*args):return subprocess.check_output(['git',*args],text=True).strip()
+          head=git('rev-parse','HEAD')
+          main=git('rev-parse','origin/main')
+          # One parallel addition. Main is byte-identical to the policy before the revocation patch.
+          policy='integration/FAMILLE-NAXA/apps/web/naxa-portal/publication-policy.mjs'
+          assert git('rev-parse',main+':'+policy)==git('rev-parse','9cc6e590644dcd5b750a6a0762d96ad963b47737:'+policy)=='9539be9b7d00e4e29f59a1d2ad762c64fd913c11'
+          assert git('rev-parse',head+':'+policy)==git('rev-parse','1fb31c9faa548714a484ee5bfa11d6665f9d6d6b:'+policy)
+          assert git('rev-parse',main+':'+policy.replace('.mjs','.test.mjs'))==git('rev-parse',head+':'+policy.replace('.mjs','.test.mjs'))
+          merged=git('merge-tree','--write-tree','-Xours',head,main)
+          print('PLAN',head,main,merged,flush=True)
+          def changes(before,after,*paths):
+              rows=git("diff-tree","--no-commit-id","--raw","--no-abbrev","-r","--no-renames",before,after,"--",*paths)
+              for line in rows.splitlines():
+                  fields,path=line.split('\t')
+                  mode,newmode,old,new,state=fields.split()
+                  assert not set(path.split('/'))&{'migrations','hosted-migrations'} and state in 'AMD'
+                  yield newmode,old,new,path
+          def blob(rev,path):
+              r=git('ls-tree',rev,'--',':(literal)'+path)
+              return r.split()[2] if r else '0'*40
+          base=git('merge-base',head,main)
+          for mode,old,new,path in changes(base,main):
+              assert path==policy or blob(merged,path)==new,path
+          assert blob(merged,policy)==blob(head,policy)
+          for mode,old,new,path in changes(head,merged):
+              assert blob(main,path)==new and blob(base,path)==old
+              print('FROM_MAIN',mode,new,path)
+          for mode,old,new,path in changes(main,merged):
+              assert blob(head,path)==new
+          def names():
+              for n in ast.parse(pathlib.Path('integration/qualification-14/compose.py').read_text()).body:
+                  if isinstance(n,ast.Assign) and getattr(n.targets[0],'id',None) in ['modules','standalone']:
+                      yield n.targets[0].id,ast.literal_eval(n.value)
+          shared='integration/FAMILLE-NAXA/'
+          forks=[]
+          for kind,known in names():
+              for name,start in known.items():
+                  new=git('rev-parse','origin/work/'+name)
+                  print('PIN',name,new,git('rev-parse',new+'^{tree}'))
+                  if kind=='standalone':continue
+                  assert git('merge-base',start,new)==start
+                  for mode,o,n,p in changes(start,new,shared+'apps/',shared+'packages/'):
+                      cur=blob(merged,p)
+                      if cur==n:continue
+                      if cur!=o:
+                          print('DIVERGENCE',name,p)
+                          forks.append(p)
+                      else:print('FROM_WORK',mode,n,p)
+          assert not forks,forks
+          print('READY',merged)
+          PY

@@ -1,5 +1,6 @@
 package cm.naxa.kiosko
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -23,6 +24,10 @@ object NativeSitePolicy {
 }
 @Composable fun ConnectedHostScreen(gateway:NativeTreasuryGateway?){
  if(gateway==null){Column(Modifier.padding(20.dp)){Text("KIOSKO",style=MaterialTheme.typography.headlineMedium);Text("Session centrale indisponible. Aucun accès métier.")};return}
+ key(gateway) { ConnectedHostSession(gateway) }
+}
+
+@Composable private fun ConnectedHostSession(gateway:NativeTreasuryGateway){
  var supportSites by remember{mutableStateOf<List<NativeSupportSite>>(emptyList())}
  var supportSite by remember{mutableStateOf<NativeSupportSite?>(null)}
  var sites by remember{mutableStateOf<List<AuthorizedSite>>(emptyList())}
@@ -41,6 +46,9 @@ object NativeSitePolicy {
  }
  var business by remember{mutableStateOf(false)}
  val current=chosen;val selectedBilling=billing;val support=supportSite
+ KioskoHostSystemBack(support!=null,selectedBilling!=null,current!=null,business,
+  onCloseSupport={supportSite=null},onCloseBilling={billing=null},
+  onCloseBusiness={business=false},onCloseSite={chosen=null})
  if(support!=null) NativeSupportAgentScreen(support.scope,gateway,onBack={supportSite=null})
  else if(selectedBilling!=null) NativeBillingScreen(selectedBilling,gateway,onBack={billing=null},onRefreshAccess={business=false;reload++})
  else if(current!=null) { if(business) ConnectedBusinessReadScreen(current.scope,gateway,current.canWrite){business=false} else ConnectedTreasuryScreen(current.scope,gateway,current.canWrite,onBusiness={business=true},onBilling={billing=NativeBillingScope(current.scope.orgId,current.scope.appId,current.scope.userId)}) }
@@ -50,5 +58,20 @@ object NativeSitePolicy {
   supportSites.forEach{s->OutlinedButton(onClick={supportSite=s},modifier=Modifier.fillMaxWidth()){Text("Assistance — "+s.name)}}
   billingOrgs.forEach{(s,name)->OutlinedButton(onClick={billing=s},modifier=Modifier.fillMaxWidth()){Text("Abonnement — "+name)}}
   OutlinedButton(onClick={reload++}){Text("Revérifier la session")}
+ }
+}
+
+/** Dispatches the committed system return only; screens own any internal overlay handlers. */
+@Composable internal fun KioskoHostSystemBack(
+ support:Boolean,billing:Boolean,site:Boolean,business:Boolean,
+ onCloseSupport:()->Unit,onCloseBilling:()->Unit,onCloseBusiness:()->Unit,onCloseSite:()->Unit
+){
+ BackHandler(enabled=support||billing||site){
+  when{
+   support->onCloseSupport()
+   billing->onCloseBilling()
+   site&&business->onCloseBusiness()
+   site->onCloseSite()
+  }
  }
 }

@@ -1,7 +1,8 @@
 import {createHash} from 'node:crypto';
 const id=x=>typeof x==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(x);
 const digest=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
-const generic='Nouvelle information disponible dans CAMPUS237.';
+const generic='Nouvelle information disponible dans NAXA Edu.';
+const acceptedGenericTexts=new Set([generic,'Nouvelle information disponible dans CAMPUS237.']);
 const event='campus.books.notice',title='campus.books.notification.title',body='campus.books.notification.body';
 const ref=k=>{const h=createHash('sha256').update('campus237/inbox/'+k).digest('hex');return h.slice(0,8)+'-'+h.slice(8,12)+'-5'+h.slice(13,16)+'-8'+h.slice(17,20)+'-'+h.slice(20,32)};
 // Candidate transport to the existing family inbox, not a push/email provider.
@@ -19,7 +20,7 @@ export function createBookFamilyInbox({pool,authorizeRecipient}={}){
  const payload=x=>({source:'campus.books',idempotencyKey:x.idempotencyKey,schoolId:x.schoolId});
  const verify=async(db,x,appId)=>{const q=await db.query("SELECT 1 FROM famille_core.notifications WHERE id=$1 AND user_id=$2 AND app_id=$3 AND event_code=$4 AND title_key=$5 AND body_key=$6 AND payload=$7::jsonb",[ref(x.idempotencyKey),x.recipientRef,appId,event,title,body,JSON.stringify(payload(x))]);return q.rowCount===1};
  return {
-  async transport(x){if(!valid(x)||x.message!==generic)return {status:'denied'};return tx(async db=>{
+  async transport(x){if(!valid(x)||!acceptedGenericTexts.has(x.message))return {status:'denied'};return tx(async db=>{
    const appId=await eligible(db,x);if(!appId)return {status:'denied'};
    await db.query("INSERT INTO famille_core.notifications(id,user_id,app_id,event_code,title_key,body_key,payload) VALUES($1,$2,$3,$4,$5,$6,$7::jsonb) ON CONFLICT(id) DO NOTHING",[ref(x.idempotencyKey),x.recipientRef,appId,event,title,body,JSON.stringify(payload(x))]);
    if(!await verify(db,x,appId))throw Error('INBOX_COLLISION');

@@ -1,0 +1,161 @@
+name: Jobly · Release · reprise naxa-tv
+on:
+  push:
+    branches: ['bulk/qualification-20261225']
+    paths: ['.github/workflows/jobly-bouclage-rel-tv.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    name: Release / ${{ matrix.app }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 32
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {"app":"naxa-tv","sha":"febbdfa81f3adb6bb5a8f545aef96eae48a9914c","gradle":"8.14.3","root":".","module":":app","scope":"","variant":"Release","out":"app/build/outputs/apk","package_sha256":"39ebb94d9a5a6dd350fba341b42d0cfc266e668712f40a2ac8a6fc1b2503ddab"}
+    steps:
+      - name: Check out reviewed revision
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ matrix.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: ${{ matrix.scope }}
+          show-progress: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+          overwrite-settings: false
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+        with:
+          gradle-version: ${{ matrix.gradle }}
+          cache-disabled: true
+          dependency-graph: disabled
+          build-scan-publish: false
+          add-job-summary: never
+      - name: Assemble unsigned release from the selected module
+        working-directory: ${{ matrix.root }}
+        shell: bash
+        env:
+          MODULE: ${{ matrix.module }}
+          EXPECTED: ${{ matrix.sha }}
+          VARIANT: ${{ matrix.variant }}
+          OUTPUT: ${{ matrix.out }}
+          PACKAGE_SHA256: ${{ matrix.package_sha256 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$(git rev-parse HEAD)" == "$EXPECTED" ]] || { echo '::error::REVISION'; exit 1; }
+          tmp="$(mktemp -d "$RUNNER_TEMP/release.XXXXXXXX")"
+          trap 'rm -rf -- "$tmp"' EXIT
+          mkdir -p "$tmp/home" "$tmp/gradle"
+          cat > "$tmp/central.init.gradle" <<'CENTRAL'
+          // CI-only fallback for Maven Central. Android project repository configuration
+          // in android/settings.gradle.kts remains unchanged.
+          gradle.beforeSettings { settings ->
+              settings.pluginManagement.repositories {
+                  maven {
+                      name = "googleMavenCentralMirror"
+                      url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
+                  }
+                  maven {
+                      name = "repo1MavenCentralFallback"
+                      url = uri("https://repo1.maven.org/maven2/")
+                  }
+              }
+              settings.dependencyResolutionManagement.repositories {
+                  maven {
+                      name = "googleMavenCentralMirror"
+                      url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
+                  }
+                  maven {
+                      name = "repo1MavenCentralFallback"
+                      url = uri("https://repo1.maven.org/maven2/")
+                  }
+              }
+          }
+          CENTRAL
+          if env -i HOME="$tmp/home" PATH="$PATH" LANG=C.UTF-8 JAVA_HOME="$JAVA_HOME" \
+            ANDROID_HOME="$ANDROID_HOME" ANDROID_SDK_ROOT="$ANDROID_HOME" \
+            GRADLE_USER_HOME="$tmp/gradle" ANDROID_USER_HOME="$tmp/home/.android" \
+            gradle -I "$tmp/central.init.gradle" --console=plain --no-daemon --no-scan --no-build-cache --no-configuration-cache \
+            --configure-on-demand --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g \
+            -Pkotlin.compiler.execution.strategy=in-process -Pandroid.useAndroidX=true \
+            "$MODULE:assemble$VARIANT" >"$tmp/build" 2>&1; then
+            :
+          else
+            category=GRADLE
+            if grep -Eqi 'outofmemory|heap space|daemon disappeared' "$tmp/build"; then category=MEMORY
+            elif grep -Eqi 'SDK location|SDK platform|licenses have not|failed to find target|build tools revision' "$tmp/build"; then category=SDK
+            elif grep -Eqi 'could not resolve|could not download|could not GET|could not HEAD|timed out|429 too many|could not find [a-z]+[.]' "$tmp/build"; then category=DEPENDENCY
+            elif grep -Eqi 'google-services|firebase|matching client' "$tmp/build"; then category=FIREBASE
+            elif grep -Eqi 'keystore|signingconfig|signing config' "$tmp/build"; then category=SIGNING_REQUIRED
+            elif grep -Eqi 'AAPT|resource linking|manifest merger|resource compilation' "$tmp/build"; then category=RESOURCES
+            elif grep -Eqi 'task .*not found|cannot locate tasks|incompatible version|minimum supported gradle' "$tmp/build"; then category=TOOLCHAIN
+            elif grep -Eqi 'kotlin|javac|compilation failed' "$tmp/build"; then category=COMPILER
+            fi
+            if [[ "$category" == COMPILER || "$category" == TOOLCHAIN || "$category" == RESOURCES ]]; then grep -E '^e: file:|^Execution failed for task|^Task .* not found|^ERROR: .*res/' "$tmp/build" | grep -Eiv 'secret|key|password|token|https?:' | cut -c1-185 | head -8 || true; fi
+            grep -Eo 'Could not (resolve|find|download) [a-zA-Z0-9_.-]+:[a-zA-Z0-9_.-]+:[a-zA-Z0-9_.+-]+|status code [0-9]{3}|Read timed out|Connection reset|[A-Za-z0-9_]+[.]kt:[0-9]+:[0-9]+|Execution failed for task .:[a-zA-Z0-9:-]+' "$tmp/build" | sort -u | head -30 || true
+            echo "::error::$category"
+            exit 1
+          fi
+
+          tools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          [[ -x "$tools/aapt" && -x "$tools/apksigner" ]] || { echo '::error::SDK'; exit 1; }
+          dest="$RUNNER_TEMP/input"
+          mkdir -m 700 "$dest"
+          if ! python3 -I - "$GITHUB_WORKSPACE/$OUTPUT" "$tools" "$dest/unsigned.apk" <<'PY'
+          import hashlib, os, pathlib, re, shutil, subprocess, sys, zipfile
+          def verify():
+              base, tools, dst = map(pathlib.Path, sys.argv[1:])
+              tree = pathlib.Path(os.environ["GITHUB_WORKSPACE"]).resolve(strict=True)
+              if not base.resolve(strict=True).is_relative_to(tree) or base.resolve()!=base:
+                  return False
+              apks = list(base.rglob("*.apk"))
+              if len(apks)!=1:
+                  return False
+              apk = apks[0]
+              if not apk.is_file() or apk.resolve()!=apk or not apk.name.lower().endswith("-unsigned.apk"):
+                  return False
+              if "release" not in apk.relative_to(base).parts or "debug" in str(apk.relative_to(base)).lower():
+                  return False
+              if os.environ['VARIANT']!='Release' and os.environ['VARIANT'][:-7].lower() not in apk.relative_to(base).parts:
+                  return False
+              with zipfile.ZipFile(apk) as archive:
+                  names = archive.namelist()
+                  if len(names)!=len(set(names)) or not {'AndroidManifest.xml','classes.dex'}<=set(names):
+                      return False
+                  if any(re.search(r'(?i)(?:^META-INF/[^/]+\.(?:SF|RSA|DSA|EC)$|\.(?:jks|keystore|p12|pfx|pem|key)$|(?:^|/)(?:\.env|google-services\.json|service-account\.json|key\.properties)$)', n) for n in names):
+                      return False
+                  with apk.open('rb') as f:
+                      f.seek(archive.start_dir - 16)
+                      if f.read(16)==b'APK Sig Block 42':
+                          return False
+              result = subprocess.run([tools/'aapt','dump','badging',apk],capture_output=True,timeout=90)
+              package = re.search(rb"(?m)^package: name='([a-zA-Z0-9_.]+)'", result.stdout)
+              if result.returncode or not package or b'application-debuggable' in result.stdout or b'application-testOnly' in result.stdout:
+                  return False
+              if hashlib.sha256(package[1]).hexdigest()!=os.environ['PACKAGE_SHA256']:
+                  return False
+              signature = subprocess.run([tools/'apksigner','verify',apk],capture_output=True,timeout=90)
+              if signature.returncode!=1 or b'DOES NOT VERIFY' not in signature.stderr + signature.stdout:
+                  return False
+              with dst.open('xb') as out, apk.open('rb') as f:
+                  shutil.copyfileobj(f, out)
+              return True
+          try:
+              valid = verify()
+          except Exception:
+              valid = False
+          sys.exit(0 if valid else 1)
+          PY
+          then
+            echo '::error::UNSIGNED_RELEASE_VALIDATION'
+            exit 1
+          fi
+          echo 'UNSIGNED_RELEASE_VALIDATED'
+          echo "RELEASE_SHA256 $(sha256sum "$dest/unsigned.apk" | cut -d' ' -f1) $(stat -c '%s' "$dest/unsigned.apk") $EXPECTED"
+          rm -f "$dest/unsigned.apk"

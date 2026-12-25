@@ -6,8 +6,12 @@ plugins {
 android {
     namespace = "cm.naxa.rh"
     compileSdk = 35
-    defaultConfig { applicationId = "cm.naxa.rh"; minSdk = 26; targetSdk = 35; versionCode = 1; versionName = "0.1.0-dev"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
-    buildFeatures { compose = true }
+    defaultConfig {
+        val apiOrigin = providers.gradleProperty("NAXA_RH_API_ORIGIN").orElse("").get()
+        require(apiOrigin.isEmpty() || Regex("https://[A-Za-z0-9.-]+(:[0-9]{1,5})?").matches(apiOrigin))
+        buildConfigField("String", "API_ORIGIN", "\"" + apiOrigin + "\"")
+         applicationId = "cm.naxa.rh"; minSdk = 26; targetSdk = 35; versionCode = 1; versionName = "0.1.0-dev"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
+    buildFeatures { compose = true; buildConfig = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
 }

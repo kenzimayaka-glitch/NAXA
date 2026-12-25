@@ -26,7 +26,7 @@ class B1HostedRebootSessionTest {
   org.junit.Assume.assumeTrue("Dedicated hosted reboot recipe only",phase!=null)
   check(phase=="prepare"||phase=="verify")
   val context=ApplicationProvider.getApplicationContext<Context>()
-  check(BuildConfig.AUTH_FUNCTION_URL=="https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/naxa-services-auth")
+  requireRecipeEndpoint()
   val input=File(context.filesDir,"ns-b1-input.json")
   val meta=File(context.noBackupFilesDir,"ns-b1-reboot-meta.json")
   val proof=File(context.filesDir,"ns-b1-proof.txt")
@@ -66,9 +66,10 @@ class B1HostedRebootSessionTest {
     // Use only read-only queries. An unrelated site filter must not broaden the scope.
     val org=UUID.fromString(a.organizationId)
     val actualSite=UUID.fromString(site)
-    val otherSite=UUID.randomUUID()
+    val otherSite=if(isolatedRecipe())UUID.fromString("00000000-0000-4000-8000-000000000002") else UUID.randomUUID()
     val authorized=JSONArray(StaffRosterApi.call(session,
        "ns_workstations?select=id,site_id&org_id=eq.$org&site_id=eq.$actualSite&limit=10"))
+    if (isolatedRecipe()) check(authorized.length()==1)
     for(i in 0 until authorized.length())check(authorized.getJSONObject(i).getString("site_id")==site)
     val unrelated=JSONArray(StaffRosterApi.call(session,
        "ns_workstations?select=id,site_id&org_id=eq.$org&site_id=eq.$otherSite&limit=10"))

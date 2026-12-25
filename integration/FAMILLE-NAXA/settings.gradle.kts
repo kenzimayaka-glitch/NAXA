@@ -16,3 +16,6 @@ project(":grillad").projectDir = file("apps/android/grillad")
 project(":core-android").projectDir = file("packages/core-android")
 include(":widemeet")
 project(":widemeet").projectDir = file("apps/android/widemeet")
+
+include(":naxa-services-beneficiary")
+project(":naxa-services-beneficiary").projectDir = file("apps/android/naxa-services-beneficiary")

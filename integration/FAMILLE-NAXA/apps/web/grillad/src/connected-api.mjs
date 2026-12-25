@@ -24,6 +24,12 @@ function confirmsOfflineRequest(request, receipt) {
 
 // Public direct and multi-partner orders must never acknowledge a different request.
 function confirmsConnectRequest(request, receipt) {
+  // Also cover older gateways. Keep the uncertain event until this order
+  // and this exact transition are both confirmed.
+  if (request.action === 'connect_transition') {
+    return ['accepted','preparing','ready','handed','refused','cancelled'].includes(request.next) &&
+      sameEvent(receipt?.id, request.order) && receipt.status === request.next;
+  }
   const isOrder = ['connect_submit','connect_status'].includes(request.action) ||
     (request.action === 'market_request' && ['submit','status'].includes(request.operation));
   if (!isOrder) return true;

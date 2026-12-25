@@ -64,7 +64,13 @@ async function attestInflation(bytes:Uint8Array,zip:ReturnType<typeof checkWorkb
   }
  }
 }
-export async function inspectWorkbook(bytes:Uint8Array,t:WorkbookTemplate,original?:Uint8Array){
+export type ReviewPair={from:string;to:string;left:number|null;right:number|null;state:string};
+export type ReviewTrace={statements:ReviewPair[];links:ReviewPair[]};
+function cachedInteger(cell:XLSX.CellObject|undefined):number|null{
+ return cell?.t==="n"&&typeof cell.v==="number"&&Number.isSafeInteger(cell.v)?cell.v:null;
+}
+// Private report for this download. Never persist the values in the import metadata.
+export async function inspectWorkbook(bytes:Uint8Array,t:WorkbookTemplate,original?:Uint8Array,trace?:ReviewTrace){
  const zip=checkWorkbookZip(bytes),sha256=await workbookDigest(bytes);
  if(sha256===t.sha256)throw fail("DSF_WORKBOOK_UNFILLED");
  await attestInflation(bytes,zip);
@@ -95,8 +101,8 @@ export async function inspectWorkbook(bytes:Uint8Array,t:WorkbookTemplate,origin
  }
  // Structural screening is not recalculation, malware certification or DGI acceptance.
  if(baseline&&!sheets.some(s=>s.changes>0))throw fail("DSF_WORKBOOK_UNFILLED");
- const reconciliation=baseline?reconcileLinks(baseline,book,t):null;
- return {arithmetic:baseline?auditArithmetic(baseline,book):null,statementChecks:baseline?checkStatements(book,t):null,reconciliation,sheets,compared:!!baseline,formulaDifferences:sheets.reduce((n,s)=>n+s.formulaDifferences,0),sha256,bytes:bytes.length,sheetCount:book.SheetNames.length,formulas,cachedErrors,errors,formulaCountDiffers:formulas!==t.originalFormulas,entryCount:zip.entryCount,structureChecked:true,official:false,submitted:false};
+ const reconciliation=baseline?reconcileLinks(baseline,book,t,trace):null;
+ return {arithmetic:baseline?auditArithmetic(baseline,book):null,statementChecks:baseline?checkStatements(book,t,trace):null,reconciliation,sheets,compared:!!baseline,formulaDifferences:sheets.reduce((n,s)=>n+s.formulaDifferences,0),sha256,bytes:bytes.length,sheetCount:book.SheetNames.length,formulas,cachedErrors,errors,formulaCountDiffers:formulas!==t.originalFormulas,entryCount:zip.entryCount,structureChecked:true,official:false,submitted:false};
 }
 
 export function annexSheets(t:WorkbookTemplate){
@@ -124,7 +130,7 @@ export function validateAnnexes(t:WorkbookTemplate,input:unknown,complete:boolea
 }
 
 // Only direct links from the pinned workbook. Never evaluate expressions from an import.
-export function reconcileLinks(template:XLSX.WorkBook,book:XLSX.WorkBook,t:WorkbookTemplate){
+export function reconcileLinks(template:XLSX.WorkBook,book:XLSX.WorkBook,t:WorkbookTemplate,trace?:ReviewTrace){
  const statements=new Set(t.id==="normal"?["BILAN PAYSAGE","COMPTE DE RESULTAT"]:["MOD BILAN"]);
  const annexes=new Set<string>(annexSheets(t));
  const issues:{from:string;to:string;state:string}[]=[];
@@ -142,7 +148,9 @@ export function reconcileLinks(template:XLSX.WorkBook,book:XLSX.WorkBook,t:Workb
    let state="";
    if(!a||a.f!==cell.f||!b||a.t!=="n"||b.t!=="n"||!Number.isSafeInteger(a.v)||!Number.isSafeInteger(b.v)){
     missing++;state="unverified";
-   }else if(a.v!==b.v){mismatch++;state="mismatch"}else{matched++;continue}
+   }else if(a.v!==b.v){mismatch++;state="mismatch"}else{matched++;state="matched"}
+   trace?.links.push({from:name+"!"+address,to:target+"!"+key,left:cachedInteger(a),right:cachedInteger(b),state});
+   if(state==="matched")continue;
    issues.push({from:name.trim()+"!"+address,to:target.trim()+"!"+key,state});
   }
  }
@@ -152,7 +160,7 @@ export function reconcileLinks(template:XLSX.WorkBook,book:XLSX.WorkBook,t:Workb
 
 // Address pairs are scoped to the two SHA-256-pinned layouts dated 09/03/2021.
 // A missing or non-integral cached value cannot attest equality.
-export function checkStatements(book:XLSX.WorkBook,t:WorkbookTemplate){
+export function checkStatements(book:XLSX.WorkBook,t:WorkbookTemplate,trace?:ReviewTrace){
  const normal=t.id==="normal";
  const balance=normal?"BILAN PAYSAGE":"MOD BILAN",result=normal?"COMPTE DE RESULTAT":balance;
  const pairs=normal?
@@ -162,6 +170,7 @@ export function checkStatements(book:XLSX.WorkBook,t:WorkbookTemplate){
   const other=kind==="balance"?balance:result;
   const a=book.Sheets[balance]?.[left],b=book.Sheets[other]?.[right];
   const state=a?.t!=="n"||b?.t!=="n"||!Number.isSafeInteger(a.v)||!Number.isSafeInteger(b.v)?"unverified":a.v===b.v?"matched":"mismatch";
+  trace?.statements.push({from:balance+"!"+left,to:other+"!"+right,left:cachedInteger(a),right:cachedInteger(b),state});
   return {kind,period,from:balance+"!"+left,to:other+"!"+right,state};
  });
  return {rows,mismatch:rows.filter(r=>r.state==="mismatch").length,missing:rows.filter(r=>r.state==="unverified").length};

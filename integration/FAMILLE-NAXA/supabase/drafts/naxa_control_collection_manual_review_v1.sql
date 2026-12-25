@@ -58,7 +58,7 @@ begin
  elsif n.destination_version<>v or n.receiver_id<>r or n.payer_phone<>p_payer or n.reference<>p_reference or n.amount_fcfa<>p_amount or n.created_at<>d.created_at then raise exception 'REGISTERED_DECLARATION_MISMATCH' using errcode='22023';end if;
  select * into e from naxa_control_private.collection_credit_evidence where provider=d.provider and reference=p_reference for update;
  if not found then
-  insert into naxa_control_private.collection_credit_evidence(provider,reference,destination_version,payer_phone,amount_fcfa,currency,occurred_at,source,source_reference,verified_by) values(d.provider,p_reference,v,p_payer,p_amount,'XAF',p_occurred,p_source,btrim(p_evidence),auth.uid()) returning * into e;
+  insert into naxa_control_private.collection_credit_evidence(provider,reference,destination_version,payer_phone,amount_fcfa,currency,occurred_at,verified_at,source,source_reference,verified_by) values(d.provider,p_reference,v,p_payer,p_amount,'XAF',p_occurred,clock_timestamp(),p_source,btrim(p_evidence),auth.uid()) returning * into e;
  elsif e.destination_version<>v or e.payer_phone<>p_payer or e.amount_fcfa<>p_amount or e.occurred_at<>p_occurred or e.source<>p_source or e.source_reference<>btrim(p_evidence) then raise exception 'OPERATOR_EVIDENCE_CONFLICT' using errcode='23505';end if;
  credit:=naxa_control_private.collection_claim_credit(n.id,e.id);
  return jsonb_build_object('credit_id',credit,'status','matched_pending_native','subscription_activated',false);

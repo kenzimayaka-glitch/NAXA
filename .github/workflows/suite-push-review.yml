@@ -1,0 +1,56 @@
+name: Jobly · R10 · surveillance des évolutions simultanées et des déclencheurs
+on:
+  push:
+    branches: ['bulk/reprise-transversale-2512']
+    paths: ['.github/workflows/suite-push-review.yml']
+permissions:
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          sparse-checkout: .github/workflows
+      - name: Vérifier les chemins et les branches déclenchées avant actualisation
+        run: |
+          set -euo pipefail
+          ruby -ryaml - <<'RUBY'
+          def git(*args)
+            out=IO.popen(['git',*args], &:read)
+            raise args.to_s unless $?.success?
+            out.strip
+          end
+          source='023cb552deba50be3d522c1205f57cba3f648dca'
+          base='709f798e8e5f8979c5262cec0f038f3455a46a6b'
+          target='bulk/qualification-20261225'
+          main=git('rev-parse','origin/main')
+          raise unless git('merge-base',source,'HEAD') == source && git('merge-base',base,main)==base
+          changed=git('diff','--name-only',source,'HEAD').lines.map(&:strip)
+          main_delta=git('diff','--name-only',base,main).lines.map(&:strip)
+          raise if main_delta.any?{|p| !p.start_with?('.github/workflows/')} || !(main_delta&changed).empty?
+          merged=git('merge-tree','--write-tree',main,'HEAD')
+          puts "HEAD #{git('rev-parse','HEAD')} MAIN #{main} RESULT #{merged}"
+          puts "NEW_PATHS #{changed.size} IN_MAIN #{main_delta.join(' ')}"
+          def hit(patterns,value)
+            Array(patterns).any?{|pt| !pt.start_with?('!') && File.fnmatch?(pt,value,File::FNM_DOTMATCH | File::FNM_EXTGLOB)}
+          end
+          def workflow(ref,topic,branch,changed)
+            git('ls-tree','-r','--name-only',ref,'--','.github/workflows').lines.map(&:strip).each do |path|
+              next unless path.match?(/\.ya?ml$/)
+              obj=YAML.safe_load(git('show',ref+':'+path),aliases:true)
+              events=obj['on'] || obj[true]
+              next unless events && (Array(events).include?(topic) || (events.is_a?(Hash) && events.key?(topic)))
+              cfg=events.is_a?(Hash) ? events[topic]||{} : {}
+              next if cfg['branches'] && !hit(cfg['branches'],branch)
+              next if cfg['paths'] && !changed.any?{|v|hit(cfg['paths'],v)}
+              puts "MATCH #{topic} #{branch} #{path}"
+            end
+          end
+          workflow('HEAD','push',target,changed)
+          workflow('HEAD','pull_request','main',git('diff','--name-only',git('merge-base',main,'HEAD'),'HEAD').lines.map(&:strip))
+          workflow(main,'pull_request_target','main',changed)
+          puts 'CANDIDATE_PREFLIGHT_OK'
+          RUBY

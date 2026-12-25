@@ -10,6 +10,11 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -42,14 +47,29 @@ private val Red=Color(0xFFE43636);private val Deep=Color(0xFF013F22)
 private val tabs=listOf("Accueil","Agenda","Chat","Archives","Profil")
 private val tabsEn=listOf("Home","Calendar","Chat","Archives","Profile")
 private val symbols=listOf("⌂","▦","◉","▤","○")
+private fun searchKey(value: String): String =
+    java.text.Normalizer.normalize(value.trim(), java.text.Normalizer.Form.NFD)
+        .replace(Regex("\\p{M}+"), "").lowercase(java.util.Locale.ROOT)
+
 private val menuFr=listOf("Contacts et favoris","Actualités","Équipe","Réunions simultanées","Statistiques","Votes et enquêtes","Décisions et tâches","Abonnements","Sécurité","Livechat et support","FAQ","Langue","Apparence","Paramètres","WideMeet Connect","Transcription et IA","Traduction et écoute")
 private val menuEn=listOf("Contacts and favorites","News","Team","Concurrent meetings","Statistics","Polls and surveys","Decisions and tasks","Subscriptions","Security","Live chat and support","FAQ","Language","Appearance","Settings","WideMeet Connect","Transcription and AI","Translation and listening")
 
 class MainActivity:ComponentActivity(){
- override fun onCreate(savedInstanceState:Bundle?){super.onCreate(savedInstanceState);window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);enableEdgeToEdge();setContent{WideMeetRoot()}}
+ private var pendingNotice by mutableStateOf<String?>(null)
+ override fun onCreate(savedInstanceState:Bundle?){
+  super.onCreate(savedInstanceState)
+  if(savedInstanceState==null)pendingNotice=noticeFromTap(this,intent)
+  window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+  enableEdgeToEdge()
+  setContent{WideMeetRoot(pendingNotice){if(it==pendingNotice)pendingNotice=null}}
+ }
+ override fun onNewIntent(next:android.content.Intent){
+  super.onNewIntent(next)
+  pendingNotice=noticeFromTap(this,next)
+ }
 }
 
-@Composable private fun WideMeetRoot(){
+@Composable private fun WideMeetRoot(pendingNotice:String?,consumeNotice:(String)->Unit){
  val context=LocalContext.current
  val gateway=remember{AuthGateway(context,BuildConfig.WIDEMEET_AUTH_URL)}
  val roomGateway=remember{RoomGateway(BuildConfig.WIDEMEET_AUTH_URL)}
@@ -70,9 +90,34 @@ class MainActivity:ComponentActivity(){
  var english by rememberSaveable{mutableStateOf(prefs.getBoolean("english",false))}
  var motion by rememberSaveable{mutableStateOf(prefs.getBoolean("motion",true))}
  var tab by rememberSaveable{mutableIntStateOf(0)}
+ var requestedMeeting by remember(session?.memberId,session?.activeWorkspaceId,session?.deviceId){mutableStateOf<String?>(null)}
  var detail by rememberSaveable{mutableStateOf("")}
  var menu by rememberSaveable{mutableStateOf(false)}
  var tour by rememberSaveable{mutableIntStateOf(-1)}
+ // A tap carries only a notice ID. Resolve its current meeting under the authenticated lease.
+ val latestNotice by rememberUpdatedState(pendingNotice)
+ val latestActor by rememberUpdatedState(session)
+ LaunchedEffect(pendingNotice,session,current?.id,locked,signIn,switching,renewing) {
+  val id=pendingNotice ?: return@LaunchedEffect
+  val actor=session ?: return@LaunchedEffect
+  if(locked || signIn || renewing)return@LaunchedEffect
+  if(switching || current==null || actor.requirePasswordChange) {
+   consumeNotice(id)
+   return@LaunchedEffect
+  }
+  try {
+   val meeting=resolveTappedMeeting(id,actor,roomGateway::request) {
+    latestNotice==id && latestActor===actor && !switching && !locked &&
+     noticeTapAllowed(context,actor)
+   }
+   if(meeting!=null && latestNotice==id && latestActor===actor) {
+    requestedMeeting=meeting
+    menu=false
+    detail=""
+    tab=1
+   }
+  }finally{consumeNotice(id)}
+ }
  // A committed system return closes the current native screen, not the whole activity.
  BackHandler(enabled=!locked&&!switching&&!renewing&&(signIn||detail.isNotEmpty()||tab!=0)){
   when {
@@ -107,7 +152,7 @@ class MainActivity:ComponentActivity(){
   TextButton(onClick={toggle()},colors=if(signIn)ButtonDefaults.textButtonColors(containerColor=colors.surface,contentColor=colors.onSurface)else ButtonDefaults.textButtonColors(),modifier=Modifier.testTag("wm-theme").semantics{contentDescription=tr(if(dark)"Mode clair" else "Mode nuit",if(dark)"Light mode" else "Dark mode")}){Text(if(dark)"☀" else "☾",fontSize=22.sp)}
   if(!signIn)TextButton(onClick={menu=true},modifier=Modifier.testTag("wm-menu").semantics{contentDescription=tr("Options","Options")}){Text("☰",fontSize=22.sp)}
  }
- },bottomBar={if(!signIn)NavigationBar{labels.forEachIndexed{i,l->NavigationBarItem(modifier=Modifier.testTag("wm-tab-$i"),selected=tab==i&&detail.isEmpty(),onClick={tab=i;detail=""},icon={Text(symbols[i],fontSize=22.sp)},label={Text(l,fontSize=11.sp)},colors=NavigationBarItemDefaults.colors(indicatorColor=Color.Transparent,selectedIconColor=if(dark)Color(0xFF70D891) else Green,selectedTextColor=colors.onSurface))}}}){padding->
+ },bottomBar={if(!signIn)NavigationBar{labels.forEachIndexed{i,l->NavigationBarItem(modifier=Modifier.testTag("wm-tab-$i"),selected=tab==i&&detail.isEmpty(),onClick={tab=i;detail=""},icon={Box(Modifier.size(32.dp),contentAlignment=Alignment.Center){if(i==2)ChatTabIcon(dark,tab==i&&detail.isEmpty()) else Text(symbols[i],fontSize=22.sp)}},label={Text(l,fontSize=11.sp)},colors=NavigationBarItemDefaults.colors(indicatorColor=Color.Transparent,selectedIconColor=if(dark)Color(0xFF70D891) else Green,selectedTextColor=colors.onSurface))}}}){padding->
  Box(Modifier.fillMaxSize().padding(padding)){
  val contentScroll=key(signIn){rememberScrollState()}
  Column(Modifier.fillMaxSize().verticalScroll(contentScroll).padding(16.dp),verticalArrangement=if(signIn)Arrangement.spacedBy(14.dp,Alignment.CenterVertically)else Arrangement.spacedBy(14.dp)){
@@ -119,7 +164,7 @@ class MainActivity:ComponentActivity(){
  else if(current!=null&&session!=null&&(detail in listOf("Nouvelle réunion","New meeting","Programmer","Schedule","Rejoindre","Join")||tab==1&&detail.isEmpty())){
  val s=session!!
  if(detail.isNotEmpty())TextButton(onClick={detail=""}){Text(tr("← Retour","← Back"))}
- key(s.memberId,s.deviceId,s.activeWorkspaceId,detail,tab){RoomPanel(english,roomGateway,s,current,detail in listOf("Nouvelle réunion","New meeting","Programmer","Schedule"),chatGateway=gateway)}
+ key(s.memberId,s.deviceId,s.activeWorkspaceId,detail,tab){RoomPanel(english,roomGateway,s,current,detail in listOf("Nouvelle réunion","New meeting","Programmer","Schedule"),chatGateway=gateway,requestedMeeting=requestedMeeting,onMeetingConsumed={requestedMeeting=null})}
  }
  else if(current!=null&&session!=null&&detail in listOf("Messages privés","Private messages")){val s=session!!;Text(detail,style=MaterialTheme.typography.headlineMedium);key(s.memberId,s.deviceId,s.activeWorkspaceId,"direct-chat"){WorkspaceChat(english,gateway,s){detail="";tab=2}}}
  else if(current!=null&&session!=null&&(detail in listOf(menuFr[3],menuEn[3],menuFr[4],menuEn[4],menuFr[5],menuEn[5])||tab==2&&detail.isEmpty())){val s=session!!;val center=when(detail){menuFr[3],menuEn[3]->"rooms";menuFr[4],menuEn[4]->"statistics";menuFr[5],menuEn[5]->"polls";else->"chat"};Text(if(detail.isNotEmpty())detail else labels[2],style=MaterialTheme.typography.headlineMedium);TextButton(onClick={detail="";tab=0}){Text(tr("Retour","Back"))};if(center=="chat"&&current.kind=="enterprise")Button(onClick={detail=tr("Messages privés","Private messages")}){Text(tr("Messages privés","Private messages"))};if(center=="statistics"&&current.kind=="enterprise"&&current.role in setOf("promoteur","manager"))key(s.memberId,s.deviceId,s.activeWorkspaceId,"statistics"){WorkspaceStatistics(english,gateway,s)};key(s.memberId,s.deviceId,s.activeWorkspaceId,center){RoomPanel(english,roomGateway,s,current,center=center,chatGateway=gateway)}}
@@ -150,7 +195,7 @@ class MainActivity:ComponentActivity(){
  }}}}
  }
  if(current!=null&&session!=null&&BuildConfig.WIDEMEET_PUSH_ENABLED){val s=session!!;key(s.memberId,s.activeWorkspaceId,s.deviceId,"push"){PushPreferences(english,gateway,s)}}
- if(current!=null&&session!=null&&BuildConfig.WIDEMEET_NOTICES_ENABLED){val s=session!!;key(s.memberId,s.deviceId,s.activeWorkspaceId,"notices"){NoticeInbox(english,roomGateway,s){kind->when{kind.startsWith("task_")->detail=menuLabels[6];kind=="minutes_published"->{tab=3;detail=""};kind=="periodic_report"->detail=menuLabels[4];kind=="subscription_expiring"->detail=menuLabels[7];kind=="company_news"->detail=tr("Actualités","News");kind=="company_announcement"->detail="company-announcements";else->{tab=1;detail=""}}}}}
+ if(current!=null&&session!=null&&BuildConfig.WIDEMEET_NOTICES_ENABLED){val s=session!!;key(s.memberId,s.deviceId,s.activeWorkspaceId,"notices"){NoticeInbox(english,roomGateway,s,onMeeting={id->requestedMeeting=id;tab=1;detail=""}){kind->when{kind.startsWith("task_")->detail=menuLabels[6];kind=="minutes_published"->{tab=3;detail=""};kind=="periodic_report"->detail=menuLabels[4];kind=="subscription_expiring"->detail=menuLabels[7];kind=="company_news"->detail=tr("Actualités","News");kind=="company_announcement"->detail="company-announcements";else->{tab=1;detail=""}}}}}
  if(current==null||session==null)Card(Modifier.fillMaxWidth()){Column(Modifier.padding(18.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){Text(labels[1],style=MaterialTheme.typography.titleLarge);Text(unavailable)}}
  }else{Text(labels[tab],style=MaterialTheme.typography.headlineMedium);Card(Modifier.fillMaxWidth()){Column(Modifier.padding(18.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){WideMeetPhoto(listOf("home","schedule","join","archive","signin")[tab],animate,170.dp);Text(unavailable);if(tab==4){TextButton(onClick={detail=menuLabels[13]}){Text(menuLabels[13])};TextButton(onClick={detail=menuLabels[9]}){Text(menuLabels[9])}}}}}
  }
@@ -159,7 +204,33 @@ class MainActivity:ComponentActivity(){
  }
  }
  if(switchDialog)AlertDialog(onDismissRequest={switchDialog=false},title={Text(tr("Changer d’espace","Switch workspace"))},text={Column{session?.workspaces?.forEach{w->TextButton(enabled=!switching&&w.id!=session?.activeWorkspaceId,onClick={changeWorkspace(w.id)}){Text(w.name)}}}},confirmButton={TextButton(onClick={switchDialog=false}){Text(tr("Fermer","Close"))}})
- if(menu)AlertDialog(onDismissRequest={menu=false},title={Text(tr("Options","Options"))},text={Column(Modifier.heightIn(max=450.dp).verticalScroll(rememberScrollState())){if(session!=null)TextButton(onClick={menu=false;logout()}){Text(tr("Se déconnecter","Sign out"))}else TextButton(onClick={menu=false;signIn=true}){Text(tr("Se connecter","Sign in"))};menuLabels.filter{it!=menuLabels[7]||session?.let{s->mayPay(s,System.currentTimeMillis(),SystemClock.elapsedRealtime())}==true}.forEach{item->TextButton(onClick={detail=item;menu=false},modifier=Modifier.fillMaxWidth().testTag("wm-menu-item-"+menuLabels.indexOf(item))){Text(item)}}}},confirmButton={TextButton(onClick={menu=false}){Text(tr("Fermer","Close"))}})
+ if(menu) {
+ var filter by rememberSaveable { mutableStateOf("") }
+ val needle=searchKey(filter)
+ val options=menuLabels.filterIndexed { idx, label ->
+   (idx!=7 || session?.let{s->mayPay(s,System.currentTimeMillis(),SystemClock.elapsedRealtime())}==true) &&
+    searchKey(label).contains(needle)
+ }
+ AlertDialog(onDismissRequest={menu=false},title={Text(tr("Options","Options"))},text={Column(Modifier.heightIn(max=450.dp).verticalScroll(rememberScrollState())){OutlinedTextField(filter,{filter=it},singleLine=true,label={Text(tr("Rechercher une option","Search options"))},modifier=Modifier.fillMaxWidth().testTag("wm-find"),trailingIcon={if(filter.isNotEmpty()) TextButton(modifier=Modifier.testTag("wm-clear"),onClick={filter=""}){Text(tr("Effacer","Clear"))}}); if(needle.isEmpty()){if(session!=null)TextButton(onClick={menu=false;logout()}){Text(tr("Se déconnecter","Sign out"))}else TextButton(onClick={menu=false;signIn=true}){Text(tr("Se connecter","Sign in"))};};if(options.isEmpty()) Text(tr("Aucune option trouvée","No matching option"),modifier=Modifier.testTag("wm-empty"));options.forEach{item->TextButton(onClick={detail=item;menu=false},modifier=Modifier.fillMaxWidth().testTag("wm-menu-item-"+menuLabels.indexOf(item))){Text(item)}}}},confirmButton={TextButton(onClick={menu=false}){Text(tr("Fermer","Close"))}})
+ }
  if(tour>=0)AlertDialog(onDismissRequest={tour=-1},title={Text("${tour+1}/5 — ${labels[tour]}")},text={Column(verticalArrangement=Arrangement.spacedBy(10.dp)){WideMeetPhoto(listOf("home","schedule","join","archive","signin")[tour],animate,140.dp);Text(unavailable)}},confirmButton={TextButton(onClick={if(tour==4){prefs.edit().putBoolean("discovered",true).apply();tour=-1}else tour++}){Text(if(tour==4)tr("Terminer","Done")else tr("Suivant","Next"))}},dismissButton={TextButton(onClick={tour=-1}){Text(tr("Fermer","Close"))}})
+ }
+}
+
+@Composable private fun ChatTabIcon(dark:Boolean,active:Boolean){
+ val fill=if(dark)Color(0xFF70D891) else Deep
+ val ink=if(dark)Black else White
+ Canvas(Modifier.size(32.dp).testTag("wm-chat-icon")){
+  val d=size.minDimension
+  drawCircle(fill,d*.47f)
+  drawRoundRect(ink,Offset(d*.22f,d*.28f),Size(d*.56f,d*.38f),CornerRadius(d*.1f,d*.1f))
+  drawPath(Path().apply{
+   moveTo(d*.32f,d*.63f)
+   lineTo(d*.32f,d*.77f)
+   lineTo(d*.5f,d*.63f)
+   close()
+  },ink)
+  for(x in listOf(.36f,.5f,.64f))drawCircle(fill,d*.04f,Offset(d*x,d*.47f))
+  if(active)drawCircle(ink,d*.42f,style=Stroke(width=d*.04f))
  }
 }

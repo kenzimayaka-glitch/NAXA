@@ -1,0 +1,85 @@
+name: Jobly · Reprise KIOSKO et second facteur My NAXA
+on:
+  push:
+    branches: ['bulk/reprise-transversale-2512']
+    paths: ['.github/workflows/suite-caisse-droits.yml']
+permissions:
+  contents: read
+jobs:
+  mynaxa:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 26
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+      - working-directory: integration/FAMILLE-NAXA/apps/android/my-naxa
+        run: |
+          set -euo pipefail
+          gradle -Dorg.gradle.jvmargs=-Xmx4g --max-workers=2 testDebugUnitTest --tests '*RevocationDuringReadTest' --tests '*NativeSessionTest'
+          grep -h 'testsuite name=' build/test-results/testDebugUnitTest/TEST-*.xml
+
+  kiosko:
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    steps:
+      - name: Reserve space for Android guest on disposable runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          df -h "$HOME"
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: integration/FAMILLE-NAXA
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+      - name: Compiler la caisse et ses contrôles de reprise
+        working-directory: integration/FAMILLE-NAXA
+        run: |
+          set -euo pipefail
+          timeout 12m gradle -p apps/android/kiosko/standalone --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process :kiosko:assembleDebug :kiosko:assembleDebugAndroidTest > "$RUNNER_TEMP/gradle.log" 2>&1 || {
+            grep -E '(^e: .*kt:|Could not (find|resolve|download) |^[*] What went wrong|^Execution failed|^Plugin .id)' "$RUNNER_TEMP/gradle.log" | head -26 || true
+            exit 1
+          }
+      - name: Enable hardware acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Android instrumentation
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: default
+          profile: pixel_6
+          disk-size: 3072M
+          emulator-boot-timeout: 420
+          disable-animations: true
+          working-directory: integration/FAMILLE-NAXA
+          script: |
+            adb shell input keyevent KEYCODE_WAKEUP
+            adb shell wm dismiss-keyguard
+            adb shell settings put system screen_off_timeout 2147483647
+            adb shell settings put secure show_ime_with_hard_keyboard 0
+            adb shell settings put secure immersive_mode_confirmations confirmed
+            adb shell settings put global heads_up_notifications_enabled 0
+            adb shell cmd statusbar collapse
+            adb shell input keyevent KEYCODE_HOME
+            adb install -r apps/android/kiosko/build/outputs/apk/debug/kiosko-debug.apk
+            adb install -r apps/android/kiosko/build/outputs/apk/androidTest/debug/kiosko-debug-androidTest.apk
+            adb shell am instrument -w -e class cm.naxa.kiosko.TreasuryRecoveryComposeTest,cm.naxa.kiosko.TreasuryClosureReadbackTest,cm.naxa.kiosko.TreasuryReceiptPdfTest cm.naxa.kiosko.test/androidx.test.runner.AndroidJUnitRunner > /tmp/kiosko-tests
+            cat /tmp/kiosko-tests
+            grep -qF 'OK (8 tests)' /tmp/kiosko-tests

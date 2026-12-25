@@ -1,0 +1,76 @@
+name: Jobly · 14 branches et validation des variantes réconciliées
+on:
+  push:
+    branches: [bulk/qualification-20261225]
+    paths: ['.github/workflows/jobly-coherence-apps.yml', 'integration/qualification-14/**']
+permissions:
+  contents: read
+jobs:
+  coherence:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { app: campus237, tests: 'cm.naxa.duo.offline.NativeWorkspaceNavigationStateInstrumentedTest#launcherRestoresDestinationWithoutInventingSession,cm.naxa.campus237.BookNativeUiInstrumentedTest' }
+          - { app: naxa-hotel, tests: 'cm.naxa.duo.offline.NativeWorkspaceNavigationStateInstrumentedTest' }
+          - { app: naxa-security, tests: 'cm.naxa.naxasecurity.SecurityNativeCatalogueNavigationTest' }
+          - { app: web, tests: '' }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          show-progress: false
+          sparse-checkout: |
+            integration/qualification-14
+            integration/FAMILLE-NAXA/packages
+            integration/FAMILLE-NAXA/apps/android/campus237
+            integration/FAMILLE-NAXA/apps/android/naxa-hotel
+            integration/FAMILLE-NAXA/apps/android/naxa-security
+            integration/FAMILLE-NAXA/apps/web/naxa-security
+      - name: Assembler les révisions fixées dans un index temporaire
+        run: |
+          set -eu
+          python3 integration/qualification-14/compose.py
+          tree=$(cat "$RUNNER_TEMP/joint-tree")
+          git restore --source="$tree" --worktree -- integration/FAMILLE-NAXA/packages integration/FAMILLE-NAXA/apps/android/{campus237,naxa-hotel,naxa-security} integration/FAMILLE-NAXA/apps/web/naxa-security
+      - if: matrix.app == 'web'
+        working-directory: integration/FAMILLE-NAXA/apps/web/naxa-security
+        run: |
+          npm install --ignore-scripts --no-audit --no-fund --workspaces=false
+          npm run build
+      - uses: actions/setup-java@v5
+        if: matrix.app != 'web'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        if: matrix.app != 'web'
+        with:
+          gradle-version: '8.13'
+      - name: Compiler uniquement les modules réconciliés
+        if: matrix.app != 'web'
+        working-directory: integration/FAMILLE-NAXA
+        env:
+          APP: ${{ matrix.app }}
+        run: |
+          set -euo pipefail
+          gradle --no-daemon --configure-on-demand -Pandroid.useAndroidX=true ":${APP}:assembleDebug" ":${APP}:assembleDebugAndroidTest"
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        if: matrix.app != 'web'
+        env:
+          APP: ${{ matrix.app }}
+          FOCUS: ${{ matrix.tests }}
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          working-directory: integration/FAMILLE-NAXA
+          script: |
+            gradle --no-daemon --configure-on-demand -Pandroid.useAndroidX=true ":${APP}:connectedDebugAndroidTest" "-Pandroid.testInstrumentationRunnerArguments.class=${FOCUS}"
+            python3 -c 'import os,glob,xml.etree.ElementTree as E; cases=[c for f in glob.glob("apps/android/"+os.environ["APP"]+"/build/outputs/androidTest-results/connected/**/*.xml",recursive=True) for c in E.parse(f).iter("testcase")];print("ANDROID_JOIN",len(cases),[c.get("name") for c in cases]);assert cases and all(all(c.find(k) is None for k in ("skipped","failure","error")) for c in cases)'

@@ -25,7 +25,7 @@ export function openSchoolP04Lab({filename,clock=Date.now}={}){
     if(event.action==='cancel_confirmed')db.prepare('DELETE FROM visit_seats WHERE school=? AND visit=?').run(schoolId,visitId);
     const changed=db.prepare('UPDATE visits SET version=?,body=? WHERE school=? AND id=? AND version=?').run(next.version,JSON.stringify(next),schoolId,visitId,visit.version);if(changed.changes!==1)return deny('VERSION');
     record(schoolId,event.id,'visit',visitId,next.version);
-    const notice={recipientId:visit.parentId,dedupeKey:'visit:'+visitId+':'+next.version,template:'visit_'+next.state,lockScreenText:'Nouvelle information disponible dans CAMPUS237.'};
+    const notice={recipientId:visit.parentId,dedupeKey:'visit:'+visitId+':'+next.version,template:'visit_'+next.state,lockScreenText:'Nouvelle information disponible dans NAXA Edu.'};
     db.prepare('INSERT INTO notices VALUES(?,?,?)').run(schoolId,notice.dedupeKey,JSON.stringify(notice));
     return {status:'committed',state:next.state,version:next.version,admissionGuaranteed:false,notifyCurrentSchool:false};
    });
@@ -38,7 +38,7 @@ export function openSchoolP04Lab({filename,clock=Date.now}={}){
     if(visit.version>=Number.MAX_SAFE_INTEGER)return deny('VERSION');
     const next={...visit,version:visit.version+1,state:result.to,slotId:result.slotId??visit.slotId,proposedSlotId:result.to==='reschedule_proposed'?result.newSlotId:null};
     const changed=db.prepare('UPDATE visits SET version=?,body=? WHERE school=? AND id=? AND version=?').run(next.version,JSON.stringify(next),schoolId,visitId,visit.version);if(changed.changes!==1)return deny('VERSION');
-    record(schoolId,event.id,'visit',visitId,next.version);const notice={recipientId:visit.parentId,dedupeKey:'visit:'+visitId+':'+next.version,template:'visit_'+next.state,lockScreenText:'Nouvelle information disponible dans CAMPUS237.'};db.prepare('INSERT INTO notices VALUES(?,?,?)').run(schoolId,notice.dedupeKey,JSON.stringify(notice));return {status:'committed',version:next.version,state:next.state,admissionGuaranteed:false};
+    record(schoolId,event.id,'visit',visitId,next.version);const notice={recipientId:visit.parentId,dedupeKey:'visit:'+visitId+':'+next.version,template:'visit_'+next.state,lockScreenText:'Nouvelle information disponible dans NAXA Edu.'};db.prepare('INSERT INTO notices VALUES(?,?,?)').run(schoolId,notice.dedupeKey,JSON.stringify(notice));return {status:'committed',version:next.version,state:next.state,admissionGuaranteed:false};
    });
   },
   visitReview({schoolId,actor}={}){

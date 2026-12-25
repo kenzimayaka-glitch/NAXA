@@ -273,6 +273,17 @@ export async function enregistrerOperation(type: string, payload: unknown): Prom
         t.abort();
         return;
       }
+      // Another tab can lose permissions after the stock screen opens.
+      // Recheck inside the queue transaction before reserving a sequence.
+      if (type === "stock_set_quantity" && (
+        currentUnlocked() !== session || meta.deviceId !== session.deviceId ||
+        meta.pharmacyId !== session.pharmacyId || meta.serverLocked ||
+        meta.canViewStock !== true || meta.canEditStock !== true
+      )) {
+        resultError = new Error("Correction refusée. Vérifiez le poste et les droits de modification du stock.");
+        t.abort();
+        return;
+      }
       if (typeof meta.lastObservedLocalMs === "number" && localNow < meta.lastObservedLocalMs) {
         resultError = new Error("L'horloge de cet appareil a reculé. Reconnectez-le pour recalibrer la chronologie.");
         t.abort();
