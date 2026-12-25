@@ -46,7 +46,16 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 internal fun ReadScreen(state: CockpitReadState, onRetry: (() -> Unit)? = null) {
-    val verifiedValue = state.value?.takeIf { it.isNotBlank() }
+    val english = androidx.compose.ui.platform.LocalConfiguration.current.locales[0].language == "en"
+    val verifiedValue = state.value?.takeIf { it.isNotBlank() }?.let { raw ->
+        when {
+            english && raw.endsWith(" %") -> raw.removeSuffix(" %").replace(',', '.') + "%"
+            raw == "active" -> stringResource(R.string.active)
+            raw == "inactive" -> stringResource(R.string.inactive)
+            raw == "dormant" -> stringResource(R.string.dormant)
+            else -> raw
+        }
+    }
     val message = when (state.status) {
         CockpitReadState.Status.NOT_CONFIGURED -> R.string.not_configured
         CockpitReadState.Status.ACCESS_DENIED -> R.string.access_denied
