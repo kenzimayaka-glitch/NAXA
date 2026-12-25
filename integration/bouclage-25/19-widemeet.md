@@ -4,13 +4,15 @@
 
 ## Reprise du 25 décembre · contrôles complémentaires
 
-[Source retenue 7b9f8863](https://github.com/kenzimayaka-glitch/NAXA/commit/7b9f88639f70e8d7f9778f1f197fdb1048f0de9c) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)
+[Source retenue ff18ba29](https://github.com/kenzimayaka-glitch/NAXA/commit/ff18ba2989d8cecc352a0999aec384f978f68451) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)
 
 | Contrôle réussi | Source et tâche GitHub Actions | Limite de la preuve |
 |---|---|---|
 | 🟢 15 essais Android 15. Le retrait local du consentement s’applique hors ligne. Les sessions sont isolées et la salle est relue avant l’ouverture de la notification. | [3eb21d38](https://github.com/kenzimayaka-glitch/NAXA/commit/3eb21d38cbb8a38c92dc710bab2e530a097a23b5) · [Tâche 160028318695](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51764863720/job/160028318695) | Aucun message envoyé. Le dernier essai FCM du compte de service a échoué sur la permission d’envoi. |
 
 Le résultat vaut pour le scénario et la révision cités. Les conditions commerciales restent ouvertes.
+
+🟢 [WideMeet · assemblage Release complet](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51768025161/job/160038501487) · [Source de la PR](https://github.com/kenzimayaka-glitch/NAXA/commit/e937e585f5f29706dda96652fb766137af34c816). Après deux dépassements de délai sur l’analyse Kotlin, le réglage Lint 8.8.2 a permis de terminer lintVitalRelease et assembleRelease, notifications activées. Paquet contrôlé, non débogable et non signé, supprimé en fin de tâche. La réception FCM reste bloquée. Ce contrôle s’ajoute aux 15 tâches de la matrice Android.
 
 🔴 [Contrôle de production](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51767000902/job/160035232636) · WM_PUSH_QUALIFIED absent. L’administrateur Firebase doit examiner le [refus FCM](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51761272626), puis constater une réception réelle et l’ouverture de la bonne salle avant de déclarer ce paramètre validé.
 
@@ -49,4 +51,4 @@ Vérifier les parcours modifiés avec les références visuelles, les langues at
 
 La distribution exige une version identifiée, la preuve de son origine, la mise à niveau ou le retour arrière et la conservation des données. Aucun accord de publication n’est déduit de ce document.
 
-[Registre des 25 périmètres](README.md) · [Révisions exactes](revisions.json)
+[Registre des 25 périmètres](README.md) · [Révisions de la reprise](reprise.json) · [Révisions antérieures](revisions.json)

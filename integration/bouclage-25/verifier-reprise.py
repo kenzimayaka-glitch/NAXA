@@ -16,7 +16,12 @@ for n in ast.parse(script.read_text()).body:
 assert len(refs)==2
 prior='53256d52d06e454140cbce920000c4e2fafc5b09'
 main=git('rev-parse','origin/main')
-assert main==meta['main'], ('updated main',main)
+# Immutable reference base plus exact inspection of any new work on main.
+assert git('merge-base',meta['main'],main)==meta['main']
+if main!=meta['main']:
+    newer=git('diff','--name-only','--no-renames',meta['main'],main).splitlines()
+    assert all(p.startswith('.github/workflows/') for p in newer),('new files on main',newer)
+    print('MAIN_CI_EVOLUTION',main,*newer)
 assert git('merge-base',start,'HEAD')==start
 merged=git('merge-tree','--write-tree',main,'HEAD')
 print('MAIN',main,'HEAD',git('rev-parse','HEAD'),'ASSEMBLY',merged,flush=True)
@@ -266,7 +271,20 @@ release=meta['release']
 variants=release['jobs']
 assert len(set(x['app'] for x in variants))==len(variants)==15
 assert git('merge-base',release['sha'],'HEAD')==release['sha']
-assert not delta(release['sha'],merged,['integration/FAMILLE-NAXA/apps/android','integration/FAMILLE-NAXA/packages','integration/NAXA/android'])
+android_changes=delta(release['sha'],merged,['integration/FAMILLE-NAXA/apps/android','integration/FAMILLE-NAXA/packages','integration/NAXA/android'])
+# The 15 original build jobs must still cover the exact same application code.
+# NAXA+ instrumentation and WideMeet are checked separately below.
+assert not any(v['app']=='widemeet' for v in variants)
+test_prefix='integration/NAXA/android/app/src/androidTest/java/cm/naxa/app/'
+for path in sorted(android_changes):
+    assert path in sources,('missing proof',path)
+    rid=str(sources[path]['run'])
+    rec=meta['checks'][rid]
+    if path.startswith(test_prefix) and path.endswith('.kt'):
+        assert rec['scope']==[1] and rec['sha']!=release['sha']
+        print('INSTRUMENTATION',rid,path)
+        continue
+    raise AssertionError(('release source changed',path))
 for variant in variants:
     target=expected['work/'+variant['app']] if variant['id']>=20 else release['sha']
     assert variant['sha']==target
@@ -274,3 +292,35 @@ for variant in variants:
 verify_run((str(release['run']),dict(branch='bulk/qualification-20261225',sha=release['sha'],jobs=[x['job'] for x in variants],scope=[])))
 print('ANDROID_DELTA',len(variants),'UNSIGNED',sum(x['apk'] for x in variants))
 print('R10_RECONCILED_25_DIFFERENTIAL_ONLY')
+# Verify all case IDs without granting commercial approval to partial evidence.
+for path,num in [('01',194),('04',37),('04-retraits',6),('18',61),('20',113),('21',99),('22',128),('23',142),('24',207)]:
+    rows=pathlib.Path('integration/bouclage-25/registre-'+path+'.tsv').read_text().splitlines()
+    assert len(rows)==num+1,(path,len(rows))
+    print('INVENTORY_LINES',path,num)
+
+review=pathlib.Path('integration/bouclage-25/DECISIONS.md').read_text()
+for row in meta['decisions']:
+    tab=pathlib.Path('integration/bouclage-25/registre-%02d.tsv'%row['id']).read_text().splitlines()[1:]
+    assert set(row['refs']) <= {line.split('\t')[0] for line in tab}
+    assert str(row['job']) in review and row['sha'] in review
+    if str(row['run']) in meta['checks']:
+        known=meta['checks'][str(row['run'])]
+        assert known['sha']==row['sha'] and row['job'] in known['jobs'] and row['id'] in known['scope']
+    else:
+        assert str(row['run']) in meta['external']
+        known=meta['external'][str(row['run'])]
+        assert known['sha']==row['sha'] and row['job'] in known['jobs']
+for rid,case in meta['external'].items():
+    assert rid in {'51766107239','51766863854','51766745386','51768025161','51766700073'}
+    # Independent test branches, each fixed to its own commit. Never count
+    # either the observed BTP defect or the prototype as a shipped fix.
+    req=urllib.request.Request(os.environ['GITHUB_API_URL']+'/repos/'+os.environ['GITHUB_REPOSITORY']+'/actions/runs/'+rid+'/jobs?per_page=100',headers={"Authorization":"Bearer "+os.environ['GH_TOKEN']})
+    with urllib.request.urlopen(req,timeout=30) as fh:jobs=json.load(fh)['jobs']
+    assert set(case['jobs'])<={j['id'] for j in jobs if j['conclusion']=='success' and j['head_sha']==case['sha']}
+    if rid=='51768025161':
+        wm=git('show',case['sha']+':.github/workflows/suite-wm-lint.yml')
+        target='e937e585f5f29706dda96652fb766137af34c816'
+        assert 'ref: '+target in wm and ':widemeet:lintVitalRelease' in wm and ':widemeet:assembleRelease' in wm
+        assert not delta(target,merged,['integration/FAMILLE-NAXA/apps/android/widemeet','integration/FAMILLE-NAXA/packages'])
+    print('ADDITIONAL_PROOF',rid,case['sha'])
+print('REGISTER_CROSSCHECK_OK',len(meta['decisions']))

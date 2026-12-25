@@ -4,12 +4,13 @@
 
 ## Reprise du 25 décembre · contrôles complémentaires
 
-[Source retenue 7b9f8863](https://github.com/kenzimayaka-glitch/NAXA/commit/7b9f88639f70e8d7f9778f1f197fdb1048f0de9c) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)
+[Source retenue ff18ba29](https://github.com/kenzimayaka-glitch/NAXA/commit/ff18ba2989d8cecc352a0999aec384f978f68451) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)
 
 | Contrôle réussi | Source et tâche GitHub Actions | Limite de la preuve |
 |---|---|---|
 | 🟢 8/8 Node dont sept sous-tests. Chromium et PostgreSQL jetable avec les fonctions métier des deux stocks. ZIPPLE 17 → 14 → 17 et GrillaD 2 → 0 → 2, commande concurrente, reprise, erreurs de site, annulations et restitutions uniques. | [c0e45a07](https://github.com/kenzimayaka-glitch/NAXA/commit/c0e45a076ec6f3f3b9a3bdb0ebf462def4233eee) · [Tâche 160030079717](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51765416323/job/160030079717) | Fixtures de schéma, identité et transport simulés, pas de synchronisation hébergée ni de restauration Google. |
 | 🟢 3/3 Node supplémentaires sur la passerelle GrillaD avec RPC simulés. La lecture de 6 000,00 FCFA conserve 6 000 FCFA, coupure et saisie ambiguë couvertes. | [db61c58f](https://github.com/kenzimayaka-glitch/NAXA/commit/db61c58f994b9b90e5a612d53fd4abb5923c94ba) · [Tâche 160028764175](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51765002187/job/160028764175) | Paiement opérateur non testé. |
+| 🟢 Contrôle de non-régression de la PR nº 2. Les 25 tests de lecture et de rapprochement passent après ajout du fichier GrillaD au dossier extrait par GitHub Actions. Les messages recomposés et les dates impossibles restent refusés. | [e937e585](https://github.com/kenzimayaka-glitch/NAXA/commit/e937e585f5f29706dda96652fb766137af34c816) · [Tâche 160037006316](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51767556049/job/160037006316) | Reprise du même jeu de tests. Ces résultats de la PR ne sont pas 25 scénarios métier supplémentaires. Aucun paiement réel. |
 
 Le résultat vaut pour le scénario et la révision cités. Les conditions commerciales restent ouvertes.
 
@@ -43,4 +44,4 @@ Vérifier les parcours modifiés avec les références visuelles, les langues at
 
 La distribution exige une version identifiée, la preuve de son origine, la mise à niveau ou le retour arrière et la conservation des données. Aucun accord de publication n’est déduit de ce document.
 
-[Registre des 25 périmètres](README.md) · [Révisions exactes](revisions.json)
+[Registre des 25 périmètres](README.md) · [Révisions de la reprise](reprise.json) · [Révisions antérieures](revisions.json)

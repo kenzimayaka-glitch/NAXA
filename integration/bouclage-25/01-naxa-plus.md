@@ -4,14 +4,18 @@
 
 ## Reprise du 25 décembre · contrôles complémentaires
 
-[Source retenue 7b9f8863](https://github.com/kenzimayaka-glitch/NAXA/commit/7b9f88639f70e8d7f9778f1f197fdb1048f0de9c) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)
+[Source retenue ff18ba29](https://github.com/kenzimayaka-glitch/NAXA/commit/ff18ba2989d8cecc352a0999aec384f978f68451) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)
 
 | Contrôle réussi | Source et tâche GitHub Actions | Limite de la preuve |
 |---|---|---|
 | 🟢 25/25 Node.js avec stockage simulé, horodatage distinct de retransmission, récupération de l’historique, suppression des doubles crédits et rejet des SMS composés. | [db61c58f](https://github.com/kenzimayaka-glitch/NAXA/commit/db61c58f994b9b90e5a612d53fd4abb5923c94ba) · [Tâche 160028764175](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51765002187/job/160028764175) | Le rapprochement opérateur et la livraison réelle ne sont pas testés. |
 | 🟢 8/8 sous Node et PostgreSQL jetable. Routes NAXA+, fonction de rapprochement et déclencheur d’arrivée du référentiel. Crédit puis débit, débit puis crédit, quatre relectures concurrentes du reçu unique en attente de caisse, excès de délai de 25 h, erreur de montant, correction, ambiguïté, troncature et expiration partenaire. | [237a42e6](https://github.com/kenzimayaka-glitch/NAXA/commit/237a42e6d82f336211e50b9c75299406c8566d52) · [Tâche 160030797635](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51765637750/job/160030797635) | Schéma de laboratoire. Authentification et appels de déclaration simulés. Pas de validation de la base hébergée, des fenêtres courtes ou de la caisse réelle. |
+| 🟢 Contrôle de non-régression de la PR nº 2. Les 25 tests de lecture et de rapprochement passent après ajout du fichier GrillaD au dossier extrait par GitHub Actions. Les messages recomposés et les dates impossibles restent refusés. | [e937e585](https://github.com/kenzimayaka-glitch/NAXA/commit/e937e585f5f29706dda96652fb766137af34c816) · [Tâche 160037006316](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51767556049/job/160037006316) | Reprise du même jeu de tests. Ces résultats de la PR ne sont pas 25 scénarios métier supplémentaires. Aucun paiement réel. |
+| 🟢 Sur Android 15, quatre tests et dix captures de 320 × 640 pixels couvrent huit identifiants, dont les CGU et le ticket Express. [Archive de recette](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51766745386/artifacts/17841621364). | [009c4c8a](https://github.com/kenzimayaka-glitch/NAXA/commit/009c4c8a969ca19412b21ee9169e51a211709103) · [Tâche 160034405081](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51766745386/job/160034405081) | Huit images distinctes. Le chargement, les états hors ligne et les deux images identiques du ticket restent insuffisants pour qualifier la parité ou l’agrandissement. |
 
 Le résultat vaut pour le scénario et la révision cités. Les conditions commerciales restent ouvertes.
+
+🟡 [Revue des états Android](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51767879134/job/160038026622) · La série de 52 cas sous Android 15 a produit 51 captures et 49 empreintes distinctes. Le 010 attend à tort un message réseau pour des préférences locales. Le 145 montre l’image du 142. La série reste exclue du compteur des tâches réussies. Les 015 et 139 montrent le même registre pour deux rôles. Les données hors ligne ne démontrent pas l’action métier.
 
 ## Références de la campagne antérieure
 
@@ -49,4 +53,4 @@ Vérifier les parcours modifiés avec les références visuelles, les langues at
 
 La distribution exige une version identifiée, la preuve de son origine, la mise à niveau ou le retour arrière et la conservation des données. Aucun accord de publication n’est déduit de ce document.
 
-[Registre des 25 périmètres](README.md) · [Révisions exactes](revisions.json)
+[Registre des 25 périmètres](README.md) · [Révisions de la reprise](reprise.json) · [Révisions antérieures](revisions.json)

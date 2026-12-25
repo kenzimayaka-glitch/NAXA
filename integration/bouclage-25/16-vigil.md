@@ -4,11 +4,12 @@
 
 ## Reprise du 25 décembre · contrôles complémentaires
 
-[Source retenue 7b9f8863](https://github.com/kenzimayaka-glitch/NAXA/commit/7b9f88639f70e8d7f9778f1f197fdb1048f0de9c) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)
+[Source retenue ff18ba29](https://github.com/kenzimayaka-glitch/NAXA/commit/ff18ba2989d8cecc352a0999aec384f978f68451) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)
 
 | Contrôle réussi | Source et tâche GitHub Actions | Limite de la preuve |
 |---|---|---|
 | 🟢 7 essais sur transport simulé. Une ancienne alerte ou un rapport périmé ne peuvent être restitués après un changement de compte, de session ou de site. | [117b17b6](https://github.com/kenzimayaka-glitch/NAXA/commit/117b17b6fb0bb012bf9fae8db652e589e732ad98) · [Tâche 160028845270](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51765028092/job/160028845270) | Matériel, astreinte et secours P1 à vérifier en conditions réelles. |
+| 🟢 Sur la PR nº 2, les 9 tests de secteur et de rôle et le parcours Chromium ont réussi. L’escalade, la reprise du suivi interrompu et le rapport d’entreprise sont confirmés. Les 43 ressources et 51 opérations historiques sont préservées. | [5fcc0ce4](https://github.com/kenzimayaka-glitch/NAXA/commit/5fcc0ce45c5b7313b7e69dcd7e74286695f98eef) · [Tâche 160036722719](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51767469073/job/160036722719) | Les réponses de la session de recette sont simulées. Les essais des badges, de la caméra et des secours sur site restent ouverts. |
 
 Le résultat vaut pour le scénario et la révision cités. Les conditions commerciales restent ouvertes.
 
@@ -43,4 +44,4 @@ Vérifier les parcours modifiés avec les références visuelles, les langues at
 
 La distribution exige une version identifiée, la preuve de son origine, la mise à niveau ou le retour arrière et la conservation des données. Aucun accord de publication n’est déduit de ce document.
 
-[Registre des 25 périmètres](README.md) · [Révisions exactes](revisions.json)
+[Registre des 25 périmètres](README.md) · [Révisions de la reprise](reprise.json) · [Révisions antérieures](revisions.json)

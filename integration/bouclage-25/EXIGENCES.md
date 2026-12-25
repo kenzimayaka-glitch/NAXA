@@ -1,5 +1,7 @@
 # Détail de 987 entrées documentaires
 
+[Derniers contrôles et écarts par identifiant](DECISIONS.md) · Les chiffres ci-dessous décrivent le relevé de départ.
+
 Les 194 vues NAXA+ restent ouvertes, avec 5 écrans et 9 composants isolés, puis 180 lignes sans capture liée. Sur les 43 critères Services, la décision du 20 décembre retire 6 fonctions de réunion. Les 37 actifs se répartissent en 14 recettes à vérifier sur le candidat, 9 partielles et 14 validations externes. Pour COTIZ, les 37 verts et 24 jaunes concernent la matrice B2 historique. Les fiches de NAXA TV indiquent 76 parcours partiels et 131 à prouver.
 
 BTP, Collect, Finance et Logistics regroupent 482 parcours, dont 71 partiels et 411 à prouver. Pour les 8 produits ci-dessous, l’inventaire conserve les constats du document source sur sa révision. Aucun résultat de test récent n’est déduit d’un libellé. Les [fiches de recette](README.md) portent les preuves ciblées et les contrôles à effectuer.

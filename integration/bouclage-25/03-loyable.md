@@ -4,12 +4,13 @@
 
 ## Reprise du 25 décembre · contrôles complémentaires
 
-[Source retenue 7b9f8863](https://github.com/kenzimayaka-glitch/NAXA/commit/7b9f88639f70e8d7f9778f1f197fdb1048f0de9c) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)
+[Source retenue ff18ba29](https://github.com/kenzimayaka-glitch/NAXA/commit/ff18ba2989d8cecc352a0999aec384f978f68451) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)
 
 | Contrôle réussi | Source et tâche GitHub Actions | Limite de la preuve |
 |---|---|---|
 | 🟢 2/2 Compose Android 15. Devis modifié, expiré ou remplacé, nouvelle approbation après relecture. | [bc9292c6](https://github.com/kenzimayaka-glitch/NAXA/commit/bc9292c62a83a4f5269094e30d9e624047091f1d) · [Tâche 160028401864](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51764890019/job/160028401864) | Transport simulé, les deux appareils sur le même serveur restent à vérifier. |
 | 🟢 7 jalons Chromium avec deux sessions, Auth et PostgreSQL isolés, devis de 10 000 FCFA, changement de validité avant décision, approbation après relecture, clôture, refus et révocation relus. | [97c0ced9](https://github.com/kenzimayaka-glitch/NAXA/commit/97c0ced97a0c80c74cb1438048aff76eece9f991) · [Tâche 160029086282](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51765101888/job/160029086282) | Aucune preuve sur deux appareils physiques. |
+| 🟢 Cinq essais Compose sur Android 15. Acceptation de la mission dans Services, approbation du devis de 10 000 FCFA dans LOYABLE malgré la réponse perdue, relecture du statut approuvé, fin des travaux, refus d’une seconde mission et rejet après révocation. La base confirme la clôture et le rejeu sans doublon. | [4e4aa4d4](https://github.com/kenzimayaka-glitch/NAXA/commit/4e4aa4d4342f61aaa8a380adc728dfb1800ac38e) · [Tâche 160034905837](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51766895498/job/160034905837) | Deux applications installées sur le même émulateur. Un relais local associe leurs écrans à deux sessions Web authentifiées, sur une base jetable. Le devis initial et la clôture sont pilotés par API. Restent les transports natifs sur deux téléphones. |
 
 Le résultat vaut pour le scénario et la révision cités. Les conditions commerciales restent ouvertes.
 
@@ -30,7 +31,7 @@ Retrait du QR en cas de perte du rôle ou d’expiration. Contrôle périodique 
 | Devis après changement de mission | 🟢 | 1 parcours Compose, Android 15. Le bailleur ne peut pas accepter une ancienne décision si le montant ou l’état a changé après relecture. | [57a85df8](https://github.com/kenzimayaka-glitch/NAXA/commit/57a85df837075b01ca6f7c31431a2802954dc4c8) · [Actions 51752928209](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51752928209/job/159989801237) |
 | Restauration des archives | 🟢 | 2 essais Android 15. Le bailleur peut prévisualiser et confirmer la restauration. Une archive d’une autre organisation est rejetée avant tout appel métier. Transport Google simulé. | [a8726f57](https://github.com/kenzimayaka-glitch/NAXA/commit/a8726f57c199d92b1499cbdc0b3ab13fbe2451ef) · [Actions 51754666959](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51754666959/job/159995400938) |
 
-La [recette Web sous deux sessions](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51751271795/job/159984534139) couvre le devis, la décision, la clôture, le refus, la révocation et le rejeu sur environnement isolé. Les essais Android de cette passe restent séparés.
+La [recette Web sous deux sessions](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51751271795/job/159984534139) couvre le devis, la décision, la clôture, le refus, la révocation et le rejeu sur environnement isolé. Les clients Android ont ensuite été reliés sur un émulateur à des sessions de laboratoire séparées.
 
 ## Conditions restant à remplir
 
@@ -46,4 +47,4 @@ Vérifier les parcours modifiés avec les références visuelles, les langues at
 
 La distribution exige une version identifiée, la preuve de son origine, la mise à niveau ou le retour arrière et la conservation des données. Aucun accord de publication n’est déduit de ce document.
 
-[Registre des 25 périmètres](README.md) · [Révisions exactes](revisions.json)
+[Registre des 25 périmètres](README.md) · [Révisions de la reprise](reprise.json) · [Révisions antérieures](revisions.json)
