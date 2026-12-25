@@ -18,7 +18,7 @@ import java.util.UUID
 
 // Host must supply scope from verified workspace context. No automatic demo fallback.
 @Composable fun ConnectedTreasuryScreen(scope:TreasuryScope,gateway:NativeTreasuryGateway,canWrite:Boolean,onBusiness:()->Unit={},onBilling:()->Unit={}){
- key(scope){
+ key(scope,gateway){
   val context=LocalContext.current
   val port=remember(scope,gateway){
    val recovery=NativeDurableTreasury(scope,gateway,NativeRecoveryDatabase.get(context))
@@ -80,8 +80,35 @@ internal interface TreasuryScreenPort {
  var lastReceipt by remember{mutableStateOf<TreasuryReceipt?>(null)}
  var ready by remember{mutableStateOf(false)}
  val coroutine=rememberCoroutineScope()
- suspend fun load(){snapshot=port.read()}
- LaunchedEffect(Unit){busy=true;try{load();pending=port.restore();ready=true;if(pending!=null)status="Demande précédente à confirmer"}catch(e:Exception){status="Accès ou récupération indisponible"}finally{busy=false}}
+ suspend fun load(){
+  val fresh=port.read()
+  lastReceipt?.let { r ->
+   check(fresh.version >= r.resultVersion)
+   if(fresh.version == r.resultVersion) check(
+    fresh.cash==r.cash && fresh.om==r.om && fresh.mtn==r.mtn && fresh.open==r.open
+   )
+  }
+  snapshot=fresh
+ }
+ suspend fun refresh(){
+  busy=true
+  try{
+   load()
+   if(!ready){
+    val restored=port.restore()
+    check(restored==null || TreasuryContract.valid(scope,restored))
+    pending=restored
+    ready=true
+   }
+   status=if(pending!=null)"Demande précédente à confirmer" else ""
+  }catch(e:CancellationException){throw e}
+  catch(e:Exception){
+   ready=false
+   snapshot=null
+   status="Accès ou récupération indisponible"
+  }finally{busy=false}
+ }
+ LaunchedEffect(Unit){refresh()}
  fun submit(kind:String?){
   if(busy||!canWrite||!ready)return
   val c=pending?:run{
@@ -115,7 +142,7 @@ internal interface TreasuryScreenPort {
   Button(enabled=ready&&!busy&&pending==null,onClick=onBusiness){Text("Gestion métier")}
   Button(enabled=ready&&!busy&&pending==null,onClick=onBilling){Text("Abonnement My NAXA")}
   snapshot?.let{s->Text("Espèces : ${s.cash} FCFA");Text("Orange Money : ${s.om} FCFA");Text("MTN MoMo : ${s.mtn} FCFA");Text(if(s.open)"Caisse ouverte" else "Caisse fermée")}
-  Button(enabled=!busy&&pending==null,onClick={busy=true;coroutine.launch{try{load();status=""}catch(e:Exception){snapshot=null;status="Accès indisponible"}finally{busy=false}}}){Text("Actualiser")}
+  Button(enabled=!busy&&pending==null,onClick={busy=true;coroutine.launch{refresh()}}){Text("Actualiser")}
   if(canWrite&&ready&&snapshot!=null&&pending==null){
    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){listOf("OM","MTN").forEach{n->FilterChip(selected=network==n,enabled=!busy&&pending==null,onClick={network=n},label={Text(n)})}}
    OutlinedTextField(value=amount,onValueChange={amount=it},enabled=!busy&&pending==null,label={Text("Montant FCFA")},modifier=Modifier.fillMaxWidth())
@@ -126,7 +153,7 @@ internal interface TreasuryScreenPort {
    ops.filter{snapshot?.declarativeEnabled!=true||it.first in listOf("open","close")}.forEach{(k,l)->Button(enabled=!busy&&pending==null,onClick={submit(k)},modifier=Modifier.fillMaxWidth()){Text(l)}}
   }
   if(canWrite&&ready&&pending!=null)Button(enabled=!busy,onClick={submit(null)}){Text("Reprendre la même demande")}
-  if(!ready&&!busy)Button(onClick={busy=true;coroutine.launch{try{load();pending=port.restore();ready=true;status=if(pending!=null)"Demande précédente à confirmer" else ""}catch(e:Exception){status="Récupération indisponible"}finally{busy=false}}}){Text("Réessayer la récupération sécurisée")}
+  if(!ready&&!busy)Button(onClick={busy=true;coroutine.launch{refresh()}}){Text("Réessayer la récupération sécurisée")}
   Text(status)
   lastReceipt?.let{receipt->
    OutlinedCard(Modifier.fillMaxWidth()){

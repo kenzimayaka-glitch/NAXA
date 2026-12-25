@@ -31,11 +31,19 @@ class TreasuryRecoveryComposeTest {
   var accepted:TreasuryReceipt?=null
   var recorded=false
   var badRefresh=false
+  var failRestore=false
+  var inconsistent=false
+  var restores=0
   override suspend fun read():NativeTreasurySnapshot {
    if(recorded&&firstRefreshFails&&!badRefresh){badRefresh=true;throw IOException("fixture read failure")}
+   if(recorded&&inconsistent)return NativeTreasurySnapshot(900L,200L,300L,8L,true)
    return NativeTreasurySnapshot(100L,200L,300L,if(recorded)8L else 7L,accepted?.open?:startsOpen)
   }
-  override suspend fun restore()=staged
+  override suspend fun restore():TreasuryCommand? {
+   restores++
+   if(failRestore)throw IOException("recovery not available")
+   return staged
+  }
   override suspend fun stage(command:TreasuryCommand){stageCount++;staged=command}
   lateinit var scope:TreasuryScope
   override suspend fun send(event:String):TreasuryReceipt{
@@ -87,5 +95,37 @@ class TreasuryRecoveryComposeTest {
   waitText("Espèces comptées : 90 FCFA")
   waitText("Écart déclaré : -10 FCFA")
   compose.runOnIdle{assertEquals("cash_missing",port.accepted?.varianceReason);assertEquals(1,port.calls.size)}
+ }
+
+ @Test fun retryAfterInterruptedRestoreReadsTheJournalBeforeEnablingWrites(){
+  val port=Port(false,false,true).also{ it.failRestore=true }
+  open(port)
+  waitText("Accès ou récupération indisponible")
+  compose.onNodeWithText("Espèces : 100 FCFA").assertDoesNotExist()
+  val event=UUID.randomUUID().toString()
+  compose.runOnIdle{
+   port.staged=TreasuryCommand(event,"close",null,100L,7L)
+   port.failRestore=false
+  }
+  click("Actualiser")
+  waitText("Demande précédente à confirmer")
+  compose.onNodeWithText("Clôturer (montant compté)").assertDoesNotExist()
+  click("Reprendre la même demande")
+  waitText("Caisse fermée")
+  compose.runOnIdle{
+   assertEquals(listOf(event),port.calls)
+   assertEquals(2,port.restores)
+   assertEquals(0,port.stageCount)
+  }
+ }
+ @Test fun contradictoryBalanceNeverReplacesConfirmedReceipt(){
+  val port=Port(false,false).also{it.inconsistent=true}
+  open(port)
+  waitText("Opération déclarative enregistrée. Soldes indisponibles : actualisez.")
+  compose.onNodeWithText("Espèces : 900 FCFA").assertDoesNotExist()
+  compose.runOnIdle{port.inconsistent=false}
+  click("Actualiser")
+  waitText("Caisse ouverte")
+  compose.runOnIdle{assertEquals(1,port.calls.size)}
  }
 }

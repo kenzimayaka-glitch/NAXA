@@ -84,9 +84,13 @@ internal class StaffAccess private constructor(private val call: Request, val sc
                 val path = "/auth/v1/factors/" + f.getString("id")
                 val challenge = (call("$path/challenge", JSONObject(), token) as JSONObject).getString("id")
                 require(uuid(challenge))
+                val provisional = token
                 token = (call("$path/verify", JSONObject().put("challenge_id", challenge)
                     .put("code", code), token) as JSONObject).getString("access_token")
-                check(isToken(token) && (call("/auth/v1/user", null, token) as JSONObject).get("id") == actor)
+                check(isToken(token) && token != provisional)
+                val confirmed = call("/auth/v1/user", null, token) as JSONObject
+                check(confirmed.get("id") == actor && confirmed.optJSONObject("app_metadata")
+                    ?.optBoolean("must_change_password") != true)
             }
             val scope = dashboard(call, token)
             return StaffAccess(call, scope, expiry(token, actor, 540, System.currentTimeMillis()), token)

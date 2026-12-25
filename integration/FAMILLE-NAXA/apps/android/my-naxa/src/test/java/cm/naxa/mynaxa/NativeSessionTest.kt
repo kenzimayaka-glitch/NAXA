@@ -88,4 +88,31 @@ class NativeSessionTest {
         assertTrue(runCatching { Scope.read(data().put("applications",JSONArray().put(row()).put(row()))) }.isFailure)
         assertTrue(runCatching { Scope.read(data().put("planned_assignments",JSONArray().put(row().put("status","planned")))) }.isFailure)
     }
+
+    @Test fun refuseStaleOrReassignedMfaBeforeReadingApplications() {
+        mfa = true
+        for (mode in listOf("unchanged", "changedActor", "reset", "interrupted")) {
+            verified = false
+            val guarded: Request = { path, body, current ->
+                val reply = request(path, body, current)
+                when {
+                    path.endsWith("/verify") && mode == "unchanged" ->
+                        JSONObject().put("access_token", current)
+                    verified && path.endsWith("/user") -> when (mode) {
+                        "changedActor" -> JSONObject().put("id", other)
+                        "reset" -> JSONObject().put("id", id).put("app_metadata",
+                            JSONObject().put("must_change_password", true))
+                        "interrupted" -> throw java.io.IOException()
+                        else -> reply
+                    }
+                    else -> reply
+                }
+            }
+            assertTrue(runCatching {
+                StaffAccess.signIn(guarded, "a@local.invalid", "fixture1", "000123")
+            }.isFailure)
+            assertEquals(0, reads)
+        }
+        assertEquals(role, sign("000123").scope.role)
+    }
 }
