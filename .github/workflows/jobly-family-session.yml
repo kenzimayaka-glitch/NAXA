@@ -1,0 +1,45 @@
+name: Jobly - sessions Vigil et Kiosko en isolation
+on:
+  workflow_dispatch:
+  push:
+    branches: [jobly-original-supabase-20261225]
+    paths: [.github/workflows/jobly-family-session.yml, 'qa/jobly-auth/family*']
+permissions: {contents: read}
+jobs:
+  access:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            qa/jobly-auth
+            integration/FAMILLE-NAXA/apps/web/kiosko/functions/api
+            integration/FAMILLE-NAXA/apps/web/kiosko/server
+            integration/FAMILLE-NAXA/apps/web/naxa-security/src
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.75.0
+      - name: Vérifier les clients contre Auth et PostgREST locaux sur schéma synthétique
+        run: |
+          set -euo pipefail
+          umask 077
+          web="$PWD/integration/FAMILLE-NAXA/apps/web"
+          tests="$PWD/qa/jobly-auth"
+          cd "$(mktemp -d)"
+          cp "$tests/family.mjs" .
+          npx --yes esbuild@0.25.12 "$web/naxa-security/src/security-session.ts" --bundle --platform=node --format=esm --outfile=vigil.mjs --define:import.meta.env.VITE_SECURITY_PUBLISHABLE_KEY='"sb_publishable_local"'
+          npx --yes esbuild@0.25.12 "$web/kiosko/functions/api/session.js" --bundle --platform=node --format=esm --outfile=kiosk.mjs
+          supabase init >/dev/null
+          trap 'supabase stop --no-backup >/dev/null 2>&1 || true; rm -f .env.local startup.log' EXIT
+          supabase start -x studio,inbucket,edge-runtime,storage-api,imgproxy,realtime,logflare,vector,postgres-meta,supavisor >startup.log 2>&1 || { echo 'Local stack startup failed'; exit 1; }
+          supabase status -o env >.env.local 2>/dev/null
+          source .env.local
+          [[ "$API_URL" == http://127.0.0.1:54321 && "$DB_URL" == *@127.0.0.1:54322/postgres ]]
+          psql "$DB_URL" -Xq -v ON_ERROR_STOP=1 -f "$tests/family.sql"
+          export API_URL ANON_KEY SERVICE_ROLE_KEY
+          node family.mjs
