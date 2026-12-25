@@ -2,6 +2,24 @@
 
 25 décembre 2026 · 🟡 Technique · 🔴 Commercial
 
+## Reprise des six applications du 25 décembre
+
+[Registre des six](SIX.md) · [Continuité de référence](../NAXA/docs/CONTINUITE_IA_NAXA.md) · [Complément](../NAXA/docs/RESERVES_ANDROID_20261221.md)
+
+🟢 **Acquis historiques.** Les 268 contrôles du 21 décembre restent acquis sur leur candidat. Le 24 décembre, la campagne Alpha 4 sur Pixel 8 a réussi 32 scénarios. Le code 1 signé et la révision 2 du code 8 ont des statuts différents.
+
+🟢 **Complément vérifié.** Ticket Express contrôle à nouveau les droits et les fenêtres de 5 et 10 minutes après interruption. Deux validations concurrentes d’un même encaissement simulé produisent une écriture, un retrait de stock et un reçu stable. PostgreSQL jetable, MTN et Orange simulés. Les deux scripts SQL restent des brouillons.
+
+[Ticket Express](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51779179281/job/160074346244)
+
+🟡 **À terminer.** Invitations chez le destinataire et règlement réel avec reçu, parité des vues et rôles, génération Gemini, restauration Google, annexes et dépôt DSF. Le test physique Alpha 4 ne couvre pas le candidat modifié.
+
+🔴 **Distribution.** Le certificat du code 1 concorde avec le kit du code 8. La signature de la version actualisée et la mise à niveau restent à prouver. [Justificatif de signature](../NAXA/.codex/naxa-cloud/RELEASE-8.md#L15).
+
+---
+
+Les constats suivants décrivent les campagnes antérieures. Les compléments ci-dessus prévalent pour les points réexaminés.
+
 ## Qualification CTO du 25 décembre
 
 **Commerce et paiements** · [Révision intégrée](https://github.com/kenzimayaka-glitch/NAXA/commit/ae4da9523b29e12f6ed596f7f17c016f4b1e6a83) · [ae4da952](https://github.com/kenzimayaka-glitch/NAXA/commit/ae4da9523b29e12f6ed596f7f17c016f4b1e6a83) · [Tableau CTO](CTO.md)

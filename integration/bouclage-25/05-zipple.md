@@ -2,6 +2,24 @@
 
 25 décembre 2026 · 🟡 Technique · 🔴 Commercial
 
+## Reprise des six applications du 25 décembre
+
+[Registre des six](SIX.md) · [Continuité de référence](../FAMILLE-NAXA/docs/apps/zipple/CONTINUITE_ZIPPLE.md) · [Complément](../FAMILLE-NAXA/docs/qualification/ZIPPLE_BULK8_CUMUL_20261221.md) · [Variante cb992d09](../../ecarts/FAMILLE-NAXA/cb992d092bf81d2997573935c40375f7eb5b4fba/docs/apps/zipple/CONTINUITE_ZIPPLE.md) · [Version précédemment affichée](https://github.com/kenzimayaka-glitch/NAXA/blob/d5b9c8d3d80bebb21ea1376919dff50139a10d95/integration/FAMILLE-NAXA/docs/apps/zipple/CONTINUITE_ZIPPLE.md)
+
+🟢 **Acquis historiques.** Le 19 décembre, 125 contrôles QR ont réussi dans des environnements différents. 87 utilisent un serveur isolé, 24 séparent l’interface et le SQL, 14 simulent les réponses. Les 400 et 600 FCFA relevaient d’un règlement mixte unique.
+
+🟢 **Complément vérifié.** Les deux modèles DSF Normal et SMT manquants ont été récupérés depuis NAXA+. La compilation Release a retrouvé les deux originaux octet pour octet dans le paquet non signé. À table, la passerelle et le SQL ont traité la commande QR de 3 × 500 FCFA, la cuisine, le service puis deux versements de 500 et 1 000 FCFA. Clôture et reçu refusés avant solde. Un seul reçu reste accessible au bon invité. Aucun débit réel.
+
+[Modèles dans le paquet](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51778922453/job/160073511945) · [Addition fractionnée à table](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51780563786/job/160078808499)
+
+🟡 **À terminer.** Valider le parcours sur les pilotes hébergés, la cuisine sur appareil et la notification reçue sur appareil, la restauration multisite et le retour de stock avec GrillaD sur réseau réel.
+
+🔴 **Distribution.** Le test de coffre a réussi sur l’ancien compte. La référence ZIPPLE_SIGNING_CERT_SHA256 et le signataire historique restent à raccorder à la distribution. [Justificatif de signature](https://github.com/audreymendomo23-netizen/FAMILLE-NAXA/actions/runs/50053792526/job/154306706138).
+
+---
+
+Les constats suivants décrivent les campagnes antérieures. Les compléments ci-dessus prévalent pour les points réexaminés.
+
 ## Qualification CTO du 25 décembre
 
 **Commerce et paiements** · [Révision intégrée](https://github.com/kenzimayaka-glitch/NAXA/commit/ae4da9523b29e12f6ed596f7f17c016f4b1e6a83) · [ae4da952](https://github.com/kenzimayaka-glitch/NAXA/commit/ae4da9523b29e12f6ed596f7f17c016f4b1e6a83) · [Tableau CTO](CTO.md)

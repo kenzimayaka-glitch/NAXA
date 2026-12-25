@@ -2,6 +2,24 @@
 
 25 décembre 2026 · 🟡 Technique · 🔴 Commercial
 
+## Reprise des six applications du 25 décembre
+
+[Registre des six](SIX.md) · [Continuité de référence](../FAMILLE-NAXA/docs/naxa-services/NAXA_SERVICES_CONTINUITY_2026-11-21.md) · [Complément](../FAMILLE-NAXA/docs/naxa-services/operations/BULK8_CANDIDAT_CUMULATIF_20261221.md)
+
+🟢 **Acquis historiques.** Le socle Android et authentification conserve ses 13 succès. Le redémarrage hors ligne et le refus de l’ancien journal sont attestés le 20 décembre. La grille métier conserve 37 critères actifs après les six retraits.
+
+🟢 **Complément vérifié.** L’application prestataire bloque les devis hors plafond et contrôle l’accusé de l’envoi. Après approbation dans LOYABLE, Services relit la décision et masque la mission quand la session est révoquée. Essai à deux applications sur un émulateur, serveur N6 jetable.
+
+[7 essais Android N6 communs](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51779083399/job/160074026315) · [Compilation Release](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51779994634/job/160076969347)
+
+🟡 **À terminer.** Terminer les preuves par activité sur les 37 critères maintenus, notamment rendez-vous, dossiers, remise, charges, caisse et stock hors ligne. Vérifier la clôture unique avec les profils métier hébergés.
+
+🔴 **Distribution.** Le certificat de novembre signalé exposé figure dans l’approbation du 11 décembre. Le 20 décembre, l’APK interne utilise un autre certificat et porte une interdiction de diffusion. Une décision du propriétaire sur la référence de production est nécessaire. [Justificatif de signature](../FAMILLE-NAXA/docs/naxa-services/operations/qualification-408a4ac9.md#L7-L10).
+
+---
+
+Les constats suivants décrivent les campagnes antérieures. Les compléments ci-dessus prévalent pour les points réexaminés.
+
 ## Qualification CTO du 25 décembre
 
 **Commerce et paiements** · [Révision intégrée](https://github.com/kenzimayaka-glitch/NAXA/commit/ae4da9523b29e12f6ed596f7f17c016f4b1e6a83) · [ae4da952](https://github.com/kenzimayaka-glitch/NAXA/commit/ae4da9523b29e12f6ed596f7f17c016f4b1e6a83) · [Tableau CTO](CTO.md)

@@ -2,6 +2,24 @@
 
 25 décembre 2026 · 🟡 Technique · 🔴 Commercial
 
+## Reprise des six applications du 25 décembre
+
+[Registre des six](SIX.md) · [Continuité de référence](../FAMILLE-NAXA/docs/BOOTIK_CONTINUITE.md) · [Complément](../FAMILLE-NAXA/docs/qualification/BOOTIK_BULK8_CUMUL_20261221.md) · [Variante 8f731cf7](../../ecarts/FAMILLE-NAXA/8f731cf78895f99a5c7205969e4c0f3ff3f03cd0/docs/BOOTIK_CONTINUITE.md) · [Variante ead8ff46](../../ecarts/FAMILLE-NAXA/ead8ff46f3d8149248ad377e9125ad52b8ecf647/docs/BOOTIK_CONTINUITE.md)
+
+🟢 **Acquis historiques.** L’exécution du 20 décembre atteste 19 tests unitaires, 32 tests locaux sur émulateur et 4 tests Android connectés à un serveur isolé. La preuve des quatre bons et de leur chronologie reste rattachée aux contrôles précédents.
+
+🟢 **Complément vérifié.** Le refus partiel reprend l’identifiant envoyé. Une seconde saisie sur un reliquat périmé est bloquée. Trois tests JVM et un contrôle PostgreSQL isolé ont validé la règle. Un rejet de 2,5 laisse 4,5. Une commande tierce et un dépassement de 0,000001 sont refusés.
+
+[3 contrôles JVM](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51779130997/job/160074183717) · [Stock PostgreSQL](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51779306207/job/160074767093) · [Assemblage hors ligne](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51779994634/job/160076969146)
+
+🟡 **À terminer.** Rapprocher l’avoir et le stock entre deux sites hébergés, suivre les quatre bons sur imprimante et scanner, contrôler la caisse après coupure, le retour du sélecteur de pièces et les notifications sur appareil autorisé.
+
+🔴 **Distribution.** Le coffre historique a passé son contrôle. Récupérer la référence BOOTIK_SIGNING_CERT_SHA256 et utiliser le signataire correspondant dans le canal protégé. [Justificatif de signature](https://github.com/audreymendomo23-netizen/FAMILLE-NAXA/actions/runs/50052622766/job/154302691363).
+
+---
+
+Les constats suivants décrivent les campagnes antérieures. Les compléments ci-dessus prévalent pour les points réexaminés.
+
 ## Qualification CTO du 25 décembre
 
 **Commerce et paiements** · [Révision intégrée](https://github.com/kenzimayaka-glitch/NAXA/commit/ae4da9523b29e12f6ed596f7f17c016f4b1e6a83) · [ae4da952](https://github.com/kenzimayaka-glitch/NAXA/commit/ae4da9523b29e12f6ed596f7f17c016f4b1e6a83) · [Tableau CTO](CTO.md)

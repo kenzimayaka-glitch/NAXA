@@ -1,5 +1,7 @@
 # Jobly · état du BULK du 25 décembre 2026
 
+[**Six applications historiques · reprise du 25 décembre**](bouclage-25/SIX.md) · Sources, décisions de signature et réserves actualisées. Les campagnes précédentes restent attribuées à leurs révisions.
+
 [**Dernière qualification CTO du 25 décembre**](bouclage-25/CTO.md) · **36 tâches fonctionnelles et d’installation réussies dans 23 exécutions, sur les 25 périmètres.** Les 15 contrôles de distribution sont comptés séparément. Aucun des 25 dossiers ne démontre 90 % du livrable commercial. Les recettes ciblées sont vertes, les produits restent en qualification.
 
 ## Historique avant le lot CTO

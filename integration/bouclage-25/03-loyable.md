@@ -2,6 +2,24 @@
 
 25 décembre 2026 · 🟡 Technique · 🔴 Commercial
 
+## Reprise des six applications du 25 décembre
+
+[Registre des six](SIX.md) · [Continuité de référence](../FAMILLE-NAXA/docs/loyable/LOYABLE_CONTINUITE.md) · [Complément](../FAMILLE-NAXA/docs/loyable/PLAN_CLOTURE_C01_C12_20261224.md) · [Variante 106a7df4](../../ecarts/FAMILLE-NAXA/106a7df4ce26b155a3e405625566746a0ad55f2e/docs/loyable/LOYABLE_CONTINUITE.md) · [Version précédemment affichée](https://github.com/kenzimayaka-glitch/NAXA/blob/d5b9c8d3d80bebb21ea1376919dff50139a10d95/integration/FAMILLE-NAXA/docs/loyable/LOYABLE_CONTINUITE.md)
+
+🟢 **Acquis historiques.** Le plan du 24 décembre distingue les 166 tests Node et les 44 tests JVM de 31bea6e9 des 13 parcours instrumentés plus anciens. Les preuves Web N6 après interruption restent acquises. Le logo de la famille a été récupéré à l’identique. Le relevé 4c34faab ajoute 11 vérifications Edge et 8 du relais Web.
+
+🟢 **Complément vérifié.** L’application bailleur relit le devis et l’état dans le même PostgreSQL N6 que Services. Un accusé étranger au dossier est écarté. Le devis de 10 000 FCFA est approuvé une seule fois. Les deux APK indépendants ont été exercés sur un même émulateur Android 15.
+
+[7 essais Android N6 communs](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51779083399/job/160074026315) · [Assemblage hors ligne](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51779994634/job/160076968951)
+
+🟡 **À terminer.** Clôturer les justificatifs manquants de C01 à C12, dont rappel à 72 h, retrait et réactivation du QR, quittance unique, retrait de l’annonce, restauration Google et essais sur serveurs et comptes autorisés. Voir les limites de la [recette de décembre](../FAMILLE-NAXA/docs/loyable/qualification/RECETTE_4c34faab_20261224.md), dont les tests Android interrompus.
+
+🔴 **Distribution.** L’empreinte du propriétaire concorde avec les deux kits et le lien Android du domaine. Le kit 18bfb900 contient un APK non signé. Le PKCS12 permanent reste requis. [Justificatif de signature](../FAMILLE-NAXA/docs/loyable/LOYABLE_SIGNATURE_ANDROID.md#L19-L23).
+
+---
+
+Les constats suivants décrivent les campagnes antérieures. Les compléments ci-dessus prévalent pour les points réexaminés.
+
 ## Qualification CTO du 25 décembre
 
 **Commerce et paiements** · [Révision intégrée](https://github.com/kenzimayaka-glitch/NAXA/commit/ae4da9523b29e12f6ed596f7f17c016f4b1e6a83) · [ae4da952](https://github.com/kenzimayaka-glitch/NAXA/commit/ae4da9523b29e12f6ed596f7f17c016f4b1e6a83) · [Tableau CTO](CTO.md)

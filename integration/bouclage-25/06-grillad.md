@@ -2,6 +2,24 @@
 
 25 décembre 2026 · 🟡 Technique · 🔴 Commercial
 
+## Reprise des six applications du 25 décembre
+
+[Registre des six](SIX.md) · [Continuité de référence](../FAMILLE-NAXA/docs/grillad/GRILLAD_CONTINUITE.md) · [Complément](../FAMILLE-NAXA/docs/grillad/CONTINUITE_C01_C02_C03_20261224.md) · [Version précédemment affichée](https://github.com/kenzimayaka-glitch/NAXA/blob/d5b9c8d3d80bebb21ea1376919dff50139a10d95/integration/FAMILLE-NAXA/docs/grillad/GRILLAD_CONTINUITE.md)
+
+🟢 **Acquis historiques.** Les recettes Jobly complètent la continuité C01 à C03 du 24 décembre. Le QR, la navigation et le parcours vendeur, gérant et propriétaire avec déconnexion puis reprise ont déjà passé leurs essais isolés.
+
+🟢 **Complément vérifié.** La lecture de la photo de pointage contrôle l’identité, le site, les droits et la disponibilité de la pièce à l’ouverture et au retour. Trois tests JVM sont passés. La fonction SQL journalise deux lectures autorisées et rejette les quatre cas invalides avec droits simulés.
+
+[Navigation et QR](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51745452306/job/159965944821) · [Synchronisation](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51746824243/job/159970330797) · [3 contrôles JVM](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51779130997/job/160074183396) · [Lecture SQL](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51779390662/job/160075035343) · [Compilation Release](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51779580438/job/160075645092)
+
+🟡 **À terminer.** Rapprocher les inventaires GrillaD et ZIPPLE après annulation, les intrants, pertes, primes et objectifs. Vérifier la caméra, la restauration Google et les comptes habilités sur les installations prévues.
+
+🔴 **Distribution.** Le contrôle du coffre historique a réussi. Le paquet commercial reste soumis au circuit qualifié, à la référence GRILLAD_SIGNING_CERT_SHA256 et au canal privé. [Justificatif de signature](https://github.com/audreymendomo23-netizen/FAMILLE-NAXA/actions/runs/49657523022/job/154293531348).
+
+---
+
+Les constats suivants décrivent les campagnes antérieures. Les compléments ci-dessus prévalent pour les points réexaminés.
+
 ## Qualification CTO du 25 décembre
 
 **Commerce et paiements** · [Révision intégrée](https://github.com/kenzimayaka-glitch/NAXA/commit/ae4da9523b29e12f6ed596f7f17c016f4b1e6a83) · [ae4da952](https://github.com/kenzimayaka-glitch/NAXA/commit/ae4da9523b29e12f6ed596f7f17c016f4b1e6a83) · [Tableau CTO](CTO.md)

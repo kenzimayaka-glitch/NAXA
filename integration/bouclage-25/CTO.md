@@ -1,5 +1,7 @@
 # NAXA · pilotage de la livraison du 25 décembre 2026
 
+[**Six applications historiques · reprise du 25 décembre**](SIX.md) · Sources, décisions de signature et réserves actualisées. Les campagnes précédentes restent attribuées à leurs révisions.
+
 **36 tâches fonctionnelles et d’installation réussies dans 23 exécutions, sur les 25 périmètres.** Les 15 contrôles de distribution sont comptés séparément. Aucun des 25 dossiers ne démontre 90 % du livrable commercial. Les recettes ciblées sont vertes, les produits restent en qualification.
 
 [21 applications et 4 composants](README.md) · [Révisions et empreintes](cto.json) · [Détail des preuves](CTO-PREUVES.md) · [Grilles historiques](EXIGENCES.md) · [PR nº 2](https://github.com/kenzimayaka-glitch/NAXA/pull/2)
