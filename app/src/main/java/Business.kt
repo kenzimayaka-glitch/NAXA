@@ -49,3 +49,22 @@ fun balanceText(h:Journal):String{
  val due=total-h.filter{it[0] in listOf("2","3")}.sumOf{it[4].toLong()}
  return if(invoice==null)"Devis · $total XAF TTC"+(if(r[8]<java.time.LocalDate.now().toString())" · Expiré" else "") else "Solde simulé · $due XAF"+(if(h.any{it[0]=="4"})" · Litige, relance suspendue" else if(due>0 && invoice[5]<java.time.LocalDate.now().toString())" · En retard" else "")
 }
+
+data class Attention(val flags:List<Boolean>,val note:String)
+val views=listOf("Tous","En retard","En litige","Devis expirés")
+fun attention(h:Journal,now:java.time.LocalDateTime=java.time.LocalDateTime.now()):Attention{
+ val r=h.first()
+ val today=now.toLocalDate().toString()
+ val invoice=h.firstOrNull{it[0]=="1"}
+ val due=r[5].toLong()+r[6].toLong()-h.filter{it[0] in listOf("2","3")}.sumOf{it[4].toLong()}
+ val dispute=h.any{it[0]=="4"}
+ val late=invoice!=null && due>0 && invoice[5]<today
+ val expired=invoice==null && r[8]<today
+ return Attention(listOf(late,dispute,expired),when{
+ dispute->"Relance suspendue · litige"
+ late->"Retard · "+java.time.temporal.ChronoUnit.DAYS.between(java.time.LocalDate.parse(invoice!![5]),java.time.LocalDate.parse(today))+" j"
+ expired->"Devis à renouveler"
+ invoice==null->"Validité · "+r[8]
+ due==0L->"Solde simulé nul · vérifier les preuves"
+ else->"Échéance · "+invoice[5]})
+}
