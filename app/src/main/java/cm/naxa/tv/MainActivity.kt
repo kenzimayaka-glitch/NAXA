@@ -47,7 +47,7 @@ class MainActivity:ComponentActivity(){
  LaunchedEffect(lang,theme){prefs.edit().putInt("lang",lang).putInt("theme",theme).apply()}
  val t:(String,String,String)->String={f,e,a->listOf(f,e,a)[lang]}
  var token by remember { mutableStateOf(vault.restore()) }
- fun logout(){scheduleAlerts(ctx,emptyList(),false);vault.clear();token="";ctx.getSystemService(android.app.NotificationManager::class.java).cancel(204)}
+ fun logout(){configureReleaseJob(ctx,false,"fr");scheduleAlerts(ctx,emptyList(),false);vault.clear();token="";ctx.getSystemService(android.app.NotificationManager::class.java).cancel(204)}
  LaunchedEffect(token){
   if(token.isNotBlank()){
    val end=vault.expires(token)

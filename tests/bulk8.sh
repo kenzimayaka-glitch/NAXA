@@ -10,6 +10,8 @@ run_case cm.naxa.tv.VaultDeviceTest
 for method in ludo cards chat; do
  run_case "cm.naxa.tv.ScreenDeviceTest#$method"
 done
+adb shell pm grant cm.naxa.tv android.permission.POST_NOTIFICATIONS
+run_case cm.naxa.tv.AlertDeviceTest
 adb push next/next.apk /data/local/tmp/naxa-next.apk
 adb shell 'cat /data/local/tmp/naxa-next.apk | run-as cm.naxa.tv sh -c "cat > files/next.apk"'
 run_case 'cm.naxa.tv.UpdateDeviceTest#beforeUpdate'
