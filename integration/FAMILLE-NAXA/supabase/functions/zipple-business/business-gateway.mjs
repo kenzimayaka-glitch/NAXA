@@ -126,7 +126,7 @@ export function createBusinessGateway({rpc,origins,allowGuestOpen=false}){
       if(["GRILLAD_PAIR_DENIED","GRILLAD_PARTNER_UNAVAILABLE","GRILLAD_TICKET_LIMIT"].includes(String(e?.message??"")))return result(403,{error:"PARTNER_UNAVAILABLE"});
       throw e;
      }
-     if(!issued||typeof issued.ticket!=="string"||!hex.test(issued.ticket)||issued.ticket===bearer.slice(6)||typeof issued.expires_at!=="string"||!Number.isFinite(Date.parse(issued.expires_at))||Date.parse(issued.expires_at)<=Date.now()||Date.parse(issued.expires_at)>Date.now()+16*60*1000||!Number.isSafeInteger(issued.partner_count)||issued.partner_count<1)return result(503,{error:"PARTNER_UNAVAILABLE"});
+     if(!issued||typeof issued.ticket!=="string"||!hex.test(issued.ticket)||issued.ticket===bearer.slice(6)||issued.ticket===p_guest_hash||typeof issued.expires_at!=="string"||!Number.isFinite(Date.parse(issued.expires_at))||Date.parse(issued.expires_at)<=Date.now()||Date.parse(issued.expires_at)>Date.now()+16*60*1000||!Number.isSafeInteger(issued.partner_count)||issued.partner_count<1)return result(503,{error:"PARTNER_UNAVAILABLE"});
      return result(200,{data:{url:"https://grillad.pages.dev/#table="+issued.ticket,expires_at:issued.expires_at,partner_count:issued.partner_count}});
     }
     if(b.delivery===true){
