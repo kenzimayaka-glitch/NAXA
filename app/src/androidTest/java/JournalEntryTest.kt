@@ -23,7 +23,10 @@ class JournalEntryTest {
   vault.erase()
   ActivityScenario.launch(MainActivity::class.java).use{
    fun waitFor(text:String){
-    ui.waitUntil(45000){ui.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()}
+    ui.waitUntil(45000){
+     ins.waitForIdleSync()
+     ui.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+    }
    }
    fun press(text:String){ waitFor(text);ui.onNodeWithText(text).performScrollTo().performClick() }
    // Scroll to the known LazyColumn item on the UI thread and let layout
@@ -37,6 +40,8 @@ class JournalEntryTest {
    fun enter(position:Int,content:String){find("businessField"+position,2+position).performTextReplacement(content)}
    fun submit(n:Int){
     find("saveBusiness",2+catalogue[n-1].names.size).assertIsEnabled().performClick()
+    ui.waitUntil(15000){runCatching{vault.read().size==n}.getOrDefault(false)}
+    ui.waitForIdle()
     waitFor("Opérations relues sur le serveur · "+n)
     assertEquals(n,vault.read().size)
    }
