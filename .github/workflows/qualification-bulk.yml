@@ -5,148 +5,12 @@ on:
 permissions:
   contents: read
 jobs:
-  pages:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-          sparse-checkout: integration/FAMILLE-NAXA
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 22
-      - name: Paramètres publics de compilation
-        env:
-          CF: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
-        run: |
-          python3 - <<'PY'
-          import os,json,urllib.request
-          req=urllib.request.Request('https://api.cloudflare.com/client/v4/accounts/'+os.environ['ACCOUNT']+'/pages/projects',headers={'Authorization':'Bearer '+os.environ['CF']})
-          apps={'bootik':'bootik','grillad':'grillad','naxa-zipple':'zipple','famille-naxa':'naxa-services','loyable':'loyable','widemeet':'widemeet','naxa-control':'naxa-control','naxa-portal':'naxa-portal','cotiz':'cotiz'}
-          for p in json.load(urllib.request.urlopen(req))['result']:
-              if p['name'] not in apps:continue
-              variables=p['deployment_configs']['production'].get('env_vars') or {}
-              vals={k:v['value'] for k,v in variables.items() if k.startswith('VITE_') and v.get('type')=='plain_text' and v.get('value') and not any(s in k for s in ['SECRET','PASSWORD','TOKEN','SERVICE_ROLE'])}
-              print(p['name'],list(vals))
-              json.dump(vals,open('/tmp/'+apps[p['name']]+'.json','w'))
-          PY
-      - name: Compilation et vérification des points d’entrée
-        working-directory: integration/FAMILLE-NAXA
-        run: |
-          npm install --no-audit --no-fund
-          npm install --prefix /tmp/cli --no-audit --no-fund wrangler@4.164.0 playwright-core
-          mkdir -p /tmp/ready
-          python3 - <<'PY'
-          import subprocess as sp,os,json,pathlib,shutil
-          for app in 'grillad'.split():
-              d=pathlib.Path('apps/web')/app
-              env=dict(os.environ,**json.load(open('/tmp/'+app+'.json')))
-              env['VITE_GRILLAD_FIRST_USE']='true'
-              print('BUILD',app,flush=True)
-              if sp.call(['npm','run','build'],cwd=d,env=env):continue
-              if not (d/'dist/index.html').exists():continue
-              if (d/'functions').exists():print('FUNCTIONS',app)
-              if any(b'Socle Web responsive' in f.read_bytes() for f in (d/'dist').rglob('*.js')):continue
-              if sp.call(['npm','test','--if-present'],cwd=d,env=env,stdout=open('/tmp/'+app+'.test','w')):
-                  print('TEST_FAILED',app);continue
-              dest=pathlib.Path('/tmp/ready')/app
-              shutil.copytree(d/'dist',dest/'dist')
-              if (d/'functions').exists():
-                  shutil.copytree(d/'functions',dest/'functions')
-                  if (d/'src').exists():shutil.copytree(d/'src',dest/'src')
-                  for f in d.glob('*.mjs'):shutil.copyfile(f,dest/f.name)
-          PY
-          ls /tmp/ready
-      - name: Promotion des versions vérifiées et contrôle des déploiements
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
-        run: |
-          cd /tmp/ready
-          python3 - <<'PY'
-          import json,os,urllib.request,subprocess as sp,time,pathlib
-          targets={"widemeet":["work/widemeet-cloudflare-firebase-20261128","32a6ea18-be2b-4498-8577-db1ae241c93f"],"famille-naxa":["work/naxa-services-completion-20261120","d3478719-37f6-43e1-a028-2f2cbf3a6232"],"loyable":["release/loyable-web-vp360-20261204","a5a3850a-f33d-4225-bb15-075253b98d1d"],"bootik":["work/bootik-n0-20261126","61aab57a-b080-4e6e-aa55-6388a6521c89"],"naxa-zipple":["work/zipple-completion-20261126","7c512d76-4997-45f4-a049-686e2321b193"],"naxa-control":["work/naxa-control-20261203","b4830569-ed95-4f3d-8400-2937fd3446e7"],"grillad":["work/grillad-foundation-20261127","660088f8-3ab0-4495-b903-a09520c701c6"],"cotiz":["cotiz-b1-closure-20261130","38605061-c4cf-41c9-9f73-af5fd96d6eda"],"naxa-portal":["main","a119abea-0add-4c73-8312-2461524775c7"]}
-          previews={'bootik':'a240a442.bootik-d7k','loyable':'ab9850c0.loyable-r0g','famille-naxa':'94619c99.famille-naxa','widemeet':'d8390be4.widemeet','naxa-zipple':'6411d16d.naxa-zipple','cotiz':'414292d5.cotiz-8ay','grillad':'88852ef1.grillad','naxa-control':'7acb5a0a.naxa-control'}
-          def api(path,method='GET'):
-              req=urllib.request.Request('https://api.cloudflare.com/client/v4/accounts/'+os.environ['CLOUDFLARE_ACCOUNT_ID']+'/pages/projects/'+path,method=method,headers={'Authorization':'Bearer '+os.environ['CLOUDFLARE_API_TOKEN']})
-              with urllib.request.urlopen(req,timeout=35) as res:return json.load(res)['result']
-          def html(host):
-              return sp.check_output(['curl','-fsSL','--retry','2','--max-time','15','https://'+host+'/?v='+os.environ['GITHUB_RUN_ID']])
-          targets={'grillad':['work/grillad-foundation-20261127','5385964e-3760-41c1-b314-c1b69417109c']}
-          previews={}
-          ok=[]
-          for project,(branch,old) in targets.items():
-              app={'naxa-zipple':'zipple','famille-naxa':'naxa-services'}.get(project,project)
-              try:
-                  path=pathlib.Path(app)
-                  content=(path/'dist/index.html').read_bytes()
-                  current=api(project)
-                  assert current['canonical_deployment']['id']==old and current['production_branch']==branch,'production modifiée'
-                  assert any('compte My NAXA' in f.read_text() for f in (path/'dist/assets').glob('*.js'))
-                  if project in previews:assert html(previews[project]+'.pages.dev')==content,'version différente'
-                  cmd=['/tmp/cli/node_modules/.bin/wrangler','pages','deploy','dist','--project-name='+project,'--branch='+branch,'--commit-hash='+os.environ['GITHUB_SHA']]
-                  proc=sp.run(cmd,cwd=app,stdout=sp.PIPE,stderr=sp.STDOUT,text=True,timeout=230)
-                  if proc.returncode:
-                      print(project,proc.stdout[-420:]);continue
-                  for i in range(10):
-                      live=api(project)['canonical_deployment']
-                      if live['id']!=old:break
-                      time.sleep(3)
-                  assert live['id']!=old and live['deployment_trigger']['metadata']['commit_hash']==os.environ['GITHUB_SHA'],'version non vérifiée'
-                  healthy=False
-                  for i in range(6):
-                      try:
-                          if html(current['subdomain'])==content:
-                              healthy=True;break
-                      except Exception:pass
-                      time.sleep(4)
-                  if not healthy:
-                      if api(project)['canonical_deployment']['id']==live['id']:
-                          api(project+'/deployments/'+old+'/rollback','POST')
-                      raise RuntimeError('contrôle HTTP en échec')
-                  print('LIVE',project,live['id'],current['subdomain'],flush=True)
-                  ok.append(project)
-              except Exception as ex:print('BLOCKED',project,type(ex).__name__,str(ex)[:125],flush=True)
-          assert len(ok)==len(targets),ok
-          PY
-  browser:
-    needs: pages
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 22
-      - run: |
-          npm install playwright-core --no-audit --no-fund
-          node --input-type=module <<'JS'
-          import {chromium} from 'playwright-core'
-          let b=await chromium.launch({channel:'chrome'})
-          let bad=[]
-          for(let [host,min] of Object.entries({'grillad.pages.dev':9})){
-            let p=await b.newPage({viewport:{width:393,height:850}})
-            let errors=[]
-            p.on('pageerror',e=>errors.push(e.name))
-            p.on('response',res=>{if(res.status()>=400&&res.request().resourceType()==='script')errors.push(res.status())})
-            try{
-              let res=await p.goto('https://'+host+'/',{waitUntil:'domcontentloaded',timeout:30000})
-              await p.waitForTimeout(4800)
-              let body=await p.locator('body').innerText(),n=await p.locator(host.includes('portal')||host.includes('plus')?'a,button,input':'button,input').count()
-              console.log(host,res.status(),n,errors,body.replace(/\s+/g,' ').slice(0,190))
-              if(!res.ok()||n<min||errors.length||body.length<25||(host==='grillad.pages.dev'&&!body.includes('Première connexion — compte My NAXA')))bad.push(host)
-            }catch(e){console.log(host,e.name);bad.push(host)}
-            await p.close()
-          }
-          await b.close()
-          if(bad.length)throw Error(JSON.stringify(bad))
-          JS
   sql:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        repo: [NAXA]
+        repo: [FAMILLE-NAXA]
     steps:
       - uses: actions/checkout@v6
         with:
@@ -179,13 +43,7 @@ jobs:
           revoke all on schema replay_legacy from public,anon,authenticated;
           alter table public.naxa_custom_roles set schema replay_legacy;
           alter table public.naxa_custom_role_privileges set schema replay_legacy;
-          do $legacy$
-          declare fn regprocedure;
-          begin
-            for fn in select oid::regprocedure from pg_proc where pronamespace='public'::regnamespace and proname in ('naxa_scope_allows','naxa_can_manage_privilege_target','naxa_has_privilege','naxa_can','naxa_grant_privilege','naxa_revoke_privilege','naxa_provision_promoteur_pharmacie') loop
-              execute format('alter function %s set schema replay_legacy',fn);
-            end loop;
-          end $legacy$;
+          alter function public.naxa_scope_allows(uuid,uuid,text) set schema replay_legacy;
           commit;
           SQL
                 ;;
@@ -208,6 +66,26 @@ jobs:
           end $seed$;
           SQL
                 ;;
+              *zipple_central_trial_first_activation*)
+                if [ "$(psql -Atc "select to_regclass('naxa_control_private.native_client_requests') is null")" = t ]; then
+                  psql -X -v ON_ERROR_STOP=1 -f "$GITHUB_WORKSPACE/integration/FAMILLE-NAXA/supabase/drafts/naxa_control_native_client_requests_v1.sql"
+                fi
+                psql -X -v ON_ERROR_STOP=1 <<'SQL'
+          do $seed$
+          declare
+            u uuid:=gen_random_uuid(); q uuid:=gen_random_uuid(); o uuid:=gen_random_uuid(); site uuid:=gen_random_uuid(); m uuid:=gen_random_uuid(); rot uuid:=gen_random_uuid();
+          begin
+            insert into auth.users(id,email,email_confirmed_at,raw_app_meta_data,raw_user_meta_data) values(u,'zipple@example.invalid',now(),jsonb_build_object('app_code','zipple','zipple_provision_request',q,'zipple_owner_rotation',rot),'{}');
+            insert into public.zp_organizations(id,name) values(o,'ZIPPLE fictif');
+            insert into public.zp_sites(id,org_id,name) values(site,o,'QA');
+            insert into public.zp_members(id,org_id,auth_user_id,login_id,auth_alias,role_code) values(m,o,u,'qa-zipple','zipple@example.invalid','promoteur');
+            insert into public.zp_owner_staging_requests(id,operator_id,member_id,org_id,site_id,request_digest,staged_at,rotation_attempt,completed_at)
+            values(q,u,m,o,site,sha256('qa'::bytea),now()-interval '2 minutes',rot,now()-interval '1 minute');
+            insert into naxa_control_private.native_client_requests(id,app_code,actor,auth_session,state,native_user,native_organization) values(q,'zipple',u,gen_random_uuid(),'complete',u,o);
+            insert into public.zp_owner_legal_acceptances(request_id,kind,locale,version) select q,kind,locale,version from public.zp_owner_legal_documents where current_version and locale='fr';
+          end $seed$;
+          SQL
+                ;;
               *035_pilotage*) psql -X -1 -v ON_ERROR_STOP=1 -f "$GITHUB_WORKSPACE/integration/NAXA/supabase/migration_034b_reservations_ca_view_compat.sql" ;;
               *042_stats*) psql -X -1 -v ON_ERROR_STOP=1 -f "$GITHUB_WORKSPACE/integration/NAXA/supabase/migration_041b_naxa_has_privilege_network_scope_guard.sql" ;;
               *088_signup*)
@@ -225,3 +103,92 @@ jobs:
             psql -X -1 -v ON_ERROR_STOP=1 -f "$f" > /tmp/result 2>&1 || { tail -8 /tmp/result; exit 1; }
           done
           psql -c "select count(*) from pg_tables where schemaname='public'"
+  appareil:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          run-id: 51687045137
+          github-token: ${{ github.token }}
+          name: android-5
+          path: apks/51687045137-5
+      - uses: actions/download-artifact@v5
+        with:
+          run-id: 51687045137
+          github-token: ${{ github.token }}
+          name: android-3
+          path: apks/51687045137-6
+      - uses: actions/download-artifact@v5
+        with:
+          run-id: 51687045137
+          github-token: ${{ github.token }}
+          name: android-4
+          path: apks/51687045137-9
+      - uses: actions/download-artifact@v5
+        with:
+          run-id: 51687795025
+          github-token: ${{ github.token }}
+          name: android-1
+          path: apks/51687795025-1
+      - uses: actions/download-artifact@v5
+        with:
+          run-id: 51688482014
+          github-token: ${{ github.token }}
+          name: android-0
+          path: apks/51688482014-0
+      - uses: actions/download-artifact@v5
+        with:
+          run-id: 51687427051
+          github-token: ${{ github.token }}
+          name: android-0
+          path: apks/51687427051-1
+      - run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          mkdir images
+          cat > /tmp/launch.sh <<'SH'
+          set -eu
+          adb shell svc wifi disable
+          adb shell svc data disable
+          aapt=$(find "$ANDROID_HOME/build-tools" -name aapt | sort -V | tail -1)
+          count=0
+          rc=0
+          mapfile -t apklist < <(find apks -name '*.apk' | sort)
+          for file in "${apklist[@]}"; do
+            pkg=$("$aapt" dump badging "$file" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
+            [[ "$pkg" =~ ^[a-zA-Z0-9_.]+$ ]] || exit 1
+            if [ "$pkg" = cm.naxa.rh ]; then continue; fi
+            echo "INSTALL $pkg"
+            adb install -r "$file" || { rc=1; continue; }
+            adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null
+            sleep 8
+            adb exec-out screencap -p > "images/$pkg.png"
+            if adb shell pidof "$pkg" && adb shell dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity|mFocusedApp' | grep -F "$pkg/"; then
+              echo "FOREGROUND $pkg"
+              count=$((count+1))
+            else
+              rc=1
+              adb logcat -b crash -d | tail -10
+            fi
+            adb shell am force-stop "$pkg"
+          done
+          echo "Launched $count"
+          test "$count" -ge 4
+          exit "$rc"
+          SH
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: bash /tmp/launch.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ecrans-android
+          path: images/
