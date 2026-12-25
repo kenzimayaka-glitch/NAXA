@@ -1,5 +1,19 @@
 # NAXA TV — Continuité au 25 décembre 2026
 
+## Correctifs du 25 décembre 2026 · Jobly
+
+**🟡 Intervention des invités et régie. 🔴 Mise en production toujours bloquée.**
+
+- 🟢 Android [d2264305](https://github.com/kenzimayaka-glitch/NAXA/commit/d22643052a43cb657b11ca16667716f03bb827a2), [exécution 51743499210](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51743499210) et [exécution 51743499220](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51743499220). L’application relit la file après demande, retrait ou consentement audio. Un échec réseau ne déclenche aucun second envoi. Le chat isole brouillon et messages par session et par chaîne. Les quatre nouveaux tests JVM vérifient le mode, la salle, le retrait et la réponse perdue. Les 12 scénarios Android 15 couvrent entre autres le redémarrage et la mise à jour de test. La signature de recette est éphémère.
+- 🟢 Web [694abd7a](https://github.com/kenzimayaka-glitch/NAXA/commit/694abd7ab06165fb5983d1350eb6f54ab6addbd8), [exécution 51744301454](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51744301454). Les sept tâches ont réussi, dont Chromium et le relais TURN isolé. L’invité contrôle son micro et l’arrêt de la capture. La coupure ordonnée en régie désactive la piste à la source. Le retour du son exige un geste de l’invité. Le client relit le consentement avant la négociation et arrête les pistes en cas de retrait, de mode modifié ou de sortie de page. Chromium vérifie aussi les permissions tardives sur flux synthétiques. Le [premier essai](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51743670019) a relevé une assertion trop précoce, corrigée en attendant l’état de réactivation.
+- 🟡 La régie Web utilise un état interrogé périodiquement. Mesurer la latence de révocation et la continuité des flux sur réseau mobile avec trois invités, des comptes distincts et des appareils physiques.
+- 🔴 Capture native Android, raccordement hébergé, droits de diffusion et signature de distribution restent ouverts. Le résultat Web ne prouve aucune transmission depuis Android.
+
+Les constats antérieurs qui suivent restent datés de leurs propres versions. Ce complément remplace uniquement les points repris ci-dessus. Les vérifications ont été exécutées dans GitHub Actions sur le dépôt de Jobly. Aucun changement hébergé ni publication de ce lot.
+
+## Historique avant les correctifs
+
+
 [Audit contradictoire par exigence](continuite/AUDIT.md) · [Comparaison vidéo](continuite/VIDEOS.md)
 
 **11 modules jaunes, 6 rouges et aucun intégralement vert** sur F01–F17. Sport est suivi séparément en rouge. Le décompte précédent de 12 et 5 était erroné.
