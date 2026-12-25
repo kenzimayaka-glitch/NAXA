@@ -1,5 +1,35 @@
 # NAXA Finance · Continuité du 25 décembre 2026
 
+## BULK 16 · Pièces bancaires et règlements déclarés · 25 décembre 2026
+
+**🟢 Recette ciblée réussie · 🟡 Technique partielle · 🔴 Commercial non validé**
+
+Branche `work/naxa-finance` · [Reprise 1eeb419e](https://github.com/kenzimayaka-glitch/NAXA/commit/1eeb419e12bf951071c2dde5a6b8d0352fb6dc61) · [Révision testée 088c5865ff7bab4076d5425cefc0f28a8e6556c9](https://github.com/kenzimayaka-glitch/NAXA/commit/088c5865ff7bab4076d5425cefc0f28a8e6556c9) · [GitHub Actions Jobly 51772573421 · tâche 160053233096](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51772573421/job/160053233096)
+
+| Parcours partiel | Résultat observé | Reste à qualifier |
+| --- | --- | --- |
+| P028 | La pièce EX-772 de 1 500 XAF retrouve PI772 après un avoir de 300 XAF. La date du 23 décembre est refusée pour le règlement du 22. | Le trésorier doit encore rapprocher l’original authentifié et confirmer le règlement. |
+| P030 | La référence réutilise le contrôle de pointage. Une discordance de montant et une facture contestée bloquent la proposition. | Le comptable conserve la décision de lettrage, le traitement des écarts et celui du trop-perçu. |
+| P052 | La référence de pièce reste consultable après réouverture. Un doublon actif est refusé. Un retrait reste historisé. | Le rapprochement bancaire définitif, les devises, la séparation des intervenants et la clôture restent ouverts. |
+
+Le registre contient les références et montants saisis. Il ne conserve pas de fichier bancaire ni de scan et ne déclenche aucune écriture comptable.
+
+Le détail du dossier ouvre un registre local chiffré par espace de travail. Les références sont contrôlées avant enregistrement. La pièce est séparée du journal synchronisé. La déconnexion avec effacement la supprime de cet appareil.
+
+5 tests JVM et 1 parcours tactile sur émulateur Android 15. La recette saisit une valeur invalide, ferme sans enregistrer, enregistre une pièce valide, rouvre le coffre, vérifie la séparation des espaces, bloque le doublon et confirme le retrait avec conservation de l’historique. Une ancienne version ne peut pas écraser le registre. Le journal métier reste inchangé et les opérations sont relues sur PostgreSQL 17 éphémère avec une identité de laboratoire.
+
+[APK de démonstration hors ligne 0.16 et empreinte](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51772573421/artifacts/17842589049) · [Rapports JVM et Android](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51772573421/artifacts/17842274964)
+
+SHA-256 de naxa-finance.apk · `aa3484417b6a920ede4bb78210d660e1e20acb4698885a6d847a00ae5b19283b`
+
+La démonstration est compilée sans les fichiers de configuration de recette. Le scénario connecté utilise une compilation distincte du même code et des données synthétiques. La signature de distribution et les essais sur terminaux physiques restent ouverts.
+
+### Écart aux critères de livraison
+
+Sur 128 parcours distincts, le registre de reprise recense 0 validation intégrale, 16 parcours partiels et 112 sans qualification suffisante. Le seuil de 90 % exige encore 116 dossiers de preuve complets. Un appui de code ou un essai limité à un seul rôle reste partiel. Aucun pourcentage d’avancement produit ne se déduit du nombre de tests réussis. Les bilans plus anciens conservent leur date et leur périmètre.
+
+Aucune migration, modification de droits, écriture sur une base hébergée ou publication.
+
 ## BULK 15 · Pointage partiel et règlement excédentaire · 25 décembre 2026
 
 **Technique 🟡 partiel · Commercial 🔴 non validé**
