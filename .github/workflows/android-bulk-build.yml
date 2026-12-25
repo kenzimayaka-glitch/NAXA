@@ -103,16 +103,65 @@ jobs:
             grep -q '^project(":core-android")' settings.gradle.kts
             echo 'WIDEMEET_MODULES_READY'
           fi
-          if env -i HOME="$tmp/home" PATH="$PATH" LANG=C.UTF-8 JAVA_HOME="$JAVA_HOME" \
+          transport=()
+          if [[ "$MODULE" == ":widemeet" ]]; then
+            # Use the second official Maven Central route already declared by the WideMeet project.
+            transport=(WM_CI_CENTRAL_ALTERNATE=true)
+          fi
+          (
+            while sleep 45; do
+              grep -E '^TASK_START_[A-Z]+$' "$tmp/build" | tail -n 1 || true
+              phase=CONFIGURE
+              if grep -q '^> Task ' "$tmp/build" 2>/dev/null; then
+                phase=RESOLVE
+                grep -q 'compileReleaseKotlin' "$tmp/build" && phase=KOTLIN
+                grep -q 'mergeExtDexRelease' "$tmp/build" && phase=DEX
+                grep -q 'lintVital' "$tmp/build" && phase=LINT
+                grep -q 'packageRelease' "$tmp/build" && phase=PACK
+                grep -q 'BUILD SUCCESSFUL' "$tmp/build" && phase=FINALIZE
+              fi
+              printf 'STAGE %s\n' "$phase"
+            done
+          ) &
+          monitor=$!
+          trap 'kill "$monitor" 2>/dev/null || true; rm -rf -- "$tmp"' EXIT
+          mkdir -p "$tmp/gradle/init.d"
+          cat > "$tmp/gradle/init.d/observability.gradle" <<'EOF'
+          gradle.taskGraph.beforeTask { task ->
+            def name = task.name.toLowerCase()
+            def phase = ['lintvital','mergerelease','minify','desugar','dex','native','strip','mergeext','signing','aarmetadata','package','compile','resource','manifest','kotlin','shrink','bundle'].find {name.contains(it)}
+            if (phase != null) println('TASK_START_' + phase.toUpperCase())
+          }
+          gradle.taskGraph.afterTask { task, state ->
+            if (state.failure != null) println('TASK_FAILED')
+          }
+          EOF
+          if env -i "${transport[@]}"  HOME="$tmp/home" PATH="$PATH" LANG=C.UTF-8 JAVA_HOME="$JAVA_HOME" \
             ANDROID_HOME="$ANDROID_HOME" ANDROID_SDK_ROOT="$ANDROID_HOME" \
             GRADLE_USER_HOME="$tmp/gradle" ANDROID_USER_HOME="$tmp/home/.android" \
-            timeout -k 1m 15m gradle --console=plain --no-daemon --no-scan --no-build-cache --no-configuration-cache \
-            --configure-on-demand --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g \
+            timeout -k 40s 12m gradle --console=plain --info --no-watch-fs -Dorg.gradle.internal.http.connectionTimeout=16000 -Dorg.gradle.internal.http.socketTimeout=30000 --no-daemon --no-scan --no-build-cache --no-configuration-cache \
+            --configure-on-demand --max-workers=2 "-Dorg.gradle.jvmargs=-Xmx6g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" \
             -Pkotlin.compiler.execution.strategy=in-process -Pandroid.useAndroidX=true \
             "$MODULE:assemble$VARIANT" >"$tmp/build" 2>&1; then
             :
           else
             rc=$?
+            grep -E '^TASK_(START_[A-Z]+|FAILED)$' "$tmp/build" | tail -n 8 || true
+            grep -E '^> Task :widemeet:[a-zA-Z0-9_]+( FAILED)?$' "$tmp/build" | tail -n 5 || true
+            for label in RESOLVE KOTLIN DEX LINT PACK FINALIZE; do
+              case "$label" in
+                RESOLVE) needle='> Task ' ;;
+                KOTLIN) needle='compileReleaseKotlin' ;;
+                DEX) needle='mergeExtDexRelease' ;;
+                LINT) needle='lintVital' ;;
+                PACK) needle='packageRelease' ;;
+                FINALIZE) needle='BUILD SUCCESSFUL' ;;
+              esac
+              if grep -q "$needle" "$tmp/build"; then echo "REACHED_$label"; fi
+            done
+            if grep -Eqi 'Received status code (429|502|503|504)' "$tmp/build"; then echo TRANSIENT_HTTP; fi
+            if grep -qi 'GC overhead limit' "$tmp/build"; then echo GC_PRESSURE; fi
+            if grep -qi 'OutOfMemoryError' "$tmp/build"; then echo JVM_MEMORY; fi
             category=GRADLE
             if [[ "$rc" == 124 || "$rc" == 137 ]]; then category=TIMEOUT; fi
             if grep -qi 'duplicate class' "$tmp/build"; then echo 'CLASS_CONFLICT'; fi
@@ -128,6 +177,7 @@ jobs:
             elif grep -Eqi 'task .*not found|cannot locate tasks|incompatible version|minimum supported gradle' "$tmp/build"; then category=TOOLCHAIN
             elif grep -Eqi 'kotlin|javac|compilation failed' "$tmp/build"; then category=COMPILER
             fi
+            if [[ "$rc" == 124 || "$rc" == 137 ]]; then category=TIMEOUT; fi
             echo "::error::$category"
             exit 1
           fi
