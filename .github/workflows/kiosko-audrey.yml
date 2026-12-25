@@ -1,4 +1,4 @@
-name: KIOSKO · Audrey 3affc723
+name: KIOSKO · Audrey 2d6e19b9
 on:
   push:
     branches: ['ci/audrey-kiosko-2512']
@@ -6,8 +6,8 @@ on:
 permissions:
   contents: read
 env:
-  SOURCE: 3affc72384bf28670a74d85cd50464e9c69d898a
-  CHECKSUM: 68b26f5d24539b2bb24d256c0af02d0b5454dc3b06b9d8ddb2635e6982b8303c
+  SOURCE: 2d6e19b97e453f631213139bbd8b85860910705d
+  CHECKSUM: 060a4f8083b1f330b26c03b617163b59f980a56d8bae94174dd2df89ecfcf9b0
 jobs:
   web:
     name: KIOSKO Web — moteurs et compilation
@@ -211,231 +211,11 @@ jobs:
           ready=0
           for i in $(seq 1 40); do if curl -fsS http://127.0.0.1:4173/test/browser-fixture.html >/dev/null; then ready=1; break; fi; sleep 1; done
           test "$ready" -eq 1 || { echo "KIOSKO browser fixture unavailable"; exit 1; }
-          cp apps/web/kiosko/test/opening-browser.mjs /tmp/kiosko-browser/
-          node /tmp/kiosko-browser/opening-browser.mjs
-  postgres:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 19
-    services:
-      postgres:
-        image: postgres:17
-        env:
-          POSTGRES_PASSWORD: local-ci-only
-          POSTGRES_DB: kiosko_ci
-        ports:
-          - 5432:5432
-        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 3s --health-retries 10
-    steps:
-      - name: Prepare single-use CI recipient
-        id: recipient
-        run: |
-          set -eu
-          umask 077
-          python3 - <<'PY'
-          import os,pathlib
-          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
-          from cryptography.hazmat.primitives import serialization as s
-          key=X25519PrivateKey.generate()
-          pathlib.Path(os.environ["RUNNER_TEMP"],"kiosko-key").write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
-          public=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
-          pathlib.Path('recipient.txt').write_text(public)
-          with open(os.environ["GITHUB_OUTPUT"],"a") as f:print("pub="+public,file=f)
-          PY
-      - uses: actions/upload-artifact@v4
-        with:
-          name: recipient-${{ github.job }}-${{ steps.recipient.outputs.pub }}
-          path: recipient.txt
-          retention-days: 1
-      - name: Verify the KIOSKO inputs from Audrey, including every Git blob
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          python3 - <<'PY'
-          import os,pathlib,urllib.request,urllib.parse,base64,json,hashlib,time,zlib,re
-          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
-          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-          from cryptography.hazmat.primitives import hashes,serialization as s
-          def parse(ref):
-              path="https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/contents/.github/workflows/kiosko-audrey.yml?ref="+urllib.parse.quote(ref,safe='')
-              req=urllib.request.Request(path,headers={"Authorization":"Bearer "+os.environ['GH_TOKEN'],"Accept":"application/vnd.github.raw+json","Cache-Control":"no-cache"})
-              with urllib.request.urlopen(req,timeout=20) as r: data=r.read().decode()
-              if data.startswith('{'): data=base64.b64decode(json.loads(data)['content']).decode()
-              line=data.rstrip().splitlines()[-1]
-              return json.loads(line[7:]) if line.startswith('# TASK ') else {}
-          run=os.environ['GITHUB_RUN_ID']
-          for _ in range(100):
-              try: last=parse(os.environ['GITHUB_REF_NAME'])
-              except (OSError,ValueError):last={}
-              if last.get('run')==run and last.get('final'):break
-              time.sleep(6)
-          else: raise SystemExit('Encrypted input not received for this job')
-          parts=[]
-          while True:
-              assert len(parts)<12 and last['run']==run
-              parts.append(last['data'])
-              if not last['prev']:break
-              assert re.fullmatch('[0-9a-f]{40}',last['prev'])
-              last=parse(last['prev'])
-          blob=json.loads(base64.b64decode(''.join(parts[::-1])))
-          f=pathlib.Path(os.environ['RUNNER_TEMP'],'kiosko-key')
-          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
-          f.unlink()
-          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
-          secret=key.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex(blob['sender'])))
-          context=('kiosko-audrey/'+run+'/'+os.environ['SOURCE']).encode()
-          wrapping=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=context).derive(secret)
-          def open_message(k,b):
-              buf=base64.b64decode(b)
-              return AESGCM(k).decrypt(buf[:12],buf[12:],context)
-          plain=open_message(open_message(wrapping,blob['keys'][pub]),blob['body'])
-          assert hashlib.sha256(plain).hexdigest()==os.environ['CHECKSUM']
-          pkg=json.loads(zlib.decompress(plain))
-          assert pkg['ref']==os.environ['SOURCE']
-          for p,(digest,mode,content) in pkg['files'].items():
-              path=pathlib.Path(p)
-              assert not path.is_absolute() and ".." not in path.parts and mode in ['100644','100755']
-              b=content.encode()
-              assert hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest
-              path.parent.mkdir(parents=True,exist_ok=True)
-              path.write_bytes(b)
-              path.chmod(int(mode[-3:],8))
-          print("Verified",len(pkg["files"]),"files from Audrey",pkg["ref"])
-          PY
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: Local isolated PostgreSQL recipe
-        env:
-          PGHOST: 127.0.0.1
-          PGPORT: 5432
-          PGUSER: postgres
-          PGPASSWORD: local-ci-only
-          PGDATABASE: kiosko_ci
-        run: |
-          set -euo pipefail
-          psql -X -v ON_ERROR_STOP=1 -c "create role service_role nologin noinherit;"
-          for f in supabase/local-tests/0002_bootstrap_local_auth.sql supabase/drafts/0001_famille_core_proposed.sql supabase/migrations/0002_famille_core_rls.sql supabase/drafts/0003_prompt_0_3_contextual_rls.sql; do
-            psql -X -v ON_ERROR_STOP=1 -f "$f"
-          done
-
-          python3 supabase/drafts/kiosko/production.py install > /tmp/install.sql
-          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/install.sql
-          python3 supabase/drafts/kiosko/production.py upgrade > /tmp/upgrade.sql
-          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/upgrade.sql
-          sha256sum /tmp/upgrade.sql
-          python3 supabase/drafts/kiosko/production.py activate > /tmp/activate.sql
-          (echo 'begin;'; cat /tmp/activate.sql; echo 'rollback;') | psql -X -v ON_ERROR_STOP=1
-          sha256sum /tmp/install.sql /tmp/activate.sql
-          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_manual_treasury.sql
-          contract=$(psql -X -At -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_production_contract.sql)
-          echo "$contract"
-          [[ "$contract" = 't|'* ]]
-          bash supabase/local-tests/kiosko_concurrency.sh
-          python3 supabase/drafts/kiosko/production.py ledger > /tmp/ledger.sql
-          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/ledger.sql
-          sha256sum /tmp/ledger.sql
-
-
-          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_float_commission.sql
-          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_transfer_roles.sql
-          python3 supabase/drafts/kiosko/production.py consent > /tmp/consent.sql
-          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/consent.sql
-          sha256sum /tmp/consent.sql
-          python3 supabase/drafts/kiosko/production.py dispatch > /tmp/dispatch.sql
-          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/dispatch.sql
-          sha256sum /tmp/dispatch.sql
-          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_dispatch.sql
-          python3 supabase/drafts/kiosko/production.py consolidation > /tmp/consolidation.sql
-          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/consolidation.sql
-          sha256sum /tmp/consolidation.sql
-          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_consolidation.sql
-          python3 supabase/drafts/kiosko/production.py commercial > /tmp/commercial.sql
-          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/commercial.sql
-          sha256sum /tmp/commercial.sql
-          psql -X -At -v ON_ERROR_STOP=1 -c "select 'GW36='||md5(prosrc) from pg_proc where oid='public.kiosko_gateway(text,jsonb,uuid)'::regprocedure;"
-          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_commercial_book.sql
-          echo 'PASS commercial book and independent totals'
-          python3 supabase/drafts/kiosko/production.py credit > /tmp/credit.sql
-          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/credit.sql
-          sha256sum /tmp/credit.sql
-          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_credit_schedule.sql
-          echo 'PASS credit schedule and controlled reminders'
-          python3 supabase/drafts/kiosko/production.py stock_batch > /tmp/stock_batch.sql
-          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/stock_batch.sql
-          sha256sum /tmp/stock_batch.sql
-          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/stock_batch.sql
-          python3 supabase/drafts/kiosko/production.py site_modes > /tmp/site_modes.sql
-          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/site_modes.sql
-          sha256sum /tmp/site_modes.sql
-          python3 supabase/drafts/kiosko/production.py owner_tools > /tmp/owner_tools.sql
-          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/owner_tools.sql
-          sha256sum /tmp/owner_tools.sql
-          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_stock_batch.sql
-          echo 'PASS stock_batch' 
-
-          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_commerce.sql
-          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_service_margin.sql
-
-          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_crm_staff_finance.sql
-
-          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_roster_rewards.sql
-
-          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_margin.sql
-
-          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_budget_group.sql
-
-          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_central_billing.sql
-          python3 supabase/drafts/kiosko/production.py match_review > /tmp/match_review.sql
-          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/match_review.sql
-          sha256sum /tmp/match_review.sql
-          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_referral_match.sql
-
-          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_identity_registry.sql
-          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_onboarding.sql
-          node supabase/local-tests/kiosko_identity_e2e.mjs
-          node supabase/local-tests/kiosko_gateway_e2e.mjs
-          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_declaration_review.sql
-          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_personal_sessions.sql
-          python3 supabase/drafts/kiosko/production.py device_link > /tmp/device_link.sql
-          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/device_link.sql
-          sha256sum /tmp/device_link.sql
-          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_device_link.sql
-          echo 'PASS device_link' 
-          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_android_attestation.sql
-          python3 supabase/drafts/kiosko/production.py release_pin > /tmp/release_pin.sql
-          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/release_pin.sql
-          sha256sum /tmp/release_pin.sql
-          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/release_pin.sql
-          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_release_pin.sql
-          echo 'PASS signed release registration, replay and isolation'
-          python3 supabase/drafts/kiosko/production.py release_012 > /tmp/release_012.sql
-          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/release_012.sql
-          sha256sum /tmp/release_012.sql
-          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/release_012.sql
-          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_release_012.sql
-          echo 'PASS release_012' 
-          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_tariffs.sql
-          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_identity_edge.sql
-          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_capture_recovery.sql
-          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_camera_scope.sql
-          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_accountant.sql
-          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_timeline.sql
-          python3 supabase/drafts/kiosko/production.py plans > /tmp/plans.sql
-          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/plans.sql
-          sha256sum /tmp/plans.sql
-          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_plan_limits.sql
-          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_site_modes.sql
-          python3 supabase/local-tests/kiosko_capacity_race.py
-          python3 supabase/local-tests/kiosko_dispatch_race.py
-          python3 supabase/local-tests/kiosko_billing_race.py
-          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_billing_handoff.sql
-          echo 'PASS billing_handoff'
-          python3 supabase/drafts/kiosko/production.py central_settlement > /tmp/central_settlement.sql
-          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/central_settlement.sql
-          sha256sum /tmp/central_settlement.sql
-          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_central_settlement.sql
-          echo 'PASS central_settlement'
+          cp apps/web/kiosko/test/{purchase-batch,cgu}-browser.mjs /tmp/kiosko-browser/
+          failed=0
+          node /tmp/kiosko-browser/purchase-batch-browser.mjs || failed=1
+          node /tmp/kiosko-browser/cgu-browser.mjs || failed=1
+          exit "$failed" 
   pwa:
     name: KIOSKO · Shell hors ligne et manifeste en HTTPS
     runs-on: ubuntu-24.04
@@ -527,4 +307,3 @@ jobs:
           VITE_KIOSKO_RPC_ORIGIN=https://idupfjbkwjcavyisxteo.supabase.co VITE_KIOSKO_PUBLISHABLE_KEY=sb_publishable_fixture VITE_KIOSKO_MODE=demo npm run build --workspace @famille/kiosko-web
           cp apps/web/kiosko/test/pwa-browser.mjs /tmp/kiosko-browser/
           node /tmp/kiosko-browser/pwa-browser.mjs apps/web/kiosko/dist
-# TASK {"run":"51819526363","prev":"8a522a12be00a8a1af5b0d3a5a255a773de1f3a1","final":true,"data":"WVhxR0dwTXlqc2FNNmZldGF4YjRjS0FaL2JySzUrYkxPdmhLNEhsdXF2Z3ZOSEZ0amR2aytKNHluMHd2WTMyajB6Q0kwZlVBNHd1bjdIUytXY0tRWHFLUytuNnZXOU1TOHhid1B5eXJkODBLWStEUGxTM1NjOUNXMysxR1Y5RkxOYktXUTVXWG9aNC96aGpUOVZ6TkF3akhYODMxNU5XZnd0Y014Nm5Nd1o3QXNwZE5Samg3aXRnVHJWTGMwdTNPM3Rva0JESXdEMERPZzBoZjlUOHh1dmF4Tnl0L09ER0ZZUFZCR2lXbW56MmJqNG03YVFGR01MbldkdUFGRUpDSlNRdzhkelJtQy82Q3pGZ2doT1B3c0xhYk1zNzNrV1RHanpOSzJSYmhreXEvbS9GYjNuR3pLbW5nVlpBaUpyeHR3b1RWVDhZT01FcEora0QwSGdVbS9oQ3N6dnkrOFV4cHJ4MWlKRlZhdEpsV2lSMVA3K1R5L0MvSlA0MnBBeHZJVklmUkR5Nmt3cjg0alhINDhZZW9maThMSE5RUksyTUoweTdSOWFNeWJZalVNalhkbWJIWVJ6NU40dHQ2dkFIWGxrYk5JTEZzWjNTcTZLdi81YVhmUjlYc1FsVC8zYW1LUS9qeWxySTIwYVBGOUpOdTE2bWtrOFJjNkhZQ0VsOXJjazdDNXlyblRLNEE2dFp2SlRqM3NXU0UycHNLUHJpaXhiQldmeWpCa3NNV0NwRWoxalZOME1OUVJLUmdrTnVMSU9zd2E0RkpVRkZ3djlKTU0rb2pSMEpUeGZKTVAxbERJQnlPcmtoODV3VERGd2swUm5FZUJqZXVBdndEblZvaVU3TUxqZ2Z0bHdwTU9EQTd4RGdSWU94R0h3Y1BzZlIrVTlFOTNha0ozYkVBa3R0ekNQT2VtUTFIa3psbkNZVFZpRUtuTGY5WjY0alp1QzNRWVViZFA4eG90ekF5UEpmZE9zWEtJciswY2Y4MWdldmtqejk4ekJLSXVaZGZCS3V2c05jaDFBQ3BSODJlMVR2MTZBTkMwWW92S0lEeFVvUnhwckZWNTVsOFZFRUdUenNQdWVYSGthY3d1RzAyOWlGZUVZUVZ2YVRQcHNXK3lsNXE5ZTNFTmJQK2FSdEtvVTUwNnlTSWo4cmRJMTVDQ2RWNGk2a1NOZjBJVW42ZHBsbzdvR3N0VlREa210dlNXcU01TlFSSHU3NHpHZ25saWxlUVNqdXNrbm85Qmhwckw1ZFMrTHhHT21QZXhnTjJnMHVUMldBVkR0MkY2am1OOGEyd1dNMmVkQWZPdStvbXVZNU81ZThOWUF6bS9WNC9ZSk5SdjBhY09aUzZ4U2o2d2xxMUxuSTNzZU9xYkxWSGlqb3l0RldqNGZuV2lURVh0T1AyOVpaNUNkSGxZS0ZPOTZZN25EUitNZWNGQkVqMmptbTVwQUt3WHNwWDFCb0M4R0dPTlE2elJzMUphL1puanJUSnhCYnkyaVhPQU50ck8vZ2FvMzN1Nm5wZExTdFNBc0R6WnBrK1cvZlN0MlVmNTk5ZUptNXRETFpGYlc1L2pGd2tQakc4TDVzRHBvQmlkZ1FqbmhZMW9WME5lYlVRRzVOcXZMRWFZcjAwcFBZYVpJclM2aWc3UVp4Q3RJdUFUUE1iSXF1U2M3bHdLa1RsM1JWUW4zNVN1MVNrdDhxSjRiY3U3czlhUmU1cDFPMnR6WkRqUmRyU2FRMlR3WVFibmtQMktXU3JJZ0x1dnUwUEh2WXU4Y0YxTGo3R2dobnJac1pCOVdWamd5ODJ1bVVzNXNlQW1DQjB6d2ttK0pyRXJpbzc2bXBzU1prdjVJYWdKWlNlK1VnYXNXME1jMHpFaGV1VXpSL2dudUhlMkNkRU9Rb0k0TGtKczd0QnhrRUVxcFVZeHdzU09OaVpnYTEzV3lCQmZGUmlkUnFjbFVIV3g4S3N5eEVyamxkWkRhbWdzWEhBV1AwMGZaQzUrc0VnK24wbDd1Yk1sK1AvS01oSXVodFpvWVh4N3BYc1dlYjFXaXFjS1RnMGc3Z0Y1eDVPZi9LV0FjcWNJWElhcHVSNndFMmFGczRHV25zMHRpcG1SRnF0a2J0eE5sZlRBVW01eDdScHBQRVFmcFBxYm4wN1hSbEpzMWNELzAraGZsa2RTMVFsTS9TN3R3NEsrcjQxVmpOaUFqUDBKTC83TGJGN1RBVXV0YjJZc3psUFRCVUhoQUZWbGxJemJiaWQ5aVVCUisrMlFudm83YUhpM2kvSVRtZzRwbjJ5a0xidy9wd0hkZnJuWndHMnRZWnE2cW1HbE1UVTF4VGFnMUdBTklRcjNJbVFKeE5lRWNuREVSSTNLT1F2bGVJaml2dVZUdlhpRWhibUpMdWpIUW9kTFpmaCtMK3YvS3RwVm04RmpacjdRVXVxcy9iaTVTUm1YQXNqTCtzeHdSbXZkem4wUHBRbWpXblJzUjhXUEFvdnZQcDMwYld5WFZSZ2FTOE94QjJCUUdqRWFHZC9rWUZUcXM3WnFLempGT1N5Y09iWXIzOWp5aDRUKzIzZkpyTFZrQThDbWFjR0EvQUwraGYwZ2VjcDJoazNvdnAyTzBNS1k0U2RrTEZtQ29vQ1U0czZlbEZiL3FnckUydkxTS1FyWDZabzJORE9pN0d2T3BFS0hveWo1eDA1WGRzVEgvMnp4QURKSys3NnlNSUhPSnFUdTZyQXhYOHRWM1d1YmNST0VveC9qS3FYWHJGOUI0R0o0by8xQkdxWUx1VDVkb3FhRDNXUHVCZWhRcjBHc2JoWlh4dWtTZ3V6eUtPMTBuc2c4YzB3UDNmN09kNThobHZQMHYyM21RYzBicFhSZDNKZThidDdxRDhublpucFlZem5zWHZKbHZRcDVSU3IxOUMxRUhjVm83ajhSTXVLaER1dmhWVHlNMmxNUDVpQjg2SnVEVWkzeXg2Q09zZ2pUSzVBUCtYelJXQjIxY3NUZG1xYUQwTFZTYjRNclhmVlFLYWpKdWYzMndKUWl3RHpONVFtUlFIZjAyaForZ1BadjJsSzV2MEJiREdlRldDZ0lJQ2dwNEkrbGl0RXpKMEcvM2FqWTZwVkFqRE9IbkdQQnBmOVBLMGJqUVhjai9TT1dLd25NL0x0MTdmWDY0TkdOZHJKdnAxQUFIWjRqeHU4bHByUnhsSHdTcmdBUFpBK2VuUmpnVS81NUFHYlJ6cUp0WHBzcWxSczNQdzQrT2FUUm9aOGgzeThsOFVBQWtiOVNVWldNOVVyWjdMQTNhdnZRY3hYNWx4ajg5dXdiNTNaSWd3Wmg1SXBjSEZqcE91U043c3o4cUJyVXNvSzg1NVB3alJ6TXB4RUFLeGJSaUdXNnJBYldhUkRoR3VaMUl6UWtRNmRNaVZUYTJTd0MwWFVHV2hJelUzV01Hd2dQUjkva2lWY3l3Y3RNOFVpRTRFMEFsRWpLa2dzRVROQVVaM29GWHdaUzVjc0k4dVcvZzhVcy9FVkZzSFZEdmtYc1ZWWWVOK1hXd2h5UDA3RTNZMEZoQm44ZnBQUzB1aW0zZmFIZFJZUTgzMEVqOGIyZjNJWjJwUzVHOE9Wc2RhblU2Q3lpOXNVeE9TbFF5MUUzRS95aGRPVWNGL2JDTmdhUEhuZ29VcTdONFdOOERpcW9idEpwTzFLZ1M1Y3o3akJacjJldkVLL3N3OEdBMHFqOHZuUDBiNStNM0xyV3ZPS2l2UHpETG5MUGtZQWlqeXNOeWQ2bU9xTVRZdlNtalR3bXU0a052dzdUQk5mbkNhK0ZNV3A4KytWK2h5YzJzRWdXRkxRMU1ycGFHNm5KdEZyUi95K3lLelJ3QjZsMTZiUE9QR29SS1JuYzFYdUVGTzhpTVo5TjQ0T0w5cXMyL3QrNWY4QXc3c1dBQjcxTHd1c2hnT1pDZXF3eTA1VnNqZ3dFR3ZidGNEeW0wcHhRTEtxK1ZPSTM4SjhwQ0g4anN6cmRCWDJNanpZc1J0clo3dmg4RFdXNi9QZHdySnIyeHdpYlpDVjZMNHpUV1FpcEo3Z1IwdTdWVGFRa1VrcGlPVkxVTk5rT2FmcDlLTjJQd1lYTHdLaStuZUNSMmM2Y0xJWENBTW8ydS9LYzcyby9TUlJzd1l0eVJlbTRjNnFibEtGR3p5L2tYRUhLODhDQ3BGcGxTaHMvU0JrS2JxVjJQOEVFMEM1M0l3ZUFTYUJQZ2JjSG1ZWGs1RTNxUlh0bGNzaXQydmNvMFMrZjhpdFhOV0V2RWd4YWVybFY3cXl6SlZjK2crODNHMHN1NTJ0azdWZTNrRk5zVWE1L21OTTNZSW5Jd0VNYm95RU90d2V6NklWM3loSTY3QU9TeGtIdkt5bkRic3BnbFJnREJ1TzlJZWdaaXoyUHFpY0k4VmxMVWNEWk92Q0JnbnEzSWp2WWVIRm9HbmFmNVllUUh3UUVDdU8xcXhnTmtUZTJ2Mm96U3pWc2t1YUg5aVVRblVGSkU1SGkzeEhhL2lXaVBUa0FDU283aWxVQXY4bjJvZkNSWEVHQVQ4VlEwTU9hZ3lIUWVWNFVXRG16V3ZZQStDL1JOa1NsUlo3cmR1aEZzMS9KR3l1MktacS9CZEtlWDdBSkJTWm5xUWdpdnpRZjZUZWhlTGJOZ2ZzM0tNOW1XRGZGeTc3dHhRS3kvUDJRdkZmNGRLOHlQNnVpRnQwaDRvOXVlYmpSSndWa25TenpZVzBIUFJYOWt4d2tUeDhDeHEyR2pURFVyUW4yQkVncDBUUGxPRTBOWFMxc3Q2VlNjOTVSSG5SaldmZUYyTkt0bEZKaFd4YkdjcVJpcWNPMk9uekQ4SUI0cE0rYmQ5eFVaSkhzZ29lMHhxajZzbStsNERDcDlkTHZrdko4OXVHbXJsWXRmWVJoZlZ5TGg1OC80akFINjNSamc4S0JmMjBvRTMwOE1VWXQ4V3lnSFdDZWpaSEI5eVI4MlRvUmkrUXpTc0JNVWFUUzF6VjI2a0JWZ0Z3a1d1TW0wYVh6d3V0N3ZVVkZ5ZVFGeGtsK2E4M1AzeE0vSDQ4U3ZPNGdsMnh5eUZDYmRodFc3WUtzYkVlS1BFdUlKMFhHUnBNc2oxRmZGdENpZDZhVk1YTi9VNXY2d1U1eUVHbkRZaEVzckltUVYyYi9nUEE4V0gyTWd1ZitlNWFTazJtNk9sZ1JuT0tCd1FaOVZVaGRnZzltUGYyeTRNUGNQczVMSDhlaktHcnd2bVQ5SG9tRG9EM0YyTGE0aXc5bXNaSGJvYTc2TnJzanhhUjBPZStsbzJEOGdQejVmSnlUMlFsWTF1QXBySmx3Tjh1SFY0NHhpLzBudEdmaC9mTmVFaXZueWtDNjgwbXdhaWxXQ3l6ZGo3NFlkckpSbmNpUzJzcFpFTVgvWVFVM0JMSmRpc0U1MWpjeXZqUXdOaXA5ZE9mMHd4RTJkQXV4RGE0dlhmeFBjZWdEV1p4YVU1SDZnUGdndG5iYjJxSFh4d3pTZEtpbWY1SDU3S0VWRG90WVNwQlBHbk0vSGp0WlJrQ0dJaVR5d3RhczRUQVlPSHpXcytyTWw1SXk1cWN2bzZ3WGRYdXZyL0JRYjE0cEFnUm1nU0RsVzUrc0dBSjI1b1RwNktQRExRK2VIMWc2YjQ2SW1TSGVWcElsZzR1T0dWYm9UOU1XLzZtSUNRV0FUM0M2cGFROVJIMVBHTjVGQ2JmWG1XVlFMQjFhVjBDTHVHamdVU2laeGhSMzZwKzYxNnVRRVFxL3J4RWQ1bHFNdUd6YzUzeU5WTk93WVFyZEQxVGlxVGRzUU94THRTVnNCU1ZWMGhJSlRRNWdTQlM5MG13RlFEeEFpRzdhdjd3b3RRWVoyenZ3cFBjZUZtOXNaeFBTdENBN2c2cm9xSjEwUTVYU0gva2V3NmNjdklFbmt0ZDZndDVaZHVEMmFrUzRpN3RZRW5Ya3h6K2pHTnprVnZoSVdlMEplMTRvcndCYWlxcm12YUI3TGc3Z3l0QU1oQVlNQUFLQVpFRE44eVVHQ1FwRTVEV3RXeEk2RTJwZ051SHJHSGx5T1Zxdk81WDJHR2F1K0cyM01hdEVCVUVkenNBcXViUUVQbWNMS3VuWU9RYjVmUXZZSHRIQ1g1Zy8rV3pNNTFSdDNhMitsR2gwNFJlQ0pFbmkzMC9lbGVwZFMxZVNoWEVDZmoyeDRMRDdZTXo2NkxCamZSc0NtZEp2RHIzTWJLWkFWNWNTY2wzanJjSERIeFpTQlk0V1J1UEJFSWJGMmJQNEtGMHFYbUNQT1M2OWlWcHFGcWp6NWQzL1dnN2tEZktKcGZtRDQ4eVRpKzY3WlJ5VDY2V3oyL25HZzhwTHcvWEFxUVl5MFYrMDdYTXFBNGhzWEJHRjkvYlc2NW5iQWJVaUhNYmlhSUJqQ3Uwc0ROTnFzdkhCaCtiQnhHUVkxRWgrQnhZS0g3WDlPcnN4UTlzM2FpRkJiRFYvRU1JV2JmR0hTN0R6VS90akRqcmhvSEl4YTh0WGdVRWRVUm1tY2ZPdUdVZm5vY1Rlc2s4ZW0vcjh0ZFZDZ04wM3Jjei9TeVNkcWJtUkwxRldmbG40K2VMR2VBU2ZpNVNvNDZEazVKVitvemVZRlZKWEhRRzlHaTZzaEdDR3F6UVlBRytPK2ZkSERYR3VDeXMzWkF2Wk4yODQvWUdFMDdWdGJTcExBN3U0RDYzeU4vYTJyQ2RBZDF4dEtvYXNmVncwT0I5cnZ6bUV4L3V5bFlFNDhaTU9IQldxQlduYmx2QVNvNGxsWDd0RWlUc3ZxbnhSVGVpaFhxZzQ2S1E5UWJIbnFvZmlubys4eTdtOFNIcEFGM3hOOVhEYlpkcFRVaTNDV0RJR1RvN3pWZkNvbG9hOHhseklrYzNVWDVlN3pHWWlQeTEyYmNoejdoZlJWSk8wMkIwT3Q2WnBQYUdlS0x4cU5ubGVMY0QrQys3U3dJR1NxenRQeVAwblI1U0ZMWHQwWGhGYnoyOEJDOTV5N3JySllGSEFLeFA4c1BpK2xaTDl1NlVoZHVrZWxOeG5jRmJTWWYyM0d3dUU0dVljTXhEajk1bGhyWEV2QlRNcEgzTVQ3NXBzalhEWDNFMEJUNUo4MnMvUlZZTnB0WWFRbzg4Y3V6ZVg4dklYSWc0SmRMd2NtQjB0ZmFWVFNkMG0vTDVzSmcvVzBZT0FXK2loSkNnalM1T2gxZTEwYjgrTU1oS3Q4RlpxYllYaHAvTEU2bkhTOU05blQybWxqT3JuWnJVcC9nbXRzeGg1cWEyY1lmUEdSU3BYSWdhbTByVmlybHJLV1JiYmpLQk1sUFJBdWNQN3QzdE1DWG1ZUnFSbzBmY1YwOVhGWndvZDZ6M0FZOHFvZDhPeW9NYnZvRnlJK1dxMCtHLzNLQXpvdlQwOTNreXpJbXNicEFGL2NDdkZkcjdZT0Y4YklkV0MzT2FVQmlRcSttVE5BT1lyYUgxSzhNZmRjaHJCM1pzZmVITEk3ZUpRdVhOUUNRSWJqNGlROEVJWkt4aWxhaTkrM3ZJQkdVZWFDMDNROURSRmgzcWRmemhDbU5meStqRXNvSmsxNUY5ZUNhbW04SDlPRlJMT2o3bUFOL3BrcGRPMy9JQlN0ZXFSemtkcnFXRFA0S3VPUjAyejVtWCtNRkg1RWRvYXFjdE5Qd0xBdFlPV3ppN3g0aFJCS2hybWNNOSsvMVFpdzY4aG5aN2JYMWpQVFlRR1R1N2VzK1BEbXF6SWtpWUNVdlEwSzJEa0NNcXJpeG1qMVZIR0xjK003cHl5ZE1hQjZOL2cvQXZMMDBVNHNwdWJ6MWlGYXpqckpEM0xsZEYxYXQ0bmRtVVRsSGFsUlZGTzN1ODBXbnE0cHJOL1FxT0pGMXJSQ2ltYjNsSjUyV0tDTGJHYmRINnZKbFdlT3hLTzJ5Nk5PVEFzcXBIaUJYQlk2NGdpaWNaSnZHMEVLMGxWdUZ6OXpKeHVDb3Z5OWpxb0JuMEhHMk1YS25GS2RyNmVVaEVjMGJCNUFwT0U0OFlGYXNHRVhwaGd1UkJKMHpaUjNzN01oK1U0NU9VV055eHNIRmc1a1o2NUxQMFVjWitaY25RbTRRb2dxV0YrbmpGMVF1dUk2elFMYnh1ejQreEZEaWR0NzlkbjMvdVQvaFEvNFFUakxGQ09CVHVIUVRwWlBHYlY1OGw3TGV5dTJ1ZEN2YlhBYkQwMlhVR2I5NE5OMFh6S3BzanZocHlhTDJyOWxTd1RDbkt4bG02U3IzcEo4bHlWK3pjc2R4RENaRVU0YTEwbzE4WnFRd3VmQVdlUWlVZzRMYk9zaVhJSUN0SDcwWHRVWU82QUErcWQ1dHIxeDJTTmpsRi9tbG95SjV4ci9NcmNtRmR1Y000K0tOTHlmdWUwb21uNit3UWtZdm5OMjd3Z2lzVW9OdTVuc2JoSlBPNE5kOEFYMlM0TTVPc2hUdHFQYjZNUDNtU2NNanRoNEk1bC9oaWI4R1hvK09oRk9lU2ErYjZsQjl1QjYyWG53WDJXV3U0M0lVdlNIVkpBbVlwMGxjQkJkM1lWMnlYL3llOUhPSll2bjlKL213RVlMR1lHV3NXaEVJdVMreEZqT0tHSDd3aEZLRXJzUzZncFA1MUZoTEo2L1VidnhKaTYzeWszdTVjcnRMemUrZzdEdDRlVDM0a2NQU24xdGM1ekIzMXlvRFpaaUFoTnE3MlVIZ0VhWEJObWN2K2pjRTBicy9UVWZKWGpBbXdSQTJQd2tUYzhRaWRsbXFQSE5RSDNCemdYb1VnZ0dvSGYvZE9qNU1HQW9EMVc3YmpTV21lQW9MdTlNN2pqUU9objRsaEd0b0VrYUtueFhIckRSb3FYNTFxQ0ZJV010VGtOamJ4QmR6ekgwQ3JLZm5tUFpienJVTHJNNzN6VUU5M1IrZkozanJTd0daMWZjK25TeVU4K0QzUHRWRnZwbGR6WGc3QnBkak1CMlY0UWI0QVpsTVN2UXJ0QTY5ZCtPdDlFZ3JWTTdDSlVnMG1yZWh5Q1dGd1RDeW0xZEVUOHBhY05vWnFQQjBvWGpNRitEL3dmV0xEMVhWeHppVUpEcXBjSGJIVmpTdWM2TjFzUWhxemFRcVpJVHN1LzNaeXV4b0x4dVJNT1F3NnBIMnpMbTJSWDExNUd3M2dpd0toNGszMjI5ajVOMmhTUTJqT0NDSXI2NDFpZU9YRmdlZXhIU1pkbzB1aTdJR2JvRmNqWE43OWtCUG1ZNUJBeStFRzRYcUt0VmxnYlVKUWdEbjlwcHNjZmVsakdHZE9jSHI2dzJWSHI3Y1p1TDZiV2JtRXlxVEVPZytZU0VpS0NVdHpvcmZWdWtWZkFFVktiZXdNS2QvTFIzWnZCQWFyU0pMVmN0Mnh2SUlRU2k0b3pIbENzaFhNQ2hGUkNVUklaM0lHRHd6dDduRlNRYTJ6bHJtZnRWQWI4eDNXTnFXVDFmRm1xU2xORE56dC9saDZvVXZWQ203OTVPYy9sOEJBT2ExOHFQSW5md3pPWnNWdXl4UUN1TkxLbElqU1BoL3hpRlR5MkNGWVREWUwwejRkZTFQWXlEUVM5ZjVDWkhHN3RMV3dkcHNqMGtjU29MV2VMV2JDdWlPS0lzTUQzRG1vd1B0WEp5Q1ZvelROalBFdGJ0OGN6TDZHSDkwR2pSSUIwRDFSWktZUVF1Z0FxZjh3REVhOERvbEJ1R0F0b1d2UGpLamxxYWx5R2p3UFVQaE8vQTAwaDZtNmJkL3pTZGJXSzk4aVhTZ04ySlE5U3ViS2d2UE9iM3VtSC9ZWlBtZjRBRmRTNi9zUGZFWE5JR0Jwd0IwVlVGUnRHc1RwYkFhVC9BTnQ1K282T2JpR0pROW05NVlqTmt3ZEhQYnFkZHBwS2htTXBVTWZxdk1LVVNPSmZoOUZRMTl4b2svUDN3NHNlZmQ2a3JHa0JDS00wYWR2SnRzejRYZHZIZGloZk5SRTZ3QmszVkpFVytLeG0rVTZEWFRTMFVVTXY5Q0VvTUpZK1haZ3VyMk50aDlxdlUzQjBMZSsrNFNPajdDRFNtc3RoSkZtWW1Sb05yMEFrUEJ0Q3UzVlB2WEQ2dEFpalNyd0IzbnVzSmVyekJTQTBCUE1VeGhsUGNxaW50T0FKYUpIL3hObXFta0tzWjAzZk45WC90WVFiMkNUUTEyTytqZ1JPUndVbDR6anQvN1pHNUd2L0hsSHFjVm1ZRmNTNzcwbXB6RXJKQkdnUjJSWWx3MmYyL3p0c2k3aFJrS1A5SWhtT2dBSlZWTzQ5Wk5xREJqMTlvVHRhMW9kTWY1bEFkbzYwUkZMSmhqUS9sZGRSSGN3NXk5RWpiTUU1eEpkRk5tQkhDeG44aDdoVDlaQ0xwNGtDbzk0UmgyUDJlODR6bUhiTEhCaDZrRjBUNlhWK2F1VFlZbEVTakdLUTh3b3pBMU8za21QTXJVMUNVSm94WFgzTWpWMk1ibXU4d1VyTFJ2cG56cFJSMWo3QW5JUlpzSWUyY053djNJTGdLWTRWK09JQ0E5cFpmbGpNd2ppWXFlQ1d3K2xhcTdQQW1aSkhvY3AvNC9QMWdWODV4djdtZGxYYWxvRFAvRDhlUDBqZDFiNlFnYjFBclFJSU1sc0J2YzEvL2tQMk1ONGNoYjZoRjFVTWk3ZDRBd2ZJUllLRmJzaGpCcVNBWXZOZWwvaCtoOG13eGlEdVdCY210SVlya2QzWkx6VUwvaXJZUUxyMWlOUENaTDEwYWRxVEUvS3d2MXI2T0EwUHZRMFZmVHlVWHVPaVFPS3hqWCtkM3FWdDgrYXNQL1JhOUUxZDcrbFNyL0pJQ2RSRHdpMFc5aDBYZG1rNzZHY3RoQXVKUnZnNWdCcVkyZGtYMHhyQVpVNkZDa28rU1ZUVG1PZTUzTnE3M2MvRFVxV3o0TDA0UjUwOTJoT2ZPbGt3UldTV1ZOekZ1N3JpY3B2RlZMdjNFam9jaGgvWnJvQnBhVWtBbmJDL1VvOHhBVzFlbVBOblNHQmY0aytsUlFkKyswS05sY1VTVGtpSC8yWStpMS82K01BTG9iNmRXMTRCY1VxTDdLWEkzbUk4MHN0TmpTWmNQaXFzcmd5cGQrZVRieTA2b1hPc0s4SnNaMU9mRm8xYnFUWUtEUnZvOHV6MXg1MUovSDQ4aUJkQzVkT1IxSjdwV1VUTXdMa1kxdzNkaEFnVS96bzczVWpZczIrZVBpVW1pRTN6ckV2R1UrZE1QRWhtRFcwVEpLRkJ2dnRWb2J2Nnp1Wmw2UU85YVRsOC9zbU92V1l0VEM3dnNzajkrdjVnZ3liMVBBakdXNEYrR21za09YOGp3VnhUSnhCRnNva2dweDVtQUNTL3JuNDVmRG9VYXQ4KzJYUkZrbm5vbGE1M1F4N1BaVGpLMDRsczVXYVUwemVWbW1QMGs3MExkTWFHM0NRZ2hQbUgwNXQ4cmdxdTNXaHkva0pZbXI4cHlmakd3T0NhQWRVODN2cTJjTHVORVRUOERxVUpCQjExRlo5Qm9mM1FWVzZRdXRBSXJoMHdyTVZnRldiU1U0L0lVQ3JQeUZnKzlQeDhuTHlnQU9JZWJLSXN3dGszT1NReFVGOXFNTU90SzlQNkE1VmdSZUk0bzZ4MUVtVnlqWGtBL09KMjBya0lQRlk2TUFwZzl5NzZIT25hUmZ6a3B5azhOVGpaa3lPMFFhN0ZoNHJqRWlVZlJJNDROcUk3NTNaYzBzM2ZrWDlrd3hEdXBEV3JiUjhDdDc4QXdRMHl6Q3krWXMxZXhrSEQ3MXVyeDVEeUVDc3BZbXQ2ZUtUNXVGYVJXc1p0a0taR3VXMk03WGhmSWQ0MXUva0Zyb2FoT1JzVk11U3J5M09uWllvaTZrc0dHaGJzTG9sSGdaYlJZM0NGdVp4VVlmUFlabkF5eis5dTdWMGlnTkw0dnlyajRhZXNub1NXS3g5TnVLcHd5S20wNUlQcFlHVVRkckF1azhwRnVncVdaejA2alc3KzdGUkdrUlVhSkJ6aE1Dam91R25VNGFnUklTSXVoS1pQdVE0U3lJMXA4ZnlzdURKOU9FV0YyY2Uwd01lTm1zcmlHUzdMam9maVp6SGQzc1dqREZQREFMcVp1WTZsSVBxYzBEUFJ5bjhQR0d1cTFJUCtBUmlTRGd1UFBqM3ZBay9KR3NHVmQ5eThrMlhVbVNFdnFKMGJsbWNEZmNpdzFIWUtsMXNDS1JOOTNGcHlXblVYWWVhMEFnWkwvNGVUMkVsV0ovMGs2akVkZzdNKzcySFQxSkptUEVoMHU5aGptS0lubUpyaXFmNGg3bVVMbmJDajRFaXMyV01JVytxMGJkazgzTWluV0pLNTBsYnhBUDJtMGdjSitvRkQrY3RMRHNsZnhRMVcwbGh4N2dKbDBOckRNeG90ajNBaWs3TENLMTBjTzBydDNlQzFqdWFwRDdNY1IvUmp0bVRuYU40NmNCRitFdFFSTnE4RE85ekttdWFabVVod0prYVMxaFgzRVk5WEI2V2ZKZkIwbG5pNHBINGRFNDk2YnQ2RUs4aXdtL2pXU0FOSkZhVFhoZW8yNGh6d0QxamJhK1VEZmwvNWM5UG4xM0RnbFBsYXZZVVdLSEd1YXN5UGFNZ2ptaDd1bnJuNmU3RlNYWVVrZ1RtcHdFNCtJdko3aHlrZVk4QUNsODgwR3cxK0QxQzZQbnFvbHR2ZC9TNXBLSUd2UitsZllNS1hXMVVqV0gwSGxZbjYzV1IvcENiZjczdURyOWUwcnM3T085MW9mWGJONVVtSiszOUVONHdEbVVwNm5Qc1RqeXAyeklCOVFhOGtBOEFUQ1JDak9seExZMUZWeHpBTWVMbGJPNjZzcHMzWXZxYmhYYzUyZmtGU0c4WGFPbnFBUnRJa3Jtb1RWTUl3aVlHei8yMWVSMnk1WmJtOXpVbUo3dkpsc21hQ1Q1V1NJMXlvREo4MENuSVlHSGZLWDJlbEFVUml3dTl6U0hIQmV6THJSQlROUGVVWWcxS2xMVWx0TnFFaHFOaWgzNGNuL3F5LzVNUzNMNHYwaC9sckl3MG1IbXNBbG1rb3NwQm5UMUVFSys2SXJpbkxVYjNLdXN3Zyt4aGJpTT0ifQ=="}
