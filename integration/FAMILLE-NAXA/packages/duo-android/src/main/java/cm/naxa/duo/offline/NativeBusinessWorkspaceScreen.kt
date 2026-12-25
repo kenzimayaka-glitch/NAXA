@@ -13,6 +13,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.CancellationException
 @Composable
 fun NativeBusinessWorkspaceScreen(appId:String,host:NativeWorkspaceHost?,onBack:()->Unit){
+ val english = appId == "naxa-hotel" && androidx.compose.ui.platform.LocalConfiguration.current.locales[0].language == "en"
+ fun copyForLocale(fr: String, en: String) = if (english) en else fr
  val coroutine=rememberCoroutineScope()
  val context=LocalContext.current
  val session=if(host!=null)host.session.collectAsState().value else null
@@ -33,29 +35,29 @@ fun NativeBusinessWorkspaceScreen(appId:String,host:NativeWorkspaceHost?,onBack:
  suspend fun reload(){available=workspace?.available().orEmpty();pending=workspace?.pending().orEmpty();onlineRefs=online?.available().orEmpty();p04Rows=p04?.available().orEmpty()}
  LaunchedEffect(workspace,live){if(workspace!=null){try{reload()}catch(e:CancellationException){throw e}catch(e:Exception){available=emptyList();pending=emptyList();onlineRefs=emptyList();onlineNotice=null;p04Rows=emptyList();error=true}}}
  fun run(action:suspend ()->Unit){busy=true;error=false;coroutine.launch{try{action();reload()}catch(e:CancellationException){throw e}catch(e:Exception){available=emptyList();pending=emptyList();p04Rows=emptyList();error=true}finally{busy=false}}}
- fun label(action:String)=when(action){"room.transition"->"Chambre";"linen.transfer"->"Linge";"teacher.transition"->"Séance pédagogique";"library.return"->"Retour bibliothèque";"reception.checkin"->"Entrée séjour";"reception.checkout"->"Sortie séjour";"night.close"->"Clôture caisse";"school.payment"->"Règlement scolaire";"transfer.repair"->"Réparation dossier";else->"Opération"}
+ fun label(action:String)=when(action){"room.transition"->copyForLocale("Chambre", "Room");"linen.transfer"->copyForLocale("Linge", "Linen");"teacher.transition"->"Séance pédagogique";"library.return"->"Retour bibliothèque";"reception.checkin"->copyForLocale("Entrée séjour", "Check-in");"reception.checkout"->copyForLocale("Sortie séjour", "Check-out");"night.close"->copyForLocale("Clôture caisse", "Close till");"school.payment"->"Règlement scolaire";"transfer.repair"->"Réparation dossier";else->copyForLocale("Opération", "Operation")}
  Column(Modifier.fillMaxSize().then(if (appId == "naxa-hotel") Modifier.safeDrawingPadding() else Modifier).verticalScroll(rememberScrollState()).padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
   Text(if(appId=="naxa-hotel")"SUITE by Naxa" else "CAMPUS237",style=MaterialTheme.typography.headlineMedium)
-  OutlinedButton(onClick=onBack){Text("Retour à la démonstration")}
-  Text("Espace professionnel")
-  if(live==null)Text("Session indisponible. Connectez-vous via le service autorisé.") else Text("Session vérifiée. Une opération en attente n’est pas confirmée.")
-  if(host!=null)Button(enabled=!busy,onClick={run{host.refresh()}}){Text("Actualiser la session")}
+  OutlinedButton(onClick=onBack){Text(copyForLocale("Retour à la démonstration", "Back to demo"))}
+  Text(copyForLocale("Espace professionnel", "Professional workspace"))
+  if(live==null)Text(copyForLocale("Session indisponible. Connectez-vous via le service autorisé.", "Session unavailable. Sign in through the authorised service.")) else Text(copyForLocale("Session vérifiée. Une opération en attente n’est pas confirmée.", "Session verified. Pending operations are not confirmed."))
+  if(host!=null)Button(enabled=!busy,onClick={run{host.refresh()}}){Text(copyForLocale("Actualiser la session", "Refresh session"))}
   if(live!=null){
-   for(c in available.filter{it.action in live.permissions}){Text(label(c.action));Button(enabled=!busy,onClick={run{workspace?.enqueue(c.commandId)}}){Text("Enregistrer en attente")}}
-   for(row in pending.filter{it.action in live.permissions}){Text(label(row.action)+" — "+when(row.state){"acknowledged"->"Confirmée";"conflict"->"Conflit";"review_required"->"À vérifier";else->"En attente"})}
+   for(c in available.filter{it.action in live.permissions}){Text(label(c.action));Button(enabled=!busy,onClick={run{workspace?.enqueue(c.commandId)}}){Text(copyForLocale("Enregistrer en attente", "Queue operation"))}}
+   for(row in pending.filter{it.action in live.permissions}){Text(label(row.action)+" — "+when(row.state){"acknowledged"->copyForLocale("Confirmée", "Confirmed");"conflict"->copyForLocale("Conflit", "Conflict");"review_required"->copyForLocale("À vérifier", "Review required");else->copyForLocale("En attente", "Pending")})}
    if(p04!=null){
-    Text("Suivi des opérations")
-    for(row in p04Rows.filter{"p04.read."+it.kind in live.permissions}){Text(when(row.kind){"folio"->"Folio";"invoice"->"Facture";"loyalty"->"Fidélité";"event"->"Événement";"group"->"Groupe";"portfolio"->"Livret scolaire";"transfer"->"Transfert";"gate"->"Accès";"bus"->"Transport";"recovery"->"Rattrapage";else->"Communauté"}+" — "+when(row.state){"committed"->"Confirmé par le serveur";"pending"->"En attente";"cancelled"->"Annulé";"expired"->"Expiré";"review_required"->"À vérifier";else->"Indisponible"})}
+    Text(copyForLocale("Suivi des opérations", "Activity log"))
+    for(row in p04Rows.filter{"p04.read."+it.kind in live.permissions}){Text(when(row.kind){"folio"->"Folio";"invoice"->copyForLocale("Facture", "Invoice");"loyalty"->copyForLocale("Fidélité", "Loyalty");"event"->copyForLocale("Événement", "Event");"group"->copyForLocale("Groupe", "Group");"portfolio"->"Livret scolaire";"transfer"->"Transfert";"gate"->"Accès";"bus"->"Transport";"recovery"->"Rattrapage";else->"Communauté"}+" — "+when(row.state){"committed"->copyForLocale("Confirmé par le serveur", "Confirmed by server");"pending"->copyForLocale("En attente", "Pending");"cancelled"->copyForLocale("Annulé", "Cancelled");"expired"->copyForLocale("Expiré", "Expired");"review_required"->copyForLocale("À vérifier", "Review required");else->copyForLocale("Indisponible", "Unavailable")})}
    }
    if(host is NativeTaskActionsHost&&(if(appId=="naxa-hotel")"hotel.tasks.read" else "campus.tasks.read") in live.permissions){key(live){NativeTaskActionsPanel(host,live)}}
    if(online!=null){
-    Text("Opérations en ligne")
-    for(ref in onlineRefs.filter{it.action in live.permissions}){Text(label(ref.action));Button(enabled=!busy,onClick={run{onlineNotice=null;onlineNotice=online.execute(ref)}}){Text("Valider en ligne")}}
-    if(onlineNotice?.let{it.scope==live.scope&&it.reference.action in live.permissions&&it.status=="committed"}==true)Text("Opération confirmée par le serveur")
+    Text(copyForLocale("Opérations en ligne", "Online operations"))
+    for(ref in onlineRefs.filter{it.action in live.permissions}){Text(label(ref.action));Button(enabled=!busy,onClick={run{onlineNotice=null;onlineNotice=online.execute(ref)}}){Text(copyForLocale("Valider en ligne", "Confirm online"))}}
+    if(onlineNotice?.let{it.scope==live.scope&&it.reference.action in live.permissions&&it.status=="committed"}==true)Text(copyForLocale("Opération confirmée par le serveur", "Operation confirmed by server"))
    }
-   Button(enabled=!busy&&pending.any{it.state in setOf("pending","retry")},onClick={run{workspace?.synchronize()}}){Text("Synchroniser")}
+   Button(enabled=!busy&&pending.any{it.state in setOf("pending","retry")},onClick={run{workspace?.synchronize()}}){Text(copyForLocale("Synchroniser", "Sync"))}
   }
-  if(error)Text("Opération indisponible",color=MaterialTheme.colorScheme.error)
+  if(error)Text(copyForLocale("Opération indisponible", "Operation unavailable"),color=MaterialTheme.colorScheme.error)
  }
 }
 
@@ -70,7 +72,8 @@ fun NativeTaskActionsPanel(host:NativeTaskActionsHost,session:NativeWorkspaceSes
  var rows by remember(session){mutableStateOf(emptyList<NativeTaskRow>())}
  var notice by remember(session){mutableStateOf<String?>(null)}
  var busy by remember(session){mutableStateOf(false)}
- var fr by remember{mutableStateOf(true)}
+ val english = scope.appId == "naxa-hotel" && androidx.compose.ui.platform.LocalConfiguration.current.locales[0].language == "en"
+ var fr by remember(english){mutableStateOf(!english)}
  var cursor by remember(session){mutableStateOf<String?>(null)}
  var next by remember(session){mutableStateOf<String?>(null)}
  var loaded by remember(session){mutableStateOf(false)}
