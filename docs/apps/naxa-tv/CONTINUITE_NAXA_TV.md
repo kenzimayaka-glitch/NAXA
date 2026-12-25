@@ -1,5 +1,27 @@
 # NAXA TV — Continuité au 25 décembre 2026
 
+## BULK 15 · Profil, lecture et guide Web · 25 décembre 2026
+
+**Technique 🟡 partiel · Commercial 🔴 non validé**
+
+Reprise de [febbdfa8](https://github.com/kenzimayaka-glitch/NAXA/commit/febbdfa81f3adb6bb5a8f545aef96eae48a9914c) sur la branche `work/naxa-tv`. Les preuves antérieures gardent leur portée sur les révisions indiquées.
+
+### 🟢 Contrôles ciblés de P006, P024–P025, P078–P079 et P140
+
+Le lecteur relit le profil côté authentification en même temps que le catalogue lors du choix d’un contenu, puis toutes les quinze secondes pendant la lecture ou l’ouverture du guide. Le changement de compte, la disparition d’une règle existante ou une panne suspendent l’accès. La reprise passe par un nouveau contrôle. Une restriction d’âge coupe le flux et masque dans l’agenda un titre devenu inaccessible.
+
+19 contrôles du catalogue et cinq parcours Chromium avec média intercepté et identités fictives. Les deux contrôles antérieurs liés à la sélection ont été rejoués. Les trois parcours de profil utilisent chacun un écran de 360 × 780 en français, en anglais et en arabe avec sens de lecture vérifié. Ils éprouvent le mauvais compte, le retrait de règle, la coupure, la reprise et le passage à un profil enfant en lecture. Le test appelle le contrôle périodique sans attendre quinze secondes.
+
+Le [cahier des charges, ligne 10](CAHIER_DES_CHARGES_NAXA_TV_V1.md#L10) écarte la proposition payante de 1 000 FCFA. La classification 18+ concerne les programmes grand public sous contrôle parental. L’essai reste limité à un contenu synthétique. Aucune tarification ni diffusion n’a été activée.
+
+Révision contrôlée · [30298d466f8b9445cc1dd2ec8ae26c41ac82430d](https://github.com/kenzimayaka-glitch/NAXA/commit/30298d466f8b9445cc1dd2ec8ae26c41ac82430d)  
+Preuve GitHub Actions Jobly · [Actions 51764957500 · tâche 160028617859](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51764957500/job/160028617859)
+
+### 🟡 Couverture métier et 🔴 conditions de livraison
+
+L’équipe identité doit imposer les règles côté serveur et éprouver le PIN et le changement de profil sur Android. La régie doit confirmer les licences par contenu et le direct avec trois invités sur matériel autorisé. Le guide et le catalogue ne certifient ni le replay hors connexion, ni les jeux et tournois, ni les notifications sur appareils réels. Le résultat de cette passe ne couvre pas à lui seul les 207 parcours. Les autres exigences conservent leur statut documenté. Aucune migration, publication ou écriture en production.
+
+
 ## Bouclage ciblé du 25 décembre 2026 · GitHub Actions Jobly
 
 **Verdict technique 🟡 partiel. Verdict commercial 🔴 non validé.**
