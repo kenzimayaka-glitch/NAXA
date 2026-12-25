@@ -312,6 +312,16 @@ class AuthRepository(private val tokenStore: SecureTokenStore) {
         }
     }
 
+    /** Keep the selected account and the bearer used for a destructive action together. */
+    internal suspend fun verifiedClientToken(expected: String): String = withContext(Dispatchers.IO) {
+        sessionMutex.withLock {
+            val current = requireNotNull(restoreSessionLocked())
+            check(current.userId == expected && current.ageVerified && current.role == "client" &&
+                current.activeWorkspace == "client" && current.effectiveRole == "client")
+            requireNotNull(tokenStore.read()?.first)
+        }
+    }
+
     suspend fun currentAccessToken(): String = withContext(Dispatchers.IO) {
         sessionMutex.withLock {
             if (restoreSessionLocked() == null) throw IOException("La session NAXA doit être renouvelée.")
