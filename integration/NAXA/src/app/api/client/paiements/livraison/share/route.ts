@@ -22,7 +22,11 @@ export async function POST(request: Request) {
     const body = await request.json() as Body;
     const reservationId = String(body.reservationId ?? "");
     const canal = body.canal;
-    const smsText = String(body.smsText ?? "").trim().slice(0, 8000);
+    // Reject the entire oversized document. Truncation could hide a second reference.
+    if (body.smsText != null && (typeof body.smsText !== "string" || body.smsText.length > 8000)) {
+      return NextResponse.json({error:"Format du justificatif invalide."},{status:400});
+    }
+    const smsText = body.smsText?.trim() ?? "";
     if (!/^[0-9a-f-]{36}$/i.test(reservationId) ||
         (canal !== "orange_money" && canal !== "mtn_momo")) {
       return NextResponse.json({ error: "Déclaration de paiement incomplète." }, { status: 400 });
