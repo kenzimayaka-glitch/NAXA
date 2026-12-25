@@ -38,7 +38,7 @@ try{
  const w=await createWorkspace("Replay A"),other=await createWorkspace("Replay B");
  const h=await fixture(w,"promoteur"),g=await fixture(w,"staff"),o=await fixture(other,"promoteur");
  const suite=process.env.WM_REPLAY_SUITE??"centers";
- assert.ok(["centers","enterprise"].includes(suite));
+ assert.ok(["centers","enterprise","media"].includes(suite));
  process.env.WM_DIRECT_CALL_SIGNAL_QUALIFIED="true";
  if(suite==="enterprise") Object.assign(process.env,{
    WM_BILLING_TEST:"true", WM_CHAT_MEDIA_QUALIFIED:"true", WM_SUPPORT_QUALIFIED:"true",
@@ -48,7 +48,10 @@ try{
  await launch("supabase/functions/widemeet-auth/index.ts",8000);
  const hs=await login(h),gs=await login(g),os=await login(o);
  assert.equal(hs.member_id,h.id);assert.equal(gs.member_id,g.id);assert.equal(os.active_workspace_id,other);
- if(suite==="enterprise"){
+ if(suite==="media"){
+   const {directMedia}=await import("./direct-media-replay.mjs");
+   await directMedia({auth,base,service,request,ok,login,pass,h,g,hs,gs,os});
+ }else if(suite==="enterprise"){
    const {enterprise}=await import("./enterprise-replay.mjs");
    await enterprise({auth,base,anon,service,rest,success,createWorkspace,fixture,
      request,ok,login,pass,launch,h,g,o,hs,gs,os,other});

@@ -71,6 +71,8 @@ test("Direct signaling is off by default and existing workspace gate remains man
     assert.deepEqual(calls.map(x => x.rpc), ["wm_session_context"]);
   }
   flags.set("WM_WORKSPACE_CENTERS_QUALIFIED", "true");
+  assert.equal((await invoke("center-call-grant",callId)).status,503);
+  assert.deepEqual(calls.map(x=>x.rpc),["wm_session_context"]);
 });
 test("All ten routes require valid session, expected RPC and scope decision", async () => {
   flags.set("WM_DIRECT_CALL_SIGNAL_QUALIFIED", "true");

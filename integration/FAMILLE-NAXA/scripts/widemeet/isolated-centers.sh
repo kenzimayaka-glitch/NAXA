@@ -7,8 +7,15 @@ cd "$(dirname "$0")/../.."
 root="$PWD"
 umask 077
 job=$(mktemp -d "$RUNNER_TEMP/wm-centers.XXXXXXXX")
+direct_container="widemeet-direct-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
 mkdir "$job/fixtures" "$job/stack"
 cleanup() {
+  if [[ "${WM_REPLAY_SUITE:-}" == media ]]; then
+    docker rm -f "$direct_container" > /dev/null 2>&1 || true
+    if [[ -L "$root/node_modules" && "$(readlink "$root/node_modules")" == "$job/npm/node_modules" ]]; then
+      unlink "$root/node_modules"
+    fi
+  fi
   if [[ -e "$job/stack/supabase/config.toml" ]]; then
     (cd "$job/stack" && supabase stop --no-backup) || true
   fi
@@ -55,5 +62,8 @@ psql "$DB_URL" -X -q -v ON_ERROR_STOP=1 -c "notify pgrst, 'reload schema'"
 export SUPABASE_URL="$API_URL" SUPABASE_ANON_KEY="$ANON_KEY" SUPABASE_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY"
 export WM_WORKSPACE_CENTERS_QUALIFIED=true WM_AUTH_QUALIFIED=true WM_ROOM_QUALIFIED=true
 export WM_MEDIA_QUALIFIED=false WM_PUSH_QUALIFIED=false WM_AUTH_ALIAS_DOMAIN=example.test
+if [[ "${WM_REPLAY_SUITE:-}" == media ]]; then
+  source "$root/scripts/widemeet/isolated-direct-sfu.sh"
+fi
 sleep 2
 node scripts/widemeet/centers-replay.mjs
