@@ -27,6 +27,9 @@ internal fun workspaceLabel(label: String, english: Boolean): String =
     if (english) englishLabels[label] ?: label else label
 
 private val englishLabels = mapOf(
+    "Mes achats et mon compte" to "Purchases and account",
+    "Activité de caisse" to "Till activity",
+    "Dossiers du pharmacien" to "Pharmacist records",
     "Accueil" to "Home", "Recherche" to "Search", "Scanner" to "Scan", "Achats" to "Purchases",
     "Profil" to "Profile", "Mon profil" to "My profile", "Centre d’aide" to "Help centre",
     "Ouvrir le menu" to "Open menu", "Plus d’actions" to "More actions", "Effacer" to "Clear",
