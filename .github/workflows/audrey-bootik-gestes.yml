@@ -1,0 +1,152 @@
+name: Audrey · BOOTIK · retour prédictif
+on:
+  push:
+    branches: [ci/audrey-origines-2512]
+    paths: ['.github/workflows/audrey-bootik-gestes.yml']
+permissions:
+  contents: read
+jobs:
+  bootik:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 42
+    env:
+      APP: bootik
+      SOURCE: d6d600b5ea326ce00b3ba755f77a219adf558a49
+      CHECKSUM: 474735f236f8c48a7402ace978b2ffe0c102c51f7683c982073c6aa50abd4042
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - uses: actions/checkout@v4
+        with:
+          ref: ff177f4bb017da4a1cfaa1af7ac19a4b7be8b3e0
+          path: inventory
+          persist-credentials: false
+          sparse-checkout: |
+            integration/FAMILLE-NAXA/apps/android/${{ env.APP }}
+            integration/FAMILLE-NAXA/apps/android/${{ env.APP }}-navigation3
+            integration/FAMILLE-NAXA/packages/core-android
+            integration/FAMILLE-NAXA/apps/web/loyable/public
+      - name: Contrôler les empreintes de chaque entrée privée avant compilation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=ci%2Faudrey-origines-2512'
+          for i in range(90):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          data=b''.join(base64.b64decode(read("git/blobs/"+sha)['content']) for sha in ids)
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+          plain=AESGCM(aes).decrypt(data[32:44],data[44:],None)
+          assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
+          pkg=json.loads(zlib.decompress(plain))
+          assert pkg['ref']==os.environ["SOURCE"]
+          for p,(mode,digest,size) in pkg['manifest'].items():
+              assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
+              source=Path('inventory/integration/FAMILLE-NAXA')/p
+              b=base64.b64decode(pkg['files'][p]) if p in pkg['files'] else source.read_bytes()
+              assert len(b)==size and hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest, p
+              out=Path('source')/p
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+              out.chmod(int(mode[-3:],8))
+          print('Fichiers vérifiés',len(pkg['manifest']),'Audrey',pkg['ref'])
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          cache-disabled: true
+      - name: Compilation et tests unitaires
+        working-directory: source
+        run: |
+          set -euo pipefail
+          sudo chmod 666 /dev/kvm
+          gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process -p apps/android/bootik/qualification -PbootikB2bDocumentPreview=true :bootik:testDebugUnitTest :bootik:assembleDebug :bootik:assembleDebugAndroidTest > "$RUNNER_TEMP/build.log" 2>&1 || {
+            grep -E '^e: |^> Task .*FAILED|^FAILURE:|^Execution failed|^Plugin \[|^Could not |^\* What went|^> |^A problem occurred| FAILED$' "$RUNNER_TEMP/build.log" | cut -c1-180 | head -26 || true
+            exit 1
+          }
+          cat > ../summary.py <<'PY'
+          import pathlib,os,sys,xml.etree.ElementTree as ET
+          p=pathlib.Path('apps/android')/os.environ['APP']/'build'/sys.argv[1]
+          suites=[ET.parse(f).getroot() for f in p.rglob('TEST-*.xml')]
+          counts={k:sum(int(s.get(k,0)) for s in suites) for k in ('tests','skipped','errors','failures')}
+          print(sys.argv[1],counts)
+          assert counts['tests']>0 and not any(counts[k] for k in ('errors','failures','skipped'))
+          PY
+          python3 ../summary.py test-results/testDebugUnitTest
+          sha256sum apps/android/$APP/build/outputs/apk/debug/*.apk
+          cat > ../device.sh <<'SH'
+          set -euo pipefail
+          cd source
+          adb shell cmd connectivity airplane-mode enable
+          adb shell svc wifi disable
+          adb shell svc data disable
+          sed 's/^git rev-parse HEAD > ui-review/echo "$SOURCE" > ui-review/' .github/bootik-predictive-qa.sh > "$RUNNER_TEMP/gestures.sh"
+          bash "$RUNNER_TEMP/gestures.sh" </dev/null > "$RUNNER_TEMP/gestures.log" 2>&1 || {
+            grep -E 'FAILURES|Error:|^INSTRUMENTATION_STATUS: stack=|^OK |^INSTRUMENTATION_STATUS: test=|^adb:|^error:|^Failure|^Success' "$RUNNER_TEMP/gestures.log" | cut -c1-160 || true
+            ls -l ui-review/ || true
+            exit 1
+          }
+          cat ui-review/proof-*.txt
+          sha256sum ui-review/*.png
+          SH
+      - name: Scénarios métier isolés sur API 35
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disable-animations: false
+          script: bash device.sh
+      - if: always()
+        name: Résumé des diagnostics
+        run: |
+          cd source/apps/android/$APP/build || exit 0
+          if test -f ci-loyable/results.tsv; then
+            cat ci-loyable/results.tsv
+            grep -hE '^INSTRUMENTATION_STATUS: stack=|^INSTRUMENTATION_RESULT: shortMsg=' ci-loyable/*.log | cut -c1-180 | head -30 || true
+          fi
+          grep -h -E 'tests completed|tests failed| FAILED$' "$RUNNER_TEMP/build.log" "$RUNNER_TEMP/device.log" 2>/dev/null | tail -16 || true
