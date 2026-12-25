@@ -252,6 +252,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun TaskJournal(tasks: List<DemoTask>, en: Boolean, add: () -> Unit, toggle: (String) -> Unit) {
     var pendingOnly by rememberSaveable { mutableStateOf(false) }
+    var lastCompleted by rememberSaveable { mutableStateOf<String?>(null) }
+    val undo = tasks.firstOrNull { it.id == lastCompleted && it.completed }
     val rows = tasks.asReversed().filter { !pendingOnly || !it.completed }
     val remaining = tasks.count { !it.completed }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
@@ -267,6 +269,17 @@ private fun TaskJournal(tasks: List<DemoTask>, en: Boolean, add: () -> Unit, tog
             FilterChip(selected = pendingOnly, onClick = { pendingOnly = !pendingOnly },
                 label = { Text(if (en) "Pending only" else "À faire uniquement") })
         }
+        if (undo != null) item {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp)) {
+                    Text((if (en) "Completed: " else "Terminée : ") + undo.title,
+                        Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                    TextButton(onClick = { lastCompleted = null; toggle(undo.id) }) {
+                        Text(if (en) "Undo completion" else "Annuler la clôture")
+                    }
+                }
+            }
+        }
         if (rows.isEmpty()) item {
             Text(if (tasks.isEmpty()) {
                 if (en) "No local tasks yet." else "Aucune tâche locale."
@@ -275,7 +288,7 @@ private fun TaskJournal(tasks: List<DemoTask>, en: Boolean, add: () -> Unit, tog
         items(rows, key = { it.id }) { task ->
             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
                 .toggleable(task.completed, role = androidx.compose.ui.semantics.Role.Checkbox,
-                    onValueChange = { toggle(task.id) })) {
+                    onValueChange = { done -> lastCompleted = if (done) task.id else null; toggle(task.id) })) {
                 Checkbox(task.completed, null)
                 Text(task.title, Modifier.padding(vertical = 12.dp))
             }
