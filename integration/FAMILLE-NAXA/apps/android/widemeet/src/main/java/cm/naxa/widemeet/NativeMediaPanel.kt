@@ -55,7 +55,10 @@ internal class MediaPermissionTicket {
  AndroidView(factory={renderer},modifier=Modifier.fillMaxWidth().height(200.dp))
 }
 
-@Composable fun NativeMediaPanel(english:Boolean,gateway:RoomGateway,session:Session,roomId:String,micAllowed:Boolean,screenAllowed:Boolean,isHost:Boolean=false,presentationCeiling:String="high",authGateway:cm.naxa.widemeet.auth.AuthGateway?=null){
+@Composable fun NativeMediaPanel(english:Boolean,gateway:RoomGateway,session:Session,roomId:String,micAllowed:Boolean,screenAllowed:Boolean,isHost:Boolean=false,presentationCeiling:String="high",authGateway:cm.naxa.widemeet.auth.AuthGateway?=null,directKind:String?=null){
+ val direct = directKind != null
+ if(direct)require(directKind in setOf("audio","video") && !screenAllowed && authGateway != null)
+ val videoAllowed = !direct || directKind == "video"
  fun tr(fr:String,en:String)=if(english)en else fr
  val context=LocalContext.current;val scope=rememberCoroutineScope()
  val preferences=remember(context){context.getSharedPreferences("wm-presentation",android.content.Context.MODE_PRIVATE)};val preferenceKey=session.memberId
@@ -69,14 +72,14 @@ internal class MediaPermissionTicket {
  var tracks by remember{mutableStateOf<List<VideoTrack>>(emptyList())}
  var generation by remember{mutableIntStateOf(0)}
  var languagePrefs by remember(roomId,session.deviceId){mutableStateOf<JSONObject?>(null)}
- LaunchedEffect(roomId,session.accessToken){languagePrefs=null;try{languagePrefs=authGateway?.identity(session,"language-preferences")}catch(e:CancellationException){throw e}catch(e:Exception){languagePrefs=null}}
+ LaunchedEffect(roomId,session.accessToken){languagePrefs=null;if(direct)return@LaunchedEffect;try{languagePrefs=authGateway?.identity(session,"language-preferences")}catch(e:CancellationException){throw e}catch(e:Exception){languagePrefs=null}}
  var captionTouched by remember(roomId,session.deviceId){mutableStateOf(false)}
  var captionLanguage by remember(roomId,session.deviceId){mutableStateOf("off")}
  var caption by remember(roomId,session.deviceId,captionLanguage,status){mutableStateOf<JSONObject?>(null)}
  var captionState by remember(roomId,session.deviceId,captionLanguage,status){mutableStateOf("idle")}
  var captionMenu by remember{mutableStateOf(false)}
  LaunchedEffect(roomId,session.deviceId,captionLanguage,status){
-  if(status!="connected"||captionLanguage=="off")return@LaunchedEffect
+  if(direct||status!="connected"||captionLanguage=="off")return@LaunchedEffect
   while(true){
    try{
     val response=gateway.request("transcription",JSONObject().put("action","live-captions").put("data",JSONObject().put("room_id",roomId).put("language",captionLanguage)),session) as JSONObject
@@ -97,7 +100,7 @@ internal class MediaPermissionTicket {
  is RoomEvent.TrackUnsubscribed->{val t=event.track;if(t is VideoTrack)tracks=tracks-t}
  is RoomEvent.TrackUnpublished->{if(event.publication.source==Track.Source.SCREEN_SHARE&&event.participant===r.localParticipant&&!changingQuality&&r.localParticipant.getTrackPublication(Track.Source.SCREEN_SHARE)==null){screen=false;applied=null;measured=null}}
  is RoomEvent.ConnectionQualityChanged->if(event.participant===r.localParticipant){network=when(event.quality){ConnectionQuality.POOR,ConnectionQuality.LOST->"low";ConnectionQuality.EXCELLENT->"high";else->"medium"}}
- is RoomEvent.Reconnecting->{generation++;network="low";status="reconnecting"}
+ is RoomEvent.Reconnecting->{if(direct)leave() else {generation++;network="low";status="reconnecting"}}
  is RoomEvent.Reconnected->status="connected"
  is RoomEvent.Disconnected->{generation++;room=null;tracks=emptyList();mic=false;camera=false;screen=false;applied=null;measured=null;busy=false;status="disconnected";r.release()}
  else->Unit
@@ -106,18 +109,18 @@ internal class MediaPermissionTicket {
  LaunchedEffect(micAllowed,mic,room){val r=room;if(!micAllowed&&mic&&r!=null){try{r.localParticipant.setMicrophoneEnabled(false);if(r.localParticipant.getTrackPublication(Track.Source.MICROPHONE)?.muted==false)leave() else mic=false}catch(e:CancellationException){throw e}catch(e:Exception){leave()}}}
  fun toggle(which:String){
  val r=room?:return
- if(status!="connected"||busy||which=="mic"&&!micAllowed)return
+ if(status!="connected"||busy||which=="mic"&&!micAllowed||which=="camera"&&!videoAllowed)return
  busy=true;error=false
  scope.launch{
  try{
- if(which=="mic"){val next=!mic;r.localParticipant.setMicrophoneEnabled(next);require(!next||r.localParticipant.getTrackPublication(Track.Source.MICROPHONE)?.muted==false);if(room===r)mic=next}
- else{val next=!camera;r.localParticipant.setCameraEnabled(next);require(!next||r.localParticipant.getTrackPublication(Track.Source.CAMERA)?.muted==false);if(room===r)camera=next}
- }catch(e:CancellationException){throw e}catch(e:Exception){if(room===r)error=true}finally{if(room===r)busy=false}
+ if(which=="mic"){val next=!mic;r.localParticipant.setMicrophoneEnabled(next);require((r.localParticipant.getTrackPublication(Track.Source.MICROPHONE)?.muted==false)==next);if(room===r)mic=next}
+ else{val next=!camera;r.localParticipant.setCameraEnabled(next);require((r.localParticipant.getTrackPublication(Track.Source.CAMERA)?.muted==false)==next);if(room===r)camera=next}
+ }catch(e:CancellationException){throw e}catch(e:Exception){if(room===r){error=true;leave()}}finally{if(room===r)busy=false}
  }
  }
  val micTicket=remember{MediaPermissionTicket()};val cameraTicket=remember{MediaPermissionTicket()}
  val micPermission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){if(micTicket.consume(generation,it&&status=="connected"&&micAllowed&&!mic))toggle("mic") else if(!it)error=true}
- val cameraPermission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){if(cameraTicket.consume(generation,it&&status=="connected"&&!camera))toggle("camera") else if(!it)error=true}
+ val cameraPermission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){if(cameraTicket.consume(generation,it&&status=="connected"&&videoAllowed&&!camera))toggle("camera") else if(!it)error=true}
  val allowedScreen by rememberUpdatedState(screenAllowed)
  fun share(data:Intent?){
  val r=room?:return
@@ -147,7 +150,11 @@ internal class MediaPermissionTicket {
  scope.launch{
  var r:Room?=null
  try{
- val grant=gateway.request("media-grant",JSONObject().put("room_id",roomId),session) as JSONObject
+ val grant=if(direct){
+  val received=checkNotNull(authGateway).identity(session,"center-call-grant",JSONObject().put("call_id",roomId))
+  require(received.getString("kind")==directKind)
+  received
+ }else gateway.request("media-grant",JSONObject().put("room_id",roomId),session) as JSONObject
  val uri=URI(grant.getString("url"));val token=grant.getString("token")
  require(uri.scheme=="wss"&&!uri.host.isNullOrBlank()&&uri.userInfo==null&&uri.query==null&&uri.fragment==null&&(uri.path.isEmpty()||uri.path=="/")&&token.isNotBlank()&&grant.getLong("expires_at")>System.currentTimeMillis())
  if(generation!=serial)return@launch
@@ -161,9 +168,10 @@ internal class MediaPermissionTicket {
  }
  }
  Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
- Text(when(status){"connecting"->tr("Connexion…","Connecting…");"connected"->tr("Connecté à la réunion","Connected to meeting");"reconnecting"->tr("Reconnexion…","Reconnecting…");"disconnected"->tr("Connexion terminée","Connection ended");else->tr("Prêt à rejoindre","Ready to join")})
+ Text(when(status){"connecting"->tr("Connexion…","Connecting…");"connected"->if(direct)tr("Connecté au serveur média","Connected to media server")else tr("Connecté à la réunion","Connected to meeting");"reconnecting"->tr("Reconnexion…","Reconnecting…");"disconnected"->tr("Connexion terminée","Connection ended");else->tr("Prêt à rejoindre","Ready to join")})
  val r=room;if(r!=null)tracks.forEach{track->key(track){RemoteVideo(r,track)}}
  if(status=="connected"){
+ if(!direct){
  if(!captionTouched&&languagePrefs!=null)TextButton(onClick={captionTouched=true;captionLanguage=languagePrefs?.optString("subtitles","original")?:"original"}){Text(tr("Utiliser ma langue de sous-titres","Use my preferred subtitle language"))}
  val languages=listOf("off" to tr("Désactivés","Off"),"original" to tr("Original","Original"),"fr" to "Français","en" to "English","ff" to "Fulfulde","es" to "Español","it" to "Italiano","zh" to "中文","wes" to "Cameroon Pidgin English","ewo" to "Ewondo","dua" to "Duala","bas" to "Basaa","bbj" to "Ghomala’","bum" to "Bulu","bax" to "Bamoun","ybb" to "Yemba","mhk" to "Mungaka","ar" to "العربية","pt" to "Português","de" to "Deutsch")
  Text(tr("Sous-titres (audio consenti)","Captions (consented audio)"))
@@ -175,14 +183,18 @@ internal class MediaPermissionTicket {
  if(c!=null&&c.optString("language")!=c.optString("source_language"))Text(c.optString("original"))
  }
  if(status=="connected")LiveListening(english,gateway,session,roomId,languagePrefs)
+ }
  Button(enabled=!busy&&micAllowed,onClick={if(mic||ContextCompat.checkSelfPermission(context,Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)toggle("mic")else if(micTicket.request(generation))micPermission.launch(Manifest.permission.RECORD_AUDIO)}){Text(if(mic)tr("Couper mon micro","Mute my microphone")else tr("Activer mon micro","Enable my microphone"))}
- Button(enabled=!busy,onClick={if(camera||ContextCompat.checkSelfPermission(context,Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED)toggle("camera")else if(cameraTicket.request(generation))cameraPermission.launch(Manifest.permission.CAMERA)}){Text(if(camera)tr("Couper ma caméra","Disable my camera")else tr("Activer ma caméra","Enable my camera"))}
+ if(videoAllowed)Button(enabled=!busy,onClick={if(camera||ContextCompat.checkSelfPermission(context,Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED)toggle("camera")else if(cameraTicket.request(generation))cameraPermission.launch(Manifest.permission.CAMERA)}){Text(if(camera)tr("Couper ma caméra","Disable my camera")else tr("Activer ma caméra","Enable my camera"))}
+ if(!direct){
  Text(tr("Qualité de présentation","Presentation quality"));for(level in levels)Row{RadioButton(selected=preferred==level,onClick={preferred=level;preferences.edit().putString(preferenceKey,level).apply()},enabled=screenAllowed&&!busy);Text(when(level){"low"->"Low Quality";"medium"->"Medium Quality";else->"High Quality"})};Text(tr("Qualité adaptée : ","Adapted quality: ")+(when(effective){"low"->"Low Quality";"medium"->"Medium Quality";"high"->"High Quality";else->tr("Indisponible","Unavailable")})+(applied?.let{" · "+tr("Qualité appliquée","Applied quality")+": "+when(it){"low"->"Low Quality";"medium"->"Medium Quality";"high"->"High Quality";else->tr("Indisponible","Unavailable")}}?:"")+(if(screen) " · "+(measured?:tr("Qualité effective indisponible","Actual quality unavailable"))else ""))
  Button(enabled=!busy&&(screen||screenAllowed),onClick={if(screen)share(null)else{screenRequestGeneration=generation;val manager=context.getSystemService(MediaProjectionManager::class.java);if(manager==null){error=true;screenRequestGeneration=-1}else screenPermission.launch(manager.createScreenCaptureIntent())}}){Text(if(screen)tr("Arrêter le partage","Stop sharing")else tr("Partager mon écran","Share my screen"))}
  if(BuildConfig.WIDEMEET_CONNECT_ENABLED)ConnectSource(english,gateway,session,roomId,isHost)
- TextButton(onClick={if(BuildConfig.WIDEMEET_CONNECT_ENABLED)scope.launch{runCatching{gateway.request("connect",JSONObject().put("action","source-stop").put("data",JSONObject().put("room_id",roomId)),session)}};leave()}){Text(tr("Quitter l’appel","Leave call"))}
+ }
+ TextButton(onClick={if(!direct&&BuildConfig.WIDEMEET_CONNECT_ENABLED)scope.launch{runCatching{gateway.request("connect",JSONObject().put("action","source-stop").put("data",JSONObject().put("room_id",roomId)),session)}};leave()}){Text(if(direct)tr("Déconnecter les médias","Disconnect media")else tr("Quitter l’appel","Leave call"))}
  }else if(status in setOf("connecting","reconnecting"))TextButton(onClick={leave()}){Text(tr("Annuler la connexion","Cancel connection"))}
- else Button(enabled=!busy,onClick={join()}){Text(tr("Rejoindre l’appel","Join call"))}
- if(error)Text(tr("Connexion ou périphérique indisponible. Réessayez.","Connection or device unavailable. Try again."),color=MaterialTheme.colorScheme.error)
+ else Button(enabled=!busy,onClick={join()}){Text(if(direct)tr("Rejoindre en écoute, micro et caméra coupés","Join listening only, mic and camera off")else tr("Rejoindre l’appel","Join call"))}
+ if(error)Text(if(direct)tr("Accès média ou périphérique indisponible.","Media access or device unavailable.")else tr("Connexion ou périphérique indisponible. Réessayez.","Connection or device unavailable. Try again."),color=MaterialTheme.colorScheme.error)
  }
 }
+

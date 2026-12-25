@@ -81,6 +81,7 @@ internal suspend fun confirmedPrivateMessage(
  if(busy)LinearProgressIndicator(Modifier.fillMaxWidth());if(error)Text(tr("Accès ou action non confirmé.","Access or action unconfirmed."),color=MaterialTheme.colorScheme.error)
  professionalProfile?.let{ChatProfessionalProfile(english,it){professionalProfile=null}}
  val c=peer
+ key(c?.optString("member_id")){DirectCallPanel(english,gateway,session,c,contacts)}
  if(c==null){presenceVisible?.let{v->Row{Checkbox(v,{next->work{presenceSave(next)}},enabled=!busy);Text(tr("Afficher mon statut En ligne","Show my online status"))}}?:TextButton(enabled=!busy,onClick={work{presenceLoad()}}){Text(tr("Actualiser mes préférences de présence","Refresh my presence preferences"))};Row{Checkbox(onlineOnly,{next->onlineOnly=next;contacts=emptyList();work{refresh()}},enabled=!busy);Text(tr("En ligne uniquement","Online only"))};OutlinedTextField(contactQuery,{contactQuery=it.take(100)},label={Text(tr("Rechercher un contact","Search contacts"))},modifier=Modifier.fillMaxWidth());TextButton(enabled=!busy,onClick={work{refresh()}}){Text(tr("Rechercher","Search"))};TextButton(enabled=!busy,onClick={work{refresh()}}){Text(tr("Actualiser les contacts","Refresh contacts"))}
  for(x in contacts){TextButton(enabled=!busy,onClick={work{thread(x.getString("member_id"));peer=x;query="";body="";replyTo=null;pending=null}}){Text(x.getString("display_name")+(if(x.optInt("unread")>0)" · "+x.optInt("unread")+" "+tr("non lus","unread") else ""))};chatJobTitle(x)?.let{Text(it,style=MaterialTheme.typography.bodySmall)};if(x.optBoolean("online"))Text(tr("En ligne","Online"),style=MaterialTheme.typography.bodySmall)}
  if(!busy&&contacts.isEmpty())Text(tr("Aucun contact disponible.","No contacts available."))
@@ -139,3 +140,4 @@ internal suspend fun confirmedPrivateMessage(
  key(session.accessToken){PeriodicReports(english,gateway,session)}
  }}
 }
+
