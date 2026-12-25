@@ -1,6 +1,21 @@
 # NAXA Finance · Continuité du 25 décembre 2026
 
-## Point de reprise BULK 10 · Ventes et échéances
+## Point de reprise BULK 11 · recette bloquée
+
+[Code Android 0.11 40aa46e0](https://github.com/kenzimayaka-glitch/NAXA/commit/40aa46e099991916a601b078becdb347a4d73249) · [campagne GitHub Actions](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51725599850). Ce candidat n’est pas validé. Le dernier candidat qualifié reste la version 0.10 indiquée plus bas. Le commit documentaire qui suit ne modifie pas le code.
+
+### Modifications à qualifier
+
+- Vue de suivi avec compteurs, recherche combinée et filtres « En retard », « En litige », « Devis expirés ». La fiche affiche le point à traiter.
+- En session de recette, le module tente de transmettre le journal à son ouverture et lors des changements. Le client contrôle les accusés et relit les lignes par dossier. La démonstration reste locale. Aucun déploiement permanent.
+- Nouvelle migration database/004_book.sql et scénarios de contrôle des séquences, des renvois, de l’isolation et des droits. Le test Android prépare 5 opérations, les renvoie et tente une modification divergente. Il reste à exécuter.
+- Vérifier les échéances, litiges et montants. Les calculs restent simulés, sans émission fiscale.
+
+### Reprise de la qualification
+
+Les trois tâches android, supabase et recovery ont échoué avant la première étape, sans machine affectée. Aucun résultat de test ni APK 0.11. La cause exacte n’a pas été confirmée. Consulter les annotations de la campagne depuis le compte Jobly. Relancer les tâches en échec sur le candidat ci-dessus lorsque GitHub Actions peut affecter une machine. Conserver Supabase sur les machines isolées. Vérifier les migrations, les tests métier, le parcours liste–fiche et les filtres sur émulateur avant de promouvoir le candidat. Les références vidéo et les réserves commerciales du lot précédent restent applicables.
+
+## Historique BULK 10 · Ventes et échéances
 
 [Branche work/naxa-finance](https://github.com/kenzimayaka-glitch/NAXA/tree/work/naxa-finance) · [candidat 0.10 6fe9e29c](https://github.com/kenzimayaka-glitch/NAXA/commit/6fe9e29c328c25d4110958c7a2445c9be6d7cd7e) · [continuité précédente](https://github.com/kenzimayaka-glitch/NAXA/commit/8c9d539e9e450fae7fd51d5a50f88dbae812aa05). Le commit documentaire suivant conserve le code testé.
 
