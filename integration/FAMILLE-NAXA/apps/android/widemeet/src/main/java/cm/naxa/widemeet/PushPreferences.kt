@@ -91,7 +91,22 @@ internal suspend fun acquireWideMeetToken(context: Context): String {
     error("FCM registration exhausted")
 }
 
+// A local opt-out must survive a network failure, including an old server status.
+internal fun disableLocalPush(context:Context, consentKey:String) {
+    prefs(context).edit().putBoolean(consentKey, false).putBoolean("device-enabled", false).apply()
+    val manager=context.getSystemService(NotificationManager::class.java)
+    manager.activeNotifications.filter { it.notification.channelId == Channel }.forEach {
+        manager.cancel(it.tag, it.id)
+    }
+}
+
 @Composable fun PushPreferences(english:Boolean,gateway:AuthGateway,session:Session){
+ key(session.accessToken,scopeKey(session)) {
+  PushConsentPanel(english,gateway,session)
+ }
+}
+
+@Composable private fun PushConsentPanel(english:Boolean,gateway:AuthGateway,session:Session){
  fun tr(fr:String,en:String)=if(english)en else fr
  val context=LocalContext.current.applicationContext;val scope=rememberCoroutineScope();val store=prefs(context);val k=scopeKey(session)
   var enabled by remember(k){mutableStateOf(false)}
@@ -108,7 +123,7 @@ internal suspend fun acquireWideMeetToken(context: Context): String {
       asking = false
       enabled = false
       error = false
-      store.edit().putBoolean(k, false).putBoolean("device-enabled", false).apply()
+      disableLocalPush(context, k)
       val previous = registration
       registration = null
       previous?.cancel()
@@ -118,7 +133,6 @@ internal suspend fun acquireWideMeetToken(context: Context): String {
               previous?.join()
               require(gateway.push(session, "revoke").optBoolean("revoked"))
               if (deleteToken) {
-                  context.getSystemService(NotificationManager::class.java).cancelAll()
                   if (configured()) runInterruptible(Dispatchers.IO) {
                       Tasks.await(messaging(context).deleteToken(), 15, TimeUnit.SECONDS)
                   }
@@ -145,6 +159,7 @@ internal suspend fun acquireWideMeetToken(context: Context): String {
               require(permission(context))
               // Only the SDK call is retried. Send the returned token to the gateway once.
               require(gateway.push(session, "register", token).optBoolean("enabled"))
+              currentCoroutineContext().ensureActive()
               if (request != revision) return@launch
               if (!permission(context)) {
                   revoke(false)
@@ -180,7 +195,10 @@ internal suspend fun acquireWideMeetToken(context: Context): String {
       val start = revision
       try {
           val status = gateway.push(session, "status").optBoolean("enabled")
-          if (start == revision && registration == null && !revoking) enabled = status
+          if (start == revision && registration == null && !revoking) {
+              enabled = status && store.getBoolean(k, false) &&
+                  store.getBoolean("device-enabled",false) && permission(context)
+          }
       } catch (e: CancellationException) {
           throw e
       } catch (_: Exception) {
@@ -218,7 +236,14 @@ class WideMeetMessagingService:FirebaseMessagingService(){
   if(!canonicalNoticeId(id))return
   channel(this);val intent=PendingIntent.getActivity(this,0,noticeTapIntent(this,id),PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE)
   val n=Notification.Builder(this,Channel).setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle("WideMeet").setContentText("Nouvelle notification / New notification").setContentIntent(intent).setAutoCancel(true).setVisibility(Notification.VISIBILITY_PRIVATE).build()
-  getSystemService(NotificationManager::class.java).notify(id,1,n)
+  val manager=getSystemService(NotificationManager::class.java)
+  if (!permission(this) || !prefs(this).getBoolean("device-enabled",false)) return
+  try {
+   manager.notify(id,1,n)
+   if (!prefs(this).getBoolean("device-enabled",false)) manager.cancel(id,1)
+  } catch (_: SecurityException) {
+   // System notification permission was withdrawn while handling the message.
+  }
  }
 }
 

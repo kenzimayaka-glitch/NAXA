@@ -75,4 +75,23 @@ class NoticeTapTest {
   assertEquals(null,result)
   assertEquals(2,calls)
  }
+
+ @Test fun offlineRevocationClearsOnlyTheSelectedConsentAndStopsDeviceNotifications(){
+  val context=androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+  val store=context.getSharedPreferences("wm-push-consent",android.content.Context.MODE_PRIVATE)
+  val current=UUID.randomUUID().toString()
+  val other=UUID.randomUUID().toString()
+  val previous=store.all["device-enabled"] as? Boolean
+  try {
+   store.edit().putBoolean(current,true).putBoolean(other,true).putBoolean("device-enabled",true).commit()
+   repeat(2){disableLocalPush(context,current)}
+   assertEquals(false,store.getBoolean(current,true))
+   assertEquals(false,store.getBoolean("device-enabled",true))
+   assertEquals(true,store.getBoolean(other,false))
+  } finally {
+   val cleanup=store.edit().remove(current).remove(other)
+   if(previous==null)cleanup.remove("device-enabled") else cleanup.putBoolean("device-enabled",previous)
+   cleanup.commit()
+  }
+ }
 }
