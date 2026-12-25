@@ -12,7 +12,7 @@ function scope(code,options={}){
   calls.push(path==='central'?body.action:path);
   if(path==='naxa_control_session_allowed')return Response.json(allowed);
   if(path==='naxa_control_dashboard')return Response.json({role:options.role||'administrator',applications:[{code,status:options.status||'active',id:options.swap&&reads?'changed':'fixture'}]});
-  if(path==='central'&&body.action==='capabilities')return Response.json({admin:options.cap!==false});
+  if(path==='central'&&body.action==='capabilities')return Response.json({admin:options.cap!==false && !(reads && options.revokeProduct)});
   reads++;
   if(options.drop)throw Error('connection closed');
   if(options.revoke)allowed=false;
@@ -40,4 +40,10 @@ for(const code of ['grillad','widemeet']){
 test('WideMeet capability and numbers are mandatory',async()=>{
  const s=scope('widemeet',{cap:false});await assert.rejects(s.read());assert.ok(!s.calls.includes('overview'));
  await assert.rejects(scope('widemeet',{invalid:true}).read());
+});
+
+test('WideMeet refuses results when the product privilege is withdrawn during the read',async()=>{
+ const s=scope('widemeet',{revokeProduct:true});
+ await assert.rejects(s.read(),/ACCESS_DENIED/);
+ assert.deepEqual(s.calls.slice(-3),['capabilities','overview','capabilities']);
 });

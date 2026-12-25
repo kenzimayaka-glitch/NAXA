@@ -28,6 +28,7 @@ export function createControlClient({url,key,fetcher=fetch,managedPasswords=fals
    const d=await read('overview');
    const keys=['rooms','active_accounts','open_tickets'];
    if(!keys.every(k=>Number.isSafeInteger(d?.[k])&&d[k]>=0))throw Error('INVALID_RESPONSE');
+   if((await read('capabilities'))?.admin!==true)throw Error('ACCESS_DENIED');
    result=Object.fromEntries(keys.map(k=>[k,d[k]]));
   }
   if(id!==await allowed())throw Error('ACCESS_DENIED');
@@ -142,7 +143,7 @@ export function createControlClient({url,key,fetcher=fetch,managedPasswords=fals
   const c=await authRequest('factors/'+factor+'/challenge','POST',{},token);
   if(!uuid.test(c?.id??''))throw Error('ACCESS_DENIED');
   const s=await authRequest('factors/'+factor+'/verify','POST',{challenge_id:c.id,code},token);
-  if(typeof s?.access_token!=='string'||!s.access_token)throw Error('ACCESS_DENIED');
+  if(typeof s?.access_token!=='string'||!s.access_token.trim()||s.access_token===token||/\s/.test(s.access_token))throw Error('ACCESS_DENIED');
   return s.access_token;
  }
  async function passwordAction(token,body){

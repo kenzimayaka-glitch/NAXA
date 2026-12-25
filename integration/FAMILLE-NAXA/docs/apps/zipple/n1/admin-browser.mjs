@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";import {chromium} from "playwright";
 const base="https://idupfjbkwjcavyisxteo.supabase.co",factor="10000000-0000-4000-8000-000000000001",challenge="10000000-0000-4000-8000-000000000002",id="20000000-0000-4000-8000-000000000001";
-const browser=await chromium.launch();let calls=[],resolved=false,denied=false;
+const browser=await chromium.launch();let calls=[],resolved=false,denied=false,processing=false;
 try{
  const ctx=await browser.newContext({viewport:{width:390,height:844}});const p=await ctx.newPage();
  await p.route(base+"/**",async route=>{
@@ -12,7 +12,7 @@ try{
   if(path==="/auth/v1/user")return json(200,{factors:[{id:factor,factor_type:"totp",status:"verified",friendly_name:"CI TOTP"}]});
   if(path.endsWith("/challenge"))return json(200,{id:challenge});
   if(path.endsWith("/verify"))return json(200,{access_token:"aal2-fixture"});
-  if(path.endsWith("/list"))return denied?json(403,{error:"DENIED"}):json(200,{requests:resolved?[]:[{id,login_id:"fixture",org_id:"org-qa",state:"pending",created_at:"2026-11-26T12:00:00Z"}]});
+  if(path.endsWith("/list"))return denied?json(403,{error:"DENIED"}):json(200,{requests:resolved?[]:[{id,login_id:"fixture",org_id:"org-qa",state:processing?"processing":"pending",created_at:"2026-11-26T12:00:00Z"}]});
   if(path.endsWith("/complete")){assert.equal(token,"Bearer aal2-fixture");assert.equal(body.request_id,id);assert.equal(body.app_id,"ZIPPLE");resolved=true;return json(200,{resolved:true})}
   if(path.endsWith("/logout"))return route.fulfill({status:204,headers:{"access-control-allow-origin":"*"}});
   return json(404,{});
@@ -45,6 +45,16 @@ try{
  resolved=false;
  await p.getByRole('button',{name:'Actualiser'}).click();
  await p.getByRole("button",{name:"Traiter",exact:true}).click();
+ await p.getByLabel("Motif vérifié").fill("Recheck before submitting");
+ await p.getByLabel("Nouveau mot de passe temporaire").fill("Temporary-stale-fixture");
+ await p.getByRole("checkbox").check();
+ processing=true;
+ await complete.click();
+ await p.getByText(/La demande a changé/).waitFor();
+ assert.equal(await p.getByRole('button',{name:'Traiter',exact:true}).isDisabled(),true);
+ assert.equal(calls.filter(r=>r.path.endsWith('/complete')).length,1);
+ assert.equal(await complete.count(),0);
+ processing=false;
  denied=true;
  await p.getByRole('button',{name:'Actualiser'}).click();
  await p.getByText(/Session ou habilitation indisponible/).waitFor();

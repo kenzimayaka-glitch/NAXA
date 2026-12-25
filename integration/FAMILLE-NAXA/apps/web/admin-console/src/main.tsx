@@ -24,7 +24,7 @@ function App(){
  const resetSelection=()=>{setSelected(null);setConfirmed(false);setReplacement("");setReason("")};
  const run=async(fn)=>{if(busy||!client)return;const generation=epoch.current;setBusy(true);setMessage("");try{await fn(generation)}catch(e){if(generation===epoch.current)setMessage(e?.message==="MFA_ENROLLMENT_REQUIRED"?"Aucun authentificateur TOTP vérifié. Contactez l’administration habilitée.":"Accès refusé ou opération indisponible. Vérifiez vos droits et votre session.")}finally{if(generation===epoch.current)setBusy(false)}};
  const signIn=e=>{e.preventDefault();const pw=password;setPassword("");run(async g=>{const s=await client.login(email,pw);if(g!==epoch.current){await client.logout(s.token).catch(()=>{});return}token.current=s.token;armTimer();setFactors(s.factors);setFactor(s.factors[0].id);setStage("mfa")})};
- const verify=e=>{e.preventDefault();const entered=code;setCode("");run(async g=>{const next=await client.verify(token.current,factor,entered);if(g!==epoch.current){await client.logout(next).catch(()=>{});return}token.current=next;try{const rows=await client.list(next);if(g!==epoch.current)return;setRequests(rows);setStage("workspace");armTimer()}catch{const old=clear();if(old)await client.logout(old).catch(()=>{});setMessage("Ce compte ne dispose pas des droits ZIPPLE requis.")}})};
+ const verify=e=>{e.preventDefault();const entered=code;setCode("");run(async g=>{const next=await client.verify(token.current,factor,entered);if(g!==epoch.current){await client.logout(next).catch(()=>{});return}token.current=next;try{const rows=await client.list(next);if(g!==epoch.current)return;setRequests(rows);setStage("workspace");armTimer()}catch{if(g!==epoch.current)return;const old=clear();if(old)await client.logout(old).catch(()=>{});setMessage("Ce compte ne dispose pas des droits ZIPPLE requis.")}})};
  const refresh=()=>run(async g=>{
    resetSelection();
    setRequests([]);
@@ -44,6 +44,15 @@ function App(){
    setRequests([]);
    run(async g=>{
      try{
+       const latest=await client.list(token.current);
+       if(g!==epoch.current)return;
+       const target=latest.find(row=>row.id===id);
+       if(!target || !["pending","failed"].includes(target.state) ||
+          ["org_id","login_id","member_id","state","created_at"].some(key=>target[key]!==selected[key])){
+         setRequests(latest);
+         setMessage("La demande a changé. Vérifiez la liste avant de reprendre.");
+         return;
+       }
        await client.complete(token.current,id,reason,next);
        if(g!==epoch.current)return;
        const rows=await client.list(token.current);

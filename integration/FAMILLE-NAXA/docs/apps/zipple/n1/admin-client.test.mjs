@@ -11,3 +11,11 @@ test("a successful TOTP response must replace the provisional token",async()=>{
   else await assert.rejects(c.verify('provisional',factor,'123456'));
  }
 });
+
+test('ambiguous, incomplete and resolved entries are never offered for recovery',async()=>{
+ const q={id:'20000000-0000-4000-8000-000000000010',login_id:'fixture',org_id:'fixture',state:'pending',created_at:'2026-12-24T10:00:00Z'};
+ for(const rows of [[q,q],[{...q,state:'resolved'}],[{...q,org_id:' '}],[{...q,created_at:'invalid'}]]){
+  const c=createRecoveryClient({url,key,fetcher:async()=>Response.json({requests:rows})});
+  await assert.rejects(c.list('fixture'),/ACCESS_DENIED/);
+ }
+});

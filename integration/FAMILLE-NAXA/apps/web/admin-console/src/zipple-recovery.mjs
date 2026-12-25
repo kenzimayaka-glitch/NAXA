@@ -17,7 +17,7 @@ export function createRecoveryClient({url,key,fetcher=fetch}){
  return {
   async login(email,password){
    const s=await auth("token?grant_type=password","POST",{email,password});
-   if(typeof s?.access_token!=="string")throw Error("ACCESS_DENIED");
+   if(typeof s?.access_token!=="string"||!s.access_token.trim()||/\s/.test(s.access_token))throw Error("ACCESS_DENIED");
    try{
     const u=await auth("user","GET",undefined,s.access_token);
     const factors=(u?.factors??[]).filter(f=>f.factor_type==="totp"&&f.status==="verified"&&uuid.test(f.id)).map(f=>({id:f.id,name:f.friendly_name||"Authentificateur"}));
@@ -30,9 +30,22 @@ export function createRecoveryClient({url,key,fetcher=fetch}){
    const c=await auth("factors/"+factor+"/challenge","POST",{},token);
    if(!uuid.test(c?.id??""))throw Error("ACCESS_DENIED");
    const s=await auth("factors/"+factor+"/verify","POST",{challenge_id:c.id,code},token);
-   if(typeof s?.access_token!=="string"||!s.access_token.trim()||s.access_token===token)throw Error("ACCESS_DENIED");return s.access_token;
+   if(typeof s?.access_token!=="string"||!s.access_token.trim()||/\s/.test(s.access_token)||s.access_token===token)throw Error("ACCESS_DENIED");return s.access_token;
   },
-  async list(token){const data=await edge("list",{},token);if(!Array.isArray(data?.requests))throw Error("ACCESS_DENIED");return data.requests},
+  async list(token){
+   const data=await edge("list",{},token);
+   const rows=data?.requests;
+   if(!Array.isArray(rows)||rows.length>100)throw Error("ACCESS_DENIED");
+   const seen=new Set();
+   for(const row of rows){
+    if(typeof row?.id!=="string"||!uuid.test(row.id)||seen.has(row.id)||
+       !["pending","processing","failed"].includes(row.state)||
+       ![row.login_id,row.org_id,row.created_at].every(v=>typeof v==="string"&&v.trim())||
+       !Number.isFinite(Date.parse(row.created_at)))throw Error("ACCESS_DENIED");
+    seen.add(row.id);
+   }
+   return rows;
+  },
   async complete(token,id,reason,password){
    if(!uuid.test(id)||typeof reason!=="string"||reason.trim().length<10||reason.length>500||typeof password!=="string"||password.length<12||password.length>128)throw Error("INVALID_INPUT");
    const data=await edge("complete",{request_id:id,reason:reason.trim(),new_password:password},token);
