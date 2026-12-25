@@ -71,3 +71,23 @@ fun attention(h:Journal,now:java.time.LocalDateTime=java.time.LocalDateTime.now(
  due==0L->"Solde simulé nul · vérifier les preuves"
  else->"Échéance · "+invoice[5]})
 }
+
+
+fun decisionSummary(h:Journal):String{
+ val quote=h.first()
+ val invoice=h.firstOrNull{it[0]=="1"}
+ val total=quote[5].toLong()+quote[6].toLong()
+ val paid=h.filter{it[0]=="3"}.sumOf{it[4].toLong()}
+ val credit=h.filter{it[0]=="2"}.sumOf{it[4].toLong()}
+ return buildString {
+  append("HT "+quote[5]+" XAF · Taxe "+quote[6]+" XAF · Barème "+quote[7]+"\n")
+  append(total.toString()+" XAF TTC")
+  if(invoice!=null){
+   append("\nFacture "+invoice[3]+" · échéance "+invoice[5])
+   append("\nAvoirs "+credit+" XAF · Règlements déclarés "+paid+" XAF")
+   append("\nReste simulé · "+(total-credit-paid)+" XAF")
+   if(h.any{it[0]=="4"})append("\nLitige en cours · relance suspendue")
+  }
+  append("\nSimulation sans incidence comptable")
+ }
+}
