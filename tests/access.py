@@ -79,6 +79,34 @@ for n,line in enumerate(events[1:],2):
 assert ledger(h)==events and ledger(h2)==[]
 assert requests.delete(base+'collect_book?site=eq.'+site,headers=h,timeout=15).status_code==403
 
+
+def post_book(headers,doc,seq,op,fields,scope=site):
+    row=[str(op),doc,"2026-12-25T11:00:00Z"]+fields
+    return requests.post(base+'rpc/collect_record',json=dict(s=scope,d=doc,n=seq,b=row),headers=headers,timeout=15)
+def compete(attempts):
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        results=list(pool.map(lambda args:post_book(*args),attempts))
+    assert sorted(r.status_code for r in results)==[200,409], [r.status_code for r in results]
+    winner=0 if results[0].ok else 1
+    assert post_book(*attempts[winner]).json()==results[winner].json()
+    return winner
+another_site=uid()
+sql(f"insert into private.collect_access values('{actor}','{another_site}',true,now()+interval '1 hour')")
+
+def visit(client,day="2026-12-20"):
+    return [client,day,"À rappeler","SMS","2027-01-01"]
+assert post_book(h2,uid(),1,0,visit(' c1 ')).status_code==409
+assert not post_book(h2,uid(),1,0,visit('C1','12/20/2026')).ok
+assert not post_book(h2,uid(),1,0,visit('C1','2026-02-30')).ok
+assert post_book(h2,uid(),1,0,visit('C1','2026-12-21')).ok
+assert post_book(h,uid(),1,0,visit('C1'),another_site).ok
+race=[(h,uid(),1,0,visit('C2')),(h2,uid(),1,0,visit(' c2 '))]
+winner=compete(race)
+assert post_book(*race[1-winner]).json()['message']=='visit_already_recorded'
+assert post_book(race[1-winner][0],race[1-winner][1],1,0,visit('C3')).ok
+assert post_book(h,book,5,1,["9","2027-01-01","Non"]).status_code>=400
+print('Collect: two agents, one visit per site and date, replay and independent scopes passed')
+
 sql(f"update private.collect_access set can_write=false where actor='{actor}'")
 assert send(payload).status_code==403 and read(h)==[]
 print('collect: Auth, RLS, exact replay, concurrency, conflicts and revocation passed')

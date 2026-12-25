@@ -27,9 +27,9 @@ fun propose(all:Journal,id:String,op:Int,v:Line):Line{
  val root=h.firstOrNull()?:emptyList()
  require(h.none{it[0]==op.toString()&&it.drop(3)==v}){"Opération déjà enregistrée"}
  when(op){
- 0->{date(v[1]);date(v[4]);require(v[4]>=v[1]){"Rendez-vous antérieur à la visite"}
- require(all.none{it[0]=="0" && it[3]==v[0] && it[4]==v[1]}){"Entretien déjà saisi ce jour"}}
- 1->{positive(v[0]);date(v[1]);require(v[1]>=root[4]){"Échéance antérieure à la visite"}
+ 0->{require(v[3] in options(0,3) && v[0].none{it.isISOControl()}){"Code ou canal invalide"};date(v[1]);date(v[4]);require(v[4]>=v[1]){"Rendez-vous antérieur à la visite"}
+ require(all.none{it[0]=="0" && it[3].trim().equals(v[0].trim(),true) && it[4]==v[1]}){"Entretien déjà saisi ce jour"}}
+ 1->{require(v[2] in options(1,2)){"Choisir une option de rappel"};positive(v[0]);date(v[1]);require(v[1]>=root[4]){"Échéance antérieure à la visite"}
  require(v[2]=="Non" || root[6]!="Aucun"){"Aucun canal autorisé"}
  require(h.none{it[0]=="1"}){"Promesse déjà enregistrée"}}
  2->require(h.none{it[0]=="2"}){"Revue déjà demandée localement"}

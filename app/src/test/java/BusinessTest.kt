@@ -32,4 +32,28 @@ class BusinessTest{
   assertTrue(info.flags[2])
   assertTrue(info.note.isNotBlank())
  }
+
+ @Test fun independentBooksKeepConflictsAndStopOnRevocation(){
+  val second=first.toMutableList().apply{set(1,"b")}
+  val rows=listOf(first,second)
+  val progress=syncIndependentBooks(rows){
+   if(it.first()[1]=="a")throw RemoteFailure(409)
+   it.size
+  }
+  assertEquals(setOf("a"),progress.conflicts)
+  assertEquals(1,progress.confirmed)
+  var n=0
+  val denial=runCatching{syncIndependentBooks(rows){n++;throw RemoteFailure(403)}}.exceptionOrNull()
+  assertTrue(denial is RemoteFailure)
+  assertEquals(1,n)
+ }
+
+ @Test fun sameDayNormalizesClientAndChecksChannel(){
+  val duplicate=first.drop(3).toMutableList().apply{set(0," c1 ")}
+  assertTrue(runCatching{propose(listOf(first),"b",0,duplicate)}.isFailure)
+  val otherDay=duplicate.toMutableList().apply{set(1,"2026-12-21")}
+  assertEquals("b",propose(listOf(first),"b",0,otherDay)[1])
+  assertTrue(runCatching{propose(emptyList(),"a",0,duplicate.apply{set(3,"Autre")})}.isFailure)
+  assertTrue(runCatching{propose(listOf(first),"a",1,listOf("100","2026-12-22","?"))}.isFailure)
+ }
 }

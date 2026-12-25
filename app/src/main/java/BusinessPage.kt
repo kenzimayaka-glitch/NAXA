@@ -33,13 +33,17 @@ import java.util.UUID
  val history=log.filter{it[1]==key}
  var view by rememberSaveable{mutableIntStateOf(0)}
  var retry by remember{mutableIntStateOf(0)}
- var remote by remember{mutableStateOf("")}
+ var remote by remember(session){mutableStateOf("")}
+ var conflicts by remember(session,log){mutableStateOf(emptySet<String>())}
+ val conflictText="Une visite existe déjà pour ce client à cette date · saisie locale à vérifier"
  LaunchedEffect(session,log,retry){
   if(session!=null && log.isNotEmpty()){
    remote="Transmission en cours…"
    remote=try{
-    val count=withContext(Dispatchers.IO){session.syncBook(log)}
-    "Opérations relues sur le serveur · "+count
+    val report=withContext(Dispatchers.IO){session.syncIndependent(log)}
+    conflicts=report.conflicts
+    if(report.conflicts.isEmpty())"Opérations relues sur le serveur · "+report.confirmed
+    else "Conflits · "+report.conflicts.size+" dossier(s) à vérifier · "+report.confirmed+" opérations relues dans les autres dossiers"
    }catch(e:CancellationException){throw e}
    catch(e:RemoteFailure){if(e.status==403 || e.status==401)"Accès refusé · reconnectez-vous" else "Envoi refusé · vérifier les versions"}
    catch(e:Exception){"Transmission non confirmée"}
@@ -116,6 +120,7 @@ import java.util.UUID
      Column(Modifier.fillMaxWidth().padding(20.dp).animateContentSize()){
       Text(attention(history).note,style=MaterialTheme.typography.labelLarge)
       Text(caption(history.first()),style=MaterialTheme.typography.titleLarge)
+      if(key in conflicts)Text(conflictText,modifier=Modifier.semantics{liveRegion=LiveRegionMode.Polite})
       Spacer(Modifier.height(8.dp))
       Text(balanceText(history),style=MaterialTheme.typography.titleMedium,modifier=Modifier.testTag("businessBalance"))
      }
@@ -128,7 +133,7 @@ import java.util.UUID
      }
     }}
    }
-   items(history.asReversed(),key={it[2]}){event->
+   itemsIndexed(history.asReversed(),key={index,_->"event:$key:"+(history.size-index)}){_,event->
     val spec=catalogue[event[0].toInt()]
     var expanded by remember{mutableStateOf(false)}
     Column(Modifier.fillMaxWidth().clickable{expanded=!expanded}.padding(vertical=8.dp)){
@@ -159,6 +164,7 @@ import java.util.UUID
    items(results.asReversed(),key={it[1]}){r->
     Column(Modifier.fillMaxWidth().clickable{key=r[1];scope.launch{scroll.scrollToItem(0)}}.padding(vertical=10.dp)){
      Text(caption(r),style=MaterialTheme.typography.titleMedium)
+     if(r[1] in conflicts)Text(conflictText,color=MaterialTheme.colorScheme.error)
      Text(balanceText(byId.getValue(r[1])))
      Text(focus.getValue(r[1]).note,style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary)
      HorizontalDivider()
