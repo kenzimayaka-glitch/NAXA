@@ -20,7 +20,7 @@ object SmsPaymentParser {
     private val douala = ZoneId.of("Africa/Douala")
 
     fun parsePayer(raw: String, channel: String): PayerSmsData? {
-        if (raw.length !in 12..8000) return null
+        if (raw.length !in 12..8000 || !SmsCaptureGate.safeCandidate(raw)) return null
         val text = normalize(raw)
         if (channel == "orange_money") {
             val payer = Regex("paiement de (.+?) reussi par ([0-9]{8,15})\\s+[^.]*[.]?\\s*id transaction:\\s*([a-z0-9.]+),\\s*montant:\\s*([0-9][0-9 .,]*)\\s*fcfa").find(text)
@@ -32,7 +32,7 @@ object SmsPaymentParser {
         if (channel == "mtn_momo") {
             val payer = Regex("(?:votre paiement de |your payment (?:of )?)([0-9][0-9 .,]*)\\s*(?:xaf|fcfa)\\s+(?:a|to)\\s+.+?\\(([0-9]{8,15})\\)\\s+(?:a ete finalise a|was (?:successfully )?completed at|was successful at)\\s+(\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2})").find(text)
             if (payer != null) {
-                val ref = Regex("(?:identifiant de transaction financiere|financial transaction id)\\s*:\\s*([a-z0-9-]+)").find(text)?.groupValues?.get(1)?.uppercase()
+                val ref = Regex("(?:identifiant de transaction financiere|financial transaction id)\\s*:\\s*([a-z0-9-]+)").findAll(text).singleOrNull()?.groupValues?.get(1)?.uppercase() ?: return null
                 return PayerSmsData(
                     "payer_debit", true, parseAmount(payer.groupValues[1]) ?: return null, ref,
                     parseProviderDate(payer.groupValues[3]) ?: return null, null, normalizePhone(payer.groupValues[2])
@@ -56,7 +56,7 @@ object SmsPaymentParser {
     }
 
     private fun normalize(value: String): String = Normalizer.normalize(value, Normalizer.Form.NFD)
-        .replace(Regex("\\p{Mn}+"), "")
+        .replace(Regex("[\\p{M}\\p{Cf}]+"), "")
         .replace('\u00a0', ' ').replace('\u202f', ' ')
         .lowercase()
         .replace(Regex("\\s+"), " ")

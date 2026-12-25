@@ -41,4 +41,11 @@ class SmsPaymentParserTest {
         for (amount in listOf("0","5,05","2.50","2 44","1,000.000","2147483648")) assertNull(preview(amount))
         assertNull(preview("1000", "2026-02-30"))
     }
+    @Test fun requireSingleReferenceAndNoCodes(){
+        val msg="Your payment of 5000 XAF to Test (237650123456) was successful at 2026-12-25 15:12:10."
+        assertNull(SmsPaymentParser.parsePayer(msg,"mtn_momo"))
+        val sms=msg+" Financial Transaction ID: SINGLE1"
+        assertEquals(5000,SmsPaymentParser.parsePayer(sms,"mtn_momo")?.amount)
+        for(s in listOf(" ID transaction : ABCD23", " Financial Transaction ID: TEST234", " Code de sécurité 1234", " O.T.P. 1234", " one-time password 1234", " vous avez reçu 200 XAF"))assertNull(SmsPaymentParser.parsePayer(sms+s,"mtn_momo"))
+    }
 }

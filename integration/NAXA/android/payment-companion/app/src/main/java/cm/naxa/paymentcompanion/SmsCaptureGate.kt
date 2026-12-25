@@ -8,8 +8,11 @@ package cm.naxa.paymentcompanion
 object SmsCaptureGate {
     fun safeCandidate(body: String): Boolean {
         val text = java.text.Normalizer.normalize(body, java.text.Normalizer.Form.NFD)
-            .replace(Regex("\\p{M}+"), "").lowercase(java.util.Locale.ROOT)
-        return !Regex("""\b(?:otp|pin|passcode|password|mot de passe|code (?:secret|confidentiel|de (?:verification|confirmation|securite))|(?:verification|security|one.time) code)\b""").containsMatchIn(text)
+            .replace(Regex("""[\p{M}\p{Cf}]+"""), "").lowercase(java.util.Locale.ROOT)
+            .replace(Regex("""[\s\u00a0\u202f]+"""), " ")
+        if (Regex("""\b(?:financial transaction id|identifiant de transaction financiere|id transaction)\s*:""").findAll(text).take(2).count() > 1 ||
+            Regex("""\b(?:you have received|vous avez recu|your payment(?: of)?|votre paiement de|paiement de|payment de)\b""").findAll(text).take(2).count() > 1) return false
+        return !Regex("""\b(?:o[\s.-]*t[\s.-]*p|p[\s.-]*i[\s.-]*n|passcode|password|secret|mot\s+de\s+passe|code\s+(?:(?:de\s+|d['’]\s*)?(?:verification|confirmation|securite|authentification|connexion)|confidentiel|(?:a\s+)?usage\s+unique)|(?:verification|security|authentication|login|confirmation|one[\s-]+time)\s+(?:password|code))\b""").containsMatchIn(text)
     }
 
     fun canCapture(
