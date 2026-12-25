@@ -173,7 +173,14 @@ class BootikPredictiveBackInstrumentedTest {
    send(MotionEvent.ACTION_DOWN)
    for(step in 1..16){SystemClock.sleep(18);x=1f+(width*.48f-1f)*step/16f;send(MotionEvent.ACTION_MOVE)}
   }
-  fun cancel()=send(MotionEvent.ACTION_CANCEL)
+  fun cancel(){
+   // Return the finger to the edge before releasing, like a cancelled user swipe.
+   val held=x
+   for(step in 1..16){SystemClock.sleep(20);x=held+(1f-held)*step/16f;send(MotionEvent.ACTION_MOVE)}
+   SystemClock.sleep(120)
+   send(MotionEvent.ACTION_UP)
+   SystemClock.sleep(650)
+  }
   fun commit()=send(MotionEvent.ACTION_UP)
   private fun send(action:Int){
    val event=MotionEvent.obtain(down,SystemClock.uptimeMillis(),action,x,height*.54f,0)
