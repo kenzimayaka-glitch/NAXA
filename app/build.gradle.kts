@@ -10,9 +10,9 @@ android {
  defaultConfig {
   minSdk=26
   targetSdk=36
-  versionCode=9
+  versionCode=10
   testInstrumentationRunner="androidx.test.runner.AndroidJUnitRunner"
-  versionName="0.9"
+  versionName="0.10"
 
  }
  buildFeatures { compose=true; buildConfig=true }
