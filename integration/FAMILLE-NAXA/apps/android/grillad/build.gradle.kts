@@ -2,7 +2,7 @@ import java.util.Base64 as PublicKeyBase64
 plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id("org.jetbrains.kotlin.plugin.compose"); id("com.google.devtools.ksp") version "2.0.20-1.0.25" }
 val isolatedNavigation3=rootProject.name=="GrilladNavigation3"
 val grilladLocalRecipe=providers.environmentVariable("GRILLAD_LOCAL_RECIPE").orElse("").get()=="1"
-if(grilladLocalRecipe) require(System.getenv("GITHUB_ACTIONS")=="true" && System.getenv("GITHUB_REPOSITORY")=="audreymendomo23-netizen/FAMILLE-NAXA" && System.getenv("GITHUB_REF")=="refs/heads/work/grillad-foundation-20261127" && System.getenv("GRILLAD_CI_LOCAL")=="1")
+if(grilladLocalRecipe) require(System.getenv("GITHUB_ACTIONS")=="true" && ((System.getenv("GITHUB_REPOSITORY")=="audreymendomo23-netizen/FAMILLE-NAXA" && System.getenv("GITHUB_REF")=="refs/heads/work/grillad-foundation-20261127") || (System.getenv("GITHUB_REPOSITORY")=="kenzimayaka-glitch/NAXA" && System.getenv("GITHUB_REF")=="refs/heads/bulk/qualification-20261225" && System.getenv("GITHUB_EVENT_NAME")=="push")) && System.getenv("GRILLAD_CI_LOCAL")=="1")
 val grilladUrl=providers.environmentVariable("GRILLAD_API_URL").orElse("").get()
 val grilladKey=providers.environmentVariable("GRILLAD_PUBLIC_KEY").orElse("").get()
 val grilladFirstUse=providers.environmentVariable("GRILLAD_FIRST_USE").orElse("").get()=="true"
