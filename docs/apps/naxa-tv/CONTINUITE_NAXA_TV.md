@@ -174,3 +174,20 @@ Le raccord my-naxa/host.mjs attend une session utilisateur, un abonnement aux ch
 Le service recorder/service.py orchestre le moteur de capture, avec trois tâches simultanées par défaut et exclusion des lectures concurrentes d’une même chaîne. Les entrées doivent être des flux locaux dédiés et autorisés. La recette a vérifié la capture automatique, le retrait et la purge, sans mesure de charge multi-chaînes.
 
 Réserves ouvertes : justificatifs de diffusion et catalogue réel, exploitation de la régie et de l’enregistrement, push et installation commerciale, formats de jeu et de compétition restants, recette Android des jeux et du chat, revue manuelle TalkBack, médias privés et qualification générale des 207 parcours et 252 surfaces. Ne pas étendre les résultats de ces tests à ces réserves.
+
+
+## BULK 8 — 25 décembre 2026
+
+Reprise de `482285ed` sur `work/naxa-tv`. Recettes GitHub Actions uniquement, par périmètre. Supabase dédié reste en attente. Aucune migration appliquée sur une base hébergée.
+
+| Candidat | Preuves | Portée |
+|---|---|---|
+| 092a86fb | [Android, 2 jobs](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51690216148) | Ludo solo contre automate ou duel local, Solitaire Klondike solo, règles et tests unitaires. Émulateur API 35, six scénarios instrumentés dont lancer et redémarrage, pioche et annulation, envoi et signalement du chat avec transport simulé. Coffre et remplacement APK debug inclus. |
+| 86909fa7 | [PostgreSQL et enregistreur](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51690713482) | Deux flux synthétiques capturés simultanément, retrait et purge. Abonnements Web Push, protection intercomptes, réservation des envois, retrait de version et déduplication. |
+| e0ed6d88 | [Web et régie, 4 jobs](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51691722107) | Web, navigateur, tournoi et accessibilité. Un PushEvent synthétique injecté dans le service worker entraîne un affichage natif et la relecture du titre et du corps dans Chromium. L’injection via le protocole DevTools n’a pas abouti. Transport et base simulés pour ce scénario. |
+
+Les sept jobs ont réussi sur les trois révisions indiquées. [Archive APK debug](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51690216148/artifacts/17811455165).
+
+Pour le Web Push, configurer endpoint, key et vapidPublicKey publics dans web/config.mjs. Le processus my-naxa/dispatch.mjs requiert ses dépendances et les variables serveur TV_DATABASE_URL, TV_CONTACT, TV_VAPID_PUBLIC et TV_VAPID_PRIVATE. Aucun secret dans le client. Envoi externe et réception appareil à qualifier.
+
+Restent ouverts les droits et le catalogue réel, l’exploitation de l’enregistreur et de la régie My NAXA réservée au Régisseur, les transports réels du chat et des appels, TURN, les notifications natives et l’installation commerciale, les formats de jeu et de compétition manquants, les médias privés, TalkBack et la couverture intégrale des 207 parcours et 252 interfaces. Les contrôles automatisés d’accessibilité Web restent limités à six vues sur 36 configurations.
