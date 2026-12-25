@@ -39,15 +39,21 @@ class LargeTextNavigationTest {
         throw AssertionError("Accessible visible node absent: "+label)
     }
     private fun activate(label:String){
-        var n:AccessibilityNodeInfo?=waitFor(label)
-        while(n!=null){
-            val current=n
-            if(current.isClickable && current.isEnabled){
-                assertTrue("Cannot activate "+label,current.performAction(AccessibilityNodeInfo.ACTION_CLICK))
-                return
+        // Compose can replace the semantics owner during a tab transition.
+        // Fetch a fresh tree if a label becomes detached before reaching its action.
+        val deadline = SystemClock.elapsedRealtime() + 20000
+        do {
+            var node = find(automation.rootInActiveWindow, label)
+            while (node != null) {
+                val current = node
+                if (current.isClickable && current.isEnabled && current.isVisibleToUser) {
+                    assertTrue("Cannot activate "+label, current.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                    return
+                }
+                node = current.parent
             }
-            n=current.parent
-        }
+            SystemClock.sleep(200)
+        } while (SystemClock.elapsedRealtime() < deadline)
         throw AssertionError("No accessible activation for "+label)
     }
     @Test fun navigationAt200PercentThroughAccessibilityTree(){
@@ -176,6 +182,7 @@ class LargeTextNavigationTest {
             activate(if(en) "Tab Market" else "Onglet Marché")
             waitFor(if(en) "Farm market" else "Marché agricole")
             activate(tasksTab)
+            waitFor(if(en) "Local tasks" else "Tâches locales")
             val filter = waitFor(if(en) "Pending only" else "À faire uniquement")
             assertTrue(filter.isChecked || filter.isSelected || filter.parent?.isChecked == true || filter.parent?.isSelected == true)
         } finally { instrumentation.runOnMainSync { activity.finish() } }
