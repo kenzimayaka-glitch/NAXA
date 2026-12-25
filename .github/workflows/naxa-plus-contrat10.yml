@@ -1,0 +1,68 @@
+name: NAXA+ · compatibilité du manifeste et des bibliothèques natives 9 → 10
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/naxa-plus-contrat10.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: NAXA-Plus-1.0.0-9
+          github-token: ${{ github.token }}
+          run-id: 51786359600
+      - uses: actions/download-artifact@v4
+        with:
+          name: NAXA-Plus-1.0.0-10
+          github-token: ${{ github.token }}
+          run-id: 51792136919
+          path: release10
+      - run: |
+          echo '414f5b6ec96497d8de36e84f3e3f16ea7dff35ceb427088d3040f612ac206c9a  release10/NAXA-Plus-1.0.0-10.apk' | sha256sum -c -
+      - name: Comparer les contrats Android des deux APK officiels
+        run: |
+          set -eo pipefail
+          echo "c3835db6388c89d0e94e49339dd7d0f097abe5507f74f80d0a3caa14a5e59cbf  NAXA-Plus-1.0.0-9.apk" | sha256sum -c -
+          mv NAXA-Plus-1.0.0-9.apk old.apk
+          mv release10/NAXA-Plus-1.0.0-10.apk new.apk
+          for code in 9 10; do
+            apk=old.apk
+            if [[ "$code" == 10 ]]; then apk=new.apk; fi
+            "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk" | grep -Fx 'Signer #1 certificate SHA-256 digest: 7a63082628aaeceee3d0965adb678939f5ef2c5de18d666172d3e300736c52b0'
+            "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" | grep "^package: name='cm.naxa.app' versionCode='$code' "
+          done
+          for apk in old new; do
+            apkanalyzer manifest print "$apk.apk" > "$apk.xml"
+          done
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          from zipfile import ZipFile
+          import hashlib,sys
+          a='{http://schemas.android.com/apk/res/android}'
+          def contract(n):
+              doc=ET.parse(n+'.xml')
+              root=doc.getroot()
+              assert root.get('package')=='cm.naxa.app'
+              root.attrib.pop(a+'versionCode')
+              app=root.find('application')
+              assert app is not None and app.get(a+'debuggable','false')=='false'
+              views=[i for i in app.findall('.//intent-filter') if any(act.get(a+'name')=='android.intent.action.VIEW' for act in i.findall('action'))]
+              assert any(i.get(a+'autoVerify')=='true' and any(d.get(a+'host')=='naxa-plus.naxa-home.workers.dev' for d in i.findall('data')) for i in views)
+              print(n,'permissions',len(root.findall('uses-permission')),'view filters',len(views))
+              with ZipFile(n+'.apk') as z:
+                  libs={k:hashlib.sha256(z.read(k)).hexdigest() for k in z.namelist() if k.startswith('lib/') and k.endswith('.so')}
+              print(n,'libraries',len(libs))
+              return ET.canonicalize(ET.tostring(root,encoding='unicode'),strip_text=True),libs
+          x,y=contract('old'),contract('new')
+          print('MANIFEST_SAME_EXCEPT_CODE',x[0]==y[0])
+          print('IDENTICAL_NATIVE_LIBRARIES',x[1]==y[1])
+          if x[0]!=y[0]:
+              import difflib
+              print(*list(difflib.unified_diff(x[0].replace('><','>\\n<').splitlines(),y[0].replace('><','>\\n<').splitlines()))[:20],sep='\\n')
+          assert x==y
+          PY
