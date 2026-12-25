@@ -79,6 +79,47 @@ for n,line in enumerate(events[1:],2):
 assert ledger(h)==events and ledger(h2)==[]
 assert requests.delete(base+'btp_book?site=eq.'+site,headers=h,timeout=15).status_code==403
 
+
+def post_book(headers,doc,seq,op,fields,scope=site):
+    row=[str(op),doc,"2026-12-25T11:00:00Z"]+fields
+    return requests.post(base+'rpc/btp_record',json=dict(s=scope,d=doc,n=seq,b=row),headers=headers,timeout=15)
+def compete(attempts):
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        results=list(pool.map(lambda args:post_book(*args),attempts))
+    assert sorted(r.status_code for r in results)==[200,409], [r.status_code for r in results]
+    winner=0 if results[0].ok else 1
+    assert post_book(*attempts[winner]).json()==results[winner].json()
+    return winner
+another_site=uid()
+sql(f"insert into private.btp_access values('{actor}','{another_site}',true,now()+interval '1 hour')")
+
+def incoming(headers):
+    response=requests.get(base+'btp_incoming',headers=headers,timeout=15)
+    response.raise_for_status()
+    return response.json()
+assert len(incoming(h))==1 and incoming(h2)==[]
+receipt=incoming(h)[0]
+assert receipt['destination']=='Ouest' and receipt['item']=='Ciment' and receipt['quantity']==2
+west=uid()
+assert not post_book(h,west,1,0,['Ouest','Ciment','kg','0','B3','1']).ok
+assert post_book(h,west,1,0,['Ouest','Ciment','Sacs','0','B3','1']).ok
+assert not post_book(h,west,2,1,['3','BS3','Dalle']).ok
+assert post_book(h,west,2,1,['2','BS3','Dalle']).ok
+assert not post_book(h,west,3,1,['1','BS4','Dalle']).ok
+assert post_book(h,book,7,2,['4','Ouest','BT2']).ok
+assert not post_book(h,west,3,1,['4','BS4','Dalle']).ok
+race=[(h,book,8,4,['BT2','PR2'])]*3
+with concurrent.futures.ThreadPoolExecutor(3) as pool:
+    receipts=list(pool.map(lambda a:post_book(*a),race))
+assert all(r.ok and r.json()==receipts[0].json() for r in receipts)
+assert sum(r['quantity'] for r in incoming(h))==6 and incoming(h2)==[]
+assert not post_book(h,book,9,4,['BT2','PR3']).ok
+assert post_book(h,west,3,1,['4','BS4','Dalle']).ok
+assert not post_book(h,west,4,1,['1','BS5','Dalle']).ok
+assert not post_book(h,uid(),1,0,['Ouest','Ciment','Sacs','0','B5','1'],another_site).ok
+assert post_book(h2,uid(),1,0,['Est','Ciment','Sacs','2',' br1 ','1']).status_code==409
+assert requests.post(base+'btp_incoming',headers=h,json=receipt,timeout=15).status_code>=400
+print('BTP: stock in transit excluded, receipt replayed, quantity spent exactly once and scoped access passed')
 sql(f"update private.btp_access set can_write=false where actor='{actor}'")
 assert send(payload).status_code==403 and read(h)==[]
 print('btp: Auth, RLS, exact replay, concurrency, conflicts and revocation passed')
@@ -88,3 +129,5 @@ assert push_link(link).status_code==403
 assert requests.post(base+'rpc/btp_access_check',headers=h,json={'s':site},timeout=15).json() is False
 
 assert record(1,events[0]).status_code==403 and ledger(h)==[]
+
+assert incoming(h)==[]

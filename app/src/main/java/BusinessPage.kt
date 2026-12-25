@@ -30,22 +30,28 @@ import java.util.UUID
  androidx.activity.compose.BackHandler(enabled=op>=0 || key.isNotEmpty()){
   if(!saving){if(op>=0)op=-1 else key=""}
  }
- val history=log.filter{it[1]==key}
+ val stock=remember(log){inventory(log)}
+ val byId=stock.history
+ val history=byId[key].orEmpty()
  var view by rememberSaveable{mutableIntStateOf(0)}
  var retry by remember{mutableIntStateOf(0)}
- var remote by remember{mutableStateOf("")}
+ var remote by remember(session){mutableStateOf("")}
+ var conflicts by remember(session,log){mutableStateOf(emptySet<String>())}
+ val conflictText="Bon déjà utilisé ou réception en conflit · saisie locale à vérifier"
  LaunchedEffect(session,log,retry){
   if(session!=null && log.isNotEmpty()){
    remote="Transmission en cours…"
    remote=try{
-    val count=withContext(Dispatchers.IO){session.syncBook(log)}
-    "Opérations relues sur le serveur · "+count
+    val report=withContext(Dispatchers.IO){session.syncIndependent(log)}
+    conflicts=report.conflicts
+    if(report.conflicts.isEmpty())"Opérations relues sur le serveur · "+report.confirmed
+    else "Conflits · "+report.conflicts.size+" dossier(s) à vérifier · "+report.confirmed+" opérations relues dans les autres dossiers"
    }catch(e:CancellationException){throw e}
    catch(e:RemoteFailure){if(e.status==403 || e.status==401)"Accès refusé · reconnectez-vous" else "Envoi refusé · vérifier les versions"}
    catch(e:Exception){"Transmission non confirmée"}
   }
  }
- val byId=remember(log){log.groupBy{it[1]}}
+
  val focus=byId.mapValues{attention(it.value)}
  val matches=log.filter{it[0]=="0" && it.drop(3).any{s->s.contains(query.trim(),true)}}
  val results=matches.filter{view==0 || focus.getValue(it[1]).flags[view-1]}
@@ -91,7 +97,7 @@ import java.util.UUID
    }
    item{
     Column(Modifier.fillMaxWidth().animateContentSize()){
-     Text(proposal.fold({balanceText((if(op==0)emptyList() else history)+listOf(it))},{it.message?:"Données invalides"}),modifier=Modifier.semantics{liveRegion=LiveRegionMode.Polite})
+     Text(proposal.fold({balanceText(inventory(log+listOf(it)).history.getValue(it[1]))},{it.message?:"Données invalides"}),modifier=Modifier.semantics{liveRegion=LiveRegionMode.Polite})
      if(message.isNotEmpty())Text(message,color=MaterialTheme.colorScheme.error)
      Button(modifier=Modifier.fillMaxWidth().testTag("saveBusiness"),enabled=!saving&&proposal.isSuccess,onClick={
       if(!saving){
@@ -116,6 +122,7 @@ import java.util.UUID
      Column(Modifier.fillMaxWidth().padding(20.dp).animateContentSize()){
       Text(attention(history).note,style=MaterialTheme.typography.labelLarge)
       Text(caption(history.first()),style=MaterialTheme.typography.titleLarge)
+      if(key in conflicts)Text(conflictText,modifier=Modifier.semantics{liveRegion=LiveRegionMode.Polite})
       Spacer(Modifier.height(8.dp))
       Text(balanceText(history),style=MaterialTheme.typography.titleMedium,modifier=Modifier.testTag("businessBalance"))
      }
@@ -128,7 +135,7 @@ import java.util.UUID
      }
     }}
    }
-   items(history.asReversed(),key={it[2]}){event->
+   itemsIndexed(history.asReversed(),key={index,_->"event:$key:"+(history.size-index)}){_,event->
     val spec=catalogue[event[0].toInt()]
     var expanded by remember{mutableStateOf(false)}
     Column(Modifier.fillMaxWidth().clickable{expanded=!expanded}.padding(vertical=8.dp)){
@@ -155,10 +162,22 @@ import java.util.UUID
      }
     }
     OutlinedTextField(query,{query=it},modifier=Modifier.fillMaxWidth(),label={Text("Rechercher dans les dossiers")},singleLine=true)}
+   items(stock.unassigned){credit->
+    Column(Modifier.fillMaxWidth()){
+     Text("Stock reçu · "+credit.destination+" · "+credit.article,style=MaterialTheme.typography.titleMedium)
+     Text(credit.amount.toString()+" "+credit.unit+" · "+credit.transfer)
+     Text("Le transfert est déjà crédité. Saisir uniquement le stock initial hors transfert.")
+     OutlinedButton(onClick={
+      edit(0)
+      fields=arrayListOf(credit.destination,credit.article,credit.unit,"0","","")
+     }){Text("Ouvrir la fiche de stock")}
+    }
+   }
    if(results.isEmpty())item{Text(if(log.isEmpty())"Aucun dossier enregistré" else "Aucun résultat")}
    items(results.asReversed(),key={it[1]}){r->
     Column(Modifier.fillMaxWidth().clickable{key=r[1];scope.launch{scroll.scrollToItem(0)}}.padding(vertical=10.dp)){
      Text(caption(r),style=MaterialTheme.typography.titleMedium)
+     if(r[1] in conflicts)Text(conflictText,color=MaterialTheme.colorScheme.error)
      Text(balanceText(byId.getValue(r[1])))
      Text(focus.getValue(r[1]).note,style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary)
      HorizontalDivider()

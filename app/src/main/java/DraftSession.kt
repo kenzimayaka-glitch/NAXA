@@ -45,22 +45,28 @@ class DraftSession private constructor(private val endpoint:String,private val k
   if(answer.trim()!="true")throw RemoteFailure(403)
  }
  fun signOut(){request(endpoint,key,token,"/auth/v1/logout?scope=local",JSONObject())}
- fun syncBook(log:Journal):Int{
-  var total=0
-  for((id,history) in log.groupBy{it[1]}){
+ fun syncBook(log:Journal)=syncIndependent(log).let{
+  if(it.conflicts.isNotEmpty())throw RemoteFailure(409)
+  it.confirmed
+ }
+ internal fun syncIndependent(log:Journal):BookReport{
+  val report=syncIndependentBooks(log){line,seq->
+   val id=line[1]
    require(UUID.fromString(id).toString()==id)
-   history.forEachIndexed{index,line->
-    val body=JSONObject().put("s",site).put("d",id).put("n",index+1).put("b",JSONArray(line))
+    val body=JSONObject().put("s",site).put("d",id).put("n",seq).put("b",JSONArray(line))
     val ack=retryTransient{JSONObject(request(endpoint,key,token,"/rest/v1/rpc/btp_record",body))}
-    check(ack.getString("actor")==actor && ack.getString("site")==site && ack.getString("doc")==id && ack.getInt("seq")==index+1)
+    check(ack.getString("actor")==actor && ack.getString("site")==site && ack.getString("doc")==id && ack.getInt("seq")==seq)
     check(ack.getJSONArray("body").toString()==JSONArray(line).toString())
-   }
+
+  }
+  for((id,history) in log.groupBy{it[1]}){
+   if(id in report.conflicts)continue
    val saved=retryTransient{JSONArray(request(endpoint,key,token,"/rest/v1/btp_book?site=eq.$site&doc=eq.$id&select=body&order=seq.asc",null))}
    check(saved.length()==history.size)
    history.forEachIndexed{i,row->check(saved.getJSONObject(i).getJSONArray("body").toString()==JSONArray(row).toString())}
-   total+=history.size
+
   }
-  return total
+  return report
  }
  fun submit(item:Pending):Ack{
   require(item.ready && review(item.row.take(labels.size))!=null)
@@ -107,4 +113,23 @@ internal fun <T> retryTransient(pause:(Long)->Unit={Thread.sleep(it)},send:()->T
   }
  }
  error("unreachable")
+}
+
+internal data class BookReport(val confirmed:Int,val conflicts:Set<String>)
+
+// Arrival credits must be committed before destination consumption.
+internal fun syncIndependentBooks(rows:Journal,send:(Line,Int)->Unit):BookReport{
+ val seq=mutableMapOf<String,Int>()
+ val conflicts=mutableSetOf<String>()
+ for(line in rows){
+  val id=line[1]
+  if(id in conflicts)continue
+  val n=(seq[id]?:0)+1
+  try{send(line,n);seq[id]=n}
+  catch(e:RemoteFailure){
+   if(e.status!=409)throw e
+   conflicts.add(id)
+  }
+ }
+ return BookReport(seq.filterKeys{it !in conflicts}.values.sum(),conflicts)
 }

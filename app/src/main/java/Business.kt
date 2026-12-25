@@ -21,6 +21,38 @@ fun positive(s:String)=natural(s).also{require(it>0){"Valeur supérieure à zér
 fun date(s:String){require(dateOk(s)){"Date invalide · AAAA-MM-JJ"}}
 fun caption(r:Line)=r[3]+" · "+r[4]
 
+private fun identity(v:String)=v.trim().lowercase()
+data class Delivery(val destination:String,val article:String,val unit:String,val amount:Long,val transfer:String,val at:String){
+ fun matches(site:String,item:String)=identity(destination)==identity(site)&&identity(article)==identity(item)
+}
+data class Inventory(val history:Map<String,Journal>,val unassigned:List<Delivery>)
+
+// Derive each receipt from one arrival. Never persist or transmit this
+// presentation row as a second physical delivery.
+fun inventory(rows:Journal):Inventory{
+ val roots=rows.filter{it[0]=="0"}.associateBy{it[1]}
+ val bySite=roots.values.groupBy{identity(it[3]) to identity(it[4])}
+ val outgoing=rows.filter{it[0]=="2"}.associateBy{it[1] to it[5]}
+ val seen=mutableSetOf<Pair<String,String>>()
+ val pending=mutableListOf<Delivery>()
+ val history=roots.mapValues{mutableListOf(it.value)}
+ for(line in rows){
+  if(line[0]!="0")history.getValue(line[1]).add(line)
+  if(line[0]!="4")continue
+  val ref=line[1] to line[3]
+  if(!seen.add(ref))continue
+  val sent=outgoing.getValue(ref)
+  val source=roots.getValue(line[1])
+  val target=bySite[identity(sent[4]) to identity(source[4])]?.singleOrNull()
+  if(target!=null && identity(source[5])==identity(target[5])){
+   history.getValue(target[1]).add(listOf("5",target[1],line[2],sent[3],"Transfert · "+line[3]))
+  }else{
+   pending.add(Delivery(sent[4],source[4],source[5],sent[3].toLong(),line[3],line[2]))
+  }
+ }
+ return Inventory(history,pending)
+}
+
 fun options(op:Int,i:Int):List<String> = emptyList()
 fun propose(all:Journal,id:String,op:Int,v:Line):Line{
  require(v.size==catalogue[op].names.size && v.none{it.isBlank()||it.length>100}){"Complétez les champs"}
@@ -28,16 +60,27 @@ fun propose(all:Journal,id:String,op:Int,v:Line):Line{
  require((op==0)==h.isEmpty()){"Dossier non disponible"}
  val root=h.firstOrNull()?:emptyList()
  require(h.none{it[0]==op.toString()&&it.drop(3)==v}){"Opération déjà enregistrée"}
- val balance=h.sumOf{when(it[0]){ "0"->it[6].toLong(); "5"->it[3].toLong(); "1","2"-> -it[3].toLong();else->0L}}
+ val projection=inventory(all)
+ val balance=projection.history[id].orEmpty().sumOf{when(it[0]){ "0"->it[6].toLong(); "5"->it[3].toLong(); "1","2"-> -it[3].toLong();else->0L}}
  fun unused(ref:String)=all.none{when(it[0]){"0"->it[7];"1","3","5"->it[4];"2"->it[5];else->""}.equals(ref,true)}
  when(op){
-  0->{require(all.none{it[0]=="0" && it[3].equals(v[0],true)&&it[4].equals(v[1],true)&&!it[5].equals(v[2],true)}){"Unité différente pour cet article"}
-   positive(v[3]);natural(v[5]);require(unused(v[4])){"Bon déjà utilisé"}}
+  0->{
+   require(all.none{it[0]=="0" && identity(it[3])==identity(v[0])&&identity(it[4])==identity(v[1])}){"Stock existant · ajouter une réception"}
+   val credits=projection.unassigned.filter{it.matches(v[0],v[1])}
+   require(credits.all{identity(it.unit)==identity(v[2])}){"Unité différente des transferts reçus"}
+   require(natural(v[3])>0 || credits.isNotEmpty()){"Quantité initiale requise"}
+   natural(v[5]);require(unused(v[4])){"Bon déjà utilisé"}}
   1,2->{require(positive(v[0])<=balance){"Stock insuffisant"};require(unused(v[if(op==1)1 else 2])){"Bon déjà utilisé"}
-   if(op==2)require(!v[1].equals(root[3],true)){"Choisir un autre site"}}
+   if(op==2)require(identity(v[1])!=identity(root[3])){"Choisir un autre site"}}
   3->{natural(v[0]);require(unused(v[1])){"Inventaire déjà saisi"}}
   5->{positive(v[0]);require(unused(v[1])){"Bon déjà utilisé"}}
-  4->require(h.any{it[0]=="2" && it[5]==v[0]} && h.none{it[0]=="4" && it[3]==v[0]}){"Transfert absent ou déjà reçu"}
+  4->{
+   val sent=h.singleOrNull{it[0]=="2" && it[5]==v[0]}
+   require(sent!=null && h.none{it[0]=="4" && it[3]==v[0]}){"Transfert absent ou déjà reçu"}
+   val destinations=all.filter{it[0]=="0"&&identity(it[3])==identity(sent[4])&&identity(it[4])==identity(root[4])}
+   require(destinations.size<=1 && destinations.all{identity(it[5])==identity(root[5])}
+     && projection.unassigned.none{it.matches(sent[4],root[4])&&identity(it.unit)!=identity(root[5])}){"Vérifiez l’unité ou les stocks en double du destinataire"}
+  }
  }
 
  return listOf(op.toString(),id,java.time.OffsetDateTime.now().withNano(0).toString())+v

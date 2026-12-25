@@ -38,4 +38,40 @@ class BusinessTest{
   assertTrue(info.flags[0])
   assertTrue(info.note.isNotBlank())
  }
+
+ @Test fun independentBooksKeepConflictsAndStopOnRevocation(){
+  val second=first.toMutableList().apply{set(1,"b")}
+  val rows=listOf(first,second)
+  val progress=syncIndependentBooks(rows){line,_->
+   if(line[1]=="a")throw RemoteFailure(409)
+  }
+  assertEquals(setOf("a"),progress.conflicts)
+  assertEquals(1,progress.confirmed)
+  var n=0
+  val denial=runCatching{syncIndependentBooks(rows){_,_->n++;throw RemoteFailure(403)}}.exceptionOrNull()
+  assertTrue(denial is RemoteFailure)
+  assertEquals(1,n)
+ }
+
+ @Test fun receivedInventoryCanBeSpentOnlyOnce(){
+  val ledger=mutableListOf(first)
+  ledger+=propose(ledger,"a",2,listOf("8","Ouest","T1"))
+  assertTrue(inventory(ledger).unassigned.isEmpty())
+  assertTrue(balanceText(inventory(ledger).history.getValue("a")).startsWith("12 Sacs"))
+  ledger+=propose(ledger,"a",4,listOf("T1","Preuve"))
+  assertEquals(8L,inventory(ledger).unassigned.single().amount)
+  assertTrue(runCatching{propose(ledger,"a",4,listOf("T1","Bis"))}.isFailure)
+  assertTrue(runCatching{propose(ledger,"b",0,listOf("Ouest","Ciment","kg","0","B2","0"))}.isFailure)
+  ledger+=propose(ledger,"b",0,listOf("Ouest","Ciment","Sacs","0","B2","0"))
+  assertTrue(inventory(ledger).unassigned.isEmpty())
+  assertTrue(balanceText(inventory(ledger).history.getValue("b")).startsWith("8 Sacs"))
+  ledger+=propose(ledger,"b",1,listOf("8","OUT","Chape"))
+  assertTrue(runCatching{propose(ledger,"b",1,listOf("1","OUT2","Chape"))}.isFailure)
+  ledger+=propose(ledger,"a",2,listOf("2","ouest","T2"))
+  ledger+=propose(ledger,"a",4,listOf("T2","Preuve2"))
+  assertTrue(balanceText(inventory(ledger).history.getValue("b")).startsWith("2 Sacs"))
+  val order=mutableListOf<String>()
+  syncIndependentBooks(ledger){line,seq->order.add(line[1]+seq)}
+  assertEquals(listOf("a1","a2","a3","b1","b2","a4","a5"),order)
+ }
 }
