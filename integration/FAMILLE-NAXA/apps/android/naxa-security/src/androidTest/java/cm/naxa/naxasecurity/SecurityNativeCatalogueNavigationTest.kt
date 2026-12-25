@@ -50,6 +50,10 @@ class SecurityNativeCatalogueNavigationTest {
             rule.onNodeWithText("B1.15 · B1").assertIsDisplayed()
             capture("security-catalogue-detail")
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            rule.waitUntil(5_000) {
+                rule.onAllNodesWithText("B1.15 · B1").fetchSemanticsNodes().isEmpty() &&
+                    rule.onNodeWithText("Paramètres · B1.15").isDisplayed()
+            }
             rule.onNodeWithText("Paramètres · B1.15").assertIsDisplayed()
             rule.onNode(hasText("Accueil") and hasClickAction()).performClick()
             rule.onNodeWithText("Paramètres · B1.15").assertDoesNotExist()
