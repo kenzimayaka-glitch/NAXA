@@ -55,11 +55,11 @@ internal fun BoundCockpit(binding: CockpitBinding?) {
         ReadScreen(CockpitPreviewRead.load(null, null, null))
         return
     }
+    if (binding.request.tenant != binding.tenant || binding.indicators.isEmpty()) {
+        ReadScreen(CockpitReadState.project(null, 403, null))
+        return
+    }
     key(binding) {
-        if (binding.request.tenant != binding.tenant || binding.indicators.isEmpty()) {
-            ReadScreen(CockpitReadState.project(null, 403, null))
-            return@key
-        }
         var selected by remember { mutableIntStateOf(0) }
         val request = binding.indicators[selected]
         key(request) {
