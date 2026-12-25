@@ -3,13 +3,50 @@ on:
   push:
     branches: ['work/naxa-rh']
   workflow_dispatch:
+    inputs:
+      identity:
+        type: boolean
+        description: 'Isoler l’authentification et les refus entre sites'
+        default: false
 permissions:
   contents: read
 concurrency:
   group: android-naxa-rh-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  business:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    outputs:
+      business_only: ${{ steps.delta.outputs.business_only }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+          sparse-checkout: integration/FAMILLE-NAXA/apps/android/naxa-rh
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - id: delta
+        name: Scope the business integration changes
+        env:
+          BASE: ${{ github.event.before }}
+        run: |
+          if [[ "$BASE" == "$(git rev-parse HEAD^)" ]]; then
+            git diff --name-only "$BASE" HEAD > "$RUNNER_TEMP/paths"
+            if grep -qF 'integration/FAMILLE-NAXA/apps/android/naxa-rh/server/event-inbox' "$RUNNER_TEMP/paths" &&
+                ! grep -Ev '^(integration/FAMILLE-NAXA/apps/android/naxa-rh/(server/event-inbox-lab\.mjs|server/event-inbox\.test\.mjs)|\.github/workflows/android-naxa-rh\.yml)$' "$RUNNER_TEMP/paths"; then
+              echo 'business_only=true' >> "$GITHUB_OUTPUT"
+            fi
+          fi
+      - name: Jobly and ERP intake in isolated SQLite
+        working-directory: integration/FAMILLE-NAXA/apps/android/naxa-rh
+        run: |
+          node server/event-inbox.test.mjs
   android:
+    needs: business
+    if: needs.business.outputs.business_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -26,10 +63,10 @@ jobs:
           gradle-version: '8.13'
       - name: Prepare Android packages
         working-directory: integration/FAMILLE-NAXA/apps/android/naxa-rh
-        if: github.event.before != 'd23196d1db5140ded5d37110e23c56024be254a0'
+        if: inputs.identity != true
         run: gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx3072m -Pandroid.useAndroidX=true testDebugUnitTest assembleDebug assembleDebugAndroidTest
       - name: Compile targeted Android packages
-        if: github.event.before == 'd23196d1db5140ded5d37110e23c56024be254a0'
+        if: inputs.identity == true
         working-directory: integration/FAMILLE-NAXA/apps/android/naxa-rh
         run: gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx3072m -Pandroid.useAndroidX=true assembleDebug assembleDebugAndroidTest
       - uses: actions/setup-node@v4
@@ -40,7 +77,7 @@ jobs:
           version: 2.75.0
       - name: Start isolated HTTP integration service
         env:
-          FOCUS: ${{ github.event.before == 'd23196d1db5140ded5d37110e23c56024be254a0' }}
+          FOCUS: ${{ inputs.identity == true }}
         working-directory: integration/FAMILLE-NAXA/apps/android/naxa-rh
         run: |
           test "$RUNNER_ENVIRONMENT" = github-hosted
@@ -61,7 +98,7 @@ jobs:
       - name: Enable KVM
         run: sudo chmod 666 /dev/kvm
       - name: New targeted qualification API 35
-        if: github.event.before == 'd23196d1db5140ded5d37110e23c56024be254a0'
+        if: inputs.identity == true
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
@@ -75,7 +112,7 @@ jobs:
             sleep 8
             cd integration/FAMILLE-NAXA/apps/android/naxa-rh && bash ci/multi.sh
       - name: Emulator API 35
-        if: github.event.before != 'd23196d1db5140ded5d37110e23c56024be254a0'
+        if: inputs.identity != true
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
@@ -107,7 +144,7 @@ jobs:
             adb shell am force-stop cm.naxa.rh
             cd integration/FAMILLE-NAXA/apps/android/naxa-rh && gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx3072m -Pandroid.useAndroidX=true connectedDebugAndroidTest
       - name: Check instrumented test counts
-        if: always() && github.event.before != 'd23196d1db5140ded5d37110e23c56024be254a0'
+        if: always() && inputs.identity != true
         run: |
           python3 - <<'PY'
           import pathlib, xml.etree.ElementTree as ET
@@ -118,7 +155,7 @@ jobs:
           assert len(cases) >= 8 and not any(t.find(tag) is not None for t in cases for tag in ('failure','error','skipped'))
           PY
       - uses: actions/upload-artifact@v4
-        if: always() && github.event.before != 'd23196d1db5140ded5d37110e23c56024be254a0'
+        if: always() && inputs.identity != true
         with:
           name: emulator-naxa-rh
           path: |
