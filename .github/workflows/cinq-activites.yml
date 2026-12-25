@@ -1,0 +1,61 @@
+name: Jobly · Services par métier et retrait d’annonce LOYABLE
+on:
+  push:
+    branches: ['bulk/cinq-candidat-2512']
+    paths: ['.github/workflows/cinq-activites.yml','qa/cinq-activites/**']
+permissions:
+  contents: read
+jobs:
+  activites:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          ref: 7bf740cfd7ecb5fdebfa3d70c07067ca2b0507a3
+          sparse-checkout: |
+            integration/FAMILLE-NAXA/apps/web/naxa-services/src
+            integration/FAMILLE-NAXA/docs/loyable/qualification
+            integration/FAMILLE-NAXA/packages/offline-web/src
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          path: _harness
+          sparse-checkout: qa/cinq-activites
+      - name: Identifier le produit et isoler le banc courant
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git rev-parse HEAD)" = 7bf740cfd7ecb5fdebfa3d70c07067ca2b0507a3
+          test "$(git -C _harness rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir -p qa
+          test ! -e qa/cinq-activites
+          cp -R _harness/qa/cinq-activites qa/
+          echo "SOURCE_REVISION=$(git rev-parse HEAD)"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: LOYABLE · retrait, photo publique et proposition en cours
+        id: retrait
+        working-directory: qa/cinq-activites
+        run: |
+          set -euo pipefail
+          umask 077
+          export PATH="$(pg_config --bindir):$PATH"
+          export PGDATABASE=postgres PGHOST="$RUNNER_TEMP/annonce" PGDATA="$RUNNER_TEMP/annonce/db"
+          mkdir -m 700 "$PGHOST"
+          initdb -D "$PGDATA" --no-locale -E UTF8 --auth-local=trust --auth-host=reject
+          pg_ctl -D "$PGDATA" -l "$RUNNER_TEMP/annonce.log" -o "-c listen_addresses='' -k $PGHOST" -w start
+          trap 'pg_ctl -D "$PGDATA" -m immediate -w stop' EXIT
+          node retrait.mjs | tee "$RUNNER_TEMP/retrait.log"
+          if grep -q "défaut sur la version produit" "$RUNNER_TEMP/retrait.log"; then exit 1; fi
+      - name: Services · dossiers, rendez-vous, charges et inventaire hors ligne
+        if: ${{ !cancelled() && (steps.retrait.outcome == 'success' || steps.retrait.outcome == 'failure') }}
+        working-directory: qa/cinq-activites
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          npm install --ignore-scripts --no-save --no-fund --no-audit esbuild@0.25.9 playwright-core@1.55.0
+          export CHROME_BIN=$(command -v google-chrome)
+          node services.mjs
