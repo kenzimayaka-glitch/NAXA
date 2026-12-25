@@ -120,10 +120,13 @@ import java.util.UUID
        val nextKey=if(op==0)UUID.randomUUID().toString() else key
        scope.launch(uiThread){
         try{
-         val updated=log+listOf(checkedEvent(log,nextKey,op,v,blocked))
-         log=withContext(Dispatchers.IO){store.save(updated);store.read().also{check(it==updated)}}
+         val before=log
+         val updated=before+listOf(checkedEvent(log,nextKey,op,v,blocked))
+         log=withContext(Dispatchers.IO){store.saveChecked(before,updated) { if(store.withdrawals().read()!=withdrawals)throw StaleJournal() }}
          key=nextKey;op=-1;message="";fields=arrayListOf();scroll.scrollToItem(0)
-        }catch(e:Exception){message="Écriture non confirmée · vérifiez le journal"}
+        }catch(e:CancellationException){throw e}
+         catch(e:StaleJournal){message="Le journal a changé. Rouvrez le dossier avant de réessayer."}
+         catch(e:Exception){message="Écriture non confirmée · vérifiez le journal"}
         finally{saving=false}
        }
       }
@@ -168,9 +171,9 @@ import java.util.UUID
           val next=withdraw(withdrawals,visit)
           withdrawals=withContext(Dispatchers.IO){
            val register=store.withdrawals()
-           check(register.read()==withdrawals)
-           register.save(next)
-           register.read().also{check(it==next)}
+           register.saveChecked(withdrawals,next){
+            check(store.read()==log)
+           }
           }
          }catch(e:CancellationException){throw e}
           catch(e:Exception){locked=true}
@@ -192,7 +195,7 @@ import java.util.UUID
       Text("Vérifiez le code sur le dossier client. Une visite déjà effectuée doit rester unique.")
       Text("L’ancienne saisie sera conservée sur cet appareil jusqu’à la déconnexion.")
       OutlinedTextField(replacement,{if(it.length<=100){replacement=it;warning=""}},label={Text(field+" corrigé")},singleLine=true,enabled=!saving,modifier=Modifier.fillMaxWidth().testTag("correctField"))
-      val draft=runCatching{correctedDraft(log,key,replacement)}
+      val draft=runCatching{correctedDraft(log,key,replacement,blocked)}
       if(warning.isNotEmpty())Text(warning,color=MaterialTheme.colorScheme.error,modifier=Modifier.testTag("correctionWarning").semantics{liveRegion=LiveRegionMode.Polite})
       else if(replacement.isNotBlank() && draft.isFailure)Text(draft.exceptionOrNull()?.message?:"Vérifiez la valeur")
       val ready=!saving && draft.isSuccess && remote.startsWith("Conflits")

@@ -64,7 +64,8 @@ class DraftSession private constructor(private val endpoint:String,private val k
  }
  internal fun saveCorrection(store:Vault,rows:Journal,id:String,value:String):Journal{
   require(UUID.fromString(id).toString()==id)
-  val draft=correctedDraft(rows,id,value)
+  val blocked=withdrawnClients(store.withdrawals().read())
+  val draft=correctedDraft(rows,id,value,blocked)
   val history=rows.filter{it[1]==id}
   verifyAccess()
   val saved=retryTransient{JSONArray(request(endpoint,key,token,"/rest/v1/collect_book?site=eq.$site&doc=eq.$id&select=seq,body&order=seq.asc",null))}
@@ -76,14 +77,14 @@ class DraftSession private constructor(private val endpoint:String,private val k
    check(server.getInt("seq")==i+1 && server.getJSONArray("body").toString()==JSONArray(row).toString())
   }
   verifyAccess()
-  check(store.read()==rows)
-  val rejected=store.rejected()
-  val record=history.last()+listOf(draft.last{it[1]==id}[2],value.trim())
-  val archive=rejected.read()
-  if(record !in archive)rejected.save(archive+listOf(record))
-  check(record in rejected.read())
-  store.save(draft)
-  return store.read().also{check(it==draft)}
+  return store.saveChecked(rows,draft){
+   check(withdrawnClients(store.withdrawals().read())==blocked)
+   val rejected=store.rejected()
+   val record=history.last()+listOf(draft.last{it[1]==id}[2],value.trim())
+   val archive=rejected.read()
+   if(record !in archive)rejected.save(archive+listOf(record))
+   check(record in rejected.read())
+  }
  }
  fun submit(item:Pending):Ack{
   require(item.ready && review(item.row.take(labels.size))!=null)

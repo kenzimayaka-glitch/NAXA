@@ -84,7 +84,7 @@ internal fun correctionField(line:Line):Int?=when(line[0].toInt()){
  0->0
  else->null
 }
-internal fun correctedDraft(log:Journal,id:String,value:String):Journal{
+internal fun correctedDraft(log:Journal,id:String,value:String,blocked:Set<String> = emptySet()):Journal{
  val position=log.indexOfLast{it[1]==id}
  require(position>=0){"Dossier absent"}
  val before=log[position]
@@ -93,6 +93,8 @@ internal fun correctedDraft(log:Journal,id:String,value:String):Journal{
  require(!text.equals(before[index+3].trim(),true)){"La valeur est inchangée"}
  val fields=before.drop(3).toMutableList().apply{set(index,text)}
  val other=log.toMutableList().apply{removeAt(position)}
- val after=propose(other,id,before[0].toInt(),fields)
+ // Correcting an identifier cannot silently reinstate a contact channel.
+ if(before[6]!="Aucun")require(customer(before[3]) !in blocked){"Contact retiré · revue nécessaire"}
+ val after=checkedEvent(other,id,before[0].toInt(),fields,blocked)
  return log.toMutableList().apply{set(position,after)}
 }

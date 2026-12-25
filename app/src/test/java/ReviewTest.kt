@@ -4,6 +4,20 @@ import org.junit.Test
 import org.junit.Assert.*
 
 class ReviewTest{
+ @Test fun correctionCannotReinstateRefusedContact(){
+  val other=root.toMutableList().apply{set(3,"C2")}
+  assertTrue(runCatching{correctedDraft(listOf(other),"a"," c1 ",blocked)}.isFailure)
+  assertTrue(runCatching{correctedDraft(listOf(root),"a","C2",blocked)}.isFailure)
+  assertEquals("C3",correctedDraft(listOf(other),"a","C3",blocked).single()[3])
+ }
+ @Test fun noContactCorrectionKeepsTheBlock(){
+  val other=root.toMutableList().apply{set(3,"C2");set(6,"Aucun")}
+  val changed=correctedDraft(listOf(other),"a","C1",blocked)
+  assertEquals("Aucun",changed.single()[6])
+  assertTrue(runCatching{checkedEvent(changed,"a",1,promise.drop(3),blocked)}.isFailure)
+  assertEquals("Non",checkedEvent(changed,"a",1,listOf("1800","2026-01-31","Non"),blocked)[5])
+ }
+
  val root=listOf("0","a","t","C1","2026-01-01","Vu","SMS","2026-01-20")
  val promise=listOf("1","a","t","1800","2026-01-31","Oui")
  val blocked=withdrawnClients(withdraw(emptyList(),root))
