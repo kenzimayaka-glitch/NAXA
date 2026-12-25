@@ -77,6 +77,7 @@ private fun StayEstimate() {
     var open by rememberSaveable { mutableStateOf(false) }
     var start by rememberSaveable { mutableStateOf("") }
     var end by rememberSaveable { mutableStateOf("") }
+    var rooms by rememberSaveable { mutableStateOf("1") }
     var rate by rememberSaveable { mutableStateOf("") }
     OutlinedButton(onClick = { open = !open }, modifier = Modifier.testTag("stay-open")) {
         Text(if (open) { if (en) "Close estimate" else "Fermer l’estimation" }
@@ -96,27 +97,33 @@ private fun StayEstimate() {
             OutlinedTextField(rate, { rate = it.trim() }, singleLine = true,
                 modifier = Modifier.fillMaxWidth().testTag("stay-price"),
                 label = { Text(if (en) "Nightly rate (FCFA)" else "Prix par nuit (FCFA)") })
+            OutlinedTextField(rooms, { rooms = it.trim() }, singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("stay-rooms"),
+                label = { Text(if (en) "Rooms at this rate" else "Chambres à ce tarif") })
+            val quantity = rooms.takeIf { it.matches(Regex("[0-9]+")) }?.toLongOrNull()
             val nights = runCatching {
                 require(start.length == 10 && end.length == 10)
                 ChronoUnit.DAYS.between(LocalDate.parse(start), LocalDate.parse(end))
             }.getOrNull()
             val price = rate.takeIf { it.matches(Regex("[0-9]{1,18}")) }?.toLongOrNull()
-            val total = if (nights != null && nights > 0 && price != null && price > 0)
-                runCatching { Math.multiplyExact(nights, price) }.getOrNull() else null
+            val total = if (nights != null && nights > 0 && price != null && price > 0 && quantity != null && quantity > 0)
+                runCatching { Math.multiplyExact(Math.multiplyExact(nights, price), quantity) }.getOrNull() else null
             val message = when {
                 start.isBlank() || end.isBlank() || rate.isBlank() ->
                     if (en) "Enter dates and nightly rate." else "Renseignez les dates et le prix."
                 nights == null -> if (en) "Check both dates." else "Vérifiez les deux dates."
                 nights <= 0 -> if (en) "Departure must follow arrival." else "Le départ doit suivre l’arrivée."
-                total == null -> if (en) "Check the nightly rate." else "Vérifiez le tarif de la nuit."
-                else -> (if (en) "Nights: " else "Nuitées : ") + nights + " · " +
+                quantity == null || quantity <= 0 -> if (en) "Enter a positive room count." else "Nombre de chambres invalide."
+                total == null -> if (en) "Check the rate and room count." else "Vérifiez le tarif et le nombre de chambres."
+                else -> (if (en) "Nights: " else "Nuitées : ") + nights +
+                    (if (quantity == 1L) "" else if (en) " · Rooms: $quantity" else " · Chambres : $quantity") + " · " +
                     total.toString().reversed().chunked(3).joinToString(" ").reversed() + " FCFA"
             }
             Text(message, Modifier.testTag("stay-result").semantics { liveRegion = LiveRegionMode.Polite },
                 style = MaterialTheme.typography.titleMedium)
             Text(if (en) "Excludes taxes and extras. Availability has not been checked."
                 else "Hors taxes et suppléments. Disponibilité non vérifiée.")
-            TextButton(onClick = { start = ""; end = ""; rate = "" }, modifier = Modifier.testTag("stay-reset")) {
+            TextButton(onClick = { start = ""; end = ""; rate = ""; rooms = "1" }, modifier = Modifier.testTag("stay-reset")) {
                 Text(if (en) "Clear estimate" else "Effacer l’estimation")
             }
         }
