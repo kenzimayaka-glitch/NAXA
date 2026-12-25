@@ -35,8 +35,15 @@ import androidx.compose.ui.unit.dp
 
 /** Only the authenticated application host can supply a verified tenant and transport. */
 internal class CockpitBinding(
-    val tenant: String, val request: CockpitPreviewRead.Request, val port: CockpitPreviewRead.Port
-)
+    val tenant: String, val request: CockpitPreviewRead.Request, val port: CockpitPreviewRead.Port,
+    alternatives: List<CockpitPreviewRead.Request> = emptyList()
+) {
+    // Only expose indicators explicitly supplied for this exact actor, period and unit.
+    val indicators = (listOf(request) + alternatives).filter {
+        it.tenant == request.tenant && it.subjectId == request.subjectId &&
+            it.asOf == request.asOf && it.scope == request.scope && it.type != null
+    }.distinctBy { it.type }
+}
 internal interface CockpitHost {
     // Emit null on logout or revocation. Use a new binding for each scope change.
     val cockpit: StateFlow<CockpitBinding?>
@@ -49,11 +56,18 @@ internal fun BoundCockpit(binding: CockpitBinding?) {
         return
     }
     key(binding) {
+        if (binding.request.tenant != binding.tenant || binding.indicators.isEmpty()) {
+            ReadScreen(CockpitReadState.project(null, 403, null))
+            return@key
+        }
+        var selected by remember { mutableIntStateOf(0) }
+        val request = binding.indicators[selected]
+        key(request) {
         var attempt by remember { mutableIntStateOf(0) }
         var result by remember { mutableStateOf<CockpitReadState?>(null) }
         LaunchedEffect(attempt) {
             result = withContext(Dispatchers.IO) {
-                CockpitPreviewRead.load(binding.port, binding.tenant, binding.request)
+                CockpitPreviewRead.load(binding.port, binding.tenant, request)
             }
         }
         val current = result
@@ -64,7 +78,33 @@ internal fun BoundCockpit(binding: CockpitBinding?) {
                     "Loading indicators…" else "Chargement des indicateurs…",
                     Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             }
-        } else ReadScreen(current) { result = null; attempt++ }
+        } else ReadScreen(current, picker = {
+            if (binding.indicators.size > 1 && current.status != CockpitReadState.Status.ACCESS_DENIED) {
+                val english = androidx.compose.ui.platform.LocalConfiguration.current.locales[0].language == "en"
+                var expanded by remember { mutableStateOf(false) }
+                fun title(type: CockpitReadState.Type): String = when (type) {
+                    CockpitReadState.Type.SCORE -> "Score"
+                    CockpitReadState.Type.COMMISSION -> "Commission"
+                    CockpitReadState.Type.TARGET -> if (english) "Target" else "Objectif"
+                    CockpitReadState.Type.LIFECYCLE -> if (english) "Lifecycle" else "Cycle de vie"
+                }
+                androidx.compose.foundation.layout.Box {
+                    androidx.compose.material3.OutlinedButton(
+                        onClick = { expanded = true }, modifier = Modifier.testTag("choose-indicator")
+                    ) { Text(title(request.type)) }
+                    androidx.compose.material3.DropdownMenu(expanded, { expanded = false }) {
+                        binding.indicators.forEachIndexed { index, option ->
+                            androidx.compose.material3.DropdownMenuItem(
+                                text = { Text(title(option.type)) },
+                                modifier = Modifier.testTag("indicator-" + option.type.name),
+                                onClick = { expanded = false; selected = index }
+                            )
+                        }
+                    }
+                }
+            }
+        }) { result = null; attempt++ }
+        }
     }
 }
 
@@ -91,7 +131,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-internal fun ReadScreen(state: CockpitReadState, onRetry: (() -> Unit)? = null) {
+internal fun ReadScreen(state: CockpitReadState, picker: @Composable () -> Unit = {}, onRetry: (() -> Unit)? = null) {
     val english = androidx.compose.ui.platform.LocalConfiguration.current.locales[0].language == "en"
     val verifiedValue = state.value?.takeIf { it.isNotBlank() }?.let { raw ->
         when {
@@ -123,6 +163,7 @@ internal fun ReadScreen(state: CockpitReadState, onRetry: (() -> Unit)? = null) 
                 style = MaterialTheme.typography.labelLarge)
             Text(stringResource(R.string.heading), Modifier.semantics { heading() },
                 style = MaterialTheme.typography.headlineMedium)
+            picker()
             Text(
                 stringResource(message),
                 Modifier.testTag("cockpit-read-status").semantics { liveRegion = LiveRegionMode.Polite },
