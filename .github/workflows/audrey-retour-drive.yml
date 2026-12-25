@@ -1,0 +1,170 @@
+name: Audrey · retour-drive
+on:
+  push:
+    branches: [ci/audrey-origines-2512]
+    paths: ['.github/workflows/audrey-retour-drive.yml']
+permissions:
+  contents: read
+jobs:
+  restauration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      APP: restauration
+      SOURCE: 3aca2c84a11c4deaf12dbec7bff741594bfbbe86
+      CHECKSUM: 316e0f8db639b52262aa29e1194394f7b00598f133ff408aac1b1dcd8e9e0804
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - uses: actions/checkout@v4
+        with:
+          ref: 19579ba43f11a0666ca7c0b6004f37a438b77807
+          path: inventory
+          persist-credentials: false
+          sparse-checkout: sources/NAXA
+      - name: Contrôler les empreintes de chaque entrée privée avant compilation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=ci%2Faudrey-origines-2512'
+          for i in range(90):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          data=b''.join(base64.b64decode(read("git/blobs/"+sha)['content']) for sha in ids)
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+          plain=AESGCM(aes).decrypt(data[32:44],data[44:],None)
+          assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
+          pkg=json.loads(zlib.decompress(plain))
+          assert pkg['ref']==os.environ["SOURCE"]
+          for p,(mode,digest,size) in pkg['manifest'].items():
+              assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
+              source=Path('inventory/sources/NAXA')/p
+              b=base64.b64decode(pkg['files'][p]) if p in pkg['files'] else source.read_bytes()
+              assert len(b)==size and hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest, p
+              out=Path('inventory/sources/NAXA')/p
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+              out.chmod(int(mode[-3:],8))
+          print('Fichiers vérifiés',len(pkg['manifest']),'Audrey',pkg['ref'])
+          PY
+      - name: Vérifier l'arborescence Git intégrale d'Audrey
+        working-directory: inventory
+        run: |
+          git add -A -f -- sources/NAXA
+          tree=$(git write-tree --prefix=sources/NAXA/)
+          echo "$tree"
+          test "$tree" = 77184a0f13c7b43bc3c6bd248ea8d68bf2b6f02b
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Compiler uniquement la recette Android de restitution
+        working-directory: inventory/sources/NAXA/android
+        run: |
+          gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process -PNAXA_PARALLEL_ALPHA=true :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Préparer les deux installations indépendantes
+        run: |
+          sudo chmod 666 /dev/kvm
+          cat > clean-device.sh <<'SH'
+          set -euo pipefail
+          build=inventory/sources/NAXA/android/app/build/outputs/apk
+          apk=$(find "$build/debug" -name '*.apk' | head -1)
+          testapk=$(find "$build/androidTest/debug" -name '*.apk' | head -1)
+          app=cm.naxa.app.alpha4
+          function install_candidate() {
+            adb install "$apk"
+            adb install "$testapk"
+          }
+          function run_step() {
+            adb shell am instrument -w -r -e class "cm.naxa.app.ArchiveReinstallTest#$1" "$app.test/androidx.test.runner.AndroidJUnitRunner" | tee result
+            grep -F 'OK (1 test)' result
+          }
+          install_candidate
+          run_step exportForReinstall
+          adb exec-out run-as "$app" cat files/export.naxabackup > outbound.naxabackup
+          python3 -c 'import json; assert json.load(open("outbound.naxabackup"))["format"]=="NAXA-PERSONAL-1"'
+          sha256sum outbound.naxabackup
+          adb uninstall "$app.test"
+          adb uninstall "$app"
+          if adb shell pm list packages | grep -Fx "package:$app"; then exit 1; fi
+          SH
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          force-avd-creation: true
+          script: bash clean-device.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: export-android-fictif
+          path: outbound.naxabackup
+          retention-days: 1
+      - name: Attendre uniquement les octets relus sur Drive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for i in {1..80}; do
+            if gh api "repos/$GITHUB_REPOSITORY/contents/.github/ci-audrey/$GITHUB_RUN_ID-return.txt?ref=ci%2Faudrey-origines-2512" --jq .content 2>/dev/null | base64 -d | base64 -d > returned.naxabackup; then break; fi
+            sleep 8
+          done
+          cmp outbound.naxabackup returned.naxabackup
+          sha256sum returned.naxabackup
+          sed '/^install_candidate$/,$d' clean-device.sh > restore.sh
+          cat >> restore.sh <<'SH'
+          install_candidate
+          adb shell run-as "$app" mkdir -p files
+          adb shell -T "run-as $app sh -c 'cat > files/return.naxabackup'" < returned.naxabackup
+          run_step restoreReturnedArchive
+          SH
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          force-avd-creation: true
+          script: bash restore.sh
