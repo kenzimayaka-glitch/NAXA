@@ -5,57 +5,49 @@ on:
 permissions:
   contents: read
 jobs:
-  security:
+  variantes:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: integration/FAMILLE-NAXA
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-          sparse-checkout: integration/FAMILLE-NAXA
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 22
       - run: |
-          sed 's|^cd .*show-toplevel.*|cd "$GITHUB_WORKSPACE/integration/FAMILLE-NAXA"|' docs/naxa-security/deployment/build-pages.sh | bash
-          npm install --prefix /tmp/cli --no-audit --no-fund wrangler@4.173.1 playwright-core
-          test ! -d apps/web/naxa-security/functions
-          cp -r apps/web/naxa-security/dist /tmp/security
-      - env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
-        run: |
-          cd /tmp/cli
-          cli=node_modules/.bin/wrangler
-          project=naxa-security-preproduction
-          code=$(curl -sS -o /tmp/status -w '%{http_code}' -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/pages/projects/$project")
-          if [ "$code" = 404 ]; then
-            "$cli" pages project create "$project" --production-branch=main
-          else
-            test "$code" = 200 && jq -e '.result.canonical_deployment==null' /tmp/status || exit 1
-          fi
-          "$cli" pages deploy /tmp/security --project-name="$project" --branch=main --commit-hash="$GITHUB_SHA"
-      - env:
-          SECURITY_HOSTED_ORIGIN: https://naxa-security-preproduction.pages.dev
-        run: |
-          for i in {1..8}; do
-            if node docs/naxa-security/deployment/verify-hosted.mjs; then break; fi
-            sleep 5
-          done
-          node docs/naxa-security/deployment/verify-hosted.mjs
-          cd /tmp/cli
-          node --input-type=module <<'JS'
-          import {chromium} from 'playwright-core'
-          let b=await chromium.launch({channel:'chrome'})
-          for(let width of [360,768,1440]){
-            let p=await b.newPage({viewport:{width,height:880}})
-            await p.goto(process.env.SECURITY_HOSTED_ORIGIN)
-            await p.waitForTimeout(2200)
-            if(!await p.locator('input,button').count()||await p.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1))throw Error('Rendu '+width)
-            console.log('OK',width)
-            await p.close()
-          }
-          await b.close()
-          JS
+          python3 - <<'PY'
+          import json,re,subprocess as sp,collections
+          from pathlib import Path
+          tree={}
+          for line in sp.check_output(['git','ls-tree','-rz','HEAD']).split(b'\0'):
+              if line:
+                  m,p=line.split(b'\t',1)
+                  tree[p.decode()]=m.split()[-1].decode()
+          def symbols(p):
+              if not p.endswith(('.kt','.ts','.tsx','.mjs','.java','.js','.cjs')):return set()
+              return set(re.findall(r'(?m)^\s*(?:(?:export|internal|suspend|public|async|data|open|default|sealed|override|private)\s+)*(?:fun|class|function|interface|enum|object)\s+(\w{4,})\b',Path(p).read_text(errors='replace')))
+          for repo in ['NAXA','FAMILLE-NAXA']:
+              out=[]
+              root='integration/'+repo+'/'
+              known=collections.defaultdict(set)
+              def domain(p):
+                  return '/'.join(p.split('/')[:3 if p.startswith(('apps/android/','apps/web/','supabase/functions/')) else 1])
+              for p in tree:
+                  if p.startswith(root):known[domain(p[len(root):])].update(symbols(p))
+              for row in json.load(open('integration/'+repo+'-choix.json')):
+                  if len(row['alternatives'])<2:continue
+                  p=row['path']
+                  now=tree.get(root+p)
+                  selected=[x for x in row['alternatives'] if tree[x]==now]
+                  missing={}
+                  for alt in row['alternatives']:
+                      if alt in selected:continue
+                      diff=symbols(alt)-known[domain(p)]
+                      if diff:missing[alt]=sorted(diff)
+                  out.append(dict(path=p,active_blob=now,exact_origin=selected,previous_choice=row['selected'],symbols_only_in_alternatives=missing))
+              print(repo,len(out),'paths',sum(bool(x['symbols_only_in_alternatives']) for x in out),'with absent declarations',sum(not x['active_blob'] for x in out),'inactive')
+              print(collections.Counter(domain(x['path']) for x in out if x['symbols_only_in_alternatives']).most_common(18))
+              Path('integration/'+repo+'-delta.json').write_text(json.dumps(out,ensure_ascii=False,indent=1)+'\n')
+          PY
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add integration/*-delta.json
+          git commit -qm "Tracer les choix effectifs et les déclarations propres aux alternatives"
+          git push origin HEAD:refs/heads/bulk/qualification-20261225
