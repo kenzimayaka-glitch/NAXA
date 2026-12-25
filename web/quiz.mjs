@@ -27,7 +27,15 @@ export function duel(root,session,lang){
   view=stamp
   body.replaceChildren(el('code',room))
   finished=s.done
-  if(s.done)body.append(el('p',t('Votre score','Your score','نتيجتك')+' · '+s.mine+' / '+s.other))
+  if(s.done){body.append(el('p',t('Votre score','Your score','نتيجتك')+' · '+s.mine+' / '+s.other))
+   for(const [i,item] of s.review.entries()){
+    const card=el('article')
+    card.append(el('h3',(i+1)+'. '+item.prompt[lang]),
+     el('p',t('Votre réponse','Your answer','إجابتك')+' · '+(item.picked?.[lang]??t('Sans réponse','No answer','بدون إجابة'))),
+     el('p',t('Bonne réponse','Correct answer','الإجابة الصحيحة')+' · '+item.answer[lang]))
+    body.append(card)
+   }
+  }
   else if(s.waiting)body.append(el('p',t('En attente du second joueur','Waiting for challenger','بانتظار اللاعب الثاني')))
   else{
    timer=el('span',s.seconds+' s')
