@@ -1,0 +1,204 @@
+name: Jobly · invitation Loyable et réponse Services
+on:
+  workflow_dispatch:
+  push:
+    branches: [bulk/qualification-20261225]
+    paths: [.github/workflows/jobly-liaison-e2e.yml]
+permissions:
+  contents: read
+jobs:
+  liaison:
+    timeout-minutes: 18
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: integration/FAMILLE-NAXA
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            integration/FAMILLE-NAXA/apps/web/loyable/src
+            integration/FAMILLE-NAXA/apps/web/naxa-services/src
+            integration/FAMILLE-NAXA/docs/loyable/qualification
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-auth
+            integration/FAMILLE-NAXA/supabase/functions/_shared
+            integration/FAMILLE-NAXA/supabase/drafts
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.75.0
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Préparer les clients et l’instance éphémère
+        run: |
+          set -euo pipefail
+          umask 077
+          root=$PWD
+          mkdir /tmp/bridge
+          cd /tmp/bridge
+          supabase init
+          sed -i 's/^major_version = .*/major_version = 17/' supabase/config.toml
+          supabase start -x studio,imgproxy,edge-runtime,logflare,vector,supavisor,realtime,storage-api,postgres-meta,mailpit >/tmp/stack 2>&1 & stack=$!
+          npm install --ignore-scripts --no-audit --no-fund pg@8.13.3 playwright@1.51.1 react@18 react-dom@18 esbuild@0.25.12
+          node_modules/.bin/playwright install chromium >/tmp/browser
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=localhost' -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' -keyout key.pem -out cert.pem 2>/dev/null
+          cp -R "$root/apps/web/loyable/src" owner
+          cp -R "$root/apps/web/naxa-services/src" provider
+          cp -R "$root/docs/loyable/qualification" qa
+          wait "$stack" || { grep -iE 'failed|error' /tmp/stack | tail -4 | cut -c1-95; exit 1; }
+          supabase status -o env >local.env
+          source local.env
+          [[ "$API_URL" == http://127.0.0.1:54321 && "$DB_URL" == postgresql://postgres:postgres@127.0.0.1:54322/postgres ]]
+          cd "$root"
+          q=docs/loyable/qualification
+          { cat "$q/n1-auth/schema.sql" "$q"/n{2,3,4,5,6}/schema.sql
+            test "$(tail -n 1 supabase/drafts/naxa_services_v1.sql)" = 'rollback;'
+            sed '$s/^rollback;$/commit;/' supabase/drafts/naxa_services_v1.sql
+            cat "$q/n6/naxa-services-receiver.sql"
+          } | psql -Xq "$DB_URL" -v ON_ERROR_STOP=1 > /tmp/ddl
+          cd /tmp/bridge
+          python3 - <<'PY'
+          from pathlib import Path
+          s=Path("qa/n6/services-bridge-test.sql").read_text().split(" r:=public.ly_n5_application(a,o,ad,'n5_mission_invite'")[0]
+          assert "n5_mission_draft" in s
+          s=s.replace("x:=gen_random_uuid();insert into auth.users(id) values(x);","select id into strict x from auth.users where email=lower(z.code)||'@example.com';").replace("z.code||'@example.invalid'","lower(z.code)||'@example.com'")
+          s=s.replace("insert into auth.users(id) values(au);","select id into strict au from auth.users where email='ixfix@example.com';").replace('ixfix@example.invalid','ixfix@example.com')
+          s=s.replace("insert into public.ns_devices(account_id,installation_id,platform,session_id) values(na,'fixture-install','android','fixture-session');","")
+          s+="create temporary table test_ids as select mid as mission,prov as provider,au as actor;end $test$;notify pgrst,'reload schema';commit;"
+          Path("seed.sql").write_text(s)
+          PY
+          cat >client.tsx <<'TS'
+          import React from 'react'
+          import {createRoot} from 'react-dom/client'
+          import {login,request} from './owner/session.mjs'
+          import {parseWebSession} from './provider/auth/session'
+          import Missions from './provider/erp/loyable-missions'
+          const device={installation_id:crypto.randomUUID(),platform:'web'}
+          let bearer=''
+          async function api(action,params,other=false){
+           const r=await fetch('/ns',{method:'POST',headers:{'content-type':'application/json',...(bearer?{authorization:'Bearer '+bearer}:{})},body:JSON.stringify({app_code:'naxa-services',action,device:other?{...device,installation_id:crypto.randomUUID()}:device,...params})})
+           if(other)return r.status
+           if(!r.ok)throw Error(action+' '+r.status)
+           return r.json()
+          }
+          window.start=async password=>{
+           if(location.pathname==='/owner'){
+             await login('LY-IXOWN',password,false)
+             return !document.cookie.includes('__Host-ly-access')
+           }
+           const s=parseWebSession(await api('login',{identifier:'NS-IXFIX',password,remember_device:false}))
+           bearer=s.accessToken
+           if(!bearer||s.requirePasswordChange)throw Error('not signed in')
+           const call=async(operation,input)=>(await api('loyable_maintenance',{operation,input})).data
+           createRoot(document.getElementById('app')).render(<Missions locale="en" call={call}/>)
+           return true
+          }
+          window.invite=async(ids)=>(await request('property_workspace',{operation:'n5_mission_invite',input:{event_id:crypto.randomUUID(),record_id:ids.mission,provider_id:ids.provider,confirmed:true}})).data.state
+          window.wrong=()=>api('loyable_maintenance',{operation:'missions',input:{}},true)
+          window.renew=()=>request('refresh').then(r=>!!r)
+          
+          TS
+          cat >test.mjs <<'JS'
+          import {randomBytes} from 'node:crypto'
+          import {readFileSync} from 'node:fs'
+          import {createServer} from 'node:https'
+          import {chromium} from 'playwright'
+          import pg from 'pg'
+          import assert from 'node:assert/strict'
+          import {createLoyableAuth} from './qa/n1-auth/adapter.mjs'
+          import {handleBrowserSession} from './owner/session-bridge.mjs'
+          import {createNaxaTransport} from './qa/n6/naxa-transport.mjs'
+          import {destinationReceiver} from './qa/n6/naxa-receiver.mjs'
+          import {servicesReturnCycle} from './qa/n6/naxa-services-return.mjs'
+          const {API_URL:url,ANON_KEY:anonKey,SERVICE_ROLE_KEY:serviceKey,DB_URL:connectionString}=process.env
+          const db=new pg.Client({connectionString})
+          const key=()=>randomBytes(36).toString('hex')
+          const outbound=key(),inbound=key(),passwords={}
+          const root='https://127.0.0.1:4111'
+          const auth=createLoyableAuth({url,anonKey,serviceKey,servicesCallbackSecret:inbound,diagnostic:x=>console.log('LY',String(x).split('?')[0].slice(0,77))})
+          async function service(path,input){
+           const r=await fetch(url+path,{method:'POST',headers:{apikey:serviceKey,authorization:'Bearer '+serviceKey,'content-type':'application/json'},body:JSON.stringify(input)})
+           if(!r.ok){console.log('rpc failed',path,r.status,(await r.json()).code);throw Error('local backend')}
+           return r.json()
+          }
+          const rpc=(name,body)=>service('/rest/v1/rpc/'+name,body)
+          const dest=destinationReceiver({rpc,secret:outbound,destination:'naxa_services'})
+          const server=createServer({key:readFileSync('key.pem'),cert:readFileSync('cert.pem')},async(req,res)=>{
+           try{
+           const path=req.url
+           if(['/owner','/provider'].includes(path)){res.setHeader('content-type','text/html');res.end('<html><body><div id="app"></div><script src="/client.js"></script></body></html>');return}
+           if(path==='/client.js'){res.setHeader('content-type','text/javascript');res.end(readFileSync('client.js'));return}
+           const chunks=[];for await(const b of req)chunks.push(b)
+           const body=Buffer.concat(chunks)
+           const request=new Request(root+path,{method:'POST',headers:req.headers,body})
+           let r
+           if(path.startsWith('/session/'))r=await handleBrowserSession(request,{endpoint:root+'/ly',publicKey:anonKey,diagnostic:(a,b)=>console.log('owner',a,b)})
+           else if(path==='/ly'||path==='/integration/naxa_services')r=await auth(request)
+           else if(path==='/mission')r=await dest(request)
+           else if(path==='/ns')r=await fetch('http://127.0.0.1:8000/functions/v1/naxa-services-auth',{method:'POST',body,headers:{'content-type':'application/json',authorization:req.headers.authorization||'',apikey:anonKey}})
+           else{res.writeHead(404);res.end();return}
+           console.log('HTTPS',path,r.status)
+           res.writeHead(r.status,{'content-type':'application/json','set-cookie':r.headers.getSetCookie()});res.end(Buffer.from(await r.arrayBuffer()))
+           }catch(e){console.log('server error',e.name);res.writeHead(500);res.end()}
+          })
+          await db.connect()
+          await new Promise(resolve=>server.listen(4111,'127.0.0.1',resolve))
+          let browser
+          try{
+           for(const name of ['ixown','ixten','ixfix']){
+             passwords[name]=key()
+             await service('/auth/v1/admin/users',{email:name+'@example.com',email_confirm:true,password:passwords[name]})
+           }
+           await db.query(readFileSync('seed.sql','utf8'))
+           const ids=(await db.query('select mission,provider from test_ids')).rows[0]
+           browser=await chromium.launch({headless:true})
+           const owner=await browser.newPage({ignoreHTTPSErrors:true}), provider=await browser.newPage({ignoreHTTPSErrors:true})
+           for(const p of [owner,provider]){
+             await p.route('**/*',route=>new URL(route.request().url()).origin===root?route.continue():route.abort())
+             p.on('pageerror',e=>console.log('pageerror',e.name))
+           }
+           await owner.goto(root+'/owner');await provider.goto(root+'/provider')
+           assert.equal(await owner.evaluate(p=>window.start(p),passwords.ixown),true)
+           assert.equal(await provider.evaluate(p=>window.start(p),passwords.ixfix),true)
+           console.log('PASS separate browser sessions')
+           assert.equal(await owner.evaluate(f=>window.invite(f),ids),'pending_transmission')
+           const mission=await rpc('ly_n6_mission_claim',{})
+           assert.equal(mission.mission_id,ids.mission)
+           const send=createNaxaTransport({url:root+'/mission',secret:outbound})
+           for(let i=0;i<2;i++){
+             const receipt=await send(mission,{idempotencyKey:mission.id})
+             assert.equal(receipt.outcome,'acknowledged');assert.equal(receipt.remoteRef,ids.mission)
+           }
+           assert.equal(await rpc('ly_n6_mission_ack',{p_id:mission.id,p_outcome:'acknowledged',p_remote_ref:ids.mission}),true)
+           console.log('PASS signed invitation and duplicate')
+           assert.equal(await provider.evaluate(()=>window.wrong()),403)
+           await provider.getByText('Refresh missions').click()
+           await provider.getByRole('button',{name:/Repair leak fixture/}).click({timeout:9000})
+           await provider.getByLabel('Reason / report').fill('Synthetic acceptance')
+           await provider.getByRole('button',{name:'Accept',exact:true}).click()
+           await provider.getByText(/Recorded .*queued/).waitFor({timeout:9000})
+           const cycle=servicesReturnCycle({rpc,url:root+'/integration/naxa_services',secret:inbound})
+           assert.equal(await cycle(),'acknowledged')
+           assert.equal(await cycle(),'empty')
+           assert.equal((await db.query('select state from ly_n5_mission where id=$1',[ids.mission])).rows[0].state,'accepted')
+           console.log('PASS authenticated Services UI, wrong device rejected, signed callback, accepted in owner database')
+          }finally{await browser?.close();server.close();await db.end()}
+          JS
+      - name: Deux connexions GoTrue et aller-retour HTTPS signé
+        run: |
+          set -euo pipefail
+          set -a
+          source /tmp/bridge/local.env
+          set +a
+          [[ "$API_URL" == http://127.0.0.1:54321 && "$DB_URL" == postgresql://postgres:postgres@127.0.0.1:54322/postgres ]]
+          export SUPABASE_ANON_KEY="$ANON_KEY" SUPABASE_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY" SUPABASE_URL="$API_URL"
+          deno run --no-config --allow-env --allow-net=127.0.0.1:54321,0.0.0.0:8000 supabase/functions/naxa-services-auth/index.ts >/tmp/edge 2>&1 &
+          trap 'kill $! || :' EXIT
+          cd /tmp/bridge
+          export NODE_EXTRA_CA_CERTS=/tmp/bridge/cert.pem
+          node_modules/.bin/esbuild client.tsx --bundle --outfile=client.js
+          node test.mjs
