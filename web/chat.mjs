@@ -24,12 +24,12 @@ export function chat(root,id,call,lang=0,operator=false){
    version=next
    list.replaceChildren(...rows.map(m=>{
     const row=node('article','')
-    if(m.flagged)row.append(node('b','Signalé · '))
+    if(m.flagged)row.append(node('b',t('Signalé · ','Reported · ','تم الإبلاغ · ')))
     row.append(node('span',m.body))
     if(m.state==='pending')row.append(node('small',t(' · En attente',' · Pending',' · انتظار')))
     if(operator){
-     if(m.state==='pending'||m.flagged)row.append(btn('Approuver',()=>refresh('approve',m.id)))
-     row.append(btn('Masquer',()=>refresh('hide',m.id)),btn('Exclure du chat',()=>{if(confirm('Exclure cet auteur du chat de cette émission ?'))refresh('ban',m.id)}))
+     if(m.state==='pending'||m.flagged)row.append(btn(t('Approuver','Approve','موافقة'),()=>refresh('approve',m.id)))
+     row.append(btn(t('Masquer','Hide','إخفاء'),()=>refresh('hide',m.id)),btn(t('Exclure du chat','Ban from chat','استبعاد من الدردشة'),()=>{if(confirm(t('Exclure cet auteur du chat de cette émission ?','Ban this author from the programme chat?','هل تريد استبعاد هذا المستخدم من دردشة البرنامج؟')))refresh('ban',m.id)}))
     }else if(!m.mine){
      row.append(btn(t('Signaler','Report','إبلاغ'),()=>refresh('report',m.id)),btn(t('Bloquer','Block','حظر'),()=>refresh('block',m.id)))
     }

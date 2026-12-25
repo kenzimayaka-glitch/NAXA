@@ -11,7 +11,7 @@ try{
  await page.route('**/config.mjs',r=>r.fulfill({contentType:'text/javascript',body:"export const endpoint='https://fixture.invalid',key='test'"}))
  await page.route('https://fixture.invalid/**',r=>{
   const name=new URL(r.request().url()).pathname.split('/').pop()
-  const json=name==='token'?{access_token:'test',user:{id:'demo'}}:name==='tv_catalog'?[{id:'1',name:'Studio',kind:'tv',url:'https://fixture.invalid/v',valid_until:'2099-01-01T00:00:00Z'}]:[]
+  const json=name==='token'?{access_token:'test',user:{id:'demo'}}:name==='tv_catalog'?[{id:'1',name:'Studio',kind:'tv',url:'https://fixture.invalid/v',valid_until:'2099-01-01T00:00:00Z'},...['radio','replay'].map(kind=>({id:kind,name:kind,kind,url:'https://fixture.invalid/media',valid_until:'2099-01-01T00:00:00Z'}))]:[]
   return r.fulfill({json})
  })
  await page.goto('http://localhost:8111')
@@ -35,6 +35,15 @@ try{
    await page.locator('form button').first().press('Enter')
    await page.locator('section button').first().waitFor()
    await scan('home')
+   for(const [index,view] of [[1,'replay'],[2,'tv'],[3,'radio']]){
+    await page.locator('nav button').nth(index).click()
+    await page.locator('section button').first().waitFor()
+    await scan(view)
+   }
+   await page.fill('[type=search]','missing-record')
+   assert.equal(await page.locator('section button').count(),0)
+   await scan('empty-search')
+   await page.locator('nav button').first().click()
    await page.click('#guide');await page.locator('#planning h2').first().waitFor()
    await scan('guide');await page.click('#guide')
    await page.click('#play');await page.locator('#cup code, #cup input').first().waitFor()
@@ -42,7 +51,7 @@ try{
    await page.locator('nav button').last().click()
   }
  }
- assert.equal(records.length,36)
+ assert.equal(records.length,60)
  assert.deepEqual(records.filter(r=>r.overflow||r.violations.length),[])
 }finally{
  console.log(JSON.stringify(records.filter(r=>r.overflow||r.violations.length).slice(0,6)))
