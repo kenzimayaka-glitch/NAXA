@@ -1,5 +1,9 @@
 # NAXA TV — Continuité au 25 décembre 2026
 
+[Audit contradictoire par exigence](continuite/AUDIT.md) · [Comparaison vidéo](continuite/VIDEOS.md)
+
+**11 modules jaunes, 6 rouges et aucun intégralement vert** sur F01–F17. Sport est suivi séparément en rouge. Le décompte précédent de 12 et 5 était erroné.
+
 **🔴 Mise en production bloquée** · **🟡 Produit partiellement qualifié** · [Candidat 5f4a560d](https://github.com/kenzimayaka-glitch/NAXA/commit/5f4a560d4f0157626d7f92df7131d9271016aca3) · `work/naxa-tv`
 
 Ce bilan remplace les états antérieurs pour la reprise. Périmètre limité à NAXA TV dans le monorepo Jobly. Service familial gratuit avec compte obligatoire. La régie relève exclusivement du compte Régisseur dans My NAXA. La cible est le projet Supabase NAXA partagé avec isolation par application. L’ancienne option d’une base dédiée est abandonnée.
@@ -59,9 +63,11 @@ Les trois campagnes récentes totalisent neuf jobs réussis sur trois commits di
 
 | Niveau | 🟢 Complet | 🟡 Partiel | 🔴 Bloqué ou sans preuve | Total |
 |---|---:|---:|---:|---:|
-| Parcours | 0 | 68 | 139 | 207 |
-| Interfaces | 0 | 34 | 218 | 252 |
-| Liaisons | 0 | 44 | 376 | 420 |
+| Parcours | 0 | 76 | 131 | 207 |
+| Interfaces | 0 | 55 | 197 | 252 |
+| Liaisons | 0 | 69 | 351 | 420 |
+
+Sur les 69 couples jaunes, 44 ont un résultat partiel de recette et 25 un appui dans le code uniquement. Sur les 55 interfaces jaunes, 34 ont au moins un appui de recette et 21 supplémentaires un appui de code seul. Les parcours P019, P028, P036, P068, P122, P123, P124 et P192 passent au jaune après lecture des sources. Aucun de ces changements ne vaut recette réussie.
 
 Ces trois lectures se recoupent. Un parcours peut avoir du code ou un test serveur sans preuve directe de son interface. Les 41 couples du [registre automatisé](../../../tests/coverage.py) contrôlé par [51700021298](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51700021298) sont conservés. Ce bilan complète P182/S085 et ajoute P182/S072, P182/S103 et P069/S027. Les trois ajouts sont documentaires. Une preuve Web reste limitée au Web. Les étapes nominales et variantes décrivent la cible complète, à comparer aux acquis avant de reprendre uniquement les écarts.
 
@@ -90,7 +96,7 @@ Ces trois lectures se recoupent. Un parcours peut avoir du code ou un test serve
 
 [S001–S042](continuite/S001.md) · [S043–S084](continuite/S043.md) · [S085–S126](continuite/S085.md) · [S127–S168](continuite/S127.md) · [S169–S210](continuite/S169.md) · [S211–S252](continuite/S211.md)
 
-Les six tableaux TSV suivent l’ordre de la matrice. Chaque ligne indique le couple, sa couleur, la preuve disponible, l’action, les variantes et le justificatif attendu.
+Les six tableaux TSV suivent l’ordre de la matrice. Chaque ligne indique le couple, sa couleur, la preuve ou le code disponible, l’action, les variantes et le justificatif attendu.
 
 [1–70](continuite/L1-70.tsv) · [71–140](continuite/L71-140.tsv) · [141–210](continuite/L141-210.tsv) · [211–280](continuite/L211-280.tsv) · [281–350](continuite/L281-350.tsv) · [351–420](continuite/L351-420.tsv)
 
