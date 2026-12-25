@@ -1,0 +1,119 @@
+name: Audrey · invitation sur APK officiel code 8
+on:
+  push:
+    branches: [ci/audrey-origines-2512]
+    paths: ['.github/workflows/audrey-install8.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  install:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      APP: install
+      CHECKSUM: f66343b968cb0f54899396351e648539efcada9b44ef39ceb22d6d3b3c8a997e
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 51794971958
+          github-token: ${{ github.token }}
+          name: candidat-8-chiffre
+      - name: Contrôler les empreintes de chaque entrée privée avant compilation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=ci%2Faudrey-origines-2512'
+          for i in range(90):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          data=b''.join(base64.b64decode(read("git/blobs/"+sha)['content']) for sha in ids)
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+          plain=AESGCM(aes).decrypt(data[32:44],data[44:],None)
+          assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
+          b=Path("delivery.bin").read_bytes()
+          apk=AESGCM(plain).decrypt(b[384:396],b[396:],None)
+          assert hashlib.sha256(apk).hexdigest()=="2886f02af3e14cf266392b2e4a75fc1a8346e6d319a522e53354477b368af638"
+          Path('signed.apk').write_bytes(apk)
+          PY
+      - name: Vérifier la signature et préparer le parcours
+        run: |
+          set -eo pipefail
+          sha256sum signed.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs signed.apk | tee proof
+          grep -Fx 'Signer #1 certificate SHA-256 digest: 7a63082628aaeceee3d0965adb678939f5ef2c5de18d666172d3e300736c52b0' proof
+          sudo chmod 666 /dev/kvm
+          cat > install.sh <<'SH'
+          set -euo pipefail
+          adb install signed.apk
+          adb shell dumpsys package cm.naxa.app | grep 'versionCode=8 '
+          adb shell pm verify-app-links --re-verify cm.naxa.app
+          for t in {1..25}; do
+            adb shell pm get-app-links --user 0 cm.naxa.app > links
+            if grep -Fq 'naxa-plus.naxa-home.workers.dev: verified' links; then break; fi
+            sleep 3
+          done
+          cat links
+          grep -Fq 'naxa-plus.naxa-home.workers.dev: verified' links
+          url="https://naxa-plus.naxa-home.workers.dev/invitation/acces#token=$(printf 'a%.0s' {1..64})"
+          adb shell cmd package query-activities --brief --user 0 -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d "$url"
+          adb shell cmd package resolve-activity --brief --user 0 -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d "$url"
+          adb shell am start -W --user 0 -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d "$url" | sed 's/#token=.*/#REDACTED/' | tee started
+          grep 'Status: ok' started
+          sleep 8
+          adb shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity|ResumedActivity:' | tee focused
+          grep -F 'cm.naxa.app/' focused
+          adb shell pidof cm.naxa.app
+          adb shell uiautomator dump /sdcard/screen.xml
+          adb exec-out cat /sdcard/screen.xml > screen.xml
+          grep -q 'package="cm.naxa.app"' screen.xml
+          if grep -q 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' screen.xml; then exit 1; fi
+          echo 'Verified domain and implicit URL launch with redacted fixture'
+          SH
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          script: bash install.sh
