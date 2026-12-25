@@ -6,6 +6,7 @@ source_dir=$PWD
 lab="$RUNNER_TEMP/ns-lab"
 mkdir "$lab"
 cd "$lab"
+supabase --version
 supabase init
 sed -i 's/^major_version = .*/major_version = 17/' supabase/config.toml
 printf '\n[functions.naxa-services-auth]\nverify_jwt = true\n' >>supabase/config.toml
@@ -18,7 +19,7 @@ set -a
 source "$RUNNER_TEMP/stack.env"
 set +a
 test "$API_URL" = http://127.0.0.1:54321
-test "$DB_URL" = postgresql://postgres:postgres@127.0.0.1:54322/postgres
+[[ "$DB_URL" =~ ^postgres(ql)?://postgres:postgres@127\.0\.0\.1:54322/postgres$ ]]
 cd "$source_dir"
 export NS_PASSWORD_1="$(openssl rand -hex 20)Aa4!" NS_PASSWORD_2="$(openssl rand -hex 20)Aa4!"
 printf 'export NS_PASSWORD_1=%q NS_PASSWORD_2=%q\n' "$NS_PASSWORD_1" "$NS_PASSWORD_2" >"$RUNNER_TEMP/qa-accounts"
