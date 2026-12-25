@@ -12,6 +12,7 @@ internal fun availableModules(p: NaxaProfile) = buildMap<String, String> {
     if (!p.ageVerified) return@buildMap
     val admin = NaxaNativeRole.supportsAdminWorkspace(p.effectiveRole, p.activeWorkspace)
     if (NaxaNativeRole.supportsClientWorkspace(p.effectiveRole, p.activeWorkspace)) {
+        if (canManagePersonalAccount(p)) put("my-account", "Mes achats et mon compte")
         put("payment", "Moyen de paiement")
         if (BuildConfig.DEBUG && BuildConfig.COUNTER_QR_QA) put("counter_payment", "Payer au comptoir")
         put("language", "Langue")
@@ -25,6 +26,10 @@ internal fun availableModules(p: NaxaProfile) = buildMap<String, String> {
     if (partnerMerchantAllowed(p)) put("merchant","Encaissements partenaire")
     if (p.activeWorkspace=="pharmacy" && p.role=="promoteur" && p.effectiveRole=="promoteur")
         put("receipts","Reçus d’abonnement")
+    if (p.activeWorkspace=="pharmacy" && isNaxaUuid(p.activePharmacyId.orEmpty())) {
+        if (p.effectiveRole=="caisse") put("cash-sections", "Activité de caisse")
+        if (p.effectiveRole=="pharmacien") put("dispensing-sections", "Dossiers du pharmacien")
+    }
     if (pharmacyToolsAllowed(p)) put("tools", "Services de l’officine")
     if (pilotageAllowed(p)) put("reports", "Pilotage et rapports")
     if (p.activeWorkspace == "pharmacy" && p.effectiveRole in setOf("promoteur","responsable","pharmacie","comptable"))
@@ -56,7 +61,7 @@ internal fun canOpenModule(profile:NaxaProfile, route:ModuleRoute):Boolean {
 }
 
 @Composable
-internal fun ModulePage(id: String, source: NativeOperations, back: () -> Unit, initial:String = "") {
+internal fun ModulePage(id: String, source: NativeOperations, back: () -> Unit, initial:String = "", logout:(()->Unit)? = null) {
     val p = source.profile
     if (id !in availableModules(p)) {
         LaunchedEffect(id) { back() }
@@ -77,6 +82,9 @@ internal fun ModulePage(id: String, source: NativeOperations, back: () -> Unit, 
     }
     Box(Modifier.fillMaxSize().navigationBarsPadding().imePadding()) {
         when (id) {
+            "my-account" -> NativePersonalSections(ops,back,logout ?: back)
+            "cash-sections" -> NativeCashSections(ops,back)
+            "dispensing-sections" -> NativePharmacistSections(ops,back)
             "payment", "language" -> ClientPreferences(p.userId, id, back)
             "counter_payment" -> CounterClientPayment(ops,back)
             "settlements","channels" -> SettlementsPage(ops, id=="channels", back)
