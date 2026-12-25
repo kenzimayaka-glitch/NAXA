@@ -47,6 +47,30 @@ Les liens de chaque ligne ouvrent les résultats individuels. Les fiches détail
 - **R01 et R02** · Migrations exclues. Les essais SQL ont utilisé des bases jetables. Le brouillon de revue manuelle My NAXA reste à déployer après autorisation.
 - **R03, R04, R05, R10 et R11** · Conserver les acquis. La comparaison des fichiers et les tests différentiels ne prouvent pas la parité de chaque parcours. R11 ne pourra porter que sur une révision réellement intégrée à main.
 
+🔴 [Remise BTP entre deux agents habilités](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51766107239/job/160032322158) · Le destinataire reste à 1 kg et ne peut pas utiliser 2 kg. La réception du bon BT-09 est refusée deux fois et la saisie séparée est rejetée. Le journal lie les deux étapes à la même personne. Il faut un transfert nominatif et atomique côté serveur, puis un essai avec deux agents sur le même chantier. Le succès de cette recette confirme le blocage.
+
+## Contrôles Android complémentaires
+
+15 tâches réussies sur les variantes modifiées de cette matrice. Le tableau distingue la compilation des contrôles d’un paquet. Les empreintes et tailles sont dans [le relevé de distribution](reprise.json). Les paquets de contrôle sont supprimés sur le runner sans signature ni publication. Les livrables historiques ne contiennent pas ces corrections.
+
+| Variante | Révision testée | Tâche | Portée |
+|---|---|---|---|
+| bootik | [0bc910ae](https://github.com/kenzimayaka-glitch/NAXA/commit/0bc910aef5a29a5a83c3fea9ef5f05a6b0ea1d00) | [160030695543](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51765606032/job/160030695543) | Compilation Release et ressources |
+| loyable | [0bc910ae](https://github.com/kenzimayaka-glitch/NAXA/commit/0bc910aef5a29a5a83c3fea9ef5f05a6b0ea1d00) | [160030695586](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51765606032/job/160030695586) | Compilation Release et ressources |
+| naxa-services | [0bc910ae](https://github.com/kenzimayaka-glitch/NAXA/commit/0bc910aef5a29a5a83c3fea9ef5f05a6b0ea1d00) | [160030695206](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51765606032/job/160030695206) | Compilation Release et ressources |
+| zipple | [0bc910ae](https://github.com/kenzimayaka-glitch/NAXA/commit/0bc910aef5a29a5a83c3fea9ef5f05a6b0ea1d00) | [160030695698](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51765606032/job/160030695698) | Compilation Release et ressources |
+| naxa-paiement-standard | [0bc910ae](https://github.com/kenzimayaka-glitch/NAXA/commit/0bc910aef5a29a5a83c3fea9ef5f05a6b0ea1d00) | [160030695678](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51765606032/job/160030695678) | Paquet non signé vérifié, 684814 octets |
+| naxa-paiement-admin | [0bc910ae](https://github.com/kenzimayaka-glitch/NAXA/commit/0bc910aef5a29a5a83c3fea9ef5f05a6b0ea1d00) | [160030695715](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51765606032/job/160030695715) | Paquet non signé vérifié, 685318 octets |
+| naxa-paiement-professional | [0bc910ae](https://github.com/kenzimayaka-glitch/NAXA/commit/0bc910aef5a29a5a83c3fea9ef5f05a6b0ea1d00) | [160030695898](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51765606032/job/160030695898) | Paquet non signé vérifié, 685978 octets |
+| services-beneficiaire | [0bc910ae](https://github.com/kenzimayaka-glitch/NAXA/commit/0bc910aef5a29a5a83c3fea9ef5f05a6b0ea1d00) | [160030695889](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51765606032/job/160030695889) | Paquet non signé vérifié, 669652 octets |
+| my-naxa | [0bc910ae](https://github.com/kenzimayaka-glitch/NAXA/commit/0bc910aef5a29a5a83c3fea9ef5f05a6b0ea1d00) | [160030695591](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51765606032/job/160030695591) | Paquet non signé vérifié, 6488823 octets |
+| kiosko | [0bc910ae](https://github.com/kenzimayaka-glitch/NAXA/commit/0bc910aef5a29a5a83c3fea9ef5f05a6b0ea1d00) | [160030695636](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51765606032/job/160030695636) | Paquet non signé vérifié, 8682432 octets |
+| cotiz | [0bc910ae](https://github.com/kenzimayaka-glitch/NAXA/commit/0bc910aef5a29a5a83c3fea9ef5f05a6b0ea1d00) | [160030695693](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51765606032/job/160030695693) | Paquet non signé vérifié, 8944592 octets |
+| naxa-btp | [31f9368d](https://github.com/kenzimayaka-glitch/NAXA/commit/31f9368d64ed431a596c62e48da3cb75fea45dd4) | [160030695567](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51765606032/job/160030695567) | Paquet non signé vérifié, 8900077 octets |
+| naxa-collect | [ad2f7d8e](https://github.com/kenzimayaka-glitch/NAXA/commit/ad2f7d8e427ae3b23f8ac72043b118d970934db4) | [160030695631](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51765606032/job/160030695631) | Paquet non signé vérifié, 8932769 octets |
+| naxa-finance | [1eeb419e](https://github.com/kenzimayaka-glitch/NAXA/commit/1eeb419e12bf951071c2dde5a6b8d0352fb6dc61) | [160030695456](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51765606032/job/160030695456) | Paquet non signé vérifié, 8905325 octets |
+| naxa-logistics | [051f0014](https://github.com/kenzimayaka-glitch/NAXA/commit/051f0014531cbf54ca3f7beefca3b33d409e9524) | [160030695773](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51765606032/job/160030695773) | Paquet non signé vérifié, 8858725 octets |
+
 ## Preuves des scénarios
 
 | Produit | État | Environnement et résultat | Source et preuve | Reste à vérifier |

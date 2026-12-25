@@ -65,6 +65,14 @@ for kind,group in refs.items():
         diverged=[]
         for p in sorted(files):
             if blob(new,p)==blob(merged,p):continue
+            # The donor must exactly match the prior integrated file. Each successor
+            # must be traceable to the tested commit and the blob in the merged tree.
+            if p in sources and blob(new,p)==blob(start,p) and blob(start,p):
+                change=sources[p]
+                proof=meta['checks'][str(change['run'])]['sha']
+                if git('merge-base',start,proof)==start and blob(merged,p)==blob(proof,p) and git('rev-parse',proof+':'+p)==change['blob']:
+                    print('TESTED_SUCCESSOR',name,change['run'],p)
+                    continue
             # Two reviewed merges instead of wholesale file replacement.
             # Source and integrated versions are both pinned. A later
             # change on either side requires another review.
@@ -245,4 +253,15 @@ for num,product in enumerate(meta['products'],1):
         url='/actions/runs/'+str(link['run'])+'/job/'+str(link['job'])
         assert link['job'] in run['jobs'] and num in run['scope'] and url in page and run['sha'] in page
 assert len(list(pathlib.Path('integration/bouclage-25').glob('[0-9][0-9]-*.md')))==25
+release=meta['release']
+variants=release['jobs']
+assert len(set(x['app'] for x in variants))==len(variants)==15
+assert git('merge-base',release['sha'],'HEAD')==release['sha']
+assert not delta(release['sha'],merged,['integration/FAMILLE-NAXA/apps/android','integration/FAMILLE-NAXA/packages','integration/NAXA/android'])
+for variant in variants:
+    target=expected['work/'+variant['app']] if variant['id']>=20 else release['sha']
+    assert variant['sha']==target
+    if variant['apk']: assert variant['bytes']>0 and re.fullmatch('[a-f0-9]{64}',variant['sha256'])
+verify_run((str(release['run']),dict(branch='bulk/qualification-20261225',sha=release['sha'],jobs=[x['job'] for x in variants],scope=[])))
+print('ANDROID_DELTA',len(variants),'UNSIGNED',sum(x['apk'] for x in variants))
 print('R10_RECONCILED_25_DIFFERENTIAL_ONLY')

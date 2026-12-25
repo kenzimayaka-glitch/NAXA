@@ -32,6 +32,8 @@ Le transfert crédite le stock destinataire. Le rejeu et la correction après co
 
 ## Conditions restant à remplir
 
+🔴 [Remise BTP entre deux agents habilités](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51766107239/job/160032322158) · Le destinataire reste à 1 kg et ne peut pas utiliser 2 kg. La réception du bon BT-09 est refusée deux fois et la saisie séparée est rejetée. Le journal lie les deux étapes à la même personne. Il faut un transfert nominatif et atomique côté serveur, puis un essai avec deux agents sur le même chantier. Le succès de cette recette confirme le blocage.
+
 | État | Prochain contrôle | Responsable et dépendance |
 |:---:|---|---|
 | 🟡 | Documenter les 113 parcours, dont 18 partiels selon la continuité sectorielle | Équipe produit et recette · candidat intégré et données de test |
