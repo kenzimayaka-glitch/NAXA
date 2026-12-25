@@ -13,3 +13,52 @@ test('rent quote uses scoped due and receiver',async()=>{const store={withRentDu
 test('all five subscriptions use native catalogue quote, never caller price',async()=>{for(const product of ['zipple','loyable','grillad','bootik','naxa-services']){const store={withSubscriptionQuote:async(_s,opts,fn)=>fn({quote:{...opts,tier:'access',amountFcfa:5000,currency:'XAF',status:'pending',expiresAt:'2026-12-07T13:00:00Z',destinationId:'d1'},destination:{id:'d1',version:1,purpose:'subscription',receiverType:'naxa',provider:'mtn_momo',merchantCode:'123456',enabled:true},saveIntent:async()=>({id:'i1'})})};const r=await prepareSubscriptionPayment({store,session:'fixture',product,planId:'p1',period:'monthly',provider:'mtn_momo',requestId:'req1',now:Date.parse(now),amountFcfa:1});assert.equal(r.amountFcfa,5000);assert.equal(r.paymentConfirmed,false)}});
 
 test('receiver SMS candidate never confirms funds and debit ignored',async()=>{let saved=0;const store={authorizeReceiverDevice:async()=>({id:'d1',receiverId:'r1',active:true}),saveSmsCandidate:async x=>{saved++;return x}};const args={store,deviceSession:'fixture',messageId:'sms1',provider:'mtn_momo',body:'fixture payment notification',senderId:'fixture'};const result=await ingestReceiverSms({...args,parseSms:()=>({direction:'merchant_credit',success:true})});assert.equal(result.status,'pending_independent_verification');assert.equal((await ingestReceiverSms({...args,parseSms:()=>({direction:'payer_debit',success:true})})).state,'ignored');assert.equal(saved,1);await assert.rejects(ingestReceiverSms({...args,store:{authorizeReceiverDevice:async()=>({active:false})},parseSms:()=>null}),/RECEIVER_FORBIDDEN/)});
+
+test('calendar errors, missing providers and blank references stay in manual review',()=>{
+ for(const patch of [{provider:undefined},{purpose:undefined},{reference:' '},{createdAt:'2026-11-31T12:00:00Z'}])
+  assert.equal(matchVerifiedCredit({intent:{...intent,...patch},credit:{...credit,...patch},now}).state,'manual_review');
+});
+for(const product of ['zipple','loyable','grillad','bootik','naxa-services']){
+ test(product+' checks native scope before applying and reuses the same payment after a lost reply',async()=>{
+  const quote={product,accountId:'site1',intentId:'i1',planId:'monthly1',expectedFcfa:5000,status:'matched'};
+  const reconciliation={intent:quote,matches:[{status:'confirmed',provider:'mtn_momo',reference:'ref1',intentId:'i1',amountFcfa:5000,occurredAt:paid,verifiedAt:verified}],kycValid:true,held:false};
+  const original={...intent,...quote,purpose:'subscription'};
+  let current=original;
+  const applied=new Map(),confirmed=new Map();
+  let calls=0;
+  const adapter={applyConfirmedCredit:async({paymentKey:key})=>{
+   calls++;
+   if(!applied.has(key)){
+    applied.set(key,{...quote,paymentKey:key,status:'confirmed',eventId:'event1',appliedAt:now,paidUntil:'2027-01-07T12:00:00.000Z'});
+    throw Error('lost reply');
+   }
+   return applied.get(key);
+  }};
+  const store={claimVerifiedCredit:async()=>({state:'verified_match',intent:current,paymentKey,reconciliation}),
+   finalizeSubscription:async({result})=>{confirmed.set(result.eventKey,result);return result}};
+  const run=()=>processVerifiedCredit({store,adapters:{[product]:adapter},session:'fixture',intentId:'i1',evidenceId:'e1',now});
+  for(const patch of [{intentId:'other'},{product:'different'},{reference:'different'},{accountId:'site2'},{planId:'p2'},{amountFcfa:6000},{currency:'USD'},{planId:undefined}]){
+   current={...original,...patch};
+   assert.equal((await run()).state,'manual_review');
+  }
+  assert.equal(calls,0);
+  current=original;
+  assert.equal((await run()).state,'paid_pending_activation');
+  assert.equal(confirmed.size,0);
+  const success=await run();
+  assert.equal(success.state,'first_activation_effective');
+  assert.equal((await run()).eventKey,success.eventKey);
+  assert.equal(applied.size,1);
+  assert.equal(confirmed.size,1);
+ });
+}
+test('missing lease or due cannot be confirmed by a response with missing identifiers',async()=>{
+ for(const field of ['leaseId','dueId']){
+  let calls=0;
+  const store={claimVerifiedCredit:async()=>({state:'verified_match',intent:{...intent,[field]:undefined},paymentKey})};
+  const adapters={rent:{applyConfirmedCredit:async()=>{calls++}}};
+  const r=await processVerifiedCredit({store,adapters,intentId:'i1',evidenceId:'e1',now});
+  assert.equal(r.state,'manual_review');
+  assert.equal(calls,0);
+ }
+});

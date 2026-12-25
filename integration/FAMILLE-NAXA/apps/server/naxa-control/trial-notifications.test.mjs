@@ -13,3 +13,15 @@ const recipient=(role,relation,userId,overrides={})=>({role,relation,userId,acti
 test('due alert only assigned and authorized commercial or support, deterministic dedup keys',()=>{const e=at(due).events[0],r=[recipient('commercial','assigned','cso1'),recipient('commercial','assigned','cso1'),recipient('commercial','assigned','cso2',{scopeAuthorized:false}),recipient('support','assigned','s1'),recipient('finance','responsible','f1'),recipient('commercial','assigned','cso3',{active:false}),recipient('commercial','owner','cso4')];const n=notificationCandidates(e,r);assert.deepEqual(n.map(x=>x.recipientId),['cso1','s1']);assert.equal(n[0].key,notificationCandidates(at('2026-12-07T06:00:00.000Z').events[0],r)[0].key);assert.equal('email' in n[0],false);});
 test('compliance, reports, finance, BA and BI isolate recipient roles',()=>{const base={product:'loyable',accountId:'fixture',occurredAt:due,eventId:'fixture-event'};const all=[recipient('administrator','responsible','admin'),recipient('commercial','owner','cso'),recipient('support','owner','support'),recipient('finance','responsible','finance'),recipient('technical','responsible','tech'),recipient('brand_ambassador','owner','ba')];for(const [type,expected] of [['kyc_submitted',['admin']],['kyc_complement_requested',['cso','support','ba']],['report_due',['cso','ba']],['payment_reconciliation_required',['finance']],['ba_inactivity_warning',['ba']],['bi_threshold_crossed',[]]])assert.deepEqual(notificationCandidates({...base,type},all).map(x=>x.recipientId),expected);assert.deepEqual(notificationCandidates({...base,type:'bi_threshold_crossed',aggregate:true},all).map(x=>x.recipientId),['tech']);assert.throws(()=>notificationCandidates({...base,type:'arbitrary'},all));});
 test('normalizes the same trial timestamp and routes direct administrative accounts',()=>{const e=at(due).events[0], equivalent=at(due,{firstAccessValidatedAt:'2026-12-03T06:00:00Z'}).events[0];assert.equal(e.eventId,equivalent.eventId);const n=notificationCandidates(e,[recipient('administrator','assigned','admin-direct'),recipient('administrator','responsible','admin-other')]);assert.deepEqual(n.map(x=>x.recipientId),['admin-direct']);});
+
+test('prealert and payment due stay bound to the selected product and account after reassignment',()=>{
+ for (const time of ['2026-12-05T06:00:00.000Z',due]){
+  const e=at(time).events[0];
+  const target=recipient('support','assigned','s1',{product:e.product,accountId:e.accountId});
+  const restored=notificationCandidates(e,[target,target]);
+  assert.equal(restored.length,1);
+  for(const change of [{active:false},{product:'bootik'},{accountId:'other'},{accountId:null},{scopeAuthorized:false}])
+   assert.deepEqual(notificationCandidates(e,[{...target,...change}]),[]);
+  assert.deepEqual(notificationCandidates(e,[target]),restored);
+ }
+});

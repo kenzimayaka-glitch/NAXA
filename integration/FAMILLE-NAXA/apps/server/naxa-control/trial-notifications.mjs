@@ -69,6 +69,8 @@ export function notificationCandidates(event,recipients){
  const allowed=audiences[event.type],unique=new Map();
  for(const r of recipients){
    if(!r||r.active!==true||r.scopeAuthorized!==true||!allowed.includes(r.role+':'+r.relation))continue;
+   if((Object.hasOwn(r,'product') && r.product!==event.product)||
+      (Object.hasOwn(r,'accountId') && r.accountId!==event.accountId))continue;
    // BI receives an aggregate subject token from a future trusted adapter only.
    if(event.type.startsWith('bi_')&&event.aggregate!==true)continue;
    requireId(r.userId);
