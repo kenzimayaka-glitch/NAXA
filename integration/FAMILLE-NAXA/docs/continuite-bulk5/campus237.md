@@ -8,9 +8,13 @@ Branche `work/naxa-edu`. [BULK 4](../continuite-bulk4/campus237.md) · [Continui
 
 La bourse aux livres refuse les plafonds négatifs, décimaux et trop longs sans en modifier le montant. Le compteur, l’état vide et la réinitialisation des six filtres rendent la recherche réversible. Le scénario vérifie les détails, les filtres et la révocation de session.
 
+## Variante release
+
+[Compilation GitHub Actions](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51728223412) sur `8e1a2c9a`. Identifiant cm.naxa.campus237 vérifié, paquet non débogable et libellés FR/EN de fermeture de la démonstration absents des DEX. APK non signé contrôlé sur le runner, sans publication. SHA-256 `84ba854c40f8352a12615f6f32e717f7b897e44a4788a7adf77e07ea4414032a`. Reste à vérifier le comportement sur appareil avec la version signée.
+
 ## À reprendre
 
-Contrôler la variante release, la session famille et les habilitations réelles de la bibliothèque, puis les versions arabe et fulfulde. La démonstration reste en debug. Référence visuelle consultée sur le stockage, SkillUp de The Flutter Lover, pour la hiérarchie de l’action principale.
+Contrôler la session famille et les habilitations réelles de la bibliothèque, puis les versions arabe et fulfulde. La démonstration reste en debug. Référence visuelle consultée sur le stockage, SkillUp de The Flutter Lover, pour la hiérarchie de l’action principale.
 
 ## Limites de cette passe
 
