@@ -1,0 +1,46 @@
+package cm.naxa.collect
+
+data class Operation(val title:String,val names:List<String>)
+val catalogue=listOf(
+Operation("Entretien",listOf("Code client","Date AAAA-MM-JJ","Issue de la visite","Canal autorisé","Prochain rendez-vous AAAA-MM-JJ")),
+Operation("Promesse",listOf("Montant XAF","Échéance AAAA-MM-JJ","Rappel souhaité")),
+Operation("Difficulté",listOf("Motif non sensible","Option proposée","Responsable de revue")),
+Operation("Report",listOf("Nouvelle date AAAA-MM-JJ","Motif"))
+)
+const val serviceTitle="Suivi amiable"
+const val notice="Aucun message envoyé. Une promesse ne vaut pas paiement."
+typealias Line=List<String>
+typealias Journal=List<Line>
+fun natural(s:String):Long{
+ require(s.matches(Regex("[0-9]{1,12}"))){"Entier positif ou nul requis"}
+ return s.toLong()
+}
+fun positive(s:String)=natural(s).also{require(it>0){"Valeur supérieure à zéro requise"}}
+fun date(s:String){require(dateOk(s)){"Date invalide · AAAA-MM-JJ"}}
+fun caption(r:Line)=r[3]+" · "+r[5]
+
+fun options(op:Int,i:Int):List<String> = when{op==0 && i==3->listOf("Aucun","Téléphone","SMS");op==1 && i==2->listOf("Oui","Non");else->emptyList()}
+fun propose(all:Journal,id:String,op:Int,v:Line):Line{
+ require(v.size==catalogue[op].names.size && v.none{it.isBlank()||it.length>100}){"Complétez les champs"}
+ val h=all.filter{it[1]==id}
+ require((op==0)==h.isEmpty()){"Dossier non disponible"}
+ val root=h.firstOrNull()?:emptyList()
+ require(h.none{it[0]==op.toString()&&it.drop(3)==v}){"Opération déjà enregistrée"}
+ when(op){
+ 0->{date(v[1]);date(v[4]);require(v[4]>=v[1]){"Rendez-vous antérieur à la visite"}
+ require(all.none{it[0]=="0" && it[3]==v[0] && it[4]==v[1]}){"Entretien déjà saisi ce jour"}}
+ 1->{positive(v[0]);date(v[1]);require(v[1]>=root[4]){"Échéance antérieure à la visite"}
+ require(v[2]=="Non" || root[6]!="Aucun"){"Aucun canal autorisé"}
+ require(h.none{it[0]=="1"}){"Promesse déjà enregistrée"}}
+ 2->require(h.none{it[0]=="2"}){"Revue déjà demandée localement"}
+ 3->{date(v[0]);require(v[0]>(h.lastOrNull{it[0]=="3"}?.get(3)?:root[7])){"Le report doit être postérieur au rendez-vous"}}
+ }
+ return listOf(op.toString(),id,java.time.OffsetDateTime.now().withNano(0).toString())+v
+}
+fun balanceText(h:Journal):String{
+ val r=h.first()
+ val last=h.last()
+ val promise=h.lastOrNull{it[0]=="1"}
+ val next=h.lastOrNull{it[0]=="3"}?.get(3)?:r[7]
+ return "RDV $next"+(promise?.let{" · ${it[3]} XAF promis, non encaissés"}?:"")+(if(h.any{it[0]=="2"})" · Revue humaine requise" else "")
+}

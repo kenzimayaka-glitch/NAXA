@@ -1,6 +1,7 @@
 package cm.naxa.collect
 
 import android.os.Bundle
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -40,6 +41,7 @@ class MainActivity:ComponentActivity(){
  val stack=remember{mutableStateListOf(0)}
  val scope=rememberCoroutineScope()
  var rows by remember{mutableStateOf(listOf<List<String>>())}
+ val business=remember(vault){vault.business()}
  val ledger=remember{vault.related()}
  var records by remember{mutableStateOf(listOf<List<String>>())}
  var saving by remember{mutableStateOf(false)}
@@ -71,6 +73,7 @@ class MainActivity:ComponentActivity(){
  MaterialTheme(colorScheme=if(dark)darkColorScheme(primary=Color(0xFFB3D9FF)) else lightColorScheme(primary=navy,background=Color(0xFFFFFFFF))){
  ModalNavigationDrawer(drawerState=drawer,drawerContent={ModalDrawerSheet{
   Text(product,Modifier.padding(24.dp),style=MaterialTheme.typography.headlineSmall)
+  NavigationDrawerItem(label={Text(serviceTitle)},selected=stack.last()==9,onClick={go(9);scope.launch{drawer.close()}})
   NavigationDrawerItem(label={Text("Synchronisation")},selected=stack.last()==8,onClick={go(8);scope.launch{drawer.close()}})
   tabs.forEachIndexed{i,t->NavigationDrawerItem(label={Text(t)},selected=stack.last()==i,onClick={go(i);scope.launch{drawer.close()}})}
  }}){
@@ -85,7 +88,8 @@ class MainActivity:ComponentActivity(){
   },label={Text(t,style=MaterialTheme.typography.labelSmall)})}
  }}){pad->
  NavDisplay(backStack=stack,onBack={if(stack.size>1)stack.removeAt(stack.lastIndex)},modifier=Modifier.padding(pad).imePadding(),entryProvider={i:Int->NavEntry(i){
-  if(i==8)QueuePage(if(account==null)null else transmission,rows,records){key->selected=key;expanded=false;go(6)}
+  if(i==9)BusinessPage(business,navy,accent,Color.White)
+  else if(i==8)QueuePage(if(account==null)null else transmission,rows,records){key->selected=key;expanded=false;go(6)}
   else if(i==7)SearchPage(rows){r->selected=r[labels.size];expanded=false;go(6)}
   else LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)){
    item{Text(if(i==2)operation else if(i>=5)"Brouillon" else tabs[i],style=MaterialTheme.typography.headlineMedium)
@@ -103,6 +107,7 @@ class MainActivity:ComponentActivity(){
        }
       }
      }
+     item{FilledTonalButton(modifier=Modifier.fillMaxWidth().testTag("openBusiness"),onClick={go(9)}){Text(serviceTitle)}}
      item{OutlinedButton(onClick={go(7)},modifier=Modifier.fillMaxWidth()){Text(screenTitle)}}
      if(i==0)item{TextButton(onClick={go(8)}){Text(if(account==null)"File hors ligne" else "Suivi des envois")}}
      if(i==0)item{Surface(shape=MaterialTheme.shapes.large,color=navy,contentColor=Color.White){Column(Modifier.fillMaxWidth().padding(22.dp)){
@@ -194,11 +199,12 @@ class MainActivity:ComponentActivity(){
      }
     }
     3->{
+     item{FilledTonalButton(modifier=Modifier.fillMaxWidth().testTag("openBusiness"),onClick={go(9)}){Text(serviceTitle)}}
      val groups=current(rows).groupBy{it[1]}
      if(groups.isEmpty())item{Text("Aucune donnée enregistrée")}
      groups.forEach{(name,list)->item{Text(name,style=MaterialTheme.typography.titleMedium);Text("Brouillons · "+list.size);list.forEach{Text(display(it))}}}
     }
-    else->item{Text(if(account==null)"Stockage chiffré sur cet appareil. Aucun envoi au serveur." else transmission);Text("Version 0.9 · Test interne")}
+    else->item{Text(if(account==null)"Stockage chiffré sur cet appareil. Aucun envoi au serveur." else transmission);Text("Version 0.10 · Test interne")}
    }
   }
  }})

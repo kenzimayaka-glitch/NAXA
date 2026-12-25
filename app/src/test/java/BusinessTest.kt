@@ -1,0 +1,23 @@
+package cm.naxa.collect
+import org.junit.Test
+import org.junit.Assert.*
+class BusinessTest{
+ val first=propose(emptyList(),"a",0,listOf("C1","2026-12-20","À rappeler","Téléphone","2026-12-28"))
+ @Test fun sequence(){
+  var h=listOf(first)
+  h=h+listOf(propose(h,"a",1,listOf("5000","2026-12-29","Oui")))
+  assertTrue(balanceText(h).isNotBlank())
+  h=h+listOf(propose(h,"a",2,listOf("Disponibilité","Reporter","Superviseur")))
+  assertTrue(balanceText(h).isNotBlank())
+  h=h+listOf(propose(h,"a",3,listOf("2026-12-30","Indisponible")))
+  assertTrue(balanceText(h).isNotBlank())
+  assertEquals(catalogue.size,h.size)
+ }
+ @Test fun invalidTransition(){assertTrue(runCatching{propose(listOf(first),"a",1,listOf("0","2026-12-31","Non"))}.isFailure)}
+ @Test fun unknownParent(){assertTrue(runCatching{propose(listOf(first),"b",1,listOf("5000","2026-12-29","Oui"))}.isFailure)}
+ @Test fun replay(){val h=listOf(first);val event=propose(h,"a",1,listOf("5000","2026-12-29","Oui"));assertTrue(runCatching{propose(listOf(first,event),"a",1,event.drop(3))}.isFailure)}
+ @Test fun summary(){
+  val h=listOf(first)
+  assertTrue(balanceText(h).contains("2026-12-28"))
+ }
+}
