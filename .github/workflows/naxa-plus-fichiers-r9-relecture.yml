@@ -94,6 +94,74 @@ jobs:
           print('INTACT_FORMULAS',total)
           assert total==1448
           PY
+          sudo apt-get update -qq
+          sudo apt-get install --no-install-recommends -qq libreoffice-calc python3-uno >/dev/null
+          libreoffice -env:UserInstallation=file:///tmp/naxa-dsf-profile --headless --accept='socket,host=127.0.0.1,port=2083;urp;StarOffice.ComponentContext' --norestore --nodefault --nofirststartwizard &
+          pid=$!
+          trap 'kill "$pid" || true' EXIT
+          /usr/bin/python3 - <<'PY'
+          import uno, time, json
+          from pathlib import Path
+          from com.sun.star.beans import PropertyValue
+          local=uno.getComponentContext()
+          resolver=local.ServiceManager.createInstanceWithContext("com.sun.star.bridge.UnoUrlResolver",local)
+          for i in range(50):
+              try:
+                  ctx=resolver.resolve("uno:socket,host=127.0.0.1,port=2083;urp;StarOffice.ComponentContext")
+                  break
+              except Exception:time.sleep(0.3)
+          desktop=ctx.ServiceManager.createInstanceWithContext("com.sun.star.frame.Desktop",ctx)
+          def prop(k,v):
+              item=PropertyValue()
+              item.Name=k
+              item.Value=v
+              return item
+          book=desktop.loadComponentFromURL(Path("synthetic.xlsx").absolute().as_uri(),"_blank",0,(prop("Hidden",True),prop("ReadOnly",True),prop("MacroExecutionMode",0),prop("UpdateDocMode",0)))
+          assert book is not None
+          book.calculateAll()
+          cache=[]
+          for i,sheet in enumerate(book.Sheets):
+              cells=sheet.queryContentCells(16)
+              for r in cells.RangeAddresses:
+                  for col in range(r.StartColumn,r.EndColumn+1):
+                      for row in range(r.StartRow,r.EndRow+1):
+                          c=sheet.getCellByPosition(col,row)
+                          assert c.Error==0,(i,col,row,c.Error)
+                          num=c.FormulaResultType.value=="VALUE"
+                          cache.append([i+1,col+1,row+1,c.Value if num else c.String])
+          book.close(True)
+          print("LIBREOFFICE_RECALCULATED",len(cache))
+          assert len(cache)==1448
+          Path("values.json").write_text(json.dumps(cache))
+          PY
+          python3 - <<'PY'
+          from zipfile import ZipFile
+          from lxml import etree as E
+          import json,math
+          from openpyxl.utils import get_column_letter
+          from openpyxl import load_workbook
+          values=json.load(open("values.json"))
+          with ZipFile("synthetic.xlsx") as src, ZipFile("recalculated.xlsx","w") as dst:
+              for entry in src.infolist():
+                  name=entry.filename
+                  raw=src.read(entry)
+                  rows=[(get_column_letter(c)+str(r),v) for i,c,r,v in values if name==f"xl/worksheets/sheet{i}.xml"]
+                  if rows:
+                      doc=E.fromstring(raw)
+                      cells={c.get('r'):c for c in doc.findall('.//{*}c')}
+                      for key,value in rows:
+                          cell=cells[key]
+                          assert cell.find('{*}f') is not None
+                          v=cell.find('{*}v')
+                          if v is None:v=E.SubElement(cell,'{http://schemas.openxmlformats.org/spreadsheetml/2006/main}v')
+                          if isinstance(value,str):cell.set('t','str')
+                          else:
+                              assert math.isfinite(value)
+                              cell.set('t','n')
+                          v.text=str(value)
+                      raw=E.tostring(doc,xml_declaration=True,encoding='UTF-8',standalone=True)
+                  dst.writestr(entry,raw)
+          PY
           mkdir -p "$RUNNER_TEMP/review"
           npm install --prefix "$RUNNER_TEMP/review" --ignore-scripts --no-audit --no-fund tsx@4.20.6 https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz
           ln -s "$RUNNER_TEMP/review/node_modules" node_modules
@@ -104,9 +172,10 @@ jobs:
           async function run(){
               const t=workbookTemplates.normal
               const raw=new Uint8Array(readFileSync('android/app/src/main/assets/dsf/'+t.filename))
-              const sample=new Uint8Array(readFileSync('synthetic.xlsx'))
+              const sample=new Uint8Array(readFileSync('recalculated.xlsx'))
               const r=await inspectWorkbook(sample,t,raw)
-              console.log('REVIEW',JSON.stringify({sheets:r.sheetCount,annexes:annexSheets(t).length,formulas:r.formulas,errors:r.cachedErrors,changed:r.formulaDifferences,arithmetic:r.arithmetic,submitted:r.submitted}))
+              console.log('REVIEW',JSON.stringify({sheets:r.sheetCount,annexes:annexSheets(t).length,formulas:r.formulas,errors:r.cachedErrors,changed:r.formulaDifferences,arithmetic:r.arithmetic,statement:r.statementChecks,links:r.reconciliation,submitted:r.submitted}))
+              assert.equal(r.arithmetic?.mismatch,0)
               assert.equal(r.sheetCount,74)
               assert.equal(r.formulaDifferences,0)
               assert.equal(r.cachedErrors,0)
