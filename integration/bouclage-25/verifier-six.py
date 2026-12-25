@@ -40,10 +40,15 @@ for name,rev in previous['heads'].items():
         assert git('rev-parse','origin/'+name)==rev, ('branch moved',name)
     else:
         nested(rev,start)
-        assert git('rev-parse','origin/'+name) in {start,git('rev-parse','HEAD')}
+        assert git('rev-parse','origin/'+name) in {start,'f943f18187c79567b1dd25241b470df69aebd42a',git('rev-parse','HEAD')}
         rev=git('rev-parse','HEAD')
     print('PIN',name,rev)
 
+nested('3e4c84007964ba4f034236f06aa3e3f904e696a6','HEAD')
+assert not delta('f943f18187c79567b1dd25241b470df69aebd42a',merged,['integration/NAXA','integration/FAMILLE-NAXA'])
+for file in ('six-ecarts.tsv','six-correspondances.tsv','six-taches.json','verifier-traces.py','six-traces.md'):
+    name='integration/bouclage-25/'+file
+    assert blob('3e4c84007964ba4f034236f06aa3e3f904e696a6',name)==blob(merged,name),name
 changed=delta(start,'HEAD')
 seen=set()
 for name,team in meta['teams'].items():

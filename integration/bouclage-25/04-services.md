@@ -6,11 +6,11 @@
 
 [Registre des six](SIX.md) · [Continuité de référence](../FAMILLE-NAXA/docs/naxa-services/NAXA_SERVICES_CONTINUITY_2026-11-21.md) · [Complément](../FAMILLE-NAXA/docs/naxa-services/operations/BULK8_CANDIDAT_CUMULATIF_20261221.md)
 
-🟢 **Acquis historiques.** Le socle Android et authentification conserve ses 13 succès. Le redémarrage hors ligne et le refus de l’ancien journal sont attestés le 20 décembre. La grille métier conserve 37 critères actifs après les six retraits.
+🟢 **Acquis historiques.** Le socle Android et authentification conserve ses 13 succès. Le redémarrage hors ligne et le refus de l’ancien journal sont attestés le 20 décembre. La grille métier conserve 37 critères actifs après les six retraits. La connexion et la navigation avec session ont un résultat réussi sur le banc Jobly.
 
 🟢 **Complément vérifié.** L’application prestataire bloque les devis hors plafond et contrôle l’accusé de l’envoi. Après approbation dans LOYABLE, Services relit la décision et masque la mission quand la session est révoquée. Essai à deux applications sur un émulateur, serveur N6 jetable.
 
-[7 essais Android N6 communs](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51779083399/job/160074026315) · [Compilation Release](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51779994634/job/160076969347)
+[7 essais Android N6 communs](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51779083399/job/160074026315) · [Compilation Release](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51779994634/job/160076969347) · [Session et navigation antérieures](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51745757759/job/159966921446)
 
 🟡 **À terminer.** Terminer les preuves par activité sur les 37 critères maintenus, notamment rendez-vous, dossiers, remise, charges, caisse et stock hors ligne. Vérifier la clôture unique avec les profils métier hébergés.
 

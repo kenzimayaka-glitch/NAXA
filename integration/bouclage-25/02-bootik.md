@@ -6,11 +6,11 @@
 
 [Registre des six](SIX.md) · [Continuité de référence](../FAMILLE-NAXA/docs/BOOTIK_CONTINUITE.md) · [Complément](../FAMILLE-NAXA/docs/qualification/BOOTIK_BULK8_CUMUL_20261221.md) · [Variante 8f731cf7](../../ecarts/FAMILLE-NAXA/8f731cf78895f99a5c7205969e4c0f3ff3f03cd0/docs/BOOTIK_CONTINUITE.md) · [Variante ead8ff46](../../ecarts/FAMILLE-NAXA/ead8ff46f3d8149248ad377e9125ad52b8ecf647/docs/BOOTIK_CONTINUITE.md)
 
-🟢 **Acquis historiques.** L’exécution du 20 décembre atteste 19 tests unitaires, 32 tests locaux sur émulateur et 4 tests Android connectés à un serveur isolé. La preuve des quatre bons et de leur chronologie reste rattachée aux contrôles précédents.
+🟢 **Acquis historiques.** L’exécution du 20 décembre atteste 19 tests unitaires, 32 tests locaux sur émulateur et 4 tests Android connectés à un serveur isolé. La preuve des quatre bons et de leur chronologie reste rattachée aux contrôles précédents. Jobly a déjà enregistré un refus d’une unité avec reçu, la consultation du bon et des pièces sur le client isolé.
 
 🟢 **Complément vérifié.** Le refus partiel reprend l’identifiant envoyé. Une seconde saisie sur un reliquat périmé est bloquée. Trois tests JVM et un contrôle PostgreSQL isolé ont validé la règle. Un rejet de 2,5 laisse 4,5. Une commande tierce et un dépassement de 0,000001 sont refusés.
 
-[3 contrôles JVM](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51779130997/job/160074183717) · [Stock PostgreSQL](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51779306207/job/160074767093) · [Assemblage hors ligne](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51779994634/job/160076969146)
+[3 contrôles JVM](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51779130997/job/160074183717) · [Stock PostgreSQL](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51779306207/job/160074767093) · [Assemblage hors ligne](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51779994634/job/160076969146) · [Parcours historique de réception](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51735334437/job/159933552070)
 
 🟡 **À terminer.** Rapprocher l’avoir et le stock entre deux sites hébergés, suivre les quatre bons sur imprimante et scanner, contrôler la caisse après coupure, le retour du sélecteur de pièces et les notifications sur appareil autorisé.
 

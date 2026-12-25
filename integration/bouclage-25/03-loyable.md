@@ -6,11 +6,11 @@
 
 [Registre des six](SIX.md) · [Continuité de référence](../FAMILLE-NAXA/docs/loyable/LOYABLE_CONTINUITE.md) · [Complément](../FAMILLE-NAXA/docs/loyable/PLAN_CLOTURE_C01_C12_20261224.md) · [Variante 106a7df4](../../ecarts/FAMILLE-NAXA/106a7df4ce26b155a3e405625566746a0ad55f2e/docs/loyable/LOYABLE_CONTINUITE.md) · [Version précédemment affichée](https://github.com/kenzimayaka-glitch/NAXA/blob/d5b9c8d3d80bebb21ea1376919dff50139a10d95/integration/FAMILLE-NAXA/docs/loyable/LOYABLE_CONTINUITE.md)
 
-🟢 **Acquis historiques.** Le plan du 24 décembre distingue les 166 tests Node et les 44 tests JVM de 31bea6e9 des 13 parcours instrumentés plus anciens. Les preuves Web N6 après interruption restent acquises. Le logo de la famille a été récupéré à l’identique. Le relevé 4c34faab ajoute 11 vérifications Edge et 8 du relais Web.
+🟢 **Acquis historiques.** Le plan du 24 décembre distingue les 166 tests Node et les 44 tests JVM de 31bea6e9 des 13 parcours instrumentés plus anciens. Les preuves Web N6 après interruption restent acquises. Le logo de la famille a été récupéré à l’identique. Le relevé 4c34faab ajoute 11 vérifications Edge et 8 du relais Web. Les parcours propriétaire, locataire et récupération d’une mutation sont déjà documentés sur Jobly.
 
 🟢 **Complément vérifié.** L’application bailleur relit le devis et l’état dans le même PostgreSQL N6 que Services. Un accusé étranger au dossier est écarté. Le devis de 10 000 FCFA est approuvé une seule fois. Les deux APK indépendants ont été exercés sur un même émulateur Android 15.
 
-[7 essais Android N6 communs](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51779083399/job/160074026315) · [Assemblage hors ligne](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51779994634/job/160076968951)
+[7 essais Android N6 communs](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51779083399/job/160074026315) · [Assemblage hors ligne](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51779994634/job/160076968951) · [Parcours natifs historiques](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51734663601/job/159931421819)
 
 🟡 **À terminer.** Clôturer les justificatifs manquants de C01 à C12, dont rappel à 72 h, retrait et réactivation du QR, quittance unique, retrait de l’annonce, restauration Google et essais sur serveurs et comptes autorisés. Voir les limites de la [recette de décembre](../FAMILLE-NAXA/docs/loyable/qualification/RECETTE_4c34faab_20261224.md), dont les tests Android interrompus.
 

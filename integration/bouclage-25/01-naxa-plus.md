@@ -6,7 +6,7 @@
 
 [Registre des six](SIX.md) · [Continuité de référence](../NAXA/docs/CONTINUITE_IA_NAXA.md) · [Complément](../NAXA/docs/RESERVES_ANDROID_20261221.md)
 
-🟢 **Acquis historiques.** Les 268 contrôles du 21 décembre restent acquis sur leur candidat. Le 24 décembre, la campagne Alpha 4 sur Pixel 8 a réussi 32 scénarios. Le code 1 signé et la révision 2 du code 8 ont des statuts différents.
+🟢 **Acquis historiques.** Les 268 contrôles du 21 décembre restent acquis sur leur candidat. Le 24 décembre, la campagne Alpha 4 sur Pixel 8 a réussi 32 scénarios. Le code 1 signé et la révision 2 du code 8 ont des statuts différents. La révision 2 du code 8 a passé 237 tests unitaires Release sur c4bc0fa9.
 
 🟢 **Complément vérifié.** Ticket Express contrôle à nouveau les droits et les fenêtres de 5 et 10 minutes après interruption. Deux validations concurrentes d’un même encaissement simulé produisent une écriture, un retrait de stock et un reçu stable. PostgreSQL jetable, MTN et Orange simulés. Les deux scripts SQL restent des brouillons.
 
@@ -14,7 +14,7 @@
 
 🟡 **À terminer.** Invitations chez le destinataire et règlement réel avec reçu, parité des vues et rôles, génération Gemini, restauration Google, annexes et dépôt DSF. Le test physique Alpha 4 ne couvre pas le candidat modifié.
 
-🔴 **Distribution.** Le certificat du code 1 concorde avec le kit du code 8. La signature de la version actualisée et la mise à niveau restent à prouver. [Justificatif de signature](../NAXA/.codex/naxa-cloud/RELEASE-8.md#L15).
+🔴 **Distribution.** L’empreinte du certificat officiel du code 1 concorde avec la référence du code 8. La révision 2 du code 8 (APK non signé 25c9a49f…) a remplacé la première livraison (c4fb5de3…). Écarter le premier kit. Les changements Jobly ultérieurs nécessitent un nouveau candidat signé et une preuve de mise à niveau. [Justificatif de signature](../NAXA/.codex/naxa-cloud/RELEASE-8.md#L15).
 
 ---
 
