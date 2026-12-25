@@ -27,11 +27,25 @@ verify_installation(){
   for fw in iptables ip6tables; do
     adb shell "$fw -w -C OUTPUT -m owner --uid-owner $app_uid -j REJECT"
   done
-  path="$(adb shell pm path "$PACKAGE" | tr -d '\r' | sed -n 's/^package://p')"
-  [[ "$path" =~ ^/data/app/.+/base.apk$ && "$path" != *$'\n'* ]]
-  sum=$(adb exec-out cat "$path" | sha256sum | cut -d' ' -f1)
-  [[ "$sum" == "$(cut -d' ' -f1 client.sha256)" ]]
-  echo "APK_ON_DEVICE app=$CLIENT phase=$1 sha256=$sum"
+  local expected expected_size size line
+  expected="$(cut -d' ' -f1 client.sha256)"
+  expected_size="$(stat -c %s client.apk)"
+  for attempt in {1..4}; do
+    path="$(adb shell pm path "$PACKAGE" | tr -d '\r' | sed -n 's/^package://p')"
+    if [[ "$path" =~ ^/data/app/.+/base.apk$ && "$path" != *$'\n'* ]]; then
+      size="$(adb shell stat -c %s "$path" | tr -d '\r')" || size=unknown
+      line="$(adb shell sha256sum "$path" | tr -d '\r')" || line=unavailable
+      sum="${line%% *}"
+      if [[ "$size" == "$expected_size" && "$sum" == "$expected" ]]; then
+        echo "APK_ON_DEVICE app=$CLIENT phase=$1 sha256=$sum bytes=$size"
+        return 0
+      fi
+      echo "APK_RECHECK phase=$1 attempt=$attempt size=$size expected_size=$expected_size"
+    fi
+    sleep 2
+  done
+  echo "APK_ON_DEVICE_MISMATCH phase=$1"
+  return 1
 }
 start_check(){
   adb shell am start -W -S -n "$PACKAGE/.MainActivity" | tee start.txt

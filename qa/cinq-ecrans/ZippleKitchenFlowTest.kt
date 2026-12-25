@@ -85,7 +85,8 @@ class ZippleKitchenFlowTest {
     }
 
     private fun await(label:String) {
-        ui.waitUntil(15_000L) { ui.onAllNodesWithText(label).fetchSemanticsNodes().size == 1 }
+        try { ui.waitUntil(15_000L) { ui.onAllNodesWithText(label).fetchSemanticsNodes().size == 1 } }
+        catch (e: Throwable) { throw AssertionError("Missing: $label; state=$state; transitions=$changes; tree=" + ui.onRoot().printToString().take(2500),e) }
     }
 
     private fun click(label:String) {

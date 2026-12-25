@@ -26,7 +26,7 @@ for name in client tests; do
   p="$pkg"; [[ $name == tests ]] && p="$pkg.test"
   path="$(adb shell pm path "$p" | tr -d '\r' | sed -n 's/^package://p')"
   [[ "$path" =~ ^/data/app/.+/base.apk$ && "$path" != *$'\n'* ]]
-  actual="$(adb exec-out cat "$path" | sha256sum | cut -d' ' -f1)"
+  actual="$(adb shell sha256sum "$path" | tr -d '\r' | cut -d' ' -f1)"
   [[ "$actual" == "$(sha256sum "$name.apk" | cut -d' ' -f1)" ]]
   echo "INSTALLED $p sha256=$actual source=$PRODUCT_SHA"
 done
