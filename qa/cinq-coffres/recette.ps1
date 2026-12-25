@@ -122,7 +122,7 @@ class GhMock {
             using (var input = Console.OpenStandardInput())
             using (var mem = new MemoryStream()) {
                 input.CopyTo(mem);
-                if (!mem.ToArray().SequenceEqual(Encoding.UTF8.GetBytes(required))) return Reject("stdin mismatch");
+                if (!mem.ToArray().SequenceEqual(Encoding.UTF8.GetBytes(required))) return Reject("stdin mismatch, delta " + (mem.Length - Encoding.UTF8.GetBytes(required).Length));
             }
             File.AppendAllText(FileAt("writes"),keyName+Environment.NewLine);
             return 0;

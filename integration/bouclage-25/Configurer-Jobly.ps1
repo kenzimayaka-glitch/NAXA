@@ -110,14 +110,19 @@ function Invoke-JoblyPipe([string]$Exe,[string]$Arguments,[string]$Payload) {
     $info.RedirectStandardOutput = $true
     $info.RedirectStandardError = $true
     foreach ($item in @('_JAVA_OPTIONS','JAVA_TOOL_OPTIONS','JDK_JAVA_OPTIONS','CLASSPATH','GH_DEBUG','GH_TRACE')) {
-        $info.EnvironmentVariables.Remove($item)
+        $null = $info.EnvironmentVariables.Remove($item)
     }
     $info.EnvironmentVariables['GH_HOST'] = 'github.com'
     $info.EnvironmentVariables['GH_PROMPT_DISABLED'] = '1'
     if ($Exe -eq $java) {
         foreach ($item in @('GH_TOKEN','GITHUB_TOKEN')) { $info.EnvironmentVariables.Remove($item) }
     }
-    $proc = [Diagnostics.Process]::Start($info)
+    # Windows PowerShell 5.1 can write a UTF-8 preamble before the first byte.
+    $before = [Console]::InputEncoding
+    try {
+        [Console]::InputEncoding = $utf8
+        $proc = [Diagnostics.Process]::Start($info)
+    } finally { [Console]::InputEncoding = $before }
     $data = $utf8.GetBytes($Payload)
     try {
         $out = $proc.StandardOutput.ReadToEndAsync()
@@ -145,7 +150,10 @@ class InspectJobly {
     public static void main(String[] args) {
         try {
             var in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
-            var data = Base64.getDecoder().decode(in.readLine());
+            var line = in.readLine();
+            if (line == null || line.isBlank()) { System.out.print("EMPTY"); return; }
+            if (line.charAt(0)==0xfeff) { System.out.print("BOM"); return; }
+            var data = Base64.getDecoder().decode(line);
             var store = in.readLine().toCharArray();
             var entry = in.readLine().toCharArray();
             var pin = in.readLine();
@@ -171,7 +179,7 @@ class InspectJobly {
             } catch (UnrecoverableKeyException error) { System.out.print("ENTRY"); return; }
             var name = Base64.getEncoder().encodeToString(alias.getBytes(StandardCharsets.UTF_8));
             System.out.print("MATCH "+fp+" "+name);
-        } catch (Exception failure) { System.out.print("INVALID"); }
+        } catch (Exception failure) { System.out.print("INVALID_"+failure.getClass().getSimpleName()); }
     }
 }
 '@
@@ -211,7 +219,68 @@ try {
             }
             $parts = $result -split ' '
             if ($parts[0] -notin @('MATCH','DIFFERENT') -or $parts.Count -lt 2 -or $parts[1] -notmatch '^[0-9a-f]{64}$') {
-                throw 'Verifier mots de passe, validite et presence d une cle privee unique identifiable.'
+                $why = 'FORMAT'
+                if ($parts.Count -eq 1 -and $parts[0] -match '^(EMPTY|BOM|ENTRY|AMBIGUOUS|INVALID_[a-zA-Z]+)
+            }
+            $fp = $parts[1]
+            Write-Host "$label - SHA-256 public du certificat : $fp"
+            if ($refuse -contains $fp) { throw 'Certificat interne ou expose, interdit de production.' }
+            if ($refuse -contains $pin) { throw "Reference $($plan.Ref) interdite. Validation independante obligatoire." }
+            if ($pin -notmatch '^[0-9a-f]{64}$') { throw "Reference $($plan.Ref) absente ou invalide." }
+            if ($parts[0] -ne 'MATCH' -or $fp -ne $pin -or $parts.Count -ne 3) { throw 'Empreinte differente de la reference de production.' }
+            $aliasName = $utf8.GetString([Convert]::FromBase64String($parts[2]))
+            if ([string]::IsNullOrWhiteSpace($aliasName) -or $aliasName -match '[\r\n\x00]') { throw 'Alias invalide.' }
+            $ready += [pscustomobject]@{Plan=$plan;Store=$raw;Password=$pass;Entry=$key;Alias=$aliasName;Fingerprint=$fp}
+            Write-Host "$label : coffre et reference concordants."
+        }
+        catch { Write-Warning "$label : $($_.Exception.Message) Aucun envoi pour cette application." }
+    }
+    if (!$ready.Count) { Write-Host 'Aucun nouveau coffre admissible. Aucune ecriture.'; return }
+    $list = ($ready | ForEach-Object { $_.Plan.App }) -join ', '
+    Write-Host "Cible GitHub : $repo / $destination. Applications admissibles : $list."
+    $confirm = Read-Host -Prompt 'Tapez IMPORTER pour envoyer les secrets de ces applications'
+    if ($confirm -cne 'IMPORTER') { Write-Host 'Annule. Aucun envoi.'; return }
+
+    $state = Get-JoblyState
+    $done = @()
+    foreach ($item in $ready) {
+        $plan = $item.Plan
+        if ((Test-JoblyOccupied $plan $state) -or ((Get-JoblyReference $plan $state) -ne $item.Fingerprint)) {
+            Write-Warning "$($plan.App) : configuration modifiee, aucun envoi."; continue
+        }
+        $written = @()
+        try {
+            # Placer le coffre en dernier. Un lot partiel ne doit pas pouvoir etre utilise.
+            foreach ($idx in @(2,3,1,0)) {
+                $name = $plan.Names[$idx]
+                $value = switch ($idx) {
+                    0 { [Convert]::ToBase64String($item.Store) }
+                    1 { Convert-JoblyText $item.Password }
+                    2 { $item.Alias }
+                    3 { Convert-JoblyText $item.Entry }
+                }
+                Invoke-JoblyPipe $gh "secret set $name --repo $repo --env $destination" $value
+                $value = $null
+                $written += $name
+            }
+            $done += $plan.App
+            Write-Host "$($plan.App) : 4 secrets envoyes."
+        }
+        catch {
+            Write-Warning "$($plan.App) : echec pour $name. Secrets confirmes : $($written -join ', '). Controler les noms dans production avant reprise."
+        }
+    }
+    Write-Host "Envois complets : $($done.Count) sur $($plans.Count) fichiers detectes."
+    Write-Host 'La signature des APK reste distincte. Controle des identites sur main :'
+    Write-Host 'gh workflow run cinq-controle-identites.yml --repo kenzimayaka-glitch/NAXA --ref main'
+}
+finally {
+    foreach ($secure in $protected) { $secure.Dispose() }
+    foreach ($raw in $buffers) { [Array]::Clear($raw,0,$raw.Length) }
+    Remove-Item -LiteralPath $javaFile -ErrorAction SilentlyContinue
+}
+) { $why = $parts[0] }
+                throw "Verifier le mot de passe et la validite du coffre ($why)."
             }
             $fp = $parts[1]
             Write-Host "$label - SHA-256 public du certificat : $fp"
