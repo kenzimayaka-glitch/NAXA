@@ -630,7 +630,7 @@ internal class NativeOperations(internal val auth: AuthRepository, val profile: 
         return ids.chunked(40).flatMap { group ->
             val url = BuildConfig.SUPABASE_URL.toHttpUrl().newBuilder().addPathSegments("rest/v1/pharmacies")
                 .addQueryParameter("select", "id,nom,ville,quartier,actif")
-                .addQueryParameter("id", "in(" + group.joinToString(",") + ")").build()
+                .addQueryParameter("id", "in.(" + group.joinToString(",") + ")").build()
             val rows = JSONArray(execute(Request.Builder().url(url)))
             List(rows.length()) { rows.getJSONObject(it) }.filter { it.getString("id") in group }
         }.sortedBy { it.optString("nom") }
