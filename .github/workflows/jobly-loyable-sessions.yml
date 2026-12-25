@@ -1,0 +1,51 @@
+name: Jobly - Loyable, rotation des sessions et contrôle des applications
+on:
+  workflow_dispatch:
+permissions: {contents: read}
+jobs:
+  sessions:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            qa/jobly-auth
+            integration/FAMILLE-NAXA/apps/web/loyable/src
+            integration/FAMILLE-NAXA/apps/web/loyable/functions/session
+            integration/FAMILLE-NAXA/docs/loyable/qualification
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.75.0
+      - name: Client Chromium, fonction Pages et adaptateur N1 sur instance locale
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$PWD/integration/FAMILLE-NAXA"
+          web="$root/apps/web/loyable"
+          qa="$root/docs/loyable/qualification/n1-auth"
+          export CHROME_BIN=$(command -v google-chrome)
+          dir=$(mktemp -d)
+          cp qa/jobly-auth/loyable.mjs "$dir/"
+          cp "$web/src/session.mjs" "$dir/"
+          cd "$dir"
+          npm install --no-audit --no-fund --ignore-scripts --no-save playwright-core@1.55.1 esbuild@0.25.12
+          node_modules/.bin/esbuild "$web/functions/session/[action].ts" --bundle --platform=node --format=esm --outfile=pages.mjs
+          node_modules/.bin/esbuild "$qa/adapter.mjs" --bundle --platform=node --format=esm --outfile=upstream.mjs
+          openssl req -x509 -nodes -newkey rsa:2048 -days 1 -subj '/CN=localhost' -addext 'subjectAltName=IP:127.0.0.1' -keyout ci.key -out ci.crt >/dev/null 2>&1
+          supabase init >/dev/null
+          trap 'supabase stop --no-backup >/dev/null 2>&1 || true; rm -f .env.local startup.log ci.key ci.crt' EXIT
+          supabase start -x studio,inbucket,edge-runtime,storage-api,imgproxy,realtime,logflare,vector,postgres-meta,supavisor >startup.log 2>&1 || { echo 'Local stack startup failed'; exit 1; }
+          supabase status -o env >.env.local 2>/dev/null
+          source .env.local
+          [[ "$API_URL" == http://127.0.0.1:54321 && "$DB_URL" == *@127.0.0.1:54322/postgres ]]
+          # Existing local qualification schema only. No migration directory is checked out.
+          psql "$DB_URL" -Xq -v ON_ERROR_STOP=1 -f "$qa/schema.sql" -c "NOTIFY pgrst,'reload schema'"
+          export API_URL ANON_KEY SERVICE_ROLE_KEY
+          node loyable.mjs
+          [[ "$(psql "$DB_URL" -XAtqc 'select count(*) from auth.sessions')" = 0 ]]
+          echo 'PASS all local sessions closed'
