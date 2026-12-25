@@ -47,6 +47,16 @@ export function guest(room,id,call,iceServers=[]){
  }
  return {start,stop,mute}
 }
+// Validate each live room as one snapshot. Never attach ambiguous seats or viewers.
+export function studioGuests(room){
+ if(room?.active!==true||!Array.isArray(room.guests))return []
+ const rows=room.guests.filter(g=>g?.state==='live')
+ if(rows.length>3||rows.some(g=>!Number.isInteger(g.seat)||g.seat<1||g.seat>3||
+  typeof g.viewer!=='string'||!g.viewer.trim())||
+  new Set(rows.map(g=>g.seat)).size!==rows.length||
+  new Set(rows.map(g=>g.viewer)).size!==rows.length)return []
+ return rows.filter(g=>g.confirmed===true&&g.invited!==false)
+}
 export function receivers(root,call,iceServers=[],relayOnly=false){
  const peers=new Map()
  let generation=0
@@ -58,7 +68,7 @@ export function receivers(root,call,iceServers=[],relayOnly=false){
  function clear(){generation++;for(const key of peers.keys())remove(key)}
  async function sync(rooms){
   const stamp=++generation
-  const live=rooms.flatMap(c=>c.active?c.guests.filter(g=>g.state==='live'&&g.confirmed).map(g=>({...g,room:c.id,key:c.id+'/'+g.viewer})):[])
+  const live=rooms.flatMap(c=>rooms.filter(r=>r.id===c.id).length===1?studioGuests(c).map(g=>({...g,room:c.id,key:JSON.stringify([c.id,g.viewer])})):[])
   for(const key of peers.keys())if(!live.some(g=>g.key===key))remove(key)
   await Promise.all(live.map(async g=>{
    const {key}=g
@@ -75,7 +85,7 @@ export function receivers(root,call,iceServers=[],relayOnly=false){
    try{
     const offer=await call('signal',{...base,p_action:'read'})
     if(generation!==stamp)return
-    if(!offer?.sdp){remove(key);return}
+    if(!offer?.sdp||!offer.ticket){remove(key);return}
     if(old?.ticket===offer.ticket)return
     remove(key)
     const pc=new RTCPeerConnection({iceServers,iceTransportPolicy:relayOnly?'relay':'all'})
@@ -93,7 +103,7 @@ export function receivers(root,call,iceServers=[],relayOnly=false){
      tracks.addTrack(track)
     }
     const data=await description(pc,offer.sdp)
-    if(peers.get(key)?.pc!==pc)return
+    if(peers.get(key)?.pc!==pc||generation!==stamp){if(peers.get(key)?.pc===pc)remove(key);return}
     await call('signal',{...base,p_action:'answer',p_ticket:offer.ticket,p_data:data})
    }catch{if(generation===stamp)remove(key)}
   }))

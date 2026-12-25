@@ -1,3 +1,4 @@
+import {studioGuests} from '../web/rtc.mjs'
 // Only admitted WebRTC tracks of the selected room may enter the output.
 export function createMixer(container,media,onOutput){
  const canvas=document.createElement('canvas')
@@ -81,9 +82,9 @@ export function createMixer(container,media,onOutput){
   if(!room)return
   const current=rooms.find(r=>r.active&&r.id===room)
   if(!current){halt();return}
-  const guests=current.guests.filter(g=>g.state==='live'&&g.confirmed===true&&Number.isInteger(g.seat)&&g.seat>=1&&g.seat<=3)
+  const guests=studioGuests(current)
   permissions.clear()
-  if(guests.length>3||new Set(guests.map(g=>g.seat)).size!==guests.length){halt();return}
+  if(rooms.filter(c=>c.id===room).length!==1||guests.length!==current.guests.filter(g=>g.state==="live"&&g.confirmed===true).length){halt();return}
   for(const g of guests)permissions.set(String(g.viewer),{video:g.video,muted:g.muted})
   controls.replaceChildren()
   for(const g of guests){

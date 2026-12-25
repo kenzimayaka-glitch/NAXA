@@ -13,13 +13,22 @@ export function mountRegie(root,session,onOutput,iceServers=[]){
  const links=receivers(media,(method,body)=>rpc(method,body),iceServers)
  const status=node('p',''),list=node('div','')
  status.role='status'
- let running=false,disposed=false
+ let running=false,disposed=false,epoch=0
+ const blocked=new Set()
+ const network=new Set()
+ function interrupt(){epoch++;for(const controller of network)controller.abort();network.clear();running=false;stopChat();mixer.halt();links.clear()}
  async function rpc(method,body){
+  const stamp=epoch
   const token=await session()
-  if(!token||disposed||!endpoint.startsWith('https://'))throw Error()
-  const response=await fetch(endpoint+'/rest/v1/rpc/tv_'+method,{method:'POST',cache:'no-store',headers:{apikey:key,Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)})
-  if(!response.ok)throw Error()
-  if(method==='console'||method==='signal'||method==='chat')return response.json()
+  if(!token||disposed||stamp!==epoch||!endpoint.startsWith('https://'))throw Error()
+  const controller=new AbortController()
+  network.add(controller)
+  const timeout=setTimeout(()=>controller.abort(),7000)
+  try{
+  const response=await fetch(endpoint+'/rest/v1/rpc/tv_'+method,{method:'POST',signal:controller.signal,cache:'no-store',headers:{apikey:key,Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)})
+  if(!response.ok||disposed||stamp!==epoch)throw Error()
+  if(method==='console'||method==='signal'||method==='chat')return await response.json()
+  }finally{clearTimeout(timeout);network.delete(controller)}
  }
  function button(label,fn){
   const el=node('button',label)
@@ -55,28 +64,46 @@ export function mountRegie(root,session,onOutput,iceServers=[]){
  }
  async function run(command){
   if(disposed)return
-  if(command?.p_command==='stop'){mixer.halt();links.clear()}
-  if(running){if(command)setTimeout(()=>run(command),200);return}
+  if(command?.p_command==='stop'){
+   // Silence locally before sending the command. Keep this room quarantined until
+   // the console observes closure, even when an older read completes late.
+   blocked.add(command.p_room)
+   interrupt()
+   list.replaceChildren()
+   status.textContent='Arrêt en cours de vérification'
+  }else if(running){
+   if(command){
+    const scheduled=epoch
+    setTimeout(()=>{if(epoch===scheduled)run(command)},200)
+   }
+   return
+  }
+  const stamp=epoch
   running=true
   try{
-   if(command?.p_command==='stop'){mixer.halt();links.clear()}
    if(command)await rpc('direct',command)
-   const rooms=await rpc('console',{})
-   if(disposed)return
+   if(disposed||stamp!==epoch)return
+   const snapshot=await rpc('console',{})
+   if(disposed||stamp!==epoch)return
+   if(!Array.isArray(snapshot))throw Error()
+   for(const room of snapshot)if(room.active===false)blocked.delete(room.id)
+   const rooms=snapshot.filter(room=>!blocked.has(room.id))
    if(activeChat&&!rooms.some(c=>c.id===activeChat&&c.active))stopChat()
    list.replaceChildren(...rooms.map(room))
    mixer.update(rooms)
    await links.sync(rooms)
+   if(disposed||stamp!==epoch)return
    mixer.update(rooms)
-   status.textContent=rooms.length?'':'Aucun direct autorisé'
+   status.textContent=blocked.size?'Arrêt non confirmé. Flux local coupé.':rooms.length?'':'Aucun direct autorisé'
   }catch{
+   if(disposed||stamp!==epoch)return
    stopChat();mixer.halt();links.clear()
    list.replaceChildren()
    status.textContent='Commande ou accès indisponible. Vérifiez la session Régisseur.'
-  }finally{running=false}
+  }finally{if(epoch===stamp)running=false}
  }
  root.replaceChildren(node('h1','My NAXA · Régie TV'),status,preview,media,moderation,button('Actualiser',()=>run()),list)
  run()
  const timer=setInterval(()=>run(),5000)
- return ()=>{disposed=true;stopChat();mixer.halt();links.clear();clearInterval(timer);root.replaceChildren()}
+ return ()=>{disposed=true;interrupt();clearInterval(timer);root.replaceChildren()}
 }
