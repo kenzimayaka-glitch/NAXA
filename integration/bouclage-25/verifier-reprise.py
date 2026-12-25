@@ -284,7 +284,18 @@ for path in sorted(android_changes):
         assert rec['scope']==[1] and rec['sha']!=release['sha']
         print('INSTRUMENTATION',rid,path)
         continue
-    raise AssertionError(('release source changed',path))
+    assert path=='integration/NAXA/android/app/src/main/java/cm/naxa/app/ExpressScanScreen.kt',('release source changed',path)
+    comp=meta['plusRelease']
+    assert rec['scope']==[1] and rec['sha']==comp['source']
+    assert comp['run']==51769949197 and comp['jobs']==[160044646570]
+    assert git('merge-base',comp['sha'],'HEAD')==comp['sha']
+    assert comp['source'] in git('show',comp['sha']+':.github/workflows/jobly-panier-release-2512.yml')
+    diff=delta(comp['source'],merged,['integration/NAXA/android'])
+    assert all(v.startswith(test_prefix) and v in sources for v in diff),diff
+    verify_run((str(comp['run']),comp))
+    for match in git('grep','-l','-F','ExpressLiveCamera(',merged,'--','integration/NAXA/android/app/src/main').splitlines():
+        print('CAMERA_CALL_SITE',match)
+    print('NAXA_PLUS_COMPACT_RELEASE',comp['run'],rid,path)
 for variant in variants:
     target=expected['work/'+variant['app']] if variant['id']>=20 else release['sha']
     assert variant['sha']==target
@@ -324,3 +335,19 @@ for rid,case in meta['external'].items():
         assert not delta(target,merged,['integration/FAMILLE-NAXA/apps/android/widemeet','integration/FAMILLE-NAXA/packages'])
     print('ADDITIONAL_PROOF',rid,case['sha'])
 print('REGISTER_CROSSCHECK_OK',len(meta['decisions']))
+
+import csv
+with open('integration/bouclage-25/visuel-01.csv',encoding='utf-8-sig',newline='') as handle:
+    views=list(csv.DictReader(handle))
+ids=pathlib.Path('integration/bouclage-25/registre-01.tsv').read_text().splitlines()[1:]
+expected_ids={v.split('\t')[0] for v in ids}
+assert len(views)==len(expected_ids)==194 and {v['ID'] for v in views}==expected_ids
+assert all(v['parite']=='Ouverte' for v in views)
+history=json.loads(pathlib.Path('integration/bouclage-25/visuel-01.json').read_text())
+for r in history['info']:
+    url=os.environ['GITHUB_API_URL']+'/repos/'+os.environ['GITHUB_REPOSITORY']+'/actions/jobs/'+str(r['job'])
+    req=urllib.request.Request(url,headers={"Authorization":"Bearer "+os.environ['GH_TOKEN']})
+    with urllib.request.urlopen(req,timeout=30) as fh: job=json.load(fh)
+    assert job['head_sha']==r['sha'] and job['run_id']==r['run'] and job['conclusion']==r['conclusion']
+    print('VISUAL_SOURCE',r['run'],r['conclusion'])
+print('REVIEWED_VIEWS',len(views),'VISUAL_PARITY_APPROVED',0)

@@ -2,9 +2,9 @@
 
 [**Reprise en cours et résultats des 25 périmètres**](REPRISE.md)
 
-**25 périmètres couverts par au moins une nouvelle recette ciblée.** 44 tâches réussies dans 29 exécutions métier distinctes. Les contrôles de distribution et les essais antérieurs sont comptés séparément. Les 25 verdicts techniques restent partiels et les 25 mises en service restent bloquées.
+**25 périmètres couverts par au moins une nouvelle recette ciblée.** 46 tâches réussies dans 31 exécutions métier distinctes. Les contrôles de distribution et les essais antérieurs sont comptés séparément. Les 25 verdicts techniques restent partiels et les 25 mises en service restent bloquées.
 
-[Source partagée ff18ba29](https://github.com/kenzimayaka-glitch/NAXA/commit/ff18ba2989d8cecc352a0999aec384f978f68451) · [14 révisions et correspondance des fichiers](reprise.json) · [987 entrées documentaires](EXIGENCES.md) · [PR nº 2](https://github.com/kenzimayaka-glitch/NAXA/pull/2)
+[Source partagée d502346d](https://github.com/kenzimayaka-glitch/NAXA/commit/d502346ddcb59368e69020a6be7aee3e429c9ed6) · [14 révisions et correspondance des fichiers](reprise.json) · [987 entrées documentaires](EXIGENCES.md) · [PR nº 2](https://github.com/kenzimayaka-glitch/NAXA/pull/2)
 
 ## Historique du premier bouclage
 
