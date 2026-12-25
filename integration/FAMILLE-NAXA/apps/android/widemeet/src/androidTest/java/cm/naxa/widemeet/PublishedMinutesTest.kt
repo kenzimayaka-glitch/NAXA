@@ -27,6 +27,8 @@ class PublishedMinutesTest {
   val source=data()
   val broken=object:OutputStream(){override fun write(b:Int){throw IOException("cancelled")}}
   assertTrue(runCatching{writeMinutesPdf(source,true,broken)}.isFailure)
+  val full=object:ByteArrayOutputStream(){override fun flush(){throw IOException("storage full")}}
+  assertTrue(runCatching{writeMinutesPdf(source,false,full)}.exceptionOrNull() is IOException)
   for(en in listOf(false,true)){
    val path=File.createTempFile("minutes-",".pdf",InstrumentationRegistry.getInstrumentation().targetContext.cacheDir)
    try{

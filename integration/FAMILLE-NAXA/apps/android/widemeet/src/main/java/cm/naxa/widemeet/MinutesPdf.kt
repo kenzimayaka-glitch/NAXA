@@ -44,6 +44,20 @@ fun writeMinutesPdf(data:JSONObject,english:Boolean,output:OutputStream){
    canvas.save();canvas.clipRect(45f,60f,550f,minOf(740f,60f+layout.getLineTop(next)-top));canvas.translate(45f,60f-top);layout.draw(canvas);canvas.restore()
    canvas.drawText((tr("Copie destinée à ","Copy intended for ")+recipient).take(90),45f,790f,footer);canvas.drawText(pageNo.toString(),530f,790f,footer)
    doc.finishPage(page);line=next;pageNo++
-  };doc.writeTo(output)
+  }
+  // Android may clear an exception thrown by a provider inside native PDF code.
+  // Record the first failure and propagate it on the Kotlin side of writeTo.
+  var failure:Exception?=null
+  val sink=object:OutputStream(){
+   private fun deliver(block:()->Unit){
+    if(failure!=null)return
+    try{block()}catch(e:Exception){failure=e}
+   }
+   override fun write(b:Int)=deliver{output.write(b)}
+   override fun write(b:ByteArray,off:Int,len:Int)=deliver{output.write(b,off,len)}
+  }
+  doc.writeTo(sink)
+  failure?.let{throw it}
+  output.flush()
  }finally{doc.close()}
 }
