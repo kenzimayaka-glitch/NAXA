@@ -52,6 +52,10 @@ try {
   const submitted=await Promise.all([db.postCash(post(payment)),db.postCash(post(payment))]);
   assert.deepEqual(submitted.map(x=>x.replayed),[false,true]);
   assert.equal(db.balance(stay).balance,0);
+  assert.equal((await db.postCash(post({...payment,commandId:'other'}))).reason,'REFERENCE_COLLISION');
+  assert.equal((await db.postCash({...post(payment),actor:{...actor,id:'other'}})).reason,'REFERENCE_COLLISION');
+  assert.equal((await db.postCash(post({...payment,reason:'other'}))).reason,'REFERENCE_COLLISION');
+  assert.equal(db.receptionView({...view,roomId:'102'}).reason,'STAY_ROOM_MISMATCH');
   assert.equal((await db.issueLabInvoice({...invoice,policy:{...policy,until:'2027-03-01'}})).status,'rejected');
   const forged={...invoice,stay:{...stay,customerRef:'other'},document:{...document,customerRef:'other'}};
   assert.equal((await db.issueLabInvoice(forged)).status,'rejected');
@@ -75,8 +79,34 @@ try {
   const inspect={...clean,event:{id:'check-1',action:'inspect',expectedVersion:4}};
   assert.equal((await db.completeRoomTask(inspect)).status,'rejected');
   assert.equal((await db.completeRoomTask({...inspect,actor})).roomStatus,'inspected');
+  const snapshot={...scope,siteName:'Hotel north',date:session.businessDate,status:'verified',asOf:90,
+    arrivals:0,departures:1,sellableRooms:1,occupiedRooms:0,priorityCleaning:0,openFaults:0,unpaidXaf:0};
+  const count={...opening,ref:'count',status:'verified',amountXaf:31500};
+  const close={...scope,actor,count,businessDate:session.businessDate,snapshot,exceptions:[],expectedVersion:0,at:100,maxAgeMs:20};
+  assert.equal((await db.closeCashSession({...close,count:{...count,amountXaf:31499}})).difference,-1);
+  assert.equal((await db.closeCashSession({...close,exceptions:['outstanding']})).status,'review_required');
+  const wrongHotel={...close,snapshot:{...snapshot,siteId:'south'}};
+  assert.equal((await db.closeCashSession(wrongHotel)).reason,'REPORT_REVIEW');
+  const live={...actor};
+  const inFlight=db.closeCashSession({...close,actor:live});live.verified=false;
+  assert.equal((await inFlight).reason,'SCOPE_OR_COUNT');
+  db.close();db=lab(true);
+  await assert.rejects(db.closeCashSession(close),/INJECTED_OUTBOX_FAILURE/);
+  db.close();db=lab(false);
+  const reports=await Promise.all([db.closeCashSession(close),db.closeCashSession(close)]);
+  assert.deepEqual(reports.map(r=>r.status),['committed','rejected']);
+  assert.equal(reports[0].expectedCash,31500);assert.equal(reports[0].movementCount,1);
+  const report={...scope,actor:{...actor,siteIds:['north']},businessDate:session.businessDate};
+  assert.equal(db.exportCashReport({...report,siteId:'south',format:'pdf'}).reason,'SCOPE');
+  db.close();db=lab(false);
+  for(const format of ['pdf','xlsx']){
+   const exportResult=db.exportCashReport({...report,format});
+   assert.equal(exportResult.status,'available');assert.equal(exportResult.containsGuestDetails,false);
+   assert.ok(exportResult.bytes.length>100);
+  }
+  console.log('SUITE_CLOSURE_PASS · cash discrepancy, grant, rollback, two attempts, PDF and XLSX');
   const sql=new DatabaseSync(filename,{readOnly:true});
-  for(const [table,count] of [['cash_movements',1],['folio',2],['checkout_events',1],['invoices',1],['folio_outbox',5]]){
+  for(const [table,count] of [['cash_reports',1],['cash_movements',1],['folio',2],['checkout_events',1],['invoices',1],['folio_outbox',5]]){
     assert.equal(sql.prepare('SELECT count(*) AS n FROM '+table).get().n,count);
   }
   assert.equal(JSON.parse(sql.prepare('SELECT body FROM reception_rooms').get().body).status,'inspected');

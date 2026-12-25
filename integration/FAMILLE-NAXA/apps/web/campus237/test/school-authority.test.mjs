@@ -87,3 +87,26 @@ test('approved correction also needs current assignment, including at commit',t=
  live=()=>assignment;assert.equal(app.correct(correction).status,'committed');
  assert.deepEqual(app.inspect('north').grades.map(g=>g.score),[14,15]);
 });
+
+test('two siblings at one school, a third child at another: expired grants never reach a provider',()=>{
+ const x=family();
+ x.children.push({id:'sibling',schoolId:'north'});
+ x.context.grants.push({...x.context.grants[0],childId:'sibling',expiresAt:41});
+ x.context.grants[0].expiresAt=40;
+ const called=[];const read=x.readSource;
+ x.readSource=q=>{called.push([q.child.schoolId,q.child.id]);return read(q)};
+ const result=familyConnectP04(x);
+ assert.deepEqual(called,[['south','same'],['north','sibling']]);
+ assert.deepEqual(result.entries.map(e=>[e.schoolId,e.childId]),called);
+ assert.equal(result.additionalParentFee,false);
+});
+test('expiry or explicit revocation of one child during the other school read discards the response',()=>{
+ for(const edit of [{expiresAt:40},{expiresAt:'pending'},{revokedAt:39}]){
+  const x=family();const active=structuredClone(x.context);const read=x.readSource;
+  x.refreshContext=()=>active;
+  x.readSource=q=>{if(q.child.schoolId==='south')Object.assign(active.grants[0],edit);return read(q)};
+  assert.deepEqual(familyConnectP04(x),{status:'unavailable'});
+  active.grants[0]={...x.context.grants[0],expiresAt:50};
+  x.readSource=read;assert.equal(familyConnectP04(x).entries.length,2);
+ }
+});

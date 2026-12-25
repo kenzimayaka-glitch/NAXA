@@ -19,7 +19,7 @@ export function openSchoolPaymentLab(path,{authorize,clock=Date.now,failAfterFee
  async transaction(run){guard();busy=true;let started=false,active=false,bound=null,actor=null,ctx=null;
  const check=c=>{if(!active||!bound||!same(c,bound))throw Error('TRANSACTION_SCOPE')};
  try{db.exec('BEGIN IMMEDIATE');started=true;active=true;
- const tx={async lockAuthorizedPaymentContext(c){if(!active||bound)throw Error('TRANSACTION_SCOPE');const a=await authorize(c);if(!a||a.authorized!==true||a.actor?.schoolId!==c.schoolId||!['accountant','finance_manager'].includes(a.actor.role))return null;bound={...c};actor=a.actor;ctx=get('context',key(c.schoolId,c.id));if(!ctx?.claim)return null;const claim=ctx.claim;return {...ctx,actor,authorized:true,fee:get('fee',key(c.schoolId,claim.feeId)),priorRefs:db.prepare('SELECT k FROM provider_ref WHERE k=?').get(key(c.schoolId,claim.transactionRef))?[claim.transactionRef]:[]}},
+ const tx={async lockAuthorizedPaymentContext(c){if(!active||bound)throw Error('TRANSACTION_SCOPE');const a=await authorize(c);if(!a||a.authorized!==true||a.actor?.schoolId!==c.schoolId||!['accountant','finance_manager'].includes(a.actor.role))return null;bound={...c};actor={...a.actor};ctx=get('context',key(c.schoolId,c.id));if(!ctx?.claim)return null;const claim=ctx.claim;return {...ctx,actor,authorized:true,fee:get('fee',key(c.schoolId,claim.feeId)),priorRefs:db.prepare('SELECT k FROM provider_ref WHERE k=?').get(key(c.schoolId,claim.transactionRef))?[claim.transactionRef]:[]}},
  async findPaymentCommit(c){check(c);return get('payment_commit',key(c.schoolId,c.id))},
  async commitPaymentAndReceipt({command:c,actor:a,audit,allocation,fee}){check(c);if(a.id!==actor.id||a.deviceId!==actor.deviceId||fee.schoolId!==c.schoolId||fee.studentId!==c.studentId||fee.yearId!==c.yearId||fee.version!==c.expectedVersion+1||audit.claimId!==c.claimId||audit.schoolId!==c.schoolId||audit.transactionRef!==ctx.claim.transactionRef||allocation.id!==fee.id||allocation.amount!==audit.amountXaf)throw Error('PAYMENT_SCOPE');
  const before=get('fee',key(c.schoolId,fee.id));if(!before||before.outstanding-fee.outstanding!==audit.amountXaf)throw Error('FEE_DELTA');
@@ -35,7 +35,15 @@ export function openSchoolPaymentLab(path,{authorize,clock=Date.now,failAfterFee
  const notices=prepareCommittedSchoolNotices({payment:{id:c.id,schoolId:c.schoolId,studentId:c.studentId,receiptRef:ref,status:'committed'},recipients:ctx.recipients??[],now:clock()});if(notices.status!=='ready_for_atomic_outbox')throw Error('NOTICE_REVIEW');
  for(const n of notices.entries)db.prepare('INSERT INTO notice(k,commit_key,body) VALUES(?,?,?)').run(JSON.stringify([c.schoolId,n.eventId,n.recipientId]),ck,JSON.stringify(n));
  return {receiptRef:ref,feeVersion:fee.version};}};
- const result=await run(tx);active=false;db.exec('COMMIT');started=false;return result;
+ const result=await run(tx);active=false;
+ // The accounting mandate can be withdrawn during the read or before commit.
+ if(result?.status==='committed'){
+  const fresh=await authorize({...bound});
+  if(fresh?.authorized!==true||!actor||!['id','schoolId','deviceId','role'].every(k=>fresh.actor?.[k]===actor[k])){
+   db.exec('ROLLBACK');started=false;return {status:'review_required',reason:'SCOPE_REQUIRED'};
+  }
+ }
+ db.exec('COMMIT');started=false;return result;
  }catch(e){active=false;if(started)db.exec('ROLLBACK');throw e}finally{busy=false}}
  };
 }

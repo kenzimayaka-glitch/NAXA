@@ -50,3 +50,29 @@ reads=0;changed=true;await assert.rejects(c.compareDeliveries(),/IDENTITY_CHANGE
 c.close();await assert.rejects(c.compareDeliveries(),/SESSION_CLOSED/);
 assert.equal(JSON.stringify(state),before);
 console.log('AGRICOLTE_READBACK_PASS 8 events, 3 deliveries, matches=1 discrepancies=1 missing=1, reconnect, role and site denied');
+
+for(const mode of ['revoke','roleVersion','actor','token','offline','crossSite','close']){
+ let identity={...scope,actorId:id(42),roleVersion:1,role:'administrator',active:true};
+ let token='fixture',interrupted=true;
+ const members=[{actorId:id(43),role:'field',active:true,version:1}];
+ const session=createSessionController({base:'http://127.0.0.1:12121',scope,getToken:()=>token,fetcher:async url=>{
+  if(url.endsWith('/v1/session'))return Response.json(identity);
+  assert(url.endsWith('/v1/roles'));
+  if(interrupted)switch(mode){
+   case 'revoke':identity.role='viewer';break;
+   case 'roleVersion':identity.roleVersion++;break;
+   case 'actor':identity.actorId=id(44);break;
+   case 'token':token='replacement';break;
+   case 'offline':throw Error('DISCONNECT');
+   case 'crossSite':return Response.json({...scope,siteId:id(93),members});
+   case 'close':session.close();break;
+  }
+  return Response.json({...scope,members});
+ }});
+ await assert.rejects(session.directory(),/ADMIN_REQUIRED|IDENTITY_CHANGED|SESSION_CLOSED|INVALID_DIRECTORY|DISCONNECT/);
+ interrupted=false;
+ if(mode==='close'||mode==='revoke')await assert.rejects(session.directory(),/SESSION_CLOSED|ADMIN_REQUIRED/);
+ else assert.deepEqual((await session.directory()).members,members);
+ session.close();
+}
+console.log('AGRICOLTE_DIRECTORY_PASS · reassignment, changed administrator, transport interruption and cross-site denial');

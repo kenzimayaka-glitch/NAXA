@@ -7,6 +7,8 @@ export async function request(session:SecuritySession,resource:Resource,options:
  if(!resources.includes(resource)||!session.accessToken||!session.publicKey||!session.userId)throw Error("SECURITY_SESSION_REQUIRED");
  if(session.publicKey.startsWith("sb_secret_")||session.publicKey===session.accessToken)throw Error("INVALID_PUBLIC_KEY");
  const url=new URL("/rest/v1/"+resource,SECURITY_URL);
+ options={...options}
+ const original={...session}
  const scopedRead=resource==="sec_alarm_events"||resource==="sec_shifts"||resource==="sec_incident_notes"
  if(options.id!==undefined&&(!scopedRead||!uuid(options.id)||(options.record!==undefined&&options.id!==options.record)))throw Error("INVALID_REFERENCE")
  const record=options.record??options.id
@@ -26,6 +28,7 @@ export async function request(session:SecuritySession,resource:Resource,options:
  const result=await r.json()
  if(scopedRead){
   requireMembership(session,options.organization,options.site)
+  unchangedSession(original,session)
   if(!Array.isArray(result)||(record&&result.length!==1)||result.some(x=>!x||x.organization_id!==options.organization||x.site_id!==options.site||(record&&x.id!==record)))throw Error("READ_SCOPE")
  }
  return result;
@@ -61,11 +64,17 @@ function requireMembership(session:SecuritySession,org:unknown,site:unknown,mult
   !Array.isArray(active.sites)||!active.sites.some(s=>s.organization_id===org&&(multi||s.id===site)))throw Error("MEMBERSHIP_REQUIRED")
  return active.sites.filter(s=>s.organization_id===org)
 }
+function unchangedSession(original:SecuritySession,session:SecuritySession){
+ if(session.userId!==original.userId||session.accessToken!==original.accessToken||
+  session.publicKey!==original.publicKey)throw Error("SESSION_CHANGED")
+}
 type Review="sec_visit_pass"|"sec_alarm_action"|"sec_org_report"|"sec_site_report"|"sec_presence_report"|"sec_presence_period"
 async function scopedReview(session:SecuritySession,name:Review,body:Record<string,unknown>,transport:typeof fetch=fetch){
  if(!["sec_visit_pass","sec_alarm_action","sec_org_report","sec_site_report","sec_presence_report","sec_presence_period"].includes(name)||
   !session.accessToken||!session.userId||!session.publicKey.startsWith("sb_publishable_")||session.accessToken===session.publicKey||!body.p_org||
   (name!=="sec_org_report"&&!body.p_site))throw Error("VISIT_SCOPE_REQUIRED")
+ body={...body}
+ const original={...session}
  const multi=name==="sec_org_report"
  if(name!=="sec_visit_pass")requireMembership(session,body.p_org,body.p_site,multi)
  if(name==="sec_alarm_action"){
@@ -84,6 +93,7 @@ async function scopedReview(session:SecuritySession,name:Review,body:Record<stri
  if(!response.ok)throw Error("VISIT_NOT_CONFIRMED")
  const value=await response.json()
  if(name==="sec_visit_pass")return value
+ unchangedSession(original,session)
  const sites=requireMembership(session,body.p_org,body.p_site,multi)
  if(!value||value.organization_id!==body.p_org||(!multi&&value.site_id!==body.p_site))throw Error("RESPONSE_SCOPE")
  if(multi){
