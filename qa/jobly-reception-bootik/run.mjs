@@ -30,11 +30,12 @@ function operate({action,payload:p,app_id,site_id}){
  if(action==='catalog')return {items:[],next_cursor:null};
  if(action==='purchase-group-list')return {items:[]};
  if(action==='purchases')return {orders:[{id:purchase,reference:'BC-1',supplier_name:'Fournisseur',item_name:'Sacs',quantity:10,received_quantity:inventory.received,payable_fcfa:inventory.debt}]};
- if(action==='return-state')return {lines:[{sale_id:sale,checkout_id:id(7),remaining_quantity:inventory.remaining,receipt_number:'V-1',display_name:'Sacs'}],items:inventory.notes};
+ if(action==='return-state')return {lines:[{sale_id:sale,checkout_id:id(7),remaining_quantity:inventory.remaining,receipt_number:'V-1',display_name:'Sacs'}],items:inventory.notes,movements:[]};
  assert.ok(['purchase-receive','return-action'].includes(action));
  const incoming=action==='purchase-receive';
  const key=incoming?p.receipt_id:p.request_id;
  assert.match(key,/^[a-f0-9-]{36}$/);seen.push(key);
+ if(fault==='refused')return {approval_state:'refused'};
  if(events.has(key)){assert.deepEqual(events.get(key).request,p);return events.get(key).result}
  assert.equal(p.quantity,2);
  if(incoming){
@@ -71,7 +72,7 @@ try{
  });
  async function open(flow){
   const tab=await ctx.newPage();tab.setDefaultTimeout(6000);
-  tab.on('pageerror',e=>errors.push(e));await tab.goto('https://bootik.invalid/'+flow);
+  tab.on('pageerror',e=>{errors.push(e);console.error(e.message)});await tab.goto('https://bootik.invalid/'+flow);
   const purchaseTab=flow==='purchase';
   await tab.getByRole('button',{name:purchaseTab?'Charger les achats':'Charger les retours'}).click();
   await tab.getByLabel(purchaseTab?'Commande fournisseur':'Ligne de vente à retourner',{exact:true}).selectOption(purchaseTab?purchase:sale);
@@ -112,4 +113,15 @@ try{
  assert.doesNotMatch(local,/Emballage|synthetic-session-only|checkout_id|sale_id|freight_fcfa/);
  assert.deepEqual(errors,[]);
  console.log('PASS 3 · aucun motif, accès ou contenu de mouvement dans localStorage');
+ await tab.close();tab=await open('purchase');
+ fault='refused';await receive(tab);
+ await tab.getByText('Approbation refusée.').waitFor();
+ await receive(tab);
+ await tab.getByText(/Reçu 4\/10 · Dette 2000/).waitFor();
+ assert.equal(seen.length,6);
+ assert.notEqual(seen[4],seen[0]);
+ assert.notEqual(seen[4],seen[5]);
+ assert.equal(inventory.available,13);
+ assert.equal(inventory.notes.length,1);
+ console.log('PASS 4 · une nouvelle réception identique reste possible après refus explicite');
 }finally{await browser.close()}

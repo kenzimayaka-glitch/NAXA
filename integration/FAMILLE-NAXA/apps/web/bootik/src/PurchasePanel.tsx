@@ -13,7 +13,7 @@ export function PurchasePanel({base,session,site,activity}:{base:string,session:
  const money=(v:string)=>v.trim()!==''&&Number.isSafeInteger(Number(v))&&Number(v)>=0;
  const chosen=orders.find(x=>x.id===order);
  async function commit(action:string,key:string,field:string,p:object){const submit=async(request:string)=>{
-  const result=await call(action,{...p,[field]:request});if(result.approval_state){if(result.approval_state==='refused')delete pending.current[key];throw Error('APPROVAL:'+(result.approval_state==='refused'?'Approbation refusée.':'Demande soumise. Réessayez avec les mêmes données après validation du promoteur.'))}if(result[field]!==request)throw Error('INVALID_RECEIPT');delete pending.current[key];return result;
+  const result=await call(action,{...p,[field]:request});if(result.approval_state){if(result.approval_state==='refused')delete pending.current[key];throw Object.assign(Error('APPROVAL:'+(result.approval_state==='refused'?'Approbation refusée.':'Demande soumise. Réessayez avec les mêmes données après validation du promoteur.')),{approvalRefused:result.approval_state==='refused'})}if(result[field]!==request)throw Error('INVALID_RECEIPT');delete pending.current[key];return result;
  };
  if(action==='purchase-receive')await stockIntent(session,site,activity,action,p,chosen?.received_quantity,submit);
  else await submit(id(key,p));

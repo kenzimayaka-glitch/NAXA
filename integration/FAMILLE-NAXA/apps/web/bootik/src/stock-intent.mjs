@@ -30,7 +30,15 @@ export async function stockIntent(session,site,activity,kind,payload,baseline,se
   localStorage.setItem(key,serialized);
   if(localStorage.getItem(key)!==serialized)throw Error('STOCK_STORAGE');
   // Keep pending on disconnection, ambiguous responses and approval requests.
-  const result=await send(row.id);
+  let result;
+  try{
+   result=await send(row.id);
+  }catch(error){
+   // A promoter's explicit refusal closes this request. A fresh application
+   // needs a new UUID even when all purchase fields are unchanged.
+   if(error?.approvalRefused===true&&localStorage.getItem(key)===serialized)localStorage.removeItem(key);
+   throw error;
+  }
   const received=kind==='purchase-receive'?result?.receipt_id:result?.event_id;
   if(received!==row.id)throw Error('INVALID_RECEIPT');
   if(localStorage.getItem(key)!==serialized)throw Error('STOCK_STORAGE');
