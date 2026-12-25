@@ -9,7 +9,7 @@ export async function request(session:SecuritySession,resource:Resource,options:
  const url=new URL("/rest/v1/"+resource,SECURITY_URL);
  options={...options}
  const original={...session}
- const scopedRead=resource==="sec_alarm_events"||resource==="sec_shifts"||resource==="sec_incident_notes"
+ const scopedRead=resource==="sec_patrols"||resource==="sec_patrol_checks"||resource==="sec_passage_logs"||resource==="sec_alarm_events"||resource==="sec_shifts"||resource==="sec_incident_notes"
  if(options.id!==undefined&&(!scopedRead||!uuid(options.id)||(options.record!==undefined&&options.id!==options.record)))throw Error("INVALID_REFERENCE")
  const record=options.record??options.id
  if(scopedRead){
@@ -51,6 +51,25 @@ export function browserAttendance(session:SecuritySession,organization_id:string
 export async function reviewRpc(session:SecuritySession,name:"sec_module_review_queue"|"sec_review_module_request"|"sec_read_inbox"|"sec_field_action"|"sec_site_members"|"sec_integration_list"|"sec_service_action"|"sec_evidence_download"|"sec_ack_fire"|"sec_create_geofence"|"sec_request_diagnostic"|"sec_authorize_diagnostic"|"sec_support_action"|"sec_case_action"|"sec_site_report"|"sec_org_report"|"sec_erp_action"|"sec_visit_pass"|"sec_read_activity"|"sec_set_activity_channel"|"sec_audit_page"|"sec_audit_export"|"sec_audit_retention"|"sec_catalog_action"|"sec_contract_assignments"|"sec_contract_budget"|"sec_attendance_pointer"|"sec_attendance_record"|"sec_activity_channels"|"sec_environment_policy"|"sec_control_snapshot"|"sec_media_manage"|"sec_media_open"|"sec_alarm_action"|"sec_evidence_share"|"sec_evidence_share_download"|"sec_billing_status"|"sec_tracker_manage"|"sec_tracker_history"|"sec_presence_report"|"sec_presence_period"|"sec_device_provision"|"sec_device_inventory"|"sec_support_attachment"|"sec_support_roster"|"sec_evidence_inventory"|"sec_presence_qr"|"sec_presence_exception"|"sec_presence_overtime"|"sec_evidence_site_policy"|"sec_visitor_lifecycle",body:Record<string,unknown>,transport:typeof fetch=fetch){
  if(!["sec_module_review_queue","sec_review_module_request","sec_read_inbox","sec_field_action","sec_site_members","sec_integration_list","sec_service_action","sec_evidence_download","sec_ack_fire","sec_create_geofence","sec_request_diagnostic","sec_authorize_diagnostic","sec_support_action","sec_case_action","sec_site_report","sec_org_report","sec_erp_action","sec_visit_pass","sec_read_activity","sec_set_activity_channel","sec_audit_page","sec_audit_export","sec_audit_retention","sec_catalog_action","sec_contract_assignments","sec_contract_budget","sec_attendance_pointer","sec_attendance_record","sec_activity_channels","sec_environment_policy","sec_control_snapshot","sec_media_manage","sec_media_open","sec_alarm_action","sec_evidence_share","sec_evidence_share_download","sec_billing_status","sec_tracker_manage","sec_tracker_history","sec_presence_report","sec_presence_period","sec_device_provision","sec_device_inventory","sec_support_attachment","sec_support_roster","sec_evidence_inventory","sec_presence_qr","sec_presence_exception","sec_presence_overtime","sec_evidence_site_policy","sec_visitor_lifecycle"].includes(name)||!session.userId||!session.accessToken||!session.publicKey||session.publicKey.startsWith("sb_secret_")||session.publicKey===session.accessToken)throw Error("INVALID_SESSION");
  if(name==="sec_visit_pass"&&(!body.p_org||!body.p_site||!session.publicKey.startsWith("sb_publishable_")))throw Error("VISIT_SCOPE_REQUIRED");
+ if(name==="sec_field_action"&&String(body.p_operation).startsWith("patrol_")){
+  const {p_org,p_site,p_event,p_operation,p_target}=body
+  const before={...session}
+  requireMembership(session,p_org,p_site)
+  if(typeof p_operation!=="string"||!["patrol_create","patrol_start","patrol_check","patrol_submit","patrol_review","patrol_cancel","patrol_replace"].includes(p_operation)||
+     !uuid(p_event)||(p_operation==="patrol_create"?p_target!==null:!uuid(p_target)))throw Error("PATROL_SCOPE")
+  const response=await transport(new URL("/rest/v1/rpc/"+name,SECURITY_URL),{
+   method:"POST",headers:{apikey:before.publicKey,Authorization:"Bearer "+before.accessToken,"Content-Type":"application/json"},
+   body:JSON.stringify(body),cache:"no-store",credentials:"omit",redirect:"error"
+  })
+  if(!response.ok)throw Error("PATROL_NOT_CONFIRMED")
+  const receipt=await response.json()
+  unchangedSession(before,session)
+  requireMembership(session,p_org,p_site)
+  if(!receipt||receipt.organization_id!==p_org||receipt.site_id!==p_site||receipt.event_id!==p_event||
+     receipt.operation!==p_operation||receipt.actor_id!==before.userId||(p_target!==null&&receipt.target_id!==p_target))
+   throw Error("PATROL_RECEIPT")
+  return receipt
+ }
  if(name==="sec_alarm_action"||name==="sec_org_report"||name==="sec_site_report"||name==="sec_presence_report"||name==="sec_presence_period"){
   return scopedReview(session,name,body,transport)
  }
