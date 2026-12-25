@@ -1,5 +1,33 @@
 # NAXA BTP · Continuité du 25 décembre 2026
 
+## BULK 16 · Bon de transfert et valeur des matériaux · 25 décembre 2026
+
+**🟢 Recette ciblée réussie · 🟡 Technique partielle · 🔴 Commercial non validé**
+
+Branche `work/naxa-btp` · [Reprise 31f9368d](https://github.com/kenzimayaka-glitch/NAXA/commit/31f9368d64ed431a596c62e48da3cb75fea45dd4) · [Révision testée 58f38189c023a710ecfbe7fc74fc3c225579d984](https://github.com/kenzimayaka-glitch/NAXA/commit/58f38189c023a710ecfbe7fc74fc3c225579d984) · [GitHub Actions Jobly 51772567791 · tâche 160053213788](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51772567791/job/160053213788)
+
+| Parcours partiel | Résultat observé | Reste à qualifier |
+| --- | --- | --- |
+| P046 | Sur le bon TR712, 30 kg à 120 XAF donnent 3 600 XAF. Une quantité de 31 kg, un coût nul ou un bon absent sont refusés. Lorsque le journal reçoit AC-9, la pièce distingue l’arrivée du transit. | Le responsable chantier doit désigner le réceptionnaire et obtenir le visa. La pièce locale ne crédite aucun stock. |
+
+Le [contrôle du journal actuel](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51766107239/job/160032322158) confirme que chaque mouvement appartient à son agent. La [référence isolée de réception](https://github.com/kenzimayaka-glitch/NAXA/blob/a682d7009b4847d940617d81e0d0cdb68b5ad3de/qa/reference/README.md) dispose d’une [preuve séparée](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51766863854/job/160034797912). Pour 20 kg reçus, le solde du destinataire passe de 1 à 21 kg une seule fois. Le contrat de laboratoire reste à raccorder et à faire approuver. Le client actuel ne propose aucune réception interagents.
+
+Le détail du dossier ouvre un registre local chiffré par espace de travail. Les références sont contrôlées avant enregistrement. La pièce est séparée du journal synchronisé. La déconnexion avec effacement la supprime de cet appareil.
+
+5 tests JVM et 1 parcours tactile sur émulateur Android 15. La recette saisit une valeur invalide, ferme sans enregistrer, enregistre une pièce valide, rouvre le coffre, vérifie la séparation des espaces, bloque le doublon et confirme le retrait avec conservation de l’historique. Une ancienne version ne peut pas écraser le registre. Le journal métier reste inchangé et les opérations sont relues sur PostgreSQL 17 éphémère avec une identité de laboratoire.
+
+[APK de démonstration hors ligne 0.16 et empreinte](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51772567791/artifacts/17843451910) · [Rapports JVM et Android](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51772567791/artifacts/17842713860)
+
+SHA-256 de naxa-btp.apk · `101cc17a4441091a340c10ce07f9a7117587dad01515bb7ec9005cde064c4e80`
+
+La démonstration est compilée sans les fichiers de configuration de recette. Le scénario connecté utilise une compilation distincte du même code et des données synthétiques. La signature de distribution et les essais sur terminaux physiques restent ouverts.
+
+### Écart aux critères de livraison
+
+Sur 113 parcours distincts, le registre de reprise recense 0 validation intégrale, 18 parcours partiels et 95 sans qualification suffisante. Le seuil de 90 % exige encore 102 dossiers de preuve complets. Un appui de code ou un essai limité à un seul rôle reste partiel. Aucun pourcentage d’avancement produit ne se déduit du nombre de tests réussis. Les bilans plus anciens conservent leur date et leur périmètre.
+
+Aucune migration, modification de droits, écriture sur une base hébergée ou publication.
+
 ## BULK 15 · Inventaire et mouvements de stock · 25 décembre 2026
 
 **Technique 🟡 partiel · Commercial 🔴 non validé**
