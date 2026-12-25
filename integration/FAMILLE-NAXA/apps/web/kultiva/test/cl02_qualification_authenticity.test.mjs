@@ -1,6 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import {generateKeyPairSync,sign,createHash} from 'node:crypto';
 import {verifyEvidenceBundle,reviewBytes} from '../../../kultiva/backend-candidate/qualification-authenticity.mjs';
-const matrix=JSON.parse(readFileSync(new URL('../../../../docs/apps/kultiva/MATRICE_QUALIFICATION_CL02.json',import.meta.url),'utf8')),sha='a'.repeat(40),artifact=Buffer.from('synthetic test log'),hash=createHash('sha256').update(artifact).digest('hex');
+const matrix={...JSON.parse(readFileSync(new URL('../../../../docs/apps/kultiva/MATRICE_QUALIFICATION_CL02.json',import.meta.url),'utf8')),activePlatforms:['web','android']},sha='a'.repeat(40),artifact=Buffer.from('synthetic test log'),hash=createHash('sha256').update(artifact).digest('hex');
 const pair=generateKeyPairSync('rsa',{modulusLength:2048}),id=matrix.requirements[0].id;
 const reviewer={id:'fixture-reviewer',kid:'r',active:true,gates:['G1'],requirements:[id],jwk:pair.publicKey.export({format:'jwk'})};
 const evidence={id,gate:'G1',sha,verdict:'pass',artifactSha256:hash,reference:'fixture',reviewer:reviewer.id,independentReview:true,platform:'web',scenario:'nominal',allContractSubcriteriaReviewed:true};
