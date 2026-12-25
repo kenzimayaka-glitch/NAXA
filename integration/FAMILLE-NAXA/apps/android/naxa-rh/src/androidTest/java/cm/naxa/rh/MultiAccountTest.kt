@@ -54,6 +54,18 @@ class MultiAccountTest {
         val b=call("open/2")
         Assert.assertTrue(a.isNotEmpty() && b.isNotEmpty() && a!=b)
         read(a,1)
+        call("offline",a)
+        refresh()
+        ui.waitUntil(20000) { ui.onAllNodesWithTag("directory-retry").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText(label(1)).assertDoesNotExist()
+        ui.onNodeWithTag("directory-retry").performClick()
+        ui.waitUntil(20000) { ui.onAllNodesWithText(label(1)).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("directory-signout").performClick()
+        closed()
+        ui.runOnIdle {
+            app.connect(a,System.currentTimeMillis()+120000,DirectoryScope("farm","second","north"),true,origin)
+        }
+        closed()
         read(b,2)
         connect(a,2)
         closed()

@@ -62,7 +62,8 @@ export async function lab(req,legacy) {
     if(login)return reply({access:grants.get(Number(login[1]))});
     const role=await principal(token);
     if(!role)return reply({},401);
-    if(path==='/__ci/downgrade')role.revokeOnRead=true;
+    if(path==='/__ci/offline')role.cut=true;
+    else if(path==='/__ci/downgrade')role.revokeOnRead=true;
     else if(path==='/__ci/logout'){
       const result=await auth('logout?scope=local',ANON_KEY,token,{});
       if(!result.ok)return reply({},503);
@@ -71,5 +72,8 @@ export async function lab(req,legacy) {
     } else return reply({},404);
     return reply();
   }
-  return token?.includes('.') ? live(req):legacy(req);
+  if(!token?.includes('.'))return legacy(req);
+  const profile=await principal(token);
+  if(profile?.cut){profile.cut=false;return reply({},503);}
+  return live(req);
 }

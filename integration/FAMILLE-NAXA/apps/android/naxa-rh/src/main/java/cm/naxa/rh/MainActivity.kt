@@ -113,6 +113,7 @@ private fun String.searchKey() = java.text.Normalizer.normalize(this, java.text.
 
 @Composable
 internal fun HrDirectoryScreen(state: DirectoryState, retry: (() -> Unit)? = null) {
+    val app = androidx.compose.ui.platform.LocalContext.current.applicationContext as? SessionApplication
     // Do not persist employee names or searches in saved instance state.
     val query = remember(state) { mutableStateOf("") }
     val filtered = remember(state, query.value) {
@@ -136,6 +137,14 @@ internal fun HrDirectoryScreen(state: DirectoryState, retry: (() -> Unit)? = nul
             ) {
                 Text(if (androidx.compose.ui.platform.LocalConfiguration.current.locales[0].language == "en")
                     "Refresh directory" else "Actualiser l’annuaire")
+            }
+        }
+        if (app != null && retry != null) item {
+            androidx.compose.material3.TextButton(
+                onClick = { app.disconnect() }, modifier = Modifier.testTag("directory-signout")
+            ) {
+                Text(if (androidx.compose.ui.platform.LocalConfiguration.current.locales[0].language == "en")
+                    "Sign out" else "Déconnexion")
             }
         }
         when (state) {
