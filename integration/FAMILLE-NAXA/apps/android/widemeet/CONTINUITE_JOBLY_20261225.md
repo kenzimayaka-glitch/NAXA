@@ -15,3 +15,7 @@ Workflow `android-widemeet.yml` ajouté à la racine GitHub. Compilation, tests 
 Filtre des notifications restauré après rotation et retour direct à toutes les notifications depuis un filtre vide. Vérifier le changement de compte.
 
 Le filtre push confirme le déclenchement. Échec initial KSP dans naxa-services. Configuration Gradle à la demande sur les modules ciblés. [Contrôle de configuration](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51690521816). Les tests instrumentés doivent encore être exécutés sur appareil ou émulateur.
+
+## BULK 3 — Android 14
+
+[Preuve JVM de la BULK 2](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51690804615) sur eee0ec5b293cef298cfed7609533ef9e0ff89483 avec 7 tests réussis. Le workflow de branche poursuit avec les tests instrumentés et leur rapport XML. Contrôler les notifications, la récupération des salles et la protection des captures. La livraison FCM réelle dépend du paramétrage.
