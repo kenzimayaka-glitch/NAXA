@@ -1,0 +1,66 @@
+name: Jobly · R10 · plan de rapprochement sans écrasement
+on:
+  push:
+    branches: ['bulk/qualification-20261225']
+    paths: ['.github/workflows/jobly-bouclage-plan.yml']
+permissions:
+  contents: read
+jobs:
+  rapprochement:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          sparse-checkout: |
+            integration/qualification-14
+            .github/workflows
+      - name: Qualification des changements postérieurs à l’assemblage
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import ast,subprocess,pathlib,json
+          def git(*args):return subprocess.check_output(['git',*args],text=True).strip()
+          head=git('rev-parse','HEAD')
+          main=git('rev-parse','origin/main')
+          merged=git('merge-tree','--write-tree',main,head)
+          print('PLAN',head,main,merged,flush=True)
+          def changes(before,after,*paths):
+              rows=git("diff-tree","--no-commit-id","--raw","--no-abbrev","-r","--no-renames",before,after,"--",*paths)
+              for line in rows.splitlines():
+                  fields,path=line.split('\t')
+                  mode,newmode,old,new,state=fields.split()
+                  assert not set(path.split('/'))&{'migrations','hosted-migrations'} and state in 'AMD'
+                  yield newmode,old,new,path
+          def blob(rev,path):
+              r=git('ls-tree',rev,'--',':(literal)'+path)
+              return r.split()[2] if r else '0'*40
+          base=git('merge-base',head,main)
+          for mode,old,new,path in changes(head,merged):
+              assert blob(main,path)==new and blob(base,path)==old
+              print('FROM_MAIN',mode,new,path)
+          for mode,old,new,path in changes(main,merged):
+              assert blob(head,path)==new
+          def names():
+              for n in ast.parse(pathlib.Path('integration/qualification-14/compose.py').read_text()).body:
+                  if isinstance(n,ast.Assign) and getattr(n.targets[0],'id',None) in ['modules','standalone']:
+                      yield n.targets[0].id,ast.literal_eval(n.value)
+          shared='integration/FAMILLE-NAXA/'
+          forks=[]
+          for kind,known in names():
+              for name,start in known.items():
+                  new=git('rev-parse','origin/work/'+name)
+                  print('PIN',name,new,git('rev-parse',new+'^{tree}'))
+                  if kind=='standalone':continue
+                  assert git('merge-base',start,new)==start
+                  for mode,o,n,p in changes(start,new,shared+'apps/',shared+'packages/'):
+                      cur=blob(merged,p)
+                      if cur==n:continue
+                      if cur!=o:
+                          print('DIVERGENCE',name,p)
+                          forks.append(p)
+                      else:print('FROM_WORK',mode,n,p)
+          assert not forks,forks
+          print('READY',merged)
+          PY
