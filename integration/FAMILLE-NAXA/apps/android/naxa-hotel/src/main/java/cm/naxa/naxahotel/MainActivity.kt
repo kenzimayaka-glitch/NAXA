@@ -1,5 +1,7 @@
 package cm.naxa.naxahotel
 import android.os.Bundle
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.ui.semantics.*
@@ -27,7 +29,9 @@ class MainActivity: ComponentActivity() {
         val scope=OutboxScope("naxa-hotel","00000000-0000-4000-8000-000000000001","00000000-0000-4000-8000-000000000002","00000000-0000-4000-8000-000000000003","00000000-0000-4000-8000-000000000004")
         val outbox=ScopedOutbox(db.outbox(),scope)
         setContent { MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) { Surface(Modifier.fillMaxSize()) {
-            var connected by remember { mutableStateOf(false) }
+            // Save only navigation. The host must check the live session after recreation.
+            var connected by rememberSaveable { mutableStateOf(false) }
+            BackHandler(enabled = connected) { connected = false }
             if(connected) NativeBusinessWorkspaceScreen("naxa-hotel",(application as? NativeWorkspaceHostProvider)?.workspaceHost("naxa-hotel")) { connected=false }
             else {
             var count by remember { mutableIntStateOf(0) }
