@@ -15,6 +15,7 @@ import org.junit.Test
 
 class NativeWorkspaceNavigationStateInstrumentedTest {
     @get:Rule val rule = createEmptyComposeRule()
+    private val englishHotel get() = context.packageName == "cm.naxa.naxahotel" && context.resources.configuration.locales[0].language == "en"
     private val context: Context get() = InstrumentationRegistry.getInstrumentation().targetContext
 
     private fun launch(): ActivityScenario<Activity> {
@@ -64,30 +65,30 @@ class NativeWorkspaceNavigationStateInstrumentedTest {
     private fun LauncherAndReturnAtLargeFont() {
         launch().use { scenario ->
             rule.waitUntil(5_000) { context.resources.configuration.fontScale >= 1.49f }
-            rule.onNodeWithText("Ouvrir l’espace professionnel").performScrollTo().assertIsDisplayed()
+            rule.onNodeWithText(if (englishHotel) "Open professional workspace" else "Ouvrir l’espace professionnel").performScrollTo().assertIsDisplayed()
             if (context.packageName == "cm.naxa.naxahotel") {
                 check(context.applicationInfo.loadLabel(context.packageManager).toString() == "SUITE by Naxa")
                 rule.onNodeWithText("SUITE by Naxa").assertExists()
                 rule.onNodeWithText("NAXA HOTEL").assertDoesNotExist()
             }
             capture("home")
-            rule.onNodeWithText("Ouvrir l’espace professionnel").performScrollTo().performClick()
-            rule.onNodeWithText("Session indisponible. Connectez-vous via le service autorisé.").assertExists()
+            rule.onNodeWithText(if (englishHotel) "Open professional workspace" else "Ouvrir l’espace professionnel").performScrollTo().performClick()
+            rule.onNodeWithText(if (englishHotel) "Session unavailable. Sign in through the authorised service." else "Session indisponible. Connectez-vous via le service autorisé.").assertExists()
             scenario.recreate()
-            rule.onNodeWithText("Session indisponible. Connectez-vous via le service autorisé.").assertExists()
-            rule.onNodeWithText("Valider en ligne").assertDoesNotExist()
-            rule.onNodeWithText("Session indisponible. Connectez-vous via le service autorisé.").assertIsDisplayed()
+            rule.onNodeWithText(if (englishHotel) "Session unavailable. Sign in through the authorised service." else "Session indisponible. Connectez-vous via le service autorisé.").assertExists()
+            rule.onNodeWithText(if (englishHotel) "Confirm online" else "Valider en ligne").assertDoesNotExist()
+            rule.onNodeWithText(if (englishHotel) "Session unavailable. Sign in through the authorised service." else "Session indisponible. Connectez-vous via le service autorisé.").assertIsDisplayed()
             if (context.packageName == "cm.naxa.naxahotel") {
                 rule.onNodeWithText("SUITE by Naxa").assertExists()
                 rule.onNodeWithText("NAXA HOTEL").assertDoesNotExist()
             }
             capture("professional-restored")
             InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-            rule.onNodeWithText("Ouvrir l’espace professionnel").assertExists()
+            rule.onNodeWithText(if (englishHotel) "Open professional workspace" else "Ouvrir l’espace professionnel").assertExists()
 
-            rule.onNodeWithText("Ouvrir l’espace professionnel").performScrollTo().performClick()
-            rule.onNodeWithText("Retour à la démonstration").performScrollTo().performClick()
-            rule.onNodeWithText("Ouvrir l’espace professionnel").assertExists()
+            rule.onNodeWithText(if (englishHotel) "Open professional workspace" else "Ouvrir l’espace professionnel").performScrollTo().performClick()
+            rule.onNodeWithText(if (englishHotel) "Back to demo" else "Retour à la démonstration").performScrollTo().performClick()
+            rule.onNodeWithText(if (englishHotel) "Open professional workspace" else "Ouvrir l’espace professionnel").assertExists()
 
             if (context.packageName == "cm.naxa.campus237") {
                 rule.onNodeWithText("Bourse aux manuels scolaires").performScrollTo().performClick()
