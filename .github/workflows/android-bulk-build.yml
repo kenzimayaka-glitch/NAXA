@@ -22,6 +22,7 @@ jobs:
     if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions: {}
+    environment: production
     timeout-minutes: 2
     outputs:
       matrix: ${{ steps.selection.outputs.matrix }}
@@ -47,6 +48,20 @@ jobs:
               sys.exit("No variants selected")
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
               print("matrix=" + json.dumps({"include":rows},separators=(",",":")), file=out)
+      - name: Verify the public transfer certificate before assembling
+        env:
+          TRANSFER: ${{ secrets.ANDROID_TRANSPORT_CERT_B64 }}
+        shell: python
+        run: |
+          import os,base64,subprocess
+          try:
+              cert=base64.b64decode(os.environ.pop('TRANSFER'),validate=True)
+              def valid(seconds):
+                  return subprocess.run(['openssl','x509','-noout','-checkend',str(seconds)],input=cert,capture_output=True,timeout=5).returncode==0
+              if not valid(0):raise SystemExit('Transfert indisponible avant compilation')
+              if not valid(604800):print('::warning::Le certificat de transport Android expire sous sept jours. Vérifier le transfert avant le lot suivant.')
+              print('TRANSPORT_CERT_VALID')
+          except Exception:raise SystemExit('Contrôle du transfert impossible')
   build:
     needs: select
     environment: production
@@ -95,21 +110,13 @@ jobs:
           tmp="$(mktemp -d "$RUNNER_TEMP/release.XXXXXXXX")"
           trap 'rm -rf -- "$tmp"' EXIT
           mkdir -p "$tmp/home" "$tmp/gradle"
-          if [[ "$MODULE" == ":widemeet" ]]; then
-            # Resolve only the two Android modules used by WideMeet, in this runner's checkout.
-            sed -i '/^include(/d; /^project(/ { /core-android/b; /widemeet/b; d; }' settings.gradle.kts
-            sed -i '/^rootProject.name/a include(":core-android", ":widemeet")' settings.gradle.kts
-            grep -q '^project(":widemeet")' settings.gradle.kts
-            grep -q '^project(":core-android")' settings.gradle.kts
-            echo 'WIDEMEET_MODULES_READY'
-          fi
           target="$MODULE:assemble$VARIANT"
           transport=()
+          extra=()
           if [[ "$MODULE" == ":widemeet" ]]; then
-            # Use the project default endpoint first and change it only after a transient response.
+            # Keep Kotlin 2 compilation and all release checks. This UAST setting is confined to Lint.
             transport=(WM_CI_CENTRAL_ALTERNATE=false)
-            # Build the Release APK itself. Do not report any aggregate assemble or lint outcome here.
-            target=":widemeet:packageRelease"
+            extra=(-Pandroid.experimental.lint.version=8.8.2 -Pandroid.lint.useK2Uast=false :widemeet:lintVitalRelease)
           fi
           (
             while sleep 45; do
@@ -149,7 +156,7 @@ jobs:
             timeout -k 30s 8m gradle --console=plain --info --no-watch-fs -Dorg.gradle.internal.http.connectionTimeout=16000 -Dorg.gradle.internal.http.socketTimeout=30000 --no-daemon --no-scan --no-build-cache --no-configuration-cache \
             --configure-on-demand --max-workers=2 "-Dorg.gradle.jvmargs=-Xmx6g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" \
             -Pkotlin.compiler.execution.strategy=in-process -Pandroid.useAndroidX=true \
-            "$target" >"$tmp/build" 2>&1
+            "${extra[@]}" "$target" >"$tmp/build" 2>&1
           }
           attempt_release() {
             local rc=0
@@ -166,6 +173,18 @@ jobs:
             if [[ "$MODULE" == ":widemeet" ]]; then
               grep -q '^PACKAGE_TASK_SUCCESS$' "$tmp/build"
               grep -q 'BUILD SUCCESSFUL' "$tmp/build"
+              for name in lintVitalAnalyzeRelease lintVitalReportRelease lintVitalRelease assembleRelease; do
+                grep -Eq "^> Task :widemeet:$name( |$)" "$tmp/build" || { echo '::error::MISSING_LIFECYCLE_TASK'; exit 1; }
+                if grep -Eq "^> Task :widemeet:$name (SKIPPED|FAILED|NO-SOURCE)" "$tmp/build"; then
+                  echo '::error::RELEASE_TASK_INCOMPLETE'
+                  exit 1
+                fi
+              done
+              if grep -Eqi 'lint (has )?crashed|lint (internal|infrastructure) error|unexpected failure during lint|unexpected failure during analysis|lint analysis was not performed|could not analyze' "$tmp/build"; then
+                echo '::error::LINT_INCOMPLETE'
+                exit 1
+              fi
+              echo 'LINT_AND_ASSEMBLY_OK'
               echo 'PACKAGE_AND_BUILD_SUCCESS'
             fi
           else
