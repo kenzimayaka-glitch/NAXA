@@ -166,7 +166,12 @@ private fun cashStatus(s:String,en:Boolean):String=when(s){
 }
 
 @Composable
-internal fun NativeCashSections(ops:NativeOperations,back:()->Unit) = key(ops) {
+internal fun NativeCashSections(ops:NativeOperations,back:()->Unit) {
+    key(ops) { CashSectionsBody(ops,back) }
+}
+
+@Composable
+private fun CashSectionsBody(ops:NativeOperations,back:()->Unit) {
     val en=LocalWorkspaceEnglish.current || StoreLocale.current=="en"
     fun t(fr:String,eng:String)=if(en)eng else fr
     val labels=listOf(t("Clients","Customers"),t("Crédits","Credit"),t("Mes ventes","My sales"),
@@ -176,7 +181,7 @@ internal fun NativeCashSections(ops:NativeOperations,back:()->Unit) = key(ops) {
             Text(t("Sélectionnez un poste de caisse actif dans votre pharmacie.","Select an active cashier role at your pharmacy."))
             TextButton(onClick=back){Text(t("Retour","Back"))}
         }
-        return@key
+        return
     }
     val reader=remember(ops){CashReader(ops)}
     var tab by remember{mutableStateOf(CashView.Clients)}
