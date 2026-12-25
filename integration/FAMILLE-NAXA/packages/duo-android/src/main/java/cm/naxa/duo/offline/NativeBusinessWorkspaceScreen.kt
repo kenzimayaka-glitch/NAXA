@@ -34,8 +34,8 @@ fun NativeBusinessWorkspaceScreen(appId:String,host:NativeWorkspaceHost?,onBack:
  LaunchedEffect(workspace,live){if(workspace!=null){try{reload()}catch(e:CancellationException){throw e}catch(e:Exception){available=emptyList();pending=emptyList();onlineRefs=emptyList();onlineNotice=null;p04Rows=emptyList();error=true}}}
  fun run(action:suspend ()->Unit){busy=true;error=false;coroutine.launch{try{action();reload()}catch(e:CancellationException){throw e}catch(e:Exception){available=emptyList();pending=emptyList();p04Rows=emptyList();error=true}finally{busy=false}}}
  fun label(action:String)=when(action){"room.transition"->"Chambre";"linen.transfer"->"Linge";"teacher.transition"->"Séance pédagogique";"library.return"->"Retour bibliothèque";"reception.checkin"->"Entrée séjour";"reception.checkout"->"Sortie séjour";"night.close"->"Clôture caisse";"school.payment"->"Règlement scolaire";"transfer.repair"->"Réparation dossier";else->"Opération"}
- Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
-  Text(if(appId=="naxa-hotel")"NAXA HOTEL" else "CAMPUS237",style=MaterialTheme.typography.headlineMedium)
+ Column(Modifier.fillMaxSize().then(if (appId == "naxa-hotel") Modifier.safeDrawingPadding() else Modifier).verticalScroll(rememberScrollState()).padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+  Text(if(appId=="naxa-hotel")"SUITE by Naxa" else "CAMPUS237",style=MaterialTheme.typography.headlineMedium)
   OutlinedButton(onClick=onBack){Text("Retour à la démonstration")}
   Text("Espace professionnel")
   if(live==null)Text("Session indisponible. Connectez-vous via le service autorisé.") else Text("Session vérifiée. Une opération en attente n’est pas confirmée.")
