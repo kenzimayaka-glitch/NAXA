@@ -53,14 +53,19 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private val accents = Regex("\\p{M}+")
+private fun String.searchKey() = java.text.Normalizer.normalize(this, java.text.Normalizer.Form.NFD)
+    .replace(accents, "").lowercase(java.util.Locale.ROOT)
+
 @Composable
 internal fun HrDirectoryScreen(state: DirectoryState) {
     // Do not persist employee names or searches in saved instance state.
     val query = remember(state) { mutableStateOf("") }
     val filtered = remember(state, query.value) {
-        val term = query.value.trim()
+        val terms = query.value.searchKey().split(Regex("\\s+")).filter { it.isNotEmpty() }
         (state as? DirectoryState.Ready)?.entries.orEmpty().filter {
-            it.displayName.contains(term, ignoreCase = true)
+            val name = it.displayName.searchKey()
+            terms.all { part -> name.contains(part) }
         }
     }
     LazyColumn(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(horizontal = 24.dp, vertical = 20.dp),
@@ -76,8 +81,24 @@ internal fun HrDirectoryScreen(state: DirectoryState) {
                 item { OutlinedTextField(
                     value = query.value, onValueChange = { query.value = it.take(120) },
                     singleLine = true, modifier = Modifier.fillMaxWidth().testTag("directory-search"),
-                    label = { Text(stringResource(R.string.hr_search)) }
+                    label = { Text(stringResource(R.string.hr_search)) },
+                    trailingIcon = {
+                        if (query.value.isNotEmpty()) {
+                            androidx.compose.material3.TextButton(
+                                onClick = { query.value = "" },
+                                modifier = Modifier.testTag("directory-clear")
+                            ) {
+                                Text(if (androidx.compose.ui.platform.LocalConfiguration.current.locales[0].language == "en") "Clear" else "Effacer")
+                            }
+                        }
+                    }
                 ) }
+                if (filtered.isNotEmpty() && query.value.isNotBlank()) item {
+                    val en = androidx.compose.ui.platform.LocalConfiguration.current.locales[0].language == "en"
+                    val label = if (en) "Results" else "Résultats"
+                    Text("$label · ${filtered.size}", Modifier.testTag("directory-count")
+                        .semantics { liveRegion = LiveRegionMode.Polite })
+                }
                 items(filtered, key = { it.id }) { entry ->
                     Text(entry.displayName, style = MaterialTheme.typography.bodyLarge)
                 }
