@@ -32,7 +32,7 @@ begin
  begin perform grillad_private.attendance_photo(o,s,b);raise exception 'Role not revoked';exception when insufficient_privilege then null;end;
  update grillad_private.attendance set photo_until=now()-interval '1 second' where id=a;
  begin perform grillad_private.attendance_photo(o,s,a);raise exception 'Expired';exception when insufficient_privilege then null;end;
- if (select count(*) from grillad_private.attendance_photo_access where viewer=auth.uid())<>2 then raise exception 'Read log';end if;
+ if (select count(*) from grillad_private.attendance_photo_access as audit where audit.viewer=auth.uid())<>2 then raise exception 'Read log';end if;
  raise notice 'GRILLAD_PRIVATE_PHOTO bound=2 actor=denied site=denied expired=denied demoted=denied audited=2';
 end $$;
 """)
