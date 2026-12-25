@@ -22,7 +22,7 @@ const event=(n,reference,amountXaf)=>({
       version:1,posted:false,verifiedPayment:false},
   command:{expectedVersion:0,payload:{kind:'record',date:'2026-12-03',nature:'income',amountXaf,reference}}
 });
-let changed=false,cut=false,other=false,role='administrator',reads=0;
+let drift=false,changed=false,cut=false,other=false,role='administrator',reads=0;
 const fetcher=async(url,init)=>{
   const body=JSON.parse(init.body);
   assert.equal(body.siteId,scope.siteId);
@@ -30,6 +30,7 @@ const fetcher=async(url,init)=>{
   if(url.endsWith('/v1/canonical/read'))return Response.json({...scope,revision:state.outbox.length,snapshot:state});
   assert(url.endsWith('/v1/finance/pull'));
   ++reads;
+  if(drift&&body.after==='2')return Response.json({...scope,next:'3',hasMore:false,events:[event(3,'Lot-C',1500)]});
   if(cut)throw Error('LINK_LOST');
   return Response.json({...scope,siteId:other?id(90):scope.siteId,next:'2',hasMore:false,
     events:body.after==='0'?[event(1,'lot-a',1000),event(2,'Lot-B',1499)]:[]});
@@ -42,6 +43,7 @@ cut=false;
 const outcome=await c.compareDeliveries();
 assert.deepEqual(outcome,{siteId:scope.siteId,revision:8,cursor:'2',matched:1,review:1,missing:1,verifiedPayment:false,posted:false});
 assert(!JSON.stringify(outcome).includes('synthetic'));
+drift=true;await assert.rejects(c.compareDeliveries(),/JOURNAL_CHANGED/);drift=false;
 other=true;await assert.rejects(c.compareDeliveries(),/INVALID_PAGE/);other=false;
 role='field';await assert.rejects(c.compareDeliveries(),/ADMIN_REQUIRED/);role='administrator';
 reads=0;changed=true;await assert.rejects(c.compareDeliveries(),/IDENTITY_CHANGED/);
