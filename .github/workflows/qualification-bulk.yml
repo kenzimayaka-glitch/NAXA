@@ -5,13 +5,59 @@ on:
 permissions:
   contents: read
 jobs:
+  dual-schema:
+    defaults:
+      run:
+        working-directory: integration/FAMILLE-NAXA
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: local_test_only
+          POSTGRES_DB: bridge
+        options: >-
+          --health-cmd "pg_isready -U postgres -d bridge"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Apply actual donor and recipient schemas and exercise mission lifecycle
+        run: |
+          set -euo pipefail
+          { cat <<'SQL'
+          create role anon;create role authenticated;create role service_role bypassrls;
+          create schema auth;create table auth.users(id uuid primary key);
+          create function auth.uid() returns uuid language sql stable as $$select null::uuid$$;
+          create function auth.jwt() returns jsonb language sql stable as $$select '{}'::jsonb$$;
+          SQL
+          cat docs/loyable/qualification/n1-auth/schema.sql docs/loyable/qualification/n2/schema.sql docs/loyable/qualification/n3/schema.sql docs/loyable/qualification/n4/schema.sql docs/loyable/qualification/n5/schema.sql docs/loyable/qualification/n6/schema.sql
+          # The donor draft intentionally ends with ROLLBACK; retain all DDL only inside this disposable CI database.
+          test "$(tail -n 1 supabase/drafts/naxa_services_v1.sql)" = 'rollback;'
+          sed '$s/^rollback;$/commit;/' supabase/drafts/naxa_services_v1.sql
+          echo "select to_regclass('public.ns_sites') as donor_schema_ready;"
+          cat docs/loyable/qualification/n6/naxa-services-receiver.sql docs/loyable/qualification/n6/services-bridge-test.sql; } | docker exec -i "${{ job.services.postgres.id }}" psql -X -U postgres -d bridge -v ON_ERROR_STOP=1
+  signed-return:
+    defaults:
+      run:
+        working-directory: integration/FAMILLE-NAXA
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test docs/loyable/qualification/n6/services-return.test.mjs
   android:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        root: [FAMILLE-NAXA/apps/android/grillad-navigation3, FAMILLE-NAXA/apps/android/loyable-navigation3, FAMILLE-NAXA/apps/android/naxa-services/standalone, FAMILLE-NAXA/apps/android/bootik/qualification]
+        root: [FAMILLE-NAXA/apps/android/naxa360, FAMILLE-NAXA/apps/android/my-naxa, FAMILLE-NAXA/apps/android/naxa-rh, FAMILLE-NAXA/apps/android/kultiva, FAMILLE-NAXA]
     steps:
       - uses: actions/checkout@v6
         with:
@@ -34,7 +80,9 @@ jobs:
           adb shell svc wifi disable
           adb shell svc data disable
           cd "$GITHUB_WORKSPACE/integration/${{ matrix.root }}"
-          gradle --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process connectedDebugAndroidTest >/tmp/output 2>&1 || { tail -45 /tmp/output; exit 1; }
+          tasks=connectedDebugAndroidTest
+          if [[ "$PWD" == */FAMILLE-NAXA ]]; then tasks=":kiosko:connectedDebugAndroidTest :zipple:connectedDebugAndroidTest :cotiz:connectedDebugAndroidTest :campus237:connectedDebugAndroidTest :naxa-security:connectedDebugAndroidTest :widemeet:connectedDebugAndroidTest"; fi
+          gradle --continue --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process $tasks >/tmp/output 2>&1 || { tail -45 /tmp/output; exit 1; }
           tail /tmp/output
           find "$GITHUB_WORKSPACE/integration" -path '*/connected/*xml' -name 'TEST-*' | grep .
           SH
@@ -50,21 +98,3 @@ jobs:
         with:
           name: instrumentation-${{ strategy.job-index }}
           path: integration/**/outputs/androidTest-results/
-  dependances:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - run: |
-          git ls-files | grep -Ei '(favorite|favori).*([.]cjs|[.]mjs|[.]yml)$' | head -60 || true
-          git grep -l 'services-bridge-test.sql' -- '*.yml' | head -10 || true
-          find integration/FAMILLE-NAXA -name settings.gradle.kts | head -40
-          ls integration/FAMILLE-NAXA/apps/web
-      - env:
-          CF: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
-        run: |
-          for path in pages/projects workers/scripts; do
-            curl -fsS -H "Authorization: Bearer $CF" "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT/$path" | jq -r '.result[]|(.name // .id)' | grep -Ei 'naxa|kiosko|agricolte|kultiva|campus|vigil|suite|hotel'
-          done
