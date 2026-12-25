@@ -137,7 +137,10 @@ import java.util.UUID
     }
    }
    item{
-    Text(decisionSummary(history),modifier=Modifier.testTag("detailSummary"),style=MaterialTheme.typography.bodyMedium)
+    Column{
+     Text(decisionSummary(history),modifier=Modifier.testTag("detailSummary"),style=MaterialTheme.typography.bodyMedium)
+     if(key !in conflicts)ReviewPanel(history,log)
+    }
    }
    if(key in conflicts && session!=null)item{
     val refused=log.last{it[1]==key}

@@ -1,0 +1,26 @@
+package cm.naxa.finance
+
+import org.junit.Test
+import org.junit.Assert.*
+
+class ReviewTest{
+ val h=listOf(listOf("0","a","t","DV1","Client","10000","1000","v1","2099-01-01"),listOf("1","a","t","F1"),listOf("2","a","t","A1","1500"),listOf("3","a","t","R1","3000"),listOf("3","a","t","R2","6500"))
+ fun point(input:String,folder:Journal=h,all:Journal=folder)=review(folder,all,listOf(input))
+ @Test fun allMatchedAfterCredit(){assertTrue(point("r1 | 3000\nR2|6500").contains("Reste à justifier · 0 XAF"))}
+ @Test fun partialAndPending(){
+  val s=point("R2 | 6500")
+  assertTrue(s.contains("Reste à justifier · 3000 XAF"))
+  assertTrue(s.contains("Non pointés · R1"))
+ }
+ @Test fun rejectDuplicateAmountOrMissingReference(){
+  for(bad in listOf("R1|3000\nr1|3000","R3 | 4000","R1|3001","|0","R1|","R1"))assertTrue(runCatching{point(bad)}.isFailure)
+ }
+ @Test fun noCrossAllocation(){
+  val all=h+listOf(listOf("3","b","t","R3","2000"))
+  assertTrue(runCatching{point("R3|2000",h,all)}.isFailure)
+ }
+ @Test fun refusedIfDisputedOrExcess(){
+  assertTrue(runCatching{point("R1|3000",h+listOf(listOf("4","a","t")))}.isFailure)
+  assertTrue(runCatching{point("R1|3000\nR2|6500",h+listOf(listOf("2","a","t","A2","1")))}.isFailure)
+ }
+}
