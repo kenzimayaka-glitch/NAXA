@@ -901,7 +901,7 @@ begin
   if v.listing_id<>l.id or v.listing_revision<>l.revision or v.full_name is distinct from trim(p->>'full_name') or v.age is distinct from (p->>'age')::integer or v.profession is distinct from trim(p->>'profession') or v.occupants is distinct from (p->>'occupants')::integer or v.rent is distinct from (p->>'rent')::bigint or v.advance_months is distinct from (p->>'advance_months')::integer or v.whatsapp<>phone or v.wait_hours<>hours then return null;end if;
   return jsonb_build_object('id',eid,'received',true,'expires_at',v.expires_at);
  end if;
- if exists(select 1 from public.ly_n6_market_proposal where listing_id=l.id and whatsapp=phone and state='pending' and expires_at>now()) then return null;end if;
+ if exists(select 1 from public.ly_n6_market_proposal where listing_id=l.id and listing_revision=l.revision and whatsapp=phone and state='pending' and expires_at>now()) then return null;end if;
  if (select count(*) from public.ly_n6_market_proposal where listing_id=l.id and created_at>now()-interval '1 hour')>=100 then return null;end if;
  insert into public.ly_n6_market_proposal(id,listing_id,org_id,listing_revision,listing_title,city,neighborhood,initial_rent,caution,initial_advance,full_name,age,profession,occupants,rent,advance_months,whatsapp,wait_hours,expires_at) values(eid,l.id,l.org_id,l.revision,l.title,l.city,l.neighborhood,l.rent,l.caution,l.advance_months,trim(p->>'full_name'),(p->>'age')::integer,trim(p->>'profession'),(p->>'occupants')::integer,(p->>'rent')::bigint,(p->>'advance_months')::integer,phone,hours,now()+make_interval(hours=>hours)) returning * into v;
  select site_id into st from public.ly_property_unit where id=l.unit_id and org_id=l.org_id;
@@ -914,7 +914,7 @@ declare v public.ly_n6_market_proposal; l public.ly_n5_listing; r jsonb; decisio
 begin
  if not public.ly_n6_account(p_actor,p_org,p_device) or not public.ly_bill_core_active(p_org) or not exists(select 1 from public.ly_auth_accounts where id=p_actor and org_id=p_org and role_code='owner') then return null;end if;
  if p_op='n6_market_proposals' then
-  update public.ly_n6_market_proposal x set state=case when x.expires_at<=now() then 'expired' else 'unavailable' end where x.org_id=p_org and x.state='pending' and (x.expires_at<=now() or exists(select 1 from public.ly_n5_listing listing_row where listing_row.id=x.listing_id and not public.ly_n5_listing_visible(listing_row.id)));
+  update public.ly_n6_market_proposal x set state=case when x.expires_at<=now() then 'expired' else 'unavailable' end where x.org_id=p_org and x.state='pending' and (x.expires_at<=now() or exists(select 1 from public.ly_n5_listing listing_row where listing_row.id=x.listing_id and (x.listing_revision<>listing_row.revision or not public.ly_n5_listing_visible(listing_row.id))));
   select jsonb_build_object('rows',coalesce(jsonb_agg(to_jsonb(z)),'[]'::jsonb)) into r from (select id,listing_id,listing_title,city,neighborhood,initial_rent,caution,initial_advance,full_name,age,profession,occupants,rent,advance_months,whatsapp,expires_at,state from public.ly_n6_market_proposal where org_id=p_org order by created_at desc,id limit 100)z;return r;
  end if;
  if p_op<>'n6_market_decide' or p->'confirmed' is distinct from 'true'::jsonb then return null;end if;
@@ -923,7 +923,8 @@ begin
  select * into l from public.ly_n5_listing where id=v.listing_id and org_id=p_org for update;if not found then return null;end if;
  select * into v from public.ly_n6_market_proposal where id=v.id and org_id=p_org for update;if not found then return null;end if;
  if v.state=decision and v.decision_actor=p_actor then return jsonb_build_object('id',v.id,'state',v.state);end if;
- if v.state<>'pending' or v.expires_at<=now() or not public.ly_n5_listing_visible(l.id) then return null;end if;
+ -- A withdrawal followed by a new publication must not revive a pending offer.
+ if v.state<>'pending' or v.listing_revision<>l.revision or v.expires_at<=now() or not public.ly_n5_listing_visible(l.id) then return null;end if;
  update public.ly_n6_market_proposal set state=decision,decision_at=now(),decision_actor=p_actor where id=v.id;
  return jsonb_build_object('id',v.id,'state',decision);
 exception when data_exception or check_violation then return null;
