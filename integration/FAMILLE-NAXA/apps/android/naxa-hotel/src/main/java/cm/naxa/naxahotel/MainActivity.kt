@@ -32,6 +32,11 @@ class MainActivity: ComponentActivity() {
         val scope=OutboxScope("naxa-hotel","00000000-0000-4000-8000-000000000001","00000000-0000-4000-8000-000000000002","00000000-0000-4000-8000-000000000003","00000000-0000-4000-8000-000000000004")
         val outbox=ScopedOutbox(db.outbox(),scope)
         setContent { MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) { Surface(Modifier.fillMaxSize()) {
+            val desk by ReservationSession.desk.collectAsState()
+            if (desk!=null) {
+                val authorized=requireNotNull(desk)
+                key(authorized){ ReservationScreen(authorized) }
+            } else {
             // Save only navigation. The host must check the live session after recreation.
             var connected by rememberSaveable { mutableStateOf(false) }
             BackHandler(enabled = connected) { connected = false }
@@ -67,7 +72,7 @@ class MainActivity: ComponentActivity() {
                 Text(stringResource(R.string.duo_pending))
                 if(failed)Text(stringResource(R.string.duo_error),color=MaterialTheme.colorScheme.error)
             }
-        }}}}
+        }}}}}
     }
 }
 

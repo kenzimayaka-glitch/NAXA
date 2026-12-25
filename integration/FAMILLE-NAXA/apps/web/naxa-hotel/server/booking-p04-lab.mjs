@@ -40,9 +40,24 @@ export function openBookingP04Lab({filename}={}){
     db.prepare('INSERT INTO room_blocks VALUES(?,?,?,?,?,?)').run(...k,room.id,block.id,block.arrival,block.departure);return {status:'committed'};
    });
   },
+  availability({room,actor,request,rates}={}){
+   if(!room||![room.id,room.organizationId,room.siteId,actor?.id].every(id)||actor.verified!==true||
+      actor.organizationId!==room.organizationId||actor.siteId!==room.siteId||
+      !['manager','reception','group_sales'].includes(actor.role)||room.id!==request?.roomId||
+      room.inventoryStatus!=='active'||!Number.isSafeInteger(room.capacity)||!Number.isSafeInteger(request.guests)||
+      request.guests<1||request.guests>room.capacity||!Array.isArray(rates)||
+      rates.some(r=>r?.siteId!==room.siteId||r?.organizationId!==room.organizationId))return denied('SCOPE_OR_CAPACITY');
+   const input={roomId:room.id,arrival:request.arrival,departure:request.departure,roomType:room.roomType};
+   const occupied=db.prepare("SELECT room AS roomId,arrival,departure FROM bookings WHERE org=? AND site=? AND room=? AND state='confirmed' UNION ALL SELECT room AS roomId,arrival,departure FROM room_blocks WHERE org=? AND site=? AND room=?")
+      .all(room.organizationId,room.siteId,room.id,room.organizationId,room.siteId,room.id);
+   if(localBookingDecision(input,occupied,true)!=='server_confirmation_required')return denied('CONFLICT');
+   const quote=quoteStay(input,rates);
+   if(quote.status!=='base_quote')return denied('RATE_REVIEW');
+   return {status:'available',baseTotal:quote.baseTotal,taxesIncluded:false,confirmed:false};
+  },
   confirm({room,actor,request,rates}={}){
    if(!room||![room.id,room.organizationId,room.siteId,actor?.id,request?.id].every(id)||actor.verified!==true||actor.organizationId!==room.organizationId||actor.siteId!==room.siteId||!['manager','reception','group_sales'].includes(actor.role)||room.id!==request.roomId||!['active','out_of_service'].includes(room.inventoryStatus)||typeof room.roomType!=='string'||typeof request.offline!=='boolean'||!Number.isSafeInteger(room.capacity)||!Number.isSafeInteger(request.guests)||request.guests<1||request.guests>room.capacity||!Array.isArray(rates)||rates.some(r=>r?.siteId!==room.siteId||r.organizationId!==room.organizationId))return denied('SCOPE_OR_CAPACITY');
-   const k=[room.organizationId,room.siteId],input={roomId:room.id,arrival:request.arrival,departure:request.departure,roomType:room.roomType},digest=hash([actor.id,request.id,room.id,request.arrival,request.departure,request.guests,request.offline]);
+   const k=[room.organizationId,room.siteId],input={roomId:room.id,arrival:request.arrival,departure:request.departure,roomType:room.roomType},digest=hash([actor.id,request.id,room.id,request.arrival,request.departure,request.guests,request.offline,...(request.expectedTotal===undefined?[]:[request.expectedTotal])]);
    if(localBookingDecision(input,[],true)!=='server_confirmation_required')return denied('PERIOD');
    return atomic(()=>{
     const prior=db.prepare('SELECT digest,body FROM bookings WHERE org=? AND site=? AND id=?').get(...k,request.id);
@@ -60,6 +75,7 @@ export function openBookingP04Lab({filename}={}){
     }
     if(decision!=='server_confirmation_required')return denied('CALENDAR_REVIEW');
     const q=quoteStay(input,rates);if(q.status!=='base_quote')return denied('RATE_REVIEW');
+    if(request.expectedTotal!==undefined&&q.baseTotal!==request.expectedTotal)return denied('RATE_CHANGED');
     const body={status:'committed',bookingId:request.id,confirmed:true,baseTotal:q.baseTotal,taxesIncluded:false};
     for(const n of q.lines)db.prepare('INSERT INTO nights VALUES(?,?,?,?,?)').run(...k,room.id,n.date,request.id);
     db.prepare('INSERT INTO bookings VALUES(?,?,?,?,?,?,?,?,?)').run(...k,request.id,room.id,input.arrival,input.departure,'confirmed',JSON.stringify(body),digest);
