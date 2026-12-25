@@ -1,6 +1,10 @@
 package cm.naxa.naxa360
 
 import android.os.Bundle
+import androidx.compose.runtime.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.StateFlow
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -19,7 +23,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
-import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
@@ -30,7 +33,46 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
+/** Only the authenticated application host can supply a verified tenant and transport. */
+internal class CockpitBinding(
+    val tenant: String, val request: CockpitPreviewRead.Request, val port: CockpitPreviewRead.Port
+)
+internal interface CockpitHost {
+    // Emit null on logout or revocation. Use a new binding for each scope change.
+    val cockpit: StateFlow<CockpitBinding?>
+}
+
+@Composable
+internal fun BoundCockpit(binding: CockpitBinding?) {
+    if (binding == null) {
+        ReadScreen(CockpitPreviewRead.load(null, null, null))
+        return
+    }
+    key(binding) {
+        var attempt by remember { mutableIntStateOf(0) }
+        var result by remember { mutableStateOf<CockpitReadState?>(null) }
+        LaunchedEffect(attempt) {
+            result = withContext(Dispatchers.IO) {
+                CockpitPreviewRead.load(binding.port, binding.tenant, binding.request)
+            }
+        }
+        val current = result
+        if (current == null) {
+            Column(Modifier.safeDrawingPadding().padding(24.dp)) {
+                androidx.compose.material3.LinearProgressIndicator()
+                Text(if (androidx.compose.ui.platform.LocalConfiguration.current.locales[0].language == "en")
+                    "Loading indicators…" else "Chargement des indicateurs…",
+                    Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            }
+        } else ReadScreen(current) { result = null; attempt++ }
+    }
+}
+
 class MainActivity : ComponentActivity() {
+    private val visible = mutableStateOf(false)
+    override fun onStart() { super.onStart(); visible.value = true }
+    override fun onStop() { visible.value = false; super.onStop() }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -38,7 +80,11 @@ class MainActivity : ComponentActivity() {
             val colors = if (isSystemInDarkTheme()) darkColorScheme(primary = Color(0xFFA7CDC2))
             else lightColorScheme(primary = Color(0xFF185448))
             MaterialTheme(colorScheme = colors) {
-                ReadScreen(CockpitPreviewRead.load(null, null, null))
+                if (visible.value) {
+                    val host = application as? CockpitHost
+                    if (host == null) BoundCockpit(null)
+                    else BoundCockpit(host.cockpit.collectAsState().value)
+                }
             }
         }
     }
@@ -88,7 +134,17 @@ internal fun ReadScreen(state: CockpitReadState, onRetry: (() -> Unit)? = null) 
                 }
             }
             if (state.status == CockpitReadState.Status.VALIDATED_PREVIEW) {
-                verifiedValue?.let { Text(it, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.titleLarge) }
+                verifiedValue?.let { value ->
+                    var hidden by remember { mutableStateOf(false) }
+                    if (!hidden) Text(value, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        style = MaterialTheme.typography.titleLarge)
+                    androidx.compose.material3.TextButton(onClick = { hidden = !hidden },
+                        modifier = Modifier.testTag("cockpit-privacy")) {
+                        Text(if (hidden) {
+                            if (english) "Show value" else "Afficher la valeur"
+                        } else if (english) "Hide value" else "Masquer la valeur")
+                    }
+                }
             }
         }
     }
