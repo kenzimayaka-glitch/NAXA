@@ -24,14 +24,28 @@ class B6SecureWindowTest {
     }
     @Test fun secureWindowHidesKnownPixelsFromSystemCapture() {
         val instrumentation=InstrumentationRegistry.getInstrumentation()
+        // Wake the emulator before measuring compositor output.
+        for (cmd in listOf("input keyevent KEYCODE_WAKEUP", "wm dismiss-keyguard")) {
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(
+                instrumentation.uiAutomation.executeShellCommand(cmd)
+            ).use { it.readBytes() }
+        }
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            val presented = java.util.concurrent.CountDownLatch(1)
             // Only this synthetic test screen is deliberately made non-secure as a positive control.
             scenario.onActivity { activity ->
-                activity.setContentView(FrameLayout(activity).apply { setBackgroundColor(Color.MAGENTA) })
-                activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                val marker = FrameLayout(activity).apply {
+                    setBackgroundColor(Color.MAGENTA)
+                    keepScreenOn = true
+                }
+                activity.setContentView(marker)
+                marker.post {
+                    marker.viewTreeObserver.registerFrameCommitCallback { presented.countDown() }
+                    marker.invalidate()
+                }
             }
             fun matchingPixels(): Int {
-                val bitmap=instrumentation.uiAutomation.takeScreenshot() ?: return 0
+                val bitmap=instrumentation.uiAutomation.takeScreenshot() ?: error("System screenshot unavailable")
                 try {
                     // A grid across the interior is resilient to transient status/navigation overlays.
                     var hits=0
@@ -44,11 +58,16 @@ class B6SecureWindowTest {
                 finally { bitmap.recycle() }
             }
             try {
+                assertTrue("Synthetic frame was not committed", presented.await(15, java.util.concurrent.TimeUnit.SECONDS))
+                scenario.onActivity {
+                    it.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    it.window.decorView.invalidate()
+                }
                 instrumentation.waitForIdleSync()
                 var control=false
                 repeat(60) { if(!control){Thread.sleep(200);control=matchingPixels()>=3} }
                 assertTrue("Synthetic capture positive control must be visible",control)
-            } finally { scenario.onActivity { it.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE) } }
+            } finally { scenario.onActivity { it.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE); it.window.decorView.invalidate() } }
             instrumentation.waitForIdleSync();Thread.sleep(1000)
             repeat(5) {
                 assertTrue("Secure content must not be visible to system screenshot",matchingPixels()==0)

@@ -3,6 +3,7 @@ package cm.naxa.widemeet
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -30,6 +31,7 @@ class PublicSystemBackNavigationTest {
         compose.waitForIdle()
         compose.onNodeWithTag("wm-help-route-back").assertIsDisplayed()
         systemBack()
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("wm-help-route-back").fetchSemanticsNodes().isEmpty() }
         compose.onNodeWithTag("wm-help-route-back").assertDoesNotExist()
         compose.onNodeWithTag("wm-tab-1").assertIsSelected()
         compose.onNodeWithTag("wm-tab-1").assertIsDisplayed()
@@ -39,6 +41,7 @@ class PublicSystemBackNavigationTest {
         compose.onNodeWithTag("wm-help-route-back").assertDoesNotExist()
         compose.onNodeWithTag("wm-tab-1").assertIsSelected().assertIsDisplayed()
         systemBack()
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("wm-login").fetchSemanticsNodes().size == 1 }
         compose.onNodeWithTag("wm-login").performScrollTo().assertIsDisplayed()
     }
 }
