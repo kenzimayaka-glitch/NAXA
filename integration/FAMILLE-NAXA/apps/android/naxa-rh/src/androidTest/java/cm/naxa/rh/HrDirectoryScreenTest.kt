@@ -6,6 +6,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -16,6 +18,20 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class HrDirectoryScreenTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun searchIsClearedWhenAccessIsWithdrawn() {
+        val page = DirectoryState.Ready(listOf(DirectoryEntry("one","Alpha QA"), DirectoryEntry("two","Beta QA")))
+        val shown = mutableStateOf<DirectoryState>(page)
+        compose.setContent { MaterialTheme { HrDirectoryScreen(shown.value) } }
+        compose.onNodeWithTag("directory-search").performTextInput("ALPH")
+        compose.onNodeWithText("Alpha QA").assertIsDisplayed()
+        compose.onNodeWithText("Beta QA").assertDoesNotExist()
+        compose.runOnIdle { shown.value = DirectoryState.Denied }
+        compose.onNodeWithTag("directory-search").assertDoesNotExist()
+        compose.onNodeWithText("Alpha QA").assertDoesNotExist()
+        compose.runOnIdle { shown.value = page }
+        compose.onNodeWithText("Beta QA").assertIsDisplayed()
+    }
 
     @Test fun withdrawingAccessImmediatelyRemovesEmployeeRows() {
         val fixture = "Synthetic QA employee"
