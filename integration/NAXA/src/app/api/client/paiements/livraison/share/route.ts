@@ -127,42 +127,55 @@ export async function POST(request: Request) {
       p_sms_payload_sha256: smsHash,
     });
     if (saveError || saved !== true) return NextResponse.json({ error: saveError?.message ?? "Déclaration non enregistrée." }, { status: 409 });
-    const { data: confirmation } = await db.from("naxa_delivery_payment_confirmations")
-      .select("receipt_number,amount_fcfa,confirmed_at")
-      .eq("reservation_id", reservation.id)
-      .eq("client_id", auth.user.id)
-      .maybeSingle();
+    // The declaration has committed. Even a failed read must not invite a second debit.
+    const refresh = () => NextResponse.json({
+      received: true, status: "awaiting_pair", requiresRefresh: true,
+      message: "Déclaration enregistrée. Actualisez le suivi pour vérifier le reçu. Ne payez pas une seconde fois.",
+    }, { status: 202, headers: { "Cache-Control": "no-store" } });
+    try {
+      const { data: confirmation, error: receiptError } = await db.from("naxa_delivery_payment_confirmations")
+        .select("receipt_number,amount_fcfa,confirmed_at")
+        .eq("reservation_id", reservation.id)
+        .eq("client_id", auth.user.id)
+        .maybeSingle();
 
-    if (confirmation) {
+      if (receiptError) return refresh();
+      if (confirmation) {
+        if (typeof confirmation.receipt_number !== "string" || !/^NAXA-LIV-\d{8}-\d{8}$/.test(confirmation.receipt_number) ||
+            !Number.isSafeInteger(confirmation.amount_fcfa) || confirmation.amount_fcfa <= 0 || confirmation.amount_fcfa !== expectedAmount ||
+            typeof confirmation.confirmed_at !== "string" || !Number.isFinite(Date.parse(confirmation.confirmed_at))) return refresh();
+        return NextResponse.json({
+          received: true,
+          status: "financially_confirmed_waiting_pos",
+          receiptNumber: confirmation.receipt_number,
+          amount: confirmation.amount_fcfa,
+          confirmedAt: confirmation.confirmed_at,
+          message: "Les SMS de débit et de crédit ont été rapprochés. Paiement confirmé par NAXA. Reçu " +
+            confirmation.receipt_number + ". La pharmacie doit encore inscrire le ticket dans sa Caisse.",
+        }, { status: 202, headers: { "Cache-Control": "no-store" } });
+      }
+
+      const { data: paymentRecord, error: recordError } = await db.from("naxa_delivery_payment_records")
+        .select("sms_match_status")
+        .eq("reservation_id", reservation.id)
+        .eq("client_id", auth.user.id)
+        .maybeSingle();
+
+      if (recordError || !paymentRecord) return refresh();
+      const matchStatus = paymentRecord.sms_match_status ?? "not_checked";
+      if (!["awaiting_merchant_sms","manual_review","awaiting_pair","not_checked"].includes(matchStatus)) return refresh();
+      const waitingMessage = matchStatus === "awaiting_merchant_sms"
+        ? "Votre déclaration est enregistrée. NAXA attend le SMS de crédit marchand ; l'absence de ce message dans NAXA ne signifie pas que l'opérateur a échoué."
+        : matchStatus === "manual_review"
+          ? "Votre déclaration et le SMS reçu nécessitent une revue manuelle. Aucun échec opérateur n'est présumé."
+          : "Votre déclaration est enregistrée. NAXA rapproche automatiquement les deux SMS dès qu'ils sont disponibles.";
+
       return NextResponse.json({
         received: true,
-        status: "financially_confirmed_waiting_pos",
-        receiptNumber: confirmation.receipt_number,
-        amount: confirmation.amount_fcfa,
-        confirmedAt: confirmation.confirmed_at,
-        message: "Les SMS de débit et de crédit ont été rapprochés. Paiement confirmé par NAXA. Reçu " +
-          confirmation.receipt_number + ". La pharmacie doit encore inscrire le ticket dans sa Caisse.",
-      }, { status: 202 });
-    }
-
-    const { data: paymentRecord } = await db.from("naxa_delivery_payment_records")
-      .select("sms_match_status")
-      .eq("reservation_id", reservation.id)
-      .eq("client_id", auth.user.id)
-      .maybeSingle();
-
-    const matchStatus = paymentRecord?.sms_match_status ?? "not_checked";
-    const waitingMessage = matchStatus === "awaiting_merchant_sms"
-      ? "Votre déclaration est enregistrée. NAXA attend le SMS de crédit marchand ; l'absence de ce message dans NAXA ne signifie pas que l'opérateur a échoué."
-      : matchStatus === "manual_review"
-        ? "Votre déclaration et le SMS reçu nécessitent une revue manuelle. Aucun échec opérateur n'est présumé."
-        : "Votre déclaration est enregistrée. NAXA rapproche automatiquement les deux SMS dès qu'ils sont disponibles.";
-
-    return NextResponse.json({
-      received: true,
-      status: matchStatus,
-      message: waitingMessage,
-    }, { status: 202 });
+        status: matchStatus,
+        message: waitingMessage,
+      }, { status: 202, headers: { "Cache-Control": "no-store" } });
+    } catch { return refresh(); }
   } catch {
     return NextResponse.json({ error: "Service de déclaration de paiement indisponible." }, { status: 503 });
   }

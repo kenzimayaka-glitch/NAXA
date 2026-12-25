@@ -16,9 +16,18 @@ import com.google.zxing.qrcode.QRCodeWriter
 import org.json.JSONObject
 import java.util.UUID
 
+internal fun bootikSignatureTimeline(issued:Any?,signed:Any?,signer:Any?):Boolean {
+ if(issued !is String || signed !is String || signer !is String || signer.isBlank())return false
+ return runCatching {
+  val emission=java.time.OffsetDateTime.parse(issued).toInstant()
+  val signature=java.time.OffsetDateTime.parse(signed).toInstant()
+  !signature.isBefore(emission)
+ }.getOrDefault(false)
+}
+
 internal fun bootikDocumentVerificationUri(record:JSONObject):String?{
  val signature=record.optJSONObject("signature")?:return null
- if(record.opt("fiscal")!=false||signature.isNull("signed_at")||signature.optString("signed_at").isBlank())return null
+ if(record.opt("fiscal")!=false||!bootikSignatureTimeline(record.opt("issued_at"),signature.opt("signed_at"),signature.opt("signer_name")))return null
  val order=record.optString("order_id");val no=record.optString("document_no")
  if(runCatching{UUID.fromString(order).toString()!=order}.getOrDefault(true))return null
  if(!no.matches(Regex("[A-Za-z0-9_-]{1,80}")))return null

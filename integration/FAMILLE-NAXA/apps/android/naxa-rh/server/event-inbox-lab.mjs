@@ -32,7 +32,7 @@ export function openReferenceInbox({filename,verify,clock=Date.now,interrupt=()=
     UNIQUE(tenant,site,producer,link,eid),UNIQUE(tenant,site,producer,link,idem))`);
   function authorized(token,e){
     const g=verify(token);
-    if(g?.active!==true||g.enabled!==true||!id(g.tenant)||!id(g.site)||g.link!==e.tenant_link_id||
+    if(g?.active!==true||g.revokedAt!=null||g.enabled!==true||!id(g.tenant)||!id(g.site)||g.link!==e.tenant_link_id||
        g.producer!==e.producer||!Number.isSafeInteger(g.expires)||g.expires<=clock()||
        !Array.isArray(g.types)||!g.types.includes(e.type))return null;
     return [g.tenant,g.site,g.producer,g.link];
@@ -76,5 +76,28 @@ export function openReferenceInbox({filename,verify,clock=Date.now,interrupt=()=
       if(!committed)db.exec('ROLLBACK');
     }
   }
-  return {receive,close:()=>db.close()};
+  // Aggregate pending ERP minutes only. No payroll entry or automatic approval.
+  function timeReview(token,{subject,from,until}={}){
+    if(!id(subject)||!day(from)||!day(until)||until<=from||
+       (Date.parse(until)-Date.parse(from))/86400000>366)return {status:400};
+    const access=()=>{
+      const grant=verify(token);
+      if(!grant||grant.active!==true||grant.enabled!==true||grant.revokedAt!=null||
+         grant.producer!=='erp'||!id(grant.link)||!id(grant.tenant)||!id(grant.site)||
+         !Number.isSafeInteger(grant.expires)||grant.expires<=clock()||
+         !Array.isArray(grant.timeReviewSubjects)||!grant.timeReviewSubjects.includes(subject)||
+         !Array.isArray(grant.types)||!grant.types.includes('work.activity.recorded'))return null;
+      return [grant.tenant,grant.site,grant.link];
+    };
+    const key=access();
+    if(!key)return {status:403};
+    const days=db.prepare(`SELECT json_extract(body,'$.payload.date') AS day,
+       sum(json_extract(body,'$.payload.minutes')) AS minutes,count(*) AS entries
+       FROM incoming WHERE producer='erp' AND tenant=? AND site=? AND link=? AND subject=?
+       AND status='pending_time_review' AND json_extract(body,'$.payload.date')>=?
+       AND json_extract(body,'$.payload.date')<? GROUP BY 1 ORDER BY 1`).all(...key,subject,from,until);
+    if(JSON.stringify(access())!==JSON.stringify(key))return {status:403};
+    return {status:200,subject,from,until,days,totalMinutes:days.reduce((n,d)=>n+d.minutes,0),approved:false};
+  }
+  return {receive,timeReview,close:()=>db.close()};
 }

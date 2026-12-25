@@ -327,11 +327,11 @@ object NaxaApi {
         val access=SupabaseSession.getAccessToken(context)
         val text=listOf(senderTitle,message).filter { it.isNotBlank() }.joinToString(" · ").take(8000)
         if(!valid())return false
-        HttpClient.post(SupabaseSession.trimSlash(target.base)+"/api/paiements/android-notifications",access,null,
+        val response=HttpClient.post(SupabaseSession.trimSlash(target.base)+"/api/paiements/android-notifications",access,null,
             JSONObject().put("deviceId",target.device).put("deviceToken",target.credential)
                 .put("canal",channel).put("sourcePackage",sourcePackage)
                 .put("notificationText",text).put("postedAt",Instant.ofEpochMilli(receivedAtMillis).toString()))
-        return valid()
+        return valid() && CaptureReply.notification(response.opt("received")==true,response.opt("status") as? String,response.opt("eventId") as? String)
     }
 
     fun submitProfessionalSharedSms(context: Context, channel: String, smsText: String): JSONObject {
@@ -360,7 +360,14 @@ object NaxaApi {
         if(!valid())return
         val response=HttpClient.post(SupabaseSession.trimSlash(target.base)+path,access,null,body)
         if(!valid())return
-        SecureVault.put(context,"last_capture_status",if(admin)response.optString("status","received") else "received_for_matching")
+        val receipt=response.opt("receipt")
+        val status=CaptureReply.status(admin,response.opt("received")==true,response.opt("status") as? String,
+            response.opt("eventId") as? String,when(receipt) {
+                is String -> receipt.isNotBlank() && receipt!="null"
+                is JSONObject -> receipt.length()>0
+                else -> false
+            })
+        SecureVault.put(context,"last_capture_status",status)
         SecureVault.put(context,"last_capture_at",System.currentTimeMillis().toString())
     }
 

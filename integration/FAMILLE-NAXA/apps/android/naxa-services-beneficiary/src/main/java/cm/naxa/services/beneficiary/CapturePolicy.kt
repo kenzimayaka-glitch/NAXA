@@ -1,6 +1,23 @@
 package cm.naxa.services.beneficiary
 
 internal object CapturePolicy {
+    fun <T> guardedExchange(valid:()->Boolean, request:()->T):T {
+        check(valid()) { "Session modifiée avant envoi." }
+        val result=request()
+        check(valid()) { "Session modifiée pendant l’envoi. Vérifiez le rapprochement." }
+        return result
+    }
+
+    fun multipart(parts:List<String?>):String? {
+        if(parts.isEmpty() || parts.any { it.isNullOrEmpty() }) return null
+        val body=StringBuilder()
+        for(part in parts) {
+            if(requireNotNull(part).length>8000-body.length) return null
+            body.append(part)
+        }
+        return body.toString()
+    }
+
     // A stored candidate is acknowledged even when awaiting review; it is not a paid entitlement.
     fun acknowledged(status: String?): Boolean = status in setOf("pending","matched","review","rejected")
     fun nextOutstanding(count:Int, acknowledged:Boolean):Int? =
