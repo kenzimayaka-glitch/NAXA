@@ -35,6 +35,12 @@ internal fun stationParents(mode:JSONObject?):List<String> = when(mode?.optStrin
 }
 
 @Composable internal fun ZippleNativeStations(api:ZippleBusiness,session:Session,site:String,en:Boolean,mode:JSONObject?=null){
+ key(session.member,session.token,session.role,site){
+  if(session.permits(site))StationWorkspace(api,session,site,en,mode)
+ }
+}
+
+@Composable private fun StationWorkspace(api:ZippleBusiness,session:Session,site:String,en:Boolean,mode:JSONObject?){
  val tr:(String,String)->String={fr,eng->if(en)eng else fr};val scope=rememberCoroutineScope()
  val manager=session.role in setOf("promoteur","manager")
  var data by remember{mutableStateOf<JSONObject?>(null)};var config by remember{mutableStateOf<JSONObject?>(null)}
@@ -43,9 +49,18 @@ internal fun stationParents(mode:JSONObject?):List<String> = when(mode?.optStrin
  var itemSearch by remember(session.member,site){mutableStateOf("")};var showAvailability by remember(session.member,site){mutableStateOf(false)}
  var limits by remember(session.member,site){mutableStateOf<Map<String,String>>(emptyMap())};var windows by remember(session.member,site){mutableStateOf<Map<String,Pair<String,String>>>(emptyMap())}
  var label by remember{mutableStateOf("")};val parents=stationParents(mode);var post by remember(parents){mutableStateOf(parents.firstOrNull().orEmpty())};var slots by remember{mutableStateOf("1")};var configuration by remember{mutableStateOf(false)}
- suspend fun load(){data=api.call(session,site,"station_snapshot") as? JSONObject}
+ // A poll begun before a write must never put a cancelled ticket back on screen.
+ var generation by remember{mutableStateOf(0L)}
+ suspend fun load(){
+  val ticket=++generation
+  try {
+   val fresh=api.call(session,site,"station_snapshot") as? JSONObject
+   if(ticket==generation)data=fresh
+  }catch(e:CancellationException){throw e}
+   catch(e:Exception){if(ticket==generation){data=null;throw e}}
+ }
  suspend fun loadConfig(){config=api.call(session,site,"substation_snapshot") as? JSONObject}
- fun run(block:suspend()->Unit){if(busy||!session.permits(site))return;busy=true;message="";scope.launch{try{block()}catch(c:CancellationException){throw c}catch(_:Exception){message=tr("Opération non confirmée","Operation unconfirmed")}finally{busy=false}}}
+ fun run(block:suspend()->Unit){if(busy||!session.permits(site))return;busy=true;generation++;message="";scope.launch{try{block()}catch(c:CancellationException){throw c}catch(_:Exception){message=tr("Opération non confirmée","Operation unconfirmed")}finally{busy=false}}}
  LaunchedEffect(session.token,site){while(true){if(!busy)try{load()}catch(c:CancellationException){throw c}catch(_:Exception){data=null};delay(5000)}}
  val panes=if(data==null)emptyList() else listOf("lines" to tr("Tickets","Tickets"),"availability" to tr("Disponibilités","Availability"))+
     (if(manager)listOf("setup" to tr("Sous-postes","Stations")) else emptyList())
@@ -69,12 +84,24 @@ internal fun stationParents(mode:JSONObject?):List<String> = when(mode?.optStrin
  val visible=lines.filter{l->val state=l.optString("state");(filter=="all"||(if(filter=="active")state in listOf("received","preparing","ready") else state==filter))&&(postFilter=="all"||station(l)==postFilter)&&listOf("number","name").any{l.optString(it).contains(search.trim(),ignoreCase=true)}}
  if(data!=null&&visible.isEmpty())Text(tr("Aucune préparation correspondante.","No matching preparation."))
  visible.forEach{l->
-  val state=l.optString("state");val next=mapOf("received" to "preparing","preparing" to "ready","ready" to "served")[state]
+  val state=l.optString("state");val next=stationTransition(state,l.optString("status"),l.opt("handoff_allowed"))
   LineProgress("#"+l.optString("number")+" · "+l.optString("name")+" × "+l.optInt("qty")+" · "+l.optString("substation_label").takeUnless{it.isBlank()||it=="null"}.orEmpty().ifBlank{l.optString("post")},state,en)
   ZippleServerClock(l,data?.optString("server_now").orEmpty(),en)
   l.rows("instructions").forEach{n->Text(n.optString("qty")+" × "+n.optString("note"))}
-  if(next=="served"&&!l.optBoolean("handoff_allowed",true))Text(tr("Prête — remise par le personnel de salle","Ready — handoff by service staff"))
-  else if(next!=null)Button(enabled=!busy,onClick={run{api.call(session,site,"line_advance",JSONObject().put("order_id",l.optString("order_id")).put("item_id",l.optString("item_id")).put("next",next));load()}}){Text(when(next){
+  if(state=="ready"&&l.opt("handoff_allowed")!=true)Text(tr("Prête — remise par le personnel de salle","Ready — handoff by service staff"))
+  else if(next!=null)Button(enabled=!busy,onClick={
+   val order=l.optString("order_id");val item=l.optString("item_id")
+   run{
+    data=null
+    val aggregate=api.call(session,site,"line_advance",JSONObject().put("order_id",order).put("item_id",item).put("next",next))
+    load()
+    val fresh=requireNotNull(data).rows("lines").filter{it.optString("order_id")==order&&it.optString("item_id")==item}
+    if(!stationConfirmed(next,aggregate,fresh.map{it.optString("state")})){
+     data=null
+     error("STATION_ACK_PENDING")
+    }
+   }
+  }){Text(when(next){
    "preparing"->tr("Démarrer la préparation","Start preparation")
    "ready"->tr("Marquer comme prêt","Mark ready")
    else->tr("Confirmer la remise","Confirm handoff")
@@ -134,4 +161,26 @@ internal fun stationParents(mode:JSONObject?):List<String> = when(mode?.optStrin
   label={Text(tr("Capacité simultanée","Parallel capacity"))})
  Button(enabled=enabled&&post in parents&&label.trim().length>=2&&!invalid,onClick=save,
   modifier=Modifier.fillMaxWidth().heightIn(min=52.dp)){Text(tr("Enregistrer le sous-poste","Save substation"))}
+}
+
+
+internal fun stationTransition(state:String,status:String,allowHandoff:Any?):String? {
+ if(status !in setOf("received","preparing","ready"))return null
+ return when(state){
+  "received" -> "preparing"
+  "preparing" -> "ready"
+  "ready" -> if(allowHandoff==true)"served" else null
+  else -> null
+ }
+}
+
+// The RPC returns the whole ticket's state. Another course may still be
+// cooking, so only the exact refreshed line can confirm a partial handoff.
+internal fun stationConfirmed(next:String,aggregate:Any?,states:List<String>):Boolean {
+ val stages=listOf("preparing","ready","served")
+ val index=stages.indexOf(next)
+ if(index<0||aggregate !is String||aggregate !in stages)return false
+ if(states.isEmpty())return aggregate=="served"&&next=="served"
+ if(states.size!=1||aggregate=="served")return false
+ return stages.indexOf(states.single())>=index
 }

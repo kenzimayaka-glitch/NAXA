@@ -190,6 +190,12 @@ internal fun offerQrPixels(reference:String):IntArray{
 }
 
 @Composable internal fun GrilladPayrollPanel(role:String,user:String,data:JSONObject,enabled:Boolean,request:suspend(JSONObject)->JSONObject){
+ key(role,user){
+  PayrollForMember(role,user,data,enabled,request)
+ }
+}
+
+@Composable private fun PayrollForMember(role:String,user:String,data:JSONObject,enabled:Boolean,request:suspend(JSONObject)->JSONObject){
  var expanded by remember{mutableStateOf(false)}
  GrilladActionPanel("Fixe et primes d’objectifs",expanded,{expanded=!expanded},enabled=enabled){
   val owner=role=="owner";val staff=if(owner)commercialTeam(data)else listOf(obj("id" to user,"name" to "Mes rémunérations"))
@@ -208,12 +214,40 @@ internal fun offerQrPixels(reference:String):IntArray{
    GrilladRecord{
     Text("Prime collective du point",style=MaterialTheme.typography.titleMedium)
     OutlinedTextField(month,{month=it;rev=null;team=emptySet();pool=""},label={Text("Mois AAAA-MM-01")},enabled=!busy)
-    Button({execute(obj("action" to "team_bonus","month" to month)){v->rev=v.optInt("revision");pool=v.optString("pool").takeUnless{it=="null"}.orEmpty();val a=v.optJSONArray("employees");team=if(a==null)emptySet() else (0 until a.length()).map{a.getString(it)}.toSet()}},enabled=enabled&&!busy){Text("Charger la règle")}
+    val validMonth=validBonusMonth(month)
+    val staffIds=staff.map{it.getString("id")}.toSet()
+    if(!validMonth)Text("Indiquez le premier jour du mois au format AAAA-MM-01.")
+    Button({
+     val requested=month
+     rev=null;team=emptySet();pool=""
+     execute(obj("action" to "team_bonus","month" to requested)){v->
+      val rule=readBonus(v,requested)
+      check(month==requested)
+      pool=rule.amount?.toString().orEmpty();team=rule.employees;rev=rule.revision
+     }
+    },enabled=enabled&&!busy&&validMonth){Text("Charger la règle")}
     rev?.let{r->
      CommercialNumber(pool,{pool=it},"Prime globale (FCFA)",enabled&&!busy)
      staff.forEach{e->val id=e.optString("id");Row(Modifier.fillMaxWidth().heightIn(min=48.dp).toggleable(value=id in team, enabled=enabled&&!busy, role=Role.Checkbox){checked->team=if(checked)team+id else team-id}){Checkbox(id in team,null,enabled=enabled&&!busy);Text(commercialEmployeeLabel(e),Modifier.padding(top=12.dp))}}
      Text("Répartition égale entre les collaborateurs désignés. Solde d’arrondi réparti de façon déterministe.")
-     Button({execute(obj("action" to "team_bonus","month" to month,"revision" to r,"pool" to pool.toLong(),"employees" to JSONArray(team.sorted()))){v->rev=v.optInt("revision");clear()}},enabled=enabled&&!busy&&commercialMoney(pool)!=null&&team.isNotEmpty()&&team.all{id->staff.any{it.optString("id")==id}}){Text("Enregistrer la prime collective")}
+     val removed=team-staffIds
+     if(removed.isNotEmpty()){
+      Text("Des bénéficiaires ne figurent plus dans l’équipe du point. Vérifiez la liste avant de continuer.")
+      TextButton({team=team-removed},enabled=enabled&&!busy){Text("Retirer les bénéficiaires absents")}
+     }
+     val current=validMonth&&month>=YearMonth.from(commercialToday()).atDay(1).toString()
+     if(!current)Text("Mois passé. Consultation uniquement.")
+     val amount=commercialMoney(pool)
+     val validTeam=team.size in 1..100&&removed.isEmpty()
+     Button({
+      val requested=month;val submitted=team.toSet();val total=requireNotNull(amount)
+      rev=null;clear()
+      execute(obj("action" to "team_bonus","month" to requested,"revision" to r,"pool" to total,"employees" to JSONArray(submitted.sorted()))){v->
+       val confirmed=readBonus(v,requested)
+       check(month==requested&&confirmed==BonusRule(r+1,total,submitted))
+       rev=confirmed.revision
+      }
+     },enabled=enabled&&!busy&&current&&r<Int.MAX_VALUE&&amount!=null&&validTeam){Text("Enregistrer la prime collective")}
     }
    }
   }
@@ -227,9 +261,56 @@ internal fun offerQrPixels(reference:String):IntArray{
     val state=v.optString("state");Text(when(state){"ready"->"Prêt pour approbation";"approved"->"Montant dû approuvé";"period_open"->"Période non clôturée";"rule_missing"->"Règle manquante";"goal_missing"->"Objectif absent";"services_unconfirmed"->"Services non confirmés";"not_eligible"->"Non éligible";else->"Vérification requise"})
     GrilladOperationAmount("Montant dû",commercialAmount(v,"amount"))
     Text("Aucun paiement automatique ni débit de caisse.")
-    if(owner&&state=="ready"&&!v.isNull("amount"))Button({val id=event?:UUID.randomUUID().toString().also{event=it};execute(payrollBody().put("event",id).put("expected",v.optLong("amount"))){result=it}},enabled=enabled&&!busy){Text("Approuver le montant dû")}
+    val expected=grilladAwardAmount(v.opt("amount"))
+    if(owner&&state=="ready"&&expected!=null)Button({
+     val id=event?:UUID.randomUUID().toString().also{event=it}
+     execute(payrollBody().put("event",id).put("expected",expected)){response->
+      check(matchesGrilladAward(id,expected,response.opt("event"),response.opt("amount"),response.opt("state")))
+      result=response
+     }
+    },enabled=enabled&&!busy){Text("Approuver le montant dû")}
    }
    CommercialError(error)
   }
  }
 }
+
+internal data class BonusRule(val revision:Int,val amount:Long?,val employees:Set<String>)
+
+internal fun validBonusMonth(value:String):Boolean=runCatching{
+ val d=LocalDate.parse(value)
+ d.toString()==value&&d.dayOfMonth==1&&value>="2020-01-01"&&value<="2100-01-01"
+}.getOrDefault(false)
+
+internal fun checkedBonus(requested:String,month:String,revision:Any?,amount:Any?,members:List<String>?):BonusRule {
+ require(validBonusMonth(requested)&&month==requested)
+ require(revision is Int&&revision>=0)
+ if(revision==0){
+  require(amount==null&&members==null)
+  return BonusRule(0,null,emptySet())
+ }
+ require(amount is Long||amount is Int)
+ val total=(amount as Number).toLong()
+ require(total in 0L..1000000000L&&members!=null&&members.size in 1..100)
+ require(members.toSet().size==members.size&&members.all{UUID.fromString(it).toString()==it})
+ return BonusRule(revision,total,members.toSet())
+}
+
+private fun readBonus(reply:JSONObject,requested:String):BonusRule {
+ require(reply.getString("allocation")=="equal_split_uuid_order_remainder")
+ val amount=reply.get("pool").takeUnless{it===JSONObject.NULL}
+ val members=reply.get("employees").takeUnless{it===JSONObject.NULL}?.let{value->
+  require(value is JSONArray)
+  (0 until value.length()).map{value.get(it) as String}
+ }
+ return checkedBonus(requested,reply.getString("month"),reply.get("revision"),amount,members)
+}
+
+internal fun grilladAwardAmount(value:Any?):Long?=when(value){
+ is Int -> value.toLong()
+ is Long -> value
+ else -> null
+}?.takeIf{it>=0}
+
+internal fun matchesGrilladAward(id:String,amount:Long,event:Any?,reported:Any?,state:Any?):Boolean=
+ state=="approved"&&id==event&&amount==grilladAwardAmount(reported)
