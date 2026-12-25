@@ -1,59 +1,56 @@
-name: Jobly - essai de réconciliation sans publication
+name: Jobly - vérifier la jonction des variantes de qualification
 on:
   push:
     branches: [jobly-original-supabase-20261225]
     paths: [.github/workflows/jobly-compatibility.yml]
 permissions: {contents: read}
 jobs:
-  candidates:
+  candidate:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 7
     steps:
       - uses: actions/checkout@v6
         with:
-          persist-credentials: false
-          sparse-checkout: .github/actions
+          sparse-checkout: .github/workflows
+      - name: Check only Git trees and workflow paths
+        run: |
+          base=e7de4a7d8952e8d971fecd9e760cdc883bd5ed6d
+          active=e0379d7012c3a46faceb30aa2e3b8883a11be335
+          git fetch --filter=blob:none --depth=1 origin "$active" "$base"
+          git merge-tree --write-tree --merge-base="$base" --name-only HEAD "$active" > "$RUNNER_TEMP/check" || test "$?" = 1
+          grep -E '^integration/' "$RUNNER_TEMP/check" || true
+          git archive "$active" .github/workflows >/tmp/flows.tar || true
+          mkdir /tmp/active-workflows
+          tar -xf /tmp/flows.tar -C /tmp/active-workflows
+          cd /tmp/active-workflows
+          python3 - <<'PY'
+          import yaml,pathlib
+          for p in pathlib.Path('.github/workflows').glob('*.y*ml'):
+              config=yaml.safe_load(p.read_text()) or {}
+              events=config.get('on',config.get(True,{}))
+              if isinstance(events,dict) and 'push' in events:
+                  cfg=events.get('push') or {}
+                  if 'bulk/qualification-20261225' in cfg.get('branches',[]) or not cfg.get('branches') or '*' in str(cfg.get('branches')):
+                      print('PUSH',p.name,str(cfg.get('paths'))[:180])
+              elif 'push' in (events or []): print('PUSH',p.name,'all')
+          PY
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          path: active
-          ref: e0379d7012c3a46faceb30aa2e3b8883a11be335
+          path: variant
           sparse-checkout: |
-            integration/FAMILLE-NAXA/apps/web/naxa-portal
             integration/FAMILLE-NAXA/apps/web/loyable
-            integration/FAMILLE-NAXA/apps/web/bootik
             integration/FAMILLE-NAXA/packages
-      - name: Identifier les anciennes routes et les actifs web
-        working-directory: active
-        run: |
-          git ls-tree -r --name-only HEAD | grep -E '(connexion|mot-de-passe-oublie|creation-compte|nouveau-mot-de-passe).*(page|tsx)|vecteezy_cctv-security-camera' | grep -v 'node_modules' | head -40
-          git ls-tree -r --name-only HEAD | grep -E 'legacy/(connexion|creation-compte)|auth-legacy|legacy-auth|legacy-.+.tsx' | head -30 || true
       - uses: actions/setup-node@v6
         with:
           node-version: 22
-      - uses: ./.github/actions/original-clients
-        with:
-          source: family
-        env:
-          FAMILY_ANON: ${{ vars.LOYABLE_PUBLIC_KEY }}
-      - name: Valider les variantes enrichies et les points d’entrée actifs
-        working-directory: active/integration/FAMILLE-NAXA/apps/web
-        shell: python
+      - name: Verify offline summary with the enriched PWA build and sign-out guard
+        working-directory: variant/integration/FAMILLE-NAXA/apps/web/loyable
         run: |
-          import pathlib as p, subprocess as sp
-          def check(name,tokens):
-              root=p.Path(name)
-              for args in [['install','--ignore-scripts','--legacy-peer-deps','--no-audit','--no-fund'],['run','build']]:
-                  r=sp.run(['npm',*args,'--workspaces=false'],cwd=root,capture_output=True,text=True)
-                  if r.returncode:
-                      print('FAIL',name,args[0])
-                      for line in r.stderr.splitlines():
-                          if len(line)<240 and 'referenced in' not in line and 'sb_' not in line and 'eyJ' not in line: print('DETAIL',line)
-                      return False
-              dist=root/'dist'
-              payload=''.join(f.read_text(errors='ignore') for f in dist.rglob('*') if f.suffix in {'.js','.mjs','.html'} and not f.is_symlink())
-              flags=[t in payload for t in tokens]
-              print('ACTIVE',name,flags)
-              return all(flags)
-          results=[check('loyable',['/session/','/marketplace']),check('naxa-portal',['/api/livechat','central-support-form','livechat-client.mjs'])]
-          if not all(results):raise SystemExit(1)
+          npm install --ignore-scripts --legacy-peer-deps --workspaces=false --no-audit --no-fund > "$RUNNER_TEMP/npm.log" 2>&1
+          npm run build --workspaces=false > "$RUNNER_TEMP/build.log" 2>&1
+          grep -rqF '/session/' dist/assets
+          grep -q 'clearOfflineSummary();setBusy' src/main.tsx
+          grep -qrF '/marketplace' dist
+          test -n "$(find dist -name '*.webmanifest' -print -quit)"
+          echo 'PASS Loyable integrated PWA'
