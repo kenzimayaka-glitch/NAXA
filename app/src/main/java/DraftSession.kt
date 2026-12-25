@@ -40,6 +40,11 @@ class DraftSession private constructor(private val endpoint:String,private val k
    return DraftSession(endpoint,key,auth.getString("access_token"),auth.getJSONObject("user").getString("id"),site)
   }
  }
+ fun verifyAccess(){
+  val answer=request(endpoint,key,token,"/rest/v1/rpc/collect_access_check",JSONObject().put("s",site))
+  if(answer.trim()!="true")throw RemoteFailure(403)
+ }
+ fun signOut(){request(endpoint,key,token,"/auth/v1/logout?scope=local",JSONObject())}
  fun submit(item:Pending):Ack{
   require(item.ready && review(item.row.take(labels.size))!=null)
   val data=JSONObject().put("s",site).put("e",item.id).put("d",item.doc).put("v",item.revision).put("b",JSONArray(item.row.take(labels.size)))

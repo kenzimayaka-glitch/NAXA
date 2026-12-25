@@ -20,7 +20,7 @@ class Vault(private val context:Context,private val linked:Boolean=false,private
   KeyStore.getInstance("AndroidKeyStore").apply{load(null);deleteEntry(keyName)}
  }
  private val file=AtomicFile(context.filesDir.resolve(partition?:if(linked)"linked" else "drafts"))
- fun related()=Vault(context,true)
+ fun related()=Vault(context,true,partition=partition?.plus("-linked"))
  private fun key():SecretKey{
   val ks=KeyStore.getInstance("AndroidKeyStore").apply{load(null)}
   return ks.getKey(keyName,null) as? SecretKey ?: KeyGenerator.getInstance("AES","AndroidKeyStore").run{

@@ -57,8 +57,11 @@ assert requests.get(base+'collect_links',headers=h2,timeout=15).json()==[]
 assert len(requests.get(base+'collect_links',headers=h,timeout=15).json())==1
 assert send(dict(parent,e=uid(),v=2)).ok
 assert 'parent_conflict' in push_link(dict(link,n=2)).text
+assert requests.post(base+'rpc/collect_access_check',headers=h,json={'s':site},timeout=15).json() is True
 sql(f"update private.collect_access set can_write=false where actor='{actor}'")
 assert send(payload).status_code==403 and read(h)==[]
 print('collect: Auth, RLS, exact replay, concurrency, conflicts and revocation passed')
 
 assert push_link(link).status_code==403
+
+assert requests.post(base+'rpc/collect_access_check',headers=h,json={'s':site},timeout=15).json() is False
