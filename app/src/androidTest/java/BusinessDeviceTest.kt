@@ -18,7 +18,8 @@ class BusinessDeviceTest{
    compose.waitUntil(15000){compose.onAllNodesWithTag("openBusiness").fetchSemanticsNodes().isNotEmpty()}
    compose.onNodeWithTag("openBusiness").performScrollTo().performClick()
    compose.waitUntil(15000){compose.onAllNodesWithTag("createBusiness").fetchSemanticsNodes().isNotEmpty()}
-   compose.onNodeWithTag("business").performScrollToNode(hasText(caption(event)))
+   compose.onNodeWithTag("business").performScrollToIndex(3)
+   compose.waitUntil(15000){compose.onAllNodesWithText(caption(event)).fetchSemanticsNodes().isNotEmpty()}
    compose.onNodeWithText(caption(event)).performClick()
    compose.waitUntil(15000){compose.onAllNodesWithTag("businessBalance").fetchSemanticsNodes().isNotEmpty()}
    compose.onNodeWithTag("businessBalance").assertTextEquals(balanceText(log))
