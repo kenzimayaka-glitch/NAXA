@@ -7,6 +7,17 @@ export async function request(session:SecuritySession,resource:Resource|"sec_ala
  if(![...resources,"sec_alarm_events","sec_shifts","sec_incident_notes"].includes(resource)||!session.accessToken||!session.publicKey||!session.userId)throw Error("SECURITY_SESSION_REQUIRED");
  if(session.publicKey.startsWith("sb_secret_")||session.publicKey===session.accessToken)throw Error("INVALID_PUBLIC_KEY");
  const url=new URL("/rest/v1/"+resource,SECURITY_URL);
+ const scopedRead=resource==="sec_alarm_events"||resource==="sec_shifts"||resource==="sec_incident_notes"
+ if(scopedRead){
+  requireMembership(session,options.organization,options.site)
+  if(options.method==="POST"||options.body)throw Error("READ_ONLY")
+  url.searchParams.set("organization_id","eq."+options.organization)
+  if(options.id){if(!uuid(options.id))throw Error("INVALID_REFERENCE");url.searchParams.set("id","eq."+options.id)}
+  if(options.order){
+   if(!["observed_at.desc","created_at.desc"].includes(options.order))throw Error("INVALID_ORDER")
+   url.searchParams.set("order",options.order)
+  }
+ }
  if(resource==="sec_visit_passes"){
   if(options.method==="POST"||!options.site||!options.organization||!/^[0-9a-f-]{36}$/i.test(options.organization))throw Error("VISIT_SCOPE_REQUIRED");
   url.searchParams.set("organization_id","eq."+options.organization);
