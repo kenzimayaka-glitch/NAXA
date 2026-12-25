@@ -71,6 +71,36 @@ class R9AdditionalRolesTest {
                     d.dumpWindowHierarchy(File(ctx.filesDir,"roles-"+id+".xml"))
                 }
             }
+            runView("new-rx","pharmacien",{ NativePharmacistSections(it,{}) }){
+                node("Émettre une prescription")
+                node("Nom du patient")
+                node("Quantité entière")
+            }
+            runView("new-prep","pharmacien",{ NativePharmacistSections(it,{}) }){
+                node("Émettre une prescription")
+                tap("Préparations")
+                node("abcd0001")
+                node("Notes de préparation")
+                node("Enregistrer la préparation")
+            }
+            runView("new-history","pharmacien",{ NativePharmacistSections(it,{}) }){
+                node("Émettre une prescription")
+                tap("Historique")
+                node("Opérations visibles")
+                node("abcd0001")
+                node("abcd0002")
+            }
+            runView("new-report","pharmacien",{ NativePharmacistSections(it,{}) }){
+                node("Émettre une prescription")
+                tap("Rapports")
+                node("Indicateurs sur les dossiers chargés")
+                node("En attente · 1")
+                node("Exporter le journal CSV")
+            }
+            runView("new-reject","admin",{ NativePharmacistSections(it,{}) }){
+                node("Poste Pharmacien requis")
+                check(!d.hasObject(By.textContains("Émettre une prescription")))
+            }
             runView("004","client",{ NativeAccountFlow(false,it.auth,{}) }){
                 node("Retrouver mon compte")
                 fill(0,"synthetic@example.invalid")
