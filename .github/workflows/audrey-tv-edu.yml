@@ -1,10 +1,9 @@
 name: Audrey · NAXA TV et NAXA Edu
-run-name: "Audrey 6c74ee1735 · Déployer les versions de production Workers et vérifier les pages"
+run-name: "Audrey Production · Accès public Edu · reprise après propagation"
 on:
   push:
     branches: [main]
     paths: ['.github/workflows/audrey-tv-edu.yml']
-  workflow_dispatch:
 permissions:
   contents: read
   actions: read
@@ -16,231 +15,22 @@ jobs:
     environment:
       name: production
       deployment: false
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - lane: tw
-            title: TV Web et services
-            pack: "8f0f19216b02bf1cb854ac2b63c3233a0f07873f60e69c9da4ae99bb24d5cbea"
-            cache: "31fb9fc3901bcab9c2a488f60fe154caff18282d"
-            dirs: |
-              web
-              my-naxa
-              recorder
-              supabase
-              tests
-              docs/apps/naxa-tv/recensement
-          - lane: ew
-            title: Edu Web et serveur
-            pack: "7f17711f4cf8fdb81d2df4b338760a1f70bab89a730c555aa1f167889142dffc"
-            cache: "ff177f4bb017da4a1cfaa1af7ac19a4b7be8b3e0"
-            dirs: |
-              integration/FAMILLE-NAXA/apps/web/campus237
-              integration/FAMILLE-NAXA/packages/core-web
-              integration/FAMILLE-NAXA/packages/contracts
-              integration/FAMILLE-NAXA/packages/design-system
-              integration/FAMILLE-NAXA/packages/assistant
-              integration/FAMILLE-NAXA/packages/billing-core
-              integration/FAMILLE-NAXA/packages/offline-web
-    name: ${{ matrix.title }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 6
     env:
-      LANE: ${{ matrix.lane }}
-      PACK: ${{ matrix.pack }}
+      PROJECT: naxa-edu
     steps:
-      # The Jobly revisions are read-only caches. Every output byte must match an Audrey blob.
-      - name: Préparer une réception à usage unique
-        id: delivery
-        run: |
-          umask 077
-          python3 - <<'PY'
-          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
-          from cryptography.hazmat.primitives import serialization as s
-          from pathlib import Path
-          import os
-          k=X25519PrivateKey.generate()
-          (Path(os.environ['RUNNER_TEMP'])/'recipient.key').write_bytes(k.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
-          pub=k.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
-          Path('recipient.txt').write_text(pub)
-          with open(os.environ['GITHUB_OUTPUT'],'a') as f:print('pub='+pub,file=f)
-          PY
-      - uses: actions/upload-artifact@v4
-        with:
-          name: delivery-${{ matrix.lane }}-${{ steps.delivery.outputs.pub }}
-          path: recipient.txt
-          retention-days: 1
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ matrix.cache }}
-          path: objects
-          persist-credentials: false
-          sparse-checkout: ${{ matrix.dirs }}
-      - name: Vérifier la révision et chaque fichier source Audrey
-        id: verified
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          python3 - <<'PY'
-          import hashlib, os, urllib.request, urllib.error, time, base64, json, zlib
-          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
-          from cryptography.hazmat.primitives import hashes
-          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-          from pathlib import Path
-          env=os.environ
-          lane=env['LANE']
-          context=(':'.join([env['GITHUB_RUN_ID'],lane,env['SOURCE'],env['PACK']])).encode()
-          prefix='# receipt '+env['GITHUB_RUN_ID']+' '+lane+' '
-          url='https://api.github.com/repos/'+env['GITHUB_REPOSITORY']+'/contents/.github/workflows/audrey-tv-edu.yml?ref=main'
-          request=urllib.request.Request(url,headers={'Authorization':'Bearer '+env['GH_TOKEN'],'Accept':'application/vnd.github.raw+json','Cache-Control':'no-cache'})
-          for attempt in range(120):
-              try:
-                  with urllib.request.urlopen(request,timeout=20) as response: text=response.read().decode()
-                  record=''.join(s[len(prefix):] for s in text.splitlines() if s.startswith(prefix))
-                  if record:break
-              except urllib.error.HTTPError as e:
-                  if e.code not in (404,429,500,502,503,504):raise
-              except (TimeoutError,urllib.error.URLError):pass
-              time.sleep(6)
-          else:raise SystemExit('Reception Audrey timeout')
-          data=base64.b64decode(record,validate=True)
-          secret=Path(env['RUNNER_TEMP'])/'recipient.key'
-          private=X25519PrivateKey.from_private_bytes(secret.read_bytes())
-          secret.unlink()
-          shared=private.exchange(X25519PublicKey.from_public_bytes(data[:32]))
-          key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=context).derive(shared)
-          raw=AESGCM(key).decrypt(data[32:44],data[44:],context)
-          if hashlib.sha256(raw).hexdigest()!=env['PACK']:raise SystemExit('Unexpected input')
-          payload=json.loads(zlib.decompress(raw))
-          if payload['source']!=env['SOURCE'] or not payload['entries']:raise SystemExit('Wrong source')
-          cache=Path('objects')
-          if lane.startswith('e'):cache=cache/'integration'/'FAMILLE-NAXA'
-          output=Path('audrey')
-          output.mkdir()
-          for name,(digest,base,body) in payload['entries'].items():
-              for path in (name,base):
-                  if path and (Path(path).is_absolute() or '..' in Path(path).parts or '.git' in Path(path).parts):raise SystemExit('Path denied')
-              content=(cache/base).read_bytes() if base else body.encode()
-              git=hashlib.sha1(b'blob '+str(len(content)).encode()+b'\0'+content).hexdigest()
-              if digest!=git:raise SystemExit('Mismatch for '+name)
-              dest=output/name
-              dest.parent.mkdir(parents=True,exist_ok=True)
-              dest.write_bytes(content)
-          if lane in ['ta','tw','ea']:
-              import re
-              client=payload['client']
-              tv=lane.startswith('t')
-              urls=['TV_URL'] if tv else ['NAXA_EDU_SUPABASE_URL','NAXA_EDU_PORTAL_URL']
-              field='TV_PUBLIC_KEY' if tv else 'NAXA_EDU_PUBLISHABLE_KEY'
-              assert set(client)==set(urls+[field])
-              assert all(re.fullmatch(r'https://[a-z]{20}\.supabase\.co',client[u]) for u in urls)
-              assert len(set(client[u] for u in urls))==1
-              assert re.fullmatch('sb_publishable_[a-zA-Z0-9_-]{12,256}',client[field])
-              print('::add-mask::'+client[field])
-              os.umask(0o077)
-              (Path(env['RUNNER_TEMP'])/'qualification-client.json').write_text(json.dumps(client))
-          print('AUDREY VERIFIED',env['SOURCE'],lane,len(payload['entries']),'blobs')
-          with open(env['GITHUB_STEP_SUMMARY'],'a') as out:print('Audrey',env['SOURCE'],lane,len(payload['entries']),'fichiers conformes',file=out)
-          PY
       - uses: actions/setup-node@v4
-        if: endsWith(matrix.lane,'w')
         with:
           node-version: 24
-      - uses: denoland/setup-deno@v2
-        if: "!cancelled() && steps.verified.outcome == 'success' && matrix.lane == 'ew'"
-        with:
-          deno-version: v2.x
-      - name: Edu · point d’entrée isolé, aucune connexion externe pendant les tests
-        if: "!cancelled() && steps.verified.outcome == 'success' && matrix.lane == 'ew'"
-        working-directory: audrey
+      - name: Vérifier les ressources Edu et la fonction hébergée
         run: |
-          deno test --no-config --node-modules-dir=none --no-lock --allow-env --allow-read --deny-net apps/web/campus237/test/edu-edge.deno.mjs
-      - name: TV · construire et contrôler le guide public du candidat
-        if: matrix.lane == 'tw'
-        working-directory: audrey
-        run: |
-          python3 guide/build_guide.py --inputs docs/apps/naxa-tv/recensement --out web/guide.json
-          echo 'cb0053d16c2983598ba80dfd5b9222fab7cce3c27a28cc419df8cd9dfbaec9b7  web/guide.json' | sha256sum -c -
-      - name: TV · préparer la PWA sur la même origine que le canal Android
-        if: "!cancelled() && steps.verified.outcome == 'success' && matrix.lane == 'tw'"
-        working-directory: audrey
-        run: |
-          python3 - <<'PY'
-          import hashlib,json,os,pathlib,subprocess,shutil
-          temp=pathlib.Path(os.environ['RUNNER_TEMP'])
-          config=temp/'qualification-client.json'
-          settings=json.loads(config.read_text())
-          config.unlink()
-          web=temp/'web-tv'
-          shutil.copytree('web',web)
-          envfile=temp/'tv.env'
-          envfile.touch(mode=0o600)
-          try:
-              subprocess.run(['python3','tests/profile/prepare_tv.py',settings['TV_URL'].split('/')[2].split('.')[0],web/'config.mjs'],env=dict(os.environ,**settings,GITHUB_ENV=str(envfile)),check=True)
-              staged=(web/'config.mjs').read_text()
-              assert all(v in staged for v in settings.values())
-              assert (web/'index.html').is_file() and (web/'sw.js').is_file()
-              assert json.loads((web/'manifest.webmanifest').read_text())['name']
-              for script in web.glob('*.mjs'):subprocess.run(['node','--check',script],check=True)
-              manifest=''.join(hashlib.sha256(p.read_bytes()).hexdigest()+' '+p.name+'\n' for p in sorted(web.iterdir()) if p.is_file())
-              print('PWA_STAGED_SHA256',hashlib.sha256(manifest.encode()).hexdigest())
-          finally:
-              envfile.unlink(missing_ok=True)
-              pass
-          PY
-      - name: Isoler les ressources publiques et contrôler la cible
-        run: |
-          set -eu
           cd "$RUNNER_TEMP"
-          if [ "$LANE" = "tw" ]; then
-            cp -R "$GITHUB_WORKSPACE/audrey/cloudflare" worker
-            cp -R web-tv worker/public
-            echo 'PROJECT=naxa-tv' >> "$GITHUB_ENV"
-            node --check worker/public/app.mjs
-          else
-            cp -R "$GITHUB_WORKSPACE/audrey/apps/web/campus237/cloudflare" worker
-            cp -R "$GITHUB_WORKSPACE/audrey/apps/web/campus237/production" worker/public
-            echo 'PROJECT=naxa-edu' >> "$GITHUB_ENV"
-            node --check worker/public/edu.js
-          fi
-          node --check worker/worker.mjs
-          python3 - <<'PY'
-          from pathlib import Path
-          import os,json
-          root=Path('worker')
-          target={'tw':'naxa-tv','ew':'naxa-edu'}[os.environ['LANE']]
-          cfg=json.loads((root/'wrangler.jsonc').read_text())
-          assert cfg['name']==target and cfg['main']=='worker.mjs' and cfg['assets']['directory']=='./public'
-          assert not set(cfg)-{'name','main','assets','compatibility_date','workers_dev','preview_urls'}
-          for p in (root/'public').rglob('*'):
-              assert p.is_file() and not p.is_symlink() and p.suffix in ['.html','.svg','.mjs','.js','.css','.webmanifest','.json']
-              if p.suffix=='.json': assert p.name=='guide.json'
-          PY
-          mkdir cf-cli
-          cd cf-cli
-          npm install --no-save --no-fund --no-audit wrangler@4 playwright@1.56.1
+          mkdir cf-cli && cd cf-cli
+          curl -sS -w '%{http_code}\n' https://naxa-edu.naxa-home.workers.dev/api/availability | head -c 220
+          curl -sS -w '%{http_code}\n' https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/naxa-edu/health | head -c 220
+          npm install --no-save --no-fund --no-audit playwright@1.56.1
           ./node_modules/.bin/playwright install chromium --only-shell
-      - name: Publier uniquement le nouveau Worker demandé
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN || secrets.CF_API_TOKEN || secrets.CLOUDFLARE_WORKERS_API_TOKEN || secrets.CF_WORKERS_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || secrets.CF_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID || vars.CF_ACCOUNT_ID }}
-          WRANGLER_SEND_METRICS: 'false'
-        run: |
-          set -eu
-          cd "$RUNNER_TEMP/worker"
-          python3 - <<'PY'
-          import os,urllib.request,json
-          def read(p):
-              url='https://api.cloudflare.com/client/v4/accounts/'+os.environ['CLOUDFLARE_ACCOUNT_ID']+'/workers/'+p
-              q=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ['CLOUDFLARE_API_TOKEN']})
-              with urllib.request.urlopen(q,timeout=20) as r:return json.load(r)['result']
-          assert read('subdomain')['subdomain']=='naxa-home'
-          assert os.environ['PROJECT'] in ['naxa-tv','naxa-edu']
-          assert os.environ['PROJECT'] not in [row['id'] for row in read('scripts')], 'Existing worker, check before replacing'
-          PY
-          ../cf-cli/node_modules/.bin/wrangler deploy --config wrangler.jsonc --keep-vars
       - name: Contrôler la production sur le domaine public et dans Chromium mobile
         run: |
           set -eu
@@ -258,6 +48,9 @@ jobs:
           try {
             const page=await browser.newPage({viewport:{width:390,height:844},isMobile:true,locale:'fr-FR'})
             const issues=[]
+            page.on('pageerror',e=>console.log('PAGE_ERROR',e.message.slice(0,200)))
+            page.on('response',r=>console.log('RESPONSE',new URL(r.url()).pathname,r.status(),r.headers()['content-type']))
+            page.on('requestfailed',r=>console.log('REQUEST_FAILED',new URL(r.url()).pathname,r.failure()?.errorText))
             page.on('pageerror',e=>issues.push(e.name))
             page.setDefaultTimeout(15000)
             const res=await page.goto(url+'/',{waitUntil:'domcontentloaded',timeout:40000})
@@ -277,6 +70,9 @@ jobs:
               await page.waitForFunction(async()=>!!(await navigator.serviceWorker.getRegistration())?.active)
               console.log('TV_GUIDE_OK',digest,'PWA_ACTIVE')
             } else {
+              await page.waitForTimeout(8200)
+              console.log('STATUS',await page.locator('#status').innerText())
+              if(await page.locator('#availability').getAttribute('data-state')==='unknown' && await page.locator('#retry').isVisible())await page.click('#retry')
               await page.locator('#availability:is([data-state=unavailable],[data-state=configured])').waitFor()
               console.log('SCHOOL_SERVICE',await page.locator('#availability').getAttribute('data-state'))
               await page.click('#en')
@@ -292,6 +88,3 @@ jobs:
             console.log('PUBLIC_MOBILE_OK',url)
           } finally { await browser.close() }
           JS
-      - name: Nettoyer la clé éphémère
-        if: always()
-        run: rm -f "$RUNNER_TEMP/recipient.key" "$RUNNER_TEMP/qualification-client.json"
