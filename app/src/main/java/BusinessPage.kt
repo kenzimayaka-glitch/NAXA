@@ -38,7 +38,12 @@ import java.util.UUID
  var view by rememberSaveable{mutableIntStateOf(0)}
  var retry by remember{mutableIntStateOf(0)}
  var remote by remember(session){mutableStateOf("")}
- var conflicts by remember(session,log){mutableStateOf(emptySet<String>())}
+ var conflicts by remember(session){mutableStateOf(emptySet<String>())}
+ // Keep the correction while scrolling and through a failed access check.
+ // Do not restore the typed value in another account, document or revision.
+ var replacement by remember(session,key,log){mutableStateOf("")}
+ var warning by remember(session,key,log){mutableStateOf("")}
+ var reviewing by remember(session,key,log){mutableStateOf(false)}
  val conflictText="Départ incompatible ou places déjà attribuées · saisie locale à vérifier"
  LaunchedEffect(session,log,retry){
   if(session!=null && log.isNotEmpty()){
@@ -171,8 +176,6 @@ import java.util.UUID
    if(key in conflicts && session!=null)item{
     val refused=log.last{it[1]==key}
     val index=correctionField(refused)
-    var replacement by remember(key,log){mutableStateOf("")}
-    var warning by remember(key,log){mutableStateOf("")}
     Column(Modifier.fillMaxWidth()){
      if(index==null)Text("Revue nécessaire · les opérations locales restent conservées.")
      else{
@@ -182,23 +185,40 @@ import java.util.UUID
       Text("L’ancienne saisie sera conservée sur cet appareil jusqu’à la déconnexion.")
       OutlinedTextField(replacement,{if(it.length<=100){replacement=it;warning=""}},label={Text(field+" corrigé")},singleLine=true,enabled=!saving,modifier=Modifier.fillMaxWidth().testTag("correctField"))
       val draft=runCatching{correctedDraft(log,key,replacement)}
-      if(warning.isNotEmpty())Text(warning,color=MaterialTheme.colorScheme.error)
+      if(warning.isNotEmpty())Text(warning,color=MaterialTheme.colorScheme.error,modifier=Modifier.testTag("correctionWarning").semantics{liveRegion=LiveRegionMode.Polite})
       else if(replacement.isNotBlank() && draft.isFailure)Text(draft.exceptionOrNull()?.message?:"Vérifiez la valeur")
-      Button(modifier=Modifier.fillMaxWidth().testTag("correctRejected"),enabled=!saving&&draft.isSuccess&&remote.startsWith("Conflits"),onClick={
-       if(!saving){
-        saving=true
-        val document=key
-        val value=replacement
-        scope.launch(uiThread){
-         try{
-          log=withContext(Dispatchers.IO){session.saveCorrection(store,log,document,value)}
-          scroll.scrollToItem(0)
-         }catch(e:CancellationException){throw e}
-          catch(e:Exception){warning="Correction non confirmée · vérifiez la connexion, les droits et les opérations précédentes."}
-          finally{saving=false}
+      val ready=!saving && draft.isSuccess && remote.startsWith("Conflits")
+      Button(modifier=Modifier.fillMaxWidth().testTag("correctRejected"),enabled=ready,onClick={reviewing=true}){
+       Text("Vérifier la correction")
+      }
+      if(reviewing)AlertDialog(
+       onDismissRequest={reviewing=false},
+       title={Text("Confirmer la correction ?")},
+       text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)){
+        Text(caption(history.first()),style=MaterialTheme.typography.titleMedium)
+        Text(field+" · "+refused[index+3]+" → "+replacement.trim())
+        Text("Seul ce champ sera modifié. Attendez la confirmation du serveur avant de poursuivre.")
+       }},
+       dismissButton={TextButton(modifier=Modifier.testTag("cancelCorrection"),onClick={reviewing=false}){Text("Revenir")}},
+       confirmButton={TextButton(modifier=Modifier.testTag("confirmCorrection"),enabled=ready,onClick={
+        if(ready){
+         reviewing=false
+         saving=true
+         warning=""
+         val document=key
+         val value=replacement
+         val before=log
+         scope.launch(uiThread){
+          try{
+           log=withContext(Dispatchers.IO){session.saveCorrection(store,before,document,value)}
+           scroll.scrollToItem(0)
+          }catch(e:CancellationException){throw e}
+           catch(e:Exception){warning="Correction non confirmée · vérifiez la connexion, les droits et les opérations précédentes."}
+           finally{saving=false}
+         }
         }
-       }
-      }){Text("Vérifier, corriger et renvoyer")}
+       }){Text("Corriger et renvoyer")}}
+      )
      }
     }
    }else item{
