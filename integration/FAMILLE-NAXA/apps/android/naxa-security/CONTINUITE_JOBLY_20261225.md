@@ -1,5 +1,19 @@
 # Reprise Android du 25 décembre 2026
 
+## Correctifs du 25 décembre 2026 · Jobly
+
+**🟡 Rondes manuelles. 🔴 Sortie commerciale non validée.**
+
+- 🟢 [bbfa845f](https://github.com/kenzimayaka-glitch/NAXA/commit/bbfa845f7c387e182e4f884f3425fee6ac66567b), [exécution 51742725922](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51742725922). L’agent voit le prochain point déduit des passages relus par ronde, site et organisation. Les trois nouveaux tests JVM rejettent rupture d’ordre, doublon, mauvais agent ou mauvaise ronde et accusé divergent. La soumission attend la totalité des déclarations, sans certifier de présence physique.
+- 🟢 [4fa2ea47](https://github.com/kenzimayaka-glitch/NAXA/commit/4fa2ea471120b085b30ffe7d0fc2b10a5344ced3), [exécution 51743993886](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51743993886). Le troisième onglet Alertes possède une icône dédiée, visible même hors sélection. Les 18 tests instrumentés Android 14 ont abouti. Le nouveau scénario vérifie la sélection, une cible tactile d’au moins 48 dp et la stabilité de sa position.
+- 🟡 Vérifier l’usage avec plusieurs agents et sites, la reprise hors ligne, les rapports, le contraste et le focus TalkBack sur appareil physique.
+- 🔴 Les panneaux non raccordés, la cible hébergée, le contrôle physique des visiteurs, les alarmes, les passerelles et les capteurs restent à qualifier. Aucune commande terrain n’a été envoyée.
+
+Les constats antérieurs qui suivent restent datés de leurs propres versions. Ce complément remplace uniquement les points repris ci-dessus. Les vérifications ont été exécutées dans GitHub Actions sur le dépôt de Jobly. Aucun changement hébergé ni publication de ce lot.
+
+## Historique avant les correctifs
+
+
 ## Audit contradictoire du 25 décembre 2026
 
 **Vigil by Naxa · work/vigil-by-naxa · 🔴 Sortie commerciale ouverte**
