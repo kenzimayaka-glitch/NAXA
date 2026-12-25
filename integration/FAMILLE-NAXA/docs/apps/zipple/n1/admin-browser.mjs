@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";import {chromium} from "playwright";
 const base="https://idupfjbkwjcavyisxteo.supabase.co",factor="10000000-0000-4000-8000-000000000001",challenge="10000000-0000-4000-8000-000000000002",id="20000000-0000-4000-8000-000000000001";
-const browser=await chromium.launch();let calls=[],resolved=false,denied=false,processing=false;
+const browser=await chromium.launch();let calls=[],resolved=false,denied=false,processing=false,crossed=false;
 try{
  const ctx=await browser.newContext({viewport:{width:390,height:844}});const p=await ctx.newPage();
  await p.route(base+"/**",async route=>{
@@ -13,7 +13,7 @@ try{
   if(path.endsWith("/challenge"))return json(200,{id:challenge});
   if(path.endsWith("/verify"))return json(200,{access_token:"aal2-fixture"});
   if(path.endsWith("/list"))return denied?json(403,{error:"DENIED"}):json(200,{requests:resolved?[]:[{id,login_id:"fixture",org_id:"org-qa",state:processing?"processing":"pending",created_at:"2026-11-26T12:00:00Z"}]});
-  if(path.endsWith("/complete")){assert.equal(token,"Bearer aal2-fixture");assert.equal(body.request_id,id);assert.equal(body.app_id,"ZIPPLE");resolved=true;return json(200,{resolved:true})}
+  if(path.endsWith("/complete")){assert.equal(token,"Bearer aal2-fixture");assert.equal(body.request_id,id);assert.equal(body.app_id,"ZIPPLE");if(crossed)return json(200,{resolved:true,request_id:challenge});resolved=true;return json(200,{resolved:true})}
   if(path.endsWith("/logout"))return route.fulfill({status:204,headers:{"access-control-allow-origin":"*"}});
   return json(404,{});
  });
@@ -62,5 +62,15 @@ try{
  assert.equal(await p.getByText('org-qa').count(),0);
  assert.equal(calls.filter(r=>r.path.endsWith('/complete')).length,1);
  await enter();await p.getByText("Ce compte ne dispose pas des droits ZIPPLE requis.").waitFor();await p.getByRole("heading",{name:"Connexion opérateur"}).waitFor();
+ denied=false;crossed=true;
+ await enter();
+ await p.getByRole("button",{name:"Traiter",exact:true}).click();
+ await p.getByLabel("Motif vérifié").fill("Second identity review");
+ await p.getByLabel("Nouveau mot de passe temporaire").fill("Temporary-other-fixture");
+ await p.getByRole("checkbox").check();await complete.click();
+ await p.getByText(/Résultat non confirmé/).waitFor();
+ assert.equal(await p.getByText("org-qa").count(),0);
+ assert.equal(await p.getByText(/Récupération résolue/).count(),0);
+ assert.equal(calls.filter(r=>r.path.endsWith('/complete')).length,2);
  console.log("ZIPPLE_ADMIN_CONSOLE_BROWSER_PASS");
 }finally{await browser.close()}

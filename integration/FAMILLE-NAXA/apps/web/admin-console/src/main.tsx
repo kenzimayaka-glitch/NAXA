@@ -60,7 +60,7 @@ function App(){
        setRequests(rows);
        setMessage(rows.some(row=>row.id===id)
          ?"Demande encore présente. Vérifiez son statut avant de poursuivre."
-         :"Récupération résolue. Le serveur a confirmé la révocation des anciennes sessions.")
+         :"Récupération résolue. La demande a quitté la file des demandes ouvertes.")
      }catch{
        if(g===epoch.current)closeWorkspace("Résultat non confirmé. Reconnectez-vous pour vérifier la demande avant toute reprise.")
      }

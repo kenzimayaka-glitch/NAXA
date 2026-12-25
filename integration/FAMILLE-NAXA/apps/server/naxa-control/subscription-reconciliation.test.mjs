@@ -20,3 +20,35 @@ test('legacy, absent or altered BA policy cannot accrue commission',()=>{for(con
 test('old preferential amount cannot accrue under approved premium policy',()=>{const r=reconcileSubscription({...base,intent:{...intent,expectedFcfa:3500},matches:[{...match,amountFcfa:3500}],...history,entitlement,ambassador});assert.equal(r.commission,null);assert.equal(r.commissionIssue,'BA_QUOTE_REVIEW_REQUIRED');});
 test('tier must match trusted intent and pending pharmacy tier is refused',()=>{for(const [baTier,tier] of [[undefined,'premium'],['access','premium'],['pharmacy','pharmacy']]){const r=reconcileSubscription({...base,intent:{...intent,baTier},...history,entitlement,ambassador:{...ambassador,tier}});assert.equal(r.commission,null);assert.equal(r.commissionIssue,'BA_QUOTE_REVIEW_REQUIRED');}});
 test('ACCESS at 4000 caps discount and commission independently',()=>{const r=reconcileSubscription({...base,intent:{...intent,baTier:'access',expectedFcfa:3500},matches:[{...match,amountFcfa:3500}],...history,entitlement,ambassador:{...ambassador,tier:'access'}});assert.equal(r.commission.discountFcfa,500);assert.equal(r.commission.commissionFcfa,300);assert.equal(r.commission.naxaBeforeChargesFcfa,3200);});
+
+import {reconcileSubscriptionBatch} from './subscription-reconciliation.mjs';
+const row={...base,entitlement,ambassador};
+test('payment scope and revocation take precedence over a confirmed flag',()=>{
+ for(const changes of [{product:'service'},{planId:'another'},{accountId:null},{revokedAt:verified},{revoked:true}]){
+   assert.equal(reconcileSubscription({...row,matches:[{...match,...changes}]}).state,'invalid_proof');
+ }
+ for(const changes of [{revokedAt:now},{revoked:true}])
+   assert.equal(reconcileSubscription({...row,entitlement:{...entitlement,...changes}}).state,'entitlement_mismatch');
+});
+test('same activation is never a commissioned renewal',()=>{
+ const r=reconcileSubscription({...row,priorPaidActivationAt:applied});
+ assert.equal(r.state,'activation_already_recorded');assert.equal(r.commission,null);assert.equal(r.activationEffective,false);
+});
+function adapter(product,provider){
+ return {...row,...history,intent:{...intent,product},matches:[{...match,provider,product}],entitlement:{...entitlement,product,paymentKey:JSON.stringify([provider,match.reference])}};
+}
+test('five adapters and independently scoped provider references',()=>{
+ const rows=['bootik','zipple','naxa','loyable','grillad'].map(v=>adapter(v,v));
+ const results=reconcileSubscriptionBatch(rows);
+ assert.equal(results.length,5);assert.ok(results.every(x=>x.commission?.commissionFcfa===340));
+ assert.equal(new Set(results.map(x=>x.eventKey)).size,5);
+ assert.deepEqual(reconcileSubscriptionBatch(rows),results);
+});
+test('a shared statement quarantines all conflicting lines even if one is held',()=>{
+ const a=adapter('bootik','p1'),b=adapter('zipple','p1'),c=adapter('grillad','p2');
+ for(const pair of [[a,b],[b,a],[a,a],[a,{...b,held:true}],[a,{...b,matches:[match,...b.matches]}]]){
+  const result=reconcileSubscriptionBatch([...pair,c]);
+  for(const r of result.slice(0,2)){assert.equal(r.state,'reference_conflict');assert.equal(r.activationEffective,false);assert.equal(r.commission,null);assert.equal(r.eventKey,undefined)}
+  assert.deepEqual(result[2],reconcileSubscription(c));
+ }
+});

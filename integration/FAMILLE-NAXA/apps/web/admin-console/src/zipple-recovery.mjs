@@ -38,18 +38,18 @@ export function createRecoveryClient({url,key,fetcher=fetch}){
    if(!Array.isArray(rows)||rows.length>100)throw Error("ACCESS_DENIED");
    const seen=new Set();
    for(const row of rows){
-    if(typeof row?.id!=="string"||!uuid.test(row.id)||seen.has(row.id)||
+    if(typeof row?.id!=="string"||!uuid.test(row.id)||seen.has(row.id.toLowerCase())||
        !["pending","processing","failed"].includes(row.state)||
        ![row.login_id,row.org_id,row.created_at].every(v=>typeof v==="string"&&v.trim())||
        !Number.isFinite(Date.parse(row.created_at)))throw Error("ACCESS_DENIED");
-    seen.add(row.id);
+    seen.add(row.id.toLowerCase());
    }
    return rows;
   },
   async complete(token,id,reason,password){
    if(!uuid.test(id)||typeof reason!=="string"||reason.trim().length<10||reason.length>500||typeof password!=="string"||password.length<12||password.length>128)throw Error("INVALID_INPUT");
    const data=await edge("complete",{request_id:id,reason:reason.trim(),new_password:password},token);
-   if(data?.resolved!==true)throw Error("ACCESS_DENIED");return true;
+   if(data?.resolved!==true||('request_id' in data&&data.request_id!==id)||('app_id' in data&&data.app_id!=='ZIPPLE')||data.sessions_revoked===false)throw Error("ACCESS_DENIED");return true;
   },
   logout(token){return auth("logout?scope=local","POST",undefined,token)}
  };

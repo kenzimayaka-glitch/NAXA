@@ -15,6 +15,7 @@ export function reconcileSubscription({intent,matches,entitlement=null,kycValid,
  if(confirmed.length>1)return out('ambiguous_payment');
  if(!confirmed.length)return out('payment_unconfirmed');
  const m=confirmed[0];
+ if(m.revokedAt!=null||m.revoked===true||['accountId','planId','product'].some(k=>k in m&&m[k]!==intent[k]))return out('invalid_proof');
  if(![m.provider,m.reference,m.intentId].every(id)||m.intentId!==intent.intentId||!amount(m.amountFcfa)||typeof m.verifiedAt!=='string'||typeof m.occurredAt!=='string')return out('invalid_proof');
  let paidAt,verifiedAt;try{paidAt=instant(m.occurredAt);verifiedAt=instant(m.verifiedAt)}catch{return out('invalid_proof')}
  if(paidAt>verifiedAt||verifiedAt>clock||m.amountFcfa!==intent.expectedFcfa)return out('payment_mismatch');
@@ -22,9 +23,11 @@ export function reconcileSubscription({intent,matches,entitlement=null,kycValid,
  const paymentKey=JSON.stringify([m.provider,m.reference]);
  if(held||!kycValid)return out('payment_confirmed_held',{paymentKey});
  if(!entitlement)return out('paid_pending_activation',{paymentKey});
- if(entitlement.intentId!==intent.intentId||entitlement.product!==intent.product||entitlement.accountId!==intent.accountId||entitlement.planId!==intent.planId||entitlement.paymentKey!==paymentKey||entitlement.status!=='confirmed'||!id(entitlement.eventId))return out('entitlement_mismatch',{paymentKey});
+ if(entitlement.revokedAt!=null||entitlement.revoked===true||entitlement.intentId!==intent.intentId||entitlement.product!==intent.product||entitlement.accountId!==intent.accountId||entitlement.planId!==intent.planId||entitlement.paymentKey!==paymentKey||entitlement.status!=='confirmed'||!id(entitlement.eventId))return out('entitlement_mismatch',{paymentKey});
  let applied,until;try{applied=instant(entitlement.appliedAt);until=instant(entitlement.paidUntil)}catch{return out('entitlement_mismatch',{paymentKey})}
  if(applied<verifiedAt||applied>clock||until<=applied||(first!==null&&applied<first)||(priorEnd!==null&&until<=priorEnd))return out('entitlement_mismatch',{paymentKey});
+ // A first activation read back by the adapter cannot become a renewal.
+ if(first===applied)return out('activation_already_recorded',{paymentKey});
  const renewal=first!==null;
  const reactivated=renewal&&priorEnd!==null&&applied>=priorEnd;
  let commission=null,commissionIssue=null;
@@ -33,4 +36,22 @@ export function reconcileSubscription({intent,matches,entitlement=null,kycValid,
   else try{if(ambassador.rule?.version!==BA_RENEWAL_POLICY.version)throw Error('MISSING_FROZEN_QUOTE');if(!intent.baTier||intent.baTier!==ambassador.tier)throw Error('BA_TIER_MISMATCH');const quote=quoteAmbassador({baseFcfa:ambassador.baseFcfa,tier:intent.baTier,rule:ambassador.rule,rounding:ambassador.rounding});if(quote.payableFcfa!==m.amountFcfa)throw Error('PRICE_MISMATCH');commission=Object.freeze({key:JSON.stringify(['ba-renewal-v1',paymentKey]),ambassadorId:ambassador.id,paymentKey,...quote});}catch{commissionIssue='BA_QUOTE_REVIEW_REQUIRED'}
  }
  return out(renewal?'renewal_confirmed':'first_activation_effective',{activationEffective:!renewal,reactivated,paymentKey,firstPaidActivationAt:renewal?priorPaidActivationAt:entitlement.appliedAt,paidUntil:entitlement.paidUntil,commission,commissionIssue,eventKey:JSON.stringify([intent.product,intent.accountId,renewal?'renewal':'first_activation',renewal?paymentKey:'first'])});
+}
+
+// Compare only within one trusted statement. Keep the server's event keys
+// for persistent idempotence. A shared confirmed reference quarantines all claims.
+export function reconcileSubscriptionBatch(rows){
+ if(!Array.isArray(rows))throw Error('INVALID_BATCH');
+ const results=rows.map(row=>reconcileSubscription(row));
+ const owners=new Map(), keys=rows.map(({matches},index)=>{
+  const refs=new Set(matches.filter(m=>m?.status==='confirmed'&&id(m.provider)&&id(m.reference))
+    .map(m=>JSON.stringify([m.provider,m.reference])));
+  for(const key of refs){
+   if(!owners.has(key))owners.set(key,new Set());
+   owners.get(key).add(index);
+  }
+  return [...refs];
+ });
+ return Object.freeze(results.map((result,i)=>keys[i].some(k=>owners.get(k).size>1)
+   ?Object.freeze({state:'reference_conflict',activationEffective:false,commission:null}):result));
 }
