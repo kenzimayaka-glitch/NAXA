@@ -8,15 +8,15 @@ permissions:
 jobs:
   verify:
     if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/audrey-six-qualification-2512'
-    name: ${{ matrix.app }} · a17cee12
+    name: ${{ matrix.app }} · 2825ba42
     runs-on: ubuntu-24.04
     timeout-minutes: 38
     strategy:
       fail-fast: false
       matrix:
-        include: [{"app":"naxa-cohabitation","digest":"58492082347acef50b1120f5ca39ade74f7ada9717a46ef382878c5e65d52fde"}]
+        include: [{"app":"naxa360","base":"ff177f4bb017da4a1cfaa1af7ac19a4b7be8b3e0","digest":"886542c2f96cf1f0107e162ee4544a95788841438167bc0de4fb9149c1545411","gradle":"8.13"},{"app":"naxa-rh","base":"ff177f4bb017da4a1cfaa1af7ac19a4b7be8b3e0","digest":"35447e5139c25b0bd128c05a801fcf25a76c5025da5f3f135496a2ca251a4ca0","gradle":"8.13"},{"app":"naxa-btp","base":"8977a692871d62eb47b0c444683a52308ce6c07c","digest":"dd1e7c586473c32d59247c4d5fd1793832f4b477a5784ae6996496548400129e","gradle":"8.14.3"},{"app":"naxa-logistics","base":"6c1c62d4aad8664e972e45af0df4a87dbd148a34","digest":"e33b8cbf30276e59e25772c42790350a259437013dcee6b03806426f6d2e3fa0","gradle":"8.14.3"},{"app":"naxa-finance","base":"b7bdfe55ed82aad7d5a1c9738dc272732bb1a39d","digest":"e6c916d14eb60d45a85160110a417eeb5f5ca26a7dc5baabc523ee0d05bf8c7a","gradle":"8.14.3"},{"app":"naxa-collect","base":"657ba118a6b98a085bb47dcd1940ae8ea878021c","digest":"95981aefbcb23bfc84ac1ae502e547c761974001de44ef2df06cce9afc353f30","gradle":"8.14.3"}]
     env:
-      SOURCE: 'a17cee128aa2166da2faa4043728ad5098f6e66b'
+      SOURCE: '2825ba4223083b64132edc445f8254c8ab53622e'
       APP: ${{ matrix.app }}
       DIGEST: ${{ matrix.digest }}
     steps:
@@ -40,6 +40,17 @@ jobs:
           name: recipient-${{ env.APP }}-${{ steps.session.outputs.pub }}
           path: public.txt
           retention-days: 1
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.base }}
+          path: origin
+          persist-credentials: false
+          sparse-checkout: |
+            integration/FAMILLE-NAXA/apps/android/${{ env.APP }}
+            integration/FAMILLE-NAXA/apps/${{ env.APP }}
+            app
+            tests
+            database
       - name: Recevoir et vérifier les seules différences du candidat Audrey
         env:
           GH_TOKEN: ${{ github.token }}
@@ -77,13 +88,9 @@ jobs:
           files=json.loads(zlib.decompress(buf))
           for p,(mode,h,changes) in files.items():
               assert '..' not in Path(p).parts and '.git' not in Path(p).parts and mode in ('100644','100755')
-              allowed=p.startswith('scripts/qualification-naxa-six/'+app.removeprefix('naxa-')+'/')
-              if app=='naxa-identity':
-                  allowed |= p in ('apps/naxa360/api/activation.mjs','apps/android/naxa-rh/server/activation.mjs','apps/naxa360/api/service.mjs','apps/naxa360/domain/domain.mjs','apps/android/naxa-rh/server/directory.mjs')
-              elif app=='naxa-cohabitation':
-                  allowed |= any(p.startswith('apps/android/naxa-'+a+'/database/') and p.endswith('.sql') for a in ('finance','collect','logistics','btp'))
-              assert allowed and not Path(p).is_absolute()
-              b=changes.encode()
+              assert p.startswith(('apps/android/'+app+'/','scripts/qualification-naxa-six/')) or app=='naxa360' and p.startswith('apps/naxa360/')
+              ref=Path('origin/integration/FAMILLE-NAXA',p) if app in ('naxa360','naxa-rh') else Path('origin',p.removeprefix('apps/android/'+app+'/'))
+              b=ref.read_bytes() if changes is None else changes.encode()
               assert hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==h,p
               out=Path('candidate',p)
               out.parent.mkdir(parents=True,exist_ok=True)
@@ -95,41 +102,67 @@ jobs:
           git init -q
           git add --force apps scripts
           git write-tree
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
       - uses: actions/setup-node@v4
-        if: matrix.app == 'naxa-identity'
         with:
           node-version: '24'
-      - name: Appareil, consentement et session RH et 360
-        if: matrix.app == 'naxa-identity'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ matrix.gradle }}
+          cache-disabled: true
+      - name: Tests unitaires, contrats et assemblage sans identités de recette
         run: |
           set -eo pipefail
           cd candidate
-          node --test --test-reporter=spec scripts/qualification-naxa-six/identity/*.test.mjs | tee "$RUNNER_TEMP/node.out"
-          grep -Eq 'pass [1-9][0-9]*$' "$RUNNER_TEMP/node.out"
-          grep -Eq 'skipped 0$' "$RUNNER_TEMP/node.out"
+          if ! bash scripts/qualification-naxa-six/recette.sh "$APP" build 2>&1 | tee "$RUNNER_TEMP/build.log"; then
+            grep -Eq 'repo.maven.apache.org.*status code 429' "$RUNNER_TEMP/build.log" || exit 1
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          cat > "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/audrey-central.gradle" <<'GRADLE'
+          // QA-only fallback for a confirmed HTTP 429: same Maven Central artifacts, official alternate host.
+          gradle.settingsEvaluated { settings ->
+              def replaceCentral = { repositories ->
+                  repositories.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url?.host == 'repo.maven.apache.org' && repo.url.path.replaceAll('/+$', '') == '/maven2') {
+                          repo.url = java.net.URI.create('https://repo1.maven.org/maven2/')
+                      }
+                  }
+              }
+              replaceCentral(settings.pluginManagement.repositories)
+              replaceCentral(settings.dependencyResolutionManagement.repositories)
+          }
+          GRADLE
+          bash scripts/qualification-naxa-six/recette.sh "$APP" build
+          fi
       - uses: supabase/setup-cli@v1
-        if: matrix.app == 'naxa-cohabitation'
         with:
           version: 3.8.0
-      - name: Installer et annuler les quatre schémas sur une base jetable
-        if: matrix.app == 'naxa-cohabitation'
+      - name: Préparer le laboratoire jetable sans accès à une base hébergée
         run: |
-          set -euo pipefail
-          umask 077
           test "$RUNNER_ENVIRONMENT" = github-hosted
-          work=$(mktemp -d "$RUNNER_TEMP/naxa-chk-XXXXXX")
-          cleanup() {
-            (cd "$work" && supabase stop --no-backup) >/dev/null 2>&1 || true
-            rm -f "$work/local.env" "$work/supabase.log"
-          }
-          trap cleanup EXIT
-          (cd "$work" && supabase init >/dev/null 2>&1 && supabase start -x studio,storage-api,imgproxy,edge-runtime,logflare,vector,realtime,postgres-meta,inbucket,supavisor >supabase.log 2>&1 && supabase status -o env >local.env 2>>supabase.log)
-          source "$work/local.env"
-          [[ "$API_URL" == http://127.0.0.1:54321 ]]
-          export DB_URL
-          cd candidate
-          bash scripts/qualification-naxa-six/cohabitation/verifier.sh | tee "$work/report"
-          grep -Fxq 'NAXA_COHABITATION_18_40_34_ROLLBACK_OK' "$work/report"
-      - name: Clôturer la session
+          sudo chmod 666 /dev/kvm
+          python3 -c 'import requests'
+          psql --version
+          df -h "$RUNNER_TEMP"
+      - name: Identités, concurrence, redémarrage et écran Android
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          disk-size: 2048M
+          disable-animations: true
+          script: bash candidate/scripts/qualification-naxa-six/recette.sh "$APP" device
+      - name: Résultats et écarts par cas
         if: always()
-        run: rm -f "$RUNNER_TEMP/recipient.key"
+        run: |
+          python3 - <<'PY'
+          import pathlib,xml.etree.ElementTree as ET
+          for f in pathlib.Path("candidate").rglob("TEST-*.xml"):
+              for case in ET.parse(f).iter("testcase"):
+                  for err in case:
+                      if err.tag in ("error","failure","skipped"):
+                          print(err.tag,case.get("classname"),case.get("name"),(err.text or "")[:550])
+          PY
+          rm -f "$RUNNER_TEMP/recipient.key"
