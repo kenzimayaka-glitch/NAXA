@@ -1,1 +1,1 @@
-export const endpoint="",key=""
+export const endpoint="",key="",vapidPublicKey=""

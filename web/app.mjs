@@ -1,3 +1,4 @@
+import {alerts} from './push.mjs'
 import {mountCup} from './cup.mjs'
 let closeCup
 function drawCup(){
@@ -18,8 +19,13 @@ let rows=[],kind='',playing=null
 function stop(){leaveChat?.();leaveChat=null;detach?.();detach=null;video.pause();video.removeAttribute('src');video.load();video.hidden=true;playing=null}
 function showNotice(){
  const root=document.createElement('div')
- $('header').replaceChildren(root)
- if(session)notice(root,session,$('select').selectedIndex).catch(()=>{})
+ const box=document.createElement('div')
+ $('header').replaceChildren(box,root)
+ if(session)alerts(box,session,$('select').selectedIndex).catch(()=>{})
+ if(session)notice(root,session,$('select').selectedIndex).then(()=>{
+  const details=root.querySelector('details')
+  if(details&&location.hash==='#release'){details.open=true;details.scrollIntoView();history.replaceState(null,'',location.pathname)}
+ }).catch(()=>{})
 }
 function draw(){
  const i=$('select').selectedIndex
@@ -116,4 +122,7 @@ form.onsubmit=async e=>{
 $('select').onchange=()=>{draw();showNotice();showGuide();drawCup()};search.oninput=draw
 setInterval(()=>{if(playing&&Date.parse(playing.valid_until)<=Date.now()){stop();draw()}},500)
 draw()
-if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js')
+if('serviceWorker' in navigator){
+ navigator.serviceWorker.addEventListener('message',e=>{if(e.data==='release'){location.hash='release';showNotice()}})
+ navigator.serviceWorker.register('./sw.js')
+}
