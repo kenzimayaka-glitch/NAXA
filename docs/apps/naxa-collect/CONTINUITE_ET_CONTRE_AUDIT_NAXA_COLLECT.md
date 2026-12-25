@@ -1,30 +1,36 @@
 # NAXA Collect · Continuité du 25 décembre 2026
 
-## Reprise BULK 11 · qualification sur GitHub Actions
+## BULK 13 · COL-05 et COL-09 · Visites et promesses
 
-Le [candidat Android 0.11 405ffeba](https://github.com/kenzimayaka-glitch/NAXA/commit/405ffeba4b768dd00c0c2e632b9b63933e3fc3ac) a été relancé sans changement de code. Les trois tâches ont réussi après le blocage initial avant démarrage. Le commit de continuité qui suit ne change pas le candidat.
+**🟢 Trois contrôles techniques réussis · 🟡 Métier et interfaces à compléter · 🔴 Mise en service à qualifier**
 
-[Campagne GitHub Actions](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51725605721) · [Archive de débogage](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51725605721/artifacts/17826240367) · [Rapport Android](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51725605721/artifacts/17824584899). Les artefacts peuvent expirer.
+[Android 0.13 · 050030b3](https://github.com/kenzimayaka-glitch/NAXA/commit/050030b3d6898dc4a14b6757bb46fd6cac17ecb8) · [Campagne GitHub Actions](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51746819054) · [APK de démonstration et tests unitaires](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51746819054/artifacts/17832549815) · [Rapport de l’émulateur](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51746819054/artifacts/17832953375)
 
-### Ce que les preuves couvrent
+| Contrôle du candidat | Résultat observé |
+| --- | --- |
+| 🟢 Saisie depuis Android 15 | Saisie d’un entretien puis d’une promesse de 8 500 XAF. L’écran affiche le prochain rendez-vous et le souhait de rappel par SMS. Aucun message ni encaissement. Chaque opération est relue sur le serveur de recette et dans le coffre associé au compte. Le coffre de démonstration reste inchangé. |
+| 🟢 Contrôles côté serveur | Deux agents soumettent en parallèle une visite pour le même code, le même site et le même jour. Une seule est acceptée, même si la casse et les espaces extérieurs diffèrent. Un autre jour ou un autre site reste indépendant. Les dates invalides et la seconde promesse sont refusées. |
+| 🟢 Refus et correction entre deux comptes | Deux agents tentent d’enregistrer la même visite. Le second reçoit un refus. La correction du code client fictif conserve la date, le canal et le résultat de l’entretien. Le second envoi est relu sans doublon. |
+| 🟡 Parcours à compléter | Unicité par code déclaré, site et jour dans la recette. Restent la réconciliation des identités, le retrait du consentement, l’affectation et la supervision des tournées, la revue humaine et la preuve de règlement avant clôture. |
 
-- Compilation et tests unitaires Android. Les trois filtres intégrés sont « RDV à traiter », « Promesses », « Revue humaine ».
-- Dix tests instrumentés sous Android 15, dont la session isolée, la reprise, la navigation vers une fiche et le journal métier. Le scénario de synchronisation construit 4 opérations par code, les transmet, les relit, les rejoue puis vérifie le refus d’une modification divergente.
-- Supabase temporaire sur les machines GitHub. Les tests ciblent notamment l’ordre, l’isolation entre utilisateurs, les doublons et la révocation. La migration 004_book.sql est qualifiée uniquement dans cet environnement.
-- L’APK téléchargeable reste une démonstration locale. L’interface connectée utilise une configuration éphémère dans la tâche de recette. Aucun déploiement permanent.
+La campagne valide [la compilation et les tests unitaires](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51746819054/job/159970314508), [les douze tests instrumentés sous Android 15](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51746819054/job/159970314181) et [les essais sur Supabase temporaire](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51746819054/job/159970314440). Le rapport répertorie 24 tests unitaires réussis, sans échec ni test ignoré. Le premier parcours utilise les contrôles de saisie Compose. Le scénario de correction appelle directement le client Android et le serveur isolé avec deux comptes fictifs. Un essai tactile du formulaire de correction reste à faire.
+
+Le serveur arbitre les tentatives concurrentes. Un refus de doublon ou de réservation reste visible dans le dossier local et les autres dossiers indépendants peuvent avancer. La correction vérifie les droits et les opérations antérieures. Elle porte sur un seul champ de la dernière ligne refusée. L’ancienne valeur reste dans le coffre local jusqu’à la déconnexion. Les refus plus anciens ou les dossiers dépendants nécessitent une revue.
+
+GitHub Actions exécute les contrôles sur une base neuve et jetable avec la CLI Supabase 3.8.0. Le fichier `database/004_book.sql` est une définition de laboratoire. Une cible qui a déjà appliqué cette version nécessiterait une migration distincte et un contrôle des données existantes. L’APK distribué ici fonctionne en démonstration locale. Aucun service permanent n’a été modifié. Les artefacts GitHub peuvent expirer.
 
 ## Tableau de continuité au 25 décembre 2026
 
-**🟢 Recette technique BULK 11 · 🟡 Couverture métier et UI · 🔴 Mise en service non validée**
+**🟢 Recette technique BULK 13 · 🟡 Couverture métier et UI · 🔴 Mise en service non validée**
 
 🟢 Vert signifie que la preuve couvre le contrôle nommé. 🟡 Jaune indique un acquis partiel ou une préparation documentée. 🔴 Rouge indique qu’aucune preuve suffisante du résultat demandé n’est identifiée. Vérifier l’existant avant de développer un point rouge. Aucun échec technique n’est déduit d’une preuve absente.
 
 | Contrôle | Statut | Acquis sur le candidat lié ci-dessus | Suite |
 | --- | --- | --- | --- |
 | Android | 🟢 Validé | Compilation et tests unitaires réussis | Conserver le résultat pour ce SHA. |
-| Émulateur | 🟢 Validé | 10 tests instrumentés réussis sous Android 15 | Conserver le rapport de campagne. |
+| Émulateur | 🟢 Validé | 12 tests instrumentés réussis sous Android 15 | Conserver le rapport de campagne. |
 | Supabase isolé | 🟢 Validé | Contrôles de migration, isolation et rejet des doublons réussis sur runner temporaire | Réutiliser les preuves pour ce périmètre. |
-| Journal métier | 🟢 Validé | Transmission, relecture, rejeu et refus de divergence dans le scénario automatisé | Reste à qualifier la saisie de bout en bout par rôle sous R01. |
+| Journal métier | 🟢 Validé | Saisie depuis l’écran, relecture après chaque envoi, rejeu, correction après refus et refus de divergence | Reste à qualifier la saisie de bout en bout par rôle sous R01. |
 
 ## Priorités métier
 
@@ -34,11 +40,11 @@ Le [candidat Android 0.11 405ffeba](https://github.com/kenzimayaka-glitch/NAXA/c
 | COL-02 | 🟡 Partiel | Clients et KYC · P010–P018 | Recherche par code client | Contrôler identité, consentement, représentants et doublons. |
 | COL-03 | 🔴 À prouver | Produits et épargne · P019–P026 | Aucun résultat spécifique confirmé | Versionner produits, soldes, intérêts, plafonds et clôtures. |
 | COL-04 | 🔴 À prouver | Crédit · P027–P039 | Aucun résultat spécifique confirmé | Séparer instruction, décision humaine, décaissement et remboursement. |
-| COL-05 | 🟡 Partiel | Tournées · P040–P045 | Visites, reports et bilan provisoire | Qualifier affectation, couverture et supervision des remplacements. |
+| COL-05 | 🟡 Partiel | Tournées · P040–P045 | Une visite par code client, site et jour, contrôlée entre agents | Qualifier affectation, couverture et supervision des remplacements. |
 | COL-06 | 🟡 Partiel | Encaissements · P046–P052 | Montants préparés uniquement | Vérifier espèces, références Mobile Money et dépôts mixtes avant confirmation. |
 | COL-07 | 🟡 Partiel | Carnets et reçus · P053–P059 | Rejeu sans doublon sur brouillons | Émettre et vérifier les reçus sur opérations confirmées, traiter les corrections. |
 | COL-08 | 🔴 À prouver | Caisse · P060–P068 | Aucun résultat spécifique confirmé | Contrôler ouverture, remise à deux personnes, écarts et clôture. |
-| COL-09 | 🟡 Partiel | Recouvrement · P069–P073 | Entretien, promesse, difficulté et report | Transmettre la revue, respecter le consentement et exiger une preuve avant clôture. |
+| COL-09 | 🟡 Partiel | Recouvrement · P069–P073 | Entretien et promesse saisis, relecture serveur, contrôle du canal et des doublons | Transmettre la revue, traiter le retrait de consentement et exiger une preuve avant clôture. |
 | COL-10 | 🔴 À prouver | Conformité · P074–P080 | Aucun résultat spécifique confirmé | Valider écritures PCEMF, contrôles KYC/LBC, exports et piste d’audit. |
 | COL-11 | 🟡 Partiel | Espace client et rapports · P081–P089 | Récapitulatif provisoire agent | Qualifier risque, tableaux de bord, carnet client et réclamations. |
 | COL-12 | 🟡 Partiel | Intégration et administration · P090–P099 | Synchronisation de recette isolée | Rapprocher le système central, restaurer une sauvegarde et tester My NAXA. |
@@ -47,14 +53,14 @@ Le [candidat Android 0.11 405ffeba](https://github.com/kenzimayaka-glitch/NAXA/c
 
 | Point | Statut | Contrôle | Acquis | Condition de clôture |
 | --- | --- | --- | --- | --- |
-| R01 | 🟡 Partiel | Parcours métier | Scénarios ciblés et registre P | Tester chaque rôle, refus et correction puis relire les effets serveur. |
+| R01 | 🟡 Partiel | Parcours métier | Deux saisies sur écran connecté et essai de correction avec deux comptes | Tester chaque rôle, refus et correction puis relire les effets serveur. |
 | R02 | 🟡 Partiel | Écrans et états | Navigation et fiches ciblées | Associer chaque S à son écran, ses états et ses captures. |
 | R03 | 🟡 Partiel | Interface immersive | Navigation Android existante | Vérifier en-têtes, gestes, transitions et retour prédictif avec conservation du contexte. |
 | R04 | 🟡 Partiel | Vidéos de référence | Références documentées | Comparer les gestes filmés aux vidéos du dépôt et du stockage, consigner et corriger les écarts. |
 | R05 | 🟡 Partiel | FR et EN | Libellés français présents | Contrôler les deux langues, les erreurs, les formats et les textes longs. |
 | R06 | 🟡 Partiel | Accessibilité | Socle Compose | Prouver TalkBack, focus, cibles tactiles, contraste clair/sombre, texte à 200 % et mouvement réduit. |
 | R07 | 🟡 Partiel | Identités et rôles | Session isolée et restrictions ciblées | Tester la matrice des droits, les invitations, expirations et révocations. |
-| R08 | 🟡 Partiel | Hors ligne | Reprise et rejeu ciblés | Prouver conflits multiappareils, restauration et absence de perte après interruption. |
+| R08 | 🟡 Partiel | Hors ligne | Rejeu, refus ciblé, conservation locale et correction de la dernière saisie refusée | Prouver conflits multiappareils, restauration et absence de perte après interruption. |
 | R09 | 🟡 Partiel | Notifications et mises à jour | Exigences documentées uniquement | Démontrer réception, refus de permission, ouverture ciblée et mise à jour sans perte. |
 | R10 | 🔴 À prouver | My NAXA | Aucune validation de cette étape | Prouver les habilitations, la supervision et la traçabilité depuis le pilotage central. |
 | R11 | 🔴 À prouver | Supabase permanent | Aucune validation de cette étape | Qualifier migrations, isolation et restauration sur la cible durable du monorepo. |
@@ -69,7 +75,9 @@ Le [candidat Android 0.11 405ffeba](https://github.com/kenzimayaka-glitch/NAXA/c
 | Périmètre | Total | 🟢 Intégralement validés | 🟡 Partiels | 🔴 À prouver |
 | --- | --- | --- | --- | --- |
 | Parcours | 99 | 0 | 18 | 81 |
-| Interfaces et états | 181 | 0 | 15 | 166 |
+| Interfaces et états | 181 | 0 | 16 | 165 |
+
+Les états de conflit ou de réservation reclassés en jaune disposent de contrôles dans la fiche métier. Les essais de correction vérifient le comportement du client et du serveur. Leur rendu complet reste à qualifier.
 
 Ce classement documentaire est provisoire. Les scénarios techniques verts ne certifient aucun parcours complet à eux seuls. Pour passer au vert, associer à chaque ligne le SHA, le rôle, le résultat attendu et observé, le lien GitHub Actions et la preuve de relecture ou de rendu. Ne relancer que les contrôles manquants ou concernés par une modification.
 
@@ -149,8 +157,8 @@ Chaque parcours doit couvrir le cas nominal, les variantes et les refus du regis
 | P067 | 🔴 À prouver | Clôturer session caisse | Non démontré | Comptage physique, attendu recalculé, écart soumis, état relu · Attentes/cash manquant ou document incomplet, clôture bloquée |
 | P068 | 🔴 À prouver | Consolider liquidité agences | Non démontré | As-of, cash physique, SI, transit et prévisions distincts · Source ancienne, pas de prévisions comme disponibles |
 | P069 | 🟡 Partiel | Prioriser échéances et retards | Filtres des échéances et promesses | Dues/PAR source autoritative, tâche au bon agent, priorisation non punitive · Litige/gel/retard de sync = pause |
-| P070 | 🟡 Partiel | Entretien amiable et contact choisi | Entretien et canal déclaré | Date, résultat neutre, consentement canal, souhait client, prochain rendez-vous · Refus/contact invalide, aucune diffusion tiers, stop relance |
-| P071 | 🟡 Partiel | Consigner promesse de versement | Montant, date et souhait de rappel | Montant/date déclarés distincts du payé, rappel volontaire · Non tenue, modification consentie, pas pénalité auto |
+| P070 | 🟡 Partiel | Entretien amiable et contact choisi | Saisie et relecture du canal et du rendez-vous, contrôle concurrent de la visite | Consentement vérifié et révocable, arrêt de la relance et supervision |
+| P071 | 🟡 Partiel | Consigner promesse de versement | Montant et date déclarés, demande de rappel conditionnée au canal, aucune perception | Modification consentie, traitement des promesses non tenues et contrôle de la preuve de règlement |
 | P072 | 🟡 Partiel | Escalader difficulté/incident | Motif et responsable de revue | Revue humaine, vulnérabilité minimale, options compatibles · Gel contestation, aucun message menaçant ou saisie |
 | P073 | 🔴 À prouver | Clore tâche sur règlement vérifié | Non démontré | État officiel relu, raison de clôture et trace · Paiement attendu/disputé = demeure ouvert |
 | P074 | 🔴 À prouver | Journal opérations / piste d'audit | Non démontré | Débit/crédit ou référence SI, source et pièce, immuabilité · Non confirmé exclu, aucune écriture comptabilité simulée |
@@ -171,7 +179,7 @@ Chaque parcours doit couvrir le cas nominal, les variantes et les refus du regis
 | P089 | 🔴 À prouver | Notifications et préférences | Non démontré | Opt-in canal, texte minimal, liens authentifiés · Refus permission, offline, référence sensible masquée |
 | P090 | 🔴 À prouver | Configurer et tester connecteur core | Non démontré | Contrat versionné, tenant/env et permissions, test QA synthétique · Aucune API inventée, pas prod ni clé app |
 | P091 | 🔴 À prouver | Importer initial accounts et échéances | Non démontré | Contrôle totaux, données synthétiques puis migration autorisée validée, mapping · Doublon/mismatch, rollback d'import selon contrat, pas d'acte automatique |
-| P092 | 🟡 Partiel | Traiter conflit local/serveur | Rejet de version divergente | Comparaison source, décision superviseur si financier, audit, ACK exact · Rejet ou ambiguïté = quarantaine, pas latest-wins |
+| P092 | 🟡 Partiel | Traiter conflit local/serveur | Correction ciblée du code refusé avec conservation locale du refus et rejeu vérifié | Supervision des corrections sensibles et arbitrage des versions divergentes |
 | P093 | 🔴 À prouver | Sauvegarde et restauration testée | Non démontré | Export chiffré et restauration QA contrôlée par tenant, RPO/RTO mesurés · Données production/tenant tiers interdites, aucune fuite |
 | P094 | 🔴 À prouver | Limiter quotas et interruption service | Non démontré | Capacité réelle, alertes et repli sans perte, lecture sous conformité · Pas d'appel payant, écriture bloquée si source indisponible |
 | P095 | 🔴 À prouver | Notifications de mise à jour APK | Non démontré | Version/poids/ajouts réels, téléchargement autorisé, digest/certificat et installateur Android explicite, version relue · Refus/annulation/tamper/compatibilité, brouillons compatibles conservés |
@@ -314,9 +322,9 @@ Le jaune indique une fonction ou un composant apparenté, sans confirmation visu
 | S123 | 🔴 À prouver | Rapports — Liquidité | P068 | Rendu non prouvé · localiser ou réaliser puis tester |
 | S124 | 🟡 Partiel | Suivi amiable — Liste suivi | P069 | Fonction apparentée · qualifier le rendu |
 | S125 | 🟡 Partiel | Suivi amiable — Dossier | P069, P070, P071, P072, P073 | Fonction apparentée · qualifier le rendu |
-| S126 | 🟡 Partiel | Suivi amiable — Contact | P070 | Fonction apparentée · qualifier le rendu |
+| S126 | 🟡 Partiel | Suivi amiable — Contact | P070 | Choix du canal depuis le formulaire sur émulateur. Reste le retrait du consentement. |
 | S127 | 🟡 Partiel | Suivi amiable — Historique suivi | P070, P071 | Fonction apparentée · qualifier le rendu |
-| S128 | 🟡 Partiel | Suivi amiable — Promesse | P071 | Fonction apparentée · qualifier le rendu |
+| S128 | 🟡 Partiel | Suivi amiable — Promesse | P071 | Promesse saisie sur émulateur et rappel volontaire affiché. Reste la modification consentie. |
 | S129 | 🟡 Partiel | Suivi amiable — Escalade | P072 | Fonction apparentée · qualifier le rendu |
 | S130 | 🔴 À prouver | Suivi amiable — Résultat suivi | P073 | Rendu non prouvé · localiser ou réaliser puis tester |
 | S131 | 🔴 À prouver | Comptabilité — Journal | P074, P075, P076 | Rendu non prouvé · localiser ou réaliser puis tester |
@@ -354,7 +362,7 @@ Le jaune indique une fonction ou un composant apparenté, sans confirmation visu
 | S163 | 🔴 À prouver | Intégrations — Importer données | P091 | Rendu non prouvé · localiser ou réaliser puis tester |
 | S164 | 🔴 À prouver | Intégrations — Mapping | P091 | Rendu non prouvé · localiser ou réaliser puis tester |
 | S165 | 🔴 À prouver | Intégrations — Revue import | P091 | Rendu non prouvé · localiser ou réaliser puis tester |
-| S166 | 🔴 À prouver | Synchronisation — Conflit | P092 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S166 | 🟡 Partiel | Synchronisation — Conflit | P092 | Refus de doublon et correction du code prévus sur la fiche. Tester le parcours tactile de correction. |
 | S167 | 🔴 À prouver | Intégrations — Sauvegardes | P093 | Rendu non prouvé · localiser ou réaliser puis tester |
 | S168 | 🔴 À prouver | Intégrations — Revue restauration | P093 | Rendu non prouvé · localiser ou réaliser puis tester |
 | S169 | 🔴 À prouver | Mon espace — Modification | P095 | Rendu non prouvé · localiser ou réaliser puis tester |
@@ -374,6 +382,31 @@ Le jaune indique une fonction ou un composant apparenté, sans confirmation visu
 </details>
 
 ## Historique conservé
+
+### Stabilisation des écrans de saisie
+
+La [première campagne 0.13](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51744856604) a relevé un conflit lors du calcul de la mise en page Compose. Le candidat retenu reprend le défilement sur le fil principal Android après les lectures de stockage. Le test attend l’enregistrement local et interagit avec chaque champ à sa position dans la liste. Une campagne réussie documente ce scénario sur un émulateur. Il reste à observer sa stabilité sur plusieurs appareils et lors des interruptions réseau.
+
+La [vérification intermédiaire](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51745730396) a montré qu’atteindre le récapitulatif ne rendait pas toujours visible le bouton sous le clavier. Le test fait désormais défiler le formulaire jusqu’au bouton et vérifie sa visibilité avant de l’utiliser.
+
+## Historique BULK 12 · Saisie connectée
+
+[Candidat Android 0.12](https://github.com/kenzimayaka-glitch/NAXA/commit/0f23861a80d83cd92ddb7ce9a25db7811f0a5da6) · [Campagne](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51743935232). Le premier test de saisie a rencontré une erreur de mesure de l’écran Compose. La campagne suivante cible la position de chaque champ et attend la stabilisation de la liste avant de sélectionner les options.
+
+## Historique BULK 11 · qualification sur GitHub Actions
+
+Le [candidat Android 0.11 405ffeba](https://github.com/kenzimayaka-glitch/NAXA/commit/405ffeba4b768dd00c0c2e632b9b63933e3fc3ac) a été relancé sans changement de code. Les trois tâches ont réussi après le blocage initial avant démarrage. Le commit de continuité qui suit ne change pas le candidat.
+
+[Campagne GitHub Actions](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51725605721) · [Archive de débogage](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51725605721/artifacts/17826240367) · [Rapport Android](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51725605721/artifacts/17824584899). Les artefacts peuvent expirer.
+
+### Ce que les preuves couvrent
+
+- Compilation et tests unitaires Android. Les trois filtres intégrés sont « RDV à traiter », « Promesses », « Revue humaine ».
+- Dix tests instrumentés sous Android 15, dont la session isolée, la reprise, la navigation vers une fiche et le journal métier. Le scénario de synchronisation construit 4 opérations par code, les transmet, les relit, les rejoue puis vérifie le refus d’une modification divergente.
+- Supabase temporaire sur les machines GitHub. Les tests ciblent notamment l’ordre, l’isolation entre utilisateurs, les doublons et la révocation. La migration 004_book.sql est qualifiée uniquement dans cet environnement.
+- L’APK téléchargeable reste une démonstration locale. L’interface connectée utilise une configuration éphémère dans la tâche de recette. Aucun déploiement permanent.
+
+
 
 Le tableau ci-dessus prévaut sur les anciens statuts et les consignes de relance antérieures.
 
