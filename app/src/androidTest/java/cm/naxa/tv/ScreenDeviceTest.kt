@@ -9,6 +9,20 @@ import java.util.concurrent.CopyOnWriteArrayList
 class ScreenDeviceTest{
  @get:Rule val ui=createComposeRule()
  val fr:TranslateTV={f,_,_->f}
+ @Test fun duel(){
+  val commands=CopyOnWriteArrayList<String>()
+  ui.setContent{MaterialTheme{QuizDuel("fixture",fr){args->
+   val action=args.getString("p_action")
+   commands.add(action)
+   org.json.JSONObject("""{"id":"test","waiting":false,"game":7,"round":1,"seconds":19,"question":0,"options":[1,0,2],"mine":1,"other":0}""").put("done",commands.contains("answer")).put("answered",false)
+  }}}
+  ui.onNodeWithText("Duel quiz privé").performClick()
+  ui.onNodeWithText("Afrique et Cameroun").performClick()
+  ui.waitUntil(6000){ui.onAllNodesWithText("Yaoundé").fetchSemanticsNodes().isNotEmpty()}
+  ui.onNodeWithText("Yaoundé").performClick()
+  ui.waitUntil(6000){ui.onAllNodesWithText("Score · vous / adversaire 1 / 0").fetchSemanticsNodes().isNotEmpty()}
+  assertEquals(1,commands.count{it=="answer"})
+ }
  @Test fun editorial(){
   ui.setContent{MaterialTheme{MatchScreen(7,fr){}}}
   for(q in facts(7,fr)){

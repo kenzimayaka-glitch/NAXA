@@ -7,11 +7,24 @@ function run_case(){
  grep -F 'OK (1 test)' current.log
 }
 run_case cm.naxa.tv.VaultDeviceTest
-for method in ludo cards chat editorial; do
+for method in ludo cards chat editorial duel; do
  run_case "cm.naxa.tv.ScreenDeviceTest#$method"
 done
 adb shell pm grant cm.naxa.tv android.permission.POST_NOTIFICATIONS
 run_case cm.naxa.tv.AlertDeviceTest
+run_case 'cm.naxa.tv.BootTest#prepare'
+before=$(adb shell cat /proc/sys/kernel/random/boot_id)
+sleep 5
+adb reboot
+timeout 180 adb wait-for-device
+for i in {1..90}; do
+ if [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; then break; fi
+ sleep 2
+done
+after=$(adb shell cat /proc/sys/kernel/random/boot_id)
+test -n "$after" && test "$before" != "$after" || exit 1
+adb shell input keyevent 82
+run_case 'cm.naxa.tv.BootTest#checkAfterBoot'
 adb push next/next.apk /data/local/tmp/naxa-next.apk
 adb shell 'cat /data/local/tmp/naxa-next.apk | run-as cm.naxa.tv sh -c "cat > files/next.apk"'
 run_case 'cm.naxa.tv.UpdateDeviceTest#beforeUpdate'

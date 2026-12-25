@@ -246,7 +246,7 @@ class MainActivity:ComponentActivity(){
  Updates(token,t)
  TextButton(onClick={setTheme((theme+1)%3)}){Text(listOf(t("Thème sombre","Dark theme","داكن"),t("Thème clair","Light theme","فاتح"),t("Thème système","System theme","النظام"))[theme])}
  gameLabels(t).forEachIndexed{i,label->TextButton(onClick={stack.add(i)}){Text(label+" · "+if(i==3)t("Solo ou duo","Solo or duo","فردي أو ثنائي") else t("Solo","Solo","فردي"))}}
- Sudoku(t); Arcade(t); Dominos(t); Tournament(t); Button(onClick=exit){Text(t("Déconnexion","Sign out","خروج"))} }
+ QuizDuel(token,t); Sudoku(t); Arcade(t); Dominos(t); Tournament(t); Button(onClick=exit){Text(t("Déconnexion","Sign out","خروج"))} }
  else {
  item { OutlinedTextField(query,{query=it},Modifier.fillMaxWidth(),singleLine=true,label={Text(t("Rechercher","Search","بحث"))}) }
  item { FilterChip(selected=only,onClick={only=!only},label={Text(t("Favoris","Favorites","المفضلة"))}) }
