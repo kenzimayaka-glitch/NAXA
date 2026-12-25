@@ -476,3 +476,17 @@ Reprise `ae5890b5` sur `work/naxa360`, candidat `82645b7c9869def5ba86d4b942dd4f7
 Le correctif D8 du candidat d0cfff7d a été confirmé par le run 51702083883 (5/5). Le masquage appartient désormais au cockpit et reste actif après sélection d’un autre indicateur. Vérification sur le passage du score à la commission, avec rejet de l’unité étrangère. La rotation du masquage reste à tester. Le raccordement B9, les données réelles et la navigation par rôle restent ouverts.
 
 Référentiel inchangé des 24 vidéos. Les captures clair et sombre à texte agrandi concernent l’entrée. La conformité visuelle exhaustive, le mouvement, la lecture TalkBack sur appareil, les parcours réels par rôle et le test physique restent ouverts. Aucune migration, publication ou fusion.
+
+## 25 décembre 2026 — BULK 6 · Android et service isolé
+
+Branche `work/naxa360` · [code testé a28dd1aa33be15d16adda0380cbcf2f262b0e6b1](https://github.com/kenzimayaka-glitch/NAXA/commit/a28dd1aa33be15d16adda0380cbcf2f262b0e6b1) · [GitHub Actions 51742875857](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51742875857) · [rapports et captures à rétention limitée](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51742875857/artifacts/17830964987).
+
+Assemblages debug et AndroidTest, étape de tests unitaires et **7/7 tests instrumentés** réussis sur émulateur API 35, sans échec ni omission. Ce décompte remplace les campagnes antérieures.
+
+🟢 Lecture du cockpit depuis l’activité de lancement par `SessionApplication`, via HTTP et le moteur B9 existant (`apps/naxa360/api/service.mjs`). Les indicateurs d’une session partagent entreprise, personne, périmètre et date. Sur le banc isolé, un objectif de 100 et une réalisation de 80 donnent 8 000 points de base. Le calcul est affiché à 80 % puis masqué. Le masquage survit à la recréation de l’activité. L’unité non autorisée et le jeton invalide retirent la session. L’échéance déjà dépassée empêche la connexion.
+
+🟡 B9 a été exercé en prévisualisation, avec droits, règles et valeurs synthétiques. Aucun enregistrement de résultat. L’origine HTTPS `NAXA360_API_ORIGIN` reste à configurer et l’identité interne à relier à `connect` et `disconnect`. L’application reste déconnectée par défaut. Une recréation de l’activité ne démontre pas à elle seule la rotation physique sur tablette.
+
+🔴 La complétude des indicateurs et sources réelles, la navigation selon les rôles et la qualification de l’ensemble des modules restent ouvertes. Les autres bulks conservent leur statut antérieur. Le besoin suivant porte sur les droits et données du calcul. Un spécialiste senior de l’intégration B9 et de l’identité multi-entreprise doit relier le fournisseur de session et le dépôt de faits validés, puis fournir les traces de prévisualisation de deux entreprises à une QA indépendante. Critère de sortie, concordance des résultats autorisés et disparition des données au refus ou à la révocation, sans écriture de calcul.
+
+Les 24 références vidéo demeurent applicables. La vérification manuelle des références, la parité visuelle et gestuelle exhaustive, TalkBack et la recette sur appareil physique restent à prouver. Aucun accès hébergé, changement de production, déploiement, paiement, migration ou fusion.
