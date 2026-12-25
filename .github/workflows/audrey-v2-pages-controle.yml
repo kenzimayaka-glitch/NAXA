@@ -1,0 +1,61 @@
+name: Audrey · inventaire Pages en lecture seule · reprise CSS
+on:
+  push:
+    branches: [ci/audrey-origines-2512]
+    paths: ['.github/workflows/audrey-v2-pages-controle.yml']
+permissions: {}
+jobs:
+  published:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/audrey-origines-2512'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - name: Lire les seules versions publiées et les révisions restaurables
+        shell: python
+        env:
+          ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          import http.client as http, os, re, json, sys
+          account, token = os.environ['ACCOUNT'], os.environ['TOKEN']
+          if not token or not re.fullmatch('[a-fA-F0-9]{32}',account): sys.exit('Cloudflare indisponible')
+          def read(name, suffix=''):
+              c=http.HTTPSConnection('api.cloudflare.com',timeout=15)
+              c.request('GET','/client/v4/accounts/'+account+'/pages/projects/'+name+suffix, headers={'Authorization':'Bearer '+token})
+              r=c.getresponse()
+              if r.status!=200:print(name, 'HTTP',r.status);return None
+              data=json.load(r)
+              return data.get('result') if data.get('success') else None
+          def public(d):
+              d=d or {}
+              info=(d.get('deployment_trigger') or {}).get('metadata') or {}
+              sha=info.get('commit_hash') or ''
+              ident=d.get('id') or ''
+              return (sha if re.fullmatch('[a-f0-9]{7,40}',sha) else 'inconnu',ident if re.fullmatch('[0-9a-f-]{36}',ident) else 'inconnu')
+          ok=True
+          for name,expected in [('bootik','bootik-d7k.pages.dev'),('loyable','loyable-r0g.pages.dev'),('naxa-zipple','naxa-zipple.pages.dev'),('grillad','grillad.pages.dev'),('famille-naxa','famille-naxa.pages.dev')]:
+              item=read(name)
+              if not item:ok=False;continue
+              if item.get('name')!=name or (expected and item.get('subdomain')!=expected):print(name,'domaine divergent');ok=False;continue
+              current=public(item.get('canonical_deployment'))
+              print(name,'courant',*current,'domaine contrôlé',bool(expected))
+              hist=read(name,'/deployments?env=production&per_page=5') or []
+              prev=next((public(d) for d in hist if d.get('environment')=='production' and (d.get('latest_stage') or {}).get('status')=='success' and public(d)!=current),None)
+              print(name,'précédent',prev,'branche',item.get('production_branch'))
+              print(name,'configuration publique',sorted(k for k in (item['deployment_configs']['production'].get('env_vars') or {}) if k.startswith('VITE_')))
+          if not ok:sys.exit(1)
+      - name: Contrôler les fichiers immuables et la propagation du cache
+        shell: python
+        run: |
+          import hashlib,urllib.request as req,re,time,concurrent.futures
+          entries={"assets/index-CuWCJ26h.css":"f585e3eae99d376be116de4b283cfff37873d8dc359b32b4e8837b093068d07e","assets/index-SaK0FF8j.js":"01a4ad34f26ff9756d3204ac2fd0acff53128e15347c5e22188db472a101ca98","index.html":"e1d5a5fecedb06c36136efb0bf42970166f67d0c2f630dbaddfd2568250884fd","loyable-pwa-route.js":"dd38497e9c7f9b53509f934cd41fc3c0cf595c74dc29f1f493c0e3b9a15221eb","manifest.webmanifest":"502061627a5e1190cd22003542f502596f975121aaaba2e651226581fbfc3083","sw.js":"20467c2aa552740cf3f0a24447bdd5b178fa25b61c96a102a896ed63b428fa67"}
+          def read(task):
+              host,path=task
+              try:
+                  url='https://'+host+'/'+path+'?rc='+str(time.time_ns())
+                  with req.urlopen(req.Request(url,headers={'Cache-Control':'no-cache','Accept-Encoding':'identity'}),timeout=20) as r:
+                      b=r.read()
+                      print(host,path,r.status,r.headers.get('Content-Type'),r.headers.get('CF-Cache-Status'),len(b),hashlib.sha256(b).hexdigest(),hashlib.sha256(b).hexdigest()==entries[path],flush=True)
+              except Exception as e:print(host,path,type(e).__name__)
+          with concurrent.futures.ThreadPoolExecutor(5) as pool:
+              list(pool.map(read,[(h,p) for h in ['cb82761b.loyable-r0g.pages.dev','loyable-r0g.pages.dev'] for p in entries]))
