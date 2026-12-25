@@ -783,3 +783,12 @@ Branche `work/agricolte`, reprise `9af3226a`, candidat `626ebd7d744a59b391845dc8
 Cinq destinations locales avec Marché mis en avant et Tâches sur sa propre pile. Filtre des tâches restantes, ajout et coche sur le journal existant. [Première recette](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51701622963) sur 981dfcfb, 4/5. Menu FR/EN et parcours à 200 % réussis. Au retour du Marché, le test taskJournalKeepsFilterAcrossTabs n’a pas retrouvé le parent cliquable de Tâches. Correction du test pour relire le nœud avant le clic sans répéter son action. Recette du correctif bloquée avant démarrage par le plafond Actions. Relancer le run 51703204467. Le rendu à grande police répartit les onglets sur deux lignes. Vérifier le filtre et le rendu sur appareil. Les accès serveur restent à raccorder.
 
 Les 24 références vidéo restent applicables. La parité immersive exhaustive, les parcours authentifiés selon rôles, TalkBack sur appareil et la recette physique restent ouverts. Aucun déploiement.
+
+
+## 25 décembre 2026 — BULK 5 Android
+
+Reprise `65e41ecc` sur `work/agricolte`, candidat `1a41da3ad87281e676056f09d7cd314a4ecd2039`. [GitHub Actions 51730061762](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51730061762) · tests unitaires réussis, assemblages debug et AndroidTest, 11/11 tests instrumentés sans filtre ni omission, API 35. [Rapports et captures](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51730061762/artifacts/17827511144) à rétention limitée. Ne pas cumuler avec les campagnes antérieures.
+
+Le blocage de navigation de BULK 4 est levé. Le libellé, la sélection et l’action sont réunis sur le même nœud accessible. Le filtre des tâches reste actif après passage au Marché. La clôture peut être annulée et le stockage local est relu. Recettes FR/EN à 200 %, navigation, durabilité, conflits et restauration réussies. Captures du lancement vérifiées. Les cinq onglets concernent le mode local. Raccordement des comptes réels et validation scientifique restent ouverts.
+
+Référentiel inchangé des 24 vidéos. Les captures clair et sombre à texte agrandi concernent l’entrée. La conformité visuelle exhaustive, le mouvement, la lecture TalkBack sur appareil, les parcours réels par rôle et le test physique restent ouverts. Aucune migration, publication ou fusion.
