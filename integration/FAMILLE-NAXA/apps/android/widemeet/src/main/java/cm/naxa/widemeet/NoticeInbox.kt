@@ -27,7 +27,7 @@ import org.json.JSONObject
 
 @Composable private fun NoticeInboxContent(english:Boolean,session:Session,request:suspend (String,JSONObject,Session)->Any,onOpen:(String)->Unit){
  fun tr(fr:String,en:String)=if(english)en else fr
- val scope=rememberCoroutineScope();var items by remember{mutableStateOf<List<JSONObject>>(emptyList())};var busy by remember{mutableStateOf(false)};var error by remember{mutableStateOf(false)};var filter by remember{mutableStateOf("all")}
+ val scope=rememberCoroutineScope();var items by remember{mutableStateOf<List<JSONObject>>(emptyList())};var busy by remember{mutableStateOf(false)};var error by remember{mutableStateOf(false)};var filter by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf("all")}
  suspend fun refresh(){val a=(request("notices",JSONObject(),session) as JSONObject).getJSONArray("items");coroutineContext.ensureActive();items=(0 until a.length()).map{a.getJSONObject(it)}}
  suspend fun confirmReadNotice(id:String,needsWrite:Boolean):JSONObject{
   if(needsWrite){
@@ -44,7 +44,12 @@ import org.json.JSONObject
  Text(tr("Notifications","Notifications"),style=MaterialTheme.typography.titleMedium);TextButton(enabled=!busy,onClick={work{refresh()}}){Text(tr("Actualiser","Refresh"))}
  val visible=items.filter{filter=="all"||(if(filter=="unread")it.isNull("read_at") else !it.isNull("read_at"))}
  if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
- if(error)Text(tr("Notifications indisponibles.","Notifications unavailable."),Modifier.semantics { liveRegion=LiveRegionMode.Polite })else{Text(tr("Non lues : ","Unread: ")+items.count{it.isNull("read_at")}+" / "+items.size);Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)){for((k,label) in listOf("all" to tr("Toutes","All"),"unread" to tr("Non lues","Unread"),"read" to tr("Lues","Read"))){FilterChip(selected=filter==k,onClick={filter=k},label={Text(label)})}};if(!busy&&visible.isEmpty())Text(tr("Aucune notification dans cette vue.","No notifications in this view."))}
+ if(error)Text(tr("Notifications indisponibles.","Notifications unavailable."),Modifier.semantics { liveRegion=LiveRegionMode.Polite })else{Text(tr("Non lues : ","Unread: ")+items.count{it.isNull("read_at")}+" / "+items.size);Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)){for((k,label) in listOf("all" to tr("Toutes","All"),"unread" to tr("Non lues","Unread"),"read" to tr("Lues","Read"))){FilterChip(selected=filter==k,onClick={filter=k},label={Text(label)})}};if(!busy && visible.isEmpty()) {
+   Text(tr("Aucune notification dans cette vue.","No notifications in this view."),Modifier.semantics { liveRegion=LiveRegionMode.Polite })
+   if(filter!="all" && items.isNotEmpty()) TextButton(onClick={filter="all"}) {
+    Text(tr("Afficher toutes les notifications","Show all notifications"))
+   }
+  }}
  for(x in visible){val kind=x.getString("kind");val label=when(kind){"company_news"->tr("Nouvelle actualité","New post");"company_announcement"->tr("Nouvelle annonce","New announcement");"invitation"->tr("Invitation","Invitation");"meeting_reminder"->tr("Rappel de réunion","Meeting reminder");"minutes_published"->tr("Compte rendu publié","Minutes published");"task_assigned"->tr("Tâche attribuée","Task assigned");"task_overdue"->tr("Tâche en retard","Overdue task");"task_review"->tr("Tâche à valider","Task to review");"task_done"->tr("Tâche validée","Task approved");"periodic_report"->tr("Nouveau bilan périodique","New periodic summary");"subscription_expiring"->tr("Abonnement bientôt expiré","Subscription expiring");else->tr("Notification","Notification")}
  Text(label+(if(x.isNull("read_at"))" · "+tr("Nouveau","New")else ""));Text((if(x.isNull("title"))""else x.getString("title"))+" · "+x.optString("due").take(16))
  TextButton(enabled=!busy,onClick={work{

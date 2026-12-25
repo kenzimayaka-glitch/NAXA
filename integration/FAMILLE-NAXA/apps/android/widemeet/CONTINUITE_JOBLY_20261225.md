@@ -9,3 +9,9 @@ Dans les notifications, contrôler les filtres sur petit écran avec police agra
 ## Preuves
 
 Workflow `android-widemeet.yml` ajouté à la racine GitHub. Compilation, tests JVM et compilation des tests instrumentés à confirmer. Aucune exécution sur appareil attestée. Extraits du stockage consultés (Cléa, SkillUp, Wueprey). Comparaison vidéo complète en attente.
+
+## BULK 2
+
+Filtre des notifications restauré après rotation et retour direct à toutes les notifications depuis un filtre vide. Vérifier le changement de compte.
+
+Le filtre push confirme le déclenchement. Échec initial KSP dans naxa-services. Configuration Gradle à la demande sur les modules ciblés. [Contrôle de configuration](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51690521816). Les tests instrumentés doivent encore être exécutés sur appareil ou émulateur.
