@@ -62,7 +62,7 @@ fun propose(all:Journal,id:String,op:Int,v:Line):Line{
  require(h.none{it[0]==op.toString()&&it.drop(3)==v}){"Opération déjà enregistrée"}
  val projection=inventory(all)
  val balance=projection.history[id].orEmpty().sumOf{when(it[0]){ "0"->it[6].toLong(); "5"->it[3].toLong(); "1","2"-> -it[3].toLong();else->0L}}
- fun unused(ref:String)=all.none{when(it[0]){"0"->it[7];"1","3","5"->it[4];"2"->it[5];else->""}.equals(ref,true)}
+ fun unused(ref:String)=all.none{when(it[0]){"0"->it[7];"1","3","5"->it[4];"2"->it[5];else->""}.trim().equals(ref.trim(),true)}
  when(op){
   0->{
    require(all.none{it[0]=="0" && identity(it[3])==identity(v[0])&&identity(it[4])==identity(v[1])}){"Stock existant · ajouter une réception"}
@@ -85,6 +85,19 @@ fun propose(all:Journal,id:String,op:Int,v:Line):Line{
 
  return listOf(op.toString(),id,java.time.OffsetDateTime.now().withNano(0).toString())+v
 }
+// A subsequent issue or receipt must not erase an unexplained variance.
+internal fun lastVariance(h:Journal):Long?{
+ var expected=h.first()[6].toLong()
+ var difference:Long?=null
+ for(event in h.drop(1)){
+  when(event[0]){
+   "5" -> expected+=event[3].toLong()
+   "1","2" -> expected-=event[3].toLong()
+   "3" -> difference=event[3].toLong()-expected
+  }
+ }
+ return difference
+}
 fun balanceText(h:Journal):String{
  val r=h.first()
  val last=h.last()
@@ -101,7 +114,7 @@ fun attention(h:Journal,now:java.time.LocalDateTime=java.time.LocalDateTime.now(
  val qty=h.sumOf{when(it[0]){"0"->it[6].toLong();"5"->it[3].toLong();"1","2"-> -it[3].toLong();else->0L}}
  val threshold=r[8].toLong()
  val moving=h.filter{it[0]=="2"}.filter{t->h.none{it[0]=="4" && it[3]==t[5]}}
- val diff=if(h.last()[0]=="3")h.last()[3].toLong()-qty else 0L
+ val diff=lastVariance(h)?:0L
  return Attention(listOf(qty<=threshold,moving.isNotEmpty(),diff!=0L),when{
  diff!=0L->"Contrôler l’écart de $diff ${r[5]}"
  moving.isNotEmpty()->"Réceptions attendues · "+moving.joinToString{it[5]}
@@ -126,7 +139,7 @@ fun decisionSummary(h:Journal):String{
   append("\nDisponible · "+(received-used-sent)+" "+unit)
   val last=h.last()
   if(last[0]=="2")append("\nVers "+last[4]+" · "+last[5])
-  if(last[0]=="3")append("\nÉcart observé · "+(last[3].toLong()-received+used+sent)+" "+unit)
+  lastVariance(h)?.let{append("\nÉcart observé · "+it+" "+unit)}
  }
 }
 
