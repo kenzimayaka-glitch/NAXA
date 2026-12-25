@@ -23,16 +23,25 @@ class JournalEntryTest {
   vault.erase()
   ActivityScenario.launch(MainActivity::class.java).use{
    fun waitFor(text:String){
-    ui.waitUntil(45000){ui.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()}
+    ui.waitUntil(45000){
+     ins.waitForIdleSync()
+     ui.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+    }
    }
    fun press(text:String){ waitFor(text);ui.onNodeWithText(text).performScrollTo().performClick() }
-   fun find(tag:String):SemanticsNodeInteraction{
-    ui.onNodeWithTag("business").performScrollToNode(hasTestTag(tag))
-    return ui.onNodeWithTag(tag).performScrollTo()
+   // Scroll to the known LazyColumn item on the UI thread and let layout
+   // settle before querying the form and its buttons.
+   fun find(tag:String,index:Int):SemanticsNodeInteraction{
+    ui.waitForIdle()
+    ui.onNodeWithTag("business").performScrollToIndex(index)
+    ui.waitForIdle()
+    return ui.onNodeWithTag(tag).assertIsDisplayed()
    }
-   fun enter(position:Int,content:String){find("businessField"+position).performTextReplacement(content)}
+   fun enter(position:Int,content:String){find("businessField"+position,2+position).performTextReplacement(content)}
    fun submit(n:Int){
-    find("saveBusiness").assertIsEnabled().performClick()
+    find("saveBusiness",2+catalogue[if(n==1)0 else 2].names.size).assertIsEnabled().performClick()
+    ui.waitUntil(15000){runCatching{vault.read().size==n}.getOrDefault(false)}
+    ui.waitForIdle()
     waitFor("Opérations relues sur le serveur · "+n)
     assertEquals(n,vault.read().size)
    }
@@ -45,8 +54,8 @@ class JournalEntryTest {
    ui.waitUntil(15000){ui.onAllNodesWithTag("openBusiness").fetchSemanticsNodes().size==1}
    ui.onNodeWithTag("openBusiness").performScrollTo().performClick()
    ui.waitUntil(15000){ui.onAllNodesWithTag("createBusiness").fetchSemanticsNodes().isNotEmpty()}
-   find("createBusiness").performClick()
-   find("saveBusiness").assertIsNotEnabled()
+   find("createBusiness",1).performClick()
+   find("saveBusiness",2+catalogue[0].names.size).assertIsNotEnabled()
    enter(0,"Nord")
    enter(1,"Sable")
    enter(2,"kg")
@@ -54,13 +63,13 @@ class JournalEntryTest {
    enter(4,"BV-892")
    enter(5,"15")
    submit(1)
-   find("operation2").performClick()
+   find("operation2",3).performClick()
    enter(0,"20")
    enter(1,"Sud")
    enter(2,"TR-892")
    submit(2)
-   find("detailSummary").assertTextContains("Disponible · 80 kg",substring=true)
-   find("detailSummary").assertTextContains("20 kg en transit",substring=true)
+   find("detailSummary",2).assertTextContains("Disponible · 80 kg",substring=true)
+   find("detailSummary",2).assertTextContains("20 kg en transit",substring=true)
    assertEquals(listOf("Nord","Sable","kg","100","BV-892","15"),vault.read().first().drop(3))
    assertEquals(listOf("20","Sud","TR-892"),vault.read().last().drop(3))
    assertEquals(initial,guest.read())
