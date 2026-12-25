@@ -1,6 +1,33 @@
 # NAXA BTP · Continuité du 25 décembre 2026
 
-## Point de reprise BULK 9
+## Point de reprise BULK 10 · Stock chantier
+
+[Branche work/naxa-btp](https://github.com/kenzimayaka-glitch/NAXA/tree/work/naxa-btp) · [candidat 0.10 52a71f10](https://github.com/kenzimayaka-glitch/NAXA/commit/52a71f1023b173715d8a2c3f92ff16f6abfcbbb7) · [continuité précédente](https://github.com/kenzimayaka-glitch/NAXA/commit/c71e387c124473c8228705bf37268526772f0e3b). Le commit documentaire suivant conserve le code testé.
+
+### Fonctions ajoutées
+
+Depuis l’accueil ou le tiroir, ouvrir « Stock chantier ». Créer un dossier par « Entrée », vérifier les valeurs calculées puis enregistrer localement. Rechercher le dossier, ouvrir sa fiche et toucher une ligne pour lire ses valeurs. Un dossier par site et par article. Le comptage signale un écart sans modifier le stock.
+
+| Opération | Données |
+|---|---|
+| Entrée | Site, Article, Unité, Quantité, Bon de réception, Seuil de réapprovisionnement |
+| Sortie | Quantité, Bon de sortie, Tâche ou zone |
+| Transfert | Quantité, Site destinataire, Bon de transfert |
+| Comptage | Quantité comptée, Référence inventaire |
+| Arrivée | Bon de transfert, Preuve de réception |
+| Réception | Quantité, Bon de réception |
+
+Les références P044–P049 indiquent la partie du registre abordée. Ces opérations ne constituent pas des parcours intégralement qualifiés. Les données de ce module utilisent un fichier chiffré séparé pour la démonstration et pour chaque espace connecté. La déconnexion avec effacement supprime aussi ce journal local.
+
+### Preuves et réserves
+
+[GitHub Actions](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51700703109) · [APK de démonstration](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51700703109/artifacts/17815695164) · [Rapport Android 15](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51700703109/artifacts/17815741466). Les trois tâches ont réussi. Cinq tests unitaires supplémentaires couvrent l’enchaînement, un cas invalide, une référence absente, le rejeu et le résumé. Le neuvième test instrumenté ouvre le module depuis l’accueil, consulte une fiche préremplie et compare le résumé au journal relu. La saisie de chaque formulaire et les animations ne sont pas intégralement testées.
+
+Le transfert réduit le disponible du site de départ. La réception enregistre la preuve locale sans créditer automatiquement le stock du site destinataire. Le comptage montre l’écart sans passer de correction. Restent les validations des écarts, la valorisation analytique et les mouvements intersites atomiques.
+
+Le journal ajouté en BULK 10 ne passe pas par la file serveur des brouillons antérieurs. Ajouter les habilitations, les contrôles de version et les accusés serveur propres au module avant usage partagé. Garder les instances de recette isolées sur GitHub Actions. Vérifier le geste de retour, les listes, l’historique dépliable et les mouvements sur appareil, avec les références vidéo du dépôt et du stockage citées plus bas. Conserver les réserves non fermées des lots précédents, notamment la couverture du registre, les langues, les essais physiques et la production.
+
+## Historique BULK 9
 
 Branche [work/naxa-btp](https://github.com/kenzimayaka-glitch/NAXA/tree/work/naxa-btp) · [candidat Android 0.9 b1fb6a02](https://github.com/kenzimayaka-glitch/NAXA/commit/b1fb6a024240dea41accb5186c1b913647df1f38) · [base documentaire ebf73927](https://github.com/kenzimayaka-glitch/NAXA/commit/ebf73927ee5769662954500321a716b2ebfe8724). La mise à jour documentaire suit le code testé. Vérifier ces deux références à la reprise.
 
