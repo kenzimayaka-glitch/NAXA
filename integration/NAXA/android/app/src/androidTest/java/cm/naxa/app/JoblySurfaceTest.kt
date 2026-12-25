@@ -29,6 +29,8 @@ class JoblySurfaceTest {
         val ledger=File(context.filesDir,"surfaces.tsv").apply { writeText("") }
         val errors=mutableListOf<String>()
         val seen=mutableSetOf<String>()
+        val targets=InstrumentationRegistry.getArguments().getString("joblyTargets")
+            ?.split(",")?.map { it.trim() }?.toSet().orEmpty()
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             val active=mutableStateOf<Pair<String,@Composable () -> Unit>?>(null)
             scenario.onActivity { activity ->
@@ -42,6 +44,7 @@ class JoblySurfaceTest {
             }
             fun inspect(id:String,title:String,role:String="client",marker:String="",state:String="local",
                         body:@Composable (NativeOperations)->Unit) {
+                if(targets.isNotEmpty() && id !in targets) return
                 require(seen.add(id))
                 val outcome=runCatching {
                     scenario.onActivity { activity ->
@@ -57,6 +60,14 @@ class JoblySurfaceTest {
                     visible(title)
                     if(marker.isNotEmpty()) visible(marker)
                     inst.waitForIdleSync()
+                    // Several headings also appear in navigation chips. Wait for the new
+                    // frame and demand both the tool name in the header and its tab.
+                    if(id in setOf("142","145","146")) {
+                        device.waitForIdle()
+                        val headings=device.findObjects(By.text(title))
+                        check(headings.count { !it.visibleBounds.isEmpty }>=2) { "Entête absent : $title" }
+                    }
+                    if(id=="010") visible("Langue préférée")
                     check(device.currentPackageName==context.packageName)
                     check(device.takeScreenshot(File(context.filesDir,"surface-$id.png")))
                 }
@@ -81,7 +92,9 @@ class JoblySurfaceTest {
             for((id,section) in mapOf("009" to GovernanceSection.ALERTS,"010" to GovernanceSection.SETTINGS,
                 "026" to GovernanceSection.AGREEMENTS,"032" to GovernanceSection.PARTNERS,"033" to GovernanceSection.RECALLS,
                 "074" to GovernanceSection.CUMUL)) {
-                inspect(id,section.title,"admin","Lecture impossible","hors-ligne") { GovernancePage(it,{},section.name) }
+                val local=section==GovernanceSection.SETTINGS
+                val marker=if(local) "Préférences sur cet appareil" else "Lecture impossible"
+                inspect(id,section.title,"admin",marker,if(local) "local" else "hors-ligne") { GovernancePage(it,{},section.name) }
             }
             for((id,section) in mapOf("098" to OfficeSection.TILLS,"108" to OfficeSection.REPORTS,
                 "110" to OfficeSection.REFERENCES,"127" to OfficeSection.MERCHANT,"135" to OfficeSection.RIGHTS)) {
@@ -111,6 +124,7 @@ class JoblySurfaceTest {
                 Triple("139","promoteur","Livraisons"),Triple("147","promoteur","Rappels de lots")))
                 register(id,role,title,additionalRegisters("pharmacy",role).getValue(title))
         }
+        check(targets.isEmpty() || seen==targets) { "Cibles absentes : ${targets-seen}" }
         check(errors.isEmpty()) { errors.joinToString() }
     }
 }

@@ -17,7 +17,7 @@ adb shell wm density 200
 fail=0
 journey(){
   adb shell pm clear "$pkg" | grep Success
-  adb shell am instrument -w -e naxaVisualEvidence guest -e class "cm.naxa.app.$1" "$pkg.test/androidx.test.runner.AndroidJUnitRunner" | tee "naxa-proof/$2.log" || fail=1
+  adb shell am instrument -w -e naxaVisualEvidence guest -e joblyTargets "$NAXA_JOBLY_TARGETS" -e class "cm.naxa.app.$1" "$pkg.test/androidx.test.runner.AndroidJUnitRunner" | tee "naxa-proof/$2.log" || fail=1
   grep -E '^OK \([1-9][0-9]* tests?\)' "naxa-proof/$2.log" || fail=1
 }
 shot(){
