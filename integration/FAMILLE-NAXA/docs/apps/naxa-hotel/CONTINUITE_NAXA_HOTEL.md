@@ -503,3 +503,25 @@ Reprise `0b0355ab` sur `work/suite-by-naxa`, candidat `f7ae1177b42a6f1cf0fe6a190
 Estimation multichambre en FCFA, rejet de zéro et des dépassements de capacité, conservation après recréation et remise à une chambre. Exemple vérifié de 2 chambres sur 3 nuits à 35 000 FCFA, total 210 000 FCFA. Les tests DUO vérifient désormais la langue initiale du téléphone puis demandent explicitement la bascule FR. L’estimation locale ne contrôle pas le stock et ne crée aucune réservation. Paiement, séjour réel, cinq destinations autorisées et endurance physique 72 h restent à qualifier.
 
 Référentiel inchangé des 24 vidéos. Les captures clair et sombre à texte agrandi concernent l’entrée. La conformité visuelle exhaustive, le mouvement, la lecture TalkBack sur appareil, les parcours réels par rôle et le test physique restent ouverts. Aucune migration, publication ou fusion.
+
+## 25 décembre 2026 — BULK 6 · Android et service isolé
+
+Branche `work/suite-by-naxa` · [code testé ff390b5641671c0a3b28eb2ee4f64300076c8fc8](https://github.com/kenzimayaka-glitch/NAXA/commit/ff390b5641671c0a3b28eb2ee4f64300076c8fc8) · [GitHub Actions 51745011656](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51745011656) · [rapports et captures à rétention limitée](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51745011656/artifacts/17833535423).
+
+Assemblages debug et AndroidTest, étape de tests unitaires et **22/22 tests instrumentés** réussis sur émulateur API 35, sans échec ni omission. Ce décompte remplace les campagnes antérieures.
+
+[Première campagne 51743427146](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51743427146) sur `9dc5bf43`, 21/21. La relecture a ensuite relevé une perte possible de la référence de réservation lors d’une recréation de l’activité. Le correctif rattache la référence à la session d’accueil.
+
+[Essai interrompu 51744299206](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51744299206) sur `6826484a`. Le processus était actif au contrôle du premier plan mais `mCurrentFocus` ne correspondait pas à SUITE au bout de 14 secondes. Aucun test instrumenté de cet essai ne peut être compté. La CI attend désormais le premier plan pendant une durée bornée, vérifie que l’application est toujours active et journalise les fenêtres observées.
+
+🟢 Le formulaire de réception Android interroge `/api/hotel/reservation`. Le laboratoire P04 vérifie la chambre, les rôles, la capacité, les nuits et le prix. Pour une chambre synthétique sur deux nuits, le calcul de 30 000 FCFA hors taxes est affiché sans bloquer le stock. Une seconde action demande la confirmation au serveur. Avec deux connexions simultanées à la même base SQLite, une seule demande a obtenu la chambre et le second appel a reçu un conflit. Le rejeu identique retrouve le reçu initial. Le prix périmé, la collision de référence et les demandes hors site sont rejetés.
+
+🟢 Le banc a délibérément perdu la réponse après validation de la réservation. Android indique l’incertitude et bloque les modifications. Après recréation de l’activité, la relance conserve la même référence et récupère le reçu. Une seconde recréation conserve ce reçu. Aucun numéro de réservation n’est généré à nouveau au cours de la relance.
+
+🟡 La récupération est limitée à la session en mémoire. L’arrêt du processus, l’expiration, la déconnexion ou le changement de chambre peuvent faire perdre cette référence côté Android. Le test n’atteste aucune récupération interprocessus. La session de réception requiert un fournisseur de confiance distinct de la lecture des tâches et l’origine HTTPS `suiteReservationOrigin`. L’estimateur de démonstration reste indépendant du stock.
+
+🔴 La réservation porte sur une seule chambre du laboratoire. Le service hébergé, le stock et les tarifs réels, le parcours client, les taxes, le règlement, les cinq destinations par rôle et l’endurance physique de 72 h restent ouverts. Priorité à un spécialiste des transactions et de la reprise Android, pour fournir une consultation du reçu sous contrôle du site et de l’agent après redémarrage. La QA doit interrompre le processus après engagement puis vérifier un seul séjour, une seule occupation par nuit et le même reçu.
+
+Les [conditions DUO V01 à V09](../DUO_ACTIVATION_RESIDUELLE_2026-12-11.md) restent à contrôler séparément, notamment les données métier, les comptes, la charge du service, les notifications et la campagne F01 à F12. L’endurance doit couvrir deux appareils et les mesures à 0, 24, 48 et 72 heures.
+
+Les 24 références vidéo demeurent applicables. La vérification manuelle des références, la parité visuelle et gestuelle exhaustive, TalkBack et la recette sur appareil physique restent à prouver. Aucun accès hébergé, changement de production, déploiement, paiement, migration ou fusion.
