@@ -59,6 +59,12 @@ class B6SecureWindowTest {
             }
             try {
                 assertTrue("Synthetic frame was not committed", presented.await(15, java.util.concurrent.TimeUnit.SECONDS))
+                val end = android.os.SystemClock.elapsedRealtime() + 15_000L
+                val automation = instrumentation.uiAutomation
+                while (automation.rootInActiveWindow?.packageName != instrumentation.targetContext.packageName &&
+                       android.os.SystemClock.elapsedRealtime() < end) Thread.sleep(120)
+                assertTrue("Wrong active window: " + automation.rootInActiveWindow?.packageName,
+                    automation.rootInActiveWindow?.packageName == instrumentation.targetContext.packageName)
                 scenario.onActivity {
                     it.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                     it.window.decorView.invalidate()

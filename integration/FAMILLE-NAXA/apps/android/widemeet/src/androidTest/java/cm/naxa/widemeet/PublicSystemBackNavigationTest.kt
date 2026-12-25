@@ -19,6 +19,7 @@ import org.junit.runner.RunWith
 class PublicSystemBackNavigationTest {
     @get:Rule val compose=createAndroidComposeRule<MainActivity>()
     private fun systemBack(){
+        compose.waitUntil(15_000) { compose.activity.hasWindowFocus() }
         ParcelFileDescriptor.AutoCloseInputStream(InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand("input keyevent KEYCODE_BACK")).use{ it.readBytes() }
         compose.waitForIdle()
     }
