@@ -40,7 +40,30 @@ jobs:
           def delta(a,b,areas):
               return set(git('diff','--name-only','--no-renames',a,b,'--',*areas).splitlines())
           def blob(r,p):return git('ls-tree',r,'--',':(literal)'+p)
+          # Include changes in main since the actual merge base, even if the PR
+          # still reports its original base revision.
+          base=git('merge-base',main,'HEAD')
+          before=delta(base,main,['.'])
+          proposed=delta(base,'HEAD',['.'])
+          impact=delta(main,merged,['.'])
+          print('BASE',base,'MAIN_DELTA',len(before),'PR',len(proposed),'MERGED_DELTA',len(impact))
+          # Compare metadata by tree. Avoid checking out, applying or making
+          # assumptions on the numbering of database scripts.
+          def migrations(files):
+              return {p for p in files if {'migrations','hosted-migrations'} & set(p.split('/'))}
+          print('MIGRATIONS_DELTA',len(migrations(impact)))
+          fail.extend('migration '+p for p in sorted(migrations(impact)))
+          print('COMMON',len(before & proposed))
+          for p in sorted(before & proposed):
+              if blob('HEAD',p)!=blob(main,p):fail.append('concurrent '+p)
+          if impact-proposed:fail.append('changes outside PR')
           changed=delta(prior,'HEAD',['integration'])
+          for name in git('for-each-ref','--format=%(refname:short)','refs/remotes/origin/work/').splitlines():
+              if name.removeprefix('origin/work/') in {*refs['modules'],*refs['standalone']}:continue
+              branch=delta(git('merge-base',main,name),name,['integration'])
+              overlap=sorted(p for p in branch & changed if blob(merged,p)!=blob(name,p))
+              print('EXTRA',name,'OVERLAP',len(overlap))
+              fail.extend(name+' '+p for p in overlap)
           print('MODIFIED',len(changed))
           for p in sorted(changed):
               if '/migrations/' in p or '/hosted-migrations/' in p:fail.append('migration '+p)
@@ -56,6 +79,12 @@ jobs:
                   diverged=[p for p in files if blob(new,p)!=blob(merged,p)]
                   print('DELTA',name,new,len(files),'OPEN',len(diverged))
                   fail.extend(name+' '+p for p in sorted(diverged))
+          # List automatic workflows for release review without triggering them.
+          for path in git('ls-tree','-r','--name-only',merged,'--','.github/workflows').splitlines():
+              import re
+              body=git('show',merged+':'+path)
+              if re.search(r'(?m)^  push:',body) and ('main' in body.split('jobs:')[0] or 'branches' not in body.split('jobs:')[0]):
+                  print('REVIEW MAIN PUSH',path)
           for p in fail[:50]: print('OPEN',p)
           assert not fail, len(fail)
           print('PASS no new module divergence or migration edits')
