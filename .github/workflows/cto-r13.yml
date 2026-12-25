@@ -1,0 +1,88 @@
+name: Jobly · R13 · Installer les quatre démonstrations Android 0.16
+on:
+  push:
+    branches: ['bulk/cto-r13-2512']
+    paths: ['.github/workflows/cto-r13.yml','qa/cto-r13/**']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  offline:
+    name: R13 · ${{ matrix.product }} · APK original
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {"app":"btp","product":"NAXA BTP","tab":"Stock chantier","action":"+ Entrée","run":"51772567791","source":"58f38189c023a710ecfbe7fc74fc3c225579d984","artifact":"17843451910","digest":"101cc17a4441091a340c10ce07f9a7117587dad01515bb7ec9005cde064c4e80"}
+          - {"app":"collect","product":"NAXA Collect","tab":"Suivi amiable","action":"+ Entretien","run":"51772959878","source":"60347a3d400035a9130c1abacebf5ac8d45c37af","artifact":"17844255252","digest":"ca779875007ab481d7b1b659ef2360daf565c5f3d11e0c845efe3ab8413112e9"}
+          - {"app":"finance","product":"NAXA Finance","tab":"Ventes et échéances","action":"+ Devis","run":"51772573421","source":"088c5865ff7bab4076d5425cefc0f28a8e6556c9","artifact":"17842589049","digest":"aa3484417b6a920ede4bb78210d660e1e20acb4698885a6d847a00ae5b19283b"}
+          - {"app":"logistics","product":"NAXA Logistics","tab":"Départs routiers","action":"+ Départ","run":"51772576232","source":"98a01e7875a40b74aa0b672343b6167ee7fb79d4","artifact":"17842464416","digest":"6f659fdfa4a47a847867f5a314b93e4b7ad7e7877df46e8781906336750ae71e"}
+    env:
+      APP: ${{ matrix.app }}
+      PRODUCT: ${{ matrix.product }}
+      TAB: ${{ matrix.tab }}
+      ACTION_LABEL: ${{ matrix.action }}
+      APK_HASH: ${{ matrix.digest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: qa/cto-r13
+      - name: Vérifier la provenance et le résultat des recettes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ matrix.artifact }}
+          ORIGINAL: ${{ matrix.run }}
+          SOURCE: ${{ matrix.source }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ORIGINAL" > run.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT" > apk.json
+          jq -e --arg source "$SOURCE" --arg branch "work/naxa-$APP" '.head_sha==$source and .head_branch==$branch and .conclusion=="success"' run.json
+          jq -e --arg run "$ORIGINAL" --arg name "naxa-$APP-demo-hors-ligne" '.name==$name and (.workflow_run.id|tostring)==$run and .expired==false' apk.json
+          echo "Source $SOURCE · run $ORIGINAL · archive $ARTIFACT"
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ matrix.run }}
+          name: naxa-${{ matrix.app }}-demo-hors-ligne
+          path: original
+      - name: Contrôler le certificat et l’empreinte de l’APK sans le modifier
+        run: |
+          set -euo pipefail
+          cd original
+          apk=naxa-$APP.apk
+          echo "$APK_HASH  $apk" | sha256sum -c -
+          grep -Fx "$APK_HASH  $apk" SHA256SUMS
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
+          "$tools/apksigner" verify --print-certs "$apk" | tee certificate.txt
+          "$tools/aapt" dump badging "$apk" > badging.txt
+          grep -F "package: name='cm.naxa.$APP' versionCode='16' versionName='0.16'" badging.txt
+          grep -F 'application-debuggable' badging.txt
+          python3 - <<'PY'
+          from zipfile import ZipFile
+          import os
+          with ZipFile('naxa-'+os.environ['APP']+'.apk') as apk:
+              assert not any(name.endswith(('runner.json','fixture.json')) for name in apk.namelist())
+          PY
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          disable-animations: true
+          script: python3 qa/cto-r13/offline.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r13-${{ matrix.app }}-preuves
+          path: |
+            original/certificate.txt
+            original/badging.txt
+            original/SHA256SUMS
+            proof/*.json
