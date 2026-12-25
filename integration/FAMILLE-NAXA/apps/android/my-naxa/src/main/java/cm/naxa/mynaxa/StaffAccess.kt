@@ -47,7 +47,7 @@ internal class StaffAccess private constructor(private val call: Request, val sc
             val token = access
             check(isToken(token) && System.currentTimeMillis() < untilMillis)
             val fresh = dashboard(call, token)
-            check(access == token && fresh == scope)
+            check(access == token && fresh == scope && System.currentTimeMillis() < untilMillis)
             StaffWorkspaceRead.Reply(StaffReadState.Verdict.VERIFIED, fresh.role, untilMillis)
         }, scope.role, System::currentTimeMillis)
         if (state.view != StaffReadState.View.VERIFIED_SCOPE) {
@@ -59,7 +59,10 @@ internal class StaffAccess private constructor(private val call: Request, val sc
         private const val rpc = "/rest/v1/rpc/naxa_control_"
         private fun dashboard(call: Request, token: String): Scope {
             check(isToken(token) && call(rpc + "session_allowed", JSONObject(), token) == true)
-            return Scope.read(call(rpc + "dashboard", JSONObject().put("p_app", JSONObject.NULL), token) as JSONObject)
+            val current = Scope.read(call(rpc + "dashboard", JSONObject().put("p_app", JSONObject.NULL), token) as JSONObject)
+            // The assignment read is not an authorization to display data after revocation.
+            check(call(rpc + "session_allowed", JSONObject(), token) == true)
+            return current
         }
         fun signIn(call: Request, email: String, password: String, code: String): StaffAccess {
             require(email.contains('@') && password.isNotBlank())

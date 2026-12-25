@@ -25,17 +25,25 @@ internal class KioskoAccess private constructor(
     }
     override fun revalidate() {
         try {
-            check(System.currentTimeMillis() < untilMillis && verify(call, actor, access) == scope)
+            val token = access
+            check(System.currentTimeMillis() < untilMillis && verify(call, actor, token) == scope)
+            // Logout, an expired lease or mandatory password reset while the RPC ran invalidates its answer.
+            check(access == token && System.currentTimeMillis() < untilMillis)
         } catch (e: Exception) { clear(); throw e }
     }
     companion object {
         private fun verify(call: Request, actor: String, token: String): String {
             require(uuid(actor) && isToken(token))
-            val user = call("/auth/v1/user", null, token) as JSONObject
-            check(user.get("id") == actor && user.optJSONObject("app_metadata")?.optBoolean("must_change_password") != true)
+            fun checkActor() {
+                val user = call("/auth/v1/user", null, token) as JSONObject
+                val meta = user.optJSONObject("app_metadata")
+                check(user.get("id") == actor && (meta == null || meta.isNull("must_change_password") || meta.get("must_change_password") == false))
+            }
+            checkActor()
             val context = call("/rest/v1/rpc/kiosko_gateway", JSONObject()
                 .put("p_operation", "workspace_context").put("p_args", JSONObject()).put("p_actor", JSONObject.NULL), token) as JSONObject
             check(context.get("actor") == actor && context.get("app_code") == "kiosko" && uuid(context.getString("app_id")))
+            checkActor()
             return listOf(context.getString("app_id"), context.getJSONArray("sites").toString(),
                 context.getJSONArray("billing_orgs").toString()).joinToString("\n")
         }
