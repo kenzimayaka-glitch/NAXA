@@ -26,6 +26,8 @@ Le transfert crédite le stock destinataire. Le rejeu et la correction après co
 | 🟡 | Enchaîner contrats, achats, planning, pointage, engins, sécurité, coûts et réception | Équipe produit et recette · candidat intégré et données de test |
 | 🔴 | Valider la réception et les habilitations avec le responsable chantier | Référent Construction et exploitation · accès, matériel ou visa requis |
 
+[Exigences détaillées](EXIGENCES.md) · Les résultats partiels du registre restent distincts des essais ciblés de cette fiche.
+
 Vérifier les parcours modifiés avec les références visuelles, les langues attendues, les deux thèmes, les grands caractères, le lecteur d’écran et le retour natif selon la plateforme.
 
 La distribution exige une version identifiée, la preuve de son origine, la mise à niveau ou le retour arrière et la conservation des données. Aucun accord de publication n’est déduit de ce document.

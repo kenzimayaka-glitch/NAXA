@@ -26,6 +26,8 @@ Contrôle des références de vente et règlement entre dossiers. Reprise d’un
 | 🟡 | Relier trésorerie, achats, actifs, fiscalité, exercices, DSF, annexes et consolidation | Équipe produit et recette · candidat intégré et données de test |
 | 🔴 | Faire valider les états de référence et les règles fiscales applicables | Référent Comptabilité et exploitation · accès, matériel ou visa requis |
 
+[Exigences détaillées](EXIGENCES.md) · Les résultats partiels du registre restent distincts des essais ciblés de cette fiche.
+
 Vérifier les parcours modifiés avec les références visuelles, les langues attendues, les deux thèmes, les grands caractères, le lecteur d’écran et le retour natif selon la plateforme.
 
 La distribution exige une version identifiée, la preuve de son origine, la mise à niveau ou le retour arrière et la conservation des données. Aucun accord de publication n’est déduit de ce document.

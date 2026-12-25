@@ -2,9 +2,13 @@
 
 25 décembre 2026 · [PR nº 2](https://github.com/kenzimayaka-glitch/NAXA/pull/2) · [Révision vérifiée d8911184d8](https://github.com/kenzimayaka-glitch/NAXA/commit/d8911184d8a43930794efd7caaeac003fbcfc3cc) · [Contrôle transversal](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51755718326)
 
-**45 tâches ciblées réussies dans 39 exécutions GitHub Actions Jobly.** Les tâches ignorées et les autres tâches en échec dans une même exécution sont exclues du décompte. Les preuves proviennent de plusieurs révisions. Aucun produit ne réunit encore toutes les preuves techniques et commerciales.
+**46 tâches ciblées réussies dans 40 exécutions GitHub Actions Jobly.** Les tâches ignorées et les autres tâches en échec dans une même exécution sont exclues du décompte. Les preuves proviennent de plusieurs révisions. Aucun produit ne réunit encore toutes les preuves techniques et commerciales.
 
 Le statut vert des fiches se limite aux scénarios cités. Sur les 25 périmètres, le verdict technique reste partiel et la mise en service reste bloquée. Les essais utilisent des données synthétiques, des émulateurs, des serveurs isolés ou des transports simulés. Aucun débit, envoi à un client, test sur appareil personnel ou déploiement de production.
+
+Le contrôle initial porte sur 45 tâches et 39 exécutions. Le [complément serveur des paiements](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51756758696/job/160002246985) à [473c6ade](https://github.com/kenzimayaka-glitch/NAXA/commit/473c6adeb404c4ee9bb24f643ce1431ec7504c9d) ajoute une tâche et 21 tests. Il ne modifie aucune source Android.
+
+[Détail nominatif des 987 entrées de huit produits](EXIGENCES.md)
 
 ## État des réserves
 
@@ -31,7 +35,7 @@ Le [second contrôle KIOSKO](https://github.com/kenzimayaka-glitch/NAXA/actions/
 | [01 · NAXA+](01-naxa-plus.md) | 🟡 | 🔴 | Drive · contrôle avant téléchargement | Rapprocher les 194 vues Android et Web par rôle, dont support et photos |
 | [02 · BOOTIK](02-bootik.md) | 🟡 | 🔴 | Réception partielle et retour client | Suivre BC, BA, BL et BR ensemble jusqu’à la signature, au QR, à l’impression et à la relecture |
 | [03 · LOYABLE](03-loyable.md) | 🟡 | 🔴 | Restauration des archives | Clôturer chaque critère C01 à C12 avec ses pièces |
-| [04 · NAXA Services](04-services.md) | 🟡 | 🔴 | Affectation des interventions | Associer les 43 critères aux activités et aux destinations réelles |
+| [04 · NAXA Services](04-services.md) | 🟡 | 🔴 | Affectation des interventions | Vérifier les 37 critères actifs par activité et destination. Conserver les 6 retraits dans le registre historique |
 | [05 · ZIPPLE](05-zipple.md) | 🟡 | 🔴 | Liaison avec GrillaD | Enchaîner QR de table, commande, cuisine, addition fractionnée et reçu |
 | [06 · GrillaD](06-grillad.md) | 🟡 | 🔴 | Annulation après perte de réponse | Clôturer les exigences C01 à C03, dont intrants, pertes, primes et objectifs |
 | [07 · NAXA Paiement](07-paiement.md) | 🟡 | 🔴 | Affectation et consentement | Rapprocher les deux preuves en présence d’un retard, d’un doublon ou d’un montant différent |

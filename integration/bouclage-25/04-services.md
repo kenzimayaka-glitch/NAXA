@@ -22,10 +22,12 @@ La [recette Web sous deux sessions](https://github.com/kenzimayaka-glitch/NAXA/a
 
 | État | Prochain contrôle | Responsable et dépendance |
 |:---:|---|---|
-| 🟡 | Associer les 43 critères aux activités et aux destinations réelles | Équipe produit et recette · candidat intégré et données de test |
+| 🟡 | Vérifier les 37 critères actifs par activité et destination. Conserver les 6 retraits dans le registre historique | Équipe produit et recette · candidat intégré et données de test |
 | 🟡 | Relire rendez-vous, dossiers, remise, charges et caisse | Équipe produit et recette · candidat intégré et données de test |
 | 🟡 | Contrôler le stock hors ligne et la reprise du devis, du refus et de la clôture unique sur deux clients Android | Équipe produit et recette · candidat intégré et données de test |
 | 🔴 | Qualifier les accès au serveur métier et les prestations sur les comptes habilités | Référent Prestations et exploitation · accès, matériel ou visa requis |
+
+[Exigences détaillées](EXIGENCES.md) · Le mandat reprend 43 critères historiques. Le référentiel du 20 décembre écarte six fonctions de réunion (B2-03, B2-04 et B3-02 à B3-05). Les 37 critères actifs comprennent 14 recettes à vérifier sur le candidat, 9 preuves partielles et 14 validations externes.
 
 Vérifier les parcours modifiés avec les références visuelles, les langues attendues, les deux thèmes, les grands caractères, le lecteur d’écran et le retour natif selon la plateforme.
 

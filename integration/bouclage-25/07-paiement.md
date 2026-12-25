@@ -15,6 +15,7 @@ Lecture des montants en français et en anglais sans multiplier les centimes nul
 | Exigence | État | Résultat et environnement | Révision et preuve |
 |---|:---:|---|---|
 | Affectation et consentement | 🟢 | 3 tests JVM sur chacune des 3 variantes du compagnon. Compte, appareil, partenaire, droits de capture et session doivent encore correspondre au moment de transmettre. | [2c29e6d2](https://github.com/kenzimayaka-glitch/NAXA/commit/2c29e6d27658e5a132b5b07da6280f06d8d3fcb2) · [Actions 51752742554](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51752742554/job/159989186956) |
+| Paiement · SMS et lecture du reçu | 🟢 | Sur le serveur, le lecteur de SMS rejetait le texte anglais, multipliait 5 000,00 FCFA par 100 et acceptait le 30 février. 21 tests Node.js réussis après correction. Les routes de collecte et de consultation ont été exécutées avec une base simulée. Échec, reprise, doublon, consentement retiré et reçu d’un tiers ont été vérifiés. Aucune transaction réelle. | [473c6ade](https://github.com/kenzimayaka-glitch/NAXA/commit/473c6adeb404c4ee9bb24f643ce1431ec7504c9d) · [Actions 51756758696](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51756758696/job/160002246985) |
 
 ## Conditions restant à remplir
 

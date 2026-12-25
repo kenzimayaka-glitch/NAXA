@@ -26,6 +26,8 @@ Une place est réservée une seule fois entre guichets avec gestion de l’expir
 | 🟡 | Achever bagages, livraison, flotte, fret, entrepôt, froid, douanes et corridors | Équipe produit et recette · candidat intégré et données de test |
 | 🔴 | Rapprocher le paiement et le remboursement sur les systèmes de transport autorisés | Référent Transport et exploitation · accès, matériel ou visa requis |
 
+[Exigences détaillées](EXIGENCES.md) · Les résultats partiels du registre restent distincts des essais ciblés de cette fiche.
+
 Vérifier les parcours modifiés avec les références visuelles, les langues attendues, les deux thèmes, les grands caractères, le lecteur d’écran et le retour natif selon la plateforme.
 
 La distribution exige une version identifiée, la preuve de son origine, la mise à niveau ou le retour arrière et la conservation des données. Aucun accord de publication n’est déduit de ce document.
