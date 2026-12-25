@@ -21,6 +21,10 @@ class PublicSystemBackNavigationTest {
         compose.onNodeWithText("Créer un compte").performScrollTo().assertIsEnabled().performClick()
         compose.onNodeWithText("Inscription gratuite").performScrollTo().assertIsDisplayed()
         val automation=InstrumentationRegistry.getInstrumentation().uiAutomation
+        compose.waitUntil(15_000) { compose.activity.hasWindowFocus() }
+        check(automation.rootInActiveWindow?.packageName?.toString() == compose.activity.packageName) {
+            "Unexpected active package: " + automation.rootInActiveWindow?.packageName
+        }
         ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand("input keyevent KEYCODE_BACK")).use{ it.readBytes() }
         // The shell returns before Android delivers the back transition to Compose.
         compose.waitUntil(5_000) {
