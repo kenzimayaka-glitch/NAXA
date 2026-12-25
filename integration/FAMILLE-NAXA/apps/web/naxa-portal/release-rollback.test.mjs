@@ -27,3 +27,12 @@ test('return to a known approved version while rejecting the revoked replacement
  for(const id of requiredReviews)assert.deepEqual(blockers({...approvals,[id]:{reference:'fixture',status:'revoked'}}),[id]);
  assert.deepEqual(blockers(Object.create(approvals)),requiredReviews);
 });
+test('an explicit negative or malformed approval cannot be rescued by an old reference',()=>{
+ const reviews=Object.fromEntries(requiredReviews.map(id=>[id,{reference:'fixture'}]));
+ const media={assets:[{rights:'existing-commercial-approved'}]};
+ const known=admittedCatalogue({...registry,manifests:[signed(m)]},['zipple'],now);
+ for(const id of requiredReviews) for(const approved of [false,null,'false',0,{}]){
+  const approvals={...reviews,[id]:{approved,reference:'fixture',status:'approved'}};
+  assert.deepEqual(publicationBlockers({approvals},media,known,[{slug:'zipple'}]),[id]);
+ }
+});

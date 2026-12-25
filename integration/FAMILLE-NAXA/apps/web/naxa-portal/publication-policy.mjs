@@ -15,7 +15,7 @@ export function publicationBlockers(status, media, releases, products) {
   const errors = [...ids].filter(id => {
     if (!approvals || !Object.hasOwn(approvals,id)) return true;
     const review=approvals[id];
-    if (!review || !Object.hasOwn(review,'reference') || review.approved === false ||
+    if (!review || !Object.hasOwn(review,'reference') || (Object.hasOwn(review,'approved') && review.approved !== true) ||
         (Object.hasOwn(review,'status') && review.status !== 'approved')) return true;
     const ref = review.reference;
     return typeof ref !== 'string' || !ref.trim();
