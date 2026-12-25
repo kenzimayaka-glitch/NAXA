@@ -1,0 +1,76 @@
+name: Audrey · lecture des dépôts et état du Worker
+on:
+  push:
+    branches: [ci/audrey-origines-2512]
+    paths: ['.github/workflows/audrey-origines.yml']
+permissions:
+  contents: read
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - name: Lire les révisions sans extraire les sources
+        env:
+          READ_ONLY: ${{ secrets.FAMILLE_NAXA_READ_TOKEN }}
+        run: |
+          set -eu
+          python3 - <<'PY'
+          import os,urllib.request,urllib.error,json
+          token = os.getenv("READ_ONLY")
+          failed = False
+          for repo,sha in [('NAXA','3ec06d4eca3e98372211a3b2ed7393ecfd71f569'),('FAMILLE-NAXA','b5cbc9fea847942c9334b40dbb32134f74612ae0'),('FAMILLE-NAXA','b9f8639a5a4c99ad31bd8eb08b46d4eea3e266a0')]:
+              h = {'Accept':'application/vnd.github+json'}
+              if repo != 'NAXA':
+                  if not token:
+                      print('::error::FAMILLE_NAXA_READ_TOKEN absent')
+                      failed=True
+                      break
+                  h['Authorization']='Bearer '+token
+              try:
+                  req=urllib.request.Request('https://api.github.com/repos/audreymendomo23-netizen/'+repo+'/git/commits/'+sha,headers=h)
+                  with urllib.request.urlopen(req,timeout=20) as r:
+                      assert json.load(r)['sha']==sha
+                  print('Source accessible',repo,sha[:8])
+              except urllib.error.HTTPError as e:
+                  print('::error::',repo,sha[:8],e.code)
+                  failed=True
+          if failed: raise SystemExit(1)
+          PY
+  worker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - name: Lire les versions et les déclencheurs distants
+        env:
+          TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -eu
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,re
+          acct=os.getenv("ACCOUNT")
+          token=os.getenv("TOKEN")
+          if not token or not re.fullmatch('[a-fA-F0-9]{32}',acct or ''): raise SystemExit("Cloudflare credentials unavailable")
+          def get(path):
+              req=urllib.request.Request('https://api.cloudflare.com/client/v4/accounts/'+acct+path,headers={'Authorization':'Bearer '+token})
+              try:
+                  with urllib.request.urlopen(req,timeout=25) as r: return json.load(r)['result']
+              except urllib.error.HTTPError as e:
+                  print('HTTP',e.code,path)
+                  return None
+          base='/workers/scripts/naxa-plus/'
+          versions=get(base+'deployments')
+          schedules=get(base+'schedules')
+          if versions:
+              d=versions['deployments'][0]
+              print("NAXA+",d['created_on'],[(v['version_id'],v['percentage']) for v in d['versions']])
+          crons=[s.get('cron') for s in (schedules or {}).get('schedules',[])]
+          print('NAXA+ cron',crons)
+          projects=get('/pages/projects')
+          for p in projects or []:
+              if any(x in p['name'] for x in ('bootik','loyable','zipple','grillad','naxa-services')):
+                  deploy=p.get('canonical_deployment') or {}
+                  print(p['name'],deploy.get('created_on'),deploy.get('latest_stage',{}).get('status'),deploy.get('deployment_trigger',{}).get('metadata',{}).get('commit_hash','')[:12])
+          if not versions or '*/5 * * * *' not in crons: raise SystemExit("Synchronisation non prouvée")
+          PY
