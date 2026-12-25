@@ -59,6 +59,8 @@ internal fun BoundCockpit(binding: CockpitBinding?) {
         ReadScreen(CockpitReadState.project(null, 403, null))
         return
     }
+    // One privacy choice for every indicator, including retries and rotation.
+    val privacy = androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     key(binding) {
         var selected by remember { mutableIntStateOf(0) }
         val request = binding.indicators[selected]
@@ -78,7 +80,7 @@ internal fun BoundCockpit(binding: CockpitBinding?) {
                     "Loading indicators…" else "Chargement des indicateurs…",
                     Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             }
-        } else ReadScreen(current, picker = {
+        } else ReadScreen(current, privacy = privacy, picker = {
             if (binding.indicators.size > 1 && current.status != CockpitReadState.Status.ACCESS_DENIED) {
                 val english = androidx.compose.ui.platform.LocalConfiguration.current.locales[0].language == "en"
                 var expanded by remember { mutableStateOf(false) }
@@ -131,7 +133,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-internal fun ReadScreen(state: CockpitReadState, picker: @Composable () -> Unit = {}, onRetry: (() -> Unit)? = null) {
+internal fun ReadScreen(state: CockpitReadState, privacy: MutableState<Boolean>? = null, picker: @Composable () -> Unit = {}, onRetry: (() -> Unit)? = null) {
     val english = androidx.compose.ui.platform.LocalConfiguration.current.locales[0].language == "en"
     val verifiedValue = state.value?.takeIf { it.isNotBlank() }?.let { raw ->
         when {
@@ -176,10 +178,12 @@ internal fun ReadScreen(state: CockpitReadState, picker: @Composable () -> Unit 
             }
             if (state.status == CockpitReadState.Status.VALIDATED_PREVIEW) {
                 verifiedValue?.let { value ->
-                    var hidden by remember { mutableStateOf(false) }
+                    val localPrivacy = remember { mutableStateOf(false) }
+                    val masking = privacy ?: localPrivacy
+                    val hidden = masking.value
                     if (!hidden) Text(value, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                         style = MaterialTheme.typography.titleLarge)
-                    androidx.compose.material3.TextButton(onClick = { hidden = !hidden },
+                    androidx.compose.material3.TextButton(onClick = { masking.value = !hidden },
                         modifier = Modifier.testTag("cockpit-privacy")) {
                         Text(if (hidden) {
                             if (english) "Show value" else "Afficher la valeur"
