@@ -66,6 +66,8 @@ class LargeTextNavigationTest {
                 waitFor("Onglet Exploitation")
                 waitFor("Onglet Marché")
                 waitFor("Onglet Assistant")
+                activate("Onglet Tâches"); waitFor("Tâches locales")
+                activate("Onglet Accueil")
                 activate("Onglet Exploitation");waitFor("Mon exploitation")
                 activate("Onglet Marché");waitFor("Marché agricole")
                 activate("Onglet Assistant");waitFor("Assistant agricole")
@@ -96,6 +98,7 @@ class LargeTextNavigationTest {
                 waitFor("Tab Farm")
                 waitFor("Tab Market")
                 waitFor("Tab Assistant")
+                activate("Tab Tasks"); waitFor("Local tasks")
                 activate("Tab Farm")
                 waitFor("My farm")
                 waitFor("Open Plots and crops")
@@ -159,6 +162,24 @@ class LargeTextNavigationTest {
         }
     }
 
+
+    @Test fun taskJournalKeepsFilterAcrossTabs() {
+        val ctx = instrumentation.targetContext
+        val prefs = ctx.getSharedPreferences("agricolte-ui",0)
+        val en = prefs.getBoolean("shellEnglish",false)
+        val activity = instrumentation.startActivitySync(Intent(ctx,MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+        try {
+            val tasksTab = if(en) "Tab Tasks" else "Onglet Tâches"
+            activate(tasksTab)
+            activate(if(en) "Pending only" else "À faire uniquement")
+            activate(if(en) "Tab Market" else "Onglet Marché")
+            waitFor(if(en) "Farm market" else "Marché agricole")
+            activate(tasksTab)
+            val filter = waitFor(if(en) "Pending only" else "À faire uniquement")
+            assertTrue(filter.isChecked || filter.isSelected || filter.parent?.isChecked == true || filter.parent?.isSelected == true)
+        } finally { instrumentation.runOnMainSync { activity.finish() } }
+    }
 
     @Test fun profileStackResumesAfterTabSwitchAndPopsOnSystemBack() {
         val ctx=instrumentation.targetContext
