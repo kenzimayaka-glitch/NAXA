@@ -130,6 +130,14 @@ internal fun HrDirectoryScreen(state: DirectoryState, retry: (() -> Unit)? = nul
         }
         item { Text(stringResource(R.string.hr_directory_title), style = MaterialTheme.typography.headlineMedium,
             modifier = Modifier.semantics { heading() }) }
+        if (retry != null && (state is DirectoryState.Ready || state == DirectoryState.Empty)) item {
+            androidx.compose.material3.OutlinedButton(
+                onClick = retry, modifier = Modifier.testTag("directory-refresh")
+            ) {
+                Text(if (androidx.compose.ui.platform.LocalConfiguration.current.locales[0].language == "en")
+                    "Refresh directory" else "Actualiser l’annuaire")
+            }
+        }
         when (state) {
             is DirectoryState.Ready -> {
                 item { OutlinedTextField(
