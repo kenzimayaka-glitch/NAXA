@@ -107,6 +107,7 @@ class NativeConnectedRecipeTest {
   check(BuildConfig.DEBUG&&BuildConfig.GRILLAD_LOCAL_RECIPE)
   // Write to the tested application's private directory, matching run-as collection.
   val context=InstrumentationRegistry.getInstrumentation().targetContext
+  readyText("Français")
   ui.onNodeWithText("Français",substring=false).performClick()
   ui.onNodeWithTag("grillad.auth.liquid.login").assertExists()
   android.os.SystemClock.sleep(1200)
@@ -180,6 +181,7 @@ class NativeConnectedRecipeTest {
   ui.onNodeWithText("Fulfulde",substring=false).performClick()
   ui.onNodeWithText("Naatugol e nokkuure golle GRILLAD",substring=false).assertExists();ui.onNodeWithText("Naatugol e kisal",substring=false).assertExists()
   ui.onNodeWithText("Naatu",substring=false).assertExists()
+  readyText("Français")
   ui.onNodeWithText("Français",substring=false).performClick()
   ui.onNodeWithText("Accès professionnel GRILLAD",substring=false).assertExists()
   ui.onNodeWithTag("grillad.auth.photo.compact").performScrollTo().performClick()
