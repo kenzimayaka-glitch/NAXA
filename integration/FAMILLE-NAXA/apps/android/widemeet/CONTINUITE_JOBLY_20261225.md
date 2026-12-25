@@ -1,5 +1,19 @@
 # Reprise Android du 25 décembre 2026
 
+## Correctifs du 25 décembre 2026 · Jobly
+
+**🟡 Notifications et salles de réunion. 🔴 Sortie commerciale non validée.**
+
+- 🟢 [d6c7c993](https://github.com/kenzimayaka-glitch/NAXA/commit/d6c7c9939b4cadb5bda8b1fe73e421e2363b09de), [exécution 51742918715](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51742918715). La boîte relit la session et la référence avant ouverture. Un rappel ouvre précisément sa salle et la cible est consommée une fois. Trois nouveaux tests instrumentés vérifient la référence fraîche, le refus d’une référence modifiée et la remise en lecture après un accusé de commande visant une autre salle.
+- 🟢 [0f80de52](https://github.com/kenzimayaka-glitch/NAXA/commit/0f80de52a908facf320db86e1a0cf770f56cef2a), [exécution 51743990240](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51743990240). Le troisième onglet Chat reste repérable hors sélection. La recette Android 14 vérifie la sélection, une cible tactile d’au moins 48 dp et la stabilité de sa position.
+- 🟡 Le scénario FCM réel a été ignoré. Le transport de test et l’émulateur Android 14 ne prouvent ni la livraison push sur un appareil, ni les parcours sous Android 15. Vérifier les droits après changement d’espace, la reprise réseau, la présence et le partage entre deux salles.
+- 🔴 Courrier professionnel, flux média réel, consentement et diffusion des minutes, paiement et exploitation restent ouverts. Aucun envoi distant n’a été effectué.
+
+Les constats antérieurs qui suivent restent datés de leurs propres versions. Ce complément remplace uniquement les points repris ci-dessus. Les vérifications ont été exécutées dans GitHub Actions sur le dépôt de Jobly. Aucun changement hébergé ni publication de ce lot.
+
+## Historique avant les correctifs
+
+
 ## Audit contradictoire du 25 décembre 2026
 
 **WideMeet · work/widemeet · 🔴 Sortie commerciale ouverte**
