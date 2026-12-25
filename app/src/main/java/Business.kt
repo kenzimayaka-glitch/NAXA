@@ -48,3 +48,18 @@ fun balanceText(h:Journal):String{
  val used=occupied(h).size
  return if(last[0]=="3")"Départ retiré" else "${r[5]} · ${r[6]} · ${r[8].toInt()-used} places libres · ${used*r[9].toLong()} XAF simulés"
 }
+
+data class Attention(val flags:List<Boolean>,val note:String)
+val views=listOf("Tous","Disponibles","Complets","Retirés")
+fun attention(h:Journal,now:java.time.LocalDateTime=java.time.LocalDateTime.now()):Attention{
+ val r=h.first()
+ val today=now.toLocalDate().toString()
+ val remaining=r[8].toInt()-occupied(h).size
+ val withdrawn=h.last()[0]=="3"
+ val upcoming=java.time.LocalDateTime.parse(r[5]+"T"+r[6]).isAfter(now)
+ return Attention(listOf(upcoming && !withdrawn && remaining>0,upcoming && !withdrawn && remaining==0,withdrawn),when{
+ withdrawn->"Départ retiré"
+ !upcoming->"Horaire dépassé"
+ remaining==0->"Complet"
+ else->"Tarif · "+r[9]+" XAF par place"})
+}

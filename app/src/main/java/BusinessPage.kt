@@ -15,7 +15,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 import java.util.UUID
 
-@Composable fun BusinessPage(store:Vault,ink:Color,tint:Color,contrast:Color){
+@Composable fun BusinessPage(session:DraftSession?,store:Vault,ink:Color,tint:Color,contrast:Color){
  val scope=rememberCoroutineScope()
  var log by remember{mutableStateOf<Journal>(emptyList())}
  var loading by remember{mutableStateOf(true)}
@@ -31,7 +31,24 @@ import java.util.UUID
   if(!saving){if(op>=0)op=-1 else key=""}
  }
  val history=log.filter{it[1]==key}
- val results=log.filter{it[0]=="0" && it.drop(3).any{s->s.contains(query.trim(),true)}}
+ var view by rememberSaveable{mutableIntStateOf(0)}
+ var retry by remember{mutableIntStateOf(0)}
+ var remote by remember{mutableStateOf("")}
+ LaunchedEffect(session,log,retry){
+  if(session!=null && log.isNotEmpty()){
+   remote="Transmission en cours…"
+   remote=try{
+    val count=withContext(Dispatchers.IO){session.syncBook(log)}
+    "Opérations relues sur le serveur · "+count
+   }catch(e:CancellationException){throw e}
+   catch(e:RemoteFailure){if(e.status==403 || e.status==401)"Accès refusé · reconnectez-vous" else "Envoi refusé · vérifier les versions"}
+   catch(e:Exception){"Transmission non confirmée"}
+  }
+ }
+ val byId=remember(log){log.groupBy{it[1]}}
+ val focus=byId.mapValues{attention(it.value)}
+ val matches=log.filter{it[0]=="0" && it.drop(3).any{s->s.contains(query.trim(),true)}}
+ val results=matches.filter{view==0 || focus.getValue(it[1]).flags[view-1]}
  fun edit(index:Int){
   fields=ArrayList(List(catalogue[index].names.size){""})
   message="";op=index
@@ -44,7 +61,11 @@ import java.util.UUID
  LazyColumn(state=scroll,modifier=Modifier.fillMaxSize().testTag("business"),verticalArrangement=Arrangement.spacedBy(14.dp),contentPadding=PaddingValues(18.dp)){
   item{
    Text(serviceTitle,style=MaterialTheme.typography.headlineMedium,modifier=Modifier.semantics{heading()})
-   Text("Données locales · "+notice,style=MaterialTheme.typography.bodySmall)
+   Text((if(session==null)"Données locales · " else "Recette · ")+notice,style=MaterialTheme.typography.bodySmall)
+   if(remote.isNotEmpty()){
+    Text(remote,modifier=Modifier.semantics{liveRegion=LiveRegionMode.Polite})
+    if(!remote.startsWith("Opérations") && !remote.startsWith("Transmission en cours"))TextButton(onClick={retry++}){Text("Vérifier à nouveau")}
+   }
   }
   if(loading)item{LinearProgressIndicator()}
   else if(locked)item{Text("Journal illisible · écriture suspendue")}
@@ -110,6 +131,7 @@ import java.util.UUID
     TextButton(onClick={key="";message=""}){Text("Tous les dossiers")}
     Surface(color=ink,contentColor=Color.White,shape=MaterialTheme.shapes.large){
      Column(Modifier.fillMaxWidth().padding(20.dp).animateContentSize()){
+      Text(attention(history).note,style=MaterialTheme.typography.labelLarge)
       Text(caption(history.first()),style=MaterialTheme.typography.titleLarge)
       Spacer(Modifier.height(8.dp))
       Text(balanceText(history),style=MaterialTheme.typography.titleMedium,modifier=Modifier.testTag("businessBalance"))
@@ -123,7 +145,7 @@ import java.util.UUID
      }
     }}
    }
-   items(history.asReversed()){event->
+   items(history.asReversed(),key={it[2]}){event->
     val spec=catalogue[event[0].toInt()]
     var expanded by remember{mutableStateOf(false)}
     Column(Modifier.fillMaxWidth().clickable{expanded=!expanded}.padding(vertical=8.dp)){
@@ -142,12 +164,20 @@ import java.util.UUID
      }
     }
    }
-   item{OutlinedTextField(query,{query=it},modifier=Modifier.fillMaxWidth(),label={Text("Rechercher dans les dossiers")},singleLine=true)}
+   item{
+    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+     views.forEachIndexed{n,title->
+      val count=matches.count{n==0 || focus.getValue(it[1]).flags[n-1]}
+      FilterChip(selected=view==n,onClick={view=n},label={Text(title+" · "+count)},modifier=Modifier.testTag("focus"+n))
+     }
+    }
+    OutlinedTextField(query,{query=it},modifier=Modifier.fillMaxWidth(),label={Text("Rechercher dans les dossiers")},singleLine=true)}
    if(results.isEmpty())item{Text(if(log.isEmpty())"Aucun dossier enregistré" else "Aucun résultat")}
    items(results.asReversed(),key={it[1]}){r->
     Column(Modifier.fillMaxWidth().clickable{key=r[1];scope.launch{scroll.scrollToItem(0)}}.padding(vertical=10.dp)){
      Text(caption(r),style=MaterialTheme.typography.titleMedium)
-     Text(balanceText(log.filter{it[1]==r[1]}))
+     Text(balanceText(byId.getValue(r[1])))
+     Text(focus.getValue(r[1]).note,style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary)
      HorizontalDivider()
     }
    }

@@ -58,6 +58,27 @@ assert len(requests.get(base+'logistics_links',headers=h,timeout=15).json())==1
 assert send(dict(parent,e=uid(),v=2)).ok
 assert 'parent_conflict' in push_link(dict(link,n=2)).text
 assert requests.post(base+'rpc/logistics_access_check',headers=h,json={'s':site},timeout=15).json() is True
+book=uid()
+events=[[str(i),book,"2026-12-25T00:00:00Z"]+fields for i,fields in enumerate([["Douala","Yaoundé","2099-05-01","08:30","BUS1","24","5000"],["1,2","GR1","2"],["GR1","Report"],["Indisponible"]])]
+def record(n,line,headers=h):
+    return requests.post(base+'rpc/logistics_record',json=dict(s=site,d=book,n=n,b=line),headers=headers,timeout=15)
+def ledger(headers):
+    r=requests.get(base+'logistics_book?order=seq.asc',headers=headers,timeout=15)
+    r.raise_for_status()
+    return [item['body'] for item in r.json()]
+assert 'sequence_gap' in record(2,events[1]).text
+with concurrent.futures.ThreadPoolExecutor(3) as pool:
+    answers=list(pool.map(lambda _:record(1,events[0]),range(3)))
+for answer in answers:answer.raise_for_status()
+assert ledger(h)==events[:1] and ledger(h2)==[]
+assert 'version_conflict' in record(1,events[0][:-1]+["changed"]).text
+assert not record(2,events[1][:3]+["1,1","G","2"]).ok
+for n,line in enumerate(events[1:],2):
+    record(n,line).raise_for_status()
+    assert record(n,line).json()['body']==line
+assert ledger(h)==events and ledger(h2)==[]
+assert requests.delete(base+'logistics_book?site=eq.'+site,headers=h,timeout=15).status_code==403
+
 sql(f"update private.logistics_access set can_write=false where actor='{actor}'")
 assert send(payload).status_code==403 and read(h)==[]
 print('logistics: Auth, RLS, exact replay, concurrency, conflicts and revocation passed')
@@ -65,3 +86,5 @@ print('logistics: Auth, RLS, exact replay, concurrency, conflicts and revocation
 assert push_link(link).status_code==403
 
 assert requests.post(base+'rpc/logistics_access_check',headers=h,json={'s':site},timeout=15).json() is False
+
+assert record(1,events[0]).status_code==403 and ledger(h)==[]
