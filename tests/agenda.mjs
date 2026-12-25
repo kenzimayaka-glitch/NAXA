@@ -9,16 +9,16 @@ try{
  const start=new Date(Date.now()+3600000).toISOString()
  await p.route('https://mock.invalid/**',r=>{
   const req=r.request(),path=new URL(req.url()).pathname.split('/').pop()
-  const show={id:'s',channel:'c',title:'Journal',starts_at:start,ends_at:new Date(Date.now()+7200000).toISOString(),recordable:true}
-  if(path==='user')changed=req.method()==='PUT'&&req.headers().authorization==='Bearer test'
+  const show={id:'s',channel:'c',title:'Journal',starts_at:start,ends_at:new Date(Date.parse(start)+3600000).toISOString(),recordable:true}
+  if(path==='user'&&req.method()==='PUT')changed=req.method()==='PUT'&&req.headers().authorization==='Bearer test'
   if(path==='tv_agenda'){
    if(req.method()==='POST')plans=[{...show,...req.postDataJSON(),status:'scheduled'}]
    if(req.method()==='DELETE')plans=[]
   }
-  const payload={verify:{access_token:'test'},tv_catalog:[{name:'Canal local',id:'c',kind:'tv',url:'https://example.invalid',valid_until:'2099-01-01T00:00:00Z'}],tv_agenda:plans,tv_schedule:[show],tv_releases:[]}
+  const payload={user:{id:'user'},verify:{access_token:'test',user:{id:'user'}},tv_catalog:[{name:'Canal local',id:'c',kind:'tv',url:'https://example.invalid',valid_until:'2099-01-01T00:00:00Z'}],tv_agenda:plans,tv_schedule:[show],tv_releases:[]}
   return r.fulfill({json:payload[path]??{}})
  })
- await p.goto('http://localhost:8111')
+ await p.goto(process.env.TV_AGENDA_URL||'http://localhost:8111')
  const click=label=>p.getByRole('button',{name:label,exact:true}).click()
  await click('Créer un compte')
  await p.fill('[type=email]','test@example.org')

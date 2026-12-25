@@ -152,7 +152,21 @@ $('#recover').onclick=()=>change('recover')
 $('#back').onclick=()=>change('login')
 function showGuide(){
  disposePlanner?.()
- if(session&&!accessLost&&!$('#planning').hidden)disposePlanner=planner($('#planning'),session,$('select').selectedIndex,select(rows,'','',Date.now(),policy(session)))
+ if(!session||accessLost||$('#planning').hidden)return
+ const auth=session
+ async function recheck(){
+  const stamp=playbackEpoch
+  if(auth!==session||checking||accessLost)throw Error()
+  checking=true
+  try{
+   if(!await refreshAccess(auth,stamp)||session!==auth||stamp!==playbackEpoch)throw Error()
+   const limits=policy(auth)
+   if(playing&&!sameProgramme(playing,rows,Date.now(),limits))stop()
+   draw()
+   return select(rows,'','',Date.now(),limits)
+  }finally{checking=false}
+ }
+ disposePlanner=planner($('#planning'),auth,$('select').selectedIndex,select(rows,'','',Date.now(),policy(auth)),recheck)
 }
 $('#play').onclick=()=>{$('#cup').hidden=!$('#cup').hidden;drawCup()}
 $('#guide').onclick=()=>{$('#planning').hidden=!$('#planning').hidden;showGuide()}

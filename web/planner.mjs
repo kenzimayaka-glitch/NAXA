@@ -1,32 +1,80 @@
 import {endpoint,key} from './config.mjs'
-export function planner(root,session,lang,channels){
+export function planner(root,session,lang,channels,recheck){
  const t=(...labels)=>labels[lang]
  const formatter=new Intl.DateTimeFormat(['fr','en','ar'][lang],{timeZone:'Africa/Douala',weekday:'short',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})
  const node=(tag,value)=>{const el=document.createElement(tag);el.textContent=value;return el}
  let disposed=false,busy=false
  async function request(path,method='GET',body){
-  const response=await fetch(endpoint+'/rest/v1/'+path,{method,headers:{apikey:key,Authorization:'Bearer '+session.access_token,'Content-Type':'application/json'},cache:'no-store',body:JSON.stringify(body)})
+  const controller=new AbortController()
+  const timer=setTimeout(()=>controller.abort(),7000)
+  try{
+  const response=await fetch(endpoint+'/rest/v1/'+path,{method,signal:controller.signal,headers:{apikey:key,Authorization:'Bearer '+session.access_token,'Content-Type':'application/json'},cache:'no-store',body:JSON.stringify(body)})
   if(!response.ok)throw Error()
-  if(method==='GET')return response.json()
+  if(method==='GET')return await response.json()
+  }finally{clearTimeout(timer)}
  }
  const status=node('div','')
  status.role='status'
  const panel=node('div','')
  root.replaceChildren(status,panel)
- function action(id,kind,remove){
+ const matching=(plans,id,kind)=>plans.filter(p=>p.event===id&&p.kind===kind)
+ const permitted=(slot,list)=>list.filter(c=>c.id===slot.channel&&Date.parse(c.valid_until)>=Date.parse(slot.ends_at))
+ function action(id,kind,remove,slot){
   const label=kind==='reminder'?t('Rappel','Reminder','تذكير'):t('Enregistrement','Recording','تسجيل')
   const b=node('button',remove?t('Retirer','Remove','حذف')+' · '+label:label)
-  b.onclick=()=>refresh(()=>remove?request('tv_agenda?event=eq.'+encodeURIComponent(id)+'&kind=eq.'+kind,'DELETE'):request('tv_agenda','POST',{event:id,kind}))
+  b.onclick=()=>refresh({id,kind,remove,slot})
   return b
+ }
+ async function read(){
+  const [shows,plans]=await Promise.all([request('tv_schedule?select=id,channel,title,starts_at,ends_at,recordable&order=starts_at'),request('tv_agenda?select=event,kind,title,starts_at,status&order=starts_at')])
+  if(!Array.isArray(shows)||!Array.isArray(plans))throw Error()
+  return [shows,plans]
  }
  async function refresh(change){
   if(disposed||busy)return
   busy=true
   panel.inert=true
   try{
-   if(change)await change()
-   const [shows,plans]=await Promise.all([request('tv_schedule?select=id,channel,title,starts_at,ends_at,recordable&order=starts_at'),request('tv_agenda?select=event,kind,title,starts_at,status&order=starts_at')])
+   let [shows,plans]=await read()
    if(disposed)return
+   let message=''
+   if(change){
+    const {id,kind,remove,slot}=change
+    const prior=slot&&permitted(slot,channels)
+    channels=await recheck()
+    if(disposed)return
+    const found=matching(plans,id,kind)
+    if(found.length>1)throw Error()
+    const changed=t('Programme ou accès modifié. Vérifiez le guide.','Programme or access changed. Check the guide.','تغيّر البرنامج أو الإذن. تحقق من الدليل.')
+    const verify=()=>matching(plans,id,kind).length===(remove?0:1)
+    const sameSlot=()=>{
+     const fresh=shows.filter(s=>s.id===id)
+     if(fresh.length!==1||prior.length!==1)return false
+     const show=fresh[0]
+     if(!['id','channel','title','starts_at','ends_at'].every(k=>slot[k]===show[k])||
+        Date.parse(show.starts_at)<=Date.now()||!(Date.parse(show.ends_at)>Date.parse(show.starts_at))||
+        (kind==='record'&&show.recordable!==true))return false
+     const allowed=permitted(show,channels)
+     const limits=session.user?.app_metadata?.tv_policy
+     if(limits!==undefined){
+      const rights=limits?.grants?.filter(g=>g.id===show.channel)
+      if(rights?.length!==1||!(Date.parse(rights[0].valid_until)>=Date.parse(show.ends_at)))return false
+     }
+     return allowed.length===1&&allowed[0].url===prior[0].url&&allowed[0].kind===prior[0].kind
+    }
+    if(!remove&&!sameSlot())message=changed
+    else if(!verify()){
+     // No POST retry on an ambiguous network response. Read before any new user choice.
+     try{
+      if(remove)await request('tv_agenda?event=eq.'+encodeURIComponent(id)+'&kind=eq.'+kind,'DELETE')
+      else await request('tv_agenda','POST',{event:id,kind})
+     }catch{}
+     if(disposed)return
+     ;[shows,plans]=await read()
+     if(disposed)return
+     if(!verify())message=t('Modification non confirmée. Vérifiez votre agenda.','Change unconfirmed. Check your schedule.','لم يتأكد التعديل. تحقق من جدولك.')
+    }
+   }
    const fragment=document.createDocumentFragment()
    fragment.append(node('h2',t('Mon agenda','My schedule','جدولي')))
    const states={scheduled:t('Prévu','Scheduled','مجدول'),recording:t('En cours','Recording','تسجيل'),ready:t('Disponible','Ready','جاهز'),withdrawn:t('Retiré','Withdrawn','مسحوب'),failed:t('Échec','Failed','فشل')}
@@ -44,14 +92,20 @@ export function planner(root,session,lang,channels){
     if(!channel||Date.parse(s.ends_at)<=Date.now())continue
     const row=node('article','')
     row.append(node('small',channel.name+' · '+formatter.format(new Date(s.starts_at))),node('h3',s.title))
-    if(Date.parse(s.starts_at)>Date.now())for(const k of s.recordable?['reminder','record']:['reminder']){
-     if(!plans.some(p=>p.event===s.id&&p.kind===k))row.append(action(s.id,k,false))
+    if(Date.parse(s.starts_at)>Date.now())for(const k of s.recordable===true?['reminder','record']:['reminder']){
+     if(!plans.some(p=>p.event===s.id&&p.kind===k))row.append(action(s.id,k,false,s))
     }
     fragment.append(row)
    }
    panel.replaceChildren(fragment)
-   status.textContent=''
-  }catch{status.textContent=t('Agenda indisponible','Schedule unavailable','الجدول غير متاح')}
+   status.textContent=message
+  }catch{
+   if(disposed)return
+   status.textContent=t('Agenda indisponible','Schedule unavailable','الجدول غير متاح')
+   const retry=node('button',t('Relire l’agenda','Reload schedule','إعادة تحميل الجدول'))
+   retry.onclick=()=>refresh()
+   panel.replaceChildren(retry)
+  }
   finally{busy=false;panel.inert=false}
  }
  refresh()
