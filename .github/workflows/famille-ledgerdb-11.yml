@@ -1,0 +1,192 @@
+name: Audrey · ledgerdb · ed3ab505
+on:
+  push:
+    branches: ['ci/audrey-famille-cinq-2512']
+    paths: ['.github/workflows/famille-ledgerdb-11.yml']
+permissions:
+  contents: read
+jobs:
+  qualification:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      SOURCE: ed3ab50513a8a2141830769b2bd72d69cf40a655
+      CHECKSUM: f35f63bd84c23ee9d39a1061c8702d9e0601a1c77b25ea7f8573a25e3fd447e7
+      APP: ledgerdb
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Recevoir uniquement les entrées de recette d’Audrey et vérifier leurs empreintes Git
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=ci%2Faudrey-famille-cinq-2512'
+          for i in range(90):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          data=b''.join(base64.b64decode(read("git/blobs/"+sha)['content']) for sha in ids)
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+          plain=AESGCM(aes).decrypt(data[32:44],data[44:],None)
+          assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
+          pkg=json.loads(zlib.decompress(plain))
+          assert pkg['ref']==os.environ["SOURCE"]
+          for p,(mode,digest,size) in pkg['manifest'].items():
+              assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
+              b=base64.b64decode(pkg['files'][p])
+              assert len(b)==size and hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest, p
+              out=Path(p)
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+              out.chmod(int(mode[-3:],8))
+          print('Fichiers vérifiés',len(pkg['manifest']),'Audrey',pkg['ref'])
+          PY
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: supabase/setup-cli@v3
+        with:
+          version: 2.75.0
+      - name: Installer le moteur ClamAV pour la qualification locale privée
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clamav-daemon openssl
+      - name: Build Web/PWA candidat et navigateur
+        shell: bash
+        run: |
+          set -euo pipefail
+          COTIZ_BULK24=1 bash docs/cotiz/b2/candidat-2026-11-29/qualification/prepare.sh "$RUNNER_TEMP/cotiz-lab"
+          cd "$RUNNER_TEMP/cotiz-lab"
+          npm install --prefix apps/web/cotiz --ignore-scripts --no-audit --no-fund
+          npm install --no-save --ignore-scripts --no-audit --no-fund pg@8.13.3 playwright@1.51.1 pngjs@7.0.0 jsqr@1.4.0
+          ./node_modules/.bin/playwright install --with-deps chromium
+          printf '<!doctype html><title>Fixture CGU</title>Conditions synthétiques du laboratoire seulement.' > apps/web/cotiz/public/terms.html
+          cp apps/web/cotiz/public/terms.html apps/web/cotiz/public/privacy.html
+          VITE_COTIZ_B1_API=https://127.0.0.1:4443/gateway VITE_COTIZ_TERMS_VERSION=fixture-b1 VITE_COTIZ_TERMS_URL=http://127.0.0.1:4173/terms.html VITE_COTIZ_PRIVACY_URL=http://127.0.0.1:4173/privacy.html npm run build --prefix apps/web/cotiz
+          test -s apps/web/cotiz/dist/index.html
+          node qualification/prepare-browser-modules.cjs
+      - name: Démarrer Supabase local jetable et configurer MFA de test
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/cotiz-local"
+          cd "$RUNNER_TEMP/cotiz-local"
+          supabase init
+          sed -i 's/^project_id = .*/project_id = "cotiz-b1-ci"/' supabase/config.toml
+          sed -i 's/^major_version = .*/major_version = 17/' supabase/config.toml
+          python3 - <<'PY'
+          from pathlib import Path
+          import re, tomllib, socket
+          p=Path('supabase/config.toml'); s=p.read_text()
+          pat=r'(?m)^\[auth\.mfa\.totp\]\s*\n(?:(?!^\[)[^\n]*\n)*'
+          assert len(list(re.finditer(pat,s)))==1
+          s=re.sub(pat,'[auth.mfa.totp]\nenroll_enabled = true\nverify_enabled = true\n\n',s)
+          # Avoid the default 54322 port (already occupied on a previous runner).
+          reserved=[]
+          try:
+              for section,key in [('api','port'),('db','port'),('db','shadow_port')]:
+                  sock=socket.socket();sock.bind(('127.0.0.1',0));reserved.append(sock)
+                  pattern=r'(?m)(^\['+re.escape(section)+r'\]\s*\n(?:(?!^\[)[^\n]*\n)*?^'+key+r'\s*=\s*)\d+'
+                  s,n=re.subn(pattern,lambda m:m.group(1)+str(sock.getsockname()[1]),s)
+                  assert n==1,(section,key)
+          finally:
+              for sock in reserved:sock.close()
+          cfg=tomllib.loads(s);assert cfg['auth']['mfa']['totp']['verify_enabled'] is True
+          p.write_text(s)
+          PY
+          cat >> supabase/config.toml <<'TOML'
+          [functions.cotiz-b1]
+          verify_jwt = false
+          TOML
+          mkdir -p supabase/functions/cotiz-b1
+          cp "$RUNNER_TEMP/cotiz-lab/docs/cotiz/b1/gateway/index.ts" supabase/functions/cotiz-b1/index.ts
+          printf 'COTIZ_ALLOWED_ORIGINS=http://127.0.0.1:4173\nCOTIZ_TERMS_VERSION=fixture-b1\nCOTIZ_KYC_APPROVED=false\nCOTIZ_KYC_UPLOAD_APPROVED=false\n' > supabase/functions/.env
+          supabase start -x studio,imgproxy,inbucket,logflare,vector,supavisor >"$RUNNER_TEMP/start.log" 2>&1 || { echo "Service de test indisponible"; exit 1; }
+          supabase status -o env > "$RUNNER_TEMP/cotiz-local.env"
+          chmod 600 "$RUNNER_TEMP/cotiz-local.env"
+      - name: Six migrations candidates dans la base locale et E2E Web/Auth/SQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          set -a
+          source "$RUNNER_TEMP/cotiz-local.env"
+          set +a
+          case "$DB_URL" in *127.0.0.1*|*localhost*) ;; *) exit 1;; esac
+          case "$API_URL" in http://127.0.0.1:*|http://localhost:*) ;; *) exit 1;; esac
+          SCANNER_FIXTURE="$RUNNER_TEMP/cotiz-private-scanner.json"
+          python3 "$GITHUB_WORKSPACE/infra/cotiz/private-scanner/test_scanner.py" --serve-fixture "$SCANNER_FIXTURE" &
+          SCANNER_PID=$!
+          trap 'kill "$SCANNER_PID" 2>/dev/null || true; wait "$SCANNER_PID" 2>/dev/null || true' EXIT
+          for i in $(seq 1 100); do if [ -s "$SCANNER_FIXTURE" ]; then break; fi; kill -0 "$SCANNER_PID"; sleep 0.2; done
+          test -s "$SCANNER_FIXTURE"
+          export COTIZ_SCANNER_FIXTURE_FILE="$SCANNER_FIXTURE"
+          export NODE_EXTRA_CA_CERTS="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["ca"])' "$SCANNER_FIXTURE")"
+          cd "$RUNNER_TEMP/cotiz-lab"
+          for migration in schema.sql schema-extension.sql private-storage.sql capacity-and-suspended-history.sql invitation-links.sql mandate-integrity.sql finance.sql; do
+            psql "$DB_URL" -X -v ON_ERROR_STOP=1 -f "docs/cotiz/b1/$migration"
+          done
+          psql "$DB_URL" -X -v ON_ERROR_STOP=1 -c "NOTIFY pgrst, 'reload schema'"
+          openssl req -x509 -nodes -newkey rsa:2048 -days 1 -subj '/CN=localhost' -addext 'subjectAltName=IP:127.0.0.1,DNS:localhost' -keyout "$RUNNER_TEMP/cotiz-ci.key" -out "$RUNNER_TEMP/cotiz-ci.crt" >/dev/null 2>&1
+          export COTIZ_TLS_KEY="$RUNNER_TEMP/cotiz-ci.key" COTIZ_TLS_CERT="$RUNNER_TEMP/cotiz-ci.crt"
+          node qualification/local-live.cjs
+      - name: Bilan individuel des 24 critères jaunes, y compris non atteints
+        if: always()
+        run: node docs/cotiz/b2/qualification-bulk24/report.cjs "$RUNNER_TEMP/cotiz-lab/qualification/local-live-results.json" "$RUNNER_TEMP/cotiz-bulk24-results.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cotiz-bulk24-criteria-proof
+          retention-days: 7
+          path: ${{ runner.temp }}/cotiz-bulk24-results.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cotiz-b2-web-local-proof
+          retention-days: 7
+          path: ${{ runner.temp }}/cotiz-lab/qualification/local-live-results.json
+          if-no-files-found: warn
+      - name: Arrêter uniquement le stack local
+        if: always()
+        shell: bash
+        run: |
+          if [ -f "$RUNNER_TEMP/cotiz-local/supabase/config.toml" ]; then cd "$RUNNER_TEMP/cotiz-local"; supabase stop --no-backup; fi
+
