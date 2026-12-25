@@ -53,7 +53,14 @@ internal fun parsePaidLines(owner:String, lines:List<JSONObject>):List<PurchaseS
     }
 }
 
-private class PersonalData(private val ops:NativeOperations) {
+internal interface ClientAccountStore {
+    suspend fun purchases():List<PurchaseSummary>
+    suspend fun review():Pair<Int,String>
+    suspend fun save(score:Int,comment:String)
+    suspend fun close(confirmation:String,password:String,accepted:Boolean)
+}
+
+private class PersonalData(private val ops:NativeOperations):ClientAccountStore {
     private val owner=ops.profile.userId
     private val http=OkHttpClient.Builder().callTimeout(25,TimeUnit.SECONDS)
         .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build()
@@ -80,21 +87,21 @@ private class PersonalData(private val ops:NativeOperations) {
         }
     }
 
-    suspend fun purchases():List<PurchaseSummary> {
+    override suspend fun purchases():List<PurchaseSummary> {
         require(canManagePersonalAccount(ops.profile))
         val rows=ops.lookup("client_achats","client_id,reservation_id,pharmacie,achat_le,reservation_creee_le,total_transaction,quantite,medicament,total_ligne,statut",
             "client_id" to "eq.$owner","statut" to "in.(payee,retiree)","order" to "achat_le.desc.nullslast,reservation_id.desc","limit" to "501")
         // Never show the possibly incomplete last order in a truncated page.
         return parsePaidLines(owner,if(rows.size<=500) rows else rows.dropLastWhile { it.getString("reservation_id")==rows.last().getString("reservation_id") })
     }
-    suspend fun review():Pair<Int,String> {
+    override suspend fun review():Pair<Int,String> {
         val rows=ops.lookup("client_preferences","user_id,note_app,avis_app","user_id" to "eq.$owner","limit" to "2")
         if(rows.isEmpty()) return 0 to ""
         val row=rows.single()
         check(row.getString("user_id")==owner)
         return row.optInt("note_app",0) to row.optString("avis_app","")
     }
-    suspend fun save(score:Int,comment:String) {
+    override suspend fun save(score:Int,comment:String) {
         require(validPersonalRating(score,comment))
         val saved=JSONArray(write(JSONObject().put("user_id",owner).put("note_app",score)
             .put("avis_app",comment.trim()).put("updated_at",java.time.Instant.now().toString()),false))
@@ -102,7 +109,7 @@ private class PersonalData(private val ops:NativeOperations) {
             it.getString("user_id")==owner && it.getInt("note_app")==score && it.optString("avis_app","")==comment.trim()
         })
     }
-    suspend fun close(confirmation:String,password:String,accepted:Boolean) {
+    override suspend fun close(confirmation:String,password:String,accepted:Boolean) {
         require(allowAccountClosure(confirmation,password,accepted))
         check(JSONObject(write(JSONObject().put("confirmation",confirmation).put("password",password),true)).get("ok")==true)
     }
@@ -111,7 +118,11 @@ private class PersonalData(private val ops:NativeOperations) {
 @Composable
 internal fun NativePersonalSections(ops:NativeOperations,back:()->Unit,logout:()->Unit) = key(ops) {
     if(!canManagePersonalAccount(ops.profile)) { LaunchedEffect(ops){back()};return@key }
-    val data=remember { PersonalData(ops) }
+    ClientAccountContent(remember { PersonalData(ops) },back,logout)
+}
+
+@Composable
+internal fun ClientAccountContent(data:ClientAccountStore,back:()->Unit,logout:()->Unit) {
     val english=LocalWorkspaceEnglish.current
     fun t(fr:String,en:String)=if(english) en else fr
     val titles=listOf(t("Mes achats et mon compte","Purchases and account"),t("Factures","Invoices"),t("Donner un avis","Rate the app"),t("Supprimer mon compte","Delete my account"))
