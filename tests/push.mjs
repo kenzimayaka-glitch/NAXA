@@ -17,14 +17,17 @@ try{
  const db={query:async sql=>{if(sql.startsWith('select'))return {rows:[{task:job}]};ack=sql}}
  await deliver(db,async(_,data)=>client.send('ServiceWorker.deliverPushMessage',{origin:'http://localhost:8111',registrationId,data}))
  assert.match(ack,/^update/)
- const seen=await page.waitForFunction(async()=>{
-  const [n]=await (await navigator.serviceWorker.ready).getNotifications()
-  if(!n)return false
+ const info=await page.evaluate(async()=>{
+  const registration=await navigator.serviceWorker.ready
+  for(let i=0;i<200;i++){
+  const [n]=await registration.getNotifications()
+  if(!n){await new Promise(resolve=>setTimeout(resolve,50));continue}
   const result=[n.title,n.body]
   n.close()
   return result
- },null,{timeout:10000,polling:25})
- const info=await seen.jsonValue()
+  }
+  throw Error('Push notification absent')
+ })
  assert.deepEqual(info,['NAXA TV 3.1 · 123456 octets','Agenda\nGuide\nSon'])
  await deliver(db,async()=>{throw {statusCode:410}})
  assert.match(ack,/^delete/)
