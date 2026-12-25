@@ -747,3 +747,12 @@ Mandat: check exclusif AGRICOLTE, périmètre Android seulement. Rôles de revue
 
 ### Inventaire des destinations Compose — 11/12/2026
 Lecture directe MainActivity.kt, NativeNavigationDesign.kt, FarmScreen.kt, MarketScreen.kt, NativeStudioScreen.kt et CDC v0.5, base documentaire 9c884f5eb9b663c853adf981f1cba328605e2021. 43 interfaces distinctes non-placeholder: 4 racines, 7 hubs supplémentaires (hub:farm duplique racine Exploitation, hub:market et hub:assistant ne constituent pas de nouvelles interfaces), 6 sections FarmScreen, 5 MarketScreen, 18 NativeStudioScreen, 1 FarmTwinScreen, 2 profil/sauvegarde. Notifications est une destination générique Module sans métier, non comptée; tâche = dialogue de démonstration, non compté. Le profil et certains contenus restent de démonstration ou partiels; 43 ne signifie ni 43 pages métier achevées ni 43 recettes vertes. CDC ne fixe aucun total d'écrans; proposition de planification 90 écrans distincts (47 nouveaux estimés), non validée par propriétaire ni cartographie exhaustive; ne pas traiter comme exigence acquise. CL02 0/76 qualifications intégrales inchangées. Rôles simulés architecte Android/UX et auditeur couverture fonctionnelle. Aucun changement fonctionnel, aucune compilation ou autre application. Prochaine action recommandée : cartographie exhaustive écran→exigences→route→actions→preuves et distinction complet/partiel/absent avant construction.
+
+
+## 25 décembre 2026 — Reprise Android sur le compte Jobly
+
+Branche `work/agricolte`, base intégrée `e7de4a7d`, candidat `b4cbbcb2f097e7632950aadfb23d6f4c885fcbe7`. Journal des tâches locales accessible sur toute la ligne, annulation sans résidu de saisie, libellés FR/EN. Tests unitaires et assemblages réussis. Vérifier ensuite la lecture de la case avec son intitulé et le retour après annulation.
+
+[GitHub Actions 51689692042](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51689692042) — success. Les tâches assembleDebug et assembleDebugAndroidTest ne constituent pas une exécution sur appareil. Recette visuelle, TalkBack et parcours réels ouverts.
+
+Références 06, 07, 19 et 23 contrôlées par échantillonnage des originaux (préfixes SHA-256 3466a38679cc, bc4a220f3790, 524ee596c366, 9c4bea52281b). Les 24 planches consultées portent une empreinte PDF 9334901f88cc différente de 7ea1f12006b2. Ne pas certifier la parité sur cette seule base.
