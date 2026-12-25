@@ -1,6 +1,21 @@
 # NAXA Collect · Continuité du 25 décembre 2026
 
-## Point de reprise BULK 10 · Suivi amiable
+## Point de reprise BULK 11 · recette bloquée
+
+[Code Android 0.11 405ffeba](https://github.com/kenzimayaka-glitch/NAXA/commit/405ffeba4b768dd00c0c2e632b9b63933e3fc3ac) · [campagne GitHub Actions](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51725605721). Ce candidat n’est pas validé. Le dernier candidat qualifié reste la version 0.10 indiquée plus bas. Le commit documentaire qui suit ne modifie pas le code.
+
+### Modifications à qualifier
+
+- Vue de suivi avec compteurs, recherche combinée et filtres « RDV à traiter », « Promesses », « Revue humaine ». La fiche affiche le point à traiter.
+- En session de recette, le module tente de transmettre le journal à son ouverture et lors des changements. Le client contrôle les accusés et relit les lignes par dossier. La démonstration reste locale. Aucun déploiement permanent.
+- Nouvelle migration database/004_book.sql et scénarios de contrôle des séquences, des renvois, de l’isolation et des droits. Le test Android prépare 4 opérations, les renvoie et tente une modification divergente. Il reste à exécuter.
+- Vérifier les rendez-vous, les promesses et le consentement. Aucun rappel réel ni paiement.
+
+### Reprise de la qualification
+
+Les trois tâches android, supabase et recovery ont échoué avant la première étape, sans machine affectée. Aucun résultat de test ni APK 0.11. La cause exacte n’a pas été confirmée. Consulter les annotations de la campagne depuis le compte Jobly. Relancer les tâches en échec sur le candidat ci-dessus lorsque GitHub Actions peut affecter une machine. Conserver Supabase sur les machines isolées. Vérifier les migrations, les tests métier, le parcours liste–fiche et les filtres sur émulateur avant de promouvoir le candidat. Les références vidéo et les réserves commerciales du lot précédent restent applicables.
+
+## Historique BULK 10 · Suivi amiable
 
 [Branche work/naxa-collect](https://github.com/kenzimayaka-glitch/NAXA/tree/work/naxa-collect) · [candidat 0.10 ca26909c](https://github.com/kenzimayaka-glitch/NAXA/commit/ca26909cb06525ece2b11b12f48ad7c22f745dee) · [continuité précédente](https://github.com/kenzimayaka-glitch/NAXA/commit/64db7b53b9cb7a874e1d4950b9d06174277fa2ad). Le commit documentaire suivant conserve le code testé.
 
