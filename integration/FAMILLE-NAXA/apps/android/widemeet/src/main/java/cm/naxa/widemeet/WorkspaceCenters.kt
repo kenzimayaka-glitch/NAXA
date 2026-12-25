@@ -20,8 +20,42 @@ internal fun chatJobTitle(person:JSONObject):String?=if(person.isNull("job_title
  }},confirmButton={TextButton(onClick=onClose){Text(tr("Fermer","Close"))}})
 }
 @Composable fun WorkspaceChat(english:Boolean,gateway:AuthGateway,session:Session,onBack:()->Unit){
+ key(session.memberId,session.deviceId,session.activeWorkspaceId,session.accessToken){
  var groups by remember{mutableStateOf(false)}
  if(groups)GroupChat(english,gateway,session){groups=false}else PrivateWorkspaceChat(english,gateway,session,onBack){groups=true}
+ }
+}
+internal suspend fun confirmedPresence(
+ visible:Boolean,request:suspend(String,JSONObject)->JSONObject
+):Boolean{
+ try{request("presence-save",JSONObject().put("visible",visible))}
+ catch(e:CancellationException){throw e}
+ catch(_:Exception){ /* a receipt may be lost */ }
+ val value=request("presence",JSONObject()).get("visible")
+ check(value is Boolean && value==visible)
+ return visible
+}
+
+internal suspend fun confirmedPrivateMessage(
+ sender:String,peer:String,message:JSONObject,firstSend:Boolean,
+ request:suspend(String,JSONObject)->JSONObject
+):List<JSONObject>{
+ check(sender.isNotBlank()&&peer.isNotBlank()&&peer!=sender&&message.getString("peer_id")==peer)
+ val id=message.getString("message_id")
+ val body=message.getString("body")
+ check(id.isNotBlank()&&body.isNotBlank())
+ if(firstSend){
+  try{request("send",message)}
+  catch(e:CancellationException){throw e}
+  catch(_:Exception){ /* only a thread read can confirm delivery */ }
+ }
+ val thread=centerRows(request("thread",JSONObject().put("peer_id",peer).put("query","").put("page_size",50)))
+ check(thread.all{it.getString("sender_id") in setOf(sender,peer)})
+ val row=thread.single{it.optString("id")==id}
+ check(row.getString("sender_id")==sender && row.getString("body")==body)
+ check(row.isNull("reply_to")==message.isNull("reply_to") &&
+  (row.isNull("reply_to")||row.getString("reply_to")==message.getString("reply_to")))
+ return thread
 }
 @Composable private fun PrivateWorkspaceChat(english:Boolean,gateway:AuthGateway,session:Session,onBack:()->Unit,onGroups:()->Unit){
  fun tr(fr:String,en:String)=if(english)en else fr
@@ -34,7 +68,7 @@ internal fun chatJobTitle(person:JSONObject):String?=if(person.isNull("job_title
  suspend fun req(action:String,data:JSONObject=JSONObject())=gateway.identity(session,"center-"+action,data)
  suspend fun refresh(){try{contacts=centerRows(req("contacts",JSONObject().put("query",contactQuery).put("online_only",onlineOnly)))}catch(e:CancellationException){throw e}catch(e:Exception){contacts=emptyList();throw e}}
  suspend fun presenceLoad(){try{presenceVisible=req("presence").getBoolean("visible")}catch(e:CancellationException){throw e}catch(_:Exception){presenceVisible=null}}
- suspend fun presenceSave(visible:Boolean){try{presenceVisible=req("presence-save",JSONObject().put("visible",visible)).getBoolean("visible")}catch(e:CancellationException){throw e}catch(e:Exception){presenceVisible=null;throw e};refresh()}
+ suspend fun presenceSave(visible:Boolean){try{presenceVisible=confirmedPresence(visible,::req)}catch(e:CancellationException){throw e}catch(e:Exception){presenceVisible=null;throw e};refresh()}
  suspend fun thread(id:String,q:String="",cursor:String?=null){try{val payload=JSONObject().put("peer_id",id).put("query",q).put("page_size",50);if(cursor!=null)payload.put("before_id",cursor);val v=req("thread",payload);messages=centerRows(v);applied=q;before=cursor;next=if(v.isNull("next_before"))null else v.optString("next_before").ifBlank{null}}catch(e:CancellationException){throw e}catch(e:Exception){peer=null;messages=emptyList();contacts=emptyList();body="";pending=null;before=null;next=null;throw e}}
  fun work(block:suspend ()->Unit){if(busy)return;busy=true;error=false;scope.launch{try{block()}catch(e:CancellationException){throw e}catch(e:Exception){error=true}finally{busy=false}}}
  LaunchedEffect(session.deviceId){work{presenceLoad();refresh()}}
@@ -65,7 +99,9 @@ internal fun chatJobTitle(person:JSONObject):String?=if(person.isNull("job_title
  deletion?.let{(messageId,all)->AlertDialog(onDismissRequest={deletion=null},title={Text(if(all)tr("Effacer pour tous ?","Delete for everyone?")else tr("Effacer pour moi ?","Delete for me?"))},text={Text(if(all)tr("Le message ne sera plus visible dans cette conversation. Les copies externes ne peuvent pas être retirées.","The message will no longer be visible in this conversation. External copies cannot be removed.")else tr("Le message disparaîtra uniquement de votre conversation.","The message will disappear only from your conversation."))},confirmButton={TextButton(enabled=!busy,onClick={deletion=null;work{req(if(all)"delete-all" else "delete-self",JSONObject().put("peer_id",id).put("message_id",messageId));replyTo=null;thread(id,applied);refresh()}}){Text(tr("Confirmer","Confirm"))}},dismissButton={TextButton(onClick={deletion=null}){Text(tr("Annuler","Cancel"))}})}
  replyTo?.let{x->Text(tr("Réponse à : ","Reply to: ")+x.optString("body").take(180));TextButton(enabled=!busy&&pending==null,onClick={replyTo=null}){Text(tr("Annuler la réponse","Cancel reply"))}}
  OutlinedTextField(body,{body=it.take(2000)},enabled=!busy&&pending==null,label={Text(tr("Votre message","Your message"))},modifier=Modifier.fillMaxWidth())
- Button(enabled=!busy&&body.isNotBlank(),onClick={work{val p=pending?:JSONObject().put("peer_id",id).put("message_id",UUID.randomUUID().toString()).put("body",body.trim()).also{p->replyTo?.let{p.put("reply_to",it.getString("id"))};pending=p};req("send",p);pending=null;replyTo=null;body="";query="";thread(id);refresh()}}){Text(tr("Envoyer","Send"))}
+ Button(enabled=!busy&&body.isNotBlank(),onClick={work{val first=pending==null;val p=pending?:JSONObject().put("peer_id",id).put("message_id",UUID.randomUUID().toString()).put("body",body.trim()).also{p->replyTo?.let{p.put("reply_to",it.getString("id"))};pending=p};messages=confirmedPrivateMessage(session.memberId,id,p,first,::req)
+  pending=null;replyTo=null;body="";query="";applied="";before=null;next=null
+  thread(id);refresh()}}){Text(if(pending==null)tr("Envoyer","Send")else tr("Vérifier l’envoi","Check sent message"))}
  if(BuildConfig.WIDEMEET_CHAT_MEDIA_ENABLED)key(id){ChatMediaPanel(english,gateway,session,peerId=id)}
  }
  }}
