@@ -6,6 +6,55 @@ on:
 permissions:
   contents: read
 jobs:
+  zipple:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: integration/FAMILLE-NAXA
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: integration/FAMILLE-NAXA
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+      - env:
+          ZIPPLE_FIREBASE_PROJECT: ${{ vars.ZIPPLE_FIREBASE_PROJECT }}
+          ZIPPLE_FIREBASE_SENDER: ${{ vars.ZIPPLE_FIREBASE_SENDER }}
+          ZIPPLE_FIREBASE_APP_ID: ${{ vars.ZIPPLE_FIREBASE_APP_ID }}
+          ZIPPLE_FIREBASE_API_KEY: ${{ vars.ZIPPLE_FIREBASE_API_KEY }}
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sed -i '/^include(/c\include(":core-android", ":zipple")' settings.gradle.kts
+          sed -i '/^project(/ { /core-android/b; /zipple/b; d; }' settings.gradle.kts
+          gradle --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process -PzippleFirebasePilot=true :zipple:assembleDebug :zipple:assembleDebugAndroidTest >/tmp/build 2>&1 || { tail -24 /tmp/build; exit 1; }
+          cat >/tmp/z.sh <<'SH'
+          set -eu
+          cd integration/FAMILLE-NAXA/apps/android/zipple/build/outputs/apk
+          adb install debug/zipple-debug.apk
+          trap 'adb uninstall cm.naxa.zipple.test || :; adb uninstall cm.naxa.zipple || :' EXIT
+          adb install androidTest/debug/zipple-debug-androidTest.apk
+          adb shell am instrument -w -e zippleIsolatedFcmCi 1 -e class cm.naxa.zipple.ZipplePilotDeviceRegistrationTest cm.naxa.zipple.test/androidx.test.runner.AndroidJUnitRunner | tee /tmp/z
+          grep -F 'OK (1 test)' /tmp/z
+          adb shell run-as cm.naxa.zipple test -s files/zipple-isolated-fcm-ci
+          adb shell run-as cm.naxa.zipple rm files/zipple-isolated-fcm-ci
+          SH
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disk-size: 3072M
+          disable-animations: true
+          script: bash /tmp/z.sh
   cloudflare:
     runs-on: ubuntu-24.04
     steps:
@@ -26,10 +75,10 @@ jobs:
           printenv | grep '^HAS_'
           node --input-type=module <<'JS'
           const base='https://api.cloudflare.com/client/v4/accounts/'+process.env.ACCOUNT
-          for(const path of ['/pages/projects?per_page=100','/workers/scripts']){
+          for(const path of ['/pages/projects','/workers/scripts']){
             const r=await fetch(base+path,{headers:{authorization:'Bearer '+process.env.TOKEN},redirect:'error'})
             const j=await r.json()
-            if(!j.success)throw Error(String(r.status))
+            if(!j.success){console.log(path,r.status,j.errors.map(e=>e.code));process.exitCode=1;continue}
             for(const t of j.result){
               const n=t.name||t.id
               if(!/naxa|kiosko|kultiva|campus|admin|suite|vigil|loyable|grillad|zipple|hotel|agricolte/i.test(n))continue
