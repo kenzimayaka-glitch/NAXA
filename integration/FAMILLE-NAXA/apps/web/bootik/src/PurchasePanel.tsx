@@ -1,3 +1,4 @@
+import {stockIntent} from './stock-intent.mjs';
 import React,{useState,useRef}from 'react';
 import{operation,fetchCatalog}from './operations.mjs';
 export function PurchasePanel({base,session,site,activity}:{base:string,session:any,site:string,activity:string}){
@@ -5,13 +6,18 @@ export function PurchasePanel({base,session,site,activity}:{base:string,session:
  const [basket,Cart]=useState<{balance_id:string,quantity:number,unit_cost_fcfa:number}[]>([]),[groups,G]=useState<any[]>([]);
  const pending=useRef<Record<string,{fp:string,id:string}>>({});
  const call=(action:string,p:object)=>operation(base,session,site,action,p);
- async function task(f:()=>Promise<void>){if(busy)return;B(true);M('');try{await f()}catch(e){if(e instanceof Error&&e.message.startsWith('APPROVAL:'))M(e.message.slice(9));else M('Opération non confirmée. Vérifiez la connexion, les montants et les droits.')}finally{B(false)}}
+ async function task(f:()=>Promise<void>){if(busy)return;B(true);M('');try{await f()}catch(e){if(e instanceof Error&&e.message==='STOCK_REFRESH')M('Réception déjà confirmée. Rechargez les achats.');else if(e instanceof Error&&e.message==='OFFLINE_DRAFT_SAVED')M('Brouillon en attente de synchronisation.');else if(e instanceof Error&&e.message.startsWith('APPROVAL:'))M(e.message.slice(9));else M('Opération non confirmée. Vérifiez les achats puis reprenez la même saisie si nécessaire.')}finally{B(false)}}
  function id(k:string,p:object){const fp=JSON.stringify(p);if(pending.current[k]?.fp!==fp)pending.current[k]={fp,id:crypto.randomUUID()};return pending.current[k].id}
  async function refresh(){O((await call('purchases',{activity_id:activity})).orders);try{G((await call('purchase-group-list',{activity_id:activity})).items)}catch{G([])}}
  const validQty=(v:string)=>v.trim()!==''&&Number.isFinite(Number(v))&&Number(v)>0;
  const money=(v:string)=>v.trim()!==''&&Number.isSafeInteger(Number(v))&&Number(v)>=0;
  const chosen=orders.find(x=>x.id===order);
- async function commit(action:string,key:string,field:string,p:object){const request=id(key,p),result=await call(action,{...p,[field]:request});if(result.approval_state){if(result.approval_state==='refused')delete pending.current[key];throw Error('APPROVAL:'+(result.approval_state==='refused'?'Approbation refusée.':'Demande soumise. Réessayez avec les mêmes données après validation du promoteur.'))}if(result[field]!==request)throw Error('INVALID_RECEIPT');delete pending.current[key];M('Opération confirmée par le serveur.');try{await refresh()}catch{O([]);Order('');M('Opération confirmée ; rechargez la liste des achats.')}}
+ async function commit(action:string,key:string,field:string,p:object){const submit=async(request:string)=>{
+  const result=await call(action,{...p,[field]:request});if(result.approval_state){if(result.approval_state==='refused')delete pending.current[key];throw Error('APPROVAL:'+(result.approval_state==='refused'?'Approbation refusée.':'Demande soumise. Réessayez avec les mêmes données après validation du promoteur.'))}if(result[field]!==request)throw Error('INVALID_RECEIPT');delete pending.current[key];return result;
+ };
+ if(action==='purchase-receive')await stockIntent(session,site,activity,action,p,chosen?.received_quantity,submit);
+ else await submit(id(key,p));
+ M('Opération confirmée par le serveur.');try{await refresh()}catch{O([]);Order('');M('Opération confirmée ; rechargez la liste des achats.')}}
  return <section><h3>Achats et dettes fournisseurs</h3><p>Commande par référence et unité de base. La réception valorise le stock ; le règlement externe est enregistré, jamais exécuté par BOOTIK.</p>
  <button disabled={busy} onClick={()=>task(async()=>{const p=await call('partners',{activity_id:activity});S(p.suppliers);I((await fetchCatalog(base,session,site)).filter((x:any)=>x.activity_id===activity&&!x.is_serialized));await refresh()})}>Charger les achats</button>
  <label>Fournisseur de la commande<select aria-label="Fournisseur de la commande" value={supplier} onChange={e=>SP(e.target.value)} disabled={busy}><option value="">Choisir</option>{suppliers.map(x=><option key={x.id} value={x.id}>{x.display_name}</option>)}</select></label>
