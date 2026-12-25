@@ -5,100 +5,26 @@ on:
 permissions:
   contents: read
 jobs:
-  security:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: integration/FAMILLE-NAXA
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-          sparse-checkout: integration/FAMILLE-NAXA
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 22
-      - env:
-          VITE_SECURITY_PUBLISHABLE_KEY: ${{ secrets.VITE_SECURITY_PUBLISHABLE_KEY || vars.VITE_SECURITY_PUBLISHABLE_KEY || secrets.SECURITY_QA_PUBLISHABLE_KEY }}
-        run: |
-          [[ "$VITE_SECURITY_PUBLISHABLE_KEY" =~ ^sb_publishable_[A-Za-z0-9_-]+$ && "$VITE_SECURITY_PUBLISHABLE_KEY" != *fixture* ]] || { echo "Configuration SECURITY absente"; exit 1; }
-          sed 's|^cd .*show-toplevel.*|cd "$GITHUB_WORKSPACE/integration/FAMILLE-NAXA"|' docs/naxa-security/deployment/build-pages.sh | bash
-          grep -Fl "$VITE_SECURITY_PUBLISHABLE_KEY" apps/web/naxa-security/dist/assets/*.js >/dev/null
-          sed -i 's/preproduction/production/g' apps/web/naxa-security/dist/release.json docs/naxa-security/deployment/verify-hosted.mjs
-          npm install --prefix /tmp/cli --no-audit --no-fund wrangler@4.173.1 playwright-core
-          test ! -d apps/web/naxa-security/functions
-          cp -r apps/web/naxa-security/dist /tmp/security
-      - env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
-        run: |
-          cd /tmp/cli
-          cli=node_modules/.bin/wrangler
-          project=naxa-security-web
-          code=$(curl -sS -o /tmp/status -w '%{http_code}' -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/pages/projects/$project")
-          if [ "$code" = 404 ]; then
-            "$cli" pages project create "$project" --production-branch=main
-          else
-            test "$code" = 200 && jq -e '.result.canonical_deployment==null' /tmp/status || exit 1
-          fi
-          "$cli" pages deploy /tmp/security --project-name="$project" --branch=main --commit-hash="$GITHUB_SHA"
-      - env:
-          SECURITY_HOSTED_ORIGIN: https://naxa-security-web.pages.dev
-        run: |
-          for i in {1..8}; do
-            if node docs/naxa-security/deployment/verify-hosted.mjs; then break; fi
-            sleep 5
-          done
-          node docs/naxa-security/deployment/verify-hosted.mjs
-          cd /tmp/cli
-          node --input-type=module <<'JS'
-          import {chromium} from 'playwright-core'
-          let b=await chromium.launch({channel:'chrome'})
-          for(let width of [360,768,1440]){
-            let p=await b.newPage({viewport:{width,height:880}})
-            await p.route('**/*',route=>new URL(route.request().url()).origin===process.env.SECURITY_HOSTED_ORIGIN?route.continue():route.abort())
-            await p.goto(process.env.SECURITY_HOSTED_ORIGIN)
-            await p.waitForTimeout(2200)
-            if(!await p.locator('input,button').count()||await p.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1))throw Error('Rendu '+width)
-            console.log('OK',width)
-            await p.close()
-          }
-          await b.close()
-          JS
-  provenance:
+  contrats:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
           sparse-checkout: integration
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
       - working-directory: integration
         run: |
-          python3 - <<'PY'
-          import re,pathlib,json,collections
-          P=pathlib.Path
-          targets={s.split('(')[0].split('.')[-1] for s in P('NAXA-resolveur-20261211160533.tsv').read_text().splitlines()[1:]}
-          defs=collections.defaultdict(list)
-          for f in sorted(P('historique-valide/NAXA').glob('*.sql')):
-            if f.name>='20261211160533':break
-            for fn in re.findall(r'create\s+(?:or\s+replace\s+)?function\s+(?:[\w"]+\.)?"?(\w+)',f.read_text().lower()):
-              defs[fn].append(f.name)
-          for fn in sorted(targets):print('ORIGIN',fn,(defs[fn] or ['NO_DDL'])[-1])
-          for repo in ['NAXA','FAMILLE-NAXA']:
-            rows=json.load(open(repo+'-delta.json'))
-            index=collections.defaultdict(set)
-            for path in P(repo).rglob('*'):
-              if path.suffix not in ['.kt','.ts','.tsx','.js','.mjs','.cjs'] or not path.is_file():continue
-              for name in re.findall(r'\b(?:function|class|fun|const|interface|object|type)\s+(\w+)',path.read_text(errors='replace')):
-                index[name].add(str(path))
-            for row in rows:
-              names=set(sum(row['symbols_only_in_alternatives'].values(),[]))
-              if not names:continue
-              print('REVIEW',repo,row['path'],','.join(sorted(n for n in names if not index[n])))
-          PY
-          for app in campus237 kiosko kultiva naxa-hotel admin-console; do
-            cd "$GITHUB_WORKSPACE/integration/FAMILLE-NAXA/apps/web/$app"
-            echo "WEB $app"
-            if test -f package.json; then jq '.scripts.build' package.json; fi
-            git grep -ohE 'VITE_[A-Z_0-9]+' -- . | sort -u | head -15 || true
-          done
+          git grep -inE '(function|rename to) (public\.|private\.)?(naxa_creer_dossier_validation_pharmaceutique|naxa_decider_validation_pharmaceutique|naxa_delivery_make_available_before_preparation_gate)' -- historique-valide/NAXA NAXA/supabase/'migration_0*.sql' | cut -c1-185 | head -35 || true
+          node --input-type=module <<'JS'
+          import {validateSyncEnvelope as check,decideConflict} from './FAMILLE-NAXA/packages/contracts/src/index.ts'
+          import assert from 'node:assert/strict'
+          const id=crypto.randomUUID()
+          const e={eventId:id,appId:'bootik',organizationId:id,actorId:id,deviceId:id,aggregateType:'payment',aggregateId:id,aggregateVersion:0,deviceSequence:1,occurredAt:new Date().toISOString(),schemaVersion:1,payload:{amount:60}}
+          assert.deepEqual(check(e),e)
+          for(const item of [{appId:'unknown'},{deviceSessionId:'a'},{deviceSequence:0},{payload:{data:'x'.repeat(256001)}},{eventId:'bad'},{schemaVersion:2}])assert.throws(()=>check({...e,...item}))
+          assert.equal(decideConflict('payment',1,2),'manual_review')
+          assert.equal(decideConflict('inventory_movement',1,2),'compensate')
+          JS
