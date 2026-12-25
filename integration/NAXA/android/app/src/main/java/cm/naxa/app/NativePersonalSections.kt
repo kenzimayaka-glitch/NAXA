@@ -39,13 +39,13 @@ internal fun parsePaidLines(owner:String, lines:List<JSONObject>):List<PurchaseS
         row.getString("reservation_id").also { require(isNaxaUuid(it)) }
     }.map { (id, rows) ->
         val first=rows.first()
-        val amount=first.getString("total_transaction").toBigDecimal().longValueExact()
+        val amount=first.get("total_transaction").toString().toBigDecimal().longValueExact()
         val office=first.getString("pharmacie")
         require(amount>=0 && office.isNotBlank())
         val detail=rows.map { row ->
-            require(row.getString("pharmacie")==office && row.getString("total_transaction").toBigDecimal().longValueExact()==amount)
+            require(row.getString("pharmacie")==office && row.get("total_transaction").toString().toBigDecimal().longValueExact()==amount)
             val n=row.getInt("quantite")
-            val value=row.getString("total_ligne").toBigDecimal().longValueExact()
+            val value=row.get("total_ligne").toString().toBigDecimal().longValueExact()
             require(n>0 && value>=0)
             "$n × "+row.getString("medicament")+" · $value FCFA"
         }
@@ -218,6 +218,7 @@ internal fun NativePersonalSections(ops:NativeOperations,back:()->Unit,logout:()
                 }
                 else -> Unit
             }
+            Unit
         }
     }
 }
