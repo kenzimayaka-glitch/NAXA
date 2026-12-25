@@ -170,7 +170,7 @@ internal fun StockWorkflowPanel(ops: NativeOperations,source: Register,onChanged
         try {
             val ids=desk.officeIds()
             offices=if(ids.isEmpty()) emptyList() else ids.chunked(40).flatMap { group ->
-                ops.lookup("pharmacies","id,nom","id" to ("in("+group.joinToString(",")+")"))
+                ops.lookup("pharmacies","id,nom","id" to ("in.("+group.joinToString(",")+")"))
                     .filter {it.getString("id") in group}.map {StockChoice(it.getString("id"),it.optString("nom","Pharmacie"))}
             }
             selected=offices.firstOrNull{it.id==selected?.id}
