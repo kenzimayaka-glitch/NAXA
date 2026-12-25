@@ -1,0 +1,64 @@
+name: NAXA Jobly migration - audit
+on:
+  push:
+    branches: [migration/naxa-jobly-bulk-20261225]
+    paths: ['.github/workflows/naxa-jobly-bulk.yml']
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            integration
+            audit
+            .github
+      - name: Environment names only
+        shell: python
+        run: |
+          import pathlib,re
+          rx=r"""(?:process\.env\.|import\.meta\.env\.|(?:Deno\.env\.get|os\.getenv|System\.getenv|providers\.environmentVariable|env|getenv|os\.environ\.get)\(\s*['"]|(?:process\.env|os\.environ)\[['"]|(?:secrets|vars)\.|env\.|\$\{)([A-Z][A-Z0-9_]{2,80})\b"""
+          for root in ['integration/NAXA','integration/FAMILLE-NAXA','.github/workflows']:
+              names=set()
+              for p in pathlib.Path(root).rglob('*'):
+                  if p.is_symlink() or not p.is_file() or p.stat().st_size>3000000:continue
+                  if p.suffix not in '.ts .tsx .js .jsx .mjs .cjs .py .kt .kts .java .sh .yml .yaml .toml .gradle .properties .dart .php .sql'.split() and '.env' not in p.name:continue
+                  s=p.read_text(errors='ignore')
+                  names.update(re.findall(rx,s))
+                  if '.env' in p.name:names.update(re.findall(r'(?m)^\s*(?:export )?([A-Z][A-Z0-9_]+)\s*=',s))
+              for n in sorted(names): print('ENVNAME',root,n)
+  preflight:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [NAXA, FAMILLE-NAXA, JOBLY]
+    steps:
+      - name: Check database and storage access
+        shell: python
+        env:
+          PROJECT: ${{ matrix.project }}
+          DB: ${{ matrix.project == 'NAXA' && secrets.NAXA_SOURCE_DB_URL || matrix.project == 'FAMILLE-NAXA' && secrets.FAMILLE_NAXA_SOURCE_DB_URL || matrix.project == 'JOBLY' && secrets.NAXA_JOBLY_DB_URL || '' }}
+          STORAGE_KEY: ${{ matrix.project == 'NAXA' && secrets.NAXA_SOURCE_SERVICE_ROLE_KEY || matrix.project == 'FAMILLE-NAXA' && secrets.FAMILLE_NAXA_SOURCE_SERVICE_ROLE_KEY || matrix.project == 'JOBLY' && secrets.NAXA_JOBLY_SERVICE_ROLE_KEY || '' }}
+          PAT: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          ALT: ${{ secrets.SUPABASE_DB_URL }}
+          PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+        run: |
+          import os,urllib.parse as u,subprocess,sys
+          env=os.environ
+          project=env['PROJECT']
+          ref={'NAXA':'eouwtuusnsuxaejsxknf','FAMILLE-NAXA':'idupfjbkwjcavyisxteo','JOBLY':'zocwgvmraeetdafuiqui'}[project]
+          for k in ['DB','STORAGE_KEY','PAT','ALT','PASSWORD']:print('CHECK',k,bool(env.get(k)))
+          url=u.urlsplit(env['DB'])
+          if not url.hostname:sys.exit('Missing dedicated database URL')
+          if not ((url.hostname=='db.'+ref+'.supabase.co' and url.username=='postgres') or (url.hostname.endswith('.pooler.supabase.com') and url.username=='postgres.'+ref)) or url.port not in [5432,None] or not url.password:sys.exit('Invalid project binding')
+          pg=dict(PATH=env['PATH'],PGHOST=url.hostname,PGUSER=url.username,PGDATABASE='postgres',PGSSLMODE='require',PGPASSWORD=u.unquote(url.password),PGCONNECT_TIMEOUT='12',PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=20000')
+          q="select count(*),count(*) filter(where not relrowsecurity) from pg_class where relnamespace='public'::regnamespace and relkind in ('r','p')"
+          r=subprocess.run(['psql','-XAtc',q],env=pg,capture_output=True)
+          if r.returncode:sys.exit('Database access failed')
+          print('Public tables and tables without RLS',r.stdout.decode().strip())
+          if not env['STORAGE_KEY']:sys.exit('Missing storage credential')
