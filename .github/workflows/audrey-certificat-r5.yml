@@ -1,0 +1,128 @@
+name: Audrey · signature privée révision 5 et essai de lien
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/audrey-certificat-r5.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  signature:
+    environment: production
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: non-signe-r5
+          github-token: ${{ github.token }}
+          run-id: 51804870357
+      - name: Vérifier la révision Audrey 392009a3, code 8 et empreinte de compilation
+        run: |
+          set -euo pipefail
+          apk=app-release-unsigned.apk
+          echo "0e75a22b71f39e07f98824ed9c897d086a77128e3bd6d0290687bae0f14cd064  $apk" | sha256sum -c -
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" > meta
+          grep "^package: name='cm.naxa.app' versionCode='8' versionName='1.0.0'" meta
+          if grep -q '^application-debuggable' meta; then exit 1; fi
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 "$apk"
+      - name: Signature officielle avec le certificat approuvé pour NAXA+
+        env:
+          STORE: ${{ secrets.NAXA_ANDROID_KEYSTORE_BASE64 }}
+          SECRET: ${{ secrets.NAXA_STORE_PASS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$GITHUB_WORKSPACE"
+          d=$(mktemp -d /dev/shm/official.XXXXXX)
+          trap 'rm -rf -- "$d"' EXIT
+          printf '%s' "$STORE" | tr -d '[:space:]' | base64 -d > "$d/official.p12"
+          unset STORE
+          keytool -J-Duser.language=en -J-Duser.country=US -list -rfc -keystore "$d/official.p12" -storetype PKCS12 -storepass:env SECRET > "$d/cert"
+          test "$(grep -c '^Alias name: ' "$d/cert")" = 1
+          grep -q '^Entry type: PrivateKeyEntry' "$d/cert"
+          aliasName=$(sed -n 's/^Alias name: //p' "$d/cert")
+          openssl x509 -in "$d/cert" -out "$d/leaf.pem"
+          openssl x509 -in "$d/leaf.pem" -checkend 0 -noout
+          start=$(openssl x509 -in "$d/leaf.pem" -noout -startdate)
+          (( $(date -d "${start#*=}" +%s) <= $(date +%s) ))
+          pin=$(openssl x509 -in "$d/leaf.pem" -outform DER | sha256sum | cut -d' ' -f1)
+          test "$pin" = "7a63082628aaeceee3d0965adb678939f5ef2c5de18d666172d3e300736c52b0"
+          echo "0e75a22b71f39e07f98824ed9c897d086a77128e3bd6d0290687bae0f14cd064  app-release-unsigned.apk" | sha256sum -c -
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks "$d/official.p12" --ks-type PKCS12 --ks-key-alias "$aliasName" --ks-pass env:SECRET --key-pass env:SECRET --out signed.apk app-release-unsigned.apk
+          unset SECRET
+      - name: Vérifier les deux schémas et le certificat du binaire
+        run: |
+          set -euo pipefail
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 signed.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs signed.apk | tee proof
+          grep 'Verified using v2 scheme .*true' proof
+          grep 'Verified using v3 scheme .*true' proof
+          grep -Fx 'Signer #1 certificate SHA-256 digest: 7a63082628aaeceee3d0965adb678939f5ef2c5de18d666172d3e300736c52b0' proof
+          sha256sum signed.apk
+      - name: Chiffrer le candidat avant sa sortie
+        env:
+          DELIVERY: signed.apk
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          from cryptography.hazmat.primitives import hashes, serialization
+          from cryptography.hazmat.primitives.asymmetric import padding
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          public=serialization.load_pem_public_key(b"""-----BEGIN PUBLIC KEY-----\nMIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEA3RF3asgfiMOWNoPVfiY1\ntJxNV/7o5/NTapr+5hjnyqNdWFyKElkVLrLKtzb0G4LgN4Ksei/e5jfTRnecyuEp\n0VNNR6420PEXTXgDv39Js6sOjrM4linLu0F+kCV2ATNnxSajIIYSMWtSv1Xot8Lq\nUEQmUDnj5O69fSAZ/gKxvyxUPRtKS113PIFLTtTh18O/v/gxVoYcr8qHfGguhgDx\nlNOMVJQK8eTCuQG7Up/OD5MQDUV+X3Lo5DSUkFOJwWilAUosyZJ3Yd1KTDr4acSM\nS/YTTjC9J1NBafmOnINzWQ7sD2In7SNwJu9K6abytZrop/ukF0jGDqzMQ8I34E6w\ndcSPAoZxEAFCnviC3DQz1tdWgfnxcJutdukZDVUZge3VtVQ0ok0Ew/p9aToR2j+U\nk3DMfRyuD0Ts6/POC+ZXT9lqpFF50DDVcWr06kbcwvmQADs4SDV1Jf+N0xpUQK1R\nwZelDUBYEl5Ce8ytuUA3uDl5OnGCoTe0Hpd1dzzzq3KtAgMBAAE=\n-----END PUBLIC KEY-----""")
+          key,nonce=os.urandom(32),os.urandom(12)
+          wrapped=public.encrypt(key,padding.OAEP(mgf=padding.MGF1(hashes.SHA256()),algorithm=hashes.SHA256(),label=None))
+          src=Path(os.environ["DELIVERY"])
+          Path("delivery.bin").write_bytes(wrapped+nonce+AESGCM(key).encrypt(nonce,src.read_bytes(),None))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: candidat-8-r5-chiffre
+          path: delivery.bin
+          retention-days: 1
+      - run: |
+          sudo chmod 666 /dev/kvm
+          cat > install.sh <<'SH'
+          set -euo pipefail
+          adb install signed.apk
+          adb shell dumpsys package cm.naxa.app | grep 'versionCode=8 '
+          adb shell pm verify-app-links --re-verify cm.naxa.app
+          for t in {1..25}; do
+            adb shell pm get-app-links --user 0 cm.naxa.app > links
+            if grep -Fq 'naxa-plus.naxa-home.workers.dev: verified' links; then break; fi
+            sleep 3
+          done
+          cat links
+          grep -Fq 'naxa-plus.naxa-home.workers.dev: verified' links
+          url="https://naxa-plus.naxa-home.workers.dev/invitation/acces#token=$(printf 'a%.0s' {1..64})"
+          adb shell cmd package query-activities --brief --user 0 -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d "$url"
+          adb shell cmd package resolve-activity --brief --user 0 -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d "$url"
+          adb shell am start -W --user 0 -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d "$url" | sed 's/#token=.*/#REDACTED/' | tee started
+          grep 'Status: ok' started
+          sleep 8
+          adb shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity|ResumedActivity:' | tee focused
+          grep -F 'cm.naxa.app/' focused
+          adb shell pidof cm.naxa.app
+          adb shell uiautomator dump /sdcard/screen.xml
+          adb exec-out cat /sdcard/screen.xml > screen.xml
+          grep -q 'package="cm.naxa.app"' screen.xml
+          if grep -q 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' screen.xml; then exit 1; fi
+          mkdir -p parcours
+          adb exec-out screencap -p > parcours/lancement-invitation-android35.png
+          echo 'Verified domain and implicit URL launch with redacted fixture'
+          SH
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          script: bash install.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ouverture-android-35
+          path: parcours/*.png
+          retention-days: 1
+          if-no-files-found: error
