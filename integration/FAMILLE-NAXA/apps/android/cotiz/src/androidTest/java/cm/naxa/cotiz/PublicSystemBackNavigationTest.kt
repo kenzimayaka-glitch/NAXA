@@ -4,6 +4,7 @@ import android.os.ParcelFileDescriptor
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -21,6 +22,10 @@ class PublicSystemBackNavigationTest {
         compose.onNodeWithText("Inscription gratuite").performScrollTo().assertIsDisplayed()
         val automation=InstrumentationRegistry.getInstrumentation().uiAutomation
         ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand("input keyevent KEYCODE_BACK")).use{ it.readBytes() }
+        // The shell returns before Android delivers the back transition to Compose.
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText("Inscription gratuite").fetchSemanticsNodes().isEmpty()
+        }
         compose.waitForIdle()
         compose.onNodeWithText("Inscription gratuite").assertDoesNotExist()
         compose.onNodeWithText("Connexion").performScrollTo().assertIsDisplayed()
