@@ -83,3 +83,12 @@ Branche `work/naxa-rh`, reprise `57b6ad84`, candidat `7e3f5b69981267ee07d264b2a1
 Recherche locale insensible à la casse et aux accents, mots dans un ordre libre, effacement, annonce du nombre de résultats et restitution du nom original. Révocation et changement de site testés sur fixtures. Le manifeste ne déclare pas Internet, le fournisseur d’identité et la source RH réelle restent à qualifier. Aucun profil synthétique dans le lanceur.
 
 Les 24 références de la BULK 2 restent le corpus. Les captures de lancement clair et sombre à 200 % ne permettent pas de conclure sur la parité complète, les animations ou TalkBack réel. Restent ouverts les espaces authentifiés à cinq onglets selon droits, la validation métier connectée et le contrôle physique. Aucune publication ni migration.
+
+
+## 25 décembre 2026 — BULK 4 Android
+
+Branche `work/naxa-rh`, reprise `09b66013`, candidat `0ad8676fecf344bb9c368385c8f15bd586663da8`. [GitHub Actions 51701620612](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51701620612) sur Android 15 API 35, 5/5 tests instrumentés ciblés, aucun ignoré. [Captures et rapport](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51701620612/artifacts/17815364823) à conservation limitée. Classe `cm.naxa.rh.HrDirectoryScreenTest`.
+
+DirectoryHost permet de charger une page autorisée en arrière-plan, de rejeter les réponses hors site et de réessayer. Le nouveau test couvre une mauvaise réponse, un retour conforme puis la révocation sans nouvelle lecture. Le fournisseur d’identité et le transport réel ne sont pas installés. Sans session, l’écran reste déconnecté. Les cinq destinations authentifiées ne sont pas qualifiées.
+
+Les 24 références vidéo restent applicables. La parité immersive exhaustive, les parcours authentifiés selon rôles, TalkBack sur appareil et la recette physique restent ouverts. Aucun déploiement.
