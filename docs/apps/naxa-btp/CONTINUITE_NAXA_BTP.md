@@ -1,6 +1,26 @@
 # NAXA BTP · Continuité du 25 décembre 2026
 
-## Point de reprise BULK 8
+## Point de reprise BULK 9
+
+Branche [work/naxa-btp](https://github.com/kenzimayaka-glitch/NAXA/tree/work/naxa-btp) · [candidat Android 0.9 b1fb6a02](https://github.com/kenzimayaka-glitch/NAXA/commit/b1fb6a024240dea41accb5186c1b913647df1f38) · [base documentaire ebf73927](https://github.com/kenzimayaka-glitch/NAXA/commit/ebf73927ee5769662954500321a716b2ebfe8724). La mise à jour documentaire suit le code testé. Vérifier ces deux références à la reprise.
+
+[Campagne GitHub Actions](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51697966607) · [APK local de démonstration](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51697966607/artifacts/17813846804) · [Rapport des huit tests instrumentés Android 15](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51697966607/artifacts/17814390883). Les trois tâches ont réussi sur le candidat. Le fichier de configuration de la connexion est généré uniquement sur la machine de recette Android, séparément du paquet distribué.
+
+### Session et données
+
+La migration database/003_session.sql vérifie le droit d’écriture du compte sur le site de recette avant l’ouverture de l’espace. La recette serveur vérifie également le refus après révocation. La session est en mémoire côté interface. La file de travail conserve les données nécessaires chiffrées par compte et site. Les anciens brouillons du mode local ne sont pas attribués au compte.
+
+Le test Compose ouvre une session par e-mail et mot de passe, charge un brouillon préparé dans l’espace privé, attend la confirmation de WorkManager, ferme la session après confirmation explicite et relit les données locales. Il vérifie que la copie du dossier et les accusés privés ont disparu, et que les brouillons de démonstration sont inchangés. La déconnexion demande aussi la révocation distante de la session courante sans garantir son succès en cas de coupure.
+
+### Réserves actuelles
+
+- Rattacher les justificatifs photo, vérifier les unités DQE et les budgets côté serveur. Séparer la saisie de l’approbation et interdire tout engagement avant validation.
+- La vérification de site porte sur le droit d’écriture des brouillons. Compléter la matrice des rôles métier, le changement de site, l’expiration en cours d’utilisation et les conflits entre opérateurs.
+- Qualifier la coupure réseau réelle, le redémarrage du téléphone, la fermeture avec travail en cours et le renouvellement des jetons. L’effacement volontaire peut supprimer des modifications non transmises.
+- Conserver le cahier des charges, le prompt maître, les vidéos du dépôt et l’audit du stockage référencés plus bas. Restent les parcours non couverts, les captures par état, la comparaison des mouvements, TalkBack et les langues. Aucun déploiement permanent.
+- À la prochaine passe, privilégier les parcours métier encore ouverts. Ne pas réimporter les dossiers initiaux. Les bilans antérieurs ci-dessous sont historiques.
+
+## Historique BULK 8
 
 La branche work/naxa-btp contient le candidat Android 0.8 [069204cc](https://github.com/kenzimayaka-glitch/NAXA/commit/069204cca278bf50570d1afcb8949979e3352b59). Le commit documentaire ultérieur conserve le code testé. Avant la prochaine passe, comparer la tête de branche au candidat et à sa continuité.
 
