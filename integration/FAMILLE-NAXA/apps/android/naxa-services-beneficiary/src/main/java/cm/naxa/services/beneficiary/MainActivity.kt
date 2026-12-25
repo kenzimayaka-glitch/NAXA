@@ -75,6 +75,13 @@ class MainActivity:Activity() {
             if(!busy){consent.isChecked=false;BeneficiaryApi.clear(this);device.text.clear();reviewRows.removeAllViews();status.text="Capture désactivée ; session locale effacée."}
         }
     }
+    override fun onResume(){
+        super.onResume()
+        if (::consent.isInitialized && checkSelfPermission(Manifest.permission.RECEIVE_SMS)!=PackageManager.PERMISSION_GRANTED) {
+            SecureVault.remove(this, "consent")
+            consent.isChecked=false
+        }
+    }
     private fun field(hintText:String)=EditText(this).apply{hint=hintText;setSingleLine(true);column.addView(this)}
     private fun label(value:String){column.addView(TextView(this).apply{text=value;textSize=16f})}
     private fun button(value:String,action:()->Unit){column.addView(Button(this).apply{text=value;setOnClickListener{action()}})}
@@ -118,7 +125,7 @@ class MainActivity:Activity() {
     override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<out String>,grantResults:IntArray){
         super.onRequestPermissionsResult(requestCode,permissions,grantResults)
         if(requestCode==100){
-            if(consent.isChecked&&grantResults.firstOrNull()==PackageManager.PERMISSION_GRANTED&&SecureVault.get(this,"device")!=null)
+            if(consent.isChecked && permissions.firstOrNull()==Manifest.permission.RECEIVE_SMS && grantResults.firstOrNull()==PackageManager.PERMISSION_GRANTED && SecureVault.get(this,"device")!=null && SecureVault.get(this,"channel")!=null)
                 SecureVault.put(this,"consent","true")
             else consent.isChecked=false
         }

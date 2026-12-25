@@ -34,12 +34,15 @@ class SmsReceiver : BroadcastReceiver() {
 
         val body = StringBuilder()
         for (part in messages) {
+            if (part.originatingAddress != rawOrigin || part.messageBody == null) return
             if (channel != SmsOriginClassifier.channelFromRawOrigin(part.originatingAddress)) return
             part.messageBody?.let(body::append)
         }
         val smsText = body.toString().trim()
         if (smsText.length < 12 || smsText.length > 8000) return
 
+        if (!SmsCaptureGate.safeCandidate(smsText)) return
+        val account = SecureVault.get(appContext, "supabase_user_id")?.takeIf { it.isNotBlank() } ?: return
         val receivedAt = System.currentTimeMillis()
         val pending = goAsync()
         EXECUTOR.execute {
@@ -49,6 +52,7 @@ class SmsReceiver : BroadcastReceiver() {
                 val permissionNow =
                     appContext.checkSelfPermission(Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED
                 val roleNow = SecureVault.get(appContext, "companion_role")
+                if (roleNow != role || account != SecureVault.get(appContext, "supabase_user_id")) return@execute
                 if (SmsCaptureGate.canCapture(roleNow, consentNow, permissionNow, channel)) {
                     NaxaApi.sendCapturedSms(appContext, channel, rawOrigin, smsText, receivedAt)
                 }

@@ -36,11 +36,14 @@ class NaxaNotificationListenerService : NotificationListenerService() {
             }
         }.trim()
         if (text.length !in 12..8000) return
+        if (!SmsCaptureGate.safeCandidate("$title $text")) return
+        val account = SecureVault.get(appContext, "supabase_user_id")?.takeIf { it.isNotBlank() } ?: return
         val receivedAt = item.postTime.takeIf { it > 0L } ?: System.currentTimeMillis()
 
         EXECUTOR.execute {
             val currentRole = SecureVault.get(appContext, "companion_role")
             val currentConsent = SecureVault.get(appContext, "notification_consent_granted") == "true"
+            if (currentRole != role || account != SecureVault.get(appContext, "supabase_user_id")) return@execute
             if (!NotificationCaptureGate.canCapture(currentRole, currentConsent, sourcePackage)) return@execute
             try {
                 NaxaApi.sendNotificationCandidate(appContext, channel, title, text, sourcePackage, receivedAt)
