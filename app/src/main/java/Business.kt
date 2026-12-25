@@ -81,3 +81,23 @@ fun decisionSummary(h:Journal):String{
   }
  }
 }
+
+
+// Only one editable reference on the last rejected event of a document.
+// Identifiers, other fields, ledger order and all accepted rows are preserved.
+internal fun correctionField(line:Line):Int?=when(line[0].toInt()){
+ 0->4;1->0
+ else->null
+}
+internal fun correctedDraft(log:Journal,id:String,value:String):Journal{
+ val position=log.indexOfLast{it[1]==id}
+ require(position>=0){"Dossier absent"}
+ val before=log[position]
+ val index=requireNotNull(correctionField(before)){"Revue du dossier requise"}
+ val text=value.trim()
+ require(!text.equals(before[index+3].trim(),true)){"La valeur est inchangée"}
+ val fields=before.drop(3).toMutableList().apply{set(index,text)}
+ val other=log.toMutableList().apply{removeAt(position)}
+ val after=propose(other,id,before[0].toInt(),fields)
+ return log.toMutableList().apply{set(position,after)}
+}

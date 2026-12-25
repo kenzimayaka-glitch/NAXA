@@ -76,7 +76,7 @@ import java.util.UUID
    Text((if(session==null)"Données locales · " else "Recette · ")+notice,style=MaterialTheme.typography.bodySmall)
    if(remote.isNotEmpty()){
     Text(remote,modifier=Modifier.semantics{liveRegion=LiveRegionMode.Polite})
-    if(!remote.startsWith("Opérations") && !remote.startsWith("Transmission en cours"))TextButton(onClick={retry++}){Text("Vérifier à nouveau")}
+    if(!remote.startsWith("Opérations") && !remote.startsWith("Transmission en cours"))TextButton(enabled=!saving,onClick={retry++}){Text("Vérifier à nouveau")}
    }
   }
   if(session!=null && active)item{
@@ -131,7 +131,8 @@ import java.util.UUID
     Column(Modifier.fillMaxWidth().animateContentSize()){
      Text(proposal.fold({decisionSummary((if(op==0)emptyList() else history)+listOf(it))},{it.message?:"Données invalides"}),modifier=Modifier.semantics{liveRegion=LiveRegionMode.Polite})
      if(message.isNotEmpty())Text(message,color=MaterialTheme.colorScheme.error)
-     Button(modifier=Modifier.fillMaxWidth().testTag("saveBusiness"),enabled=!saving&&proposal.isSuccess,onClick={
+     if(op!=0 && key in conflicts)Text("Corrigez d’abord le refus du dossier.",color=MaterialTheme.colorScheme.error)
+     Button(modifier=Modifier.fillMaxWidth().testTag("saveBusiness"),enabled=!saving&&proposal.isSuccess&&(op==0||key !in conflicts),onClick={
       if(!saving){
        saving=true
        val nextKey=if(op==0)UUID.randomUUID().toString() else key
@@ -149,7 +150,7 @@ import java.util.UUID
    }
   }else if(history.isNotEmpty()){
    item{
-    TextButton(onClick={key="";message=""}){Text("Tous les dossiers")}
+    TextButton(enabled=!saving,onClick={key="";message=""}){Text("Tous les dossiers")}
     Surface(color=ink,contentColor=Color.White,shape=MaterialTheme.shapes.large){
      Column(Modifier.fillMaxWidth().padding(20.dp).animateContentSize()){
       Text(attention(history).note,style=MaterialTheme.typography.labelLarge)
@@ -163,7 +164,40 @@ import java.util.UUID
    item{
     Text(decisionSummary(history),modifier=Modifier.testTag("detailSummary"),style=MaterialTheme.typography.bodyMedium)
    }
-   item{
+   if(key in conflicts && session!=null)item{
+    val refused=log.last{it[1]==key}
+    val index=correctionField(refused)
+    var replacement by remember(key,log){mutableStateOf("")}
+    var warning by remember(key,log){mutableStateOf("")}
+    Column(Modifier.fillMaxWidth()){
+     if(index==null)Text("Revue nécessaire · les opérations locales restent conservées.")
+     else{
+      val field=catalogue[refused[0].toInt()].names[index]
+      Text("Dernière saisie · "+field+" · "+refused[index+3],style=MaterialTheme.typography.titleSmall)
+      Text("Vérifiez le véhicule ou choisissez les sièges libres, séparés par une virgule. Le nombre de voyageurs reste fixé.")
+      Text("L’ancienne saisie sera conservée sur cet appareil jusqu’à la déconnexion.")
+      OutlinedTextField(replacement,{if(it.length<=100){replacement=it;warning=""}},label={Text(field+" corrigé")},singleLine=true,enabled=!saving,modifier=Modifier.fillMaxWidth().testTag("correctField"))
+      val draft=runCatching{correctedDraft(log,key,replacement)}
+      if(warning.isNotEmpty())Text(warning,color=MaterialTheme.colorScheme.error)
+      else if(replacement.isNotBlank() && draft.isFailure)Text(draft.exceptionOrNull()?.message?:"Vérifiez la valeur")
+      Button(modifier=Modifier.fillMaxWidth().testTag("correctRejected"),enabled=!saving&&draft.isSuccess&&remote.startsWith("Conflits"),onClick={
+       if(!saving){
+        saving=true
+        val document=key
+        val value=replacement
+        scope.launch{
+         try{
+          log=withContext(Dispatchers.IO){session.saveCorrection(store,log,document,value)}
+          scroll.scrollToItem(0)
+         }catch(e:CancellationException){throw e}
+          catch(e:Exception){warning="Correction non confirmée · vérifiez la connexion, les droits et les opérations précédentes."}
+          finally{saving=false}
+        }
+       }
+      }){Text("Vérifier, corriger et renvoyer")}
+     }
+    }
+   }else item{
     Column{catalogue.indices.drop(1).chunked(2).forEach{pair->
      Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
       pair.forEach{n->OutlinedButton(modifier=Modifier.weight(1f).testTag("operation"+n),onClick={edit(n)}){Text(catalogue[n].title)}}

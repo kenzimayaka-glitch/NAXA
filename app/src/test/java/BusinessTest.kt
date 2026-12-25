@@ -55,4 +55,28 @@ class BusinessTest{
   val cancelled=propose(listOf(first,group),"a",2,listOf("G1","Retrait"))
   assertTrue(occupied(listOf(first,group,cancelled)).isEmpty())
  }
+
+ @Test fun correctionPreservesDocumentAndImmutableFields(){
+  val rows=listOf(first)
+  val field=requireNotNull(correctionField(first))
+  val input="BUS-ACCESS-42"
+  val change=correctedDraft(rows,"a",input).single()
+  assertEquals("a",change[1])
+  assertEquals(first[0],change[0])
+  assertEquals(first.drop(3).toMutableList().apply{set(field,input)},change.drop(3))
+  assertTrue(runCatching{correctedDraft(rows,"a","")}.isFailure)
+  assertTrue(runCatching{correctedDraft(rows,"a",first[3+field])}.isFailure)
+  assertTrue(runCatching{correctedDraft(rows,"b",input)}.isFailure)
+  assertEquals(first,rows.single())
+ }
+
+ @Test fun reselectSeatsWithoutChangingPassengers(){
+  val line=propose(listOf(first),"a",1,listOf("1,2","G1","2"))
+  val all=listOf(first,line)
+  assertTrue(runCatching{correctedDraft(all,"a","3")}.isFailure)
+  assertTrue(runCatching{correctedDraft(all,"a","3,03")}.isFailure)
+  val changed=correctedDraft(all,"a","3,4")
+  assertEquals(first,changed.first())
+  assertEquals(listOf("3,4","G1","2"),changed.last().drop(3))
+ }
 }
