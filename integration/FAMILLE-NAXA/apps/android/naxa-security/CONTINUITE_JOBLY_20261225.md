@@ -15,3 +15,7 @@ Workflow `android-naxa-security.yml` ajouté à la racine GitHub. Compilation, t
 Recherche conservée par onglet, palette système et dépendances des tests restaurées. Vérifier Profil, B1.15, rotation et retour.
 
 Le filtre push confirme le déclenchement. Échec initial KSP dans naxa-services. Configuration Gradle à la demande sur les modules ciblés. [Contrôle de configuration](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51690511282). Les tests instrumentés doivent encore être exécutés sur appareil ou émulateur.
+
+## BULK 3 — Android 14
+
+[Preuve JVM de la BULK 2](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51691866774) sur 4c30bd38bc16a9683ce0e73245e0ca3acdb13e43 avec 23 tests réussis. Le workflow de branche poursuit avec les tests instrumentés et leur rapport XML. Contrôler le catalogue, la restauration et les équipements virtuels. Les équipements physiques restent à qualifier.
