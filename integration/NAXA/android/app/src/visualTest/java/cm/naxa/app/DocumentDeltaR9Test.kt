@@ -36,7 +36,7 @@ class DocumentDeltaR9Test {
     }
     private fun awaitText(label:String) {
         ui.waitUntil(timeoutMillis=15000) {ui.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty()}
-        ui.onNodeWithText(label).performScrollTo().assertIsDisplayed()
+        if(label.endsWith("?")) ui.onNodeWithText(label).assertIsDisplayed() else ui.onNodeWithText(label).performScrollTo().assertIsDisplayed()
     }
     private fun export(regime:String,expected:String) {
         val ctx=ui.activity
