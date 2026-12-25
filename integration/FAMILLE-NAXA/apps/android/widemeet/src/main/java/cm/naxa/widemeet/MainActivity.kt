@@ -74,6 +74,7 @@ class MainActivity:ComponentActivity(){
  var english by rememberSaveable{mutableStateOf(prefs.getBoolean("english",false))}
  var motion by rememberSaveable{mutableStateOf(prefs.getBoolean("motion",true))}
  var tab by rememberSaveable{mutableIntStateOf(0)}
+ var requestedMeeting by remember(session?.memberId,session?.activeWorkspaceId,session?.deviceId){mutableStateOf<String?>(null)}
  var detail by rememberSaveable{mutableStateOf("")}
  var menu by rememberSaveable{mutableStateOf(false)}
  var tour by rememberSaveable{mutableIntStateOf(-1)}
@@ -123,7 +124,7 @@ class MainActivity:ComponentActivity(){
  else if(current!=null&&session!=null&&(detail in listOf("Nouvelle réunion","New meeting","Programmer","Schedule","Rejoindre","Join")||tab==1&&detail.isEmpty())){
  val s=session!!
  if(detail.isNotEmpty())TextButton(onClick={detail=""}){Text(tr("← Retour","← Back"))}
- key(s.memberId,s.deviceId,s.activeWorkspaceId,detail,tab){RoomPanel(english,roomGateway,s,current,detail in listOf("Nouvelle réunion","New meeting","Programmer","Schedule"),chatGateway=gateway)}
+ key(s.memberId,s.deviceId,s.activeWorkspaceId,detail,tab){RoomPanel(english,roomGateway,s,current,detail in listOf("Nouvelle réunion","New meeting","Programmer","Schedule"),chatGateway=gateway,requestedMeeting=requestedMeeting,onMeetingConsumed={requestedMeeting=null})}
  }
  else if(current!=null&&session!=null&&detail in listOf("Messages privés","Private messages")){val s=session!!;Text(detail,style=MaterialTheme.typography.headlineMedium);key(s.memberId,s.deviceId,s.activeWorkspaceId,"direct-chat"){WorkspaceChat(english,gateway,s){detail="";tab=2}}}
  else if(current!=null&&session!=null&&(detail in listOf(menuFr[3],menuEn[3],menuFr[4],menuEn[4],menuFr[5],menuEn[5])||tab==2&&detail.isEmpty())){val s=session!!;val center=when(detail){menuFr[3],menuEn[3]->"rooms";menuFr[4],menuEn[4]->"statistics";menuFr[5],menuEn[5]->"polls";else->"chat"};Text(if(detail.isNotEmpty())detail else labels[2],style=MaterialTheme.typography.headlineMedium);TextButton(onClick={detail="";tab=0}){Text(tr("Retour","Back"))};if(center=="chat"&&current.kind=="enterprise")Button(onClick={detail=tr("Messages privés","Private messages")}){Text(tr("Messages privés","Private messages"))};if(center=="statistics"&&current.kind=="enterprise"&&current.role in setOf("promoteur","manager"))key(s.memberId,s.deviceId,s.activeWorkspaceId,"statistics"){WorkspaceStatistics(english,gateway,s)};key(s.memberId,s.deviceId,s.activeWorkspaceId,center){RoomPanel(english,roomGateway,s,current,center=center,chatGateway=gateway)}}
@@ -154,7 +155,7 @@ class MainActivity:ComponentActivity(){
  }}}}
  }
  if(current!=null&&session!=null&&BuildConfig.WIDEMEET_PUSH_ENABLED){val s=session!!;key(s.memberId,s.activeWorkspaceId,s.deviceId,"push"){PushPreferences(english,gateway,s)}}
- if(current!=null&&session!=null&&BuildConfig.WIDEMEET_NOTICES_ENABLED){val s=session!!;key(s.memberId,s.deviceId,s.activeWorkspaceId,"notices"){NoticeInbox(english,roomGateway,s){kind->when{kind.startsWith("task_")->detail=menuLabels[6];kind=="minutes_published"->{tab=3;detail=""};kind=="periodic_report"->detail=menuLabels[4];kind=="subscription_expiring"->detail=menuLabels[7];kind=="company_news"->detail=tr("Actualités","News");kind=="company_announcement"->detail="company-announcements";else->{tab=1;detail=""}}}}}
+ if(current!=null&&session!=null&&BuildConfig.WIDEMEET_NOTICES_ENABLED){val s=session!!;key(s.memberId,s.deviceId,s.activeWorkspaceId,"notices"){NoticeInbox(english,roomGateway,s,onMeeting={id->requestedMeeting=id;tab=1;detail=""}){kind->when{kind.startsWith("task_")->detail=menuLabels[6];kind=="minutes_published"->{tab=3;detail=""};kind=="periodic_report"->detail=menuLabels[4];kind=="subscription_expiring"->detail=menuLabels[7];kind=="company_news"->detail=tr("Actualités","News");kind=="company_announcement"->detail="company-announcements";else->{tab=1;detail=""}}}}}
  if(current==null||session==null)Card(Modifier.fillMaxWidth()){Column(Modifier.padding(18.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){Text(labels[1],style=MaterialTheme.typography.titleLarge);Text(unavailable)}}
  }else{Text(labels[tab],style=MaterialTheme.typography.headlineMedium);Card(Modifier.fillMaxWidth()){Column(Modifier.padding(18.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){WideMeetPhoto(listOf("home","schedule","join","archive","signin")[tab],animate,170.dp);Text(unavailable);if(tab==4){TextButton(onClick={detail=menuLabels[13]}){Text(menuLabels[13])};TextButton(onClick={detail=menuLabels[9]}){Text(menuLabels[9])}}}}}
  }

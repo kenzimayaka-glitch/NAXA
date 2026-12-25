@@ -14,23 +14,36 @@ import kotlinx.coroutines.ensureActive
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.launch
 import org.json.JSONObject
-@Composable fun NoticeInbox(english:Boolean,gateway:RoomGateway,session:Session,onOpen:(String)->Unit){
- ScopedNoticeInbox(english,session,gateway::request,onOpen)
+@Composable fun NoticeInbox(english:Boolean,gateway:RoomGateway,session:Session,onMeeting:((String)->Unit)?=null,onOpen:(String)->Unit){
+ ScopedNoticeInbox(english,session,gateway::request,onMeeting,onOpen)
 }
 
-@Composable internal fun ScopedNoticeInbox(english:Boolean,session:Session,request:suspend (String,JSONObject,Session)->Any,onOpen:(String)->Unit) {
+@Composable internal fun ScopedNoticeInbox(english:Boolean,session:Session,request:suspend (String,JSONObject,Session)->Any,onMeeting:((String)->Unit)?=null,onOpen:(String)->Unit) {
  val activeGrant=session.workspaces.firstOrNull { it.id==session.activeWorkspaceId }
  key(session.memberId,session.activeWorkspaceId,session.deviceId,session.accessToken,
      activeGrant?.kind,activeGrant?.role,activeGrant?.enabled,session.requirePasswordChange) {
-  NoticeInboxContent(english,session,request,onOpen)
+  NoticeInboxContent(english,session,request,onMeeting,onOpen)
  }
 }
 
-@Composable private fun NoticeInboxContent(english:Boolean,session:Session,request:suspend (String,JSONObject,Session)->Any,onOpen:(String)->Unit){
+@Composable private fun NoticeInboxContent(english:Boolean,session:Session,request:suspend (String,JSONObject,Session)->Any,onMeeting:((String)->Unit)?=null,onOpen:(String)->Unit){
  fun tr(fr:String,en:String)=if(english)en else fr
  val scope=rememberCoroutineScope();var items by remember{mutableStateOf<List<JSONObject>>(emptyList())};var busy by remember{mutableStateOf(false)};var error by remember{mutableStateOf(false)};var filter by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf("all")}
- suspend fun refresh(){val a=(request("notices",JSONObject(),session) as JSONObject).getJSONArray("items");coroutineContext.ensureActive();items=(0 until a.length()).map{a.getJSONObject(it)}}
+ fun requireSession(){
+   check(activeWorkspace(session,System.currentTimeMillis(),android.os.SystemClock.elapsedRealtime())!=null)
+ }
+ suspend fun refresh(){
+  requireSession()
+  val a=(request("notices",JSONObject(),session) as JSONObject).getJSONArray("items")
+  coroutineContext.ensureActive()
+  requireSession()
+  val next=(0 until a.length()).map{a.getJSONObject(it)}
+  val ids=mutableSetOf<String>()
+  check(next.all { it.optString("k").isNotBlank() && ids.add(it.getString("k")) && it.optString("kind").isNotBlank() })
+  items=next
+ }
  suspend fun confirmReadNotice(id:String,needsWrite:Boolean):JSONObject{
+  requireSession()
   if(needsWrite){
    val ack=request("notices",JSONObject().put("read",id),session) as JSONObject
    check(ack.optBoolean("read"))
@@ -68,7 +81,13 @@ import org.json.JSONObject
   val id=x.getString("k")
   val confirmed=confirmReadNotice(id,needsWrite=x.isNull("read_at"))
   coroutineContext.ensureActive()
-  onOpen(confirmed.getString("kind"))
+  requireSession()
+  check(confirmed.getString("kind")==kind && confirmed.optString("ref")==x.optString("ref"))
+  val ref=confirmed.optString("ref")
+  if(kind in setOf("invitation","meeting_reminder") && onMeeting!=null && ref.isNotBlank()){
+   check(java.util.UUID.fromString(ref).toString()==ref)
+   onMeeting(ref)
+  }else onOpen(kind)
  }}){Text(tr("Ouvrir","Open"),Modifier.semantics { contentDescription=tr("Ouvrir","Open")+" · "+label+" · "+x.optString("title","") })}
  if(x.isNull("read_at"))TextButton(enabled=!busy,onClick={work{
   confirmReadNotice(x.getString("k"),needsWrite=true)
