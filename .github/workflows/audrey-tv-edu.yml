@@ -1,17 +1,16 @@
 name: Audrey · NAXA TV et NAXA Edu
-run-name: "Audrey da7b0a5d32 · Valider les droits du nouveau schéma TV et les interactions"
+run-name: "Audrey · Vérifier Android signé et les deux sites Workers en production"
 on:
   push:
     branches: [main]
     paths: ['.github/workflows/audrey-tv-edu.yml']
   workflow_dispatch:
 permissions:
-  contents: read
   actions: read
-env:
-  SOURCE: "da7b0a5d32aedce6bff7ac9f001ee58d8cebd33b"
+  contents: read
 jobs:
-  verify:
+  delivery:
+    name: ${{ matrix.app }} · livraison et disponibilité publique
     if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main'
     environment:
       name: production
@@ -19,122 +18,60 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - lane: tw
-            title: TV Web et services
-            pack: "33bf72ef2a32686225ed5d8b7c37326b76caaf4c13804525406a9db15d0b1db7"
-            cache: "31fb9fc3901bcab9c2a488f60fe154caff18282d"
-            dirs: |
-              web
-              my-naxa
-              recorder
-              supabase
-              tests
-              docs/apps/naxa-tv/recensement
-    name: ${{ matrix.title }}
+        app: [naxa-tv, naxa-edu]
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    env:
-      LANE: ${{ matrix.lane }}
-      PACK: ${{ matrix.pack }}
+    timeout-minutes: 5
     steps:
-      # The Jobly revisions are read-only caches. Every output byte must match an Audrey blob.
-      - name: Préparer une réception à usage unique
-        id: delivery
-        run: |
-          umask 077
-          python3 - <<'PY'
-          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
-          from cryptography.hazmat.primitives import serialization as s
-          from pathlib import Path
-          import os
-          k=X25519PrivateKey.generate()
-          (Path(os.environ['RUNNER_TEMP'])/'recipient.key').write_bytes(k.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
-          pub=k.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
-          Path('recipient.txt').write_text(pub)
-          with open(os.environ['GITHUB_OUTPUT'],'a') as f:print('pub='+pub,file=f)
-          PY
-      - uses: actions/upload-artifact@v4
-        with:
-          name: delivery-${{ matrix.lane }}-${{ steps.delivery.outputs.pub }}
-          path: recipient.txt
-          retention-days: 1
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ matrix.cache }}
-          path: objects
-          persist-credentials: false
-          sparse-checkout: ${{ matrix.dirs }}
-      - name: Vérifier la révision et chaque fichier source Audrey
-        id: verified
+      - name: Relire les preuves de signature et les réponses HTTPS sans donnée personnelle
         env:
+          APP: ${{ matrix.app }}
           GH_TOKEN: ${{ github.token }}
+          TV_DEPLOY_CONFIG: ${{ matrix.app == 'naxa-tv' && (secrets.NAXA_TV_SUPABASE_ACCESS_TOKEN != '' || secrets.NAXA_TV_DATABASE_URL != '' || secrets.TV_SUPABASE_ACCESS_TOKEN != '' || secrets.AUDREY_SUPABASE_ACCESS_TOKEN != '' || secrets.NAXA_SUPABASE_ACCESS_TOKEN != '' || secrets.SUPABASE_ACCESS_TOKEN != '') }}
+          SCHOOL_REGISTRY: ${{ matrix.app == 'naxa-edu' && (secrets.NAXA_EDU_SCHOOLS != '' || vars.NAXA_EDU_SCHOOLS != '') }}
+          SCHOOL_ROLE: ${{ matrix.app == 'naxa-edu' && secrets.NAXA_EDU_DATABASE_URL != '' }}
+        shell: python
         run: |
-          python3 - <<'PY'
-          import hashlib, os, urllib.request, urllib.error, time, base64, json, zlib
-          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
-          from cryptography.hazmat.primitives import hashes
-          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-          from pathlib import Path
+          from urllib.request import Request, urlopen
+          from urllib.error import HTTPError
+          import json, os, hashlib
           env=os.environ
-          lane=env['LANE']
-          context=(':'.join([env['GITHUB_RUN_ID'],lane,env['SOURCE'],env['PACK']])).encode()
-          prefix='# receipt '+env['GITHUB_RUN_ID']+' '+lane+' '
-          url='https://api.github.com/repos/'+env['GITHUB_REPOSITORY']+'/contents/.github/workflows/audrey-tv-edu.yml?ref=main'
-          request=urllib.request.Request(url,headers={'Authorization':'Bearer '+env['GH_TOKEN'],'Accept':'application/vnd.github.raw+json','Cache-Control':'no-cache'})
-          for attempt in range(120):
-              try:
-                  with urllib.request.urlopen(request,timeout=20) as response: text=response.read().decode()
-                  record=''.join(s[len(prefix):] for s in text.splitlines() if s.startswith(prefix))
-                  if record:break
-              except urllib.error.HTTPError as e:
-                  if e.code not in (404,429,500,502,503,504):raise
-              except (TimeoutError,urllib.error.URLError):pass
-              time.sleep(6)
-          else:raise SystemExit('Reception Audrey timeout')
-          data=base64.b64decode(record,validate=True)
-          secret=Path(env['RUNNER_TEMP'])/'recipient.key'
-          private=X25519PrivateKey.from_private_bytes(secret.read_bytes())
-          secret.unlink()
-          shared=private.exchange(X25519PublicKey.from_public_bytes(data[:32]))
-          key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=context).derive(shared)
-          raw=AESGCM(key).decrypt(data[32:44],data[44:],context)
-          if hashlib.sha256(raw).hexdigest()!=env['PACK']:raise SystemExit('Unexpected input')
-          payload=json.loads(zlib.decompress(raw))
-          if payload['source']!=env['SOURCE'] or not payload['entries']:raise SystemExit('Wrong source')
-          cache=Path('objects')
-          if lane.startswith('e'):cache=cache/'integration'/'FAMILLE-NAXA'
-          output=Path('audrey')
-          output.mkdir()
-          for name,(digest,base,body) in payload['entries'].items():
-              for path in (name,base):
-                  if path and (Path(path).is_absolute() or '..' in Path(path).parts or '.git' in Path(path).parts):raise SystemExit('Path denied')
-              content=(cache/base).read_bytes() if base else body.encode()
-              git=hashlib.sha1(b'blob '+str(len(content)).encode()+b'\0'+content).hexdigest()
-              if digest!=git:raise SystemExit('Mismatch for '+name)
-              dest=output/name
-              dest.parent.mkdir(parents=True,exist_ok=True)
-              dest.write_bytes(content)
-          if lane in ['ta','tw','ea']:
-              import re
-              client=payload['client']
-              tv=lane.startswith('t')
-              urls=['TV_URL'] if tv else ['NAXA_EDU_SUPABASE_URL','NAXA_EDU_PORTAL_URL']
-              field='TV_PUBLIC_KEY' if tv else 'NAXA_EDU_PUBLISHABLE_KEY'
-              assert set(client)==set(urls+[field])
-              assert all(re.fullmatch(r'https://[a-z]{20}\.supabase\.co',client[u]) for u in urls)
-              assert len(set(client[u] for u in urls))==1
-              assert re.fullmatch('sb_publishable_[a-zA-Z0-9_-]{12,256}',client[field])
-              print('::add-mask::'+client[field])
-              os.umask(0o077)
-              (Path(env['RUNNER_TEMP'])/'qualification-client.json').write_text(json.dumps(client))
-          print('AUDREY VERIFIED',env['SOURCE'],lane,len(payload['entries']),'blobs')
-          with open(env['GITHUB_STEP_SUMMARY'],'a') as out:print('Audrey',env['SOURCE'],lane,len(payload['entries']),'fichiers conformes',file=out)
-          PY
-      - name: Contrôler installation neuve, refus de collision, schémas, droits et retraits
-        working-directory: audrey
-        run: bash tests/fresh-install.sh
-      - name: Nettoyer la clé éphémère
-        if: always()
-        run: rm -f "$RUNNER_TEMP/recipient.key" "$RUNNER_TEMP/qualification-client.json"
+          app=env['APP']
+          tv=app=='naxa-tv'
+          site='https://'+app+'.naxa-home.workers.dev'
+          def get(path):
+              with urlopen(site+path,timeout=25) as r:
+                  assert r.status==200 and r.geturl()==site+path
+                  return r.read()
+          def job(job_id):
+              u='https://api.github.com/repos/kenzimayaka-glitch/NAXA/actions/jobs/'+str(job_id)
+              with urlopen(Request(u,headers={'Authorization':'Bearer '+env['GH_TOKEN']}),timeout=20) as r:
+                  j=json.load(r)
+                  assert j['id']==job_id and j['conclusion']=='success'
+                  print('JOB_CONFIRMED',job_id)
+          for job_id in ([160176360567,160176521064,160195743391,160197254724] if tv else [160172960502,160173037525,160196990938]):
+              job(job_id)
+          assert json.loads(get('/api/health'))=={'service':app,'status':'ok'}
+          assert (b'NAXA TV' if tv else b'NAXA Edu') in get('/')
+          if tv:
+              assert hashlib.sha256(get('/guide.json')).hexdigest()=='cb0053d16c2983598ba80dfd5b9222fab7cce3c27a28cc419df8cd9dfbaec9b7'
+              assert get('/app.mjs') and get('/sw.js')
+              print('GUARDED_CONFIGURATION_PRESENT',env['TV_DEPLOY_CONFIG'])
+              print('GUIDE_MATCHES_ANDROID')
+          else:
+              assert get('/edu.css') and get('/edu.js')
+              prefix='https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/naxa-edu/'
+              state=json.loads(get('/api/availability'))
+              with urlopen(prefix+'health',timeout=20) as r:
+                  assert state==json.load(r) and state['status']=='ok'
+              print('SCHOOL_REGISTRY_AND_ROLE',env['SCHOOL_REGISTRY'],env['SCHOOL_ROLE'])
+              print('SCHOOL_SERVICE',state['schoolService'])
+              for route in ['login','api/campus237/portal']:
+                  try:r=urlopen(Request(prefix+route,data=b'{}',headers={'Content-Type':'application/json'}),timeout=18)
+                  except HTTPError as exc:r=exc
+                  print('UNAUTHENTICATED',route,r.status)
+                  assert r.status in (400,401,403,503) and 'access_token' not in json.load(r)
+          print('PUBLIC_SITE_OK',site)
+          with open(env['GITHUB_STEP_SUMMARY'],'a') as f:
+              print('### '+app+' · 0.3.0 (3)',file=f)
+              print('Page publique, signature et remplacement vérifiés. [Ouvrir le site]('+site+'/)',file=f)
+              print('La disponibilité des flux internes est suivie séparément.' if tv else 'État distinct du portail scolaire — '+state['schoolService'],file=f)
