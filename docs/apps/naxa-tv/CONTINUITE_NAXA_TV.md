@@ -210,3 +210,23 @@ Réserves de reprise hors Supabase dédié
 - Qualifier réception réelle des alertes, signature et installation commerciales, reprise après redémarrage du téléphone.
 - Compléter les jeux et formats de compétition, les deux corpus de quiz éditoriaux et les parcours restants. Le quiz de logique est un entraînement local.
 - Achever la revue manuelle TalkBack et les preuves par parcours et par interface sur les 207 parcours et 252 interfaces. Aucun vert commercial global déduit des huit jobs.
+
+
+## BULK 10 — 25 décembre 2026
+
+Reprise de 765b7c73 sur work/naxa-tv. Dix jobs GitHub Actions réussis sur quatre révisions. Aucun déploiement, aucune intervention Supabase dédiée.
+
+| Révision | Preuve et portée |
+|---|---|
+| 6c0c6349 | [Android, 2 jobs](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51693580642) · [APK debug en archive](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51693580642/artifacts/17812631469). Deux séries de cinq questions originales, culture générale et Afrique/Cameroun, en FR/EN/AR avec sources et date en correction. Structure contrôlée pour les deux corpus, partie solo Afrique en français sur émulateur, score, correction différée et nouvelle manche. JobScheduler déclaré persistant et attribut testé. Pas de redémarrage matériel vérifié. |
+| cd3b1d7d | [Web et régie, 6 jobs](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51693659996). Trois flux vidéo synthétiques en parallèle sur coturn local. Candidats relayés aux deux extrémités, retrait d’un siège, arrêt de la piste vidéo sur retrait du consentement et fermeture. Signalisation simulée. Le compte Régisseur reste seul habilité à la régie My NAXA. |
+| 8a592add | [PostgreSQL et enregistrement](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51693713377). Nouvelles captures interrompues identifiées par empreinte, purge au contrôle suivant après retrait de licence ou après 24 h. Délai choisi pour cette implémentation, à confirmer avant exploitation. Test par horodatage ancien. Les anciens fichiers non identifiés et les fichiers modifiés sont conservés pour examen. |
+| 0965efc3 | [Traçabilité](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51694603308) · [registre TSV en archive](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51694603308/artifacts/17812331532). Dix liens partiels parcours/interface reliés à des jobs vérifiés. Les entrées sans preuve indexée restent à qualifier. La matrice cite les révisions testées et ne certifie pas les révisions futures. |
+
+Réserves ouvertes hors Supabase dédié
+
+- Justificatifs de droits, catalogue réel et médias privés. Aucun nouveau flux commercial activé.
+- Exploitation réelle du Régisseur dans My NAXA, audio, TURN sur réseaux distincts, signalisation et chat hébergés, capture sur flux autorisés et politique de rétention.
+- Redémarrage et réception réels des alertes, signature, distribution et installation commerciales.
+- Relecture éditoriale indépendante, enrichissement des corpus, jeux et compétitions restants, notamment quiz multijoueurs et chronométrage serveur.
+- TalkBack manuel et preuves complètes pour les 207 parcours et 252 interfaces. Les dix contrôles partiels ne valent pas validation intégrale.
