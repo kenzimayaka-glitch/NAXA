@@ -1,5 +1,19 @@
 # Reprise Android du 25 décembre 2026
 
+## Correctifs du 25 décembre 2026 · Jobly
+
+**🟡 Bibliothèque physique. 🔴 Sortie commerciale non validée.**
+
+- 🟢 Android [81f5b393](https://github.com/kenzimayaka-glitch/NAXA/commit/81f5b3936b24eda1a391c9de28dbcc2268a5055f), [exécution 51743876979](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51743876979). Les 26 tests instrumentés Android 14 ont abouti. Le bibliothécaire voit un rang indicatif. Après une réponse perdue, il peut relire la réservation sans la soumettre à nouveau. Les contrôles vérifient l’établissement, le titre, l’élève, l’éligibilité et la session avant et après relecture. Après [deux échecs liés à la langue](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51743195295) sur l’émulateur anglophone, la recette fixe explicitement le français et ajoute un parcours anglais avec réponse perdue, un seul envoi et confirmation tardive.
+- 🟢 Services [d5719bbc](https://github.com/kenzimayaka-glitch/NAXA/commit/d5719bbc9aee72d6c38ce5ee0946735b003e422c), [exécution 51744192665](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51744192665). Les 266 tests Node et les 3 tests PostgreSQL ont réussi. Les 5 nouveaux scénarios SQLite couvrent prêt, prolongation, retard, restitution, position et annulation de réservation, priorité de la file, séparation des établissements, reprise après incident et refus des doublons. Les 3 tests PostgreSQL concernent la bourse.
+- 🟡 Le circuit de prêt tourne en laboratoire. Il reste à raccorder les commandes et leur historique au service métier de deux établissements, à vérifier la révocation réelle des droits et à qualifier la synchronisation hors ligne.
+- 🔴 Navigation par rôle, admission, notes et bulletins, classes, frais, interopérabilité et distribution restent à qualifier selon le registre.
+
+Les constats antérieurs qui suivent restent datés de leurs propres versions. Ce complément remplace uniquement les points repris ci-dessus. Les vérifications ont été exécutées dans GitHub Actions sur le dépôt de Jobly. Aucun changement hébergé ni publication de ce lot.
+
+## Historique avant les correctifs
+
+
 ## Audit contradictoire du 25 décembre 2026
 
 **NAXA Edu · work/naxa-edu · 🔴 Sortie commerciale ouverte**
