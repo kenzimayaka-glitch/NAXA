@@ -1,0 +1,198 @@
+package cm.naxa.bootik
+
+import android.content.ContentValues
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.Rect
+import android.os.Environment
+import android.os.SystemClock
+import android.provider.MediaStore
+import android.util.Base64
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.security.MessageDigest
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
+
+@RunWith(AndroidJUnit4::class)
+class PaperPickerReturnTest {
+ @get:Rule val rule=createComposeRule()
+ private val instrumentation=InstrumentationRegistry.getInstrumentation()
+ private fun id()=UUID.randomUUID().toString()
+ private val stem="bk"+id().take(7)
+
+ // Only the system file chooser may select the file. Never inject an activity
+ // result, pass the URI to BOOTIK or substitute a DocumentsProvider.
+ private fun find(node:AccessibilityNodeInfo,match:(AccessibilityNodeInfo)->Boolean):AccessibilityNodeInfo?{
+  if(node.isVisibleToUser&&match(node))return node
+  for(i in 0 until node.childCount){
+   val child=node.getChild(i)?:continue
+   find(child,match)?.let{return it}
+  }
+  return null
+ }
+ private fun tap(node:AccessibilityNodeInfo){
+  val bounds=Rect()
+  node.getBoundsInScreen(bounds)
+  check(!bounds.isEmpty)
+  val start=SystemClock.uptimeMillis()
+  for(action in listOf(MotionEvent.ACTION_DOWN,MotionEvent.ACTION_UP)){
+   val event=MotionEvent.obtain(start,SystemClock.uptimeMillis(),action,bounds.exactCenterX(),bounds.exactCenterY(),0)
+   try{
+    event.source=InputDevice.SOURCE_TOUCHSCREEN
+    check(instrumentation.uiAutomation.injectInputEvent(event,true))
+   }finally{event.recycle()}
+   SystemClock.sleep(75)
+  }
+ }
+ private fun chooseLocalPng(){
+  val start=SystemClock.uptimeMillis()
+  var chooser=false
+  var tapped=false
+  var drawer=false
+  var downloads=false
+  var opened=false
+  while(SystemClock.uptimeMillis()-start<35000){
+   SystemClock.sleep(350)
+   if(tapped){
+    var resumed=false
+    instrumentation.runOnMainSync{
+     resumed=ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+      .any{it.packageName=="cm.naxa.bootik"&&it.hasWindowFocus()}
+    }
+    if(resumed)return
+   }
+   val root=instrumentation.uiAutomation.rootInActiveWindow?:continue
+   val pkg=root.packageName?.toString()?:continue
+   if(tapped&&pkg=="cm.naxa.bootik")return
+   if(!pkg.endsWith(".documentsui"))continue
+   chooser=true
+   if(!tapped){
+    val own=find(root){it.text?.toString()?.contains(stem)==true||it.contentDescription?.toString()?.contains(stem)==true}
+    if(own!=null){
+     tap(own)
+     tapped=true
+     SystemClock.sleep(900)
+     continue
+    }
+    // Recents normally shows the freshly published PNG. On a tablet the
+    // Downloads root may already be visible without opening the drawer.
+    if(SystemClock.uptimeMillis()-start>6000&&!downloads){
+     val folder=find(root){it.text?.toString()=="Downloads"}
+     if(folder!=null){tap(folder);downloads=true;continue}
+     if(!drawer){
+      val menu=find(root){it.contentDescription?.toString() in listOf("Show roots","Show navigation drawer","Open navigation drawer","Navigate up")}
+      if(menu!=null){tap(menu);drawer=true}
+     }
+    }
+   }else if(!opened){
+    val confirm=find(root){it.isEnabled&&(it.text?.toString()?.equals("Open",true)==true||it.viewIdResourceName?.endsWith(":id/button_select")==true)}
+    if(confirm!=null){tap(confirm);opened=true}
+   }
+  }
+  error("DocumentsUI picker timed out: chooser=$chooser, Downloads=$downloads, file tapped=$tapped, Open=$opened")
+ }
+
+ @Test fun localFileReturnsToBootikBeforeConfirmationAndCanBeRead(){
+  val resolver=instrumentation.targetContext.contentResolver
+  val column=MediaStore.MediaColumns.DISPLAY_NAME
+  val uri=requireNotNull(resolver.insert(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),ContentValues().apply{
+   put(column,"$stem.png")
+   put(MediaStore.MediaColumns.MIME_TYPE,"image/png")
+   put(MediaStore.MediaColumns.RELATIVE_PATH,Environment.DIRECTORY_DOWNLOADS)
+   put(MediaStore.MediaColumns.IS_PENDING,1)
+  }))
+  try{
+   val png=Bitmap.createBitmap(320,180,Bitmap.Config.ARGB_8888)
+   try{
+    png.eraseColor(Color.WHITE)
+    for(y in 55..75)for(x in 60..200)png.setPixel(x,y,Color.BLUE)
+    requireNotNull(resolver.openOutputStream(uri)).use{check(png.compress(Bitmap.CompressFormat.PNG,100,it))}
+   }finally{png.recycle()}
+   check(resolver.update(uri,ContentValues().apply{put(MediaStore.MediaColumns.IS_PENDING,0)},null,null)==1)
+   val site=id()
+   val activity=id()
+   val order=id()
+   val no=id()
+   val session=BootikSession("disposable",id(),id(),"promoteur",listOf(BootikSite(site,"Test")),Long.MAX_VALUE)
+   val doc=JSONObject().put("order_id",order).put("document_no",no).put("document_type","br")
+    .put("can_upload_paper",true).put("fiscal",false)
+   val current=mutableStateOf(doc)
+   val uploads=AtomicInteger()
+   val reads=AtomicInteger()
+   var stored=""
+   var metadata=JSONObject()
+   val client=BootikApi("https://unused.invalid",fixtureRequest={path,body,token->
+    assertEquals("operation",path)
+    assertEquals(session.token,token)
+    assertEquals("network-delivery-document",body.getString("action"))
+    assertEquals(site,body.getString("site_id"))
+    val request=body.getJSONObject("payload")
+    assertEquals(activity,request.getString("activity_id"))
+    assertEquals(order,request.getString("order_id"))
+    assertEquals(no,request.getString("document_no"))
+    val result=when(request.getString("kind")){
+     "logistics-paper-upload"->{
+      assertEquals(1,uploads.incrementAndGet())
+      stored=request.getString("image_base64")
+      val bytes=Base64.decode(stored,Base64.DEFAULT)
+      val bitmap=requireNotNull(BitmapFactory.decodeByteArray(bytes,0,bytes.size))
+      try{
+       assertEquals(320,bitmap.width)
+       assertEquals(180,bitmap.height)
+       assertEquals(Color.BLUE,bitmap.getPixel(100,65))
+       assertEquals(Color.WHITE,bitmap.getPixel(12,12))
+      }finally{bitmap.recycle()}
+      val hash=MessageDigest.getInstance("SHA-256").digest(bytes).joinToString(""){"%02x".format(it.toInt() and 255)}
+      metadata=JSONObject().put("sha256",hash).put("deposited_at","2026-12-25")
+      JSONObject(doc.toString()).put("can_upload_paper",false).put("paper_copy",metadata)
+     }
+     "logistics-paper-read"->{
+      assertEquals(1,reads.incrementAndGet())
+      JSONObject(doc.toString()).put("paper_copy",metadata).put("image_base64",stored)
+     }
+     else->error("Unexpected request")
+    }
+    JSONObject().put("app_id","BOOTIK").put("organization_id",session.organization).put("member_id",session.member)
+     .put("site_id",site).put("action","network-delivery-document").put("state","acknowledged").put("result",result)
+   })
+   rule.setContent{BootikTheme{Column{
+    BootikPaperEvidence(client,session,site,activity,current.value,true){current.value=it}
+   }}}
+   fun waitFor(tag:String){
+    rule.waitUntil(15000){rule.onAllNodesWithTag(tag).fetchSemanticsNodes().size==1}
+    rule.onNodeWithTag(tag).assertIsDisplayed()
+   }
+   fun click(tag:String){rule.onNodeWithTag(tag).assertIsEnabled().performClick()}
+   click("bootik-paper-pick")
+   chooseLocalPng()
+   waitFor("bootik-paper-upload")
+   assertEquals(0,uploads.get())
+   click("bootik-paper-upload")
+   waitFor("bootik-paper-confirm")
+   assertEquals(0,uploads.get())
+   click("bootik-paper-confirm")
+   waitFor("bootik-paper-received")
+   rule.onNodeWithTag("bootik-paper-pick").assertDoesNotExist()
+   click("bootik-paper-read")
+   waitFor("bootik-paper-image")
+   assertEquals(1,uploads.get())
+   assertEquals(1,reads.get())
+  }finally{resolver.delete(uri,null,null)}
+ }
+}
