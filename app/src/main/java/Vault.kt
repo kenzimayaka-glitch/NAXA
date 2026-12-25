@@ -36,6 +36,7 @@ class Vault(private val context:Context,private val linked:Boolean=false,private
  }
  private val file=AtomicFile(context.filesDir.resolve(partition?:if(linked)"linked" else "drafts"))
  fun withdrawals()=Vault(context,partition=requireNotNull(partition)+"-withdrawals")
+ fun papers()=Vault(context,partition=requireNotNull(partition)+"-papers")
  fun rejected()=Vault(context,partition=requireNotNull(partition)+"-rejected")
  fun business()=Vault(context,partition=(partition?:"sync-demo")+"-business")
  fun related()=Vault(context,true,partition=partition?.plus("-linked"))

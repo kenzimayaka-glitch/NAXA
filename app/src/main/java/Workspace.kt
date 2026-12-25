@@ -24,6 +24,7 @@ class AccountSpace(val context:Context,val session:DraftSession){
   local.related().erase()
   
   local.business().withdrawals().erase()
+  local.business().papers().erase()
   local.business().rejected().erase()
   local.business().erase()
   local.erase()

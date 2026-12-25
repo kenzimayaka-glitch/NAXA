@@ -151,6 +151,7 @@ import java.util.UUID
      val visit=history.first()
      val inactive=customer(visit[3]) in blocked
      Text(decisionSummary(contactView(history,blocked)),modifier=Modifier.testTag("detailSummary"),style=MaterialTheme.typography.bodyMedium)
+     if(key !in conflicts)PaperPanel(store,key,log)
      if(inactive){
       Text("Consentement retiré · rappels bloqués sur ce compte et ce site, sur cet appareil.",modifier=Modifier.testTag("contactWithdrawn").semantics{liveRegion=LiveRegionMode.Polite})
      }else if(visit[6]!="Aucun"){
