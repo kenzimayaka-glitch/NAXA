@@ -30,7 +30,7 @@ export function createRecoveryClient({url,key,fetcher=fetch}){
    const c=await auth("factors/"+factor+"/challenge","POST",{},token);
    if(!uuid.test(c?.id??""))throw Error("ACCESS_DENIED");
    const s=await auth("factors/"+factor+"/verify","POST",{challenge_id:c.id,code},token);
-   if(typeof s?.access_token!=="string")throw Error("ACCESS_DENIED");return s.access_token;
+   if(typeof s?.access_token!=="string"||!s.access_token.trim()||s.access_token===token)throw Error("ACCESS_DENIED");return s.access_token;
   },
   async list(token){const data=await edge("list",{},token);if(!Array.isArray(data?.requests))throw Error("ACCESS_DENIED");return data.requests},
   async complete(token,id,reason,password){

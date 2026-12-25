@@ -2,3 +2,12 @@ import test from "node:test";import assert from "node:assert/strict";import {pub
 const url="https://idupfjbkwjcavyisxteo.supabase.co",key="sb_publishable_fixture";
 test("only explicit project and public key allowed",()=>{assert.ok(publicKeyAllowed(key));assert.equal(publicKeyAllowed("sb_secret_fixture"),false);assert.throws(()=>createRecoveryClient({url:"https://other.example",key}));assert.throws(()=>createRecoveryClient({url,key:"sb_secret_fixture"}));});
 test("missing pre-enrolled MFA logs out and blocks recovery",async()=>{let paths=[];const c=createRecoveryClient({url,key,fetcher:async u=>{paths.push(new URL(u).pathname);return new URL(u).pathname.endsWith("/token")?Response.json({access_token:"fixture"}):new URL(u).pathname.endsWith("/user")?Response.json({factors:[]}):new Response(null,{status:204})}});await assert.rejects(c.login("qa@example.test","fixture"),/MFA_ENROLLMENT_REQUIRED/);assert.deepEqual(paths,["/auth/v1/token","/auth/v1/user","/auth/v1/logout"])});
+
+test("a successful TOTP response must replace the provisional token",async()=>{
+ const factor="10000000-0000-4000-8000-000000000001";
+ for(const value of ["provisional"," ","verified"]){
+  const c=createRecoveryClient({url,key,fetcher:async path=>Response.json(path.endsWith("/challenge")?{id:factor}:{access_token:value})});
+  if(value==='verified')assert.equal(await c.verify('provisional',factor,'123456'),value);
+  else await assert.rejects(c.verify('provisional',factor,'123456'));
+ }
+});
