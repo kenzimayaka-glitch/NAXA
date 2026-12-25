@@ -168,4 +168,23 @@ class NoticeScopeComposeTest {
   compose.onNodeWithText("Ouvrir").performClick()
   compose.runOnIdle{assertEquals(0,writes);assertEquals(2,reads);assertEquals(listOf("invitation"),opened)}
  }
+
+ @Test fun localSearchIsAccentInsensitiveAndNeverMarksRead() {
+   val actor=session()
+   var calls=0
+   val transport:suspend (String,JSONObject,Session)->Any={_,_,_->
+      calls++
+      JSONObject().put("items",JSONArray().put(JSONObject().put("kind","invitation").put("k","one").put("title","Réunion Douala")))
+   }
+   compose.setContent{MaterialTheme{ScopedNoticeInbox(false,actor,transport){error("unexpected navigation")}}}
+   compose.waitUntil(10000){compose.onAllNodesWithTag("notice-search").fetchSemanticsNodes().isNotEmpty()}
+   val field=compose.onNodeWithTag("notice-search")
+   field.performTextInput("reunion")
+   compose.onNodeWithText("Réunion Douala",substring=true).assertExists()
+   field.performTextReplacement("inconnu")
+   compose.onNodeWithText("Réunion Douala",substring=true).assertDoesNotExist()
+   compose.onNodeWithTag("notice-reset").performClick()
+   compose.onNodeWithText("Réunion Douala",substring=true).assertExists()
+   compose.runOnIdle{assertEquals(1,calls)}
+ }
 }

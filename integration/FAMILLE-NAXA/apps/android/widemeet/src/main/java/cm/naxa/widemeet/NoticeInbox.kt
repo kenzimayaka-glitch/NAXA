@@ -6,6 +6,7 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import cm.naxa.widemeet.auth.*
 import kotlinx.coroutines.CancellationException
@@ -42,11 +43,22 @@ import org.json.JSONObject
  LaunchedEffect(session.deviceId,session.accessToken){busy=true;items=emptyList();try{refresh()}catch(e:CancellationException){throw e}catch(e:Exception){error=true}finally{busy=false}}
  Card(Modifier.fillMaxWidth()){Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
  Text(tr("Notifications","Notifications"),style=MaterialTheme.typography.titleMedium);TextButton(enabled=!busy,onClick={work{refresh()}}){Text(tr("Actualiser","Refresh"))}
- val visible=items.filter{filter=="all"||(if(filter=="unread")it.isNull("read_at") else !it.isNull("read_at"))}
+ var query by remember { mutableStateOf("") }
+ val normalized=java.text.Normalizer.normalize(query.trim(),java.text.Normalizer.Form.NFD).replace(Regex("\\p{M}+"),"").lowercase()
+ val visible=items.filter{notice->
+    val matchesRead=filter=="all" || (if(filter=="unread") notice.isNull("read_at") else !notice.isNull("read_at"))
+    matchesRead && (normalized.isEmpty() || java.text.Normalizer.normalize(notice.optString("title",""),java.text.Normalizer.Form.NFD)
+        .replace(Regex("\\p{M}+"),"").lowercase().contains(normalized))
+ }
+ if(!error && items.isNotEmpty()){
+  OutlinedTextField(query,{query=it},singleLine=true,modifier=Modifier.fillMaxWidth().testTag("notice-search"),
+    label={Text(tr("Titre de la notification","Notification title"))},
+    trailingIcon={if(query.isNotEmpty())TextButton(onClick={query=""},modifier=Modifier.testTag("notice-clear")){Text(tr("Effacer","Clear"))}})
+ }
  if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
  if(error)Text(tr("Notifications indisponibles.","Notifications unavailable."),Modifier.semantics { liveRegion=LiveRegionMode.Polite })else{Text(tr("Non lues : ","Unread: ")+items.count{it.isNull("read_at")}+" / "+items.size);Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)){for((k,label) in listOf("all" to tr("Toutes","All"),"unread" to tr("Non lues","Unread"),"read" to tr("Lues","Read"))){FilterChip(selected=filter==k,onClick={filter=k},label={Text(label)})}};if(!busy && visible.isEmpty()) {
    Text(tr("Aucune notification dans cette vue.","No notifications in this view."),Modifier.semantics { liveRegion=LiveRegionMode.Polite })
-   if(filter!="all" && items.isNotEmpty()) TextButton(onClick={filter="all"}) {
+   if((filter!="all" || query.isNotEmpty()) && items.isNotEmpty()) TextButton(onClick={filter="all";query=""},modifier=Modifier.testTag("notice-reset")) {
     Text(tr("Afficher toutes les notifications","Show all notifications"))
    }
   }}
