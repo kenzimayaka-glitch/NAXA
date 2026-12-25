@@ -18,7 +18,7 @@ try{
  const wait=text=>page.getByText(text,{exact:true}).first().waitFor()
  const payer=page.getByRole('heading',{name:'Mes moyens d’encaissement NAXA'})
  await wait('Abonnement : Actif')
- await wait('Paiement rapproché — activation en attente de vérification')
+ await page.getByRole('cell').filter({hasText:'Paiement rapproché — activation en attente de vérification'}).waitFor()
  assert.equal(await payer.count(),0)
  await switchTo('support','new','NEW')
  await wait('Versement à confirmer')
