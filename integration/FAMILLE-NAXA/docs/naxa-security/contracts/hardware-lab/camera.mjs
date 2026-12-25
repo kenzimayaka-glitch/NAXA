@@ -31,7 +31,7 @@ async function run(file,shouldRead){
  });
  try{
   const page=await ctx.newPage();await page.goto(origin+"/");await page.getByText("Connexion SECURITY",{exact:true}).click();await page.getByLabel("Identifiant de recette (e-mail provisionné)").fill("camera@example.invalid");await page.getByLabel("Mot de passe",{exact:true}).fill("synthetic");await page.getByRole("button",{name:"Connexion",exact:true}).click();await page.getByText("Accès SECURITY confirmé.").waitFor();
-  await page.goto(origin+"/#/B4.26");const pass=page.getByRole("region",{name:"Passage temporaire"}),scanner=pass.getByRole("region",{name:"Lecture QR locale"});
+  await page.evaluate(()=>{location.hash="/B4.26"});const pass=page.getByRole("region",{name:"Passage temporaire"}),scanner=pass.getByRole("region",{name:"Lecture QR locale"});
   await scanner.getByRole("button",{name:"Scanner le QR",exact:true}).click();
   if(shouldRead){await scanner.getByText("Code lu. Confirmez au serveur.",{exact:true}).waitFor();assert.equal(await pass.getByLabel("Code de passage",{exact:true}).inputValue(),code);assert.equal(await pass.getByRole("button",{name:"Vérifier le QR et consigner l’entrée"}).isEnabled(),true)}
   else{await scanner.getByText("Présentez le QR à la caméra.",{exact:true}).waitFor();await page.waitForFunction(()=>document.querySelector("video")?.readyState>=2);assert.equal(await pass.getByLabel("Code de passage",{exact:true}).inputValue(),"");await scanner.getByRole("button",{name:"Arrêter la caméra",exact:true}).click()}
