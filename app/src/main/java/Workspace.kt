@@ -23,6 +23,7 @@ class AccountSpace(val context:Context,val session:DraftSession){
   queue.clear()
   local.related().erase()
   local.extraLedger().erase()
+  local.business().papers().erase()
   local.business().rejected().erase()
   local.business().erase()
   local.erase()

@@ -177,6 +177,7 @@ import java.util.UUID
     Column{
      Text(decisionSummary(history),modifier=Modifier.testTag("detailSummary"),style=MaterialTheme.typography.bodyMedium)
      if(key !in conflicts)ReviewPanel(history,log)
+     if(key !in conflicts)PaperPanel(store,key,log)
     }
    }
    if(key in conflicts && session!=null)item{
