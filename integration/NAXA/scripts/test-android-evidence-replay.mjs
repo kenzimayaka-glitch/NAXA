@@ -168,3 +168,53 @@ test("A receipt must belong to both client and order. POS remains pending.",asyn
   }
   assert.deepEqual(state.writes,[]);
 });
+
+test("A redelivery with a new phone timestamp remains one credit even with competing requests", async()=>{
+  const {state,body,send,status}=setup();
+  const now=Date.now();
+  body.smsReceivedAt=new Date(now-1000).toISOString();
+  const results=await Promise.all([send(),send()]);
+  assert.deepEqual(results.map(x=>x.status).sort(),[200,202]);
+  body.smsReceivedAt=new Date(now).toISOString();
+  assert.equal((await (await send()).json()).status,"duplicate");
+  assert.equal(state.events.size,1);
+  body.smsText=credit("4999");
+  assert.equal((await send()).status,202);
+  assert.equal(state.events.size,2); // Disagreement remains visible to the reviewer
+  assert.deepEqual([...state.events.values()].map(e=>e.amount),[5000,4999]);
+  assert.ok([...state.events.values()].every(e=>e.match_status==="manual_review"));
+  assert.equal((await (await status()).json()).status,"not_submitted");
+});
+
+test("An exact retry of a pre-upgrade message keeps its old idempotency boundary",async()=>{
+  const {state,body,send}=setup();
+  const {deviceId,canal:channel,senderOriginAddress:sender,smsReceivedAt,smsText}=body;
+  state.tables.naxa_payment_evidence_intake={id:"old",device_id:deviceId,
+    source_payload_sha256:createHash("sha256").update(JSON.stringify({deviceId,channel,sender,smsReceivedAt,smsText})).digest("hex")};
+  assert.equal((await (await send()).json()).status,"duplicate");
+  assert.deepEqual(state.writes,[]);
+});
+
+test("Debits, compound credits, private codes and truncated payloads cannot enter credit intake",async()=>{
+  const {state,body,send}=setup();
+  for (const text of [french("5000"),credit("5000")+" "+credit("5000"),credit("5.25"),
+      credit("5000")+" ID Transaction : TEST02", credit("5000")+" O.T.P. 1234",
+      credit("5000")+" code de sécurité 1234",credit("5000")+" one-time password 1234"]) {
+    body.smsText=text;
+    assert.equal((await send()).status,422);
+  }
+  body.smsText=credit("5000")+"x".repeat(8000);
+  assert.equal((await send()).status,400);
+  assert.deepEqual(state.writes,[]);
+});
+
+test("Independent GrillaD and NAXA+ parsers give the same result for both sides",async()=>{
+  const other=await compile(read("../FAMILLE-NAXA/supabase/functions/grillad/naxa-payment-sms.ts"));
+  for(const message of [english("5,000.00"),french("5000,00"),credit("5 000,00"),credit("50,01"),
+      credit("5")+" "+french("5"),english("5000").replace("2026-12-25","2026-02-30")]){
+    assert.deepEqual(other.parsePromoteurPaymentSms(message,channel),parse(message,channel));
+  }
+  const orange="Paiement de NAXA réussi par 237690001122 ID transaction: ABC123456, montant: 5 000 FCFA";
+  assert.equal(parse(orange+" "+orange,"orange_money"),null);
+  assert.equal(parse(english("5000")+" "+orange,channel),null);
+});
