@@ -1,0 +1,81 @@
+name: Jobly - vérifier les preuves sans rejouer les recettes
+on:
+  workflow_dispatch:
+  push:
+    branches: [jobly-bulk-reserves-20261225]
+    paths: [.github/workflows/jobly-verify-receipts.yml, audit/recettes-independantes.md]
+permissions: {actions: read, contents: read}
+jobs:
+  results:
+    if: github.repository == 'kenzimayaka-glitch/NAXA'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/workflows
+            audit
+      - name: Relever les résultats Jobly à partir du registre des preuves
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import json,re,subprocess,os,pathlib
+          doc=pathlib.Path('audit/recettes-independantes.md').read_text()
+          ids=sorted(set(re.findall(r'https://github.com/kenzimayaka-glitch/NAXA/actions/runs/([0-9]+)\)',doc.split('## Points qui exigent')[0])))
+          if len(ids)<8:raise SystemExit('Incomplete record')
+          def result(run):
+              cmd=['gh','api','repos/kenzimayaka-glitch/NAXA/actions/runs/'+run,'--jq','[.repository.full_name,.status,.conclusion,.head_sha]']
+              repo,status,conclusion,rev=json.loads(subprocess.check_output(cmd,text=True))
+              assert repo=='kenzimayaka-glitch/NAXA'
+              print('RECEIPT',run,rev[:10],status,conclusion)
+              return status=='completed' and conclusion=='success'
+          ok=[result(x) for x in ids]
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as out:
+              print('## Recettes de référence',file=out)
+              print(f'{sum(ok)} exécutions réussies sur {len(ids)} vérifiées. Les comptes et les autorisations hébergés sont suivis séparément.',file=out)
+          if not all(ok): raise SystemExit('Reference run unavailable or unsuccessful')
+  contents:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: |
+            .github/workflows
+            qa
+            audit
+      - name: Vérifier le périmètre du correctif et l’assemblage avec la qualification
+        env:
+          BASE: 74319838f68b069b6b6af401902585271d948ea5
+          PARALLEL: 0eadc7f0a9cd89a14a7606871e36cd6c778a5e77
+          FORK: e7de4a7d8952e8d971fecd9e760cdc883bd5ed6d
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 --filter=blob:none origin "$BASE" "$PARALLEL" "$FORK"
+          git merge-tree --write-tree --merge-base="$FORK" HEAD "$PARALLEL" > "$RUNNER_TEMP/merge" || {
+            grep -E 'CONFLICT|^integration/' "$RUNNER_TEMP/merge" | cut -c1-150 || true
+            exit 1
+          }
+          git diff --name-only "$BASE" HEAD > "$RUNNER_TEMP/files"
+          python3 - "$RUNNER_TEMP/files" <<'PY'
+          import pathlib as p,sys,subprocess as sp,yaml,ast
+          files=p.Path(sys.argv[1]).read_text().splitlines()
+          for f in files:
+              assert f.startswith(('qa/','.github/workflows/jobly-','audit/')),f
+              path=p.Path(f)
+              if not path.is_file(): continue
+              assert not path.is_symlink()
+              if path.suffix=='.yml':
+                  job=yaml.safe_load(path.read_text())
+                  assert job['jobs'] and all(v=='read' for v in job.get('permissions',{}).values())
+                  events=job.get('on',job.get(True,{}))
+                  assert 'workflow_dispatch' in events
+                  if 'push' in events: assert events['push']['branches']==['jobly-bulk-reserves-20261225']
+              if path.suffix=='.mjs':sp.run(['node','--check',f],check=True)
+              if path.suffix=='.sh':sp.run(['bash','-n',f],check=True)
+              if path.suffix=='.py':ast.parse(path.read_text())
+          print('PASS',len(files),'files confined to QA and CI, compatible Git trees')
+          PY
