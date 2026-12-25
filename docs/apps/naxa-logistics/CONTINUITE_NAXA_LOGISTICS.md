@@ -1,5 +1,33 @@
 # NAXA Logistics · Continuité du 25 décembre 2026
 
+## BULK 15 · Rectification des sièges au guichet · 25 décembre 2026
+
+**Technique 🟡 partiel · Commercial 🔴 non validé**
+
+Reprise de [e0cef190](https://github.com/kenzimayaka-glitch/NAXA/commit/e0cef190e7a85409575e45486e0a5ef34aea3557) sur la branche `work/naxa-logistics`. Les preuves antérieures gardent leur portée sur les révisions indiquées.
+
+### 🟢 Contrôles ciblés de P124–P125 et P136
+
+Une place reste identique après permutation des numéros ou ajout de zéros. La correction doit changer la sélection réelle en conservant le groupe et le nombre de passagers. Le contrôle refuse un nombre de voyageurs incompatible avec le format serveur et deux villes identiques après suppression des espaces. Les horaires de disponibilité suivent l’heure de Douala.
+
+7 contrôles JVM et 2 essais Android. Le parcours tactile refuse une capacité insuffisante, ferme la simulation et repère le siège 23 à réaffecter sur 20 places avant de relire le journal distant.
+
+Les deux instances du coffre tentent de remplacer la même version du journal dans le même processus. Une seule écriture est acceptée. La seconde ne modifie ni le journal ni l’archive des refus. Une nouvelle lecture permet une reprise. Cette protection locale complète la relecture distante effectuée séparément sur PostgreSQL 17 éphémère avec un émulateur Android 15.
+
+Révision contrôlée · [c4fc378ad31a95331ade31abb026d14ee227308b](https://github.com/kenzimayaka-glitch/NAXA/commit/c4fc378ad31a95331ade31abb026d14ee227308b)  
+Preuve GitHub Actions Jobly · [Actions 51764796144 · tâche 160028100958](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51764796144/job/160028100958)
+
+[APK de démonstration hors ligne et empreinte](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51764796144/artifacts/17840486417) · [Rapports des essais](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51764796144/artifacts/17840406758)
+
+SHA-256 de naxa-logistics.apk · `7bd113543f8e4eea41cdb364961800d08908a23dee763ca7cea4febcadc401b9`
+
+La démonstration conserve la version Android 0.14. La signature de distribution et la mise à niveau sans perte restent à vérifier sur un candidat de livraison ultérieur.
+
+### 🟡 Couverture métier et 🔴 conditions de livraison
+
+L’équipe transport doit rapprocher expiration, règlement autorisé, émission du billet, lecture unique du QR et remboursement sur les systèmes prévus. Les bagages, le fret, l’entrepôt, la chaîne du froid et les corridors gardent leur suivi distinct. Le résultat de cette passe ne couvre pas à lui seul les 142 parcours. Les autres exigences conservent leur statut documenté. Aucune migration, publication ou écriture en production.
+
+
 ## BULK 14 · LOG-10 et LOG-12 · Capacité et horaires d’un véhicule de remplacement
 
 **🟢 Contrôles ciblés réussis · 🟡 Produit technique partiel · 🔴 Mise en service non validée**
