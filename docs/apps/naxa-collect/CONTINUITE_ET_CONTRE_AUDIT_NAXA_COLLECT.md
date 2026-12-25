@@ -1,3 +1,36 @@
+# NAXA Collect · Continuité du 25 décembre 2026
+
+## Point de reprise BULK 7
+
+Branche [work/naxa-collect](https://github.com/kenzimayaka-glitch/NAXA/tree/work/naxa-collect). Le candidat Android 0.7 [dc15e001](https://github.com/kenzimayaka-glitch/NAXA/commit/dc15e0011da88262af1bb6efe24c2259b3da3814) prolonge le candidat 0.6 [28901dd2](https://github.com/kenzimayaka-glitch/NAXA/commit/28901dd24f80ee636e87d04affed33d7d11cd129). Le commit de continuité qui suit ne change pas le code. Vérifier la tête de branche avant toute reprise.
+
+[Campagne GitHub Actions](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51693912567) · [Archive APK de débogage](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51693912567/artifacts/17812776226) · [Rapport Android](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51693912567/artifacts/17812229514). Les trois tâches ont réussi. Six tests instrumentés ont été exécutés sous Android 15. Les artefacts GitHub ont une durée de conservation limitée.
+
+## Acquis et limites de preuve
+
+| Lot | Fonction vérifiée ou livrée | Limite |
+| --- | --- | --- |
+| 1–2 | P042 · Visite avec motif et issue déclarée. Correction et historique chiffrés. | Brouillons de test. |
+| 3–4 | P043 · Report de visite après absence ou refus. Recherche et récapitulatif local. | Fonctions partielles, sans décision métier distante. |
+| 5–6 | P045, P058 et P092. File locale, contrôle du site, relecture de la source après reconnexion. | Identité et données éphémères sur les machines GitHub Actions. |
+| 7 | Envoi des versions liées avec référence à la révision exacte du parent, retour serveur contrôlé, détail dépliable dans la file. | L’envoi est déclenché par le test instrumenté. Aucun serveur permanent dans l’APK. |
+
+Les scripts database/001_drafts.sql et database/002_links.sql sont appliqués dans cet ordre en recette isolée. Les contrôles couvrent le rejet des doublons divergents, des versions manquantes, des nouvelles opérations sur parent dépassé et de l’accès hors périmètre. Un rejeu identique conserve le premier résultat. Le test de perte de réponse injecte une erreur après écriture. La reprise est bornée à trois essais pour les erreurs d’entrée-sortie et HTTP 502–504. Les refus métier ne sont pas relancés automatiquement.
+
+## Réserves à reprendre
+
+1. Le bilan de tournée reste provisoire. Vérifier plafond, session de caisse, droits du superviseur, affectation et traitement des écarts avant tout reçu ou encaissement.
+2. Relier la session Android à un site autorisé et cloisonner les données locales par utilisateur. Persister les accusés et programmer la reprise au retour du réseau, y compris après arrêt du processus. Prévoir une résolution explicite des conflits et la purge après révocation.
+3. Le registre contient 99 parcours et 181 surfaces. Les identifiants mentionnés ci-dessus indiquent les fonctions abordées. La couverture complète par rôle, langue et état reste à établir. Ne pas déduire de pourcentage des tests techniques.
+4. Conserver le cahier des charges et le prompt maître du dossier. Le détail dépliable reprend la logique liste–fiche des [vidéos de suivi et réservation](https://github.com/kenzimayaka-glitch/NAXA/tree/3cf18bda507d8229397532bb5f973796f32a9c65/VIDEOS). Voir aussi [l’audit des références stockées](https://github.com/kenzimayaka-glitch/NAXA/blob/3cf18bda507d8229397532bb5f973796f32a9c65/docs/apps/naxa-tv/AUDIT_UI_UX_CANALPLUS_NAXA_TV_2026-12-24.md). Restent la comparaison visuelle sur appareil, TalkBack, le retour prédictif annulé, les modes de mouvement et la localisation.
+5. Aucun déploiement commercial. Utiliser uniquement GitHub Actions pour les recettes et conserver les instances temporaires isolées.
+
+---
+
+## Archive du cadrage initial du 24 décembre
+
+Ce qui suit décrit la situation avant développement.
+
 # NAXA COLLECT — continuité et contre-audit documentaire (24/12/2026)
 **Aucun code, déploiement, CI, appareil, données réelles, approbation de prêt, paiement ou contact client.** 99 parcours, 181 surfaces logiques distinctes (pages/feuilles/racines selon rôle) et 13 familles en proposition. Vérification structurelle exécutée : 99 IDs P001–P099 uniques; 181 S001–S181 uniques, zéro liaison P→S inexistante, zéro surface orpheline, champs TSV homogènes (9 parcours et 10 surfaces). Pas 181 pages codées ni 99 scénarios exécutés. La matrice règle le périmètre de conception ; une nouvelle exigence après validation versionne CDC et prompt, conserve les identifiants existants et documente la différence. 
 ## Contre-audit
