@@ -108,3 +108,24 @@ fun attention(h:Journal,now:java.time.LocalDateTime=java.time.LocalDateTime.now(
  qty<=threshold->"Pour repasser au-dessus du seuil · ${threshold-qty+1} ${r[5]}"
  else->"Marge au-dessus du seuil · ${qty-threshold} ${r[5]}"})
 }
+
+
+fun decisionSummary(h:Journal):String{
+ val stock=h.first()
+ val unit=stock[5]
+ val received=stock[6].toLong()+h.filter{it[0]=="5"}.sumOf{it[3].toLong()}
+ val used=h.filter{it[0]=="1"}.sumOf{it[3].toLong()}
+ val arrivals=h.filter{it[0]=="4"}.map{it[3]}.toSet()
+ val transfers=h.filter{it[0]=="2"}
+ val moving=transfers.filter{it[5] !in arrivals}.sumOf{it[3].toLong()}
+ val sent=transfers.sumOf{it[3].toLong()}
+ return buildString {
+  append(stock[3]+" · "+stock[4]+"\n")
+  append("Entrées "+received+" "+unit+" · Consommation "+used+" "+unit)
+  append("\n"+moving+" "+unit+" en transit · "+(sent-moving)+" "+unit+" livrés")
+  append("\nDisponible · "+(received-used-sent)+" "+unit)
+  val last=h.last()
+  if(last[0]=="2")append("\nVers "+last[4]+" · "+last[5])
+  if(last[0]=="3")append("\nÉcart observé · "+(last[3].toLong()-received+used+sent)+" "+unit)
+ }
+}
