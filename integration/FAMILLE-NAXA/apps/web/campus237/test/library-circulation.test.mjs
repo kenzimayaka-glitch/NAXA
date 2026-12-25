@@ -19,9 +19,12 @@ function setup(t){
  const write=(action,id,version,extra={})=>db.library({schoolId,actor,student,event:{action,id,resourceId:copy.id,studentId:student.id,expectedVersion:version,at:now,...extra}})
  const read=(scope=actor)=>db.libraryRecord({schoolId:scope.schoolId,actor:scope,copy:copy.id})
  const reopen=(failBeforeCommit=false)=>{db.close();db=openServicesP04Lab({filename,clock:()=>now,failBeforeCommit})}
- const queue=()=>db.reserve({title:{id:'book',schoolId,status:'active'},actor,student:{...student,id:'second'},request:{id:'hold',titleId:'book',studentId:'second'}})
+ const queue=(pupil="second",key="hold")=>db.reserve({title:{id:'book',schoolId,status:'active'},actor,student:{...student,id:pupil},request:{id:key,titleId:'book',studentId:pupil}})
  assert.equal(write('lend_book','loan',0,{dueAt:200}).status,'committed')
- return {write,read,actor,reopen,queue,setTime:v=>{now=v}}
+ const scope={schoolId,actor,reservationId:'hold',titleId:'book',studentId:'second'};
+ const find=extra=>db.reservationRecord({...scope,...extra})
+ const cancel=extra=>db.cancelReservation({...scope,eventId:'cancel',...extra})
+ return {write,read,actor,reopen,queue,find,cancel,setTime:v=>{now=v}}
 }
 test('loan lifecycle survives restart, history and overdue status stay in the right school',t=>{
  const {write,read,actor,reopen,setTime}=setup(t)
@@ -60,4 +63,37 @@ test('extension cannot backdate and rollback is atomic',t=>{
  assert.equal(read().history.length,1)
  setTime(220)
  assert.equal(write('renew_book','renew',1,{loanId:'loan',dueAt:300,at:110}).reason,'DUE_DATE')
+})
+
+test('a scoped cancellation advances the queue without disclosing another pupil',t=>{
+ const {queue,actor,reopen,find,cancel,write}=setup(t)
+ const third={reservationId:'hold3',studentId:'third'}
+ assert.equal(queue().position,1)
+ assert.equal(queue('third','hold3').position,2)
+ assert.deepEqual(find(third),{status:'read',state:'waiting',reservationId:'hold3',position:2})
+ for(const invalid of [{schoolId:'B'},{studentId:'third'},{titleId:'other'},{actor:{...actor,role:'teacher'}},{actor:{...actor,verified:false}}]){
+  assert.equal(cancel(invalid).status,'rejected')
+  assert.equal(find(invalid).status,'rejected')
+ }
+ reopen(true)
+ assert.throws(()=>cancel(),/INJECTED_FAILURE/)
+ reopen()
+ assert.equal(find().position,1)
+ assert.equal(cancel().status,'committed')
+ reopen()
+ assert.equal(find().state,'cancelled')
+ assert.equal(find().position,null)
+ assert.equal(cancel().reason,'REPLAY')
+ assert.equal(find(third).position,1)
+ assert.equal(write('renew_book','renew',1,{loanId:'loan',dueAt:300}).reason,'QUEUE_PRIORITY')
+ assert.equal(cancel({...third,eventId:'cancel3'}).state,'cancelled')
+ assert.equal(write('renew_book','renew',1,{loanId:'loan',dueAt:300}).status,'committed')
+})
+test('a new loan cannot be backdated to mask an expired due date',t=>{
+ const {write,read,setTime}=setup(t)
+ assert.equal(write('return_book','back',1).status,'committed')
+ setTime(400)
+ assert.equal(write('lend_book','next',2,{at:100,dueAt:200}).reason,'LOAN_NOT_AUTHORIZED')
+ assert.equal(read().history.length,2)
+ assert.equal(write('lend_book','next',2,{dueAt:600}).status,'committed')
 })

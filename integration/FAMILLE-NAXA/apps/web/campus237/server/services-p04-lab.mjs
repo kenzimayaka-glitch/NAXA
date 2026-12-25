@@ -14,12 +14,42 @@ export function openServicesP04Lab({filename,clock=Date.now,failBeforeCommit=fal
  const allowed=(s,a,e)=>id(s)&&a?.verified===true&&a.schoolId===s&&id(a.id)&&id(e);
  const seen=(s,e)=>db.prepare('SELECT id FROM events WHERE school=? AND id=?').get(s,e);
  const log=(s,e)=>db.prepare('INSERT INTO events VALUES(?,?)').run(s,e);
+ const activeHold=q=>q.status==='waiting'||q.status==='allocated';
+ const locateHold=({schoolId,actor,reservationId,titleId,studentId})=>{
+  if(!allowed(schoolId,actor,reservationId)||actor.role!=='librarian'||!id(titleId)||!id(studentId))return null;
+  const queue=all('queues',schoolId).filter(q=>q.titleId===titleId);
+  const hold=queue.find(q=>q.id===reservationId&&q.schoolId===schoolId&&q.studentId===studentId);
+  return hold?{hold,position:activeHold(hold)?queue.filter(activeHold).findIndex(q=>q.id===hold.id)+1:null}:null;
+ };
  const save=(s,r)=>db.prepare('UPDATE resources SET body=? WHERE school=? AND id=?').run(JSON.stringify(r),s,r.id);
  return {
  seed(r){if(!id(r?.schoolId)||!id(r.id))throw Error('FIXTURE');db.prepare('INSERT INTO resources VALUES(?,?,?)').run(r.schoolId,r.id,JSON.stringify(r))},
  reserve({title,student,actor,request}={}){
   if(!allowed(title?.schoolId,actor,request?.id))return deny('SCOPE');return atomic(()=>{const school=title.schoolId;if(seen(school,request.id))return deny('REPLAY');const r=libraryReservation({title,student,actor,request,queue:all('queues',school).filter(q=>q.titleId===title.id),now:clock()});if(r.status!=='ready_for_server_queue')return r;
    db.prepare('INSERT INTO queues VALUES(?,?,?)').run(school,request.id,JSON.stringify({id:request.id,schoolId:school,titleId:title.id,studentId:student.id,status:'waiting'}));log(school,request.id);return {status:'committed',position:r.indicativePosition,allocationConfirmed:false};
+  });
+ },
+ reservationRecord(scope={}){
+  const match=locateHold(scope);
+  if(!match)return deny('RESERVATION_UNAVAILABLE');
+  const {hold,position}=match;
+  return {status:'read',reservationId:hold.id,state:hold.status,position};
+ },
+ cancelReservation(scope={}){
+  const {schoolId,actor,eventId}=scope;
+  if(!allowed(schoolId,actor,eventId)||actor.role!=='librarian')return deny('SCOPE');
+  return atomic(()=>{
+   const match=locateHold(scope);
+   if(!match)return deny('RESERVATION_UNAVAILABLE');
+   if(seen(schoolId,eventId))return deny('REPLAY');
+   const {hold}=match;
+   if(hold.status!=='waiting')return deny('NOT_WAITING');
+   const cancelledAt=clock();
+   if(!Number.isSafeInteger(cancelledAt)||cancelledAt<0)return deny('CLOCK');
+   const updated={...hold,status:'cancelled',cancelledBy:actor.id,cancelledAt,eventId};
+   db.prepare('UPDATE queues SET body=? WHERE school=? AND id=?').run(JSON.stringify(updated),schoolId,hold.id);
+   log(schoolId,eventId);
+   return {status:'committed',reservationId:hold.id,state:updated.status};
   });
  },
  library({schoolId,actor,student,event}={}){
@@ -31,11 +61,12 @@ export function openServicesP04Lab({filename,clock=Date.now,failBeforeCommit=fal
    const r=schoolService({schoolId,actor,student,resource,event,seenIds:[]});
    if(r.status!=='ready_for_server_transaction'||!['lend_book','return_book','renew_book'].includes(r.action))return deny(r.reason??'ACTION');
    if(!Number.isSafeInteger(resource.version+1))return deny('VERSION');
+   if(r.action==='lend_book' && (!id(resource.titleId)||r.dueAt<=now))return deny('LOAN_NOT_AUTHORIZED');
    if(r.action==='renew_book'){
     if(resource.dueAt<=now||r.dueAt<=now)return deny('DUE_DATE');
-    if(all('queues',schoolId).some(q=>q.titleId===resource.titleId&&['waiting','allocated'].includes(q.status)))return deny('QUEUE_PRIORITY');
+    if(all('queues',schoolId).some(q=>q.titleId===resource.titleId&&activeHold(q)))return deny('QUEUE_PRIORITY');
    }
-   if(r.action==='lend_book'){const first=all('queues',schoolId).find(q=>q.titleId===resource.titleId&&q.status==='waiting');if(first&&first.studentId!==student.id)return deny('QUEUE_PRIORITY');if(first)db.prepare('UPDATE queues SET body=? WHERE school=? AND id=?').run(JSON.stringify({...first,status:'fulfilled'}),schoolId,first.id)}
+   if(r.action==='lend_book'){const first=all('queues',schoolId).find(q=>q.titleId===resource.titleId&&activeHold(q));if(first&&(first.studentId!==student.id||first.status==='allocated'))return deny('QUEUE_PRIORITY');if(first)db.prepare('UPDATE queues SET body=? WHERE school=? AND id=?').run(JSON.stringify({...first,status:'fulfilled'}),schoolId,first.id)}
    const returning=r.action==='return_book';
    const loanId=r.action==='lend_book'?event.id:resource.loanId;
    const next={...resource,version:resource.version+1,status:returning?'available':'on_loan',
