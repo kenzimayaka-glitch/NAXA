@@ -1,0 +1,100 @@
+name: Jobly · APK origin qualification
+on:
+  push:
+    branches: [work/qualif-apk-origines-2512]
+    paths: ['.github/workflows/qa-original-apks.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  apk:
+    name: APK ${{ matrix.clients }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: plus
+            root: integration/NAXA/android
+            clients: app
+          - profile: family
+            root: integration/FAMILLE-NAXA
+            clients: 'bootik zipple'
+          - profile: family
+            root: integration/FAMILLE-NAXA
+            clients: 'naxa-services naxa-services-beneficiary'
+          - profile: family
+            root: integration/FAMILLE-NAXA
+            clients: 'grillad loyable'
+          - profile: family
+            root: integration/FAMILLE-NAXA
+            clients: 'widemeet cotiz naxa-security'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions
+            ${{ matrix.root }}
+      - uses: actions/checkout@v6
+        if: contains(matrix.clients, 'naxa-security')
+        with:
+          ref: work/vigil-by-naxa
+          persist-credentials: false
+          path: active
+          sparse-checkout: integration/FAMILLE-NAXA/apps/android/naxa-security
+      - if: contains(matrix.clients, 'naxa-security')
+        run: |
+          cp -a active/integration/FAMILLE-NAXA/apps/android/naxa-security/. integration/FAMILLE-NAXA/apps/android/naxa-security/
+          git -C active rev-parse HEAD
+      - uses: ./.github/actions/original-clients
+        env:
+          FAMILY_ANON: ${{ vars.LOYABLE_PUBLIC_KEY }}
+        with:
+          source: ${{ matrix.profile }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-read-only: false
+      - name: Build and verify debug APKs
+        env:
+          CLIENTS: ${{ matrix.clients }}
+        working-directory: ${{ matrix.root }}
+        run: |
+          if [[ "$CLIENTS" = *naxa-services-beneficiary* ]] && ! grep -q '":naxa-services-beneficiary"' settings.gradle.kts; then
+            echo 'include(":naxa-services-beneficiary"); project(":naxa-services-beneficiary").projectDir = file("apps/android/naxa-services-beneficiary")' >> settings.gradle.kts
+          fi
+          tasks=()
+          for name in $CLIENTS; do tasks+=(":$name:assembleDebug"); done
+          code=0
+          gradle --continue --no-daemon --max-workers=2 -Dkotlin.compiler.execution.strategy=in-process "${tasks[@]}" > "$RUNNER_TEMP/gradle.log" 2>&1 || code=$?
+          python3 - <<'PY'
+          import re,pathlib,os
+          log=pathlib.Path(os.environ['RUNNER_TEMP'],'gradle.log').read_text(errors='replace')
+          for l in log.splitlines():
+            if re.match(r'^(e: |ERROR: |\* What went wrong|Execution failed|> |Cannot |Could not |.*[Ee]xception:|BUILD |.*error:|.*failed for|.*requires |.*compile against|.*AAR metadata|.*is currently compiled|.*has not been set)',l) and not re.search(r'eyJ|sb_(publishable|secret)|token|password|signingKey',l,re.I):
+              print(l[:320])
+          PY
+          tools="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)"
+          for name in $CLIENTS; do
+            path="apps/android/$name"
+            if [ "$name" = app ]; then path=app; fi
+            apk="$path/build/outputs/apk/debug/$name-debug.apk"
+            if ! test -s "$apk"; then echo "ABSENT $name"; code=1; continue; fi
+            "$tools" verify "$apk"
+            python3 - "$apk" "$name" <<'PY'
+          import os,sys,zipfile
+          with zipfile.ZipFile(sys.argv[1]) as ap:
+            target=os.environ['SUPABASE_PROJECT_REF'].encode()
+            if sys.argv[2]=='naxa-security':target=os.environ['SECURITY_PUBLISHABLE_KEY'].encode()
+            if not any(target in ap.read(p) for p in ap.namelist() if p.endswith('.dex')):raise SystemExit('No compiled target in '+sys.argv[2])
+          print('VERIFIED',sys.argv[2])
+          PY
+            sha256sum "$apk"
+          done
+          exit "$code"
