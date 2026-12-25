@@ -61,7 +61,7 @@ if [[ "$GITHUB_REPOSITORY" == kenzimayaka-glitch/NAXA ]]; then
  cd integration/FAMILLE-NAXA
 fi
 # GoTrue's actual auth schema is retained; never load the mock auth bootstrap.
-docker exec supabase_db_grillad-local-stack psql -X -U supabase_admin -d postgres -v ON_ERROR_STOP=1 -c 'alter table auth.sessions add column if not exists tag text; grant select, update on auth.sessions to postgres; grant select on auth.users to postgres;'
+docker exec -e PGPASSWORD supabase_db_grillad-local-stack psql -h 127.0.0.1 -X -U supabase_admin -d postgres -v ON_ERROR_STOP=1 -c 'alter table auth.sessions add column if not exists tag text; grant select, update on auth.sessions to postgres; grant select on auth.users to postgres;'
 psql -X -v ON_ERROR_STOP=1 -c 'create extension if not exists pgcrypto;'
 psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/0001_famille_core_proposed.sql
 psql -X -v ON_ERROR_STOP=1 -f "$rls"
