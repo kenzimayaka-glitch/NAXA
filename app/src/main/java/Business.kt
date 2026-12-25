@@ -65,3 +65,19 @@ fun attention(h:Journal,now:java.time.LocalDateTime=java.time.LocalDateTime.now(
  remaining==0->"Complet"
  else->"Tarif · "+r[9]+" XAF par place"})
 }
+
+
+fun decisionSummary(h:Journal):String{
+ val trip=h.first()
+ val seats=occupied(h).map{it.toInt()}.sorted()
+ return buildString{
+  append(caption(trip)+" · "+trip[5]+" à "+trip[6]+" (Douala)\n")
+  append("Véhicule "+trip[7]+" · "+trip[8]+" places")
+  if(h.any{it[0]=="3"})append("\nDépart retiré") else{
+   append("\nSélection locale · "+seats.size+" × "+trip[9]+" XAF")
+   if(seats.isNotEmpty())append("\nSièges · "+seats.joinToString())
+   append("\n"+(seats.size*trip[9].toLong())+" XAF simulés")
+   append("\nVérifier les blocages en ligne avant tout engagement")
+  }
+ }
+}
