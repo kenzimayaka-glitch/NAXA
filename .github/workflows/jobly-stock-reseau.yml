@@ -1,0 +1,76 @@
+name: Jobly · stock et connexion hors ligne
+on:
+  workflow_dispatch:
+  push:
+    branches: [bulk/qualification-20261225]
+    paths:
+      - .github/workflows/jobly-stock-reseau.yml
+      - integration/qualification-14/stock.jobly.test.mjs
+      - integration/qualification-14/reseau.jobly.test.mjs
+      - integration/NAXA/src/lib/importStock.ts
+      - integration/NAXA/src/lib/network-status.ts
+      - integration/NAXA/src/app/api/health/route.ts
+permissions:
+  contents: read
+jobs:
+  stock:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          sparse-checkout: |
+            integration/qualification-14
+            integration/NAXA/src/lib
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Contrôler les trois fichiers depuis le point de reprise
+        run: |
+          set -euo pipefail
+          paths=(integration/NAXA/src/{lib/importStock.ts,lib/network-status.ts,app/api/health/route.ts})
+          git diff --exit-code --stat 53256d52d06e454140cbce920000c4e2fafc5b09 origin/main -- "${paths[@]}"
+          for branch in $(git branch -r --list 'origin/work/*'); do
+            git diff --exit-code --stat "origin/main...$branch" -- "${paths[@]}"
+          done
+          git show 53256d52d06e454140cbce920000c4e2fafc5b09:integration/NAXA/src/lib/importStock.ts > /tmp/before.mts
+          node --experimental-strip-types --input-type=module <<'JS'
+          import {suggererColonnesStock as old} from '/tmp/before.mts'
+          console.log('BEFORE',old(['EAN13','Stock','Prix achat']))
+          JS
+      - name: Tester les colonnes, lots et montants
+        run: node --experimental-strip-types --test integration/qualification-14/stock.jobly.test.mjs
+  reseau:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            integration/qualification-14
+            integration/NAXA/src/lib
+            integration/NAXA/src/app/api/health
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.75.0
+      - name: Qualifier le diagnostic avec Auth sur le runner uniquement
+        env:
+          SUPABASE_INTERNAL_IMAGE_REGISTRY: ghcr.io
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir /tmp/jobly-health && cd /tmp/jobly-health
+          supabase init
+          supabase start -x studio,imgproxy,edge-runtime,logflare,vector,supavisor,realtime,storage-api,postgres-meta,mailpit >/tmp/stack 2>&1
+          trap 'supabase stop --no-backup >/dev/null 2>&1 || true' EXIT
+          supabase status -o env >local.env
+          source local.env
+          [[ "$API_URL" == http://127.0.0.1:54321 ]]
+          export NEXT_PUBLIC_SUPABASE_URL="$API_URL" NEXT_PUBLIC_SUPABASE_ANON_KEY="$ANON_KEY"
+          node --experimental-strip-types --test "$GITHUB_WORKSPACE/integration/qualification-14/reseau.jobly.test.mjs"

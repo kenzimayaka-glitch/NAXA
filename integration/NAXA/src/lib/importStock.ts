@@ -43,7 +43,10 @@ export function normaliserColonneStock(value: unknown): string {
 }
 
 function scoreHeader(header: string, field: StockImportField): number {
-  const key = normaliserColonneStock(header);
+  const raw = normaliserColonneStock(header);
+  const key = field === "price" || field === "purchaseCost"
+    ? raw.replace(/ (?:f ?cfa|xaf)$/, "")
+    : raw;
   if (!key) return 0;
   const compact = key.replace(/\s/g, "");
   let best = 0;
@@ -61,15 +64,19 @@ export function suggererColonnesStock(headers: string[]): StockImportColumnMap {
   const mapping: StockImportColumnMap = {};
   const used = new Set<string>();
   const fields = Object.keys(ALIASES) as StockImportField[];
-  for (const field of fields) {
-    const ranked = headers
-      .map((header) => ({ header, score: scoreHeader(header, field) }))
-      .filter((item) => item.score >= 0.65 && !used.has(item.header))
+  // Let each column choose its strongest match before assigning it. In
+  // particular a sale-price prefix must never claim an exact purchase cost.
+  const candidates = headers.flatMap((header) => {
+    const scores = fields.map((field) => ({ field, header, score: scoreHeader(header, field) }))
       .sort((a, b) => b.score - a.score);
-    if (ranked[0]) {
-      mapping[field] = ranked[0].header;
-      used.add(ranked[0].header);
-    }
+    const [best, second] = scores;
+    if (!best || best.score < 0.65 || best.score === second?.score) return [];
+    return [best];
+  });
+  for (const { field, header } of candidates.sort((a, b) => b.score - a.score)) {
+    if (mapping[field] || used.has(header)) continue;
+    mapping[field] = header;
+    used.add(header);
   }
   return mapping;
 }

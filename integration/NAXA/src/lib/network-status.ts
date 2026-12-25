@@ -9,13 +9,15 @@ export async function isNaxaBackendReachable(timeoutMs = 3000): Promise<boolean>
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch("/api/health", {
+    const response = await fetch("/api/health?check=auth", {
       method: "GET",
       cache: "no-store",
       headers: { Accept: "application/json" },
       signal: controller.signal,
     });
-    return response.ok;
+    if (!response.ok || response.redirected) return false;
+    const result = await response.json();
+    return result?.ok === true && result.service === "naxa" && result.auth === true;
   } catch {
     return false;
   } finally {
