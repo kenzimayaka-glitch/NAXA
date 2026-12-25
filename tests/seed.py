@@ -11,3 +11,7 @@ subprocess.run(['psql',os.environ['DB_URL'],'-v','ON_ERROR_STOP=1','-c',q],check
 path=pathlib.Path('app/src/androidTest/assets/fixture.json')
 path.parent.mkdir(parents=True,exist_ok=True)
 path.write_text(json.dumps(dict(email=email,password=password,key=key,actor=actor,site=site)))
+
+runner=pathlib.Path('app/src/debug/assets/runner.json')
+runner.parent.mkdir(parents=True,exist_ok=True)
+runner.write_text(json.dumps(dict(key=key,site=site)))
