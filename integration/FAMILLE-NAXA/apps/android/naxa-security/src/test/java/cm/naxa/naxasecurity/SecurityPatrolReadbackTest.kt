@@ -18,4 +18,24 @@ class SecurityPatrolReadbackTest {
   assertFalse(patrolReadbackMatches("a","a","reviewed","reviewed","other","manager"))
   assertTrue(patrolReadbackMatches("a","a","reviewed","reviewed","manager","manager"))
  }
+ private val first=PatrolVisit("p","a",1,"Nord")
+ private val second=PatrolVisit("p","a",2,"Sud")
+ @Test fun visitOrderRejectsGapsAndDuplicates(){
+  assertEquals(listOf(first,second),validatedVisits("p","a",2,listOf(second,first)))
+  assertNull(validatedVisits("p","a",2,listOf(second)))
+  assertNull(validatedVisits("p","a",2,listOf(first,first)))
+  assertNull(validatedVisits("p","a",1,listOf(first,second)))
+ }
+ @Test fun visitScopeAndAgentMustMatch(){
+  assertNull(validatedVisits("q","a",2,listOf(first)))
+  assertNull(validatedVisits("p","b",2,listOf(first)))
+  assertNull(validatedVisits("p","a",2,listOf(first.copy(note=" "))))
+ }
+ @Test fun declarationNeedsSameNoteIndexAndServerCount(){
+  assertTrue(visitConfirmed(listOf(first),1,1,"Nord"))
+  assertFalse(visitConfirmed(listOf(first),1,1,"Sud"))
+  assertFalse(visitConfirmed(listOf(first),0,1,"Nord"))
+  assertFalse(visitConfirmed(emptyList(),1,1,"Nord"))
+  assertFalse(visitConfirmed(listOf(first,second),2,1,"Nord"))
+ }
 }

@@ -171,19 +171,32 @@ private fun BookNativeContent(host:BookExchangeNativeHost,session:NativeWorkspac
         BookNativeChoice(t("Mode","Mode"),filterMode,listOf("" to t("Tous","All"))+BookNativePolicy.modes.map{it to bookLabel(it,fr)},!busy){filterMode=it;resetSearch()}
         for((field,label) in listOf("grade" to t("Classe","Grade"),"subject" to t("Matière","Subject"),"edition" to t("Édition","Edition"))){val current=when(field){"grade"->filterGrade;"subject"->filterSubject;else->filterEdition};BookNativeChoice(label,current,listOf("" to t("Toutes","All"))+available.map{it.optString(field)}.filter{it.isNotBlank()}.distinct().sorted().map{it to it},!busy,"filter-"+field){v->when(field){"grade"->filterGrade=v;"subject"->filterSubject=v;else->filterEdition=v};resetSearch()}}
         BookNativeChoice(t("État","Condition"),filterCondition,listOf("" to t("Tous","All"))+BookNativePolicy.conditions.map{it to bookConditionLabel(it,fr)},!busy){filterCondition=it;resetSearch()}
-        OutlinedTextField(value=maxPrice,onValueChange={maxPrice=it.filter(Char::isDigit).take(15);resetSearch()},label={Text(t("Prix maximal FCFA","Maximum price XAF"))})
-        Button(enabled=!busy&&(maxPrice.isEmpty()||maxPrice.toLongOrNull()!=null),onClick={run{
+        val priceValid = maxPrice.length <= 15 && maxPrice.all { it in '0'..'9' }
+        OutlinedTextField(value=maxPrice, onValueChange={maxPrice=it;resetSearch()},
+            enabled=!busy, singleLine=true, isError=!priceValid,
+            modifier=Modifier.fillMaxWidth().testTag("book-price-limit"),
+            keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(keyboardType=androidx.compose.ui.text.input.KeyboardType.Number),
+            label={Text(t("Prix maximal FCFA","Maximum price XAF"))},
+            supportingText={if(!priceValid)Text(t("Saisissez un montant entier de 15 chiffres maximum.","Enter a whole amount of up to 15 digits."))})
+        val active = listOf(filterMode,filterGrade,filterSubject,filterEdition,filterCondition,maxPrice).count { it.isNotBlank() }
+        if(active>0 || maxPrice.isNotEmpty()) TextButton(enabled=!busy,modifier=Modifier.testTag("book-clear-filters"),onClick={
+            filterMode=""; filterGrade=""; filterSubject=""; filterEdition=""; filterCondition=""; maxPrice=""; resetSearch()
+        }) { Text(t("Effacer les filtres","Clear filters")+" ("+active+")") }
+        Button(enabled=!busy&&priceValid,modifier=Modifier.testTag("book-submit-search"),onClick={run{
             val query=JSONObject().args("yearId" to selectedYear,"network" to network,"pageSize" to 20).apply{if(own.isNotBlank()&&ownSelection.isEmpty())put("ownOfferId",own);for((k,v) in listOf("mode" to filterMode,"grade" to filterGrade,"subject" to filterSubject,"edition" to filterEdition,"condition" to filterCondition))if(v.isNotBlank())put(k,v);maxPrice.toLongOrNull()?.let{put("maxPriceXaf",it)}}
             val page=call("browse",query);results=page.rows("offers");nextCursor=page.optJSONObject("nextCursor");searchArgs=query
         }}){Text(t("Rechercher","Search"))}
+        if(!busy && searchArgs!=null) {
+            if(results.isEmpty()) Text(t("Aucun manuel ne correspond à cette recherche.","No textbooks match your search."),Modifier.testTag("book-no-match"))
+            else Text(t("Offres affichées","Offers shown")+" · "+results.size)
+        }
         if(nextCursor!=null&&searchArgs!=null)TextButton(enabled=!busy,onClick={run{
             val page=call("browse",JSONObject(searchArgs!!.toString()).put("cursor",nextCursor))
             results=(results+page.rows("offers")).distinctBy{it.optString("schoolId")+":"+it.optString("id")};nextCursor=page.optJSONObject("nextCursor")
         }}){Text(t("Afficher plus","Show more"))}
-        Button(enabled=!busy&&wanted.isNotEmpty(),onClick={run{call("subscribe",JSONObject().args("watch" to JSONObject().args("id" to BookNativePolicy.newId(),"yearId" to selectedYear,"wanted" to JSONArray(wanted.toList()),"modes" to JSONArray(if(filterMode.isBlank())BookNativePolicy.modes.toList() else listOf(filterMode)),"network" to network,"maxPriceXaf" to maxPrice.toLongOrNull())));reload()}}){Text(t("Créer une alerte","Create alert"))}
+        Button(enabled=!busy&&priceValid&&wanted.isNotEmpty(),onClick={run{call("subscribe",JSONObject().args("watch" to JSONObject().args("id" to BookNativePolicy.newId(),"yearId" to selectedYear,"wanted" to JSONArray(wanted.toList()),"modes" to JSONArray(if(filterMode.isBlank())BookNativePolicy.modes.toList() else listOf(filterMode)),"network" to network,"maxPriceXaf" to maxPrice.toLongOrNull())));reload()}}){Text(t("Créer une alerte","Create alert"))}
         OutlinedTextField(value=compensation,onValueChange={compensation=it.take(16)},label={Text(t("Compensation FCFA","Adjustment XAF"))})
         FilterChip(selected=payer=="proposer",onClick={payer=if(payer=="proposer")"recipient" else "proposer"},label={Text(if(payer=="proposer")t("Je verse","I pay") else t("L'autre parent verse","Other parent pays"))})
-        if(searchArgs!=null && results.isEmpty())CampusStatus(t("Aucun manuel correspondant à cette recherche.","No textbooks match this search."))
         for(o in results){
             val m=o.optString("mode")
             HorizontalDivider(color=MaterialTheme.colorScheme.outlineVariant)

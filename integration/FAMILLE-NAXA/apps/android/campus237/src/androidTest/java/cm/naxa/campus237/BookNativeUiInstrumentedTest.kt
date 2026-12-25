@@ -64,6 +64,18 @@ class BookNativeUiInstrumentedTest {
    rule.onNodeWithTag("filter-subject").performScrollTo().performClick();rule.onNodeWithText("math").performClick();rule.waitForIdle()
    click("Search")
    assertEquals("math",calls.last{it.first=="browse"}.second.getString("subject"))
+   rule.waitUntil(10000){rule.onAllNodesWithTag("book-no-match").fetchSemanticsNodes().isNotEmpty()}
+   val price=rule.onNodeWithTag("book-price-limit")
+   price.performScrollTo().performTextReplacement("12.50")
+   rule.onNodeWithTag("book-submit-search").assertIsNotEnabled()
+   rule.onNodeWithTag("book-no-match").assertDoesNotExist()
+   rule.onNodeWithTag("book-clear-filters").performScrollTo().performClick()
+   rule.onNodeWithTag("book-submit-search").assertIsEnabled()
+   rule.onNodeWithTag("book-clear-filters").assertDoesNotExist()
+   click("Search")
+   rule.waitUntil(10000){rule.onAllNodesWithTag("book-no-match").fetchSemanticsNodes().isNotEmpty()}
+   val cleared=calls.last{it.first=="browse"}.second
+   assertFalse(cleared.has("subject")||cleared.has("maxPriceXaf"))
    rule.runOnIdle{sessions.value=null};rule.waitForIdle()
    rule.onNodeWithText("Verified session unavailable. No exchange possible.").assertExists();rule.onNodeWithText("Fixture maths",substring=true).assertDoesNotExist()
   }finally{vault.clear(scope)}

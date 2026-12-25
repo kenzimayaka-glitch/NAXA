@@ -15,6 +15,7 @@ import org.junit.Test
 
 class NativeWorkspaceNavigationStateInstrumentedTest {
     @get:Rule val rule = createEmptyComposeRule()
+    private val englishHotel get() = context.packageName == "cm.naxa.naxahotel" && context.resources.configuration.locales[0].language == "en"
     private val context: Context get() = InstrumentationRegistry.getInstrumentation().targetContext
 
     private fun launch(): ActivityScenario<Activity> {
@@ -23,11 +24,23 @@ class NativeWorkspaceNavigationStateInstrumentedTest {
         return ActivityScenario.launch(intent)
     }
 
+    private fun waitForTargetWindow() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val target = inst.targetContext.packageName
+        val automation = inst.uiAutomation
+        val timeout = android.os.SystemClock.elapsedRealtime() + 15_000L
+        while (automation.rootInActiveWindow?.packageName?.toString() != target) {
+            if (android.os.SystemClock.elapsedRealtime() >= timeout) {
+                error("Foreground package: " + automation.rootInActiveWindow?.packageName)
+            }
+            Thread.sleep(150)
+        }
+    }
     private fun capture(name: String) {
         check(name in setOf("home", "professional-restored", "campus-book-restored"))
         rule.waitForIdle()
         val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
-        rule.waitUntil(5_000) { automation.rootInActiveWindow?.packageName?.toString() == context.packageName }
+        waitForTargetWindow()
         val bitmap = checkNotNull(automation.takeScreenshot())
         try {
             // connectedDebugAndroidTest uninstalls the target after the test.
@@ -50,6 +63,52 @@ class NativeWorkspaceNavigationStateInstrumentedTest {
             InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command)
         ).bufferedReader().use { it.readText().trim() }
 
+    @Test fun estimateSurvivesRecreationAndRejectsReversedDates() {
+        if (context.packageName != "cm.naxa.naxahotel") return
+        launch().use { scenario ->
+            rule.onNodeWithTag("stay-open").performScrollTo().performClick()
+            rule.onNodeWithTag("stay-start").performScrollTo().performTextInput("2028-02-28")
+            rule.onNodeWithTag("stay-end").performScrollTo().performTextInput("2028-02-27")
+            rule.onNodeWithTag("stay-price").performScrollTo().performTextInput("35000")
+            rule.onNodeWithTag("stay-result").assertTextEquals(
+                if (englishHotel) "Departure must follow arrival." else "Le départ doit suivre l’arrivée.")
+            rule.onNodeWithTag("stay-end").performScrollTo().performTextReplacement("2028-03-01")
+            val expected = (if (englishHotel) "Nights: " else "Nuitées : ") + "2 · 70 000 FCFA"
+            rule.onNodeWithTag("stay-result").assertTextEquals(expected)
+            scenario.recreate()
+            rule.onNodeWithTag("stay-result").performScrollTo().assertTextEquals(expected)
+            rule.onNodeWithTag("stay-reset").performScrollTo().performClick()
+            rule.onNodeWithText(expected).assertDoesNotExist()
+        }
+    }
+
+    @Test fun multipleRoomsCannotOverflowOrCreateABooking() {
+        if (context.packageName != "cm.naxa.naxahotel") return
+        launch().use { scenario ->
+            rule.onNodeWithTag("stay-open").performScrollTo().performClick()
+            fun set(tag: String, value: String) {
+                rule.onNodeWithTag("stay-" + tag).performScrollTo().performTextReplacement(value)
+            }
+            set("start", "2028-12-31")
+            set("end", "2029-01-03")
+            set("price", "35000")
+            set("rooms", "0")
+            rule.onNodeWithTag("stay-result").assertTextEquals(
+                if (englishHotel) "Enter a positive room count." else "Nombre de chambres invalide.")
+            set("rooms", "2")
+            val expected = if (englishHotel) "Nights: 3 · Rooms: 2 · 210 000 FCFA"
+                else "Nuitées : 3 · Chambres : 2 · 210 000 FCFA"
+            rule.onNodeWithTag("stay-result").assertTextEquals(expected)
+            scenario.recreate()
+            rule.onNodeWithTag("stay-result").performScrollTo().assertTextEquals(expected)
+            set("rooms", "9223372036854775807")
+            rule.onNodeWithTag("stay-result").assertTextEquals(if (englishHotel)
+                "Check the rate and room count." else "Vérifiez le tarif et le nombre de chambres.")
+            rule.onNodeWithTag("stay-reset").performScrollTo().performClick()
+            rule.onNodeWithTag("stay-rooms").assertTextContains("1")
+        }
+    }
+
     @Test fun launcherRestoresDestinationWithoutInventingSession() {
         val oldScale = fontSetting("settings get system font_scale")
         fontSetting("settings put system font_scale 1.5")
@@ -64,7 +123,7 @@ class NativeWorkspaceNavigationStateInstrumentedTest {
     private fun LauncherAndReturnAtLargeFont() {
         fun title(key:String):String = context.getString(context.resources.getIdentifier(key,"string",context.packageName))
         val campus = context.packageName == "cm.naxa.campus237"
-        val professional = if(campus) title("campus_professional_title") else "Ouvrir l’espace professionnel"
+        val professional = if(campus) title("campus_professional_title") else if (englishHotel) "Open professional workspace" else "Ouvrir l’espace professionnel"
         val books = if(campus) title("campus_books_title") else ""
         launch().use { scenario ->
             rule.waitUntil(5_000) { context.resources.configuration.fontScale >= 1.49f }
@@ -76,21 +135,23 @@ class NativeWorkspaceNavigationStateInstrumentedTest {
             }
             capture("home")
             rule.onNodeWithText(professional).performScrollTo().performClick()
-            rule.onNodeWithText("Session indisponible. Connectez-vous via le service autorisé.").assertExists()
+            rule.onNodeWithText(if (englishHotel) "Session unavailable. Sign in through the authorised service." else "Session indisponible. Connectez-vous via le service autorisé.").assertExists()
             scenario.recreate()
-            rule.onNodeWithText("Session indisponible. Connectez-vous via le service autorisé.").assertExists()
-            rule.onNodeWithText("Valider en ligne").assertDoesNotExist()
-            rule.onNodeWithText("Session indisponible. Connectez-vous via le service autorisé.").assertIsDisplayed()
+            rule.onNodeWithText(if (englishHotel) "Session unavailable. Sign in through the authorised service." else "Session indisponible. Connectez-vous via le service autorisé.").assertExists()
+            rule.onNodeWithText(if (englishHotel) "Confirm online" else "Valider en ligne").assertDoesNotExist()
+            rule.onNodeWithText(if (englishHotel) "Session unavailable. Sign in through the authorised service." else "Session indisponible. Connectez-vous via le service autorisé.").assertIsDisplayed()
             if (context.packageName == "cm.naxa.naxahotel") {
                 rule.onNodeWithText("SUITE by Naxa").assertExists()
                 rule.onNodeWithText("NAXA HOTEL").assertDoesNotExist()
             }
             capture("professional-restored")
+            waitForTargetWindow()
             InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            rule.waitUntil(5_000) { rule.onAllNodesWithText(professional).fetchSemanticsNodes().size == 1 }
             rule.onNodeWithText(professional).assertExists()
 
             rule.onNodeWithText(professional).performScrollTo().performClick()
-            rule.onNodeWithText("Retour à la démonstration").performScrollTo().performClick()
+            rule.onNodeWithText(if (englishHotel) "Back to demo" else "Retour à la démonstration").performScrollTo().performClick()
             rule.onNodeWithText(professional).assertExists()
 
             if (context.packageName == "cm.naxa.campus237") {
@@ -99,7 +160,9 @@ class NativeWorkspaceNavigationStateInstrumentedTest {
                 scenario.recreate()
                 rule.onNode(hasText("Session vérifiée indisponible. Aucun échange possible.") or hasText("Verified session unavailable. No exchange possible.")).assertIsDisplayed()
                 capture("campus-book-restored")
+                waitForTargetWindow()
                 InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                rule.waitUntil(5_000) { rule.onAllNodesWithText(books).fetchSemanticsNodes().size == 1 }
                 rule.onNodeWithText(books).assertExists()
                 rule.onNodeWithText(books).performScrollTo().performClick()
                 rule.onNode(hasText("Fermer") or hasText("Close")).performScrollTo().performClick()

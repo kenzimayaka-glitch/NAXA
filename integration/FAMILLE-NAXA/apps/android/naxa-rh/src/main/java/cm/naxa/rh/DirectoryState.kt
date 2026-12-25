@@ -36,9 +36,14 @@ internal fun projectDirectory(
         DirectoryResponse.Unavailable -> DirectoryState.Unavailable
         is DirectoryResponse.Page -> {
             val p = response.page
-            if (p.scope != active.scope) DirectoryState.Unavailable
-            else if (p.entries.isEmpty()) DirectoryState.Empty
-            else DirectoryState.Ready(p.entries.toList())
+            val rows = p.entries.toList()
+            if (p.scope != active.scope || p.scope.organization.isBlank() ||
+                p.scope.member.isBlank() || p.scope.site.isBlank() ||
+                rows.any { it.id.isBlank() || it.displayName.isBlank() } ||
+                rows.distinctBy { it.id.trim() }.size != rows.size
+            ) DirectoryState.Unavailable
+            else if (rows.isEmpty()) DirectoryState.Empty
+            else DirectoryState.Ready(rows)
         }
     }
 }

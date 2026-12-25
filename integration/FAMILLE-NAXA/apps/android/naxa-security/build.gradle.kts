@@ -5,6 +5,7 @@ val securityMediaOrigin = providers.gradleProperty("securityMediaOrigin").orElse
 require(securityMediaOrigin.isEmpty() || securityMediaOrigin.matches(Regex("https://[A-Za-z0-9.-]+"))) { "Only HTTPS SECURITY media origin is accepted" }
 android { namespace="cm.naxa.naxasecurity"; compileSdk=35; defaultConfig { applicationId="cm.naxa.naxasecurity"; minSdk=26; targetSdk=35; versionCode=1; versionName="0.1.0"; testInstrumentationRunner="androidx.test.runner.AndroidJUnitRunner"; buildConfigField("String","SECURITY_MEDIA_ORIGIN","\""+securityMediaOrigin+"\""); buildConfigField("String","SECURITY_PUBLISHABLE_KEY","\""+securityPublishableKey+"\"") }; compileOptions { sourceCompatibility=JavaVersion.VERSION_17; targetCompatibility=JavaVersion.VERSION_17 }; kotlinOptions { jvmTarget="17" }; buildFeatures { compose=true; buildConfig=true } }
 dependencies {
+    testImplementation("org.json:json:20240303")
     androidTestImplementation(platform("androidx.compose:compose-bom:2024.10.01"))
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     debugImplementation("androidx.compose.ui:ui-test-manifest")

@@ -1,5 +1,6 @@
 package cm.naxa.campus237
 import android.os.Bundle
+import androidx.compose.ui.platform.testTag
 import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.setContent
@@ -20,12 +21,14 @@ import java.util.UUID
 
 class MainActivity: ComponentActivity() {
     private val db by lazy { Room.databaseBuilder(applicationContext,ScopedOutboxDb::class.java,"duo_synthetic_outbox_v1.db").build() }
+    private val demoScope by lazy { OutboxScope("campus237","00000000-0000-4000-8000-000000000001","00000000-0000-4000-8000-000000000002","00000000-0000-4000-8000-000000000003","00000000-0000-4000-8000-000000000004") }
+    private fun demoOutbox(): ScopedOutbox {
+        check(BuildConfig.DEBUG)
+        return ScopedOutbox(db.outbox(),demoScope)
+    }
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        // Synthetic validation only. No real account or business payload can enter this screen.
-        val scope=OutboxScope("campus237","00000000-0000-4000-8000-000000000001","00000000-0000-4000-8000-000000000002","00000000-0000-4000-8000-000000000003","00000000-0000-4000-8000-000000000004")
-        val outbox=ScopedOutbox(db.outbox(),scope)
         setContent { CampusTheme { Surface(Modifier.fillMaxSize(), color=MaterialTheme.colorScheme.background) { Box(Modifier.fillMaxSize().safeDrawingPadding()) {
             var connected by rememberSaveable { mutableStateOf(false) }
             var books by rememberSaveable { mutableStateOf(false) }
@@ -38,12 +41,19 @@ class MainActivity: ComponentActivity() {
             else if(books) BookExchangeNativeScreen(remember { resolveBookNativeHost(application) }) {books=false}
             else if(connected) NativeBusinessWorkspaceScreen("campus237",(application as? NativeWorkspaceHostProvider)?.workspaceHost("campus237")) { connected=false }
             else {
+            var lab by rememberSaveable { mutableStateOf(false) }
+            val french = androidx.compose.ui.platform.LocalConfiguration.current.locales[0].language == "fr"
+            BackHandler(enabled=lab) { lab=false }
             var count by remember { mutableIntStateOf(0) }
             var ready by remember { mutableStateOf(false) }
             var busy by remember { mutableStateOf(false) }
             var failed by remember { mutableStateOf(false) }
             val coroutine=rememberCoroutineScope()
-            LaunchedEffect(Unit) {
+            var retry by remember { mutableIntStateOf(0) }
+            LaunchedEffect(lab,retry) {
+                if (!lab || !BuildConfig.DEBUG) return@LaunchedEffect
+                val outbox = demoOutbox()
+                failed=false
                 try { count=outbox.list().count { it.state=="queued" };ready=true }
                 catch(e:kotlinx.coroutines.CancellationException){throw e}
                 catch(e:Exception){failed=true}
@@ -54,14 +64,21 @@ class MainActivity: ComponentActivity() {
                 CampusDestination(stringResource(R.string.campus_books_title), stringResource(R.string.campus_books_detail)) { books=true }
                 if (libraryHost != null) CampusDestination(stringResource(R.string.campus_library_title), stringResource(R.string.campus_library_detail)) { library=true }
                 CampusDestination(stringResource(R.string.campus_professional_title), stringResource(R.string.campus_professional_detail)) { connected=true }
+                if(BuildConfig.DEBUG) {
+                OutlinedButton(onClick={lab=!lab},modifier=Modifier.fillMaxWidth().testTag("edu-lab-toggle")) {
+                    Text(if(lab) { if(french) "Fermer la démonstration" else "Close demo" }
+                         else { if(french) "Essayer le mode hors connexion" else "Try offline mode" })
+                }
+                if(lab) {
                 CampusSection(stringResource(R.string.campus_validation_title))
                 CampusStatus(stringResource(R.string.duo_demo_notice))
                 Text(stringResource(R.string.duo_queue_count,count),style=MaterialTheme.typography.titleMedium)
-                Button(enabled=ready&&!busy,onClick={
+                Button(enabled=ready&&!busy,modifier=Modifier.testTag("edu-demo-add"),onClick={
                     busy=true;failed=false
                     coroutine.launch {
                         try {
-                            outbox.enqueue(OutboxIntent(UUID.randomUUID().toString(),scope,"fee_allocation_review",UUID.randomUUID().toString(),System.currentTimeMillis()))
+                            val outbox=demoOutbox()
+                            outbox.enqueue(OutboxIntent(UUID.randomUUID().toString(),demoScope,"fee_allocation_review",UUID.randomUUID().toString(),System.currentTimeMillis()))
                             count=outbox.list().count { it.state=="queued" }
                         } catch(e:kotlinx.coroutines.CancellationException){throw e}
                         catch(e:Exception){failed=true}
@@ -69,7 +86,12 @@ class MainActivity: ComponentActivity() {
                     }
                 }) {Text(stringResource(R.string.duo_enqueue))}
                 CampusStatus(stringResource(R.string.duo_pending))
-                if(failed)CampusStatus(stringResource(R.string.duo_error), warning=true)
+                if(failed) {
+                    CampusStatus(stringResource(R.string.duo_error), warning=true)
+                    TextButton(onClick={retry++}) { Text(stringResource(R.string.edu_reload_queue)) }
+                }
+                }
+                }
             }
         }}}}}
     }
