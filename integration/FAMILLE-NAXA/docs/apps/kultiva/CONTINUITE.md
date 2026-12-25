@@ -792,3 +792,21 @@ Reprise `65e41ecc` sur `work/agricolte`, candidat `1a41da3ad87281e676056f09d7cd3
 Le blocage de navigation de BULK 4 est levé. Le libellé, la sélection et l’action sont réunis sur le même nœud accessible. Le filtre des tâches reste actif après passage au Marché. La clôture peut être annulée et le stockage local est relu. Recettes FR/EN à 200 %, navigation, durabilité, conflits et restauration réussies. Captures du lancement vérifiées. Les cinq onglets concernent le mode local. Raccordement des comptes réels et validation scientifique restent ouverts.
 
 Référentiel inchangé des 24 vidéos. Les captures clair et sombre à texte agrandi concernent l’entrée. La conformité visuelle exhaustive, le mouvement, la lecture TalkBack sur appareil, les parcours réels par rôle et le test physique restent ouverts. Aucune migration, publication ou fusion.
+
+## 25 décembre 2026 — BULK 6 · Android et service isolé
+
+Branche `work/agricolte` · [code testé b065873a14c29d98f112b77b98910a4782d906ea](https://github.com/kenzimayaka-glitch/NAXA/commit/b065873a14c29d98f112b77b98910a4782d906ea) · [GitHub Actions 51744270506](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51744270506) · [rapports et captures à rétention limitée](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51744270506/artifacts/17831784756).
+
+Assemblages debug et AndroidTest, étape de tests unitaires et **14/14 tests instrumentés** réussis sur émulateur API 35, sans échec ni omission. Ce décompte remplace les campagnes antérieures.
+
+[Première campagne 51743291833](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51743291833) sur `a591d772`, 13/13. Le contrôle complémentaire exerce l’activité réelle au changement de rôle.
+
+🟢 `FieldApplication` ouvre un espace terrain en lecture seule distinct des tâches et écritures locales. L’application interroge `/v1/session`, lit `/v1/canonical/field` puis contrôle à nouveau l’identité et la version du rôle. La vue expose les troupeaux et étangs, les cycles et les compteurs d’événements. Sur émulateur, le test du transport a lu un troupeau synthétique. Il a refusé un autre acteur, une ancienne session, un jeton invalide, le rôle finance, un troupeau hors site et une désactivation en cours de lecture. Le contrôle de l’arbre d’accessibilité a vérifié le nom du troupeau dans l’activité, son retrait au passage à un rôle refusé et la déconnexion.
+
+🟡 Le serveur de test reproduit les réponses attendues du contrat HTTP. Il n’exécute pas les procédures PostgreSQL. Le parcours complet connecté et les cinq onglets autorisés par rôle restent à qualifier. L’origine HTTPS `agricolteFieldOrigin` et le fournisseur d’identité de confiance restent à raccorder. Les lectures distantes ne modifient ni le journal local ni le serveur.
+
+🔴 Restent ouverts le rapprochement avec les données réelles, les écritures contrôlées, la validation scientifique et la traduction des parcours profonds. Priorité à un spécialiste Android et synchronisation terrain pour relier le fournisseur de session au service canonique approuvé. Faire vérifier par une QA indépendante l’isolation de deux exploitations, la révocation et l’absence de reprise des données locales dans le compte connecté.
+
+Les critères [V09 à V15](../../../apps/kultiva/backend-candidate/release-readiness.mjs) exigent leurs propres preuves de recette hors ligne sur 72 h, isolation hébergée et synchronisation, échanges partenaires, droits du corpus, évaluation de terrain et publication autorisée. Cette campagne ne clôt aucune de ces vagues à elle seule.
+
+Les 24 références vidéo demeurent applicables. La vérification manuelle des références, la parité visuelle et gestuelle exhaustive, TalkBack et la recette sur appareil physique restent à prouver. Aucun accès hébergé, changement de production, déploiement, paiement, migration ou fusion.
