@@ -21,6 +21,7 @@ class Handler(h.BaseHTTPRequestHandler):
     auth=self.headers.get("Authorization")
     seen[path]=seen.get(path,0)+1
     n=seen[path]
+    if path in ["/api/v1/auth/session","/api/promoteur/paiements/recus"]:print("SESSION" if path.endswith("/session") else "PROMOTER",n,"EXPECTED_LOCAL" if auth=="Bearer promoter-local" else "UNAVAILABLE")
     if auth=="Bearer promoter-local" and self.command=="GET":
       if path=="/api/v1/auth/session":
         return self.send(200,dict(user=dict(id=owner),profile=dict(active=True,ageVerified=True,role="promoteur")))
