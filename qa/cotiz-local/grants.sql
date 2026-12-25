@@ -10,5 +10,5 @@ begin
   execute format('revoke all on function %s from public,anon,authenticated',fn);
   execute format('grant execute on function %s to service_role',fn);
  end loop;
-end $;
+end $$;
 notify pgrst,'reload schema';
