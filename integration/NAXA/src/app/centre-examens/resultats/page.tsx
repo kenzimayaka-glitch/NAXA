@@ -4,7 +4,9 @@ import { createExamResultDraft, transitionExamResult, uploadExamResultFile } fro
 
 const label:Record<string,string>={draft:"Brouillon",validated:"Validé par un professionnel",published:"Publié au patient",withdrawn:"Retiré"};
 
-export default async function ResultatsExamensPage({searchParams}:{searchParams:{centre?:string;ok?:string}}){
+export default async function ResultatsExamensPage(props: { searchParams: Promise<{centre?:string;ok?:string}> }) {
+  const searchParams = await props.searchParams;
+
   const context=await getExamUserContext();
   const centerId=searchParams.centre||context.activeAssignments[0]?.center_id||"";
   const {sb,assignment}=await requireExamCapability(centerId,"results_draft");

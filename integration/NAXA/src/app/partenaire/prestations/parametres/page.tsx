@@ -12,7 +12,9 @@ const offsets = [
   { value: 0, label: "À l’heure du rendez-vous" },
 ];
 
-export default async function HomeServiceReminderSettings({ searchParams }: { searchParams: { ok?: string; erreur?: string } }) {
+export default async function HomeServiceReminderSettings(props: { searchParams: Promise<{ ok?: string; erreur?: string }> }) {
+  const searchParams = await props.searchParams;
+
   const sb = supabaseServer();
   const { data: auth } = await sb.auth.getUser();
   if (!auth.user) redirect("/connexion?retour=/partenaire/prestations/parametres");

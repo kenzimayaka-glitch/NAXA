@@ -22,9 +22,9 @@ const roleLabels:Record<string,string>={
 const dateLabel=(value:string)=>new Date(value).toLocaleString("fr-FR",{dateStyle:"medium",timeStyle:"short"});
 const localNow=()=>new Date(Date.now()+60*60*1000).toISOString().slice(0,16);
 
-export default async function AffectationsParapharmacie({
-  searchParams,
-}:{searchParams:{ok?:string;erreur?:string}}) {
+export default async function AffectationsParapharmacie(props: { searchParams: Promise<{ok?:string;erreur?:string}> }) {
+  const searchParams = await props.searchParams;
+
   const sb=supabaseServer();
   const {data:auth}=await sb.auth.getUser();
   if(!auth.user)redirect("/connexion?retour=/partenaire/affectations");

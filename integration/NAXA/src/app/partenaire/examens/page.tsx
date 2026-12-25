@@ -4,7 +4,9 @@ import { redirect } from "next/navigation";
 import { supabaseServer } from "@/lib/supabase/server";
 import { creerCentreExamen, creerExamen, creerPackExamen, ajouterHoraireExamen, genererCreneauxExamen, transitionExamAppointment } from "./actions";
 
-export default async function PartenaireExamensPage({searchParams}:{searchParams:{ok?:string;erreur?:string}}){
+export default async function PartenaireExamensPage(props: { searchParams: Promise<{ok?:string;erreur?:string}> }) {
+  const searchParams = await props.searchParams;
+
  const sb=supabaseServer();const {data:auth}=await sb.auth.getUser();if(!auth.user)redirect("/connexion?retour=/partenaire/examens");
  const {data:members,error:memberError}=await sb.from("partner_members").select("partner_id,member_role,partners!inner(id,name,status)").eq("user_id",auth.user.id).in("member_role",["owner","manager"]);
  if(memberError||!members?.length)redirect("/");
