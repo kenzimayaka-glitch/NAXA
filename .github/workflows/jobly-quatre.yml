@@ -6,37 +6,73 @@ on:
 permissions:
   contents: read
 jobs:
-  pilotes:
+  services:
     runs-on: ubuntu-24.04
-    steps:
-      - name: Disponibilité des configurations sans les valeurs
-        env:
-          HAS_VITE_ADMIN_PUBLIC_KEY: ${{ vars.VITE_ADMIN_PUBLIC_KEY != '' || secrets.VITE_ADMIN_PUBLIC_KEY != '' }}
-          HAS_VITE_SECURITY_PUBLISHABLE_KEY: ${{ vars.VITE_SECURITY_PUBLISHABLE_KEY != '' || secrets.VITE_SECURITY_PUBLISHABLE_KEY != '' }}
-          HAS_VITE_ADMIN_SUPABASE_URL: ${{ vars.VITE_ADMIN_SUPABASE_URL != '' || secrets.VITE_ADMIN_SUPABASE_URL != '' }}
-          HAS_WIDEMEET_FCM_SERVICE_ACCOUNT_JSON: ${{ vars.WIDEMEET_FCM_SERVICE_ACCOUNT_JSON != '' || secrets.WIDEMEET_FCM_SERVICE_ACCOUNT_JSON != '' }}
-          HAS_WM_FCM_SERVICE_ACCOUNT_JSON: ${{ vars.WM_FCM_SERVICE_ACCOUNT_JSON != '' || secrets.WM_FCM_SERVICE_ACCOUNT_JSON != '' }}
-          HAS_FIREBASE_SERVICE_ACCOUNT_JSON: ${{ vars.FIREBASE_SERVICE_ACCOUNT_JSON != '' || secrets.FIREBASE_SERVICE_ACCOUNT_JSON != '' }}
-          HAS_WIDEMEET_FIREBASE_SERVICE_ACCOUNT: ${{ vars.WIDEMEET_FIREBASE_SERVICE_ACCOUNT != '' || secrets.WIDEMEET_FIREBASE_SERVICE_ACCOUNT != '' }}
-          HAS_WIDEMEET_FIREBASE_PROJECT: ${{ vars.WIDEMEET_FIREBASE_PROJECT != '' || secrets.WIDEMEET_FIREBASE_PROJECT != '' }}
-          HAS_WIDEMEET_FIREBASE_API_KEY: ${{ vars.WIDEMEET_FIREBASE_API_KEY != '' || secrets.WIDEMEET_FIREBASE_API_KEY != '' }}
-          HAS_WIDEMEET_FIREBASE_APP_ID: ${{ vars.WIDEMEET_FIREBASE_APP_ID != '' || secrets.WIDEMEET_FIREBASE_APP_ID != '' }}
-          HAS_WIDEMEET_FIREBASE_SENDER: ${{ vars.WIDEMEET_FIREBASE_SENDER != '' || secrets.WIDEMEET_FIREBASE_SENDER != '' }}
-          HAS_VITE_KIOSKO_PUBLISHABLE_KEY: ${{ vars.VITE_KIOSKO_PUBLISHABLE_KEY != '' || secrets.VITE_KIOSKO_PUBLISHABLE_KEY != '' }}
-          HAS_VITE_KIOSKO_IDENTITY_ENDPOINT: ${{ vars.VITE_KIOSKO_IDENTITY_ENDPOINT != '' || secrets.VITE_KIOSKO_IDENTITY_ENDPOINT != '' }}
-        run: printenv | grep '^HAS_'
-  dependances:
-    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: integration/FAMILLE-NAXA
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          sparse-checkout: |
-            integration/FAMILLE-NAXA/apps/android/naxa-services
-            integration/FAMILLE-NAXA/supabase/functions/naxa-services-auth
+          sparse-checkout: integration/FAMILLE-NAXA
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+      - uses: supabase/setup-cli@v1
+        with:
+          version: '2.75.0'
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
       - run: |
-          echo DIAGNOSTIC
-          git ls-tree -r --name-only HEAD:integration/FAMILLE-NAXA | grep -iE '0002_famille|grillad.*(dump|fixture)|naxa.services.*(snapshot|provision|schema|login.*fixture)|widemeet.*(fcm|push-ci)' | head -40
-          cd integration/FAMILLE-NAXA/apps/android/naxa-services
-          git grep -nE 'https://idup|HttpsURLConnection|startsWith\("https|require\(.*https' -- src/main/java | cut -c1-160 | head -20
-          cd ../../../supabase/functions/naxa-services-auth || exit 0
+          set -euo pipefail
+          base="$PWD"
+          mkdir /tmp/ns-lab
+          cd /tmp/ns-lab
+          supabase init
+          supabase start -x studio,imgproxy,edge-runtime,logflare,vector,supavisor,realtime,storage-api,postgres-meta,mailpit >/tmp/start 2>&1 || { tail -4 /tmp/start; exit 1; }
+          supabase status -o env > /tmp/lab.env
+          chmod 600 /tmp/lab.env
+          source /tmp/lab.env
+          [[ "$API_URL" == http://127.0.0.1:54321 && "$DB_URL" == postgresql://postgres:postgres@127.0.0.1:54322/postgres ]]
+          cd "$base"
+          for n in ANON_KEY SERVICE_ROLE_KEY; do echo "::add-mask::${!n}"; done
+          for v in v1 v2_activity_onboarding_management v8_subscription_payment; do
+           f=supabase/drafts/naxa_services_$v.sql
+           grep -qi '^rollback;' "$f"
+           sed 's/^rollback;/commit;/i' "$f" | psql -Xq "$DB_URL" -v ON_ERROR_STOP=1 >/tmp/schema
+          done
+          for i in 1 2; do
+           login=NS-TEST0$i
+           pwd=$(openssl rand -hex 20)
+           echo "::add-mask::$pwd"
+           echo "{\"login\":\"$login\",\"password\":\"$pwd\"}" > /tmp/account$i
+           email="ns-lab$i@example.com"
+           uid=$(curl -fsS "$API_URL/auth/v1/admin/users" -H "apikey: $SERVICE_ROLE_KEY" -H "Authorization: Bearer $SERVICE_ROLE_KEY" -H 'Content-Type: application/json' -d "{\"email\":\"$email\",\"password\":\"$pwd\",\"email_confirm\":true}" | jq -er .id)
+           psql -Xq "$DB_URL" -v ON_ERROR_STOP=1 -v uid="$uid" -v login="$login" -v email="$email" <<'SQL'
+          begin;
+          insert into ns_organizations(display_name,business_mode) values ('Organisation de recette','single_site_multi_workstation') returning id as org \gset
+          insert into ns_accounts(auth_user_id,login_id,auth_alias,status,password_change_required) values (:'uid',:'login',:'email','active',false) returning id as acc \gset
+          insert into ns_members(org_id,account_id,display_name,role_code,status,preferred_locale,discovery_completed_at,tour_completed_at) values (:'org',:'acc','Promoteur local','promoter','active','fr',now(),now()) returning id as member \gset
+          update ns_organizations set activity_profile='coiffure',activity_profile_selected_at=now(),activity_profile_selected_by=:'member' where id=:'org';
+          insert into ns_sites(org_id,code,name) values(:'org','SITE01','Site local') returning id as site \gset
+          insert into ns_workstations(org_id,site_id,code,name,kind) values(:'org',:'site','CHAIR01','Poste local','hair_chair');
+          insert into ns_member_scopes(org_id,member_id,scope_type,scope_id,can_read,can_operate,can_manage) values(:'org',:'member','organization',:'org',true,true,true);
+          insert into ns_legal_acceptances(org_id,member_id,document_type,document_version,locale) values(:'org',:'member','terms','2026-11-v1','fr'),(:'org',:'member','privacy','2026-11-v1','fr');
+          insert into ns_subscriptions(org_id,plan_code,status,period_start,period_end_exclusive) values(:'org','PREMIUM','active',current_date-1,current_date+20);
+          notify pgrst,'reload schema';
+          commit;
+          SQL
+          done
+          export SUPABASE_ANON_KEY="$ANON_KEY" SUPABASE_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY" SUPABASE_URL="$API_URL"
+          deno run --no-config --allow-env --allow-net=127.0.0.1:54321,0.0.0.0:8000 supabase/functions/naxa-services-auth/index.ts >/tmp/authlog 2>&1 &
+          sleep 3
+          curl -sS http://127.0.0.1:8000/functions/v1/naxa-services-auth -H 'Content-Type: application/json' -d "$(jq '{app_code:"naxa-services",action:"login",identifier:.login,password:.password,device:{installation_id:"local-probe-one",platform:"android"}}' /tmp/account1)" >/tmp/probe || { head -5 /tmp/authlog;exit 1; }
+          jq -e 'has("access_token")' /tmp/probe || { jq 'keys' /tmp/probe; tail -5 /tmp/authlog | cut -c1-120;exit 1; }
+          echo LOCAL_GOTRUE_PASS
