@@ -89,6 +89,13 @@ internal data class Stay(val arrival:String, val departure:String, val guests:In
 internal data class StayQuote(val stay:Stay,val amount:Long,val id:String,val confirmed:Boolean=false)
 internal class RoomDesk(val roomId:String,private val organizationId:String,private val siteId:String,
                         private val connection:ReadSession) {
+    // Retain only for this grant, never in saved-instance state or on disk.
+    // An interrupted confirmation must reuse the same ID, even after recreation.
+    val arrival = mutableStateOf("")
+    val departure = mutableStateOf("")
+    val guests = mutableStateOf("1")
+    val lastQuote = mutableStateOf<StayQuote?>(null)
+    val confirmationUncertain = mutableStateOf(false)
     fun close()=connection.revoke()
     suspend fun check(stay: Stay) = exchange(stay,null)
     suspend fun confirm(quote: StayQuote): StayQuote? {
@@ -147,12 +154,14 @@ internal object ReservationSession {
 @Composable
 internal fun ReservationScreen(desk: RoomDesk) {
     val en=androidx.compose.ui.platform.LocalConfiguration.current.locales[0].language=="en"
-    var start by remember { mutableStateOf("") }
-    var end by remember { mutableStateOf("") }
-    var count by remember { mutableStateOf("1") }
-    var quote by remember { mutableStateOf<StayQuote?>(null) }
+    var start by desk.arrival
+    var end by desk.departure
+    var count by desk.guests
+    var quote by desk.lastQuote
+    var uncertain by desk.confirmationUncertain
     var pending by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf("") }
+    val editable = !pending && !uncertain && quote?.confirmed!=true
     val scope=rememberCoroutineScope()
     fun reset(){quote=null;feedback=""}
     val stay=runCatching{Stay(start,end,count.toInt())}.getOrNull()
@@ -161,33 +170,50 @@ internal fun ReservationScreen(desk: RoomDesk) {
         Text("SUITE by Naxa",style=MaterialTheme.typography.titleLarge)
         Text((if(en)"Room " else "Chambre ")+desk.roomId,style=MaterialTheme.typography.titleMedium)
         OutlinedTextField(start,{start=it.trim();reset()},label={Text(if(en)"Arrival (YYYY-MM-DD)" else "Arrivée (AAAA-MM-JJ)")},
-            modifier=Modifier.testTag("arrival"),enabled=!pending,singleLine=true)
+            modifier=Modifier.testTag("arrival"),enabled=editable,singleLine=true)
         OutlinedTextField(end,{end=it.trim();reset()},label={Text(if(en)"Departure (YYYY-MM-DD)" else "Départ (AAAA-MM-JJ)")},
-            modifier=Modifier.testTag("departure"),enabled=!pending,singleLine=true)
-        OutlinedTextField(count,{count=it.trim();reset()},label={Text(if(en)"Guests" else "Occupants")},enabled=!pending,singleLine=true)
+            modifier=Modifier.testTag("departure"),enabled=editable,singleLine=true)
+        OutlinedTextField(count,{count=it.trim();reset()},label={Text(if(en)"Guests" else "Occupants")},enabled=editable,singleLine=true)
         val current=quote
         if(current!=null) {
             Text(current.amount.toString()+" FCFA · "+(if(en)"before taxes" else "hors taxes"))
             Text(if(current.confirmed)(if(en)"Confirmed · " else "Réservation confirmée · ")+current.id
+                else if(uncertain) (if(en)"Request ID · " else "Référence · ")+current.id
                 else if(en)"Available at last check. Room not held." else "Disponible au dernier contrôle. Chambre non bloquée.",
                 Modifier.testTag(if(current.confirmed)"committed" else "quoted"))
+        }
+        if(uncertain && !pending) {
+            Text(if(en)"Confirmation pending. Check the same request again before making another booking."
+                else "Confirmation incertaine. Vérifiez cette même demande avant toute autre réservation.",
+                color=MaterialTheme.colorScheme.error, modifier=Modifier.testTag("verify-receipt"))
         }
         if(current?.confirmed!=true) {
             Button(enabled=stay!=null && !pending,onClick={
                 if(!pending && stay!=null) {
-                    pending=true;feedback=""
+                    pending=true
+                    feedback=""
+                    if(current!=null) uncertain=true
                     scope.launch {
                         try {
                             quote=if(current==null)desk.check(stay) else desk.confirm(current)
+                            uncertain=false
                             if(quote==null)feedback=if(en)"Room or price unavailable. Check again." else "Chambre ou tarif indisponible. Vérifiez à nouveau."
                         } catch(e:CancellationException){throw e}
-                        catch(e:Exception){feedback=if(en)"No confirmation. Retry this request." else "Aucune confirmation. Réessayez la même demande."}
+                        catch(e:Exception){
+                            if(!uncertain)feedback=if(en)"Cannot check availability. Try again." else "Vérification impossible. Réessayez."
+                        }
                         finally {pending=false}
                     }
                 }
             },modifier=Modifier.testTag("availability-action")) {
                 Text(if(current==null){if(en)"Check availability" else "Vérifier la disponibilité"}
+                    else if(uncertain) {if(en)"Retry the same confirmation" else "Relancer la même confirmation"}
                     else if(en)"Confirm this booking" else "Confirmer la réservation")
+            }
+        }
+        if(current?.confirmed==true) {
+            OutlinedButton(onClick={ reset();start="";end="";count="1" },enabled=!pending) {
+                Text(if(en)"New stay" else "Nouveau séjour")
             }
         }
         if(feedback.isNotEmpty())Text(feedback, color=MaterialTheme.colorScheme.error)

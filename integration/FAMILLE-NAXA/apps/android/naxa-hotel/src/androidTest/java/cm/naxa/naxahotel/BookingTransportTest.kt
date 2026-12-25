@@ -22,4 +22,26 @@ class BookingTransportTest {
         ui.waitUntil(15000){ui.onAllNodesWithTag("committed").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithTag("availability-action").assertDoesNotExist()
     }
+
+    @Test fun lostReceiptSurvivesRecreationWithOneRequestId() {
+        ui.runOnIdle { ReservationSession.useRoom(id(1),id(2),id(3),"android-isolated-fixture",System.currentTimeMillis()+120000,"http://127.0.0.1:17863") }
+        ui.onNodeWithTag("arrival").performTextInput("2027-03-04")
+        ui.onNodeWithTag("departure").performTextInput("2027-03-06")
+        ui.onNodeWithTag("availability-action").performScrollTo().performClick()
+        ui.waitUntil(15000) { ui.onAllNodesWithTag("quoted").fetchSemanticsNodes().isNotEmpty() }
+        val reference=ui.runOnIdle { requireNotNull(ReservationSession.desk.value?.lastQuote?.value).id }
+        ui.onNodeWithTag("availability-action").performScrollTo().performClick()
+        ui.waitUntil(15000) { ui.onAllNodesWithTag("verify-receipt").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("committed").assertDoesNotExist()
+        ui.activityRule.scenario.recreate()
+        ui.onNodeWithTag("arrival").assertIsNotEnabled()
+        ui.onNodeWithText(reference,substring=true).assertExists()
+        ui.onNodeWithTag("availability-action").performScrollTo().performClick()
+        ui.waitUntil(15000) { ui.onAllNodesWithTag("committed").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText(reference,substring=true).assertExists()
+        ui.onNodeWithTag("verify-receipt").assertDoesNotExist()
+        ui.activityRule.scenario.recreate()
+        ui.onNodeWithTag("committed").assertExists()
+        ui.onNodeWithText(reference,substring=true).assertExists()
+    }
 }
