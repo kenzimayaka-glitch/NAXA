@@ -8,6 +8,8 @@ import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {DatabaseSync} from 'node:sqlite'
 import {openGradesP04Lab} from '../server/grades-p04-lab.mjs'
+import {schoolNotification} from '../src/school-notification.mjs'
+import {prepareCommittedSchoolNotices} from '../server/payment-notices.mjs'
 import {familyConnectP04} from '../server/family-connect-p04.mjs'
 
 const scope=schoolId=>({schoolId,classId:'C',sectionId:'S',levelId:'L',subjectId:'Math',periodId:'Q1',ruleVersion:'v1'})
@@ -123,4 +125,31 @@ if(!isMainThread){
   assert.equal(view(db,children[1],current).status,'available')
   assert.deepEqual(db.inspect('north').notices.map(n=>n.eventId),['publish-A:sibling'])
  })
+
+ const rights={grade_published:'grades',attendance_changed:'attendance',lesson_changed:'teacher_status',
+  gate_changed:'gate_events',summons_changed:'convocations',school_message:'messages',payment_confirmed:'receipt'}
+ for(const [type,permission] of Object.entries(rights)){
+  test('revocation overrides an unchanged active flag for '+type,()=>{
+   const event={id:'event',schoolId:'north',studentId:'same',type,status:'committed'}
+   const recipient={id:'parent',status:'active'}
+   const grant={...grants[0],permissions:[permission]}
+   const check=change=>schoolNotification({event,recipient,grant:{...grant,...change},now:100})
+   for(const change of [{},{revokedAt:null}]){
+    const message=check(change)
+    assert.equal(message.status,'ready_for_server_outbox')
+    assert.equal(message.deliveryConfirmed,false)
+    assert.equal(message.containsSensitiveDetails,false)
+   }
+   for(const change of [{revokedAt:99},{revokedAt:0},{revokedAt:'invalid'},{active:false},{expiresAt:100}]){
+    assert.equal(check(change).status,'denied')
+   }
+   if(type==='payment_confirmed'){
+    const payment={...event,receiptRef:'receipt'}
+    const invoke=revokedAt=>prepareCommittedSchoolNotices({payment,now:100,
+     recipients:[{recipient,grant:{...grant,revokedAt}}]})
+    assert.equal(invoke(null).entries.length,1)
+    assert.deepEqual(invoke(99).entries,[])
+   }
+  })
+ }
 }
