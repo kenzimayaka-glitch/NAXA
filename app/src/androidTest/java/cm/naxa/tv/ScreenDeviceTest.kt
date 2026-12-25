@@ -14,7 +14,7 @@ class ScreenDeviceTest{
   ui.setContent{MaterialTheme{QuizDuel("fixture",fr){args->
    val action=args.getString("p_action")
    commands.add(action)
-   org.json.JSONObject("""{"id":"test","waiting":false,"game":7,"round":1,"seconds":19,"question":0,"options":[1,0,2],"mine":1,"other":0}""").put("done",commands.contains("answer")).put("answered",false)
+   org.json.JSONObject("""{"id":"test","waiting":false,"game":7,"round":1,"seconds":19,"question":0,"prompt":[ "Capitale ?" ],"options":[["Douala"],["Yaoundé"],["Garoua"]],"mine":1,"other":0}""").put("done",commands.contains("answer")).put("answered",false)
   }}}
   ui.onNodeWithText("Duel quiz privé").performClick()
   ui.onNodeWithText("Afrique et Cameroun").performClick()

@@ -58,10 +58,10 @@ import org.json.JSONObject
      s.getBoolean("done")->Text(t("Score · vous / adversaire","Score · you / opponent","النتيجة · أنت / الخصم")+" "+s.getInt("mine")+" / "+s.getInt("other"))
      s.getBoolean("waiting")->Text(t("En attente du second joueur","Waiting for challenger","بانتظار اللاعب الثاني"))
      else->{
-      val q=facts(s.getInt("game"),t)[s.getInt("question")]
+      val lang=t("0","1","2").toInt()
       Text(s.getInt("round").toString()+"/5 · "+s.getInt("seconds")+" s")
-      Text(q.question)
-      for(i in 0..2)Button(enabled=!busy&&!s.getBoolean("answered"),onClick={send("answer",choice=i)}){Text(q.choices[s.getJSONArray("options").getInt(i)])}
+      Text(s.getJSONArray("prompt").getString(lang))
+      for(i in 0..2)Button(enabled=!busy&&!s.getBoolean("answered"),onClick={send("answer",choice=i)}){Text(s.getJSONArray("options").getJSONArray(i).getString(lang))}
       if(s.getBoolean("answered"))Text(t("Réponse enregistrée","Answer saved","تم حفظ الإجابة"))
      }
     }
