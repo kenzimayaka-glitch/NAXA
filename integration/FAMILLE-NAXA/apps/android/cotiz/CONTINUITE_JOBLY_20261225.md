@@ -9,3 +9,9 @@ Les trois saisies PIN utilisent le clavier numérique masqué. Tester un collage
 ## Preuves
 
 Workflow `android-cotiz.yml` ajouté à la racine GitHub. Compilation, tests JVM et compilation des tests instrumentés à confirmer. Aucune exécution sur appareil attestée. Extraits du stockage consultés (Cléa, SkillUp, Wueprey). Comparaison vidéo complète en attente.
+
+## BULK 2
+
+Effacement du PIN aux changements de contexte et du mot de passe au passage en arrière-plan. Vérifier le retour depuis une autre application.
+
+Le filtre push confirme le déclenchement. Échec initial KSP dans naxa-services. Configuration Gradle à la demande sur les modules ciblés. [Contrôle de configuration](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51690514824). Les tests instrumentés doivent encore être exécutés sur appareil ou émulateur.
