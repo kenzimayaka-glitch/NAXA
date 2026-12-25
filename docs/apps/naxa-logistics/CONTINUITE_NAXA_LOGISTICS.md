@@ -13,6 +13,551 @@ Le [candidat Android 0.11 c440acd2](https://github.com/kenzimayaka-glitch/NAXA/c
 - Supabase temporaire sur les machines GitHub. Les tests ciblent notamment l’ordre, l’isolation entre utilisateurs, les doublons et la révocation. La migration 004_book.sql est qualifiée uniquement dans cet environnement.
 - L’APK téléchargeable reste une démonstration locale. L’interface connectée utilise une configuration éphémère dans la tâche de recette. Aucun déploiement permanent.
 
+## Tableau de continuité au 25 décembre 2026
+
+**🟢 Recette technique BULK 11 · 🟡 Couverture métier et UI · 🔴 Mise en service non validée**
+
+🟢 Vert signifie que la preuve couvre le contrôle nommé. 🟡 Jaune indique un acquis partiel ou une préparation documentée. 🔴 Rouge indique qu’aucune preuve suffisante du résultat demandé n’est identifiée. Vérifier l’existant avant de développer un point rouge. Aucun échec technique n’est déduit d’une preuve absente.
+
+| Contrôle | Statut | Acquis sur le candidat lié ci-dessus | Suite |
+| --- | --- | --- | --- |
+| Android | 🟢 Validé | Compilation et tests unitaires réussis | Conserver le résultat pour ce SHA. |
+| Émulateur | 🟢 Validé | 10 tests instrumentés réussis sous Android 15 | Conserver le rapport de campagne. |
+| Supabase isolé | 🟢 Validé | Contrôles de migration, isolation et rejet des doublons réussis sur runner temporaire | Réutiliser les preuves pour ce périmètre. |
+| Journal métier | 🟢 Validé | Transmission, relecture, rejeu et refus de divergence dans le scénario automatisé | Reste à qualifier la saisie de bout en bout par rôle sous R01. |
+
+## Priorités métier
+
+| Point | Statut | Domaine | Acquis | Reste à faire ou à démontrer |
+| --- | --- | --- | --- | --- |
+| LOG-01 | 🟡 Partiel | Organisation · P001–P005 | Accès limité au site de recette | Contrôler agences, mandats et accès des partenaires. |
+| LOG-02 | 🟡 Partiel | Commercial · P006–P010 | Demande et devis versionné | Recalculer les tarifs autorisés et vérifier acceptation et contrat. |
+| LOG-03 | 🟡 Partiel | Livraison et messagerie · P011–P017 | Créneau d’enlèvement proposé | Confirmer disponibilité, livraison express, messagerie et retours. |
+| LOG-04 | 🔴 À prouver | Expéditions · P018–P023 | Aucun résultat spécifique confirmé | Documenter colis, groupage, entrepôt, transit et chaîne du froid. |
+| LOG-05 | 🟡 Partiel | Flotte · P024–P041 | Véhicule et capacité déclarés au départ | Vérifier documents, habilitations, maintenance et carburant. |
+| LOG-06 | 🟡 Partiel | Dispatch · P042–P046 | Détection d’un doublon véhicule à heure identique | Bloquer les chevauchements de véhicule et conducteur sur toute la mission. |
+| LOG-07 | 🔴 À prouver | Terrain · P047–P062 | Aucun résultat spécifique confirmé | Qualifier scans, consentement, suivi, preuves et livraison partielle. |
+| LOG-08 | 🔴 À prouver | Incidents · P063–P065 | Aucun résultat spécifique confirmé | Tracer incidents, dommages, réclamations et résolution. |
+| LOG-09 | 🔴 À prouver | International · P066–P081 | Aucun résultat spécifique confirmé | Vérifier segments multimodaux, douanes, corridors et pièces par étape. |
+| LOG-10 | 🟡 Partiel | Sièges · P118–P125 | Départs, recherche, groupes, plan de 80 places et contrôle local | Partager les places entre clients et guichets, tester les verrous temporaires concurrents, les classes et l’accessibilité. |
+| LOG-11 | 🔴 À prouver | Billets · P126–P131 | Aucun résultat spécifique confirmé | Valider le paiement, signer le billet, tester QR et embarquement unique. |
+| LOG-12 | 🔴 À prouver | Voyage · P132–P135 | Aucun résultat spécifique confirmé | Contrôler bagages, manifeste, escales et remplacement du véhicule. |
+| LOG-13 | 🟡 Partiel | Après-vente · P136–P142 | Libération de groupe, retrait de départ et disponibilité | Gérer reports, remboursement autorisé, arrivée, rapprochement et clôture. |
+| LOG-14 | 🟡 Partiel | Gestion et partenaires · P082–P117 | File locale et contrôles serveur ciblés | Qualifier frais, encaissements, preuves, SLA, indicateurs, intégrations et My NAXA. |
+
+## Réserves transversales
+
+| Point | Statut | Contrôle | Acquis | Condition de clôture |
+| --- | --- | --- | --- | --- |
+| R01 | 🟡 Partiel | Parcours métier | Scénarios ciblés et registre P | Tester chaque rôle, refus et correction puis relire les effets serveur. |
+| R02 | 🟡 Partiel | Écrans et états | Navigation et fiches ciblées | Associer chaque S à son écran, ses états et ses captures. |
+| R03 | 🟡 Partiel | Interface immersive | Navigation Android existante | Vérifier en-têtes, gestes, transitions et retour prédictif avec conservation du contexte. |
+| R04 | 🟡 Partiel | Vidéos de référence | Références documentées | Comparer les gestes filmés aux vidéos du dépôt et du stockage, consigner et corriger les écarts. |
+| R05 | 🟡 Partiel | FR et EN | Libellés français présents | Contrôler les deux langues, les erreurs, les formats et les textes longs. |
+| R06 | 🟡 Partiel | Accessibilité | Socle Compose | Prouver TalkBack, focus, cibles tactiles, contraste clair/sombre, texte à 200 % et mouvement réduit. |
+| R07 | 🟡 Partiel | Identités et rôles | Session isolée et restrictions ciblées | Tester la matrice des droits, les invitations, expirations et révocations. |
+| R08 | 🟡 Partiel | Hors ligne | Reprise et rejeu ciblés | Prouver conflits multiappareils, restauration et absence de perte après interruption. |
+| R09 | 🟡 Partiel | Notifications et mises à jour | Exigences documentées uniquement | Démontrer réception, refus de permission, ouverture ciblée et mise à jour sans perte. |
+| R10 | 🔴 À prouver | My NAXA | Aucune validation de cette étape | Prouver les habilitations, la supervision et la traçabilité depuis le pilotage central. |
+| R11 | 🔴 À prouver | Supabase permanent | Aucune validation de cette étape | Qualifier migrations, isolation et restauration sur la cible durable du monorepo. |
+| R12 | 🟡 Partiel | Sécurité | Isolation et refus testés en environnement temporaire | Étendre les contrôles aux données sensibles, journaux et accès inter-organisations sur le candidat final. |
+| R13 | 🔴 À prouver | Distribution signée | Aucune validation de cette étape | Produire la version signée, enregistrer son empreinte et vérifier installation et mise à niveau. |
+| R14 | 🔴 À prouver | Validation commerciale | Aucune validation de cette étape | Faire valider les parcours prioritaires sur appareils physiques et consigner la décision de mise en service. |
+
+## Détail des registres
+
+[MATRICE_PARCOURS_360.tsv](MATRICE_PARCOURS_360.tsv) · [REGISTRE_INTERFACES_UI_UX.tsv](REGISTRE_INTERFACES_UI_UX.tsv)
+
+| Périmètre | Total | 🟢 Intégralement validés | 🟡 Partiels | 🔴 À prouver |
+| --- | --- | --- | --- | --- |
+| Parcours | 142 | 0 | 17 | 125 |
+| Interfaces et états | 314 | 0 | 23 | 291 |
+
+Ce classement documentaire est provisoire. Les scénarios techniques verts ne certifient aucun parcours complet à eux seuls. Pour passer au vert, associer à chaque ligne le SHA, le rôle, le résultat attendu et observé, le lien GitHub Actions et la preuve de relecture ou de rendu. Ne relancer que les contrôles manquants ou concernés par une modification.
+
+<details>
+<summary>Parcours métier · 142 points</summary>
+
+Chaque parcours doit couvrir le cas nominal, les variantes et les refus du registre source, sans doublon ni faux succès.
+
+| ID | Statut | Parcours | Acquis identifié | À vérifier ou compléter |
+| --- | --- | --- | --- | --- |
+| P001 | 🔴 À prouver | Créer et qualifier organisation mono/multisite, choisir flotte propre, transporteur, coursier, transitaire ou multimodal | Non démontré | Pièces manquantes, doublon, licence non validée, aucun accès avant autorisation · Tenant unique et statut revue |
+| P002 | 🔴 À prouver | Configurer sites, dépôts, fenêtres, adresses et affectations | Non démontré | Site désactivé, coordonnée facultative, erreur scope · Accès et relecture site autorisé |
+| P003 | 🔴 À prouver | Inviter et affecter un acteur daté, rôle et délégation | Non démontré | Invitation expirée, doublon, révocation, autre site · Rôle serveur et accusé réel |
+| P004 | 🟡 Partiel | Authentifier, choisir site et récupérer accès; restaurer session | Connexion de recette et contrôle du site | Appareil perdu, session révoquée, code expiré · Refus ancien rôle, purge cache appropriée |
+| P005 | 🔴 À prouver | Créer donneur d'ordre et destinataire, contacts utiles et conventions | Non démontré | Doublon, donnée non nécessaire, prospect sans contrat · Fiche relue au tenant |
+| P006 | 🟡 Partiel | Demander transport origine, destination, fenêtre, charge, type de service | Adresses, créneau, service, poids et charge | Poids inconnu, adresse incomplète, spécialité non qualifiée · Dossier brouillon, aucune mission fictive |
+| P007 | 🟡 Partiel | Construire devis versionné zone/kg/colis/km/forfait et services | Tarif déclaré, montant et date de validité | Taxe ou tarif inconnu, remise non autorisée, expiration · Base prix source, montant exact XAF (ou devise), version |
+| P008 | 🔴 À prouver | Consulter conditions et accepter offre par compte scoped | Non démontré | Refus, expiration ou révision · Commande unique après accord réel |
+| P009 | 🔴 À prouver | Gérer contrat, SLA, responsabilité et révision | Non démontré | Signature manquante, régime juridique non confirmé · Version et preuve; pas de validité légale présumée |
+| P010 | 🔴 À prouver | Importer ordre CSV/source famille, mapping tenant/site et ID externe | Non démontré | Schéma invalide, doublon, source non raccordée · Rejeu idempotent, trace canonique |
+| P011 | 🔴 À prouver | Paramétrer services last mile, express, routier fret, distribution, e-commerce, entrepôt/transit, reverse, international par capacités | Non démontré | Type non qualifié, périmètre réglementé, pas prestation automatique · Catalogue activé explicitement par type |
+| P012 | 🟡 Partiel | Programmer enlèvement colis et fenêtre, adresse/point repère | Créneau proposé et repère local | Absence, report, adresse floue · Enlèvement planifié réellement |
+| P013 | 🔴 À prouver | Course express à la demande, agent libre et priorité raisonnable | Non démontré | Conflit, aucune ressource, refus · Affectation acceptée et date réelle |
+| P014 | 🔴 À prouver | Fret groupage/complet, palettes/lots/containers, segments interurbains | Non démontré | Poids ou document absent, douane hors périmètre · Segments et manifestes reliés |
+| P015 | 🔴 À prouver | Logistique entrepôt en transit, emplacements client et lot; mouvements | Non démontré | Zone pleine, mauvais site, données inconnues · Emplacement actuel prouvé |
+| P016 | 🔴 À prouver | Reverse: refus, retour déposant, contrôle réception | Non démontré | Partiel, endommagé, retour refusé · Garde et inventaire transit relus |
+| P017 | 🔴 À prouver | Froid/spécial : conditions contrat, relevés température autorisés et rupture chaîne, contrôle humain | Non démontré | Capteur absent, seuil non qualifié, produit dangereux ou réglementé HOLD · Relevés datés réels; pas certification de conformité |
+| P018 | 🔴 À prouver | Créer dossier et unités, origine/destination, parties, preuve, état | Non démontré | Révision, retour, plusieurs colis, quantité incohérente · Références uniques et version |
+| P019 | 🔴 À prouver | Identifier colis, QR/code source, étiquette et poids déclaré | Non démontré | Scan invalide, doublon, poids inconnu · Étiquette générée et scan identifie seul |
+| P020 | 🔴 À prouver | Prendre en charge colis au quai, compter et contrôler état | Non démontré | Partiel, avarie, article inconnu · BR/quantités réelles, transit distinct |
+| P021 | 🔴 À prouver | Construire manifeste, scanner et calculer charge cumulée | Non démontré | Surcharge, capacité inconnue, manque, double chargement · Manifeste versionné et attribution atomique |
+| P022 | 🔴 À prouver | Transfert cross-dock entre sites; départ et réception distincts | Non démontré | Écart/retard, relais partiel · Garde horodatée et réception réelle |
+| P023 | 🔴 À prouver | Annulation selon état, retour ou relivraison si nécessaire | Non démontré | Déjà livré, annulation hors droit · Historique conservé |
+| P024 | 🔴 À prouver | Créer véhicule/attelage propre, location, capacité, compteur, dépôt | Non démontré | Doublon, données inconnues · Fiche véhicule exacte |
+| P025 | 🔴 À prouver | Papiers, assurance, visite technique et échéance, validation versionnée | Non démontré | Expiré, scan illisible, règle non validée · État document et blocage contrôlé |
+| P026 | 🔴 À prouver | Réserver véhicule/attelage sur dates et mission | Non démontré | Conflit, immobilisé, fin location · Réservation atomique |
+| P027 | 🔴 À prouver | Affecter conducteur habilité, site et fenêtre | Non démontré | Conflit, titre expiré, scope retiré · Affectation revue et date d'effet |
+| P028 | 🔴 À prouver | Contrôler qualifications/permis et validité selon politique | Non démontré | Pièce incomplète, autorisation manquante · Refus affectation si contrôle requis |
+| P029 | 🔴 À prouver | Contrôle avant/après départ, défaut et état réel | Non démontré | Défaut critique, offline, équipement indisponible · Départ bloqué si requis, pas d'aptitude automatique |
+| P030 | 🔴 À prouver | Saisir compteur et unité, justificatif autorisé | Non démontré | Baisse, remplacement, incohérence · Correction append-only revue |
+| P031 | 🔴 À prouver | Immobiliser/libérer après contrôle humain | Non démontré | Défaut critique ouvert, mission en cours · Disponibilité relue, pas action distante véhicule |
+| P032 | 🔴 À prouver | Pneus, pièces/équipements, usure et remplacement déclaré | Non démontré | Capteur absent, défaut inconnu · Historique et revue réelle |
+| P033 | 🔴 À prouver | Capteurs autorisés; lire source, date/precision et état fournisseur | Non démontré | Aucun capteur, signal stale, retrait autorisation · Aucun GPS simulé ni commande d'immobilisation |
+| P034 | 🔴 À prouver | Plan prévention par date/km validés et criticité | Non démontré | Compteur non fiable, échéance non connue · Planning vrai et alerte |
+| P035 | 🔴 À prouver | Déclarer panne, ordre atelier, pièces et travaux | Non démontré | Sous-traitant, devis absent, partiel · Coût, travail et résolution relus |
+| P036 | 🔴 À prouver | Consulter référence pièce/stock source et besoin | Non démontré | Stock inconnu, incompatibilité, sortie non confirmée · Aucun stock diminué sans source |
+| P037 | 🔴 À prouver | Valider ordre et nouvelle échéance, conserver historique | Non démontré | Rejet/contestation, défaut non levé · Approbation distincte et trace |
+| P038 | 🔴 À prouver | Demander avance/volume/montant par mission; valider selon seuil | Non démontré | Refus, doublon, plafond · Accord ≠ paiement ni consommation |
+| P039 | 🔴 À prouver | Déclarer plein, litres, prix, compteur, fournisseur et preuve | Non démontré | Pièce manquante, erreur unité, offline · Montant calculable et source |
+| P040 | 🔴 À prouver | Rapprocher avance, justificatif, dette/solde et consommation | Non démontré | Écart, zéro ou km manquant, pièce contestée · Pas de paiement auto, ratio non calculable explicite |
+| P041 | 🔴 À prouver | Analyser conso et demander explication, réviser anomalie | Non démontré | Donnée incomplète, écart justifié · Pas sanction automatique |
+| P042 | 🔴 À prouver | Panneau missions par état/site/fenêtre, capacité et disponibilité | Non démontré | Erreur, vide, source stale · Comptages réconciliés |
+| P043 | 🔴 À prouver | Composer tournée, ordonner arrêts, fenêtres et charge | Non démontré | Contradiction, surcharge, arrêt inaccessible · Version, ordre manuel utilisable |
+| P044 | 🔴 À prouver | Proposition itinéraire/distance par source qualifiée ou ordre manuel | Non démontré | Provider payant/quota/licence/pas réseau · Provenance et estimation; pas ETA inventée |
+| P045 | 🔴 À prouver | Affecter chauffeur/vehicule/mission libres | Non démontré | Refus, concurrence, révocation · Affectation atomique et acceptation |
+| P046 | 🔴 À prouver | Réaffecter/replanifier après revue, notifier ordre versionné | Non démontré | Mission commencée, preuve déjà matérialisée · Historique conservé |
+| P047 | 🔴 À prouver | Prise de service et mission assignée, checklist | Non démontré | Refus, hors ligne, scope erroné · Heure déclarée/serveur et ACK distincts |
+| P048 | 🔴 À prouver | Prendre colis chez expéditeur, compter, vérifier état, preuve | Non démontré | Absence, emballage insuffisant, partiel · Prise en charge ≠ livraison |
+| P049 | 🔴 À prouver | Départ et manifeste relu, prochain arrêt | Non démontré | Charge incomplète, hors mission, réseau · Départ persisté avant statut confirmé |
+| P050 | 🔴 À prouver | Lire adresse/point repère, navigation externe volontaire ou carte autorisée, arrivée | Non démontré | GPS refusé, imprécis, carte indisponible · Repli texte, pas d'utilisation dangereuse en conduite |
+| P051 | 🔴 À prouver | Partager position ponctuelle en mission volontairement et avec précision/date | Non démontré | Permission refusée, cache stale, retrait · Aucune collecte hors mission, destinataires limités |
+| P052 | 🔴 À prouver | Signaler arrivée et attente, raison et fin | Non démontré | Destinataire absent, réseau coupé · Attente distincte remise réelle |
+| P053 | 🔴 À prouver | Remise complète: scan colis, quantités, réceptionnaire, preuve autorisée | Non démontré | Signature/photo refusée, code invalide, mauvais colis · POD relu serveur; aucun faux livré |
+| P054 | 🔴 À prouver | Remise partielle, unités refusées et motifs, solde transit | Non démontré | Surplus, quantité incorrecte, contestation · Statut partiel et quantité restante |
+| P055 | 🔴 À prouver | Échec/refus/adresse/avarie, nouvelle action | Non démontré | Off-line, preuve absente, consentement refusé · Pas de livré sur échec |
+| P056 | 🔴 À prouver | Reprogrammer tentative, nouveau créneau | Non démontré | Annulation, frais contesté · Tentatives versionnées |
+| P057 | 🔴 À prouver | Collecte document physique sur mandat, chaîne de garde | Non démontré | Document illisible/tiers non autorisé · Aucune signature automatique |
+| P058 | 🔴 À prouver | Fin mission, colis restants, compteur, dépenses et rapport | Non démontré | Preuves pending, incident ouvert · Revue humaine avant clôture finale |
+| P059 | 🔴 À prouver | Suivi statutaire/position autorisée, date de preuve, ETA si qualifiée | Non démontré | GPS stale, retard inconnu, refus · Carte/source temporelle réelle |
+| P060 | 🔴 À prouver | Suivre unique expédition via compte ou jeton scoped révocable | Non démontré | Jeton expiré, autre client, lien retiré · Pas de parcours chauffeur ou autres colis divulgués |
+| P061 | 🔴 À prouver | Portail dossiers propres, exporter, preuve et coût autorisés | Non démontré | Accès révoqué ou autre organisation · Dossiers et métriques scope exact |
+| P062 | 🔴 À prouver | Contester remise/quantité/dommage avec preuve minimisée | Non démontré | Pièce insuffisante, délai à revoir · Litige distinct et décision humaine |
+| P063 | 🔴 À prouver | Arrêter en sécurité, déclarer incident/panne/accident/retard | Non démontré | Pas réseau, urgence procédure externe approuvée · Incident reçu ≠ aide envoyée |
+| P064 | 🔴 À prouver | Escalader et traiter, affectation alternative, clôture revue | Non démontré | Refus, incident critique non résolu · Aucune commande véhicule/neutralisation distante |
+| P065 | 🔴 À prouver | Réclamation/sinistre, suivi assureur externe et décision documentée | Non démontré | Contesté, délai ou responsabilité à vérifier · Pas responsabilité/indemnité automatique |
+| P066 | 🔴 À prouver | Créer dossier international routier/aérien/maritime/ferroviaire ou multimodal; type et éligibilité | Non démontré | Mode non qualifié, pays non validé, cargo exclu/HOLD · Mode et capacité explicitement déclarés et relus |
+| P067 | 🔴 À prouver | Décomposer origine, corridors, ports/aéroports/gare, transit, relais, destination et correspondances | Non démontré | Segment inconnu, document absent ou date estimée · Chaque segment a responsable, statut et preuve indépendante |
+| P068 | 🔴 À prouver | Saisir Incoterm/version/lieu nommés selon contrat et répartition des coûts/risques par règle source | Non démontré | Version manquante, terme incompatible transport, règle non vérifiée · Données contractuelles relues, pas conseil juridique automatique |
+| P069 | 🔴 À prouver | Saisir description, HS importé/vérifié par professionnel, origine et quantités; contrôler dossier | Non démontré | HS inconnu, code suggéré non vérifié, produit réglementé · Pas classification fiscale ou code inventé, HOLD si exigé |
+| P070 | 🔴 À prouver | Pièces B/L maritime, AWB aérien, lettre de voiture OHADA ou CMR si régime applicable, rail selon modèle autorisé, factures, colisage et certificats | Non démontré | Droit non validé, pièce manquante, signataire indisponible · Brouillon/version/signature et original séparés; pas homologation présumée |
+| P071 | 🔴 À prouver | Groupage/dégroupage conteneur, palettes, seal ID déclaré et poids mesuré/document source | Non démontré | Scellé incohérent, unités manquantes, poids absent · Chaîne de garde par lot et conteneur, pas statut fictif |
+| P072 | 🔴 À prouver | Jalons booking/collecte/cut-off/terminal/embarquée/arrivée/déchargement/transit/porte et livraison selon mode | Non démontré | Provider absent, report, évènement manuel non confirmé · Marquer source et horodatage; sans tracking inventé |
+| P073 | 🔴 À prouver | Dossier documentaire douane/transit fourni par agent habilité; lister pièces, échéance et état externe fourni | Non démontré | Autorité non connectée, formalité manquante, interdiction locale · Aucun dépôt officiel ni déclaration/autorisation douane générée |
+| P074 | 🔴 À prouver | Valider remise/prise en charge entre partenaires, unités et scellé | Non démontré | Perte, reprise partielle, réception contestée · Identité et preuve distinctes par transfert, historique immuable |
+| P075 | 🔴 À prouver | Distinguer honoraires/débours/fret/taxes/droits estimés et reçus; monnaie et taux source/date | Non démontré | Taux non vérifié, justificatif absent, montant contesté · Estimation non officielle distincte du paiement constaté; pas paiement transmis |
+| P076 | 🔴 À prouver | Documenter attente/surestaries/détention, jours franchise et tarif contractuel revu | Non démontré | Dates inconnues, contrat ou taux contesté · Estimation et frais justifiés séparés, aucun calcul légal auto |
+| P077 | 🔴 À prouver | Mandater transitaire/courtier/transporteur habilité, communiquer seules pièces nécessaires | Non démontré | Licence non confirmée, délégation expirée, pays/flux interdit · Aucune convention ou prestation nouvelle contractée par app |
+| P078 | 🔴 À prouver | Froid et marchandises spéciales : seuils contractuels, relevés capteur réels/manuel et anomalie | Non démontré | Matériel absent, rupture, cargo dangereux ou réglementé HOLD · Condition non démontrée affichée; aucune certification automatique |
+| P079 | 🔴 À prouver | Traiter retard, correspondance ratée, document manquant, frontière/port fermé, alerte source | Non démontré | Donnée périmée, replanification refusée · Décision versionnée, alertes et révision SLA |
+| P080 | 🔴 À prouver | Voir segments et documents autorisés et livraison finale | Non démontré | Jeton expiré, donnée douane non communicable · Scope exact, preuve finale distincte de transit |
+| P081 | 🔴 À prouver | Clôturer dossier multimodal après pièces, POD, coûts, litiges et validation | Non démontré | Segment ouvert, frais estimés, litige en cours · Clôture et archivage immuable; corrections append-only |
+| P082 | 🔴 À prouver | COD : déclarer espèces/référence, montant dû/écart, preuve mandatée | Non démontré | Partiel/refus/doublon, opérateur non confirmé · Déclaré ≠ débit confirmé, pas garde fonds NAXA |
+| P083 | 🔴 À prouver | Remise espèces, heure, total et écarts, revue séparée | Non démontré | Écart, partiel, contesté · Caisse et reçu réel distincts |
+| P084 | 🔴 À prouver | Dépenses de mission, justificatif, catégorie et approbation | Non démontré | Hors plafond, doublon, reçu manquant · Engagé/déclaré/confirmé séparés |
+| P085 | 🔴 À prouver | Saisir débours, attente, frais documentés et contrat | Non démontré | Justificatif/durée/taux inconnu · Aucun débours ou frais fictif |
+| P086 | 🔴 À prouver | Facturer selon évènement contractuel et modèle revu | Non démontré | Taxe/condition non validée, contestation ou partiel · Version et montant exacts, pas certification fiscale |
+| P087 | 🔴 À prouver | Rapprocher montant et preuve paiement autorisée, solde | Non démontré | Partiel, chargeback, incohérence · Idempotence, aucune transaction déclenchée |
+| P088 | 🔴 À prouver | Calcul dû au partenaire selon contrat et preuve | Non démontré | Contestation/écart, refus · Obligation ≠ virement, aucune liquidation autonome |
+| P089 | 🔴 À prouver | Marge tournée/segment, coûts attribués et données manquantes | Non démontré | Devises mélangées, km absent, recettes estimées · Ratio calculable et source; pas bénéfice fiscal garanti |
+| P090 | 🔴 À prouver | Générer projet lettre voiture selon régime et mentions vérifiées | Non démontré | Signature manquante, régime inconnu · Projet distinct document signé, export réel |
+| P091 | 🔴 À prouver | BL/BR, manifeste, reçu et pièces, exporter sous droit | Non démontré | Partiel, refus, impression inconnue · Document versionné, impression physique non présumée |
+| P092 | 🔴 À prouver | Archiver preuve/fichiers, rétention et accès, litige | Non démontré | Révocation, conservation légale, refus · Journal, hash, pas lien public |
+| P093 | 🔴 À prouver | Engager mandat partenaire configuré, contrat et scope | Non démontré | Licence/contrat non vérifié, offre expirée · Pas engagement commercial depuis prototype |
+| P094 | 🔴 À prouver | Accepter mission déléguée et exécuter sous scope | Non démontré | Refus, révocation, délai · Seules missions déléguées |
+| P095 | 🔴 À prouver | Comparer SLA/preuves/coûts sur valeurs réelles | Non démontré | Manquant, contesté · Pas sanction automatique |
+| P096 | 🔴 À prouver | Comparer devis partenaires, durée/devise/contrats et décision humaine | Non démontré | Offre non vérifiée, coût inconnu · Décision et preuve, pas réservation/paiement auto |
+| P097 | 🟡 Partiel | Préparer cache privé missions/colis autorisés et liste texte | Brouillons chiffrés uniquement | Droits expirés, quota, carte offline non licenciée · Pack limité et chiffré |
+| P098 | 🟡 Partiel | Brouillon/event unique, reprise à reconnexion | Identifiant stable, accusé et reprise en recette | Rejeu, conflit, horloge divergence · Pending ≠ ACK serveur |
+| P099 | 🟡 Partiel | Revue conflit versions, double attribution et preuve | Refus des conflits de versions | Droit retiré, ancien site, non réversible · Correction append-only et scope serveur |
+| P100 | 🟡 Partiel | Révoquer appareil et purger cache selon session, limites offline | Purge volontaire et refus serveur après révocation | Appareil hors réseau, accès ancien scope · Aucune lecture après révocation connue, preuve délai réel |
+| P101 | 🔴 À prouver | Cockpit opérations et alertes, source/période/unité et détail | Non démontré | Source manquante, aucun indicateur valide · KPIs réconciliés, jamais faux 0 |
+| P102 | 🔴 À prouver | Rapport flotte/maintenance/km/coût/dispo | Non démontré | Compteur absent, site non autorisé · Valeurs et export scope exact |
+| P103 | 🔴 À prouver | Retards, taux livraison confirmée, partiels/échecs, charge | Non démontré | Fenêtre inconnue, preuve pending · Dénominateurs explicites, pas pending comme succès |
+| P104 | 🔴 À prouver | Consolidation sites, filtre et export, devise | Non démontré | Donnée manquante, périmètre insuffisant · Aucun mélange tenant/devise |
+| P105 | 🔴 À prouver | Indicateurs fret/corridor/multimodal, temps de séjour et coûts | Non démontré | Segment incomplet, valeur non mesurée · Source et couverture explicitée |
+| P106 | 🔴 À prouver | Raccord famille BootiK/ZippLe/GrillaD/NAXA+, mapping minimal scope | Non démontré | Pas de QA real, incompatible, révocation · Préserver source commerciale; relecture et refus croisé |
+| P107 | 🔴 À prouver | Finance/RH/360 : données transport et affectations autorisées | Non démontré | Données salariales/santé inutiles, service absent · Contrat API/tenants et relecture indépendants |
+| P108 | 🔴 À prouver | Consulter événements source, retry et réconciliation | Non démontré | Réponse tardive, duplicata, token expiré · Rejeu no-op et trace source |
+| P109 | 🟡 Partiel | Profil, langue FR/EN, thème, accessibilité, scope, sécurité | Thème clair et sombre | Droit expiré, contexte changé · Préférences persistées sans élargir accès |
+| P110 | 🔴 À prouver | Catégories mission/incident/doc/updates, ouvrir objet | Non démontré | Refus OS, offline, lien expiré, compte changé · Deep link et permission revérifiés |
+| P111 | 🔴 À prouver | Aide, droits données, demande retrait et déconnexion | Non démontré | Litige rétention/consentement partage écran · Données minimisées et relecture |
+| P112 | 🔴 À prouver | Formules, capacité et statut réel d'abonnement | Non démontré | Tarif pas validé, échéance, payé non confirmé · Pas de facturation réelle |
+| P113 | 🔴 À prouver | Version/poids/ajouts, APK officiel volontaire puis relecture installée | Non démontré | Signature invalide, refus, manque espace, annulation · Version et appId/certificat exacts, données conservées |
+| P114 | 🔴 À prouver | Dossier organisation, catalogue, scopes et révocation sous six rôles existants | Non démontré | Non autorisé, activations non prouvées · Pas nouveau rôle ni vue trajet client par défaut |
+| P115 | 🔴 À prouver | Suivi abonnements NAXA, preuve et rapprochement | Non démontré | Déclaré ≠ payé, autre client · Séparation argent NAXA/transporteur |
+| P116 | 🔴 À prouver | Prospection/activation et assistance selon scope | Non démontré | Accès client sensible refusé, consentement absent · Données minimisées et audit |
+| P117 | 🔴 À prouver | Qualité, quotas, diagnostic intégration et preuve | Non démontré | Provider non configuré, secrets interdits · Pas raccord fictif ou dépense automatique |
+| P118 | 🔴 À prouver | Créer ligne, gares/arrêts ordonnés, origine-destination, horaires et classe ; publier seulement horaires fournis | Non démontré | Trajet non autorisé, gare inconnue, changement d'horaire · Version ligne et gares, horaires exacts et état de publication |
+| P119 | 🔴 À prouver | Gérer terminaux, guichets, adresse, heures, responsable et point de rencontre | Non démontré | Site fermé, adresse complexe, rôle non habilité · Informations validées du terminal et scope |
+| P120 | 🟡 Partiel | Programmer départ, véhicule admissible, équipage autorisé, capacité et fenêtres d'escales | Départ, véhicule, horaire et capacité | Conflit véhicule/personnel, départ annulé, capacité inconnue · Affectation atomique; départ publié ≠ parti |
+| P121 | 🟡 Partiel | Configurer plan sièges et classes, accessibilité et bagages, capacité homologuée contrôlée | Plan numéroté local de 80 places maximum | Sièges indisponibles, maintenance, véhicule remplacé · Numérotation unique, aucun siège excédentaire |
+| P122 | 🟡 Partiel | Définir tarifs par départ/classe/catégorie autorisée, droits et bagages, date d'effet, modifications/annulation et pénalités | Tarif simple par départ | Tarif ambigu, règle contestée, promotion expirée · Version tarifaire affichée et acceptée, aucune règle légale inventée |
+| P123 | 🟡 Partiel | Rechercher départ par date, gare, origine/destination et passagers; afficher disponibilités réelles | Recherche et filtres de disponibilité | Aucun départ, changement horaire, offre retirée · Résultats exacts et fraîcheur; aucune promesse sans disponibilité |
+| P124 | 🟡 Partiel | Sélectionner siège(s) ou place non numérotée, verrou temporaire serveur et durée affichée; réservation individuelle | Sélection et détection locale des doublons | Deux clients même place, véhicule changé, verrou expiré · Un seul gagnant atomique, no overbooking |
+| P125 | 🟡 Partiel | Saisir groupe, voyageurs et données strictement nécessaires, attribuer places, contact et conditions | Référence groupe et nombre de voyageurs | Places insuffisantes, nom/document non exigible, mineur selon règle validée · Groupe complet ou partiel explicitement accepté, pas de double siège |
+| P126 | 🔴 À prouver | Déclarer mode paiement ou référence, tenir en attente ou confirmer après preuve de source autorisée | Non démontré | Paiement incertain, payé partiel, réseau ou référence invalide · Réservation en attente distincte de billet émis; aucun débit réel |
+| P127 | 🔴 À prouver | Émettre billet après état autorisé et preuve ; ID signé, QR, départ, siège/classe, devis et conditions, reçu séparé | Non démontré | Non payé si règle exige preuve, signature absente, réédition contrôlée · Billet unique, relecture serveur et authenticité |
+| P128 | 🔴 À prouver | Télécharger billet autorisé pour lecture offline, texte/QR et état local, reçu séparé | Non démontré | Billet annulé/révoqué, cache vieilli, appareil perdu · Signature vérifiable, dernier état affiché, pas confirmation embarquement offline seul |
+| P129 | 🔴 À prouver | Vente au guichet sous scope, réserver place et constater paiement réel si autorisé, imprimer/partager | Non démontré | Caisse non attribuée, place prise en ligne, preuve manquante · Guichet et web/app utilisent même réservation atomique; impression physique distincte |
+| P130 | 🔴 À prouver | Vérifier titre, départ/siège, QR et statut, contrôler identité seulement si règle applicable | Non démontré | Billet faux, mauvais trajet, mineur, révocation, absence réseau · Contrôle signé; doublon refusé, état clair |
+| P131 | 🔴 À prouver | Embarquement unique après validation; réserve serveur atomique ou partage d'un seul contrôleur offline autorisé avec file anti-rejeu | Non démontré | Deux scanners offline indépendants, copie QR, statut déjà embarqué, transfert de véhicule · Rejeu bloqué au point de contrôle; sans exclusion concurrence prouvée hors-ligne, retenir en attente et contrôle manuel; aucune garantie anti-double universelle sans serveur |
+| P132 | 🔴 À prouver | Enregistrer bagage(s), quantité/poids déclaré, règles de franchise et supplément documenté, étiquette et lien billet | Non démontré | Objet interdit, bagage manquant, supplément contesté · Chaîne de garde et étiquette unique, aucune facturation automatique |
+| P133 | 🔴 À prouver | Vérifier capacité, manifeste embarqués, véhicule et contrôle avant départ; départ réellement déclaré et relu | Non démontré | Surcapacité, défaut critique, check-in pending · Capacité et liste cohérentes, aucune mise en circulation fictive |
+| P134 | 🔴 À prouver | Suivre départ, escales, ETA si source qualifiée et arrivée; recevoir notification retard/annulation/route changée | Non démontré | Aucune donnée GPS, alerte hors-ligne, permission refusée · Statut et horodatage vrais, aucune trace d'autre voyageur |
+| P135 | 🔴 À prouver | Reporter départ/remplacer véhicule et replanifier places, traiter droits et informer | Non démontré | Place supprimée, retard, nouveau trajet, refus · Réaffectation approuvée; pas siège double ni droit perdu |
+| P136 | 🔴 À prouver | Modifier date/siège/personne si contrat le permet, comparer différence et conditions, acceptation explicite | Non démontré | Règle expirée, place indisponible, billet consommé · Ancien billet révoqué seulement après nouveau titre validé, lien entre versions |
+| P137 | 🟡 Partiel | Annuler réservation ou billet selon règle affichée, libérer place après validation ; calculer éventuel droit remboursement | Libération de groupe et retrait de départ en simulation | Déjà embarqué, délai/frais contestés, partenaire doit décider · Annulation et siège libéré atomiquement; jamais remboursement présumé |
+| P138 | 🔴 À prouver | Traiter remboursement autorisé, documenter preuve réelle de paiement et rapprocher | Non démontré | Rejet, partiel, doublon, absence preuve · Aucune transaction réelle déclenchée, remboursement confirmé uniquement sur preuve |
+| P139 | 🔴 À prouver | Enregistrer escales et arrivée, descente et relecture, traiter incidents/bagages remis | Non démontré | Retard, arrêt modifié, bagage égaré, réseau perdu · Jalons déclarés/reçus distincts; arrivée jamais extrapolée |
+| P140 | 🔴 À prouver | Clôturer départ, passagers réconciliés, recettes guichet/online et écarts, annulations, litiges et bagages | Non démontré | Écart, billet non rapproché, incident ouvert · Rapport vrai et scellement historique; corrections append-only |
+| P141 | 🔴 À prouver | Ouvrir réclamation retard, ticket, bagage, accès et droits; suivre traitement | Non démontré | Délai juridique à qualifier, preuve refusée, autre voyageur · Réclamation distincte, décision humaine motivée |
+| P142 | 🟡 Partiel | Taux occupation, sièges disponibles/retirés, embarqués, no-show, billet/recette et ponctualité sourcés | Disponibilité et montant simulé par départ | Dénominateur inconnu, paiement contesté ou départ non confirmé · KPI et détails par période/départ, aucune donnée voyageur inutile |
+
+</details>
+
+<details>
+<summary>Interfaces et états · 314 points</summary>
+
+Le jaune indique une fonction ou un composant apparenté, sans confirmation visuelle de l’écran complet. Pour chaque ligne, vérifier les droits, les états vide, chargement, erreur et hors ligne, puis joindre les captures FR/EN et la vidéo des gestes applicables.
+
+| ID | Statut | Interface | Parcours liés | Acquis et prochaine action |
+| --- | --- | --- | --- | --- |
+| S001 | 🔴 À prouver | analytics/costs | P089 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S002 | 🔴 À prouver | analytics/dashboard | P101,P105 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S003 | 🔴 À prouver | analytics/drilldown | P101,P102,P103,P104 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S004 | 🔴 À prouver | analytics/export | P089,P102,P103,P104,P105,P142 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S005 | 🔴 À prouver | analytics/fleet | P102 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S006 | 🔴 À prouver | analytics/freight | P105 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S007 | 🔴 À prouver | analytics/route-margin | P089 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S008 | 🔴 À prouver | analytics/sites | P104 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S009 | 🔴 À prouver | analytics/sla | P103 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S010 | 🟡 Partiel | auth/login | P001,P004 | Fonction apparentée · qualifier le rendu |
+| S011 | 🔴 À prouver | auth/organisation | P001 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S012 | 🔴 À prouver | auth/recovery | P004 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S013 | 🔴 À prouver | auth/review | P001 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S014 | 🟡 Partiel | auth/session | P004 | Fonction apparentée · qualifier le rendu |
+| S015 | 🔴 À prouver | billing/invoice-detail | P086,P087 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S016 | 🔴 À prouver | billing/invoice-edit | P086 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S017 | 🔴 À prouver | billing/list | P086 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S018 | 🔴 À prouver | billing/payment-record | P087 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S019 | 🔴 À prouver | billing/reconcile | P087,P088 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S020 | 🔴 À prouver | billing/subcontract | P088 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S021 | 🔴 À prouver | billing/subcontract-review | P088 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S022 | 🔴 À prouver | cash/collection | P082 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S023 | 🔴 À prouver | cash/collection-detail | P082 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S024 | 🔴 À prouver | cash/collection-proof | P082 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S025 | 🔴 À prouver | cash/handover | P083 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S026 | 🔴 À prouver | cash/list | P083 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S027 | 🔴 À prouver | cash/reconcile | P083 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S028 | 🔴 À prouver | claims/create | P062 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S029 | 🔴 À prouver | claims/detail | P062,P065 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S030 | 🔴 À prouver | claims/list | P065 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S031 | 🔴 À prouver | claims/review | P065 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S032 | 🔴 À prouver | clients/detail | P005 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S033 | 🔴 À prouver | clients/edit | P005 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S034 | 🔴 À prouver | clients/list | P005 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S035 | 🔴 À prouver | connectors/detail | P106,P107 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S036 | 🔴 À prouver | connectors/event-detail | P108 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S037 | 🔴 À prouver | connectors/events | P108 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S038 | 🔴 À prouver | connectors/import | P010 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S039 | 🔴 À prouver | connectors/list | P106 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S040 | 🔴 À prouver | connectors/mapping | P106,P107 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S041 | 🔴 À prouver | connectors/preview | P010 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S042 | 🔴 À prouver | connectors/review | P108 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S043 | 🔴 À prouver | connectors/test | P107 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S044 | 🔴 À prouver | contracts/detail | P009 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S045 | 🔴 À prouver | contracts/edit | P009 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S046 | 🔴 À prouver | contracts/list | P009 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S047 | 🔴 À prouver | costs/demurrage | P085 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S048 | 🔴 À prouver | costs/detail | P084,P085 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S049 | 🔴 À prouver | costs/entry | P084 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S050 | 🔴 À prouver | costs/list | P084,P085 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S051 | 🔴 À prouver | crew/assignment | P027,P028,P045 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S052 | 🔴 À prouver | crew/credentials | P028 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S053 | 🔴 À prouver | crew/detail | P027,P028 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S054 | 🔴 À prouver | crew/list | P027 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S055 | 🔴 À prouver | dispatch/assign | P013,P045 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S056 | 🔴 À prouver | dispatch/board | P013,P042 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S057 | 🔴 À prouver | dispatch/detail | P042,P043 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S058 | 🔴 À prouver | dispatch/express | P013 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S059 | 🔴 À prouver | dispatch/filters | P042 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S060 | 🔴 À prouver | dispatch/replan | P046 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S061 | 🔴 À prouver | documents/access | P092 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S062 | 🔴 À prouver | documents/archive | P092 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S063 | 🔴 À prouver | documents/detail | P092 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S064 | 🔴 À prouver | documents/list | P090,P091 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S065 | 🔴 À prouver | documents/manifest | P021 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S066 | 🔴 À prouver | documents/preview | P057,P090,P091 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S067 | 🔴 À prouver | documents/share | P091 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S068 | 🔴 À prouver | documents/waybill | P090 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S069 | 🔴 À prouver | driver/arrival | P050,P052 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S070 | 🔴 À prouver | driver/checkin | P047 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S071 | 🔴 À prouver | driver/close | P058 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S072 | 🔴 À prouver | driver/depart | P049 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S073 | 🔴 À prouver | driver/document-pickup | P057 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S074 | 🔴 À prouver | driver/failure | P055 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S075 | 🔴 À prouver | driver/location-control | P051 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S076 | 🔴 À prouver | driver/location-event | P051 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S077 | 🔴 À prouver | driver/mission | P047,P049,P058,P094 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S078 | 🔴 À prouver | driver/navigation | P050 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S079 | 🔴 À prouver | driver/partial | P054 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S080 | 🔴 À prouver | driver/proof | P053,P054 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S081 | 🔴 À prouver | driver/proof-review | P048,P053,P054 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S082 | 🔴 À prouver | driver/stop | P049,P050,P052,P053,P055,P056,P057 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S083 | 🔴 À prouver | driver/stop-wait | P052 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S084 | 🔴 À prouver | driver/summary | P058 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S085 | 🔴 À prouver | driver/today | P047,P097 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S086 | 🔴 À prouver | fleet/calendar | P026,P031 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S087 | 🔴 À prouver | fleet/checklist | P029 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S088 | 🔴 À prouver | fleet/checklist-result | P029 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S089 | 🔴 À prouver | fleet/document-detail | P025 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S090 | 🔴 À prouver | fleet/documents | P025 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S091 | 🔴 À prouver | fleet/equipment-detail | P032,P033 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S092 | 🔴 À prouver | fleet/list | P024 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S093 | 🔴 À prouver | fleet/odometer | P030 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S094 | 🔴 À prouver | fleet/odometer-review | P030 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S095 | 🔴 À prouver | fleet/reservation | P026 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S096 | 🔴 À prouver | fleet/status-review | P031 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S097 | 🔴 À prouver | fleet/tires | P032 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S098 | 🔴 À prouver | fleet/vehicle-detail | P024,P025,P026,P029,P030,P031,P032 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S099 | 🔴 À prouver | fleet/vehicle-edit | P024 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S100 | 🔴 À prouver | freight/corridor | P014 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S101 | 🔴 À prouver | freight/detail | P014 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S102 | 🔴 À prouver | freight/list | P014 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S103 | 🔴 À prouver | fuel/anomaly | P041 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S104 | 🔴 À prouver | fuel/approval | P038,P041 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S105 | 🔴 À prouver | fuel/detail | P039,P040 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S106 | 🔴 À prouver | fuel/entry | P039 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S107 | 🔴 À prouver | fuel/list | P038 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S108 | 🔴 À prouver | fuel/receipt | P039 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S109 | 🔴 À prouver | fuel/reconcile | P040 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S110 | 🔴 À prouver | fuel/report | P040,P041 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S111 | 🔴 À prouver | fuel/request | P038 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S112 | 🔴 À prouver | home/today | P101 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S113 | 🔴 À prouver | incidents/create | P063 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S114 | 🔴 À prouver | incidents/detail | P063,P064 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S115 | 🔴 À prouver | incidents/list | P063 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S116 | 🔴 À prouver | incidents/resolution | P064 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S117 | 🔴 À prouver | incidents/triage | P064 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S118 | 🔴 À prouver | international/archive | P081 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S119 | 🔴 À prouver | international/authority-handoff | P073,P077 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S120 | 🔴 À prouver | international/border-checklist | P073 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S121 | 🔴 À prouver | international/cargo | P069 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S122 | 🔴 À prouver | international/checklist | P069 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S123 | 🔴 À prouver | international/classification | P069 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S124 | 🔴 À prouver | international/client-detail | P080 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S125 | 🔴 À prouver | international/close | P081 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S126 | 🔴 À prouver | international/consolidation | P071 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S127 | 🔴 À prouver | international/container-detail | P071 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S128 | 🔴 À prouver | international/containers | P071 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S129 | 🔴 À prouver | international/contract-review | P068 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S130 | 🔴 À prouver | international/costs | P075,P076 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S131 | 🔴 À prouver | international/custody-transfer | P074 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S132 | 🔴 À prouver | international/customs-file | P073 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S133 | 🔴 À prouver | international/demurrage | P076 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S134 | 🔴 À prouver | international/document-edit | P070 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S135 | 🔴 À prouver | international/document-review | P070 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S136 | 🔴 À prouver | international/documents | P070 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S137 | 🔴 À prouver | international/duty-estimate | P075 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S138 | 🔴 À prouver | international/exception | P078,P079 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S139 | 🔴 À prouver | international/file | P066,P067,P068,P081 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S140 | 🔴 À prouver | international/home | P066 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S141 | 🔴 À prouver | international/incoterms | P068 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S142 | 🔴 À prouver | international/leg-detail | P067,P074 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S143 | 🔴 À prouver | international/leg-review | P074 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S144 | 🔴 À prouver | international/legs | P067,P072 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S145 | 🔴 À prouver | international/milestones | P072 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S146 | 🔴 À prouver | international/mode-selector | P066 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S147 | 🔴 À prouver | international/partner-scope | P077 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S148 | 🔴 À prouver | international/partners | P077 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S149 | 🔴 À prouver | international/reconcile | P075,P076 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S150 | 🔴 À prouver | international/replan | P079 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S151 | 🔴 À prouver | international/special | P078 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S152 | 🔴 À prouver | international/temperature-log | P078 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S153 | 🔴 À prouver | international/timeline | P072,P079,P080 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S154 | 🔴 À prouver | maintenance/approval | P037 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S155 | 🔴 À prouver | maintenance/detail | P034,P035 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S156 | 🔴 À prouver | maintenance/history | P037 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S157 | 🔴 À prouver | maintenance/list | P034 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S158 | 🔴 À prouver | maintenance/part-detail | P036 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S159 | 🔴 À prouver | maintenance/parts | P036 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S160 | 🔴 À prouver | maintenance/plan | P034 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S161 | 🔴 À prouver | maintenance/work-order | P035,P036 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S162 | 🔴 À prouver | maintenance/work-result | P035,P037 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S163 | 🔴 À prouver | my-naxa/logistics/access | P114 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S164 | 🔴 À prouver | my-naxa/logistics/audit | P117 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S165 | 🔴 À prouver | my-naxa/logistics/commercial | P116 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S166 | 🔴 À prouver | my-naxa/logistics/dossier | P116 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S167 | 🔴 À prouver | my-naxa/logistics/operations | P117 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S168 | 🔴 À prouver | my-naxa/logistics/organisation-detail | P114 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S169 | 🔴 À prouver | my-naxa/logistics/organisations | P114 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S170 | 🔴 À prouver | my-naxa/logistics/reconcile | P115 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S171 | 🔴 À prouver | my-naxa/logistics/service-detail | P117 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S172 | 🔴 À prouver | my-naxa/logistics/subscription-detail | P115 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S173 | 🔴 À prouver | my-naxa/logistics/subscriptions | P115 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S174 | 🔴 À prouver | my-naxa/logistics/ticket | P116 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S175 | 🔴 À prouver | offline/conflict-detail | P099 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S176 | 🔴 À prouver | offline/conflicts | P099 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S177 | 🟡 Partiel | offline/event-detail | P098 | Fonction apparentée · qualifier le rendu |
+| S178 | 🔴 À prouver | offline/pack | P097 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S179 | 🟡 Partiel | offline/queue | P098 | Fonction apparentée · qualifier le rendu |
+| S180 | 🔴 À prouver | offline/resolution | P099 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S181 | 🟡 Partiel | offline/retry | P098 | Fonction apparentée · qualifier le rendu |
+| S182 | 🟡 Partiel | offline/status | P097,P100 | Fonction apparentée · qualifier le rendu |
+| S183 | 🔴 À prouver | org/device-detail | P100 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S184 | 🔴 À prouver | org/devices | P100 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S185 | 🔴 À prouver | org/invite | P003 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S186 | 🔴 À prouver | org/site-detail | P002 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S187 | 🔴 À prouver | org/site-edit | P002 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S188 | 🔴 À prouver | org/sites | P002 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S189 | 🔴 À prouver | org/user-detail | P003 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S190 | 🔴 À prouver | org/users | P003 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S191 | 🔴 À prouver | packages/detail | P019 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S192 | 🔴 À prouver | packages/label | P019 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S193 | 🔴 À prouver | packages/list | P019 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S194 | 🔴 À prouver | partners/accept | P094 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S195 | 🔴 À prouver | partners/assignment | P093 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S196 | 🔴 À prouver | partners/detail | P093,P095 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S197 | 🔴 À prouver | partners/list | P093,P096 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S198 | 🔴 À prouver | partners/mission | P094 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S199 | 🔴 À prouver | partners/performance | P095 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S200 | 🔴 À prouver | partners/quotes | P096 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S201 | 🔴 À prouver | partners/review | P095,P096 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S202 | 🔴 À prouver | pickup/check | P048 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S203 | 🟡 Partiel | pickup/detail | P012,P048 | Fonction apparentée · qualifier le rendu |
+| S204 | 🟡 Partiel | pickup/request | P012 | Fonction apparentée · qualifier le rendu |
+| S205 | 🟡 Partiel | pickup/windows | P012 | Fonction apparentée · qualifier le rendu |
+| S206 | 🔴 À prouver | portal/order-detail | P061 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S207 | 🔴 À prouver | portal/orders | P061 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S208 | 🔴 À prouver | portal/proof | P060,P062,P080 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S209 | 🔴 À prouver | portal/search | P060 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S210 | 🔴 À prouver | portal/shipment | P060,P061 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S211 | 🔴 À prouver | quotes/accept | P008 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S212 | 🟡 Partiel | quotes/detail | P007,P008 | Fonction apparentée · qualifier le rendu |
+| S213 | 🟡 Partiel | quotes/edit | P007 | Fonction apparentée · qualifier le rendu |
+| S214 | 🟡 Partiel | quotes/list | P007 | Fonction apparentée · qualifier le rendu |
+| S215 | 🔴 À prouver | returns/detail | P016,P023,P055,P056 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S216 | 🔴 À prouver | returns/handover | P016 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S217 | 🔴 À prouver | returns/list | P016 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S218 | 🔴 À prouver | routes/builder | P043,P044 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S219 | 🔴 À prouver | routes/detail | P043,P044,P045,P046 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S220 | 🔴 À prouver | routes/estimate | P044 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S221 | 🔴 À prouver | routes/retry-stop | P056 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S222 | 🔴 À prouver | services/catalog | P011 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S223 | 🔴 À prouver | services/detail | P011 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S224 | 🔴 À prouver | services/service-edit | P011 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S225 | 🔴 À prouver | shipments/cancel | P023 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S226 | 🟡 Partiel | shipments/detail | P006,P008,P010,P018,P023 | Fonction apparentée · qualifier le rendu |
+| S227 | 🔴 À prouver | shipments/edit | P018 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S228 | 🟡 Partiel | shipments/list | P006,P018 | Fonction apparentée · qualifier le rendu |
+| S229 | 🟡 Partiel | shipments/request | P006 | Fonction apparentée · qualifier le rendu |
+| S230 | 🔴 À prouver | space/billing | P112 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S231 | 🔴 À prouver | space/home | P109 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S232 | 🔴 À prouver | space/notification-detail | P110 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S233 | 🔴 À prouver | space/notifications | P110 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S234 | 🔴 À prouver | space/plans | P112 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S235 | 🔴 À prouver | space/preferences | P109,P110 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S236 | 🔴 À prouver | space/privacy | P111 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S237 | 🔴 À prouver | space/profile | P109 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S238 | 🔴 À prouver | space/session | P111 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S239 | 🔴 À prouver | space/subscription | P112 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S240 | 🔴 À prouver | space/support | P111 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S241 | 🔴 À prouver | space/update | P113 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S242 | 🔴 À prouver | space/update-download | P113 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S243 | 🔴 À prouver | space/update-result | P113 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S244 | 🔴 À prouver | special/conditions | P017 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S245 | 🔴 À prouver | special/evidence | P017 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S246 | 🔴 À prouver | special/list | P017 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S247 | 🔴 À prouver | tracking/detail | P033,P051,P059 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S248 | 🔴 À prouver | tracking/list | P059 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S249 | 🔴 À prouver | tracking/provider-status | P033 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S250 | 🔴 À prouver | tracking/timeline | P059 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S251 | 🔴 À prouver | warehouse/intake | P020 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S252 | 🔴 À prouver | warehouse/intake-detail | P020,P022 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S253 | 🔴 À prouver | warehouse/load | P021 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S254 | 🔴 À prouver | warehouse/load-check | P021 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S255 | 🔴 À prouver | warehouse/location-detail | P015 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S256 | 🔴 À prouver | warehouse/locations | P015 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S257 | 🔴 À prouver | warehouse/move | P015 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S258 | 🔴 À prouver | warehouse/scan | P020 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S259 | 🔴 À prouver | warehouse/transfer | P022 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S260 | 🔴 À prouver | warehouse/transfer-check | P022 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S261 | 🔴 À prouver | voyageurs/home | P118 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S262 | 🔴 À prouver | voyageurs/lines | P118 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S263 | 🔴 À prouver | voyageurs/line-edit | P118,P120 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S264 | 🔴 À prouver | voyageurs/stations | P119 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S265 | 🔴 À prouver | voyageurs/station-detail | P119 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S266 | 🔴 À prouver | voyageurs/station-edit | P119 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S267 | 🟡 Partiel | voyageurs/departures | P120 | Fonction apparentée · qualifier le rendu |
+| S268 | 🟡 Partiel | voyageurs/departure-detail | P120,P123,P124,P135 | Fonction apparentée · qualifier le rendu |
+| S269 | 🔴 À prouver | voyageurs/vehicles | P121 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S270 | 🟡 Partiel | voyageurs/seatplan | P121 | Fonction apparentée · qualifier le rendu |
+| S271 | 🔴 À prouver | voyageurs/seatplan-review | P121 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S272 | 🟡 Partiel | voyageurs/fares | P122 | Fonction apparentée · qualifier le rendu |
+| S273 | 🔴 À prouver | voyageurs/fare-edit | P122 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S274 | 🔴 À prouver | voyageurs/fare-review | P122 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S275 | 🟡 Partiel | voyageurs/search | P123 | Fonction apparentée · qualifier le rendu |
+| S276 | 🟡 Partiel | voyageurs/results | P123 | Fonction apparentée · qualifier le rendu |
+| S277 | 🟡 Partiel | voyageurs/seat-select | P124 | Fonction apparentée · qualifier le rendu |
+| S278 | 🔴 À prouver | voyageurs/reservation | P124,P125 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S279 | 🟡 Partiel | voyageurs/passengers | P125 | Fonction apparentée · qualifier le rendu |
+| S280 | 🔴 À prouver | voyageurs/booking-summary | P125,P126 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S281 | 🔴 À prouver | voyageurs/payment-status | P126 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S282 | 🔴 À prouver | voyageurs/booking-detail | P126,P127,P129,P136,P137 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S283 | 🔴 À prouver | voyageurs/ticket-issue | P127,P129 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S284 | 🔴 À prouver | voyageurs/ticket-detail | P127,P128 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S285 | 🔴 À prouver | voyageurs/my-bookings | P128,P141 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S286 | 🔴 À prouver | voyageurs/ticket-offline | P128 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S287 | 🔴 À prouver | voyageurs/walk-in | P129 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S288 | 🔴 À prouver | voyageurs/checkin-list | P130 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S289 | 🔴 À prouver | voyageurs/checkin | P130,P131 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S290 | 🔴 À prouver | voyageurs/manifest | P130,P133,P135 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S291 | 🔴 À prouver | voyageurs/boarding-scan | P131 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S292 | 🔴 À prouver | voyageurs/boarding-review | P131 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S293 | 🔴 À prouver | voyageurs/baggage-list | P132 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S294 | 🔴 À prouver | voyageurs/baggage-check | P132 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S295 | 🔴 À prouver | voyageurs/baggage-tag | P132 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S296 | 🔴 À prouver | voyageurs/departure-check | P133 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S297 | 🔴 À prouver | voyageurs/run | P133,P134,P139 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S298 | 🔴 À prouver | voyageurs/run-status | P134 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S299 | 🔴 À prouver | voyageurs/notifications | P134 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S300 | 🔴 À prouver | voyageurs/replan | P135 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S301 | 🔴 À prouver | voyageurs/change-request | P136 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S302 | 🔴 À prouver | voyageurs/change-review | P136 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S303 | 🔴 À prouver | voyageurs/cancel-request | P137 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S304 | 🔴 À prouver | voyageurs/cancel-review | P137 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S305 | 🔴 À prouver | voyageurs/refunds | P138 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S306 | 🔴 À prouver | voyageurs/refund-detail | P138 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S307 | 🔴 À prouver | voyageurs/refund-reconcile | P138 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S308 | 🔴 À prouver | voyageurs/stops | P139 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S309 | 🔴 À prouver | voyageurs/arrival | P139,P140 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S310 | 🔴 À prouver | voyageurs/run-close | P140 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S311 | 🔴 À prouver | voyageurs/run-report | P140,P142 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S312 | 🔴 À prouver | voyageurs/complaint | P141 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S313 | 🔴 À prouver | voyageurs/complaint-detail | P141 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S314 | 🔴 À prouver | voyageurs/analytics | P142 | Rendu non prouvé · localiser ou réaliser puis tester |
+
+</details>
+
+## Historique conservé
+
+Le tableau ci-dessus prévaut sur les anciens statuts et les consignes de relance antérieures.
+
+<details>
+<summary>Réserves et notes des passes précédentes</summary>
+
 ### Reste à faire pour la validation intégrale
 
 Le registre recense 142 parcours et 314 surfaces. Ce sont des objectifs de couverture. Les groupes ci-dessous incluent des fonctions partielles et des validations encore à produire. Les résultats automatisés ne prouvent pas chaque variante par rôle ou chaque écran.
@@ -136,3 +681,6 @@ Ce qui suit décrit la situation avant développement.
 
 ### 24/12/2026 — Proposition de logo générée [P]
 Le fichier [naxa-logistics-logo.png](./naxa-logistics-logo.png), PNG RGBA 1536 × 1024 (blob `cace44a6eb247ae31c912fbeeab60b820898956d`), est la **proposition visuelle candidate**. L à trajectoires convergentes et chevron safran, mot-symbole NAXA Logistics. Contrôle visuel effectué sur fond blanc, texte et symbole lisibles. L'identité, le slogan et la charte restent à faire valider par Mayak ; le PNG n'est pas un SVG vectoriel et ne constitue pas un jeu de ressources de production complet. Prévoir après validation des déclinaisons sombre, monogramme adaptatif Android, monochrome et signature horizontale à géométrie cohérente. Aucun code, changement de données ni déploiement.
+
+
+</details>
