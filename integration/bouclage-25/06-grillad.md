@@ -1,5 +1,7 @@
 # 06 · GrillaD
 
+[Dernière vérification Android et réserves au 25 décembre](CINQ.md#grillad). Le relevé antérieur est conservé ci-dessous.
+
 25 décembre 2026 · 🟡 Technique · 🔴 Commercial
 
 ## Reprise des six applications du 25 décembre

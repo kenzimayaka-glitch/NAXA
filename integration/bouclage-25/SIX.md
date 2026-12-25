@@ -1,5 +1,7 @@
 # Six applications historiques · 25 décembre 2026
 
+**Suite du 25 décembre** · [Candidats et preuves Android des cinq applications](CINQ.md) · [Douze rubriques LOYABLE et 37 critères Services](CINQ-DUO.md). Les résultats ci-dessous restent rattachés au rapprochement historique. NAXA+ suit sa propre continuité.
+
 **Décision de livraison — diffusion suspendue pour les six versions courantes.** Trois ressources ont été rétablies à l’identique. Pour LOYABLE, ZIPPLE et GrillaD, les fichiers de continuité détaillés étaient conservés parmi les variantes. Le registre de sélection pointait encore vers des textes plus anciens. La sélection et les trois documents sont mis en cohérence, en conservant les deux états.
 
 ## Périmètre du contrôle
