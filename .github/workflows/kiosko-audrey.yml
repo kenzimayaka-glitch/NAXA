@@ -1,71 +1,172 @@
-name: KIOSKO · Audrey Production a7aad3e6 h3
+name: KIOSKO · Audrey f1d6a43f
 on:
   push:
     branches: ['ci/audrey-kiosko-2512']
     paths: ['.github/workflows/kiosko-audrey.yml']
 permissions:
   contents: read
+env:
+  SOURCE: f1d6a43fe15872c9bfca18c969b1b1908b7da889
+  CHECKSUM: 646abe760843ac53241bed70ecead2886ef94b948e7ee8e67cf99af21240f1cd
 jobs:
-  hosted:
-    name: KIOSKO · Accès hébergé sans compte ni écriture
+  postgres:
     runs-on: ubuntu-24.04
-    timeout-minutes: 6
+    timeout-minutes: 19
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: local-ci-only
+          POSTGRES_DB: kiosko_ci
+        ports:
+          - 5432:5432
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 3s --health-retries 10
     steps:
-      - name: Validate public family client configuration at its source
+      - name: Prepare single-use CI recipient
+        id: recipient
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          import os,pathlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          key=X25519PrivateKey.generate()
+          pathlib.Path(os.environ["RUNNER_TEMP"],"kiosko-key").write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          public=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          pathlib.Path('recipient.txt').write_text(public)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f:print("pub="+public,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ github.job }}-${{ steps.recipient.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Verify the KIOSKO inputs from Audrey, including every Git blob
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           python3 - <<'PY'
-          import os,hashlib,re,urllib.request
-          url='https://api.github.com/repos/'+os.environ["GITHUB_REPOSITORY"]+'/contents/.github/actions/original-clients/action.yml?ref=e61fc67da8296be4ca53364438f4e9f7eb3f0666'
-          request=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github.raw+json'})
-          with urllib.request.urlopen(request,timeout=30) as response: b=response.read()
-          assert hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()=='35a63edaca09310239898fc08c8ac82322ba53df'
-          source=b.decode()
-          assert "if plus else 'idupfjbkwjcavyisxteo'" in source and "VITE_KIOSKO_PUBLISHABLE_KEY=key" in source
-          public=re.search(r"key='sb_publishable_[\w-]+' if plus else '(sb_publishable_[\w-]+)'",source)[1]
-          with open(os.environ["GITHUB_ENV"],"a") as f:
-              for name in ["KIOSKO_PUBLISHABLE_KEY","VITE_KIOSKO_PUBLISHABLE_KEY"]: print(name+'='+public,file=f)
-              print('VITE_KIOSKO_RPC_ORIGIN=https://idupfjbkwjcavyisxteo.supabase.co',file=f)
+          import os,pathlib,urllib.request,urllib.parse,base64,json,hashlib,time,zlib,re
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes,serialization as s
+          def parse(ref):
+              path="https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/contents/.github/workflows/kiosko-audrey.yml?ref="+urllib.parse.quote(ref,safe='')
+              req=urllib.request.Request(path,headers={"Authorization":"Bearer "+os.environ['GH_TOKEN'],"Accept":"application/vnd.github.raw+json","Cache-Control":"no-cache"})
+              with urllib.request.urlopen(req,timeout=20) as r: data=r.read().decode()
+              if data.startswith('{'): data=base64.b64decode(json.loads(data)['content']).decode()
+              line=data.rstrip().splitlines()[-1]
+              return json.loads(line[7:]) if line.startswith('# TASK ') else {}
+          run=os.environ['GITHUB_RUN_ID']
+          for _ in range(100):
+              try: last=parse(os.environ['GITHUB_REF_NAME'])
+              except (OSError,ValueError):last={}
+              if last.get('run')==run and last.get('final'):break
+              time.sleep(6)
+          else: raise SystemExit('Encrypted input not received for this job')
+          parts=[]
+          while True:
+              assert len(parts)<12 and last['run']==run
+              parts.append(last['data'])
+              if not last['prev']:break
+              assert re.fullmatch('[0-9a-f]{40}',last['prev'])
+              last=parse(last['prev'])
+          blob=json.loads(base64.b64decode(''.join(parts[::-1])))
+          f=pathlib.Path(os.environ['RUNNER_TEMP'],'kiosko-key')
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          secret=key.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex(blob['sender'])))
+          context=('kiosko-audrey/'+run+'/'+os.environ['SOURCE']).encode()
+          wrapping=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=context).derive(secret)
+          def open_message(k,b):
+              buf=base64.b64decode(b)
+              return AESGCM(k).decrypt(buf[:12],buf[12:],context)
+          plain=open_message(open_message(wrapping,blob['keys'][pub]),blob['body'])
+          assert hashlib.sha256(plain).hexdigest()==os.environ['CHECKSUM']
+          pkg=json.loads(zlib.decompress(plain))
+          assert pkg['ref']==os.environ['SOURCE']
+          for p,(digest,mode,content) in pkg['files'].items():
+              path=pathlib.Path(p)
+              assert not path.is_absolute() and ".." not in path.parts and mode in ['100644','100755']
+              b=content.encode()
+              assert hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest
+              path.parent.mkdir(parents=True,exist_ok=True)
+              path.write_bytes(b)
+              path.chmod(int(mode[-3:],8))
+          print("Verified",len(pkg["files"]),"files from Audrey",pkg["ref"])
           PY
-      - name: Verify the hosted KIOSKO contract with no user or admin token
-        shell: bash
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Local isolated PostgreSQL recipe
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: 5432
+          PGUSER: postgres
+          PGPASSWORD: local-ci-only
+          PGDATABASE: kiosko_ci
         run: |
-          node --input-type=module <<'JS'
-          import assert from 'node:assert/strict';
-          const base=process.env.VITE_KIOSKO_RPC_ORIGIN;
-          const key=process.env.VITE_KIOSKO_PUBLISHABLE_KEY;
-          assert.equal(base,'https://idupfjbkwjcavyisxteo.supabase.co');
-          async function request(path,body,headers={}){
-            const r=await fetch(base+path,{method:'POST',redirect:'error',cache:'no-store',credentials:'omit',
-              signal:AbortSignal.timeout(20000),headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(body)});
-            const v=await r.json().catch(()=>null);
-            console.log(path.split('/').pop(),r.status);
-            return [r,v];
-          }
-          const edge='/functions/v1/kiosko-identity-v2';
-          for(const [fields,headers,code] of [[{},{},400],[{},{Origin:'https://kiosko-client.invalid'},403]]){
-            const [r,v]=await request(edge,fields,headers);
-            assert.equal(r.status,code);
-            assert.ok(r.headers.get('cache-control')?.includes('no-store'));
-            assert.ok(r.headers.get('access-control-allow-origin')===null);
-            assert.ok(v?.ok===false&&v?.error==='REQUEST_DENIED'&&Object.keys(v).length===2);
-          }
-          console.log('PASS Edge reached, empty request and unsupported Web origin rejected without disclosure');
-          const [activation,reply]=await request(edge,{action:'begin',identifier:'',code:''});
-          assert.ok(activation.status===400&&reply?.ok===false&&Object.keys(reply).length===2);
-          if(reply.error==='ACTIVATION_UNAVAILABLE')console.log('RESERVE first activation not configured');
-          else console.log('Unusable first activation fields rejected');
-          for(const [name,args] of [
-            ['kiosko_gateway',{p_operation:'workspace_context',p_args:{},p_actor:null}],
-            ['kiosko_identity_edge',{p_identifier:''}],
-            ['kiosko_identity_edge_activation',{p_operation:'',p_args:[]}]
-          ]){
-            const [r,v]=await request('/rest/v1/rpc/'+name,args,{apikey:key});
-            assert.ok([401,403].includes(r.status)&&v?.code==='42501','Expected PostgreSQL refusal for anonymous role on '+name);
-          }
-          console.log('PASS gateway and both server-only RPCs refuse anonymous callers');
-          const [r,v]=await request('/rest/v1/rpc/kiosko_gateway',{p_operation:'workspace_context',p_args:{},p_actor:null},{apikey:key,'Content-Profile':'kiosko_private'});
-          assert.ok(r.status===406&&v?.code==='PGRST106','Expected private schema exclusion');
-          console.log('PASS private KIOSKO schema outside PostgREST');
-          JS
+          set -euo pipefail
+          psql -X -v ON_ERROR_STOP=1 -c "create role service_role nologin noinherit;"
+          for f in supabase/local-tests/0002_bootstrap_local_auth.sql supabase/drafts/0001_famille_core_proposed.sql supabase/migrations/0002_famille_core_rls.sql supabase/drafts/0003_prompt_0_3_contextual_rls.sql; do
+            psql -X -v ON_ERROR_STOP=1 -f "$f"
+          done
+
+          python3 supabase/drafts/kiosko/production.py install > /tmp/install.sql
+          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/install.sql
+          python3 supabase/drafts/kiosko/production.py upgrade > /tmp/upgrade.sql
+          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/upgrade.sql
+          sha256sum /tmp/upgrade.sql
+          python3 supabase/drafts/kiosko/production.py activate > /tmp/activate.sql
+          (echo 'begin;'; cat /tmp/activate.sql; echo 'rollback;') | psql -X -v ON_ERROR_STOP=1
+          sha256sum /tmp/install.sql /tmp/activate.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_manual_treasury.sql
+          contract=$(psql -X -At -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_production_contract.sql)
+          echo "$contract"
+          [[ "$contract" = 't|'* ]]
+          bash supabase/local-tests/kiosko_concurrency.sh
+          python3 supabase/drafts/kiosko/production.py ledger > /tmp/ledger.sql
+          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/ledger.sql
+          sha256sum /tmp/ledger.sql
+
+
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_float_commission.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_transfer_roles.sql
+
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_commerce.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_service_margin.sql
+
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_crm_staff_finance.sql
+
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_roster_rewards.sql
+
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_margin.sql
+
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_budget_group.sql
+
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_central_billing.sql
+
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_identity_registry.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_onboarding.sql
+          node supabase/local-tests/kiosko_identity_e2e.mjs
+          python3 supabase/drafts/kiosko/production.py consent > /tmp/consent.sql
+          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/consent.sql
+          sha256sum /tmp/consent.sql
+          node supabase/local-tests/kiosko_gateway_e2e.mjs
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_declaration_review.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_personal_sessions.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_android_attestation.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_tariffs.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_identity_edge.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_capture_recovery.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_camera_scope.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_accountant.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_timeline.sql
+          python3 supabase/drafts/kiosko/production.py plans > /tmp/plans.sql
+          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/plans.sql
+          sha256sum /tmp/plans.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_plan_limits.sql
+          python3 supabase/local-tests/kiosko_capacity_race.py
