@@ -1,5 +1,33 @@
 # NAXA Finance · Continuité du 25 décembre 2026
 
+## BULK 15 · Pointage partiel et règlement excédentaire · 25 décembre 2026
+
+**Technique 🟡 partiel · Commercial 🔴 non validé**
+
+Reprise de [cb9ad07b](https://github.com/kenzimayaka-glitch/NAXA/commit/cb9ad07bbc69c817f6837ab6e7516161e161660f) sur la branche `work/naxa-finance`. Les preuves antérieures gardent leur portée sur les révisions indiquées.
+
+### 🟢 Contrôles ciblés de P027–P030 et P052
+
+Le pointage contrôle le journal de la facture, y compris les règlements non sélectionnés. Il refuse un excédent masqué par un relevé partiel, un avoir ou un paiement hors dossier et une référence absente ou ambiguë. Le calcul conserve le résidu des paiements non pointés. Aucune écriture comptable n’est produite.
+
+9 contrôles JVM et 2 essais Android. Le parcours tactile refuse le montant discordant et la référence ambiguë, ferme le relevé puis rapproche le règlement déclaré de 1 500 XAF et relit le journal distant.
+
+Les deux instances du coffre tentent de remplacer la même version du journal dans le même processus. Une seule écriture est acceptée. La seconde ne modifie ni le journal ni l’archive des refus. Une nouvelle lecture permet une reprise. Cette protection locale complète la relecture distante effectuée séparément sur PostgreSQL 17 éphémère avec un émulateur Android 15.
+
+Révision contrôlée · [fa15f02ef3859f9f487bace0a130687d54e26498](https://github.com/kenzimayaka-glitch/NAXA/commit/fa15f02ef3859f9f487bace0a130687d54e26498)  
+Preuve GitHub Actions Jobly · [Actions 51764799516 · tâche 160028112067](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51764799516/job/160028112067)
+
+[Rapports des essais](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51764799516/artifacts/17841000869) · [APK de démonstration hors ligne et empreinte](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51764799516/artifacts/17840413772)
+
+SHA-256 de naxa-finance.apk · `d4e76901869f0903449a8457970617b9563274fdbf14f22c9d096b99c8a9634c`
+
+La démonstration conserve la version Android 0.14. La signature de distribution et la mise à niveau sans perte restent à vérifier sur un candidat de livraison ultérieur.
+
+### 🟡 Couverture métier et 🔴 conditions de livraison
+
+L’équipe comptable doit vérifier la séparation de saisie et d’approbation, les pièces et le lettrage sur les écritures réelles autorisées. Les états de référence, les exercices, la DSF et les annexes nécessitent leur propre validation. Le résultat de cette passe ne couvre pas à lui seul les 128 parcours. Les autres exigences conservent leur statut documenté. Aucune migration, publication ou écriture en production.
+
+
 ## BULK 14 · FIN-05 et FIN-07 · Pointage préparatoire en XAF
 
 **🟢 Contrôles ciblés réussis · 🟡 Produit technique partiel · 🔴 Mise en service non validée**
