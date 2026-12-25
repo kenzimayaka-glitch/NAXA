@@ -13,6 +13,8 @@
 
 Le résultat vaut pour le scénario et la révision cités. Les conditions commerciales restent ouvertes.
 
+🟢 [Réception nominative en laboratoire](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51766863854/job/160034797912) · [Contrat de référence et raccordements](https://github.com/kenzimayaka-glitch/NAXA/blob/a682d7009b4847d940617d81e0d0cdb68b5ad3de/qa/reference/README.md). Sur PostgreSQL 17, 20 kg passent en transit, puis le destinataire passe de 1 à 21 kg malgré l’interruption et deux confirmations concurrentes. Un débit et un reçu. Tiers, émetteur, autre chantier et comptes révoqués refusés. Le produit reste bloqué jusqu’au raccordement du serveur et des clients Android.
+
 ## Références de la campagne antérieure
 
 Branche `work/naxa-btp` · [41db3336](https://github.com/kenzimayaka-glitch/NAXA/commit/41db3336b0ea1a3f3ac586a342d11a0403881fdc) · [Contrôle commun](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51755718326)

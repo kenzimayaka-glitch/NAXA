@@ -4,7 +4,7 @@
 
 ## Reprise du 25 décembre · contrôles complémentaires
 
-[Source retenue d472f3ba](https://github.com/kenzimayaka-glitch/NAXA/commit/d472f3ba8d74b9fe54a3cb9308cfcb754a2cdd3d) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)
+[Source retenue 7b9f8863](https://github.com/kenzimayaka-glitch/NAXA/commit/7b9f88639f70e8d7f9778f1f197fdb1048f0de9c) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)
 
 | Contrôle réussi | Source et tâche GitHub Actions | Limite de la preuve |
 |---|---|---|

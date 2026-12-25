@@ -4,7 +4,7 @@
 
 ## Reprise du 25 décembre · contrôles complémentaires
 
-[Source retenue d472f3ba](https://github.com/kenzimayaka-glitch/NAXA/commit/d472f3ba8d74b9fe54a3cb9308cfcb754a2cdd3d) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)
+[Source retenue 7b9f8863](https://github.com/kenzimayaka-glitch/NAXA/commit/7b9f88639f70e8d7f9778f1f197fdb1048f0de9c) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)
 
 | Contrôle réussi | Source et tâche GitHub Actions | Limite de la preuve |
 |---|---|---|
@@ -12,6 +12,8 @@
 | 🟢 Deux parcours tactiles Chromium, français et anglais. Une réponse perdue puis une relecture aboutissent au PDF du même procès-verbal. | [22bcf888](https://github.com/kenzimayaka-glitch/NAXA/commit/22bcf888a675927937e5adfa4d34a950f23e197a) · [Tâche 160029489645](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51765232427/job/160029489645) | La production et ses paramètres KYC restent hors de cette preuve. |
 
 Le résultat vaut pour le scénario et la révision cités. Les conditions commerciales restent ouvertes.
+
+🔴 [Accès hébergé](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51766353798/job/160033122510) · COTIZ reste verrouillé, HTTP 503. [Paramètres de production](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51767000902/job/160035232671) · Les valeurs COTIZ_DRAW_URL, COTIZ_INVITE_URL, COTIZ_KYC_APPROVED, COTIZ_KYC_UPLOAD_APPROVED, COTIZ_PIN_ATTEMPTS, COTIZ_PIN_LOCK_MS, COTIZ_PIN_MIN et COTIZ_TERMS_VERSION sont absentes. L’exploitation et le responsable KYC doivent confirmer les URL, les visas et les règles applicables avant l’essai de reprise.
 
 ## Références de la campagne antérieure
 

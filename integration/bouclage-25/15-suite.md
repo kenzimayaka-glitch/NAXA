@@ -4,11 +4,12 @@
 
 ## Reprise du 25 décembre · contrôles complémentaires
 
-[Source retenue d472f3ba](https://github.com/kenzimayaka-glitch/NAXA/commit/d472f3ba8d74b9fe54a3cb9308cfcb754a2cdd3d) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)
+[Source retenue 7b9f8863](https://github.com/kenzimayaka-glitch/NAXA/commit/7b9f88639f70e8d7f9778f1f197fdb1048f0de9c) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)
 
 | Contrôle réussi | Source et tâche GitHub Actions | Limite de la preuve |
 |---|---|---|
 | 🟢 Essais isolés de taxe, folio, caisse et ménage. Après une interruption et une nouvelle tentative, un mouvement et une facture. Les écarts, habilitations et exports PDF et XLSX sont contrôlés. | [117b17b6](https://github.com/kenzimayaka-glitch/NAXA/commit/117b17b6fb0bb012bf9fae8db652e589e732ad98) · [Tâche 160028845691](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51765028092/job/160028845691) | L’endurance réelle sur deux appareils de H0 à H72 reste indispensable. |
+| 🟢 Deux hôtels, mêmes références. Une interruption à la deuxième nuit laisse zéro écriture. Après trois demandes concurrentes et l’arrêt forcé de trois serveurs avant réponse, la reprise conserve deux réservations de 30 000 et 48 000 FCFA et quatre nuitées. Les quatre accès entre hôtels sont refusés. | [6f835d2b](https://github.com/kenzimayaka-glitch/NAXA/commit/6f835d2b891bac90fe95b749a24da7338697dd22) · [Tâche 160034232123](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51766692895/job/160034232123) | HTTP local, SQLite jetable et Node.js 22. Aucun appareil physique ni mesure d’endurance. |
 
 Le résultat vaut pour le scénario et la révision cités. Les conditions commerciales restent ouvertes.
 

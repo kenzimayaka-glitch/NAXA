@@ -4,13 +4,15 @@
 
 ## Reprise du 25 décembre · contrôles complémentaires
 
-[Source retenue d472f3ba](https://github.com/kenzimayaka-glitch/NAXA/commit/d472f3ba8d74b9fe54a3cb9308cfcb754a2cdd3d) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)
+[Source retenue 7b9f8863](https://github.com/kenzimayaka-glitch/NAXA/commit/7b9f88639f70e8d7f9778f1f197fdb1048f0de9c) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)
 
 | Contrôle réussi | Source et tâche GitHub Actions | Limite de la preuve |
 |---|---|---|
 | 🟢 15 essais Android 15. Le retrait local du consentement s’applique hors ligne. Les sessions sont isolées et la salle est relue avant l’ouverture de la notification. | [3eb21d38](https://github.com/kenzimayaka-glitch/NAXA/commit/3eb21d38cbb8a38c92dc710bab2e530a097a23b5) · [Tâche 160028318695](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51764863720/job/160028318695) | Aucun message envoyé. Le dernier essai FCM du compte de service a échoué sur la permission d’envoi. |
 
 Le résultat vaut pour le scénario et la révision cités. Les conditions commerciales restent ouvertes.
+
+🔴 [Contrôle de production](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51767000902/job/160035232636) · WM_PUSH_QUALIFIED absent. L’administrateur Firebase doit examiner le [refus FCM](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51761272626), puis constater une réception réelle et l’ouverture de la bonne salle avant de déclarer ce paramètre validé.
 
 ## Références de la campagne antérieure
 

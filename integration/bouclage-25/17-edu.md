@@ -4,11 +4,12 @@
 
 ## Reprise du 25 décembre · contrôles complémentaires
 
-[Source retenue d472f3ba](https://github.com/kenzimayaka-glitch/NAXA/commit/d472f3ba8d74b9fe54a3cb9308cfcb754a2cdd3d) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)
+[Source retenue 7b9f8863](https://github.com/kenzimayaka-glitch/NAXA/commit/7b9f88639f70e8d7f9778f1f197fdb1048f0de9c) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)
 
 | Contrôle réussi | Source et tâche GitHub Actions | Limite de la preuve |
 |---|---|---|
 | 🟢 26 tests sur données synthétiques. Parent de trois enfants dans deux établissements. Une affectation retirée ou expirée pendant la lecture bloque le résultat et la correction comptable. | [117b17b6](https://github.com/kenzimayaka-glitch/NAXA/commit/117b17b6fb0bb012bf9fae8db652e589e732ad98) · [Tâche 160028845542](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51765028092/job/160028845542) | Minesecpay, OCR et retraits des droits enseignants restent à prouver sur les services autorisés. |
+| 🟢 21/21 tests sur SQLite, deux écoles et trois enfants. Reprise de publication, deux corrections concurrentes et une seule révision, rang passé de 2 à 1. La révocation bloque les sept types d’avis pour le seul enfant concerné et conserve l’accès aux autres. | [5c819077](https://github.com/kenzimayaka-glitch/NAXA/commit/5c819077b0b130008169f4a7927ff3166782ac29) · [Tâche 160035053358](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51766940042/job/160035053358) | Le [défaut initial](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51766874124/job/160034831788) concernait la préparation de l’avis malgré la révocation. Le correctif Web et serveur s’arrête avant l’envoi. |
 
 Le résultat vaut pour le scénario et la révision cités. Les conditions commerciales restent ouvertes.
 

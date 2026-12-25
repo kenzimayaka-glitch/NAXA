@@ -73,6 +73,15 @@ for kind,group in refs.items():
                 if git('merge-base',start,proof)==start and blob(merged,p)==blob(proof,p) and git('rev-parse',proof+':'+p)==change['blob']:
                     print('TESTED_SUCCESSOR',name,change['run'],p)
                     continue
+            # The Edu branch uses the historical product name. Require
+            # the exact rename to the prior version before accepting the
+            # tested change that blocks revoked notifications.
+            if name=='naxa-edu' and p==prefix+'apps/web/campus237/src/school-notification.mjs' and p in sources:
+                donor=git('show',new+':'+p)
+                reference=git('show',start+':'+p)
+                if donor.count('CAMPUS237')==1 and donor.replace('CAMPUS237','NAXA Edu')==reference and sources[p]['run']==51766940042:
+                    print('EDU_BRAND_AND_REVOCATION',p)
+                    continue
             # Two reviewed merges instead of wholesale file replacement.
             # Source and integrated versions are both pinned. A later
             # change on either side requires another review.

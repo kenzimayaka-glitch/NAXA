@@ -1,6 +1,6 @@
 # Jobly · état du BULK du 25 décembre 2026
 
-[**Dernière reprise différentielle**](bouclage-25/REPRISE.md) · 38 tâches métier supplémentaires dans 23 exécutions. 25 périmètres avec une validation ciblée, 0 autorisation de diffusion. Les résultats et révisions ci-dessous décrivent la campagne antérieure.
+[**Dernière reprise différentielle**](bouclage-25/REPRISE.md) · 40 tâches métier supplémentaires dans 25 exécutions. 25 périmètres avec une validation ciblée, 0 autorisation de diffusion. Les résultats et révisions ci-dessous décrivent la campagne antérieure.
 
 ## Historique avant cette reprise
 

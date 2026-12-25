@@ -4,13 +4,15 @@
 
 ## Reprise du 25 décembre · contrôles complémentaires
 
-[Source retenue d472f3ba](https://github.com/kenzimayaka-glitch/NAXA/commit/d472f3ba8d74b9fe54a3cb9308cfcb754a2cdd3d) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)
+[Source retenue 7b9f8863](https://github.com/kenzimayaka-glitch/NAXA/commit/7b9f88639f70e8d7f9778f1f197fdb1048f0de9c) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)
 
 | Contrôle réussi | Source et tâche GitHub Actions | Limite de la preuve |
 |---|---|---|
 | 🟢 7 essais sur transport simulé. Une ancienne alerte ou un rapport périmé ne peuvent être restitués après un changement de compte, de session ou de site. | [117b17b6](https://github.com/kenzimayaka-glitch/NAXA/commit/117b17b6fb0bb012bf9fae8db652e589e732ad98) · [Tâche 160028845270](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51765028092/job/160028845270) | Matériel, astreinte et secours P1 à vérifier en conditions réelles. |
 
 Le résultat vaut pour le scénario et la révision cités. Les conditions commerciales restent ouvertes.
+
+🔴 [Contrôle de production](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51767000902/job/160035232413) · SECURITY_MEDIA_ORIGIN absent. L’exploitation doit confirmer l’origine des médias avant la recette de capture et de lecture sur appareils.
 
 ## Références de la campagne antérieure
 
