@@ -2,6 +2,11 @@
 set -euo pipefail
 [[ "$GITHUB_REPOSITORY" == kenzimayaka-glitch/NAXA && "$GITHUB_REF" == refs/heads/bulk/six-grillad-delta-2512 ]]
 [[ "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" == 1 || "$(adb shell getprop ro.boot.qemu | tr -d '\r')" == 1 ]]
+# Userdebug image, disposable Actions emulator only. Keep ADB on the
+# emulator control channel; the Android app gets no outbound IP access.
+adb root
+timeout 30 adb wait-for-device
+[[ "$(adb shell id -u | tr -d '\r')" == 0 ]]
 adb shell cmd connectivity airplane-mode enable
 adb shell svc wifi disable
 adb shell svc data disable
@@ -16,10 +21,33 @@ adb shell wm dismiss-keyguard
 adb shell settings put secure show_ime_with_hard_keyboard 0
 adb install -t /tmp/app.apk
 adb install -t /tmp/test.apk
+uid_app=$(adb shell cmd package list packages -U cm.naxa.grillad | tr -d '\r' | awk '$1=="package:cm.naxa.grillad" {split($2,s,":");print s[2]}')
+[[ "$uid_app" =~ ^[0-9]+$ && "$uid_app" -ge 10000 ]]
+for fw in iptables ip6tables; do
+ adb shell "$fw -w -I OUTPUT 1 -m owner --uid-owner $uid_app -j REJECT"
+done
+routes() {
+ adb shell 'ip route show table all; ip -6 route show table all' | tr -d '\r' | awk '/^default / {for(i=1;i<NF;i++) if($i=="dev") print $(i+1)}' | sort -u
+}
+# The Google APIs emulator exposes a virtual Ethernet interface in addition
+# to cellular and Wi-Fi. Android may take a few seconds to release routes.
+for n in $(seq 1 15); do
+ for dev in $(routes); do
+  [[ "$dev" =~ ^[[:alnum:]_.-]+$ && "$dev" != lo ]]
+  echo "PREAUTH link down $dev"
+  adb shell "ip link set dev $dev down"
+ done
+ sleep 1
+ if [[ -z "$(routes)" ]]; then break; fi
+done
 no_network() {
  [[ "$(adb shell cmd connectivity airplane-mode | tr -d '\r')" == enabled ]]
- routes=$(adb shell 'ip route show table all; ip -6 route show table all')
- if grep -Eq '^default (via|dev)' <<<"$routes"; then echo "An active route is forbidden"; exit 1; fi
+ for fw in iptables ip6tables; do
+  adb shell "$fw -w -C OUTPUT -m owner --uid-owner $uid_app -j REJECT"
+ done
+ all_routes=$(adb shell 'ip route show table all && ip -6 route show table all')
+ if grep -Eq '^default (via|dev)' <<<"$all_routes"; then echo "An active route is forbidden"; exit 1; fi
+ echo 'PREAUTH_ISOLATED airplane=on routes=none app_ipv4=reject app_ipv6=reject'
 }
 probe() {
  no_network
