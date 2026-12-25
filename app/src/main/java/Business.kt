@@ -44,3 +44,18 @@ fun balanceText(h:Journal):String{
  val next=h.lastOrNull{it[0]=="3"}?.get(3)?:r[7]
  return "RDV $next"+(promise?.let{" · ${it[3]} XAF promis, non encaissés"}?:"")+(if(h.any{it[0]=="2"})" · Revue humaine requise" else "")
 }
+
+data class Attention(val flags:List<Boolean>,val note:String)
+val views=listOf("Tous","RDV à traiter","Promesses","Revue humaine")
+fun attention(h:Journal,now:java.time.LocalDateTime=java.time.LocalDateTime.now()):Attention{
+ val r=h.first()
+ val today=now.toLocalDate().toString()
+ val next=h.lastOrNull{it[0]=="3"}?.get(3)?:r[7]
+ val promise=h.firstOrNull{it[0]=="1"}
+ val human=h.any{it[0]=="2"}
+ return Attention(listOf(next<=today,promise!=null,human),when{
+ human->"Revue prioritaire · "+h.first{it[0]=="2"}[5]
+ promise!=null && promise[4]<=today->"Échéance atteinte · vérifier le règlement"
+ next<=today->"Rendez-vous à traiter · canal déclaré "+r[6]
+ else->"Prochain rendez-vous · "+next})
+}

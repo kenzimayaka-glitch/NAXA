@@ -20,4 +20,16 @@ class BusinessTest{
   val h=listOf(first)
   assertTrue(balanceText(h).contains("2026-12-28"))
  }
+
+ @Test fun followUp(){
+  val id="demo"
+  var rows:Journal=emptyList()
+  rows=rows+listOf(propose(rows,id,0,listOf("C1","2026-12-20","À rappeler","Téléphone","2026-12-28")))
+  rows=rows+listOf(propose(rows,id,1,listOf("5000","2026-12-29","Oui")))
+  rows=rows+listOf(propose(rows,id,2,listOf("Disponibilité","Reporter","Superviseur")))
+  rows=rows+listOf(propose(rows,id,3,listOf("2026-12-30","Indisponible")))
+  val info=attention(rows,java.time.LocalDateTime.parse("2027-02-02T09:00"))
+  assertTrue(info.flags[2])
+  assertTrue(info.note.isNotBlank())
+ }
 }

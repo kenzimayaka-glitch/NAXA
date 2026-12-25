@@ -45,6 +45,23 @@ class DraftSession private constructor(private val endpoint:String,private val k
   if(answer.trim()!="true")throw RemoteFailure(403)
  }
  fun signOut(){request(endpoint,key,token,"/auth/v1/logout?scope=local",JSONObject())}
+ fun syncBook(log:Journal):Int{
+  var total=0
+  for((id,history) in log.groupBy{it[1]}){
+   require(UUID.fromString(id).toString()==id)
+   history.forEachIndexed{index,line->
+    val body=JSONObject().put("s",site).put("d",id).put("n",index+1).put("b",JSONArray(line))
+    val ack=retryTransient{JSONObject(request(endpoint,key,token,"/rest/v1/rpc/collect_record",body))}
+    check(ack.getString("actor")==actor && ack.getString("site")==site && ack.getString("doc")==id && ack.getInt("seq")==index+1)
+    check(ack.getJSONArray("body").toString()==JSONArray(line).toString())
+   }
+   val saved=retryTransient{JSONArray(request(endpoint,key,token,"/rest/v1/collect_book?site=eq.$site&doc=eq.$id&select=body&order=seq.asc",null))}
+   check(saved.length()==history.size)
+   history.forEachIndexed{i,row->check(saved.getJSONObject(i).getJSONArray("body").toString()==JSONArray(row).toString())}
+   total+=history.size
+  }
+  return total
+ }
  fun submit(item:Pending):Ack{
   require(item.ready && review(item.row.take(labels.size))!=null)
   val data=JSONObject().put("s",site).put("e",item.id).put("d",item.doc).put("v",item.revision).put("b",JSONArray(item.row.take(labels.size)))
