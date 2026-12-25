@@ -8,12 +8,18 @@ export async function description(pc,offer){
  return pc.localDescription.sdp
 }
 export function guest(room,id,call,iceServers=[]){
- let pc,stream,ticket,busy=false,closed=false
+ let pc,stream,ticket,busy=false,closed=false,muted=false
+ function mute(value){
+  muted=value!==false
+  stream?.getAudioTracks().forEach(track=>{track.enabled=!muted})
+ }
  function stop(){
   closed=true
   stream?.getTracks().forEach(t=>t.stop())
-  pc?.close()
-  if(ticket)call('signal',{p_room:room,p_guest:id,p_action:'leave',p_ticket:ticket}).catch(()=>{})
+  stream=null
+  pc?.close();pc=null
+  const previous=ticket;ticket=null
+  if(previous)call('signal',{p_room:room,p_guest:id,p_action:'leave',p_ticket:previous}).catch(()=>{})
  }
  async function start(video){
   if(pc||busy||closed)throw Error()
@@ -21,14 +27,17 @@ export function guest(room,id,call,iceServers=[]){
   try{
    stream=await navigator.mediaDevices.getUserMedia({audio:true,video})
    if(closed)throw Error()
+   mute(muted)
    pc=new RTCPeerConnection({iceServers})
    for(const t of stream.getTracks())pc.addTrack(t,stream)
    const data=await description(pc)
    if(closed)throw Error()
    const base={p_room:room,p_guest:id}
    ticket=(await call('signal',{...base,p_action:'offer',p_data:data})).ticket
+   if(!ticket||closed)throw Error()
    for(let i=0;i<25&&!closed;i++){
     await new Promise(r=>setTimeout(r,1200))
+    if(closed)throw Error()
     const reply=await call('signal',{...base,p_action:'response'})
     if(reply?.ticket!==ticket||closed)throw Error()
     if(reply.sdp){await pc.setRemoteDescription({type:'answer',sdp:reply.sdp});return}
@@ -36,7 +45,7 @@ export function guest(room,id,call,iceServers=[]){
    throw Error('timeout')
   }catch(e){stop();throw e}finally{busy=false}
  }
- return {start,stop}
+ return {start,stop,mute}
 }
 export function receivers(root,call,iceServers=[],relayOnly=false){
  const peers=new Map()
