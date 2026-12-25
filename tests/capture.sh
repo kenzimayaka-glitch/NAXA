@@ -68,6 +68,27 @@ test -s "captures/$sealed.mp4"
 test ! -e "captures/$lost.part"
 test "$(find captures -name "$lost.part.*.quarantine" | wc -l)" = 1
 test "$(psql -XAtqc "select status from tv_agenda where title='Interrupted'")" = failed
+python3 - "$lost" <<'PY'
+from recorder.capture import purge_quarantine
+import sys,time,hashlib
+from pathlib import Path
+base=Path("captures")
+digest=hashlib.sha256(b"sample").hexdigest()
+def sample(suffix):
+    return base/(sys.argv[1]+suffix+".1."+digest+".quarantine")
+expired=sample(".part")
+modified=sample(".mp4")
+unknown=base/"manual.quarantine"
+expired.write_bytes(b"sample")
+modified.write_bytes(b"other")
+unknown.write_bytes(b"sample")
+purge_quarantine(base)
+assert not expired.exists()
+assert modified.read_bytes()==b"other" and unknown.exists()
+assert len(list(base.glob(sys.argv[1]+".part.*.quarantine")))==1
+modified.unlink()
+unknown.unlink()
+PY
 psql -X -v ON_ERROR_STOP=1 -c "delete from tv_internal.licenses where programme='$second'"
 schedule_capture 'Withdraw'
 sleep 2
@@ -85,3 +106,5 @@ test "$(psql -XAtqc "select status from tv_agenda where title='Withdraw'")" = wi
 test -z "$(find captures -name '*.part')"
 test "$(find captures -name '*.mp4' | wc -l)" = 0
 test "$(psql -XAtqc 'select count(*) from tv_internal.captures')" = 0
+
+test -z "$(find captures -name '*.quarantine')"

@@ -26,10 +26,35 @@ def recover(destination):
                 if src.is_symlink():raise RuntimeError('invalid recovery path')
                 if src.is_file():
                     src.chmod(0o600)
-                    src.rename(destination/(job+suffix+'.'+uuid.uuid4().hex+'.quarantine'))
+                    with src.open('rb') as fp:
+                        digest=hashlib.file_digest(fp,'sha256').hexdigest()
+                    src.rename(destination/(job+suffix+'.'+str(int(time.time()))+'.'+digest+'.quarantine'))
         marker.unlink()
 
+def purge_quarantine(destination,now=None):
+    # Only remove single-link regular files created and fingerprinted by recover().
+    now=time.time() if now is None else now
+    for file in destination.glob('*.quarantine'):
+        pieces=file.name.split('.')
+        if len(pieces)!=5:continue
+        job,suffix,stamp,digest,_=pieces
+        try:
+            if str(uuid.UUID(job))!=job or suffix not in ('mp4','part'):continue
+            if not stamp.isdecimal() or len(stamp)>12 or len(digest)!=64:continue
+            meta=file.lstat()
+            if not stat.S_ISREG(meta.st_mode) or meta.st_nlink!=1:continue
+            if now<int(stamp)+86400:
+                licensed=query(f"""select exists(select from public.tv_schedule s
+                   join tv_internal.licenses l on l.programme=s.channel
+                   where s.id='{job}' and l.recording and l.begins<=now() and l.expires>now())""")
+                if licensed!='f':continue
+            with file.open('rb') as fp:
+                if hashlib.file_digest(fp,'sha256').hexdigest()!=digest:continue
+            if file.lstat()==meta:file.unlink()
+        except (ValueError,FileNotFoundError):continue
+
 def purge(destination):
+    purge_quarantine(destination)
     expire()
     jobs=query("""select event,checksum from tv_internal.captures f where not exists(
     select from tv_agenda a where a.event=f.event and a.kind='record' and a.status in ('review','ready'))""")
