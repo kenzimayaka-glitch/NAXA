@@ -8,6 +8,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.semantics.heading
@@ -46,9 +47,9 @@ private val CampusDark = darkColorScheme(
 
 @Composable
 internal fun CampusTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
-    // Use the platform family until the licensed Manrope resource is restored.
+    // Existing licensed family font, copied as an Android resource with its OFL notice.
     val type = remember {
-        val font = FontFamily.SansSerif
+        val font = FontFamily(Font(R.font.campus_manrope))
         val base = Typography()
         Typography(
             displayLarge = base.displayLarge.copy(fontFamily = font),

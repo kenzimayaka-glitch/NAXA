@@ -15,3 +15,7 @@ Workflow `android-campus237.yml` ajouté à la racine GitHub. Compilation, tests
 Thème Campus sur la racine et actualisation de la file locale sans réinsertion. Vérifier une rotation et une erreur de lecture.
 
 Le filtre push confirme le déclenchement. Échec initial KSP dans naxa-services. Configuration Gradle à la demande sur les modules ciblés. [Contrôle de configuration](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51690518610). Les tests instrumentés doivent encore être exécutés sur appareil ou émulateur.
+
+## BULK 3 — Android 14
+
+[Preuve JVM de la BULK 2](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51691092851) sur e7785bd465e026a801e7cf1ba5a09a16e235048e avec 19 tests réussis. Le workflow de branche poursuit avec les tests instrumentés et leur rapport XML. Manrope Regular rétablie depuis la ressource du dépôt, licence OFL conservée.
