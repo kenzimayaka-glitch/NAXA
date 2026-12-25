@@ -485,3 +485,12 @@ Branche `work/suite-by-naxa`, reprise `b2edbfa8`, candidat `f89b66c118121de5ab6f
 Le bouton d’ouverture, la session indisponible et le retour de l’espace professionnel suivent maintenant la langue du téléphone. L’anglais des actions hôtelières et de la file est étendu. Le scénario sur appareil contrôle le retour et la recréation sans session à grande police. Les captures anglaises confirment le bouton traduit. Les opérations métier hôtelières réelles, le contrôle complet de traduction et l’endurance physique de 72 h restent ouverts.
 
 Les 24 références de la BULK 2 restent le corpus. Les captures de lancement clair et sombre à 200 % ne permettent pas de conclure sur la parité complète, les animations ou TalkBack réel. Restent ouverts les espaces authentifiés à cinq onglets selon droits, la validation métier connectée et le contrôle physique. Aucune publication ni migration.
+
+
+## 25 décembre 2026 — BULK 4 Android
+
+Branche `work/suite-by-naxa`, reprise `6f431a07`, candidat `f64716fbbf266502186b7ab334b9eb49632f8b07`. [GitHub Actions 51701625537](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51701625537) sur Android 15 API 35, 2/2 tests instrumentés ciblés, aucun ignoré. [Captures et rapport](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51701625537/artifacts/17816181134) à conservation limitée. Classe `cm.naxa.duo.offline.NativeWorkspaceNavigationStateInstrumentedTest`.
+
+Estimation locale de chambre en FCFA sans réservation, hors taxes et suppléments. Test du 28 février au 1er mars 2028 à 35 000 FCFA la nuit, soit 70 000 FCFA. Vérification des dates inversées, rotation, réinitialisation et retour depuis le professionnel. La disponibilité réelle, la réservation serveur, le règlement et l’endurance physique de 72 h ne sont pas validés.
+
+Les 24 références vidéo restent applicables. La parité immersive exhaustive, les parcours authentifiés selon rôles, TalkBack sur appareil et la recette physique restent ouverts. Aucun déploiement.
