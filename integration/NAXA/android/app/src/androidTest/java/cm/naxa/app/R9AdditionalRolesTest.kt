@@ -35,9 +35,12 @@ class R9AdditionalRolesTest {
                 }}
             }}
             fun node(s:String):UiObject2 {
-                val n=d.wait(Until.findObject(By.textContains(s)),6000) ?: error("absent "+s)
-                check(!n.visibleBounds.isEmpty)
-                return n
+                repeat(26){
+                    val seen=runCatching{d.findObject(By.textContains(s))?.takeUnless{it.visibleBounds.isEmpty}}.getOrNull()
+                    if(seen!=null)return seen
+                    Thread.sleep(250)
+                }
+                error("absent "+s)
             }
             fun tap(s:String){node(s).click(); Thread.sleep(550)}
             fun fill(index:Int,value:String){
@@ -64,7 +67,7 @@ class R9AdditionalRolesTest {
                     check(d.currentPackageName==ctx.packageName)
                     check(d.takeScreenshot(File(ctx.filesDir,"roles-"+id+".png")))
                 }
-                val msg=result.exceptionOrNull()?.message?:"OK"
+                val msg=result.exceptionOrNull()?.javaClass?.simpleName.orEmpty()+" "+result.exceptionOrNull()?.message.orEmpty()
                 ledger.appendText(id+"\t"+role+"\t"+(if(result.isSuccess)"OK" else "FAIL "+msg)+"\n")
                 if(result.isFailure){
                     failures.add(id)
@@ -117,8 +120,9 @@ class R9AdditionalRolesTest {
                 fill(0,"Synthetic1!")
                 tap("Se connecter")
                 tap("Messagerie")
-                node("Messagerie")
                 node("Accueil officine fictive")
+                d.waitForIdle(1400)
+                node("Messagerie")
             }
             runView("018","admin",{ ops->
                 var network by remember {mutableStateOf(true)}
