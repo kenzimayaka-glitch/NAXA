@@ -238,4 +238,31 @@ class LargeTextNavigationTest {
             assertTrue(editor.commit())
         }
     }
+
+    @Test fun fieldScreenClearsHerdWhenRoleChanges() {
+        val ctx=instrumentation.targetContext
+        val app=ctx.applicationContext as FieldApplication
+        fun id(n:Int)="80000000-0000-4000-8000-"+n.toString().padStart(12,'0')
+        fun connect(token:String) = app.connect(FinanceScope(id(1),id(2)),id(3),
+            System.currentTimeMillis()+120000,"http://127.0.0.1:17863") { token }
+        val en=ctx.resources.configuration.locales[0].language=="en"
+        try {
+            connect("android-isolated-fixture")
+            val activity=instrumentation.startActivitySync(Intent(ctx,MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+            try {
+                waitFor("Herd QA")
+                screenshot("field-approved")
+                connect("denied-role")
+                waitFor(if(en)"Session or site unavailable. Verify access and retry."
+                    else "Session ou site indisponible. Vérifiez votre accès puis réessayez.")
+                assertNull(find(automation.rootInActiveWindow,"Herd QA"))
+                screenshot("field-denied")
+                activate(if(en)"Sign out" else "Déconnexion")
+                val limit=SystemClock.elapsedRealtime()+10000
+                while(app.account.value!=null && SystemClock.elapsedRealtime()<limit) SystemClock.sleep(100)
+                assertNull(app.account.value)
+            } finally { instrumentation.runOnMainSync { activity.finish() } }
+        } finally { app.disconnect() }
+    }
 }
