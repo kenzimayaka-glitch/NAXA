@@ -14,6 +14,8 @@ const bundle=await build({
  stdin:{loader:'tsx',resolveDir:process.cwd(),contents:`
  import React from 'react';
  import {createRoot} from 'react-dom/client';
+ import {stockIntent} from '${source}/stock-intent.mjs';
+ window.stockIntent=stockIntent;
  import {PurchasePanel} from '${source}/PurchasePanel';
  import {ReturnsPanel} from '${source}/ReturnsPanel';
  const props={base:location.origin,session:${JSON.stringify(session)},site:'${site}',activity:'${activity}'};
@@ -92,11 +94,15 @@ try{
  let tab=await open('purchase');const stale=await open('purchase');
  await receive(tab,'11');assert.equal(seen.length,0);
  await receive(tab);await tab.getByText(/Opération non confirmée/).waitFor();
+ await receive(stale,'3');
+ await stale.getByText(/Réception en attente/).waitFor();
+ assert.equal(seen.length,1);
  await tab.close();tab=await open('purchase');await receive(tab);
  await tab.getByText(/Opération confirmée par le serveur/).waitFor();
  await tab.getByText(/Reçu 2\/10 · Dette 1000/).waitFor();
  assert.equal(seen.length,2);assert.equal(seen[0],seen[1]);
- await receive(stale);await stale.getByText(/Réception déjà confirmée/).waitFor();
+ await receive(stale,'3');await stale.getByText(/Réception déjà confirmée/).waitFor();
+ console.log('PASS 5 · modifier la quantité dans un onglet ancien ne crée pas de réception');
  assert.equal(seen.length,2);await stale.close();await tab.close();
  assert.deepEqual([inventory.received,inventory.available,inventory.debt],[2,11,1000]);
  console.log('PASS 1 · réception partielle, dépassement bloqué, réponse perdue, réouverture et onglet obsolète');
@@ -124,4 +130,22 @@ try{
  assert.equal(inventory.available,13);
  assert.equal(inventory.notes.length,1);
  console.log('PASS 4 · une nouvelle réception identique reste possible après refus explicite');
+ const cross=await tab.evaluate(async({session,site,activity,purchase,sale})=>{
+  const calls=[],confirm=async id=>{calls.push(id);return {event_id:id}};
+  const payload={kind:'receive',sale_id:sale,quantity:1,reason:'Reprise de test'};
+  const send=(location,data,fn)=>window.stockIntent(session,location,activity,'return-receive',data,3,fn);
+  const errors=[];
+  try{await send(site,payload,async id=>{calls.push(id);throw Error('offline')})}catch(e){errors.push(e.message)}
+  try{await send(site,{...payload,reason:'Autre motif'},confirm)}catch(e){errors.push(e.message)}
+  await send('other-site',payload,confirm);
+  await send(site,payload,confirm);
+  try{await send(site,{...payload,quantity:2},confirm)}catch(e){errors.push(e.message)}
+  return {calls,errors,local:JSON.stringify(localStorage)};
+ },{session,site,activity,purchase,sale});
+ assert.deepEqual(cross.errors,['offline','STOCK_PENDING','STOCK_REFRESH']);
+ assert.equal(cross.calls.length,3);assert.equal(cross.calls[0],cross.calls[2]);
+ assert.notEqual(cross.calls[0],cross.calls[1]);
+ assert.doesNotMatch(cross.local,/Reprise de test|Autre motif|other-site|synthetic-session-only/);
+ assert.deepEqual(errors,[]);
+ console.log('PASS 6 · deux sites, réponse perdue, reprise du même retour et refus d’un motif concurrent');
 }finally{await browser.close()}

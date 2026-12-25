@@ -3,7 +3,7 @@ import React,{useState,useRef} from 'react';import{operation}from './operations.
 export function ReturnsPanel({base,session,site,activity}:{base:string,session:any,site:string,activity:string}){
  const [data,D]=useState<any>(null),[line,L]=useState(''),[qty,Q]=useState(''),[disposition,P]=useState('blocked'),[reason,R]=useState(''),[note,N]=useState(''),[movement,V]=useState(''),[busy,B]=useState(false),[message,M]=useState('');
  const pending=useRef<Record<string,{fp:string,id:string}>>({}),lock=useRef(false);const call=(a:string,p:object={})=>operation(base,session,site,a,{...p,activity_id:activity});
- async function run(fn:()=>Promise<void>){if(lock.current)return;lock.current=true;B(true);M('');try{await fn()}catch(e){M(e instanceof Error&&e.message==='STOCK_REFRESH'?'Retour déjà confirmé. Rechargez les retours.':e instanceof Error&&e.message==='OFFLINE_DRAFT_SAVED'?'Brouillon en attente de synchronisation.':'Opération non confirmée. Vérifiez les retours puis reprenez la même saisie si nécessaire.')}finally{B(false);lock.current=false}}
+ async function run(fn:()=>Promise<void>){if(lock.current)return;lock.current=true;B(true);M('');try{await fn()}catch(e){M(e instanceof Error&&e.message==='STOCK_REFRESH'?'Retour déjà confirmé. Rechargez les retours.':e instanceof Error&&e.message==='STOCK_PENDING'?'Retour en attente. Reprenez la saisie initiale ou rechargez les retours.':e instanceof Error&&e.message==='OFFLINE_DRAFT_SAVED'?'Brouillon en attente de synchronisation.':'Opération non confirmée. Vérifiez les retours puis reprenez la même saisie si nécessaire.')}finally{B(false);lock.current=false}}
  async function load(){D(await call('return-state'))}
  async function save(p:any){
  if(p.kind==='receive'){
