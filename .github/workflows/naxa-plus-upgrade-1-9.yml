@@ -1,0 +1,129 @@
+name: NAXA+ · mise à niveau officielle de 1 vers 9
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/naxa-plus-upgrade-1-9.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  upgrade:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 18
+    steps:
+      - name: Recevoir les fragments chiffrés de l'archive du 17 décembre
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import hashlib,http.client,os,time,concurrent.futures
+          ids="""3ed216948564fe4079a5565ff9bf2455da9f0595 d00b1d4e889a95b508341d06e4b881a32ce48804 e9c722870254cff724c379b15b4e6f727a071b40 89ad8f62bdbd9f3814c9ea1471f303beb698f9a3 c26039626e78652b793785d1d31104a0e40ca52b e694fd666dc2ba0e806663d32f7199e38adbdb91 74eb74fc31b4d9cdf331e1eee9766d4b110d0d69 42abd60899f38d1709868cdacaa73f8579c3ec6d e76b3bdf90c5a1ca401ca8cf523e70aa06f08838 83930cc8265ec9de2d6439e5fd7fe864f5237362 b54404c5997db5b591500a49774a1d7ce8f7375f f0d2fb4db77f45c537ebf1ce0c552f4aa5203a58 e7302aaf1e9c83e1eb6fedd65030e5e4b8ebd25f 589c869148844f27594d821685cc518f68dc3126 7143cf4a7770ca4bfd75ba4d61e1593ba250fc48 159b985b0bd804fe3ed7a027797800dc10d9373b 8f73962948b9bf6d0219d8901e17f361801d6761 9a573ed56ff636a683fbfe1a8802b0c8e5f7e279 280b6ba6bbfe6d74d9a2e2f9bd00d00d2c272e83 6ca68df71d108982bb626920afb18959c96683eb d3f38e72ed19295eb1f120a1529dc383043f282b 360250b20e099ddd3f83286cba7c670fd4f356f2 5e12ca168a6a091ec90d4b30c3539e7444b39484 633722ad8120c68e1a8afd9096577a5bc7002d7f 2cfcebe9712c0791836334f0f2e3cb96ae5601d1 1667c887a2155026c78268f35464ae86303d6957 92e2a9ac2661006938bea8202f89abf9869b887c c79485bcad30c90a25fb8ddb1d0b9c8374e1cca9 dd9b38435458efce06f2cc2e9cf562cc95294a49 c90d9181f7b347cb272d71d5fdc5629512692370 31b397a74f4f156fbf5b0b957f164c2af5e7d7be 403c80d3fa25368a1018a32d226d51b55f1c0b61 57e4fe00f0720f487b5a305a1b31ec47168a1ba6 f075255238484dfb5bdae85383153cb54aad6e96 2e949efacb1401bcd6268368f6e509c512421840 1acd2c6b2663805c8aa667e370e3e5f35ac9de29 c649779a45b82790a121b81e72e573814f2f2245""".split()
+          def get(sha):
+              for attempt in range(4):
+                  c=http.client.HTTPSConnection('api.github.com',timeout=60)
+                  c.request('GET','/repos/kenzimayaka-glitch/NAXA/git/blobs/'+sha,headers={'User-Agent':'NAXA-Android-QA','Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github.raw+json'})
+                  r=c.getresponse()
+                  b=r.read()
+                  if r.status==200 and hashlib.sha1(b'blob '+str(len(b)).encode()+b'\0'+b).hexdigest()==sha:return b
+                  print('HTTP',r.status,len(b))
+                  time.sleep(3)
+              raise SystemExit('Fragment indisponible')
+          with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool,open('previous.enc','wb') as f:
+              for part in pool.map(get,ids): f.write(part)
+          PY
+      - name: Restaurer exclusivement le binaire historique épinglé
+        env:
+          ENVELOPE: ${{ secrets.ANDROID_TRANSPORT_KEY_B64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          /usr/bin/python3 - <<'PY'
+          import os,base64,hashlib,pathlib
+          from cryptography.hazmat.primitives.asymmetric import padding
+          from cryptography.hazmat.primitives import hashes,serialization
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          data=pathlib.Path('previous.enc').read_bytes()
+          key=serialization.load_pem_private_key(base64.b64decode(os.environ.pop('ENVELOPE')),password=None)
+          aes=key.decrypt(data[:384],padding.OAEP(mgf=padding.MGF1(hashes.SHA256()),algorithm=hashes.SHA256(),label=None))
+          apk=AESGCM(aes).decrypt(data[384:396],data[396:],b'NAXA-plus-upgrade-1-9')
+          if hashlib.sha256(apk).hexdigest()!='818c47788be133b823298fec968bd7a83456485fa8b84945a45666f5fe6c782e':raise SystemExit('Référence inattendue')
+          pathlib.Path('old.apk').write_bytes(apk)
+          PY
+      - uses: actions/download-artifact@v4
+        with:
+          name: NAXA-Plus-1.0.0-9
+          github-token: ${{ github.token }}
+          run-id: 51786359600
+      - name: Vérifier les deux APK, leurs certificats et versions
+        run: |
+          set -eo pipefail
+          echo "c3835db6388c89d0e94e49339dd7d0f097abe5507f74f80d0a3caa14a5e59cbf  NAXA-Plus-1.0.0-9.apk" | sha256sum -c -
+          for code in 1 9; do
+            apk=old.apk
+            if [[ "$code" == 9 ]]; then apk=NAXA-Plus-1.0.0-9.apk; fi
+            "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk" | grep -Fx 'Signer #1 certificate SHA-256 digest: 7a63082628aaeceee3d0965adb678939f5ef2c5de18d666172d3e300736c52b0'
+            "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" | grep "^package: name='cm.naxa.app' versionCode='$code' "
+          done
+          sudo chmod 666 /dev/kvm
+          cat > upgrade.sh <<'EOF'
+          set -eu
+          adb root
+          adb wait-for-device
+          adb shell svc wifi disable
+          adb shell svc data disable
+          p=cm.naxa.app
+          base=/data/user/0/$p
+          launch() {
+            adb shell am start -S -W -n "$p/.MainActivity" | grep 'Status: ok'
+            sleep 8
+            adb shell pidof "$p"
+            adb shell dumpsys activity activities | grep -E 'ResumedActivity.*cm.naxa.app|topResumedActivity.*cm.naxa.app'
+            adb shell uiautomator dump /sdcard/qa.xml
+            adb exec-out cat /sdcard/qa.xml > "view-$1.xml"
+            grep -q 'package="cm.naxa.app"' "view-$1.xml"
+            adb exec-out screencap -p > "upgrade-$1.png"
+          }
+          adb install old.apk
+          adb shell dumpsys package "$p" | grep 'versionCode=1 '
+          launch 1
+          adb shell am force-stop "$p"
+          uid1=$(adb shell stat -c %u "$base")
+          first=$(adb shell dumpsys package "$p" | grep firstInstallTime | head -1)
+          test -n "$first"
+          stamp=$(openssl rand -hex 20)
+          adb shell "mkdir -p $base/files; echo $stamp > $base/files/upgrade-proof; chown $uid1:$uid1 $base/files/upgrade-proof"
+          adb shell pm grant "$p" android.permission.POST_NOTIFICATIONS
+          adb shell dumpsys package "$p" | grep 'android.permission.POST_NOTIFICATIONS: granted=true'
+          adb install -r NAXA-Plus-1.0.0-9.apk
+          adb shell dumpsys package "$p" | grep 'versionCode=9 '
+          launch 9
+          test "$uid1" = "$(adb shell stat -c %u "$base")"
+          test "$first" = "$(adb shell dumpsys package "$p" | grep firstInstallTime | head -1)"
+          test "$stamp" = "$(adb shell cat "$base/files/upgrade-proof")"
+          adb shell dumpsys package "$p" | grep 'android.permission.POST_NOTIFICATIONS: granted=true'
+          echo UID_FIRST_INSTALL_PERMISSION_FILE_PRESERVED
+          if adb install -r old.apk > rollback.txt 2>&1; then exit 1; fi
+          grep INSTALL_FAILED_VERSION_DOWNGRADE rollback.txt
+          adb shell dumpsys package "$p" | grep 'versionCode=9 '
+          if adb logcat -b crash -d | grep -q 'Process: cm.naxa.app,'; then exit 1; fi
+          echo OFFICIAL_UPGRADE_1_9_OK
+          EOF
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: default
+          arch: x86_64
+          disable-animations: true
+          script: bash upgrade.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: passage-1-9
+          path: |
+            upgrade-*.png
+            view-*.xml
+          retention-days: 7
+      - if: always()
+        run: rm -f old.apk previous.enc
