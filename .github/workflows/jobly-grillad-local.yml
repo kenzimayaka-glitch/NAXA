@@ -1,0 +1,66 @@
+name: Jobly · GrillaD · connexion, rôles et file sur base jetable
+on:
+  push:
+    branches: [bulk/qualification-20261225]
+    paths: [.github/workflows/jobly-grillad-local.yml]
+permissions:
+  contents: read
+jobs:
+  grillad:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: integration/FAMILLE-NAXA
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            integration/FAMILLE-NAXA
+            sources/FAMILLE-NAXA/supabase/migrations
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+      - uses: supabase/setup-cli@v1
+        with:
+          version: '2.75.0'
+      - run: |
+          set -eu
+          [[ "$GITHUB_ACTIONS" == true && "$GITHUB_REPOSITORY" == kenzimayaka-glitch/NAXA && "$GITHUB_REF" == refs/heads/bulk/qualification-20261225 && "$GITHUB_EVENT_NAME" == push ]]
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          bash scripts/grillad/local-real-setup.sh >/tmp/local 2>&1 || { grep -iE 'error|failed|not found|no such file|invalid' /tmp/local | tail -8 | cut -c1-160; exit 1; }
+      - run: |
+          export GRILLAD_PUBLIC_KEY="$GRILLAD_LOCAL_ANON" GRILLAD_LOCAL_RECIPE=1
+          gradle -p apps/android/grillad-navigation3 --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process :grillad:assembleDebug :grillad:assembleDebugAndroidTest >/tmp/build 2>&1 || { tail -30 /tmp/build; exit 1; }
+          # Only the connected recipe is selected, keep all its gates and the transport watcher.
+          python3 - <<'PY'
+          from pathlib import Path
+          s=Path('scripts/grillad/android-connected-recipe.sh').read_text()
+          pieces=[
+           s[:s.index('adb shell am instrument -w -e class cm.naxa.grillad.GrilladOfferQrTest')],
+           s[s.index('adb shell run-as cm.naxa.grillad mkdir -p files'):s.index('# Diagnostic only:')],
+           s[s.index('has_stage() {'):s.index('# Dedicated video gate:')],
+           s[s.index('# Only this disposable CI emulator'):s.index('# Do not turn a missing motion proof')]
+          ]
+          assert all(pieces)
+          run='\n'.join(pieces)
+          assert 'realNativeLoginPinRolesAndDurableFifo' in run and 'has_stage OFFLINE_UI_SYNC_PASS' in run
+          Path('/tmp/connected').write_text(run)
+          PY
+          bash -n /tmp/connected
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disk-size: 3072M
+          disable-animations: true
+          script: cd integration/FAMILLE-NAXA && bash /tmp/connected
