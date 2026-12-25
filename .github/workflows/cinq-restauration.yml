@@ -1,0 +1,78 @@
+name: Jobly · ZIPPLE et GrillaD · cuisine, retours de stock et primes
+on:
+  push:
+    branches: ['bulk/cinq-candidat-2512']
+    paths: ['.github/workflows/cinq-restauration.yml']
+permissions:
+  contents: read
+jobs:
+  restauration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            integration/FAMILLE-NAXA/supabase/drafts
+            integration/historique-valide/FAMILLE-NAXA
+            qa/jobly-liaison-caisse
+            qa/six-zipple-delta
+            qa/cinq-restauration
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Réservations et objectifs dans PostgreSQL jetable, sans port ouvert
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          umask 077
+          export PATH="$(pg_config --bindir):$PATH"
+          export PGHOST="$RUNNER_TEMP/cinq-restauration" PGDATABASE=postgres
+          export PGDATA="$PGHOST/data"
+          mkdir -m 700 "$PGHOST"
+          initdb --no-locale -E UTF8 --auth-local=trust --auth-host=reject >/dev/null
+          pg_ctl -l "$RUNNER_TEMP/restauration.log" -o "-c listen_addresses='' -k $PGHOST" -w start
+          trap 'pg_ctl -m fast -w stop' EXIT
+          node qa/cinq-restauration/lab.mjs
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - app: grillad
+            project: apps/android/grillad-navigation3
+            suite: TeamBonusReceiptTest
+          - app: zipple
+            project: .
+            suite: KitchenReceiptTest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+      - name: Nouvelles règles Android uniquement
+        working-directory: integration/FAMILLE-NAXA
+        env:
+          APP: ${{ matrix.app }}
+          PROJECT: ${{ matrix.project }}
+          SUITE: ${{ matrix.suite }}
+        run: |
+          set -euo pipefail
+          gradle -p "$PROJECT" --configure-on-demand -Dorg.gradle.jvmargs=-Xmx5g --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process ":${APP}:testDebugUnitTest" --tests "*$SUITE"
+          python3 - <<'PY'
+          import os, pathlib, xml.etree.ElementTree as ET
+          d=pathlib.Path("apps/android",os.environ["APP"],"build/test-results/testDebugUnitTest")
+          report,=d.glob("TEST-*"+os.environ["SUITE"]+".xml")
+          root=ET.parse(report).getroot()
+          assert root.get("tests")=="3" and all(root.get(k)=="0" for k in ("skipped","errors","failures"))
+          print("ANDROID_OK",os.environ["APP"],[c.get("name") for c in root.findall("testcase")])
+          PY

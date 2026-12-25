@@ -45,27 +45,46 @@ export function CashOperationsPage({entries,stockEntries,authenticated,canManage
  const [code,setCode]=useState("PRINCIPALE"),[name,setName]=useState("Caisse principale"),[registerId,setRegisterId]=useState(""),[openingFloat,setOpeningFloat]=useState("0"),[sessionId,setSessionId]=useState(""),[description,setDescription]=useState(""),[saleAmount,setSaleAmount]=useState(""),[paymentMethod,setPaymentMethod]=useState("cash"),[itemId,setItemId]=useState(""),[quantity,setQuantity]=useState("1"),[countedClose,setCountedClose]=useState(""),[varianceReason,setVarianceReason]=useState(""),[error,setError]=useState(""),[saving,setSaving]=useState(false);
  const allRegisters=entries.filter(e=>e.aggregateType==="cash_register"),registers=allRegisters.filter(confirmed),pendingRegisters=allRegisters.filter(e=>!confirmed(e));
  const allSessions=entries.filter(e=>e.aggregateType==="cash_session"),openSessions=allSessions.filter(e=>e.status==="open"&&confirmed(e)),pendingSessions=allSessions.filter(e=>!confirmed(e));
+ const pendingClose=React.useRef(new Set<string>());
  const session=openSessions.find(e=>e.id===sessionId)??openSessions[0],register=registers.find(e=>e.id===registerId)??registers[0],items=stockEntries.filter(e=>e.aggregateType==="inventory_item"&&confirmed(e));
+ const scope=JSON.stringify([authenticated,canManage,session?.siteId,session?.id,session?.revision]);
+ const closing=!!session&&pendingClose.current.has(session.id);
+ const itemAvailable=!itemId||items.some(item=>item.id===itemId&&item.siteId===session?.siteId);
+ React.useLayoutEffect(()=>{
+  setCountedClose("");setVarianceReason("");setSaleAmount("");setDescription("");
+  setItemId("");setQuantity("1");setPaymentMethod("cash");setError("");
+ },[scope]);
+ React.useLayoutEffect(()=>{
+  for(const id of pendingClose.current)if(!openSessions.some(s=>s.id===id))pendingClose.current.delete(id);
+ },[openSessions]);
  const registerHasOpenSession=Boolean(register&&openSessions.some(e=>e.data?.register_id===register.id));
  const registerHasPendingSession=Boolean(register&&pendingSessions.some(e=>e.data?.register_id===register.id));
- async function run(task:()=>Promise<void>){setSaving(true);setError("");try{await task();}catch(cause){setError(cause instanceof Error?cause.message:"Opération de caisse refusée.");}finally{setSaving(false);}}
+ const running=React.useRef(false);
+ async function run(task:()=>Promise<void>){if(running.current||busy||!authenticated)return;running.current=true;setSaving(true);setError("");try{await task();}catch(cause){setError(cause instanceof Error?cause.message:"Opération de caisse refusée.");}finally{running.current=false;setSaving(false);}}
+ const validCount=/^\d+$/.test(countedClose)&&Number.isSafeInteger(Number(countedClose));
+ async function closeSession(){
+  if(!session||!canManage||!validCount||pendingClose.current.has(session.id))return;
+  pendingClose.current.add(session.id);
+  try{await onCloseSession({session,countedClose:Number(countedClose),reason:varianceReason})}
+  catch(error){pendingClose.current.delete(session.id);throw error}
+ }
  return <div className="module-layout">
   <div className="module-main-card"><div className="module-card-head"><div><span className="eyebrow">{t("TRÉSORERIE")}</span><h2>{t("Registres et sessions")}</h2></div><span className="status-tag pending">{openSessions.length} session(s) ouverte(s)</span></div>
    {registers.length===0&&pendingRegisters.length===0&&<form onSubmit={e=>{e.preventDefault();void run(()=>onCreateRegister({code,name}));}}><h3>{t("Créer la première caisse")}</h3><label>{t("Code unique")}<input value={code} onChange={e=>setCode(e.target.value.toUpperCase())} required minLength={2} maxLength={20}/></label><label>{t("Nom du registre")}<input value={name} onChange={e=>setName(e.target.value)} required minLength={1} maxLength={120}/></label><button className="btn primary" disabled={!authenticated||!canManage||saving||busy}>{t("Créer le registre")}</button>{!canManage&&<p className="muted">{t("La création d'un registre exige le droit de gestion du site.")}</p>}</form>}
    {registers.length===0&&pendingRegisters.length>0&&<Notice>{t("Création en attente de confirmation.")}</Notice>}
    {registers.length>0&&<form onSubmit={e=>{e.preventDefault();if(register)void run(()=>onOpenSession({register,openingFloat:Number(openingFloat)}));}}><h3>{t("Ouvrir une session")}</h3><label>{t("Registre")}<select value={register?.id??""} onChange={e=>setRegisterId(e.target.value)} required>{registers.map(item=><option key={item.id} value={item.id}>{item.title} · {String(item.data?.code??"")}</option>)}</select></label><label>{t("Fonds d'ouverture (FCFA)")}<input type="number" min="0" step="1" value={openingFloat} onChange={e=>setOpeningFloat(e.target.value)} required/></label><button className="btn primary" disabled={!authenticated||saving||busy||registerHasOpenSession||registerHasPendingSession}>{t("Ouvrir la caisse")}</button>{registerHasOpenSession&&<p className="muted">{t("Une session est déjà ouverte sur ce registre. Fermez-la avant d'en ouvrir une autre.")}</p>}{registerHasPendingSession&&<p className="muted">{t("L’ouverture de cette caisse est en attente de confirmation.")}</p>}</form>}
-   {openSessions.length>0&&<div className="activity-record"><h3>{t("Session actuellement ouverte")}</h3><label>{t("Registre à clôturer")}<select value={session?.id??""} onChange={e=>setSessionId(e.target.value)}>{openSessions.map(item=><option key={item.id} value={item.id}>{item.title} · {item.id.slice(0,8)}</option>)}</select></label><RecordRow entry={session??openSessions[0]}/><label>{t("Montant compté à la clôture (FCFA)")}<input type="number" min="0" step="1" value={countedClose} onChange={e=>setCountedClose(e.target.value)}/></label><label>{t("Motif d'écart (si nécessaire)")}<textarea rows={2} maxLength={500} value={varianceReason} onChange={e=>setVarianceReason(e.target.value)}/></label><button className="btn secondary" disabled={!authenticated||!canManage||saving||busy||!session||countedClose===""} onClick={()=>void run(()=>onCloseSession({session:session??openSessions[0],countedClose:Number(countedClose),reason:varianceReason}))}>{t("Clôturer et calculer l'écart")}</button></div>}
+   {openSessions.length>0&&<div className="activity-record"><h3>{t("Session actuellement ouverte")}</h3><label>{t("Registre à clôturer")}<select value={session?.id??""} onChange={e=>setSessionId(e.target.value)}>{openSessions.map(item=><option key={item.id} value={item.id}>{item.title} · {item.id.slice(0,8)}</option>)}</select></label><RecordRow entry={session??openSessions[0]}/><label>{t("Montant compté à la clôture (FCFA)")}<input type="number" min="0" step="1" value={countedClose} onChange={e=>setCountedClose(e.target.value)}/></label><label>{t("Motif d'écart (si nécessaire)")}<textarea rows={2} maxLength={500} value={varianceReason} onChange={e=>setVarianceReason(e.target.value)}/></label><button className="btn secondary" disabled={!authenticated||!canManage||saving||busy||!session||closing||!validCount} onClick={()=>void run(closeSession)}>{t("Clôturer et calculer l'écart")}</button></div>}
   </div>
   <div className="module-main-card"><div className="module-card-head"><div><span className="eyebrow">{t("VENTES AU COMPTOIR")}</span><h2>{t("Enregistrer un encaissement reçu")}</h2></div><span className="status-tag">{t("Saisie manuelle")}</span></div>
    <Notice>{t("Saisissez uniquement les fonds déjà reçus. Cette action n'effectue aucun transfert d'argent.")}</Notice>
-   <form onSubmit={e=>{e.preventDefault();if(session)void run(()=>onCreateSale({session,description,amount:Number(saleAmount),itemId,quantity:Number(quantity),paymentMethod}));}}>
+   <form onSubmit={e=>{e.preventDefault();if(session&&itemAvailable&&!pendingClose.current.has(session.id))void run(()=>onCreateSale({session,description,amount:Number(saleAmount),itemId,quantity:Number(quantity),paymentMethod}));}}>
     <label>{t("Session ouverte")}<select value={session?.id??""} onChange={e=>setSessionId(e.target.value)} required>{openSessions.map(item=><option key={item.id} value={item.id}>{item.title} · {item.id.slice(0,8)}</option>)}</select></label>
     <label>{t("Désignation vendue")}<input value={description} onChange={e=>setDescription(e.target.value)} minLength={2} maxLength={500} required/></label>
-    <label>{t("Article en stock (facultatif)")}<select value={itemId} onChange={e=>setItemId(e.target.value)}><option value="">{t("Prestation / vente sans sortie stock")}</option>{items.map(item=><option key={item.id} value={item.id}>{item.title}</option>)}</select></label>
+    <label>{t("Article en stock (facultatif)")}<select value={itemId} onChange={e=>setItemId(e.target.value)}><option value="">{t("Prestation / vente sans sortie stock")}</option>{!itemAvailable&&<option value={itemId} disabled>{t("Indisponible")}</option>}{items.filter(item=>item.siteId===session?.siteId).map(item=><option key={item.id} value={item.id}>{item.title}</option>)}</select></label>
     {itemId&&<label>{t("Quantité sortie")}<input type="number" min="0.001" step="0.001" value={quantity} onChange={e=>setQuantity(e.target.value)} required/></label>}
     <label>{t("Mode d’encaissement reçu")}<select value={paymentMethod} onChange={e=>setPaymentMethod(e.target.value)}><option value="cash">{t("Espèces")}</option><option value="mobile_money">{t("Mobile Money (externe)")}</option></select></label>
     <label>{t("Total encaissé (FCFA)")}<input type="number" min="1" step="1" value={saleAmount} onChange={e=>setSaleAmount(e.target.value)} required/></label>
-    <button className="btn primary" disabled={!authenticated||!session||saving||busy}>{t("Enregistrer la vente comptant")}</button>
+    <button className="btn primary" disabled={!authenticated||!session||closing||!itemAvailable||saving||busy}>{t("Enregistrer la vente comptant")}</button>
    </form>
    {error&&<Notice>{error}</Notice>}<h3>{t("Dernières opérations")}</h3>{entries.filter(e=>["sale","cash_session","expense"].includes(e.aggregateType??"")).slice(-8).reverse().map(e=><RecordRow key={e.id} entry={e}/>)}
   </div>

@@ -1,0 +1,37 @@
+-- Continuation du jeu de données N4, dans une transaction à horloge fixe.
+ update public.ly_bill_subscription set valid_until=now()+interval '72 hours 1 second' where org_id=o;
+ if public.ly_bill_prepare_reminders()<>0 then raise exception 'before window';end if;
+ update public.ly_bill_subscription set valid_until=now()+interval '72 hours' where org_id=o;
+ if public.ly_bill_prepare_reminders()<>1 then raise exception '72h';end if;
+ if public.ly_bill_prepare_reminders()<>0 then raise exception 'repeat';end if;
+ if public.ly_bill_reminder_inbox(tenant,o) is distinct from '[]'::jsonb then raise exception 'wrong recipient';end if;
+ r:=public.ly_bill_reminder_inbox(a,o);
+ if jsonb_array_length(r)<>1 or r#>>'{0,state}' is distinct from 'sent' or r#>>'{0,rooms}' is distinct from '1' then raise exception 'owner reminder';end if;
+ if not public.ly_bill_reminder_read(a,o,now()+interval '72 hours') then raise exception 'read';end if;
+ if public.ly_bill_reminder_inbox(a,o)#>>'{0,state}' is distinct from 'read' then raise exception 'owner read';end if;
+ profile_id:=public.ly_auth_landlord_qr_change(a,'generate');
+ if profile_id is null or public.ly_auth_landlord_qr_change(tenant,'generate') is not null then raise exception 'QR rights';end if;
+ update public.ly_bill_subscription set valid_until=now() where org_id=o;
+ if public.ly_bill_active(o) or public.ly_auth_landlord_qr_change(a,'generate') is not null then raise exception 'expired QR';end if;
+ if public.ly_auth_landlord_qr_change(a,'revoke') is distinct from profile_id then raise exception 'expired revocation';end if;
+ update public.ly_bill_subscription set valid_until=now()+interval '30 days' where org_id=o;
+ if exists(select from public.ly_auth_landlord_qr where code=profile_id and active) then raise exception 'old QR restored';end if;
+ profile2:=public.ly_auth_landlord_qr_change(a,'generate');
+ if profile2 is null or profile2=profile_id then raise exception 'replacement';end if;
+
+ insert into public.ly_auth_devices(id,account_id,installation_id,session_id,refresh_hash) values(td,tenant,gen_random_uuid(),gen_random_uuid(),'n4-test-tenant');
+ set local role service_role;
+ r:=public.ly_property_workspace(a,o,dev,'confirm_payment',inp);
+ if r->>'ok' is distinct from 'true' then raise exception 'partial';end if;
+ if exists(select from public.ly_property_quittance where id=due) then raise exception 'early discharge';end if;
+ inp:=inp||jsonb_build_object('event_id',gen_random_uuid(),'reference','TEST-02','amount',30000);
+ r:=public.ly_property_workspace(a,o,dev,'confirm_payment',inp);
+ if r->>'ok' is distinct from 'true' or public.ly_property_workspace(a,o,dev,'confirm_payment',inp) is distinct from r then raise exception 'retry payment';end if;
+ if (select count(*) from public.ly_property_quittance where id=due)<>1 or (select count(*) from public.ly_property_payment where due_id=due)<>2 then raise exception 'duplicate';end if;
+ select lookup_id into lookup from public.ly_property_quittance where id=due;
+ arch:=public.ly_property_receipt_read(tenant,personal,td,lookup);
+ if arch->>'paid' is distinct from '50000' or arch->>'remaining' is distinct from '0' or public.ly_property_receipt_read(a,o,dev,lookup) is distinct from arch or public.ly_property_receipt_read(tenant,personal,dev,lookup) is not null then raise exception 'amount or isolation';end if;
+ reset role;
+ insert into fixture values(jsonb_build_object('owner',a,'org',o,'device',dev,'lookup',lookup,'qr',profile2));
+end $ly$;
+commit;
