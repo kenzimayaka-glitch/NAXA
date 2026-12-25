@@ -37,4 +37,29 @@ class MissionIsolationTest {
   screen.onNodeWithText("Refuser").assertDoesNotExist()
   screen.onNodeWithText("B · offered").assertDoesNotExist()
  }
+ @Test fun revokedAndReassignedMissionsCannotReceiveAnOldDecision(){
+  var provider="A"
+  var writes=0
+  screen.runOnUiThread { screen.activity.setContent { MaterialTheme {
+   MissionWorkspace(Modifier,{}) { op,_ ->
+    if(op!="missions")writes++
+    val rows=JSONArray()
+    if(provider.isNotBlank())rows.put(JSONObject().put("id","same").put("provider_id",provider).put("state","offered").put("description",provider))
+    JSONObject().put("rows",rows)
+   }
+  }}}
+  tap("Actualiser les missions")
+  fun sendAfterChange(from:String,to:String){
+   tap(from+" · offered")
+   screen.onNode(hasSetTextAction()).performTextInput("ancien motif")
+   screen.runOnIdle { provider=to }
+   tap("Accepter")
+   screen.waitForIdle()
+   Assert.assertEquals(0,writes)
+   screen.onNodeWithText("ancien motif").assertDoesNotExist()
+   screen.onNodeWithText("Accepter").assertDoesNotExist()
+  }
+  sendAfterChange("A","B")
+  sendAfterChange("B","")
+ }
 }
