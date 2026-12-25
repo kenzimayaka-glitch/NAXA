@@ -164,7 +164,7 @@ class MainActivity:ComponentActivity(){
  session?.requirePasswordChange==true -> {val s=session!!;key(s.deviceId){ChangePassword(english,gateway,s,{session=null;signIn=true;detail=""},{logout()})}}
  current!=null&&session!=null&&(detail in listOf("Nouvelle réunion","New meeting","Programmer","Schedule","Rejoindre","Join")||tab==1&&detail.isEmpty()) -> {
  val s=session!!
- detail.isNotEmpty())TextButton(onClick={detail=""} -> {Text(tr("← Retour","← Back"))}
+ if(detail.isNotEmpty())TextButton(onClick={detail=""}){Text(tr("← Retour","← Back"))}
  key(s.memberId,s.deviceId,s.activeWorkspaceId,detail,tab){RoomPanel(english,roomGateway,s,current,detail in listOf("Nouvelle réunion","New meeting","Programmer","Schedule"),chatGateway=gateway,requestedMeeting=requestedMeeting,onMeetingConsumed={requestedMeeting=null})}
  }
  current!=null&&session!=null&&detail in listOf("Messages privés","Private messages") -> {val s=session!!;Text(detail,style=MaterialTheme.typography.headlineMedium);key(s.memberId,s.deviceId,s.activeWorkspaceId,"direct-chat"){WorkspaceChat(english,gateway,s){detail="";tab=2}}}
