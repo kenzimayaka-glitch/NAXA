@@ -7,6 +7,10 @@ android {
     namespace = "cm.naxa.naxa360"
     compileSdk = 35
     defaultConfig {
+        val apiOrigin = providers.gradleProperty("NAXA360_API_ORIGIN").orElse("").get()
+        require(apiOrigin.isEmpty() || Regex("https://[A-Za-z0-9.-]+(:[0-9]{1,5})?").matches(apiOrigin))
+        buildConfigField("String", "API_ORIGIN", "\"" + apiOrigin + "\"")
+        
         applicationId = "cm.naxa.naxa360.nativeqa"
         minSdk = 26
         targetSdk = 35
@@ -14,7 +18,7 @@ android {
         versionCode = 1
         versionName = "0.1.0"
     }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
     sourceSets.getByName("test").java.srcDir("qualification")
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
