@@ -7,7 +7,7 @@ on:
 permissions:
   contents: read
 jobs:
-  contrats:
+  recherche:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
@@ -22,72 +22,42 @@ jobs:
           node-version: '22'
       - run: |
           set -eu
-          git show HEAD:ecarts/FAMILLE-NAXA/702bbc136787d1b4217599ceddfd7734e2b7badc/packages/contracts/src/index.ts >/tmp/left.mts
-          git show HEAD:ecarts/FAMILLE-NAXA/fbd4449048f18e5b869c4996a899631d1d7b67f5/packages/contracts/src/index.ts >/tmp/right.mts
-          git show HEAD:ecarts/NAXA/4aef85466fe6769ecb6380b149ba9c660409a48d/src/components/DeliveryPaymentSelector.tsx >/tmp/oldpayment.tsx
-          git show HEAD:ecarts/NAXA/70718994597c28dd03312ed778a577670796bc12/src/components/PartnerUniversePaymentPanel.tsx >/tmp/oldpartner.tsx
-          cp integration/FAMILLE-NAXA/packages/contracts/src/index.ts /tmp/current.mts
-          cp integration/NAXA/src/lib/client-payment-stage.ts /tmp/payment.mts
-          cp integration/NAXA/src/components/DeliveryPaymentSelector.tsx /tmp/delivery.tsx
-          cp integration/NAXA/src/components/PartnerUniversePaymentPanel.tsx /tmp/partner.tsx
-          echo DEPENDENCIES
-          git grep -lE 'NativeReportExport\.|NativeReportCopy|NativeTaskReceiptUnavailable|readVerifiedTaskSession|\.executeTask\(' HEAD -- integration/FAMILLE-NAXA/apps/android integration/FAMILLE-NAXA/packages/duo-android | head -35
+          cd integration/NAXA/src/lib
+          cp ai/{providers,privacy}.ts /tmp/
+          sed -e 's|./ai/providers"|./providers.ts"|' -e 's|./ai/privacy"|./privacy.ts"|' medical-specialty-intent.ts >/tmp/classifier.ts
           cd /tmp
-          cat >check.mjs <<'JS'
+          cat > verify.mjs <<'JS'
           import assert from 'node:assert/strict'
-          import fs from 'node:fs'
-          import * as current from './current.mts'
-          import * as left from './left.mts'
-          import * as right from './right.mts'
-          import * as pay from './payment.mts'
-          const read = p=>fs.readFileSync(p,'utf8')
-          const states=fn=>read(fn).match(/export type PaymentState = ([^;]*);/)[1].match(/[a-z_]+/g)
-          assert.deepEqual(new Set(states('current.mts')),new Set([...states('left.mts'),...states('right.mts')]))
-          const id='23f32447-dabc-4a64-a622-802173e62b14'
-          const env={eventId:id,appId:'naxa-services',organizationId:id,actorId:id,deviceId:id,locationId:id,deviceSessionId:'pilot-1000',aggregateType:'payment',aggregateId:'id-17',deviceSequence:1,aggregateVersion:0,occurredAt:'2026-12-25T06:01:00Z',schemaVersion:1,payload:{fcfa:2000}}
-          const bad={eventId:'',appId:'nonexistent',organizationId:'abc',actorId:'abc',deviceId:'abc',locationId:'abc',deviceSessionId:'x',aggregateType:'unused',aggregateId:'',deviceSequence:0,aggregateVersion:-1,occurredAt:'never',schemaVersion:2,payload:[]}
-          const cases=[null,[],env,...Object.entries(bad).map(([k,v])=>({...env,[k]:v})),{...env,payload:{s:'é'.repeat(128001)}},{...env,deviceSequence:1.5}]
-          const result=(api,e)=>{try{return api.validateSyncEnvelope(e)}catch(x){return x.message}}
-          for(const e of cases){
-           const value=result(current,e)
-           for(const old of [left,right])assert.deepEqual(value,result(old,e))
-           if(e===env)assert.deepEqual(value,env)
-           else assert.match(value,/^INVALID_|^PAYLOAD_TOO_LARGE$/)
+          import {requestAiJson,AI_ORDER} from './providers.ts'
+          import {classifyMedicalSpecialtyIntent as classify,localMedicalSpecialtyIntent as local} from './classifier.ts'
+          let calls=[],mode='ok'
+          process.env.GEMINI_API_KEY='no-real-secret'
+          globalThis.fetch=async (url,init)=>{
+           calls.push([url,init])
+           if(mode==='redirect')return new Response(null,{status:302})
+           const raw=mode==='ok'?'\x60\x60\x60json\n{"specialties":["Illustration"],"keywords":["fixture"]}\n\x60\x60\x60':mode
+           return Response.json({candidates:[{content:{parts:[{thought:true,text:"ignore"},{text:raw}]}}]})
           }
-          for(const domain of ['payment','subscription','commission','accounting','sale','inventory','inventory_movement']){
-           const expected=domain.startsWith('inventory')?'compensate':'manual_review'
-           for(const api of [left,right,current]){
-            assert.equal(api.decideConflict(domain,1,1),'accept')
-            assert.equal(api.decideConflict(domain,1,2),expected)
-           }
+          assert.deepEqual(AI_ORDER,['gemini'])
+          for(const [q,enabled] of [['synthétique',false],['contact@example.invalid',true],['+237600000000',true],['identifiant: fixture',true]])assert.deepEqual(await classify(q,enabled),local(q))
+          assert.equal(calls.length,0)
+          assert.equal((await requestAiJson('groq','fixture')).reason,'provider_disabled')
+          assert.equal(calls.length,0)
+          const q='fixture de qualification'
+          const ok=await classify(q,true)
+          assert.equal(ok.provider,'gemini');assert.deepEqual(ok.specialties,['Illustration'])
+          assert.equal(calls.length,1)
+          assert.equal(new URL(calls[0][0]).search,'')
+          assert.equal(calls[0][1].redirect,'manual')
+          for(const v of ['malformed','[]','{}','null','{"specialties":[42]}','redirect']){
+           mode=v
+           assert.deepEqual(await classify(q,true),local(q))
           }
-          console.log('PASS sync',cases.length,'vectors compared to both archives,',states('current.mts').length,'payment states, 7 conflict policies')
-          for(const file of ['delivery.tsx','partner.tsx']){
-           const txt=read(file)
-           for(const name of ['paymentInstructionsAvailable','cameroonPaymentTimeToIso','clientPaymentStage'])assert.ok(txt.includes(name+'('),file+' '+name)
-          }
-          for(const file of ['oldpayment.tsx','oldpartner.tsx']){
-           const src=read(file)
-           assert.match(src,/function cameroonDateTimeToIso/)
-           assert.match(src,/\+01:00/)
-          }
-          for(const [date,expected] of [['2026-01-01T00:00','2025-12-31T23:00:00.000Z'],['2024-02-29T23:59','2024-02-29T22:59:00.000Z'],['2026-12-25T08:25','2026-12-25T07:25:00.000Z']])assert.equal(pay.cameroonPaymentTimeToIso(date),expected)
-          for(const date of ['2025-02-29T00:00','2026-12-25T24:00','2026-12-25T10:60','2026-09-31T10:00','2026-01-01T01:00Z','invalid'])assert.throws(()=>pay.cameroonPaymentTimeToIso(date))
-          for(const state of ['not_submitted','intent_active']){
-           assert.equal(pay.clientPaymentStage(state,null),'payable')
-           for(const local of ['uncertain','submitted'])assert.equal(pay.clientPaymentStage(state,local),'review')
-          }
-          for(const state of ['financially_confirmed','financially_confirmed_waiting_pos']){
-           assert.equal(pay.clientPaymentStage(state,null,false),'review')
-           assert.equal(pay.clientPaymentStage(state,null,true),'confirmed')
-          }
-          const expiry='2026-12-25T08:00:00Z'
-          assert.equal(pay.paymentInstructionsAvailable(expiry,Date.parse(expiry)-1),true)
-          assert.equal(pay.paymentInstructionsAvailable(expiry,Date.parse(expiry)),false)
-          console.log('PASS Cameroon, 3 valid instants, 6 invalid, 10 stages, 2 expiry boundaries')
+          assert.equal(calls.length,7)
+          console.log('PASS classifier: fenced JSON, six invalid or redirected responses, four local-only cases and fixed provider policy. Synthetic response only.')
           JS
-          node --experimental-strip-types check.mjs
-  reunions:
+          node --experimental-strip-types verify.mjs
+  rapports:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -104,61 +74,19 @@ jobs:
           gradle-version: '8.14.3'
       - run: |
           set -eu
-          target=integration/FAMILLE-NAXA/apps/android/naxa-services/src/main/java/cm/naxa/naxaservices/InternalMeetingsCard.kt
-          before=$(git rev-parse "HEAD:$target")
-          after=$(git rev-parse "HEAD:variantes/FAMILLE-NAXA/40a9d72fd8d6b1eb6889054cb1d58261b0d696f0/apps/android/naxa-services/src/main/java/cm/naxa/naxaservices/InternalMeetingsCard.kt")
-          echo "candidate $before $after"
-          test "$before" = "a40396b1ed9bb129daaca2c62608a881bcea83db"
-          test "$after" = "40a9d72fd8d6b1eb6889054cb1d58261b0d696f0"
-          git show HEAD:variantes/FAMILLE-NAXA/40a9d72fd8d6b1eb6889054cb1d58261b0d696f0/apps/android/naxa-services/src/main/java/cm/naxa/naxaservices/InternalMeetingsCard.kt > "$target"
+          test "$(git rev-parse HEAD:integration/FAMILLE-NAXA/apps/android/naxa-services/src/main/java/cm/naxa/naxaservices/NativeReportExport.kt)" = "98ef568891cd2779ffbba3565061a68f97a0de67"
+          git show HEAD:variantes/FAMILLE-NAXA/da068c3e6f2190c0f498496aecd57caaa710b61e/apps/android/naxa-services/src/main/java/cm/naxa/naxaservices/NativeReportExport.kt > integration/FAMILLE-NAXA/apps/android/naxa-services/src/main/java/cm/naxa/naxaservices/NativeReportExport.kt
+          test "$(git rev-parse HEAD:integration/FAMILLE-NAXA/apps/android/naxa-services/src/main/java/cm/naxa/naxaservices/ErpModules.kt)" = "5cf0b85c8730d32416fca63ae65b87f28d8de1ee"
+          git show HEAD:variantes/FAMILLE-NAXA/f00bb028c124cad609404d727f3d7dbae19b463e/apps/android/naxa-services/src/main/java/cm/naxa/naxaservices/ErpModules.kt > integration/FAMILLE-NAXA/apps/android/naxa-services/src/main/java/cm/naxa/naxaservices/ErpModules.kt
+          test "$(git rev-parse HEAD:integration/FAMILLE-NAXA/apps/android/naxa-services/src/test/java/cm/naxa/naxaservices/NativeReportExportTest.kt)" = "7b098f4c7a32102b7e86a4a9cb4072ea6d32eac1"
+          git show HEAD:variantes/FAMILLE-NAXA/42b37bc29c4387a40204b1a542e927cca9422d6b/apps/android/naxa-services/src/test/java/cm/naxa/naxaservices/NativeReportExportTest.kt > integration/FAMILLE-NAXA/apps/android/naxa-services/src/test/java/cm/naxa/naxaservices/NativeReportExportTest.kt
           cd integration/FAMILLE-NAXA
-          testsrc=apps/android/naxa-services/src/test/java/cm/naxa/naxaservices
-          cat > "$testsrc/JoblyCreationRecoveryTest.kt" <<'KT'
-          package cm.naxa.naxaservices
-          import org.junit.Assert.*
-          import org.junit.Test
-          import java.time.Instant
-          import java.util.UUID
-          import java.io.IOException
-          
-          class JoblyCreationRecoveryTest {
-            private val whenAt=Instant.parse("2026-12-25T13:00:00Z")
-            private val memory=mutableMapOf<String,String>()
-            private fun cache(scope:String)=MeetingCreationReplayCache(scope,{memory[it]},{k,v->memory[k]=v})
-            @Test fun lateResponseCannotDiscardReplacement(){
-              val id1=cache("a").reserve("agenda 1",{whenAt})
-              val id2=cache("a").reserve("agenda 2",{whenAt})
-              cache("a").acknowledge(id1)
-              assertEquals(id2,cache("a").reserve("agenda 2",{error("no later timestamp")}))
-              cache("a").acknowledge(id2)
-              assertNotEquals(id2.requestId,cache("a").reserve("agenda 2",{whenAt}).requestId)
-            }
-            @Test fun identityChangesAreIsolated(){
-              val base=listOf("org","member","promoter","device","site")
-              fun scope(x:List<String>)=meetingReplayScope(x[0],x[1],x[2],x[3],x[4])
-              val event=cache(scope(base)).reserve("same request",{whenAt})
-              for(i in base.indices){
-                val alt=base.toMutableList().apply{this[i]="new"}
-                val other=cache(scope(alt)).reserve("same request",{whenAt})
-                assertNotEquals(event.requestId,other.requestId)
-                cache(scope(alt)).acknowledge(other)
-                assertEquals(event,cache(scope(base)).reserve("same request",{error("wrong reuse")}))
-              }
-            }
-            @Test fun saveFailureCannotBeMistakenForDurableReservation(){
-              val broken=MeetingCreationReplayCache("s",{null},{_,_->throw IOException("full")})
-              try{broken.reserve("agenda",{whenAt});fail("returned without saving")}catch(expected:IOException){assertEquals("full",expected.message)}
-              memory["a"]="truncated"
-              try{cache("a").reserve("meeting",{whenAt});fail("corrupt data silently replaced")}catch(expected:IllegalArgumentException){assertEquals("truncated",memory["a"])}
-            }
-          }
-          KT
-          NS_CI_DIRECT_KSP=1 gradle -p apps/android/naxa-services/standalone --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process :naxa-services:testDebugUnitTest --tests '*JoblyCreationRecoveryTest' >/tmp/build 2>&1 || { grep -E '^(e:|> |FAILURE|\* What)' /tmp/build | tail -18;tail -18 /tmp/build; exit 1; }
+          NS_CI_DIRECT_KSP=1 gradle -p apps/android/naxa-services/standalone --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process :naxa-services:testDebugUnitTest --tests '*NativeReportExportTest.englishReportKeepsExactAmountsAndHasLocalizedExportCopy' --tests '*NativeReportExportTest.frenchReportUsesFrenchCopyWithoutRawPeriodTokens' >/tmp/build 2>&1 || { grep -E '^(e:|> |FAILURE|\* What)' /tmp/build | tail -18;tail -18 /tmp/build; exit 1; }
           python3 - <<'PY'
           from pathlib import Path
           import xml.etree.ElementTree as ET
-          suite,=list(Path('apps/android/naxa-services/build/test-results/testDebugUnitTest').glob('*JoblyCreationRecoveryTest.xml'))
+          suite,=list(Path('apps/android/naxa-services/build/test-results/testDebugUnitTest').glob('*NativeReportExportTest.xml'))
           r=ET.parse(suite).getroot()
-          assert r.get('tests')=='3' and all(r.get(k)=='0' for k in ['errors','failures','skipped'])
+          assert r.get('tests')=='2' and all(r.get(k)=='0' for k in ['errors','failures','skipped'])
           print('PASS',*[x.get('name') for x in r.findall('testcase')])
           PY
