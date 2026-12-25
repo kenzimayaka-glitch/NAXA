@@ -467,3 +467,12 @@ Branche `work/naxa360`, reprise `f4756a50`, candidat `d0cfff7df5eec353476447c8ef
 Sélecteur de score, commission, objectif ou cycle de vie limité aux demandes fournies par l’hôte pour la même organisation, personne, unité et date. Test ajouté de changement de score vers commission et exclusion d’une autre unité. [Première compilation](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51701627919) interrompue par D8. Le contrôle a été déplacé hors de key. Les deux tentatives suivantes ont été bloquées avant démarrage par le plafond Actions. Relancer 51702083883 pour compiler le correctif puis exécuter les cinq scénarios. B9, transport et fournisseur de session réels restent non qualifiés.
 
 Les 24 références vidéo restent applicables. La parité immersive exhaustive, les parcours authentifiés selon rôles, TalkBack sur appareil et la recette physique restent ouverts. Aucun déploiement.
+
+
+## 25 décembre 2026 — BULK 5 Android
+
+Reprise `ae5890b5` sur `work/naxa360`, candidat `82645b7c9869def5ba86d4b942dd4f708037cf63`. [GitHub Actions 51728198311](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51728198311) · tests unitaires réussis, assemblages debug et AndroidTest, 5/5 tests instrumentés sans filtre ni omission, API 35. [Rapports et captures](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51728198311/artifacts/17826193317) à rétention limitée. Ne pas cumuler avec les campagnes antérieures.
+
+Le correctif D8 du candidat d0cfff7d a été confirmé par le run 51702083883 (5/5). Le masquage appartient désormais au cockpit et reste actif après sélection d’un autre indicateur. Vérification sur le passage du score à la commission, avec rejet de l’unité étrangère. La rotation du masquage reste à tester. Le raccordement B9, les données réelles et la navigation par rôle restent ouverts.
+
+Référentiel inchangé des 24 vidéos. Les captures clair et sombre à texte agrandi concernent l’entrée. La conformité visuelle exhaustive, le mouvement, la lecture TalkBack sur appareil, les parcours réels par rôle et le test physique restent ouverts. Aucune migration, publication ou fusion.
