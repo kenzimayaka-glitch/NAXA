@@ -7,7 +7,7 @@ function run_case(){
  grep -F 'OK (1 test)' current.log
 }
 run_case cm.naxa.tv.VaultDeviceTest
-for method in ludo cards chat; do
+for method in ludo cards chat editorial; do
  run_case "cm.naxa.tv.ScreenDeviceTest#$method"
 done
 adb shell pm grant cm.naxa.tv android.permission.POST_NOTIFICATIONS

@@ -41,7 +41,7 @@ fun configureReleaseJob(ctx:Context,enabled:Boolean,lang:String){
  val extras=android.os.PersistableBundle().apply{putString("locale",lang)}
  val job=android.app.job.JobInfo.Builder(204,android.content.ComponentName(ctx,ReleaseJob::class.java))
   .setExtras(extras).setRequiredNetworkType(android.app.job.JobInfo.NETWORK_TYPE_ANY)
-  .setPeriodic(60*60*1000L).build()
+  .setPersisted(true).setPeriodic(60*60*1000L).build()
  scheduler.schedule(job)
 }
 class ReleaseJob:android.app.job.JobService(){

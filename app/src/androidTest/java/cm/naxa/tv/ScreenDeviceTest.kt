@@ -9,6 +9,18 @@ import java.util.concurrent.CopyOnWriteArrayList
 class ScreenDeviceTest{
  @get:Rule val ui=createComposeRule()
  val fr:TranslateTV={f,_,_->f}
+ @Test fun editorial(){
+  ui.setContent{MaterialTheme{MatchScreen(7,fr){}}}
+  for(q in facts(7,fr)){
+   ui.onAllNodesWithText("Bonne réponse",substring=true).assertCountEquals(0)
+   val prompt=facts(7,fr).single{ui.onAllNodesWithText(it.question,substring=true).fetchSemanticsNodes().isNotEmpty()}
+   ui.onNodeWithText(prompt.choices.first()).performScrollTo().performClick()
+  }
+  ui.onNodeWithText("Résultat 5 / 5").assertExists()
+  ui.onAllNodesWithText("2026-12-25",substring=true).assertCountEquals(5)
+  ui.onNodeWithText("Nouvelle manche").performScrollTo().performClick()
+  ui.onNodeWithText("Résultat 5 / 5").assertDoesNotExist()
+ }
  @Test fun ludo(){
   ui.setContent{MaterialTheme{MatchScreen(3,fr){}}}
   ui.onNodeWithText("Duel local").performScrollTo().performClick()

@@ -20,6 +20,7 @@ class AlertDeviceTest{
    prefs.edit().remove("seen").putBoolean("alerts",true).commit()
    configureReleaseJob(ctx,true,"fr")
    assertTrue(job.getPendingJob(204)!!.isPeriodic)
+   assertTrue(job.getPendingJob(204)!!.isPersisted)
    publishRelease(ctx,msg,"fr");awaitState(true)
    assertEquals(2,found()!!.notification.actions.size)
    assertEquals("NAXA TV 9 · 123 octets",found()!!.notification.extras.getCharSequence("android.title").toString())
