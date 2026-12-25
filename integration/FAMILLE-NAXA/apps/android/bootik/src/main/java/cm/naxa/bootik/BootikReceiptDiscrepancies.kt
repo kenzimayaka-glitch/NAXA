@@ -13,14 +13,31 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.json.JSONObject
-import java.math.BigDecimal
 import java.util.UUID
+
+private val deliveryDecimal=Regex("[0-9]{1,14}([.][0-9]{1,6})?")
+private fun verifiedRefusalCap(raw:String)=raw.takeIf{deliveryDecimal.matches(it)}?.toBigDecimalOrNull()
+
+internal fun matchesRefusalReceipt(requestId:String,expectedAmount:String,expectedReason:String,
+ receiptId:String,reportedAmount:String,reportedReason:String):Boolean {
+ if(requestId!=receiptId || !runCatching{UUID.fromString(requestId).toString()==requestId}.getOrDefault(false))return false
+ if(expectedReason!=reportedReason || expectedReason.trim().length !in 3..300)return false
+ val requested=verifiedRefusalCap(expectedAmount)?:return false
+ val reported=verifiedRefusalCap(reportedAmount)?:return false
+ return requested.signum()>0&&requested.compareTo(reported)==0
+}
+
+// A successful POST must reappear on the authoritative order before a
+// second refusal can consume any more of the last known available stock.
+internal fun canReportBootikRefusal(authorized:Boolean,cap:String,previous:String?,confirmed:List<String>):Boolean =
+ authorized&&(verifiedRefusalCap(cap)?.signum()?:0)>0&&confirmed.size==confirmed.distinct().size&&
+ (previous==null||previous in confirmed)
 
 internal fun bootikRefusedQuantity(text:String,cap:String):String? {
  val plain=text.trim().replace(',','.')
  if(!plain.matches(Regex("[0-9]{1,9}([.][0-9]{1,6})?")))return null
  val amount=plain.toBigDecimalOrNull()?:return null
- val remaining=cap.toBigDecimalOrNull()?:return null
+ val remaining=verifiedRefusalCap(cap)?:return null
  if(amount.signum()<=0||amount>remaining)return null
  return amount.stripTrailingZeros().toPlainString()
 }
@@ -34,9 +51,9 @@ private fun discrepancyRows(response:JSONObject):List<JSONObject>{
 private fun checkedDiscrepancy(record:JSONObject):JSONObject{
  require(record.getString("status")=="refused")
  require(UUID.fromString(record.getString("discrepancy_id")).toString()==record.getString("discrepancy_id"))
- val refused=record.getString("refused_quantity").toBigDecimal()
- val accepted=record.getString("accepted_to_date").toBigDecimal()
- val shipped=record.getString("shipped_to_date").toBigDecimal()
+ val refused=requireNotNull(verifiedRefusalCap(record.getString("refused_quantity")))
+ val accepted=requireNotNull(verifiedRefusalCap(record.getString("accepted_to_date")))
+ val shipped=requireNotNull(verifiedRefusalCap(record.getString("shipped_to_date")))
  require(refused.signum()>0&&accepted.signum()>=0&&accepted+refused<=shipped)
  require(record.getString("reason").length in 3..300&&record.getString("reported_at").isNotBlank())
  return record
@@ -48,7 +65,7 @@ private fun checkedDiscrepancy(record:JSONObject):JSONObject{
 ){
  val scope=rememberCoroutineScope()
  val cap=data.optString("refusable_quantity")
- val canReport=data.opt("can_report_discrepancy")==true&&(cap.toBigDecimalOrNull()?.signum()?:0)>0
+
  var open by remember(order){mutableStateOf(false)}
  var quantity by remember(order){mutableStateOf("")}
  var reason by remember(order){mutableStateOf("")}
@@ -56,7 +73,13 @@ private fun checkedDiscrepancy(record:JSONObject):JSONObject{
  var message by remember(order){mutableStateOf("")}
  var last by remember(order){mutableStateOf<JSONObject?>(null)}
  var retry by remember(order){mutableStateOf<Pair<Pair<String,String>,String>?>(null)}
- val acceptedRows=discrepancyRows(data).mapNotNull{runCatching{checkedDiscrepancy(it)}.getOrNull()}
+ val rawRows=discrepancyRows(data)
+ val acceptedRows=rawRows.mapNotNull{runCatching{checkedDiscrepancy(it)}.getOrNull()}
+ val ids=acceptedRows.map{it.getString("discrepancy_id")}
+ val canReport=canReportBootikRefusal(data.opt("can_report_discrepancy")==true&&rawRows.size==acceptedRows.size,
+  cap,last?.getString("discrepancy_id"),ids)
+ if(rawRows.size!=acceptedRows.size||ids.distinct().size!=ids.size)
+  Text("Historique des refus incohérent. Actualisez les pièces avant de continuer.",color=MaterialTheme.colorScheme.error)
  val rows=(acceptedRows+listOfNotNull(last)).distinctBy{it.getString("discrepancy_id")}
  if(canReport||rows.isNotEmpty())Text("Refus et écarts de réception",style=MaterialTheme.typography.titleSmall)
  rows.forEach{row->
@@ -97,7 +120,8 @@ private fun checkedDiscrepancy(record:JSONObject):JSONObject{
      try{
       val input=JSONObject().put("order_id",order).put("request_id",event.second).put("refused_quantity",normalized).put("reason",detail)
       val result=checkedDiscrepancy(api.networkDeliveryDocument(session,site,activity,"logistics-discrepancy-report",input))
-      require(result.getString("refused_quantity").toBigDecimal().compareTo(BigDecimal(normalized))==0&&result.getString("reason")==detail)
+      require(matchesRefusalReceipt(event.second,normalized,detail,result.getString("discrepancy_id"),
+       result.getString("refused_quantity"),result.getString("reason")))
       open=false;quantity="";reason="";last=result;retry=null;message="Refus de réception enregistré."
       try{reload()}catch(e:CancellationException){throw e}catch(_:Exception){message="Refus enregistré. Actualisez pour voir les quantités restantes."}
      }catch(e:CancellationException){throw e}catch(_:Exception){message="Refus non confirmé. Données conservées. Vérifiez l’état ou réessayez."}
