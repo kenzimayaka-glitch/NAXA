@@ -14,6 +14,8 @@ try{
    const stream=canvas.captureStream(12)
    const timer=setInterval(()=>{ctx.fillStyle=['red','green','blue'][seat-1];ctx.fillRect(0,0,canvas.width,150)},80)
    pc.addTrack(stream.getVideoTracks()[0],stream)
+   // Negotiate audio without recording or generating any audio samples.
+   pc.addTransceiver('audio',{direction:'sendonly'})
    const sdp=await description(pc)
    if(!sdp.includes('typ relay'))throw Error('Missing TURN candidate')
    return {pc,sdp,timer,stream,guest:{seat,viewer:String(seat),state:'live',confirmed:true,video:true,muted:false}}
@@ -35,13 +37,21 @@ try{
    if(!pair)return []
    return [stats.get(pair.localCandidateId).candidateType,stats.get(pair.remoteCandidateId).candidateType]
   }))
+  const tracks=[1,2,3].map(id=>root.querySelector('[data-guest="'+id+'"]').srcObject.getAudioTracks()[0])
+  if(!tracks.every(t=>t?.enabled&&t.readyState==='live'))throw Error('Three audio receivers expected')
+  room.guests[1].muted=true
+  await rx.sync([room])
+  if(!tracks[0].enabled||tracks[1].enabled||!tracks[2].enabled)throw Error('Mute isolation')
+  room.guests[1].muted=false
   room.guests.pop()
   await rx.sync([room])
+  if(!tracks[1].enabled||tracks[2].readyState!=='ended')throw Error('Resume or remove')
   const remaining=[...root.children].map(v=>v.dataset.guest).sort()
   room.guests[0].video=false
   await rx.sync([room])
   const count=root.querySelector('[data-guest="1"]').srcObject.getVideoTracks().length
   rx.clear()
+  if(tracks.some(t=>t.readyState!=='ended'))throw Error('Audio cleanup')
   for(const p of peers){clearInterval(p.timer);p.pc.close();p.stream.getTracks().forEach(t=>t.stop())}
   return {widths,paths,remaining,count,end:root.children.length}
  },[{urls:'turn:'+process.env.RELAY_HOST+':3489?transport=udp',username:'runner',credential:process.env.RELAY_PASS}])

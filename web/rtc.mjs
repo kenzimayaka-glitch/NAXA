@@ -55,7 +55,9 @@ export function receivers(root,call,iceServers=[],relayOnly=false){
    const {key}=g
    const old=peers.get(key)
    if(old){
-    old.view.muted=g.muted
+    old.video=g.video===true
+    old.view.muted=g.muted!==false
+    for(const track of old.view.srcObject.getAudioTracks())track.enabled=!old.view.muted
     if(!g.video)for(const track of old.view.srcObject.getVideoTracks()){
      old.view.srcObject.removeTrack(track);track.stop()
     }
@@ -69,14 +71,16 @@ export function receivers(root,call,iceServers=[],relayOnly=false){
     remove(key)
     const pc=new RTCPeerConnection({iceServers,iceTransportPolicy:relayOnly?'relay':'all'})
     const view=document.createElement('video')
-    view.autoplay=true;view.playsInline=true;view.muted=g.muted
+    view.autoplay=true;view.playsInline=true;view.muted=g.muted!==false
     view.dataset.room=g.room;view.dataset.guest=g.viewer;view.width=280;view.setAttribute('aria-label','Place '+g.seat)
     const tracks=new MediaStream()
     view.srcObject=tracks
     root.append(view)
-    peers.set(key,{pc,view,ticket:offer.ticket})
+    const peer={pc,view,ticket:offer.ticket,video:g.video===true}
+    peers.set(key,peer)
     pc.ontrack=({track})=>{
-     if(track.kind==='video'&&!g.video){track.stop();return}
+     if(peers.get(key)!==peer||(track.kind==='video'&&!peer.video)){track.stop();return}
+     if(track.kind==='audio')track.enabled=!view.muted
      tracks.addTrack(track)
     }
     const data=await description(pc,offer.sdp)
