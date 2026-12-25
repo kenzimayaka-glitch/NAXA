@@ -5,75 +5,61 @@ on:
 permissions:
   contents: read
 jobs:
-  bilan:
-    permissions:
-      contents: read
-      actions: read
+  android:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        root: [FAMILLE-NAXA/apps/android/grillad-navigation3]
     steps:
-      - uses: actions/download-artifact@v5
+      - uses: actions/checkout@v6
         with:
-          github-token: ${{ github.token }}
-          run-id: 51698553801
-          pattern: instrumentation-*
-          path: results/51698553801
-      - uses: actions/download-artifact@v5
+          persist-credentials: false
+          sparse-checkout: integration/FAMILLE-NAXA
+      - uses: actions/setup-java@v5
         with:
-          github-token: ${{ github.token }}
-          run-id: 51698575122
-          pattern: instrumentation-*
-          path: results/51698575122
-      - uses: actions/download-artifact@v5
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
         with:
-          github-token: ${{ github.token }}
-          run-id: 51698779748
-          pattern: instrumentation-*
-          path: results/51698779748
-      - uses: actions/download-artifact@v5
-        with:
-          github-token: ${{ github.token }}
-          run-id: 51699658258
-          pattern: instrumentation-*
-          path: results/51699658258
-      - uses: actions/download-artifact@v5
-        with:
-          github-token: ${{ github.token }}
-          run-id: 51701069441
-          pattern: instrumentation-*
-          path: results/51701069441
-      - uses: actions/download-artifact@v5
-        with:
-          github-token: ${{ github.token }}
-          run-id: 51727302704
-          pattern: instrumentation-*
-          path: results/51727302704
-      - uses: actions/download-artifact@v5
-        with:
-          github-token: ${{ github.token }}
-          run-id: 51727772602
-          pattern: instrumentation-*
-          path: results/51727772602
-      - uses: actions/download-artifact@v5
-        with:
-          github-token: ${{ github.token }}
-          run-id: 51727963570
-          pattern: instrumentation-*
-          path: results/51727963570
+          gradle-version: ${{ contains(matrix.root, 'payment-companion') && '9.6.0' || '8.14.3' }}
+          cache-read-only: false
       - run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          from collections import Counter
-          import xml.etree.ElementTree as ET
-          tests={}
-          for xml in sorted(Path("results").rglob("TEST-*.xml")):
-            root=ET.parse(xml).getroot()
-            for t in root.iter("testcase"):
-              name=t.get("classname")+"."+t.get("name")
-              state=next((child.tag for child in t if child.tag in ("failure","skipped","error")),"pass")
-              if name in tests:print("REPRISE",name,state)
-              tests[name]=state
-          print("TOTAL",len(tests),Counter(tests.values()))
-          for name,state in tests.items():
-            if state!="pass":print(state,name)
-          assert len(tests)>=282
-          PY
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          df -h /
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          if [[ "${{ matrix.root }}" == */kultiva ]]; then bash integration/FAMILLE-NAXA/apps/android/kultiva/prepare-hero.sh; fi
+          cd integration/FAMILLE-NAXA
+          git grep -nE 'GRILLAD_FIRST_USE|GRILLAD_READABLE_LOGIN|Français|grillad.auth.liquid.login' -- apps/android/grillad/src/main apps/android/grillad/src/nav3 | cut -c1-210 | head -25 || true
+          cat >/tmp/test.sh <<'SH'
+          set -eu
+          adb shell svc wifi disable
+          adb shell svc data disable
+          cd "$GITHUB_WORKSPACE/integration/${{ matrix.root }}"
+          opt=
+          case "$PWD" in
+            */standalone) target=cm.naxa.naxaservices.NativeHeaderVisualTest; opt=-Pandroid.testInstrumentationRunnerArguments.nsHeaderScale=1.0; adb shell settings put system font_scale 1.0 ;;
+            */grillad-navigation3) export GRILLAD_FIRST_USE=true GRILLAD_LOCAL_RECIPE=1 GRILLAD_CI_LOCAL=1; target='cm.naxa.grillad.NativeConnectedRecipeTest#liquidAccessVisualEvidence,cm.naxa.grillad.NativeConnectedRecipeTest#liquidAccessPerformanceEvidence' ;;
+            */loyable-navigation3) adb shell cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.gestural; target=cm.naxa.loyable.LivingDetailMotionProofTest,cm.naxa.loyable.LivingPhotoEdgeBackTest ;;
+          esac
+          gradle $opt -Pandroid.testInstrumentationRunnerArguments.class="$target" --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process connectedDebugAndroidTest >/tmp/output 2>&1 || { tail -45 /tmp/output; exit 1; }
+          tail /tmp/output
+          find "$GITHUB_WORKSPACE/integration" -path '*/connected/*xml' -name 'TEST-*' | grep .
+          SH
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          emulator-boot-timeout: 300
+          disk-size: 3072M
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: false
+          script: bash /tmp/test.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: instrumentation-${{ strategy.job-index }}
+          path: integration/**/outputs/androidTest-results/
