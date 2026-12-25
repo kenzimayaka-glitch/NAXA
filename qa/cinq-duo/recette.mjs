@@ -17,7 +17,7 @@ const sql=s=>"'"+String(s).replaceAll("'","''")+"'";
 const seed=read(qualify+'n4/test.sql').split(' -- Execute payment RPCs')[0]
 assert.ok(seed.includes("reference','TEST-01'")&&!seed.includes('end $ly$;'))
 db([
- "create role anon; create role authenticated; create role service_role; create schema auth; create table auth.users(id uuid primary key);",
+ "create role anon; create role authenticated; create role service_role nologin bypassrls; create schema auth; create table auth.users(id uuid primary key);",
  "create function auth.uid() returns uuid language sql stable as $$select null::uuid$$;",
  "create function auth.jwt() returns jsonb language sql stable as $$select '{}'::jsonb$$;",
  ...['n1-auth','n2','n3','n4'].map(level=>read(qualify+level+'/schema.sql')),
