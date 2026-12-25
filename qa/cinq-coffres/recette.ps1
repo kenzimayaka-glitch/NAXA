@@ -10,7 +10,7 @@ if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows'
 }
 $original = (Resolve-Path -LiteralPath $Script).ProviderPath
 $originalHash = (Get-FileHash -LiteralPath $original -Algorithm SHA256).Hash
-$javaBin = Split-Path -Parent (Get-Command keytool.exe -CommandType Application -ErrorAction Stop).Source
+$javaBin = Split-Path -Parent (Get-Command keytool.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $lab = Join-Path $env:RUNNER_TEMP ('jobly-qa-' + [guid]::NewGuid().ToString('N'))
 $bin = Join-Path $lab 'bin'
@@ -105,7 +105,7 @@ class GhMock {
                 } else if (endpoint == root + "/actions/variables?per_page=100") {
                     foreach(var key in new[]{"BOOTIK","GRILLAD","ZIPPLE"})
                         Console.WriteLine(key+"_SIGNING_CERT_SHA256\t"+Environment.GetEnvironmentVariable("JOBLY_DEMO_PIN"));
-                    Console.WriteLine("NAXA_SERVICES_APPROVED_SIGNER_SHA256\t"+Internal);
+                    Console.WriteLine("NAXA_SERVICES_APPROVED_SIGNER_SHA256\t"+(File.Exists(FileAt("approved-demo")) ? Environment.GetEnvironmentVariable("JOBLY_DEMO_PIN") : Internal));
                 } else if (endpoint == site + "/variables?per_page=100") { }
                 else return Reject("endpoint");
                 return 0;
@@ -135,8 +135,11 @@ class GhMock {
     [IO.File]::WriteAllText($cs,$mockSource,[Text.Encoding]::ASCII)
     & $csc /nologo /target:exe /optimize+ "/out:$exe" $cs
     if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $exe)) { throw 'Mock compilation failed.' }
-    if ((Get-Command gh -ErrorAction Stop).Source -ne $exe) { throw 'Mock command not selected.' }
+    if ((Get-Command gh -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source -ne $exe) { throw 'Mock command not selected.' }
     $encoded = [Convert]::ToBase64String([IO.File]::ReadAllBytes($dummy))
+    $preview = & $original -Dossier $folder *>&1 | Out-String
+    if ([IO.File]::ReadAllText($apiCalls).Length -or [IO.File]::ReadAllText($prompts).Length) { throw 'Preview contacted mock or requested password.' }
+    Write-Host 'Preview passed without network or password.'
     foreach ($pass in 1,2) {
         [IO.File]::WriteAllText($prompts,'')
         [IO.File]::WriteAllText($apiCalls,'')
@@ -158,6 +161,19 @@ class GhMock {
             Write-Host 'PASS 2: 16 names preserved, no overwrite, no extra confirmation.'
         }
     }
+    # Third scenario with an independent synthetic reference. Keep all existing test secrets.
+    [IO.File]::WriteAllText((Join-Path $lab 'approved-demo'),'yes')
+    [IO.File]::WriteAllText($prompts,'')
+    foreach ($suffix in 'KEYSTORE_BASE64','STORE_PASSWORD','KEY_ALIAS','KEY_PASSWORD') {
+        $expected += 'NAXA_SERVICES_RELEASE_' + $suffix
+    }
+    [IO.File]::WriteAllLines((Join-Path $lab 'expected'),[string[]]$expected)
+    $output = & $original -Dossier $folder -Importer *>&1 | Out-String
+    if ($output.Contains($fixturePassword) -or $output.Contains($encoded)) { throw 'A fixture value was logged.' }
+    if (Test-Path -LiteralPath $failures) { throw ('Unexpected mock calls: '+[IO.File]::ReadAllText($failures)) }
+    $actual = [IO.File]::ReadAllLines($writes)
+    if ($actual.Count -ne 20 -or (Compare-Object -CaseSensitive $expected $actual)) { Write-Host $output; throw 'Expected 20 simulated entries.' }
+    Write-Host 'PASS 3: four more writes for a synthetic admissible reference, 20 exact names in total, no overwrite.'
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $original).Hash -ne $originalHash) { throw 'Original changed.' }
     Write-Host 'Offline test only. No real credentials, no GitHub request, no production identity approved.'
 } finally {
