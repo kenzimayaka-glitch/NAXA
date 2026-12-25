@@ -93,7 +93,7 @@ private class CashReader(private val ops:NativeOperations) {
                 check(rows.all{isNaxaUuid(it.getString("client_id"))})
                 val identities=mutableMapOf<String,String>()
                 for(ids in rows.map{it.getString("client_id")}.distinct().chunked(35)){
-                    for(p in ops.lookup("profiles","id,first_name,last_name,phone,username","id" to "in("+ids.joinToString(",")+")")){
+                    for(p in ops.lookup("profiles","id,first_name,last_name,phone,username","id" to "in.("+ids.joinToString(",")+")")){
                         val id=p.getString("id")
                         require(id in ids)
                         identities[id]=listOf("first_name","last_name","username","phone").map{p.cashText(it)}.filter{it.isNotBlank()}.joinToString(" ")
@@ -166,8 +166,13 @@ private fun cashStatus(s:String,en:Boolean):String=when(s){
 }
 
 @Composable
-internal fun NativeCashSections(ops:NativeOperations,back:()->Unit) = key(ops) {
-    val en=StoreLocale.current=="en"
+internal fun NativeCashSections(ops:NativeOperations,back:()->Unit) {
+    key(ops) { CashSectionsBody(ops,back) }
+}
+
+@Composable
+private fun CashSectionsBody(ops:NativeOperations,back:()->Unit) {
+    val en=LocalWorkspaceEnglish.current || StoreLocale.current=="en"
     fun t(fr:String,eng:String)=if(en)eng else fr
     val labels=listOf(t("Clients","Customers"),t("Crédits","Credit"),t("Mes ventes","My sales"),
         t("Annulations","Cancellations"),t("Rapports","Reports"),t("Service","Shifts"))
@@ -176,7 +181,7 @@ internal fun NativeCashSections(ops:NativeOperations,back:()->Unit) = key(ops) {
             Text(t("Sélectionnez un poste de caisse actif dans votre pharmacie.","Select an active cashier role at your pharmacy."))
             TextButton(onClick=back){Text(t("Retour","Back"))}
         }
-        return@key
+        return
     }
     val reader=remember(ops){CashReader(ops)}
     var tab by remember{mutableStateOf(CashView.Clients)}
