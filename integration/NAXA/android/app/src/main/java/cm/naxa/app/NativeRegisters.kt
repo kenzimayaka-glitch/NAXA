@@ -23,6 +23,8 @@ import java.text.NumberFormat
 import java.util.Locale
 
 private val fieldNames = mapOf(
+    "ready_at" to "Prête le", "accepted_at" to "Acceptée le",
+    "picked_up_at" to "Retrait le", "delivered_at" to "Livrée le",
     "ended_at" to "Fin de service", "opened_at" to "Début de service", "start_note" to "Note d’ouverture",
     "end_note" to "Note de fin", "opening_note" to "Note d’ouverture", "closing_note" to "Note de fin",
     "severity" to "Gravité", "state" to "État", "subject" to "Objet", "updated_at" to "Mise à jour",
@@ -45,6 +47,9 @@ private val fieldNames = mapOf(
     "ticket_code" to "Ticket", "entity_type" to "Dossier", "started_at" to "Ouverture", "closed_at" to "Clôture"
 )
 
+internal fun registerStatusLabel(source: Register, row: JSONObject): String =
+    if (source == Register.DELIVERIES) courierStatus(row.optString("statut")) else workLabel(row)
+
 private fun JSONObject.fields(source: Register): List<Pair<String, String>> = buildList {
     optString("insurance_office_name").takeIf{it.isNotBlank()}?.let{add("Pharmacie" to it)}
     optJSONObject("produits")?.let { add("Produit" to it.optString("nom")) }
@@ -52,7 +57,7 @@ private fun JSONObject.fields(source: Register): List<Pair<String, String>> = bu
         if (field in setOf("id", "pharmacie_id", "user_id", "center_id", "exam_slots", "prescription_id", "credit_request_id", "reservation_items", "produits") || isNull(field)) continue
         val label = fieldNames[field] ?: field.replace('_', ' ').replaceFirstChar { it.uppercase() }
         val value = when {
-            field in setOf("status","statut","state") -> workLabel(this@fields)
+            field in setOf("status","statut","state") -> registerStatusLabel(source,this@fields)
             field.endsWith("status") || field.endsWith("_statut") -> readableStatus(optString(field))
             field.endsWith("_at") || field.startsWith("date_") || field in setOf("debut","fin","du","au","echeance","horodatage") -> workDate(optString(field))
             field == "severity" -> severityLevels[optString(field)] ?: optString(field)
@@ -160,7 +165,7 @@ private fun RegisterPageBody(ops: NativeOperations, source: Register, title: Str
         val listState = key(offset) { rememberLazyListState() }
         val detailState = key(detail) { rememberLazyListState() }
         var filter by rememberSaveable(offset) { mutableStateOf<String?>(null) }
-        val page = remember(rows,source) { rows.take(30).map { Triple(it,workLabel(it),it.fields(source)) } }
+        val page = remember(rows,source) { rows.take(30).map { Triple(it,registerStatusLabel(source,it),it.fields(source)) } }
         val statuses = page.map { it.second }
         val activeFilter = filter?.takeIf { wanted -> statuses.any { it.ifBlank { "Sans état" } == wanted } }
         val visible = page.filter { (_,status,fields) ->
