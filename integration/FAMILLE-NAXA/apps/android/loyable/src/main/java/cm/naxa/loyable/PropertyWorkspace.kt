@@ -27,6 +27,13 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.util.UUID
 
+internal fun validLeaseDates(start: String, end: String): Boolean {
+    if (start.length != 10 || end.length != 10) return false
+    val from = runCatching { java.time.LocalDate.parse(start) }.getOrNull() ?: return false
+    val until = runCatching { java.time.LocalDate.parse(end) }.getOrNull() ?: return false
+    return from.year > 0 && !until.isBefore(from)
+}
+
 // Session-scoped journal: one unresolved mutation per shared property workspace.
 internal data class PropertyPendingMutation(val operation:String,val input:String,val id:String,val origin:PropertyWorkspaceDraft,val attempted:Boolean=false,val acknowledged:Boolean=false)
 internal class PropertyWorkspaceState {
@@ -411,7 +418,7 @@ internal class PropertyWorkspaceDraft(initialTab:Int){
    field(12,end){end=it}
    OutlinedTextField(rent,{rent=it},label={Text(t[13])},enabled=!busy,singleLine=true,
     keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number),modifier=Modifier.fillMaxWidth().testTag("property-field-13"))
-   Button(enabled=!busy&&unitRow!=null&&tenants.any{it.getString("id")==member}&&start.isNotEmpty()&&end>=start&&money(rent),
+   Button(enabled=!busy&&unitRow!=null&&tenants.any{it.getString("id")==member}&&validLeaseDates(start,end)&&money(rent),
     modifier=Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("owner-lease-submit"),
     onClick={run("create_lease",JSONObject().put("unit_id",unit).put("membership_id",member).put("starts_on",start).put("ends_on",end).put("monthly_rent",rent.toLong()))}){Text(t[14])}
   }

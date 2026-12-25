@@ -2,11 +2,53 @@ name: Jobly · variantes fonctionnelles ciblées
 on:
   push:
     branches: [bulk/qualification-20261225]
-    paths: [.github/workflows/jobly-variantes-ci.yml]
+    paths: [integration/FAMILLE-NAXA/apps/android/loyable/src/main/java/cm/naxa/loyable/PropertyDraftPanel.kt, integration/FAMILLE-NAXA/apps/android/loyable/src/main/java/cm/naxa/loyable/PropertyWorkspace.kt, integration/FAMILLE-NAXA/apps/android/loyable/src/main/java/cm/naxa/loyable/ReceiptArchive.kt]
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
+  notifications:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            integration/NAXA/src/lib/notifications
+            integration/NAXA/src/app/api/cron/notifications
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - run: |
+          set -eu
+          cp integration/NAXA/src/lib/notifications/policy.ts /tmp/policy.mts
+          cp integration/NAXA/src/app/api/cron/notifications/push/route.ts /tmp/route.ts
+          cd /tmp
+          cat > policy-check.mjs <<'JS'
+          import assert from 'node:assert/strict'
+          import {readFileSync} from 'node:fs'
+          import {notificationAllowed, notificationHasPreference, notificationPolicy} from './policy.mts'
+          const route=readFileSync('./route.ts','utf8')
+          for(const use of ['notificationPolicy(item.notification_type)','notificationAllowed(item.notification_type, prefs)','title: policy.title','body: policy.body'])assert.ok(route.includes(use),use)
+          assert.doesNotMatch(route,/item\.(title|body)\b/)
+          const kinds={message:'message',delivery_mission:'delivery',product_availability:'availability',reservation:'reservation',reservation_expiry_30m:'reminder',appel:'call',paiement:'billing',other:'general'}
+          for(const [kind,category] of Object.entries(kinds)){
+           const p=notificationPolicy(kind)
+           assert.equal(p.category,category)
+           assert.equal(p.ttlSeconds,kind==='appel'?60:300)
+           assert.ok(p.title&&p.body)
+          }
+          for(const kind of ['message','reservation','reservation_status','reservation_expiry_30m']){
+           assert.equal(notificationHasPreference(kind),true)
+           assert.equal(notificationAllowed(kind,{notif_messages:false,notif_reservations:false}),false)
+           assert.equal(notificationAllowed(kind,{notif_messages:true,notif_reservations:true}),true)
+          }
+          const marker='fixture-private-identifier'
+          assert.ok(!JSON.stringify(notificationPolicy('delivery_'+marker)).includes(marker))
+          console.log('PASS 8 notification types, 4 preferences, no use of raw title or body. No outbound message.')
+          JS
+          node --experimental-strip-types policy-check.mjs
   loyable:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -15,33 +57,98 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: integration/FAMILLE-NAXA
+      - name: Identifier les sources déjà vérifiées
+        id: delta
+        run: |
+          set -eu
+          dates=false
+          documents=false
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            dates=true
+            documents=true
+          fi
+          actual=$(git rev-parse "HEAD:integration/FAMILLE-NAXA/apps/android/loyable/src/main/java/cm/naxa/loyable/PropertyDraftPanel.kt")
+          if [[ "$actual" != "a19c99b915a6aa042f7308aad27296dd784574d8" ]]; then
+            documents=true
+          else
+            echo "Source identique au candidat compilé · PropertyDraftPanel.kt $actual · 51751478821"
+          fi
+          actual=$(git rev-parse "HEAD:integration/FAMILLE-NAXA/apps/android/loyable/src/main/java/cm/naxa/loyable/PropertyWorkspace.kt")
+          if [[ "$actual" != "399104784c8bb26f60ab058792c02a256553728a" ]]; then
+            dates=true
+          else
+            echo "Source identique au candidat compilé · PropertyWorkspace.kt $actual · 51751478821 (cas de dates 51751056292)"
+          fi
+          actual=$(git rev-parse "HEAD:integration/FAMILLE-NAXA/apps/android/loyable/src/main/java/cm/naxa/loyable/ReceiptArchive.kt")
+          if [[ "$actual" != "2e631c36ad79797dcdc6721cb4fa02ad8b83336b" ]]; then
+            documents=true
+          else
+            echo "Source identique au candidat compilé · ReceiptArchive.kt $actual · 51751478821"
+          fi
+          echo "dates=$dates" >> "$GITHUB_OUTPUT"
+          echo "documents=$documents" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-java@v5
+        if: steps.delta.outputs.dates == 'true' || steps.delta.outputs.documents == 'true'
         with:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
+        if: steps.delta.outputs.dates == 'true' || steps.delta.outputs.documents == 'true'
         with:
           gradle-version: '8.14.3'
-      - run: |
+      - name: Dates des baux
+        if: steps.delta.outputs.dates == 'true'
+        run: |
           set -eu
+          cd integration/FAMILLE-NAXA
+          grep -E 'minSdk[ ]*=[ ]*(2[6-9]|[3-9][0-9])' apps/android/loyable/build.gradle.kts >/dev/null
+          grep -F '&&validLeaseDates(start,end)&&money(rent)' apps/android/loyable/src/main/java/cm/naxa/loyable/PropertyWorkspace.kt >/dev/null
+          testsrc=apps/android/loyable/src/test/java/cm/naxa/loyable
+          mkdir -p "$testsrc"
+          cat > "$testsrc/JoblyLeaseDatesTest.kt" <<'KT'
+          package cm.naxa.loyable
+          import org.junit.Assert.*
+          import org.junit.Test
+          
+          class JoblyLeaseDatesTest {
+              @Test fun requireIsoCalendarDates() {
+                  for (bad in listOf("", "02/01/2026", "2026-1-01", "2026-01-1", " 2026-01-01", "2026-01-01 ", "2026-01-01T00:00Z", "+12026-01-01", "0000-01-01")) {
+                      assertFalse(bad, validLeaseDates(bad, "2026-12-31"))
+                      assertFalse(bad, validLeaseDates("0001-01-01", bad))
+                  }
+              }
+              @Test fun impossibleDatesCannotBeSent() {
+                  for (bad in listOf("2026-02-30", "2026-04-31", "2026-00-01", "2026-13-01", "2026-10-00")) {
+                      assertFalse(bad, validLeaseDates(bad, "2027-01-01"))
+                      assertFalse(bad, validLeaseDates("2025-12-31", bad))
+                  }
+              }
+              @Test fun leapDates() {
+                  assertTrue(validLeaseDates("2024-02-29", "2024-03-01"))
+                  assertTrue(validLeaseDates("2000-02-01", "2000-02-29"))
+                  assertFalse(validLeaseDates("2026-02-29", "2026-03-01"))
+                  assertFalse(validLeaseDates("2100-02-01", "2100-02-29"))
+              }
+              @Test fun inclusiveBoundaries() {
+                  assertTrue(validLeaseDates("2026-12-31", "2026-12-31"))
+                  assertTrue(validLeaseDates("2026-12-31", "2027-01-01"))
+                  assertFalse(validLeaseDates("2027-01-01", "2026-12-31"))
+                  assertFalse(validLeaseDates("2026-01-02", "2026-01-01"))
+              }
+          }
+          KT
+          gradle -p apps/android/loyable-navigation3 --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process :loyable:testDebugUnitTest --tests '*JoblyLeaseDatesTest' >/tmp/build 2>&1 || { grep -E '^(e:|> |FAILURE|\* What)' /tmp/build | tail -18;tail -18 /tmp/build; exit 1; }
           python3 - <<'PY'
           from pathlib import Path
-          from subprocess import check_output
-          import json
-          changes=json.loads(r'''[{"path":"integration/FAMILLE-NAXA/apps/android/loyable/src/main/java/cm/naxa/loyable/PropertyDraftPanel.kt","sha":"325fbef27fdb1f9af6e5c366844c293392b0733d","ops":[["// Server-generated","internal fun <T> validDraftLease(id: String, leases: List<T>, idOf: (T) -> String): Boolean =\n    id.isNotBlank() && leases.any { idOf(it) == id }\n\n// Server-generated"],[" var lease by remember{mutableStateOf(\"\")}"," var lease by remember{mutableStateOf(\"\")}\n fun hasLease() = validDraftLease(lease, leases) { it.optString(\"id\") }"],["leases=(0 until arr.length()).map{arr.getJSONObject(it)};busy=false","leases=(0 until arr.length()).map{arr.getJSONObject(it)};if(!hasLease())lease=\"\";busy=false"],["&&lease.isNotBlank()&&(kind==","&&hasLease()&&(kind=="],["   val input=JSONObject().put(\"lease_id\",lease)","   check(hasLease())\n   val input=JSONObject().put(\"lease_id\",lease)"]]},{"path":"integration/FAMILLE-NAXA/apps/android/loyable/src/main/java/cm/naxa/loyable/PropertyWorkspace.kt","sha":"f6fab865e24409d8b869fdef58e1d4b6f7f1074b","ops":[["// Session-scoped journal:","internal fun validLeaseDates(start: String, end: String): Boolean {\n    if (start.length != 10 || end.length != 10) return false\n    val from = runCatching { java.time.LocalDate.parse(start) }.getOrNull() ?: return false\n    val until = runCatching { java.time.LocalDate.parse(end) }.getOrNull() ?: return false\n    return from.year > 0 && !until.isBefore(from)\n}\n\n// Session-scoped journal:"],["start.isNotEmpty()&&end>=start","validLeaseDates(start,end)"]]},{"path":"integration/FAMILLE-NAXA/apps/android/loyable/src/main/java/cm/naxa/loyable/ReceiptArchive.kt","sha":"bf9765b97a112a9ad52c99b8b86ab9f419d70a88","ops":[["@Composable internal fun ReceiptArchive(","internal class ReceiptExportState {\n    enum class Phase { IDLE, PICKING, WRITING, SHARING, SAVED, FAILED }\n    var phase by mutableStateOf(Phase.IDLE)\n        private set\n    private var pending: Pair<String, Boolean>? = null\n    val busy get() = phase == Phase.PICKING || phase == Phase.WRITING || phase == Phase.SHARING\n\n    fun beginPicker(lookup: String, pdf: Boolean): Boolean {\n        if (busy || lookup.isBlank()) return false\n        pending = lookup to pdf\n        phase = Phase.PICKING\n        return true\n    }\n\n    fun acceptResult(lookup: String?, pdf: Boolean, selected: Boolean): Boolean {\n        if (phase != Phase.PICKING || pending?.second != pdf) return false\n        val sameDocument = pending?.first == lookup\n        pending = null\n        phase = when {\n            !selected -> Phase.IDLE\n            !sameDocument -> Phase.FAILED\n            else -> Phase.WRITING\n        }\n        return phase == Phase.WRITING\n    }\n\n    fun beginShare(): Boolean {\n        if (busy) return false\n        phase = Phase.SHARING\n        return true\n    }\n\n    fun reset() {\n        pending = null\n        phase = Phase.IDLE\n    }\n\n    fun failed() {\n        pending = null\n        phase = Phase.FAILED\n    }\n\n    suspend fun complete(action: suspend () -> Unit) {\n        val writing = phase == Phase.WRITING\n        check(writing || phase == Phase.SHARING)\n        try {\n            action()\n            phase = if (writing) Phase.SAVED else Phase.IDLE\n        } catch (e: CancellationException) {\n            reset()\n            throw e\n        } catch (_: Exception) {\n            failed()\n        }\n    }\n}\n\n@Composable internal fun ReceiptArchive("],[" var mailConfirm by remember"," val export = remember(s.access,initialId) { ReceiptExportState() }\n val exportText=when(locale){\n  \"en\"->listOf(\"Preparing document…\",\"Document saved\",\"Couldn’t export the document. Try again.\")\n  \"ar\"->listOf(\"جارٍ إعداد المستند…\",\"تم حفظ المستند\",\"تعذّر تصدير المستند. حاول مرة أخرى.\")\n  \"ff-CM\"->listOf(\"Heblira ɗerewol…\",\"Ɗerewol danndaama\",\"Ɗerewol aawtaaka. Eto kadi.\")\n  else->listOf(\"Préparation du document…\",\"Document enregistré\",\"Impossible d’exporter le document. Réessayer.\")\n }\n var mailConfirm by remember"],["fun queueMail(){val r=record?:return;if(busy)return;","fun queueMail(){val r=record?:return;if(busy||export.busy)return;"],["fun load(){if(busy)return;busy=true;failed=false;record=null;","fun load(){if(busy||export.busy)return;export.reset();busy=true;failed=false;record=null;"],[" fun save(uri:android.net.Uri?,pdf:Boolean){val r=record?:return;val bmp=image?:return;if(uri!=null)scope.launch{try{withContext(Dispatchers.IO){api.receipt(s,r.getString(\"lookup_id\"));requireNotNull(context.contentResolver.openOutputStream(uri)).use{if(pdf)LandlordSticker.pdf(bmp,it) else LandlordSticker.png(bmp,it)}}}catch(e:CancellationException){throw e}catch(_:Exception){failed=true}}}"," fun save(uri:android.net.Uri?,pdf:Boolean){\n  val r = record\n  val bmp = image\n  if(!export.acceptResult(r?.optString(\"lookup_id\"),pdf,uri!=null)) return\n  if(uri==null||r==null||bmp==null||busy){export.failed();return}\n  scope.launch { export.complete {\n   withContext(Dispatchers.IO){\n    api.receipt(s,r.getString(\"lookup_id\"))\n    requireNotNull(context.contentResolver.openOutputStream(uri)).use{\n     if(pdf)LandlordSticker.pdf(bmp,it) else LandlordSticker.png(bmp,it)\n    }\n   }\n  } }\n }"],[" fun share(asPdf:Boolean){val r=record?:return;val bmp=image?:return;scope.launch{try{val file=withContext(Dispatchers.IO){api.receipt(s,r.getString(\"lookup_id\"));val dir=File(context.cacheDir,\"receipts\").apply{mkdirs()};dir.listFiles()?.filter{System.currentTimeMillis()-it.lastModified()>86400000}?.forEach{it.delete()};File(dir,ReceiptRender.filename(r,if(asPdf)\"pdf\" else \"png\")).apply{outputStream().use{if(asPdf)LandlordSticker.pdf(bmp,it) else LandlordSticker.png(bmp,it)}}};val uri=FileProvider.getUriForFile(context,\"cm.naxa.loyable.receiptfiles\",file);val send=Intent(Intent.ACTION_SEND).setType(if(asPdf)\"application/pdf\" else \"image/png\").putExtra(Intent.EXTRA_STREAM,uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);send.clipData=android.content.ClipData.newRawUri(\"LOYABLE\",uri);context.startActivity(Intent.createChooser(send,t[0]))}catch(e:CancellationException){throw e}catch(_:Exception){failed=true}}}"," fun chooseExport(r:JSONObject, asPdf:Boolean){\n  if(busy||!export.beginPicker(r.optString(\"lookup_id\"),asPdf))return\n  try {\n   if(asPdf)pdf.launch(ReceiptRender.filename(r,\"pdf\"))\n   else png.launch(ReceiptRender.filename(r,\"png\"))\n  } catch (e:CancellationException) {\n   export.reset()\n   throw e\n  } catch (_:Exception) { export.failed() }\n }\n fun share(asPdf:Boolean){\n  val r=record?:return\n  val bmp=image?:return\n  if(busy||!export.beginShare())return\n  scope.launch { export.complete {\n   val file=withContext(Dispatchers.IO){api.receipt(s,r.getString(\"lookup_id\"));val dir=File(context.cacheDir,\"receipts\").apply{mkdirs()};dir.listFiles()?.filter{System.currentTimeMillis()-it.lastModified()>86400000}?.forEach{it.delete()};File(dir,ReceiptRender.filename(r,if(asPdf)\"pdf\" else \"png\")).apply{outputStream().use{if(asPdf)LandlordSticker.pdf(bmp,it) else LandlordSticker.png(bmp,it)}}};val uri=FileProvider.getUriForFile(context,\"cm.naxa.loyable.receiptfiles\",file);val send=Intent(Intent.ACTION_SEND).setType(if(asPdf)\"application/pdf\" else \"image/png\").putExtra(Intent.EXTRA_STREAM,uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);send.clipData=android.content.ClipData.newRawUri(\"LOYABLE\",uri);context.startActivity(Intent.createChooser(send,t[0]))\n  } }\n }"],[" LivingSectionTitle(t[0],compact=true);if(initialId.isBlank())OutlinedTextField(id,{id=it},label={Text(t[1])},enabled=!busy);if(!visualDetail||failed)Button(enabled=!busy&&id.isNotBlank(),onClick={load()}){Text(t[2])}"," LivingSectionTitle(t[0],compact=true);if(initialId.isBlank())OutlinedTextField(id,{id=it},label={Text(t[1])},enabled=!busy&&!export.busy);if(!visualDetail||failed)Button(enabled=!busy&&!export.busy&&id.isNotBlank(),onClick={load()}){Text(t[2])}\n val feedback = when {\n  export.busy -> exportText[0]\n  export.phase == ReceiptExportState.Phase.SAVED -> exportText[1]\n  export.phase == ReceiptExportState.Phase.FAILED -> exportText[2]\n  else -> null\n }\n if(feedback!=null)Text(feedback,Modifier.fillMaxWidth().testTag(\"receipt-export-status\"),\n  color=if(export.phase==ReceiptExportState.Phase.FAILED)MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)"],["    Button(modifier=modifier.heightIn(min=48.dp).testTag(\"receipt-detail-download-pdf\"),","    Button(enabled=!busy&&!export.busy,modifier=modifier.heightIn(min=48.dp).testTag(\"receipt-detail-download-pdf\"),"],["     onClick={pdf.launch(ReceiptRender.filename(r,\"pdf\"))}){Text(pdfActions[0])}","     onClick={chooseExport(r,true)}){Text(pdfActions[0])}"],["    OutlinedButton(modifier=modifier.heightIn(min=48.dp).testTag(\"receipt-detail-share-pdf\"),","    OutlinedButton(enabled=!busy&&!export.busy,modifier=modifier.heightIn(min=48.dp).testTag(\"receipt-detail-share-pdf\"),"],["   TextButton(onClick={imageOptions=!imageOptions},modifier=Modifier.heightIn(min=48.dp).testTag(\"receipt-detail-image-options\")){","   TextButton(enabled=!busy&&!export.busy,onClick={imageOptions=!imageOptions},modifier=Modifier.heightIn(min=48.dp).testTag(\"receipt-detail-image-options\")){"],["     OutlinedButton(onClick={png.launch(ReceiptRender.filename(r,\"png\"))}){Text(t[3])}","     OutlinedButton(enabled=!busy&&!export.busy,onClick={chooseExport(r,false)}){Text(t[3])}"],["     OutlinedButton(onClick={share(false)}){Text(t[5])}","     OutlinedButton(enabled=!busy&&!export.busy,onClick={share(false)}){Text(t[5])}"],["   Button(onClick={png.launch(ReceiptRender.filename(r,\"png\"))}){Text(t[3])}","   Button(enabled=!busy&&!export.busy,onClick={chooseExport(r,false)}){Text(t[3])}"],["   Button(onClick={pdf.launch(ReceiptRender.filename(r,\"pdf\"))}){Text(t[4])}","   Button(enabled=!busy&&!export.busy,onClick={chooseExport(r,true)}){Text(t[4])}"],["   Button(onClick={share(false)}){Text(t[5])}","   Button(enabled=!busy&&!export.busy,onClick={share(false)}){Text(t[5])}"],["   Button(onClick={share(true)}){Text(t[6])}","   Button(enabled=!busy&&!export.busy,onClick={share(true)}){Text(t[6])}"],["  if(s.role==\"owner\"&&r.getString(\"number\").startsWith(\"LY-RCP-\")){Button(enabled=!busy,onClick={mailConfirm=true}){Text(mail[0])};if(mailConfirm){Text(mail[1]);Button(enabled=!busy,onClick={queueMail()}){Text(mail[0])};OutlinedButton(onClick={mailConfirm=false}){Text(\"×\")}};if(mailQueued)Text(mail[2])}}","  if(s.role==\"owner\"&&r.getString(\"number\").startsWith(\"LY-RCP-\")){Button(enabled=!busy&&!export.busy,onClick={mailConfirm=true}){Text(mail[0])};if(mailConfirm){Text(mail[1]);Button(enabled=!busy&&!export.busy,onClick={queueMail()}){Text(mail[0])};OutlinedButton(enabled=!busy&&!export.busy,onClick={mailConfirm=false}){Text(\"×\")}};if(mailQueued)Text(mail[2])}}"]]}]''')
-          for f in changes:
-              path=Path(f['path'])
-              assert check_output(['git','hash-object',path],text=True).strip()==f['sha']
-              base=path.read_text()
-              candidate=base
-              for old,new in f['ops']:
-                  assert candidate.count(old)==1, old[:50]
-                  candidate=candidate.replace(old,new)
-              for mark in ['PropertyPendingMutation', 'mailEvent', 'event_id', 'api.receipt(', 'pendingContent', 'draft_generate', 'queue_manual_receipt_email', 'acknowledged', 'recoveryCopy', 'save.launch(name)']:
-                  assert base.count(mark)==candidate.count(mark), mark
-              path.write_text(candidate)
-              print('verified',path.name,check_output(['git','hash-object',path],text=True).strip())
+          import xml.etree.ElementTree as ET
+          suite,=list(Path('apps/android/loyable/build/test-results/testDebugUnitTest').glob('*JoblyLeaseDatesTest.xml'))
+          r=ET.parse(suite).getroot()
+          assert r.get('tests')=='4' and all(r.get(k)=='0' for k in ['errors','failures','skipped'])
+          print('PASS',*[x.get('name') for x in r.findall('testcase')])
           PY
+      - name: Brouillons et export des reçus
+        if: steps.delta.outputs.documents == 'true'
+        run: |
           set -eu
           cd integration/FAMILLE-NAXA
           testsrc=apps/android/loyable/src/test/java/cm/naxa/loyable
@@ -134,5 +241,203 @@ jobs:
           suite,=list(Path('apps/android/loyable/build/test-results/testDebugUnitTest').glob('*JoblyLoyableDocumentsTest.xml'))
           r=ET.parse(suite).getroot()
           assert r.get('tests')=='5' and all(r.get(k)=='0' for k in ['errors','failures','skipped'])
+          print('PASS',*[x.get('name') for x in r.findall('testcase')])
+          PY
+  contrats:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            integration/NAXA/src/components
+            integration/NAXA/src/lib
+            integration/FAMILLE-NAXA/packages/contracts
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - run: |
+          set -eu
+          git show HEAD:ecarts/FAMILLE-NAXA/702bbc136787d1b4217599ceddfd7734e2b7badc/packages/contracts/src/index.ts >/tmp/left.mts
+          git show HEAD:ecarts/FAMILLE-NAXA/fbd4449048f18e5b869c4996a899631d1d7b67f5/packages/contracts/src/index.ts >/tmp/right.mts
+          git show HEAD:ecarts/NAXA/4aef85466fe6769ecb6380b149ba9c660409a48d/src/components/DeliveryPaymentSelector.tsx >/tmp/oldpayment.tsx
+          git show HEAD:ecarts/NAXA/70718994597c28dd03312ed778a577670796bc12/src/components/PartnerUniversePaymentPanel.tsx >/tmp/oldpartner.tsx
+          cp integration/FAMILLE-NAXA/packages/contracts/src/index.ts /tmp/current.mts
+          cp integration/NAXA/src/lib/client-payment-stage.ts /tmp/payment.mts
+          cp integration/NAXA/src/components/DeliveryPaymentSelector.tsx /tmp/delivery.tsx
+          cp integration/NAXA/src/components/PartnerUniversePaymentPanel.tsx /tmp/partner.tsx
+          cd /tmp
+          cat >check.mjs <<'JS'
+          import assert from 'node:assert/strict'
+          import fs from 'node:fs'
+          import * as current from './current.mts'
+          import * as left from './left.mts'
+          import * as right from './right.mts'
+          import * as pay from './payment.mts'
+          const read = p=>fs.readFileSync(p,'utf8')
+          const states=fn=>read(fn).match(/export type PaymentState = ([^;]*);/)[1].match(/[a-z_]+/g)
+          assert.deepEqual(new Set(states('current.mts')),new Set([...states('left.mts'),...states('right.mts')]))
+          const id='23f32447-dabc-4a64-a622-802173e62b14'
+          const env={eventId:id,appId:'naxa-services',organizationId:id,actorId:id,deviceId:id,locationId:id,deviceSessionId:'pilot-1000',aggregateType:'payment',aggregateId:'id-17',deviceSequence:1,aggregateVersion:0,occurredAt:'2026-12-25T06:01:00Z',schemaVersion:1,payload:{fcfa:2000}}
+          const bad={eventId:'',appId:'nonexistent',organizationId:'abc',actorId:'abc',deviceId:'abc',locationId:'abc',deviceSessionId:'x',aggregateType:'unused',aggregateId:'',deviceSequence:0,aggregateVersion:-1,occurredAt:'never',schemaVersion:2,payload:[]}
+          const cases=[null,[],env,...Object.entries(bad).map(([k,v])=>({...env,[k]:v})),{...env,payload:{s:'é'.repeat(128001)}},{...env,deviceSequence:1.5}]
+          const result=(api,e)=>{try{return api.validateSyncEnvelope(e)}catch(x){return x.message}}
+          for(const e of cases){
+           const value=result(current,e)
+           for(const old of [left,right])assert.deepEqual(value,result(old,e))
+           if(e===env)assert.deepEqual(value,env)
+           else assert.match(value,/^INVALID_|^PAYLOAD_TOO_LARGE$/)
+          }
+          for(const domain of ['payment','subscription','commission','accounting','sale','inventory','inventory_movement']){
+           const expected=domain.startsWith('inventory')?'compensate':'manual_review'
+           for(const api of [left,right,current]){
+            assert.equal(api.decideConflict(domain,1,1),'accept')
+            assert.equal(api.decideConflict(domain,1,2),expected)
+           }
+          }
+          console.log('PASS sync',cases.length,'vectors compared to both archives,',states('current.mts').length,'payment states, 7 conflict policies')
+          for(const file of ['delivery.tsx','partner.tsx']){
+           const txt=read(file)
+           for(const name of ['paymentInstructionsAvailable','cameroonPaymentTimeToIso','clientPaymentStage'])assert.ok(txt.includes(name+'('),file+' '+name)
+          }
+          for(const file of ['oldpayment.tsx','oldpartner.tsx']){
+           const src=read(file)
+           assert.match(src,/function cameroonDateTimeToIso/)
+           assert.match(src,/\+01:00/)
+          }
+          for(const [date,expected] of [['2026-01-01T00:00','2025-12-31T23:00:00.000Z'],['2024-02-29T23:59','2024-02-29T22:59:00.000Z'],['2026-12-25T08:25','2026-12-25T07:25:00.000Z']])assert.equal(pay.cameroonPaymentTimeToIso(date),expected)
+          for(const date of ['2025-02-29T00:00','2026-12-25T24:00','2026-12-25T10:60','2026-09-31T10:00','2026-01-01T01:00Z','invalid'])assert.throws(()=>pay.cameroonPaymentTimeToIso(date))
+          for(const state of ['not_submitted','intent_active']){
+           assert.equal(pay.clientPaymentStage(state,null),'payable')
+           for(const local of ['uncertain','submitted'])assert.equal(pay.clientPaymentStage(state,local),'review')
+          }
+          for(const state of ['financially_confirmed','financially_confirmed_waiting_pos']){
+           assert.equal(pay.clientPaymentStage(state,null,false),'review')
+           assert.equal(pay.clientPaymentStage(state,null,true),'confirmed')
+          }
+          const expiry='2026-12-25T08:00:00Z'
+          assert.equal(pay.paymentInstructionsAvailable(expiry,Date.parse(expiry)-1),true)
+          assert.equal(pay.paymentInstructionsAvailable(expiry,Date.parse(expiry)),false)
+          console.log('PASS Cameroon, 3 valid instants, 6 invalid, 10 stages, 2 expiry boundaries')
+          JS
+          node --experimental-strip-types check.mjs
+  recherche:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            integration/NAXA/src/components
+            integration/NAXA/src/lib
+            integration/FAMILLE-NAXA/packages/contracts
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - run: |
+          set -eu
+          cd integration/NAXA/src/lib
+          cp ai/{providers,privacy}.ts /tmp/
+          sed -e 's|./ai/providers"|./providers.ts"|' -e 's|./ai/privacy"|./privacy.ts"|' medical-specialty-intent.ts >/tmp/classifier.ts
+          cd /tmp
+          cat > verify.mjs <<'JS'
+          import assert from 'node:assert/strict'
+          import {requestAiJson,AI_ORDER} from './providers.ts'
+          import {classifyMedicalSpecialtyIntent as classify,localMedicalSpecialtyIntent as local} from './classifier.ts'
+          let calls=[],mode='ok'
+          process.env.GEMINI_API_KEY='no-real-secret'
+          globalThis.fetch=async (url,init)=>{
+           calls.push([url,init])
+           if(mode==='redirect')return new Response(null,{status:302})
+           const raw=mode==='ok'?'\x60\x60\x60json\n{"specialties":["Illustration"],"keywords":["fixture"]}\n\x60\x60\x60':mode
+           return Response.json({candidates:[{content:{parts:[{thought:true,text:"ignore"},{text:raw}]}}]})
+          }
+          assert.deepEqual(AI_ORDER,['gemini'])
+          for(const [q,enabled] of [['synthétique',false],['contact@example.invalid',true],['+237600000000',true],['identifiant: fixture',true]])assert.deepEqual(await classify(q,enabled),local(q))
+          assert.equal(calls.length,0)
+          assert.equal((await requestAiJson('groq','fixture')).reason,'provider_disabled')
+          assert.equal(calls.length,0)
+          const q='fixture de qualification'
+          const ok=await classify(q,true)
+          assert.equal(ok.provider,'gemini');assert.deepEqual(ok.specialties,['Illustration'])
+          assert.equal(calls.length,1)
+          assert.equal(new URL(calls[0][0]).search,'')
+          assert.equal(calls[0][1].redirect,'manual')
+          for(const v of ['malformed','[]','{}','null','{"specialties":[42]}','redirect']){
+           mode=v
+           assert.deepEqual(await classify(q,true),local(q))
+          }
+          assert.equal(calls.length,7)
+          console.log('PASS classifier: fenced JSON, six invalid or redirected responses, four local-only cases and fixed provider policy. Synthetic response only.')
+          JS
+          node --experimental-strip-types verify.mjs
+  android:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: integration/FAMILLE-NAXA
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+      - run: |
+          cd integration/FAMILLE-NAXA
+          testsrc=apps/android/naxa-services/src/test/java/cm/naxa/naxaservices
+          cat > "$testsrc/JoblyCreationRecoveryTest.kt" <<'KT'
+          package cm.naxa.naxaservices
+          import org.junit.Assert.*
+          import org.junit.Test
+          import java.time.Instant
+          import java.util.UUID
+          import java.io.IOException
+          
+          class JoblyCreationRecoveryTest {
+            private val whenAt=Instant.parse("2026-12-25T13:00:00Z")
+            private val memory=mutableMapOf<String,String>()
+            private fun cache(scope:String)=MeetingCreationReplayCache(scope,{memory[it]},{k,v->memory[k]=v})
+            @Test fun lateResponseCannotDiscardReplacement(){
+              val id1=cache("a").reserve("agenda 1",{whenAt})
+              val id2=cache("a").reserve("agenda 2",{whenAt})
+              cache("a").acknowledge(id1)
+              assertEquals(id2,cache("a").reserve("agenda 2",{error("no later timestamp")}))
+              cache("a").acknowledge(id2)
+              assertNotEquals(id2.requestId,cache("a").reserve("agenda 2",{whenAt}).requestId)
+            }
+            @Test fun identityChangesAreIsolated(){
+              val base=listOf("org","member","promoter","device","site")
+              fun scope(x:List<String>)=meetingReplayScope(x[0],x[1],x[2],x[3],x[4])
+              val event=cache(scope(base)).reserve("same request",{whenAt})
+              for(i in base.indices){
+                val alt=base.toMutableList().apply{this[i]="new"}
+                val other=cache(scope(alt)).reserve("same request",{whenAt})
+                assertNotEquals(event.requestId,other.requestId)
+                cache(scope(alt)).acknowledge(other)
+                assertEquals(event,cache(scope(base)).reserve("same request",{error("wrong reuse")}))
+              }
+            }
+            @Test fun saveFailureCannotBeMistakenForDurableReservation(){
+              val broken=MeetingCreationReplayCache("s",{null},{_,_->throw IOException("full")})
+              try{broken.reserve("agenda",{whenAt});fail("returned without saving")}catch(expected:IOException){assertEquals("full",expected.message)}
+              memory["a"]="truncated"
+              try{cache("a").reserve("meeting",{whenAt});fail("corrupt data silently replaced")}catch(expected:IllegalArgumentException){assertEquals("truncated",memory["a"])}
+            }
+          }
+          KT
+          NS_CI_DIRECT_KSP=1 gradle -p apps/android/naxa-services/standalone --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process :naxa-services:testDebugUnitTest --tests '*JoblyCreationRecoveryTest' --tests '*NativeReportExportTest' >/tmp/build 2>&1 || { grep -E '^(e:|> |FAILURE|\* What)' /tmp/build | tail -18;tail -18 /tmp/build; exit 1; }
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          suite,=list(Path('apps/android/naxa-services/build/test-results/testDebugUnitTest').glob('*JoblyCreationRecoveryTest.xml'))
+          r=ET.parse(suite).getroot()
+          assert r.get('tests')=='3' and all(r.get(k)=='0' for k in ['errors','failures','skipped'])
           print('PASS',*[x.get('name') for x in r.findall('testcase')])
           PY
