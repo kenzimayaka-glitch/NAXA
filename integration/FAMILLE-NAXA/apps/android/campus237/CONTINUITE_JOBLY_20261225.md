@@ -1,5 +1,27 @@
 # Reprise Android du 25 décembre 2026
 
+## Bouclage ciblé du 25 décembre 2026 · GitHub Actions Jobly
+
+**Verdict technique 🟡 partiel. Verdict commercial 🔴 non validé.**
+
+Reprise de [8553ba69](https://github.com/kenzimayaka-glitch/NAXA/commit/8553ba691c158d925e752f40b01b34dffdc0920a) sur `work/naxa-edu`. Contrôles nouveaux sur données synthétiques et runners isolés. Aucune migration Supabase, publication ni opération réelle. Les résultats ci-dessous remplacent seulement les constats correspondants dans l’historique. Les autres preuves restent attachées à leur version.
+
+| Exigence | État | Résultat vérifié ou contrôle restant | Révision et preuve, ou responsable |
+|---|---|---|---|
+| Famille multi-enfants et établissements | 🟢 | Node 22 et SQLite en mémoire, 9 tests au total. Deux établissements peuvent réutiliser un identifiant local. La consultation reste liée au parent, à chaque enfant et à son établissement. Une révocation, une expiration ou un changement de parent pendant la consultation annule le résultat concerné. | [011544ab](https://github.com/kenzimayaka-glitch/NAXA/commit/011544aba9a03fde468bb47d8e12065e24bf2c1e) · [Actions 51753028043](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51753028043/job/159990106220) |
+| Retrait enseignant, classe et notes | 🟢 | Même campagne. L’affectation est relue avant et après la publication ou la correction. Une révocation provoque le retour arrière, sans note partielle ni consommation de l’événement. | [011544ab](https://github.com/kenzimayaka-glitch/NAXA/commit/011544aba9a03fde468bb47d8e12065e24bf2c1e) · [Actions 51753028043](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51753028043/job/159990106220) |
+| Navigation §62 | 🟢 | Android 14, 4 tests instrumentés de CampusRoleDeviceTest. Cinq onglets par rôle sont alimentés par une projection autorisée. Le centre ouvre les notes du parent, les devoirs de l’élève, l’agenda de l’enseignant ou l’appel de la direction. Les listes et détails sont indépendants. Révocation et changement d’élève ou d’école effacent le contexte visible. | [b2e0d31f](https://github.com/kenzimayaka-glitch/NAXA/commit/b2e0d31fd7c88cad134204cc928fd4b663d2a0ba) · [Actions 51753518466](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51753518466/job/159991686170) |
+| Admission, contrôle OCR et transfert | 🟢 | Node 22 et SQLite en mémoire, 5 tests au total. Le dossier exige une revue OCR rattachée à l’élève et une validation officielle du transfert requis. La chaîne simulée atteint ENR-10. Le moteur d’extraction des documents ne fait pas partie du test. | [17b9ab8d](https://github.com/kenzimayaka-glitch/NAXA/commit/17b9ab8d48ce83e8d270f116c60a201f743e7fda) · [Actions 51753963427](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51753963427/job/159993109666) |
+| Rapprochement Minesecpay et reçu | 🟢 | Même campagne. Le reçu synthétique est relu dans le registre après rapprochement. Le rejeu reprend la même référence. La déclaration seule, une autre facture, une incohérence de solde ou une lecture indisponible ne permettent pas la confirmation. | [17b9ab8d](https://github.com/kenzimayaka-glitch/NAXA/commit/17b9ab8d48ce83e8d270f116c60a201f743e7fda) · [Actions 51753963427](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51753963427/job/159993109666) |
+| Hébergement, annuaire et rôles | 🟡 | Fournir les projections CampusPortalProvider des deux établissements, raccorder les résolveurs de droits et de paiement au service habilité, puis constater le retrait effectif après réouverture. En leur absence, le portail ne propose aucun rôle fictif. | Intégration scolaire et responsables des établissements |
+| OCR, bulletins, classes virtuelles, bibliothèque | 🟡 | Mesurer l’extraction sur pièces autorisées, la publication et révocation d’un bulletin, l’accès aux séances, puis la reprise de la file de prêts multisite. Les preuves bibliothèque antérieures sont conservées. | Référents pédagogiques et QA |
+| Tarifs, ERP et paiement externe | 🔴 | Rapprocher les barèmes approuvés, les écritures et une preuve officielle du prestataire avec le reçu final. Aucun paiement ni document officiel émis. | Direction financière et partenaire de paiement |
+
+Les campagnes ciblées ne certifient ni la qualification complète du produit, ni le candidat commun, ni le fonctionnement sur matériel réel. Les contrôles ordinaires des workflows restent prévus pour les modifications ultérieures.
+
+## Historique de qualification
+
+
 ## Correctifs du 25 décembre 2026 · Jobly
 
 **🟡 Bibliothèque physique. 🔴 Sortie commerciale non validée.**
