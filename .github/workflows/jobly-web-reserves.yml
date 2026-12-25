@@ -8,13 +8,200 @@ on:
       control:
         type: choice
         description: Contrôle ciblé non publiant
-        options: [relais-kiosko, profil, configuration, interfaces, vigil]
+        options: [controle-admin, relais-kiosko, profil, configuration, interfaces, vigil]
         required: true
 permissions:
   contents: read
 jobs:
+  controle-admin:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && (github.event_name == 'push' || inputs.control == 'controle-admin')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          path: candidat
+          sparse-checkout: integration/FAMILLE-NAXA/apps/web/naxa-control
+      - uses: actions/checkout@v6
+        with:
+          ref: a5062da0e83624e49eb49ecd498eaf0d01407fa3
+          persist-credentials: false
+          path: reference
+          sparse-checkout: |
+            integration/FAMILLE-NAXA/apps/web/naxa-control
+            integration/FAMILLE-NAXA/apps/web/admin-console
+            integration/FAMILLE-NAXA/packages
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Comparer les quatre déclarations des lignes 79 à 82
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          for d in ('reference','candidat'):
+              for i,(f,fn) in enumerate([('AccessPanel.tsx','examineGrant'),('ClientProvisionPanel.tsx','merge'),('client.mjs','grantAdminStepUp'),('main.tsx','grantAdminStepUp')],79):
+                  p=Path(d,'integration/FAMILLE-NAXA/apps/web/naxa-control/src',f)
+                  has=bool(re.search(r'function\s+'+fn+r'\(',p.read_text()))
+                  print('DECLARATION',d,i,fn,has)
+                  if d=='reference': assert has
+          PY
+      - name: Préparer la référence main en mode candidat strictement local
+        working-directory: reference/integration/FAMILLE-NAXA
+        env:
+          VITE_CONTROL_RELEASE_MODE: staff-initial
+          VITE_CONTROL_STAFF_WORKSPACE: 'true'
+          VITE_CONTROL_MANAGED_PASSWORDS: 'true'
+          VITE_CONTROL_SCOPED_STAFF_CANDIDATE: 'true'
+          VITE_ADMIN_PUBLIC_KEY: sb_publishable_local_fixture_only
+          VITE_ADMIN_SUPABASE_URL: https://idupfjbkwjcavyisxteo.supabase.co
+        run: |
+          npm install --workspace @famille/naxa-control --include-workspace-root=false --ignore-scripts --no-audit --no-fund
+          npm install --prefix /tmp/qualif --ignore-scripts --no-fund --no-audit playwright@1.51.1
+          /tmp/qualif/node_modules/.bin/playwright install chromium > /tmp/installation
+          node_modules/.bin/vite build apps/web/naxa-control > /tmp/build
+          # Separate ephemeral React harness. The source files are unchanged.
+          node_modules/.bin/esbuild --bundle --loader=tsx --define:process.env.NODE_ENV='"production"' --outfile=/tmp/qualif/grants.js <<'TSX'
+          import React from 'react'
+          import {createRoot} from 'react-dom/client'
+          import Panel from './apps/web/naxa-control/src/ClientProvisionPanel'
+          const pending={}
+          function request(id){return new Promise(resolve=>{pending[id]=resolve})}
+          const api={clientProvision:t=>request(t+'-native'),loyablePasswordAllowed:t=>request(t+'-loyable')}
+          const root=createRoot(document.getElementById('root'))
+          window.change=t=>root.render(<Panel token={t} api={api}/>)
+          window.pending=pending
+          window.change('first')
+          TSX
+      - name: Habilitations indépendantes et vérification TOTP renforcée, échanges simulés
+        working-directory: reference/integration/FAMILLE-NAXA/apps/web/naxa-control
+        run: |
+          cat >/tmp/qualif/controle.mjs <<'JS'
+          import {chromium} from 'playwright'
+          import {strict as assert} from 'node:assert'
+          import {resolve} from 'node:path'
+          const browser=await chromium.launch({args:['--host-resolver-rules=MAP * ~NOTFOUND']})
+          const origin='http://127.0.0.1:4601'
+          const errors=[]
+          async function setup(host){
+            const page=await browser.newPage({serviceWorkers:'block',locale:'fr-FR'})
+            page.setDefaultTimeout(5500)
+            page.on('pageerror',e=>errors.push(e.name))
+            await page.route('**/*',route=>{
+              const u=new URL(route.request().url())
+              if(u.origin!==host){errors.push('external');return route.abort()}
+              if(u.pathname==='/grants')return route.fulfill({contentType:'text/html',body:'<div id="root"></div><script src="/grants.js"></script>'})
+              if(u.pathname==='/grants.js')return route.fulfill({path:'/tmp/qualif/grants.js'})
+              return route.fulfill({path:resolve('dist'+(u.pathname==='/'?'/index.html':u.pathname))})
+            })
+            return page
+          }
+          async function provision(){
+            const page=await setup(origin)
+            await page.goto(origin+'/grants')
+            const ready=id=>page.waitForFunction(id=>typeof pending[id]==='function',id)
+            const settle=(id,v)=>page.evaluate(([id,v])=>pending[id](v),[id,v])
+            const options=page.locator('select[aria-label="Application"] option')
+            const codes=()=>options.evaluateAll(nodes=>nodes.map(n=>n.value).sort())
+            await ready('first-loyable')
+            await settle('first-loyable',true)
+            await options.first().waitFor({state:'attached'})
+            assert.deepEqual(await codes(),['loyable'])
+            await settle('first-native',{applications:[{code:'bootik'},{code:'loyable'},{code:'invalid'}]})
+            await options.nth(1).waitFor({state:'attached'})
+            assert.deepEqual(await codes(),['bootik','loyable'])
+            assert.equal(await page.locator('select[aria-label="Application"]').inputValue(),'loyable')
+            console.log('PASS 80 LOYABLE_INDEPENDENT_AND_SELECTION_RETAINED')
+            await page.evaluate(()=>change('second'))
+            await ready('second-native')
+            await settle('second-native',{applications:[{code:'zipple'},{code:'loyable'}]})
+            await page.locator('option[value="zipple"]').waitFor({state:'attached'})
+            assert.deepEqual(await codes(),['zipple'])
+            await page.evaluate(()=>change('third'))
+            await ready('third-native')
+            await settle('second-loyable',true)
+            await settle('third-loyable',false)
+            await settle('third-native',{applications:[{code:'bootik'},{code:'loyable'}]})
+            await page.locator('option[value="bootik"]').first().waitFor({state:'attached'})
+            assert.deepEqual(await codes(),['bootik'])
+            console.log('PASS 80 NATIVE_INDEPENDENT_STALE_GRANT_DISCARDED')
+            await page.close()
+          }
+          async function staff(host){
+            const page=await setup(host)
+            await page.addInitScript(()=>{
+              const factor='5da6c0c3-fbaa-4614-9fc0-fb51a3960979'
+              const account='44d0ba76-e102-486f-b93f-2901a51ea889'
+              const admin={role:'administrator',applications:[],accounts:[],organizations:[],decisions:[]}
+              window.phase='none'
+              window.unexpected=[]
+              window.fetch=async(url,options)=>{
+                const path=new URL(url).pathname
+                const rpc=path.split('/').pop()
+                if(path==='/auth/v1/token')return Response.json({access_token:'local-fixture'})
+                if(rpc==='naxa_control_password_status')return Response.json({state:'ready',mfa_required:false})
+                if(rpc==='naxa_control_dashboard')return Response.json(admin)
+                if(rpc==='naxa_control_operator_list')return Response.json(['finance','support','technical','finance'].map((role_code,i)=>({user_id:i===0?account:String(i),display_name:'agent-'+i,role_code,status:'active',active:true,is_self:i===3})))
+                if(rpc==='naxa_control_scoped_staff_grant_snapshot' && JSON.parse(options.body).p_user===account){
+                  return Response.json(phase==='malformed'?{active:'false',eligible:true}:{active:false,eligible:false})
+                }
+                if(rpc==='naxa_control_mfa_enrollment_allowed')return Response.json(phase!=='denied')
+                if(path==='/auth/v1/user' && phase!=='denied')return Response.json({factors:[{id:account,status:'unverified',factor_type:'totp'},{id:factor,status:'verified',factor_type:phase==='totp'?'totp':'phone'}]})
+                unexpected.push(rpc)
+                return Response.json({},{status:403})
+              }
+            })
+            await page.goto(host)
+            await page.locator('input[type=email]').fill('admin@example.invalid')
+            await page.locator('#my-password').fill('fixture')
+            await page.locator('.my-login-submit').click()
+            await page.getByRole('button',{name:'Accès STAFF',exact:true}).click()
+            await page.getByText('agent-0',{exact:true}).waitFor()
+            const strengthen=page.getByRole('button',{name:'Vérifier mon identité pour les autorisations'})
+            const actions=page.getByRole('button',{name:'Autorisation sans MFA'})
+            if(host!==origin){
+              assert.equal(await actions.count(),0)
+              assert.equal(await strengthen.count(),0)
+              console.log('PASS 82 NON_PINNED_ORIGIN_EXCLUDED')
+            }else{
+              assert.equal(await actions.count(),2)
+              const choose=v=>page.evaluate(v=>{window.phase=v},v)
+              await choose('malformed')
+              await actions.first().click()
+              await page.getByText('Autorisation indisponible ou accès refusé.').waitFor()
+              assert.equal(await page.getByText('Accorder l’autorisation').count(),0)
+              await choose('none')
+              await actions.first().click()
+              assert(await page.getByRole('button',{name:'Accorder l’autorisation'}).isDisabled())
+              console.log('PASS 79 SELF_OTHER_ROLE_MALFORMED_INELIGIBLE_DENIED')
+              await choose('denied')
+              await strengthen.click()
+              await page.getByText('Accès refusé ou service indisponible.',{exact:true}).waitFor()
+              await choose('none')
+              await strengthen.click()
+              await page.getByText('Aucun authentificateur vérifié.',{exact:false}).waitFor()
+              console.log('PASS 81 ENROLLMENT_REFUSAL_UNVERIFIED_AND_PHONE_REJECTED')
+              await choose('totp')
+              await strengthen.click()
+              await page.locator('input[inputmode="numeric"]').waitFor()
+              assert.equal(await actions.count(),0)
+              assert.equal(await page.evaluate(()=>sessionStorage.getItem('naxa-control.verified-session.v1')),null)
+              console.log('PASS 81 82 VERIFIED_TOTP_CHALLENGE_NO_WORKSPACE_NO_AUTH_WRITE')
+            }
+            assert.deepEqual(await page.evaluate(()=>window.unexpected),[])
+            await page.close()
+          }
+          try{
+            await provision()
+            await staff('https://control.invalid')
+            await staff(origin)
+            assert.deepEqual(errors,[])
+          }finally{await browser.close()}
+          JS
+          node /tmp/qualif/controle.mjs
   relais-kiosko:
-    if: github.repository == 'kenzimayaka-glitch/NAXA' && (github.event_name == 'push' || inputs.control == 'relais-kiosko')
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.event_name == 'workflow_dispatch' && inputs.control == 'relais-kiosko'
     runs-on: ubuntu-24.04
     timeout-minutes: 7
     defaults:
