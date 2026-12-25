@@ -1,0 +1,82 @@
+name: NAXA+ · reçus de livraison du candidat 9
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/naxa-plus-recu-r9.yml']
+permissions: {}
+jobs:
+  deployed:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Contrat public de consultation sans session ni écriture
+        run: |
+          python3 - <<'PY'
+          import http.client,json
+          base='/api/client/paiements/livraison/'
+          def check(label,path):
+              c=http.client.HTTPSConnection('naxa-plus.naxa-home.workers.dev',timeout=15)
+              c.request('GET',base+path,headers={'Accept':'application/json'})
+              r=c.getresponse()
+              typ=r.getheader('content-type','')
+              v=json.loads(r.read()) if 'application/json' in typ else {}
+              print(label,'HTTP',r.status,'JSON','application/json' in typ,'PILOTE',v.get('eligible') is True,'DESACTIVE',v.get('eligible') is False)
+              return r.status,v
+          check('PILOTE','pilote?view=queue')
+          code,obj=check('RECU','confirmation/00000000-0000-4000-8000-000000000000')
+          assert code in (401,403) and obj.get('error') and not obj.get('confirmation')
+          PY
+  evidence:
+    environment: production
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Vérifier la présence de preuves agrégées sans lire les SMS ni les identités
+        env:
+          DATABASE: ${{ secrets.NAXA_SOURCE_DB_URL }}
+          SERVICE: ${{ secrets.NAXA_SOURCE_SERVICE_ROLE_KEY || secrets.NAXA_SUPABASE_SERVICE_ROLE_KEY }}
+          MANAGER: ${{ secrets.NAXA_SUPABASE_PAT }}
+        run: |
+          python3 - <<'PY'
+          import http.client,os,json,subprocess,urllib.parse,re
+          ref="eouwtuusnsuxaejsxknf"
+          sql="""select to_regclass('public.naxa_delivery_payment_confirmations') is not null as receipts,
+          to_regclass('naxa_delivery_authorization_pilot.canonical_payer_witness') is not null as witness,
+          to_regprocedure('public.naxa_delivery_pilot_dispatch_ingestion()') is not null as dispatcher,
+          to_regprocedure('public.naxa_delivery_pilot_bind_canonical(uuid,uuid)') is not null as binder"""
+          receipt="""select exists(select 1 from public.naxa_delivery_payment_confirmations where receipt_number ~ '^NAXA-LIV-[0-9]{8}-[0-9]{8}$' and amount_fcfa>0 and confirmed_at is not null and payer_sms_sha256<>merchant_sms_sha256 and merchant_evidence_id is not null) as paired"""
+          def check(fn):
+              data=fn(sql)
+              if data is None:return
+              print('CATALOGUE', {k:data.get(k) is True for k in ('receipts','witness','dispatcher','binder')})
+              if not data.get('receipts'):raise SystemExit('Table des confirmations absente')
+              v=fn(receipt)
+              if v and v.get('paired') is True:
+                  print('PAIRED_RECEIPT_PRESENT, provenance opérateur à confirmer')
+                  raise SystemExit(0)
+              raise SystemExit('Aucun rapprochement complet démontré')
+          url=os.environ.pop('DATABASE')
+          svc=os.environ.pop('SERVICE')
+          tok=os.environ.pop('MANAGER')
+          u=urllib.parse.urlparse(url)
+          if u.scheme in ('postgres','postgresql') and (u.hostname=='db.'+ref+'.supabase.co' or ((u.hostname or '').endswith('.pooler.supabase.com') and u.username=='postgres.'+ref)):
+              def pg(q):
+                  env=dict(os.environ,PGDATABASE=url,PGSSLMODE="require",PGCONNECT_TIMEOUT="10")
+                  r=subprocess.run(['psql','-XAtq','-v','ON_ERROR_STOP=1','-c','begin read only; select row_to_json(t) from ('+q+') t;rollback;'],capture_output=True,env=env,timeout=30)
+                  if r.returncode==0:return json.loads(r.stdout)
+              check(pg)
+          if tok:
+              def api(q):
+                  c=http.client.HTTPSConnection('api.supabase.com',timeout=15)
+                  c.request('POST','/v1/projects/'+ref+'/database/query',json.dumps({'query':q,'read_only':True}),{'Authorization':'Bearer '+tok,'Content-Type':'application/json'})
+                  r=c.getresponse()
+                  print('READ_ONLY',r.status)
+                  if r.status==200:return json.loads(r.read())[0]
+              check(api)
+          if svc:
+              c=http.client.HTTPSConnection(ref+'.supabase.co',timeout=15)
+              h={'apikey':svc,'Prefer':'count=exact'}
+              if svc.startswith('eyJ'):h['Authorization']='Bearer '+svc
+              c.request('HEAD','/rest/v1/naxa_delivery_payment_confirmations?select=id&merchant_evidence_id=not.is.null&payer_sms_sha256=not.is.null&merchant_sms_sha256=not.is.null&receipt_number=not.is.null&confirmed_at=not.is.null&amount_fcfa=gt.0&limit=1',headers=h)
+              r=c.getresponse()
+              print('HEAD_ONLY',r.status,'EVIDENCE_PRESENT',r.getheader('Content-Range','').endswith('/0') is False and r.status in (200,206) and r.getheader('Content-Range') is not None)
+          raise SystemExit('Attestation complète indisponible en lecture seule')
+          PY
