@@ -1,6 +1,11 @@
 package cm.naxa.campus237
 
 import android.graphics.Bitmap
+import android.content.res.Configuration
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalConfiguration
+import java.util.Locale
 import android.os.ParcelFileDescriptor
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.fillMaxSize
@@ -32,6 +37,11 @@ internal fun captureCampusUnslop(name: String) {
     }
 }
 
+@Composable private fun LocalizedLibrary(locale:Locale,host:CampusLibraryHost?){
+    val localized=Configuration(LocalConfiguration.current).apply{setLocale(locale)}
+    CompositionLocalProvider(LocalConfiguration provides localized){CampusPhysicalLibraryScreen(host){}}
+}
+
 class CampusUnslopUiInstrumentedTest {
     @get:Rule val rule=createAndroidComposeRule<ComponentActivity>()
 
@@ -49,10 +59,11 @@ class CampusUnslopUiInstrumentedTest {
             override suspend fun read(id:String)=if(id==request.id&&submitted==1)request else null
         }
         rule.setContent { CampusTheme(dark=false) { Surface(Modifier.fillMaxSize(),color=MaterialTheme.colorScheme.background) {
-            CampusPhysicalLibraryScreen(host){}
+            LocalizedLibrary(Locale.FRENCH,host)
         } } }
         rule.waitUntil(10_000){rule.onAllNodesWithText("manual-007").fetchSemanticsNodes().size==1}
         rule.onNodeWithText("Ouvrage à réserver").assertExists()
+        rule.onNodeWithText("Rang indicatif dans la file · 1").assertExists()
         rule.onNodeWithText("Réserver cet ouvrage").performScrollTo().performClick()
         rule.waitUntil(10_000){rule.onAllNodesWithText("Réservation enregistrée").fetchSemanticsNodes().size==1}
         rule.onNodeWithText("Réserver cet ouvrage").assertIsNotEnabled()
@@ -60,9 +71,35 @@ class CampusUnslopUiInstrumentedTest {
         captureCampusUnslop("library-reservation")
     }
 
+    @Test fun englishReservationCanBeCheckedWithoutResubmission(){
+        val request=PhysicalLibraryReservation.Entry("request-2","school","book-2","pupil","waiting")
+        val snapshot=CampusLibraryCase("session",
+            PhysicalLibraryReservation.Actor("librarian","school","librarian"),
+            PhysicalLibraryReservation.Title(request.title,"school",true),
+            PhysicalLibraryReservation.Pupil(request.pupil,"school",true,true),
+            request,listOf(request.copy(id="request-1",pupil="first")),10L)
+        var submitted=0
+        var readable=false
+        val host=object:CampusLibraryHost{
+            override suspend fun load()=snapshot
+            override suspend fun submit(request:PhysicalLibraryReservation.Entry){submitted++;throw java.io.IOException()}
+            override suspend fun read(id:String)=if(readable && id==request.id)request else null
+        }
+        rule.setContent { CampusTheme(dark=true){LocalizedLibrary(Locale.ENGLISH,host)} }
+        rule.waitUntil(10_000){rule.onAllNodesWithText("Estimated queue position · 2").fetchSemanticsNodes().size==1}
+        rule.onNodeWithText("Reserve this book").performScrollTo().performClick()
+        rule.waitUntil(10_000){rule.onAllNodesWithText("Check without resending").fetchSemanticsNodes().size==1}
+        rule.onNodeWithText("Reserve this book").assertIsNotEnabled()
+        rule.runOnIdle{readable=true}
+        rule.onNodeWithText("Check without resending").performScrollTo().performClick()
+        rule.waitUntil(10_000){rule.onAllNodesWithText("Reservation registered").fetchSemanticsNodes().size==1}
+        rule.onNodeWithText("Check without resending").assertDoesNotExist()
+        rule.runOnIdle{assertEquals(1,submitted)}
+    }
+
     @Test fun libraryWithoutHostShowsNoReservationAction() {
         rule.setContent { CampusTheme(dark=true) { Surface(Modifier.fillMaxSize(),color=MaterialTheme.colorScheme.background) {
-            CampusPhysicalLibraryScreen(null){}
+            LocalizedLibrary(Locale.FRENCH,null)
         } } }
         rule.waitUntil(10_000){rule.onAllNodesWithText("La réservation n’est pas disponible.").fetchSemanticsNodes().size==1}
         rule.onNodeWithText("Réserver cet ouvrage").assertDoesNotExist()
