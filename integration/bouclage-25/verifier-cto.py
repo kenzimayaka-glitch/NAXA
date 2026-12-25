@@ -19,7 +19,12 @@ def tracked(files):
     return {p for p in files if p.startswith(('integration/NAXA/','integration/FAMILLE-NAXA/','qa/'))}
 prior=json.loads(git('show',start+':integration/bouclage-25/reprise.json'))
 main=git('rev-parse','origin/main')
-assert main==meta['main']==prior['main'],('main changed',main)
+assert main==meta['main'],('main changed',main)
+nested(prior['main'],main)
+assert delta(prior['main'],main)=={'.github/workflows/jobly-hosted-delta.yml','.github/workflows/jobly-preflight.yml'}
+nested(meta['prior_candidate'],'HEAD')
+assert not tracked(delta(meta['prior_candidate'],'HEAD'))
+print('MAIN_PREFLIGHT_DELTA_ONLY',main)
 nested(start,'HEAD')
 merged=git('merge-tree','--write-tree',main,'HEAD')
 base=git('merge-base',main,'HEAD')
@@ -33,7 +38,7 @@ no_database_changes(impact)
 print('ASSEMBLY',merged,'MAIN',main,'COMMON',len(before&proposed),'MIGRATIONS_DELTA 0',flush=True)
 source_tip=meta['heads']['bulk/qualification-20261225']
 nested(source_tip,'HEAD')
-assert git('rev-parse','origin/bulk/qualification-20261225') in {start,git('rev-parse','HEAD')}
+assert git('rev-parse','origin/bulk/qualification-20261225') in {start,meta['prior_candidate'],git('rev-parse','HEAD')}
 assert all(p.startswith(('integration/bouclage-25/', '.github/workflows/cto-registre.yml')) or p=='integration/CONTINUITE_BULK_25_APPS_20261225.md' for p in delta(source_tip,'HEAD'))
 assert len(meta['heads'])==14 and meta['heads'].keys()==prior['heads'].keys()
 for name,rev in meta['heads'].items():
@@ -167,6 +172,18 @@ def verify_run(pair):
 assert meta['checks']['51770888067']=={'sha':start,'jobs':[160047723226],'kind':'baseline'}
 with ThreadPoolExecutor(max_workers=4) as pool:
     list(pool.map(verify_run,meta['checks'].items()))
+for r in meta['additional']:
+    assert r['sha']==meta['prior_candidate']
+    verify_run((str(r['run']),dict(jobs=[r['job']],sha=r['sha'],kind='supplement')))
+assert len(set(meta['parameters_missing']))==15
+for r in meta['deployment_checks']:
+    nested(r['sha'],main)
+    url=os.environ['GITHUB_API_URL']+'/repos/'+os.environ['GITHUB_REPOSITORY']+'/actions/runs/'+str(r['run'])+'/jobs?per_page=100'
+    request=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN']})
+    with urllib.request.urlopen(request,timeout=30) as fh:
+        reported=json.load(fh)['jobs']
+    assert {j['id']:j['conclusion'] for j in r['jobs']}=={j['id']:j['conclusion'] for j in reported if j['head_sha']==r['sha']}
+    print('EXTERNAL_BLOCKERS_CONFIRMED',r['run'],sum(1 for j in reported if j['conclusion']=='failure'))
 rows=meta['products']
 assert [row['id'] for row in rows]==list(range(1,26))
 assert len({row['page'] for row in rows})==25

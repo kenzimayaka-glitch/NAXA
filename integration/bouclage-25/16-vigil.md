@@ -14,6 +14,12 @@
 
 **Prochaine validation** · Déclencher la chaîne P1 en réseau dégradé avec les équipements habilités.
 
+### Derniers contrôles transversaux
+
+- 🟢 [Neuf contrôles et parcours Chromium](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51774171818/job/160058418569) sur la PR.
+- 🔴 [Projet FAMILLE-NAXA](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51774466444/job/160059322913) · Contrôle des métadonnées refusé, HTTP 403. Le résultat concerne la liaison centrale. Les produits autonomes ont leurs propres vérifications.
+- 🔴 [Médias Vigil](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51774569540/job/160059638694) · Paramètre absent, SECURITY_MEDIA_ORIGIN.
+
 ## Historique et réserves antérieures
 
 ## Reprise du 25 décembre · contrôles complémentaires

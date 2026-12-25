@@ -16,6 +16,12 @@
 
 **Prochaine validation** · Vérifier les annexes sur les pièces autorisées et rapprocher sur appareils le reçu de livraison avec la caisse Express.
 
+### Derniers contrôles transversaux
+
+- 🟢 [Origine Supabase NAXA+](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51774466444/job/160059322834) · Métadonnées accessibles, HTTP 200 et état actif confirmé. Authentification du pilote et accès aux données métier à vérifier.
+- 🔴 [Comptes pilotes](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51774466444/job/160059323002) · Paramètres incomplets pour NAXA+, GrillaD, LOYABLE et les deux profils Services. Cette vérification par groupe ne dénombre pas les comptes existants.
+- 🟢 [Références Android](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51774569540/job/160059638798) · Contrôle collectif réussi pour les 19 identités attendues et la validité du certificat de transfert. Aucune preuve de mise à niveau du nouveau code ne s’en déduit.
+
 ## Historique et réserves antérieures
 
 [Registre visuel des 194 vues NAXA+](visuel-01.csv) · [Révisions, empreintes des archives et mesures Android](visuel-01.json)

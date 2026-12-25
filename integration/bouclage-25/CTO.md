@@ -4,7 +4,7 @@
 
 [21 applications et 4 composants](README.md) · [Révisions et empreintes](cto.json) · [Détail des preuves](CTO-PREUVES.md) · [Grilles historiques](EXIGENCES.md) · [PR nº 2](https://github.com/kenzimayaka-glitch/NAXA/pull/2)
 
-Point de départ [5ae72af2](https://github.com/kenzimayaka-glitch/NAXA/commit/5ae72af21cc53c600ab4149d0d4a2d3e0c04cc30) · [contrôle précédent](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51770888067/job/160047723226). Assemblage [ae4da952](https://github.com/kenzimayaka-glitch/NAXA/commit/ae4da9523b29e12f6ed596f7f17c016f4b1e6a83) · base de production inchangée [b81c00ab](https://github.com/kenzimayaka-glitch/NAXA/commit/b81c00ab4f039ed3e70e947136c7f29a3cacb6d1). Les cinq produits sectoriels sont conservés sur leurs branches. Aucun changement de droits, déploiement, migration, paiement ou envoi externe. La simulation R10 se trouve dans les contrôles du commit de ce registre. R11 est réservé au commit effectivement fusionné.
+Point de départ [5ae72af2](https://github.com/kenzimayaka-glitch/NAXA/commit/5ae72af21cc53c600ab4149d0d4a2d3e0c04cc30) · [contrôle précédent](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51770888067/job/160047723226). Assemblage [ae4da952](https://github.com/kenzimayaka-glitch/NAXA/commit/ae4da9523b29e12f6ed596f7f17c016f4b1e6a83) · nouvelle base main [42b405ef](https://github.com/kenzimayaka-glitch/NAXA/commit/42b405ef17d73f26b2a85178a90c2e310150eea4). Les cinq produits sectoriels sont conservés sur leurs branches. Aucun changement de droits, déploiement, migration, paiement ou envoi externe. La simulation R10 se trouve dans les contrôles du commit de ce registre. R11 est réservé au commit effectivement fusionné.
 
 ## Répartition et règles de décision
 
@@ -49,11 +49,30 @@ Le contrôle de rapprochement vérifie que chaque fichier de l’assemblage rel�
 | [24 · NAXA TV](24-tv.md) | 🟡 | 🔴 | 207 parcours · seuil 187 | P024, P025, P027 · guide et rappels | Associer chaque source aux droits gratuits et vérifier le direct avec trois invités autorisés. |
 | [25 · NAXA.CM](25-portail.md) | 🟡 | 🔴 | Périmètre complet à dénombrer | Vitrine V2 en trois langues | Mesurer les trois versions sur mobile, vérifier le support distant et les manifestes signés. |
 
+## Contrôles complémentaires du 25 décembre
+
+Les deux contrôles supplémentaires de la PR portent sur [668953dc](https://github.com/kenzimayaka-glitch/NAXA/commit/668953dc713c7e32fcd0a86606e95d7132afff71). Ils sont séparés du total initial. [LOYABLE](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51774171686/job/160058418251) a réussi les cinq contrôles des brouillons et reçus. [Vigil](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51774171818/job/160058418569) a réussi neuf contrôles et son parcours Chromium, dont l’escalade et la reprise. Le dossier et son vérificateur sont les seuls fichiers modifiés dans cette actualisation.
+
+Entre les deux simulations R10, deux contrôles de production ont évolué sur main. Les constats suivants proviennent des exécutions existantes. Aucune nouvelle requête de production n’a été lancée pour cette revue.
+
+| Dépendance | Constat | Responsable et suite |
+|---|---|---|
+| 🟢 [Origine Supabase NAXA+](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51774466444/job/160059322834) | Métadonnées accessibles, HTTP 200 et état actif confirmé. Authentification du pilote et accès aux données métier à vérifier. | Exploitation Pharmacie · recette du compte autorisé. |
+| 🔴 [Projet FAMILLE-NAXA](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51774466444/job/160059322913) | Contrôle des métadonnées refusé, HTTP 403. Le résultat concerne la liaison centrale. Les produits autonomes ont leurs propres vérifications. | Administrateur de l’organisation · confirmer le rôle puis relire les métadonnées. |
+| 🔴 [Point d’entrée COTIZ](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51774466444/job/160059323074) | HTTP 503 sans création d’opération. Les tests B2 isolés restent acquis. | Exploitation COTIZ · vérifier l’activation puis relire le point B1. |
+| 🔴 [Comptes pilotes](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51774466444/job/160059323002) | Paramètres incomplets pour NAXA+, GrillaD, LOYABLE et les deux profils Services. Cette vérification par groupe ne dénombre pas les comptes existants. | Responsables pilotes · relire la configuration des profils sans transmettre leurs identifiants. |
+| 🔴 [Livraison pilote](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51774466444/job/160059322886) | Prérequis des APK pilotes BOOTIK et ZIPPLE incomplets. | Diffusion Android · vérifier les paramètres de livraison de chaque application. |
+| 🟢 [Références Android](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51774569540/job/160059638798) | Contrôle collectif réussi pour les 19 identités attendues et la validité du certificat de transfert. Aucune preuve de mise à niveau du nouveau code ne s’en déduit. | Diffusion Android · rapprocher les certificats des versions antérieures et vérifier la conservation des données. |
+| 🔴 [Médias Vigil](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51774569540/job/160059638694) | Paramètre absent, SECURITY_MEDIA_ORIGIN. | Exploitation Vigil · valider l’origine média puis sa lecture. |
+| 🔴 [Envoi WideMeet](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51774569540/job/160059638395) | Qualification WM_PUSH_QUALIFIED absente. Ne la déclarer qu’après réception réelle. | Exploitation notifications · contrôler le rôle et l’ouverture de la salle sur Android. |
+| 🔴 [COTIZ](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51774569540/job/160059638725) | Huit paramètres absents, COTIZ_DRAW_URL, COTIZ_INVITE_URL, COTIZ_KYC_APPROVED, COTIZ_KYC_UPLOAD_APPROVED, COTIZ_PIN_ATTEMPTS, COTIZ_PIN_LOCK_MS, COTIZ_PIN_MIN, COTIZ_TERMS_VERSION. | Responsable COTIZ · fournir les politiques et les deux visas KYC avant activation. |
+| 🔴 [Client TV](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51774569540/job/160059638762) et [Web Push](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51774569540/job/160059638840) | Cinq paramètres absents, TV_PUBLIC_KEY, TV_URL, TV_CONTACT, TV_VAPID_PRIVATE, TV_VAPID_PUBLIC. | Exploitation TV · configurer les valeurs au niveau lu par Android et le service Web Push. |
+
 ## Réserves de diffusion
 
 - **Métiers et médias.** Sur 689 parcours, 154 sont partiels, dont des constats de code seul, et 535 insuffisamment qualifiés. Le seuil par application représente au moins 623 parcours complets répartis selon les cinq grilles. BTP P046 reste bloqué entre deux agents. La valorisation locale ne crédite pas le destinataire.
-- **Distribution.** Dix assemblages non signés et cinq compilations Release du code modifié. Les quatre démonstrations installées utilisent des certificats de débogage. Les six identités de signature historiques à confirmer concernent NAXA+, BOOTIK, LOYABLE, Services, ZIPPLE et GrillaD. Aucune rotation de clé.
-- **Exploitation.** Derniers blocages connus, sans sondage de production dans cette passe, accès aux deux organisations Supabase, disponibilité de COTIZ, comptes pilotes, configuration des médias Vigil, autorisation FCM WideMeet, paramètres COTIZ et TV. Les preuves de laboratoire ne lèvent pas ces dépendances.
+- **Distribution.** Dix assemblages non signés et cinq compilations Release du code modifié. Les quatre démonstrations installées utilisent des certificats de débogage. La continuité avec les installations historiques reste à établir, notamment pour NAXA+, BOOTIK, LOYABLE, Services, ZIPPLE et GrillaD. Aucune rotation de clé.
+- **Exploitation.** Les deux contrôles de production cités ci-dessus restent en échec global. L’accès NAXA+ est rétabli au niveau des métadonnées. Le refus du projet familial et les 15 paramètres manquants restent ouverts.
 - **Terrain et validation.** Essai SUITE de 72 heures sur deux téléphones, paiements et SMS consentis, restauration Google, matériels, visa fiscal et droits de diffusion selon les produits. Les fiches indiquent les responsables et les contrôles restants.
 
 ## Traçabilité

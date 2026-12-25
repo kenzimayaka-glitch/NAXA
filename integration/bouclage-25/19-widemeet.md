@@ -17,6 +17,12 @@
 
 **Prochaine validation** · Qualifier l’envoi FCM avec le rôle requis, la réception Android et l’ouverture de la salle.
 
+### Derniers contrôles transversaux
+
+- 🔴 [Projet FAMILLE-NAXA](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51774466444/job/160059322913) · Contrôle des métadonnées refusé, HTTP 403. Le résultat concerne la liaison centrale. Les produits autonomes ont leurs propres vérifications.
+- 🟢 [Références Android](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51774569540/job/160059638798) · Contrôle collectif réussi pour les 19 identités attendues et la validité du certificat de transfert. Aucune preuve de mise à niveau du nouveau code ne s’en déduit.
+- 🔴 [Envoi WideMeet](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51774569540/job/160059638395) · Qualification WM_PUSH_QUALIFIED absente. Ne la déclarer qu’après réception réelle.
+
 ## Historique et réserves antérieures
 
 ## Reprise du 25 décembre · contrôles complémentaires

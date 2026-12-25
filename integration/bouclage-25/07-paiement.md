@@ -16,6 +16,10 @@
 
 **Prochaine validation** · Comparer retard et doublon avec consentement sur les appareils payeur et bénéficiaire.
 
+### Derniers contrôles transversaux
+
+- 🟢 [Références Android](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51774569540/job/160059638798) · Contrôle collectif réussi pour les 19 identités attendues et la validité du certificat de transfert. Aucune preuve de mise à niveau du nouveau code ne s’en déduit.
+
 ## Historique et réserves antérieures
 
 ## Reprise du 25 décembre · contrôles complémentaires

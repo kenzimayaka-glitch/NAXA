@@ -14,6 +14,10 @@
 
 **Prochaine validation** · Vérifier V09 à V15 sur deux sites, puis contrôler les écritures du marché et de la finance.
 
+### Derniers contrôles transversaux
+
+- 🔴 [Projet FAMILLE-NAXA](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51774466444/job/160059322913) · Contrôle des métadonnées refusé, HTTP 403. Le résultat concerne la liaison centrale. Les produits autonomes ont leurs propres vérifications.
+
 ## Historique et réserves antérieures
 
 ## Reprise du 25 décembre · contrôles complémentaires

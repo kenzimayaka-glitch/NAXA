@@ -15,6 +15,12 @@
 
 **Prochaine validation** · Vérifier la chaîne DRAW, la contestation, les deux SMS volontaires et le procès-verbal du groupe.
 
+### Derniers contrôles transversaux
+
+- 🔴 [Projet FAMILLE-NAXA](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51774466444/job/160059322913) · Contrôle des métadonnées refusé, HTTP 403. Le résultat concerne la liaison centrale. Les produits autonomes ont leurs propres vérifications.
+- 🔴 [Point d’entrée COTIZ](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51774466444/job/160059323074) · HTTP 503 sans création d’opération. Les tests B2 isolés restent acquis.
+- 🔴 [COTIZ](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51774569540/job/160059638725) · Huit paramètres absents, COTIZ_DRAW_URL, COTIZ_INVITE_URL, COTIZ_KYC_APPROVED, COTIZ_KYC_UPLOAD_APPROVED, COTIZ_PIN_ATTEMPTS, COTIZ_PIN_LOCK_MS, COTIZ_PIN_MIN, COTIZ_TERMS_VERSION.
+
 ## Historique et réserves antérieures
 
 ## Reprise du 25 décembre · contrôles complémentaires
