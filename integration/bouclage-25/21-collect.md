@@ -1,0 +1,33 @@
+# 21 · NAXA Collect
+
+25 décembre 2026 · 🟡 Technique · 🔴 Commercial
+
+Branche `work/naxa-collect` · [9adad6f9](https://github.com/kenzimayaka-glitch/NAXA/commit/9adad6f90fc41f18352e1b30a8aa77fd3d9dd754) · [Contrôle commun](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51755718326)
+
+## Acquis antérieurs conservés
+
+Deux agents ne peuvent plus enregistrer la même visite pour un client, un site et une date. Une promesse ne crée aucun encaissement. 24 tests unitaires et contrôle de base isolée. 12 tests Android réussis.
+
+[050030b3 · 51746819054](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51746819054)
+
+## Contrôles ciblés
+
+| Exigence | État | Résultat et environnement | Révision et preuve |
+|---|:---:|---|---|
+| Correction tactile de collecte | 🟢 | Android 15 et PostgreSQL 17 jetable. Conflit, refus, annulation, 503, reprise et relecture des journaux des deux agents. | [e50ff51d](https://github.com/kenzimayaka-glitch/NAXA/commit/e50ff51d8a7fdd4078da6101ed832ad2ebd26894) · [Actions 51752740826](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51752740826/job/159989181026) |
+| Retrait du consentement | 🟢 | 5 tests JVM et 2 contrôles Android, dont une reprise. Retrait local des rappels, conservation des promesses et séparation du compte invité. | [ab8263ab](https://github.com/kenzimayaka-glitch/NAXA/commit/ab8263abdb346bf67965dfae35305ba6832b36cc) · [Actions 51753388573](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51753388573/job/159991262205) · [APK de démonstration](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51753388573/artifacts/17835503026) |
+
+## Conditions restant à remplir
+
+| État | Prochain contrôle | Responsable et dépendance |
+|:---:|---|---|
+| 🟡 | Documenter les 99 parcours, dont 19 partiels | Équipe produit et recette · candidat intégré et données de test |
+| 🟡 | Séparer visite, promesse et règlement vérifié et propager le retrait du consentement | Équipe produit et recette · candidat intégré et données de test |
+| 🟡 | Vérifier KYC, crédit, tournée, caisse, reçu, remise à deux et rapprochement central | Équipe produit et recette · candidat intégré et données de test |
+| 🔴 | Rapprocher les preuves opérateur et la remise de fonds autorisée | Référent Recouvrement et exploitation · accès, matériel ou visa requis |
+
+Vérifier les parcours modifiés avec les références visuelles, les langues attendues, les deux thèmes, les grands caractères, le lecteur d’écran et le retour natif selon la plateforme.
+
+La distribution exige une version identifiée, la preuve de son origine, la mise à niveau ou le retour arrière et la conservation des données. Aucun accord de publication n’est déduit de ce document.
+
+[Registre des 25 périmètres](README.md) · [Révisions exactes](revisions.json)

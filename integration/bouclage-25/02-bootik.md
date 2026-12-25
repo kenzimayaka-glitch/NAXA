@@ -1,0 +1,33 @@
+# 02 · BOOTIK
+
+25 décembre 2026 · 🟡 Technique · 🔴 Commercial
+
+Branche `bulk/qualification-20261225` · [9d4ac613](https://github.com/kenzimayaka-glitch/NAXA/commit/9d4ac613c86f07b5255d2fa71e9a22d60c7d020f) · [Contrôle commun](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51755718326)
+
+## Acquis antérieurs conservés
+
+Contrôles de ligne, quantité, unité et relecture après signature des bons BC, BA, BL et BR. Lecture bilingue des montants. 26 tests JVM et 9 Android, dont les PDF signés, le QR et les refus partiels sur données de recette.
+
+[368f7d74 · 51745246165](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51745246165)
+
+## Contrôles ciblés
+
+| Exigence | État | Résultat et environnement | Révision et preuve |
+|---|:---:|---|---|
+| Réception et reprise hors ligne | 🟢 | 2 essais Android 15. Une resérialisation du bon ne crée pas de nouvelle empreinte. Une modification de quantité reste distincte. Site, agent, organisation, bail et reçu contrôlés. | [7f288909](https://github.com/kenzimayaka-glitch/NAXA/commit/7f2889090d40476af91db4e6e539db239e4ed321) · [Actions 51753315688](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51753315688/job/159991030664) |
+| Réception partielle et retour client | 🟢 | 4 essais Chromium sur écrans réels, serveur et stocks simulés. Réception de 2 sur 10 après coupure, dette de 1 000 FCFA, une seule écriture. Retour séparé, deux unités bloquées et un seul avoir de 1 600 FCFA. Rejet d’un accusé étranger et d’un onglet obsolète. | [35c00f9c](https://github.com/kenzimayaka-glitch/NAXA/commit/35c00f9cf70fb3d599327f0cb12c747029bfd28f) · [Actions 51755508926](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51755508926/job/159998243624) |
+
+## Conditions restant à remplir
+
+| État | Prochain contrôle | Responsable et dépendance |
+|:---:|---|---|
+| 🟡 | Suivre BC, BA, BL et BR ensemble jusqu’à la signature, au QR, à l’impression et à la relecture | Équipe produit et recette · candidat intégré et données de test |
+| 🟡 | Rapprocher le refus partiel avec le mouvement de stock et l’avoir sur deux sites | Équipe produit et recette · candidat intégré et données de test |
+| 🟡 | Relire la caisse, l’alerte ouverte et le rapprochement après coupure | Équipe produit et recette · candidat intégré et données de test |
+| 🔴 | Vérifier les pièces sur les équipements autorisés et la synchronisation des deux sites hébergés | Référent Commerce B2B et exploitation · accès, matériel ou visa requis |
+
+Vérifier les parcours modifiés avec les références visuelles, les langues attendues, les deux thèmes, les grands caractères, le lecteur d’écran et le retour natif selon la plateforme.
+
+La distribution exige une version identifiée, la preuve de son origine, la mise à niveau ou le retour arrière et la conservation des données. Aucun accord de publication n’est déduit de ce document.
+
+[Registre des 25 périmètres](README.md) · [Révisions exactes](revisions.json)
