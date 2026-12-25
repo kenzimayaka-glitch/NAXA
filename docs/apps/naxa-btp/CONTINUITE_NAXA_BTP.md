@@ -1,19 +1,40 @@
 # NAXA BTP · Continuité du 25 décembre 2026
 
-## Point de reprise BULK 11 · recette bloquée
+## Reprise BULK 11 · qualification sur GitHub Actions
 
-[Code Android 0.11 6462c013](https://github.com/kenzimayaka-glitch/NAXA/commit/6462c013493d3a097687973086da4b0f4e22ece8) · [campagne GitHub Actions](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51725603151). Ce candidat n’est pas validé. Le dernier candidat qualifié reste la version 0.10 indiquée plus bas. Le commit documentaire qui suit ne modifie pas le code.
+Le [candidat Android 0.11 6462c013](https://github.com/kenzimayaka-glitch/NAXA/commit/6462c013493d3a097687973086da4b0f4e22ece8) a été relancé sans changement de code. Les trois tâches ont réussi après le blocage initial avant démarrage. Le commit de continuité qui suit ne change pas le candidat.
 
-### Modifications à qualifier
+[Campagne GitHub Actions](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51725603151) · [Archive de débogage](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51725603151/artifacts/17824714635) · [Rapport Android](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51725603151/artifacts/17825632306). Les artefacts peuvent expirer.
 
-- Vue de suivi avec compteurs, recherche combinée et filtres « Seuil atteint », « En transit », « Écart à vérifier ». La fiche affiche le point à traiter.
-- En session de recette, le module tente de transmettre le journal à son ouverture et lors des changements. Le client contrôle les accusés et relit les lignes par dossier. La démonstration reste locale. Aucun déploiement permanent.
-- Nouvelle migration database/004_book.sql et scénarios de contrôle des séquences, des renvois, de l’isolation et des droits. Le test Android prépare 6 opérations, les renvoie et tente une modification divergente. Il reste à exécuter.
-- Vérifier les mouvements, le seuil et les transferts. Le crédit atomique du site destinataire reste ouvert.
+### Ce que les preuves couvrent
 
-### Reprise de la qualification
+- Compilation et tests unitaires Android. Les trois filtres intégrés sont « Seuil atteint », « En transit », « Écart à vérifier ».
+- Dix tests instrumentés sous Android 15, dont la session isolée, la reprise, la navigation vers une fiche et le journal métier. Le scénario de synchronisation construit 6 opérations par code, les transmet, les relit, les rejoue puis vérifie le refus d’une modification divergente.
+- Supabase temporaire sur les machines GitHub. Les tests ciblent notamment l’ordre, l’isolation entre utilisateurs, les doublons et la révocation. La migration 004_book.sql est qualifiée uniquement dans cet environnement.
+- L’APK téléchargeable reste une démonstration locale. L’interface connectée utilise une configuration éphémère dans la tâche de recette. Aucun déploiement permanent.
 
-Les trois tâches android, supabase et recovery ont échoué avant la première étape, sans machine affectée. La relance ciblée de la compilation a rencontré le même blocage. Aucun résultat de test ni APK 0.11. La cause exacte n’a pas été confirmée. Consulter les annotations de la campagne depuis le compte Jobly. Relancer les tâches en échec sur le candidat ci-dessus lorsque GitHub Actions peut affecter une machine. Conserver Supabase sur les machines isolées. Vérifier les migrations, les tests métier, le parcours liste–fiche et les filtres sur émulateur avant de promouvoir le candidat. Les références vidéo et les réserves commerciales du lot précédent restent applicables.
+### Reste à faire pour la validation intégrale
+
+Le registre recense 113 parcours et 124 surfaces. Ce sont des objectifs de couverture. Les groupes ci-dessous incluent des fonctions partielles et des validations encore à produire. Les résultats automatisés ne prouvent pas chaque variante par rôle ou chaque écran.
+
+| Parcours | Domaine | Réserve à fermer |
+|---|---|---|
+| P001–P015 | Organisation et chantiers | Attribuer les droits par entreprise et chantier, tester la révocation et les vues client, puis qualifier contrats, lots, jalons, permis et archivage. |
+| P016–P035 | Études et terrain | Relier métrés, DQE, devis et planning au budget. Exiger unité, photo et décision humaine pour valider l’avancement. Suivre arrêts et reprises. |
+| P036–P049 | Achats et stocks | Boucler consultation, commande, réception et retours. Créditer le site destinataire une seule fois, rapprocher le transit, justifier les écarts et valoriser les consommations. |
+| P050–P067 | Ressources | Qualifier pointage, feuilles d’heures, anomalies, affectation et entretien des engins, contrats et situations des sous-traitants. |
+| P068–P080 | Qualité et sécurité | Gérer les versions des plans, non-conformités, incidents et levée des réserves avec preuves et habilitations. |
+| P081–P107 | Coûts et livraison | Rapprocher coûts réels et prévisionnels, situations, avenants, retenues, procès-verbaux, réception, clôture et tableaux de bord. |
+| P108–P113 | Résilience | Tester les dossiers terrain hors ligne, la résolution de conflits intersites, les pièces jointes et les droits retirés avant reprise. |
+
+### Critères transversaux de sortie
+
+1. Relier chaque parcours et surface à une preuve sur le même candidat. Contrôler rôle autorisé et refusé, site, saisie, relecture, absence de doublon, erreur, conflit et retour.
+2. Vérifier les filtres par interactions réelles, puis comparer les captures et mouvements aux références du dépôt et du stockage. Couvrir langues, mode sombre, texte agrandi, TalkBack, rotation, retour prédictif et mouvement réduit.
+3. Tester plusieurs appareils et comptes concurrents, coupure réseau, arrêt complet et redémarrage, révocation pendant un envoi et restauration. La file des brouillons et le journal métier ont des mécanismes différents. Vérifier la reprise du journal hors de son écran.
+4. Préparer les migrations et la restauration permanentes, les contrôles métier et le suivi d’exploitation. Qualifier la signature, l’installation et la mise à jour sur téléphone physique avant diffusion. Conserver les recettes sur GitHub Actions et Supabase isolé jusqu’à instruction contraire.
+
+Les bilans précédents restent ci-dessous pour la traçabilité. Leurs réserves de transmission du journal sont partiellement levées par la campagne ci-dessus.
 
 ## Historique BULK 10 · Stock chantier
 
