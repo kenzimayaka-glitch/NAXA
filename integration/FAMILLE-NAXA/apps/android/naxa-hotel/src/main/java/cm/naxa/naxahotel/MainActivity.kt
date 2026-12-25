@@ -47,7 +47,7 @@ class MainActivity: ComponentActivity() {
             Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
                 Text("SUITE by Naxa", modifier=Modifier.semantics { heading() },style=MaterialTheme.typography.headlineMedium)
                 Text(stringResource(R.string.duo_demo_notice))
-                OutlinedButton(onClick={connected=true}) { Text("Ouvrir l’espace professionnel") }
+                OutlinedButton(onClick={connected=true}) { Text(if (androidx.compose.ui.platform.LocalConfiguration.current.locales[0].language == "en") "Open professional workspace" else "Ouvrir l’espace professionnel") }
                 Text(stringResource(R.string.duo_queue_count,count),modifier=Modifier.semantics { liveRegion=LiveRegionMode.Polite },style=MaterialTheme.typography.titleLarge)
                 Button(enabled=ready&&!busy,onClick={
                     busy=true;failed=false
