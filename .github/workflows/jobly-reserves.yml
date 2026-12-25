@@ -5,36 +5,111 @@ on:
 permissions:
   contents: read
 jobs:
-  recettes:
+  liaison:
+    defaults:
+      run:
+        working-directory: integration/FAMILLE-NAXA
     runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:17
+        ports: ['127.0.0.1:55432:5432']
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: local_test_only
+          POSTGRES_DB: bridge
+        options: >-
+          --health-cmd "pg_isready -U postgres -d bridge"
+          --health-interval 5s --health-timeout 5s --health-retries 20
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - run: |
-          git grep -lE 'loyableFixture|bootikB2bConnected|BOOTIK_B2B_CONNECTED|zippleBulk2Local|zippleFixtureEvent|bootikMyNaxaConnected|GRILLAD_CI_LOCAL' -- '*.yml' '*.yaml' '*.mjs' '*.sh' '*.py' | grep -v 'qualification-bulk' | head -65 || true
-          cd integration/FAMILLE-NAXA
-          git ls-files | grep -E '(fixed-rpc-v7|loyable.*native|grillad.*fixture|zipple.*fixture)' | grep -E 'sql$|sh$|\.mjs$' | head -65 || true
-  provenance:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
+          sparse-checkout: integration/FAMILLE-NAXA
+      - uses: denoland/setup-deno@v2
         with:
-          persist-credentials: false
-          sparse-checkout: integration
-      - working-directory: integration
+          deno-version: v2.x
+      - name: Apply actual donor and recipient schemas and exercise mission lifecycle
         run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          import re
-          versions={}
-          for f in sorted(Path('historique-valide/NAXA').glob('*.sql')):
-            if f.name>='20261211160533':break
-            body=f.read_text().lower().replace('"','')
-            for chunk in re.split(r'create\s+(?:or\s+replace\s+)?function\s+',body)[1:]:
-              name=chunk.split('(')[0].strip().removeprefix('public.')
-              versions[name]=('public.naxa_business_function(' in re.split(r'\$\w*\$\s*;',chunk)[0],f.name)
-          for line in Path('NAXA-resolveur-20261211160533.tsv').read_text().splitlines()[1:]:
-            name=line.split('(')[0]
-            if name not in versions or not versions[name][0]: print('COMPARE',name,versions.get(name))
-          PY
+          set -euo pipefail
+          { cat <<'SQL'
+          create role anon;create role authenticated;create role service_role bypassrls;
+          create schema auth;create table auth.users(id uuid primary key);
+          create function auth.uid() returns uuid language sql stable as $$select null::uuid$$;
+          create function auth.jwt() returns jsonb language sql stable as $$select '{}'::jsonb$$;
+          SQL
+          cat docs/loyable/qualification/n1-auth/schema.sql docs/loyable/qualification/n2/schema.sql docs/loyable/qualification/n3/schema.sql docs/loyable/qualification/n4/schema.sql docs/loyable/qualification/n5/schema.sql docs/loyable/qualification/n6/schema.sql
+          # The donor draft intentionally ends with ROLLBACK; retain all DDL only inside this disposable CI database.
+          test "$(tail -n 1 supabase/drafts/naxa_services_v1.sql)" = 'rollback;'
+          sed '$s/^rollback;$/commit;/' supabase/drafts/naxa_services_v1.sql
+          echo "select to_regclass('public.ns_sites') as donor_schema_ready;"
+          cat docs/loyable/qualification/n6/naxa-services-receiver.sql
+          sed '/^ r:=public.ly_bridge_ns_workspace.*missions/,$d' docs/loyable/qualification/n6/services-bridge-test.sql
+          echo 'end $test$; commit;'; } | docker exec -i "${{ job.services.postgres.id }}" psql -X -U postgres -d bridge -v ON_ERROR_STOP=1
+      - env:
+          PGHOST: 127.0.0.1
+          PGPORT: '55432'
+          PGDATABASE: bridge
+          PGUSER: postgres
+          PGPASSWORD: local_test_only
+          SUPABASE_URL: http://127.0.0.1:54321
+          SUPABASE_ANON_KEY: test-runner
+          SUPABASE_SERVICE_ROLE_KEY: test-runner
+        run: |
+          cd supabase/functions/naxa-services-auth
+          cat > local_bridge.ts <<'TS'
+          // Deno test without network permissions. Exercise the deployed handler's request contract.
+          Deno.test("Loyable maintenance through local PostgreSQL", async () => {
+            const originalServe = Deno.serve, originalFetch = globalThis.fetch;
+            let handler!: (req: Request) => Promise<Response>;
+            const calls: Record<string, unknown>[] = [];
+            async function query(sql:string) {
+              const command = new Deno.Command("psql",{args:["-XAtq","-v","ON_ERROR_STOP=1","-c",sql]});
+              const {success,stdout,stderr}=await command.output();
+              if(!success) throw Error(new TextDecoder().decode(stderr));
+              return JSON.parse(new TextDecoder().decode(stdout).trim()||"null");
+            }
+            const user = await query("select to_json(auth_user_id) from ns_accounts where login_id='NS-IXFIX'");
+            const account=await query("select to_json(a) from ns_accounts a where login_id='NS-IXFIX'");
+            const member=await query("select to_json(m) from ns_members m where account_id='"+account.id+"'");
+          
+            const token = "fixture."+btoa(JSON.stringify({ session_id: "fixture-session" }))+".fixture";
+            try {
+              Object.assign(Deno,{serve:(fn: typeof handler)=>{handler=fn}});
+              globalThis.fetch = async (input, init) => {
+                const u = new URL(String(input));
+                if (u.origin !== "http://127.0.0.1:54321") throw Error("Remote URL");
+                const json = (v:unknown)=>Response.json(v);
+                switch(u.pathname.split("/").at(-1)){
+                  case "user": return new Headers(init?.headers).get("authorization") === "Bearer "+token ? json({id:user}) : new Response("{}",{status:401});
+                  case "ns_accounts": return json([account]);
+                  case "ns_members": return json([member]);
+                  case "ns_member_scopes": return json(await query("select json_agg(s) from ns_member_scopes s where member_id='"+member.id+"'"));
+                  case "ns_devices": return json(await query("select coalesce(json_agg(d),'[]') from ns_devices d where account_id='"+account.id+"' and session_id='fixture-session' and revoked_at is null"));
+                  case "ly_bridge_ns_workspace": {
+                    const b=JSON.parse(String(init?.body)); calls.push(b);
+                    if(b.p_auth_user!==user || b.p_session!=="fixture-session" || b.p_operation!=="missions" || !["fixture-install","install-b"].includes(b.p_installation)) throw Error("RPC shape");
+                    return json(await query("set role service_role; select public.ly_bridge_ns_workspace('"+user+"','fixture-session','"+b.p_installation+"','missions','{}')"));
+                  }
+                  default: throw Error(u.pathname);
+                }
+              };
+              await import("./index.ts");
+              async function verify(expected:number, operation:string, installation="fixture-install", input:unknown={}, jwt=token) {
+                const r=await handler(new Request("http://127.0.0.1/auth",{method:"POST",headers:{authorization:"Bearer "+jwt},body:JSON.stringify({app_code:"naxa-services",action:"loyable_maintenance",operation,input,device:{installation_id:installation}})}));
+                if(r.status!==expected)throw Error(operation+" expected "+expected+" got "+r.status+" "+await r.text());
+              }
+              await verify(200,"missions");
+              await verify(403,"missions","install-b");
+              await verify(403,"missions","");
+              await verify(403,"unknown");
+              await verify(400,"missions","fixture-install",[]);
+              await verify(403,"missions","fixture-install",{},"invalid");
+              await query("update ns_devices set revoked_at=now() where account_id='"+account.id+"'");
+              await verify(403,"missions");
+              if(calls.length!==2)throw Error("unexpected RPC count");
+            } finally { Object.assign(Deno,{serve:originalServe});globalThis.fetch=originalFetch; }
+          });
+          TS
+          deno test --no-config --allow-env --allow-run=psql --deny-net local_bridge.ts
