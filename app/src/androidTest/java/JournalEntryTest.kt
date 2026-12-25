@@ -26,13 +26,17 @@ class JournalEntryTest {
     ui.waitUntil(45000){ui.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()}
    }
    fun press(text:String){ waitFor(text);ui.onNodeWithText(text).performScrollTo().performClick() }
-   fun find(tag:String):SemanticsNodeInteraction{
-    ui.onNodeWithTag("business").performScrollToNode(hasTestTag(tag))
-    return ui.onNodeWithTag(tag).performScrollTo()
+   // Scroll to the known LazyColumn item on the UI thread and let layout
+   // settle before querying chip semantics in a nested horizontal scroller.
+   fun find(tag:String,index:Int):SemanticsNodeInteraction{
+    ui.waitForIdle()
+    ui.onNodeWithTag("business").performScrollToIndex(index)
+    ui.waitForIdle()
+    return ui.onNodeWithTag(tag).assertIsDisplayed()
    }
-   fun enter(position:Int,content:String){find("businessField"+position).performTextReplacement(content)}
+   fun enter(position:Int,content:String){find("businessField"+position,2+position).performTextReplacement(content)}
    fun submit(n:Int){
-    find("saveBusiness").assertIsEnabled().performClick()
+    find("saveBusiness",2+catalogue[n-1].names.size).assertIsEnabled().performClick()
     waitFor("Opérations relues sur le serveur · "+n)
     assertEquals(n,vault.read().size)
    }
@@ -45,21 +49,21 @@ class JournalEntryTest {
    ui.waitUntil(15000){ui.onAllNodesWithTag("openBusiness").fetchSemanticsNodes().size==1}
    ui.onNodeWithTag("openBusiness").performScrollTo().performClick()
    ui.waitUntil(15000){ui.onAllNodesWithTag("createBusiness").fetchSemanticsNodes().isNotEmpty()}
-   find("createBusiness").performClick()
-   find("saveBusiness").assertIsNotEnabled()
+   find("createBusiness",1).performClick()
+   find("saveBusiness",2+catalogue[0].names.size).assertIsNotEnabled()
    enter(0,"CX-892")
    enter(1,"2026-12-21")
    enter(2,"Visite")
-   find("choice3SMS").performClick()
+   find("choice3SMS",5).performClick()
    enter(4,"2026-12-28")
    submit(1)
-   find("operation1").performClick()
+   find("operation1",3).performClick()
    enter(0,"8500")
    enter(1,"2026-12-29")
-   find("choice2Oui").performClick()
+   find("choice2Oui",4).performClick()
    submit(2)
-   find("detailSummary").assertTextContains("Rappel demandé par SMS",substring=true)
-   find("detailSummary").assertTextContains("8500 XAF promis",substring=true)
+   find("detailSummary",2).assertTextContains("Rappel demandé par SMS",substring=true)
+   find("detailSummary",2).assertTextContains("8500 XAF promis",substring=true)
    assertEquals(listOf("CX-892","2026-12-21","Visite","SMS","2026-12-28"),vault.read().first().drop(3))
    assertEquals(listOf("8500","2026-12-29","Oui"),vault.read().last().drop(3))
    assertEquals(initial,guest.read())

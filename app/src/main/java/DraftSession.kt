@@ -62,6 +62,29 @@ class DraftSession private constructor(private val endpoint:String,private val k
   }
   return total
  }
+ internal fun saveCorrection(store:Vault,rows:Journal,id:String,value:String):Journal{
+  require(UUID.fromString(id).toString()==id)
+  val draft=correctedDraft(rows,id,value)
+  val history=rows.filter{it[1]==id}
+  verifyAccess()
+  val saved=retryTransient{JSONArray(request(endpoint,key,token,"/rest/v1/collect_book?site=eq.$site&doc=eq.$id&select=seq,body&order=seq.asc",null))}
+  // A concurrent acceptance, an earlier rejection or a divergent version
+  // stops correction before any write. Remote events are append-only.
+  check(saved.length()==history.size-1)
+  history.dropLast(1).forEachIndexed{i,row->
+   val server=saved.getJSONObject(i)
+   check(server.getInt("seq")==i+1 && server.getJSONArray("body").toString()==JSONArray(row).toString())
+  }
+  verifyAccess()
+  check(store.read()==rows)
+  val rejected=store.rejected()
+  val record=history.last()+listOf(draft.last{it[1]==id}[2],value.trim())
+  val archive=rejected.read()
+  if(record !in archive)rejected.save(archive+listOf(record))
+  check(record in rejected.read())
+  store.save(draft)
+  return store.read().also{check(it==draft)}
+ }
  fun submit(item:Pending):Ack{
   require(item.ready && review(item.row.take(labels.size))!=null)
   val data=JSONObject().put("s",site).put("e",item.id).put("d",item.doc).put("v",item.revision).put("b",JSONArray(item.row.take(labels.size)))

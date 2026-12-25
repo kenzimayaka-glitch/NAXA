@@ -56,4 +56,18 @@ class BusinessTest{
   assertTrue(runCatching{propose(emptyList(),"a",0,duplicate.apply{set(3,"Autre")})}.isFailure)
   assertTrue(runCatching{propose(listOf(first),"a",1,listOf("100","2026-12-22","?"))}.isFailure)
  }
+
+ @Test fun correctionPreservesDocumentAndImmutableFields(){
+  val rows=listOf(first)
+  val field=requireNotNull(correctionField(first))
+  val input="C-ACCESS-42"
+  val change=correctedDraft(rows,"a",input).single()
+  assertEquals("a",change[1])
+  assertEquals(first[0],change[0])
+  assertEquals(first.drop(3).toMutableList().apply{set(field,input)},change.drop(3))
+  assertTrue(runCatching{correctedDraft(rows,"a","")}.isFailure)
+  assertTrue(runCatching{correctedDraft(rows,"a",first[3+field])}.isFailure)
+  assertTrue(runCatching{correctedDraft(rows,"b",input)}.isFailure)
+  assertEquals(first,rows.single())
+ }
 }
