@@ -1,0 +1,115 @@
+name: Jobly · BOOTIK · vérifier la liaison au reçu dans les classes Release
+on:
+  push:
+    branches: ['bulk/qualification-20261225']
+    paths: ['.github/workflows/jobly-bouclage-bootik-bytecode.yml']
+permissions:
+  contents: read
+jobs:
+  compile:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/bulk/qualification-20261225'
+    name: Release / ${{ matrix.app }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        include:
+          - {app: bootik, sha: 'd8911184d8a43930794efd7caaeac003fbcfc3cc', gradle: '8.14.3', root: 'integration/FAMILLE-NAXA/apps/android/bootik/qualification', module: ':bootik', scope: 'integration/FAMILLE-NAXA'}
+    steps:
+      - name: Check out reviewed revision
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ matrix.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: ${{ matrix.scope }}
+          show-progress: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+          overwrite-settings: false
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+        with:
+          gradle-version: ${{ matrix.gradle }}
+          cache-disabled: true
+          dependency-graph: disabled
+          build-scan-publish: false
+          add-job-summary: never
+      - name: Compile release sources and resources only
+        working-directory: ${{ matrix.root }}
+        shell: bash
+        env:
+          APP: ${{ matrix.app }}
+          MODULE: ${{ matrix.module }}
+          EXPECTED: ${{ matrix.sha }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$(git rev-parse HEAD)" == "$EXPECTED" ]] || { echo '::error::REVISION'; exit 1; }
+          tmp="$(mktemp -d "$RUNNER_TEMP/release.XXXXXXXX")"
+          trap 'rm -rf -- "$tmp"' EXIT
+          mkdir -p "$tmp/home" "$tmp/gradle"
+          tasks=()
+          if [[ "$APP" == bootik ]]; then tasks+=("-PbootikApiUrl="); fi
+          variants=(Release)
+          if [[ "$APP" == naxa-paiement ]]; then
+            variants=(StandardRelease ProfessionalRelease AdminRelease)
+          fi
+          for variant in "${variants[@]}"; do
+            tasks+=("$MODULE:process${variant}Resources" "$MODULE:compile${variant}JavaWithJavac")
+            if [[ "$APP" != naxa-paiement ]]; then
+              tasks+=("$MODULE:compile${variant}Kotlin")
+            fi
+          done
+          # No assembly, bundling, signing, tests, installations or publishing.
+          cat > "$tmp/central.init.gradle" <<'CENTRAL'
+          gradle.settingsEvaluated { settings ->
+              [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories].each { repos ->
+                  repos.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url?.host == 'repo.maven.apache.org') {
+                          repo.url = java.net.URI.create('https://maven-central.storage-download.googleapis.com/maven2/')
+                      }
+                  }
+              }
+          }
+          CENTRAL
+          if env -i HOME="$tmp/home" PATH="$PATH" LANG=C.UTF-8 JAVA_HOME="$JAVA_HOME" \
+            ANDROID_HOME="$ANDROID_HOME" ANDROID_SDK_ROOT="$ANDROID_HOME" \
+            GRADLE_USER_HOME="$tmp/gradle" ANDROID_USER_HOME="$tmp/home/.android" \
+            timeout 12m gradle -I "$tmp/central.init.gradle" --console=plain --no-daemon --no-scan --no-build-cache --no-configuration-cache \
+            --configure-on-demand --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g \
+            -Pkotlin.compiler.execution.strategy=in-process -Pandroid.useAndroidX=true \
+            "${tasks[@]}" >"$tmp/build" 2>&1; then
+            mapfile -t classes < <(find ../build -name BootikBusinessDraft.class -path '*/release/*/naxa/bootik/*')
+            [[ "${#classes[@]}" == 1 ]] || { echo '::error::Release class missing or ambiguous'; exit 1; }
+            javap "${classes[0]}" > "$tmp/symbols"
+            for method in policy fingerprint receipt; do
+              grep -Fq " $method(" "$tmp/symbols" || { echo '::error::Release receipt binding missing'; exit 1; }
+            done
+            echo "BOOTIK_RECEIPT_RELEASE_METHODS_OK"
+            echo "RELEASE_COMPILE_OK $APP $EXPECTED"
+          else
+            category=GRADLE
+            if grep -Eqi 'outofmemory|heap space|daemon disappeared' "$tmp/build"; then category=MEMORY
+            elif grep -Eqi 'SDK location|SDK platform|licenses have not|failed to find target|build tools revision' "$tmp/build"; then category=SDK
+            elif grep -Eqi 'could not resolve|could not download|could not GET|could not HEAD|timed out|429 too many|could not find [a-z]+[.]' "$tmp/build"; then category=DEPENDENCY
+            elif grep -Eqi 'google-services|firebase|matching client' "$tmp/build"; then category=FIREBASE
+            elif grep -Eqi 'keystore|signingconfig|signing config' "$tmp/build"; then category=SIGNING_REQUIRED
+            elif grep -Eqi 'AAPT|resource linking|manifest merger|resource compilation' "$tmp/build"; then category=RESOURCES
+            elif grep -Eqi 'task .*not found|cannot locate tasks|incompatible version|minimum supported gradle' "$tmp/build"; then category=TOOLCHAIN
+            elif grep -Eqi 'kotlin|javac|compilation failed' "$tmp/build"; then category=COMPILER
+            fi
+          python3 - "$tmp/build" <<'PROBLEM'
+          import sys,re
+          t=open(sys.argv[1],errors='replace').read()
+          print('FAILURE_HINTS')
+          for line in t.split("* What went wrong:")[-1].split("* Try:")[0].splitlines()[:22]:
+              if re.search('(?i)secret|password|bearer|credential|service.?role|token|supabase|keystore|[A-Za-z0-9_-]{50,}',line):continue
+              print('  '+re.sub('https?://[^ ]+', '[repository]',line.strip().replace('::',''))[:180])
+          PROBLEM
+            echo "::error::$category"
+            exit 1
+          fi
