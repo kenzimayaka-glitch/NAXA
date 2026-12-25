@@ -1,6 +1,12 @@
 package cm.naxa.rh
 
 import android.os.Bundle
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.testTag
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -49,22 +55,44 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 internal fun HrDirectoryScreen(state: DirectoryState) {
-    Column(Modifier.safeDrawingPadding().padding(horizontal = 24.dp, vertical = 20.dp),
+    // Do not persist employee names or searches in saved instance state.
+    val query = remember(state) { mutableStateOf("") }
+    val filtered = remember(state, query.value) {
+        val term = query.value.trim()
+        (state as? DirectoryState.Ready)?.entries.orEmpty().filter {
+            it.displayName.contains(term, ignoreCase = true)
+        }
+    }
+    LazyColumn(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(horizontal = 24.dp, vertical = 20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(stringResource(R.string.hr_directory_title), style = MaterialTheme.typography.headlineMedium,
-            modifier = Modifier.semantics { heading() })
+        item {
+            Text("NAXA RH", style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary)
+        }
+        item { Text(stringResource(R.string.hr_directory_title), style = MaterialTheme.typography.headlineMedium,
+            modifier = Modifier.semantics { heading() }) }
         when (state) {
-            is DirectoryState.Ready -> LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(state.entries) { entry -> Text(entry.displayName, style = MaterialTheme.typography.bodyLarge) }
+            is DirectoryState.Ready -> {
+                item { OutlinedTextField(
+                    value = query.value, onValueChange = { query.value = it.take(120) },
+                    singleLine = true, modifier = Modifier.fillMaxWidth().testTag("directory-search"),
+                    label = { Text(stringResource(R.string.hr_search)) }
+                ) }
+                items(filtered, key = { it.id }) { entry ->
+                    Text(entry.displayName, style = MaterialTheme.typography.bodyLarge)
+                }
+                if (filtered.isEmpty()) item {
+                    Text(stringResource(R.string.hr_no_match), Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                }
             }
-            else -> Text(stringResource(when (state) {
+            else -> item { Text(stringResource(when (state) {
                 DirectoryState.NotConnected -> R.string.hr_not_connected
                 DirectoryState.Denied -> R.string.hr_denied
                 DirectoryState.Loading -> R.string.hr_loading
                 DirectoryState.Unavailable -> R.string.hr_unavailable
                 DirectoryState.Empty -> R.string.hr_empty
                 is DirectoryState.Ready -> error("Rendered as a list")
-            }), modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            }), modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
         }
     }
 }
