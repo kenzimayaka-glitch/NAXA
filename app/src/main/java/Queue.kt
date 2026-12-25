@@ -1,6 +1,9 @@
 package cm.naxa.finance
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.material3.*
@@ -32,8 +35,9 @@ fun pending(rows:List<List<String>>):List<Pending>{
  var blockedOnly by rememberSaveable{mutableStateOf(false)}
  LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(18.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
   item{
-   Text("Synchronisation",style=MaterialTheme.typography.headlineMedium)
-   Text("Hors ligne · aucun envoi. Connexion et site autorisé requis.")
+   Text("Synchronisation",modifier=Modifier.semantics{heading()},style=MaterialTheme.typography.headlineMedium)
+   Text("Mode local · aucun compte connecté")
+   entries.lastOrNull()?.let{Text("Dernière saisie locale · "+it.row.last(),style=MaterialTheme.typography.bodySmall)}
    Text("Versions liées locales · "+linked.size+"")
    Text("Versions locales · "+entries.size,modifier=Modifier.testTag("versions"))
    FilterChip(selected=blockedOnly,onClick={blockedOnly=!blockedOnly},label={Text("À vérifier · "+entries.count{!it.ready})})
@@ -46,7 +50,7 @@ fun pending(rows:List<List<String>>):List<Pending>{
     Text(entry.row[0]+" · V"+entry.revision,style=MaterialTheme.typography.titleMedium)
     Text(if(entry.ready)"En attente de connexion" else "Source incomplète ou historique à vérifier")
     if(!entry.ready)Text(if(runCatching{UUID.fromString(entry.doc)}.isFailure)"Ancienne référence · reprise manuelle requise" else if(review(entry.row.take(labels.size))==null)"Champs incomplets ou invalides" else "Vérifier les versions antérieures")
-    TextButton(onClick={expanded=!expanded}){Text(if(expanded)"Réduire" else "Voir la version")}
+    TextButton(onClick={expanded=!expanded},modifier=Modifier.semantics{stateDescription=if(expanded)"Version affichée" else "Version repliée"}){Text(if(expanded)"Réduire" else "Voir la version")}
     AnimatedVisibility(expanded){
      Column{
       Text(display(entry.row))
