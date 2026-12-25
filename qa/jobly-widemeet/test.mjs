@@ -35,6 +35,7 @@ function route(cookie=''){
    headers.set('origin',origin)
    if(current)headers.set('cookie',current)
    const r=await fetch(edge+'/widemeet-auth'+path.slice(base.length),{...options,headers,redirect:'error'})
+   console.log('HTTP',path.slice(base.length),r.status)
    const next=r.headers.get('set-cookie')
    if(next){
      if(!next.includes('Secure; HttpOnly; SameSite=Strict')||!next.startsWith('__Host-widemeet_refresh='))throw Error('cookie')

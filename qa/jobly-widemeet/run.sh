@@ -17,12 +17,16 @@ supabase status -o env >local.env 2>/dev/null
 source local.env
 [[ "$API_URL" == http://127.0.0.1:54321 && "$DB_URL" == *@127.0.0.1:54322/postgres ]]
 psql "$DB_URL" -Xq -1 -v ON_ERROR_STOP=1 -f fixture.sql
-export SUPABASE_URL="$API_URL" SUPABASE_ANON_KEY="$ANON_KEY" SUPABASE_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY"
-export WM_AUTH_QUALIFIED=true WM_ALLOWED_ORIGINS=https://widemeet.example
-deno run --no-config --no-prompt --allow-env=WM_AUTH_QUALIFIED,WM_ALLOWED_ORIGINS,SUPABASE_URL,SUPABASE_ANON_KEY,SUPABASE_SERVICE_ROLE_KEY --allow-net=0.0.0.0:8000,127.0.0.1:54321 "$root/supabase/functions/widemeet-auth/index.ts" >function.log 2>&1 &
+export SUPABASE_URL="$API_URL" SUPABASE_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY"
+# Bind only to loopback in the disposable working copy, keeping the request handler unchanged.
+file="$root/supabase/functions/widemeet-auth/index.ts"
+grep -qF 'Deno.serve(async request=>' "$file"
+sed -i 's/Deno.serve(async request=>/Deno.serve({hostname:"127.0.0.1",port:8000},async request=>/' "$file"
+env -i PATH="$PATH" HOME="$HOME" SUPABASE_URL="$API_URL" SUPABASE_ANON_KEY="$ANON_KEY" SUPABASE_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY" WM_AUTH_QUALIFIED=true WM_ALLOWED_ORIGINS=https://widemeet.example \
+  deno run --no-config --no-prompt --no-remote --allow-env --allow-net=127.0.0.1:8000,127.0.0.1:54321 "$file" >function.log 2>&1 &
 edge=$!
 for i in {1..40}; do
-  if curl -fsS -o /dev/null -X OPTIONS http://127.0.0.1:8000/widemeet-auth; then break; fi
+  if curl -fs -o /dev/null -X OPTIONS http://127.0.0.1:8000/widemeet-auth; then break; fi
   if ! kill -0 "$edge" 2>/dev/null; then echo 'Function startup failed'; grep -oE 'NotCapable|PermissionDenied|Module not found|SyntaxError' function.log || true; exit 1; fi
   sleep 1
 done
