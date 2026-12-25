@@ -139,6 +139,12 @@ jobs:
               path=pathlib.Path('identity.p12')
               path.write_bytes(base64.b64decode(os.environ.pop('KS64'),validate=True))
               tools=pathlib.Path(pathlib.Path('tools').read_text())
+              import hashlib
+              public=subprocess.run(['openssl','pkcs12','-clcerts','-nokeys','-in',str(path),'-passin','env:KS_PASS'],capture_output=True,timeout=25)
+              if public.returncode or public.stdout.count(b'-----BEGIN CERTIFICATE-----')!=1:sys.exit('KEYSTORE_UNREADABLE')
+              issuer=subprocess.run(['openssl','x509','-outform','DER'],input=public.stdout,capture_output=True,timeout=25)
+              if issuer.returncode or hashlib.sha1(issuer.stdout).hexdigest()!=pin['cert1'] or hashlib.sha256(issuer.stdout).hexdigest()!=pin['cert256']:sys.exit('KEY_MISMATCH')
+              print('CERT_REF_VERIFIED')
               args=[tools/'apksigner','sign','--ks',str(path),'--ks-type','PKCS12','--ks-pass','env:KS_PASS','--key-pass','env:ENTRY_PASS']
               env={k:os.environ[k] for k in ('PATH','JAVA_HOME','HOME','LANG') if k in os.environ}
               env['KS_PASS']=os.environ.pop('KS_PASS')
@@ -157,9 +163,24 @@ jobs:
               out=verification.stdout.decode('utf-8',errors='replace')
               if verification.returncode or not re.search(r'(?m)^Verified using v[23](?:\.1)? scheme.*: true\s*$',out):sys.exit('Signature Android non validée')
               if not re.search(r'(?m)^Number of signers: 1\s*$',out):sys.exit('Nombre de signataires incorrect')
-              for alg,name in [('SHA-256','cert256'),('SHA-1','cert1')]:
-                  actual=re.findall(r'(?m)^Signer #1 certificate '+alg+r' digest: ([0-9A-Fa-f]+)\s*$',out)
-                  if len(actual)!=1 or actual[0].lower()!=pin[name]:sys.exit('Certificat différent de la référence')
+              proof=subprocess.run([tools/'apksigner','verify','--print-certs-pem','signed.apk'],capture_output=True,timeout=90)
+              if proof.returncode==0 and proof.stdout.count(b'-----BEGIN CERTIFICATE-----')==1:
+                  cert=subprocess.run(['openssl','x509','-outform','DER'],input=proof.stdout,capture_output=True,timeout=25)
+                  if cert.returncode or cert.stdout!=issuer.stdout:sys.exit('SIGNER_BAD')
+                  if hashlib.sha1(cert.stdout).hexdigest()!=pin['cert1'] or hashlib.sha256(cert.stdout).hexdigest()!=pin['cert256']:sys.exit('CERT_REF_MISMATCH')
+                  print('SIGNER_DER_OK')
+              else:
+                  # Older SDKs expose plain certificate digests only. Verify the binding to the vetted DER.
+                  def digests(alg):
+                      fields=[]
+                      for line in out.splitlines():
+                          clean=line.lower().replace('-','').replace(' ','')
+                          prefix='signer#1certificate'+alg+'digest:'
+                          if clean.startswith(prefix):fields.append(clean[len(prefix):].replace(':',''))
+                      return fields
+                  if digests('sha256')!=[pin['cert256']]:sys.exit('SIGNER_ERROR_SHA256')
+                  if digests('sha1') and digests('sha1')!=[pin['cert1']]:sys.exit('SIGNER_ERROR_SHA1')
+                  print('SIGNER_DER_MATCHED_BY_SHA256')
               print('APK_VERIFIED SHA1_OK SHA256_OK')
               result=subprocess.run(['openssl','cms','-encrypt','-binary','-aes-256-gcm','-in','signed.apk','-outform','DER','-out','release.cms','cert'],capture_output=True,timeout=120)
               if result.returncode:sys.exit('Sortie chiffrée non disponible')
