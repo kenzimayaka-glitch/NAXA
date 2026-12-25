@@ -1,321 +1,59 @@
 name: Audrey · NAXA TV et NAXA Edu
-run-name: "Audrey 04fbfbc47e · TV · licences, catalogue, profils, agenda et préparation PWA"
+run-name: "Audrey 04fbfbc47e · contrôle des preuves techniques"
 on:
   push:
     branches: [main]
     paths: ['.github/workflows/audrey-tv-edu.yml']
   workflow_dispatch:
 permissions:
-  contents: read
   actions: read
-env:
-  SOURCE: "04fbfbc47e60a5c7d7238475eb28bfacf441e26e"
+  contents: read
 jobs:
   verify:
     if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main'
-    environment:
-      name: production
-      deployment: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - lane: tw
-            title: TV Web et services
-            pack: "1ec992e8844f6649aeca9a7fd19585c5d78ffd8bfff2c3c02b012957500d91de"
-            cache: "31fb9fc3901bcab9c2a488f60fe154caff18282d"
-            dirs: |
-              web
-              my-naxa
-              recorder
-              supabase
-              tests
-              docs/apps/naxa-tv/recensement
-    name: ${{ matrix.title }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    env:
-      LANE: ${{ matrix.lane }}
-      PACK: ${{ matrix.pack }}
+        app: ['TV', 'Edu']
+    name: Preuves techniques / NAXA ${{ matrix.app }}
     steps:
-      # The Jobly revisions are read-only caches. Every output byte must match an Audrey blob.
-      - name: Préparer une réception à usage unique
-        id: delivery
-        run: |
-          umask 077
-          python3 - <<'PY'
-          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
-          from cryptography.hazmat.primitives import serialization as s
-          from pathlib import Path
-          import os
-          k=X25519PrivateKey.generate()
-          (Path(os.environ['RUNNER_TEMP'])/'recipient.key').write_bytes(k.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
-          pub=k.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
-          Path('recipient.txt').write_text(pub)
-          with open(os.environ['GITHUB_OUTPUT'],'a') as f:print('pub='+pub,file=f)
-          PY
-      - uses: actions/upload-artifact@v4
-        with:
-          name: delivery-${{ matrix.lane }}-${{ steps.delivery.outputs.pub }}
-          path: recipient.txt
-          retention-days: 1
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ matrix.cache }}
-          path: objects
-          persist-credentials: false
-          sparse-checkout: ${{ matrix.dirs }}
-      - name: Vérifier la révision et chaque fichier source Audrey
-        id: verified
+      - name: Relier les tâches réussies et les APK effectivement installés
+        shell: python
         env:
           GH_TOKEN: ${{ github.token }}
+          APP: ${{ matrix.app }}
         run: |
-          python3 - <<'PY'
-          import hashlib, os, urllib.request, urllib.error, time, base64, json, zlib
-          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
-          from cryptography.hazmat.primitives import hashes
-          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-          from pathlib import Path
-          env=os.environ
-          lane=env['LANE']
-          context=(':'.join([env['GITHUB_RUN_ID'],lane,env['SOURCE'],env['PACK']])).encode()
-          prefix='# receipt '+env['GITHUB_RUN_ID']+' '+lane+' '
-          url='https://api.github.com/repos/'+env['GITHUB_REPOSITORY']+'/contents/.github/workflows/audrey-tv-edu.yml?ref=main'
-          request=urllib.request.Request(url,headers={'Authorization':'Bearer '+env['GH_TOKEN'],'Accept':'application/vnd.github.raw+json','Cache-Control':'no-cache'})
-          for attempt in range(120):
-              try:
-                  with urllib.request.urlopen(request,timeout=20) as response: text=response.read().decode()
-                  record=''.join(s[len(prefix):] for s in text.splitlines() if s.startswith(prefix))
-                  if record:break
-              except urllib.error.HTTPError as e:
-                  if e.code not in (404,429,500,502,503,504):raise
-              except (TimeoutError,urllib.error.URLError):pass
-              time.sleep(6)
-          else:raise SystemExit('Reception Audrey timeout')
-          data=base64.b64decode(record,validate=True)
-          secret=Path(env['RUNNER_TEMP'])/'recipient.key'
-          private=X25519PrivateKey.from_private_bytes(secret.read_bytes())
-          secret.unlink()
-          shared=private.exchange(X25519PublicKey.from_public_bytes(data[:32]))
-          key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=context).derive(shared)
-          raw=AESGCM(key).decrypt(data[32:44],data[44:],context)
-          if hashlib.sha256(raw).hexdigest()!=env['PACK']:raise SystemExit('Unexpected input')
-          payload=json.loads(zlib.decompress(raw))
-          if payload['source']!=env['SOURCE'] or not payload['entries']:raise SystemExit('Wrong source')
-          cache=Path('objects')
-          if lane.startswith('e'):cache=cache/'integration'/'FAMILLE-NAXA'
-          output=Path('audrey')
-          output.mkdir()
-          for name,(digest,base,body) in payload['entries'].items():
-              for path in (name,base):
-                  if path and (Path(path).is_absolute() or '..' in Path(path).parts or '.git' in Path(path).parts):raise SystemExit('Path denied')
-              content=(cache/base).read_bytes() if base else body.encode()
-              git=hashlib.sha1(b'blob '+str(len(content)).encode()+b'\0'+content).hexdigest()
-              if digest!=git:raise SystemExit('Mismatch for '+name)
-              dest=output/name
-              dest.parent.mkdir(parents=True,exist_ok=True)
-              dest.write_bytes(content)
-          if lane in ['ta','tw','ea']:
-              import re
-              client=payload['client']
-              tv=lane.startswith('t')
-              urls=['TV_URL'] if tv else ['NAXA_EDU_SUPABASE_URL','NAXA_EDU_PORTAL_URL']
-              field='TV_PUBLIC_KEY' if tv else 'NAXA_EDU_PUBLISHABLE_KEY'
-              assert set(client)==set(urls+[field])
-              assert all(re.fullmatch(r'https://[a-z]{20}\.supabase\.co',client[u]) for u in urls)
-              assert len(set(client[u] for u in urls))==1
-              assert re.fullmatch('sb_publishable_[a-zA-Z0-9_-]{12,256}',client[field])
-              print('::add-mask::'+client[field])
-              os.umask(0o077)
-              (Path(env['RUNNER_TEMP'])/'qualification-client.json').write_text(json.dumps(client))
-          print('AUDREY VERIFIED',env['SOURCE'],lane,len(payload['entries']),'blobs')
-          with open(env['GITHUB_STEP_SUMMARY'],'a') as out:print('Audrey',env['SOURCE'],lane,len(payload['entries']),'fichiers conformes',file=out)
-          PY
-      - uses: actions/setup-node@v4
-        if: endsWith(matrix.lane,'w')
-        with:
-          node-version: 24
-      - name: Edu · documents, comptabilité, autorisations et accès
-        if: matrix.lane == 'ew'
-        working-directory: audrey
-        run: |
-          node --test apps/web/campus237/test/{school-portal-*,edu-inspector}.test.mjs
-      - uses: denoland/setup-deno@v2
-        if: "!cancelled() && steps.verified.outcome == 'success' && matrix.lane == 'ew'"
-        with:
-          deno-version: v2.x
-      - name: Edu · point d’entrée isolé, aucune connexion externe pendant les tests
-        if: "!cancelled() && steps.verified.outcome == 'success' && matrix.lane == 'ew'"
-        working-directory: audrey
-        run: |
-          deno test --no-config --node-modules-dir=none --no-lock --allow-env --allow-read --deny-net apps/web/campus237/test/edu-edge.deno.mjs
-      - name: Edu · accès et rapprochements PostgreSQL isolés
-        if: "!cancelled() && steps.verified.outcome == 'success' && matrix.lane == 'ew'"
-        working-directory: audrey
-        run: |
-          set -euo pipefail
-          npm install --no-save --ignore-scripts --no-audit --no-fund pg@8.16.3
-          export PGHOST=127.0.0.1 PGUSER=postgres PGDATABASE=campus237_ci PGPORT=5432
-          export PGPASSWORD="$(openssl rand -hex 24)"
-          echo "::add-mask::$PGPASSWORD"
-          docker run --rm -d --name edu-test -p 127.0.0.1:5432:5432 -e POSTGRES_DB="$PGDATABASE" -e POSTGRES_PASSWORD="$PGPASSWORD" postgres:17
-          trap 'docker rm -f edu-test >/dev/null' EXIT
-          for i in {1..60}; do pg_isready -q && break; sleep 1; done
-          createdb campus237_portal_ci
-          createdb campus237_ledger_ci
-          failed=0
-          for section in portal receipt ledger; do
-            case "$section" in
-              portal) db=campus237_portal_ci; spec=school-portal-postgres;;
-              receipt) db=campus237_ci; spec=school-portal-receipt;;
-              ledger) db=campus237_ledger_ci; spec=school-portal-ledger;;
-            esac
-            echo "::group::$section"
-            PGDATABASE="$db" timeout 120 node --test "apps/web/campus237/test/$spec.pg.mjs" || failed=1
-            echo "::endgroup::"
-          done
-          exit "$failed"
-      - name: TV · activation et retrait sur PostgreSQL isolé
-        if: matrix.lane == 'tw'
-        working-directory: audrey
-        run: |
-          set -euo pipefail
-          export PGHOST=127.0.0.1 PGUSER=postgres PGDATABASE=postgres PGPORT=5432
-          export PGPASSWORD="$(openssl rand -hex 24)"
-          echo "::add-mask::$PGPASSWORD"
-          docker run --rm -d --name studio-test -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD="$PGPASSWORD" postgres:17
-          trap 'docker rm -f studio-test >/dev/null' EXIT
-          for i in {1..60}; do pg_isready -q && break; sleep 1; done
-          psql -X -v ON_ERROR_STOP=1 -c 'create role anon; create role authenticated; create role service_role;'
-          psql -X -v ON_ERROR_STOP=1 -f tests/shared.sql -f tests/revoke-studio.sql -f tests/interactive-age.sql
-          psql -X -v ON_ERROR_STOP=1 -f supabase/shared/catalog_policy.sql -f tests/catalog-policy.sql
-          node --test tests/catalog-admission.pg.mjs
-      - name: TV · mandat, disponibilité et pièces de diffusion
-        if: "!cancelled() && steps.verified.outcome == 'success' && matrix.lane == 'tw'"
-        working-directory: audrey
-        run: |
-          node --check web/app.mjs
-          node --check web/sw.js
-          node --test tests/catalog-admission.test.mjs
-      - name: TV · préparer la PWA sur la même origine que le canal Android
-        if: "!cancelled() && steps.verified.outcome == 'success' && matrix.lane == 'tw'"
-        working-directory: audrey
-        run: |
-          python3 - <<'PY'
-          import hashlib,json,os,pathlib,subprocess,shutil
-          temp=pathlib.Path(os.environ['RUNNER_TEMP'])
-          config=temp/'qualification-client.json'
-          settings=json.loads(config.read_text())
-          config.unlink()
-          web=temp/'web-tv'
-          shutil.copytree('web',web)
-          envfile=temp/'tv.env'
-          envfile.touch(mode=0o600)
-          try:
-              subprocess.run(['python3','tests/profile/prepare_tv.py',settings['TV_URL'].split('/')[2].split('.')[0],web/'config.mjs'],env=dict(os.environ,**settings,GITHUB_ENV=str(envfile)),check=True)
-              staged=(web/'config.mjs').read_text()
-              assert all(v in staged for v in settings.values())
-              assert (web/'index.html').is_file() and (web/'sw.js').is_file()
-              assert json.loads((web/'manifest.webmanifest').read_text())['name']
-              for script in web.glob('*.mjs'):subprocess.run(['node','--check',script],check=True)
-              manifest=''.join(hashlib.sha256(p.read_bytes()).hexdigest()+' '+p.name+'\n' for p in sorted(web.iterdir()) if p.is_file())
-              print('PWA_STAGED_SHA256',hashlib.sha256(manifest.encode()).hexdigest())
-          finally:
-              envfile.unlink(missing_ok=True)
-              shutil.rmtree(web)
-          PY
-      - uses: actions/setup-java@v4
-        if: endsWith(matrix.lane,'a')
-        with:
-          distribution: temurin
-          java-version: 17
-      - uses: gradle/actions/setup-gradle@v4
-        if: endsWith(matrix.lane,'a')
-        with:
-          cache-disabled: true
-          gradle-version: ${{ matrix.gradle }}
-      - name: Construire la version distribuable avec les paramètres publics vérifiés
-        if: endsWith(matrix.lane,'a')
-        working-directory: audrey
-        run: |
-          python3 - <<'PY'
-          import json,os,subprocess,zipfile,pathlib
-          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'qualification-client.json'
-          settings=json.loads(p.read_text())
-          p.unlink()
-          gradle=['gradle','--no-daemon','--configure-on-demand','--max-workers=2']
-          target='${{ matrix.module }}'
-          subprocess.run(gradle+[target+':assembleRelease'],env=dict(os.environ,**settings),check=True)
-          apk,=pathlib.Path('${{ matrix.apk }}').glob('*unsigned.apk')
-          with zipfile.ZipFile(apk) as z:
-              files=[n for n in z.namelist() if n.endswith('.dex')]
-              values={v.encode() for v in settings.values()}
-              for n in files:
-                  x=z.read(n)
-                  values={v for v in values if v not in x}
-          assert not values,'Profil de connexion incomplet dans le candidat'
-          print('CLIENT_CONFIG_EMBEDDED')
-          if os.environ['LANE']=='ea':
-              subprocess.run(gradle+[target+':assembleDebug',target+':assembleDebugAndroidTest'],check=True)
-          PY
-          sudo chown "$(id -u):$(id -g)" /dev/kvm
-          sudo chmod 600 /dev/kvm
-      - name: Parcours sur émulateur Android
-        if: matrix.lane == 'ea'
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: ${{ matrix.api }}
-          arch: x86_64
-          target: default
-          profile: pixel_6
-          disk-size: 4096M
-          emulator-boot-timeout: 420
-          disable-animations: true
-          script: cd audrey && gradle --no-daemon --configure-on-demand --max-workers=2 ${{ matrix.module }}:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=${{ matrix.tests }}
-      - name: Vérifier les scénarios réellement exécutés
-        if: matrix.lane == 'ea'
-        working-directory: audrey
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          import xml.etree.ElementTree as ET
-          rows=[c for p in Path('.').rglob('androidTest-results/connected/**/TEST-*.xml') for c in ET.parse(p).iter('testcase')]
-          print('DEVICE',len(rows),[r.get('name') for r in rows])
-          assert rows and all(c.find(x) is None for c in rows for x in ('error','failure','skipped'))
-          assert set("${{ matrix.tests }}".split(',')) <= {c.get('classname') for c in rows}
-          PY
-      - name: Encrypt the verified unsigned APK for the signing runner
-        if: endsWith(matrix.lane,'a')
-        shell: bash
-        env:
-          TRANSFER: ${{ secrets.ANDROID_TRANSPORT_CERT_B64 }}
-        run: |
-          set -euo pipefail
-          set +x
-          umask 077
-          mkdir -m700 "$RUNNER_TEMP/input"
-          cp "audrey/${{ matrix.apk }}/"*unsigned.apk "$RUNNER_TEMP/input/unsigned.apk"
-          tmp="$(mktemp -d "$RUNNER_TEMP/cms.XXXXXXXX")"
-          trap 'rm -rf -- "$tmp"; rm -f -- "$RUNNER_TEMP/input/unsigned.apk"' EXIT
-          {
-            test -n "$TRANSFER"
-            printf %s "$TRANSFER" | base64 -d >"$tmp/cert"
-            unset TRANSFER
-            openssl x509 -in "$tmp/cert" -noout -checkend 0
-            openssl cms -encrypt -binary -aes-256-gcm -in "$RUNNER_TEMP/input/unsigned.apk" -outform DER -out "$RUNNER_TEMP/input/unsigned.cms" "$tmp/cert"
-            test -s "$RUNNER_TEMP/input/unsigned.cms"
-          } >/dev/null 2>&1
-      - name: Transfer only the encrypted CMS envelope
-        if: endsWith(matrix.lane,'a')
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: input-${{ matrix.app }}-${{ github.run_id }}
-          path: ${{ runner.temp }}/input/unsigned.cms
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 1
-          overwrite: true
-      - name: Nettoyer la clé éphémère
-        if: always()
-        run: rm -f "$RUNNER_TEMP/recipient.key" "$RUNNER_TEMP/qualification-client.json"
+          import os,json,subprocess,re
+          expected=json.loads(r'''{"TV":[{"run":51806136694,"job":160160274788,"workflow":"e85e9e773b9b0bef867190f1b49d1e745b02e80e","name":"TV Android","proof":["AUDREY VERIFIED e20288a93c81501ecac4f68a333f1a956a2c97ed ta 61 blobs","CLIENT_CONFIG_EMBEDDED"]},{"run":51806136694,"job":160161652241,"workflow":"e85e9e773b9b0bef867190f1b49d1e745b02e80e","name":"Signature / naxa-tv","proof":["APK_VERIFIED SHA1_OK SHA256_OK","SIGNED_SHA256 43f11e79751ca68a155dc91c9972ce2ac4ce73255d5286840a0f94e344d3469a"]},{"run":51806747521,"job":160162212386,"workflow":"02a11f4a51183c9114ec7023bed009b069d7c784","name":"Mise à jour / naxa-tv","proof":["OFFICIAL_DER 1","OFFICIAL_DER 2","VERSION 1 SIGNED_SHA256 8b1d224dc15531c797efeea971d90a0cfe66c5cd8fe14dee86d39efd4dad2e3a","VERSION 2 SIGNED_SHA256 43f11e79751ca68a155dc91c9972ce2ac4ce73255d5286840a0f94e344d3469a","VERIFIED_V1_TO_V2_SAME_UID_COLD_START"]},{"run":51807173014,"job":160163592957,"workflow":"ce7106cbafd8229096079316c55bf6e9aae95868","name":"TV Web et services","proof":["AUDREY VERIFIED 04fbfbc47e60a5c7d7238475eb28bfacf441e26e tw 101 blobs","CATALOG_POLICY_OK","ℹ pass 7","ℹ pass 5","PWA_STAGED_SHA256 398955e4e9749706b26b62506f45daf82806a6e4442aafb7ad6978ca5c258a12"]},{"run":51806266871,"job":160160679170,"workflow":"f36d03debd3d5d831357e7247625acdfa476f948","name":"TV Web et services","proof":["PASS catalog-withdrawal","PASS catalogue-access","PASS profile-review","PASS browser","{\"observations\":11993,\"duplicates\":0,\"held\":11993,\"bySource\":{\"directory\":11451,\"youtube\":512,\"starlite-guide\":13,\"sepia-open-live\":15,\"ec-audiovisual\":2},\"admitted\":0}"]}],"Edu":[{"run":51806266871,"job":160160678738,"workflow":"f36d03debd3d5d831357e7247625acdfa476f948","name":"Edu Android","proof":["AUDREY VERIFIED 1541678e4602485194df80a35f1bf9f0bc0a5658 ea 95 blobs","CLIENT_CONFIG_EMBEDDED","DEVICE 8 "]},{"run":51806266871,"job":160162938295,"workflow":"f36d03debd3d5d831357e7247625acdfa476f948","name":"Signature / naxa-edu","proof":["APK_VERIFIED SHA1_OK SHA256_OK","SIGNED_SHA256 e9b286a584b07e0ed201a498f93ad04534e83c5d9a7c634914817b149c28caf3"]},{"run":51807064971,"job":160163234115,"workflow":"8c64ccd68933c71b6b46bba8668e2497448e6244","name":"Mise à jour / naxa-edu","proof":["OFFICIAL_DER 1","OFFICIAL_DER 2","VERSION 1 SIGNED_SHA256 e0d8ff1e54ba0efd891243f6e8c109a009b649fe5cb201b571cef03d7dd7945f","VERSION 2 SIGNED_SHA256 e9b286a584b07e0ed201a498f93ad04534e83c5d9a7c634914817b149c28caf3","VERIFIED_V1_TO_V2_SAME_UID_COLD_START"]},{"run":51806960230,"job":160162895029,"workflow":"a74d8d1ed209c1bf803d715e8a11d8808d476db0","name":"Edu Web et serveur","proof":["AUDREY VERIFIED 1057fd70617cf080b6895c006c07ed33b0a6b05e ew 395 blobs","ℹ pass 32","ok | 2 passed | 0 failed","ℹ pass 15","ℹ pass 5","ℹ pass 4"]}]}''')
+          app=os.environ['APP']
+          root='repos/kenzimayaka-glitch/NAXA/actions/'
+          def read(target):
+              result=subprocess.run(['gh','api',root+target],capture_output=True,timeout=90)
+              if result.returncode: raise SystemExit('Preuve absente ou expirée '+target)
+              return result.stdout
+          links=[]
+          for entry in expected[app]:
+              job='jobs/'+str(entry['job'])
+              run='runs/'+str(entry['run'])
+              j=json.loads(read(job))
+              r=json.loads(read(run))
+              assert r['path']=='.github/workflows/audrey-tv-edu.yml' and r['head_branch']=='main'
+              assert r['head_repository']['full_name']=='kenzimayaka-glitch/NAXA'
+              assert r['head_sha']==entry['workflow']==j['head_sha']
+              assert j['run_id']==entry['run'] and j['id']==entry['job'] and j['name']==entry['name']
+              assert j['conclusion']=='success' and j['status']=='completed'
+              raw=read(job+'/logs').decode('utf-8',errors='replace')
+              lines=[line.split('Z ',1)[1] for line in re.sub(r'\x1b\[[0-9;]*m','',raw).splitlines() if 'Z ' in line]
+              for item in entry['proof']:
+                  if not any(line.startswith(item) for line in lines):
+                      raise SystemExit('Marqueur manquant pour '+job)
+              print('VALIDATED',entry['job'],entry['name'])
+              links.append('- ['+entry['name']+']('+j['html_url']+')')
+          print('TECHNICAL_EVIDENCE_OK',app,len(links))
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as summary:
+              print('## NAXA '+app+' · preuves techniques',file=summary)
+              print('Les contrôles de compilation, signature, installation et services portent sur les tâches indiquées. Les premières tentatives de lecture du certificat ont échoué. Les tâches de mise à jour utilisent les mêmes APK signés et vérifient le certificat DER.',file=summary)
+              print('\n'.join(links),file=summary)
+              print('\n**Ouverture commerciale en attente.** Ces contrôles ne valident ni les droits réels, ni les opérations de production, ni la mise en vente.',file=summary)
