@@ -30,6 +30,9 @@ import java.util.UUID
  var key by rememberSaveable{mutableStateOf("")}
  var op by rememberSaveable{mutableIntStateOf(-1)}
  var fields by rememberSaveable{mutableStateOf(arrayListOf<String>())}
+ var withdrawals by remember(store){mutableStateOf<Journal>(emptyList())}
+ val blocked=remember(withdrawals){withdrawnClients(withdrawals)}
+ var askWithdrawal by remember(store,key){mutableStateOf(false)}
  val scroll=rememberLazyListState()
  androidx.activity.compose.BackHandler(enabled=op>=0 || key.isNotEmpty()){
   if(!saving){if(op>=0)op=-1 else key=""}
@@ -59,7 +62,7 @@ import java.util.UUID
   }
  }
  val byId=remember(log){log.groupBy{it[1]}}
- val focus=byId.mapValues{attention(it.value)}
+ val focus=byId.mapValues{attention(contactView(it.value,blocked))}
  val matches=log.filter{it[0]=="0" && it.drop(3).any{s->s.contains(query.trim(),true)}}
  val results=matches.filter{view==0 || focus.getValue(it[1]).flags[view-1]}
  fun edit(index:Int){
@@ -68,7 +71,11 @@ import java.util.UUID
   scope.launch(uiThread){scroll.animateScrollToItem(0)}
  }
  LaunchedEffect(store){
-  try{log=withContext(Dispatchers.IO){store.read()}}catch(e:Exception){locked=true}
+  try{
+   val data=withContext(Dispatchers.IO){store.read() to store.withdrawals().read().also{withdrawnClients(it)}}
+   withdrawals=data.second
+   log=data.first
+  }catch(e:Exception){locked=true}
   loading=false
  }
  LazyColumn(state=scroll,modifier=Modifier.fillMaxSize().testTag("business"),verticalArrangement=Arrangement.spacedBy(14.dp),contentPadding=PaddingValues(18.dp)){
@@ -85,7 +92,7 @@ import java.util.UUID
   else if(op>=0){
    val spec=catalogue[op]
    val v=fields.map{it.trim()}
-   val proposal=runCatching{propose(log,if(op==0)"new" else key,op,v)}
+   val proposal=runCatching{checkedEvent(log,if(op==0)"new" else key,op,v,blocked)}
    item{
     Text(spec.title,style=MaterialTheme.typography.titleLarge)
     if(op!=0 && history.isNotEmpty())Text(caption(history.first()))
@@ -104,7 +111,7 @@ import java.util.UUID
    }
    item{
     Column(Modifier.fillMaxWidth().animateContentSize()){
-     Text(proposal.fold({decisionSummary((if(op==0)emptyList() else history)+listOf(it))},{it.message?:"Données invalides"}),modifier=Modifier.semantics{liveRegion=LiveRegionMode.Polite})
+     Text(proposal.fold({decisionSummary(contactView((if(op==0)emptyList() else history)+listOf(it),blocked))},{it.message?:"Données invalides"}),modifier=Modifier.semantics{liveRegion=LiveRegionMode.Polite})
      if(message.isNotEmpty())Text(message,color=MaterialTheme.colorScheme.error)
      if(op!=0 && key in conflicts)Text("Corrigez d’abord le refus du dossier.",color=MaterialTheme.colorScheme.error)
      Button(modifier=Modifier.fillMaxWidth().testTag("saveBusiness"),enabled=!saving&&proposal.isSuccess&&(op==0||key !in conflicts),onClick={
@@ -113,7 +120,7 @@ import java.util.UUID
        val nextKey=if(op==0)UUID.randomUUID().toString() else key
        scope.launch(uiThread){
         try{
-         val updated=log+listOf(propose(log,nextKey,op,v))
+         val updated=log+listOf(checkedEvent(log,nextKey,op,v,blocked))
          log=withContext(Dispatchers.IO){store.save(updated);store.read().also{check(it==updated)}}
          key=nextKey;op=-1;message="";fields=arrayListOf();scroll.scrollToItem(0)
         }catch(e:Exception){message="Écriture non confirmée · vérifiez le journal"}
@@ -128,7 +135,7 @@ import java.util.UUID
     TextButton(enabled=!saving,onClick={key="";message=""}){Text("Tous les dossiers")}
     Surface(color=ink,contentColor=Color.White,shape=MaterialTheme.shapes.large){
      Column(Modifier.fillMaxWidth().padding(20.dp).animateContentSize()){
-      Text(attention(history).note,style=MaterialTheme.typography.labelLarge)
+      Text(attention(contactView(history,blocked)).note,style=MaterialTheme.typography.labelLarge)
       Text(caption(history.first()),style=MaterialTheme.typography.titleLarge)
       if(key in conflicts)Text(conflictText,modifier=Modifier.semantics{liveRegion=LiveRegionMode.Polite})
       Spacer(Modifier.height(8.dp))
@@ -137,7 +144,42 @@ import java.util.UUID
     }
    }
    item{
-    Text(decisionSummary(history),modifier=Modifier.testTag("detailSummary"),style=MaterialTheme.typography.bodyMedium)
+    Column{
+     val visit=history.first()
+     val inactive=customer(visit[3]) in blocked
+     Text(decisionSummary(contactView(history,blocked)),modifier=Modifier.testTag("detailSummary"),style=MaterialTheme.typography.bodyMedium)
+     if(inactive){
+      Text("Consentement retiré · rappels bloqués sur ce compte et ce site, sur cet appareil.",modifier=Modifier.testTag("contactWithdrawn").semantics{liveRegion=LiveRegionMode.Polite})
+     }else if(visit[6]!="Aucun"){
+      TextButton(enabled=!saving,onClick={askWithdrawal=true;message=""},modifier=Modifier.testTag("withdrawContact")){Text("Retirer le consentement local")}
+     }
+     if(message.isNotEmpty())Text(message,color=MaterialTheme.colorScheme.error)
+     if(askWithdrawal)AlertDialog(
+      onDismissRequest={askWithdrawal=false},
+      title={Text("Retirer le consentement ?")},
+      text={Text("Client "+visit[3]+" · tous ses dossiers sur ce compte et ce site. Aucune relance locale. Le retrait reste sur cet appareil jusqu’à la déconnexion. Prévenez les autres agents séparément.")},
+      dismissButton={TextButton(onClick={askWithdrawal=false}){Text("Annuler")}},
+      confirmButton={TextButton(enabled=!saving,modifier=Modifier.testTag("confirmWithdrawal"),onClick={
+       if(!saving){
+        saving=true
+        askWithdrawal=false
+        scope.launch(uiThread){
+         try{
+          val next=withdraw(withdrawals,visit)
+          withdrawals=withContext(Dispatchers.IO){
+           val register=store.withdrawals()
+           check(register.read()==withdrawals)
+           register.save(next)
+           register.read().also{check(it==next)}
+          }
+         }catch(e:CancellationException){throw e}
+          catch(e:Exception){locked=true}
+          finally{saving=false}
+        }
+       }
+      }){Text("Retirer")}}
+     )
+    }
    }
    if(key in conflicts && session!=null)item{
     val refused=log.last{it[1]==key}
@@ -200,7 +242,7 @@ import java.util.UUID
     Column(Modifier.fillMaxWidth().clickable{expanded=!expanded}.padding(vertical=8.dp)){
      Text(spec.title+" · "+event[2].take(16).replace("T"," "),style=MaterialTheme.typography.titleSmall)
      Text(event[3])
-     AnimatedVisibility(expanded){Column{spec.names.forEachIndexed{i,label->Text(label+" · "+event[i+3])}}}
+     AnimatedVisibility(expanded){Column{spec.names.forEachIndexed{i,label->Text((if(event[0]=="0" && i==3)"Canal déclaré à la visite" else if(event[0]=="1" && i==2)"Rappel demandé à la saisie" else label)+" · "+event[i+3])}}}
      HorizontalDivider()
     }
    }
