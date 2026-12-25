@@ -8,8 +8,12 @@ const hash=async text=>Array.from(
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function stockIntent(session,site,activity,kind,payload,baseline,send){
- const document=kind==='purchase-receive'?payload.order_id:payload.sale_id;
- if(session?.app_id!=='BOOTIK'||!['purchase-receive','return-receive'].includes(kind)||
+ // A declared cash movement can be attached only once (bk_return_refunds).
+ // Its amount stays fixed even when another partial refund clears part of the note.
+ const refund=kind==='return-refund';
+ if(refund&&(payload?.kind!=='refund'||!uuid.test(payload.return_id)||!uuid.test(payload.movement_id)))throw Error('STOCK_SCOPE');
+ const document=refund?payload.movement_id:kind==='purchase-receive'?payload.order_id:payload.sale_id;
+ if(session?.app_id!=='BOOTIK'||!['purchase-receive','return-receive','return-refund'].includes(kind)||
     ![session.organization_id,session.member_id,site,activity,document].every(v=>typeof v==='string'&&v.length>0)||
     baseline===null||baseline===undefined||String(baseline).trim()===""||!Number.isFinite(Number(baseline))||Number(baseline)<0)throw Error('STOCK_SCOPE');
  // A refreshed lease must not change the identity of an uncertain operation.

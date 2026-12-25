@@ -1,0 +1,65 @@
+name: BOOTIK · Avoir et sortie de caisse sur deux sites après coupure
+on:
+  push:
+    branches: ['bulk/cinq-candidat-2512']
+    paths: ['.github/workflows/cinq-bootik.yml']
+permissions:
+  contents: read
+jobs:
+  avoir:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            integration/FAMILLE-NAXA/apps/web/bootik/src
+            integration/historique-valide/FAMILLE-NAXA
+            qa/cinq-bootik
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Vérifier le retour, les deux stocks et la reprise d’un remboursement déclaré
+        working-directory: qa/cinq-bootik
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          umask 077
+          npm install --no-save --ignore-scripts --no-fund --no-audit react@18.3.1 react-dom@18.3.1 playwright-core@1.55.0 esbuild@0.25.9 pg@8.16.3
+          export CHROME_BIN="$(command -v google-chrome)"
+          export PATH="$(pg_config --bindir):$PATH"
+          export PGHOST="$RUNNER_TEMP/bootik" PGDATABASE=postgres
+          export PGDATA="$PGHOST/data"
+          mkdir -m 700 "$PGHOST"
+          initdb --no-locale -E UTF8 --auth-local=trust --auth-host=reject >/dev/null
+          pg_ctl -l "$RUNNER_TEMP/bootik.log" -o "-c listen_addresses='' -k $PGHOST" -w start
+          trap 'pg_ctl -m fast -w stop' EXIT
+          node --test --test-reporter=spec retour.mjs
+  remboursement-android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 26
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+      - working-directory: integration/FAMILLE-NAXA
+        run: |
+          set -euo pipefail
+          gradle -p apps/android/bootik/qualification --configure-on-demand -Dorg.gradle.jvmargs=-Xmx5g --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process :bootik:testDebugUnitTest --tests '*RefundLinkTest'
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          report,=Path("apps/android/bootik/build/test-results/testDebugUnitTest").glob("TEST-*RefundLinkTest.xml")
+          root=ET.parse(report).getroot()
+          assert root.get("tests")=="2" and all(root.get(key)=="0" for key in ["skipped","failures","errors"])
+          print("PASSED",root.get("tests"),[x.get("name") for x in root.findall("testcase")])
+          PY

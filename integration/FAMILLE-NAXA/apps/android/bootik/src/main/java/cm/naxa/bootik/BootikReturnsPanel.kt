@@ -11,13 +11,27 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.json.JSONArray
 import java.util.UUID
+// Each recorded movement can be linked only once. Rebuild the same request
+// after process death without storing the amount, credentials or the note.
+internal fun refundLinkId(org:String,member:String,site:String,activity:String,note:String,movement:String):String {
+ val ids=listOf(org,member,site,activity,note,movement).map { UUID.fromString(it).toString() }
+ return UUID.nameUUIDFromBytes(("bootik:return-refund:v1:"+ids.joinToString(":")).toByteArray(Charsets.UTF_8)).toString()
+}
+internal fun canLinkRefund(due:String,amount:String):Boolean {
+ val remaining=due.toLongOrNull()?:return false
+ val paid=amount.toLongOrNull()?:return false
+ return paid>0 && paid<=remaining
+}
 @Composable fun BootikReturnsPanel(api:BootikApi,session:BootikSession,site:String,activity:String){
+ key(session.organization,session.member,site,activity){BootikReturnsScope(api,session,site,activity)}
+}
+@Composable private fun BootikReturnsScope(api:BootikApi,session:BootikSession,site:String,activity:String){
  val scope=rememberCoroutineScope();val context=LocalContext.current;var data by remember{mutableStateOf<JSONObject?>(null)};var line by remember{mutableStateOf("")};var qty by remember{mutableStateOf("")};var disposition by remember{mutableStateOf("blocked")};var reason by remember{mutableStateOf("")};var note by remember{mutableStateOf("")};var movement by remember{mutableStateOf("")};var busy by remember{mutableStateOf(false)};var message by remember{mutableStateOf("")};var export by remember{mutableStateOf<JSONObject?>(null)};val pending=remember{mutableMapOf<String,Pair<String,String>>()}
  fun rows(a:JSONArray?)=if(a==null)emptyList()else(0 until a.length()).map{a.getJSONObject(it)}
  suspend fun call(a:String,p:JSONObject=JSONObject())=api.operation(session,site,a,p.put("activity_id",activity))
  suspend fun load(){data=call("return-state")}
  fun run(block:suspend()->Unit){if(busy)return;busy=true;message="";scope.launch{try{block()}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){message="Opération non confirmée. Vérifiez la vente, les droits et les quantités."}finally{busy=false}}}
- suspend fun save(p:JSONObject){val k=p.getString("kind");val fp=p.toString();val old=pending[k];val id=if(old?.first==fp)old.second else UUID.randomUUID().toString().also{pending[k]=fp to it};check(call("return-action",p.put("request_id",id)).getString("event_id")==id);pending.remove(k);message="Opération confirmée dans le registre.";try{load()}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){data=null;message="Opération confirmée. Rechargez les retours."}}
+ suspend fun save(p:JSONObject){val k=p.getString("kind");val fp=p.toString();val old=pending[k];val id=if(k=="refund")refundLinkId(session.organization,session.member,site,activity,p.getString("return_id"),p.getString("movement_id")) else if(old?.first==fp)old.second else UUID.randomUUID().toString().also{pending[k]=fp to it};check(call("return-action",p.put("request_id",id)).getString("event_id")==id);pending.remove(k);message="Opération confirmée dans le registre.";try{load()}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){data=null;message="Opération confirmée. Rechargez les retours."}}
  val launcher=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")){uri->if(uri!=null){val x=export;if(x!=null)run{val report=listOf(listOf(x.getString("number")),listOf(x.getString("created_at")),listOf("Quantité",x.getString("quantity")),listOf("Montant",x.getString("amount_fcfa")+" FCFA"),listOf("Motif",x.getString("reason")),listOf("Remboursement rattaché",x.getString("refunded_fcfa")+" FCFA"),listOf("Document de gestion non fiscal."));withContext(Dispatchers.IO){context.contentResolver.openOutputStream(uri,"w")?.use{BootikReportExport.writePdf(it,report,"BOOTIK — Avoir de gestion","Avoir non fiscal")}?:error("Export")};message="Avoir exporté."}}}
  Text("Retours, avoirs de gestion et remboursements espèces",style=MaterialTheme.typography.titleMedium);Text("Uniquement ventes réglées intégralement en espèces.")
  Button(enabled=!busy,onClick={run{load()}}){Text("Charger les retours")}
@@ -33,9 +47,10 @@ import java.util.UUID
  items.forEach{x->Text(x.getString("number")+" · Avoir "+x.getString("amount_fcfa")+" · Restant "+x.getString("due_fcfa")+" FCFA");TextButton(enabled=!busy,onClick={export=x;launcher.launch(x.getString("number")+".pdf")}){Text("Exporter l’avoir PDF")}}
  if(session.role=="promoteur"){
   Text("Avoir à rembourser");items.filter{it.getString("due_fcfa")!="0"}.forEach{x->Row{RadioButton(note==x.getString("id"),{note=x.getString("id");movement=""},enabled=!busy);Text(x.getString("number")+" · "+x.getString("due_fcfa")+" FCFA")}}
-  val selected=items.firstOrNull{it.getString("id")==note};if(selected!=null){val ref="Remboursement "+selected.getString("number");Text("Enregistrer une sortie de caisse autorisée avec le motif exact : "+ref+". Recharger.")
-   rows(d.optJSONArray("movements")).filter{it.getString("reason")==ref}.forEach{x->Row{RadioButton(movement==x.getString("id"),{movement=x.getString("id")},enabled=!busy);Text(x.getString("amount_fcfa")+" FCFA")}}
-   Button(enabled=!busy&&movement.isNotBlank(),onClick={run{save(JSONObject().put("kind","refund").put("return_id",note).put("movement_id",movement));movement=""}}){Text("Rattacher le remboursement déclaré")}
+  val selected=items.firstOrNull{it.getString("id")==note&&it.getString("due_fcfa")!="0"};if(selected!=null){val ref="Remboursement "+selected.getString("number");Text("Enregistrer une sortie de caisse autorisée avec le motif exact : "+ref+". Recharger.")
+   val refundable=rows(d.optJSONArray("movements")).filter{it.getString("reason")==ref&&canLinkRefund(selected.getString("due_fcfa"),it.getString("amount_fcfa"))}
+   refundable.forEach{x->Row{RadioButton(movement==x.getString("id"),{movement=x.getString("id")},enabled=!busy);Text(x.getString("amount_fcfa")+" FCFA")}}
+   Button(enabled=!busy&&refundable.any{it.getString("id")==movement},onClick={run{save(JSONObject().put("kind","refund").put("return_id",note).put("movement_id",movement));movement=""}}){Text("Rattacher le remboursement déclaré")}
   }
  }
  };Text("Aucun transfert d'argent automatique. Document de gestion non fiscal.");Text(message)
