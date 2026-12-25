@@ -467,3 +467,12 @@ Branche `work/suite-by-naxa`, base intégrée `e7de4a7d`, candidat `0de55bc0163c
 [GitHub Actions 51690186658](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51690186658) — success. Les tâches assembleDebug et assembleDebugAndroidTest ne constituent pas une exécution sur appareil. Recette visuelle, TalkBack et parcours réels ouverts.
 
 Références 06, 07, 19 et 23 contrôlées par échantillonnage des originaux (préfixes SHA-256 3466a38679cc, bc4a220f3790, 524ee596c366, 9c4bea52281b). Les 24 planches consultées portent une empreinte PDF 9334901f88cc différente de 7ea1f12006b2. Ne pas certifier la parité sur cette seule base.
+
+
+## 25 décembre 2026 — BULK 2 Android
+
+Branche `work/suite-by-naxa`, candidat `f2b58e9b11145229f5b9436c9276100153d69820`. [GitHub Actions 51695680873](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51695680873) · Android 15 API 35, 18/18 tests instrumentés réussis, sans omission. [Rapports et captures](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51695680873/artifacts/17813069582) conservés 14 jours.
+
+Après deux échecs de réservation du disque de l’émulateur, contrôle préalable sur runner temporaire. Destination professionnelle restaurée sans sauvegarde de session, retour Android, marque et marges corrigés. File persistante, révocation, refus des doublons, pagination et actions testées sur le socle DUO. Endurance de 72 h accélérée uniquement. La capture en anglais conserve le bouton français d’ouverture de l’espace professionnel. Harmoniser la traduction et vérifier le flux hôtelier réel avant diffusion.
+
+Corpus commun vérifié au manifeste Campus237 du 22 décembre. 22 originaux de la bibliothèque contrôlés sur SHA-256 complet, 2 objets GitHub [contrôlés par Actions](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51692763846). Les originaux sont la référence en cas de divergence du PDF. Les captures d’entrée en clair et en sombre à 200 % ne couvrent ni tous les écrans ni les transitions. TalkBack réel, qualification physique et parité exhaustive restent ouverts. Aucune publication.
