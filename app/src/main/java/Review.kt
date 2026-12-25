@@ -36,7 +36,18 @@ internal fun review(h:Journal,all:Journal,fields:Line):String{
   require(amount==payment[4].toLong()){"Montant discordant en ligne "+(i+1)}
   paid=Math.addExact(paid,amount)
  }
- val base=h.first()[5].toLong()+h.first()[6].toLong()-h.filter{it[0]=="2"}.sumOf{it[4].toLong()}
+ // A partial statement cannot hide an overpayment or duplicate elsewhere
+ // on this invoice. Reconcile the entire ledger before reporting a balance.
+ val gross=Math.addExact(positive(h.first()[5]),natural(h.first()[6]))
+ val base=h.filter{it[0]=="2"}.fold(gross){net,credit->
+  require(credit[1]==invoice[1]){"Avoir d’une autre facture"}
+  Math.subtractExact(net,positive(credit[4]))
+ }
+ val declared=payments.fold(0L){sum,row->
+  require(row[1]==invoice[1] && index[reference(row[3])]?.singleOrNull()==row){"Règlement absent ou ambigu dans le dossier"}
+  Math.addExact(sum,positive(row[4]))
+ }
+ require(declared<=base){"Les règlements déclarés dépassent le net de la facture"}
  require(paid<=base){"Le relevé dépasse le net de la facture"}
  val pending=payments.filter{reference(it[3]) !in matched}
  return "Facture "+invoice[3]+" · net des avoirs "+base+" XAF\n"+

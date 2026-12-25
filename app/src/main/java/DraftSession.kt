@@ -76,14 +76,13 @@ class DraftSession private constructor(private val endpoint:String,private val k
    check(server.getInt("seq")==i+1 && server.getJSONArray("body").toString()==JSONArray(row).toString())
   }
   verifyAccess()
-  check(store.read()==rows)
-  val rejected=store.rejected()
-  val record=history.last()+listOf(draft.last{it[1]==id}[2],value.trim())
-  val archive=rejected.read()
-  if(record !in archive)rejected.save(archive+listOf(record))
-  check(record in rejected.read())
-  store.save(draft)
-  return store.read().also{check(it==draft)}
+  return store.saveChecked(rows,draft){
+   val rejected=store.rejected()
+   val record=history.last()+listOf(draft.last{it[1]==id}[2],value.trim())
+   val archive=rejected.read()
+   if(record !in archive)rejected.save(archive+listOf(record))
+   check(record in rejected.read())
+  }
  }
  fun submit(item:Pending):Ack{
   require(item.ready && review(item.row.take(labels.size))!=null)

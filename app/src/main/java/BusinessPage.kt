@@ -113,10 +113,13 @@ import java.util.UUID
        val nextKey=if(op==0)UUID.randomUUID().toString() else key
        scope.launch(uiThread){
         try{
-         val updated=log+listOf(propose(log,nextKey,op,v))
-         log=withContext(Dispatchers.IO){store.save(updated);store.read().also{check(it==updated)}}
+         val before=log
+         val updated=before+listOf(propose(log,nextKey,op,v))
+         log=withContext(Dispatchers.IO){store.saveChecked(before,updated)}
          key=nextKey;op=-1;message="";fields=arrayListOf();scroll.scrollToItem(0)
-        }catch(e:Exception){message="Écriture non confirmée · vérifiez le journal"}
+        }catch(e:CancellationException){throw e}
+         catch(e:StaleJournal){message="Le journal a changé. Rouvrez le dossier avant de réessayer."}
+         catch(e:Exception){message="Écriture non confirmée · vérifiez le journal"}
         finally{saving=false}
        }
       }

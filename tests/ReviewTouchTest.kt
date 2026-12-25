@@ -11,6 +11,37 @@ import org.junit.Assert.*
 class ReviewTouchTest {
  @get:Rule val ui=createEmptyComposeRule()
 
+ @Test fun staleScreenCannotOverwriteAnotherSave(){
+  val ctx=InstrumentationRegistry.getInstrumentation().targetContext
+  val partition="sync-race-"+java.util.UUID.randomUUID()
+  fun handle()=Vault(ctx,partition=partition).business()
+  val first=handle()
+  val second=handle()
+  val pool=java.util.concurrent.Executors.newFixedThreadPool(2)
+  try{
+   val original=first.read()
+   val gate=java.util.concurrent.CyclicBarrier(2)
+   val candidates=listOf(listOf(listOf("a")),listOf(listOf("b")))
+   val writers=listOf(first,second).mapIndexed{i,file->
+    pool.submit<Boolean>{
+     gate.await(10,java.util.concurrent.TimeUnit.SECONDS)
+     try{ file.saveChecked(original,candidates[i]);true }catch(e:StaleJournal){false}
+    }
+   }
+   val winner=writers.map{it.get(15,java.util.concurrent.TimeUnit.SECONDS)}
+   assertEquals(1,winner.count{it})
+   val committed=candidates[winner.indexOf(true)]
+   assertEquals(committed,handle().read())
+   var archived=false
+   assertTrue(runCatching{second.saveChecked(original,emptyList()){archived=true}}.exceptionOrNull() is StaleJournal)
+   assertFalse(archived)
+   assertEquals(committed,handle().read())
+   val resumed=committed+listOf(listOf("next"))
+   assertEquals(resumed,second.saveChecked(committed,resumed))
+   assertEquals(resumed,first.read())
+  }finally{pool.shutdownNow();first.erase()}
+ }
+
  @Test fun interruptedReviewKeepsRemoteJournalIntact(){
   val ins=InstrumentationRegistry.getInstrumentation()
   val cfg=JSONObject(ins.context.assets.open("fixture.json").bufferedReader().use{it.readText()})
@@ -29,7 +60,7 @@ class ReviewTouchTest {
   rows=rows+listOf(propose(rows,id,1,listOf("FA772","2026-12-21","2027-01-31")))
   rows=rows+listOf(propose(rows,id,2,listOf("AV772","300","Retour")))
   rows=rows+listOf(propose(rows,id,3,listOf("PI772","1500","2026-12-22")))
-  vault.save(rows)
+  assertEquals(rows,vault.saveChecked(emptyList(),rows))
   
   ActivityScenario.launch(MainActivity::class.java).use{
    fun waitFor(text:String){
