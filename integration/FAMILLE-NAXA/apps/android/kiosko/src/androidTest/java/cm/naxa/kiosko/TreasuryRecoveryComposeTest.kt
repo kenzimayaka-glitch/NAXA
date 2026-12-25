@@ -3,6 +3,7 @@ package cm.naxa.kiosko
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -127,5 +128,52 @@ class TreasuryRecoveryComposeTest {
   click("Actualiser")
   waitText("Caisse ouverte")
   compose.runOnIdle{assertEquals(1,port.calls.size)}
+ }
+
+ @Test fun closureAndPdfStayBoundToTheActiveSite(){
+  fun site()=UUID.randomUUID().toString()
+  val a=TreasuryScope(site(),site(),site(),site())
+  val port=Port(false,false,true).also{it.scope=a}
+  val selected=androidx.compose.runtime.mutableStateOf(a)
+  val exported=mutableListOf<TreasuryReceipt>()
+  compose.setContent{MaterialTheme{TreasuryContent(selected.value,port,true,onExport={exported.add(it)})}}
+  waitText("Caisse ouverte")
+  compose.onNodeWithText("Montant FCFA").performScrollTo().performTextInput("100")
+  click("Clôturer (montant compté)")
+  waitText("Caisse fermée")
+  click("Enregistrer le reçu en PDF")
+  val receipt=exported.single()
+  val bytes=java.io.ByteArrayOutputStream()
+  writeTreasuryReceiptPdf(receipt,bytes)
+  org.junit.Assert.assertTrue(bytes.size()>500)
+  assertEquals(a.siteId,receipt.siteId)
+  assertEquals(1,port.stageCount)
+  compose.runOnIdle{
+   port.failRestore=true
+   selected.value=a.copy(siteId=site())
+   port.scope=selected.value
+  }
+  waitText("Accès ou récupération indisponible")
+  compose.onNodeWithText("Enregistrer le reçu en PDF").assertDoesNotExist()
+  compose.onNodeWithText("Référence : "+receipt.eventId).assertDoesNotExist()
+  compose.runOnIdle{assertEquals(1,port.calls.size);assertEquals(1,exported.size)}
+ }
+ @Test fun receiptExportSuspendedUntilSuccessfulRecovery(){
+  val port=Port(false,false,true)
+  val a=List(4){UUID.randomUUID().toString()}.let{TreasuryScope(it[0],it[1],it[2],it[3])}
+  port.scope=a
+  compose.setContent{MaterialTheme{TreasuryContent(a,port,true,onExport={error("unexpected export")})}}
+  waitText("Caisse ouverte")
+  compose.onNodeWithText("Montant FCFA").performScrollTo().performTextInput("100")
+  click("Clôturer (montant compté)")
+  waitText("Caisse fermée")
+  compose.runOnIdle{port.inconsistent=true}
+  click("Actualiser")
+  waitText("Accès ou récupération indisponible")
+  compose.onNodeWithText("Enregistrer le reçu en PDF").assertIsNotEnabled()
+  compose.runOnIdle{port.inconsistent=false}
+  click("Actualiser")
+  waitText("Caisse fermée")
+  compose.onNodeWithText("Enregistrer le reçu en PDF").assertIsEnabled()
  }
 }

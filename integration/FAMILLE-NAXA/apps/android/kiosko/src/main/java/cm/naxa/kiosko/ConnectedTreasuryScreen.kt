@@ -70,6 +70,12 @@ internal interface TreasuryScreenPort {
 }
 
 @Composable internal fun TreasuryContent(scope:TreasuryScope,port:TreasuryScreenPort,canWrite:Boolean,onBusiness:()->Unit={},onBilling:()->Unit={},exporting:Boolean=false,exportStatus:String="",onExport:((TreasuryReceipt)->Unit)?=null){
+ key(scope,port){
+  ScopedTreasuryContent(scope,port,canWrite,onBusiness,onBilling,exporting,exportStatus,onExport)
+ }
+}
+
+@Composable private fun ScopedTreasuryContent(scope:TreasuryScope,port:TreasuryScreenPort,canWrite:Boolean,onBusiness:()->Unit={},onBilling:()->Unit={},exporting:Boolean=false,exportStatus:String="",onExport:((TreasuryReceipt)->Unit)?=null){
  var snapshot by remember{mutableStateOf<NativeTreasurySnapshot?>(null)}
  var pending by remember{mutableStateOf<TreasuryCommand?>(null)}
  var network by remember{mutableStateOf("OM")}
@@ -164,7 +170,7 @@ internal interface TreasuryScreenPort {
       Text("Espèces comptées : ${receipt.counted} FCFA")
       Text("Écart déclaré : ${receipt.variance} FCFA")
      }else Text("Montant déclaré : ${receipt.amount} FCFA")
-     if(onExport!=null)OutlinedButton(enabled=!exporting,onClick={onExport(receipt)}){Text("Enregistrer le reçu en PDF")}
+     if(onExport!=null)OutlinedButton(enabled=!exporting&&!busy&&pending==null&&ready,onClick={onExport(receipt)}){Text("Enregistrer le reçu en PDF")}
      if(exportStatus.isNotEmpty())Text(exportStatus)
     }
    }

@@ -12,8 +12,21 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
+internal fun checkMinutesExport(data:JSONObject,expectedVersion:String,expectedRoom:String?=null){
+ require(expectedVersion.isNotBlank() && data.opt("version_id")==expectedVersion)
+ require(data.opt("verification_id")==expectedVersion && data.isNull("revoked_at"))
+ require(data.optString("state")!="revoked" && data.optString("status")!="revoked")
+ require(!data.optBoolean("revoked",false))
+ if(expectedRoom!=null && data.has("room_id")) require(data.opt("room_id")==expectedRoom)
+ require((data.opt("body") as? String)?.isNotBlank()==true && (data.opt("recipient_name") as? String)?.isNotBlank()==true)
+ val version=data.opt("version") as? Number
+ require(version!=null && version.toInt()>0 && version.toDouble()==version.toInt().toDouble())
+ val approved=Instant.parse(data.getString("approved_at"))
+ require(!Instant.parse(data.getString("published_at")).isBefore(approved))
+}
+
 fun writeMinutesPdf(data:JSONObject,english:Boolean,output:OutputStream){
- require(!data.isNull("published_at")&&!data.isNull("approved_at")&&data.getString("verification_id")==data.getString("version_id"))
+ checkMinutesExport(data,data.getString("version_id"))
  fun tr(fr:String,en:String)=if(english)en else fr
  fun date(v:String)=DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm").withZone(ZoneId.of("Africa/Douala")).format(Instant.parse(v))
  val recipient=data.getString("recipient_name")
