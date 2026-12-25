@@ -48,10 +48,19 @@ try{
    await scan('guide');await page.click('#guide')
    await page.click('#play');await page.locator('#cup code, #cup input').first().waitFor()
    await scan('cup')
+   const summary=page.locator('#quiz summary')
+   await summary.focus()
+   await summary.press('Enter')
+   const field=page.locator('#quiz input')
+   await field.waitFor()
+   assert.ok(await field.getAttribute('aria-label'))
+   await scan('quiz-lobby')
+   await summary.press('Enter')
+   assert.equal(await field.isVisible(),false)
    await page.locator('nav button').last().click()
   }
  }
- assert.equal(records.length,60)
+ assert.equal(records.length,66)
  assert.deepEqual(records.filter(r=>r.overflow||r.violations.length),[])
 }finally{
  console.log(JSON.stringify(records.filter(r=>r.overflow||r.violations.length).slice(0,6)))

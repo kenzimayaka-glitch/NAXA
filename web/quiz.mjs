@@ -6,11 +6,17 @@ export function duel(root,session,lang){
  const details=el('details'),body=el('div'),status=el('div')
  details.id='quiz'
  status.role='status'
- details.append(el('summary',t('Duel quiz privé','Private quiz duel','تحدي خاص')),body,status)
+ const announcement=el('div')
+ announcement.setAttribute('role','status')
+ announcement.setAttribute('aria-atomic','true')
+ const announce=message=>{announcement.textContent=message}
+
+ details.append(el('summary',t('Duel quiz privé','Private quiz duel','تحدي خاص')),body,announcement,status)
  root.append(details)
  let room='',closed=false,busy=false,view=''
  const abort=new AbortController()
  function lobby(){
+  announce("")
   const code=el('input')
   code.placeholder=t('Code du duel','Duel code','رمز التحدي')
   code.setAttribute('aria-label',code.placeholder)
@@ -20,14 +26,14 @@ export function duel(root,session,lang){
    button(t('Afrique et Cameroun','Africa and Cameroon','أفريقيا والكاميرون'),()=>act('create',{p_game:7})),code,
    button(t('Rejoindre le duel','Join duel','انضمام للتحدي'),()=>act('join',{p_room:code.value.trim()})))
  }
- let timer,finished=false
+ let timer,finished=false,lastRound=0
  function render(s){
   const stamp=JSON.stringify({...s,seconds:0})
   if(view===stamp){if(timer)timer.textContent=s.seconds+' s';return}
   view=stamp
   body.replaceChildren(el('code',room))
   finished=s.done
-  if(s.done){body.append(el('p',t('Votre score','Your score','نتيجتك')+' · '+s.mine+' / '+s.other))
+  if(s.done){announce(t('Partie terminée','Game over','انتهت اللعبة'));body.append(el('p',t('Votre score','Your score','نتيجتك')+' · '+s.mine+' / '+s.other))
    for(const [i,item] of s.review.entries()){
     const card=el('article')
     card.append(el('h3',(i+1)+'. '+item.prompt[lang]),
@@ -39,15 +45,21 @@ export function duel(root,session,lang){
   else if(s.waiting)body.append(el('p',t('En attente du second joueur','Waiting for challenger','بانتظار اللاعب الثاني')))
   else{
    timer=el('span',s.seconds+' s')
+   timer.setAttribute('role','timer')
+   timer.setAttribute('aria-live','off')
    body.append(timer,el('h3',s.round+'/5 · '+s.prompt[lang]))
+   if(lastRound!==s.round){
+    lastRound=s.round
+    announce(t('Question','Question','السؤال')+' '+s.round+' / 5')
+   }else if(s.answered)announce(t('Réponse enregistrée','Answer saved','تم حفظ الإجابة'))
    s.options.forEach((option,index)=>{
     const b=button(option[lang],()=>act('answer',{p_round:s.round,p_pick:index}))
     b.disabled=s.answered
     body.append(b)
    })
-   if(s.answered)body.append(el('p',t('Réponse enregistrée','Answer saved','تم حفظ الإجابة')))
+
   }
-  body.append(button(t('Fermer le duel','Close duel','إغلاق التحدي'),()=>{if(!busy){room='';view='';finished=false;lobby()}}))
+  body.append(button(t('Fermer le duel','Close duel','إغلاق التحدي'),()=>{if(!busy){room='';view='';finished=false;lastRound=0;lobby();details.querySelector('summary').focus()}}))
  }
  async function act(p_action,extra={}){
   if(closed||busy)return
