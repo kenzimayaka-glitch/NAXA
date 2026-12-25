@@ -2127,7 +2127,9 @@ class NaxaServicesLocalRepository(private val database: NsServicesDatabase,priva
         require(amountXaf > 0L && recurrence in setOf("monthly", "quarterly", "annual", "one_time"))
         require(reminderDays in 0..30 && nextDueAtMillis > 0L)
         val now = System.currentTimeMillis()
-        val old = id?.let { dao.findRecurringCharge(it, orgId, siteId) }
+        val old = id?.let {
+            requireNotNull(dao.findRecurringCharge(it, orgId, siteId)) { "Charge introuvable sur ce site." }
+        }
         val charge = if (old == null) {
             LocalRecurringCharge(UUID.randomUUID().toString(), orgId, siteId, name.trim(), category.trim(), amountXaf,
                 recurrence, nextDueAtMillis, reminderDays, true, actorMemberId, now, now)
@@ -2155,12 +2157,23 @@ class NaxaServicesLocalRepository(private val database: NsServicesDatabase,priva
         charge
     }
 
-    suspend fun recordRecurringChargePayment(orgId: String, siteId: String, chargeId: String, amountXaf: Long, actorMemberId: String): LocalChargePayment = database.withTransaction {
+    suspend fun recordRecurringChargePayment(
+        orgId: String, siteId: String, chargeId: String, amountXaf: Long, actorMemberId: String,
+        expectedDueAtMillis: Long? = null, expectedBalanceXaf: Long? = null
+    ): LocalChargePayment = database.withTransaction {
         require(amountXaf > 0L && actorMemberId.isNotBlank())
         val charge = dao.findRecurringCharge(chargeId, orgId, siteId) ?: throw IllegalArgumentException("Charge introuvable.")
         require(charge.active) { "Cette charge est désactivée." }
         val cycleDue = charge.nextDueAtMillis
         val alreadyPaid = dao.sumChargePaymentsForCycle(charge.id, cycleDue)
+        // Check the displayed cycle and balance in the same transaction as the posting.
+        // A second tap must not pay the next month or repeat a partial payment.
+        require((expectedDueAtMillis == null) == (expectedBalanceXaf == null))
+        if (expectedDueAtMillis != null) {
+            require(cycleDue == expectedDueAtMillis && charge.amountXaf - alreadyPaid == expectedBalanceXaf) {
+                "Échéance ou solde modifié. Relisez la charge avant de la régler."
+            }
+        }
         require(amountXaf <= charge.amountXaf - alreadyPaid) { "Le règlement dépasse le solde de cette échéance." }
         val now = System.currentTimeMillis()
         val payment = LocalChargePayment(UUID.randomUUID().toString(), orgId, siteId, charge.id, cycleDue, now, amountXaf, actorMemberId)

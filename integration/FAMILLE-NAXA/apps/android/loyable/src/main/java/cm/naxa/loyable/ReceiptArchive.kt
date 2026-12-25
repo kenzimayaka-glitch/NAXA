@@ -43,6 +43,19 @@ internal fun verifyReceiptBalance(before:Long,paid:Long,after:Long,increase:Bool
     require(after==if(increase)Math.addExact(before,paid) else Math.subtractExact(before,paid))
 }
 
+internal fun requireRentDischarge(r: JSONObject, expected: Boolean = false) {
+    val isDischarge = r.optString("document_kind") == "quittance"
+    val numbered = r.getString("number").startsWith("LY-QT-")
+    if (!isDischarge && !numbered && !expected) return
+    require(isDischarge && numbered && r.opt("period_settled") == true)
+    val rent = exactReceiptXaf(r.opt("rent"))
+    require(rent > 0L && exactReceiptXaf(r.opt("arrears")) == 0L &&
+        exactReceiptXaf(r.opt("remaining")) == 0L &&
+        exactReceiptXaf(r.opt("due_balance_before")) == rent &&
+        exactReceiptXaf(r.opt("total_before")) == rent &&
+        exactReceiptXaf(r.opt("paid")) == rent) { "Période non intégralement réglée" }
+}
+
 internal object ReceiptRender{
  // Preserve the exact document geometry and archival URL. A clean QR may
  // have a payload-dependent mask that a normal detector fails to locate.
@@ -69,6 +82,7 @@ internal object ReceiptRender{
   return listOf("LOYABLE",kind,clean(r.getString("tenant")),clean(r.getString("unit")),clean(date),r.getString("number").removePrefix("LY-")).joinToString("_")+"."+ext
  }
  fun compose(context:Context,r:JSONObject):Bitmap{
+  requireRentDischarge(r)
   val link=link(r);require(r.getInt("template_version")==1&&r.getString("number").matches(Regex("(LY-RCP|LY-QT|LY-CAU|LY-AVC|LY-RAV|LY-CHG)-[a-f0-9]{32}")))
   val arrears=exactReceiptXaf(r.opt("arrears"));val due=exactReceiptXaf(r.opt("due_balance_before"));val total=exactReceiptXaf(r.opt("total_before"));val paid=exactReceiptXaf(r.opt("paid"));val remaining=exactReceiptXaf(r.opt("remaining"));require(arrears>=0&&due>=0&&paid>0&&(if(r.optString("document_kind")=="deposit")total==paid&&due==0L else total==Math.addExact(arrears,due))&&remaining==total-paid&&remaining>=0)
   val dep=r.optString("document_kind")=="deposit";val finance=r.optString("document_kind") in setOf("advance","advance_refund","rebill");val adv=r.optString("document_kind")=="advance";val refund=r.optString("document_kind")=="advance_refund";if(finance)verifyReceiptBalance(exactReceiptXaf(r.opt("balance_before")),paid,exactReceiptXaf(r.opt("balance_after")),adv)
@@ -150,6 +164,12 @@ internal class ReceiptExportState {
 }
 
 @Composable internal fun ReceiptArchive(api:LoyableAuth,s:NativeSession,locale:String,initialId:String="",quittance:Boolean=false,deposit:Boolean=false,kind:String="",autoOpen:Boolean=false,visualDetail:Boolean=false){
+ key(s.org,s.member,s.device,s.access,s.role,initialId,quittance,deposit,kind) {
+  ReceiptArchiveSession(api,s,locale,initialId,quittance,deposit,kind,autoOpen,visualDetail)
+ }
+}
+
+@Composable private fun ReceiptArchiveSession(api:LoyableAuth,s:NativeSession,locale:String,initialId:String,quittance:Boolean,deposit:Boolean,kind:String,autoOpen:Boolean,visualDetail:Boolean){
  val context=LocalContext.current;val scope=rememberCoroutineScope()
  val base=when(locale){"en"->listOf("Payment receipt","Receipt ID or link","Retrieve receipt","Download PNG","Download PDF","Share PNG","Share PDF","Receipt unavailable");"ff-CM"->listOf("Ɗerewol joɓdi","Innol walla jokkol","Heɓtu ɗerewol","Aawto PNG","Aawto PDF","Lollin PNG","Lollin PDF","Heɓotaako");else->listOf("Reçu de paiement","Identifiant ou lien du reçu","Retrouver le reçu","Télécharger le reçu (PNG)","Télécharger le reçu (PDF)","Partager le reçu (PNG)","Partager le reçu (PDF)","Reçu indisponible")}
  var id by remember(initialId){mutableStateOf(initialId)};var record by remember{mutableStateOf<JSONObject?>(null)};var image by remember{mutableStateOf<Bitmap?>(null)};var busy by remember{mutableStateOf(false)};var failed by remember{mutableStateOf(false)}
@@ -166,7 +186,29 @@ internal class ReceiptExportState {
  var mailConfirm by remember{mutableStateOf(false)};var mailQueued by remember{mutableStateOf(false)};var mailEvent by remember{mutableStateOf<Pair<String,String>?>(null)}
  fun queueMail(){val r=record?:return;if(busy||export.busy)return;busy=true;failed=false;mailConfirm=false;scope.launch{try{val lookup=r.getString("lookup_id");val e=mailEvent?.takeIf{it.first==lookup}?: (lookup to UUID.randomUUID().toString());mailEvent=e;withContext(Dispatchers.IO){api.property(s,"queue_manual_receipt_email",JSONObject().put("lookup_id",lookup).put("event_id",e.second).put("confirmed",true))};mailQueued=true;mailEvent=null}catch(e:CancellationException){throw e}catch(_:Exception){failed=true}finally{busy=false}}}
  fun key()=id.trim().removePrefix("https://loyable.naxa.cm/?receipt=")
- fun load(){if(busy||export.busy)return;export.reset();busy=true;failed=false;record=null;image=null;mailQueued=false;mailConfirm=false;scope.launch{try{val r=withContext(Dispatchers.IO){api.receipt(s,key())};val bmp=withContext(Dispatchers.IO){ReceiptRender.compose(context,r)};record=r;image=bmp}catch(e:CancellationException){throw e}catch(_:Exception){failed=true}finally{busy=false}}}
+ fun load(){
+  if(busy||export.busy)return
+  export.reset();busy=true;failed=false;record=null;image=null;mailQueued=false;mailConfirm=false
+  val lookup=key()
+  scope.launch{
+   try {
+    val r=withContext(Dispatchers.IO){api.receipt(s,lookup)}
+    val expected=when { quittance -> "quittance"; deposit -> "deposit"; else -> kind }
+    require(expected.isBlank() || expected==r.optString("document_kind","receipt"))
+    val bmp=withContext(Dispatchers.IO){ReceiptRender.compose(context,r)}
+    record=r;image=bmp
+   }catch(e:CancellationException){throw e}catch(_:Exception){failed=true}finally{busy=false}
+  }
+ }
+ fun revalidate(r:JSONObject){
+  val fresh=api.receipt(s,r.getString("lookup_id"))
+  require(fresh.getString("number")==r.getString("number"))
+  requireRentDischarge(fresh,r.optString("document_kind")=="quittance")
+  require(fresh.optString("document_kind","receipt")==r.optString("document_kind","receipt"))
+  for(field in listOf("arrears","due_balance_before","total_before","paid","remaining")){
+   require(exactReceiptXaf(fresh.opt(field))==exactReceiptXaf(r.opt(field)))
+  }
+ }
  fun save(uri:android.net.Uri?,pdf:Boolean){
   val r = record
   val bmp = image
@@ -174,7 +216,7 @@ internal class ReceiptExportState {
   if(uri==null||r==null||bmp==null||busy){export.failed();return}
   scope.launch { export.complete {
    withContext(Dispatchers.IO){
-    api.receipt(s,r.getString("lookup_id"))
+    revalidate(r)
     requireNotNull(context.contentResolver.openOutputStream(uri)).use{
      if(pdf)LandlordSticker.pdf(bmp,it) else LandlordSticker.png(bmp,it)
     }
@@ -198,12 +240,12 @@ internal class ReceiptExportState {
   val bmp=image?:return
   if(busy||!export.beginShare())return
   scope.launch { export.complete {
-   val file=withContext(Dispatchers.IO){api.receipt(s,r.getString("lookup_id"));val dir=File(context.cacheDir,"receipts").apply{mkdirs()};dir.listFiles()?.filter{System.currentTimeMillis()-it.lastModified()>86400000}?.forEach{it.delete()};File(dir,ReceiptRender.filename(r,if(asPdf)"pdf" else "png")).apply{outputStream().use{if(asPdf)LandlordSticker.pdf(bmp,it) else LandlordSticker.png(bmp,it)}}};val uri=FileProvider.getUriForFile(context,"cm.naxa.loyable.receiptfiles",file);val send=Intent(Intent.ACTION_SEND).setType(if(asPdf)"application/pdf" else "image/png").putExtra(Intent.EXTRA_STREAM,uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);send.clipData=android.content.ClipData.newRawUri("LOYABLE",uri);context.startActivity(Intent.createChooser(send,t[0]))
+   val file=withContext(Dispatchers.IO){revalidate(r);val dir=File(context.cacheDir,"receipts").apply{mkdirs()};dir.listFiles()?.filter{System.currentTimeMillis()-it.lastModified()>86400000}?.forEach{it.delete()};File(dir,ReceiptRender.filename(r,if(asPdf)"pdf" else "png")).apply{outputStream().use{if(asPdf)LandlordSticker.pdf(bmp,it) else LandlordSticker.png(bmp,it)}}};val uri=FileProvider.getUriForFile(context,"cm.naxa.loyable.receiptfiles",file);val send=Intent(Intent.ACTION_SEND).setType(if(asPdf)"application/pdf" else "image/png").putExtra(Intent.EXTRA_STREAM,uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);send.clipData=android.content.ClipData.newRawUri("LOYABLE",uri);context.startActivity(Intent.createChooser(send,t[0]))
   } }
  }
  LaunchedEffect(s.access,initialId,autoOpen){if(autoOpen&&initialId.isNotBlank())load()}
  if(busy&&visualDetail)LivingListSkeleton()
- LivingSectionTitle(t[0],compact=true);if(initialId.isBlank())OutlinedTextField(id,{id=it},label={Text(t[1])},enabled=!busy&&!export.busy);if(!visualDetail||failed)Button(enabled=!busy&&!export.busy&&id.isNotBlank(),onClick={load()}){Text(t[2])}
+ LivingSectionTitle(t[0],compact=true);if(initialId.isBlank())OutlinedTextField(id,{id=it;record=null;image=null;mailConfirm=false;mailQueued=false;export.reset()},label={Text(t[1])},enabled=!busy&&!export.busy);if(!visualDetail||failed)Button(enabled=!busy&&!export.busy&&id.isNotBlank(),onClick={load()}){Text(t[2])}
  val feedback = when {
   export.busy -> exportText[0]
   export.phase == ReceiptExportState.Phase.SAVED -> exportText[1]

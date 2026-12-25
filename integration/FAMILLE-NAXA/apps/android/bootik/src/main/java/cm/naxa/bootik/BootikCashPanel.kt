@@ -169,7 +169,20 @@ private fun BootikCashSection(view:BootikCashView,title:String,subtitle:String?=
   val p=JSONObject().put("session_id",sid).put("lines",lines).put("tender_fcfa",tender.toLong()).put("customer_id",if(customer.isBlank())JSONObject.NULL else customer)
   if(mode=="mixed"){val parts=JSONArray();if(cashPart.toLong()>0)parts.put(JSONObject().put("method","cash").put("amount_fcfa",cashPart.toLong()));parts.put(JSONObject().put("method",other).put("amount_fcfa",otherPart.toLong()).put("reference",reference.trim()));p.put("payments",parts)}
   if(mode=="credit"){val parts=JSONArray();if(cashPart.toLong()>0)parts.put(JSONObject().put("method","cash").put("amount_fcfa",cashPart.toLong()));parts.put(JSONObject().put("method","credit").put("amount_fcfa",total.toLong()-cashPart.toLong()));p.put("payments",parts).put("credit_due_date",creditDue)}
-  val x=mutate("checkout",p);receipt=x.optJSONObject("receipt");basket=emptyList();tender="";cashPart="0";otherPart="";reference="";creditDue="";message="Vente caisse confirmée. Monnaie à rendre : "+x.getString("change_fcfa")+" FCFA • reçu "+x.getString("checkout_id")
+  val x=try{mutate("checkout",p)}catch(ack:BootikCheckoutAcknowledged){
+   check(pending["checkout"]?.second==ack.checkoutId)
+   pending.remove("checkout")
+   // The journal records confirmation, not a receipt or a fresh balance.
+   receipt=null;receipts=emptyList();sessions=emptyList();sid=""
+   message=if(english)"Sale already confirmed after sync. Reload the till and view receipts." else
+    "Vente déjà confirmée après synchronisation. Rechargez la caisse et consultez les reçus."
+   null
+  }
+  basket=emptyList();tender="";cashPart="0";otherPart="";reference="";creditDue=""
+  if(x!=null){
+   receipt=x.optJSONObject("receipt")
+   message="Vente caisse confirmée. Monnaie à rendre : "+x.getString("change_fcfa")+" FCFA • reçu "+x.getString("checkout_id")
+  }
  }}){Text(if(mode=="cash")"Valider le panier espèces" else "Valider le paiement déclaré")}
    if(receipt!=null)TextButton(onClick={select(BootikCashView.RECEIPTS)},modifier=Modifier.heightIn(min=48.dp)){Text("Afficher le reçu")}
   }

@@ -70,7 +70,8 @@ class BootikApi internal constructor(private val endpoint:String,private val ins
    val policy=BootikBusinessDraft.policy(action,payload)
    if(policy!=null){
     val draft=JSONObject().put("_bootik_action",action).put("payload",JSONObject(payload.toString())).put("scopeStamp",session.scopeStamp)
-    dao.enqueueBusiness(BootikScopedEvent(policy.id,session.organization,session.member,site,System.currentTimeMillis(),draft.toString()))
+    val event=BootikScopedEvent(policy.id,session.organization,session.member,site,System.currentTimeMillis(),draft.toString())
+    if(action=="cash-action")BootikCashRecovery.saveOffline(dao,event) else dao.enqueueBusiness(event)
     error("OFFLINE_DRAFT_SAVED")
    }
    if(cacheable)dao.catalog(session.organization,cacheMember,cacheKey)?.let{return JSONObject(it.itemsJson)}

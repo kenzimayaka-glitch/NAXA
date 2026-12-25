@@ -74,7 +74,9 @@ private fun readLandlordQr(r:org.json.JSONObject):LandlordQrStatus = LandlordQrS
   act("landlord_qr_status")
   while(isActive){
    delay(60000)
-   if(!busy && code!=null) act("landlord_qr_status")
+   // A second device can renew the subscription and issue a new code
+   // while this screen is open. Status reads never regenerate a revoked QR.
+   if(!busy && !error) act("landlord_qr_status")
   }
  }
  Text(t[0],style=MaterialTheme.typography.titleMedium)
@@ -119,7 +121,11 @@ private fun readLandlordQr(r:org.json.JSONObject):LandlordQrStatus = LandlordQrS
   Button(enabled=!busy,onClick={confirm="landlord_qr_rotate"}){Text(t[3])};Button(enabled=!busy,onClick={confirm="landlord_qr_revoke"}){Text(t[4])}
  }else if(error){
   Button(enabled=!busy,onClick={act("landlord_qr_status")}){Text(if(locale=="en")"Retry" else if(locale=="ff-CM")"Hesɗitin" else "Réessayer")}
- }else{Text(t[7]);Button(enabled=!busy,onClick={act("landlord_qr_generate")}){Text(t[1])}}
+ }else{
+  Text(t[7])
+  Button(enabled=!busy,onClick={act("landlord_qr_generate")}){Text(t[1])}
+  TextButton(enabled=!busy,onClick={act("landlord_qr_status")}){Text(if(locale=="en")"Refresh" else if(locale=="ff-CM")"Hesɗitin" else "Actualiser")}
+ }
  if(confirm.isNotEmpty()){Text(t[5]);Button(enabled=!busy,onClick={act(confirm)}){Text(if(confirm.endsWith("rotate"))t[3] else t[4])};TextButton(onClick={confirm=""}){Text(t[6])}}
  if(exportMessage.isNotBlank()&&!error)Text(exportMessage)
  if(error)Text(t[8],color=MaterialTheme.colorScheme.error)

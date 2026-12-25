@@ -1,0 +1,100 @@
+name: Jobly · Release · caisse, quittance et échéances
+on:
+  push:
+    branches: ['bulk/cinq-finition-2512']
+    paths: ['.github/workflows/cinq-distribution.yml']
+permissions:
+  contents: read
+jobs:
+  compile:
+    name: Release / ${{ matrix.app }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        include:
+          - {app: bootik, gradle: '8.14.3', root: 'integration/FAMILLE-NAXA/apps/android/bootik/qualification', module: ':bootik', scope: 'integration/FAMILLE-NAXA'}
+          - {app: loyable, gradle: '8.14.3', root: 'integration/FAMILLE-NAXA/apps/android/loyable-navigation3', module: ':loyable', scope: 'integration/FAMILLE-NAXA'}
+          - {app: naxa-services, gradle: '8.14.3', root: 'integration/FAMILLE-NAXA/apps/android/naxa-services/standalone', module: ':naxa-services', scope: 'integration/FAMILLE-NAXA'}
+    steps:
+      - name: Check out reviewed revision
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: ${{ matrix.scope }}
+          show-progress: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+          overwrite-settings: false
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+        with:
+          gradle-version: ${{ matrix.gradle }}
+          cache-disabled: true
+          dependency-graph: disabled
+          build-scan-publish: false
+          add-job-summary: never
+      - name: Check the updated Android code without production credentials
+        working-directory: ${{ matrix.root }}
+        shell: bash
+        env:
+          APP: ${{ matrix.app }}
+          MODULE: ${{ matrix.module }}
+          EXPECTED: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$(git rev-parse HEAD)" == "$EXPECTED" ]] || { echo '::error::REVISION'; exit 1; }
+          tmp="$(mktemp -d "$RUNNER_TEMP/release.XXXXXXXX")"
+          trap 'rm -rf -- "$tmp"' EXIT
+          mkdir -p "$tmp/home" "$tmp/gradle"
+          tasks=()
+          if [[ "$APP" == bootik ]]; then tasks+=("-PbootikApiUrl="); fi
+          if [[ "$APP" == zipple ]]; then tasks+=("-Pandroid.experimental.lint.version=8.8.2" "-Pandroid.lint.useK2Uast=false"); fi
+          if [[ "$APP" == naxa-services || "$APP" == grillad ]]; then
+            # Only the qualified signing environment may assemble Services or GrillaD.
+            tasks+=("$MODULE:processReleaseResources" "$MODULE:compileReleaseKotlin" "$MODULE:compileReleaseJavaWithJavac")
+          else
+            tasks+=("$MODULE:assembleRelease")
+          fi
+          if env -i HOME="$tmp/home" PATH="$PATH" LANG=C.UTF-8 JAVA_HOME="$JAVA_HOME" \
+            ANDROID_HOME="$ANDROID_HOME" ANDROID_SDK_ROOT="$ANDROID_HOME" \
+            GRADLE_USER_HOME="$tmp/gradle" ANDROID_USER_HOME="$tmp/home/.android" \
+            gradle --console=plain --no-daemon --no-scan --no-build-cache --no-configuration-cache \
+            --configure-on-demand --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g \
+            -Pkotlin.compiler.execution.strategy=in-process -Pandroid.useAndroidX=true \
+            "${tasks[@]}" >"$tmp/build" 2>&1; then
+            echo "RELEASE_COMPILE_OK $APP $EXPECTED"
+            if [[ "$APP" != naxa-services && "$APP" != grillad ]]; then
+              out="$GITHUB_WORKSPACE/integration/FAMILLE-NAXA/apps/android/$APP/build/outputs/apk/release"
+              mapfile -t files < <(find "$out" -name '*-unsigned.apk')
+              [[ "${#files[@]}" == 1 ]]
+              expected="cm.naxa.${APP//-/}"
+              aapt="$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -1)"
+              "$aapt" dump badging "${files[0]}" > "$tmp/manifest"
+              grep -Fq "package: name='$expected'" "$tmp/manifest"
+              ! grep -q '^application-debuggable' "$tmp/manifest" || exit 1
+              unzip -tq "${files[0]}" > /dev/null
+              echo "UNSIGNED_OFFLINE_APK $expected $(stat -c%s "${files[0]}") $(sha256sum "${files[0]}" | cut -d' ' -f1)"
+            fi
+          else
+            category=GRADLE
+            if grep -Eqi 'outofmemory|heap space|daemon disappeared' "$tmp/build"; then category=MEMORY
+            elif grep -Eqi 'SDK location|SDK platform|licenses have not|failed to find target|build tools revision' "$tmp/build"; then category=SDK
+            elif grep -Eqi 'could not resolve|could not download|could not GET|could not HEAD|timed out|429 too many|could not find [a-z]+[.]' "$tmp/build"; then category=DEPENDENCY
+            elif grep -Eqi 'google-services|firebase|matching client' "$tmp/build"; then category=FIREBASE
+            elif grep -Eqi 'keystore|signingconfig|signing config' "$tmp/build"; then category=SIGNING_REQUIRED
+            elif grep -Eqi 'AAPT|resource linking|manifest merger|resource compilation' "$tmp/build"; then category=RESOURCES
+            elif grep -Eqi 'task .*not found|cannot locate tasks|incompatible version|minimum supported gradle' "$tmp/build"; then category=TOOLCHAIN
+            elif grep -Eqi 'kotlin|javac|compilation failed' "$tmp/build"; then category=COMPILER
+            fi
+            grep -Eo '[A-Za-z]+[a-zA-Z0-9]*[.](kt|xml|kts):[0-9]+|[A-Za-z.:]+Release[A-Za-z]* FAILED|[A-Za-z]*Error[s]?[: ]+[0-9]+' "$tmp/build" | head -12 || true
+            grep -A 8 -F '* What went wrong:' "$tmp/build" | head -10 | sed -E 's/[^ ]{38,}/[long-field]/g;s|https?://[^ ]+|[url]|g' | cut -c1-150 || true
+            echo "::error::$category"
+            exit 1
+          fi

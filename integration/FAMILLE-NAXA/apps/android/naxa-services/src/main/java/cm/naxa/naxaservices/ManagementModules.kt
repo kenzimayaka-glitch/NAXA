@@ -2290,7 +2290,10 @@ fun RecurringChargesContent(
                             OutlinedButton(
                                 onClick = {
                                     scope.launch {
-                                        runCatching { repository.recordRecurringChargePayment(orgId, siteId, charge.id, balance, session.account.memberId) }
+                                        runCatching { repository.recordRecurringChargePayment(
+                                            orgId, siteId, charge.id, balance, session.account.memberId,
+                                            expectedDueAtMillis = charge.nextDueAtMillis, expectedBalanceXaf = balance
+                                        ) }
                                             .onSuccess { paymentAmount = ""; message = paidCharge }
                                             .onFailure { error = paymentFailed }
                                     }
@@ -2301,7 +2304,10 @@ fun RecurringChargesContent(
                                     val value = paymentAmount.toLongOrNull() ?: 0L
                                     if (value <= 0L || value >= balance) error = invalidPartial
                                     else scope.launch {
-                                        runCatching { repository.recordRecurringChargePayment(orgId, siteId, charge.id, value, session.account.memberId) }
+                                        runCatching { repository.recordRecurringChargePayment(
+                                            orgId, siteId, charge.id, value, session.account.memberId,
+                                            expectedDueAtMillis = charge.nextDueAtMillis, expectedBalanceXaf = balance
+                                        ) }
                                             .onSuccess { paymentAmount = ""; message = partialSaved }
                                             .onFailure { error = paymentFailed }
                                     }
