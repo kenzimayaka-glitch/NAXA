@@ -1,0 +1,58 @@
+name: NAXA+ · contrôle du certificat Android
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/naxa-plus-certificate.yml']
+  workflow_dispatch:
+permissions: {}
+jobs:
+  certificate:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 4
+    steps:
+      - name: Vérifier les quatre paramètres
+        env: &config
+          KS: ${{ secrets.NAXA_ANDROID_KEYSTORE_BASE64 }}
+          STORE: ${{ secrets.NAXA_STORE_PASS }}
+          ENTRY: ${{ secrets.NAXA_KEY_PASS }}
+          ALIAS: ${{ vars.NAXA_KEY_ALIAS || secrets.NAXA_KEY_ALIAS }}
+        run: |
+          for k in KS STORE ENTRY ALIAS; do
+            if [[ -z "${!k}" ]]; then echo "::error::Paramètre absent $k"; exit 1; fi
+          done
+      - name: Ouvrir le P12 et contrôler alias, certificat et signature éphémère
+        env: *config
+        run: |
+          cat > Check.java <<'JAVA'
+          import java.io.*;
+          import java.security.*;
+          import java.util.*;
+          class Check {
+            static String e(String n){return System.getenv(n);}
+            public static void main(String[] args){
+              String stage="Base64 / PKCS12";
+              try {
+                var ks=KeyStore.getInstance("PKCS12");
+                ks.load(new ByteArrayInputStream(Base64.getDecoder().decode(e("KS").replaceAll("\\s",""))),e("STORE").toCharArray());
+                stage="Alias";
+                String a=e("ALIAS");
+                if(!ks.isKeyEntry(a)) throw new Exception();
+                stage="Certificat historique";
+                var c=ks.getCertificate(a);
+                if(!HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(c.getEncoded())).equals("7a63082628aaeceee3d0965adb678939f5ef2c5de18d666172d3e300736c52b0")) throw new Exception();
+                stage="Mot de passe de clé";
+                var key=(PrivateKey)ks.getKey(a,e("ENTRY").toCharArray());
+                stage="Signature";
+                var s=Signature.getInstance(key.getAlgorithm().equals("EC")?"SHA256withECDSA":"SHA256withRSA");
+                byte[] m=new SecureRandom().generateSeed(32);
+                s.initSign(key); s.update(m); byte[] proof=s.sign();
+                s.initVerify(c); s.update(m);
+                if(!s.verify(proof)) throw new Exception();
+                System.out.println("Certificat historique et signature confirmés");
+              } catch(Exception ex){System.err.println("::error::"+stage); System.exit(1);}
+            }
+          }
+          JAVA
+          "$JAVA_HOME_17_X64/bin/java" Check.java
