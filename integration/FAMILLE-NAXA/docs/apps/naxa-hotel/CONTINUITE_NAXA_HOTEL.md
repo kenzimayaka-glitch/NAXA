@@ -525,3 +525,15 @@ Assemblages debug et AndroidTest, étape de tests unitaires et **22/22 tests ins
 Les [conditions DUO V01 à V09](../DUO_ACTIVATION_RESIDUELLE_2026-12-11.md) restent à contrôler séparément, notamment les données métier, les comptes, la charge du service, les notifications et la campagne F01 à F12. L’endurance doit couvrir deux appareils et les mesures à 0, 24, 48 et 72 heures.
 
 Les 24 références vidéo demeurent applicables. La vérification manuelle des références, la parité visuelle et gestuelle exhaustive, TalkBack et la recette sur appareil physique restent à prouver. Aucun accès hébergé, changement de production, déploiement, paiement, migration ou fusion.
+
+## 25 décembre 2026 · Réservation après interruption et fin de séjour
+
+**Technique 🟡 · Commercial 🔴**. Point de départ `a65b6d7012a0221542bc0206c779efed9d44d130`. Deux recettes ciblées sur GitHub Actions Jobly, données jetables uniquement.
+
+| Exigence | État | Preuve et résultat | Limites et suite |
+|---|---|---|---|
+| Retrouver un reçu après la perte de l’accusé et l’arrêt du processus | 🟢 | [6edb5feb76e7207b7e72cda3d2ea4b67d710bc8c](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51752690422/job/159989017126) · Émulateur API 35, HTTP et SQLite. Deux processus distincts. Erreur simulée après engagement, reconnexion, autre agent exclu, même référence et 30 000 FCFA hors taxes. Relecture SQL en lecture seule, une réservation confirmée et deux nuitées uniques. | La liste affiche les vingt derniers reçus individuels pour l’agent et la chambre autorisés. Aucune référence ni identifiant de session enregistré sur l’appareil. La réservation concurrente antérieure reste une preuve distincte. |
+| Séjour ouvert, folio, montant de taxe calculé, caisse, départ et ménage | 🟢 | [0abf0131913b324415247148d3f0cafbb7f5b500](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51753433682/job/159991409020) · Node et SQLite. Sous-paiement annulé, panne avant journalisation puis réouverture, un mouvement de caisse, deux écritures, un justificatif de laboratoire, un seul départ et cinq événements. Contrôles négatifs sur hôtel, client remplacé, règle expirée, employé non affecté et inspection sans droit. La chambre passe de sale à propre puis inspectée. | Le séjour de test commence après l’arrivée. La taxe est fictive. Ni facture officielle ni paiement externe. La tâche Android n’a pas été répétée sur ce changement limité au serveur. |
+| Parcours complet sur hôtel habilité et distribution | 🔴 | Manquent une origine HTTPS approuvée, le fournisseur de session, l’inventaire et les règles métier validés. | Intégration hôtel et responsable métier doivent vérifier les droits par établissement, les cinq destinations par rôle, le passage réservation–arrivée–départ et la concordance des montants. QA indépendante sur deux appareils à H0, H24, H48 et H72 avec horodatages réels, TalkBack, langues, thèmes, grands caractères et 24 références vidéo. |
+
+Les critères DUO V01 à V09 et F01 à F12 gardent leurs exigences propres. Aucune migration, fusion, opération réelle ou publication.
