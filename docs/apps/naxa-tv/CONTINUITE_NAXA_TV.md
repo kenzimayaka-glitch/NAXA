@@ -252,3 +252,24 @@ Réserves hors Supabase dédié
 - Notifications distantes, signature commerciale, distribution et installation sur matériel physique.
 - Duel Android avec serveur réel, partie complète en temps réel, relecture et extension des corpus, autres modes et compétitions.
 - TalkBack manuel et qualification exhaustive des 207 parcours et 252 interfaces. Aucun vert commercial global déduit de la CI.
+
+
+## BULK 12 — 25 décembre 2026
+
+Reprise de ac985aba sur work/naxa-tv. Douze jobs validés sur cinq campagnes GitHub Actions distinctes. Dernière révision de recette 1fb58fd7. Aucun déploiement. Migration 20261225001100_tv_review.sql appliquée uniquement sur PostgreSQL éphémère des runners. Supabase dédié demeure exclu.
+
+| Révision | Preuve et limites |
+|---|---|
+| 823785b1 | [Android, deux jobs](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51698184818) · [archive debug](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51698184818/artifacts/17814456170). Douze tests instrumentés sur API 35 et retour à la connexion après remplacement APK. Duel Afrique/Cameroun avec un joueur Compose et un second client de test, deux identités temporaires, PostgREST via adb reverse, cinq tours réels de 20 s, dix réponses, scores croisés et cinq corrections. Le transport injectable de recette ne qualifie pas la connexion HTTPS de production. |
+| 1492bf71 | [Web et régie, sept jobs](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51698259057). Deux sessions Chromium avec connexion simulée et requêtes de duel relayées à PostgREST, sans avance de l’horloge. Révélation des réponses après clôture seulement. Trois pistes audio négociées via TURN local, coupure individuelle, reprise et retrait, sans contenu sonore ni mesure de qualité audio. Régie My NAXA réservée au Régisseur. |
+| e9de2735 | [PostgreSQL et enregistreur](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51697475114). Correction personnelle, absence de réponse et refus aux tiers. Option --quarantine-hours de 0 à 24, défaut 24, retrait de licence prioritaire. Zéro entraîne une suppression au prochain contrôle. Seuil testé à 3599 et 3600 secondes. Correction de la comparaison de fichiers pour ignorer uniquement les effets de lecture sur la date d’accès tout en vérifiant identité et empreinte. |
+| 32ac0932 | [Installation release isolée](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51697033939) · [preuves](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51697033939/artifacts/17814185469). Compilation du candidat, signature éphémère vérifiée, installation sans débogage, connexion FR/EN/AR à taille de texte 130 %. Aucune clé commerciale utilisée. APK release non distribué. |
+| 1fb58fd7 | [Traçabilité](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51700021298) · [archive TSV](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51700021298/artifacts/17814771024). 41 preuves partielles contre 27 à la BULK 11, dont des acquis désormais référencés. 379 liaisons sur 420 sans preuve indexée. |
+
+Réserves à reprendre
+
+- Justificatifs de diffusion par source, médias privés et catalogue réel.
+- Exploitation de la régie, audio sur réseaux distincts et appareils réels, chat hébergé, flux autorisés, validation du délai de conservation.
+- Notifications distantes, identité de signature commerciale, distribution et installation sur appareil physique.
+- Duel entre deux appareils avec authentification et transport hébergés, extension et relecture des corpus, compétitions et modes restants.
+- TalkBack manuel et qualification exhaustive des 207 parcours et 252 interfaces. Les preuves partielles ne certifient pas une liaison complète.
