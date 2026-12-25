@@ -6,35 +6,29 @@ try{
  const context=browser
  await context.grantPermissions(['notifications'],{origin:'http://localhost:8111'})
  const page=await context.newPage()
+ const client=await context.newCDPSession(page)
+ let registrationId
+ client.on('ServiceWorker.workerRegistrationUpdated',({registrations})=>{for(const reg of registrations)if(reg.scopeURL==='http://localhost:8111/')registrationId=reg.registrationId})
+ await client.send('ServiceWorker.enable')
  await page.goto('http://localhost:8111/')
  await page.evaluate(()=>navigator.serviceWorker.ready.then(()=>true))
- const worker=context.serviceWorkers()[0]
- assert.ok(worker)
- assert.equal(await worker.evaluate(()=>Notification.permission),'granted')
+ assert.ok(registrationId)
  const job={code:3,lease:'test',device:'dev',subscription:{},notice:{version:'3.1',size:123456,locale:'fr',notes:{new:'Agenda',improved:'Guide',fixed:'Son'}}}
  let ack=''
  const db={query:async sql=>{if(sql.startsWith('select'))return {rows:[{task:job}]};ack=sql}}
- const info=await worker.evaluate(async data=>{
-  const native=self.registration.showNotification.bind(self.registration)
-  let result
-  self.registration.showNotification=async(title,options)=>{
-   await native(title,options)
-   result=[title,options.body]
+ await deliver(db,async(_,data)=>client.send('ServiceWorker.deliverPushMessage',{origin:'http://localhost:8111',registrationId,data}))
+ assert.match(ack,/^update/)
+ const info=await page.evaluate(async()=>{
+  const registration=await navigator.serviceWorker.ready
+  for(let i=0;i<200;i++){
+  const [n]=await registration.getNotifications()
+  if(!n){await new Promise(resolve=>setTimeout(resolve,50));continue}
+  const result=[n.title,n.body]
+  n.close()
+  return result
   }
-  try{
-   const event=new PushEvent('push',{data})
-   const tasks=[]
-   event.waitUntil=p=>tasks.push(p)
-   self.dispatchEvent(event)
-   await Promise.all(tasks)
-   return result
-  }finally{self.registration.showNotification=native}
- },await (async()=>{
-  let payload
-  await deliver(db,async(_,data)=>{payload=data})
-  assert.match(ack,/^update/)
-  return payload
- })())
+  throw Error('Push notification absent')
+ })
  assert.deepEqual(info,['NAXA TV 3.1 · 123456 octets','Agenda\nGuide\nSon'])
  await deliver(db,async()=>{throw {statusCode:410}})
  assert.match(ack,/^delete/)
