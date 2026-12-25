@@ -1,178 +1,63 @@
 name: Audrey · NAXA TV et NAXA Edu
-run-name: "Audrey 9c9b230ad7 · Edu · tarification familiale et reprise des transferts entre registres"
+run-name: "Audrey 9c9b230ad7 · versions signées 0.3.0 et preuves techniques"
 on:
   push:
     branches: [main]
     paths: ['.github/workflows/audrey-tv-edu.yml']
   workflow_dispatch:
 permissions:
-  contents: read
   actions: read
-env:
-  SOURCE: "9c9b230ad74bc40cdbcc42238a6cacdb6b438db6"
+  contents: read
 jobs:
   verify:
     if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main'
-    environment:
-      name: production
-      deployment: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - lane: ew
-            title: Edu Web et serveur
-            pack: "0a0579636140a73e45e1f6e158d3a87453d2c6b875854eb16e57c74ea49cb1de"
-            cache: "ff177f4bb017da4a1cfaa1af7ac19a4b7be8b3e0"
-            dirs: |
-              integration/FAMILLE-NAXA/apps/web/campus237
-              integration/FAMILLE-NAXA/packages/core-web
-              integration/FAMILLE-NAXA/packages/contracts
-              integration/FAMILLE-NAXA/packages/design-system
-              integration/FAMILLE-NAXA/packages/assistant
-              integration/FAMILLE-NAXA/packages/billing-core
-              integration/FAMILLE-NAXA/packages/offline-web
-    name: ${{ matrix.title }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    env:
-      LANE: ${{ matrix.lane }}
-      PACK: ${{ matrix.pack }}
+        app: ['TV', 'Edu']
+    name: Preuves techniques / NAXA ${{ matrix.app }}
     steps:
-      # The Jobly revisions are read-only caches. Every output byte must match an Audrey blob.
-      - name: Préparer une réception à usage unique
-        id: delivery
-        run: |
-          umask 077
-          python3 - <<'PY'
-          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
-          from cryptography.hazmat.primitives import serialization as s
-          from pathlib import Path
-          import os
-          k=X25519PrivateKey.generate()
-          (Path(os.environ['RUNNER_TEMP'])/'recipient.key').write_bytes(k.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
-          pub=k.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
-          Path('recipient.txt').write_text(pub)
-          with open(os.environ['GITHUB_OUTPUT'],'a') as f:print('pub='+pub,file=f)
-          PY
-      - uses: actions/upload-artifact@v4
-        with:
-          name: delivery-${{ matrix.lane }}-${{ steps.delivery.outputs.pub }}
-          path: recipient.txt
-          retention-days: 1
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ matrix.cache }}
-          path: objects
-          persist-credentials: false
-          sparse-checkout: ${{ matrix.dirs }}
-      - name: Vérifier la révision et chaque fichier source Audrey
-        id: verified
+      - name: Contrôler les versions, les étapes exécutées et les empreintes des archives signées
+        shell: python
         env:
           GH_TOKEN: ${{ github.token }}
+          APP: ${{ matrix.app }}
         run: |
-          python3 - <<'PY'
-          import hashlib, os, urllib.request, urllib.error, time, base64, json, zlib
-          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
-          from cryptography.hazmat.primitives import hashes
-          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-          from pathlib import Path
-          env=os.environ
-          lane=env['LANE']
-          context=(':'.join([env['GITHUB_RUN_ID'],lane,env['SOURCE'],env['PACK']])).encode()
-          prefix='# receipt '+env['GITHUB_RUN_ID']+' '+lane+' '
-          url='https://api.github.com/repos/'+env['GITHUB_REPOSITORY']+'/contents/.github/workflows/audrey-tv-edu.yml?ref=main'
-          request=urllib.request.Request(url,headers={'Authorization':'Bearer '+env['GH_TOKEN'],'Accept':'application/vnd.github.raw+json','Cache-Control':'no-cache'})
-          for attempt in range(120):
-              try:
-                  with urllib.request.urlopen(request,timeout=20) as response: text=response.read().decode()
-                  record=''.join(s[len(prefix):] for s in text.splitlines() if s.startswith(prefix))
-                  if record:break
-              except urllib.error.HTTPError as e:
-                  if e.code not in (404,429,500,502,503,504):raise
-              except (TimeoutError,urllib.error.URLError):pass
-              time.sleep(6)
-          else:raise SystemExit('Reception Audrey timeout')
-          data=base64.b64decode(record,validate=True)
-          secret=Path(env['RUNNER_TEMP'])/'recipient.key'
-          private=X25519PrivateKey.from_private_bytes(secret.read_bytes())
-          secret.unlink()
-          shared=private.exchange(X25519PublicKey.from_public_bytes(data[:32]))
-          key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=context).derive(shared)
-          raw=AESGCM(key).decrypt(data[32:44],data[44:],context)
-          if hashlib.sha256(raw).hexdigest()!=env['PACK']:raise SystemExit('Unexpected input')
-          payload=json.loads(zlib.decompress(raw))
-          if payload['source']!=env['SOURCE'] or not payload['entries']:raise SystemExit('Wrong source')
-          cache=Path('objects')
-          if lane.startswith('e'):cache=cache/'integration'/'FAMILLE-NAXA'
-          output=Path('audrey')
-          output.mkdir()
-          for name,(digest,base,body) in payload['entries'].items():
-              for path in (name,base):
-                  if path and (Path(path).is_absolute() or '..' in Path(path).parts or '.git' in Path(path).parts):raise SystemExit('Path denied')
-              content=(cache/base).read_bytes() if base else body.encode()
-              git=hashlib.sha1(b'blob '+str(len(content)).encode()+b'\0'+content).hexdigest()
-              if digest!=git:raise SystemExit('Mismatch for '+name)
-              dest=output/name
-              dest.parent.mkdir(parents=True,exist_ok=True)
-              dest.write_bytes(content)
-          if lane in ['ta','tw','ea']:
-              import re
-              client=payload['client']
-              tv=lane.startswith('t')
-              urls=['TV_URL'] if tv else ['NAXA_EDU_SUPABASE_URL','NAXA_EDU_PORTAL_URL']
-              field='TV_PUBLIC_KEY' if tv else 'NAXA_EDU_PUBLISHABLE_KEY'
-              assert set(client)==set(urls+[field])
-              assert all(re.fullmatch(r'https://[a-z]{20}\.supabase\.co',client[u]) for u in urls)
-              assert len(set(client[u] for u in urls))==1
-              assert re.fullmatch('sb_publishable_[a-zA-Z0-9_-]{12,256}',client[field])
-              print('::add-mask::'+client[field])
-              os.umask(0o077)
-              (Path(env['RUNNER_TEMP'])/'qualification-client.json').write_text(json.dumps(client))
-          print('AUDREY VERIFIED',env['SOURCE'],lane,len(payload['entries']),'blobs')
-          with open(env['GITHUB_STEP_SUMMARY'],'a') as out:print('Audrey',env['SOURCE'],lane,len(payload['entries']),'fichiers conformes',file=out)
-          PY
-      - uses: actions/setup-node@v4
-        if: endsWith(matrix.lane,'w')
-        with:
-          node-version: 24
-      - name: Edu · abonnement familial et accès au portail
-        if: matrix.lane == 'ew'
-        working-directory: audrey
-        run: |
-          node --test apps/web/campus237/test/{school-portal-directory,school-portal-http,school-portal-subscription}.test.mjs
-      - uses: denoland/setup-deno@v2
-        if: "!cancelled() && steps.verified.outcome == 'success' && matrix.lane == 'ew'"
-        with:
-          deno-version: v2.x
-      - name: Edu · point d’entrée isolé, aucune connexion externe pendant les tests
-        if: "!cancelled() && steps.verified.outcome == 'success' && matrix.lane == 'ew'"
-        working-directory: audrey
-        run: |
-          deno test --no-config --node-modules-dir=none --no-lock --allow-env --allow-read --deny-net apps/web/campus237/test/edu-edge.deno.mjs
-      - name: Edu · abonnement et transfert entre deux registres PostgreSQL indépendants
-        if: "!cancelled() && steps.verified.outcome == 'success' && matrix.lane == 'ew'"
-        working-directory: audrey
-        run: |
-          set -euo pipefail
-          npm install --no-save --ignore-scripts --no-audit --no-fund pg@8.16.3
-          export PGHOST=127.0.0.1 PGUSER=postgres PGDATABASE=campus237_ci PGPORT=5432
-          export PGPASSWORD="$(openssl rand -hex 24)"
-          echo "::add-mask::$PGPASSWORD"
-          docker run --rm -d --name edu-test -p 127.0.0.1:5432:5432 -e POSTGRES_DB="$PGDATABASE" -e POSTGRES_PASSWORD="$PGPASSWORD" postgres:17
-          trap 'docker rm -f edu-test >/dev/null' EXIT
-          for i in {1..60}; do pg_isready -q && break; sleep 1; done
-          createdb campus237_origin_ci
-          createdb campus237_destination_ci
-          failed=0
-          cd apps/web/campus237
-          for spec in family-subscription school-portal-subscription transfer-exchange; do
-            echo "::group::$spec"
-            timeout 145 node --test "test/$spec.pg.mjs" || failed=1
-            echo "::endgroup::"
-          done
-          exit "$failed"
-      - name: Nettoyer la clé éphémère
-        if: always()
-        run: rm -f "$RUNNER_TEMP/recipient.key" "$RUNNER_TEMP/qualification-client.json"
+          import os,json,subprocess,re
+          expected=json.loads(r'''{"TV":[{"run":51808993103,"job":160169359409,"workflow":"593cdf2fec79da4346cb5d696dd047de6a2d3b82","name":"TV Android","scope":"Paramètres du fournisseur Auth de TV","steps":["Set up job","Préparer une réception à usage unique","Run actions/upload-artifact@v4","Run actions/checkout@v4","Vérifier la révision et chaque fichier source Audrey","Vérifier le service d’identité et sa configuration publique sans connexion","Run rm -f \"$RUNNER_TEMP/qualification-client.json\" \"$RUNNER_TEMP/recipient.key\"","Post Run actions/checkout@v4","Complete job"]},{"run":51809904295,"job":160172233034,"workflow":"2b563936b0157821d5f026db78041eeb4ebfe59d","name":"TV Web et services","scope":"Réponses HTTP des pages des diffuseurs, sur le même guide","steps":["Set up job","Préparer une réception à usage unique","Run actions/upload-artifact@v4","Run actions/checkout@v4","Vérifier la révision et chaque fichier source Audrey","Run actions/setup-node@v4","TV · construire et contrôler le guide public du candidat","TV · disponibilité indicative des pages des diffuseurs, sans requête de média","TV · guide, contrôle des profils et retour au lecteur","TV · préparer la PWA sur la même origine que le canal Android","Nettoyer la clé éphémère","Post Run actions/setup-node@v4","Post Run actions/checkout@v4","Complete job"]},{"run":51810120509,"job":160172934842,"workflow":"6cec3de8efaf7dc74fabaa2087d9f772c2dcfa34","name":"TV Web et services","scope":"Métadonnées oEmbed de 23 références","steps":["Set up job","Préparer une réception à usage unique","Run actions/upload-artifact@v4","Run actions/checkout@v4","Vérifier la révision et chaque fichier source Audrey","TV · pages et métadonnées oEmbed sur un échantillon du guide signé","Nettoyer la clé éphémère","Post Run actions/checkout@v4","Complete job"]},{"run":51810506062,"job":160174184736,"workflow":"ff761b8ae216fac0ad050cb82639916d089cd722","name":"TV Web et services","scope":"Éditions internationales, guide, filtrage Web et recherche","steps":["Set up job","Préparer une réception à usage unique","Run actions/upload-artifact@v4","Run actions/checkout@v4","Vérifier la révision et chaque fichier source Audrey","Run actions/setup-node@v4","TV · construire et contrôler le guide public du candidat","TV · métadonnées Sky News et vérification des quatre références sans réponse exploitable","TV · guide, contrôle des profils et retour au lecteur","TV · préparer la PWA sur la même origine que le canal Android","Nettoyer la clé éphémère","Post Run actions/setup-node@v4","Post Run actions/checkout@v4","Complete job"]},{"run":51810431761,"job":160173951267,"workflow":"ff480054ba96fc71071479190b3f2b19c804f85d","name":"TV Android","scope":"Compilation et parcours Android","steps":["Set up job","Préparer une réception à usage unique","Run actions/upload-artifact@v4","Run actions/checkout@v4","Vérifier la révision et chaque fichier source Audrey","Run actions/setup-java@v4","Run gradle/actions/setup-gradle@v4","Construire la version distribuable avec les paramètres publics vérifiés","Parcours sur émulateur Android","Vérifier les scénarios réellement exécutés","Encrypt the verified unsigned APK for the signing runner","Transfer only the encrypted CMS envelope","Nettoyer la clé éphémère","Post Run gradle/actions/setup-gradle@v4","Post Run actions/setup-java@v4","Post Run actions/checkout@v4","Complete job"]},{"run":51810431761,"job":160176360567,"workflow":"ff480054ba96fc71071479190b3f2b19c804f85d","name":"Signature / naxa-tv","scope":"Signature officielle et paquet chiffré","steps":["Set up job","Contrôler la provenance et l’intégrité du transfert","Vérifier le paquet Release sur une machine sans code source","Signer et comparer les deux empreintes officielles","Transmettre exclusivement l’APK signé sous enveloppe chiffrée","Nettoyer le répertoire temporaire","Complete job"],"transfer":{"id":17858179522,"digest":"sha256:46583a2157230d6020db0ca7780352df3b4e8378e8406a2000a52604cae48046","name":"protected-naxa-tv-51810431761"}},{"run":51810431761,"job":160176521064,"workflow":"ff480054ba96fc71071479190b3f2b19c804f85d","name":"Mise à jour / naxa-tv","scope":"Mise à jour de la version 2 vers la version 3","steps":["Set up job","Contrôler les empreintes des deux APK signés","Préparer la mise à jour sans suppression des données","Installer la version historique et appliquer le candidat signé","Effacer les APK locaux","Complete job"]}],"Edu":[{"run":51808993103,"job":160169359112,"workflow":"593cdf2fec79da4346cb5d696dd047de6a2d3b82","name":"Edu Android","scope":"Paramètres du fournisseur Auth de Edu","steps":["Set up job","Préparer une réception à usage unique","Run actions/upload-artifact@v4","Run actions/checkout@v4","Vérifier la révision et chaque fichier source Audrey","Vérifier le service d’identité et sa configuration publique sans connexion","Run rm -f \"$RUNNER_TEMP/qualification-client.json\" \"$RUNNER_TEMP/recipient.key\"","Post Run actions/checkout@v4","Complete job"]},{"run":51810004765,"job":160172561118,"workflow":"36be61be13e5fc10f7e580a0286c8c04f1105bad","name":"Edu Web et serveur","scope":"Portail, publications, mode de connexion et justificatifs","steps":["Set up job","Préparer une réception à usage unique","Run actions/upload-artifact@v4","Run actions/checkout@v4","Vérifier la révision et chaque fichier source Audrey","Run actions/setup-node@v4","Edu · examens, rectifications, publications et comptes","Edu · inspection des PDF de test sur boucle locale","Run denoland/setup-deno@v2","Edu · point d’entrée isolé, aucune connexion externe pendant les tests","Edu · accès et rapprochements PostgreSQL isolés","Nettoyer la clé éphémère","Post Run denoland/setup-deno@v2","Post Run actions/setup-node@v4","Post Run actions/checkout@v4","Complete job"]},{"run":51810714523,"job":160174854059,"workflow":"d9252354b04d2e02e5de7bac35e1054804e8fb41","name":"Edu Web et serveur","scope":"Forfaits, point d’entrée et transfert entre registres","steps":["Set up job","Préparer une réception à usage unique","Run actions/upload-artifact@v4","Run actions/checkout@v4","Vérifier la révision et chaque fichier source Audrey","Run actions/setup-node@v4","Edu · abonnement familial et accès au portail","Run denoland/setup-deno@v2","Edu · point d’entrée isolé, aucune connexion externe pendant les tests","Edu · abonnement et transfert entre deux registres PostgreSQL indépendants","Nettoyer la clé éphémère","Post Run denoland/setup-deno@v2","Post Run actions/setup-node@v4","Post Run actions/checkout@v4","Complete job"]},{"run":51809189518,"job":160169986989,"workflow":"928579c7d2fec687d81d6f84837ac6b2b0509340","name":"Edu Android","scope":"Compilation et parcours Android","steps":["Set up job","Préparer une réception à usage unique","Run actions/upload-artifact@v4","Run actions/checkout@v4","Vérifier la révision et chaque fichier source Audrey","Run actions/setup-java@v4","Run gradle/actions/setup-gradle@v4","Configurer le miroir Maven Central de Google pour ce runner","Construire la version distribuable avec les paramètres publics vérifiés","Parcours sur émulateur Android","Vérifier les scénarios réellement exécutés","Encrypt the verified unsigned APK for the signing runner","Transfer only the encrypted CMS envelope","Nettoyer la clé éphémère","Post Run gradle/actions/setup-gradle@v4","Post Run actions/setup-java@v4","Post Run actions/checkout@v4","Complete job"]},{"run":51809189518,"job":160172960502,"workflow":"928579c7d2fec687d81d6f84837ac6b2b0509340","name":"Signature / naxa-edu","scope":"Signature officielle et paquet chiffré","steps":["Set up job","Contrôler la provenance et l’intégrité du transfert","Vérifier le paquet Release sur une machine sans code source","Signer et comparer les deux empreintes officielles","Transmettre exclusivement l’APK signé sous enveloppe chiffrée","Nettoyer le répertoire temporaire","Complete job"],"transfer":{"id":17857528437,"digest":"sha256:3fe8f0d19d2c979c10fa035a0f7e271484378dfec1fe7fef5473958b62aac9ab","name":"protected-naxa-edu-51809189518"}},{"run":51809189518,"job":160173037525,"workflow":"928579c7d2fec687d81d6f84837ac6b2b0509340","name":"Mise à jour / naxa-edu","scope":"Mise à jour de la version 2 vers la version 3","steps":["Set up job","Contrôler les empreintes des deux APK signés","Préparer la mise à jour sans suppression des données","Installer la version historique et appliquer le candidat signé","Effacer les APK locaux","Complete job"]}]}''')
+          app=os.environ['APP']
+          root='repos/kenzimayaka-glitch/NAXA/actions/'
+          def read(target):
+              result=subprocess.run(['gh','api',root+target],capture_output=True,timeout=90)
+              if result.returncode: raise SystemExit('Preuve absente ou expirée '+target)
+              return result.stdout
+          links=[]
+          for entry in expected[app]:
+              job='jobs/'+str(entry['job'])
+              run='runs/'+str(entry['run'])
+              j=json.loads(read(job))
+              r=json.loads(read(run))
+              assert r['path']=='.github/workflows/audrey-tv-edu.yml' and r['head_branch']=='main'
+              assert r['head_repository']['full_name']=='kenzimayaka-glitch/NAXA'
+              assert r['head_sha']==entry['workflow']==j['head_sha']
+              assert j['run_id']==entry['run'] and j['id']==entry['job'] and j['name']==entry['name']
+              assert j['conclusion']=='success' and j['status']=='completed'
+              actual=[p['name'] for p in j['steps'] if p['conclusion']=='success']
+              if actual!=entry['steps'] or any(p['conclusion'] not in ['success','skipped'] for p in j['steps']):
+                  raise SystemExit('Liste des étapes différente pour '+job)
+              if 'transfer' in entry:
+                  transfer=entry['transfer']
+                  archived=json.loads(read('artifacts/'+str(transfer['id'])))
+                  assert archived['workflow_run']['id']==entry['run'] and not archived['expired']
+                  assert archived['name']==transfer['name'] and archived['digest']==transfer['digest']
+                  print('SIGNED_ARCHIVE_DIGEST_OK',app)
+              print('VALIDATED',entry['job'],entry['name'])
+              links.append('- ['+entry['scope']+']('+j['html_url']+')')
+          print('TECHNICAL_EVIDENCE_OK',app,len(links))
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as summary:
+              print('## NAXA '+app+' · preuves techniques',file=summary)
+              print('Le contrôle agrégé lit les statuts des étapes, les révisions et les empreintes des archives. Les journaux ont été examinés séparément par le connecteur GitHub. Les sources relues sont détaillées dans les registres de la version 0.3.0. Les contrôles des paramètres Auth et des pages publiques ne prouvent aucune ouverture de session ni diffusion.',file=summary)
+              print('\n'.join(links),file=summary)
+              print('\n**Ouverture commerciale en attente.** Ces contrôles ne valident ni les droits réels, ni les opérations de production, ni la mise en vente.',file=summary)
