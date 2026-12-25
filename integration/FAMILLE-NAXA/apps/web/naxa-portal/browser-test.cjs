@@ -13,7 +13,8 @@ await page.goto('http://127.0.0.1:4173/');page.setDefaultTimeout(6000);
  const checkImage=async selector=>{
    const photo=page.locator(selector).first();
 await photo.scrollIntoViewIfNeeded();
-await photo.evaluate(img=>img.decode());
+await page.waitForFunction(img=>!!img.currentSrc&&img.complete,await photo.elementHandle(),{timeout:6000});
+   await photo.evaluate(img=>img.decode());
    assert.ok(await photo.evaluate(img=>img.naturalWidth>0&&new URL(img.currentSrc).origin===location.origin));
    assert.equal(await photo.evaluate(img=>getComputedStyle(img).animationName),'none');
  };
@@ -73,7 +74,7 @@ assert.match(await page.locator('#prepared').inputValue(),/Sample message/);
 assert.match(await page.locator('#prepared').inputValue(),/Product concerned: NAXA/);
 assert.deepEqual(errors,[]);
 await page.goto('http://127.0.0.1:4173/solutions/grillad/');
-await page.locator('.editorial-photo img').first().evaluate(img=>img.decode());
+await checkImage('.editorial-photo img');
 assert.ok(await page.locator('.editorial-photo img').first().evaluate(img=>img.naturalWidth>0&&new URL(img.currentSrc).origin===location.origin));
 await page.goto('http://127.0.0.1:4173/en/');
 assert.equal(await page.locator('html').getAttribute('lang'),'en');
