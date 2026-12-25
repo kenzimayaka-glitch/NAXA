@@ -36,10 +36,11 @@ function normalizePhone(value: string | null | undefined): string | null {
 }
 function parseAmount(value: string | undefined): number | null {
   if (!value) return null;
-  const digits = value.replace(/[^\d]/g, "");
-  if (!digits) return null;
-  const amount = Number(digits);
-  return Number.isSafeInteger(amount) && amount > 0 ? amount : null;
+  // Keep the same integral XAF limits and group validation as SmsPaymentParser.
+  const whole = value.trim().replace(/[,.]00$/, "");
+  if (!/^(?:[0-9]+|[0-9]{1,3}([ ,.])[0-9]{3}(?:\1[0-9]{3})*)$/.test(whole)) return null;
+  const amount = Number(whole.replace(/[^0-9]/g, ""));
+  return Number.isSafeInteger(amount) && amount > 0 && amount <= 2147483647 ? amount : null;
 }
 function parseProviderDate(value: string | undefined): string | null {
   if (!value) return null;
@@ -48,6 +49,8 @@ function parseProviderDate(value: string | undefined): string | null {
   const iso = match[1] + "-" + match[2] + "-" + match[3] + "T" + match[4] + ":" + match[5] + ":" + (match[6] ?? "00") + "+01:00";
   const date = new Date(iso);
   if (!Number.isFinite(date.getTime())) return null;
+  // JS rolls e.g. 30 February into March. Demand the exact provider wall clock.
+  if (new Date(date.getTime() + 3_600_000).toISOString().slice(0, 19) !== iso.slice(0, 19)) return null;
   return date.toISOString();
 }
 function matchesCollectionFilter(senderId: string | null, channel: PaymentChannel): boolean {
@@ -100,7 +103,7 @@ export function parsePromoteurPaymentSms(
   }
 
   if (channel === "mtn_momo") {
-    const payer = text.match(/(?:votre paiement|your payment) de? ?([0-9][0-9 .,]*)\s*(?:xaf|fcfa)\s+(?:a|to)\s+.+?\(([0-9]{8,15})\)\s+(?:a ete finalise a|was (?:successfully )?completed at|was successful at)\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})/);
+    const payer = text.match(/(?:votre paiement de |your payment (?:of )?)([0-9][0-9 .,]*)\s*(?:xaf|fcfa)\s+(?:a|to)\s+.+?\(([0-9]{8,15})\)\s+(?:a ete finalise a|was (?:successfully )?completed at|was successful at)\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})/);
     if (payer) {
       const ref = text.match(/(?:identifiant de transaction financiere|financial transaction id)\s*:\s*([a-z0-9-]+)/);
       const amount = parseAmount(payer[1]);
