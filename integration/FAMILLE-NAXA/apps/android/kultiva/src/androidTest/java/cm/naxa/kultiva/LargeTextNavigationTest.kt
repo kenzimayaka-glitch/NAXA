@@ -97,7 +97,13 @@ class LargeTextNavigationTest {
                 waitFor("Tab Market")
                 waitFor("Tab Assistant")
                 activate("Tab Farm")
-                waitFor("Mon exploitation")
+                waitFor("My farm")
+                waitFor("Open Plots and crops")
+                activate("Tab Market")
+                waitFor("Farm market")
+                waitFor("Open Sell")
+                activate("Tab Today")
+                waitFor("My farm, my future.")
             } finally {
                 instrumentation.runOnMainSync { activity.finish() }
             }
