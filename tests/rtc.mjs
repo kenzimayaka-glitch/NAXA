@@ -96,6 +96,22 @@ try{
  await client.evaluate(()=>grant())
  await client.waitForFunction(()=>takes[1].getTracks().every(t=>t.readyState==='ended'))
  assert.deepEqual(await client.evaluate(()=>[takes.length,takes[1].getVideoTracks().length,signals.filter(s=>s==='offer').length]),[2,0,1])
+ // If consent changes during the browser prompt, do not publish another SDP.
+ await client.evaluate(()=>{
+  window.grant=null
+  window.stage={state:'live',invited:true,confirmed:true,video:true,muted:false}
+ })
+ await refresh()
+ await click('Activer micro et caméra')
+ await client.waitForFunction(()=>!!window.grant)
+ await client.evaluate(()=>{window.stage.video=false;grant()})
+ await client.waitForFunction(()=>takes[2].getTracks().every(t=>t.readyState==='ended'),null,{timeout:12000})
+ assert.equal(await client.evaluate(()=>signals.filter(s=>s==='offer').length),1)
+ await client.evaluate(()=>{window.deferMedia=false})
+ await click('Activer le micro')
+ await client.waitForFunction(()=>signals.filter(s=>s==='offer').length===2)
+ await client.evaluate(()=>window.dispatchEvent(new Event('pagehide')))
+ assert.equal(await client.evaluate(()=>takes[3].getTracks().every(t=>t.readyState==='ended')),true)
  await client.evaluate(()=>detachGuest())
  await client.close()
 }finally{await browser.close()}

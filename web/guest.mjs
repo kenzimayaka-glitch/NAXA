@@ -58,7 +58,19 @@ export function participate(root,room,auth,lang){
      const fresh=await stage()
      if(stopped||stamp!==generation||document.hidden||!live(fresh)||fresh.video!==g.video||fresh.muted!==false)return
      mode=g.video;paused=false
-     const active=guest(room,auth.user.id,rpc)
+     // Camera permission may arrive long after the initial click. Verify consent
+     // again before sending the offer and before applying the studio answer.
+     const guardedSignal=async(name,data)=>{
+      if(data.p_action==='leave')return rpc(name,data)
+      const answer=data.p_action==='response'
+      const reply=answer?await rpc(name,data):null
+      if(!answer||reply?.sdp){
+       const grant=await stage()
+       if(peer!==active||stopped||document.hidden||!live(grant)||grant.video!==g.video||grant.muted!==false)throw Error('consent changed')
+      }
+      return answer?reply:rpc(name,data)
+     }
+     const active=guest(room,auth.user.id,guardedSignal)
      peer=active
      render(fresh)
      // Leave remains available while the permission dialog or ICE is pending.
