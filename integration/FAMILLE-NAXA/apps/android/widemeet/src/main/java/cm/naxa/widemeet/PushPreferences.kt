@@ -215,9 +215,13 @@ class WideMeetMessagingService:FirebaseMessagingService(){
  override fun onMessageReceived(message:RemoteMessage){
   if(!configured()||!permission(this)||!prefs(this).getBoolean("device-enabled",false)||message.data["app_id"]!="WIDEMEET")return
   val id=message.data["notification_id"]?:return
-  if(!id.matches(Regex("^[0-9a-f-]{36}$")))return
-  channel(this);val intent=PendingIntent.getActivity(this,0,Intent(this,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP),PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+  if(!canonicalNoticeId(id))return
+  channel(this);val intent=PendingIntent.getActivity(this,0,noticeTapIntent(this,id),PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE)
   val n=Notification.Builder(this,Channel).setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle("WideMeet").setContentText("Nouvelle notification / New notification").setContentIntent(intent).setAutoCancel(true).setVisibility(Notification.VISIBILITY_PRIVATE).build()
   getSystemService(NotificationManager::class.java).notify(id,1,n)
  }
 }
+
+internal fun noticeTapAllowed(context:Context,actor:Session):Boolean =
+ configured() && BuildConfig.WIDEMEET_NOTICES_ENABLED && permission(context) &&
+ prefs(context).getBoolean("device-enabled",false) && prefs(context).getBoolean(scopeKey(actor),false)

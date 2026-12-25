@@ -55,10 +55,21 @@ private val menuFr=listOf("Contacts et favoris","Actualités","Équipe","Réunio
 private val menuEn=listOf("Contacts and favorites","News","Team","Concurrent meetings","Statistics","Polls and surveys","Decisions and tasks","Subscriptions","Security","Live chat and support","FAQ","Language","Appearance","Settings","WideMeet Connect","Transcription and AI","Translation and listening")
 
 class MainActivity:ComponentActivity(){
- override fun onCreate(savedInstanceState:Bundle?){super.onCreate(savedInstanceState);window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);enableEdgeToEdge();setContent{WideMeetRoot()}}
+ private var pendingNotice by mutableStateOf<String?>(null)
+ override fun onCreate(savedInstanceState:Bundle?){
+  super.onCreate(savedInstanceState)
+  if(savedInstanceState==null)pendingNotice=noticeFromTap(this,intent)
+  window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+  enableEdgeToEdge()
+  setContent{WideMeetRoot(pendingNotice){if(it==pendingNotice)pendingNotice=null}}
+ }
+ override fun onNewIntent(next:android.content.Intent){
+  super.onNewIntent(next)
+  pendingNotice=noticeFromTap(this,next)
+ }
 }
 
-@Composable private fun WideMeetRoot(){
+@Composable private fun WideMeetRoot(pendingNotice:String?,consumeNotice:(String)->Unit){
  val context=LocalContext.current
  val gateway=remember{AuthGateway(context,BuildConfig.WIDEMEET_AUTH_URL)}
  val roomGateway=remember{RoomGateway(BuildConfig.WIDEMEET_AUTH_URL)}
@@ -83,6 +94,30 @@ class MainActivity:ComponentActivity(){
  var detail by rememberSaveable{mutableStateOf("")}
  var menu by rememberSaveable{mutableStateOf(false)}
  var tour by rememberSaveable{mutableIntStateOf(-1)}
+ // A tap carries only a notice ID. Resolve its current meeting under the authenticated lease.
+ val latestNotice by rememberUpdatedState(pendingNotice)
+ val latestActor by rememberUpdatedState(session)
+ LaunchedEffect(pendingNotice,session,current?.id,locked,signIn,switching,renewing) {
+  val id=pendingNotice ?: return@LaunchedEffect
+  val actor=session ?: return@LaunchedEffect
+  if(locked || signIn || renewing)return@LaunchedEffect
+  if(switching || current==null || actor.requirePasswordChange) {
+   consumeNotice(id)
+   return@LaunchedEffect
+  }
+  try {
+   val meeting=resolveTappedMeeting(id,actor,roomGateway::request) {
+    latestNotice==id && latestActor===actor && !switching && !locked &&
+     noticeTapAllowed(context,actor)
+   }
+   if(meeting!=null && latestNotice==id && latestActor===actor) {
+    requestedMeeting=meeting
+    menu=false
+    detail=""
+    tab=1
+   }
+  }finally{consumeNotice(id)}
+ }
  // A committed system return closes the current native screen, not the whole activity.
  BackHandler(enabled=!locked&&!switching&&!renewing&&(signIn||detail.isNotEmpty()||tab!=0)){
   when {
