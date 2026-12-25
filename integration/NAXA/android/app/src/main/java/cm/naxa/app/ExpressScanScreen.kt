@@ -219,7 +219,7 @@ internal fun ExpressScanDialog(draft:JSONObject,busy:Boolean,notice:String?,onCo
                 // needs room for both a product description and its quantity controls.
                 val largeType = LocalDensity.current.fontScale > 1.3f
                 val compact = largeType && androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 740
-                val cameraWeight = if (compact) .34f else .38f
+                val cameraWeight = if (compact) .24f else .38f
                 if(fallback) {
                     if(!busy) CounterBarcodeCapture(label="Scanner une boîte",onCode={onCode(it)})
                     OutlinedTextField(codeInput,{if(!busy)codeInput=it.take(512)},readOnly=busy,
@@ -250,10 +250,9 @@ internal fun ExpressScanDialog(draft:JSONObject,busy:Boolean,notice:String?,onCo
                         }
                         if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                         if (!compact) notice?.let{Text(it,style=MaterialTheme.typography.bodySmall)}
-                        LazyColumn(Modifier.weight(1f).testTag("express-basket"),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                        LazyColumn(Modifier.fillMaxWidth().weight(1f).testTag("express-basket"),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                             if (compact) {
                                 if (notice != null) item { Text(notice, style=MaterialTheme.typography.bodySmall) }
-                                item { ExpressBasketCount(rows.sumOf { it.qty }) }
                             }
                             if(rows.isEmpty())item {
                                 Box(Modifier.fillMaxWidth().padding(32.dp),contentAlignment=Alignment.Center) {
@@ -286,6 +285,9 @@ internal fun ExpressScanDialog(draft:JSONObject,busy:Boolean,notice:String?,onCo
                                     }
                                 }
                             }
+                            // On small screens, expose the first product before the
+                            // summary, so its quantity actions are reachable at once.
+                            if (compact) item { ExpressBasketCount(rows.sumOf { it.qty }) }
                         }
                         Button(onCheckout,enabled=!busy && rows.isNotEmpty() && draft.getLong("total_net")>0,
                             modifier=Modifier.fillMaxWidth().heightIn(min=56.dp)){
