@@ -28,11 +28,11 @@ class MainActivity:ComponentActivity(){
   enableEdgeToEdge()
   window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
   val vault=Vault(this)
-  setContent{ App(vault) }
+  setContent{ Workspace(applicationContext,vault) }
  }
 }
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable fun App(vault:Vault){
+@Composable fun App(vault:Vault,account:AccountSpace?,canLogin:Boolean,openSession:()->Unit){
  val system=isSystemInDarkTheme()
  var dark by rememberSaveable{mutableStateOf(system)}
  val navy=Color(0xFF122641)
@@ -60,6 +60,16 @@ class MainActivity:ComponentActivity(){
   try{rows=withContext(Dispatchers.IO){vault.read()};records=withContext(Dispatchers.IO){ledger.read()};more=withContext(Dispatchers.IO){other.read()}}catch(e:Exception){failed=true}
   busy=false
  }
+ var transmission by remember{mutableStateOf("Aucune version envoyée")}
+ var retry by remember{mutableIntStateOf(0)}
+ LaunchedEffect(account,rows,records,more,busy,retry){
+  if(account!=null && !busy && !failed && rows.isNotEmpty()){
+   transmission="Envoi en attente"
+   transmission=try{sendScoped(account,rows,records.map{"P033" to it} + more.map{"P036" to it})}
+   catch(e:CancellationException){throw e}
+   catch(e:Exception){"Envoi non confirmé · vérifier la session"}
+  }
+ }
  MaterialTheme(colorScheme=if(dark)darkColorScheme(primary=Color(0xFFB3D9FF)) else lightColorScheme(primary=navy,background=Color(0xFFFAF8F2))){
  ModalNavigationDrawer(drawerState=drawer,drawerContent={ModalDrawerSheet{
   Text(product,Modifier.padding(24.dp),style=MaterialTheme.typography.headlineSmall)
@@ -77,17 +87,26 @@ class MainActivity:ComponentActivity(){
   },label={Text(t,style=MaterialTheme.typography.labelSmall)})}
  }}){pad->
  NavDisplay(backStack=stack,onBack={if(stack.size>1)stack.removeAt(stack.lastIndex)},modifier=Modifier.padding(pad).imePadding(),entryProvider={i:Int->NavEntry(i){
-  if(i==8)QueuePage(rows,records + more){key->selected=key;expanded=false;go(6)}
+  if(i==8)QueuePage(if(account==null)null else transmission,rows,records + more){key->selected=key;expanded=false;go(6)}
   else if(i==7)SearchPage(rows){r->selected=r[labels.size];expanded=false;go(6)}
   else LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)){
    item{Text(if(i==2)operation else if(i>=5)"Brouillon" else tabs[i],style=MaterialTheme.typography.headlineMedium)
-    Text("Essai hors ligne · données fictives uniquement",style=MaterialTheme.typography.bodySmall)}
+    Text(if(account==null)"Essai hors ligne · données fictives uniquement" else "Site de recette · données fictives",style=MaterialTheme.typography.bodySmall)}
    if(failed)item{Text("Lecture impossible. Écriture bloquée pour protéger les données.")}
    else if(busy)item{LinearProgressIndicator(Modifier.fillMaxWidth())}
    else when(i){
     0,1->{
+     if(i==0 && canLogin)item{
+      Column{
+       TextButton(enabled=!saving,onClick=openSession){Text(if(account==null)"Connexion de recette" else "Déconnexion")}
+       if(account!=null){
+        Text(transmission)
+        if(transmission.startsWith("Envoi non"))TextButton(onClick={retry++}){Text("Réessayer")}
+       }
+      }
+     }
      item{OutlinedButton(onClick={go(7)},modifier=Modifier.fillMaxWidth()){Text(screenTitle)}}
-     if(i==0)item{TextButton(onClick={go(8)}){Text("File hors ligne")}}
+     if(i==0)item{TextButton(onClick={go(8)}){Text(if(account==null)"File hors ligne" else "Suivi des envois")}}
      if(i==0)item{Surface(shape=MaterialTheme.shapes.large,color=navy,contentColor=Color.White){Column(Modifier.fillMaxWidth().padding(22.dp)){
       Image(painterResource(R.drawable.brand),null,Modifier.size(64.dp))
       Text(operation,style=MaterialTheme.typography.titleLarge)
@@ -190,7 +209,7 @@ class MainActivity:ComponentActivity(){
      if(groups.isEmpty())item{Text("Aucune donnée enregistrée")}
      groups.forEach{(name,list)->item{Text(name,style=MaterialTheme.typography.titleMedium);Text("Brouillons · "+list.size);list.forEach{Text(display(it))}}}
     }
-    else->item{Text("Stockage chiffré sur cet appareil. Aucun envoi au serveur.");Text("Version 0.8 · Test interne")}
+    else->item{Text(if(account==null)"Stockage chiffré sur cet appareil. Aucun envoi au serveur." else transmission);Text("Version 0.9 · Test interne")}
    }
   }
  }})
