@@ -19,3 +19,9 @@ Le filtre push confirme le déclenchement. Échec initial KSP dans naxa-services
 ## BULK 3 — Android 14
 
 [Preuve JVM de la BULK 2](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51690804615) sur eee0ec5b293cef298cfed7609533ef9e0ff89483 avec 7 tests réussis. Le workflow de branche poursuit avec les tests instrumentés et leur rapport XML. Contrôler les notifications, la récupération des salles et la protection des captures. La livraison FCM réelle dépend du paramétrage.
+
+## BULK 4 — 25 décembre 2026
+
+Filtrage bilingue des options en conservant les restrictions de paiement et les destinations d’origine.
+
+Reprise du candidat 34f92db8e582405e20cd25a0434306f4dbfa2c7c après le [contrôle Android ciblé](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51699520783). Scénarios instrumentés cumulés précédents 21/22, FCM réel non exécuté. Les tests de cette passe ciblent Bulk4JourneyTest et la navigation concernée. Ne pas assimiler ces résultats à une qualification en production.

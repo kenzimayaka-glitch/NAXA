@@ -42,6 +42,10 @@ private val Red=Color(0xFFE43636);private val Deep=Color(0xFF013F22)
 private val tabs=listOf("Accueil","Agenda","Chat","Archives","Profil")
 private val tabsEn=listOf("Home","Calendar","Chat","Archives","Profile")
 private val symbols=listOf("⌂","▦","◉","▤","○")
+private fun searchKey(value: String): String =
+    java.text.Normalizer.normalize(value.trim(), java.text.Normalizer.Form.NFD)
+        .replace(Regex("\\p{M}+"), "").lowercase(java.util.Locale.ROOT)
+
 private val menuFr=listOf("Contacts et favoris","Actualités","Équipe","Réunions simultanées","Statistiques","Votes et enquêtes","Décisions et tâches","Abonnements","Sécurité","Livechat et support","FAQ","Langue","Apparence","Paramètres","WideMeet Connect","Transcription et IA","Traduction et écoute")
 private val menuEn=listOf("Contacts and favorites","News","Team","Concurrent meetings","Statistics","Polls and surveys","Decisions and tasks","Subscriptions","Security","Live chat and support","FAQ","Language","Appearance","Settings","WideMeet Connect","Transcription and AI","Translation and listening")
 
@@ -159,7 +163,15 @@ class MainActivity:ComponentActivity(){
  }
  }
  if(switchDialog)AlertDialog(onDismissRequest={switchDialog=false},title={Text(tr("Changer d’espace","Switch workspace"))},text={Column{session?.workspaces?.forEach{w->TextButton(enabled=!switching&&w.id!=session?.activeWorkspaceId,onClick={changeWorkspace(w.id)}){Text(w.name)}}}},confirmButton={TextButton(onClick={switchDialog=false}){Text(tr("Fermer","Close"))}})
- if(menu)AlertDialog(onDismissRequest={menu=false},title={Text(tr("Options","Options"))},text={Column(Modifier.heightIn(max=450.dp).verticalScroll(rememberScrollState())){if(session!=null)TextButton(onClick={menu=false;logout()}){Text(tr("Se déconnecter","Sign out"))}else TextButton(onClick={menu=false;signIn=true}){Text(tr("Se connecter","Sign in"))};menuLabels.filter{it!=menuLabels[7]||session?.let{s->mayPay(s,System.currentTimeMillis(),SystemClock.elapsedRealtime())}==true}.forEach{item->TextButton(onClick={detail=item;menu=false},modifier=Modifier.fillMaxWidth().testTag("wm-menu-item-"+menuLabels.indexOf(item))){Text(item)}}}},confirmButton={TextButton(onClick={menu=false}){Text(tr("Fermer","Close"))}})
+ if(menu) {
+ var filter by rememberSaveable { mutableStateOf("") }
+ val needle=searchKey(filter)
+ val options=menuLabels.filterIndexed { idx, label ->
+   (idx!=7 || session?.let{s->mayPay(s,System.currentTimeMillis(),SystemClock.elapsedRealtime())}==true) &&
+    searchKey(label).contains(needle)
+ }
+ AlertDialog(onDismissRequest={menu=false},title={Text(tr("Options","Options"))},text={Column(Modifier.heightIn(max=450.dp).verticalScroll(rememberScrollState())){OutlinedTextField(filter,{filter=it},singleLine=true,label={Text(tr("Rechercher une option","Search options"))},modifier=Modifier.fillMaxWidth().testTag("wm-find"),trailingIcon={if(filter.isNotEmpty()) TextButton(modifier=Modifier.testTag("wm-clear"),onClick={filter=""}){Text(tr("Effacer","Clear"))}}); if(needle.isEmpty()){if(session!=null)TextButton(onClick={menu=false;logout()}){Text(tr("Se déconnecter","Sign out"))}else TextButton(onClick={menu=false;signIn=true}){Text(tr("Se connecter","Sign in"))};};if(options.isEmpty()) Text(tr("Aucune option trouvée","No matching option"),modifier=Modifier.testTag("wm-empty"));options.forEach{item->TextButton(onClick={detail=item;menu=false},modifier=Modifier.fillMaxWidth().testTag("wm-menu-item-"+menuLabels.indexOf(item))){Text(item)}}}},confirmButton={TextButton(onClick={menu=false}){Text(tr("Fermer","Close"))}})
+ }
  if(tour>=0)AlertDialog(onDismissRequest={tour=-1},title={Text("${tour+1}/5 — ${labels[tour]}")},text={Column(verticalArrangement=Arrangement.spacedBy(10.dp)){WideMeetPhoto(listOf("home","schedule","join","archive","signin")[tour],animate,140.dp);Text(unavailable)}},confirmButton={TextButton(onClick={if(tour==4){prefs.edit().putBoolean("discovered",true).apply();tour=-1}else tour++}){Text(if(tour==4)tr("Terminer","Done")else tr("Suivant","Next"))}},dismissButton={TextButton(onClick={tour=-1}){Text(tr("Fermer","Close"))}})
  }
 }
