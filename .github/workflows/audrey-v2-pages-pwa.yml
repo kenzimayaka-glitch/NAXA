@@ -1,0 +1,67 @@
+name: Audrey · pages-pwa · caches hors ligne et reprise
+on:
+  push:
+    branches: [ci/audrey-origines-2512]
+    paths: ['.github/workflows/audrey-v2-pages-pwa.yml']
+permissions: {}
+jobs:
+  anonymous:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Vérifier les cinq domaines sur des profils vides sans opération métier
+        run: |
+          npm install --prefix /tmp/cli --no-audit --no-fund --ignore-scripts playwright-core@1.57.0
+          cat > /tmp/cli/access.cjs <<'JS'
+          const {chromium}=require('playwright-core')
+          const {createHash}=require('node:crypto')
+          const targets={"bootik":["bootik","bootik-d7k.pages.dev","work/bootik-n0-20261126","53173cb7-c2d0-4ff0-8a21-bcb1b5c971de"],"naxa-services":["famille-naxa","famille-naxa.pages.dev","work/naxa-services-completion-20261120","8bf538b2-169a-4307-a346-48a02b1190d9"],"loyable":["loyable","loyable-r0g.pages.dev","release/loyable-web-vp360-20261204","a5e7af7a-4d98-4fdf-80cc-1da71a94ec21"],"grillad":["grillad","grillad.pages.dev","work/grillad-foundation-20261127","6c78c4fc-5782-4551-be65-1bdb032e32f1"],"zipple":["naxa-zipple","naxa-zipple.pages.dev","work/zipple-completion-20261126","e0c31fd0-97ec-4d05-903d-59ca6c22bf52"]}
+          ;(async()=>{
+           const b=await chromium.launch({executablePath:'/usr/bin/google-chrome',args:['--no-sandbox']})
+           const ok=[]
+           try{
+           for(const [app,[project,host]] of Object.entries(targets)){
+             const ctx=await b.newContext({viewport:{width:400,height:870},locale:'fr-FR',serviceWorkers:'allow'})
+             try{
+              const p=await ctx.newPage(),origin='https://'+host,errors=[]
+              p.on('pageerror',e=>errors.push(e.name))
+              await ctx.route('**/*',r=>{
+                const q=r.request(),url=new URL(q.url())
+                if(url.origin===origin && q.method()==='GET')return r.continue()
+                if(app==='loyable' && url.origin===origin&&url.pathname==='/session/refresh'&&q.method()==='POST'&&q.postData()===JSON.stringify({action:'refresh',app_code:'loyable'})&&!q.headers().cookie)return r.continue()
+                return r.abort()
+              })
+              const response=await p.goto(origin+'/',{waitUntil:'domcontentloaded',timeout:25000})
+              const digest=createHash('sha256').update(await response.body()).digest('hex')
+              await p.waitForTimeout(5000)
+              const ui=await p.locator('input:visible,a:visible,button:visible,select:visible').count()
+              const shell=await p.evaluate(async ()=>{
+                 const m=await (await fetch('/manifest.webmanifest')).json()
+                 const versions=await navigator.serviceWorker.getRegistrations()
+                 const ready=await Promise.race([navigator.serviceWorker.ready.then(r=>r.active?.state||'missing'),new Promise(res=>setTimeout(()=>res('timeout'),25000))])
+                 const keys=await caches.keys()
+                 const urls=(await Promise.all(keys.map(async key=>(await (await caches.open(key)).keys()).map(x=>new URL(x.url))))).flat()
+                 return {manifest:!!(m.name&&m.icons?.length&&m.start_url),registered:versions.length,ready,caches:keys.length,static:urls.length,private:urls.filter(x=>x.origin!==location.origin||/^\/(session\/|api\/|functions\/|auth\/|rest\/)/.test(x.pathname)).length}
+              })
+              console.log('PUBLIC',app,digest,ui,JSON.stringify(shell))
+              if(!response.ok()||!ui||errors.length||!shell.manifest||!shell.registered||shell.ready!=='activated'||shell.private!==0||!shell.static)throw Error('preflight')
+              await ctx.setOffline(true)
+              const r=await p.reload({waitUntil:'domcontentloaded',timeout:20000})
+              await p.waitForTimeout(4800)
+              const body=(await p.locator('body').innerText()).trim()
+              const shown=await p.locator('input:visible,a:visible,button:visible,select:visible').count()
+              console.log('OFFLINE',app,r?.status(),r?.fromServiceWorker(),body.length,shown,errors.length)
+              if(!r?.fromServiceWorker()||!r.ok()||body.length<15||!shown||errors.length)throw Error('offline')
+              await ctx.setOffline(false)
+              await p.reload({waitUntil:'domcontentloaded',timeout:25000})
+              await p.waitForTimeout(4500)
+              if(!await p.locator('input:visible,a:visible,button:visible,select:visible').count()||errors.length)throw Error('resume')
+              ok.push(app)
+             }catch(e){console.log('À REVOIR',app,e.name,e.message.slice(0,74))}
+             finally{await ctx.close()}
+           }
+           }finally{await b.close()}
+           console.log('RÉSULTAT',ok)
+           if(ok.length!==Object.keys(targets).length)process.exit(1)
+          })()
+          JS
+          node /tmp/cli/access.cjs
