@@ -1,30 +1,36 @@
 # NAXA BTP · Continuité du 25 décembre 2026
 
-## Reprise BULK 11 · qualification sur GitHub Actions
+## BULK 13 · BTP-06 · Stocks et transferts
 
-Le [candidat Android 0.11 6462c013](https://github.com/kenzimayaka-glitch/NAXA/commit/6462c013493d3a097687973086da4b0f4e22ece8) a été relancé sans changement de code. Les trois tâches ont réussi après le blocage initial avant démarrage. Le commit de continuité qui suit ne change pas le candidat.
+**🟢 Trois contrôles techniques réussis · 🟡 Métier et interfaces à compléter · 🔴 Mise en service à qualifier**
 
-[Campagne GitHub Actions](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51725603151) · [Archive de débogage](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51725603151/artifacts/17824714635) · [Rapport Android](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51725603151/artifacts/17825632306). Les artefacts peuvent expirer.
+[Android 0.13 · d195bbd2](https://github.com/kenzimayaka-glitch/NAXA/commit/d195bbd2b94a752cade03273fb4d79faf41a6b06) · [Campagne GitHub Actions](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51746706899) · [APK de démonstration et tests unitaires](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51746706899/artifacts/17833154004) · [Rapport de l’émulateur](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51746706899/artifacts/17832893960)
 
-### Ce que les preuves couvrent
+| Contrôle du candidat | Résultat observé |
+| --- | --- |
+| 🟢 Saisie depuis Android 15 | Saisie de 100 kg de sable puis transfert de 20 kg du chantier Nord au chantier Sud. L’écran distingue les 80 kg disponibles des 20 kg en transit. Chaque opération est relue sur le serveur de recette et dans le coffre associé au compte. Le coffre de démonstration reste inchangé. |
+| 🟢 Contrôles côté serveur | La réception crédite une seule fois le chantier destinataire. Deux sacs sont utilisables, puis quatre après réception. Trois requêtes identiques sur la seconde arrivée laissent un total de six. Une unité incompatible, la consommation pendant le transit et la sortie au-delà du solde échouent. |
+| 🟢 Refus et correction entre deux comptes | Deux comptes présentent le même bon de réception. La seconde saisie conserve la quantité et le dossier, puis la référence corrigée est relue deux fois. |
+| 🟡 Parcours à compléter | Les deux chantiers sont des stocks nommés dans le périmètre d’un seul agent et d’un seul site habilité. La remise entre agents ou entre deux sites d’autorisation, le visa distinct, les ajustements d’inventaire et la valorisation restent à qualifier. |
 
-- Compilation et tests unitaires Android. Les trois filtres intégrés sont « Seuil atteint », « En transit », « Écart à vérifier ».
-- Dix tests instrumentés sous Android 15, dont la session isolée, la reprise, la navigation vers une fiche et le journal métier. Le scénario de synchronisation construit 6 opérations par code, les transmet, les relit, les rejoue puis vérifie le refus d’une modification divergente.
-- Supabase temporaire sur les machines GitHub. Les tests ciblent notamment l’ordre, l’isolation entre utilisateurs, les doublons et la révocation. La migration 004_book.sql est qualifiée uniquement dans cet environnement.
-- L’APK téléchargeable reste une démonstration locale. L’interface connectée utilise une configuration éphémère dans la tâche de recette. Aucun déploiement permanent.
+La campagne valide [la compilation et les tests unitaires](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51746706899/job/159969956787), [les douze tests instrumentés sous Android 15](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51746706899/job/159969957099) et [les essais sur Supabase temporaire](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51746706899/job/159969957140). Le rapport répertorie 25 tests unitaires réussis, sans échec ni test ignoré. Le premier parcours utilise les contrôles de saisie Compose. Le scénario de correction appelle directement le client Android et le serveur isolé avec deux comptes fictifs. Un essai tactile du formulaire de correction reste à faire.
+
+Le serveur arbitre les tentatives concurrentes. Un refus de doublon ou de réservation reste visible dans le dossier local et les autres dossiers indépendants peuvent avancer. La correction vérifie les droits et les opérations antérieures. Elle porte sur un seul champ de la dernière ligne refusée. L’ancienne valeur reste dans le coffre local jusqu’à la déconnexion. Les refus plus anciens ou les dossiers dépendants nécessitent une revue.
+
+GitHub Actions exécute les contrôles sur une base neuve et jetable avec la CLI Supabase 3.8.0. Le fichier `database/004_book.sql` est une définition de laboratoire. Une cible qui a déjà appliqué cette version nécessiterait une migration distincte et un contrôle des données existantes. L’APK distribué ici fonctionne en démonstration locale. Aucun service permanent n’a été modifié. Les artefacts GitHub peuvent expirer.
 
 ## Tableau de continuité au 25 décembre 2026
 
-**🟢 Recette technique BULK 11 · 🟡 Couverture métier et UI · 🔴 Mise en service non validée**
+**🟢 Recette technique BULK 13 · 🟡 Couverture métier et UI · 🔴 Mise en service non validée**
 
 🟢 Vert signifie que la preuve couvre le contrôle nommé. 🟡 Jaune indique un acquis partiel ou une préparation documentée. 🔴 Rouge indique qu’aucune preuve suffisante du résultat demandé n’est identifiée. Vérifier l’existant avant de développer un point rouge. Aucun échec technique n’est déduit d’une preuve absente.
 
 | Contrôle | Statut | Acquis sur le candidat lié ci-dessus | Suite |
 | --- | --- | --- | --- |
 | Android | 🟢 Validé | Compilation et tests unitaires réussis | Conserver le résultat pour ce SHA. |
-| Émulateur | 🟢 Validé | 10 tests instrumentés réussis sous Android 15 | Conserver le rapport de campagne. |
+| Émulateur | 🟢 Validé | 12 tests instrumentés réussis sous Android 15 | Conserver le rapport de campagne. |
 | Supabase isolé | 🟢 Validé | Contrôles de migration, isolation et rejet des doublons réussis sur runner temporaire | Réutiliser les preuves pour ce périmètre. |
-| Journal métier | 🟢 Validé | Transmission, relecture, rejeu et refus de divergence dans le scénario automatisé | Reste à qualifier la saisie de bout en bout par rôle sous R01. |
+| Journal métier | 🟢 Validé | Saisie depuis l’écran, relecture après chaque envoi, rejeu, correction après refus et refus de divergence | Reste à qualifier la saisie de bout en bout par rôle sous R01. |
 
 ## Priorités métier
 
@@ -35,7 +41,7 @@ Le [candidat Android 0.11 6462c013](https://github.com/kenzimayaka-glitch/NAXA/c
 | BTP-03 | 🟡 Partiel | Métrés et planning · P016–P028 | Quantités DQE dans le suivi terrain | Relier études de prix, devis, charge et calendrier au budget. |
 | BTP-04 | 🟡 Partiel | Exécution · P029–P035 | Journal, avancement et calcul des heures | Ajouter photos, visa indépendant, arrêts et reprises. |
 | BTP-05 | 🟡 Partiel | Achats · P036–P042 | Demande avec contrôle du budget | Tracer consultation, commande, réception fournisseur et retour. |
-| BTP-06 | 🟡 Partiel | Stocks · P043–P049 | Mouvements, inventaire, seuils et transfert local | Créditer le destinataire une seule fois, traiter les écarts et valoriser la consommation. |
+| BTP-06 | 🟡 Partiel | Stocks · P043–P049 | Débit, transit, crédit unique à réception et seuils par article | Qualifier les remises entre agents et sites distincts, les écarts et la valorisation. |
 | BTP-07 | 🟡 Partiel | Personnel · P050–P055 | Effectifs et heures agrégés dans le journal | Valider pointage individuel, affectations et variables RH. |
 | BTP-08 | 🔴 À prouver | Engins et sous-traitance · P056–P067 | Aucun résultat spécifique confirmé | Gérer parc, maintenance, contrats, retenues et litiges. |
 | BTP-09 | 🔴 À prouver | Qualité et HSE · P068–P080 | Aucun résultat spécifique confirmé | Versionner les plans et contrôler incidents, actions et levées des réserves. |
@@ -47,14 +53,14 @@ Le [candidat Android 0.11 6462c013](https://github.com/kenzimayaka-glitch/NAXA/c
 
 | Point | Statut | Contrôle | Acquis | Condition de clôture |
 | --- | --- | --- | --- | --- |
-| R01 | 🟡 Partiel | Parcours métier | Scénarios ciblés et registre P | Tester chaque rôle, refus et correction puis relire les effets serveur. |
+| R01 | 🟡 Partiel | Parcours métier | Deux saisies sur écran connecté et essai de correction avec deux comptes | Tester chaque rôle, refus et correction puis relire les effets serveur. |
 | R02 | 🟡 Partiel | Écrans et états | Navigation et fiches ciblées | Associer chaque S à son écran, ses états et ses captures. |
 | R03 | 🟡 Partiel | Interface immersive | Navigation Android existante | Vérifier en-têtes, gestes, transitions et retour prédictif avec conservation du contexte. |
 | R04 | 🟡 Partiel | Vidéos de référence | Références documentées | Comparer les gestes filmés aux vidéos du dépôt et du stockage, consigner et corriger les écarts. |
 | R05 | 🟡 Partiel | FR et EN | Libellés français présents | Contrôler les deux langues, les erreurs, les formats et les textes longs. |
 | R06 | 🟡 Partiel | Accessibilité | Socle Compose | Prouver TalkBack, focus, cibles tactiles, contraste clair/sombre, texte à 200 % et mouvement réduit. |
 | R07 | 🟡 Partiel | Identités et rôles | Session isolée et restrictions ciblées | Tester la matrice des droits, les invitations, expirations et révocations. |
-| R08 | 🟡 Partiel | Hors ligne | Reprise et rejeu ciblés | Prouver conflits multiappareils, restauration et absence de perte après interruption. |
+| R08 | 🟡 Partiel | Hors ligne | Rejeu, refus ciblé, conservation locale et correction de la dernière saisie refusée | Prouver conflits multiappareils, restauration et absence de perte après interruption. |
 | R09 | 🟡 Partiel | Notifications et mises à jour | Exigences documentées uniquement | Démontrer réception, refus de permission, ouverture ciblée et mise à jour sans perte. |
 | R10 | 🔴 À prouver | My NAXA | Aucune validation de cette étape | Prouver les habilitations, la supervision et la traçabilité depuis le pilotage central. |
 | R11 | 🔴 À prouver | Supabase permanent | Aucune validation de cette étape | Qualifier migrations, isolation et restauration sur la cible durable du monorepo. |
@@ -69,7 +75,9 @@ Le [candidat Android 0.11 6462c013](https://github.com/kenzimayaka-glitch/NAXA/c
 | Périmètre | Total | 🟢 Intégralement validés | 🟡 Partiels | 🔴 À prouver |
 | --- | --- | --- | --- | --- |
 | Parcours | 113 | 0 | 18 | 95 |
-| Interfaces et états | 124 | 0 | 21 | 103 |
+| Interfaces et états | 124 | 0 | 22 | 102 |
+
+Les états de conflit ou de réservation reclassés en jaune disposent de contrôles dans la fiche métier. Les essais de correction vérifient le comportement du client et du serveur. Leur rendu complet reste à qualifier.
 
 Ce classement documentaire est provisoire. Les scénarios techniques verts ne certifient aucun parcours complet à eux seuls. Pour passer au vert, associer à chaque ligne le SHA, le rôle, le résultat attendu et observé, le lien GitHub Actions et la preuve de relecture ou de rendu. Ne relancer que les contrôles manquants ou concernés par une modification.
 
@@ -122,10 +130,10 @@ Chaque parcours doit couvrir le cas nominal, les variantes et les refus du regis
 | P040 | 🔴 À prouver | Réception | Non démontré | commandé/livré/accepté et contrôle, partiels |
 | P041 | 🔴 À prouver | Écart livraison | Non démontré | manque, dommage, quarantaine et preuve |
 | P042 | 🔴 À prouver | Retour fournisseur | Non démontré | motif, quantité, référence, mouvement inverse et avoir séparé |
-| P043 | 🟡 Partiel | Stock multi-site | Stock par site et article | disponible réservé transit quarantaine, unités |
-| P044 | 🟡 Partiel | Entrée | Réception et contrôle de référence | réception référencée et absence doublon |
+| P043 | 🟡 Partiel | Stock multi-site | Solde par chantier et article avec contrôle de l’unité et crédit à réception | Réservation, quarantaine et transfert entre sites habilités séparément |
+| P044 | 🟡 Partiel | Entrée | Références de bons uniques par site, y compris entre agents | Qualifier les justificatifs, la vérification indépendante et les corrections chaînées |
 | P045 | 🟡 Partiel | Sortie | Sortie par tâche avec contrôle du disponible | bon par tâche/zone, coût analytique |
-| P046 | 🟡 Partiel | Transfert | Débit, transit et preuve de réception locale | sortie et arrivée distinctes, transit |
+| P046 | 🟡 Partiel | Transfert | Débit à l’envoi, arrivée distincte, crédit unique et rejeu contrôlé en recette | Affectation à un réceptionnaire distinct, visa et transfert entre sites d’autorisation différents |
 | P047 | 🟡 Partiel | Inventaire | Comptage sans modification du stock | comptage indépendant, correction justifiée |
 | P048 | 🟡 Partiel | Écart | Écart calculé et filtrable | décision et contrepassation auditée |
 | P049 | 🟡 Partiel | Réapprovisionnement | Seuil et proposition calculée | seuil et proposition, décision humaine |
@@ -189,7 +197,7 @@ Chaque parcours doit couvrir le cas nominal, les variantes et les refus du regis
 | P107 | 🔴 À prouver | Mise à jour | Non démontré | version poids exact et ajouts, téléchargement et installation volontaire |
 | P108 | 🟡 Partiel | Paquet hors ligne | Brouillons chiffrés uniquement | chantier appareil et timestamp, chiffrement et droits |
 | P109 | 🟡 Partiel | File synchronisation | File et accusés validés sur machine isolée | brouillon envoyé accusé et relecture, pas succès cache |
-| P110 | 🟡 Partiel | Conflit | Refus des versions divergentes | révision et arbitrage sans écraser |
+| P110 | 🟡 Partiel | Conflit | Une dernière référence refusée peut être rectifiée avec vérification du journal serveur | Révision supervisée des conflits anciens ou portant sur plusieurs opérations |
 | P111 | 🔴 À prouver | Connecteurs | Non démontré | mapping version et source canonique, pas secret |
 | P112 | 🔴 À prouver | Journal audit | Non démontré | identité site avant après source et correlation |
 | P113 | 🔴 À prouver | Rétention et export | Non démontré | politique et droits, révocation et suppression contrôlée |
@@ -257,9 +265,9 @@ Le jaune indique une fonction ou un composant apparenté, sans confirmation visu
 | S052 | 🔴 À prouver | Écart livraison | P041 | Rendu non prouvé · localiser ou réaliser puis tester |
 | S053 | 🔴 À prouver | Retour fournisseur | P042 | Rendu non prouvé · localiser ou réaliser puis tester |
 | S054 | 🟡 Partiel | Stock multi-site | P043 | Fonction apparentée · qualifier le rendu |
-| S055 | 🟡 Partiel | Entrée | P044 | Fonction apparentée · qualifier le rendu |
+| S055 | 🟡 Partiel | Entrée | P044 | Saisie d’une entrée de 100 kg sur émulateur avec relecture serveur. Reste la preuve fournisseur. |
 | S056 | 🟡 Partiel | Sortie | P045 | Fonction apparentée · qualifier le rendu |
-| S057 | 🟡 Partiel | Transfert | P046 | Fonction apparentée · qualifier le rendu |
+| S057 | 🟡 Partiel | Transfert | P046 | Saisie d’un transfert et contrôle du transit et du solde sur écran. Reste le visa à destination. |
 | S058 | 🟡 Partiel | Inventaire | P047 | Fonction apparentée · qualifier le rendu |
 | S059 | 🟡 Partiel | Écart | P048 | Fonction apparentée · qualifier le rendu |
 | S060 | 🟡 Partiel | Réapprovisionnement | P049 | Fonction apparentée · qualifier le rendu |
@@ -323,7 +331,7 @@ Le jaune indique une fonction ou un composant apparenté, sans confirmation visu
 | S118 | 🔴 À prouver | Mise à jour | P107 | Rendu non prouvé · localiser ou réaliser puis tester |
 | S119 | 🔴 À prouver | Paquet hors ligne | P108 | Rendu non prouvé · localiser ou réaliser puis tester |
 | S120 | 🟡 Partiel | File synchronisation | P109 | Fonction apparentée · qualifier le rendu |
-| S121 | 🔴 À prouver | Conflit | P110 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S121 | 🟡 Partiel | Conflit | P110 | Dossier en conflit et formulaire de correction implémentés. Tester le rendu, le refus et la reprise sur écran. |
 | S122 | 🔴 À prouver | Connecteurs | P111 | Rendu non prouvé · localiser ou réaliser puis tester |
 | S123 | 🔴 À prouver | Journal audit | P112 | Rendu non prouvé · localiser ou réaliser puis tester |
 | S124 | 🔴 À prouver | Rétention et export | P113 | Rendu non prouvé · localiser ou réaliser puis tester |
@@ -331,6 +339,31 @@ Le jaune indique une fonction ou un composant apparenté, sans confirmation visu
 </details>
 
 ## Historique conservé
+
+### Stabilisation des écrans de saisie
+
+La [première campagne 0.13](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51744758403) a relevé un conflit lors du calcul de la mise en page Compose. Le candidat retenu reprend le défilement sur le fil principal Android après les lectures de stockage. Le test attend l’enregistrement local et interagit avec chaque champ à sa position dans la liste. Une campagne réussie documente ce scénario sur un émulateur. Il reste à observer sa stabilité sur plusieurs appareils et lors des interruptions réseau.
+
+La [vérification intermédiaire](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51745724578) a montré qu’atteindre le récapitulatif ne rendait pas toujours visible le bouton sous le clavier. Le test fait désormais défiler le formulaire jusqu’au bouton et vérifie sa visibilité avant de l’utiliser.
+
+## Historique BULK 12 · Saisie connectée
+
+[Candidat Android 0.12](https://github.com/kenzimayaka-glitch/NAXA/commit/287eb892384cfa09b78241d61257679ce224dd70) · [Campagne](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51743956506). Les trois contrôles ont réussi avec onze tests instrumentés. La version suivante ajoute l’essai de correction entre deux comptes.
+
+## Historique BULK 11 · qualification sur GitHub Actions
+
+Le [candidat Android 0.11 6462c013](https://github.com/kenzimayaka-glitch/NAXA/commit/6462c013493d3a097687973086da4b0f4e22ece8) a été relancé sans changement de code. Les trois tâches ont réussi après le blocage initial avant démarrage. Le commit de continuité qui suit ne change pas le candidat.
+
+[Campagne GitHub Actions](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51725603151) · [Archive de débogage](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51725603151/artifacts/17824714635) · [Rapport Android](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51725603151/artifacts/17825632306). Les artefacts peuvent expirer.
+
+### Ce que les preuves couvrent
+
+- Compilation et tests unitaires Android. Les trois filtres intégrés sont « Seuil atteint », « En transit », « Écart à vérifier ».
+- Dix tests instrumentés sous Android 15, dont la session isolée, la reprise, la navigation vers une fiche et le journal métier. Le scénario de synchronisation construit 6 opérations par code, les transmet, les relit, les rejoue puis vérifie le refus d’une modification divergente.
+- Supabase temporaire sur les machines GitHub. Les tests ciblent notamment l’ordre, l’isolation entre utilisateurs, les doublons et la révocation. La migration 004_book.sql est qualifiée uniquement dans cet environnement.
+- L’APK téléchargeable reste une démonstration locale. L’interface connectée utilise une configuration éphémère dans la tâche de recette. Aucun déploiement permanent.
+
+
 
 Le tableau ci-dessus prévaut sur les anciens statuts et les consignes de relance antérieures.
 
