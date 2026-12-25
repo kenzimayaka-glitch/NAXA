@@ -62,7 +62,7 @@ class DraftSession private constructor(private val endpoint:String,private val k
   }
   return total
  }
- fun seats(id:String):SeatState{
+ internal fun seats(id:String):SeatState{
   val response=JSONObject(request(endpoint,key,token,"/rest/v1/rpc/logistics_seats",JSONObject().put("s",site).put("d",id)))
   val entries=response.getJSONArray("busy")
   val zone=java.time.ZoneId.of("Africa/Douala")
