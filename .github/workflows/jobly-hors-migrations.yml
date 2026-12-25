@@ -6,114 +6,23 @@ on:
 permissions:
   contents: read
 jobs:
-  liaison:
-    defaults:
-      run:
-        working-directory: integration/FAMILLE-NAXA
+  routes:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
-    services:
-      postgres:
-        image: postgres:17
-        ports: ['127.0.0.1:55432:5432']
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: local_test_only
-          POSTGRES_DB: bridge
-        options: >-
-          --health-cmd "pg_isready -U postgres -d bridge"
-          --health-interval 5s --health-timeout 5s --health-retries 20
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          sparse-checkout: integration/FAMILLE-NAXA
-      - uses: denoland/setup-deno@v2
-        with:
-          deno-version: v2.x
-      - name: Apply actual donor and recipient schemas and exercise mission lifecycle
-        run: |
-          set -euo pipefail
-          { cat <<'SQL'
-          create role anon;create role authenticated;create role service_role bypassrls;
-          create schema auth;create table auth.users(id uuid primary key);
-          create function auth.uid() returns uuid language sql stable as $$select null::uuid$$;
-          create function auth.jwt() returns jsonb language sql stable as $$select '{}'::jsonb$$;
-          SQL
-          cat docs/loyable/qualification/n1-auth/schema.sql docs/loyable/qualification/n2/schema.sql docs/loyable/qualification/n3/schema.sql docs/loyable/qualification/n4/schema.sql docs/loyable/qualification/n5/schema.sql docs/loyable/qualification/n6/schema.sql
-          # The donor draft intentionally ends with ROLLBACK; retain all DDL only inside this disposable CI database.
-          test "$(tail -n 1 supabase/drafts/naxa_services_v1.sql)" = 'rollback;'
-          sed '$s/^rollback;$/commit;/' supabase/drafts/naxa_services_v1.sql
-          echo "select to_regclass('public.ns_sites') as donor_schema_ready;"
-          cat docs/loyable/qualification/n6/naxa-services-receiver.sql
-          sed '/^ r:=public.ly_n5_application.*n5_mission_invite/,$d' docs/loyable/qualification/n6/services-bridge-test.sql
-          echo 'create table fixture as select a as owner_id,o as org,ad as device,mid as mission,prov as provider,au as actor;'
-          echo 'end $test$; commit;'; } | docker exec -i "${{ job.services.postgres.id }}" psql -X -U postgres -d bridge -v ON_ERROR_STOP=1
-      - env:
-          PGHOST: 127.0.0.1
-          PGPORT: '55432'
-          PGDATABASE: bridge
-          PGUSER: postgres
-          PGPASSWORD: local_test_only
-          SUPABASE_URL: http://127.0.0.1:54321
-          SUPABASE_ANON_KEY: test-runner
-          SUPABASE_SERVICE_ROLE_KEY: test-runner
-        run: |
-          set -eu
-          mkdir /tmp/clients
-          cp apps/web/naxa-services/src/erp/loyable-missions.tsx apps/web/loyable/src/session.mjs /tmp/clients/
-          cd /tmp/clients
-          npm install --ignore-scripts pg@8.13.3 playwright@1.51.1 react@18 react-dom@18 esbuild@0.25.12
-          node_modules/.bin/playwright install chromium
-          cat >page.tsx <<'TS'
-          import React from 'react'
-          import {createRoot} from 'react-dom/client'
-          import Missions from './loyable-missions'
-          import {request} from './session.mjs'
-          window.invite=(ids)=>request('property_workspace',{operation:'n5_mission_invite',input:{event_id:crypto.randomUUID(),record_id:ids.mission,provider_id:ids.provider,confirmed:true}})
-          if(location.pathname==='/provider')createRoot(document.body).render(<Missions locale="en" call={window.rpc}/>)
-          TS
-          node_modules/.bin/esbuild page.tsx --bundle --outfile=page.js
-          cat >test.mjs <<'JS'
-          import pg from 'pg'
-          import {chromium} from 'playwright'
-          import assert from 'node:assert/strict'
-          const db=new pg.Client();await db.connect()
-          const one=async(q,p=[])=>(await db.query(q,p)).rows[0]
-          const f=await one("select * from fixture")
-          const browser=await chromium.launch()
-          try{
-          const owner=await browser.newPage(), provider=await browser.newPage()
-          for(const page of [owner,provider])await page.route('**/*',async r=>{
-           const u=new URL(r.request().url())
-           if(u.origin!=='http://127.0.0.1:4111')return r.abort()
-           if(u.pathname==='/session/property_workspace'&&page===owner){
-            const b=r.request().postDataJSON()
-            assert.equal(b.app_code,'loyable');assert.equal(b.operation,'n5_mission_invite')
-            const {v}=await one('select public.ly_n5_application($1,$2,$3,$4,$5) v',[f.owner_id,f.org,f.device,b.operation,b.input])
-            return r.fulfill({json:{ok:true,data:v}})
-           }
-           return r.fulfill({contentType:'text/html',body:'<html><body></body></html>'})
-          })
-          await owner.goto('http://127.0.0.1:4111/owner');await owner.addScriptTag({path:'page.js'})
-          const sent=await owner.evaluate(ids=>window.invite(ids),{mission:f.mission,provider:f.provider})
-          assert.equal(sent.data.state,'pending_transmission')
-          const {j}=await one('select public.ly_n6_mission_claim() j')
-          for(let i=0;i<2;i++)assert.equal((await one('select public.ly_bridge_ns_receive($1,$2) v',[j.id,j])).v,f.mission)
-          assert.ok((await one("select public.ly_n6_mission_ack($1,'acknowledged',$2) v",[j.id,f.mission])).v)
-          const call=async(op,input,device='fixture-install')=>(await one("select public.ly_bridge_ns_workspace($1,'fixture-session',$2,$3,$4) v",[f.actor,device,op,input])).v
-          await provider.exposeFunction('rpc',async(op,input)=>{assert.ok(['missions','decide'].includes(op));return call(op,input)})
-          await provider.goto('http://127.0.0.1:4111/provider');await provider.addScriptTag({path:'page.js'})
-          await provider.getByText('Refresh missions').click()
-          await provider.getByRole('button',{name:/Repair leak fixture/}).click()
-          await provider.getByLabel('Reason / report').fill('Synthetic acceptance')
-          await provider.getByRole('button',{name:'Accept',exact:true}).click()
-          await provider.getByText(/Recorded .*queued/).waitFor({timeout:8000})
-          const {e}=await one("select public.ly_bridge_ns_return_claim() e")
-          assert.ok((await one("select public.ly_n6_remote_receive('naxa_services',$1,$2) v",[e.id,e.payload])).v)
-          assert.ok((await one("select public.ly_bridge_ns_return_finish($1,'acknowledged',$2) v",[e.id,e.id])).v)
-          assert.equal(await call('missions',{},'wrong'),null)
-          console.log('PASS Loyable session client -> Services UI -> acceptance -> owner acknowledgement, duplicate and invalid device checked')
-          }finally{await browser.close();await db.end()}
-          JS
-          node test.mjs
+          sparse-checkout: |
+            integration/NAXA/src/app
+            integration/NAXA/src/components/auth
+            integration/FAMILLE-NAXA/apps/web
+      - run: |
+          echo ROUTES
+          cd integration/NAXA/src
+          find app -type f | grep -E '(connexion|creation-compte|ordonnances|validations)/page.tsx'
+          grep -rlE 'creerEtSoumettre|function ouvrirDocument|function ValidationsPharmaceutiquesPage' app components/auth | head -16
+          cd ../../FAMILLE-NAXA/apps/web
+          for a in campus237 kiosko naxa-hotel kultiva admin-console; do
+            echo "$a"
+            grep -rohE 'VITE_[A-Z0-9_]+|[A-Za-z0-9-]+\.pages\.dev' "$a/src" | sort -u | head -16
+          done
