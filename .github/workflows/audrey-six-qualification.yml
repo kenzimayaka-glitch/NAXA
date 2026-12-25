@@ -8,13 +8,13 @@ permissions:
 jobs:
   verify:
     if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/audrey-six-qualification-2512'
-    name: ${{ matrix.app }} · 6ffbb73b
+    name: ${{ matrix.app }} · 6ffbb73b · release
     runs-on: ubuntu-24.04
     timeout-minutes: 38
     strategy:
       fail-fast: false
       matrix:
-        include: [{"app":"naxa-cohabitation","digest":"88fccee537ff82d41e71401b4527146024834a4d72b2fa8ff3d7a690980bda0c"}]
+        include: [{"app":"naxa-btp","base":"8977a692871d62eb47b0c444683a52308ce6c07c","digest":"a40b1fb5625815d43a75c5bb2775c651c7eb49aa7348f706157515729168b111","gradle":"8.14.3"},{"app":"naxa-logistics","base":"6c1c62d4aad8664e972e45af0df4a87dbd148a34","digest":"0524047f237198f3f795ba1526fe7c66a889eec0c32c0e6e12b7911734be8cab","gradle":"8.14.3"},{"app":"naxa-finance","base":"b7bdfe55ed82aad7d5a1c9738dc272732bb1a39d","digest":"9bf7f4f55ebe9ee9362b340233dfca650bbe45ca4471f7d7f084884ee12d38d6","gradle":"8.14.3"},{"app":"naxa-collect","base":"657ba118a6b98a085bb47dcd1940ae8ea878021c","digest":"f26bf4a76c4bb9e07528deaf4ad256080f06cbe98d6b22f52ffe8e53eac5972a","gradle":"8.14.3"}]
     env:
       SOURCE: '6ffbb73b365094a7602e19411737f32086442139'
       APP: ${{ matrix.app }}
@@ -40,6 +40,17 @@ jobs:
           name: recipient-${{ env.APP }}-${{ steps.session.outputs.pub }}
           path: public.txt
           retention-days: 1
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.base }}
+          path: origin
+          persist-credentials: false
+          sparse-checkout: |
+            integration/FAMILLE-NAXA/apps/android/${{ env.APP }}
+            integration/FAMILLE-NAXA/apps/${{ env.APP }}
+            app
+            tests
+            database
       - name: Recevoir et vérifier les seules différences du candidat Audrey
         env:
           GH_TOKEN: ${{ github.token }}
@@ -77,13 +88,9 @@ jobs:
           files=json.loads(zlib.decompress(buf))
           for p,(mode,h,changes) in files.items():
               assert '..' not in Path(p).parts and '.git' not in Path(p).parts and mode in ('100644','100755')
-              allowed=p.startswith('scripts/qualification-naxa-six/'+app.removeprefix('naxa-')+'/')
-              if app=='naxa-identity':
-                  allowed |= p in ('apps/naxa360/api/activation.mjs','apps/android/naxa-rh/server/activation.mjs','apps/naxa360/api/service.mjs','apps/naxa360/domain/domain.mjs','apps/android/naxa-rh/server/directory.mjs')
-              elif app=='naxa-cohabitation':
-                  allowed |= any(p.startswith('apps/android/naxa-'+a+'/database/') and p.endswith('.sql') for a in ('finance','collect','logistics','btp'))
-              assert allowed and not Path(p).is_absolute()
-              b=changes.encode()
+              assert p.startswith(('apps/android/'+app+'/','scripts/qualification-naxa-six/')) or app=='naxa360' and p.startswith('apps/naxa360/')
+              ref=Path('origin/integration/FAMILLE-NAXA',p) if app in ('naxa360','naxa-rh') else Path('origin',p.removeprefix('apps/android/'+app+'/'))
+              b=ref.read_bytes() if changes is None else changes.encode()
               assert hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==h,p
               out=Path('candidate',p)
               out.parent.mkdir(parents=True,exist_ok=True)
@@ -95,41 +102,40 @@ jobs:
           git init -q
           git add --force apps scripts
           git write-tree
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
       - uses: actions/setup-node@v4
-        if: matrix.app == 'naxa-identity'
         with:
           node-version: '24'
-      - name: Appareil, consentement et session RH et 360
-        if: matrix.app == 'naxa-identity'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ matrix.gradle }}
+          cache-disabled: true
+      - name: Assembler et vérifier le paquet release non signé
         run: |
           set -eo pipefail
           cd candidate
-          node --test --test-reporter=spec scripts/qualification-naxa-six/identity/*.test.mjs | tee "$RUNNER_TEMP/node.out"
-          grep -Eq 'pass [1-9][0-9]*$' "$RUNNER_TEMP/node.out"
-          grep -Eq 'skipped 0$' "$RUNNER_TEMP/node.out"
-      - uses: supabase/setup-cli@v1
-        if: matrix.app == 'naxa-cohabitation'
-        with:
-          version: 3.8.0
-      - name: Installer et annuler les quatre schémas sur une base jetable
-        if: matrix.app == 'naxa-cohabitation'
-        run: |
-          set -euo pipefail
-          umask 077
-          test "$RUNNER_ENVIRONMENT" = github-hosted
-          work=$(mktemp -d "$RUNNER_TEMP/naxa-chk-XXXXXX")
-          cleanup() {
-            (cd "$work" && supabase stop --no-backup) >/dev/null 2>&1 || true
-            rm -f "$work/local.env" "$work/supabase.log"
+          if ! bash scripts/qualification-naxa-six/release.sh "$APP" 2>&1 | tee "$RUNNER_TEMP/build.log"; then
+            grep -Eq 'repo.maven.apache.org.*status code 429' "$RUNNER_TEMP/build.log" || exit 1
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          cat > "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/audrey-central.gradle" <<'GRADLE'
+          // QA-only fallback for a confirmed HTTP 429: same Maven Central artifacts, official alternate host.
+          gradle.settingsEvaluated { settings ->
+              def replaceCentral = { repositories ->
+                  repositories.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url?.host == 'repo.maven.apache.org' && repo.url.path.replaceAll('/+$', '') == '/maven2') {
+                          repo.url = java.net.URI.create('https://repo1.maven.org/maven2/')
+                      }
+                  }
+              }
+              replaceCentral(settings.pluginManagement.repositories)
+              replaceCentral(settings.dependencyResolutionManagement.repositories)
           }
-          trap cleanup EXIT
-          (cd "$work" && supabase init >/dev/null 2>&1 && supabase start -x studio,storage-api,imgproxy,edge-runtime,logflare,vector,realtime,postgres-meta,inbucket,supavisor >supabase.log 2>&1 && supabase status -o env >local.env 2>>supabase.log)
-          source "$work/local.env"
-          [[ "$API_URL" == http://127.0.0.1:54321 ]]
-          export DB_URL
-          cd candidate
-          bash scripts/qualification-naxa-six/cohabitation/verifier.sh | tee "$work/report"
-          grep -Fxq 'NAXA_COHABITATION_18_36_30_ROLLBACK_OK' "$work/report"
+          GRADLE
+          bash scripts/qualification-naxa-six/release.sh "$APP"
+          fi
       - name: Clôturer la session
         if: always()
         run: rm -f "$RUNNER_TEMP/recipient.key"
