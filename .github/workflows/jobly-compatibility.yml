@@ -1,56 +1,103 @@
-name: Jobly - vérifier la jonction des variantes de qualification
+name: Jobly - intégrité du raccordement et compatibilité avec la qualification Android
 on:
+  workflow_dispatch:
   push:
     branches: [jobly-original-supabase-20261225]
     paths: [.github/workflows/jobly-compatibility.yml]
 permissions: {contents: read}
 jobs:
-  candidate:
+  compatibility:
     runs-on: ubuntu-latest
     timeout-minutes: 7
     steps:
       - uses: actions/checkout@v6
         with:
-          sparse-checkout: .github/workflows
-      - name: Check only Git trees and workflow paths
+          sparse-checkout: |
+            .github
+            audit
+            qa/jobly-auth
+      - name: Vérifier les arbres Git en lecture seule
+        env:
+          BASE: e7de4a7d8952e8d971fecd9e760cdc883bd5ed6d
+          OTHER: e0379d7012c3a46faceb30aa2e3b8883a11be335
+          PAIR: 6048348923440400313b3f6b1709d887fda3682c
         run: |
-          base=e7de4a7d8952e8d971fecd9e760cdc883bd5ed6d
-          active=e0379d7012c3a46faceb30aa2e3b8883a11be335
-          git fetch --filter=blob:none --depth=1 origin "$active" "$base"
-          git merge-tree --write-tree --merge-base="$base" --name-only HEAD "$active" > "$RUNNER_TEMP/check" || test "$?" = 1
-          grep -E '^integration/' "$RUNNER_TEMP/check" || true
-          git archive "$active" .github/workflows >/tmp/flows.tar || true
-          mkdir /tmp/active-workflows
-          tar -xf /tmp/flows.tar -C /tmp/active-workflows
-          cd /tmp/active-workflows
+          set -euo pipefail
+          git fetch --depth=1 --filter=blob:none origin "$BASE" "$OTHER"
+          if ! git fetch --depth=1 --filter=blob:none origin "$PAIR"; then
+            echo 'Pending candidate is not advertised'
+            exit 1
+          fi
+          git diff --name-only "$OTHER" "$PAIR" > "$RUNNER_TEMP/paired"
+          test "$(wc -l < "$RUNNER_TEMP/paired")" -eq 3
+          while read -r p; do
+            case "$p" in
+              integration/FAMILLE-NAXA/apps/web/bootik/public/naxa-sticker-logo.png|integration/FAMILLE-NAXA/apps/web/bootik/src/main.tsx|integration/FAMILLE-NAXA/apps/web/loyable/src/main.tsx) ;;
+              *) exit 1 ;;
+            esac
+            git diff --quiet "$PAIR" HEAD -- "$p"
+          done < "$RUNNER_TEMP/paired"
+          git merge-tree --write-tree --merge-base="$BASE" HEAD "$PAIR" > "$RUNNER_TEMP/merge"
+          if git diff --name-only "$BASE" HEAD | grep -Ei '(^|/)(supabase/|migrations?/|\.env($|\.))|\.(jks|keystore|p12)$'; then exit 1; fi
+          git diff --quiet "$OTHER" HEAD -- integration/FAMILLE-NAXA/apps/web/naxa-portal
+          for page in connexion creation-compte mot-de-passe-oublie nouveau-mot-de-passe; do
+            test "$(git ls-tree -r --name-only HEAD integration/NAXA/src/app | grep -Ec "/$page/page.tsx$")" -eq 1
+            git cat-file -e "HEAD:integration/NAXA/src/app/(auth)/$page/page.tsx"
+          done
+          bash -n qa/jobly-auth/run.sh
+          bash -n qa/jobly-auth/storage.sh
           python3 - <<'PY'
-          import yaml,pathlib
-          for p in pathlib.Path('.github/workflows').glob('*.y*ml'):
-              config=yaml.safe_load(p.read_text()) or {}
-              events=config.get('on',config.get(True,{}))
-              if isinstance(events,dict) and 'push' in events:
-                  cfg=events.get('push') or {}
-                  if 'bulk/qualification-20261225' in cfg.get('branches',[]) or not cfg.get('branches') or '*' in str(cfg.get('branches')):
-                      print('PUSH',p.name,str(cfg.get('paths'))[:180])
-              elif 'push' in (events or []): print('PUSH',p.name,'all')
+          import yaml, pathlib as p
+          count=0
+          for f in p.Path('.github/workflows').glob('*.yml'):
+              d=yaml.safe_load(f.read_text())
+              assert d and 'jobs' in d
+              if f.name.startswith(('jobly-','qa-apk-original-')):
+                  assert all(v=='read' for v in d.get('permissions',{}).values())
+                  count+=1
+          print('PASS',count,'read-only workflows, no migration, four unique auth routes, clean Git merge')
           PY
+  routes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          path: variant
           sparse-checkout: |
-            integration/FAMILLE-NAXA/apps/web/loyable
-            integration/FAMILLE-NAXA/packages
+            .github/actions
+            integration/FAMILLE-NAXA/apps/web/kiosko
+            integration/FAMILLE-NAXA/apps/web/naxa-portal
       - uses: actions/setup-node@v6
         with:
           node-version: 22
-      - name: Verify offline summary with the enriched PWA build and sign-out guard
-        working-directory: variant/integration/FAMILLE-NAXA/apps/web/loyable
+      - uses: ./.github/actions/original-clients
+        env:
+          FAMILY_ANON: ${{ vars.LOYABLE_PUBLIC_KEY }}
+        with:
+          source: family
+      - name: Valider les nouvelles entrées du portail et le relais configuré
+        working-directory: integration/FAMILLE-NAXA/apps/web
         run: |
-          npm install --ignore-scripts --legacy-peer-deps --workspaces=false --no-audit --no-fund > "$RUNNER_TEMP/npm.log" 2>&1
-          npm run build --workspaces=false > "$RUNNER_TEMP/build.log" 2>&1
-          grep -rqF '/session/' dist/assets
-          grep -q 'clearOfflineSummary();setBusy' src/main.tsx
-          grep -qrF '/marketplace' dist
-          test -n "$(find dist -name '*.webmanifest' -print -quit)"
-          echo 'PASS Loyable integrated PWA'
+          set -euo pipefail
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import {onRequest} from './kiosko/functions/api/session.js';
+          const origin='https://relay.example';
+          const request=new Request(origin+'/api/session');
+          const call=env=>onRequest({env,request});
+          const config={...process.env,KIOSKO_WEB_ORIGIN:origin};
+          assert.equal((await call(config)).status,401);
+          assert.equal((await call({...config,KIOSKO_WEB_ORIGIN:'https://other.example'})).status,403);
+          assert.equal((await call({...config,VITE_KIOSKO_RPC_ORIGIN:'https://wrong.example'})).status,503);
+          JS
+          cd naxa-portal
+          npm install --ignore-scripts --no-fund --no-audit --legacy-peer-deps --workspaces=false > "$RUNNER_TEMP/portal-install.log" 2>&1
+          npm run build --workspaces=false > "$RUNNER_TEMP/portal-build.log" 2>&1
+          for html in dist/assistance/index.html dist/en/assistance/index.html; do
+            grep -qF 'central-support-form' "$html"
+            grep -qF 'portal.mjs' "$html"
+          done
+          grep -qF 'livechat-client.mjs' dist/portal.mjs
+          grep -qF '/api/livechat' dist/livechat-client.mjs
+          node --test livechat-gateway.test.mjs
