@@ -70,6 +70,33 @@ class NativeWorkspaceNavigationStateInstrumentedTest {
         }
     }
 
+    @Test fun multipleRoomsCannotOverflowOrCreateABooking() {
+        if (context.packageName != "cm.naxa.naxahotel") return
+        launch().use { scenario ->
+            rule.onNodeWithTag("stay-open").performScrollTo().performClick()
+            fun set(tag: String, value: String) {
+                rule.onNodeWithTag("stay-" + tag).performScrollTo().performTextReplacement(value)
+            }
+            set("start", "2028-12-31")
+            set("end", "2029-01-03")
+            set("price", "35000")
+            set("rooms", "0")
+            rule.onNodeWithTag("stay-result").assertTextEquals(
+                if (englishHotel) "Enter a positive room count." else "Nombre de chambres invalide.")
+            set("rooms", "2")
+            val expected = if (englishHotel) "Nights: 3 · Rooms: 2 · 210 000 FCFA"
+                else "Nuitées : 3 · Chambres : 2 · 210 000 FCFA"
+            rule.onNodeWithTag("stay-result").assertTextEquals(expected)
+            scenario.recreate()
+            rule.onNodeWithTag("stay-result").performScrollTo().assertTextEquals(expected)
+            set("rooms", "9223372036854775807")
+            rule.onNodeWithTag("stay-result").assertTextEquals(if (englishHotel)
+                "Check the rate and room count." else "Vérifiez le tarif et le nombre de chambres.")
+            rule.onNodeWithTag("stay-reset").performScrollTo().performClick()
+            rule.onNodeWithTag("stay-rooms").assertTextContains("1")
+        }
+    }
+
     @Test fun launcherRestoresDestinationWithoutInventingSession() {
         val oldScale = fontSetting("settings get system font_scale")
         fontSetting("settings put system font_scale 1.5")
