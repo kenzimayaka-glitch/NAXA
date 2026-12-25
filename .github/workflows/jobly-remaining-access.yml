@@ -4,14 +4,15 @@ on:
 permissions: {}
 jobs:
   readiness:
-    if: github.repository == 'kenzimayaka-glitch/NAXA'
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main'
+    environment: production
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
       - id: flags
         name: Vérifier les groupes de paramètres requis sans transmettre les valeurs
         env:
-          READY_MGMT: ${{ secrets.SUPABASE_ACCESS_TOKEN != '' }}
+          READY_MGMT: ${{ (secrets.NAXA_SUPABASE_PAT != '' && secrets.FAMILLE_NAXA_SUPABASE_PAT != '') || secrets.SUPABASE_ACCESS_TOKEN != '' || secrets.JOBLY_SUPABASE_PAT != '' }}
           READY_SOURCE_PLUS_DB: ${{ (secrets.NAXA_SOURCE_DB_URL != '' || vars.NAXA_SOURCE_DB_URL != '') && secrets.NAXA_SOURCE_SERVICE_ROLE_KEY != '' }}
           READY_SOURCE_FAMILY_DB: ${{ (secrets.FAMILLE_NAXA_SOURCE_DB_URL != '' || vars.FAMILLE_NAXA_SOURCE_DB_URL != '') && secrets.FAMILLE_NAXA_SOURCE_SERVICE_ROLE_KEY != '' }}
           READY_PLUS_TEST: ${{ (secrets.NAXA_STORAGE_E2E_URL != '' || vars.NAXA_STORAGE_E2E_URL != '') && secrets.NAXA_STORAGE_E2E_ADMIN_EMAIL != '' && secrets.NAXA_STORAGE_E2E_ADMIN_PASSWORD != '' }}
@@ -24,7 +25,7 @@ jobs:
           READY_BOOTIK: ${{ secrets.BOOTIK_PILOT_DELIVERY_PASSWORD != '' }}
           READY_ZIPPLE: ${{ secrets.ZIPPLE_PILOT_DELIVERY_PASSWORD != '' }}
           READY_PILOT_COMBINED: ${{ (secrets.NAXA_E2E_WEB_BASE_URL != '' || vars.NAXA_E2E_WEB_BASE_URL != '') && secrets.NAXA_EMAIL_CANARY_TEST_TOKEN != '' }}
-          READY_TV: ${{ (secrets.TV_URL != '' || vars.TV_URL != '') && secrets.TV_PUBLIC_KEY != '' }}
+          READY_TV: ${{ (secrets.TV_URL != '' || vars.TV_URL != '') && (secrets.TV_PUBLIC_KEY != '' || vars.TV_PUBLIC_KEY != '') }}
           READY_FCM_TEST: ${{ secrets.ZIPPLE_PILOT_FCM_JSON != '' }}
         shell: python
         run: |
@@ -35,29 +36,55 @@ jobs:
           print('Readiness inventory only. Missing settings do not establish access.')
   verify:
     needs: readiness
+    environment: production
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
       - name: Vérifier les deux références par lecture de métadonnées uniquement
-        env:
-          ACCESS: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
         shell: python
+        env:
+          PLUS_READ: ${{ secrets.NAXA_SUPABASE_PAT }}
+          FAMILY_READ: ${{ secrets.FAMILLE_NAXA_SUPABASE_PAT }}
+          MANAGEMENT: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          JOBLY_PAT: ${{ secrets.JOBLY_SUPABASE_PAT }}
         run: |
-          import os, http.client, json
-          token=os.environ['ACCESS']
-          if not token:raise SystemExit('No management credential configured for the Jobly runner. Access remains unconfirmed.')
-          def verify(name,project):
-              conn=http.client.HTTPSConnection('api.supabase.com',timeout=15)
+          import os, re, http.client, json, hashlib
+          def contract():
               try:
-                  conn.request('GET','/v1/projects/'+project,headers={'Authorization':'Bearer '+token})
-                  r=conn.getresponse()
-                  ok=r.status==200 and json.loads(r.read()).get('id')==project
-                  print('PROJECT',name,'read confirmed' if ok else 'unconfirmed')
-                  return ok
+                  c=http.client.HTTPSConnection('raw.githubusercontent.com',timeout=18)
+                  c.request('GET','/kenzimayaka-glitch/NAXA/'+os.environ['GITHUB_SHA']+'/.github/actions/original-clients/action.yml')
+                  r=c.getresponse()
+                  data=r.read(64000)
+                  if r.status!=200 or hashlib.sha256(data).hexdigest()!='2210e90dda1f2b8700a5b9b58bfdab57b21268f03eb474cbbe65d5b84c5be179':
+                      raise SystemExit('Références à revalider')
+                  match=re.search(r"ref='([a-z0-9]{20})' if plus else '([a-z0-9]{20})'",data.decode())
+                  if not match or match[1]==match[2]:raise SystemExit('Origines ambiguës')
+                  return match[1], match[2], data.decode()
               except Exception:
-                  print('PROJECT',name,'unconfirmed')
-                  return False
+                  raise SystemExit('Lecture des références impossible')
               finally:
-                  conn.close()
-          results=[verify('plus','eouwtuusnsuxaejsxknf'),verify('family','idupfjbkwjcavyisxteo')]
-          if not all(results):raise SystemExit(1)
+                  c.close()
+          plus,family,_=contract()
+          def check(label,ref):
+              candidates=[]
+              for name in (label+'_READ','MANAGEMENT','JOBLY_PAT'):
+                  item=os.getenv(name,'').strip()
+                  if item.lower().startswith('bearer '): item=item[7:].strip()
+                  if item and item not in candidates:candidates.append(item)
+              if not candidates:print(label,'ACCES_ABSENT')
+              for item in candidates:
+                  try:
+                      c=http.client.HTTPSConnection('api.supabase.com',timeout=12)
+                      c.request('GET','/v1/projects/'+ref,headers={'Authorization':'Bearer '+item,'Accept':'application/json','User-Agent':'NAXA-CI'})
+                      r=c.getresponse()
+                      print(label,'HTTP',r.status)
+                      if r.status==200:
+                          doc=json.load(r)
+                          if doc.get('id',doc.get('ref'))==ref and doc.get('status')=='ACTIVE_HEALTHY':
+                              return True
+                  except Exception:print(label,'TRANSPORT_NON_CONFIRME')
+                  finally:c.close()
+              return False
+          results=[check('PLUS',plus),check('FAMILY',family)]
+          if not all(results):raise SystemExit('Accès aux origines incomplets')
