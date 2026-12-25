@@ -535,7 +535,7 @@ private fun NaxaRoot(
                                 }
                                 entry<ModuleRoute> { route ->
                                     val ops = remember(repository, currentProfile) { NativeOperations(repository, currentProfile) }
-                                    if (canOpenModule(currentProfile,route)) ModulePage(route.id, ops, ::goBack,route.section)
+                                    if (canOpenModule(currentProfile,route)) ModulePage(route.id, ops, ::goBack,route.section, ::logout)
                                     else LaunchedEffect(route) { goBack() }
                                 }
                                 entry<HelpRoute> { NativeHelp(::goBack) }
