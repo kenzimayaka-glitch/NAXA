@@ -1,3 +1,107 @@
+# NAXA TV — Continuité au 25 décembre 2026
+
+**🔴 Mise en production bloquée** · **🟡 Produit partiellement qualifié** · [Candidat 5f4a560d](https://github.com/kenzimayaka-glitch/NAXA/commit/5f4a560d4f0157626d7f92df7131d9271016aca3) · `work/naxa-tv`
+
+Ce bilan remplace les états antérieurs pour la reprise. Périmètre limité à NAXA TV dans le monorepo Jobly. Service familial gratuit avec compte obligatoire. La régie relève exclusivement du compte Régisseur dans My NAXA. La cible est le projet Supabase NAXA partagé avec isolation par application. L’ancienne option d’une base dédiée est abandonnée.
+
+🟢 Le contrôle indiqué a réussi dans les conditions précisées. 🟡 Une partie existe ou a été testée, avec des limites. 🔴 Un prérequis bloque ou la preuve est insuffisante. Le rouge documentaire ne prouve pas l’absence de code.
+
+## Reprise prioritaire
+
+1. 🔴 Déploiement des données. Après interruption, la lecture du projet partagé ne montre ni migration enregistrée, ni schémas `naxa_tv` et `tv_internal`, ni vue `public.tv_catalog`. Recontrôler avant application, préparer le retour arrière puis appliquer une seule fois [le script partagé](../../../supabase/shared/naxa_tv.sql). Ne pas cumuler ce script avec les 14 migrations autonomes.
+2. 🔴 Accès hébergés. Raccorder les clients, l’adhésion TV, le compte Régisseur et sa révocation. Prouver le refus anonyme, interapplication et intercompte, puis le maintien des accès légitimes. Ne consigner aucun secret.
+3. 🔴 Diffusion. Obtenir les autorisations gratuites par territoire, durée, support et usage. Vérifier lecture, retrait, expiration et repli sur chaque source. Les 11 451 entrées brutes et 10 447 identifiants recensés dans 182 pays restent des pistes.
+4. 🟡 Compléter les parcours ci-dessous en conservant les preuves existantes. Pour chaque écart, joindre le SHA, le lien GitHub Actions, les résultats et les captures correspondant au cas manquant.
+5. 🔴 Livraison. Qualifier la signature durable, la mise à jour sans perte, les notifications distantes et la distribution Web/PWA. Réunir les preuves sur un même candidat avant intégration à main. Aucune fusion attestée ici.
+
+## Contrôles acquis et limites
+
+| Contrôle | Preuve GitHub Actions | Limite ou suite |
+|---|---|---|
+| 🟢 Isolation PostgreSQL · 5f4a560d | [51729374990](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51729374990) · 6 tables TV, 6 vues avec droits de l’appelant, restrictions par ligne, favoris privés, retrait d’adhésion, table tierce préservée | Runner isolé. Migration hébergée ouverte. |
+| 🟢 Quiz général Android · 02fd4fbf | [51702967681](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51702967681) · tentative 3, deux émulateurs API 35 FR et EN, invitation, 5 manches de 20 s, 10 réponses et corrections privées | Serveur éphémère. Étendre aux interruptions et autres modes. |
+| 🟢 Web · 57d23b0e | [51703318027](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51703318027) · 7/7 jobs, quiz Afrique/Cameroun à deux sessions, coupe de morpion, chat signé à trois identités et révocation du Régisseur | Serveur isolé. Vérifier la chaîne hébergée. |
+| 🟢 Accessibilité automatisée Web | [51703318027](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51703318027) · 11 vues × 360 et 960 px × FR, EN, AR, soit 66 configurations axe | Étendre aux autres écrans, lecteurs d’écran, focus, gestes et RTL. |
+| 🟢 Régie sur réseau isolé | [51703318027](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51703318027) · relais TURN, trois vidéos synthétiques, pistes audio négociées, coupure, retrait et mixage | Son audible, appareils réels et diffusion publique non démontrés. |
+| 🟢 Android API 35 | [51698184818](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51698184818) · 12 tests instrumentés, redémarrage, remplacement debug, langue, coffre synthétique et notification injectée | Vérifier la session avec mise à jour signée distribuée. |
+| 🟢 Installation release de test | [51697033939](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51697033939) · trois langues et texte à 130 % | Signature éphémère. |
+| 🟢 Capture double et retrait | [51697475114](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51697475114) · mires, interruption, quarantaine et purge | Valider rétention, droits et restitution au spectateur. |
+| 🟢 Contrôle documentaire des droits | [51700636837](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51700636837) · concordance de justificatif et empreinte synthétiques | Aucun droit réel déduit. |
+| 🟢 Web Push de test | [51701446623](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51701446623) · HTTPS local, réponses 503, 201 et 410 | Configurer contact, clés VAPID et preuve sur terminal distant. |
+| 🟡 PWA | [51679746961](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51679746961) · rechargement hors connexion du formulaire | Qualifier installation, cache, renouvellement et déconnexion sans fuite de données. |
+
+Les trois campagnes récentes totalisent neuf jobs réussis sur trois commits distincts. Aucune recette supplémentaire pour cette modification documentaire. Les recettes restent exclusivement sur GitHub Actions.
+
+## Modules et décisions de clôture
+
+| Module | Acquis ou état constaté | Reste à faire |
+|---|---|---|
+| 🟡 F01 TV et lecteur | Catalogue de test, Media3, vue Web | Sources autorisées, zapping, ratios, pistes, reprise, PiP, Multi-Live et diffusion Android TV |
+| 🟡 F02 Guide | Programme simulé et rappels | Grilles réelles, fuseaux, conflits et reprogrammation |
+| 🟡 F03 Replay | Planification et capture sur mires | Direct différé, retour au direct, lecture des archives et expiration |
+| 🔴 F04 Cinéma et séries | Aucun catalogue VOD qualifié | Saisons, bandes-annonces, listes et Ma soirée avec recommandations licites et repli |
+| 🟡 F05 Éco et téléchargements | Coffre Android, intégrité locale | Débit mesuré, file, reprise, quota, expiration et synchronisation |
+| 🔴 F06 Translate | Langues de l’interface uniquement attestées | Pistes natives, doublage, traduction, transcription et restauration |
+| 🟡 F07 Radio | Vue Web | Radios camerounaises autorisées, grille, arrière-plan, podcasts et interruptions |
+| 🔴 F08 Music | Aucune écoute qualifiée | Droits, catalogue, listes, file et écoute hors connexion |
+| 🟡 F09 Play | Jeux locaux, duels et coupe privée | Voir P142–P191 pour chaque jeu, équipes, arbitrage, public, caméra, voix, replays et Mode Duo |
+| 🟡 F10 Live | Chat, relais et mixage isolés | Consentement, attente, trois invités réels, secours, replay, événements et visionnage collectif |
+| 🔴 F11 Stories et local | Aucune publication qualifiée | Édition, modération, diffusion locale et retrait |
+| 🟡 F12 Espace personnel | Formulaires, préférences, langues et favoris isolés | Identités hébergées, appareils, personnalisation, historique, recherche vocale et notifications |
+| 🟡 F13 Famille et assistance | Contrôles automatisés d’accessibilité | Profils Kids, PIN, récupération, signalement, assistance, suivi et confidentialité |
+| 🟡 F14 NAXA One | Prévisualisation et régie de test | Conducteur, programmation commune sur deux lecteurs, radio propre et fin d’antenne |
+| 🔴 F15 Régie publicitaire | Aucune campagne complète démontrée | Création, validation, bandeau, planification, arrêt, attribution et bilan sous Régisseur |
+| 🟡 F16 My NAXA | Rôles et modération en isolation, contrôle des justificatifs | Habilitations hébergées, publication, retrait, supervision, coûts et support |
+| 🔴 F17 Audience 360 | Aucun bilan consolidé qualifié | Consentement, collecte, dédoublonnage, temps réel, rapports régionaux et correction |
+| 🔴 Sport | Aucun match autorisé qualifié | Calendrier, suivi, statistiques, mode Expert, quotas et après-match |
+
+## Registre de reprise
+
+| Niveau | 🟢 Complet | 🟡 Partiel | 🔴 Bloqué ou sans preuve | Total |
+|---|---:|---:|---:|---:|
+| Parcours | 0 | 68 | 139 | 207 |
+| Interfaces | 0 | 34 | 218 | 252 |
+| Liaisons | 0 | 44 | 376 | 420 |
+
+Ces trois lectures se recoupent. Un parcours peut avoir du code ou un test serveur sans preuve directe de son interface. Les 41 couples du [registre automatisé](../../../tests/coverage.py) contrôlé par [51700021298](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51700021298) sont conservés. Ce bilan complète P182/S085 et ajoute P182/S072, P182/S103 et P069/S027. Les trois ajouts sont documentaires. Une preuve Web reste limitée au Web. Les étapes nominales et variantes décrivent la cible complète, à comparer aux acquis avant de reprendre uniquement les écarts.
+
+### Parcours par famille
+
+- [Accès & identité](continuite/P001.md) · 8 parcours
+- [Accueil TV et recherche](continuite/P009.md) · 9 parcours
+- [Lecteur multimédia commun](continuite/P016.md) · 14 parcours
+- [Guide, agenda et replay](continuite/P024.md) · 5 parcours
+- [Cinéma, séries et Ma soirée NAXA](continuite/P029.md) · 8 parcours
+- [Économie data et téléchargement](continuite/P036.md) · 7 parcours
+- [Traduction et accessibilité linguistique](continuite/P041.md) · 5 parcours
+- [Radio et podcasts](continuite/P046.md) · 5 parcours
+- [Musique](continuite/P051.md) · 4 parcours
+- [Sport](continuite/P055.md) · 7 parcours
+- [NAXA Play](continuite/P061.md) · 56 parcours
+- [NAXA Live, événements et watch party](continuite/P067.md) · 10 parcours
+- [Stories, actualités locales et promotion](continuite/P072.md) · 5 parcours
+- [Mon espace, famille et support](continuite/P077.md) · 26 parcours
+- [NAXA One et radio propre : production d'antenne](continuite/P092.md) · 12 parcours
+- [NAXA Régie : cycle campagne](continuite/P099.md) · 6 parcours
+- [My NAXA : sources, droits et opérations](continuite/P105.md) · 12 parcours
+- [NAXA Audience 360](continuite/P115.md) · 8 parcours
+
+### Interfaces et liaisons
+
+[S001–S042](continuite/S001.md) · [S043–S084](continuite/S043.md) · [S085–S126](continuite/S085.md) · [S127–S168](continuite/S127.md) · [S169–S210](continuite/S169.md) · [S211–S252](continuite/S211.md)
+
+Les six tableaux TSV suivent l’ordre de la matrice. Chaque ligne indique le couple, sa couleur, la preuve disponible, l’action, les variantes et le justificatif attendu.
+
+[1–70](continuite/L1-70.tsv) · [71–140](continuite/L71-140.tsv) · [141–210](continuite/L141-210.tsv) · [211–280](continuite/L211-280.tsv) · [281–350](continuite/L281-350.tsv) · [351–420](continuite/L351-420.tsv)
+
+Références · [Cahier des charges](CAHIER_DES_CHARGES_NAXA_TV_V1.md) · [Prompt maître](PROMPT_MAITRE_UI_UX_ANDROID_NAXA_TV.md) · [Matrice et registre d’origine](recensement/) · [Audit notifications](AUDIT_NOTIFICATIONS_NAXA_TV_360.md)
+
+---
+
+## Archive historique des décisions et BULK
+
+Les statuts, contraintes de quota, choix de base et prochaines étapes ci-dessous sont datés. Le bilan en tête fait foi pour la reprise.
+
 # NAXA TV — Continuité
 23/12/2026 — Démarrage documentaire. Vision validée : média familial entièrement gratuit, TV prioritaire, très faible consommation, programmes et radio NAXA, musique, jeux compétitifs gratuits, publicité NAXA et annonces, Stories, replay, téléchargements autorisés, favoris/guide/rappels/PIN/préférences persistées. Pas de bouquet adulte payant. [Cahier](CAHIER_DES_CHARGES_NAXA_TV_V1.md) et [audit](AUDIT_CATALOGUE_2026-12-23.md).
 - TV00 : recensement global d'une source terminé ; 11 451 flux candidats / 10 447 identifiants chaînes / 182 pays-territoires, qualification individuelle ouverte. Registre TSV exhaustif.
