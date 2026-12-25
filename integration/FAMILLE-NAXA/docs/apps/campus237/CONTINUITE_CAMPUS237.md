@@ -1,4 +1,28 @@
 # CAMPUS237 — Continuité de reprise
+
+## État au 25 décembre 2026 — BULK 5
+
+Branche `work/naxa-edu` · [Bilan et preuves](https://github.com/kenzimayaka-glitch/NAXA/blob/work/naxa-edu/integration/FAMILLE-NAXA/docs/continuite-bulk5/campus237.md)
+
+**4 points verts · 5 jaunes · 3 rouges.** Vert signifie vérifié sur le périmètre indiqué. Jaune signifie partiellement réalisé ou vérifié. Rouge signifie bloqué ou sans preuve indispensable. Ces décomptes concernent les points suivis ici et ne mesurent pas un pourcentage de réalisation du produit.
+
+| Statut | Point | Acquis ou constat | Suite ou preuve |
+|---|---|---|---|
+| 🟢 Vert | Android 14 | 19 tests JVM et un scénario instrumenté réussis, sans échec ni test ignoré. | [Rapport GitHub Actions](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51727263284). |
+| 🟢 Vert | Bourse aux livres | Plafonds invalides refusés, recherche vide et remise à zéro des six filtres vérifiées. | Acquis sur le scénario ciblé. |
+| 🟢 Vert | Session de la bourse | Révocation contrôlée en test. | Acquis sur données de test. |
+| 🟢 Vert | Release non signée | Paquet non débogable, libellés de fermeture de la démo absents des DEX. | [Preuve release](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51728223412). |
+| 🟡 Jaune | Famille et bibliothèque | Démonstration limitée au debug. | Vérifier avec des comptes habilités les accès multi-enfants et multi-écoles, puis leur révocation. |
+| 🟡 Jaune | Hors ligne | File locale et reprise après rotation travaillées. | Prouver la reprise après erreur, sans doublon, et la synchronisation sur la durée prévue. |
+| 🟡 Jaune | Langues | Parcours anglais de démonstration contrôlé antérieurement. | Achever les contrôles FR, EN, arabe avec mise en page droite à gauche et fulfulde. |
+| 🟡 Jaune | Parcours scolaires | La recette de la bourse couvre une partie du produit. | Documenter séparément admissions, transferts, notes, convocations, classes virtuelles et messagerie. |
+| 🔴 Rouge | Minesecpay | Aucune preuve de paiement réel dans cette passe. | Qualifier le rapprochement et le reçu sur une cible autorisée. |
+| 🔴 Rouge | Distribution | Seule la variante non signée a été contrôlée ici. | Signer le candidat puis vérifier installation et absence de démo sur appareil. |
+| 🟡 Jaune | Interface et accessibilité | Des extraits vidéo ont été consultés. La comparaison reste partielle. | Comparer les variantes du dépôt et du stockage, puis vérifier clair et sombre, petite largeur, texte agrandi et TalkBack. |
+| 🔴 Rouge | Validation commerciale | La recette ciblée ne suffit pas pour autoriser la diffusion. | Lever les réserves, documenter les essais physiques et valider le candidat final. |
+
+## Historique conservé — les anciens points de reprise sont datés
+
 Date : 06 décembre 2026 — Africa/Douala. Mandat : reprise simultanée des trois produits. Baseline main : a7fd940877405ce42dde496c0fe0930fcec4761a. Statut PARTIEL / NON VERT. Aucun déploiement, changement de données réelles ou publication APK.
 
 ## Faits vérifiés
