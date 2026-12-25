@@ -1,0 +1,68 @@
+name: Audrey · origines de production en lecture seule
+on:
+  push:
+    branches: [ci/audrey-origines-2512]
+    paths: ['.github/workflows/audrey-origines-http.yml']
+permissions:
+  contents: read
+jobs:
+  controls:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Comparer la révision Pages historique et la configuration des minuteurs
+        env:
+          TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -eu
+          python3 - <<'PY'
+          import os,urllib.request,json,urllib.error
+          def get(path):
+              req=urllib.request.Request('https://api.cloudflare.com/client/v4/accounts/'+os.environ["ACCOUNT"]+path,headers={'Authorization':'Bearer '+os.environ['TOKEN']})
+              try:
+                  with urllib.request.urlopen(req,timeout=20) as r: return json.load(r)['result']
+              except urllib.error.HTTPError as e:
+                  print('Status',path,e.code)
+                  return {}
+          worker='/workers/scripts/naxa-plus/'
+          settings=get(worker+'settings')
+          vals={b['name']:b.get('text') for b in settings.get('bindings',[])}
+          for k in ('NAXA_EMAIL_CRON_ENABLED','NAXA_SERVICE_AI_CRON_ENABLED','NAXA_CLINICAL_CRON_ENABLED'):
+              print(k, ('active' if vals[k]=='true' else 'inactive' if vals[k]=='false' else 'unknown') if k in vals else 'absent')
+          print('CRON_SECRET bound', 'CRON_SECRET' in vals)
+          print('Timers', [s['cron'] for s in get(worker+'schedules').get('schedules',[])])
+          for name in ('bootik-d7k','bootik','loyable'):
+              project=get('/pages/projects/'+name)
+              if project:
+                  dep=project.get('canonical_deployment') or {}
+                  meta=(dep.get('deployment_trigger') or {}).get('metadata') or {}
+                  print(name,project.get('subdomain'),dep.get('created_on'),meta.get('commit_hash'),(dep.get('latest_stage') or {}).get('status'))
+                  if name=='bootik-d7k':
+                      print("Matches historical site",meta.get('commit_hash')=='e05f4a23ee3ae84758edf1bfc8f96771ef211cf0')
+          PY
+      - name: Contrôler le site historique et la disponibilité de la passerelle
+        run: |
+          python3 - <<'PY'
+          from urllib.request import urlopen
+          from urllib.error import HTTPError,URLError
+          import json,re
+          from urllib.parse import urljoin,urlsplit
+          base='https://bootik-d7k.pages.dev'
+          gateway='https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/bootik-gateway'
+          try:
+              with urlopen(base,timeout=20) as r: page=r.read().decode()
+              found=False
+              for src in re.findall(r'<script[^>]*src="([^"]+)"',page):
+                  url=urljoin(base,src)
+                  if urlsplit(url).netloc!='bootik-d7k.pages.dev':continue
+                  with urlopen(url,timeout=20) as r: js=r.read().decode()
+                  if gateway in js and base in js and '8 à 64 caractères' in js:found=True
+              print('Website client matches deployment contract',found)
+          except (HTTPError,URLError) as e:print('Website status',getattr(e,'code',None))
+          try:
+              with urlopen(gateway+'/healthz',timeout=20) as r:
+                  obj=json.load(r)
+                  print('Bootik healthz',r.status,'ready' in json.dumps(obj),'fixed-rpc-v2-candidate' in json.dumps(obj))
+          except (HTTPError,URLError) as e: print('Health status',getattr(e,'code',None))
+          PY
