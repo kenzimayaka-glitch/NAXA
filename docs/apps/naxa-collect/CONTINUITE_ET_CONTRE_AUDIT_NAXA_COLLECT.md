@@ -1,6 +1,31 @@
 # NAXA Collect · Continuité du 25 décembre 2026
 
-## Point de reprise BULK 9
+## Point de reprise BULK 10 · Suivi amiable
+
+[Branche work/naxa-collect](https://github.com/kenzimayaka-glitch/NAXA/tree/work/naxa-collect) · [candidat 0.10 ca26909c](https://github.com/kenzimayaka-glitch/NAXA/commit/ca26909cb06525ece2b11b12f48ad7c22f745dee) · [continuité précédente](https://github.com/kenzimayaka-glitch/NAXA/commit/64db7b53b9cb7a874e1d4950b9d06174277fa2ad). Le commit documentaire suivant conserve le code testé.
+
+### Fonctions ajoutées
+
+Depuis l’accueil ou le tiroir, ouvrir « Suivi amiable ». Créer un dossier par « Entretien », vérifier les valeurs calculées puis enregistrer localement. Rechercher le dossier, ouvrir sa fiche et toucher une ligne pour lire ses valeurs. Aucun message envoyé. Une promesse ne vaut pas paiement.
+
+| Opération | Données |
+|---|---|
+| Entretien | Code client, Date AAAA-MM-JJ, Issue de la visite, Canal autorisé, Prochain rendez-vous AAAA-MM-JJ |
+| Promesse | Montant XAF, Échéance AAAA-MM-JJ, Rappel souhaité |
+| Difficulté | Motif non sensible, Option proposée, Responsable de revue |
+| Report | Nouvelle date AAAA-MM-JJ, Motif |
+
+Les références P070–P072 indiquent la partie du registre abordée. Ces opérations ne constituent pas des parcours intégralement qualifiés. Les données de ce module utilisent un fichier chiffré séparé pour la démonstration et pour chaque espace connecté. La déconnexion avec effacement supprime aussi ce journal local.
+
+### Preuves et réserves
+
+[GitHub Actions](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51701922744) · [APK de démonstration](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51701922744/artifacts/17815961265) · [Rapport Android 15](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51701922744/artifacts/17815841536). Les trois tâches ont réussi. Cinq tests unitaires supplémentaires couvrent l’enchaînement, un cas invalide, une référence absente, le rejeu et le résumé. Le neuvième test instrumenté ouvre le module depuis l’accueil, consulte une fiche préremplie et compare le résumé au journal relu. La saisie de chaque formulaire et les animations ne sont pas intégralement testées.
+
+Le canal et le souhait de rappel sont déclaratifs. Aucun message ni rappel automatique. Une promesse ne solde rien. La revue humaine reste à transmettre au superviseur, avec vérification du consentement et de l’affectation.
+
+Le journal ajouté en BULK 10 ne passe pas par la file serveur des brouillons antérieurs. Ajouter les habilitations, les contrôles de version et les accusés serveur propres au module avant usage partagé. Garder les instances de recette isolées sur GitHub Actions. Vérifier le geste de retour, les listes, l’historique dépliable et les mouvements sur appareil, avec les références vidéo du dépôt et du stockage citées plus bas. Conserver les réserves non fermées des lots précédents, notamment la couverture du registre, les langues, les essais physiques et la production.
+
+## Historique BULK 9
 
 Branche [work/naxa-collect](https://github.com/kenzimayaka-glitch/NAXA/tree/work/naxa-collect) · [candidat Android 0.9 f470e723](https://github.com/kenzimayaka-glitch/NAXA/commit/f470e7237f34515b07257fad33d9734620ec14d8) · [base documentaire b6383412](https://github.com/kenzimayaka-glitch/NAXA/commit/b63834128a9ccc4e5440b5e419b7401ae298f4ab). La mise à jour documentaire suit le code testé. Vérifier ces deux références à la reprise.
 
