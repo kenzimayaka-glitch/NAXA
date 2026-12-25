@@ -76,14 +76,14 @@ class FileDeltaR9Test {
         ui.onNodeWithText(ledger).performScrollTo().performTextReplacement("100")
         ui.onNodeWithText("Montants concordants").performScrollTo().assertIsDisplayed()
         click(review)
-        click("Confirmer")
+        ui.onNodeWithText("Confirmer").performClick()
         ui.onNodeWithText("Relecture locale enregistrée.").performScrollTo().assertIsDisplayed()
         ui.onNodeWithText(review).assertDoesNotExist()
     }
     @Test fun concurrentRevisionDoesNotSealLocally(){
         setup(17,conflict=true)
         click(review)
-        click("Confirmer")
+        ui.onNodeWithText("Confirmer").performClick()
         ui.onNodeWithText("Une autre révision existe. Conservez vos corrections avant de recharger.").performScrollTo().assertIsDisplayed()
         ui.onNodeWithText(review).performScrollTo().assertIsEnabled()
     }
