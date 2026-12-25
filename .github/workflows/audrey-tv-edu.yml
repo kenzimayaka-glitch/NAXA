@@ -1,101 +1,57 @@
 name: Audrey · NAXA TV et NAXA Edu
-run-name: "Audrey · livraison privée des APK officiels 0.3.0"
+run-name: "Audrey Production · Préparation Cloudflare Workers et état de la passerelle scolaire"
 on:
   push:
     branches: [main]
     paths: ['.github/workflows/audrey-tv-edu.yml']
 permissions:
-  actions: read
   contents: read
+  actions: read
+env:
+  SOURCE: "a355317fc668bda795255652b2979f37a86de684"
 jobs:
-  pickup:
-    if: "github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main'"
+  verify:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main'
     environment:
       name: production
       deployment: false
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - app: naxa-tv
-            artifact: "17858179522"
-            digest: "sha256:46583a2157230d6020db0ca7780352df3b4e8378e8406a2000a52604cae48046"
-            baseline: "51810431761"
-            sha: "68c23373ab856f9067c5a06b79dc80c9a718435ca1767f74c5ddbbfe52d40532"
-          - app: naxa-edu
-            artifact: "17857528437"
-            digest: "sha256:3fe8f0d19d2c979c10fa035a0f7e271484378dfec1fe7fef5473958b62aac9ab"
-            baseline: "51809189518"
-            sha: "1e8e3f321eb3d89a2814bb60a822dd90df28c170e4e089e7ae290ac15c755e45"
-    name: Livraison privée / ${{ matrix.app }}
+    timeout-minutes: 5
     steps:
-      - name: Contrôler le certificat et la révision de l’APK signé
-        shell: python
+      - name: Vérifier la disponibilité du compte Workers autorisé
         env:
-          GH_TOKEN: ${{ github.token }}
-          TRANSPORT_KEY: ${{ secrets.ANDROID_TRANSPORT_KEY_B64 }}
-          TRANSPORT_CERT: ${{ secrets.ANDROID_TRANSPORT_CERT_B64 }}
-          PINS: ${{ secrets.ANDROID_RELEASE_PINS_B64 }}
-          APP: ${{ matrix.app }}
-          SHA: ${{ matrix.sha }}
-          BASELINE: ${{ matrix.baseline }}
-          OLD_DIGEST: ${{ matrix.digest }}
-          OLD_ARTIFACT: ${{ matrix.artifact }}
+          CF_T: ${{ secrets.CLOUDFLARE_API_TOKEN || secrets.CF_API_TOKEN || secrets.CLOUDFLARE_WORKERS_API_TOKEN || secrets.CF_WORKERS_TOKEN }}
+          CF_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || secrets.CF_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID || vars.CF_ACCOUNT_ID }}
+        shell: python
         run: |
-          import base64,hashlib,io,json,os,pathlib,re,subprocess,zipfile
-          os.umask(0o077)
-          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'upgrade'
-          root.mkdir(mode=0o700)
-          os.chdir(root)
-          def request(path):
-              return subprocess.run(['gh','api','repos/kenzimayaka-glitch/NAXA/actions/'+path],capture_output=True,timeout=120,check=True).stdout
-          app=os.environ['APP']
-          pin=json.loads(base64.b64decode(os.environ.pop('PINS'),validate=True))[app]
-          for name,var in [('cert','TRANSPORT_CERT'),('key','TRANSPORT_KEY')]:
-              pathlib.Path(name).write_bytes(base64.b64decode(os.environ.pop(var),validate=True))
-          sdk=pathlib.Path(os.environ['ANDROID_HOME'])/'build-tools'
-          tools=max([p for p in sdk.iterdir() if re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+',p.name) and (p/'apksigner').is_file()],key=lambda p:tuple(map(int,p.name.split('.'))))
+          import os,urllib.request,json,sys,re
+          t=os.getenv('CF_T','')
+          aid=os.getenv('CF_ID','')
+          print('ACCOUNT_CONFIGURED',bool(aid),'API_TOKEN_CONFIGURED',bool(t))
+          if not t: sys.exit(0)
+          def get(p):
+              r=urllib.request.Request('https://api.cloudflare.com/client/v4/'+p,headers={'Authorization':'Bearer '+t})
+              return json.load(urllib.request.urlopen(r,timeout=15))['result']
           try:
-              for version,run in [(3,os.environ['BASELINE'])]:
-                  name='protected-'+app+'-'+run
-                  items=[x for x in json.loads(request('runs/'+run+'/artifacts?per_page=100'))['artifacts'] if x['name']==name and not x['expired']]
-                  assert len(items)==1 and items[0]['size_in_bytes']<400000000,'Transfert manquant'
-                  item=items[0]
-                  if version==3:
-                      assert os.environ['OLD_ARTIFACT']==str(item['id']) and os.environ['OLD_DIGEST']==item['digest']
-                  data=request('artifacts/'+str(item['id'])+'/zip')
-                  assert item['digest']=='sha256:'+hashlib.sha256(data).hexdigest()
-                  with zipfile.ZipFile(io.BytesIO(data)) as z:
-                      assert z.namelist()==['release.cms'] and z.infolist()[0].file_size<400000000
-                      apk='v%d.apk'%version
-                      subprocess.run(['openssl','cms','-decrypt','-binary','-inform','DER','-out',apk,'-inkey','key','-recip','cert'],input=z.read('release.cms'),capture_output=True,check=True,timeout=120)
-                  proof=subprocess.run([tools/'apksigner','verify','--print-certs-pem',apk],capture_output=True,check=True).stdout
-                  assert proof.count(b'-----BEGIN CERTIFICATE-----')==1,'Signataire absent ou ambigu'
-                  der=subprocess.run(['openssl','x509','-outform','DER'],input=proof,capture_output=True,check=True).stdout
-                  if hashlib.sha256(der).hexdigest()!=pin['cert256'] or hashlib.sha1(der).hexdigest()!=pin['cert1']:
-                      raise SystemExit('Certificat officiel différent pour la version '+str(version))
-                  print('OFFICIAL_DER',version)
-                  info=subprocess.run([tools/'aapt','dump','badging',apk],capture_output=True,check=True).stdout.decode()
-                  assert ("package: name='%s' versionCode='%d'"%(pin['package'],version)) in info and 'application-debuggable' not in info
-                  assert pin['package'] in ['cm.naxa.tv','cm.naxa.campus237']
-                  print('VERSION',version,'SIGNED_SHA256',hashlib.sha256(pathlib.Path(apk).read_bytes()).hexdigest())
-              assert hashlib.sha256(pathlib.Path(apk).read_bytes()).hexdigest()==os.environ['SHA']
-              pathlib.Path("delivery.pem").write_bytes(base64.b64decode('LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUVKekNDQW8rZ0F3SUJBZ0lVYllJdi9DcmFIMm93SGpVUGtnd2ZtTFppeTFRd0RRWUpLb1pJaHZjTkFRRUwKQlFBd0l6RWhNQjhHQTFVRUF3d1lUa0ZZUVNCVVZpQkZaSFVnUVZCTElHUmxiR2wyWlhKNU1CNFhEVEkyTVRJeQpOVEUyTURjek5Gb1hEVEkyTVRJeU5qRTJNRGN6TkZvd0l6RWhNQjhHQTFVRUF3d1lUa0ZZUVNCVVZpQkZaSFVnClFWQkxJR1JsYkdsMlpYSjVNSUlCb2pBTkJna3Foa2lHOXcwQkFRRUZBQU9DQVk4QU1JSUJpZ0tDQVlFQXFlNFQKV1pXS2ViV2hLU3lDRkYzdVIwWVZqc1NPOUJJN2xLSDMvSTNiNG8xUjBBcGVNMnVaNUpyRmJzS0wrMCtEMk83SQpuWEwyTGtlWjdZWW81SzRkUnNBMzFSWmEvM2x1RFJDa1Z1K2dMV0lUczFVTWhuOTJvaENxdW1sanRFOUJwMjVKCnN1RDBBZVJxaTE2Sy9QZzYyaVloK3BaRDdtQk8zbDB0dCtEMGxKb284L3kwN2NrUTIzSkQxekdUdzNJem5SWFkKVnN3Rm5DZjNkYmVKMk5vTGdxblN2ZVI3MEUxV0ZlR0NBa3ljelpVK2VnWSthTGl5K2ZjK2dyMEhCMHRNVThIQgpRMFpGVzMweEI1azVudGRRbGRkSWFMS1BwZDNqOVhRWUZYUHhkdUFRZGd6b2hDY2FRTkJNS1dWbllqalVtRDVmCnBaSEl4Q1I2RWI3N3VkQUU2YmdYeExvMURrWXpGZ3o3eWtNbDBsTXN4VXBIRlcwcGxwTlRZa2kreGFPWTNyMXIKNmR6UjZFb3crR1hBUlgraHNZWUxQL0tPM3lHZmZwYXUvdDdFVlZBWTZOWVhybWVITUYvODlMeFZvRlZQUGx5Tgp2OWlNWHRweGVQWUo5alNySTF1NyswLzgxWVZxVThnRVlvODRHVW9LTDJjb2owc0VzQ2U0UEkzTjJJa0pBZ01CCkFBR2pVekJSTUIwR0ExVWREZ1FXQkJSOGZGeWU5U0szcUtOL1hqWlNmYkJNQmo1YlNEQWZCZ05WSFNNRUdEQVcKZ0JSOGZGeWU5U0szcUtOL1hqWlNmYkJNQmo1YlNEQVBCZ05WSFJNQkFmOEVCVEFEQVFIL01BMEdDU3FHU0liMwpEUUVCQ3dVQUE0SUJnUUNlTEJHUXhqRlh3UnpTR0N2dTVwam03OUZscVhwbzRscC8xcEhoUVkxbHBaV2VDa3JMCmJBUHJvbEdmK1hwamFJOE02ODE3Vk1vWVVqSmZoRGxFMGtWM2NBMmdTME1qOWloc1FwSmtGcUtXOEFTUTBmOEEKSGtuMHhMVHRpMWhOR1JTSTVXVWx4UlU0ckpZSW4vZVNOMTB5R3pXNE56VS85dEw4M2RmaWMvWTlzWk9QbU1FNwpLY2RsUVNGK2FRVFYrN0s5eW9JRzhySWhJWU9tL2pqaWxkUmtWeXNabWZvek1QTkV2UHdsRjgvVnBIRWpJdFF5ClFhLytjU2YraFlEZlR4UTY5VkYvTEpjUStWVnR5ZmxoNW42bUpBaVBpSHNYNll2cWIzbW5vWkpjbmZ4bGFBZ1YKZVdIbkRJYytCZXFxbEFGWWlZdXQvM1dtOWlLNEpsdXR1K3o5NzlsU3ExOTIvUnBBOFRLMVdxUUVRN0ZodWo1ZgplMVVoUjJ5MWFaL3pYWGI1enN3TDFiblNzVGM5SWVNN1pkbzlhTmZkNFF6b0hobUV3dVVrdDdxSUZ6OFNHNzFDCm53NmhLWDYzUXZkR1QreUtLS1ZlMWpxbmk5b2FyN3JRWDVmbWF1Um9PYU9oZ1ZFanRxOW1YZ2xFV0ZlalZvek4KdVkvdFRyVGd5Z3ZCYWNrPQotLS0tLUVORCBDRVJUSUZJQ0FURS0tLS0tCg=='))
-              subprocess.run(['openssl','cms','-encrypt','-binary','-aes-256-cbc','-outform','DER','-out','delivery.cms','-in',apk,'delivery.pem'],check=True)
-              pathlib.Path(apk).unlink()
-              print("OFFICIAL_DELIVERY_OK",app,os.environ['SHA'])
-          finally:
-              pathlib.Path('key').unlink(missing_ok=True)
-              pathlib.Path('cert').unlink(missing_ok=True)
-      - uses: actions/upload-artifact@v4
-        with:
-          name: encrypted-delivery-${{ matrix.app }}-${{ github.run_id }}
-          path: ${{ runner.temp }}/upgrade/delivery.cms
-          compression-level: 0
-          retention-days: 1
-          if-no-files-found: error
-      - name: Effacer les fichiers temporaires
+              if not aid:
+                  items=get('accounts')
+                  if len(items)==1: aid=items[0]['id']
+              if not re.fullmatch('[a-f0-9]{32}',aid):sys.exit('No unique account')
+              workers=get('accounts/'+aid+'/workers/scripts')
+              print("WORKERS_ACCESS_OK",len(workers))
+              print("PROJECT_NAMES",[w['id'] for w in workers if w['id'] in ('naxa-tv','naxa-edu','campus237')])
+              print("SUBDOMAIN",get('accounts/'+aid+'/workers/subdomain')['subdomain'])
+          except Exception: sys.exit('Workers access unavailable')
+      - name: Vérifier les réponses de la passerelle Edu sans données personnelles
         if: always()
-        run: rm -rf "$RUNNER_TEMP/upgrade"
+        shell: python
+        run: |
+          import json,urllib.request,urllib.error
+          for name in ['health','login','api/campus237/portal']:
+              req=urllib.request.Request('https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/naxa-edu/'+name, data=None if name=='health' else b'{}',headers={'Content-Type':'application/json'})
+              try: r=urllib.request.urlopen(req,timeout=25)
+              except urllib.error.HTTPError as e:r=e
+              s=json.load(r)
+              print('EDU_STATUS',name,r.status,s.get('status'),s.get('schoolService'))
+              if name=='health':assert r.status==200 and s.get('status')=='ok'
+              else: assert r.status in [400,401,403,503] and not s.get('access_token')
