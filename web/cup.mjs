@@ -1,3 +1,4 @@
+import {duel} from './quiz.mjs'
 import {endpoint,key} from './config.mjs'
 export function mountCup(root,session,lang){
  const t=(...words)=>words[lang]
@@ -89,6 +90,7 @@ export function mountCup(root,session,lang){
   }
   if(s.host&&s.phase==='playing'&&s.matches.length&&s.matches.every(m=>m.closed))panel.append(button(t('Publier le palmarès','Publish results','نشر النتائج'),()=>act('publish')))
  }
+ const closeDuel=duel(root,session,lang)
  const timer=setInterval(()=>{if(cup&&!document.hidden)act('read')},4000)
- return ()=>{closed=true;clearInterval(timer);root.replaceChildren()}
+ return ()=>{closed=true;closeDuel();clearInterval(timer);root.replaceChildren()}
 }
