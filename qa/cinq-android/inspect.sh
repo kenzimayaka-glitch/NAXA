@@ -11,9 +11,12 @@ grep -E '^package: |^launchable-activity: ' manifest.txt | cut -c1-140
 grep -Ei '(certificate (DN|SHA-256)|^Verified using|^Number of signers)' check.txt || true
 # Les versions du SDK rendent différemment le libellé du signataire.
 # Comparer l'empreinte au certificat de débogage de ce runner, sans exporter de clé.
-debug="${ANDROID_USER_HOME:-$HOME/.android}/debug.keystore"
-test -s "$debug"
-cert="$(keytool -exportcert -alias androiddebugkey -keystore "$debug" -storepass android | sha256sum | cut -d' ' -f1)"
+cert="$(awk '
+  /^Variant: / {selected=($2=="debug")}
+  selected && /^SHA-256: / {print tolower($2);exit}
+' "$RUNNER_TEMP/signing.report" | tr -d ':\r')"
+[[ "$cert" =~ ^[0-9a-f]{64}$ ]]
+grep -Eq '^Number of signers: 1$' check.txt
 python3 - "$cert" <<'PY'
 import re, sys
 log=open("check.txt").read()

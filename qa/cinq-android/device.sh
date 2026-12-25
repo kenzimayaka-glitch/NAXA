@@ -61,7 +61,8 @@ start_check(){
 }
 verify_installation fresh
 start_check fresh
-adb shell "run-as $PACKAGE sh -c 'mkdir -p files && echo $PRODUCT_SHA > files/cinq-candidate.txt'"
+adb shell run-as "$PACKAGE" mkdir -p files
+adb shell "echo $PRODUCT_SHA | run-as $PACKAGE tee files/cinq-candidate.txt >/dev/null"
 adb shell am force-stop "$PACKAGE"
 adb install -r -t client.apk
 verify_installation reinstall
