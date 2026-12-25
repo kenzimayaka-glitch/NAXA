@@ -1,25 +1,60 @@
-name: Jobly gateway source contracts
+name: Jobly - COTIZ isolated gateway contracts
 on:
   push:
     branches: [qa/jobly-transport-20261225]
     paths: [.github/workflows/jobly-gateway-sources.yml]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  source:
+  cotiz:
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v6
         with:
+          persist-credentials: false
           sparse-checkout: |
-            integration/FAMILLE-NAXA
-            integration/historique-valide/FAMILLE-NAXA
-      - run: |
-          git fetch --depth=1 --filter=blob:none origin refs/heads/work/cotiz:refs/remotes/origin/work/cotiz refs/heads/bulk/qualification-20261225:refs/remotes/origin/bulk/qualification-20261225
-          for ref in origin/work/cotiz origin/bulk/qualification-20261225; do
-            git diff --name-only HEAD "$ref" | grep -E 'bootik|loyable|cotiz' | grep -E 'gateway|\.yml|\.test\.|\.spec\.|qualification' | head -40 | sed 's/^/DIFF /' || true
-          done
-          git ls-files integration/FAMILLE-NAXA | grep -E 'bootik|loyable|cotiz' | grep -E 'gateway|\.test\.|\.spec\.|qualification' | grep -E 'contract|gateway|edge|auth|adapter' | head -50 | sed 's/^/SRC /' || true
-          git grep -il 'function .*ly_n5_market_search' -- integration/historique-valide/FAMILLE-NAXA | sed 's/^/INFO /' || true
-          git grep -il 'n5_marketplace_public' -- integration/FAMILLE-NAXA/apps/android/loyable | head -8 | sed 's/^/INFO /' || true
+            integration/FAMILLE-NAXA/supabase/functions/cotiz-gateway
+            integration/FAMILLE-NAXA/docs/cotiz/deployment
+            integration/FAMILLE-NAXA/docs/cotiz/b3/qualification-tech
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Prepare guarded release only inside the disposable runner
+        working-directory: integration/FAMILLE-NAXA
+        run: |
+          npm install --prefix "$RUNNER_TEMP/tools" --no-fund --no-audit --ignore-scripts typescript@5.8.3
+          echo "NODE_PATH=$RUNNER_TEMP/tools/node_modules" >> "$GITHUB_ENV"
+          python3 docs/cotiz/deployment/prepare-hosted-gateway.py "$RUNNER_TEMP/hosted.ts"
+      - name: Exercise the launch guard with synthetic isolated environments
+        working-directory: integration/FAMILLE-NAXA
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs'), vm = require('node:vm'), assert = require('node:assert/strict'), ts = require('typescript');
+          const code = fs.readFileSync(process.env.RUNNER_TEMP + '/hosted.ts', 'utf8');
+          const js = ts.transpileModule(code,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+          async function probe(enabled, method, expected, error) {
+            const fixture = {SUPABASE_URL:'https://fixture.invalid', SUPABASE_ANON_KEY:'fixture', SUPABASE_SERVICE_ROLE_KEY:'fixture', COTIZ_TERMS_VERSION:'fixture', COTIZ_HOSTED_ENABLED:enabled};
+            let handler, requests=0;
+            vm.runInNewContext(js,{Deno:{env:{get:k=>fixture[k]},serve:f=>handler=f},Request,Response,Headers,fetch:()=>{requests++;throw Error('Network prohibited')},crypto,TextEncoder,TextDecoder,Uint8Array,Array,JSON,atob});
+            const r=await handler(new Request('https://fixture.invalid',{method,body:method==='POST'?'{}':undefined}));
+            assert.equal(r.status,expected);
+            if(error)assert.equal((await r.json()).error,error);
+            assert.equal(requests,0);
+          }
+          (async()=>{
+            for(const disabled of [undefined, 'false']) {
+              for(const method of ['POST','OPTIONS']) await probe(disabled,method,503,'release_locked');
+            }
+            await probe('true','OPTIONS',204);
+            await probe('true','POST',400,'invalid_request');
+            console.log('PASS COTIZ 6 isolated guard tests, no external request');
+          })().catch(e=>{console.error(e);process.exitCode=1});
+          NODE
+      - name: Run existing business routing tests with mocked Auth and RPC
+        working-directory: integration/FAMILLE-NAXA
+        run: |
+          export B3_GATEWAY_RESULT="$RUNNER_TEMP/fixture-results.json"
+          node docs/cotiz/b3/qualification-tech/gateway.cjs
+          node -e "const results=require(process.env.B3_GATEWAY_RESULT);if(!results.length||results.some(t=>t.status!=='PASS'))process.exit(1);console.log('PASS COTIZ B3 simulated paths',results.length)"
