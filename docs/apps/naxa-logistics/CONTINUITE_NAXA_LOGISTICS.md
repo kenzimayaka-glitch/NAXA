@@ -1,5 +1,33 @@
 # NAXA Logistics · Continuité du 25 décembre 2026
 
+## BULK 16 · Bagages et sièges du groupe · 25 décembre 2026
+
+**🟢 Recette ciblée réussie · 🟡 Technique partielle · 🔴 Commercial non validé**
+
+Branche `work/naxa-logistics` · [Reprise 051f0014](https://github.com/kenzimayaka-glitch/NAXA/commit/051f0014531cbf54ca3f7beefca3b33d409e9524) · [Révision testée 98a01e7875a40b74aa0b672343b6167ee7fb79d4](https://github.com/kenzimayaka-glitch/NAXA/commit/98a01e7875a40b74aa0b672343b6167ee7fb79d4) · [GitHub Actions Jobly 51772576232 · tâche 160053241438](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51772576232/job/160053241438)
+
+| Parcours partiel | Résultat observé | Reste à qualifier |
+| --- | --- | --- |
+| P132 | Au départ Yaoundé–Douala, le groupe GR772 occupe 1 et 23. L’étiquette ET-772 déclare 18 kg au siège 23. Le siège 22, un poids nul, la libération du groupe et le retrait du départ bloquent la proposition. | L’agent bagages doit confirmer le billet, la franchise, les objets interdits, le supplément et la prise en charge physique. |
+
+L’étiquette est locale et provisoire. Elle n’émet ni billet, ni QR, ni supplément. Le décompte réintègre également P136, déjà partiellement démontré lors de la [rectification de sièges du lot 15](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51764796144/job/160028100958). Une modification de billet payée et validée reste ouverte.
+
+Le détail du dossier ouvre un registre local chiffré par espace de travail. Les références sont contrôlées avant enregistrement. La pièce est séparée du journal synchronisé. La déconnexion avec effacement la supprime de cet appareil.
+
+5 tests JVM et 1 parcours tactile sur émulateur Android 15. La recette saisit une valeur invalide, ferme sans enregistrer, enregistre une pièce valide, rouvre le coffre, vérifie la séparation des espaces, bloque le doublon et confirme le retrait avec conservation de l’historique. Une ancienne version ne peut pas écraser le registre. Le journal métier reste inchangé et les opérations sont relues sur PostgreSQL 17 éphémère avec une identité de laboratoire.
+
+[APK de démonstration hors ligne 0.16 et empreinte](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51772576232/artifacts/17842464416) · [Rapports JVM et Android](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51772576232/artifacts/17843212418)
+
+SHA-256 de naxa-logistics.apk · `6f659fdfa4a47a847867f5a314b93e4b7ad7e7877df46e8781906336750ae71e`
+
+La démonstration est compilée sans les fichiers de configuration de recette. Le scénario connecté utilise une compilation distincte du même code et des données synthétiques. La signature de distribution et les essais sur terminaux physiques restent ouverts.
+
+### Écart aux critères de livraison
+
+Sur 142 parcours distincts, le registre de reprise recense 0 validation intégrale, 20 parcours partiels et 122 sans qualification suffisante. Le seuil de 90 % exige encore 128 dossiers de preuve complets. Un appui de code ou un essai limité à un seul rôle reste partiel. Aucun pourcentage d’avancement produit ne se déduit du nombre de tests réussis. Les bilans plus anciens conservent leur date et leur périmètre.
+
+Aucune migration, modification de droits, écriture sur une base hébergée ou publication.
+
 ## BULK 15 · Rectification des sièges au guichet · 25 décembre 2026
 
 **Technique 🟡 partiel · Commercial 🔴 non validé**
