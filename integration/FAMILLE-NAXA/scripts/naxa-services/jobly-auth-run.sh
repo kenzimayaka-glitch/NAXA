@@ -15,11 +15,14 @@ for name in b1-hosted-reboot-recipe hosted-native-business-ui; do
       -e '/^adb shell svc .* enable/d' -e '/^adb shell input keyevent 82/a adb reverse tcp:18443 tcp:18443' \
        "scripts/naxa-services/$name.sh" > "$RUNNER_TEMP/$name"
 done
+adb shell settings put secure show_ime_with_hard_keyboard 0
 status=0
+if [[ "${NS_UI_ONLY:-false}" != true ]]; then
 bash "$RUNNER_TEMP/b1-hosted-reboot-recipe" || {
   grep -hE 'at cm\.naxa\.naxaservices\.|^INSTRUMENTATION_STATUS: stack=' "$RUNNER_TEMP"/ns-b1-native-*.log | sed -E 's/(stack=[^:]+):.*$/\1/' | head -10 || :
   status=1
 }
+fi
 adb wait-for-device
 adb reverse tcp:18443 tcp:18443
 bash "$RUNNER_TEMP/hosted-native-business-ui" || status=1

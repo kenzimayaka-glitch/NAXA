@@ -1218,7 +1218,14 @@ internal fun ErpScreen(
     fun switchTab(target: AppRoute) {
         val targetIndex=tabs.indexOf(target)
         if(targetIndex<0) return
-        if(index==targetIndex) return
+        if(index==targetIndex) {
+            // The menu button is also the way back from its own nested screens.
+            if(target==AppRoute.MENU && route!=AppRoute.MENU) {
+                replaceStack(listOf(AppRoute.MENU))
+                onNavigate(AppRoute.MENU)
+            }
+            return
+        }
         index=targetIndex
         onNavigate(stack().last())
     }
