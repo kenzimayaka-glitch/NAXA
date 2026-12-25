@@ -53,6 +53,9 @@ try {
  await button('Effacer le brouillon').click({trial:true});
  page.once('dialog',d=>d.accept());await button('Effacer le brouillon').click();
  await page.getByLabel('Destinataire').selectOption('bob');
+ assert.equal(await page.getByLabel('Dossier').inputValue(),'all');
+ assert.equal(await page.locator('article').count(),0);
+ await page.getByLabel('Dossier').selectOption('archive');
  await page.getByRole('heading',{name:'Réunion'}).waitFor();
  revoked=true;
  await button('Actualiser').click();
