@@ -9,7 +9,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   android:
-    if: github.event.before != '08d8c0560019cba376437ecc427204b4c72d1b90'
+    if: ${{ !contains(github.event.head_commit.message, '[mobile:review]') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -30,7 +30,7 @@ jobs:
             app/build/reports/tests/
 
   recovery:
-    if: github.event.before != '08d8c0560019cba376437ecc427204b4c72d1b90'
+    if: ${{ !contains(github.event.head_commit.message, '[mobile:review]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -80,7 +80,7 @@ jobs:
           path: app/build/reports/androidTests/
 
   supabase:
-    if: github.event.before != '08d8c0560019cba376437ecc427204b4c72d1b90'
+    if: ${{ !contains(github.event.head_commit.message, '[mobile:review]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 18
     steps:
@@ -102,8 +102,8 @@ jobs:
           set +a
           python3 tests/access.py
 
-  correction:
-    if: github.event.before == '08d8c0560019cba376437ecc427204b4c72d1b90'
+  review:
+    if: contains(github.event.head_commit.message, '[mobile:review]')
     runs-on: ubuntu-24.04
     timeout-minutes: 22
     steps:
@@ -135,7 +135,27 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Compiler le client et les contrôles tactiles
-        run: cp tests/ConflictTouchTest.kt app/src/androidTest/java/ && gradle assembleDebug assembleDebugAndroidTest
+        run: |
+          set -euo pipefail
+          mv app/src/debug/assets/runner.json "$RUNNER_TEMP/runner.json"
+          gradle :app:testDebugUnitTest --tests cm.naxa.logistics.ReviewTest :app:assembleDebug
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          import xml.etree.ElementTree as E
+          rows=[c for p in Path('app/build/test-results/testDebugUnitTest').rglob('*.xml') for c in E.parse(p).iter('testcase')]
+          assert len(rows)==5 and all(c.get('classname')=='cm.naxa.logistics.ReviewTest' and not any(c.find(t) is not None for t in ('failure','error','skipped')) for c in rows)
+          print('PASS JVM 5/5')
+          apk, = Path('app/build/outputs/apk/debug').glob('*.apk')
+          with ZipFile(apk) as z:
+              assert not any(name.endswith(('runner.json','fixture.json')) for name in z.namelist())
+          PY
+          mkdir -p "$RUNNER_TEMP/demonstration"
+          cp app/build/outputs/apk/debug/*.apk "$RUNNER_TEMP/demonstration/naxa-logistics.apk"
+          (cd "$RUNNER_TEMP/demonstration"; sha256sum *.apk | tee SHA256SUMS)
+          mv "$RUNNER_TEMP/runner.json" app/src/debug/assets/runner.json
+          cp tests/ReviewTouchTest.kt app/src/androidTest/java/
+          gradle assembleDebug assembleDebugAndroidTest
       - uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
@@ -143,18 +163,16 @@ jobs:
           disable-animations: true
           script: |
             adb reverse tcp:54321 tcp:54321
-            gradle connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.logistics.ConflictTouchTest
-      - name: Vérifier le refus SQL, la panne, la reprise et le verdict XML
+            gradle connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.logistics.ReviewTouchTest
+      - name: Vérifier les résultats instrumentés
         run: |
-          grep -Fx 'LAB SQLSTATE PT409' "$RUNNER_TEMP/journal.log"
-          grep -Fx 'LAB access interrupted once' "$RUNNER_TEMP/journal.log"
           python3 - <<'PY'
           from pathlib import Path
           import xml.etree.ElementTree as E
           cases=[c for f in Path('app/build/outputs/androidTest-results/connected').rglob('*.xml') for c in E.parse(f).iter('testcase')]
-          assert [c.get('name') for c in cases]==['correctAfterInterruptionAndVerifyFromServer']
+          assert sorted(c.get('name') for c in cases)==['interruptedReviewKeepsRemoteJournalIntact']
           assert all(c.find(t) is None for c in cases for t in ['skipped','failure','error'])
-          print('PASS',cases[0].get('classname'),cases[0].get('name'))
+          for c in cases: print('PASS',c.get('classname'),c.get('name'))
           PY
       - if: always()
         run: |
@@ -163,7 +181,13 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: logistics-correction
+          name: logistics-review
           path: |
+            app/build/test-results/testDebugUnitTest/**/*.xml
             app/build/reports/androidTests/
             app/build/outputs/androidTest-results/connected/**/*.xml
+      - uses: actions/upload-artifact@v4
+        with:
+          name: naxa-logistics-demo-hors-ligne
+          path: ${{ runner.temp }}/demonstration
+          if-no-files-found: error
