@@ -9,7 +9,9 @@ cd "$lab"
 supabase --version
 supabase init
 sed -i 's/^major_version = .*/major_version = 17/' supabase/config.toml
-printf '\n[functions.naxa-services-auth]\nverify_jwt = true\n' >>supabase/config.toml
+# Local gateway v2 does not verify the asymmetric tokens issued by local Auth.
+# Let the unchanged function check GoTrue, device session and RLS. Probe both paths.
+printf '\n[functions.naxa-services-auth]\nverify_jwt = false\n' >>supabase/config.toml
 mkdir -p supabase/functions/_shared
 cp -r "$source_dir/supabase/functions/naxa-services-auth" supabase/functions/
 cp "$source_dir/supabase/functions/_shared/naxa-services-device-session.ts" supabase/functions/_shared/

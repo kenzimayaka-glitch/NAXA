@@ -26,6 +26,12 @@ if(process.argv[2]==='seed'){
   const {access_token,account}=await ok.json()
   assert.equal(account.active_site_ids.length,1)
   assert.equal(account.accepted_legal_documents.length,2)
+  const verified = await fetch(base+'/auth/v1/user',{headers:{apikey:e.ANON_KEY,Authorization:'Bearer '+access_token}})
+  assert.equal(verified.status,200,'GoTrue must validate the session')
+  const unauth=await fetch(base+'/functions/v1/naxa-services-auth',{method:'POST',redirect:'error',
+    headers:{apikey:e.ANON_KEY,Authorization:'Bearer '+e.ANON_KEY,'Content-Type':'application/json'},
+    body:JSON.stringify({app_code:'naxa-services',action:'subscription_access'})})
+  assert.equal(unauth.status,403,'anonymous access must be refused')
   const access=await fetch(base+'/functions/v1/naxa-services-auth',{method:'POST',redirect:'error',
     headers:{apikey:e.ANON_KEY,Authorization:'Bearer '+access_token,'Content-Type':'application/json'},
     body:JSON.stringify({app_code:'naxa-services',action:'subscription_access'})})
