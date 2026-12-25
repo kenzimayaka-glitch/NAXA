@@ -494,3 +494,12 @@ Branche `work/suite-by-naxa`, reprise `6f431a07`, candidat `f64716fbbf266502186b
 Estimation locale de chambre en FCFA sans réservation, hors taxes et suppléments. Test du 28 février au 1er mars 2028 à 35 000 FCFA la nuit, soit 70 000 FCFA. Vérification des dates inversées, rotation, réinitialisation et retour depuis le professionnel. La disponibilité réelle, la réservation serveur, le règlement et l’endurance physique de 72 h ne sont pas validés.
 
 Les 24 références vidéo restent applicables. La parité immersive exhaustive, les parcours authentifiés selon rôles, TalkBack sur appareil et la recette physique restent ouverts. Aucun déploiement.
+
+
+## 25 décembre 2026 — BULK 5 Android
+
+Reprise `0b0355ab` sur `work/suite-by-naxa`, candidat `f7ae1177b42a6f1cf0fe6a190d428864e6402bef`. [GitHub Actions 51728767335](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51728767335) · tests unitaires réussis, assemblages debug et AndroidTest, 20/20 tests instrumentés sans filtre ni omission, API 35. [Rapports et captures](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51728767335/artifacts/17826493222) à rétention limitée. Ne pas cumuler avec les campagnes antérieures.
+
+Estimation multichambre en FCFA, rejet de zéro et des dépassements de capacité, conservation après recréation et remise à une chambre. Exemple vérifié de 2 chambres sur 3 nuits à 35 000 FCFA, total 210 000 FCFA. Les tests DUO vérifient désormais la langue initiale du téléphone puis demandent explicitement la bascule FR. L’estimation locale ne contrôle pas le stock et ne crée aucune réservation. Paiement, séjour réel, cinq destinations autorisées et endurance physique 72 h restent à qualifier.
+
+Référentiel inchangé des 24 vidéos. Les captures clair et sombre à texte agrandi concernent l’entrée. La conformité visuelle exhaustive, le mouvement, la lecture TalkBack sur appareil, les parcours réels par rôle et le test physique restent ouverts. Aucune migration, publication ou fusion.
