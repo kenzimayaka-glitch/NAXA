@@ -1,4 +1,4 @@
-import {verifyCiToken} from "../../../packages/widemeet-domain/push-ci-oidc.mjs";
+import {verifyCiToken} from "./jobly-oidc.mjs";
 import {fingerprint,serviceAccount,accessToken,sendPush,validPushToken} from "../../../packages/widemeet-domain/push-delivery.mjs";
 import {scopes} from "./scope.ts";
 const base=(Deno.env.get("SUPABASE_URL")??"").replace(/\/$/,""),service=Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")??"";
