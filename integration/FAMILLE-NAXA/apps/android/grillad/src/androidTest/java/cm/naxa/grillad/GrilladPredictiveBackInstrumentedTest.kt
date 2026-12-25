@@ -99,6 +99,8 @@ class GrilladPredictiveBackInstrumentedTest {
    screen.runOnIdle { assertEquals(initial,history.value);assertEquals(0,commits) }
    gesture.drag()
    gesture.commit()
+   // The framework dispatches the back callback after the system animation.
+   screen.waitUntil(5_000) { screen.runOnIdle { history.value == initial.dropLast(1) } }
    screen.waitForIdle()
    screen.onNodeWithTag("grillad-gesture-fixture-Paramètres").assertIsDisplayed()
    screen.onNodeWithTag("grillad-gesture-fixture-Sauvegarde").assertDoesNotExist()
