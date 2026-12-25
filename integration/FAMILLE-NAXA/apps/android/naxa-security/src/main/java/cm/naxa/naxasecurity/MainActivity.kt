@@ -20,7 +20,7 @@ class MainActivity:ComponentActivity(){
    darkColorScheme(primary=Color(0xFF69D1DC),onPrimary=Color(0xFF0B1426),background=Color(0xFF0B1426),surface=Color(0xFF152238))
   else lightColorScheme(primary=Color(0xFF197B8C),onPrimary=Color.White,background=Color.White,surface=Color.White,onSurface=Color(0xFF0B1426))
   MaterialTheme(colorScheme=palette){
-   SecurityNavigation()
+   SecurityNativeWorkspace { SecurityNavigation() }
   }
  }}
 }
@@ -33,6 +33,7 @@ class MainActivity:ComponentActivity(){
  fun updateSearch(value: String) {
   searches = ArrayList(List(securityTabs.size){ if(it == index) value else searches.getOrNull(it).orEmpty() })
  }
+ val tabState=androidx.compose.runtime.saveable.rememberSaveableStateHolder()
  val screen=securityScreens.firstOrNull{it.id==selected}
  BackHandler(screen!=null || search.isNotEmpty() || tab!="Accueil"){
   when {
@@ -46,7 +47,7 @@ class MainActivity:ComponentActivity(){
  } }}) { padding ->
   Column(Modifier.fillMaxSize().padding(padding).padding(16.dp)){
    Text("VIGIL by Naxa",style=MaterialTheme.typography.headlineSmall)
-   Text("Navigation de préparation — aucune session ni équipement connecté",style=MaterialTheme.typography.bodySmall)
+   SecurityNativeSessionPanel()
    Spacer(Modifier.height(12.dp))
    if(screen!=null){
     TextButton(onClick={selected=""}){Text("Retour")}
@@ -57,7 +58,7 @@ class MainActivity:ComponentActivity(){
     LazyColumn{item { SecurityBusinessPanel(screen) };items(securityScreens.filter{it.bulk==screen.bulk&&it.id!=screen.id}){item->
      TextButton(onClick={selected=item.id;tab=item.tab}){Text(item.title)}
     }}
-   }else{
+   }else tabState.SaveableStateProvider(tab){
     Text(tab,style=MaterialTheme.typography.headlineMedium)
     OutlinedTextField(value=search,onValueChange={updateSearch(it)},label={Text("Rechercher un écran")},singleLine=true,modifier=Modifier.fillMaxWidth())
     val query=search.trim()
