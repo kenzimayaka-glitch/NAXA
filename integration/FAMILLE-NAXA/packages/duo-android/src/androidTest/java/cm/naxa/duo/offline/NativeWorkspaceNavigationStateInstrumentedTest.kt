@@ -62,16 +62,20 @@ class NativeWorkspaceNavigationStateInstrumentedTest {
     }
 
     private fun LauncherAndReturnAtLargeFont() {
+        fun title(key:String):String = context.getString(context.resources.getIdentifier(key,"string",context.packageName))
+        val campus = context.packageName == "cm.naxa.campus237"
+        val professional = if(campus) title("campus_professional_title") else "Ouvrir l’espace professionnel"
+        val books = if(campus) title("campus_books_title") else ""
         launch().use { scenario ->
             rule.waitUntil(5_000) { context.resources.configuration.fontScale >= 1.49f }
-            rule.onNodeWithText("Ouvrir l’espace professionnel").performScrollTo().assertIsDisplayed()
+            rule.onNodeWithText(professional).performScrollTo().assertIsDisplayed()
             if (context.packageName == "cm.naxa.naxahotel") {
                 check(context.applicationInfo.loadLabel(context.packageManager).toString() == "SUITE by Naxa")
                 rule.onNodeWithText("SUITE by Naxa").assertExists()
                 rule.onNodeWithText("NAXA HOTEL").assertDoesNotExist()
             }
             capture("home")
-            rule.onNodeWithText("Ouvrir l’espace professionnel").performScrollTo().performClick()
+            rule.onNodeWithText(professional).performScrollTo().performClick()
             rule.onNodeWithText("Session indisponible. Connectez-vous via le service autorisé.").assertExists()
             scenario.recreate()
             rule.onNodeWithText("Session indisponible. Connectez-vous via le service autorisé.").assertExists()
@@ -83,23 +87,23 @@ class NativeWorkspaceNavigationStateInstrumentedTest {
             }
             capture("professional-restored")
             InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-            rule.onNodeWithText("Ouvrir l’espace professionnel").assertExists()
+            rule.onNodeWithText(professional).assertExists()
 
-            rule.onNodeWithText("Ouvrir l’espace professionnel").performScrollTo().performClick()
+            rule.onNodeWithText(professional).performScrollTo().performClick()
             rule.onNodeWithText("Retour à la démonstration").performScrollTo().performClick()
-            rule.onNodeWithText("Ouvrir l’espace professionnel").assertExists()
+            rule.onNodeWithText(professional).assertExists()
 
             if (context.packageName == "cm.naxa.campus237") {
-                rule.onNodeWithText("Bourse aux manuels scolaires").performScrollTo().performClick()
-                rule.onNodeWithText("Session vérifiée indisponible. Aucun échange possible.").assertExists()
+                rule.onNodeWithText(books).performScrollTo().performClick()
+                rule.onNode(hasText("Session vérifiée indisponible. Aucun échange possible.") or hasText("Verified session unavailable. No exchange possible.")).assertExists()
                 scenario.recreate()
-                rule.onNodeWithText("Session vérifiée indisponible. Aucun échange possible.").assertIsDisplayed()
+                rule.onNode(hasText("Session vérifiée indisponible. Aucun échange possible.") or hasText("Verified session unavailable. No exchange possible.")).assertIsDisplayed()
                 capture("campus-book-restored")
                 InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-                rule.onNodeWithText("Bourse aux manuels scolaires").assertExists()
-                rule.onNodeWithText("Bourse aux manuels scolaires").performScrollTo().performClick()
-                rule.onNodeWithText("Retour").performScrollTo().performClick()
-                rule.onNodeWithText("Bourse aux manuels scolaires").assertExists()
+                rule.onNodeWithText(books).assertExists()
+                rule.onNodeWithText(books).performScrollTo().performClick()
+                rule.onNode(hasText("Fermer") or hasText("Close")).performScrollTo().performClick()
+                rule.onNodeWithText(books).assertExists()
             }
         }
     }
