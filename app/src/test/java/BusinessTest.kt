@@ -74,4 +74,18 @@ class BusinessTest{
   syncIndependentBooks(ledger){line,seq->order.add(line[1]+seq)}
   assertEquals(listOf("a1","a2","a3","b1","b2","a4","a5"),order)
  }
+
+ @Test fun correctionPreservesDocumentAndImmutableFields(){
+  val rows=listOf(first)
+  val field=requireNotNull(correctionField(first))
+  val input="BN-ACCESS-42"
+  val change=correctedDraft(rows,"a",input).single()
+  assertEquals("a",change[1])
+  assertEquals(first[0],change[0])
+  assertEquals(first.drop(3).toMutableList().apply{set(field,input)},change.drop(3))
+  assertTrue(runCatching{correctedDraft(rows,"a","")}.isFailure)
+  assertTrue(runCatching{correctedDraft(rows,"a",first[3+field])}.isFailure)
+  assertTrue(runCatching{correctedDraft(rows,"b",input)}.isFailure)
+  assertEquals(first,rows.single())
+ }
 }
