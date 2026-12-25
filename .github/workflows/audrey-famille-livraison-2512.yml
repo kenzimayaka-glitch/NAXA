@@ -1,0 +1,112 @@
+name: Audrey · Livraison privée des cinq candidats installés
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/audrey-famille-livraison-2512.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  delivery:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main' && github.event_name == 'push'
+    environment: production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [{"slug":"cotiz","sha":"3c02b7e445630e718eeb9eb0488fee24c380fca0fe88c6c3fb7192a7571477af","workflow":".github/workflows/audrey-rc-cotiz-21.yml","run":"51809855431","commit":"244fbfa4503d72e3bd69f84a445560bc17af4164","digest":"sha256:a2c80bbba463aaf81f757b876d4a7926e9672d4d9895e507a474be824094f441","artifact":17857994377},{"slug":"vigil-by-naxa","sha":"03bbb856108b7a3fb59ce9c175159c2518c8397a3379aacf6ab9afd4977f1e46","workflow":".github/workflows/audrey-rc-vigil-by-naxa-21.yml","run":"51808110991","commit":"23e26f0fffad23dee422395b1c5194a8af410bc8","digest":"sha256:8bd4695c5404a40d1577b58acb28ba305b5e241e26ca5bb6cb129c1f0cb375e9","artifact":17857665740},{"slug":"suite-by-naxa","sha":"2e081ba98c63d2e7071f244702921bfae25e368fe288c4665d21edbef670bad8","workflow":".github/workflows/audrey-rc-suite-by-naxa-21.yml","run":"51808545165","commit":"55a185f972cdf3ffa9e881c801d7b1b1488110b7","digest":"sha256:25d39b67a87afaf989159310b6aabe67c0e7b0434353679ec173deefd5467160","artifact":17857093939},{"slug":"agricolte","sha":"cc1b9cfd42fcbc75924b506e6dedb9d518b33f0767cc82a49676abcd548e39ba","workflow":".github/workflows/audrey-rc-agricolte-22.yml","run":"51810313859","commit":"cf616f25e2ef4dacb048b82d6567f52e501fa883","digest":"sha256:c8e174094b0595982f9e346003ea6369d1a5f5e42c2133a5cf9a8985dd9393e0","artifact":17858197652},{"slug":"widemeet","sha":"139bd8be7fa83d7d485439a184d9533881ae7ae7c8d2054e8aaf3a522567a5a1","workflow":".github/workflows/audrey-rc-widemeet-23.yml","run":"51810991756","commit":"bd36f7a876de35d2bd08705aad065f0aadea13c0","digest":"sha256:90084bc25dd1298b38c583eeab544d7cbbd8e8462dbdb8132052a8f3136da9a9","artifact":17859070987}]
+    name: Livraison / ${{ matrix.app.slug }}
+    steps:
+      - name: Vérifier la provenance des paquets chiffrés
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GROUP: ${{ matrix.app.slug }}
+        run: |
+          import hashlib,os,sys,subprocess,json,io,zipfile,pathlib
+          os.umask(0o077)
+          images={'${{ matrix.app.slug }}':('${{ matrix.app.run }}','${{ matrix.app.commit }}')}
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'parcels'
+          root.mkdir(mode=0o700)
+          def api(path):
+              for _ in range(3):
+                  p=subprocess.run(['gh','api','repos/kenzimayaka-glitch/NAXA/actions/'+path],capture_output=True,timeout=85)
+                  if p.returncode==0:return p.stdout
+              raise SystemExit('Transfert GitHub impossible')
+          try:
+              for name in os.environ['GROUP'].split(','):
+                  run,sha=images[name]
+                  path='runs/'+run
+                  meta=json.loads(api(path))
+                  if meta['head_sha']!=sha or meta['head_branch']!='main' or meta['path']!='${{ matrix.app.workflow }}' or meta['event']!='push' or meta['conclusion']!='success' or meta['head_repository']['full_name']!='kenzimayaka-glitch/NAXA':raise SystemExit('Origine refusée')
+                  hits=[x for x in json.loads(api(path+'/artifacts?per_page=100'))['artifacts'] if not x['expired'] and x['name']=='protected-'+name+'-'+run]
+                  if len(hits)!=1 or hits[0]['size_in_bytes']>300000000:raise SystemExit('Paquet absent ou périmé')
+                  data=api('artifacts/'+str(hits[0]['id'])+'/zip')
+                  if hits[0]['id']!=${{ matrix.app.artifact }} or hits[0]['digest']!='${{ matrix.app.digest }}' or 'sha256:'+hashlib.sha256(data).hexdigest()!=hits[0]['digest']:raise SystemExit('Intégrité non établie')
+                  with zipfile.ZipFile(io.BytesIO(data)) as z:
+                      if z.namelist()!=['release.cms'] or z.infolist()[0].file_size>300000000:raise SystemExit('Archive inattendue')
+                      (root/(name+'.cms')).write_bytes(z.read('release.cms'))
+                  print('ARCHIVE_OK',name)
+          except Exception:raise SystemExit('Contrôle de provenance non concluant')
+      - name: Contrôler les signatures sans accéder aux clés de signature
+        shell: python
+        env:
+          GROUP: ${{ matrix.app.slug }}
+          TRANSFER: ${{ secrets.ANDROID_TRANSPORT_KEY_B64 }}
+          CERT: ${{ secrets.ANDROID_TRANSPORT_CERT_B64 }}
+          REFERENCE: ${{ secrets.ANDROID_RELEASE_PINS_B64 }}
+        run: |
+          import hashlib,os,sys,subprocess as sp,pathlib,base64,json,re
+          os.umask(0o077)
+          home=pathlib.Path(os.environ["RUNNER_TEMP"])
+          root=home/'parcels'
+          target=home/'verified'
+          target.mkdir(mode=0o700)
+          def run(args, data=None):
+              p=sp.run(args,input=data,capture_output=True,timeout=100,pass_fds=(fd,) if '-decrypt' in args else ())
+              if p.returncode:raise SystemExit('Contrôle Android refusé')
+              return p.stdout
+          try:
+              pins=json.loads(base64.b64decode(os.environ.pop('REFERENCE'),validate=True))
+              cert=base64.b64decode(os.environ.pop('CERT'),validate=True)
+              key=base64.b64decode(os.environ.pop('TRANSFER'),validate=True)
+              (root/'cert').write_bytes(cert)
+              fd=os.memfd_create("cms-input")
+              os.write(fd,key)
+              del key
+              run(['openssl','x509','-in',root/'cert','-checkend','0','-noout'])
+              sdk=pathlib.Path(os.environ['ANDROID_HOME'])/'build-tools'
+              tools=max([d for d in sdk.iterdir() if re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+',d.name) and (d/'apksigner').is_file()],key=lambda d:tuple(map(int,d.name.split('.'))))
+              for app in os.environ['GROUP'].split(','):
+                  apk=target/(app+'.apk')
+                  run(['openssl','cms','-decrypt','-binary','-inform','DER','-in',root/(app+'.cms'),'-inkey','/proc/self/fd/'+str(fd),'-recip',root/'cert','-out',apk])
+                  if hashlib.sha256(apk.read_bytes()).hexdigest()!='${{ matrix.app.sha }}':raise SystemExit('Empreinte APK inattendue')
+                  badging=run([tools/'aapt','dump','badging',apk])
+                  package=re.search(rb"(?m)^package: name='([a-zA-Z0-9_.]+)'",badging)
+                  if not package or package[1].decode()!=pins[app]['package'] or b'application-debuggable' in badging or b'application-testOnly' in badging:raise SystemExit('Package invalide')
+                  pem=run([tools/'apksigner','verify','--print-certs-pem',apk])
+                  if pem.count(b'-----BEGIN CERTIFICATE-----')!=1:raise SystemExit('Certificat non unique')
+                  der=run(['openssl','x509','-outform','DER'],pem)
+                  run(['openssl','x509','-inform','DER','-checkend','2592000','-noout'],der)
+                  if hashlib.sha1(der).hexdigest()!=pins[app]['cert1'] or hashlib.sha256(der).hexdigest()!=pins[app]['cert256']:raise SystemExit('Signataire différent')
+                  (root/'dest').write_bytes(base64.b64decode('LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUVJekNDQW91Z0F3SUJBZ0lVZUpldjRiN0JORkZYMUI4cTQ0TkJCTlduc0w0d0RRWUpLb1pJaHZjTkFRRUwKQlFBd0lURWZNQjBHQTFVRUF3d1dRWFZrY21WNUxUVXRZWEJ3Y3kweU1ESTJNVEl5TlRBZUZ3MHlOakV5TWpVeApOakUwTURSYUZ3MHlOakV5TWpneE5qRTBNRFJhTUNFeEh6QWRCZ05WQkFNTUZrRjFaSEpsZVMwMUxXRndjSE10Ck1qQXlOakV5TWpVd2dnR2lNQTBHQ1NxR1NJYjNEUUVCQVFVQUE0SUJqd0F3Z2dHS0FvSUJnUURTZ0dNdXhDZlgKckJOV3pWbFBnUzJRTktPbGR4REs5aWNkTE5ZQVh2cThDNTZCMjJxTVlSOWhVSE53S244YzdRdGh6N08zUzVZcQpOZjZ6dUpLRmQxMUp1V1lsYVhnbjdYbUZnQnhwQnVBNE50M1RRZm53T3JrbnQwRHdzS2l6aDhzRUJTTjdNRlRICjVlYVl6UVByYytRa2VSYU02b3hTTEU0ZUxWZmtDU0VqdzE2K2RIY2lvc1ZmUEZRanUzN0hvbjFReTNSSlkybWkKQy94QU16RXMzeDAzZndMd1VzVGduMkF0T2JreGg4Mmd1dktNRDJ5NVpGRUZRUUdXUmRDcFQ1WXA0dDlFYWFNMwovRHVIcTRKN0Z5VGFwUlNqbkhPaXlHOGVWZy9lMGt1dmJwWjFrQW5SeEltakw3N3VqVzEzM3ZGc0JoNXZmOHJrCmFFaVlvbFc5NXgvMkhCeXZ5VEIxRmRRdzcwTzlaeGNRYmFVZWhSaG5RNGRqUnJGZ3RsNjN1c2FuWWZodDE3bWUKK2x6dldkMzU2M2FjdktGNEMxVlpVbzNpc3hENlhGbStsamt0SXlKS1ZiTXRIQmZ5TEtwWlhERkRuYzdLQ3kwegpuMks4MndSbnhkWUwxRFJEaHRIbjl1dS96ZzVUb2svaUkvdUN4cFJGUnhBQlhXSXBONWlEb0lVQ0F3RUFBYU5UCk1GRXdIUVlEVlIwT0JCWUVGTlZsdVVHdWovdG1CR0tJTTBvWlpDaHB0SmpBTUI4R0ExVWRJd1FZTUJhQUZOVmwKdVVHdWovdG1CR0tJTTBvWlpDaHB0SmpBTUE4R0ExVWRFd0VCL3dRRk1BTUJBZjh3RFFZSktvWklodmNOQVFFTApCUUFEZ2dHQkFERitwOXBxbWIxM3RBMUJsYUxLMjVyWFhZOVlJWU9CY1NxcGdvVk14cWRMYlYwa1kwSHFPeW42CkNvaFZXWisyUHpuOWFNL0J2b0lrSnpoaWdzMWxaUHNoL1RjYTNiYzJhTEk2NGs5cWxPQnFnWnlGYW9KWlVoS2EKaUhvekJUYjNDN3NPYk1MTkxtMWtJcXVhY2o4MHBTOGRocGtFTU5rY09BZmRHcXN2ZUd3ZWp3b1REMzlXT05LUgpDcG5SNUdxNmNwL0U0Ujg1TlNjZU1oc3lnNjdmVzFYVWE5aFN3enI0Uk9nWVhyRzRKb25GS0oxaVI4K3VzRzU3ClVtZ0lkS08ycXh5R0c5SFFjWHRad1dVdTRibHJRZ0VOWk5XVHcxaGxrZHpGOXA5YUExNlkySEs5WVdMTmc4MkMKWU5QUE5RRXVneHl1aHl3S2RGVFdWTzhrKzNyMnBIZFVqcjFaSjBQZFNnWjRQLzN0WllRYzFOWmxOcmZkeG5vZApIVjJZUzdXbFZwQTBWbjI2Z2IwL2RUN1duQ3pCVTRsWm5pMEVwbjJvdTNsc0NpcVluY0lkWXNDZUEvR1NBMzBvCkY3MVhYbnhGckNYRWp5VVRXU25YalhRRlNJdHBTMEQyVkVqRG9XdVM2SVA5NWNyMldNc01oME1hS1FMSWRjWDcKR0pNcGkxZk9DQT09Ci0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K',validate=True))
+                  run(['openssl','cms','-encrypt','-binary','-aes-256-gcm','-in',apk,'-outform','DER','-out',home/'delivery.cms',root/'dest'])
+                  apk.unlink()
+                  version=re.search(rb"versionCode='([0-9]+)' versionName='([0-9a-zA-Z.\\-]+)'",badging)
+                  print('SIGNER_OK',app,package[1].decode(),version.groups() if version else '',hashlib.sha256(der).hexdigest())
+          except Exception:raise SystemExit('Contrôle des paquets impossible')
+          finally:
+              if 'fd' in globals():os.close(fd)
+              (root/'cert').unlink(missing_ok=True)
+      - name: Remettre la version signée et contrôlée sous enveloppe privée
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: delivery-${{ matrix.app.slug }}
+          path: ${{ runner.temp }}/delivery.cms
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+      - name: Retirer les copies de travail
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/parcels" "$RUNNER_TEMP/verified" "$RUNNER_TEMP/delivery.cms"
