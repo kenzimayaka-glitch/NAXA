@@ -13,6 +13,330 @@ Le [candidat Android 0.11 6462c013](https://github.com/kenzimayaka-glitch/NAXA/c
 - Supabase temporaire sur les machines GitHub. Les tests ciblent notamment l’ordre, l’isolation entre utilisateurs, les doublons et la révocation. La migration 004_book.sql est qualifiée uniquement dans cet environnement.
 - L’APK téléchargeable reste une démonstration locale. L’interface connectée utilise une configuration éphémère dans la tâche de recette. Aucun déploiement permanent.
 
+## Tableau de continuité au 25 décembre 2026
+
+**🟢 Recette technique BULK 11 · 🟡 Couverture métier et UI · 🔴 Mise en service non validée**
+
+🟢 Vert signifie que la preuve couvre le contrôle nommé. 🟡 Jaune indique un acquis partiel ou une préparation documentée. 🔴 Rouge indique qu’aucune preuve suffisante du résultat demandé n’est identifiée. Vérifier l’existant avant de développer un point rouge. Aucun échec technique n’est déduit d’une preuve absente.
+
+| Contrôle | Statut | Acquis sur le candidat lié ci-dessus | Suite |
+| --- | --- | --- | --- |
+| Android | 🟢 Validé | Compilation et tests unitaires réussis | Conserver le résultat pour ce SHA. |
+| Émulateur | 🟢 Validé | 10 tests instrumentés réussis sous Android 15 | Conserver le rapport de campagne. |
+| Supabase isolé | 🟢 Validé | Contrôles de migration, isolation et rejet des doublons réussis sur runner temporaire | Réutiliser les preuves pour ce périmètre. |
+| Journal métier | 🟢 Validé | Transmission, relecture, rejeu et refus de divergence dans le scénario automatisé | Reste à qualifier la saisie de bout en bout par rôle sous R01. |
+
+## Priorités métier
+
+| Point | Statut | Domaine | Acquis | Reste à faire ou à démontrer |
+| --- | --- | --- | --- | --- |
+| BTP-01 | 🟡 Partiel | Organisation et droits · P001–P015 | Accès en recette limité au site | Qualifier les invitations, rôles, changements de chantier et révocations. |
+| BTP-02 | 🔴 À prouver | Contrats et portefeuille · P007–P015 | Aucun résultat spécifique confirmé | Gérer lots, jalons, contrats, autorisations, assurances et archivage. |
+| BTP-03 | 🟡 Partiel | Métrés et planning · P016–P028 | Quantités DQE dans le suivi terrain | Relier études de prix, devis, charge et calendrier au budget. |
+| BTP-04 | 🟡 Partiel | Exécution · P029–P035 | Journal, avancement et calcul des heures | Ajouter photos, visa indépendant, arrêts et reprises. |
+| BTP-05 | 🟡 Partiel | Achats · P036–P042 | Demande avec contrôle du budget | Tracer consultation, commande, réception fournisseur et retour. |
+| BTP-06 | 🟡 Partiel | Stocks · P043–P049 | Mouvements, inventaire, seuils et transfert local | Créditer le destinataire une seule fois, traiter les écarts et valoriser la consommation. |
+| BTP-07 | 🟡 Partiel | Personnel · P050–P055 | Effectifs et heures agrégés dans le journal | Valider pointage individuel, affectations et variables RH. |
+| BTP-08 | 🔴 À prouver | Engins et sous-traitance · P056–P067 | Aucun résultat spécifique confirmé | Gérer parc, maintenance, contrats, retenues et litiges. |
+| BTP-09 | 🔴 À prouver | Qualité et HSE · P068–P080 | Aucun résultat spécifique confirmé | Versionner les plans et contrôler incidents, actions et levées des réserves. |
+| BTP-10 | 🟡 Partiel | Coûts et situations · P081–P095 | Budget indicatif sur demande d’achat | Rapprocher coûts, avenants, situations, factures et marge. |
+| BTP-11 | 🔴 À prouver | Livraison · P096–P101 | Aucun résultat spécifique confirmé | Qualifier procès-verbaux, garanties, décompte final et clôture. |
+| BTP-12 | 🟡 Partiel | Pilotage · P102–P113 | Filtres métier et file de synchronisation | Prouver les rapports, alertes, exports, gouvernance et intégration My NAXA. |
+
+## Réserves transversales
+
+| Point | Statut | Contrôle | Acquis | Condition de clôture |
+| --- | --- | --- | --- | --- |
+| R01 | 🟡 Partiel | Parcours métier | Scénarios ciblés et registre P | Tester chaque rôle, refus et correction puis relire les effets serveur. |
+| R02 | 🟡 Partiel | Écrans et états | Navigation et fiches ciblées | Associer chaque S à son écran, ses états et ses captures. |
+| R03 | 🟡 Partiel | Interface immersive | Navigation Android existante | Vérifier en-têtes, gestes, transitions et retour prédictif avec conservation du contexte. |
+| R04 | 🟡 Partiel | Vidéos de référence | Références documentées | Comparer les gestes filmés aux vidéos du dépôt et du stockage, consigner et corriger les écarts. |
+| R05 | 🟡 Partiel | FR et EN | Libellés français présents | Contrôler les deux langues, les erreurs, les formats et les textes longs. |
+| R06 | 🟡 Partiel | Accessibilité | Socle Compose | Prouver TalkBack, focus, cibles tactiles, contraste clair/sombre, texte à 200 % et mouvement réduit. |
+| R07 | 🟡 Partiel | Identités et rôles | Session isolée et restrictions ciblées | Tester la matrice des droits, les invitations, expirations et révocations. |
+| R08 | 🟡 Partiel | Hors ligne | Reprise et rejeu ciblés | Prouver conflits multiappareils, restauration et absence de perte après interruption. |
+| R09 | 🟡 Partiel | Notifications et mises à jour | Exigences documentées uniquement | Démontrer réception, refus de permission, ouverture ciblée et mise à jour sans perte. |
+| R10 | 🔴 À prouver | My NAXA | Aucune validation de cette étape | Prouver les habilitations, la supervision et la traçabilité depuis le pilotage central. |
+| R11 | 🔴 À prouver | Supabase permanent | Aucune validation de cette étape | Qualifier migrations, isolation et restauration sur la cible durable du monorepo. |
+| R12 | 🟡 Partiel | Sécurité | Isolation et refus testés en environnement temporaire | Étendre les contrôles aux données sensibles, journaux et accès inter-organisations sur le candidat final. |
+| R13 | 🔴 À prouver | Distribution signée | Aucune validation de cette étape | Produire la version signée, enregistrer son empreinte et vérifier installation et mise à niveau. |
+| R14 | 🔴 À prouver | Validation commerciale | Aucune validation de cette étape | Faire valider les parcours prioritaires sur appareils physiques et consigner la décision de mise en service. |
+
+## Détail des registres
+
+[PARCOURS_NAXA_BTP_360.tsv](recensement/PARCOURS_NAXA_BTP_360.tsv) · [REGISTRE_INTERFACES_UI_UX_NAXA_BTP_360.tsv](recensement/REGISTRE_INTERFACES_UI_UX_NAXA_BTP_360.tsv)
+
+| Périmètre | Total | 🟢 Intégralement validés | 🟡 Partiels | 🔴 À prouver |
+| --- | --- | --- | --- | --- |
+| Parcours | 113 | 0 | 18 | 95 |
+| Interfaces et états | 124 | 0 | 21 | 103 |
+
+Ce classement documentaire est provisoire. Les scénarios techniques verts ne certifient aucun parcours complet à eux seuls. Pour passer au vert, associer à chaque ligne le SHA, le rôle, le résultat attendu et observé, le lien GitHub Actions et la preuve de relecture ou de rendu. Ne relancer que les contrôles manquants ou concernés par une modification.
+
+<details>
+<summary>Parcours métier · 113 points</summary>
+
+Chaque parcours doit couvrir le cas nominal, les variantes et les refus du registre source, sans doublon ni faux succès.
+
+| ID | Statut | Parcours | Acquis identifié | À vérifier ou compléter |
+| --- | --- | --- | --- | --- |
+| P001 | 🔴 À prouver | Créer entreprise | Non démontré | nom, pays, devise, fuseau, scope, journal |
+| P002 | 🔴 À prouver | Invitation | Non démontré | rôle périmètre et acceptation expirante |
+| P003 | 🟡 Partiel | Connexion | Connexion en recette | session et récupération, révocation |
+| P004 | 🟡 Partiel | Sites | Contrôle d’un site autorisé | entité et adresse, pas de fuite multisite |
+| P005 | 🟡 Partiel | Rôles | Droit d’écriture limité aux brouillons | délégations et séparation des tâches |
+| P006 | 🟡 Partiel | Révocation | Refus après révocation en recette | date et audit, préserver historique |
+| P007 | 🔴 À prouver | Portefeuille | Non démontré | synthèse autorisée et fraîcheur |
+| P008 | 🔴 À prouver | Créer chantier | Non démontré | client, contrat, devise et dates, brouillon puis décision |
+| P009 | 🔴 À prouver | Lots et zones | Non démontré | WBS code unique, métier, pas de cycle |
+| P010 | 🔴 À prouver | Jalons | Non démontré | baseline contractuelle versionnée |
+| P011 | 🔴 À prouver | Gouvernance | Non démontré | seuils et approbateurs, version |
+| P012 | 🔴 À prouver | Autorisation et permis | Non démontré | pièce émise, date, autorité, vérification humaine, pas de permis NAXA |
+| P013 | 🔴 À prouver | Marché public | Non démontré | dossier/échéances/contrat, aucun dépôt |
+| P014 | 🔴 À prouver | Assurance | Non démontré | police, expiration et preuve, pas de garantie présumée |
+| P015 | 🔴 À prouver | Archivage | Non démontré | réserves/dossiers clôturés, histoire conservée |
+| P016 | 🔴 À prouver | Métré | Non démontré | quantités et unités exactes, plan et révision, validation compétente |
+| P017 | 🔴 À prouver | DQE | Non démontré | quantités × prix unitaires, totaux décimaux et lignes versionnées |
+| P018 | 🔴 À prouver | Sous-détail prix | Non démontré | ressources et coefficients déclarés, coût incertain signalé |
+| P019 | 🔴 À prouver | Devis | Non démontré | hypothèses, remises et taxe datées, comparaison versions |
+| P020 | 🔴 À prouver | Revue devis | Non démontré | seuil, décision et motif, auteur distinct si requis |
+| P021 | 🔴 À prouver | Offre remise | Non démontré | PDF validé, partage volontaire |
+| P022 | 🔴 À prouver | Contrat accepté | Non démontré | preuve importée et approbation humaine, pas d'accord implicite |
+| P023 | 🔴 À prouver | Planning initial | Non démontré | dates, dépendances acycliques et baseline conservée |
+| P024 | 🔴 À prouver | Plan de charge | Non démontré | calendrier des équipes/engins et conflits |
+| P025 | 🔴 À prouver | Affectation | Non démontré | habilitation, lot, créneau, conflits et dérogation motivée |
+| P026 | 🔴 À prouver | Planning révisé | Non démontré | cause, approbation et écart |
+| P027 | 🔴 À prouver | Alerte retard | Non démontré | date et faits réels |
+| P028 | 🔴 À prouver | Prévision achèvement | Non démontré | hypothèses et incertitude, pas certification |
+| P029 | 🔴 À prouver | Briefing | Non démontré | activités, zones, responsables, consignes humaines |
+| P030 | 🔴 À prouver | Prise service | Non démontré | mission et site, heure serveur et appareil, GPS optionnel ponctuel |
+| P031 | 🔴 À prouver | Tâches | Non démontré | échéance, responsable, blocage et preuves |
+| P032 | 🟡 Partiel | Journal quotidien | Journal daté, météo, zone, effectifs et historique | météo source ou déclarée, effectif et travaux |
+| P033 | 🟡 Partiel | Avancement mesuré | Quantité DQE, taux et reste à réaliser | quantité et unité DQE, photo et état non validé |
+| P034 | 🔴 À prouver | Validation avancement | Non démontré | métrés, preuve, refus ou correction |
+| P035 | 🔴 À prouver | Arrêt/reprise | Non démontré | décision humaine, motif et statut, pas instruction dangereuse |
+| P036 | 🟡 Partiel | Demande achat | Article, quantité, coût et dépassement budgétaire | article quantité site et budget brouillon |
+| P037 | 🔴 À prouver | Consultation | Non démontré | pièces fournisseurs, conditions et date validité |
+| P038 | 🔴 À prouver | Comparaison | Non démontré | unité taxe et délai comparables, motivation |
+| P039 | 🔴 À prouver | BC | Non démontré | référence, seuil et décision, commande distincte |
+| P040 | 🔴 À prouver | Réception | Non démontré | commandé/livré/accepté et contrôle, partiels |
+| P041 | 🔴 À prouver | Écart livraison | Non démontré | manque, dommage, quarantaine et preuve |
+| P042 | 🔴 À prouver | Retour fournisseur | Non démontré | motif, quantité, référence, mouvement inverse et avoir séparé |
+| P043 | 🟡 Partiel | Stock multi-site | Stock par site et article | disponible réservé transit quarantaine, unités |
+| P044 | 🟡 Partiel | Entrée | Réception et contrôle de référence | réception référencée et absence doublon |
+| P045 | 🟡 Partiel | Sortie | Sortie par tâche avec contrôle du disponible | bon par tâche/zone, coût analytique |
+| P046 | 🟡 Partiel | Transfert | Débit, transit et preuve de réception locale | sortie et arrivée distinctes, transit |
+| P047 | 🟡 Partiel | Inventaire | Comptage sans modification du stock | comptage indépendant, correction justifiée |
+| P048 | 🟡 Partiel | Écart | Écart calculé et filtrable | décision et contrepassation auditée |
+| P049 | 🟡 Partiel | Réapprovisionnement | Seuil et proposition calculée | seuil et proposition, décision humaine |
+| P050 | 🔴 À prouver | Affectation équipe | Non démontré | rôle site lot dates et capacité |
+| P051 | 🔴 À prouver | Pointage | Non démontré | heures et pauses, GPS non obligatoire |
+| P052 | 🔴 À prouver | Feuille heures | Non démontré | réel corrigé validé, nuit et minuit |
+| P053 | 🔴 À prouver | Anomalies | Non démontré | raison et correction, pas sanction auto |
+| P054 | 🔴 À prouver | Habilitations | Non démontré | document date, contrôle par compétent |
+| P055 | 🔴 À prouver | Variables RH | Non démontré | export heures approuvées, pas de paie ou paiement |
+| P056 | 🔴 À prouver | Parc | Non démontré | identité site propriété/location et état |
+| P057 | 🔴 À prouver | Réservation | Non démontré | dates et capacité, conflit |
+| P058 | 🔴 À prouver | Remise retour | Non démontré | état déclaré et preuve, litige |
+| P059 | 🔴 À prouver | Compteur | Non démontré | index monotone ou anomalie, carburant déclaré |
+| P060 | 🔴 À prouver | Entretien | Non démontré | rappel et intervention par compétent, aucune instruction technique |
+| P061 | 🔴 À prouver | Panne | Non démontré | immobilisation, reprise autorisée humaine |
+| P062 | 🔴 À prouver | Dossier | Non démontré | société pièces et accès au lot |
+| P063 | 🔴 À prouver | Consultation | Non démontré | offres comparables et choix documenté |
+| P064 | 🔴 À prouver | Contrat | Non démontré | périmètre échéances retenue et version |
+| P065 | 🔴 À prouver | Situation | Non démontré | travaux déclarés puis validés, facture séparée |
+| P066 | 🔴 À prouver | Retenue garantie | Non démontré | échéance contractuelle et décision de libération, non paiement |
+| P067 | 🔴 À prouver | Litige et compte final | Non démontré | pièces et résolution, blocage clôture |
+| P068 | 🔴 À prouver | Plans versionnés | Non démontré | PDF autorisé, révision, annotation non destructrice, cache |
+| P069 | 🔴 À prouver | Question technique RFI | Non démontré | référence plan, délai, réponse et journal |
+| P070 | 🔴 À prouver | Visa documentaire | Non démontré | rôle habilité, aucune certification étude |
+| P071 | 🔴 À prouver | Contrôle qualité | Non démontré | checklist et constat, signature compétente |
+| P072 | 🔴 À prouver | Non-conformité | Non démontré | emplacement, preuve et responsabilité |
+| P073 | 🔴 À prouver | Action corrective | Non démontré | affectation, suivi et recontrôle |
+| P074 | 🔴 À prouver | Réserve et levée | Non démontré | vérification indépendante et preuve |
+| P075 | 🔴 À prouver | Accueil sécurité | Non démontré | briefing et présence, pas habilitation auto |
+| P076 | 🔴 À prouver | Équipement déclaré | Non démontré | anomalie, preuve, contrôle compétent |
+| P077 | 🔴 À prouver | Observation danger | Non démontré | signaler, suivre protocole site en urgence |
+| P078 | 🔴 À prouver | Incident | Non démontré | heure lieu faits minimisés et escalade humaine |
+| P079 | 🔴 À prouver | Mesures et suivi | Non démontré | responsable et statut, aucune assurance technique |
+| P080 | 🔴 À prouver | Revue HSE | Non démontré | indicateurs agrégés, accès sensible restreint |
+| P081 | 🔴 À prouver | Budget initial | Non démontré | lot et poste, baseline |
+| P082 | 🔴 À prouver | Engagement | Non démontré | BC/contrat approuvé, reste engagé distinct |
+| P083 | 🔴 À prouver | Dépense | Non démontré | justificatif et dédup, ventilation, aucun paiement |
+| P084 | 🔴 À prouver | Situation client | Non démontré | cumul validé moins déjà attesté, retenir règles contractuelles |
+| P085 | 🔴 À prouver | Facture et avoir | Non démontré | référence, taxe qualifiée, version |
+| P086 | 🔴 À prouver | Encaissement déclaré | Non démontré | preuve et source, non confirmé |
+| P087 | 🔴 À prouver | Rapprochement | Non démontré | import canonique Finance ou fichier validé, écarts |
+| P088 | 🔴 À prouver | Marge et prévision | Non démontré | estimé, réalisé et encaissé distincts |
+| P089 | 🔴 À prouver | Variation | Non démontré | origine, plan, lot et motif |
+| P090 | 🔴 À prouver | Impact | Non démontré | chiffrage et délais versionnés |
+| P091 | 🔴 À prouver | Avenant | Non démontré | preuve accord selon contrat, baseline intacte |
+| P092 | 🔴 À prouver | Réclamation | Non démontré | pièces et résolution motivée |
+| P093 | 🔴 À prouver | Compte rendu | Non démontré | décisions et actions versionnées |
+| P094 | 🔴 À prouver | Coffre | Non démontré | droits, checksum, versions, expiration |
+| P095 | 🔴 À prouver | Partager client | Non démontré | publication volontaire, coûts internes masqués |
+| P096 | 🔴 À prouver | Pré-réception | Non démontré | checklist et réserves par lot |
+| P097 | 🔴 À prouver | PV réception | Non démontré | décision et document signé importé, pas certification NAXA |
+| P098 | 🔴 À prouver | Dossier ouvrage | Non démontré | index plans récolement et pièces |
+| P099 | 🔴 À prouver | Garantie | Non démontré | échéance selon contrat, signalement |
+| P100 | 🔴 À prouver | Compte final | Non démontré | situations avenants retenues et rapprochements |
+| P101 | 🔴 À prouver | Clôture | Non démontré | export historique et conservation, réouverture tracée |
+| P102 | 🔴 À prouver | Cockpit | Non démontré | délai coût stock avancement et fraîcheur, absence distincte de zéro |
+| P103 | 🔴 À prouver | Alertes approbations | Non démontré | écart et tâche par rôle, validation humaine |
+| P104 | 🔴 À prouver | Rapports | Non démontré | export scope, date et provenance |
+| P105 | 🔴 À prouver | Notifications | Non démontré | événements réels, liens exacts et dédup |
+| P106 | 🟡 Partiel | Préférences et support | Mode clair et sombre | FR EN thèmes, accessibilité et tickets |
+| P107 | 🔴 À prouver | Mise à jour | Non démontré | version poids exact et ajouts, téléchargement et installation volontaire |
+| P108 | 🟡 Partiel | Paquet hors ligne | Brouillons chiffrés uniquement | chantier appareil et timestamp, chiffrement et droits |
+| P109 | 🟡 Partiel | File synchronisation | File et accusés validés sur machine isolée | brouillon envoyé accusé et relecture, pas succès cache |
+| P110 | 🟡 Partiel | Conflit | Refus des versions divergentes | révision et arbitrage sans écraser |
+| P111 | 🔴 À prouver | Connecteurs | Non démontré | mapping version et source canonique, pas secret |
+| P112 | 🔴 À prouver | Journal audit | Non démontré | identité site avant après source et correlation |
+| P113 | 🔴 À prouver | Rétention et export | Non démontré | politique et droits, révocation et suppression contrôlée |
+
+</details>
+
+<details>
+<summary>Interfaces et états · 124 points</summary>
+
+Le jaune indique une fonction ou un composant apparenté, sans confirmation visuelle de l’écran complet. Pour chaque ligne, vérifier les droits, les états vide, chargement, erreur et hors ligne, puis joindre les captures FR/EN et la vidéo des gestes applicables.
+
+| ID | Statut | Interface | Parcours liés | Acquis et prochaine action |
+| --- | --- | --- | --- | --- |
+| S001 | 🟡 Partiel | Accueil cockpit | P102,P103,P104,P105,P106,P107 | Fonction apparentée · qualifier le rendu |
+| S002 | 🟡 Partiel | Chantiers | P007,P008,P009,P010,P011,P012,P013,P014,P015,P016,P017,P018,P019,P020,P021,P022,P023,P024,P025,P026,P027,P028,P062,P063,P064,P065,P066,P067,P089,P090,P091,P092,P093,P094,P095,P096,P097,P098,P099,P100,P101 | Fonction apparentée · qualifier le rendu |
+| S003 | 🟡 Partiel | Terrain | P029,P030,P031,P032,P033,P034,P035,P068,P069,P070,P071,P072,P073,P074,P075,P076,P077,P078,P079,P080 | Fonction apparentée · qualifier le rendu |
+| S004 | 🟡 Partiel | Ressources | P036,P037,P038,P039,P040,P041,P042,P043,P044,P045,P046,P047,P048,P049,P050,P051,P052,P053,P054,P055,P056,P057,P058,P059,P060,P061 | Fonction apparentée · qualifier le rendu |
+| S005 | 🟡 Partiel | Espace | P001,P002,P003,P004,P005,P006,P081,P082,P083,P084,P085,P086,P087,P088,P108,P109,P110,P111,P112,P113 | Fonction apparentée · qualifier le rendu |
+| S006 | 🟡 Partiel | Revue métier | P001,P002,P003,P004,P005,P006,P008,P009,P010,P011,P012,P013,P014,P015,P016,P017,P018,P019,P020,P021,P022,P023,P024,P025,P026,P029,P030,P031,P032,P033,P034,P035,P036,P037,P038,P039,P040,P041,P042,P044,P045,P046,P047,P048,P049,P050,P051,P052,P053,P054,P055,P057,P058,P059,P060,P061,P062,P063,P064,P065,P066,P067,P068,P069,P070,P071,P072,P073,P074,P075,P076,P077,P078,P079,P081,P082,P083,P084,P085,P086,P087,P089,P090,P091,P092,P093,P094,P095,P096,P097,P098,P099,P100,P101,P103,P106,P107,P108,P109,P110,P111,P113 | Fonction apparentée · qualifier le rendu |
+| S007 | 🔴 À prouver | Preuve | P012,P014,P021,P022,P031,P033,P034,P037,P039,P041,P042,P044,P054,P058,P062,P063,P067,P068,P069,P071,P072,P074,P076,P083,P085,P086,P091,P092,P097,P098 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S008 | 🟡 Partiel | Résultat relu | P001,P002,P003,P004,P005,P006,P008,P009,P010,P011,P012,P013,P014,P015,P016,P017,P018,P019,P020,P021,P022,P023,P024,P025,P026,P029,P030,P031,P032,P033,P034,P035,P036,P037,P038,P039,P040,P041,P042,P044,P045,P046,P047,P048,P049,P050,P051,P052,P053,P054,P055,P057,P058,P059,P060,P061,P062,P063,P064,P065,P066,P067,P068,P069,P070,P071,P072,P073,P074,P075,P076,P077,P078,P079,P081,P082,P083,P084,P085,P086,P087,P089,P090,P091,P092,P093,P094,P095,P096,P097,P098,P099,P100,P101,P103,P106,P107,P108,P109,P110,P111,P113 | Fonction apparentée · qualifier le rendu |
+| S009 | 🟡 Partiel | Recherche / filtres | P007,P027,P028,P043,P056,P080,P088,P102,P104,P105,P112 | Fonction apparentée · qualifier le rendu |
+| S010 | 🔴 À prouver | Accès refusé | P001,P002,P003,P004,P005,P006,P007,P008,P009,P010,P011,P012,P013,P014,P015,P016,P017,P018,P019,P020,P021,P022,P023,P024,P025,P026,P027,P028,P029,P030,P031,P032,P033,P034,P035,P036,P037,P038,P039,P040,P041,P042,P043,P044,P045,P046,P047,P048,P049,P050,P051,P052,P053,P054,P055,P056,P057,P058,P059,P060,P061,P062,P063,P064,P065,P066,P067,P068,P069,P070,P071,P072,P073,P074,P075,P076,P077,P078,P079,P080,P081,P082,P083,P084,P085,P086,P087,P088,P089,P090,P091,P092,P093,P094,P095,P096,P097,P098,P099,P100,P101,P102,P103,P104,P105,P106,P107,P108,P109,P110,P111,P112,P113 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S011 | 🟡 Partiel | Réseau et file | P001,P002,P003,P004,P005,P006,P007,P008,P009,P010,P011,P012,P013,P014,P015,P016,P017,P018,P019,P020,P021,P022,P023,P024,P025,P026,P027,P028,P029,P030,P031,P032,P033,P034,P035,P036,P037,P038,P039,P040,P041,P042,P043,P044,P045,P046,P047,P048,P049,P050,P051,P052,P053,P054,P055,P056,P057,P058,P059,P060,P061,P062,P063,P064,P065,P066,P067,P068,P069,P070,P071,P072,P073,P074,P075,P076,P077,P078,P079,P080,P081,P082,P083,P084,P085,P086,P087,P088,P089,P090,P091,P092,P093,P094,P095,P096,P097,P098,P099,P100,P101,P102,P103,P104,P105,P106,P107,P108,P109,P110,P111,P112,P113 | Fonction apparentée · qualifier le rendu |
+| S012 | 🔴 À prouver | Créer entreprise | P001 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S013 | 🔴 À prouver | Invitation | P002 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S014 | 🟡 Partiel | Connexion | P003 | Fonction apparentée · qualifier le rendu |
+| S015 | 🔴 À prouver | Sites | P004 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S016 | 🔴 À prouver | Rôles | P005 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S017 | 🔴 À prouver | Révocation | P006 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S018 | 🔴 À prouver | Portefeuille | P007 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S019 | 🔴 À prouver | Créer chantier | P008 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S020 | 🔴 À prouver | Lots et zones | P009 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S021 | 🔴 À prouver | Jalons | P010 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S022 | 🔴 À prouver | Gouvernance | P011 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S023 | 🔴 À prouver | Autorisation et permis | P012 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S024 | 🔴 À prouver | Marché public | P013 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S025 | 🔴 À prouver | Assurance | P014 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S026 | 🔴 À prouver | Archivage | P015 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S027 | 🔴 À prouver | Métré | P016 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S028 | 🔴 À prouver | DQE | P017 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S029 | 🔴 À prouver | Sous-détail prix | P018 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S030 | 🔴 À prouver | Devis | P019 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S031 | 🔴 À prouver | Revue devis | P020 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S032 | 🔴 À prouver | Offre remise | P021 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S033 | 🔴 À prouver | Contrat accepté | P022 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S034 | 🔴 À prouver | Planning initial | P023 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S035 | 🔴 À prouver | Plan de charge | P024 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S036 | 🔴 À prouver | Affectation | P025 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S037 | 🔴 À prouver | Planning révisé | P026 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S038 | 🔴 À prouver | Alerte retard | P027 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S039 | 🔴 À prouver | Prévision achèvement | P028 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S040 | 🔴 À prouver | Briefing | P029 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S041 | 🔴 À prouver | Prise service | P030 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S042 | 🔴 À prouver | Tâches | P031 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S043 | 🟡 Partiel | Journal quotidien | P032 | Fonction apparentée · qualifier le rendu |
+| S044 | 🟡 Partiel | Avancement mesuré | P033 | Fonction apparentée · qualifier le rendu |
+| S045 | 🔴 À prouver | Validation avancement | P034 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S046 | 🔴 À prouver | Arrêt/reprise | P035 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S047 | 🟡 Partiel | Demande achat | P036 | Fonction apparentée · qualifier le rendu |
+| S048 | 🔴 À prouver | Consultation | P037 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S049 | 🔴 À prouver | Comparaison | P038 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S050 | 🔴 À prouver | BC | P039 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S051 | 🔴 À prouver | Réception | P040 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S052 | 🔴 À prouver | Écart livraison | P041 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S053 | 🔴 À prouver | Retour fournisseur | P042 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S054 | 🟡 Partiel | Stock multi-site | P043 | Fonction apparentée · qualifier le rendu |
+| S055 | 🟡 Partiel | Entrée | P044 | Fonction apparentée · qualifier le rendu |
+| S056 | 🟡 Partiel | Sortie | P045 | Fonction apparentée · qualifier le rendu |
+| S057 | 🟡 Partiel | Transfert | P046 | Fonction apparentée · qualifier le rendu |
+| S058 | 🟡 Partiel | Inventaire | P047 | Fonction apparentée · qualifier le rendu |
+| S059 | 🟡 Partiel | Écart | P048 | Fonction apparentée · qualifier le rendu |
+| S060 | 🟡 Partiel | Réapprovisionnement | P049 | Fonction apparentée · qualifier le rendu |
+| S061 | 🔴 À prouver | Affectation équipe | P050 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S062 | 🔴 À prouver | Pointage | P051 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S063 | 🔴 À prouver | Feuille heures | P052 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S064 | 🔴 À prouver | Anomalies | P053 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S065 | 🔴 À prouver | Habilitations | P054 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S066 | 🔴 À prouver | Variables RH | P055 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S067 | 🔴 À prouver | Parc | P056 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S068 | 🔴 À prouver | Réservation | P057 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S069 | 🔴 À prouver | Remise retour | P058 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S070 | 🔴 À prouver | Compteur | P059 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S071 | 🔴 À prouver | Entretien | P060 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S072 | 🔴 À prouver | Panne | P061 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S073 | 🔴 À prouver | Dossier | P062 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S074 | 🔴 À prouver | Consultation | P063 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S075 | 🔴 À prouver | Contrat | P064 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S076 | 🔴 À prouver | Situation | P065 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S077 | 🔴 À prouver | Retenue garantie | P066 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S078 | 🔴 À prouver | Litige et compte final | P067 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S079 | 🔴 À prouver | Plans versionnés | P068 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S080 | 🔴 À prouver | Question technique RFI | P069 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S081 | 🔴 À prouver | Visa documentaire | P070 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S082 | 🔴 À prouver | Contrôle qualité | P071 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S083 | 🔴 À prouver | Non-conformité | P072 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S084 | 🔴 À prouver | Action corrective | P073 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S085 | 🔴 À prouver | Réserve et levée | P074 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S086 | 🔴 À prouver | Accueil sécurité | P075 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S087 | 🔴 À prouver | Équipement déclaré | P076 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S088 | 🔴 À prouver | Observation danger | P077 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S089 | 🔴 À prouver | Incident | P078 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S090 | 🔴 À prouver | Mesures et suivi | P079 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S091 | 🔴 À prouver | Revue HSE | P080 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S092 | 🔴 À prouver | Budget initial | P081 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S093 | 🔴 À prouver | Engagement | P082 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S094 | 🔴 À prouver | Dépense | P083 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S095 | 🔴 À prouver | Situation client | P084 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S096 | 🔴 À prouver | Facture et avoir | P085 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S097 | 🔴 À prouver | Encaissement déclaré | P086 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S098 | 🔴 À prouver | Rapprochement | P087 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S099 | 🔴 À prouver | Marge et prévision | P088 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S100 | 🔴 À prouver | Variation | P089 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S101 | 🔴 À prouver | Impact | P090 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S102 | 🔴 À prouver | Avenant | P091 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S103 | 🔴 À prouver | Réclamation | P092 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S104 | 🔴 À prouver | Compte rendu | P093 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S105 | 🔴 À prouver | Coffre | P094 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S106 | 🔴 À prouver | Partager client | P095 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S107 | 🔴 À prouver | Pré-réception | P096 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S108 | 🔴 À prouver | PV réception | P097 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S109 | 🔴 À prouver | Dossier ouvrage | P098 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S110 | 🔴 À prouver | Garantie | P099 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S111 | 🔴 À prouver | Compte final | P100 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S112 | 🔴 À prouver | Clôture | P101 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S113 | 🔴 À prouver | Cockpit | P102 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S114 | 🔴 À prouver | Alertes approbations | P103 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S115 | 🔴 À prouver | Rapports | P104 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S116 | 🔴 À prouver | Notifications | P105 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S117 | 🔴 À prouver | Préférences et support | P106 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S118 | 🔴 À prouver | Mise à jour | P107 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S119 | 🔴 À prouver | Paquet hors ligne | P108 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S120 | 🟡 Partiel | File synchronisation | P109 | Fonction apparentée · qualifier le rendu |
+| S121 | 🔴 À prouver | Conflit | P110 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S122 | 🔴 À prouver | Connecteurs | P111 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S123 | 🔴 À prouver | Journal audit | P112 | Rendu non prouvé · localiser ou réaliser puis tester |
+| S124 | 🔴 À prouver | Rétention et export | P113 | Rendu non prouvé · localiser ou réaliser puis tester |
+
+</details>
+
+## Historique conservé
+
+Le tableau ci-dessus prévaut sur les anciens statuts et les consignes de relance antérieures.
+
+<details>
+<summary>Réserves et notes des passes précédentes</summary>
+
 ### Reste à faire pour la validation intégrale
 
 Le registre recense 113 parcours et 124 surfaces. Ce sont des objectifs de couverture. Les groupes ci-dessous incluent des fonctions partielles et des validations encore à produire. Les résultats automatisés ne prouvent pas chaque variante par rôle ou chaque écran.
@@ -137,3 +461,6 @@ Ce qui suit décrit la situation avant développement.
 
 ### 24/12/2026 — Proposition de logo générée [P]
 Le fichier [naxa-btp-logo.png](./naxa-btp-logo.png), PNG RGBA 1312 × 1199 (blob `d664011154a51f8cb32393f75f0d540f8e8482f4`), est la **proposition visuelle candidate**. B intégrant un plan architectural, ocre chantier et bleu ardoise. Contrôle visuel effectué sur fond blanc, texte et symbole lisibles. L'identité, le slogan et la charte restent à faire valider par Mayak ; le PNG n'est pas un SVG vectoriel et ne constitue pas un jeu de ressources de production complet. Prévoir après validation des déclinaisons sombre, monogramme adaptatif Android, monochrome et signature horizontale à géométrie cohérente. Aucun code, changement de données ni déploiement.
+
+
+</details>
