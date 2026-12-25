@@ -476,3 +476,12 @@ Branche `work/suite-by-naxa`, candidat `f2b58e9b11145229f5b9436c9276100153d69820
 Après deux échecs de réservation du disque de l’émulateur, contrôle préalable sur runner temporaire. Destination professionnelle restaurée sans sauvegarde de session, retour Android, marque et marges corrigés. File persistante, révocation, refus des doublons, pagination et actions testées sur le socle DUO. Endurance de 72 h accélérée uniquement. La capture en anglais conserve le bouton français d’ouverture de l’espace professionnel. Harmoniser la traduction et vérifier le flux hôtelier réel avant diffusion.
 
 Corpus commun vérifié au manifeste Campus237 du 22 décembre. 22 originaux de la bibliothèque contrôlés sur SHA-256 complet, 2 objets GitHub [contrôlés par Actions](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51692763846). Les originaux sont la référence en cas de divergence du PDF. Les captures d’entrée en clair et en sombre à 200 % ne couvrent ni tous les écrans ni les transitions. TalkBack réel, qualification physique et parité exhaustive restent ouverts. Aucune publication.
+
+
+## 25 décembre 2026 — BULK 3 Android
+
+Branche `work/suite-by-naxa`, reprise `b2edbfa8`, candidat `f89b66c118121de5ab6f5686aa2e16a33f079978`. [GitHub Actions 51699314404](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51699314404) sur Android 15 API 35, 1/1 tests instrumentés ciblés, aucun ignoré. [Captures et rapport](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51699314404/artifacts/17814547171) à conservation limitée. Classe `cm.naxa.duo.offline.NativeWorkspaceNavigationStateInstrumentedTest`. Ne pas additionner aux tests de BULK 2.
+
+Le bouton d’ouverture, la session indisponible et le retour de l’espace professionnel suivent maintenant la langue du téléphone. L’anglais des actions hôtelières et de la file est étendu. Le scénario sur appareil contrôle le retour et la recréation sans session à grande police. Les captures anglaises confirment le bouton traduit. Les opérations métier hôtelières réelles, le contrôle complet de traduction et l’endurance physique de 72 h restent ouverts.
+
+Les 24 références de la BULK 2 restent le corpus. Les captures de lancement clair et sombre à 200 % ne permettent pas de conclure sur la parité complète, les animations ou TalkBack réel. Restent ouverts les espaces authentifiés à cinq onglets selon droits, la validation métier connectée et le contrôle physique. Aucune publication ni migration.
