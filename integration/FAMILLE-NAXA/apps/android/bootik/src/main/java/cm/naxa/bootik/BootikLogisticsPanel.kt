@@ -126,6 +126,11 @@ private fun prepareBootikLogo(resolver:ContentResolver,uri:Uri):String{
 }
 
 @Composable internal fun BootikLogisticsPanel(api:BootikApi,session:BootikSession,site:String,activity:String,order:String,supplier:Boolean,orderState:String?){
+ key(session.organization,session.member,session.role,site,activity,order,supplier){
+  BootikOrderLogistics(api,session,site,activity,order,supplier,orderState)
+ }
+}
+@Composable private fun BootikOrderLogistics(api:BootikApi,session:BootikSession,site:String,activity:String,order:String,supplier:Boolean,orderState:String?){
  val scope=rememberCoroutineScope()
  var loaded by remember{mutableStateOf<JSONObject?>(null)}
  var busy by remember{mutableStateOf(false)}
