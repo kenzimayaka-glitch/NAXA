@@ -1,19 +1,40 @@
 # NAXA Finance · Continuité du 25 décembre 2026
 
-## Point de reprise BULK 11 · recette bloquée
+## Reprise BULK 11 · qualification sur GitHub Actions
 
-[Code Android 0.11 40aa46e0](https://github.com/kenzimayaka-glitch/NAXA/commit/40aa46e099991916a601b078becdb347a4d73249) · [campagne GitHub Actions](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51725599850). Ce candidat n’est pas validé. Le dernier candidat qualifié reste la version 0.10 indiquée plus bas. Le commit documentaire qui suit ne modifie pas le code.
+Le [candidat Android 0.11 40aa46e0](https://github.com/kenzimayaka-glitch/NAXA/commit/40aa46e099991916a601b078becdb347a4d73249) a été relancé sans changement de code. Les trois tâches ont réussi après le blocage initial avant démarrage. Le commit de continuité qui suit ne change pas le candidat.
 
-### Modifications à qualifier
+[Campagne GitHub Actions](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51725599850) · [Archive de débogage](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51725599850/artifacts/17826130645) · [Rapport Android](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51725599850/artifacts/17826465882). Les artefacts peuvent expirer.
 
-- Vue de suivi avec compteurs, recherche combinée et filtres « En retard », « En litige », « Devis expirés ». La fiche affiche le point à traiter.
-- En session de recette, le module tente de transmettre le journal à son ouverture et lors des changements. Le client contrôle les accusés et relit les lignes par dossier. La démonstration reste locale. Aucun déploiement permanent.
-- Nouvelle migration database/004_book.sql et scénarios de contrôle des séquences, des renvois, de l’isolation et des droits. Le test Android prépare 5 opérations, les renvoie et tente une modification divergente. Il reste à exécuter.
-- Vérifier les échéances, litiges et montants. Les calculs restent simulés, sans émission fiscale.
+### Ce que les preuves couvrent
 
-### Reprise de la qualification
+- Compilation et tests unitaires Android. Les trois filtres intégrés sont « En retard », « En litige », « Devis expirés ».
+- Dix tests instrumentés sous Android 15, dont la session isolée, la reprise, la navigation vers une fiche et le journal métier. Le scénario de synchronisation construit 5 opérations par code, les transmet, les relit, les rejoue puis vérifie le refus d’une modification divergente.
+- Supabase temporaire sur les machines GitHub. Les tests ciblent notamment l’ordre, l’isolation entre utilisateurs, les doublons et la révocation. La migration 004_book.sql est qualifiée uniquement dans cet environnement.
+- L’APK téléchargeable reste une démonstration locale. L’interface connectée utilise une configuration éphémère dans la tâche de recette. Aucun déploiement permanent.
 
-Les trois tâches android, supabase et recovery ont échoué avant la première étape, sans machine affectée. Aucun résultat de test ni APK 0.11. La cause exacte n’a pas été confirmée. Consulter les annotations de la campagne depuis le compte Jobly. Relancer les tâches en échec sur le candidat ci-dessus lorsque GitHub Actions peut affecter une machine. Conserver Supabase sur les machines isolées. Vérifier les migrations, les tests métier, le parcours liste–fiche et les filtres sur émulateur avant de promouvoir le candidat. Les références vidéo et les réserves commerciales du lot précédent restent applicables.
+### Reste à faire pour la validation intégrale
+
+Le registre recense 128 parcours et 181 surfaces. Ce sont des objectifs de couverture. Les groupes ci-dessous incluent des fonctions partielles et des validations encore à produire. Les résultats automatisés ne prouvent pas chaque variante par rôle ou chaque écran.
+
+| Parcours | Domaine | Réserve à fermer |
+|---|---|---|
+| P001–P017 | Dossiers et référentiels | Isoler sociétés, sites et exercices, contrôler les habilitations du cabinet et valider le plan de comptes, les tiers et soldes d’ouverture. |
+| P018–P024 | Pièces et journal | Qualifier scan, PDF, détection de doublons et pièces sources. Exiger un validateur distinct, refuser les périodes closes, tracer les contrepassations et protéger les exports. |
+| P025–P042 | Ventes et achats | Vérifier les barèmes et taxes, les factures, avoirs, preuves des règlements partiels, impayés, litiges, lettrage, devises, dettes et justificatifs fournisseurs. |
+| P043–P055 | Trésorerie | Boucler les sessions de caisse, imports de relevés, rapprochements banque et Mobile Money, rejets et écarts. |
+| P056–P073 | Actifs et pilotage | Qualifier immobilisations, amortissements, baux, stock financier, axes analytiques, budgets et alertes. |
+| P074–P097 | États, fiscalité et groupe | Valider les clôtures, états et consolidations. Faire vérifier le régime, le modèle DSF applicable, les annexes et les calculs avant tout dépôt réel. |
+| P098–P128 | Interopérabilité et support | Contrôler migrations, sauvegarde et restauration, confidentialité, intégrations, abonnements, mises à jour et assistance. |
+
+### Critères transversaux de sortie
+
+1. Relier chaque parcours et surface à une preuve sur le même candidat. Contrôler rôle autorisé et refusé, site, saisie, relecture, absence de doublon, erreur, conflit et retour.
+2. Vérifier les filtres par interactions réelles, puis comparer les captures et mouvements aux références du dépôt et du stockage. Couvrir langues, mode sombre, texte agrandi, TalkBack, rotation, retour prédictif et mouvement réduit.
+3. Tester plusieurs appareils et comptes concurrents, coupure réseau, arrêt complet et redémarrage, révocation pendant un envoi et restauration. La file des brouillons et le journal métier ont des mécanismes différents. Vérifier la reprise du journal hors de son écran.
+4. Préparer les migrations et la restauration permanentes, les contrôles métier et le suivi d’exploitation. Qualifier la signature, l’installation et la mise à jour sur téléphone physique avant diffusion. Conserver les recettes sur GitHub Actions et Supabase isolé jusqu’à instruction contraire.
+
+Les bilans précédents restent ci-dessous pour la traçabilité. Leurs réserves de transmission du journal sont partiellement levées par la campagne ci-dessus.
 
 ## Historique BULK 10 · Ventes et échéances
 
