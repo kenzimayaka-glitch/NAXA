@@ -47,7 +47,8 @@ try {
  await button('Transférer le texte').click();
  assert.equal(await page.getByLabel('Destinataire').inputValue(),'');
  await page.getByLabel('Destinataire').selectOption('cecile');
- assert.equal(await page.getByLabel('Texte',{exact:true}).inputValue(),'Compte rendu interne');
+ assert.equal(await page.getByLabel('Destinataire').inputValue(),'cecile');
+ assert.equal(await page.getByRole('textbox',{name:'Texte',exact:true}).inputValue(),'Compte rendu interne');
  assert.equal(messages.length,1);
  await button('Effacer le brouillon').click({trial:true});
  page.once('dialog',d=>d.accept());await button('Effacer le brouillon').click();

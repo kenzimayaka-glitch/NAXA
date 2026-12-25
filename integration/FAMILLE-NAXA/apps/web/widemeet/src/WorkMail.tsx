@@ -51,7 +51,7 @@ export function WorkMail({session,base,locale,onBack}) {
   const field=(k,v)=>edit({...draft,[k]:v});
   async function send(){
     const id=peer;
-    if(!id)return;
+    if(!id||!people.some(x=>x.member_id===id))throw Error("SCOPE");
     const body=draft.body.trim()+(draft.signature.trim()?'\n\n—\n'+draft.signature.trim():'');
     if(!draft.body.trim())throw Error('EMPTY');
     const cmd=pending||{peer_id:id,message_id:crypto.randomUUID(),
@@ -86,7 +86,7 @@ export function WorkMail({session,base,locale,onBack}) {
           <fieldset disabled={!!pending}>
             <legend>{draft.reply?tr("Réponse","Reply"):tr("Brouillon","Draft")}</legend>
             <label>{tr("Objet","Subject")}<input required maxLength={120} value={draft.subject} onChange={e=>field('subject',e.target.value)}/></label>
-            <label>{tr("Texte","Body")}<textarea required maxLength={2000} value={draft.body} onChange={e=>field('body',e.target.value)}/></label>
+            <label>{tr("Texte","Body")}<textarea aria-label={tr("Texte","Body")} required maxLength={2000} value={draft.body} onChange={e=>field('body',e.target.value)}/></label>
             <label>{tr("Signature","Signature")}<input value={draft.signature} maxLength={160} onChange={e=>field('signature',e.target.value)}/></label>
             {media&&<label>{tr("Document déjà partagé","Previously shared file")}<select value={draft.file} onChange={e=>field('file',e.target.value)}>
               <option value="">{tr("Aucun","None")}</option>{files.map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>}
