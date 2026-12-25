@@ -1,5 +1,31 @@
 # NAXA TV — Continuité au 25 décembre 2026
 
+## BULK 16 · Guide, agenda et reprise après interruption · 25 décembre 2026
+
+**🟢 Recette ciblée réussie · 🟡 Technique partielle · 🔴 Commercial non validé**
+
+Branche `work/naxa-tv` · [Reprise 5e8c3337](https://github.com/kenzimayaka-glitch/NAXA/commit/5e8c333781922352ebc74f78285200d0bd648943) · [Révision testée f9cd39a58276d3e6dbbefb0791610c18554b51a5](https://github.com/kenzimayaka-glitch/NAXA/commit/f9cd39a58276d3e6dbbefb0791610c18554b51a5) · [GitHub Actions Jobly 51773188301 · tâche 160055258735](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51773188301/job/160055258735)
+
+| Parcours partiel | Résultat observé | Reste à qualifier |
+| --- | --- | --- |
+| P024 | Le guide masque un ancien titre après modification. Le client refuse une opération basée sur l’ancien horaire. | Éprouver les données de programme autorisées, le détail éditorial et l’affichage sur Android. |
+| P025 | Ajout et retrait du rappel au moyen de l’adaptateur. Fermeture du guide avant retour de la vérification sans écriture tardive. | Vérifier la notification sur terminal, le délai, les autorisations et la replanification. |
+| P027 | La licence doit couvrir la fin du créneau. Un refus 409 ne crée rien. Après double appui ou perte de réponse à l’ajout et au retrait, l’état est relu sans répéter la commande. | La régie doit fournir la preuve de fixation, de stockage, d’expiration et de téléchargement autorisé. |
+| P006 | Une réponse 401 suspend l’accès et efface le guide. | Tester le retrait d’appareil depuis un autre compte habilité et la révocation hors ligne. |
+| P078 | Après un passage au profil enfant côté serveur simulé, le client retire les programmes concernés. | Création des profils, bascule par le responsable, temps d’écran et code parental. |
+| P079 | La lecture est coupée et la programmation refusée après retrait des droits correspondants. | Tester les autres modes de lecture, liens, notifications et bibliothèque. |
+| P140 | Le contrôle d’âge est appliqué avant de présenter le programme au profil enfant. | L’espace Kids, la recherche et la sortie protégée nécessitent une recette distincte. |
+
+Les trois parcours du guide étaient déjà partiels. Quatre lignes du bilan historique, P006, P078, P079 et P140, reçoivent chacune une preuve limitée à une règle de contrôle d’accès Web. Ce reclassement ne valide aucune surface Android ni parcours familial complet. La sélection des chaînes et le retour des droits sont revérifiés auprès du profil. La règle de gratuité du [cahier des charges](CAHIER_DES_CHARGES_NAXA_TV_V1.md#L10) est inchangée. Aucune offre payante ni diffusion pour adultes.
+
+19 contrôles de catalogue et les parcours Chromium de sélection, de compte et de programmation, dont trois essais de profil et trois essais de reprise en français, anglais et arabe sur écran de 360 × 780. Les API et médias sont simulés. La recette déclenche directement le contrôle périodique de quinze secondes. Un premier essai de retour de licence avait laissé le créneau masqué. La correction compare aussi la règle actualisée lorsque la liste des chaînes reste identique. Le nouvel essai confirme le rétablissement après relecture et le blocage après révocation. Les profils et autorisations restent à éprouver sur le service final.
+
+### Écart aux critères de livraison
+
+Sur 207 parcours distincts, le registre de reprise recense 0 validation intégrale, 80 parcours partiels et 127 sans qualification suffisante. Le seuil de 90 % exige encore 187 dossiers de preuve complets. Un appui de code ou un essai limité à un seul rôle reste partiel. Aucun pourcentage d’avancement produit ne se déduit du nombre de tests réussis. Les bilans plus anciens conservent leur date et leur périmètre.
+
+Aucune migration, modification de droits, écriture sur une base hébergée ou publication.
+
 ## BULK 15 · Profil, lecture et guide Web · 25 décembre 2026
 
 **Technique 🟡 partiel · Commercial 🔴 non validé**
