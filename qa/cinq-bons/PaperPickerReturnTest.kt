@@ -82,6 +82,7 @@ class PaperPickerReturnTest {
   var downloads=false
   var opened=false
   var attempts=0
+  var listRequested=false
   var appearedAt=0L
   val diagnostics=linkedSetOf<String>()
   var selectedAt=0L
@@ -124,10 +125,18 @@ class PaperPickerReturnTest {
    val root=roots.firstOrNull{documentsPackage(it.packageName?.toString().orEmpty())}?:continue
    chooser=true
    if(now-lastNav<900)continue
+   // The centre of an image tile may be the preview. Prefer the name column in list mode.
+   if(!listRequested&&foreground?.windowId==root.windowId){
+    val list=find(root){it.contentDescription?.toString()=="List view"&&it.isEnabled}
+    if(list!=null){
+     if(!list.performAction(AccessibilityNodeInfo.ACTION_CLICK))tap(list)
+     listRequested=true;lastNav=now;appearedAt=0L;continue
+    }
+   }
    val ids=linkedSetOf<String>()
    val own=find(root){
     it.viewIdResourceName?.let{res->ids.add(res.substringAfter(":id/"))}
-    it.text?.toString()?.contains(stem)==true||it.contentDescription?.toString()?.contains(stem)==true
+    it.text?.toString()=="$stem.png"||it.contentDescription?.toString()?.substringBefore(",")=="$stem.png"
    }
    lastIds=ids.take(40)
    if(tapped&&now-selectedAt>1100){
@@ -136,19 +145,46 @@ class PaperPickerReturnTest {
      else find(window){it.isEnabled&&(it.text?.toString()?.lowercase() in listOf("open","select","ouvrir","sélectionner")||
        it.viewIdResourceName?.endsWith(":id/button_select")==true)}
     }
-    if(confirm!=null){tap(confirm);opened=true;lastNav=now;continue}
+    if(confirm!=null){if(!confirm.performAction(AccessibilityNodeInfo.ACTION_CLICK))tap(confirm);opened=true;lastNav=now;continue}
    }
    if(!tapped||now-selectedAt>4200){
     if(own!=null&&attempts<5){
      if(appearedAt==0L)appearedAt=now
      if(now-appearedAt<1800||foreground?.windowId!=root.windowId)continue
-     var target:AccessibilityNodeInfo?=own
-     while(target!=null&&!target.isClickable)target=target.parent
-     // First use the item accessibility action, then retry the text bounds
-     // after layout has settled if the picker is still in the foreground.
-     val accepted=attempts%2==0&&target?.performAction(AccessibilityNodeInfo.ACTION_CLICK)==true
-     if(!accepted)tap(own)
-     diagnostics.add("select:"+(target?.viewIdResourceName?:"text")+" action="+accepted)
+     val bounds=Rect()
+     own.getBoundsInScreen(bounds)
+     check(!bounds.isEmpty)
+     val x=bounds.left+bounds.width()*2/5
+     val y=bounds.centerY()
+     diagnostics.add("item=$bounds id="+own.viewIdResourceName+" mode="+attempts+" enabled="+own.isEnabled+" focusable="+own.isFocusable+" selected="+own.isSelected)
+     // Use real shell input events within the row identified by its exact name.
+     // Different DocumentsUI variants expose a non-clickable RecyclerView cell.
+     fun input(event:String){
+      val fd=automation.executeShellCommand("input $event")
+      android.os.ParcelFileDescriptor.AutoCloseInputStream(fd).use{it.readBytes()}
+     }
+     when(attempts){
+      0->input("tap $x $y")
+      1->{
+       val focused=own.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+       diagnostics.add("focus=$focused")
+       if(focused)input("keyevent KEYCODE_ENTER")
+       else input("tap $x "+(bounds.top+bounds.height()/3))
+      }
+      2->{
+       input("tap $x $y")
+       input("tap $x $y")
+      }
+      3->{
+       input("swipe $x $y $x $y 800")
+      }
+      4->{
+       val selected=own.performAction(AccessibilityNodeInfo.ACTION_SELECT)
+       diagnostics.add("selected=$selected")
+       if(selected||own.isFocused)input("keyevent KEYCODE_DPAD_CENTER")
+       else input("tap "+bounds.centerX()+" $y")
+      }
+     }
      attempts++
      tapped=true
      selectedAt=now
