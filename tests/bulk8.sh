@@ -29,7 +29,10 @@ for i in {1..90}; do
 done
 after=$(adb shell cat /proc/sys/kernel/random/boot_id)
 test -n "$after" && test "$before" != "$after" || exit 1
-adb shell input keyevent 82
+adb shell input keyevent KEYCODE_WAKEUP
+adb shell wm dismiss-keyguard
+adb shell svc power stayon true
+adb shell settings put system screen_off_timeout 1800000
 run_case 'cm.naxa.tv.BootTest#checkAfterBoot'
 adb push next/next.apk /data/local/tmp/naxa-next.apk
 adb shell 'cat /data/local/tmp/naxa-next.apk | run-as cm.naxa.tv sh -c "cat > files/next.apk"'
@@ -37,12 +40,23 @@ run_case 'cm.naxa.tv.UpdateDeviceTest#beforeUpdate'
 adb shell am force-stop cm.naxa.tv
 adb install -r next/next.apk
 run_case 'cm.naxa.tv.UpdateDeviceTest#afterUpdate'
+adb shell input keyevent KEYCODE_WAKEUP
+adb shell wm dismiss-keyguard
+adb shell am force-stop cm.naxa.tv
 adb shell am start -W -n cm.naxa.tv/.MainActivity
 for i in {1..12}; do
  sleep 2
  adb shell rm -f /sdcard/relaunch.xml
  adb shell uiautomator dump /sdcard/relaunch.xml || continue
  adb pull /sdcard/relaunch.xml relaunch.xml || continue
- if grep -q 'Sign in' relaunch.xml; then adb exec-out screencap -p > relaunch.png; exit 0; fi
+ if grep -q 'package="cm.naxa.tv"' relaunch.xml && grep -q 'Sign in' relaunch.xml; then adb exec-out screencap -p > relaunch.png; exit 0; fi
+ adb shell dumpsys window | grep 'mCurrentFocus' || true
+ if grep -q 'package="com.android.systemui"' relaunch.xml; then
+  adb shell input keyevent KEYCODE_WAKEUP
+  adb shell wm dismiss-keyguard
+  adb shell am start -W -n cm.naxa.tv/.MainActivity
+ fi
 done
+adb exec-out screencap -p > relaunch-failed.png
+grep -o 'package="[^"]*"' relaunch.xml | sort -u
 exit 1
