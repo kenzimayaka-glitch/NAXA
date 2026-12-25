@@ -86,6 +86,10 @@ jobs:
                   for col,amount in dict(D=350,E=310,G=150,H=110).items():
                       inputCell('C1-NOTE 17 ',col+str(row),amount)
               inputCell('NOTE 34','C27',500)
+              for key in ('C11','C12','F13','C22','C36'):inputCell('C2-NOTE 25',key,2000)
+              inputCell('NOTE 21','E9',1500)
+              inputCell('CF1 BIS','I30',400)
+              for key in ('I34','I35','I36'):inputCell('CF1 TER',key,300)
               inputCell('NOTE 34','C48',300)
               for key,amount in {'K19':500,'L19':400,'G37':400}.items():
                   inputCell('BILAN PAYSAGE',key,amount)
@@ -93,6 +97,9 @@ jobs:
               inputCell('COMPTE DE RESULTAT','E52',500)
               inputCell('COMPTE DE RESULTAT','F52',400)
           else:
+              for key in ('F45','F47','G49','G53','L13','L30'):inputCell('T6',key,400)
+              inputCell('T6','L11',600)
+              for key in ('H29','H30'):inputCell('T7',key,800)
               for key,amount in {'E11':500,'F11':400,'J12':500,'K12':400,'E42':500,'F42':400}.items():
                   inputCell('MOD BILAN',key,amount)
           for key in ('L10','L11','L25'):
@@ -190,13 +197,57 @@ jobs:
                       raw=E.tostring(doc,xml_declaration=True,encoding='UTF-8',standalone=True)
                   dst.writestr(entry,raw)
           PY
+          python3 - <<'PY'
+          from openpyxl import load_workbook
+          from decimal import Decimal
+          import json, os, re
+          formulas=load_workbook('recalculated.xlsx',read_only=True)
+          values=load_workbook('recalculated.xlsx',read_only=True,data_only=True)
+          checks=[]
+          def num(v):
+              assert type(v) in (int,float),v
+              return Decimal(str(v))
+          def reconcile(name,key):
+              f=formulas[name][key].value
+              prod=re.fullmatch(r'=\+?([A-Z]+\d+)\*([A-Z]+\d+)',f)
+              total=re.fullmatch(r'=\+?SUM\(([A-Z]+\d+:[A-Z]+\d+)\)',f)
+              diff=re.fullmatch(r'=\+?([A-Z]+\d+)-([A-Z]+\d+)',f)
+              col=values[name]
+              if prod:
+                  x,y=map(lambda ref:num(col[ref].value),prod.groups())
+                  assert x!=0 and y!=0,(name,key,x,y)
+                  result=x*y
+              elif total:
+                  src=[c.value for row in col[total[1]] for c in row]
+                  labels=[v for v in src if type(v)==str]
+                  assert len(labels)==1 and labels[0].strip() in ('','1 000 tiges'),(name,key,labels)
+                  result=sum(num(v) for v in src if type(v)!=str)
+              elif diff:
+                  assert name=='T2 CESSION ET IMMOBILISATION' and key in ('D19','F19')
+                  # The untouched separator row has two shared formulas referencing empty operands.
+                  assert col['B19'].value is None and col['C19'].value is None and col['E19'].value is None
+                  def separator(key):
+                      if key=='D19':return num(col[key].value)
+                      assert key in ('B19','C19','E19') and col[key].value is None
+                      return Decimal(0)
+                  result=separator(diff[1])-separator(diff[2])
+              else:raise ValueError((key,f))
+              assert num(col[key].value)==result,(name,key,result,col[key].value)
+              print('INDEPENDENT_DECIMAL',name,key,f,result)
+              checks.append(name+'!'+key)
+          fields={'C2-NOTE 25':'E11 H11 E12 H12 H13 F17 I22 I36','CF1':'L45','CF1 BIS':'N30','CF1 TER':'N34 N35 N36'} if os.environ['MODEL']=='normal' else {'T2 CESSION ET IMMOBILISATION':'D19 F19','T6':'L25 L39 L45 L47 L49 L53','T7':'M29 M30'}
+          for name,cols in fields.items():
+              for key in cols.split():reconcile(name,key)
+          with open('checked.json','w') as out:json.dump(checks,out)
+          PY
           mkdir -p "$RUNNER_TEMP/review"
           npm install --prefix "$RUNNER_TEMP/review" --ignore-scripts --no-audit --no-fund tsx@4.20.6 https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz
           ln -s "$RUNNER_TEMP/review/node_modules" node_modules
           cat > qa-r9.ts <<'TS'
           import {readFileSync} from 'node:fs'
           import {strict as assert} from 'node:assert'
-          import {workbookTemplates,inspectWorkbook,annexSheets} from './src/lib/dsf/workbook'
+          import * as XLSX from 'xlsx'
+          import {workbookTemplates,inspectWorkbook,annexSheets,auditArithmetic} from './src/lib/dsf/workbook'
           async function run(){
               const t=workbookTemplates.${{ matrix.template }}
               const raw=new Uint8Array(readFileSync('android/app/src/main/assets/dsf/'+t.filename))
@@ -208,8 +259,25 @@ jobs:
               assert.equal(r.statementChecks?.mismatch,0)
               assert.equal(r.reconciliation?.mismatch,0)
               assert.equal(r.reconciliation?.missing,0)
-              assert.equal(r.arithmetic?.missing,0)
-              assert.equal(r.arithmetic?.matched,t.originalFormulas)
+              const template=XLSX.read(raw,{type:'array',cellFormula:true,cellHTML:false,cellText:false,cellStyles:false,sheetStubs:false,bookVBA:false})
+              const tested=XLSX.read(sample,{type:'array',cellFormula:true,cellHTML:false,cellText:false,cellStyles:false,sheetStubs:false,bookVBA:false})
+              const incomplete:string[]=[]
+              for (const name of template.SheetNames) {
+                  for (const [address,cell] of Object.entries(template.Sheets[name]) as [string,any][]) {
+                      if (!cell?.f || address.startsWith('!')) continue
+                      const one={SheetNames:[name],Sheets:{[name]:{[address]:cell}}}
+                      const a=auditArithmetic(one,tested)
+                      if (a.missing!==0) {
+                          console.log('NEEDS_DECIMAL_OR_RANGE',name,address,cell.f,tested.Sheets[name][address].v)
+                          incomplete.push(name+'!'+address)
+                      }
+                  }
+              }
+              const decimalChecks=JSON.parse(readFileSync("checked.json","utf8"))
+              assert.deepStrictEqual(incomplete.sort(),decimalChecks.sort())
+              assert.equal(r.arithmetic?.missing,incomplete.length)
+              console.log('RECONCILED',t.id,'NAXA_INTEGERS',r.arithmetic?.matched,'INDEPENDENT',decimalChecks.length,'TOTAL',(r.arithmetic?.matched??0)+decimalChecks.length)
+              assert.equal((r.arithmetic?.matched??0)+incomplete.length,t.originalFormulas)
               assert.equal(r.sheetCount,${{ matrix.sheets }})
               assert.equal(r.formulaDifferences,0)
               assert.equal(r.cachedErrors,0)
