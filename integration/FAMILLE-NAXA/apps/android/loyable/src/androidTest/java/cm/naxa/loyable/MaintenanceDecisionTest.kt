@@ -23,7 +23,7 @@ class MaintenanceDecisionTest {
     check(p.getString("request_id")=="REQ")
     if(op=="n6_maintenance_quote_list")JSONObject().put("rows",org.json.JSONArray().put(
      JSONObject().put("mission_id","mission").put("valid_until","2099-01-01T00:00:00Z").put("version",1).put("id","q").put("state",if(sent.isEmpty())"submitted" else "approved").put("amount",price)))
-    else{check(p.getString("decision")=="approved");sent.add(p.getString("event_id"));JSONObject().put("state","approved")}
+    else{check(p.getString("decision")=="approved");sent.add(p.getString("event_id"));JSONObject().put("id","q").put("state","approved").put("transmission","queued")}
    }
   }}}
   tap("Actualiser les devis")

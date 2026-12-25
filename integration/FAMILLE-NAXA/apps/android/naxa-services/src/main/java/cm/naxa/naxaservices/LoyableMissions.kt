@@ -27,8 +27,16 @@ import java.util.UUID
  fun missionTerms(m:JSONObject)=listOf("id","provider_id","state","description","city","category","quotes")
   .map { m.opt(it)?.toString() }
  suspend fun load(){
-  val a=invoke("missions",JSONObject()).getJSONArray("rows")
-  val fresh=(0 until a.length()).map{a.getJSONObject(it)}
+  val fresh=try{
+   val a=invoke("missions",JSONObject()).getJSONArray("rows")
+   val list=(0 until a.length()).map{a.getJSONObject(it)}
+   val identities=list.map{it.getString("id") to it.getString("provider_id")}
+   require(identities.distinct().size==list.size)
+   list
+  }catch(e:Exception){
+   rows=emptyList();selected=null;resetDraft()
+   throw e
+  }
   val current=selected
   val updated=fresh.singleOrNull{sameMission(current,it)}
   if(current!=null && (updated==null || missionTerms(current)!=missionTerms(updated)))resetDraft()
@@ -44,7 +52,12 @@ import java.util.UUID
    message="Mission modifiée ou retirée. Vérifiez les informations avant de poursuivre."
    return
   }
-  p.put("mission_id",m.getString("id")).put("provider_id",m.getString("provider_id")).put("confirmed",true);val k=op+p.toString();val event=attempts.getOrPut(k){UUID.randomUUID().toString()};val r=invoke(op,p.put("event_id",event));val sent=r.getString("transmission");load();attempts.remove(k);message="Enregistré — transmission : "+sent}
+  p.put("mission_id",m.getString("id")).put("provider_id",m.getString("provider_id")).put("confirmed",true);val k=op+p.toString();val event=attempts.getOrPut(k){UUID.randomUUID().toString()};val r=invoke(op,p.put("event_id",event));require(r.opt("id")==event)
+  val sent=r.getString("transmission")
+  require(sent in setOf("queued","dispatching","acknowledged"))
+  load()
+  attempts.remove(k)
+  message="Enregistré — transmission : "+sent}
  Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
   TextButton(onClick=onBack){Text("Retour")};Text("Missions LOYABLE",style=MaterialTheme.typography.titleLarge);Button(enabled=!busy,onClick={run{load()}}){Text("Actualiser les missions")}
   rows.forEach{m->TextButton(enabled=!busy,onClick={if(!sameMission(selected,m))resetDraft();selected=m}){Text(m.optString("description")+" · "+m.optString("state"))}}
@@ -56,7 +69,11 @@ import java.util.UUID
   listOf("labor" to "Main-d’œuvre","parts" to "Pièces","consumables" to "Consommables","travel" to "Déplacement").forEach{(k,t)->TextButton(enabled=!busy,onClick={category=k}){Text(t+(if(category==k)" ✓" else ""))}}
   OutlinedTextField(enabled=!busy,value=label,onValueChange={label=it.take(160)},label={Text("Désignation")});OutlinedTextField(enabled=!busy,value=quantity,onValueChange={quantity=it},label={Text("Quantité")});OutlinedTextField(enabled=!busy,value=price,onValueChange={price=it},label={Text("Prix unitaire (FCFA)")});TextButton(enabled=!busy&&label.isNotBlank()&&(quantity.toLongOrNull()?:0) in 1L..999999L&&(price.toLongOrNull()?:-1) in 0L..1000000000L&&lines.size<100,onClick={lines=lines+JSONObject().put("category",category).put("label",label).put("quantity",quantity.toLong()).put("unit_price",price.toLong());label="";quantity="";price=""}){Text("Ajouter la ligne")}
   lines.forEachIndexed{i,l->Text(l.optString("label")+" · "+l.optString("quantity")+" × "+l.optString("unit_price"));TextButton(enabled=!busy,onClick={lines=lines.filterIndexed{j,_->i!=j}}){Text("Retirer la ligne")}}
-  Button(enabled=!busy&&lines.isNotEmpty()&&diagnosis.trim().length>=3&&works.trim().length>=3&&duration.isNotBlank()&&runCatching{java.time.OffsetDateTime.parse(valid.trim()).toInstant().isAfter(java.time.Instant.now())}.getOrDefault(false),onClick={run{send("quote",JSONObject().put("valid_until",valid.trim()).put("detail",JSONObject().put("diagnosis",diagnosis).put("scope",works).put("duration",duration).put("warranty",warranty).put("lines",JSONArray(lines))));lines=emptyList()}}){Text("Transmettre le devis")}}
+  // The server accepts at most 100 entries. Each uses at most 999999 × 10^9.
+  val total=lines.sumOf{it.getLong("quantity")*it.getLong("unit_price")}
+  Text("Total indicatif : $total FCFA")
+  if(total>1_000_000_000L)Text("Le devis dépasse le plafond de 1 000 000 000 FCFA.")
+  Button(enabled=!busy&&total in 1L..1_000_000_000L&&diagnosis.trim().length in 3..2000&&works.trim().length in 3..2000&&duration.trim().length in 1..160&&warranty.length<=500&&runCatching{java.time.OffsetDateTime.parse(valid.trim()).toInstant().isAfter(java.time.Instant.now())}.getOrDefault(false),onClick={run{send("quote",JSONObject().put("valid_until",valid.trim()).put("detail",JSONObject().put("diagnosis",diagnosis).put("scope",works).put("duration",duration).put("warranty",warranty).put("lines",JSONArray(lines))));lines=emptyList()}}){Text("Transmettre le devis")}}
   };if(message.isNotBlank())Text(message)
  }
 }

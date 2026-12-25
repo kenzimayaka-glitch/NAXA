@@ -21,7 +21,7 @@ class MissionIsolationTest {
      check(op=="decide" && p.getString("provider_id")=="B" && p.getString("reason")=="indisponible" && p.getString("state")=="refused")
      calls.add(p.getString("event_id"))
      if(calls.size==1)throw java.io.IOException("offline")
-     allowed=false;JSONObject().put("transmission","queued")
+     allowed=false;JSONObject().put("id",p.getString("event_id")).put("transmission","queued")
     }
    }
   }}}
