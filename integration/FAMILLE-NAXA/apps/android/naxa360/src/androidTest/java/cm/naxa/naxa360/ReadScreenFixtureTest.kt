@@ -26,6 +26,27 @@ class ReadScreenFixtureTest {
         if (context.resources.configuration.locales[0].language == "en") english else french
     @get:Rule val compose = createComposeRule()
 
+    @Test fun onlySameScopeIndicatorsAreSelectable() {
+        fun request(type: CockpitReadState.Type, unit: String) =
+            CockpitPreviewRead.Request("fixture-a", type, "fixture-actor", mapOf("unitId" to unit), "2026-12-21T08:00:00.000Z")
+        val port = CockpitPreviewRead.Port { req ->
+            val value = if (req.type == CockpitReadState.Type.SCORE) mapOf("scoreBps" to "17")
+                else mapOf("amountMinor" to "6500", "currency" to "XAF")
+            CockpitPreviewRead.Reply(req, 200, mapOf("status" to "PREVIEW", "policyId" to "fixture-policy",
+                "policyVersion" to 1, "calculation" to (value + ("status" to "OK"))))
+        }
+        val binding = CockpitBinding("fixture-a", request(CockpitReadState.Type.SCORE,"A"), port, listOf(
+            request(CockpitReadState.Type.COMMISSION,"A"), request(CockpitReadState.Type.TARGET,"B")))
+        compose.setContent { MaterialTheme { BoundCockpit(binding) } }
+        val previous = score("0,17 %","0.17%")
+        compose.waitUntil(10000) { compose.onAllNodesWithText(previous).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("choose-indicator").performClick()
+        compose.onNodeWithTag("indicator-TARGET").assertDoesNotExist()
+        compose.onNodeWithTag("indicator-COMMISSION").performClick()
+        compose.waitUntil(10000) { compose.onAllNodesWithText("6500 · XAF").fetchSemanticsNodes().isNotEmpty() }
+        compose.onAllNodesWithText(previous).assertCountEquals(0)
+    }
+
     @Test fun boundReadCanHideAndRevokeWithoutLeakingPreviousValue() {
         val request = CockpitPreviewRead.Request("fixture-a", CockpitReadState.Type.SCORE, "fixture-actor",
             mapOf("unitId" to "fixture-unit"), "2026-12-21T08:00:00.000Z")
