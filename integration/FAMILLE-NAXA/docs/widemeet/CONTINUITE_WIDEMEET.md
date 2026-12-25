@@ -1,4 +1,26 @@
 # WideMeet — Document de continuité
+
+## État au 25 décembre 2026 — BULK 5
+
+Branche `work/widemeet` · [Bilan et preuves](https://github.com/kenzimayaka-glitch/NAXA/blob/work/widemeet/integration/FAMILLE-NAXA/docs/continuite-bulk5/widemeet.md)
+
+**4 points verts · 4 jaunes · 2 rouges.** Vert signifie vérifié sur le périmètre indiqué. Jaune signifie partiellement réalisé ou vérifié. Rouge signifie bloqué ou sans preuve indispensable. Ces décomptes concernent les points suivis ici et ne mesurent pas un pourcentage de réalisation du produit.
+
+| Statut | Point | Acquis ou constat | Suite ou preuve |
+|---|---|---|---|
+| 🟢 Vert | Android 14 | 7 tests JVM et un scénario instrumenté réussis, sans échec ni test ignoré. | [Rapport GitHub Actions](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51727272849). |
+| 🟢 Vert | Recherche de notifications | Recherche sans accents, absence de résultat et réinitialisation vérifiées sans appel de lecture supplémentaire. | Acquis sur la session simulée. |
+| 🟢 Vert | Retour système | Retour de la fiche vers son origine puis de l’onglet vers l’accueil réussi. | [Preuve Android](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51703279793). |
+| 🟢 Vert | Identité GitHub Actions | Identité Jobly et trois contrôles négatifs vérifiés. | [Preuve OIDC](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51701824817). |
+| 🟡 Jaune | Confidentialité des notifications | Filtrage local et portée de session en place. | Confirmer le changement de compte et d’espace, les erreurs hors ligne et les reçus de lecture. |
+| 🟡 Jaune | Salles et communications | Les scénarios de notifications ne couvrent pas toute la communication. | Vérifier reconnexion aux salles, appels directs, présence et reçus sur plusieurs appareils. |
+| 🟡 Jaune | Campagne FCM | Fonction modifiée sur la branche, campagne désactivée par défaut. | Préparer le déploiement contrôlé et limiter temporairement l’autorisation au SHA retenu. |
+| 🔴 Rouge | Livraison FCM réelle | Aucun envoi réel confirmé. | Après autorisation, tracer émission, réception sur appareil et ouverture dans le bon espace. |
+| 🟡 Jaune | Interface et accessibilité | Des extraits vidéo ont été consultés. La comparaison reste partielle. | Comparer les variantes du dépôt et du stockage, puis vérifier clair et sombre, petite largeur, texte agrandi et TalkBack. |
+| 🔴 Rouge | Validation commerciale | La recette ciblée ne suffit pas pour autoriser la diffusion. | Lever les réserves, documenter les essais physiques et valider le candidat final. |
+
+## Historique conservé — les anciens points de reprise sont datés
+
 ## 26 novembre 2026 — N0 démarré, NON CLÔTURÉ
 Branche de travail : `work/widemeet-n0-20261126` ; base main 8ab45776cd3606b43e97aae5d641fab7f89aa750. Aucun merge, déploiement, migration Supabase, achat, publication ni modification des applications sœurs.
 Décision : WideMeet, logo première proposition vert/jaune (trois personnes dans un écran panoramique et arc), slogan « Vos réunions, sans frontières. ». Le fichier source binaire choisi n'a pas pu être transféré par le connecteur ; ne pas le remplacer par une approximation. Recherche d'antériorité OAPI à réaliser.
