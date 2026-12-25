@@ -1,5 +1,33 @@
 # NAXA BTP · Continuité du 25 décembre 2026
 
+## BULK 15 · Inventaire et mouvements de stock · 25 décembre 2026
+
+**Technique 🟡 partiel · Commercial 🔴 non validé**
+
+Reprise de [41db3336](https://github.com/kenzimayaka-glitch/NAXA/commit/41db3336b0ea1a3f3ac586a342d11a0403881fdc) sur la branche `work/naxa-btp`. Les preuves antérieures gardent leur portée sur les révisions indiquées.
+
+### 🟢 Contrôles ciblés de P043–P048
+
+La liste et le détail gardent l’écart du dernier inventaire après un mouvement ultérieur. Un comptage de 68 kg pour 70 kg conserve l’écart de −2 kg après une sortie de 5 kg et une réception de 3 kg. Le comptage suivant de 68 kg lève l’alerte sans modifier le disponible. Un bon déjà saisi reste refusé malgré les espaces ou la casse.
+
+7 contrôles JVM et 2 essais Android. Le parcours tactile rejette un coût nul, ferme la saisie puis valorise l’écart à −600 XAF avant de relire le journal distant.
+
+Les deux instances du coffre tentent de remplacer la même version du journal dans le même processus. Une seule écriture est acceptée. La seconde ne modifie ni le journal ni l’archive des refus. Une nouvelle lecture permet une reprise. Cette protection locale complète la relecture distante effectuée séparément sur PostgreSQL 17 éphémère avec un émulateur Android 15.
+
+Révision contrôlée · [00871d50332f07c9c3d0e51a63e128c86a594e6f](https://github.com/kenzimayaka-glitch/NAXA/commit/00871d50332f07c9c3d0e51a63e128c86a594e6f)  
+Preuve GitHub Actions Jobly · [Actions 51764806447 · tâche 160028134293](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51764806447/job/160028134293)
+
+[Rapports des essais](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51764806447/artifacts/17840755662) · [APK de démonstration hors ligne et empreinte](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51764806447/artifacts/17840511167)
+
+SHA-256 de naxa-btp.apk · `6859e9d529244f588a0c1d181d71b5f0666c1b47dcd1e28f44ea5e1cab535741`
+
+La démonstration conserve la version Android 0.14. La signature de distribution et la mise à niveau sans perte restent à vérifier sur un candidat de livraison ultérieur.
+
+### 🟡 Couverture métier et 🔴 conditions de livraison
+
+Le responsable chantier et l’équipe stock doivent rapprocher le transfert et ses pièces de réception entre deux agents, contrôler le visa et les droits par site puis relier achats, planning, coûts et réception. Le résultat de cette passe ne couvre pas à lui seul les 113 parcours. Les autres exigences conservent leur statut documenté. Aucune migration, publication ou écriture en production.
+
+
 ## BULK 14 · BTP-06 · Valorisation et écarts
 
 **🟢 Contrôles ciblés réussis · 🟡 Produit technique partiel · 🔴 Mise en service non validée**
