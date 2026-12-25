@@ -23,3 +23,15 @@ object SmsCaptureGate {
         return channel == "orange_money" || channel == "mtn_momo"
     }
 }
+
+/** No raw message is kept. Bind each queued job to a single account and enrollment. */
+internal class CaptureDestination(
+    val user:String, val role:String, val partner:String?, val device:String, val credential:String, val base:String
+) {
+    fun accepts(current:CaptureDestination?,allowed:Boolean):Boolean =
+        allowed && current != null && user.isNotBlank() && device.isNotBlank() && credential.isNotBlank() &&
+        base.startsWith("https://") && role in setOf("admin","pharmacie","partenaire") &&
+        (if(role=="partenaire") !partner.isNullOrBlank() else partner==null) &&
+        current.user==user && current.role==role && current.partner==partner &&
+        current.device==device && current.credential==credential && current.base==base
+}

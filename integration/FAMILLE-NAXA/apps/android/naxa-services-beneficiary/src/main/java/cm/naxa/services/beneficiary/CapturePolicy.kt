@@ -30,3 +30,10 @@ internal object CapturePolicy {
         }
     }
 }
+
+internal data class ReviewScope(val account:String,val device:String,val channel:String) {
+    fun valid(current:ReviewScope?)=this==current && account.isNotBlank() && device.isNotBlank() &&
+        channel in setOf("mtn_momo","orange_money")
+    fun mayReject(current:ReviewScope?,status:String?,candidate:String?,epoch:Long,latest:Long)=
+        valid(current) && status=="review" && !candidate.isNullOrBlank() && epoch==latest
+}

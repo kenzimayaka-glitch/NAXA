@@ -14,6 +14,10 @@ class NaxaNotificationListenerService : NotificationListenerService() {
         private val EXECUTOR = Executors.newSingleThreadExecutor()
     }
 
+    @Volatile private var connected=false
+    override fun onListenerConnected(){super.onListenerConnected();connected=true}
+    override fun onListenerDisconnected(){connected=false;super.onListenerDisconnected()}
+    override fun onDestroy(){connected=false;super.onDestroy()}
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         val item = sbn ?: return
         val sourcePackage = item.packageName
@@ -38,6 +42,12 @@ class NaxaNotificationListenerService : NotificationListenerService() {
         if (text.length !in 12..8000) return
         if (!SmsCaptureGate.safeCandidate("$title $text")) return
         val account = SecureVault.get(appContext, "supabase_user_id")?.takeIf { it.isNotBlank() } ?: return
+        val target=NaxaApi.destination(appContext,channel,false) ?: return
+        if(target.user!=account || target.role!=role)return
+        fun permitted()=NotificationCaptureGate.canCapture(role,
+            SecureVault.get(appContext,"notification_consent_granted")=="true",sourcePackage) &&
+            connected && (android.os.Build.VERSION.SDK_INT < 27 || appContext.getSystemService(android.app.NotificationManager::class.java).isNotificationListenerAccessGranted(
+                android.content.ComponentName(appContext,NaxaNotificationListenerService::class.java)))
         val receivedAt = item.postTime.takeIf { it > 0L } ?: System.currentTimeMillis()
 
         EXECUTOR.execute {
@@ -46,13 +56,14 @@ class NaxaNotificationListenerService : NotificationListenerService() {
             if (currentRole != role || account != SecureVault.get(appContext, "supabase_user_id")) return@execute
             if (!NotificationCaptureGate.canCapture(currentRole, currentConsent, sourcePackage)) return@execute
             try {
-                NaxaApi.sendNotificationCandidate(appContext, channel, title, text, sourcePackage, receivedAt)
+                if(!NaxaApi.sendNotificationCandidate(appContext, channel, title, text, sourcePackage, receivedAt,target,::permitted)) return@execute
                 SecureVault.put(appContext, "last_notification_candidate_at", System.currentTimeMillis().toString())
                 SecureVault.put(appContext, "last_notification_candidate_status", "manual_review")
             } catch (error: Exception) {
                 try {
+                    if(!target.accepts(NaxaApi.destination(appContext,channel,false),permitted()))return@execute
                     SecureVault.put(appContext, "last_notification_candidate_status", "transmission_failed")
-                    SecureVault.put(appContext, "last_notification_candidate_error", (error.message ?: "Transmission indisponible").take(180))
+                    SecureVault.put(appContext, "last_notification_candidate_error", "Transmission non confirmée")
                 } catch (_: Exception) { }
             }
         }

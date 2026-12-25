@@ -37,7 +37,7 @@ class SmsReceiver:BroadcastReceiver() {
         executor.execute {
             try {
                 if(allowed(origin)) {
-                    BeneficiaryApi.capture(app,device,origin,message,received)
+                    BeneficiaryApi.capture(app,device,origin,message,received) { allowed(origin) }
                     check(CaptureIncidents.confirm(app,device)) { "Journal de capture indisponible." }
                     if(allowed(origin)) SecureVault.put(app,"last_status","Crédit transmis au rapprochement.")
                 }
