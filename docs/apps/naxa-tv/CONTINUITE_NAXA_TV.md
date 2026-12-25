@@ -230,3 +230,25 @@ Réserves ouvertes hors Supabase dédié
 - Redémarrage et réception réels des alertes, signature, distribution et installation commerciales.
 - Relecture éditoriale indépendante, enrichissement des corpus, jeux et compétitions restants, notamment quiz multijoueurs et chronométrage serveur.
 - TalkBack manuel et preuves complètes pour les 207 parcours et 252 interfaces. Les dix contrôles partiels ne valent pas validation intégrale.
+
+
+## BULK 11 — 25 décembre 2026
+
+Reprise de e2a1cab0 sur work/naxa-tv. Onze jobs réussis sur quatre révisions GitHub Actions. Aucun déploiement. Migration 20261225001000_tv_quiz.sql appliquée uniquement sur les runners PostgreSQL isolés.
+
+| Révision | Preuve et portée |
+|---|---|
+| a2ed755f | [Android, deux jobs](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51694995028) · [Archive APK debug](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51694995028/artifacts/17812352337). Onze tests instrumentés, dont duel Compose avec transport injecté et deux étapes séparées par redémarrage API 35. Identifiant de démarrage changé, tâche persistante et locale arabe conservées. Le test n'atteste pas la livraison distante. |
+| 27cb140e | [PostgreSQL et capture](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51695092179). Code de salon privé, capacité deux, choix mélangés, horloge et score côté serveur. Contrôles de rejeu idempotent, réponse modifiée, troisième compte, délai et masquage du résultat. |
+| 17b36871 | [Web et My NAXA, sept jobs](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51695578313). Deux sessions Chromium reliées par adaptateur à PostgreSQL pour le quiz Afrique. Une réponse par client et date de départ ajustée pour atteindre la clôture. Filtrage du mixeur dès mise à jour des autorisations même si la vidéo demeure connectée. Régie réservée au Régisseur. |
+| bd1e5843 | [Traçabilité](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51696066606) · [Archive TSV](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51696066606/artifacts/17812637235). 27 preuves partielles indexées sur 420 liaisons, contre 10 à la BULK 10. Les 393 autres liaisons ne sont pas documentées par ce registre de preuves. |
+
+Règles retenues pour le duel privé à confirmer avant publication · invitation de dix minutes, départ au second joueur, cinq questions de vingt secondes, un point par réponse juste et égalité possible. Le mode solo reste disponible hors ligne. Les deux corpus existants sont réutilisés. Le duel reste dépendant du raccord serveur.
+
+Réserves hors Supabase dédié
+
+- Justificatifs de droits par source et médias privés. Aucun nouveau droit de diffusion établi.
+- Exploitation réelle de la régie, audio et relais sur réseaux distincts, chat hébergé, capture sur flux autorisés et validation de la durée de conservation.
+- Notifications distantes, signature commerciale, distribution et installation sur matériel physique.
+- Duel Android avec serveur réel, partie complète en temps réel, relecture et extension des corpus, autres modes et compétitions.
+- TalkBack manuel et qualification exhaustive des 207 parcours et 252 interfaces. Aucun vert commercial global déduit de la CI.
