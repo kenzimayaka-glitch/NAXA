@@ -1,5 +1,33 @@
 # NAXA Collect · Continuité du 25 décembre 2026
 
+## BULK 15 · Retrait du consentement et correction de visite · 25 décembre 2026
+
+**Technique 🟡 partiel · Commercial 🔴 non validé**
+
+Reprise de [9adad6f9](https://github.com/kenzimayaka-glitch/NAXA/commit/9adad6f90fc41f18352e1b30a8aa77fd3d9dd754) sur la branche `work/naxa-collect`. Les preuves antérieures gardent leur portée sur les révisions indiquées.
+
+### 🟢 Contrôles ciblés de P013, P058 et P071
+
+Le contrôle du consentement s’applique au code d’origine et au code de remplacement d’une visite refusée. Une correction avec canal actif ne peut pas rétablir les rappels d’un client bloqué. Une visite sans canal reste rectifiable et la promesse reste distincte de l’encaissement. Le coffre du retrait est relu avant la correction.
+
+7 contrôles JVM et 3 essais Android. Le scénario de conflit vérifie le refus PT409 et la reprise après HTTP 503 avec deux agents fictifs. L’autre parcours tactile vérifie le retrait local, la promesse inchangée et la relecture distante. Aucun rappel ni règlement réel.
+
+Les deux instances du coffre tentent de remplacer la même version du journal dans le même processus. Une seule écriture est acceptée. La seconde ne modifie ni le journal ni l’archive des refus. Une nouvelle lecture permet une reprise. Cette protection locale complète la relecture distante effectuée séparément sur PostgreSQL 17 éphémère avec un émulateur Android 15.
+
+Révision contrôlée · [d638cd133983d5daa30bb8bac85ae25cde61d1af](https://github.com/kenzimayaka-glitch/NAXA/commit/d638cd133983d5daa30bb8bac85ae25cde61d1af)  
+Preuve GitHub Actions Jobly · [Actions 51764802838 · tâche 160028122140](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51764802838/job/160028122140)
+
+[APK de démonstration hors ligne et empreinte](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51764802838/artifacts/17839903074) · [Rapports des essais](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51764802838/artifacts/17839399273)
+
+SHA-256 de naxa-collect.apk · `07ba5ce6d8e29a7d7377500b7df8e226210da11e15013cdf871a08edf3222656`
+
+La démonstration conserve la version Android 0.14. La signature de distribution et la mise à niveau sans perte restent à vérifier sur un candidat de livraison ultérieur.
+
+### 🟡 Couverture métier et 🔴 conditions de livraison
+
+Le retrait concerne ce compte et ce site sur cet appareil, jusqu’à la déconnexion. L’équipe de recouvrement doit propager le retrait entre agents, vérifier les pièces KYC, les justificatifs opérateur, la remise à deux et le rapprochement central. Le résultat de cette passe ne couvre pas à lui seul les 99 parcours. Les autres exigences conservent leur statut documenté. Aucune migration, publication ou écriture en production.
+
+
 ## BULK 14 · COL-02 et COL-09 · Retrait local des rappels
 
 **🟢 Contrôles ciblés réussis · 🟡 Produit technique partiel · 🔴 Mise en service non validée**
