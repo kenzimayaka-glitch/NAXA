@@ -41,8 +41,13 @@ async function check(folder,origin,expected) {
   assert.deepEqual(posts,expected?[{url:expected,app:'BOOTIK'}]:[]);
   assert.doesNotMatch(await page.locator('body').innerText(),/Socle Web responsive/);
   const sw = readFileSync(resolve(root,'sw.js'),'utf8');
-  assert.doesNotMatch(sw,/BOOTIK_RELEASE/);
-  assert.ok(sw.includes('/bootik-logo.png')&&sw.includes('/naxa-sticker-logo.png'));
+  const manifest=JSON.parse(sw.match(/^const RELEASE=(.+);$/m)[1]);
+  assert.match(manifest.id,/^[a-f0-9]{24}$/);
+  for(const file of ['/index.html','/bootik-logo.png','/naxa-sticker-logo.png']){
+    assert.ok(manifest.files.includes(file));
+  }
+  assert.ok(manifest.files.some(path=>path.startsWith('/assets/')&&path.endsWith('.js')));
+  assert.ok(manifest.files.every(path=>!path.startsWith('/bootik-api')&&existsSync(resolve(root,'.'+path))));
   await context.close();
   console.log('RESULT',folder,origin,expected?'BOOTIK login routed':'no outbound login');
 }
