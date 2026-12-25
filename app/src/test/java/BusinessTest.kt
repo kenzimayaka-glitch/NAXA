@@ -24,4 +24,18 @@ class BusinessTest{
   val h=listOf(first)
   assertTrue(balanceText(h).contains("20 Sacs"))
  }
+
+ @Test fun followUp(){
+  val id="demo"
+  var rows:Journal=emptyList()
+  rows=rows+listOf(propose(rows,id,0,listOf("Est","Ciment","Sacs","20","BR1","8")))
+  rows=rows+listOf(propose(rows,id,1,listOf("14","BS1","Dalle")))
+  rows=rows+listOf(propose(rows,id,2,listOf("2","Ouest","BT1")))
+  rows=rows+listOf(propose(rows,id,3,listOf("3","INV1")))
+  rows=rows+listOf(propose(rows,id,4,listOf("BT1","PR1")))
+  rows=rows+listOf(propose(rows,id,5,listOf("4","BR2")))
+  val info=attention(rows,java.time.LocalDateTime.parse("2027-02-02T09:00"))
+  assertTrue(info.flags[0])
+  assertTrue(info.note.isNotBlank())
+ }
 }

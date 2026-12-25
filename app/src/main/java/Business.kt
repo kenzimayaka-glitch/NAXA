@@ -49,3 +49,19 @@ fun balanceText(h:Journal):String{
  val transit=h.filter{it[0]=="2"}.count{t->h.none{it[0]=="4" && it[3]==t[5]}}
  return "$qty ${r[5]} · $transit en transit"+(if(qty<=r[8].toLong())" · Seuil atteint" else "")+(if(last[0]=="3")" · Écart ${last[3].toLong()-qty}" else "")
 }
+
+data class Attention(val flags:List<Boolean>,val note:String)
+val views=listOf("Tous","Seuil atteint","En transit","Écart à vérifier")
+fun attention(h:Journal,now:java.time.LocalDateTime=java.time.LocalDateTime.now()):Attention{
+ val r=h.first()
+ val today=now.toLocalDate().toString()
+ val qty=h.sumOf{when(it[0]){"0"->it[6].toLong();"5"->it[3].toLong();"1","2"-> -it[3].toLong();else->0L}}
+ val threshold=r[8].toLong()
+ val moving=h.filter{it[0]=="2"}.filter{t->h.none{it[0]=="4" && it[3]==t[5]}}
+ val diff=if(h.last()[0]=="3")h.last()[3].toLong()-qty else 0L
+ return Attention(listOf(qty<=threshold,moving.isNotEmpty(),diff!=0L),when{
+ diff!=0L->"Contrôler l’écart de $diff ${r[5]}"
+ moving.isNotEmpty()->"Réceptions attendues · "+moving.joinToString{it[5]}
+ qty<=threshold->"Pour repasser au-dessus du seuil · ${threshold-qty+1} ${r[5]}"
+ else->"Marge au-dessus du seuil · ${qty-threshold} ${r[5]}"})
+}
