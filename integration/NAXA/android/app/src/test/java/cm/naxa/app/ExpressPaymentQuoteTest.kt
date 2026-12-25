@@ -47,4 +47,24 @@ class ExpressPaymentQuoteTest {
         assertNull(fixture.copy(merchantCode="12#456").diallerUri())
         assertNull(fixture.copy(amount=0).diallerUri())
     }
+
+    @Test fun requireExactSaleStatusAndIntentAfterFinalization() {
+        val id = "33333333-3333-4333-8333-333333333333"
+        fun row() = quote().put("id",id).put("status","settled")
+        fun checkStatus(r: JSONObject) = ExpressIntentPolicy.state(r,id,sale,5750)
+        assertEquals("settled",checkStatus(row()))
+        for ((key,wrong) in listOf("id" to pharmacy, "sale_id" to pharmacy, "status" to "paid",
+            "amount" to 5750.75, "amount" to "5750", "amount" to 0)) {
+            assertTrue(key,runCatching { checkStatus(row().put(key,wrong)) }.isFailure)
+        }
+        assertTrue(runCatching { parse(quote().put("amount",5750.5)) }.isFailure)
+    }
+    @Test fun recoveredQrMustCarryItsOwnMerchantAndChannel() {
+        fun row() = quote().put("id",pharmacy).put("expires_at","2026-12-20T00:00:00Z")
+        fun read(r: JSONObject) = ExpressIntentPolicy.details(r,sale,5750,"mtn_momo")
+        assertEquals("2026-12-20T00:00:00Z",read(row()).toString())
+        for ((key,wrong) in listOf("currency" to "EUR","channel" to "orange_money",
+            "merchant_name" to " ", "expires_at" to "tomorrow"))
+            assertTrue(key,runCatching { read(row().put(key,wrong)) }.isFailure)
+    }
 }

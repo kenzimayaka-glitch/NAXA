@@ -251,6 +251,13 @@ internal fun NativeInvitationsPanel(ops:NativeOperations,place:NativeInvitationS
 
 @Composable
 internal fun NativeAccessInvitationScreen(ops:NativeOperations,token:String,onClose:()->Unit,onAccepted:(NaxaProfile?)->Unit) {
+    key(ops.profile.userId,token) {
+        AcceptAccessForCurrentAccount(ops,token,onClose,onAccepted)
+    }
+}
+
+@Composable
+private fun AcceptAccessForCurrentAccount(ops:NativeOperations,token:String,onClose:()->Unit,onAccepted:(NaxaProfile?)->Unit) {
     val scope=rememberCoroutineScope()
     var busy by remember(token){mutableStateOf(false)}
     var error by remember(token){mutableStateOf(false)}

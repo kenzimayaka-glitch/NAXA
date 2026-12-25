@@ -20,6 +20,30 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
+/** Validate the response belonging to this cashier's order, including the intent on every status read. */
+internal object ExpressIntentPolicy {
+    private val states = setOf("prepared","claimed","payment_started","waiting_merchant","paired_review","expired","cancelled","settled")
+
+    fun sameAmount(row: JSONObject, total: Long): Boolean {
+        val number = row.opt("amount") as? Number ?: return false
+        return total > 0 && number.toString().toBigDecimalOrNull()?.compareTo(total.toBigDecimal()) == 0
+    }
+
+    fun details(row: JSONObject, sale: String, total: Long, channel: String? = null): Instant {
+        require(isNaxaUuid(sale) && isNaxaUuid(row.getString("id")) && row.get("sale_id") == sale)
+        require(sameAmount(row,total) && row.get("currency") == "XAF")
+        require(row.get("channel") in setOf<Any>("mtn_momo","orange_money"))
+        require(channel == null || row.get("channel") == channel)
+        require((row.opt("merchant_name") as? String)?.isNotBlank() == true)
+        return Instant.parse(row.getString("expires_at"))
+    }
+
+    fun state(row: JSONObject, id: String, sale: String, total: Long): String {
+        require(isNaxaUuid(id) && row.get("id") == id && row.get("sale_id") == sale && sameAmount(row,total))
+        return row.getString("status").also { require(it in states) }
+    }
+}
+
 /** A preparation is bound to one exact cash-desk sale. It cannot mark the sale paid. */
 internal data class ExpressPaymentQuote(
     val sale: String, val pharmacy: String, val amount: Long,
@@ -46,13 +70,13 @@ internal data class ExpressPaymentQuote(
             require(expectedChannel in setOf("mtn_momo", "orange_money"))
             require(row.getString("sale_id") == expectedSale &&
                 row.getString("pharmacy_id") == expectedPharmacy &&
-                row.getLong("amount") == expectedAmount &&
+                ExpressIntentPolicy.sameAmount(row, expectedAmount) &&
                 row.getString("currency") == "XAF" && row.getString("channel") == expectedChannel)
             val status = row.getString("status")
             require(status in setOf("provider_confirmation_required", "destination_unavailable"))
             // This native version has no provider-backed POS finalizer. Do not enable
             // a live QR from an arbitrary flag or expose a payment that cannot be reconciled.
-            require(!row.getBoolean("settlement_available"))
+            require(row.opt("settlement_available") == false)
             require(row.isNull("merchant_code"))
             val name = if (row.isNull("merchant_name")) null else row.getString("merchant_name")
             require(name == null || name.length in 2..120)
@@ -72,7 +96,15 @@ internal fun counterIntentQr(token:String):ImageBitmap {
 @Composable
 internal fun ExpressMobileMoneyDialog(ops: NativeOperations, sale: String, amount: Long,
                                       onClose: () -> Unit, onSettled:(String)->Unit={}) {
+    key(ops.profile.userId, sale, amount) {
+        ExpressIntentDialog(ops, sale, amount, onClose, onSettled)
+    }
+}
+@Composable
+private fun ExpressIntentDialog(ops: NativeOperations, sale: String, amount: Long,
+                                onClose: () -> Unit, onSettled: (String) -> Unit) {
     val scope=rememberCoroutineScope()
+    var reconciled by remember { mutableStateOf(false) }
     val repo=remember(ops){NativePatientOrderActionsRepository(ops.auth)}
     var intent by remember(sale){mutableStateOf<JSONObject?>(null)}
     var qr by remember(sale){mutableStateOf<ImageBitmap?>(null)}
@@ -93,21 +125,31 @@ internal fun ExpressMobileMoneyDialog(ops: NativeOperations, sale: String, amoun
     fun prepare(channel:String)=run{
         val token=ByteArray(32).apply{SecureRandom().nextBytes(this)}.joinToString(""){"%02x".format(it.toInt() and 255)}
         val q=JSONObject(ops.send("naxa_counter_qr_prepare_qa",JSONObject().put("p_sale",sale).put("p_channel",channel).put("p_token",token)))
-        require(isNaxaUuid(q.getString("id"))&&q.getString("sale_id")==sale&&q.getLong("amount")==amount&&q.getString("channel")==channel&&q.getString("currency")=="XAF"&&Instant.parse(q.getString("expires_at")).isAfter(Instant.now()))
+        require(ExpressIntentPolicy.details(q,sale,amount,channel).isAfter(Instant.now()))
         intent=q;qr=counterIntentQr(token)
         notice="À scanner dans le compte client NAXA+. Ce QR ne déclenche aucun débit."
     }
-    LaunchedEffect(sale){
+    fun recover(){
         run{
             val raw=ops.send("naxa_counter_qr_recover_qa",JSONObject().put("p_sale",sale))
-            if(raw.trim()!="null"){val q=JSONObject(raw); require(q.getString("sale_id")==sale&&q.getLong("amount")==amount);state=q.getString("status");if(state!="prepared")intent=q;if(state=="settled")onSettled(q.getString("channel"))}
+            if(raw.trim()!="null"){
+                val q=JSONObject(raw)
+                ExpressIntentPolicy.details(q,sale,amount)
+                state=ExpressIntentPolicy.state(q,q.getString("id"),sale,amount)
+                if(state!="prepared")intent=q
+                if(state=="settled")onSettled(q.getString("channel"))
+            }
+            reconciled=true
         }
     }
+    LaunchedEffect(sale) { recover() }
     AlertDialog(onDismissRequest={if(!pending)onClose()},
         title={Text("Règlement Mobile Money")},
         text={Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement=Arrangement.spacedBy(10.dp)){
             Text("$amount FCFA",style=MaterialTheme.typography.headlineSmall)
-            if(intent==null){
+            if(!reconciled){
+                OutlinedButton({recover()},enabled=!pending){Text("Vérifier la vente en cours")}
+            } else if(intent==null){
                 OutlinedButton({prepare("mtn_momo")},enabled=!pending,modifier=Modifier.fillMaxWidth()){Text("MTN MoMo")}
                 OutlinedButton({prepare("orange_money")},enabled=!pending,modifier=Modifier.fillMaxWidth()){Text("Orange Money")}
             }
@@ -119,18 +161,20 @@ internal fun ExpressMobileMoneyDialog(ops: NativeOperations, sale: String, amoun
                 OutlinedButton({run{
                     repo.counterRefresh(q.getString("id"))
                     val checked=JSONObject(ops.send("naxa_counter_qr_status_qa",JSONObject().put("p_intent",q.getString("id"))))
-                    require(checked.getString("sale_id")==sale&&checked.getLong("amount")==amount)
-                    state=checked.getString("status")
+                    state=ExpressIntentPolicy.state(checked,q.getString("id"),sale,amount)
                     if(state=="settled"){onSettled(q.getString("channel"));return@run}
                     notice=if(state=="paired_review")"Preuves rapprochées. Enregistrer le ticket." else "Paiement en vérification."
                     if(state!="prepared")qr=null
                 }},enabled=!pending){Text("Vérifier le règlement")}
                 if(valid&&state=="paired_review")Button({run{
+                    require(ExpressIntentPolicy.details(q,sale,amount).isAfter(Instant.now()))
                     val id=q.getString("id")
                     val payment=ops.send("naxa_counter_qr_finalize_qa",JSONObject().put("p_intent",id)).trim().trim('"')
                     require(isNaxaUuid(payment))
                     val checked=JSONObject(ops.send("naxa_counter_qr_status_qa",JSONObject().put("p_intent",id)))
-                    require(checked.getString("status")=="settled"&&checked.getString("sale_id")==sale&&checked.getLong("amount")==amount)
+                    require(ExpressIntentPolicy.state(checked,id,sale,amount)=="settled")
+                    state="settled"
+                    qr=null
                     onSettled(q.getString("channel"))
                 }},enabled=!pending){Text("Finaliser et ouvrir le reçu")}
             }
