@@ -24,7 +24,7 @@ class HostedBusinessNavigationUiTest {
   val enabled=InstrumentationRegistry.getArguments().getString("nsHostedBusinessUi")=="true"
   assumeTrue("Dedicated hosted native UI recipe only",enabled)
   val c=ApplicationProvider.getApplicationContext<Context>()
-  check(BuildConfig.AUTH_FUNCTION_URL=="https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/naxa-services-auth")
+  requireRecipeEndpoint()
   val input=File(c.filesDir,"ns-hosted-ui-input.json")
   val creds=try{JSONObject(input.readText())}finally{input.delete()}
   var stage="login"
