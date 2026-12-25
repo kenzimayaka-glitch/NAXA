@@ -57,7 +57,7 @@ internal fun bootikLogisticsDocuments(order:String,response:JSONObject):List<JSO
   require(bootikPositiveQuantity(line.getString("quantity")).compareTo(quantity)==0)
   if(!doc.isNull("signature")) {
    val signed=doc.getJSONObject("signature")
-   require(jsonText(signed,"signed_at").isNotBlank() && jsonText(signed,"signer_name").isNotBlank())
+   require(bootikSignatureTimeline(doc.opt("issued_at"),signed.opt("signed_at"),signed.opt("signer_name"))) { "Signature ou chronologie du bon non confirmée" }
   }
   doc.getJSONObject("issuer_header")
  }
