@@ -1,0 +1,60 @@
+name: Audrey NAXA+ · révision servie et conditions de bascule
+on:
+  push:
+    branches: [ci/audrey-origines-2512]
+    paths: ['.github/workflows/audrey-naxaplus-bulk-preflight-1.yml']
+permissions:
+  contents: read
+jobs:
+  versions:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - name: Contrôler les conditions de maintenance en lecture seule
+        env:
+          CF: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          AC: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          python3 - <<'PY'
+          import json,urllib.request as ur, urllib.error as ue, re, os, collections
+          class Closed(ur.HTTPRedirectHandler):
+              def redirect_request(self,*a,**kw): return None
+          http=ur.build_opener(Closed)
+          origin='https://naxa-plus.naxa-home.workers.dev'
+          account=os.environ['AC']
+          assert re.fullmatch('[0-9a-fA-F]{32}',account)
+          def fetch(p,private=False):
+              root='https://api.cloudflare.com/client/v4/accounts/'+account+'/workers/scripts/naxa-plus' if private else origin
+              headers={'Authorization':'Bearer '+os.environ['CF']} if private else {}
+              try:
+                  with http.open(ur.Request(root+p,headers=headers),timeout=20) as r:
+                      return r.status,json.loads(r.read(1024*1024))
+              except ue.HTTPError as e:
+                  try:return e.code,json.loads(e.read(8192))
+                  except:return e.code,{}
+              except:return 0,{}
+          def cf(p):
+              status,o=fetch('/'+p,True)
+              print('OBS API',p,status)
+              assert status==200 and o.get('success')
+              return o['result']
+          d=cf('deployments')['deployments'][0]
+          assert len(d['versions'])==1 and d['versions'][0]['percentage']==100
+          ver=d['versions'][0]['version_id']
+          assert re.fullmatch(r'[0-9a-f-]{36}',ver)
+          print('OBS worker',ver,d['created_on'],'100%')
+          crons=sorted(o['cron'] for o in cf('schedules')['schedules'])
+          print('OBS cadence 1m',crons.count('* * * * *'),'5m',crons.count('*/5 * * * *'),'total',len(crons))
+          b={o.get('name'):o for o in cf('settings')['bindings']}
+          for name in ['NAXA_EMAIL_CRON_ENABLED','NAXA_EMAIL_PROBE_ENABLED','NAXA_EMAIL_CANARY_ENABLED','NAXA_CLINICAL_CRON_ENABLED','NAXA_SERVICE_AI_CRON_ENABLED','NAXA_INSTITUTIONAL_DRIVE_ENABLED']:
+              state=b.get(name,{}).get('text')
+              print('OBS',name,state if state in ('false','true') else 'undisclosed' if name in b else 'absent')
+          for name in ['NAXA_EMAIL_CANARY_TEST_TOKEN','GOOGLE_APPS_SCRIPT_URL','GOOGLE_APPS_SCRIPT_SECRET','CRON_SECRET','SUPABASE_SECRET_KEY','FIREBASE_SERVICE_ACCOUNT_JSON','NAXA_VAPID_PRIVATE_KEY','NAXA_VAPID_PUBLIC_KEY','NAXA_GEMINI_API_KEY']:
+              print('OBS configured',name,name in b)
+          print('OBS Supabase matching',b.get('NEXT_PUBLIC_SUPABASE_URL',{}).get('text')=='https://eouwtuusnsuxaejsxknf.supabase.co')
+          for path,contract in [('/api/cron/notifications/push?probe=1','naxa-notification-v3'),('/api/cron/posologie?probe=1','naxa-posology-v2'),('/api/cron/validite?probe=1','naxa-email-worker-v2')]:
+              status,o=fetch(path)
+              print('OBS refusal',path,status,o.get('contract')==contract)
+          status,o=fetch('/api/pharmacies/gardes')
+          print('OBS gardes',status,o.get('ok')==True,len(o.get('pharmacies') or []))
+          PY
