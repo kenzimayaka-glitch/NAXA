@@ -51,6 +51,25 @@ class NativeWorkspaceNavigationStateInstrumentedTest {
             InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command)
         ).bufferedReader().use { it.readText().trim() }
 
+    @Test fun estimateSurvivesRecreationAndRejectsReversedDates() {
+        if (context.packageName != "cm.naxa.naxahotel") return
+        launch().use { scenario ->
+            rule.onNodeWithTag("stay-open").performScrollTo().performClick()
+            rule.onNodeWithTag("stay-start").performScrollTo().performTextInput("2028-02-28")
+            rule.onNodeWithTag("stay-end").performScrollTo().performTextInput("2028-02-27")
+            rule.onNodeWithTag("stay-price").performScrollTo().performTextInput("35000")
+            rule.onNodeWithTag("stay-result").assertTextEquals(
+                if (englishHotel) "Departure must follow arrival." else "Le départ doit suivre l’arrivée.")
+            rule.onNodeWithTag("stay-end").performScrollTo().performTextReplacement("2028-03-01")
+            val expected = (if (englishHotel) "Nights: " else "Nuitées : ") + "2 · 70 000 FCFA"
+            rule.onNodeWithTag("stay-result").assertTextEquals(expected)
+            scenario.recreate()
+            rule.onNodeWithTag("stay-result").performScrollTo().assertTextEquals(expected)
+            rule.onNodeWithTag("stay-reset").performScrollTo().performClick()
+            rule.onNodeWithText(expected).assertDoesNotExist()
+        }
+    }
+
     @Test fun launcherRestoresDestinationWithoutInventingSession() {
         val oldScale = fontSetting("settings get system font_scale")
         fontSetting("settings put system font_scale 1.5")
