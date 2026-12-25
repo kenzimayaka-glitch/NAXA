@@ -1,0 +1,114 @@
+name: Audrey · pages-loyable-live · rétablir le paquet immuable vérifié
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/audrey-v2-pages-loyable-live.yml']
+permissions: {}
+jobs:
+  promote:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main' && github.event_name == 'push'
+    environment: production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    steps:
+      - name: Préparer le contrôle avant bascule
+        run: |
+          npm install --prefix /tmp/cli --no-audit --no-fund --ignore-scripts playwright-core@1.57.0
+          cat > /tmp/cli/access.cjs <<'JS'
+          const {chromium}=require('playwright-core')
+          ;(async()=>{
+          const b=await chromium.launch({executablePath:'/usr/bin/google-chrome',args:['--no-sandbox']})
+          try{
+          for(const path of ['/','/locataire/']){
+           const page=await b.newPage({locale:'fr-FR',viewport:{width:390,height:840},serviceWorkers:'block'})
+           const origin='https://loyable-r0g.pages.dev'
+           const errors=[],statuses=[]
+           page.on('pageerror',e=>errors.push(e.name))
+           page.on('response',r=>{if(r.url()===origin+'/session/refresh')statuses.push(r.status())})
+           await page.route('**/*',r=>{
+            const q=r.request(),url=new URL(q.url())
+            if(url.origin!==origin)return r.abort()
+            if(q.method()==='GET')return r.continue()
+            if(url.pathname==='/session/refresh'&&q.method()==='POST'&&q.postData()===JSON.stringify({action:'refresh',app_code:'loyable'})&&!q.headers().cookie)return r.continue()
+            return r.abort()
+           })
+           await page.goto(origin+path,{waitUntil:'domcontentloaded',timeout:18000})
+           await page.waitForTimeout(5200)
+           const inputs=await page.locator('input:visible').count(), pw=page.locator('input[type=password]:visible')
+           console.log('Loyable',path,'sans cookie',statuses,'champs',inputs,'erreurs',errors.length,'mot de passe',await pw.count())
+           if(!statuses.includes(401)||inputs<2||errors.length||!(await pw.count()))throw Error('entrée')
+           await pw.first().focus()
+           await page.keyboard.press('Tab')
+           const recovery=page.locator('button:visible').filter({hasText:/oublié|récupérer/i})
+           if(await recovery.count()){
+              await recovery.first().click()
+              if(await pw.count())throw Error('récupération')
+              console.log('récupération sans envoi',path)
+           }
+           await page.close()
+          }
+          }finally{await b.close()}
+          })().catch(e=>{console.error('Vérification entrée',e.name);process.exit(1)})
+          JS
+          node /tmp/cli/access.cjs
+      - name: Promouvoir la version déjà construite et vérifier la propagation des six fichiers
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        shell: python
+        run: |
+          import os,sys,time,hashlib,json,urllib.request as req,urllib.parse as parse,subprocess as sp,pathlib as pl,re
+          P=pl.Path
+          def api(path,method='GET'):
+              url='https://api.cloudflare.com/client/v4/accounts/'+os.environ['CLOUDFLARE_ACCOUNT_ID']+'/pages/projects/'+path
+              headers={'Authorization':'Bearer '+os.environ['CLOUDFLARE_API_TOKEN']}
+              with req.urlopen(req.Request(url,headers=headers,method=method),timeout=35) as r:
+                  response=json.load(r)
+                  assert response['success']
+                  return response['result']
+          def receipt(item):
+              return item['deployment_trigger']['metadata'].get('commit_hash')
+          def read(host,path=''):
+              url='https://'+host+'/'+parse.quote(path,safe='/')+'?release='+os.environ['GITHUB_RUN_ID']+'&t='+str(time.time_ns())
+              return hashlib.sha256(sp.check_output(['curl','--silent','--show-error','--fail','--retry','2','--max-time','20',url])).hexdigest()
+          
+          entries={"assets/index-CuWCJ26h.css":"f585e3eae99d376be116de4b283cfff37873d8dc359b32b4e8837b093068d07e","assets/index-SaK0FF8j.js":"01a4ad34f26ff9756d3204ac2fd0acff53128e15347c5e22188db472a101ca98","index.html":"e1d5a5fecedb06c36136efb0bf42970166f67d0c2f630dbaddfd2568250884fd","loyable-pwa-route.js":"dd38497e9c7f9b53509f934cd41fc3c0cf595c74dc29f1f493c0e3b9a15221eb","manifest.webmanifest":"502061627a5e1190cd22003542f502596f975121aaaba2e651226581fbfc3083","sw.js":"20467c2aa552740cf3f0a24447bdd5b178fa25b61c96a102a896ed63b428fa67"}
+          old='a5e7af7a-4d98-4fdf-80cc-1da71a94ec21'
+          candidate='cb82761b-5d6a-4dd0-9936-317209a646b4'
+          ref='9c647331948d48717c09ce04b53b7b56ae9a3207'
+          host='loyable-r0g.pages.dev'
+          origin='cb82761b.'+host
+          print('CI',os.environ['GITHUB_SHA'],'Audrey',ref,flush=True)
+          def match(domain):
+              return all(read(domain,'' if k=='index.html' else k)==v for k,v in entries.items())
+          def current():
+              p=api('loyable')
+              assert p['subdomain']==host and p['production_branch']=='release/loyable-web-vp360-20261204'
+              return p['canonical_deployment']['id']
+          assert current()==old
+          next=api('loyable/deployments/'+candidate)
+          assert receipt(next)==ref and next['environment']=='production' and next['latest_stage']['status']=='success'
+          assert next['url'].rstrip('/')=='https://'+origin
+          assert match(origin)
+          before=read(host)
+          assert before=='929ac53ae9988922950d09847406ea6cc0024d84c8b7ac77039c11886c4b2fcb'
+          assert current()==old
+          try:
+              api('loyable/deployments/'+candidate+'/rollback','POST')
+              for i in range(28):
+                  if current()==candidate and match(host):break
+                  time.sleep(4)
+              assert current()==candidate and match(host)
+              safe={k:v for k,v in os.environ.items() if k in ('HOME','LANG','PATH','CI','TMPDIR')}
+              sp.run(['node','/tmp/cli/access.cjs'],env=safe,check=True,timeout=65)
+              assert current()==candidate and match(host)
+              print('LIVE loyable',candidate,ref,'6 fichiers vérifiés deux fois',flush=True)
+          except Exception:
+              if current()==candidate:
+                  api('loyable/deployments/'+old+'/rollback','POST')
+                  for i in range(25):
+                      if current()==old and read(host)==before:break
+                      time.sleep(4)
+                  assert current()==old and read(host)==before
+                  print('ROLLBACK loyable',old)
+              raise
