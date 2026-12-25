@@ -1,0 +1,105 @@
+name: NAXA+ · candidat 1.0.0 (9)
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/naxa-plus-release9.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      NAXA_ANDROID_VERSION_CODE: '9'
+      NAXA_ANDROID_VERSION_NAME: 1.0.0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ff177f4bb017da4a1cfaa1af7ac19a4b7be8b3e0
+      - uses: ./.github/actions/original-clients
+        with:
+          source: plus
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Compile and test
+        working-directory: integration/NAXA/android
+        run: |
+          set -eo pipefail
+          gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process -PNAXA_COUNTER_DECREMENT=true :app:testReleaseUnitTest :app:assembleRelease
+          python3 - <<'PY'
+          import glob,xml.etree.ElementTree as ET
+          n=sum(int(ET.parse(p).getroot().get('tests')) for p in glob.glob('app/build/test-results/testReleaseUnitTest/*.xml'))
+          print("TESTS",n)
+          assert n>=237
+          PY
+          cp app/build/outputs/apk/release/app-release-unsigned.apk "$GITHUB_WORKSPACE/input.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: input-${{ github.run_attempt }}
+          path: input.apk
+          retention-days: 1
+  origins:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/original-clients
+        with:
+          source: plus
+      - run: |
+          curl --fail --silent --show-error -H "apikey: $SUPABASE_ANON_KEY" "$SUPABASE_URL/auth/v1/settings" | jq -e '.external|type=="object"'
+          curl -fsS --max-time 30 https://naxa-plus.naxa-home.workers.dev/ -o /dev/null
+  sign:
+    needs: [build, origins]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: production
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: input-${{ github.run_attempt }}
+      - name: Inspect
+        run: |
+          set -eo pipefail
+          echo "$ANDROID_HOME/build-tools/35.0.0" >> "$GITHUB_PATH"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging input.apk | grep "^package: name='cm.naxa.app' versionCode='9' versionName='1.0.0'"
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 input.apk
+      - name: Official signature
+        env:
+          KS: ${{ secrets.NAXA_ANDROID_KEYSTORE_BASE64 }}
+          STORE: ${{ secrets.NAXA_STORE_PASS }}
+          ENTRY: ${{ secrets.NAXA_KEY_PASS }}
+          ALIAS: ${{ vars.NAXA_KEY_ALIAS || secrets.NAXA_KEY_ALIAS || 'naxa-plus-release' }}
+        run: |
+          set -eu
+          umask 077
+          k=$(mktemp)
+          trap 'rm -f "$k"' EXIT
+          printf '%s' "$KS" | tr -d '[:space:]' | base64 -d > "$k"
+          unset KS
+          apksigner sign --ks "$k" --ks-type PKCS12 --ks-key-alias "$ALIAS" --ks-pass env:STORE --key-pass env:ENTRY --out NAXA-Plus-1.0.0-9.apk input.apk
+      - name: Verify
+        run: |
+          set -eo pipefail
+          apksigner verify --verbose --print-certs NAXA-Plus-1.0.0-9.apk > proof
+          grep -Fx 'Signer #1 certificate SHA-256 digest: 7a63082628aaeceee3d0965adb678939f5ef2c5de18d666172d3e300736c52b0' proof
+          grep 'Verified using v2 scheme .*true' proof
+          grep 'Verified using v3 scheme .*true' proof
+          zipalign -c -P 16 4 NAXA-Plus-1.0.0-9.apk
+          sha256sum NAXA-Plus-1.0.0-9.apk | tee SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NAXA-Plus-1.0.0-9
+          path: |
+            NAXA-Plus-1.0.0-9.apk
+            SHA256SUMS
+          retention-days: 30
