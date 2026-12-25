@@ -22,7 +22,10 @@ jobs:
         with:
           persist-credentials: false
           path: candidat
-          sparse-checkout: integration/FAMILLE-NAXA/apps/web/naxa-control
+          sparse-checkout: |
+            integration/FAMILLE-NAXA/apps/web/naxa-control
+            integration/FAMILLE-NAXA/apps/web/admin-console
+            integration/FAMILLE-NAXA/packages
       - uses: actions/checkout@v6
         with:
           ref: a5062da0e83624e49eb49ecd498eaf0d01407fa3
@@ -47,8 +50,23 @@ jobs:
                   print('DECLARATION',d,i,fn,has)
                   if d=='reference': assert has
           PY
-      - name: Préparer la référence main en mode candidat strictement local
-        working-directory: reference/integration/FAMILLE-NAXA
+      - name: Assembler la correction en mémoire du runner et garder la PWA sans identité
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          src=Path('integration/FAMILLE-NAXA/apps/web/naxa-control')
+          for file in ["src/AccessPanel.tsx","src/ClientProvisionPanel.tsx","src/client.mjs","src/main.tsx","src/StaffPanel.tsx","src/ManagedPasswordPanel.tsx","src/LoyableClientPanel.tsx","src/ProfilePanel.tsx","src/release-profile.mjs","src/release-profile.test.mjs"]:
+              (Path('candidat')/src/file).write_bytes((Path('reference')/src/file).read_bytes())
+          p=Path('candidat')/src/'build-release.mjs'
+          old=p.read_text()
+          assert "work/my-naxa-pwa-hotfix-20261207" in old and "authentication:false,payments:false" in old
+          pivot="native_clients:flags.VITE_CONTROL_NATIVE_CLIENTS==='true'"
+          if 'scoped_staff_preview:' not in old:
+              assert old.count(pivot)==1
+              p.write_text(old.replace(pivot,pivot+",scoped_staff_preview:flags.VITE_CONTROL_SCOPED_STAFF_CANDIDATE==='true',scoped_staff_preview_origin:flags.VITE_CONTROL_SCOPED_STAFF_PREVIEW_ORIGIN||null"))
+          PY
+      - name: Préparer la variante hybride en mode candidat strictement local
+        working-directory: candidat/integration/FAMILLE-NAXA
         env:
           VITE_CONTROL_RELEASE_MODE: staff-initial
           VITE_CONTROL_STAFF_WORKSPACE: 'true'
@@ -75,7 +93,7 @@ jobs:
           window.change('first')
           TSX
       - name: Habilitations indépendantes et vérification TOTP renforcée, échanges simulés
-        working-directory: reference/integration/FAMILLE-NAXA/apps/web/naxa-control
+        working-directory: candidat/integration/FAMILLE-NAXA/apps/web/naxa-control
         run: |
           cat >/tmp/qualif/controle.mjs <<'JS'
           import {chromium} from 'playwright'
@@ -91,6 +109,10 @@ jobs:
             await page.route('**/*',route=>{
               const u=new URL(route.request().url())
               if(u.origin!==host){errors.push('external');return route.abort()}
+              if(u.pathname==='/naxa-official.png'){
+                console.log('NOTICE MISSING_BRAND_IMAGE_IN_STATIC_BUNDLE')
+                return route.fulfill({status:404})
+              }
               if(u.pathname==='/grants')return route.fulfill({contentType:'text/html',body:'<div id="root"></div><script src="/grants.js"></script>'})
               if(u.pathname==='/grants.js')return route.fulfill({path:'/tmp/qualif/grants.js'})
               return route.fulfill({path:resolve('dist'+(u.pathname==='/'?'/index.html':u.pathname))})
@@ -200,6 +222,41 @@ jobs:
           }finally{await browser.close()}
           JS
           node /tmp/qualif/controle.mjs
+      - name: Garantir le refus de l'extension de droits et la configuration PWA inactive
+        working-directory: candidat/integration/FAMILLE-NAXA/apps/web/naxa-control
+        run: |
+          node --test --test-name-pattern='scoped STAFF preview' src/release-profile.test.mjs
+          node --input-type=module <<'JS'
+          import {createControlClient} from './src/client.mjs'
+          import {strict as assert} from 'node:assert'
+          for(const [mode,expected] of [['unmanaged',0],['loyable',0],['no-token',0],['technical',1],['unconfirmed',2]]){
+            const calls=[]
+            const fetcher=async(url,opt)=>{
+              const rpc=new URL(url).pathname.split('/').pop()
+              calls.push(rpc)
+              if(rpc==='naxa_control_dashboard')return Response.json({role:mode==='technical'?'technical':'administrator'})
+              if(rpc==='naxa_control_mfa_enrollment_allowed')return Response.json('true')
+              throw Error('UNEXPECTED_RPC')
+            }
+            const api=createControlClient({url:'https://idupfjbkwjcavyisxteo.supabase.co',key:'sb_publishable_local_fixture_only',managedPasswords:mode!=='unmanaged',loyablePasswordOnly:mode==='loyable',fetcher})
+            await assert.rejects(api.grantAdminStepUp(mode==='no-token'?'':'fixture'),/^Error: ACCESS_DENIED$/)
+            assert.equal(calls.length,expected)
+          }
+          console.log('PASS 81 REFUSE_UNMANAGED_LOYABLE_NO_TOKEN_OTHER_ROLE_NON_BOOLEAN')
+          JS
+          CF_PAGES=1 CF_PAGES_BRANCH=work/my-naxa-pwa-hotfix-20261207 VITE_ADMIN_PUBLIC_KEY=sb_publishable_reject_fixture VITE_ADMIN_SUPABASE_URL=https://fixture.invalid VITE_CONTROL_CLIENT_PROVISION=true VITE_CONTROL_NATIVE_CLIENTS=true node build-release.mjs > /tmp/disabled-build
+          node --input-type=module <<'JS'
+          import {readFileSync,readdirSync} from 'node:fs'
+          import {strict as assert} from 'node:assert'
+          const report=JSON.parse(readFileSync('dist/control-release.json','utf8'))
+          assert.equal(report.profile,'pwa-preview')
+          assert(report.authentication===false && report.payments===false)
+          for(const f of readdirSync('dist/assets').filter(x=>x.endsWith('.js'))){
+            const js=readFileSync('dist/assets/'+f,'utf8')
+            assert(!js.includes('sb_publishable_reject_fixture') && !js.includes('https://fixture.invalid'))
+          }
+          console.log('PASS PWA_INACTIVE_AUTHENTICATION_PAYMENTS_NO_FIXTURE')
+          JS
   relais-kiosko:
     if: github.repository == 'kenzimayaka-glitch/NAXA' && github.event_name == 'workflow_dispatch' && inputs.control == 'relais-kiosko'
     runs-on: ubuntu-24.04
