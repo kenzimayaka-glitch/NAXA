@@ -20,6 +20,10 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class ReadScreenFixtureTest {
+    private val context get() = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+    private fun localized(id: Int) = context.getString(id)
+    private fun score(french: String, english: String) =
+        if (context.resources.configuration.locales[0].language == "en") english else french
     @get:Rule val compose = createComposeRule()
 
     @Test fun approvedFixtureThenRevocationRemovesTheApprovedState() {
@@ -30,14 +34,14 @@ class ReadScreenFixtureTest {
         }
         val state = mutableStateOf(CockpitPreviewRead.load(allowed, "fixture-a", request))
         compose.setContent { MaterialTheme { ReadScreen(state.value) } }
-        compose.onNodeWithText("Périmètre vérifié.").assertIsDisplayed()
-        compose.onNodeWithText("0,17 %").assertIsDisplayed()
+        compose.onNodeWithText(localized(R.string.verified_scope)).assertIsDisplayed()
+        compose.onNodeWithText(score("0,17 %", "0.17%")).assertIsDisplayed()
         compose.runOnIdle { state.value = CockpitPreviewRead.load(allowed, "fixture-b", request) }
-        compose.onNodeWithText("Vous ne pouvez pas consulter cet espace.").assertIsDisplayed()
-        compose.onAllNodesWithText("0,17 %").assertCountEquals(0)
+        compose.onNodeWithText(localized(R.string.access_denied)).assertIsDisplayed()
+        compose.onAllNodesWithText(score("0,17 %", "0.17%")).assertCountEquals(0)
         compose.runOnIdle { state.value = CockpitPreviewRead.load(null, null, null) }
-        compose.onNodeWithText("Le service de données n’est pas raccordé à cette version Android. Aucun indicateur n’est affiché.").assertIsDisplayed()
-        compose.onAllNodesWithText("0,17 %").assertCountEquals(0)
+        compose.onNodeWithText(localized(R.string.not_configured)).assertIsDisplayed()
+        compose.onAllNodesWithText(score("0,17 %", "0.17%")).assertCountEquals(0)
         compose.onNodeWithTag("cockpit-read-retry").assertDoesNotExist()
     }
     @Test fun unavailablePreviewAnnouncesStatusAndRetryReloadsTheSameScope() {
@@ -54,13 +58,13 @@ class ReadScreenFixtureTest {
         compose.setContent { MaterialTheme { ReadScreen(state.value) {
             state.value = CockpitPreviewRead.load(fixture, "fixture-a", request)
         } } }
-        compose.onNodeWithText("Le service est momentanément indisponible.").assertIsDisplayed()
+        compose.onNodeWithText(localized(R.string.service_unavailable)).assertIsDisplayed()
         compose.onNodeWithTag("cockpit-read-status").assert(
             SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite)
         )
-        compose.onAllNodesWithText("0,90 %").assertCountEquals(0)
+        compose.onAllNodesWithText(score("0,90 %", "0.90%")).assertCountEquals(0)
         compose.onNodeWithTag("cockpit-read-retry").assertIsDisplayed().performClick()
-        compose.onNodeWithText("0,90 %").assertIsDisplayed()
+        compose.onNodeWithText(score("0,90 %", "0.90%")).assertIsDisplayed()
         compose.onNodeWithTag("cockpit-read-retry").assertDoesNotExist()
         compose.runOnIdle { check(calls == 2) }
     }
@@ -82,12 +86,12 @@ class ReadScreenFixtureTest {
         compose.setContent { MaterialTheme { ReadScreen(state.value) {
             state.value = CockpitPreviewRead.load(fixture, "fixture-a", request)
         } } }
-        compose.onNodeWithText("Le service est momentanément indisponible.").assertIsDisplayed()
-        compose.onAllNodesWithText("0,90 %").assertCountEquals(0)
+        compose.onNodeWithText(localized(R.string.service_unavailable)).assertIsDisplayed()
+        compose.onAllNodesWithText(score("0,90 %", "0.90%")).assertCountEquals(0)
         compose.onNodeWithTag("cockpit-read-retry").assertIsDisplayed().performClick()
-        compose.onNodeWithText("Vous ne pouvez pas consulter cet espace.").assertIsDisplayed()
+        compose.onNodeWithText(localized(R.string.access_denied)).assertIsDisplayed()
         compose.onNodeWithTag("cockpit-read-retry").assertDoesNotExist()
-        compose.onAllNodesWithText("0,90 %").assertCountEquals(0)
+        compose.onAllNodesWithText(score("0,90 %", "0.90%")).assertCountEquals(0)
         compose.runOnIdle { check(calls == 2) }
     }
 }
