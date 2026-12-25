@@ -5,41 +5,66 @@ on:
 permissions:
   contents: read
 jobs:
-  analyse:
+  android:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     strategy:
+      fail-fast: false
       matrix:
-        lot: [sql, variantes, android, services, cloudflare]
+        root: [FAMILLE-NAXA/apps/android/grillad-navigation3, FAMILLE-NAXA/apps/android/loyable-navigation3, FAMILLE-NAXA/apps/android/naxa-services/standalone, FAMILLE-NAXA/apps/android/bootik/qualification]
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - working-directory: integration
+          sparse-checkout: integration
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ contains(matrix.root, 'payment-companion') && '9.6.0' || '8.14.3' }}
+          cache-read-only: false
+      - run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          cat >/tmp/test.sh <<'SH'
+          set -eu
+          adb shell svc wifi disable
+          adb shell svc data disable
+          cd "$GITHUB_WORKSPACE/integration/${{ matrix.root }}"
+          gradle --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process connectedDebugAndroidTest >/tmp/output 2>&1 || { tail -45 /tmp/output; exit 1; }
+          tail /tmp/output
+          find "$GITHUB_WORKSPACE/integration" -path '*/connected/*xml' -name 'TEST-*' | grep .
+          SH
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: bash /tmp/test.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: instrumentation-${{ strategy.job-index }}
+          path: integration/**/outputs/androidTest-results/
+  dependances:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          git ls-files | grep -Ei '(favorite|favori).*([.]cjs|[.]mjs|[.]yml)$' | head -60 || true
+          git grep -l 'services-bridge-test.sql' -- '*.yml' | head -10 || true
+          find integration/FAMILLE-NAXA -name settings.gradle.kts | head -40
+          ls integration/FAMILLE-NAXA/apps/web
+      - env:
+          CF: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          case "${{ matrix.lot }}" in
-            sql)
-              grep -riEl 'naxa_business_function' historique-valide/NAXA | sort | tail -12
-              git grep -il 'naxa_business_function' -- ../sources ../ecarts ../variantes | grep -Ei 'inventory|caller|catalog|resolver|audit' | head -60 || true ;;
-            variantes)
-              python3 - <<'PY'
-          import json,pathlib,re
-          for repo in ['NAXA','FAMILLE-NAXA']:
-            for row in json.load(open(repo+'-delta.json')):
-              syms=set(sum(row['symbols_only_in_alternatives'].values(),[]))
-              if not syms:continue
-              f=pathlib.Path(repo,row['path'])
-              active=f.read_text() if f.exists() else ''
-              missing=[s for s in sorted(syms) if not re.search(r'\b'+re.escape(s)+r'\b',active)]
-              print('DELTA',f,','.join(missing))
-          PY
-              ;;
-            android)
-              git grep -nE '@(Ignore|Disabled)|assume(True|False)' -- NAXA/android/'*src/test*kt' | head -40 || true
-              find FAMILLE-NAXA -name gradlew
-              find FAMILLE-NAXA -path '*/src/androidTest/*kt' | cut -d/ -f1-5 | sort | uniq -c ;;
-            services)
-              git ls-files FAMILLE-NAXA | grep -Ei 'loyable.*(maintenance|service)|(service|maintenance).*loyable' | head -45 || true ;;
-            cloudflare)
-              git ls-files FAMILLE-NAXA | grep -Ei 'wrangler\.|cloudflare.*md|security.*deploy' | head -80 || true
-              ls FAMILLE-NAXA/apps ;;
-          esac
+          for path in pages/projects workers/scripts; do
+            curl -fsS -H "Authorization: Bearer $CF" "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT/$path" | jq -r '.result[]|(.name // .id)' | grep -Ei 'naxa|kiosko|agricolte|kultiva|campus|vigil|suite|hotel'
+          done
