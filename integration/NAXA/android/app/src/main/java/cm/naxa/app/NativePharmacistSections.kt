@@ -81,7 +81,12 @@ private fun rxCsv(rows:List<JSONObject>):String {
 }
 
 @Composable
-internal fun NativePharmacistSections(ops:NativeOperations,back:()->Unit) = key(ops) {
+internal fun NativePharmacistSections(ops:NativeOperations,back:()->Unit) {
+    key(ops){ ActivePharmacistContent(ops,back) }
+}
+
+@Composable
+private fun ActivePharmacistContent(ops:NativeOperations,back:()->Unit) {
     val en=LocalWorkspaceEnglish.current || StoreLocale.current=="en"
     fun t(fr:String,english:String)=if(en)english else fr
     val tabs=listOf(t("Prescription","Prescription"),t("Préparations","Preparations"),
@@ -90,7 +95,7 @@ internal fun NativePharmacistSections(ops:NativeOperations,back:()->Unit) = key(
     if(!p.ageVerified || p.effectiveRole!="pharmacien" || p.activeWorkspace!="pharmacy" ||
         !isNaxaUuid(p.activePharmacyId.orEmpty())) {
         TextButton(back){Text(t("Poste Pharmacien requis · Retour","Pharmacist access required · Back"))}
-        return@key
+        return
     }
     val scope=rememberCoroutineScope()
     val lifecycle=LocalLifecycleOwner.current.lifecycle
