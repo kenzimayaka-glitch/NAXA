@@ -21,6 +21,10 @@ try{
    if(exact&&broken)return send({},503)
    return send([{...row,triage_state:exact?'escalated':'new'}])
   }
+  if(u.pathname==="/rest/v1/rpc/sec_org_report"){
+   const {p_start,p_end}=req.postDataJSON()
+   return send({organization_id:org,generated_at:p_end,start:p_start,end:p_end,sites:[{organization_id:org,site_id:site,total:3}]})
+  }
   if(u.pathname==="/rest/v1/rpc/sec_alarm_action"){
    writes++
    const cmd=req.postDataJSON()
@@ -41,5 +45,10 @@ try{
   await panel.getByText(failed?"Suivi non confirmé. Actualisez les alarmes.":"Escalade interne vérifiée.").waitFor()
  }
  assert.equal(reads,2);assert.equal(writes,2)
- console.log("Vigil: confirmed escalation and interrupted follow-up validated")
+ await page.evaluate(()=>{location.hash="/B3.02"})
+ const report=page.getByRole("region",{name:"Dossiers et indicateurs"})
+ await report.getByText("Calculer le rapport").click()
+ await report.getByText("Données calculées et autorisées.").waitFor()
+ await report.getByText("Exporter le rapport CSV").waitFor()
+ console.log("Vigil: confirmed escalation, interrupted follow-up and company report validated")
 }finally{await browser.close()}
