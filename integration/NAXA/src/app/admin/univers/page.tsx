@@ -12,7 +12,9 @@ const spaces = [
   ["prestations", "Prestations à domicile", "universe.prestations"],
 ] as const;
 
-export default async function AdminUnivers({ searchParams }: { searchParams: { ok?: string; erreur?: string; partenaire_q?: string; partenaire_statut?: string; partenaire_page?: string; produit_q?: string; produit_univers?: string; produit_statut?: string; produit_page?: string; journal_page?: string; univers?: string } }) {
+export default async function AdminUnivers(props: { searchParams: Promise<{ ok?: string; erreur?: string; partenaire_q?: string; partenaire_statut?: string; partenaire_page?: string; produit_q?: string; produit_univers?: string; produit_statut?: string; produit_page?: string; journal_page?: string; univers?: string }> }) {
+  const searchParams = await props.searchParams;
+
   const { sb } = await requireAdminActive("/admin/univers");
   const pageSize = 25;
   const partnerPage = Math.max(1, Number(searchParams.partenaire_page) || 1);

@@ -1,0 +1,58 @@
+package cm.naxa.__APP__
+
+import java.io.File
+import java.util.UUID
+import org.json.JSONObject
+import org.junit.Test
+
+class SharedContractTest {
+    private val root = JSONObject(File(System.getenv("CLIENT_FIXTURES")).readText())
+    private val site = root.getString("site")
+    private val key = root.getString("key")
+    private val loopback = "http://127.0.0.1:54321"
+
+    private fun login(app: String): DraftSession {
+        val credential = root.getJSONObject("accounts").getJSONObject(app)
+        val session = DraftSession.signIn(loopback, key, credential.getString("email"), credential.getString("password"), site)
+        check(session.actor == credential.getString("uid") && session.site == site)
+        return session
+    }
+    private fun journal(): Journal {
+        val record = propose(emptyList(), UUID.randomUUID().toString(), 0, listOf(__FIELDS__))
+        return listOf(record)
+    }
+    private fun denied(action: () -> Unit) {
+        val e = runCatching(action).exceptionOrNull()
+        check(e is RemoteFailure && e.status == 403) { "Expected a scoped authorization refusal" }
+    }
+    @Test fun ownerReadbackAndResume() {
+        val s = login("__APP__")
+        try {
+            s.verifyAccess()
+            val rows = journal()
+            check(s.syncBook(rows)==1)
+            val restored = DraftSession.resume(s.snapshot())
+            restored.verifyAccess()
+            check(restored.syncBook(rows)==1)
+        } finally {
+            s.signOut()
+        }
+    }
+    @Test fun foreignAccountsCannotWrite() {
+        for(app in listOf("finance","btp","collect","logistics") - "__APP__") {
+            val s = login(app)
+            try {
+                denied { s.verifyAccess() }
+                val rows = journal()
+                denied { s.syncBook(rows) }
+            } finally {
+                s.signOut()
+            }
+        }
+    }
+    @Test fun loopbackOnly() {
+        val other = "https://example.invalid"
+        check(runCatching { DraftSession.signIn(other,"unused","unused","unused",site) }.exceptionOrNull() is IllegalArgumentException)
+        check(runCatching { DraftSession.resume(listOf(other,"unused","unused","unused",site)) }.exceptionOrNull() is IllegalArgumentException)
+    }
+}

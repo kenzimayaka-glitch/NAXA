@@ -24,7 +24,9 @@ function localDateTimeValue(value: string | null | undefined) {
     : "";
 }
 
-export default async function PartnerHomeServices({ searchParams }: { searchParams: { ok?: string; erreur?: string; q?: string; statut_demande?: string; statut_offre?: string } }) {
+export default async function PartnerHomeServices(props: { searchParams: Promise<{ ok?: string; erreur?: string; q?: string; statut_demande?: string; statut_offre?: string }> }) {
+  const searchParams = await props.searchParams;
+
   const sb = supabaseServer();
   const { data: auth } = await sb.auth.getUser();
   if (!auth.user) redirect("/connexion?retour=/partenaire/prestations");

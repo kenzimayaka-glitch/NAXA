@@ -5,7 +5,9 @@ import { createExamEquipment, createExamMaintenance } from "../actions";
 const state:Record<string,string>={operational:"Opérationnel",maintenance:"En maintenance",out_of_service:"Hors service",retired:"Retiré"};
 const category:Record<string,string>={laboratoire:"Laboratoire",imagerie:"Imagerie",cardiologie:"Cardiologie",monitoring:"Monitoring",autre:"Autre"};
 
-export default async function EquipementsExamensPage({searchParams}:{searchParams:{centre?:string;ok?:string}}){
+export default async function EquipementsExamensPage(props: { searchParams: Promise<{centre?:string;ok?:string}> }) {
+  const searchParams = await props.searchParams;
+
   const context=await getExamUserContext();const centerId=searchParams.centre||context.activeAssignments[0]?.center_id||"";
   const {sb,assignment}=await requireExamCapability(centerId,"equipment_read");
   const [{data:equipment,error},{data:maintenance}]=await Promise.all([

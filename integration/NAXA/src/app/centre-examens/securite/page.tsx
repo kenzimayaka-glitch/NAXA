@@ -6,7 +6,9 @@ const labels:Record<string,string>={NOUVEAU:"Nouveau",EN_ANALYSE:"En analyse",CO
 const severity:Record<string,string>={low:"Faible",medium:"Modérée",high:"Élevée",critical:"Critique"};
 const nextStates:Record<string,string[]>={NOUVEAU:["EN_ANALYSE"],EN_ANALYSE:["CONFINEMENT","CORRECTION"],CONFINEMENT:["CORRECTION","SURVEILLANCE"],CORRECTION:["SURVEILLANCE"],SURVEILLANCE:["CLOTURE"]};
 
-export default async function SecuriteExamensPage({searchParams}:{searchParams:{centre?:string;ok?:string}}){
+export default async function SecuriteExamensPage(props: { searchParams: Promise<{centre?:string;ok?:string}> }) {
+  const searchParams = await props.searchParams;
+
   const context=await getExamUserContext();
   const centerId=searchParams.centre||context.activeAssignments[0]?.center_id||"";
   const {sb,assignment}=await requireExamCapability(centerId,"incident_report");

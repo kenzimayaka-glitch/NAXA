@@ -1,7 +1,9 @@
 import { Label as NaxaLabel } from "@/components/LanguageDocumentSync";
 import { getExamUserContext, requireExamCapability } from "@/lib/examens/access";
 import { closeExamConversation, sendExamStaffMessage } from "../actions";
-export default async function MessagesExamensPage({searchParams}:{searchParams:{centre?:string}}){
+export default async function MessagesExamensPage(props: { searchParams: Promise<{centre?:string}> }) {
+  const searchParams = await props.searchParams;
+
   const context=await getExamUserContext();const centerId=searchParams.centre||context.activeAssignments[0]?.center_id||"";
   const {sb}=await requireExamCapability(centerId,"communications_read");
   const {data:threads,error}=await sb.from("exam_conversations").select("id,client_id,appointment_id,subject,status,created_at,updated_at,exam_appointments(item_name,ticket_code)").eq("center_id",centerId).order("updated_at",{ascending:false}).limit(100);
