@@ -1,6 +1,26 @@
 # NAXA Finance · Continuité du 25 décembre 2026
 
-## Point de reprise BULK 8
+## Point de reprise BULK 9
+
+Branche [work/naxa-finance](https://github.com/kenzimayaka-glitch/NAXA/tree/work/naxa-finance) · [candidat Android 0.9 328b1f37](https://github.com/kenzimayaka-glitch/NAXA/commit/328b1f372438e4b392b38452bbe68479ac95f762) · [base documentaire 0ff45b5e](https://github.com/kenzimayaka-glitch/NAXA/commit/0ff45b5ec6cf2fda3d6320282d9a21653d537862). La mise à jour documentaire suit le code testé. Vérifier ces deux références à la reprise.
+
+[Campagne GitHub Actions](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51697957589) · [APK local de démonstration](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51697957589/artifacts/17812569850) · [Rapport des huit tests instrumentés Android 15](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51697957589/artifacts/17813647933). Les trois tâches ont réussi sur le candidat. Le fichier de configuration de la connexion est généré uniquement sur la machine de recette Android, séparément du paquet distribué.
+
+### Session et données
+
+La migration database/003_session.sql vérifie le droit d’écriture du compte sur le site de recette avant l’ouverture de l’espace. La recette serveur vérifie également le refus après révocation. La session est en mémoire côté interface. La file de travail conserve les données nécessaires chiffrées par compte et site. Les anciens brouillons du mode local ne sont pas attribués au compte.
+
+Le test Compose ouvre une session par e-mail et mot de passe, charge un brouillon préparé dans l’espace privé, attend la confirmation de WorkManager, ferme la session après confirmation explicite et relit les données locales. Il vérifie que la copie du dossier et les accusés privés ont disparu, et que les brouillons de démonstration sont inchangés. La déconnexion demande aussi la révocation distante de la session courante sans garantir son succès en cas de coupure.
+
+### Réserves actuelles
+
+- Vérifier les périodes ouvertes, le rôle distinct du validateur, les règles de clôture et les exports privés. Aucune écriture postée, aucune DSF déclarée.
+- La vérification de site porte sur le droit d’écriture des brouillons. Compléter la matrice des rôles métier, le changement de site, l’expiration en cours d’utilisation et les conflits entre opérateurs.
+- Qualifier la coupure réseau réelle, le redémarrage du téléphone, la fermeture avec travail en cours et le renouvellement des jetons. L’effacement volontaire peut supprimer des modifications non transmises.
+- Conserver le cahier des charges, le prompt maître, les vidéos du dépôt et l’audit du stockage référencés plus bas. Restent les parcours non couverts, les captures par état, la comparaison des mouvements, TalkBack et les langues. Aucun déploiement permanent.
+- À la prochaine passe, privilégier les parcours métier encore ouverts. Ne pas réimporter les dossiers initiaux. Les bilans antérieurs ci-dessous sont historiques.
+
+## Historique BULK 8
 
 La branche work/naxa-finance contient le candidat Android 0.8 [50d890df](https://github.com/kenzimayaka-glitch/NAXA/commit/50d890df10b2547b6103ff055306845af0eaceb4). Le commit documentaire ultérieur conserve le code testé. Avant la prochaine passe, comparer la tête de branche au candidat et à sa continuité.
 
