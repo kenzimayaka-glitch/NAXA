@@ -1,0 +1,75 @@
+name: Audrey · Contrôles HTTP des passerelles déployées
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/audrey-cinq-relecture-2512.yml']
+permissions: {}
+jobs:
+  controle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: COTIZ · Conditions publiées, origine et accès anonymes
+        run: |
+          node --input-type=module <<'CHECK'
+          // Read-only contract checks. Run on Jobly without credentials or privileged headers.
+          import assert from 'node:assert/strict';
+          import { randomUUID } from 'node:crypto';
+          
+          const endpoint = 'https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/cotiz-gateway';
+          const send = async (method, body, origin) => {
+            const response = await fetch(endpoint, {
+              method, credentials: 'omit', redirect: 'error', cache: 'no-store',
+              headers: { 'content-type': 'application/json', ...(origin ? { origin } : {}) },
+              body: body === undefined ? undefined : JSON.stringify(body),
+              signal: AbortSignal.timeout(20000)
+            });
+            assert.match(response.headers.get('cache-control') ?? '', /no-store/);
+            return response;
+          };
+          const post = (action, payload = {}) => send('POST', { request_id: randomUUID(), action, payload });
+          assert.equal((await send('OPTIONS')).status, 204);
+          assert.equal((await send('GET')).status, 405);
+          const denied = await send('OPTIONS', undefined, 'https://denied.invalid');
+          assert.equal(denied.status, 403);
+          assert.equal(denied.headers.has('access-control-allow-origin'), false);
+          assert.equal((await post('published_terms', { locale: 'unknown' })).status, 400);
+          for (const locale of ['fr', 'en']) {
+            const response = await post('published_terms', { locale });
+            assert.equal(response.status, 200);
+            const data = await response.json();
+            assert.equal(typeof data.published, 'boolean');
+            if (data.published) {
+              assert.equal(data.locale, locale);
+              assert.match(data.version, /^[A-Za-z0-9._-]{1,80}$/);
+              assert.ok(data.terms?.trim() && data.privacy?.trim());
+            } else {
+              assert.deepEqual(Object.keys(data), ['published']);
+            }
+            console.log('COTIZ_TERMS', locale, data.published ? 'published' : 'registration_suspended');
+          }
+          for (const action of ['me','kyc_detail','b2_snapshot','b3_page_read','b4_list','b4_chat_list','b5_list','b5_inbox','b6_quote']) {
+            const response = await post(action);
+            assert.equal(response.status, 401, action);
+            assert.equal((await response.json()).error, 'unauthorized');
+          }
+          console.log('COTIZ_PUBLIC_AND_PRIVATE_BOUNDARIES_OK');
+          CHECK
+      - name: SUITE · Protection de l’annuaire hôtelier
+        if: always()
+        run: |
+          node --input-type=module <<'CHECK'
+          const r=await fetch('https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/naxa-suite/directory',{redirect:'error'})
+          console.log("SUITE_DIRECTORY",r.status)
+          if(r.status!==401||!r.headers.get("cache-control")?.includes("no-store"))process.exit(1)
+          CHECK
+      - name: WideMeet · Accès aux fonctions et protection du courrier
+        if: always()
+        run: |
+          node --input-type=module <<'CHECK'
+          for(const app of ['widemeet-auth','widemeet-room']){
+            const r=await fetch('https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/'+app,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:app==='widemeet-auth'?'mail':'list'}),redirect:'error'})
+            console.log(app,r.status)
+            if(![400,401,403].includes(r.status))process.exit(1)
+          }
+          CHECK
