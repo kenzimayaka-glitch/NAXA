@@ -64,14 +64,18 @@ class NativeWorkspaceNavigationStateInstrumentedTest {
     private fun LauncherAndReturnAtLargeFont() {
         launch().use { scenario ->
             rule.waitUntil(5_000) { context.resources.configuration.fontScale >= 1.49f }
-            rule.onNodeWithText("Ouvrir l’espace professionnel").performScrollTo().assertIsDisplayed()
+            val englishCampus = context.packageName == "cm.naxa.campus237" &&
+                context.resources.configuration.locales[0].language != "fr"
+            val professional = if (englishCampus) "Open professional workspace" else "Ouvrir l’espace professionnel"
+            val books = if (englishCampus) "Textbook exchange" else "Bourse aux manuels scolaires"
+            rule.onNodeWithText(professional).performScrollTo().assertIsDisplayed()
             if (context.packageName == "cm.naxa.naxahotel") {
                 check(context.applicationInfo.loadLabel(context.packageManager).toString() == "SUITE by Naxa")
                 rule.onNodeWithText("SUITE by Naxa").assertExists()
                 rule.onNodeWithText("NAXA HOTEL").assertDoesNotExist()
             }
             capture("home")
-            rule.onNodeWithText("Ouvrir l’espace professionnel").performScrollTo().performClick()
+            rule.onNodeWithText(professional).performScrollTo().performClick()
             rule.onNodeWithText("Session indisponible. Connectez-vous via le service autorisé.").assertExists()
             scenario.recreate()
             rule.onNodeWithText("Session indisponible. Connectez-vous via le service autorisé.").assertExists()
@@ -83,23 +87,25 @@ class NativeWorkspaceNavigationStateInstrumentedTest {
             }
             capture("professional-restored")
             InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-            rule.onNodeWithText("Ouvrir l’espace professionnel").assertExists()
+            rule.waitUntil(5_000) { rule.onAllNodesWithText(professional).fetchSemanticsNodes().size == 1 }
+            rule.onNodeWithText(professional).assertExists()
 
-            rule.onNodeWithText("Ouvrir l’espace professionnel").performScrollTo().performClick()
+            rule.onNodeWithText(professional).performScrollTo().performClick()
             rule.onNodeWithText("Retour à la démonstration").performScrollTo().performClick()
-            rule.onNodeWithText("Ouvrir l’espace professionnel").assertExists()
+            rule.onNodeWithText(professional).assertExists()
 
             if (context.packageName == "cm.naxa.campus237") {
-                rule.onNodeWithText("Bourse aux manuels scolaires").performScrollTo().performClick()
+                rule.onNodeWithText(books).performScrollTo().performClick()
                 rule.onNodeWithText("Session vérifiée indisponible. Aucun échange possible.").assertExists()
                 scenario.recreate()
                 rule.onNodeWithText("Session vérifiée indisponible. Aucun échange possible.").assertIsDisplayed()
                 capture("campus-book-restored")
                 InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-                rule.onNodeWithText("Bourse aux manuels scolaires").assertExists()
-                rule.onNodeWithText("Bourse aux manuels scolaires").performScrollTo().performClick()
+                rule.waitUntil(5_000) { rule.onAllNodesWithText(books).fetchSemanticsNodes().size == 1 }
+                rule.onNodeWithText(books).assertExists()
+                rule.onNodeWithText(books).performScrollTo().performClick()
                 rule.onNodeWithText("Retour").performScrollTo().performClick()
-                rule.onNodeWithText("Bourse aux manuels scolaires").assertExists()
+                rule.onNodeWithText(books).assertExists()
             }
         }
     }
