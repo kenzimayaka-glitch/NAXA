@@ -81,6 +81,9 @@ class PaperPickerReturnTest {
   var drawer=false
   var downloads=false
   var opened=false
+  var attempts=0
+  var appearedAt=0L
+  val diagnostics=linkedSetOf<String>()
   var selectedAt=0L
   var lastNav=0L
   var lastIds=emptyList<String>()
@@ -97,9 +100,27 @@ class PaperPickerReturnTest {
    }
    // On API 35 the active accessibility root can still refer to BOOTIK, an
    // overlay or the system chooser. Track every visible application window.
-   val roots=(automation.windows.filter{it.type==AccessibilityWindowInfo.TYPE_APPLICATION}
-    .mapNotNull{it.root}+listOfNotNull(automation.rootInActiveWindow)).distinctBy{it.windowId}
+   val windows=automation.windows
+   val roots=(windows.mapNotNull{it.root}+listOfNotNull(automation.rootInActiveWindow)).distinctBy{it.windowId}
    roots.mapNotNullTo(seen){it.packageName?.toString()}
+   // Capture only file chooser and system dialog labels on this disposable emulator.
+   val foreground=windows.firstOrNull{it.isFocused}?.root?:automation.rootInActiveWindow
+   if(foreground!=null&&now-lastNav>900){
+    val pkg=foreground.packageName?.toString().orEmpty()
+    if(pkg=="android"||documentsPackage(pkg)){
+     find(foreground){
+      val label=it.text?.toString()?:it.contentDescription?.toString()
+      if(label!=null&&diagnostics.size<60)diagnostics.add(pkg+":"+label.take(55))
+      false
+     }
+    }
+    if(pkg=="android"){
+     // Only dismiss a benign first-use hint or wait for a slow process.
+     val hint=find(foreground){it.isEnabled&&it.text?.toString()?.lowercase() in
+      listOf("got it","wait","ok","continue","compris","attendre")}
+     if(hint!=null){tap(hint);lastNav=now;continue}
+    }
+   }
    val root=roots.firstOrNull{documentsPackage(it.packageName?.toString().orEmpty())}?:continue
    chooser=true
    if(now-lastNav<900)continue
@@ -109,9 +130,26 @@ class PaperPickerReturnTest {
     it.text?.toString()?.contains(stem)==true||it.contentDescription?.toString()?.contains(stem)==true
    }
    lastIds=ids.take(40)
-   if(!tapped){
-    if(own!=null){
-     tap(own)
+   if(tapped&&now-selectedAt>1100){
+    val confirm=roots.firstNotNullOfOrNull{window->
+     if(!documentsPackage(window.packageName?.toString().orEmpty()))null
+     else find(window){it.isEnabled&&(it.text?.toString()?.lowercase() in listOf("open","select","ouvrir","sélectionner")||
+       it.viewIdResourceName?.endsWith(":id/button_select")==true)}
+    }
+    if(confirm!=null){tap(confirm);opened=true;lastNav=now;continue}
+   }
+   if(!tapped||now-selectedAt>4200){
+    if(own!=null&&attempts<5){
+     if(appearedAt==0L)appearedAt=now
+     if(now-appearedAt<1800||foreground?.windowId!=root.windowId)continue
+     var target:AccessibilityNodeInfo?=own
+     while(target!=null&&!target.isClickable)target=target.parent
+     // First use the item accessibility action, then retry the text bounds
+     // after layout has settled if the picker is still in the foreground.
+     val accepted=attempts%2==0&&target?.performAction(AccessibilityNodeInfo.ACTION_CLICK)==true
+     if(!accepted)tap(own)
+     diagnostics.add("select:"+(target?.viewIdResourceName?:"text")+" action="+accepted)
+     attempts++
      tapped=true
      selectedAt=now
      continue
@@ -127,12 +165,9 @@ class PaperPickerReturnTest {
       if(menu!=null){tap(menu);drawer=true;lastNav=now}
      }
     }
-   }else if(!opened&&now-selectedAt>1000){
-    val confirm=find(root){it.isEnabled&&(it.text?.toString()?.equals("Open",true)==true||it.viewIdResourceName?.endsWith(":id/button_select")==true)}
-    if(confirm!=null){tap(confirm);opened=true}
    }
   }
-  error("DocumentsUI timeout: windows=$seen, ids=$lastIds, chooser=$chooser, Downloads=$downloads, file tapped=$tapped, Open=$opened")
+  error("DocumentsUI timeout: windows=$seen, ids=$lastIds, chooser=$chooser, Downloads=$downloads, file tapped=$tapped, Open=$opened, attempts=$attempts, labels=$diagnostics")
  }
 
  @Test fun localFileReturnsToBootikBeforeConfirmationAndCanBeRead(){
