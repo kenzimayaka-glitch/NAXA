@@ -1,5 +1,7 @@
 package cm.naxa.naxasecurity
 import android.os.Bundle
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.activity.ComponentActivity
@@ -53,6 +55,7 @@ class MainActivity:ComponentActivity(){
   Column(Modifier.fillMaxSize().padding(padding).padding(16.dp)){
    Text("VIGIL by Naxa",style=MaterialTheme.typography.headlineSmall)
    SecurityNativeSessionPanel()
+   if(screen==null && tab=="Profil") HardwareStatusButton()
    Spacer(Modifier.height(12.dp))
    if(screen!=null){
     TextButton(onClick={selected=""}){Text("Retour")}
@@ -76,4 +79,31 @@ class MainActivity:ComponentActivity(){
    }
   }
  }
+}
+
+@Composable private fun HardwareStatusButton(){
+ val context=androidx.compose.ui.platform.LocalContext.current
+ var open by rememberSaveable { mutableStateOf(false) }
+ TextButton(onClick={open=true},modifier=Modifier.testTag("hardware-check")){
+  Text("Vérifier les équipements")
+ }
+ if(!open)return
+ val pm=context.packageManager
+ fun has(feature:String)=pm.hasSystemFeature(feature)
+ val capabilities=listOf(
+  "Caméra" to has(android.content.pm.PackageManager.FEATURE_CAMERA_ANY),
+  "Localisation GPS" to has(android.content.pm.PackageManager.FEATURE_LOCATION_GPS),
+  "Lecteur NFC" to has(android.content.pm.PackageManager.FEATURE_NFC),
+  "Bluetooth basse consommation" to has(android.content.pm.PackageManager.FEATURE_BLUETOOTH_LE)
+ )
+ AlertDialog(onDismissRequest={open=false},
+  title={Text("Équipements de cet appareil")},
+  text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
+    capabilities.forEachIndexed { i, entry ->
+     Text(entry.first+" · "+(if(entry.second)"Détecté" else "Non détecté"),
+      modifier=Modifier.testTag("hardware-feature-"+i))
+    }
+    Text("Capacités déclarées par Android. La lecture d’un badge, la position et les échanges avec une balise restent à vérifier sur site.")
+  }},
+  confirmButton={TextButton(onClick={open=false},modifier=Modifier.testTag("hardware-close")){Text("Fermer")}})
 }
