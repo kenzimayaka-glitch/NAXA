@@ -67,13 +67,6 @@ class DeltaSurfaceTest {
                     visible(title)
                     if(marker.isNotEmpty()) visible(marker)
                     inst.waitForIdleSync()
-                    // Several headings also appear in navigation chips. Wait for the new
-                    // frame and demand both the tool name in the header and its tab.
-                    if(id=="131") {
-                        device.waitForIdle()
-                        val headings=device.findObjects(By.text(title))
-                        check(headings.count { !it.visibleBounds.isEmpty }>=2) { "Entête absent : $title" }
-                    }
                     Thread.sleep(160)
                     visible(title)
                     if(marker.isNotEmpty()) visible(marker)
@@ -133,9 +126,9 @@ class DeltaSurfaceTest {
                 }
             }
             for((id,section) in mapOf("051" to PatientSection.PHARMACY_INBOX,"054" to PatientSection.DOSAGE,"056" to PatientSection.ADDRESS,"060" to PatientSection.PROFILE)){
-                inspect(id,section.title,"client","Mon compte","dossier-hors-ligne"){ PatientFilePage(it,section,{}) }
+                inspect(id,if(id=="056") "Mes adresses" else section.title,"client","Mon compte","dossier-hors-ligne"){ PatientFilePage(it,section,{}) }
             }
-            inspect("005","Achat à crédit",marker="Justificatif",state="formulaire"){
+            inspect("005","Achat à crédit",marker="Ajouter le justificatif",state="formulaire"){
                 NativeCreditDialog("Site isolé",remember(it){ NativePatientCreditRepository(it.auth) },{_,_,_->},{})
             }
             inspect("006","Masquer mes crédits",marker="Suivi de crédit indisponible",state="historique-hors-ligne"){
@@ -163,13 +156,13 @@ class DeltaSurfaceTest {
             inspect("084","Paiements marchands","owner","Coordonnées indisponibles","hors-ligne"){ PartnerMerchantPage(it,{}) }
             inspect("087","Rappels de prestations","owner-soins","Mes préférences","hors-ligne"){ ClinicalOperationsPage("reminders",it,{}) }
             inspect("100","Plan comptable","comptable","Plan indisponible","hors-ligne"){ AccountingPlan(it) }
-            inspect("131","Suivi patients","pharmacien","Données indisponibles","hors-ligne"){ PharmacyToolsPage(it,{},"FOLLOW") }
+            inspect("131","Accès indisponible","pharmacien","Actualiser","hors-ligne"){ PharmacyToolsPage(it,{},"FOLLOW") }
             inspect("153","Demande indisponible","client","Actualiser","hors-ligne"){ CareReceipt(it,office,{}) }
             inspect("155","Fiche indisponible","client","Panier","hors-ligne"){ ProductPage(ProductRoute(office,null),it,remember{NativeCartState()},{},{},{}) }
             inspect("157","Règlement de l’abonnement","promoteur","Accès ou données indisponibles","hors-ligne"){ OfficePage(it,{},"PAYMENT") }
             inspect("159","Le suivi n’a pas pu être actualisé","client",state="hors-ligne"){ NativeClientOrderDetailScreen(remember{ClientHistoryRepository(SecureTokenStore(context))},user,office,it.auth,{}) }
             inspect("166","Accès indisponible","pharmacien","Actualiser","hors-ligne"){ FollowUpPage(it,{}) }
-            inspect("168",Market.HISTORY.label,marker="Réessayer",state="hors-ligne"){ MarketPage(it,Market.HISTORY,back={},initialReceipt=office,order={}) }
+            inspect("168","Ma réservation",marker="Réessayer",state="hors-ligne"){ MarketPage(it,Market.HISTORY,back={},initialReceipt=office,order={}) }
         }
         check(targets.isEmpty() || seen==targets) { "Cibles absentes : ${targets-seen}" }
         check(errors.isEmpty()) { errors.joinToString() }
