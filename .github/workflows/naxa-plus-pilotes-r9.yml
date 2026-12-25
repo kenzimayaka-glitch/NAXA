@@ -1,0 +1,100 @@
+name: NAXA+ · preuves pilotes invitations et J’IA du code 9
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/naxa-plus-pilotes-r9.yml']
+permissions: {}
+jobs:
+  worker:
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 4
+    steps:
+      - name: Contrôler les liaisons et le code du Worker existant sans les publier
+        shell: python
+        env:
+          ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
+          TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          GEMINI_CI: ${{ secrets.GEMINI_API_KEY != '' || secrets.NAXA_GEMINI_API_KEY != '' || secrets.GOOGLE_GEMINI_API_KEY != '' }}
+        run: |
+          import http.client,os,re,json
+          a=os.environ.pop("ACCOUNT")
+          token=os.environ.pop("TOKEN")
+          if not re.fullmatch("[a-f0-9]{32}",a) or not token:raise SystemExit("CF_MISSING")
+          def get(path):
+              c=http.client.HTTPSConnection("api.cloudflare.com",timeout=30)
+              c.request("GET","/client/v4/accounts/"+a+"/workers/scripts/naxa-plus"+path,headers={"Authorization":"Bearer "+token})
+              r=c.getresponse()
+              if r.status!=200:raise SystemExit("CF_HTTP_"+str(r.status))
+              return r.read()
+          props={b.get("name"):b for b in json.loads(get("/settings"))["result"]["bindings"]}
+          print("CF_GEMINI_BINDING",any(k in props for k in ("GEMINI_API_KEY","GOOGLE_GEMINI_API_KEY","Gemini_API_Key")))
+          print("CF_CRON_AUTH_BINDING","CRON_SECRET" in props)
+          print("CF_SERVICE_AI_OPT_IN", "NAXA_SERVICE_AI_CRON_ENABLED" in props)
+          print("CF_SERVICE_AI_SWITCH", {"true":"on","false":"off"}.get(props.get("NAXA_SERVICE_AI_CRON_ENABLED",{}).get("text"),"unconfirmed"))
+          print("JIA_CI_PROVIDER_CONFIGURED",os.environ["GEMINI_CI"])
+          src=get("")
+          print("CF_CRON_HANDLER",b"naxa-service-ai-v1" in src)
+          print("CF_INVITATION_HANDLERS",b"naxa_invitation_command" in src)
+  hosted:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - name: Contrôler l’accès anonyme sans jeton ni invitation
+        shell: python
+        run: |
+          import http.client,json
+          failed=False
+          for name,path,payload in [("INV_ACCEPT","/api/invitations/accept",{}),("JIA_ANALYSE","/api/rapports/service/analyse",{"id":"00000000-0000-4000-8000-000000000000"})]:
+              c=http.client.HTTPSConnection("naxa-plus.naxa-home.workers.dev",timeout=25)
+              c.request("POST",path,body=json.dumps(payload),headers={"Authorization":"Bearer invalid","Content-Type":"application/json","Accept":"application/json"})
+              r=c.getresponse()
+              ok="application/json" in r.getheader("content-type","") and r.status in (401,403)
+              print("ROUTE_"+name,r.status,"reject",ok)
+              failed |= not ok
+          if failed:raise SystemExit("Unexpected response")
+  evidence:
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 4
+    steps:
+      - name: Vérifier la présence de preuves agrégées en lecture seule
+        shell: python
+        env:
+          PLUS_READ: ${{ secrets.NAXA_SUPABASE_PAT }}
+          MANAGEMENT: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          JOBLY_PAT: ${{ secrets.JOBLY_SUPABASE_PAT }}
+        run: |
+          import http.client,json,os
+          ref="eouwtuusnsuxaejsxknf"
+          def call(token,sql):
+              c=http.client.HTTPSConnection("api.supabase.com",timeout=20)
+              c.request("POST","/v1/projects/"+ref+"/database/query/read-only",body=json.dumps({"query":sql}),headers={"Authorization":"Bearer "+token,"Content-Type":"application/json","Accept":"application/json","User-Agent":"NAXA-CI"})
+              r=c.getresponse()
+              if r.status!=200:
+                  print("ACCESS_HTTP",r.status)
+                  return None
+              rows=json.loads(r.read())
+              return rows[0] if isinstance(rows,list) and len(rows)==1 and isinstance(rows[0],dict) else None
+          seen=set()
+          for label in ["PLUS_READ","MANAGEMENT","JOBLY_PAT"]:
+              key=os.environ.pop(label,"").strip()
+              if key.lower().startswith("bearer "):key=key[7:].strip()
+              if not key or key in seen:continue
+              seen.add(key)
+              schema=call(key,"select to_regclass('private.naxa_service_ai_jobs') is not null as jobs, to_regclass('public.naxa_access_invitations') is not null as invites")
+              if not schema:continue
+              print("PILOT_SCHEMA",schema.get("invites") is True,schema.get("jobs") is True)
+              if schema.get("invites"):
+                  inv=call(key,"""select exists(select 1 from public.naxa_access_invitations where workspace='pharmacy' and sent_at is not null and accepted_at>=sent_at and accepted_at<=expires_at and revoked_at is null and accepted_by=target_user_id and accepted_by<>invited_by) as ok""")
+                  if inv:print("INV_MATCHED_SENT_ACCEPTED",inv.get("ok") is True)
+              if schema.get("jobs"):
+                  ai=call(key,"""select exists(select 1 from private.naxa_service_ai_jobs where state='done' and result->>'provider'='gemini' and result->>'status'='disponible') as gemini,
+                  exists(select 1 from private.naxa_service_ai_jobs where state='done' and result->>'provider'='gemini' and (result ? 'request_id' or result ? 'responseId')) as provider_id,
+                  exists(select 1 from private.naxa_service_ai_jobs j join private.naxa_service_report_recipients rr on rr.report_id=j.report_id where j.state='done' and j.result->>'provider'='gemini' and rr.acknowledged_at>=j.finished_at) as acknowledged""")
+                  if ai:
+                      for k in ["gemini","provider_id","acknowledged"]:print("JIA_"+k.upper(),ai.get(k) is True)
+                  else:raise SystemExit("J’IA evidence unavailable")
+              if not schema.get("jobs") or not schema.get("invites") or not inv:raise SystemExit("Missing aggregate results")
+              break
+          else:raise SystemExit("Read-only API unavailable")
