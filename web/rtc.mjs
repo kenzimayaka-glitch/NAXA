@@ -38,13 +38,13 @@ export function guest(room,id,call,iceServers=[]){
  }
  return {start,stop}
 }
-export function receivers(root,call,iceServers=[]){
+export function receivers(root,call,iceServers=[],relayOnly=false){
  const peers=new Map()
  let generation=0
  function remove(key){
   const p=peers.get(key)
   if(!p)return
-  p.pc.close();p.view.srcObject=null;p.view.remove();peers.delete(key)
+  p.pc.close();p.view.srcObject?.getTracks().forEach(track=>track.stop());p.view.srcObject=null;p.view.remove();peers.delete(key)
  }
  function clear(){generation++;for(const key of peers.keys())remove(key)}
  async function sync(rooms){
@@ -54,7 +54,12 @@ export function receivers(root,call,iceServers=[]){
   await Promise.all(live.map(async g=>{
    const {key}=g
    const old=peers.get(key)
-   if(old)old.view.muted=g.muted
+   if(old){
+    old.view.muted=g.muted
+    if(!g.video)for(const track of old.view.srcObject.getVideoTracks()){
+     old.view.srcObject.removeTrack(track);track.stop()
+    }
+   }
    const base={p_room:g.room,p_guest:g.viewer}
    try{
     const offer=await call('signal',{...base,p_action:'read'})
@@ -62,7 +67,7 @@ export function receivers(root,call,iceServers=[]){
     if(!offer?.sdp){remove(key);return}
     if(old?.ticket===offer.ticket)return
     remove(key)
-    const pc=new RTCPeerConnection({iceServers})
+    const pc=new RTCPeerConnection({iceServers,iceTransportPolicy:relayOnly?'relay':'all'})
     const view=document.createElement('video')
     view.autoplay=true;view.playsInline=true;view.muted=g.muted
     view.dataset.room=g.room;view.dataset.guest=g.viewer;view.width=280;view.setAttribute('aria-label','Place '+g.seat)
