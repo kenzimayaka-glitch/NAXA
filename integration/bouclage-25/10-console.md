@@ -2,6 +2,22 @@
 
 25 décembre 2026 · 🟡 Technique · 🔴 Commercial
 
+## Qualification CTO du 25 décembre
+
+**CTO et intégration** · [Révision intégrée](https://github.com/kenzimayaka-glitch/NAXA/commit/ae4da9523b29e12f6ed596f7f17c016f4b1e6a83) · [ae4da952](https://github.com/kenzimayaka-glitch/NAXA/commit/ae4da9523b29e12f6ed596f7f17c016f4b1e6a83) · [Tableau CTO](CTO.md)
+
+**90 % non démontrés.** Périmètre complet à dénombrer. Les contrôles disponibles ne suffisent pas pour calculer un taux de livraison.
+
+| Contrôle ciblé | Résultat et environnement | Source et preuve | Limite |
+|---|---|---|---|
+| 🟢 Récupération ZIPPLE | Tests du client et parcours Chromium. Refus d’un acquittement portant un autre identifiant. Retour à la connexion sans conserver la demande. | [649cd9d9](https://github.com/kenzimayaka-glitch/NAXA/commit/649cd9d9839086da346a92091ba391ba3ac8b0af) · [Actions 160054010306](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51772816019/job/160054010306) | La disparition de la file ne prouve pas la révocation des anciennes sessions. |
+| 🟢 Indicateurs GrillaD et WideMeet | Chromium sur l’écran de diagnostic. L’affichage est limité au produit sélectionné et écarté en sortie de page, changement de session ou retrait des droits. | [8b8b018d](https://github.com/kenzimayaka-glitch/NAXA/commit/8b8b018d546b7ad31629d99717f3ff6d78b0f753) · [Actions 160055753011](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51773343882/job/160055753011) | Transport de test. Les habilitations des comptes réels restent à qualifier. |
+| 🟢 Assistance WideMeet | La réponse tardive d’un autre opérateur et la réponse visant un autre ticket sont refusées. Le retrait du rôle ferme le panneau. | [bdd0a666](https://github.com/kenzimayaka-glitch/NAXA/commit/bdd0a666926764e64c7c77109e96fe6d6003f180) · [Actions 160054325776](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51772913412/job/160054325776) | Composant isolé, hors session réelle. |
+
+**Prochaine validation** · Vérifier le journal et la révocation sur une instance autorisée.
+
+## Historique et réserves antérieures
+
 ## Reprise du 25 décembre · contrôles complémentaires
 
 [Source retenue d502346d](https://github.com/kenzimayaka-glitch/NAXA/commit/d502346ddcb59368e69020a6be7aee3e429c9ed6) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)

@@ -2,6 +2,22 @@
 
 25 décembre 2026 · 🟡 Technique · 🔴 Commercial
 
+## Qualification CTO du 25 décembre
+
+**Commerce et paiements** · [Révision intégrée](https://github.com/kenzimayaka-glitch/NAXA/commit/ae4da9523b29e12f6ed596f7f17c016f4b1e6a83) · [ae4da952](https://github.com/kenzimayaka-glitch/NAXA/commit/ae4da9523b29e12f6ed596f7f17c016f4b1e6a83) · [Tableau CTO](CTO.md)
+
+**90 % non démontrés.** Périmètre complet à dénombrer. Les contrôles disponibles ne suffisent pas pour calculer un taux de livraison.
+
+| Contrôle ciblé | Résultat et environnement | Source et preuve | Limite |
+|---|---|---|---|
+| 🟢 Reprise des lots hors ligne | 2/2 sur JVM. La file reste intacte si l’accusé vise un autre événement ou si les compteurs du lot divergent. | [eda5757a](https://github.com/kenzimayaka-glitch/NAXA/commit/eda5757a213a6a67b042f807ca5adca5295c8cd2) · [Actions 160053544167](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51772674174/job/160053544167) | L’inventaire entre GrillaD et ZIPPLE et la restauration Google restent ouverts. |
+
+**Distribution** · grillad · Compilation Release · [8546fb1a](https://github.com/kenzimayaka-glitch/NAXA/commit/8546fb1aed0244ddad5742801149b1167d960d6e) · [Actions 160055454959](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51773252933/job/160055454959). Sans signature commerciale.
+
+**Prochaine validation** · Reprendre les deux inventaires après annulation d’une commande liée.
+
+## Historique et réserves antérieures
+
 ## Reprise du 25 décembre · contrôles complémentaires
 
 [Source retenue d502346d](https://github.com/kenzimayaka-glitch/NAXA/commit/d502346ddcb59368e69020a6be7aee3e429c9ed6) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)

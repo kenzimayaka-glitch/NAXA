@@ -2,6 +2,21 @@
 
 25 décembre 2026 · 🟡 Technique · 🔴 Commercial
 
+## Qualification CTO du 25 décembre
+
+**CTO et intégration** · [Révision intégrée](https://github.com/kenzimayaka-glitch/NAXA/commit/ae4da9523b29e12f6ed596f7f17c016f4b1e6a83) · [ae4da952](https://github.com/kenzimayaka-glitch/NAXA/commit/ae4da9523b29e12f6ed596f7f17c016f4b1e6a83) · [Tableau CTO](CTO.md)
+
+**90 % non démontrés.** Périmètre complet à dénombrer. Les contrôles disponibles ne suffisent pas pour calculer un taux de livraison.
+
+| Contrôle ciblé | Résultat et environnement | Source et preuve | Limite |
+|---|---|---|---|
+| 🟢 Abonnements et commissions | 15/15 sur Node, dont quatre contrôles ajoutés. Une référence partagée est écartée sur toutes les lignes. Cinq produits distincts testés. Revoir une première activation ne génère aucune commission de renouvellement. | [649cd9d9](https://github.com/kenzimayaka-glitch/NAXA/commit/649cd9d9839086da346a92091ba391ba3ac8b0af) · [Actions 160054010647](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51772816019/job/160054010647) | Traitement de rapprochement en lecture sur données fictives. Aucune écriture dans la comptabilité. |
+| 🟢 Rappels avant et après l’échéance | 13/13 sur Node. Les rappels de H48 et H72 sont revalidés au moment de la remise. Paiement, blocage ou changement de destinataire les suppriment. Deux connexions SQLite, cinq produits et cinq clés uniques après réouverture. | [8b8b018d](https://github.com/kenzimayaka-glitch/NAXA/commit/8b8b018d546b7ad31629d99717f3ff6d78b0f753) · [Actions 160055753011](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51773343882/job/160055753011) | Horloge et comptes synthétiques. Aucun envoi ni ordonnanceur de production. |
+
+**Prochaine validation** · Relier chaque droit à l’écriture et à son bénéficiaire sur une instance habilitée.
+
+## Historique et réserves antérieures
+
 ## Reprise du 25 décembre · contrôles complémentaires
 
 [Source retenue d502346d](https://github.com/kenzimayaka-glitch/NAXA/commit/d502346ddcb59368e69020a6be7aee3e429c9ed6) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)

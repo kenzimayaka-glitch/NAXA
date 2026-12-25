@@ -2,6 +2,25 @@
 
 25 décembre 2026 · 🟡 Technique · 🔴 Commercial
 
+## Qualification CTO du 25 décembre
+
+**Métiers et médias** · [Continuité sectorielle](https://github.com/kenzimayaka-glitch/NAXA/blob/657ba118a6b98a085bb47dcd1940ae8ea878021c/docs/apps/naxa-collect/CONTINUITE_ET_CONTRE_AUDIT_NAXA_COLLECT.md) · [657ba118](https://github.com/kenzimayaka-glitch/NAXA/commit/657ba118a6b98a085bb47dcd1940ae8ea878021c) · [Tableau CTO](CTO.md)
+
+**90 % non démontrés.** 99 parcours · seuil 90. 20 partiels, 79 insuffisamment qualifiés. Aucun parcours intégralement certifié.
+
+| Contrôle ciblé | Résultat et environnement | Source et preuve | Limite |
+|---|---|---|---|
+| 🟢 P061 · comptage | 5 tests JVM et un parcours tactile Android 15 avec journal PostgreSQL isolé. Décompte de 5 000 XAF, refus d’un écart et d’un doublon présenté dans un autre ordre. | [60347a3d](https://github.com/kenzimayaka-glitch/NAXA/commit/60347a3d400035a9130c1abacebf5ac8d45c37af) · [Actions 160054510726](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51772959878/job/160054510726) | La pièce locale ne vaut ni remise de fonds ni paiement. |
+| 🟢 R13 · installation sans réseau | L’archive issue de la recette a été rapprochée de son empreinte et de son certificat de débogage. Installation sur Android 15, ouverture et annulation du formulaire, arrêt forcé et réouverture hors connexion. | [a6dbfd21](https://github.com/kenzimayaka-glitch/NAXA/commit/a6dbfd214104bb0e7458f083cdb039dc4eaf6752) · [Actions 160056471035](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51773568045/job/160056471035) | APK de démonstration. Signature commerciale et mise à niveau sans perte à prouver. |
+
+**Distribution** · naxa-collect · APK non signé · [60347a3d](https://github.com/kenzimayaka-glitch/NAXA/commit/60347a3d400035a9130c1abacebf5ac8d45c37af) · [Actions 160055172778](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51773159088/job/160055172778). Sans signature commerciale.
+
+[Archive Android de démonstration](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51772959878/artifacts/17844255252) · [Preuves R13](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51773568045/artifacts/17842979493). Certificat de débogage uniquement.
+
+**Prochaine validation** · Confronter la remise à deux, le retrait du consentement et la preuve opérateur.
+
+## Historique et réserves antérieures
+
 ## Reprise du 25 décembre · contrôles complémentaires
 
 [Source retenue ad2f7d8e](https://github.com/kenzimayaka-glitch/NAXA/commit/ad2f7d8e427ae3b23f8ac72043b118d970934db4) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)

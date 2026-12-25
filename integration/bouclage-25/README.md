@@ -1,6 +1,10 @@
 # NAXA · registre de continuité
 
-[**Reprise en cours et résultats des 25 périmètres**](REPRISE.md)
+[**Dernière qualification CTO du 25 décembre**](CTO.md) · **36 tâches fonctionnelles et d’installation réussies dans 23 exécutions, sur les 25 périmètres.** Les 15 contrôles de distribution sont comptés séparément. Aucun des 25 dossiers ne démontre 90 % du livrable commercial. Les recettes ciblées sont vertes, les produits restent en qualification.
+
+## Historique avant le lot CTO
+
+[**Reprise antérieure et résultats des 25 périmètres**](REPRISE.md)
 
 **25 périmètres couverts par au moins une nouvelle recette ciblée.** 46 tâches réussies dans 31 exécutions métier distinctes. Les contrôles de distribution et les essais antérieurs sont comptés séparément. Les 25 verdicts techniques restent partiels et les 25 mises en service restent bloquées.
 

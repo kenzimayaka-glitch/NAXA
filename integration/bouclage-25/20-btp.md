@@ -2,6 +2,25 @@
 
 25 décembre 2026 · 🟡 Technique · 🔴 Commercial
 
+## Qualification CTO du 25 décembre
+
+**Métiers et médias** · [Continuité sectorielle](https://github.com/kenzimayaka-glitch/NAXA/blob/8977a692871d62eb47b0c444683a52308ce6c07c/docs/apps/naxa-btp/CONTINUITE_NAXA_BTP.md) · [8977a692](https://github.com/kenzimayaka-glitch/NAXA/commit/8977a692871d62eb47b0c444683a52308ce6c07c) · [Tableau CTO](CTO.md)
+
+**90 % non démontrés.** 113 parcours · seuil 102. 18 partiels, 95 insuffisamment qualifiés. Aucun parcours intégralement certifié.
+
+| Contrôle ciblé | Résultat et environnement | Source et preuve | Limite |
+|---|---|---|---|
+| 🟢 P046 · rapprochement du bon | 5 tests JVM et un parcours tactile Android 15 avec journal PostgreSQL isolé. Bon de 30 kg à 120 XAF, valorisation de 3 600 XAF. Quantité divergente refusée. | [58f38189](https://github.com/kenzimayaka-glitch/NAXA/commit/58f38189c023a710ecfbe7fc74fc3c225579d984) · [Actions 160053213788](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51772567791/job/160053213788) | Le justificatif local ne crédite pas le destinataire. Le défaut interagents P046 reste rouge. |
+| 🟢 R13 · installation sans réseau | L’archive issue de la recette a été rapprochée de son empreinte et de son certificat de débogage. Installation sur Android 15, ouverture et annulation du formulaire, arrêt forcé et réouverture hors connexion. | [a6dbfd21](https://github.com/kenzimayaka-glitch/NAXA/commit/a6dbfd214104bb0e7458f083cdb039dc4eaf6752) · [Actions 160056470993](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51773568045/job/160056470993) | APK de démonstration. Signature commerciale et mise à niveau sans perte à prouver. |
+
+**Distribution** · naxa-btp · APK non signé · [58f38189](https://github.com/kenzimayaka-glitch/NAXA/commit/58f38189c023a710ecfbe7fc74fc3c225579d984) · [Actions 160055172771](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51773159088/job/160055172771). Sans signature commerciale.
+
+[Archive Android de démonstration](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51772567791/artifacts/17843451910) · [Preuves R13](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51773568045/artifacts/17843597791). Certificat de débogage uniquement.
+
+**Prochaine validation** · Rejouer le visa de réception à deux comptes et vérifier le crédit de stock unique chez le destinataire.
+
+## Historique et réserves antérieures
+
 ## Reprise du 25 décembre · contrôles complémentaires
 
 [Source retenue 31f9368d](https://github.com/kenzimayaka-glitch/NAXA/commit/31f9368d64ed431a596c62e48da3cb75fea45dd4) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)
@@ -21,7 +40,7 @@ Branche `work/naxa-btp` · [41db3336](https://github.com/kenzimayaka-glitch/NAXA
 
 ## Acquis antérieurs conservés
 
-Le transfert crédite le stock destinataire. Le rejeu et la correction après conflit restent rattachés au même dossier. 25 tests unitaires et contrôle de base isolée. 12 tests Android réussis.
+Le transfert dans le même journal crédite le stock destinataire. Ce constat historique ne s’étend pas au transfert entre deux agents. Le rejeu et la correction après conflit restent rattachés au même dossier. 25 tests unitaires et contrôle de base isolée. 12 tests Android réussis.
 
 [d195bbd2 · 51746706899](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51746706899)
 

@@ -2,6 +2,20 @@
 
 25 décembre 2026 · 🟡 Technique · 🔴 Commercial
 
+## Qualification CTO du 25 décembre
+
+**Opérations et terrain** · [Révision intégrée](https://github.com/kenzimayaka-glitch/NAXA/commit/ae4da9523b29e12f6ed596f7f17c016f4b1e6a83) · [ae4da952](https://github.com/kenzimayaka-glitch/NAXA/commit/ae4da9523b29e12f6ed596f7f17c016f4b1e6a83) · [Tableau CTO](CTO.md)
+
+**90 % non démontrés.** 76 exigences Android · seuil 69. CL02 exclut la preuve Web de la validation Android.
+
+| Contrôle ciblé | Résultat et environnement | Source et preuve | Limite |
+|---|---|---|---|
+| 🟢 Reprise des parcelles | 3/3 Web. Vérification de l’identité et du journal avant chaque échange. Récupération du reçu après perte de réponse sans doubler la première parcelle. | [f8326612](https://github.com/kenzimayaka-glitch/NAXA/commit/f8326612190aae177c1fab674b09aa678a26b065) · [Actions 160054066601](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51772834099/job/160054066601) | Stockage et transport simulés. La matrice CL02 attend une preuve Android. |
+
+**Prochaine validation** · Vérifier V09 à V15 sur deux sites, puis contrôler les écritures du marché et de la finance.
+
+## Historique et réserves antérieures
+
 ## Reprise du 25 décembre · contrôles complémentaires
 
 [Source retenue d502346d](https://github.com/kenzimayaka-glitch/NAXA/commit/d502346ddcb59368e69020a6be7aee3e429c9ed6) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)

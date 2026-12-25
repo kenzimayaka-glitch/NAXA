@@ -2,6 +2,22 @@
 
 25 décembre 2026 · 🟡 Technique · 🔴 Commercial
 
+## Qualification CTO du 25 décembre
+
+**CTO et intégration** · [Révision intégrée](https://github.com/kenzimayaka-glitch/NAXA/commit/ae4da9523b29e12f6ed596f7f17c016f4b1e6a83) · [ae4da952](https://github.com/kenzimayaka-glitch/NAXA/commit/ae4da9523b29e12f6ed596f7f17c016f4b1e6a83) · [Tableau CTO](CTO.md)
+
+**90 % non démontrés.** Périmètre complet à dénombrer. Les contrôles disponibles ne suffisent pas pour calculer un taux de livraison.
+
+| Contrôle ciblé | Résultat et environnement | Source et preuve | Limite |
+|---|---|---|---|
+| 🟢 Clôture et reçu PDF | 7/7 sur Android 15, dont deux nouveaux contrôles. Le changement de site réinitialise la pièce. Une restauration interrompue suspend l’export jusqu’à une relecture cohérente. | [7d1ad45a](https://github.com/kenzimayaka-glitch/NAXA/commit/7d1ad45ae24e0d9227b83f15e2b8baa2736d6946) · [Actions 160052859038](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51772461410/job/160052859038) | Port de caisse simulé. Huit critères SMS suspendus et exclus. |
+
+**Distribution** · kiosko · APK non signé · [0c1e601d](https://github.com/kenzimayaka-glitch/NAXA/commit/0c1e601d149955c83e7104c0a11b31a1672efc78) · [Actions 160053035274](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51772514751/job/160053035274). Sans signature commerciale.
+
+**Prochaine validation** · Vérifier les mêmes droits et les reçus sur deux sites du service autorisé.
+
+## Historique et réserves antérieures
+
 ## Reprise du 25 décembre · contrôles complémentaires
 
 [Source retenue d502346d](https://github.com/kenzimayaka-glitch/NAXA/commit/d502346ddcb59368e69020a6be7aee3e429c9ed6) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)

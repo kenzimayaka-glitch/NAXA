@@ -1,5 +1,9 @@
 # NAXA · reprise commerciale du 25 décembre 2026
 
+[**Dernière qualification CTO du 25 décembre**](CTO.md) · **36 tâches fonctionnelles et d’installation réussies dans 23 exécutions, sur les 25 périmètres.** Les 15 contrôles de distribution sont comptés séparément. Aucun des 25 dossiers ne démontre 90 % du livrable commercial. Les recettes ciblées sont vertes, les produits restent en qualification.
+
+## Historique avant le lot CTO
+
 **25 périmètres couverts par au moins une nouvelle recette ciblée.** 46 tâches réussies dans 31 exécutions métier distinctes. Les contrôles de distribution et les essais antérieurs sont comptés séparément. Les 25 verdicts techniques restent partiels et les 25 mises en service restent bloquées.
 
 [Source partagée d502346d](https://github.com/kenzimayaka-glitch/NAXA/commit/d502346ddcb59368e69020a6be7aee3e429c9ed6) · [14 révisions et correspondance des fichiers](reprise.json) · [987 entrées documentaires](EXIGENCES.md) · [PR nº 2](https://github.com/kenzimayaka-glitch/NAXA/pull/2)

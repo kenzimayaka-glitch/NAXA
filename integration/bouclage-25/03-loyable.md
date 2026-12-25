@@ -2,6 +2,23 @@
 
 25 décembre 2026 · 🟡 Technique · 🔴 Commercial
 
+## Qualification CTO du 25 décembre
+
+**Commerce et paiements** · [Révision intégrée](https://github.com/kenzimayaka-glitch/NAXA/commit/ae4da9523b29e12f6ed596f7f17c016f4b1e6a83) · [ae4da952](https://github.com/kenzimayaka-glitch/NAXA/commit/ae4da9523b29e12f6ed596f7f17c016f4b1e6a83) · [Tableau CTO](CTO.md)
+
+**90 % non démontrés.** 12 critères C01 à C12 · seuil 11. Les deux clients Web ne certifient pas la parité Android.
+
+| Contrôle ciblé | Résultat et environnement | Source et preuve | Limite |
+|---|---|---|---|
+| 🟢 Archive locative | 2/2 sur JVM. Montants XAF entiers et identités de pièces contrôlés avant lecture de l’archive. | [eda5757a](https://github.com/kenzimayaka-glitch/NAXA/commit/eda5757a213a6a67b042f807ca5adca5295c8cd2) · [Actions 160053544207](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51772674174/job/160053544207) | Aucune restauration Google ni réactivation du QR sur abonnement réel. |
+| 🟢 LOYABLE et Services · devis après coupure | Deux sessions Chromium et SQL N6 jetable. Pour deux unités à 5 000 FCFA, accusé d’un autre dossier refusé, décision interrompue puis rejouée. Un devis et une approbation persistés. Mission masquée après révocation. | [a7331426](https://github.com/kenzimayaka-glitch/NAXA/commit/a73314262390886e1834da779e1f75eb563e7d8c) · [Actions 160055671807](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51773319596/job/160055671807) | Transport commandé par la recette. Hébergement et appareils Android à qualifier. |
+
+**Distribution** · loyable · Compilation Release · [8546fb1a](https://github.com/kenzimayaka-glitch/NAXA/commit/8546fb1aed0244ddad5742801149b1167d960d6e) · [Actions 160055455012](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51773252933/job/160055455012). Sans signature commerciale.
+
+**Prochaine validation** · Comparer quittance et paiement sur deux clients Android après réabonnement.
+
+## Historique et réserves antérieures
+
 ## Reprise du 25 décembre · contrôles complémentaires
 
 [Source retenue d502346d](https://github.com/kenzimayaka-glitch/NAXA/commit/d502346ddcb59368e69020a6be7aee3e429c9ed6) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)

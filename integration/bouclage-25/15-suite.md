@@ -2,6 +2,20 @@
 
 25 décembre 2026 · 🟡 Technique · 🔴 Commercial
 
+## Qualification CTO du 25 décembre
+
+**Opérations et terrain** · [Révision intégrée](https://github.com/kenzimayaka-glitch/NAXA/commit/ae4da9523b29e12f6ed596f7f17c016f4b1e6a83) · [ae4da952](https://github.com/kenzimayaka-glitch/NAXA/commit/ae4da9523b29e12f6ed596f7f17c016f4b1e6a83) · [Tableau CTO](CTO.md)
+
+**90 % non démontrés.** 38 critères de recette · seuil 35. Référence Hôtellerie du 9 décembre, 22 validations en laboratoire, 7 partielles et 9 à qualifier.
+
+| Contrôle ciblé | Résultat et environnement | Source et preuve | Limite |
+|---|---|---|---|
+| 🟢 Chambres et QR | 1/1 sur serveur SQLite de laboratoire. Rejet d’une chambre substituée, d’un jeton expiré ou révoqué en cours de lecture. Deux chambres et trois traces après réouverture. | [f8326612](https://github.com/kenzimayaka-glitch/NAXA/commit/f8326612190aae177c1fab674b09aa678a26b065) · [Actions 160054067097](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51772834099/job/160054067097) | Aucun QR de production. Les 72 heures ne sont pas simulées. |
+
+**Prochaine validation** · Relier séjour, folio et caisse puis relever H0, H24, H48 et H72 sur les deux téléphones.
+
+## Historique et réserves antérieures
+
 ## Reprise du 25 décembre · contrôles complémentaires
 
 [Source retenue d502346d](https://github.com/kenzimayaka-glitch/NAXA/commit/d502346ddcb59368e69020a6be7aee3e429c9ed6) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)

@@ -2,6 +2,22 @@
 
 25 décembre 2026 · 🟡 Technique · 🔴 Commercial
 
+## Qualification CTO du 25 décembre
+
+**Commerce et paiements** · [Révision intégrée](https://github.com/kenzimayaka-glitch/NAXA/commit/ae4da9523b29e12f6ed596f7f17c016f4b1e6a83) · [ae4da952](https://github.com/kenzimayaka-glitch/NAXA/commit/ae4da9523b29e12f6ed596f7f17c016f4b1e6a83) · [Tableau CTO](CTO.md)
+
+**90 % non démontrés.** Périmètre complet à dénombrer. Les contrôles disponibles ne suffisent pas pour calculer un taux de livraison.
+
+| Contrôle ciblé | Résultat et environnement | Source et preuve | Limite |
+|---|---|---|---|
+| 🟢 Retrait du consentement | 3/3 sur JVM. Changement de compte, canal ou appareil pendant la capture, coupure et fragments absents. | [19c2c4b9](https://github.com/kenzimayaka-glitch/NAXA/commit/19c2c4b9f321024de3c0cba498128d537b485927) · [Actions 160052763066](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51772432601/job/160052763066) | La révocation sur appareil et le transport réel restent à prouver. |
+
+**Distribution** · services-beneficiaire · APK non signé · [8546fb1a](https://github.com/kenzimayaka-glitch/NAXA/commit/8546fb1aed0244ddad5742801149b1167d960d6e) · [Actions 160055172716](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51773159088/job/160055172716). Sans signature commerciale.
+
+**Prochaine validation** · Vérifier le retrait d’autorisation pendant une attente et la relecture après reconnexion.
+
+## Historique et réserves antérieures
+
 ## Reprise du 25 décembre · contrôles complémentaires
 
 [Source retenue d502346d](https://github.com/kenzimayaka-glitch/NAXA/commit/d502346ddcb59368e69020a6be7aee3e429c9ed6) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)

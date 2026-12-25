@@ -2,6 +2,20 @@
 
 25 décembre 2026 · 🟡 Technique · 🔴 Commercial
 
+## Qualification CTO du 25 décembre
+
+**Opérations et terrain** · [Révision intégrée](https://github.com/kenzimayaka-glitch/NAXA/commit/ae4da9523b29e12f6ed596f7f17c016f4b1e6a83) · [ae4da952](https://github.com/kenzimayaka-glitch/NAXA/commit/ae4da9523b29e12f6ed596f7f17c016f4b1e6a83) · [Tableau CTO](CTO.md)
+
+**90 % non démontrés.** Périmètre complet à dénombrer. Les contrôles disponibles ne suffisent pas pour calculer un taux de livraison.
+
+| Contrôle ciblé | Résultat et environnement | Source et preuve | Limite |
+|---|---|---|---|
+| 🟢 Rondes et reçus | 2/2 Web. Reçus de ronde isolés entre sites, interruption et reprise simulées. | [98e5922d](https://github.com/kenzimayaka-glitch/NAXA/commit/98e5922d1fecdcfebcbfe90e690b5240bdfbe885) · [Actions 160053130058](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51772542724/job/160053130058) | Matériel, capteurs et alerte de secours non éprouvés. |
+
+**Prochaine validation** · Déclencher la chaîne P1 en réseau dégradé avec les équipements habilités.
+
+## Historique et réserves antérieures
+
 ## Reprise du 25 décembre · contrôles complémentaires
 
 [Source retenue d502346d](https://github.com/kenzimayaka-glitch/NAXA/commit/d502346ddcb59368e69020a6be7aee3e429c9ed6) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)

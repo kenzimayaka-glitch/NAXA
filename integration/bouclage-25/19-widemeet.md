@@ -2,6 +2,23 @@
 
 25 décembre 2026 · 🟡 Technique · 🔴 Commercial
 
+## Qualification CTO du 25 décembre
+
+**CTO et intégration** · [Révision intégrée](https://github.com/kenzimayaka-glitch/NAXA/commit/ae4da9523b29e12f6ed596f7f17c016f4b1e6a83) · [ae4da952](https://github.com/kenzimayaka-glitch/NAXA/commit/ae4da9523b29e12f6ed596f7f17c016f4b1e6a83) · [Tableau CTO](CTO.md)
+
+**90 % non démontrés.** Périmètre complet à dénombrer. Les contrôles disponibles ne suffisent pas pour calculer un taux de livraison.
+
+| Contrôle ciblé | Résultat et environnement | Source et preuve | Limite |
+|---|---|---|---|
+| 🟢 Compte rendu publié et assistance | Dans Chromium, génération et relecture de deux PDF de quatre pages en français et anglais. Douze entrées invalides rejetées. Session remplacée et réponse d’un autre ticket isolées. | [bdd0a666](https://github.com/kenzimayaka-glitch/NAXA/commit/bdd0a666926764e64c7c77109e96fe6d6003f180) · [Actions 160054325776](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51772913412/job/160054325776) | Le panneau d’assistance est monté isolément avec le transport média désactivé pour la recette. FCM et appels réels non prouvés. |
+| 🟢 Stockage Android interrompu | 2/2 sur Android 15 après correction. Le premier essai a révélé une erreur d’écriture non signalée. Échec du flux et stockage plein sont désormais propagés. Réouverture page par page en français puis en anglais et contrôle de révocation avant écriture. | [4fc3e53c](https://github.com/kenzimayaka-glitch/NAXA/commit/4fc3e53c6af397eb5922a11bd9028fae6648c7d4) · [Actions 160054931470](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51773091648/job/160054931470) | Fournisseur d’erreur simulé et documents de test. Aucune révocation d’une copie locale déjà exportée. |
+
+**Distribution** · widemeet · APK non signé · [4fc3e53c](https://github.com/kenzimayaka-glitch/NAXA/commit/4fc3e53c6af397eb5922a11bd9028fae6648c7d4) · [Actions 160054978784](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51773104740/job/160054978784). Sans signature commerciale.
+
+**Prochaine validation** · Qualifier l’envoi FCM avec le rôle requis, la réception Android et l’ouverture de la salle.
+
+## Historique et réserves antérieures
+
 ## Reprise du 25 décembre · contrôles complémentaires
 
 [Source retenue d502346d](https://github.com/kenzimayaka-glitch/NAXA/commit/d502346ddcb59368e69020a6be7aee3e429c9ed6) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)

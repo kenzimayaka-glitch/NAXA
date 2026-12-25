@@ -2,6 +2,20 @@
 
 25 décembre 2026 · 🟡 Technique · 🔴 Commercial
 
+## Qualification CTO du 25 décembre
+
+**Opérations et terrain** · [Révision intégrée](https://github.com/kenzimayaka-glitch/NAXA/commit/ae4da9523b29e12f6ed596f7f17c016f4b1e6a83) · [ae4da952](https://github.com/kenzimayaka-glitch/NAXA/commit/ae4da9523b29e12f6ed596f7f17c016f4b1e6a83) · [Tableau CTO](CTO.md)
+
+**90 % non démontrés.** 220 critères de recette · seuil 198. Référence Campus237 du 9 décembre, 86 validations en laboratoire, 56 partielles et 78 à qualifier.
+
+| Contrôle ciblé | Résultat et environnement | Source et preuve | Limite |
+|---|---|---|---|
+| 🟢 Classe virtuelle et droits | 6/6 Web et serveur isolé. Attente WideMeet, retrait de l’invitation, changement d’identité et indisponibilité sans émission de jeton indu. | [98e5922d](https://github.com/kenzimayaka-glitch/NAXA/commit/98e5922d1fecdcfebcbfe90e690b5240bdfbe885) · [Actions 160053130088](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51772542724/job/160053130088) | Les échanges scolaires réels, les paiements et les bulletins restent ouverts. |
+
+**Prochaine validation** · Rapprocher les dossiers multi-enfants de deux établissements et le reçu Minesecpay.
+
+## Historique et réserves antérieures
+
 ## Reprise du 25 décembre · contrôles complémentaires
 
 [Source retenue d502346d](https://github.com/kenzimayaka-glitch/NAXA/commit/d502346ddcb59368e69020a6be7aee3e429c9ed6) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)

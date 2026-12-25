@@ -1,6 +1,10 @@
 # Jobly · état du BULK du 25 décembre 2026
 
-[**Dernière reprise différentielle**](bouclage-25/REPRISE.md) · 46 tâches métier supplémentaires dans 31 exécutions. 25 périmètres avec une validation ciblée, 0 autorisation de diffusion. Les résultats et révisions ci-dessous décrivent la campagne antérieure.
+[**Dernière qualification CTO du 25 décembre**](bouclage-25/CTO.md) · **36 tâches fonctionnelles et d’installation réussies dans 23 exécutions, sur les 25 périmètres.** Les 15 contrôles de distribution sont comptés séparément. Aucun des 25 dossiers ne démontre 90 % du livrable commercial. Les recettes ciblées sont vertes, les produits restent en qualification.
+
+## Historique avant le lot CTO
+
+[**Reprise différentielle précédente**](bouclage-25/REPRISE.md) · 46 tâches métier supplémentaires dans 31 exécutions. 25 périmètres avec une validation ciblée, 0 autorisation de diffusion. Les résultats et révisions ci-dessous décrivent la campagne antérieure.
 
 ## Historique avant cette reprise
 

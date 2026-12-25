@@ -1,5 +1,9 @@
 # Exigences réexaminées le 25 décembre
 
+[**Dernière qualification CTO du 25 décembre**](CTO.md) · **36 tâches fonctionnelles et d’installation réussies dans 23 exécutions, sur les 25 périmètres.** Les 15 contrôles de distribution sont comptés séparément. Aucun des 25 dossiers ne démontre 90 % du livrable commercial. Les recettes ciblées sont vertes, les produits restent en qualification.
+
+## Historique avant le lot CTO
+
 Ces constats complètent les [987 lignes historiques](EXIGENCES.md). Les identifiants renvoient à la grille de chaque produit. Un scénario ciblé peut réussir alors que l’exigence complète attend encore un essai. P046 garde le statut 🔴 sur le produit livré.
 
 | Produit et exigence | État | Résultat et environnement | Source et preuve | Responsable et prochain contrôle |

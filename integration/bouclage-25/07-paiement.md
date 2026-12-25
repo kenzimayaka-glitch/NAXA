@@ -2,6 +2,22 @@
 
 25 décembre 2026 · 🟡 Technique · 🔴 Commercial
 
+## Qualification CTO du 25 décembre
+
+**Commerce et paiements** · [Révision intégrée](https://github.com/kenzimayaka-glitch/NAXA/commit/ae4da9523b29e12f6ed596f7f17c016f4b1e6a83) · [ae4da952](https://github.com/kenzimayaka-glitch/NAXA/commit/ae4da9523b29e12f6ed596f7f17c016f4b1e6a83) · [Tableau CTO](CTO.md)
+
+**90 % non démontrés.** Périmètre complet à dénombrer. Les contrôles disponibles ne suffisent pas pour calculer un taux de livraison.
+
+| Contrôle ciblé | Résultat et environnement | Source et preuve | Limite |
+|---|---|---|---|
+| 🟢 Trois variantes du compagnon | 9/9 sur JVM. Id de l’événement et reçu cohérent exigés. États incomplets ou réponses croisées refusés. | [19c2c4b9](https://github.com/kenzimayaka-glitch/NAXA/commit/19c2c4b9f321024de3c0cba498128d537b485927) · [Actions 160052762696](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51772432601/job/160052762696) | Aucun SMS opérateur ni mouvement réel. |
+
+**Distribution** · naxa-paiement-professional · APK non signé · [8546fb1a](https://github.com/kenzimayaka-glitch/NAXA/commit/8546fb1aed0244ddad5742801149b1167d960d6e) · [Actions 160055172743](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51773159088/job/160055172743) / naxa-paiement-admin · APK non signé · [8546fb1a](https://github.com/kenzimayaka-glitch/NAXA/commit/8546fb1aed0244ddad5742801149b1167d960d6e) · [Actions 160055172768](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51773159088/job/160055172768) / naxa-paiement-standard · APK non signé · [8546fb1a](https://github.com/kenzimayaka-glitch/NAXA/commit/8546fb1aed0244ddad5742801149b1167d960d6e) · [Actions 160055172774](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51773159088/job/160055172774). Sans signature commerciale.
+
+**Prochaine validation** · Comparer retard et doublon avec consentement sur les appareils payeur et bénéficiaire.
+
+## Historique et réserves antérieures
+
 ## Reprise du 25 décembre · contrôles complémentaires
 
 [Source retenue d502346d](https://github.com/kenzimayaka-glitch/NAXA/commit/d502346ddcb59368e69020a6be7aee3e429c9ed6) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)

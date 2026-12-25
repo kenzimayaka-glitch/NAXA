@@ -2,6 +2,22 @@
 
 25 décembre 2026 · 🟡 Technique · 🔴 Commercial
 
+## Qualification CTO du 25 décembre
+
+**Commerce et paiements** · [Révision intégrée](https://github.com/kenzimayaka-glitch/NAXA/commit/ae4da9523b29e12f6ed596f7f17c016f4b1e6a83) · [ae4da952](https://github.com/kenzimayaka-glitch/NAXA/commit/ae4da9523b29e12f6ed596f7f17c016f4b1e6a83) · [Tableau CTO](CTO.md)
+
+**90 % non démontrés.** 179 scénarios historiques · seuil 162. Les 222 recettes d’interface forment une autre liste. Les deux séries ne sont pas additionnées.
+
+| Contrôle ciblé | Résultat et environnement | Source et preuve | Limite |
+|---|---|---|---|
+| 🟢 Pièces de caisse | 2/2 sur JVM. Taille, type annoncé et en-tête des pièces contrôlés avant traitement. | [eda5757a](https://github.com/kenzimayaka-glitch/NAXA/commit/eda5757a213a6a67b042f807ca5adca5295c8cd2) · [Actions 160053544257](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51772674174/job/160053544257) | La lecture de l’en-tête ne valide pas le contenu complet du fichier. |
+
+**Distribution** · zipple · Compilation Release · [8546fb1a](https://github.com/kenzimayaka-glitch/NAXA/commit/8546fb1aed0244ddad5742801149b1167d960d6e) · [Actions 160055454708](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51773252933/job/160055454708). Sans signature commerciale.
+
+**Prochaine validation** · Reprendre une commande depuis le QR de table et comparer le reçu après partage de l’addition.
+
+## Historique et réserves antérieures
+
 ## Reprise du 25 décembre · contrôles complémentaires
 
 [Source retenue d502346d](https://github.com/kenzimayaka-glitch/NAXA/commit/d502346ddcb59368e69020a6be7aee3e429c9ed6) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)

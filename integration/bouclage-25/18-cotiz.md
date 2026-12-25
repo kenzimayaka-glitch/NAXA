@@ -2,6 +2,21 @@
 
 25 décembre 2026 · 🟡 Technique · 🔴 Commercial
 
+## Qualification CTO du 25 décembre
+
+**Opérations et terrain** · [Révision intégrée](https://github.com/kenzimayaka-glitch/NAXA/commit/ae4da9523b29e12f6ed596f7f17c016f4b1e6a83) · [ae4da952](https://github.com/kenzimayaka-glitch/NAXA/commit/ae4da9523b29e12f6ed596f7f17c016f4b1e6a83) · [Tableau CTO](CTO.md)
+
+**90 % non démontrés.** 61 critères B2 · seuil 55. 37 verts et 24 jaunes historiques. Les tests RPC ne certifient pas tout le parcours utilisateur.
+
+| Contrôle ciblé | Résultat et environnement | Source et preuve | Limite |
+|---|---|---|---|
+| 🟢 B2-10.08 · ventilation | 2/2 sur Chromium et IndexedDB. Ventilation figée, doublons refusés, brouillon conservé sans identifiant de lot valide. Réouverture d’onglet et deux reprises testées. | [7e04b0e1](https://github.com/kenzimayaka-glitch/NAXA/commit/7e04b0e1bb8bb07363e5dafc65644ec657656348) · [Actions 160054359764](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51772923679/job/160054359764) | Transport simulé. Parité Android et autorisations réelles ouvertes. |
+| 🟢 B2-X.02 et B2-10.07 · restauration et confirmation | PostgreSQL 17 isolé. 50 tables restaurées dont 21 B1 et 29 B2. Deux transactions concurrentes, un lot et un reçu pour 100 + 200 XAF fictifs. Contrôle indépendant de la première ligne et seconde ligne encore déclarée, accès tiers et doublons refusés. | [1b385f7a](https://github.com/kenzimayaka-glitch/NAXA/commit/1b385f7a347006d5f4399439ec4351c6f1f34fc4) · [Actions 160055329885](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51773212982/job/160055329885) | Contrôles partiels de B2-10.02, 11.02, 12.01, 13.01, 20.02, 20.04 et X.01. Aucun hébergement, mouvement réel ou visa du groupe. |
+
+**Prochaine validation** · Vérifier la chaîne DRAW, la contestation, les deux SMS volontaires et le procès-verbal du groupe.
+
+## Historique et réserves antérieures
+
 ## Reprise du 25 décembre · contrôles complémentaires
 
 [Source retenue d502346d](https://github.com/kenzimayaka-glitch/NAXA/commit/d502346ddcb59368e69020a6be7aee3e429c9ed6) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)

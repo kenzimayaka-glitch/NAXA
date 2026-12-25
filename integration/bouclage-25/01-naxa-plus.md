@@ -2,6 +2,22 @@
 
 25 décembre 2026 · 🟡 Technique · 🔴 Commercial
 
+## Qualification CTO du 25 décembre
+
+**Commerce et paiements** · [Révision intégrée](https://github.com/kenzimayaka-glitch/NAXA/commit/ae4da9523b29e12f6ed596f7f17c016f4b1e6a83) · [ae4da952](https://github.com/kenzimayaka-glitch/NAXA/commit/ae4da9523b29e12f6ed596f7f17c016f4b1e6a83) · [Tableau CTO](CTO.md)
+
+**90 % non démontrés.** 194 vues · seuil 175. 67 vues avec trace au moins partielle et 127 sans trace dans le précédent relevé. Ce dénominateur mesure les écrans.
+
+| Contrôle ciblé | Résultat et environnement | Source et preuve | Limite |
+|---|---|---|---|
+| 🟢 Livraison · reprise de la confirmation | 9/9 sur les routes du serveur avec authentification et RPC simulés. Après partage, une lecture interrompue renvoie 202. La relecture confirme la réservation sans second débit logique. Reçus incohérents refusés. | [4e2f860a](https://github.com/kenzimayaka-glitch/NAXA/commit/4e2f860a5df6175c92b2da0035b55598d63a8de8) · [Actions 160054085622](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51772839990/job/160054085622) | Pas de débit opérateur ni de lecture hébergée. |
+| 🟢 DSF · export XLSX | 6/6 sur les routes avec données synthétiques, 61 annexes au régime Normal et 17 au SMT. Quatre totaux par format, réouverture du classeur, refus des dossiers périmés et retrait des droits après lecture. | [6278c395](https://github.com/kenzimayaka-glitch/NAXA/commit/6278c395488f16ad3833347eeec54478febfb9d7) · [Actions 160057031570](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51773740760/job/160057031570) | 95 correspondances directes encore sans données dans le premier jeu Normal. Aucun dépôt ni visa DGI. |
+| 🟢 DSF · 95 correspondances du régime Normal | 2/2 sur Node et contrôle TypeScript strict. Les 95 cellules liées sont vérifiées avec des montants distincts positifs, négatifs ou nuls. Les anomalies de formule et de cache sont détectées. | [be1fdbdc](https://github.com/kenzimayaka-glitch/NAXA/commit/be1fdbdc36991975d79923e41c2e1ca52abd65be) · [Actions 160057744733](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51773964225/job/160057744733) | Le premier jeu incomplet est complété. La validation sur les pièces habilitées et le dépôt DGI restent ouverts. |
+
+**Prochaine validation** · Vérifier les annexes sur les pièces autorisées et rapprocher sur appareils le reçu de livraison avec la caisse Express.
+
+## Historique et réserves antérieures
+
 [Registre visuel des 194 vues NAXA+](visuel-01.csv) · [Révisions, empreintes des archives et mesures Android](visuel-01.json)
 
 ## Reprise du 25 décembre · contrôles complémentaires
