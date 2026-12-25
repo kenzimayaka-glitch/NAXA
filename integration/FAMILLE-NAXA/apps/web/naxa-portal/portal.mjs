@@ -88,4 +88,17 @@ const track=document.querySelector('.showcase-track');if(track){const links=[...
     schedule();
   }catch(error){disable();}
 })();
-
+import {mountSupport} from './livechat-client.mjs';
+const chatLaunch=document.querySelector('#chat-launch'), chatPanel=document.querySelector('#chat-panel');
+if(chatLaunch&&chatPanel){
+ const toggleChat=open=>{
+  chatPanel.hidden=!open;
+  chatLaunch.setAttribute('aria-expanded',String(open));
+  (open?document.querySelector('#chat-product'):chatLaunch)?.focus();
+ };
+ chatLaunch.hidden=false;
+ chatLaunch.addEventListener('click',()=>toggleChat(chatPanel.hidden));
+ document.querySelector('#chat-close').addEventListener('click',()=>toggleChat(false));
+ chatPanel.addEventListener('keydown',event=>{if(event.key==='Escape')toggleChat(false);});
+ mountSupport({lang});
+}

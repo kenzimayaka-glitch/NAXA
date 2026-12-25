@@ -1,0 +1,132 @@
+name: Jobly · APK origin pinned sources
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  apk:
+    name: APK ${{ matrix.clients }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: plus
+            root: integration/NAXA/android
+            clients: app
+            project: .
+            origin: bulk/qualification-20261225
+            revision: fe2aa8776b7b44d6a3807b7f72652aed71d7795e
+          - profile: family
+            root: integration/FAMILLE-NAXA
+            clients: bootik
+            project: apps/android/bootik/qualification
+            origin: bulk/qualification-20261225
+            revision: fe2aa8776b7b44d6a3807b7f72652aed71d7795e
+          - profile: family
+            root: integration/FAMILLE-NAXA
+            clients: grillad
+            project: apps/android/grillad-navigation3
+            origin: bulk/qualification-20261225
+            revision: fe2aa8776b7b44d6a3807b7f72652aed71d7795e
+          - profile: family
+            root: integration/FAMILLE-NAXA
+            clients: loyable
+            project: apps/android/loyable-navigation3
+            origin: bulk/qualification-20261225
+            revision: fe2aa8776b7b44d6a3807b7f72652aed71d7795e
+          - profile: family
+            root: integration/FAMILLE-NAXA
+            clients: naxa-services naxa-services-beneficiary
+            project: apps/android/naxa-services/standalone
+            origin: bulk/qualification-20261225
+            revision: fe2aa8776b7b44d6a3807b7f72652aed71d7795e
+          - profile: family
+            root: integration/FAMILLE-NAXA
+            clients: zipple
+            project: .
+            origin: bulk/qualification-20261225
+            revision: fe2aa8776b7b44d6a3807b7f72652aed71d7795e
+          - profile: family
+            root: integration/FAMILLE-NAXA
+            clients: cotiz
+            project: .
+            origin: work/cotiz
+            revision: a0140fd6132149b578cb8ebc7d1a7d92df725c83
+          - profile: family
+            root: integration/FAMILLE-NAXA
+            clients: widemeet
+            project: .
+            origin: work/widemeet
+            revision: 3ffbb5d6b1fea4bf8c1de719c290ee2010118dfa
+          - profile: family
+            root: integration/FAMILLE-NAXA
+            clients: naxa-security
+            project: .
+            origin: work/vigil-by-naxa
+            revision: 15a3254c0d337da80ffff5e4d7fb7b279aa679dc
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/actions
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ matrix.revision }}
+          path: pinned
+          persist-credentials: false
+          sparse-checkout: ${{ matrix.root }}
+      - name: Verify source provenance
+        run: |
+          test "$(git -C pinned rev-parse HEAD)" = "${{ matrix.revision }}"
+          echo "PIN ${{ matrix.origin }} ${{ matrix.revision }}"
+      - uses: ./.github/actions/original-clients
+        env:
+          FAMILY_ANON: ${{ vars.LOYABLE_PUBLIC_KEY }}
+        with:
+          source: ${{ matrix.profile }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-read-only: true
+      - name: Build and verify debug APKs
+        env:
+          LOYABLE_HOSTED_BUILD: 'true'
+          NS_CI_DIRECT_KSP: '1'
+          CLIENTS: ${{ matrix.clients }}
+        working-directory: pinned/${{ matrix.root }}
+        run: |
+          tasks=()
+          for name in $CLIENTS; do tasks+=(":$name:assembleDebug"); done
+          code=0
+          gradle --configure-on-demand -p "${{ matrix.project }}" --continue --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx4g -Dfile.encoding=UTF-8" -Pkotlin.compiler.execution.strategy=in-process -Pandroid.useAndroidX=true "${tasks[@]}" > "$RUNNER_TEMP/gradle.log" 2>&1 || code=$?
+          python3 - <<'PY'
+          import re,pathlib,os
+          log=pathlib.Path(os.environ['RUNNER_TEMP'],'gradle.log').read_text(errors='replace')
+          for l in log.splitlines():
+            if re.match(r'^(e: |ERROR: |\* What went wrong|Execution failed|> |Cannot |Could not |.*[Ee]xception:|BUILD |.*error:|.*failed for|.*requires |.*compile against|.*AAR metadata|.*is currently compiled|.*has not been set)',l) and not re.search(r'eyJ|sb_(publishable|secret)|token|password|signingKey',l,re.I):
+              print(l[:320])
+          PY
+          tools="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)"
+          for name in $CLIENTS; do
+            path="apps/android/$name"
+            if [ "$name" = app ]; then path=app; fi
+            apk="$path/build/outputs/apk/debug/$name-debug.apk"
+            if ! test -s "$apk"; then echo "ABSENT $name"; code=1; continue; fi
+            "$tools" verify "$apk"
+            python3 - "$apk" "$name" <<'PY'
+          import os,sys,zipfile
+          with zipfile.ZipFile(sys.argv[1]) as ap:
+            target=os.environ['SUPABASE_PROJECT_REF'].encode()
+            if sys.argv[2]=='naxa-security':target=os.environ['SECURITY_PUBLISHABLE_KEY'].encode()
+            if not any(target in ap.read(p) for p in ap.namelist() if p.endswith('.dex')):raise SystemExit('No compiled target in '+sys.argv[2])
+          print('VERIFIED',sys.argv[2])
+          PY
+            sha256sum "$apk"
+          done
+          exit "$code"
