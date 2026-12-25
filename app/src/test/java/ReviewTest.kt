@@ -4,6 +4,21 @@ import org.junit.Test
 import org.junit.Assert.*
 
 class ReviewTest{
+ @Test fun correctionChangesTheActualSetOfSeats(){
+  for(s in listOf("28,1","01,028","028,01")){
+   assertTrue(runCatching{correctedDraft(h,"a",s)}.isFailure)
+  }
+  val changed=correctedDraft(h,"a","1,27")
+  assertEquals(setOf("1","27"),occupied(changed))
+  assertEquals("G1",changed.last()[4])
+  assertEquals(setOf("1","28"),occupied(h))
+ }
+ @Test fun confirmPassengerCountAndRouteBeforeSaving(){
+  assertTrue(runCatching{propose(h,"a",1,listOf("2","G2","001"))}.isFailure)
+  assertTrue(runCatching{propose(emptyList(),"b",0,root.drop(3).toMutableList().apply{set(0," Douala ")})}.isFailure)
+  assertEquals("2",propose(h,"a",1,listOf("2","G2","1"))[3])
+ }
+
  val root=listOf("0","a","t","Bafoussam","Douala","2099-05-10","23:45","A","32","5000")
  val h=listOf(root,listOf("1","a","t","1,28","G1","2"))
  fun other(date:String,time:String)=root.toMutableList().apply{set(1,"b");set(5,date);set(6,time);set(7,"B")}

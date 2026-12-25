@@ -28,7 +28,7 @@ fun propose(all:Journal,id:String,op:Int,v:Line):Line{
  val root=h.firstOrNull()?:emptyList()
  require(h.none{it[0]==op.toString()&&it.drop(3)==v}){"Opération déjà enregistrée"}
  when(op){
- 0->{date(v[2]);require(!v[0].equals(v[1],true)){"Choisir deux villes distinctes"}
+ 0->{date(v[2]);require(!v[0].trim().equals(v[1].trim(),true)){"Choisir deux villes distinctes"}
  require(v[4].none{it.isISOControl()}){"Véhicule invalide"}
  val time=runCatching{java.time.LocalDateTime.parse(v[2]+"T"+v[3])}.getOrNull()
  require(v[3].length==5 && time!=null && time.isAfter(java.time.LocalDateTime.now(java.time.ZoneId.of("Africa/Douala")))){"Départ futur requis"}
@@ -36,7 +36,7 @@ fun propose(all:Journal,id:String,op:Int,v:Line):Line{
  require(all.none{it[0]=="0"&&it[7].trim().equals(v[4].trim(),true)&&it[5]==v[2]&&it[6]==v[3]&&all.none{a->a[1]==it[1]&&a[0]=="3"}}){"Véhicule déjà prévu à cette heure"}}
  1->{require(java.time.LocalDateTime.parse(root[5]+"T"+root[6]).isAfter(java.time.LocalDateTime.now(java.time.ZoneId.of("Africa/Douala")))){"Départ déjà passé"}
  val seats=v[0].split(",").map{positive(it)}
- require(seats.distinct().size==seats.size && seats.size.toLong()==positive(v[2])){"Un siège distinct par voyageur"}
+ require(v[2].length<=2 && seats.distinct().size==seats.size && seats.size.toLong()==positive(v[2])){"Un siège distinct par voyageur"}
  require(seats.all{it<=root[8].toLong() && it.toString() !in occupied(h)}){"Siège indisponible"}
  require(h.none{it[0]=="1"&&it[4]==v[1]}){"Groupe déjà saisi"}}
  2->require(activeGroups(h).any{it[4]==v[0]}){"Groupe absent ou déjà libéré"}
@@ -53,7 +53,7 @@ fun balanceText(h:Journal):String{
 
 data class Attention(val flags:List<Boolean>,val note:String)
 val views=listOf("Tous","Disponibles","Complets","Retirés")
-fun attention(h:Journal,now:java.time.LocalDateTime=java.time.LocalDateTime.now()):Attention{
+fun attention(h:Journal,now:java.time.LocalDateTime=java.time.LocalDateTime.now(java.time.ZoneId.of("Africa/Douala"))):Attention{
  val r=h.first()
  val today=now.toLocalDate().toString()
  val remaining=r[8].toInt()-occupied(h).size
@@ -99,5 +99,9 @@ internal fun correctedDraft(log:Journal,id:String,value:String):Journal{
  val fields=before.drop(3).toMutableList().apply{set(index,text)}
  val other=log.toMutableList().apply{removeAt(position)}
  val after=propose(other,id,before[0].toInt(),fields)
+ if(before[0]=="1"){
+  fun seats(line:Line)=line[3].split(",").map{positive(it)}.toSet()
+  require(seats(after)!=seats(before)){"Sélection inchangée · choisissez d’autres sièges"}
+ }
  return log.toMutableList().apply{set(position,after)}
 }
