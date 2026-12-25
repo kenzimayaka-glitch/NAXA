@@ -1,5 +1,29 @@
 # Reprise Android du 25 décembre 2026
 
+## Bouclage ciblé du 25 décembre 2026 · GitHub Actions Jobly
+
+**Verdict technique 🟡 partiel. Verdict commercial 🔴 non validé.**
+
+Reprise de [15a3254c](https://github.com/kenzimayaka-glitch/NAXA/commit/15a3254c0d337da80ffff5e4d7fb7b279aa679dc) sur `work/vigil-by-naxa`. Contrôles nouveaux sur données synthétiques et runners isolés. Aucune migration Supabase, publication ni opération réelle. Les résultats ci-dessous remplacent seulement les constats correspondants dans l’historique. Les autres preuves restent attachées à leur version.
+
+| Exigence | État | Résultat vérifié ou contrôle restant | Révision et preuve, ou responsable |
+|---|---|---|---|
+| Alarmes et escalade interne | 🟢 | Android 14, quatre tests instrumentés dans VerifiedAlarmDeviceTest. L’accusé et la relecture ciblée doivent concorder sur l’alarme, le site et l’organisation. Le changement de site efface l’affichage. Une interruption impose une nouvelle lecture sans deuxième envoi automatique. | [d3334f3c](https://github.com/kenzimayaka-glitch/NAXA/commit/d3334f3cdf7e9cdbf3bf0c3800e3507cafac49f6) · [Actions 51753359272](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51753359272/job/159991168767) |
+| Rapport multisite | 🟢 | Même campagne. Refus des lignes étrangères ou dupliquées et d’un rapport multisite présenté pour un site unique. | [d3334f3c](https://github.com/kenzimayaka-glitch/NAXA/commit/d3334f3cdf7e9cdbf3bf0c3800e3507cafac49f6) · [Actions 51753359272](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51753359272/job/159991168767) |
+| Mandat du compte Web | 🟢 | Node 22, quatre tests de requêtes simulées. Contrôle avant et après lecture, interdiction d’une consultation après révocation, validation de l’organisation, du site et de l’identifiant. | [b39bb19b](https://github.com/kenzimayaka-glitch/NAXA/commit/b39bb19b5b7b809ad17efb4796556e18aa812494) · [Actions 51754568197](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51754568197/job/159995075358) |
+| Accusé d’escalade Web | 🟢 | Node 22, un test couvrant les divergences d’événement, alarme, acteur, opération, effet physique et un accusé conforme. | [3f0eba88](https://github.com/kenzimayaka-glitch/NAXA/commit/3f0eba889a4a1adfb54d5b5aad093d332dd0daee) · [Actions 51754689707](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51754689707/job/159995474258) |
+| Navigation et rendu Web | 🟢 | Chromium isolé. Depuis la connexion synthétique, ouverture de B3.07, escalade interne vérifiée puis relecture interrompue. Sur B3.02, calcul du rapport consolidé et affichage de la commande CSV. Le test intercepte tous les appels hors du serveur local. | [3f0eba88](https://github.com/kenzimayaka-glitch/NAXA/commit/3f0eba889a4a1adfb54d5b5aad093d332dd0daee) · [Actions 51754689674](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51754689674/job/159995474019) |
+| Corrections après échecs | 🟢 | [Émulateur](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51752787535) corrigé après ambiguïté de nom dans la donnée de recette Kotlin. Les contrôles [du transport](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51754396099) puis [de la navigation](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51754568202) ont révélé un filtre de site absent et un écran non relié à la racine. Les campagnes ci-dessus vérifient les corrections. | [3f0eba88](https://github.com/kenzimayaka-glitch/NAXA/commit/3f0eba889a4a1adfb54d5b5aad093d332dd0daee) · [Actions 51754689674](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51754689674/job/159995474019) |
+| Rondes, réseau et rapports | 🟡 | Les preuves antérieures de ronde restent acquises. Vérifier la reprise après arrêt du processus hors ligne, deux agents dans deux sites et le contenu final de l’export avec les autorisations hébergées. | Exploitation Vigil et QA terrain |
+| P1 et secours | 🟡 | La saisie du motif P1 et l’escalade interne n’établissent aucune remise à une astreinte ou aux secours. Mesurer livraison, prise en charge, suppléance et clôture sur la chaîne autorisée. | Responsable de sûreté et astreinte |
+| Badges, capteurs et caméra | 🔴 | Vérifier l’équipement habilité, sa révocation, les coupures réseau et la reprise sur appareils physiques. La validation de caméra virtuelle antérieure demeure limitée à son scénario. | Responsable du site et intégrateur matériel |
+| Hébergement et distribution | 🔴 | Confirmer les droits de la cible, les options de déploiement des panneaux et la signature du candidat commun. Aucune intervention terrain réalisée. | Exploitation et responsable de livraison |
+
+Les campagnes ciblées ne certifient ni la qualification complète du produit, ni le candidat commun, ni le fonctionnement sur matériel réel. Les contrôles ordinaires des workflows restent prévus pour les modifications ultérieures.
+
+## Historique de qualification
+
+
 ## Correctifs du 25 décembre 2026 · Jobly
 
 **🟡 Rondes manuelles. 🔴 Sortie commerciale non validée.**
