@@ -74,3 +74,12 @@ Branche `work/naxa-rh`, candidat `2b9098f40c2470e9a1d07d3e455e2df608e76b2e`. [Gi
 Recherche par nom FR/EN en mémoire sur les seules entrées autorisées, effacement à la révocation, annuaire défilable et prise en compte du clavier. Accès retiré, recherche réinitialisée, page vide et échec distincts validés sur fixtures. Les captures masquées par la configuration Google du run 51692763846 sont écartées. Le nouveau run vérifie la fenêtre active. L’identité et le serveur RH réels restent à qualifier.
 
 Corpus commun vérifié au manifeste Campus237 du 22 décembre. 22 originaux de la bibliothèque contrôlés sur SHA-256 complet, 2 objets GitHub [contrôlés par Actions](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51692763846). Les originaux sont la référence en cas de divergence du PDF. Les captures d’entrée en clair et en sombre à 200 % ne couvrent ni tous les écrans ni les transitions. TalkBack réel, qualification physique et parité exhaustive restent ouverts. Aucune publication.
+
+
+## 25 décembre 2026 — BULK 3 Android
+
+Branche `work/naxa-rh`, reprise `57b6ad84`, candidat `7e3f5b69981267ee07d264b2a1671ff9b7d97cd5`. [GitHub Actions 51699304202](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51699304202) sur Android 15 API 35, 4/4 tests instrumentés ciblés, aucun ignoré. [Captures et rapport](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51699304202/artifacts/17813868527) à conservation limitée. Classe `cm.naxa.rh.HrDirectoryScreenTest`. Ne pas additionner aux tests de BULK 2.
+
+Recherche locale insensible à la casse et aux accents, mots dans un ordre libre, effacement, annonce du nombre de résultats et restitution du nom original. Révocation et changement de site testés sur fixtures. Le manifeste ne déclare pas Internet, le fournisseur d’identité et la source RH réelle restent à qualifier. Aucun profil synthétique dans le lanceur.
+
+Les 24 références de la BULK 2 restent le corpus. Les captures de lancement clair et sombre à 200 % ne permettent pas de conclure sur la parité complète, les animations ou TalkBack réel. Restent ouverts les espaces authentifiés à cinq onglets selon droits, la validation métier connectée et le contrôle physique. Aucune publication ni migration.
