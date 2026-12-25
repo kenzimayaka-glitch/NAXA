@@ -7,14 +7,434 @@ permissions:
   contents: read
 jobs:
   verify:
-    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/audrey-six-qualification-2512'
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/audrey-six-qualification-2512' && !contains(github.event.head_commit.message, '[services-check]') && !contains(github.event.head_commit.message, '[release-check]') && !contains(github.event.head_commit.message, '[android-site]') && !contains(github.event.head_commit.message, '[team-dates]')
+    name: ${{ matrix.app }} · 2825ba42
+    runs-on: ubuntu-24.04
+    timeout-minutes: 38
+    strategy:
+      fail-fast: false
+      matrix:
+        include: [{"app":"naxa360","base":"ff177f4bb017da4a1cfaa1af7ac19a4b7be8b3e0","digest":"886542c2f96cf1f0107e162ee4544a95788841438167bc0de4fb9149c1545411","gradle":"8.13"},{"app":"naxa-rh","base":"ff177f4bb017da4a1cfaa1af7ac19a4b7be8b3e0","digest":"35447e5139c25b0bd128c05a801fcf25a76c5025da5f3f135496a2ca251a4ca0","gradle":"8.13"},{"app":"naxa-btp","base":"8977a692871d62eb47b0c444683a52308ce6c07c","digest":"dd1e7c586473c32d59247c4d5fd1793832f4b477a5784ae6996496548400129e","gradle":"8.14.3"},{"app":"naxa-logistics","base":"6c1c62d4aad8664e972e45af0df4a87dbd148a34","digest":"e33b8cbf30276e59e25772c42790350a259437013dcee6b03806426f6d2e3fa0","gradle":"8.14.3"},{"app":"naxa-finance","base":"b7bdfe55ed82aad7d5a1c9738dc272732bb1a39d","digest":"e6c916d14eb60d45a85160110a417eeb5f5ca26a7dc5baabc523ee0d05bf8c7a","gradle":"8.14.3"},{"app":"naxa-collect","base":"657ba118a6b98a085bb47dcd1940ae8ea878021c","digest":"95981aefbcb23bfc84ac1ae502e547c761974001de44ef2df06cce9afc353f30","gradle":"8.14.3"}]
+    env:
+      SOURCE: '2825ba4223083b64132edc445f8254c8ab53622e'
+      APP: ${{ matrix.app }}
+      DIGEST: ${{ matrix.digest }}
+    steps:
+      - name: Préparer une clé dédiée à cette seule exécution
+        id: session
+        run: |
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          key=X25519PrivateKey.generate()
+          (Path(os.environ['RUNNER_TEMP'])/'recipient.key').write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('public.txt').write_text(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as dest: print('pub='+pub,file=dest)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.session.outputs.pub }}
+          path: public.txt
+          retention-days: 1
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.base }}
+          path: origin
+          persist-credentials: false
+          sparse-checkout: |
+            integration/FAMILLE-NAXA/apps/android/${{ env.APP }}
+            integration/FAMILLE-NAXA/apps/${{ env.APP }}
+            app
+            tests
+            database
+      - name: Recevoir et vérifier les seules différences du candidat Audrey
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          import base64,hashlib,json,os,time,urllib.request,urllib.error,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey,X25519PrivateKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          app=os.environ['APP']
+          prefix='# ci-input '+os.environ['GITHUB_RUN_ID']+' '+app+' '
+          url='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/.github/workflows/audrey-six-qualification.yml?ref=ci%2Faudrey-six-qualification-2512'
+          req=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Cache-Control':'no-cache'})
+          for i in range(110):
+              try:
+                  with urllib.request.urlopen(req,timeout=20) as f: lines=base64.b64decode(json.load(f)['content']).decode().splitlines()
+                  data=next((base64.b64decode(line[len(prefix):]) for line in lines if line.startswith(prefix)),None)
+                  if data: break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503,504): raise
+              except (TimeoutError,urllib.error.URLError): pass
+              time.sleep(7)
+          else: raise SystemExit('Aucune entrée pour cette session')
+          path=Path(os.environ['RUNNER_TEMP'])/'recipient.key'
+          key=X25519PrivateKey.from_private_bytes(path.read_bytes())
+          path.unlink()
+          shared=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'gh-ci-audrey-six').derive(shared)
+          buf=AESGCM(aes).decrypt(data[32:44],data[44:],prefix.encode())
+          assert hashlib.sha256(buf).hexdigest()==os.environ['DIGEST']
+          files=json.loads(zlib.decompress(buf))
+          for p,(mode,h,changes) in files.items():
+              assert '..' not in Path(p).parts and '.git' not in Path(p).parts and mode in ('100644','100755')
+              assert p.startswith(('apps/android/'+app+'/','scripts/qualification-naxa-six/')) or app=='naxa360' and p.startswith('apps/naxa360/')
+              ref=Path('origin/integration/FAMILLE-NAXA',p) if app in ('naxa360','naxa-rh') else Path('origin',p.removeprefix('apps/android/'+app+'/'))
+              b=ref.read_bytes() if changes is None else changes.encode()
+              assert hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==h,p
+              out=Path('candidate',p)
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+              out.chmod(int(mode[-3:],8))
+          print('Audrey',os.environ['SOURCE'],app,len(files),'fichiers vérifiés')
+          PY
+          cd candidate
+          git init -q
+          git add --force apps scripts
+          git write-tree
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ matrix.gradle }}
+          cache-disabled: true
+      - name: Tests unitaires, contrats et assemblage sans identités de recette
+        run: |
+          set -eo pipefail
+          cd candidate
+          if ! bash scripts/qualification-naxa-six/recette.sh "$APP" build 2>&1 | tee "$RUNNER_TEMP/build.log"; then
+            grep -Eq 'repo.maven.apache.org.*status code 429' "$RUNNER_TEMP/build.log" || exit 1
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          cat > "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/audrey-central.gradle" <<'GRADLE'
+          // QA-only fallback for a confirmed HTTP 429: same Maven Central artifacts, official alternate host.
+          gradle.settingsEvaluated { settings ->
+              def replaceCentral = { repositories ->
+                  repositories.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url?.host == 'repo.maven.apache.org' && repo.url.path.replaceAll('/+$', '') == '/maven2') {
+                          repo.url = java.net.URI.create('https://repo1.maven.org/maven2/')
+                      }
+                  }
+              }
+              replaceCentral(settings.pluginManagement.repositories)
+              replaceCentral(settings.dependencyResolutionManagement.repositories)
+          }
+          GRADLE
+          bash scripts/qualification-naxa-six/recette.sh "$APP" build
+          fi
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 3.8.0
+      - name: Préparer le laboratoire jetable sans accès à une base hébergée
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          sudo chmod 666 /dev/kvm
+          python3 -c 'import requests'
+          psql --version
+          df -h "$RUNNER_TEMP"
+      - name: Identités, concurrence, redémarrage et écran Android
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          disk-size: 2048M
+          disable-animations: true
+          script: bash candidate/scripts/qualification-naxa-six/recette.sh "$APP" device
+      - name: Résultats et écarts par cas
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import pathlib,xml.etree.ElementTree as ET
+          for f in pathlib.Path("candidate").rglob("TEST-*.xml"):
+              for case in ET.parse(f).iter("testcase"):
+                  for err in case:
+                      if err.tag in ("error","failure","skipped"):
+                          print(err.tag,case.get("classname"),case.get("name"),(err.text or "")[:550])
+          PY
+          rm -f "$RUNNER_TEMP/recipient.key"
+  services:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/audrey-six-qualification-2512' && contains(github.event.head_commit.message, '[services-check]') && !contains(github.event.head_commit.message, '[release-check]') && !contains(github.event.head_commit.message, '[android-site]') && !contains(github.event.head_commit.message, '[team-dates]')
+    name: ${{ matrix.app }} · 5d64ad32
+    runs-on: ubuntu-24.04
+    timeout-minutes: 38
+    strategy:
+      fail-fast: false
+      matrix:
+        include: [{"app":"naxa-identity","digest":"ab8ba73332111e00d0c0fb075cf96419dd656e8c0fa786a8296377637a9c5371"},{"app":"naxa-cohabitation","digest":"b3abe84c40fb436ad0038f5c9046a1949e7496bd0b5eef570a7e57b03b4ffa59"}]
+    env:
+      SOURCE: '5d64ad3275e72cd4e85e94cdcb0220b70744d29a'
+      APP: ${{ matrix.app }}
+      DIGEST: ${{ matrix.digest }}
+    steps:
+      - name: Préparer une clé dédiée à cette seule exécution
+        id: session
+        run: |
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          key=X25519PrivateKey.generate()
+          (Path(os.environ['RUNNER_TEMP'])/'recipient.key').write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('public.txt').write_text(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as dest: print('pub='+pub,file=dest)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.session.outputs.pub }}
+          path: public.txt
+          retention-days: 1
+      - name: Recevoir et vérifier les seules différences du candidat Audrey
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          import base64,hashlib,json,os,time,urllib.request,urllib.error,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey,X25519PrivateKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          app=os.environ['APP']
+          prefix='# ci-input '+os.environ['GITHUB_RUN_ID']+' '+app+' '
+          url='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/.github/workflows/audrey-six-qualification.yml?ref=ci%2Faudrey-six-qualification-2512'
+          req=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Cache-Control':'no-cache'})
+          for i in range(110):
+              try:
+                  with urllib.request.urlopen(req,timeout=20) as f: lines=base64.b64decode(json.load(f)['content']).decode().splitlines()
+                  data=next((base64.b64decode(line[len(prefix):]) for line in lines if line.startswith(prefix)),None)
+                  if data: break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503,504): raise
+              except (TimeoutError,urllib.error.URLError): pass
+              time.sleep(7)
+          else: raise SystemExit('Aucune entrée pour cette session')
+          path=Path(os.environ['RUNNER_TEMP'])/'recipient.key'
+          key=X25519PrivateKey.from_private_bytes(path.read_bytes())
+          path.unlink()
+          shared=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'gh-ci-audrey-six').derive(shared)
+          buf=AESGCM(aes).decrypt(data[32:44],data[44:],prefix.encode())
+          assert hashlib.sha256(buf).hexdigest()==os.environ['DIGEST']
+          files=json.loads(zlib.decompress(buf))
+          for p,(mode,h,changes) in files.items():
+              assert '..' not in Path(p).parts and '.git' not in Path(p).parts and mode in ('100644','100755')
+              allowed=p.startswith('scripts/qualification-naxa-six/'+app.removeprefix('naxa-')+'/')
+              if app=='naxa-identity':
+                  allowed |= p in ('apps/naxa360/api/activation.mjs','apps/android/naxa-rh/server/activation.mjs','apps/naxa360/api/service.mjs','apps/naxa360/domain/domain.mjs','apps/android/naxa-rh/server/directory.mjs')
+              elif app=='naxa-cohabitation':
+                  allowed |= any(p.startswith('apps/android/naxa-'+a+'/database/') and p.endswith('.sql') for a in ('finance','collect','logistics','btp'))
+              assert allowed and not Path(p).is_absolute()
+              b=changes.encode()
+              assert hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==h,p
+              out=Path('candidate',p)
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+              out.chmod(int(mode[-3:],8))
+          print('Audrey',os.environ['SOURCE'],app,len(files),'fichiers vérifiés')
+          PY
+          cd candidate
+          git init -q
+          git add --force apps scripts
+          git write-tree
+      - uses: actions/setup-node@v4
+        if: matrix.app == 'naxa-identity'
+        with:
+          node-version: '24'
+      - name: Appareil, consentement et session RH et 360
+        if: matrix.app == 'naxa-identity'
+        run: |
+          set -eo pipefail
+          cd candidate
+          node --test --test-reporter=spec scripts/qualification-naxa-six/identity/*.test.mjs | tee "$RUNNER_TEMP/node.out"
+          grep -Eq 'pass [1-9][0-9]*$' "$RUNNER_TEMP/node.out"
+          grep -Eq 'skipped 0$' "$RUNNER_TEMP/node.out"
+      - uses: supabase/setup-cli@v1
+        if: matrix.app == 'naxa-cohabitation'
+        with:
+          version: 3.8.0
+      - name: Contrôler les six services, sessions et API sur une base jetable
+        if: matrix.app == 'naxa-cohabitation'
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          work=$(mktemp -d "$RUNNER_TEMP/naxa-chk-XXXXXX")
+          cleanup() {
+            (cd "$work" && supabase stop --no-backup) >/dev/null 2>&1 || true
+            rm -f "$work/local.env" "$work/supabase.log"
+          }
+          trap cleanup EXIT
+          (cd "$work" && supabase init >/dev/null 2>&1 && supabase start -x studio,storage-api,imgproxy,edge-runtime,logflare,vector,realtime,postgres-meta,inbucket,supavisor >supabase.log 2>&1 && supabase status -o env >local.env 2>>supabase.log)
+          source "$work/local.env"
+          [[ "$API_URL" == http://127.0.0.1:54321 ]]
+          export DB_URL API_URL ANON_KEY
+          cd candidate
+          bash scripts/qualification-naxa-six/cohabitation/verifier.sh | tee "$work/report"
+          grep -Fxq 'NAXA_COHABITATION_18_40_34_ROLLBACK_OK' "$work/report"
+      - name: Clôturer la session
+        if: always()
+        run: rm -f "$RUNNER_TEMP/recipient.key"
+  unsigned:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/audrey-six-qualification-2512' && contains(github.event.head_commit.message, '[release-check]') && !contains(github.event.head_commit.message, '[services-check]') && !contains(github.event.head_commit.message, '[android-site]') && !contains(github.event.head_commit.message, '[team-dates]')
+    name: ${{ matrix.app }} · 2825ba42 · release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 38
+    strategy:
+      fail-fast: false
+      matrix:
+        include: [{"app":"naxa360","base":"ff177f4bb017da4a1cfaa1af7ac19a4b7be8b3e0","digest":"a579e147a028995c158472d22f142236ce321c8ef1e12e0fb7cceb62404d9207","gradle":"8.13"},{"app":"naxa-rh","base":"ff177f4bb017da4a1cfaa1af7ac19a4b7be8b3e0","digest":"f8daf939c3ab608f5187a36a41ba10ef191c306d245cdc5212a5654f0d9b6366","gradle":"8.13"},{"app":"naxa-btp","base":"8977a692871d62eb47b0c444683a52308ce6c07c","digest":"945da0931131eeefa8416d8fe164ea9f0813d8fc7c8e56bf31cf74897b38fc6c","gradle":"8.14.3"},{"app":"naxa-logistics","base":"6c1c62d4aad8664e972e45af0df4a87dbd148a34","digest":"a83f1e9fb327bdeddaa0bad3b46e2679d5e3c1f06b32ebb7a579d093e86f7049","gradle":"8.14.3"},{"app":"naxa-finance","base":"b7bdfe55ed82aad7d5a1c9738dc272732bb1a39d","digest":"644312302f6ff7b26a46691bbe7775ef2b0110e06824018d8dbcb83e584d9c4d","gradle":"8.14.3"},{"app":"naxa-collect","base":"657ba118a6b98a085bb47dcd1940ae8ea878021c","digest":"073f55760ab3aa221ef52c0ab18230c475839626561975fd1218d279b40ced3d","gradle":"8.14.3"}]
+    env:
+      SOURCE: '2825ba4223083b64132edc445f8254c8ab53622e'
+      APP: ${{ matrix.app }}
+      DIGEST: ${{ matrix.digest }}
+    steps:
+      - name: Préparer une clé dédiée à cette seule exécution
+        id: session
+        run: |
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          key=X25519PrivateKey.generate()
+          (Path(os.environ['RUNNER_TEMP'])/'recipient.key').write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('public.txt').write_text(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as dest: print('pub='+pub,file=dest)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.session.outputs.pub }}
+          path: public.txt
+          retention-days: 1
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.base }}
+          path: origin
+          persist-credentials: false
+          sparse-checkout: |
+            integration/FAMILLE-NAXA/apps/android/${{ env.APP }}
+            integration/FAMILLE-NAXA/apps/${{ env.APP }}
+            app
+            tests
+            database
+      - name: Recevoir et vérifier les seules différences du candidat Audrey
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          import base64,hashlib,json,os,time,urllib.request,urllib.error,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey,X25519PrivateKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          app=os.environ['APP']
+          prefix='# ci-input '+os.environ['GITHUB_RUN_ID']+' '+app+' '
+          url='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/.github/workflows/audrey-six-qualification.yml?ref=ci%2Faudrey-six-qualification-2512'
+          req=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Cache-Control':'no-cache'})
+          for i in range(110):
+              try:
+                  with urllib.request.urlopen(req,timeout=20) as f: lines=base64.b64decode(json.load(f)['content']).decode().splitlines()
+                  data=next((base64.b64decode(line[len(prefix):]) for line in lines if line.startswith(prefix)),None)
+                  if data: break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503,504): raise
+              except (TimeoutError,urllib.error.URLError): pass
+              time.sleep(7)
+          else: raise SystemExit('Aucune entrée pour cette session')
+          path=Path(os.environ['RUNNER_TEMP'])/'recipient.key'
+          key=X25519PrivateKey.from_private_bytes(path.read_bytes())
+          path.unlink()
+          shared=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'gh-ci-audrey-six').derive(shared)
+          buf=AESGCM(aes).decrypt(data[32:44],data[44:],prefix.encode())
+          assert hashlib.sha256(buf).hexdigest()==os.environ['DIGEST']
+          files=json.loads(zlib.decompress(buf))
+          for p,(mode,h,changes) in files.items():
+              assert '..' not in Path(p).parts and '.git' not in Path(p).parts and mode in ('100644','100755')
+              assert p.startswith(('apps/android/'+app+'/','scripts/qualification-naxa-six/')) or app=='naxa360' and p.startswith('apps/naxa360/')
+              ref=Path('origin/integration/FAMILLE-NAXA',p) if app in ('naxa360','naxa-rh') else Path('origin',p.removeprefix('apps/android/'+app+'/'))
+              b=ref.read_bytes() if changes is None else changes.encode()
+              assert hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==h,p
+              out=Path('candidate',p)
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+              out.chmod(int(mode[-3:],8))
+          print('Audrey',os.environ['SOURCE'],app,len(files),'fichiers vérifiés')
+          PY
+          cd candidate
+          git init -q
+          git add --force apps scripts
+          git write-tree
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ matrix.gradle }}
+          cache-disabled: true
+      - name: Assembler et vérifier le paquet release non signé
+        run: |
+          set -eo pipefail
+          cd candidate
+          if ! bash scripts/qualification-naxa-six/release.sh "$APP" 2>&1 | tee "$RUNNER_TEMP/build.log"; then
+            grep -Eq 'repo.maven.apache.org.*status code 429' "$RUNNER_TEMP/build.log" || exit 1
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          cat > "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/audrey-central.gradle" <<'GRADLE'
+          // QA-only fallback for a confirmed HTTP 429: same Maven Central artifacts, official alternate host.
+          gradle.settingsEvaluated { settings ->
+              def replaceCentral = { repositories ->
+                  repositories.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url?.host == 'repo.maven.apache.org' && repo.url.path.replaceAll('/+$', '') == '/maven2') {
+                          repo.url = java.net.URI.create('https://repo1.maven.org/maven2/')
+                      }
+                  }
+              }
+              replaceCentral(settings.pluginManagement.repositories)
+              replaceCentral(settings.dependencyResolutionManagement.repositories)
+          }
+          GRADLE
+          bash scripts/qualification-naxa-six/release.sh "$APP"
+          fi
+      - name: Clôturer la session
+        if: always()
+        run: rm -f "$RUNNER_TEMP/recipient.key"
+  device:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/audrey-six-qualification-2512' && contains(github.event.head_commit.message, '[android-site]') && !contains(github.event.head_commit.message, '[services-check]') && !contains(github.event.head_commit.message, '[release-check]') && !contains(github.event.head_commit.message, '[team-dates]')
     name: ${{ matrix.app }} · cc63b265 · Parcours Android et Supabase
     runs-on: ubuntu-24.04
     timeout-minutes: 38
     strategy:
       fail-fast: false
       matrix:
-        include: [{"app":"naxa360","base":"ff177f4bb017da4a1cfaa1af7ac19a4b7be8b3e0","digest":"09bf22b9b04cac73ae8505214f9213a3c4328700af717d28b758a5d1c92eba2b","gradle":"8.13"}]
+        include: [{"app":"naxa360","base":"ff177f4bb017da4a1cfaa1af7ac19a4b7be8b3e0","digest":"09bf22b9b04cac73ae8505214f9213a3c4328700af717d28b758a5d1c92eba2b","gradle":"8.13"},{"app":"naxa-rh","base":"ff177f4bb017da4a1cfaa1af7ac19a4b7be8b3e0","digest":"647c57e6bb41d9a4def2d321385118d88e3a6985576ea00ff6e644f1d82fe3cf","gradle":"8.13"},{"app":"naxa-btp","base":"8977a692871d62eb47b0c444683a52308ce6c07c","digest":"81802f5cabc8495236595e1e0357ef15866d2c80c36a47ee722ea48a5d751206","gradle":"8.14.3"},{"app":"naxa-logistics","base":"6c1c62d4aad8664e972e45af0df4a87dbd148a34","digest":"6756def856d0ebf9a1b58b3211a363c7eda7944d08433fe7f59914430d81deb4","gradle":"8.14.3"},{"app":"naxa-finance","base":"b7bdfe55ed82aad7d5a1c9738dc272732bb1a39d","digest":"11f892f24febcfbb3c62a88cb6348d99db1ffe25eaf6466d46a9a116e7778ef7","gradle":"8.14.3"},{"app":"naxa-collect","base":"657ba118a6b98a085bb47dcd1940ae8ea878021c","digest":"538e3f2d77424ba07721854370ed01422fc89b97950b1e9722a790bf1c9e07c4","gradle":"8.14.3"}]
     env:
       SOURCE: 'cc63b265ea7460389a20de278ee5ecf82b117763'
       APP: ${{ matrix.app }}
@@ -154,3 +574,130 @@ jobs:
             rm -f "$work/public" "$work/db" "$work/local.env"
           fi
           rm -f "$RUNNER_TEMP/recipient.key"
+  rights:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/audrey-six-qualification-2512' && contains(github.event.head_commit.message, '[team-dates]') && !contains(github.event.head_commit.message, '[services-check]') && !contains(github.event.head_commit.message, '[release-check]') && !contains(github.event.head_commit.message, '[android-site]')
+    name: ${{ matrix.app }} · 9789471b
+    runs-on: ubuntu-24.04
+    timeout-minutes: 38
+    strategy:
+      fail-fast: false
+      matrix:
+        include: [{"app":"naxa-cohabitation","digest":"269c051d1931f82d6c601a8736e7d9100a9e65716e17c9e112b7c847eb49e060"}]
+    env:
+      SOURCE: '9789471bcc6467d27f6f07eda4db9c51b874b7ad'
+      APP: ${{ matrix.app }}
+      DIGEST: ${{ matrix.digest }}
+    steps:
+      - name: Préparer une clé dédiée à cette seule exécution
+        id: session
+        run: |
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          key=X25519PrivateKey.generate()
+          (Path(os.environ['RUNNER_TEMP'])/'recipient.key').write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('public.txt').write_text(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as dest: print('pub='+pub,file=dest)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.session.outputs.pub }}
+          path: public.txt
+          retention-days: 1
+      - name: Recevoir et vérifier les seules différences du candidat Audrey
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          import base64,hashlib,json,os,time,urllib.request,urllib.error,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey,X25519PrivateKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          app=os.environ['APP']
+          prefix='# ci-input '+os.environ['GITHUB_RUN_ID']+' '+app+' '
+          url='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/.github/workflows/audrey-six-qualification.yml?ref=ci%2Faudrey-six-qualification-2512'
+          req=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Cache-Control':'no-cache'})
+          for i in range(110):
+              try:
+                  with urllib.request.urlopen(req,timeout=20) as f: lines=base64.b64decode(json.load(f)['content']).decode().splitlines()
+                  data=next((base64.b64decode(line[len(prefix):]) for line in lines if line.startswith(prefix)),None)
+                  if data: break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503,504): raise
+              except (TimeoutError,urllib.error.URLError): pass
+              time.sleep(7)
+          else: raise SystemExit('Aucune entrée pour cette session')
+          path=Path(os.environ['RUNNER_TEMP'])/'recipient.key'
+          key=X25519PrivateKey.from_private_bytes(path.read_bytes())
+          path.unlink()
+          shared=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'gh-ci-audrey-six').derive(shared)
+          buf=AESGCM(aes).decrypt(data[32:44],data[44:],prefix.encode())
+          assert hashlib.sha256(buf).hexdigest()==os.environ['DIGEST']
+          files=json.loads(zlib.decompress(buf))
+          for p,(mode,h,changes) in files.items():
+              assert '..' not in Path(p).parts and '.git' not in Path(p).parts and mode in ('100644','100755')
+              allowed=p.startswith('scripts/qualification-naxa-six/'+app.removeprefix('naxa-')+'/')
+              if app=='naxa-identity':
+                  allowed |= p in ('apps/naxa360/api/activation.mjs','apps/android/naxa-rh/server/activation.mjs','apps/naxa360/api/service.mjs','apps/naxa360/domain/domain.mjs','apps/android/naxa-rh/server/directory.mjs')
+              elif app=='naxa-cohabitation':
+                  allowed |= any(p.startswith('apps/android/naxa-'+a+'/database/') and p.endswith('.sql') for a in ('finance','collect','logistics','btp'))
+              assert allowed and not Path(p).is_absolute()
+              b=changes.encode()
+              assert hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==h,p
+              out=Path('candidate',p)
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+              out.chmod(int(mode[-3:],8))
+          print('Audrey',os.environ['SOURCE'],app,len(files),'fichiers vérifiés')
+          PY
+          cd candidate
+          git init -q
+          git add --force apps scripts
+          git write-tree
+      - uses: actions/setup-node@v4
+        if: matrix.app == 'naxa-identity'
+        with:
+          node-version: '24'
+      - name: Appareil, consentement et session RH et 360
+        if: matrix.app == 'naxa-identity'
+        run: |
+          set -eo pipefail
+          cd candidate
+          node --test --test-reporter=spec scripts/qualification-naxa-six/identity/*.test.mjs | tee "$RUNNER_TEMP/node.out"
+          grep -Eq 'pass [1-9][0-9]*$' "$RUNNER_TEMP/node.out"
+          grep -Eq 'skipped 0$' "$RUNNER_TEMP/node.out"
+      - uses: supabase/setup-cli@v1
+        if: matrix.app == 'naxa-cohabitation'
+        with:
+          version: 3.8.0
+      - name: Contrôler les accès datés et les adhésions concurrentes
+        if: matrix.app == 'naxa-cohabitation'
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          work=$(mktemp -d "$RUNNER_TEMP/naxa-chk-XXXXXX")
+          cleanup() {
+            (cd "$work" && supabase stop --no-backup) >/dev/null 2>&1 || true
+            rm -f "$work/local.env" "$work/supabase.log"
+          }
+          trap cleanup EXIT
+          (cd "$work" && supabase init >/dev/null 2>&1 && supabase start -x studio,storage-api,imgproxy,edge-runtime,logflare,vector,realtime,postgres-meta,inbucket,supavisor >supabase.log 2>&1 && supabase status -o env >local.env 2>>supabase.log)
+          source "$work/local.env"
+          [[ "$API_URL" == http://127.0.0.1:54321 ]]
+          export DB_URL API_URL ANON_KEY
+          cd candidate
+          bash scripts/qualification-naxa-six/cohabitation/rights.sh | tee "$work/report"
+          grep -Fxq 'NAXA_SIX_DATED_ACCESS_OK' "$work/report"
+      - name: Clôturer la session
+        if: always()
+        run: rm -f "$RUNNER_TEMP/recipient.key"
