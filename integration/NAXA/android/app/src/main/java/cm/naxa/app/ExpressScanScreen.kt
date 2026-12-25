@@ -22,6 +22,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.KeyboardActions
@@ -176,7 +178,10 @@ internal fun ExpressLiveCamera(enabled:Boolean,onCode:(String)->Unit,modifier:Mo
             }
             Text(if(enabled) "Présentez le code-barres" else "Vérification du produit…",color=Color.White,
                 modifier=Modifier.align(Alignment.BottomCenter).padding(10.dp))
-        } else Column(horizontalAlignment=Alignment.CenterHorizontally) {
+        } else Column(
+            modifier = Modifier.verticalScroll(rememberScrollState()).testTag("express-camera-options"),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
             Text(if(!granted) "Autorisez la caméra pour scanner" else "Caméra indisponible")
             if(!granted) Button({permission.launch(Manifest.permission.CAMERA)}) {Text("Activer la caméra")}
             if(allowScannerFallback) CounterBarcodeCapture(label="Scanner une boîte",onCode={if(enabled)onCode(it)})
@@ -214,7 +219,7 @@ internal fun ExpressScanDialog(draft:JSONObject,busy:Boolean,notice:String?,onCo
                 // needs room for both a product description and its quantity controls.
                 val largeType = LocalDensity.current.fontScale > 1.3f
                 val compact = largeType && androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 740
-                val cameraWeight = if (compact) .22f else .38f
+                val cameraWeight = if (compact) .34f else .38f
                 if(fallback) {
                     if(!busy) CounterBarcodeCapture(label="Scanner une boîte",onCode={onCode(it)})
                     OutlinedTextField(codeInput,{if(!busy)codeInput=it.take(512)},readOnly=busy,

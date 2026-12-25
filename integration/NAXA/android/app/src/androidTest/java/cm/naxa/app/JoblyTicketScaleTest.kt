@@ -71,6 +71,17 @@ class JoblyTicketScaleTest {
                 }
                 error("Commande de quantité inaccessible : $tag")
             }
+            // With camera permission absent the fallback must not be
+            // clipped by the amount or the basket below it.
+            if(expected==2.0f && device.displayWidth==320) {
+                val options=node(By.res("express-camera-options")).visibleBounds
+                check(options.height()>=80)
+                device.swipe(options.centerX(),options.bottom-5,options.centerX(),options.top+5,14)
+                device.waitForIdle()
+                val scan=node(By.text("Scanner une boîte")).visibleBounds
+                check(scan.height()>=28 && scan.bottom<=options.bottom) { "Scanner inaccessible après défilement" }
+                check(device.takeScreenshot(File(ctx.filesDir,"095-scanner.png")))
+            }
             tap("plus")
             node(By.res("express-total").text("300 FCFA"))
             tap("minus")
