@@ -6,6 +6,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performClick
@@ -19,6 +21,25 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class HrDirectoryScreenTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun hostRejectsCrossSiteThenRetriesAndRemovesAccess() {
+        val scope = DirectoryScope("tenant","member","site")
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        val binding = mutableStateOf<DirectoryBinding?>(DirectoryBinding(scope,true) { req ->
+            val wrong = calls.incrementAndGet() == 1
+            DirectoryResponse.Page(DirectoryPage(if (wrong) req.scope.copy(site="other") else req.scope,
+                listOf(DirectoryEntry("qa", if (wrong) "Wrong QA" else "Current QA"))))
+        })
+        compose.setContent { MaterialTheme { BoundDirectory(binding.value) } }
+        compose.waitUntil(10000) { compose.onAllNodesWithTag("directory-retry").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Wrong QA").assertDoesNotExist()
+        compose.onNodeWithTag("directory-retry").performClick()
+        compose.waitUntil(10000) { compose.onAllNodesWithText("Current QA").fetchSemanticsNodes().isNotEmpty() }
+        compose.runOnIdle { binding.value = DirectoryBinding(scope,false) { calls.incrementAndGet(); DirectoryResponse.Denied } }
+        compose.onNodeWithText("Current QA").assertDoesNotExist()
+        compose.onNodeWithTag("directory-retry").assertDoesNotExist()
+        compose.runOnIdle { check(calls.get() == 2) }
+    }
 
     @Test fun searchHandlesAccentsAndClearsWithoutChangingNames() {
         val data = DirectoryState.Ready(listOf(
