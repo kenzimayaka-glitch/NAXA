@@ -1,6 +1,21 @@
 # NAXA BTP · Continuité du 25 décembre 2026
 
-## Point de reprise BULK 10 · Stock chantier
+## Point de reprise BULK 11 · recette bloquée
+
+[Code Android 0.11 6462c013](https://github.com/kenzimayaka-glitch/NAXA/commit/6462c013493d3a097687973086da4b0f4e22ece8) · [campagne GitHub Actions](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51725603151). Ce candidat n’est pas validé. Le dernier candidat qualifié reste la version 0.10 indiquée plus bas. Le commit documentaire qui suit ne modifie pas le code.
+
+### Modifications à qualifier
+
+- Vue de suivi avec compteurs, recherche combinée et filtres « Seuil atteint », « En transit », « Écart à vérifier ». La fiche affiche le point à traiter.
+- En session de recette, le module tente de transmettre le journal à son ouverture et lors des changements. Le client contrôle les accusés et relit les lignes par dossier. La démonstration reste locale. Aucun déploiement permanent.
+- Nouvelle migration database/004_book.sql et scénarios de contrôle des séquences, des renvois, de l’isolation et des droits. Le test Android prépare 6 opérations, les renvoie et tente une modification divergente. Il reste à exécuter.
+- Vérifier les mouvements, le seuil et les transferts. Le crédit atomique du site destinataire reste ouvert.
+
+### Reprise de la qualification
+
+Les trois tâches android, supabase et recovery ont échoué avant la première étape, sans machine affectée. La relance ciblée de la compilation a rencontré le même blocage. Aucun résultat de test ni APK 0.11. La cause exacte n’a pas été confirmée. Consulter les annotations de la campagne depuis le compte Jobly. Relancer les tâches en échec sur le candidat ci-dessus lorsque GitHub Actions peut affecter une machine. Conserver Supabase sur les machines isolées. Vérifier les migrations, les tests métier, le parcours liste–fiche et les filtres sur émulateur avant de promouvoir le candidat. Les références vidéo et les réserves commerciales du lot précédent restent applicables.
+
+## Historique BULK 10 · Stock chantier
 
 [Branche work/naxa-btp](https://github.com/kenzimayaka-glitch/NAXA/tree/work/naxa-btp) · [candidat 0.10 52a71f10](https://github.com/kenzimayaka-glitch/NAXA/commit/52a71f1023b173715d8a2c3f92ff16f6abfcbbb7) · [continuité précédente](https://github.com/kenzimayaka-glitch/NAXA/commit/c71e387c124473c8228705bf37268526772f0e3b). Le commit documentaire suivant conserve le code testé.
 
