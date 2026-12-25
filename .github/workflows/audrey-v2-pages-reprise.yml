@@ -1,0 +1,310 @@
+name: Audrey · pages-reprise · contrôle du candidat
+on:
+  push:
+    branches: [ci/audrey-origines-2512]
+    paths: ['.github/workflows/audrey-v2-pages-reprise.yml']
+permissions:
+  contents: read
+jobs:
+  bship:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/audrey-origines-2512' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 42
+    env:
+      APP: pages-reprise
+      SOURCE: 20fa2720d02b3a8c8060788e1838245db132f095
+      CHECKSUM: 13567cb375b442ca3212b1943b5f6d5946a4f337ef5431e2563254b80acedf7b
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - uses: actions/checkout@v4
+        with:
+          ref: 3e3688c5e64a054adf29c06d54fdeae0976faa20
+          path: inventory
+          persist-credentials: false
+          sparse-checkout: integration/FAMILLE-NAXA
+      - name: Contrôler les empreintes de chaque entrée privée avant compilation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          print('SHA CI',os.environ['GITHUB_SHA'])
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=ci%2Faudrey-origines-2512'
+          for i in range(90):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          data=b''.join(base64.b64decode(read("git/blobs/"+sha)['content']) for sha in ids)
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+          plain=AESGCM(aes).decrypt(data[32:44],data[44:],None)
+          assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
+          pkg=json.loads(zlib.decompress(plain))
+          assert pkg['ref']==os.environ["SOURCE"]
+          (Path(os.environ['RUNNER_TEMP'])/'delivery').write_bytes(base64.b64decode(pkg['delivery']))
+          assert pkg['refs']=={"bootik":"20fa2720d02b3a8c8060788e1838245db132f095","grillad":"62ba7a1c22e25908532eac78e9240982371bb285"}
+          for p,(mode,digest,size) in pkg['manifest'].items():
+              assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
+              source=Path('inventory/integration/FAMILLE-NAXA')/pkg.get('cache',{}).get(p,p)
+              b=base64.b64decode(pkg['files'][p]) if p in pkg['files'] else source.read_bytes()
+              assert len(b)==size and hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest, p
+              out=Path('source')/p
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+              out.chmod(int(mode[-3:],8))
+          print('Fichiers vérifiés',len(pkg['manifest']),'Audrey',pkg['ref'])
+          PY
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Contrôler le projet et les valeurs publiques de chaque site
+        env:
+          ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        shell: python
+        run: |
+          targets={"bootik":["bootik","bootik-d7k.pages.dev","work/bootik-n0-20261126","96abb3b8-30ad-4bf5-8fb9-fcccd776d921"],"grillad":["grillad","grillad.pages.dev","work/grillad-foundation-20261127","d3d8489c-f234-454d-a4bf-c72a32b7a7b3"]}
+          import os,json,urllib.request as req,base64,re
+          from pathlib import Path as P
+          def api(name):
+              url='https://api.cloudflare.com/client/v4/accounts/'+os.environ['ACCOUNT']+'/pages/projects/'+name
+              with req.urlopen(req.Request(url,headers={'Authorization':'Bearer '+os.environ['TOKEN']}),timeout=20) as r:return json.load(r)['result']
+          allowed={'bootik':[],'loyable':['VITE_LOYABLE_MARKETPLACE_URL','VITE_LOYABLE_MARKET_AI_TURNSTILE_SITE_KEY'],'grillad':['VITE_GRILLAD_API_URL','VITE_GRILLAD_PUBLIC_KEY'],'naxa-services':['VITE_NAXA_SERVICES_ACCOUNTING_URL','VITE_NAXA_SERVICES_AUTH_URL','VITE_SUPABASE_ANON_KEY'],'zipple':['VITE_ZIPPLE_API_URL','VITE_ZIPPLE_BUSINESS_API_URL']}
+          for app,(name,host,branch,old) in targets.items():
+              a=api(name)
+              assert a['name']==name and a['subdomain']==host and a['production_branch']==branch and a['canonical_deployment']['id']==old
+              vars=a['deployment_configs']['production']['env_vars'] or {}
+              env={k:vars[k]['value'] for k in allowed[app] if vars[k]['type']=='plain_text'}
+              assert len(env)==len(allowed[app])
+              for k,v in env.items():
+                  if k in ['VITE_GRILLAD_PUBLIC_KEY','VITE_SUPABASE_ANON_KEY']:
+                      if v.startswith('sb_publishable_'):
+                          import hashlib
+                          assert hashlib.sha256(v.encode()).hexdigest() in ["6a8c787320f31b14385a63d03f6a042f1e4af309d9523a4c047cb31e2cafd5f5"]
+                          continue
+                      p=json.loads(base64.urlsafe_b64decode(v.split('.')[1]+'==='))
+                      assert p['role']=='anon' and p['ref']=='idupfjbkwjcavyisxteo'
+                  if k.endswith('_URL') and k!='VITE_LOYABLE_MARKETPLACE_URL':assert v.startswith('https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/')
+              if app=='grillad':
+                  assert env['VITE_GRILLAD_API_URL'].endswith('/grillad')
+                  env['VITE_GRILLAD_FIRST_USE']='true'
+              P(os.environ['RUNNER_TEMP'],app+'.json').write_text(json.dumps(env))
+              print(app,host,old,'configuration et retour enregistrés',len(env))
+      - name: Compiler, vérifier les entrées, les caches et tester le retour local
+        run: |
+          npm install --prefix /tmp/cli --no-audit --no-fund --ignore-scripts playwright-core@1.57.0
+          cat > /tmp/cli/pwa.cjs <<'PWA'
+          const {chromium}=require('playwright-core')
+          const fs=require('node:fs')
+          const http=require('node:http')
+          const path=require('node:path')
+          const [app,host,dir]=process.argv.slice(2)
+          async function run(){
+           const offlinePaths=['/','/index.html']
+           let server=null,domain='https://'+host
+           if(dir){
+            const root=path.resolve(dir)
+            server=http.createServer((req,res)=>{
+             const u=new URL(req.url,'http://localhost')
+             if(u.pathname==='/index.html'){res.writeHead(308,{location:'/'});res.end();return}
+             const file=path.resolve(root,'.'+(u.pathname==='/'?'/index.html':u.pathname))
+             if(!file.startsWith(root+'/')||!fs.existsSync(file)||!fs.statSync(file).isFile()){res.writeHead(404);res.end();return}
+             const mime={'.js':'application/javascript','.html':'text/html','.webmanifest':'application/manifest+json','.css':'text/css','.png':'image/png','.svg':'image/svg+xml'}[path.extname(file)]||'application/octet-stream'
+             res.writeHead(200,{'Content-Type':mime})
+             fs.createReadStream(file).pipe(res)
+            })
+            await new Promise(r=>server.listen(0,'127.0.0.1',r))
+            domain='http://127.0.0.1:'+server.address().port
+           }
+           const b=await chromium.launch({executablePath:'/usr/bin/google-chrome',args:['--no-sandbox']})
+           try{
+           const c=await b.newContext({locale:'fr-FR',serviceWorkers:'allow'}),p=await c.newPage()
+           await c.route('**/*',r=>r.request().method()==='GET'&&new URL(r.request().url()).origin===domain?r.continue():r.abort())
+           await p.goto(domain+'/',{waitUntil:'domcontentloaded'})
+           const meta=await p.evaluate(async app=>{
+             const m=await (await fetch('/manifest.webmanifest')).json()
+             const sizes=[]
+             if(app==='bootik')for(const icon of m.icons){
+               const pic=await createImageBitmap(await (await fetch(icon.src)).blob())
+               if(pic.width!==pic.height||icon.sizes!==pic.width+'x'+pic.height)throw Error('invalid dimensions')
+               sizes.push(pic.width)
+             }
+          
+             const ready=await Promise.race([navigator.serviceWorker.ready,new Promise((_,rej)=>setTimeout(()=>rej(Error('no worker')),30000))])
+             await new Promise(resolve=>setTimeout(resolve,2200))
+             const actual=(await caches.keys()).filter(k=>!k.endsWith('-retired'))
+             const cached=await caches.match('/')
+             const files=(await Promise.all(actual.map(async k=>(await (await caches.open(k)).keys()).map(r=>new URL(r.url))))).flat()
+             return {static:files.length,redirected:cached?.redirected,cache:actual.length,icons:sizes,private:files.filter(x=>x.origin!==location.origin||/^\/(session|api|functions|auth|bootik-api|rest)\//.test(x.pathname)).length}
+           },app)
+           console.log('CACHE',app,JSON.stringify(meta))
+           if(!meta.static||meta.redirected!==false||meta.private||!meta.cache||(app==='bootik'&&meta.icons.join()!=='192,512'))throw Error('manifest/cache')
+           await c.setOffline(true)
+           for(const route of offlinePaths){
+            const res=await p.goto(domain+route,{waitUntil:'domcontentloaded',timeout:20000})
+            await p.waitForTimeout(3800)
+            const count=await p.locator('input:visible,a:visible,button:visible,select:visible').count()
+            console.log('OFFLINE',app,route,res.status(),res.fromServiceWorker(),count)
+            if(!res.fromServiceWorker()||!res.ok()||!count)throw Error('offline')
+           }
+           await c.setOffline(false)
+           await p.goto(domain+'/',{waitUntil:'domcontentloaded'})
+           await p.waitForTimeout(4000)
+           if(!await p.locator('input:visible,a:visible,button:visible,select:visible').count())throw Error('resume')
+           console.log('RESUME',app,true)
+           }finally{await b.close();if(server)server.close()}
+          }
+          run().catch(e=>{console.log('PWA failed',e.message.slice(0,130));process.exit(1)})
+          PWA
+          cat > /tmp/cli/smoke.cjs <<'JS'
+          const {chromium}=require('playwright-core')
+          const fs=require("node:fs")
+          ;(async()=>{
+           const [app,host,dir]=process.argv.slice(2)
+           const browser=await chromium.launch({executablePath:'/usr/bin/google-chrome',args:['--no-sandbox']})
+           try{
+           const page=await browser.newPage({viewport:{width:390,height:844},locale:'fr-FR',serviceWorkers:'block'})
+           const errors=[]
+           page.on('pageerror', e=>errors.push(e.name))
+           const target='https://'+host
+           await page.route('**/*',async r=>{
+            const q=r.request(),url=new URL(q.url())
+            if(url.origin!==target||q.method()!=='GET') return r.abort()
+            if(!dir)return r.continue()
+            const file=require('node:path').resolve(dir,'.'+decodeURIComponent(url.pathname==='/'?'/index.html':url.pathname))
+            if(!file.startsWith(require('node:path').resolve(dir)+'/')||!fs.existsSync(file)||fs.statSync(file).isDirectory())return r.fulfill({status:404})
+            return r.fulfill({path:file})
+           })
+           const res=await page.goto(target+'/',{waitUntil:'domcontentloaded',timeout:25000})
+           await page.waitForTimeout(4500)
+           let text=await page.locator('body').innerText(),count=await page.locator('input:visible,button:visible,a:visible,select:visible').count()
+           console.log(app,dir?'candidat':'servi','longueur',text.length,'interactions',count,'erreurs',errors.length,'accès',/connexion|connecter|accès|sign in|authentification|entrer|démarrer|continuer|ouvrir/i.test(text))
+           if(!res.ok()||text.length<20||!count||errors.length||/socle web responsive/i.test(text))throw Error("rendu")
+           if(app==='grillad'&&!text.includes("Première connexion"))throw Error("première connexion")
+           const fields=page.locator('input:visible')
+           if(await fields.count()){
+             const field=fields.first()
+             if(await field.isEditable()){ await field.focus();await page.keyboard.press('Tab');if(await field.evaluate(el=>document.activeElement===el))throw Error("clavier") }
+           }
+           await page.setViewportSize({width:1280,height:800})
+           await page.emulateMedia({colorScheme:'dark'})
+           await page.waitForTimeout(300)
+           if(!(await page.locator('body').innerText()).trim()||errors.length)throw Error('bureau')
+           }finally{await browser.close()}
+          })().catch(e=>{console.error("Contrôle navigateur",e.name,String(e.message).slice(0,48));process.exit(1)})
+          JS
+          python3 -u - <<'PY'
+          targets={"bootik":["bootik","bootik-d7k.pages.dev","work/bootik-n0-20261126","96abb3b8-30ad-4bf5-8fb9-fcccd776d921"],"grillad":["grillad","grillad.pages.dev","work/grillad-foundation-20261127","d3d8489c-f234-454d-a4bf-c72a32b7a7b3"]}
+          refs={"bootik":"20fa2720d02b3a8c8060788e1838245db132f095","grillad":"62ba7a1c22e25908532eac78e9240982371bb285"}
+          from pathlib import Path as P
+          import os,json,hashlib,shutil,subprocess as sp,sys,tarfile,base64,tempfile
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          tmp=P(os.environ['RUNNER_TEMP'])
+          ready=P('validated')
+          ready.mkdir()
+          def step(cmd,root,env):
+              p=sp.run(cmd,cwd=root,env=env,stdout=sp.PIPE,stderr=sp.STDOUT,text=True,timeout=190)
+              if p.returncode:
+                  print('Erreur',cmd,flush=True)
+                  for line in p.stdout.splitlines()[-25:]:
+                      if 'eyJ' not in line and 'https://' not in line:print(line[:140])
+                  raise ValueError('échec')
+              for line in p.stdout.splitlines()[-12:]:
+                  if ('pass' in line or 'tests' in line) and len(line)<120:print(line)
+          summary={}
+          for app,(name,host,branch,old) in targets.items():
+              try:
+                  print('Paquet',app,refs[app],flush=True)
+                  root=P('source',app)
+                  d=root/'apps/web'/app
+                  env=dict(os.environ,**json.loads((tmp/(app+'.json')).read_text()))
+                  step(['npm','install','--no-audit','--no-fund','--ignore-scripts'],root,env)
+                  step(['npm','run','build'],d,env)
+                  step(['npm','test','--if-present'],d,env)
+                  dist=d/'dist'
+                  assert (dist/'index.html').stat().st_size>80 and (dist/'sw.js').stat().st_size>80
+                  json.loads((dist/'manifest.webmanifest').read_text())
+                  step(['node','--check','sw.js'],dist,env)
+                  if app=='bootik':
+                      assert (dist/'_worker.js').is_file()
+                      assert any(b'bootik-gateway' in f.read_bytes() for f in dist.rglob('*.js'))
+                  for source in [[],[str(dist)]]:
+                      sp.run(['node','/tmp/cli/smoke.cjs',app,host]+source,check=True,timeout=50)
+                  sp.run(['node','/tmp/cli/pwa.cjs',app,host,str(dist)],check=True,timeout=75)
+                  dest=ready/app
+                  shutil.copytree(dist,dest/'dist')
+                  if (d/'functions').exists():
+                      assert app=='loyable'
+                      for folder in ['functions','src']:shutil.copytree(d/folder,dest/folder)
+                      for f in d.glob('*.mjs'):shutil.copy2(f,dest/f.name)
+                  # Préserver le document d'entrée servi et tester une restauration dans un répertoire isolé.
+                  prior=sp.check_output(['curl','-fsS','--max-time','18','https://'+host+'/?pre='+os.environ['GITHUB_RUN_ID']])
+                  with tempfile.TemporaryDirectory() as temp:
+                      root=P(temp,'live')
+                      root.mkdir()
+                      (root/'index.html').write_bytes(prior)
+                      root.rename(P(temp,'old'))
+                      shutil.copytree(dist,root)
+                      assert (root/'index.html').read_bytes()==(dist/'index.html').read_bytes()
+                      shutil.rmtree(root)
+                      P(temp,'old').rename(root)
+                      assert (root/'index.html').read_bytes()==prior
+                  files={str(f.relative_to(dest)):hashlib.sha256(f.read_bytes()).hexdigest() for f in sorted(dest.rglob('*')) if f.is_file()}
+                  digest=hashlib.sha256(json.dumps(files,sort_keys=True).encode()).hexdigest()
+                  summary[app]={'sha':refs[app],'snapshot':hashlib.sha256(prior).hexdigest(),'files':files,'digest':digest}
+                  print('VALIDÉ',app,refs[app],len(files),digest,flush=True)
+              except Exception as e:
+                  print('REFUS',app,type(e).__name__,str(e)[:110],flush=True)
+                  if (ready/app).exists():shutil.rmtree(ready/app)
+          (ready/'proof.json').write_text(json.dumps(summary))
+          with tarfile.open('bundle.tar.gz','w:gz') as tar:tar.add(ready,arcname='validated')
+          b=P('bundle.tar.gz').read_bytes()
+          print('BUNDLE',hashlib.sha256(b).hexdigest(),list(summary))
+          n=os.urandom(12)
+          P('pages.enc').write_bytes(n+AESGCM((tmp/'delivery').read_bytes()).encrypt(n,b,b'pages-v2'))
+          (tmp/'delivery').unlink()
+          if len(summary)!=len(targets):sys.exit(1)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('pages.enc') != ''
+        with:
+          name: pages-reprise-sealed
+          path: pages.enc
+          retention-days: 1
+          if-no-files-found: error
