@@ -21,7 +21,7 @@ Le rappel ouvre la salle attendue. Les références périmées sont écartées. 
 
 🟢 [Jeton obtenu puis supprimé sous Android 13](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51757444240). Sur [l’APK précédent](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51756878367), l’accès réseau et l’installation Firebase étaient valides. Les trois appels de création et celui de suppression du jeton échouaient avec IllegalStateException. La [configuration Android](https://github.com/kenzimayaka-glitch/NAXA/commit/1c3efd285cb1a423aa5380d5b153e479f5ff818c) conserve les API de jeton attendues par le serveur et maintient l’initialisation automatique désactivée. La [reprise applicative](https://github.com/kenzimayaka-glitch/NAXA/commit/397072716e7d98145fb7c82d17ded876ee2668ed) limite les réessais aux erreurs temporaires de demande du jeton. Elle ne répète pas l’envoi. [Obtention et suppression réelles via le code de l’application](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51759167616).
 
-🔴 [Contrôle de la délégation Google](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51759182885). Le projet naxameet, le package cm.naxa.widemeet et le numéro d’expéditeur concordent. L’API FCM v1 est active. Les deux variables GitHub WM_WORKLOAD_IDENTITY_PROVIDER et WM_SERVICE_ACCOUNT identifient le fournisseur OIDC et le compte dédié. Aucune clé privée requise. L’échange OAuth est refusé sur iam.serviceAccounts.getAccessToken. Il reste à attribuer roles/iam.workloadIdentityUser au sujet GitHub du dépôt sur le compte de service et WideMeetFcmSend au compte sur le projet. Limiter cette recette au workflow jobly-wm-reserve.yml de la branche de qualification et à une installation jetable. Aucun envoi effectué.
+🔴 [Délégation Google et compilation validées](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51759182885/job/160015205068). [Contrôle des permissions FCM](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51761272626) avant compilation sur e013df85. Le workflow Jobly obtient une autorisation temporaire sans clé JSON grâce à WM_WORKLOAD_IDENTITY_PROVIDER et WM_SERVICE_ACCOUNT. La validation à blanc de FCM indique HTTP 403, IAM_PERMISSION_DENIED et FCM_MISSING_SEND_PERMISSION. Le rôle personnalisé WideMeet FCM Jobly doit accorder cloudmessaging.messages.create au compte de service wm-jobly-fcm du projet naxameet. L’accès au pool est déjà fonctionnel. Aucun message envoyé. La réception sur l’émulateur reste à prouver.
 
 ## Conditions restant à remplir
 
@@ -29,7 +29,7 @@ Le rappel ouvre la salle attendue. Les références périmées sont écartées. 
 |:---:|---|---|
 | 🟡 | Achever WM09, appels, partage, reprise et consentement audio | Équipe produit et recette · candidat intégré et données de test |
 | 🟡 | Contrôler la traduction, la transcription, le PDF et la restauration | Équipe produit et recette · candidat intégré et données de test |
-| 🔴 | Finaliser la délégation IAM, prouver la réception FCM par le service Android puis vérifier l’ouverture de la salle attendue | Référent Visioconférence et exploitation · accès, matériel ou visa requis |
+| 🔴 | Attribuer le rôle d’envoi FCM, prouver la réception FCM par le service Android puis vérifier l’ouverture de la salle attendue | Référent Visioconférence et exploitation · accès, matériel ou visa requis |
 
 Vérifier les parcours modifiés avec les références visuelles, les langues attendues, les deux thèmes, les grands caractères, le lecteur d’écran et le retour natif selon la plateforme.
 
