@@ -68,8 +68,17 @@ export function makeZippleOrderPush({env,network=fetch,oauth=accessToken}:{env:(
  try{
   const action=new URL(req.url).searchParams.get("action");
   if(action==="register"){
-   const access=req.headers.get("x-zipple-session")??"";
-   if(!/^[0-9a-f]{64}$/i.test(access))return reply(401);
+   // N1 uses an opaque session, not an OAuth/JWT credential. The historical
+   // client uses x-zipple-session, Android uses Authorization: Bearer.
+   // Reject a malformed or contradictory second header rather than selecting it.
+   const legacy=req.headers.get("x-zipple-session");
+   const authorization=req.headers.get("authorization");
+   const bearer=authorization?.match(/^Bearer ([0-9a-f]{64})$/i)?.[1];
+   if(authorization!==null && !bearer)return reply(401);
+   if(legacy!==null && !/^[0-9a-f]{64}$/i.test(legacy))return reply(401);
+   if(legacy!==null && bearer!==undefined && !(await matches(legacy,bearer)))return reply(401);
+   const access=legacy??bearer;
+   if(!access)return reply(401);
    const body=await smallBody(req);if(body===null)return reply(413);
    let token;try{token=JSON.parse(body)?.token;}catch{return reply(400);}
    if(typeof token!=="string"||!/^[A-Za-z0-9_:-]{20,4096}$/.test(token))return reply(400);
