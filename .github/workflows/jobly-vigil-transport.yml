@@ -1,0 +1,67 @@
+name: Vigil — public CORS preflight on the original family project
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preflight:
+    if: github.repository == 'kenzimayaka-glitch/NAXA'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Read the active Vigil client contract at a fixed revision
+        uses: actions/checkout@v6
+        with:
+          ref: 15a3254c0d337da80ffff5e4d7fb7b279aa679dc
+          persist-credentials: false
+          sparse-checkout: |
+            integration/FAMILLE-NAXA/apps/web/naxa-security/src
+      - name: Check Vigil Auth, REST and RPC preflights without a key or a user
+        shell: python
+        run: |
+          import http.client, json, re
+          from pathlib import Path
+
+          src = Path('integration/FAMILLE-NAXA/apps/web/naxa-security/src')
+          api = (src/'security-api.ts').read_text()
+          auth = (src/'security-session.ts').read_text()
+          host = 'idupfjbkwjcavyisxteo.supabase.co'
+          origin = 'http://localhost:5173'
+          login = '/auth/v1/token?grant_type=password'
+          rpc = '/rest/v1/rpc/sec_visit_pass'
+          resources = ['sec_organizations', 'sec_sites', 'sec_devices', 'sec_incidents', 'sec_work_orders', 'sec_visit_passes']
+          if f'SECURITY_URL="https://{host}"' not in api or login not in auth or rpc not in api:
+              raise SystemExit('Vigil contract changed')
+          match = re.search(r'export const resources=(\[.*?\])', api)
+          if not match or json.loads(match[1]) != resources or '"/rest/v1/"+resource' not in api:
+              raise SystemExit('Vigil resources changed')
+
+          # The synthetic development origin is only a CORS client. No host except Supabase is contacted.
+          basic = {'apikey','content-type'}
+          routes = [(login,'POST',basic), (rpc,'POST',basic | {'authorization'})]
+          routes.extend(('/rest/v1/'+name,'GET',basic | {'authorization','prefer'}) for name in resources)
+          errors = []
+          for path, method, headers in routes:
+              conn = http.client.HTTPSConnection(host, timeout=12)
+              try:
+                  conn.request('OPTIONS', path, headers={
+                      'Origin':origin, 'Access-Control-Request-Method':method,
+                      'Access-Control-Request-Headers':', '.join(sorted(headers))})
+                  res = conn.getresponse()
+                  def allowed(name):
+                      return {h.strip().lower() for h in res.getheader(name, '').split(',')}
+                  origins = allowed('Access-Control-Allow-Origin')
+                  methods = allowed('Access-Control-Allow-Methods')
+                  request_headers = allowed('Access-Control-Allow-Headers')
+                  missing = headers - request_headers
+                  if '*' in request_headers:
+                      missing &= {'authorization'}
+                  ok = res.status in (200,204) and origins in ({origin},{'*'}) and (method.lower() in methods or '*' in methods) and not missing
+                  print('HTTP OPTIONS', path, res.status, 'CORS', 'pass' if ok else 'fail', 'missing', sorted(missing))
+                  if not ok:
+                      errors.append(path)
+              finally:
+                  conn.close()
+          if errors:
+              raise SystemExit('Preflight failed: '+', '.join(errors))
+          print('PASS Vigil public preflight only. No token, row or RPC result requested.')

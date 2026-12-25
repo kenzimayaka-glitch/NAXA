@@ -4,7 +4,9 @@ import { requireAdminActive } from "@/lib/admin/require-admin-active";
 import {statutCentreExamen,statutPackExamen,statutServiceExamen} from "./actions";
 const centerLabels:Record<string,string>={draft:"Brouillon",active:"Publié",suspended:"Suspendu"};
 const itemLabels:Record<string,string>={draft:"Brouillon",active:"Publié",archived:"Archivé"};
-export default async function AdminExamens({searchParams}:{searchParams:{ok?:string;erreur?:string}}){
+export default async function AdminExamens(props: { searchParams: Promise<{ok?:string;erreur?:string}> }) {
+  const searchParams = await props.searchParams;
+
  const { sb } = await requireAdminActive("/admin/examens");
  const [{data:centers,error:ce},{data:services,error:se},{data:packs,error:pe},{data:appointments,error:ae}]=await Promise.all([
   sb.from("exam_centers").select("id,partner_id,display_name,address_label,status,created_at").order("created_at",{ascending:false}).limit(200),

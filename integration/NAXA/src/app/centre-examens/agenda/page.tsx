@@ -5,7 +5,9 @@ import { transitionExamAppointment } from "../actions";
 const fmt=(v:string|null)=>v?new Intl.DateTimeFormat("fr-FR",{dateStyle:"medium",timeStyle:"short"}).format(new Date(v)):"Horaire indisponible";
 const statusLabel:Record<string,string>={booked:"Réservé",confirmed:"Confirmé",completed:"Réalisé",cancelled:"Annulé",expired:"Expiré"};
 
-export default async function AgendaExamensPage({searchParams}:{searchParams:{centre?:string}}){
+export default async function AgendaExamensPage(props: { searchParams: Promise<{centre?:string}> }) {
+  const searchParams = await props.searchParams;
+
   const context=await getExamUserContext();
   const centerId=searchParams.centre||context.activeAssignments[0]?.center_id||"";
   const {sb,assignment}=await requireExamCapability(centerId,"appointments_read");

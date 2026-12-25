@@ -7,7 +7,9 @@ import { createClientExamConversation, sendClientExamMessage } from "./actions";
 const status:Record<string,string>={booked:"Réservé",confirmed:"Confirmé",completed:"Réalisé",cancelled:"Annulé",expired:"Expiré",draft:"Brouillon",validated:"Validé",published:"Publié",withdrawn:"Retiré"};
 const money=(n:number)=>Number(n||0).toLocaleString("fr-FR")+" FCFA";
 
-export default async function ClientExamensPage({searchParams}:{searchParams:{conversation?:string;ok?:string;erreur?:string}}){
+export default async function ClientExamensPage(props: { searchParams: Promise<{conversation?:string;ok?:string;erreur?:string}> }) {
+  const searchParams = await props.searchParams;
+
   const sb=supabaseServer();
   const {data:auth}=await sb.auth.getUser();
   if(!auth.user) redirect("/connexion?retour=%2Fclient%2Fexamens");

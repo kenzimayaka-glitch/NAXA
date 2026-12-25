@@ -12,7 +12,9 @@ const universeNames: Record<string, string> = { "parapharmacie": "Parapharmacie"
 const statusNames: Record<string, string> = { draft: "Brouillon", active: "Publié", archived: "Archivé" };
 const movementNames: Record<string, string> = { opening: "Stock initial", receipt: "Réception", sale: "Retrait client", return: "Retour", adjustment: "Ajustement", loss: "Perte", transfer_in: "Transfert entrant", transfer_out: "Transfert sortant" };
 
-export default async function CataloguePartenaire({ searchParams }: { searchParams: { ok?: string; erreur?: string } }) {
+export default async function CataloguePartenaire(props: { searchParams: Promise<{ ok?: string; erreur?: string }> }) {
+  const searchParams = await props.searchParams;
+
   const sb = supabaseServer();
   const { data: auth } = await sb.auth.getUser();
   if (!auth.user) redirect("/connexion?retour=/partenaire/catalogue");
