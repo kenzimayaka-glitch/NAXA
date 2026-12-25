@@ -18,9 +18,12 @@ import javax.crypto.spec.GCMParameterSpec
 class SessionVault(context: Context) {
     private val preferences = context.getSharedPreferences("zipple_secure_session", Context.MODE_PRIVATE)
     private val pendingPayments = context.getSharedPreferences("zipple_secure_split_payments", Context.MODE_PRIVATE)
-    fun savePendingSplit(scope:String,body:String,request:String){val envelope=org.json.JSONObject().put("scope",scope).put("body",body).put("request",request);check(pendingPayments.edit().putString(scope,encrypt(envelope.toString())).commit())}
-    fun loadPendingSplit(scope:String):Pair<String,String>?{val value=pendingPayments.getString(scope,null)?:return null;val envelope=org.json.JSONObject(checkNotNull(decrypt(value)));check(envelope.getString("scope")==scope);return envelope.getString("body") to envelope.getString("request")}
-    fun clearPendingSplit(scope:String){check(pendingPayments.edit().remove(scope).commit())}
+    fun savePendingSplit(scope:String,body:String,request:String)=synchronized(Companion){
+        val previous=loadPendingSplit(scope)
+        check(previous==null || previous==(body to request))
+        val envelope=org.json.JSONObject().put("scope",scope).put("body",body).put("request",request);check(pendingPayments.edit().putString(scope,encrypt(envelope.toString())).commit())}
+    fun loadPendingSplit(scope:String):Pair<String,String>?=synchronized(Companion){val value=pendingPayments.getString(scope,null)?:return null;val envelope=org.json.JSONObject(checkNotNull(decrypt(value)));check(envelope.getString("scope")==scope);return envelope.getString("body") to envelope.getString("request")}
+    fun clearPendingSplit(scope:String,expected:Pair<String,String>)=synchronized(Companion){check(loadPendingSplit(scope)==expected);check(pendingPayments.edit().remove(scope).commit())}
 
     private val dossiers=context.getSharedPreferences("zipple_finance_v1", Context.MODE_PRIVATE)
     internal fun saveFinance(key:String,body:String){
