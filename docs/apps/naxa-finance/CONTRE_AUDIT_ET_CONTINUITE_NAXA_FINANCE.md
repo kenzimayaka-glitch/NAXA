@@ -1,6 +1,32 @@
 # NAXA Finance · Continuité du 25 décembre 2026
 
-## Point de reprise BULK 9
+## Point de reprise BULK 10 · Ventes et échéances
+
+[Branche work/naxa-finance](https://github.com/kenzimayaka-glitch/NAXA/tree/work/naxa-finance) · [candidat 0.10 6fe9e29c](https://github.com/kenzimayaka-glitch/NAXA/commit/6fe9e29c328c25d4110958c7a2445c9be6d7cd7e) · [continuité précédente](https://github.com/kenzimayaka-glitch/NAXA/commit/8c9d539e9e450fae7fd51d5a50f88dbae812aa05). Le commit documentaire suivant conserve le code testé.
+
+### Fonctions ajoutées
+
+Depuis l’accueil ou le tiroir, ouvrir « Ventes et échéances ». Créer un dossier par « Devis », vérifier les valeurs calculées puis enregistrer localement. Rechercher le dossier, ouvrir sa fiche et toucher une ligne pour lire ses valeurs. Simulation commerciale. Ni émission fiscale ni écriture comptable automatique.
+
+| Opération | Données |
+|---|---|
+| Devis | Référence devis, Client, Montant HT XAF, Taxe XAF, Version du barème, Validité AAAA-MM-JJ |
+| Facture | Référence facture, Date AAAA-MM-JJ, Échéance AAAA-MM-JJ |
+| Avoir | Référence avoir, Montant XAF, Justification |
+| Règlement | Référence externe, Montant XAF, Date AAAA-MM-JJ |
+| Litige | Motif, Responsable |
+
+Les références P025–P029 indiquent la partie du registre abordée. Ces opérations ne constituent pas des parcours intégralement qualifiés. Les données de ce module utilisent un fichier chiffré séparé pour la démonstration et pour chaque espace connecté. La déconnexion avec effacement supprime aussi ce journal local.
+
+### Preuves et réserves
+
+[GitHub Actions](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51700706933) · [APK de démonstration](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51700706933/artifacts/17814862692) · [Rapport Android 15](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51700706933/artifacts/17814329109). Les trois tâches ont réussi. Cinq tests unitaires supplémentaires couvrent l’enchaînement, un cas invalide, une référence absente, le rejeu et le résumé. Le neuvième test instrumenté ouvre le module depuis l’accueil, consulte une fiche préremplie et compare le résumé au journal relu. La saisie de chaque formulaire et les animations ne sont pas intégralement testées.
+
+La taxe et sa version sont saisies manuellement. Le règlement déclaré réduit uniquement le solde simulé. Restent la preuve du règlement, les règles fiscales vérifiées, le circuit de validation, le lettrage et l’émission autorisée.
+
+Le journal ajouté en BULK 10 ne passe pas par la file serveur des brouillons antérieurs. Ajouter les habilitations, les contrôles de version et les accusés serveur propres au module avant usage partagé. Garder les instances de recette isolées sur GitHub Actions. Vérifier le geste de retour, les listes, l’historique dépliable et les mouvements sur appareil, avec les références vidéo du dépôt et du stockage citées plus bas. Conserver les réserves non fermées des lots précédents, notamment la couverture du registre, les langues, les essais physiques et la production.
+
+## Historique BULK 9
 
 Branche [work/naxa-finance](https://github.com/kenzimayaka-glitch/NAXA/tree/work/naxa-finance) · [candidat Android 0.9 328b1f37](https://github.com/kenzimayaka-glitch/NAXA/commit/328b1f372438e4b392b38452bbe68479ac95f762) · [base documentaire 0ff45b5e](https://github.com/kenzimayaka-glitch/NAXA/commit/0ff45b5ec6cf2fda3d6320282d9a21653d537862). La mise à jour documentaire suit le code testé. Vérifier ces deux références à la reprise.
 
