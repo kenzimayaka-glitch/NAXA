@@ -64,6 +64,7 @@ class QaReceiptR9Test {
             photo("156-export")
             d.pressBack()
             visible("Reçus de paiement")
+            scenario.onActivity { activity -> SecureTokenStore(activity).save("promoter-local","unused-local") }
             visible("Actualiser").click()
             visible("Les reçus sont indisponibles")
             check(!d.hasObject(By.textContains("TEST-156")))
@@ -89,8 +90,14 @@ class QaReceiptR9Test {
             visible("000291")
             check(d.hasObject(By.descContains("Code du reçu")))
             photo("160-code")
-            d.pressBack()
-            Thread.sleep(600)
+            for (i in 1..13) {
+                if (d.hasObject(By.text("Fermer"))) break
+                d.swipe(d.displayWidth/2,d.displayHeight*44/100,d.displayWidth/2,d.displayHeight*76/100,32)
+                Thread.sleep(200)
+            }
+            if(d.hasObject(By.text("Fermer"))) d.findObject(By.text("Fermer")).click()
+            else if(!d.hasObject(By.text("Consulter le reçu de caisse"))) d.pressBack()
+            Thread.sleep(750)
             visible("Consulter le reçu de caisse").click()
             visible("Aucun reçu vérifiable")
             check(!d.hasObject(By.textContains("750 FCFA")))
