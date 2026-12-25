@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
+trap 'echo "QA_FAIL $CLIENT device line=$LINENO"' ERR
 cd "$RUNNER_TEMP"
 [[ "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" == 1 || "$(adb shell getprop ro.boot.qemu | tr -d '\r')" == 1 ]]
 [[ "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" == 35 ]]
@@ -60,10 +61,10 @@ start_check(){
 }
 verify_installation fresh
 start_check fresh
-adb shell "run-as $PACKAGE sh -c 'mkdir -p files && echo $GITHUB_SHA > files/cinq-candidate.txt'"
+adb shell "run-as $PACKAGE sh -c 'mkdir -p files && echo $PRODUCT_SHA > files/cinq-candidate.txt'"
 adb shell am force-stop "$PACKAGE"
 adb install -r -t client.apk
 verify_installation reinstall
 start_check reinstall
-[[ "$(adb shell run-as "$PACKAGE" cat files/cinq-candidate.txt | tr -d '\r')" == "$GITHUB_SHA" ]]
-echo "QA_REINSTALL_OK package=$PACKAGE source=$GITHUB_SHA api=35 marker=retained same_binary=yes release=no"
+[[ "$(adb shell run-as "$PACKAGE" cat files/cinq-candidate.txt | tr -d '\r')" == "$PRODUCT_SHA" ]]
+echo "QA_REINSTALL_OK package=$PACKAGE source=$PRODUCT_SHA api=35 marker=retained same_binary=yes release=no"

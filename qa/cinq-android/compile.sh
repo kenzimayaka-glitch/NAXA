@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-set -euo pipefail
-[[ "$RUNNER_ENVIRONMENT" == github-hosted && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+set -Eeuo pipefail
+trap 'echo "QA_FAIL $CLIENT compile line=$LINENO"' ERR
+[[ "$RUNNER_ENVIRONMENT" == github-hosted && "$(git rev-parse HEAD)" == "$PRODUCT_SHA" ]]
 args=()
 case "$CLIENT" in
   bootik) args+=("-PbootikApiUrl=") ;;
@@ -9,7 +10,7 @@ case "$CLIENT" in
   zipple|loyable|naxa-services) ;;
   *) exit 2 ;;
 esac
-echo "CANDIDATE source=$GITHUB_SHA app=$CLIENT kind=QA"
+echo "CANDIDATE source=$PRODUCT_SHA app=$CLIENT kind=QA"
 gradle -p "$PROJECT" --console=plain --no-daemon --no-scan --configure-on-demand \
   --max-workers=2 '-Dorg.gradle.jvmargs=-Xmx5g -XX:ActiveProcessorCount=2' \
   -Pkotlin.compiler.execution.strategy=in-process "${args[@]}" ":$CLIENT:assembleDebug" \
@@ -20,4 +21,4 @@ gradle -p "$PROJECT" --console=plain --no-daemon --no-scan --configure-on-demand
 mapfile -t apks < <(find "apps/android/$CLIENT/build/outputs/apk/debug" -type f -name '*.apk')
 [[ "${#apks[@]}" == 1 ]]
 cp "${apks[0]}" "$RUNNER_TEMP/client.apk"
-echo "ASSEMBLY_OK app=$CLIENT type=debug source=$GITHUB_SHA bytes=$(stat -c%s "$RUNNER_TEMP/client.apk")"
+echo "ASSEMBLY_OK app=$CLIENT type=debug source=$PRODUCT_SHA bytes=$(stat -c%s "$RUNNER_TEMP/client.apk")"
