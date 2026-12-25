@@ -1,0 +1,116 @@
+name: NAXA+ · delta visiteur du binaire signé 9
+on:
+  push:
+    branches: ['qa/naxa-plus-delta-ui-9-2512']
+    paths: ['.github/workflows/naxa-plus-signed-guest-delta9.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: NAXA-Plus-1.0.0-9
+          github-token: ${{ github.token }}
+          run-id: 51786359600
+      - run: |
+          set -eo pipefail
+          echo "c3835db6388c89d0e94e49339dd7d0f097abe5507f74f80d0a3caa14a5e59cbf  NAXA-Plus-1.0.0-9.apk" | sha256sum -c -
+          sudo chmod 666 /dev/kvm
+          cat > guest.py <<'PY'
+          import os, re, time, subprocess, xml.etree.ElementTree as ET
+          from pathlib import Path
+          out=Path("proof");out.mkdir(exist_ok=True)
+          app="cm.naxa.app"
+          def adb(*cmd):
+              return subprocess.check_output(["adb",*map(str,cmd)],timeout=18)
+          def sh(*cmd):return adb("shell",*cmd)
+          def dump():
+              time.sleep(.6)
+              sh("uiautomator","dump","/sdcard/window.xml")
+              return adb('exec-out','cat','/sdcard/window.xml')
+          def find(xml,pattern):
+              for n in ET.fromstring(xml).iter("node"):
+                  if n.get('package')!=app:continue
+                  s=n.get('text') or n.get('content-desc') or ''
+                  if re.search(pattern,s,re.I):return n
+              return None
+          def wait(p,r=4):
+              for _ in range(r):
+                  try:
+                      x=dump()
+                      if find(x,p) is not None:return x
+                  except Exception:pass
+              raise AssertionError("not visible: "+p)
+          def tap(n):
+              a,b,c,d=map(int,re.findall(r"\d+",n.get("bounds")))
+              sh("input","tap",(a+c)//2,(b+d)//2)
+          def save(id,xml):
+              assert app in sh('dumpsys','activity','activities').decode()
+              (out/(id+'.xml')).write_bytes(xml)
+              png=adb('exec-out','screencap','-p')
+              assert png.startswith(b'\x89PNG')
+              (out/(id+'.png')).write_bytes(png)
+              print('VERIFIED',id,flush=True)
+          assert sh("getprop","ro.kernel.qemu").strip()==b'1'
+          sh("svc","wifi","disable");sh("svc","data","disable")
+          sh("wm","size","760x1600");sh("wm","density","240")
+          sh("settings","put","secure","show_ime_with_hard_keyboard","0")
+          adb('install','NAXA-Plus-1.0.0-9.apk')
+          sh('am','start','-W','-n',app+'/.MainActivity')
+          time.sleep(4)
+          try:
+              guest='Continuer en visiteur|Continue as guest'
+              for _ in range(3):
+                  x=dump()
+                  if find(x,guest) is not None:break
+                  sh('input','swipe',340,1250,340,350,550)
+              tap(find(x,guest))
+              home=wait('Accès rapide|Quick access|Nos univers|Browse categories')
+              save('077',home)
+              errs=[]
+              for k,path in [('076','/offre/10000000-0000-4000-8000-000000000001/30000000-0000-4000-8000-000000000002'),('163','/suivi')]:
+                  try:
+                      sh('am','start','-W','-a','android.intent.action.VIEW','-d','https://naxa-plus.naxa-home.workers.dev'+path,'-p',app)
+                      z=wait("Cette destination n’est pas encore disponible")
+                      assert find(z,'Appareils Bluetooth|Fiche indisponible|Donner mon consentement') is None
+                      save(k+'-visitor-unsupported',z)
+                  except Exception as e: errs.append(k+': '+str(e))
+              sel='^Recherche$|^Search$|Rechercher un médicament|Search for a medicine'
+              tap(find(wait(sel),sel))
+              query='Nom ou substance|Name or active ingredient'
+              x=wait(query)
+              n=next(n for n in ET.fromstring(x).iter('node') if n.get('class')=='android.widget.EditText')
+              tap(n);sh("input","text","RecetteIso9")
+              wait("Recherche indisponible|Aucun résultat|No results|Try again|Réessayer",6)
+              p="^Rechercher$|^Search$"
+              x=wait(p)
+              tap(find(x,p))
+              result=wait('Recherche indisponible|Aucun résultat|No results|Try again|Réessayer')
+              assert find(result,'RecetteIso9') is not None
+              save('161-offline',result)
+              assert not errs,errs
+          except Exception:
+              (out/'last.xml').write_bytes(dump())
+              raise
+          PY
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          disable-animations: true
+          script: python3 guest.py
+      - if: always()
+        run: |
+          if test -f proof/last.xml; then
+            grep -o 'text="[^"]\+"' proof/last.xml | head -40 || true
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: guest-9
+          path: proof/
+          retention-days: 7
