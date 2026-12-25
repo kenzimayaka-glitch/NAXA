@@ -440,3 +440,12 @@ Branche `work/naxa360`, base intégrée `e7de4a7d`, candidat `c544669e629af2124d
 [GitHub Actions 51690483422](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51690483422) — success. Les tâches assembleDebug et assembleDebugAndroidTest ne constituent pas une exécution sur appareil. Recette visuelle, TalkBack et parcours réels ouverts.
 
 Références 06, 07, 19 et 23 contrôlées par échantillonnage des originaux (préfixes SHA-256 3466a38679cc, bc4a220f3790, 524ee596c366, 9c4bea52281b). Les 24 planches consultées portent une empreinte PDF 9334901f88cc différente de 7ea1f12006b2. Ne pas certifier la parité sur cette seule base.
+
+
+## 25 décembre 2026 — BULK 2 Android
+
+Branche `work/naxa360`, candidat `2cbe0d01542178fcfc9bd27d5d918b112261057e`. [GitHub Actions 51692959749](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51692959749) · Android 15 API 35, 3/3 tests instrumentés réussis, sans omission. [Rapports et captures](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51692959749/artifacts/17812128144) conservés 14 jours.
+
+Lecture du cockpit en français et en anglais, états de cycle de vie traduits et format des pourcentages adapté sans modifier le calcul. Première campagne FR 51691704158, campagne EN ci-dessus. Vérifications sur données de test de la révocation, de la reprise après indisponibilité et du rejet d’une ancienne unité. La source de données réelle B9 reste à raccorder.
+
+Corpus commun vérifié au manifeste Campus237 du 22 décembre. 22 originaux de la bibliothèque contrôlés sur SHA-256 complet, 2 objets GitHub [contrôlés par Actions](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51692763846). Les originaux sont la référence en cas de divergence du PDF. Les captures d’entrée en clair et en sombre à 200 % ne couvrent ni tous les écrans ni les transitions. TalkBack réel, qualification physique et parité exhaustive restent ouverts. Aucune publication.
