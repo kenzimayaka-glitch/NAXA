@@ -79,6 +79,49 @@ for n,line in enumerate(events[1:],2):
 assert ledger(h)==events and ledger(h2)==[]
 assert requests.delete(base+'logistics_book?site=eq.'+site,headers=h,timeout=15).status_code==403
 
+
+def post_book(headers,doc,seq,op,fields,scope=site):
+    row=[str(op),doc,"2026-12-25T11:00:00Z"]+fields
+    return requests.post(base+'rpc/logistics_record',json=dict(s=scope,d=doc,n=seq,b=row),headers=headers,timeout=15)
+def compete(attempts):
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        results=list(pool.map(lambda args:post_book(*args),attempts))
+    assert sorted(r.status_code for r in results)==[200,409], [r.status_code for r in results]
+    winner=0 if results[0].ok else 1
+    assert post_book(*attempts[winner]).json()==results[winner].json()
+    return winner
+another_site=uid()
+sql(f"insert into private.logistics_access values('{actor}','{another_site}',true,now()+interval '1 hour')")
+
+def seats(headers,doc):
+    return requests.post(base+'rpc/logistics_seats',json={'s':site,'d':doc},headers=headers,timeout=15)
+crew=[h,h2]
+docs=[uid(),uid()]
+route=['Douala','Yaoundé','2099-05-02','08:30','CAR2','2','5000']
+for user,doc in zip(crew,docs):post_book(user,doc,1,0,route).raise_for_status()
+assert seats(h,docs[1]).status_code==403
+race=[(user,doc,2,1,['01','G1','1']) for user,doc in zip(crew,docs)]
+winner=compete(race)
+assert post_book(*race[1-winner]).json()['message']=='seat_taken'
+assert seats(crew[1-winner],docs[1-winner]).json()['busy']==[dict(seat=1,own=False,expires=None)]
+held=seats(crew[winner],docs[winner]).json()['busy'][0]
+assert held['own'] and held['expires']
+assert post_book(crew[1-winner],docs[1-winner],2,1,['2,1','G2','2']).status_code==409
+assert len(seats(crew[winner],docs[winner]).json()['busy'])==1
+assert not post_book(crew[1-winner],docs[1-winner],2,2,['G1','Non autorisé']).ok
+# Advance the lab fixture, never the server clock. Replay cannot renew an expired hold.
+sql(f"update private.logistics_hold set expires_at=now()-interval '1 second' where site='{site}'")
+assert post_book(*race[winner]).ok
+assert seats(crew[winner],docs[winner]).json()['busy']==[]
+assert post_book(*race[1-winner]).ok
+assert post_book(crew[winner],docs[winner],3,2,['G1','Expiré']).ok
+assert len(seats(crew[1-winner],docs[1-winner]).json()['busy'])==1
+assert post_book(crew[1-winner],docs[1-winner],3,3,['Retrait']).ok
+assert seats(crew[winner],docs[winner]).json()['busy']==[]
+assert post_book(crew[winner],docs[winner],4,1,['1,2','G2','2']).ok
+assert post_book(crew[1-winner],uid(),1,0,route[:4]+[' car2 ','3','5000']).status_code==409
+assert post_book(h,uid(),1,0,route,another_site).ok
+print('Logistics: competing counters, group atomicity, expiry, replay, release and isolation passed')
 sql(f"update private.logistics_access set can_write=false where actor='{actor}'")
 assert send(payload).status_code==403 and read(h)==[]
 print('logistics: Auth, RLS, exact replay, concurrency, conflicts and revocation passed')
@@ -88,3 +131,5 @@ assert push_link(link).status_code==403
 assert requests.post(base+'rpc/logistics_access_check',headers=h,json={'s':site},timeout=15).json() is False
 
 assert record(1,events[0]).status_code==403 and ledger(h)==[]
+
+assert seats(h,docs[0]).status_code==403

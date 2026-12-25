@@ -8,7 +8,7 @@ Operation("Libérer",listOf("Référence groupe","Motif")),
 Operation("Annuler",listOf("Motif du retrait"))
 )
 const val serviceTitle="Départs routiers"
-const val notice="Plan de sièges local. Aucun verrou serveur, billet ou encaissement."
+const val notice="Les choix locaux restent provisoires. En ligne, blocage temporaire jusqu’à 10 min après accord serveur. Aucune émission de billet."
 typealias Line=List<String>
 typealias Journal=List<Line>
 fun natural(s:String):Long{
@@ -19,7 +19,7 @@ fun positive(s:String)=natural(s).also{require(it>0){"Valeur supérieure à zér
 fun date(s:String){require(dateOk(s)){"Date invalide · AAAA-MM-JJ"}}
 fun caption(r:Line)=r[3]+" → "+r[4]
 fun activeGroups(h:Journal)=h.filter{it[0]=="1" && h.none{a->a[0]=="2"&&a[3]==it[4]}}
-fun occupied(h:Journal)=activeGroups(h).flatMap{it[3].split(",")}.toSet()
+fun occupied(h:Journal)=activeGroups(h).flatMap{it[3].split(",").map{n->n.toLong().toString()}}.toSet()
 fun options(op:Int,i:Int):List<String> = emptyList()
 fun propose(all:Journal,id:String,op:Int,v:Line):Line{
  require(v.size==catalogue[op].names.size && v.none{it.isBlank()||it.length>100}){"Complétez les champs"}
@@ -29,11 +29,13 @@ fun propose(all:Journal,id:String,op:Int,v:Line):Line{
  require(h.none{it[0]==op.toString()&&it.drop(3)==v}){"Opération déjà enregistrée"}
  when(op){
  0->{date(v[2]);require(!v[0].equals(v[1],true)){"Choisir deux villes distinctes"}
+ require(v[4].none{it.isISOControl()}){"Véhicule invalide"}
  val time=runCatching{java.time.LocalDateTime.parse(v[2]+"T"+v[3])}.getOrNull()
- require(v[3].length==5 && time!=null && time.isAfter(java.time.LocalDateTime.now())){"Départ futur requis"}
+ require(v[3].length==5 && time!=null && time.isAfter(java.time.LocalDateTime.now(java.time.ZoneId.of("Africa/Douala")))){"Départ futur requis"}
  require(positive(v[5])<=80){"Maximum 80 places"};positive(v[6])
- require(all.none{it[0]=="0"&&it[7].equals(v[4],true)&&it[5]==v[2]&&it[6]==v[3]&&all.none{a->a[1]==it[1]&&a[0]=="3"}}){"Véhicule déjà prévu à cette heure"}}
- 1->{val seats=v[0].split(",").map{positive(it)}
+ require(all.none{it[0]=="0"&&it[7].trim().equals(v[4].trim(),true)&&it[5]==v[2]&&it[6]==v[3]&&all.none{a->a[1]==it[1]&&a[0]=="3"}}){"Véhicule déjà prévu à cette heure"}}
+ 1->{require(java.time.LocalDateTime.parse(root[5]+"T"+root[6]).isAfter(java.time.LocalDateTime.now(java.time.ZoneId.of("Africa/Douala")))){"Départ déjà passé"}
+ val seats=v[0].split(",").map{positive(it)}
  require(seats.distinct().size==seats.size && seats.size.toLong()==positive(v[2])){"Un siège distinct par voyageur"}
  require(seats.all{it<=root[8].toLong() && it.toString() !in occupied(h)}){"Siège indisponible"}
  require(h.none{it[0]=="1"&&it[4]==v[1]}){"Groupe déjà saisi"}}
@@ -46,7 +48,7 @@ fun balanceText(h:Journal):String{
  val r=h.first()
  val last=h.last()
  val used=occupied(h).size
- return if(last[0]=="3")"Départ retiré" else "${r[5]} · ${r[6]} · ${r[8].toInt()-used} places libres · ${used*r[9].toLong()} XAF simulés"
+ return if(last[0]=="3")"Départ retiré" else "${r[5]} · ${r[6]} · ${r[8].toInt()-used} places locales non sélectionnées · ${used*r[9].toLong()} XAF simulés"
 }
 
 data class Attention(val flags:List<Boolean>,val note:String)

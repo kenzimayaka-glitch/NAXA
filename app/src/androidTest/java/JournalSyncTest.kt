@@ -17,6 +17,12 @@ class JournalSyncTest{
   rows=rows+listOf(propose(rows,id,1,listOf("1,2","GR1","2")))
   rows=rows+listOf(propose(rows,id,2,listOf("GR1","Report")))
   rows=rows+listOf(propose(rows,id,3,listOf("Indisponible")))
+  assertEquals(2,session.syncBook(rows.take(2)))
+  val inventory=session.seats(id)
+  assertEquals(setOf("1","2"),inventory.busy)
+  assertEquals(2,inventory.own.size)
+  assertEquals(3,session.syncBook(rows.take(3)))
+  assertTrue(session.seats(id).busy.isEmpty())
   assertEquals(rows.size,session.syncBook(rows))
   assertEquals(rows.size,session.syncBook(rows))
   val modified=rows.first().toMutableList().apply{set(3,"Autre")}

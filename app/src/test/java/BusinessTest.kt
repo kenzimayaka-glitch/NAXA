@@ -32,4 +32,27 @@ class BusinessTest{
   assertTrue(info.flags[2])
   assertTrue(info.note.isNotBlank())
  }
+
+ @Test fun independentBooksKeepConflictsAndStopOnRevocation(){
+  val second=first.toMutableList().apply{set(1,"b")}
+  val rows=listOf(first,second)
+  val progress=syncIndependentBooks(rows){
+   if(it.first()[1]=="a")throw RemoteFailure(409)
+   it.size
+  }
+  assertEquals(setOf("a"),progress.conflicts)
+  assertEquals(1,progress.confirmed)
+  var n=0
+  val denial=runCatching{syncIndependentBooks(rows){n++;throw RemoteFailure(403)}}.exceptionOrNull()
+  assertTrue(denial is RemoteFailure)
+  assertEquals(1,n)
+ }
+
+ @Test fun occupiedSeatsUseNumericIdentity(){
+  val group=propose(listOf(first),"a",1,listOf("01,2","G1","2"))
+  assertEquals(setOf("1","2"),occupied(listOf(first,group)))
+  assertTrue(runCatching{propose(listOf(first,group),"a",1,listOf("1","G2","1"))}.isFailure)
+  val cancelled=propose(listOf(first,group),"a",2,listOf("G1","Retrait"))
+  assertTrue(occupied(listOf(first,group,cancelled)).isEmpty())
+ }
 }

@@ -62,6 +62,21 @@ class DraftSession private constructor(private val endpoint:String,private val k
   }
   return total
  }
+ fun seats(id:String):SeatState{
+  val response=JSONObject(request(endpoint,key,token,"/rest/v1/rpc/logistics_seats",JSONObject().put("s",site).put("d",id)))
+  val entries=response.getJSONArray("busy")
+  val zone=java.time.ZoneId.of("Africa/Douala")
+  fun time(raw:String)=java.time.OffsetDateTime.parse(raw).atZoneSameInstant(zone).toLocalTime().withNano(0).toString()
+  val busy=mutableSetOf<String>()
+  val own=mutableListOf<String>()
+  for(k in 0 until entries.length()){
+   val entry=entries.getJSONObject(k)
+   val seat=entry.getInt("seat").toString()
+   busy.add(seat)
+   if(entry.getBoolean("own"))own.add(seat+" → "+time(entry.getString("expires")))
+  }
+  return SeatState(time(response.getString("as_of")),busy,own)
+ }
  fun submit(item:Pending):Ack{
   require(item.ready && review(item.row.take(labels.size))!=null)
   val data=JSONObject().put("s",site).put("e",item.id).put("d",item.doc).put("v",item.revision).put("b",JSONArray(item.row.take(labels.size)))
@@ -108,3 +123,23 @@ internal fun <T> retryTransient(pause:(Long)->Unit={Thread.sleep(it)},send:()->T
  }
  error("unreachable")
 }
+
+internal data class BookReport(val confirmed:Int,val conflicts:Set<String>)
+
+// Keep each document in order. An explicit business conflict may not
+// prevent independent documents from reaching the server.
+internal fun syncIndependentBooks(rows:Journal,send:(Journal)->Int):BookReport{
+ var confirmed=0
+ val conflicts=mutableSetOf<String>()
+ for((id,history) in rows.groupBy{it[1]}){
+  try{confirmed+=send(history)}
+  catch(e:RemoteFailure){
+   if(e.status!=409)throw e
+   conflicts.add(id)
+  }
+ }
+ return BookReport(confirmed,conflicts)
+}
+internal fun DraftSession.syncIndependent(rows:Journal)=syncIndependentBooks(rows){syncBook(it)}
+
+internal data class SeatState(val at:String,val busy:Set<String>,val own:List<String>)

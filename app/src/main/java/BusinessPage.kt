@@ -33,17 +33,29 @@ import java.util.UUID
  val history=log.filter{it[1]==key}
  var view by rememberSaveable{mutableIntStateOf(0)}
  var retry by remember{mutableIntStateOf(0)}
- var remote by remember{mutableStateOf("")}
+ var remote by remember(session){mutableStateOf("")}
+ var conflicts by remember(session,log){mutableStateOf(emptySet<String>())}
+ val conflictText="Départ incompatible ou places déjà attribuées · saisie locale à vérifier"
  LaunchedEffect(session,log,retry){
   if(session!=null && log.isNotEmpty()){
    remote="Transmission en cours…"
    remote=try{
-    val count=withContext(Dispatchers.IO){session.syncBook(log)}
-    "Opérations relues sur le serveur · "+count
+    val report=withContext(Dispatchers.IO){session.syncIndependent(log)}
+    conflicts=report.conflicts
+    if(report.conflicts.isEmpty())"Opérations relues sur le serveur · "+report.confirmed
+    else "Conflits · "+report.conflicts.size+" dossier(s) à vérifier · "+report.confirmed+" opérations relues dans les autres dossiers"
    }catch(e:CancellationException){throw e}
    catch(e:RemoteFailure){if(e.status==403 || e.status==401)"Accès refusé · reconnectez-vous" else "Envoi refusé · vérifier les versions"}
    catch(e:Exception){"Transmission non confirmée"}
   }
+ }
+ var availability by remember(session,key,log){mutableStateOf<SeatState?>(null)}
+ var polling by remember(session,key){mutableIntStateOf(0)}
+ val active=history.isNotEmpty() && history.none{it[0]=="3"}
+ LaunchedEffect(session,key,log,remote,polling,active){
+  if(session!=null && active && (remote.startsWith("Opérations") || remote.startsWith("Conflits"))){
+   availability=try{withContext(Dispatchers.IO){session.seats(key)}}catch(e:CancellationException){throw e}catch(e:Exception){null}
+  }else availability=null
  }
  val byId=remember(log){log.groupBy{it[1]}}
  val focus=byId.mapValues{attention(it.value)}
@@ -67,6 +79,15 @@ import java.util.UUID
     if(!remote.startsWith("Opérations") && !remote.startsWith("Transmission en cours"))TextButton(onClick={retry++}){Text("Vérifier à nouveau")}
    }
   }
+  if(session!=null && active)item{
+   val plan=availability
+   if(plan==null)Text("Disponibilité serveur non confirmée") else {
+    Text("Guichets à "+plan.at+" (Douala) · "+(history.first()[8].toInt()-plan.busy.size)+" places libres")
+    if(plan.own.isNotEmpty())Text("Mes blocages · siège → expiration (Douala) : "+plan.own.joinToString())
+    if(occupied(history).isNotEmpty())Text("Libérer les groupes locaux expirés avant une nouvelle sélection.")
+   }
+   TextButton(onClick={polling++}){Text("Actualiser les places")}
+  }
   if(loading)item{LinearProgressIndicator()}
   else if(locked)item{Text("Journal illisible · écriture suspendue")}
   else if(op>=0){
@@ -87,7 +108,7 @@ import java.util.UUID
       choices.forEach{value->FilterChip(selected=fields[i]==value,onClick={update(value)},enabled=!saving,label={Text(value)})}
      }
     }else if(op==1 && i==0 && history.isNotEmpty()){
-     val unavailable=occupied(history)
+     val unavailable=occupied(history)+availability?.busy.orEmpty()
      val selected=fields[i].split(",").filter{it.isNotEmpty()}
      Text("Sélection · "+selected.size+" place(s) · "+(selected.size*history.first()[9].toLong())+" XAF")
      (1..history.first()[8].toInt()).chunked(4).forEach{line->
@@ -133,6 +154,7 @@ import java.util.UUID
      Column(Modifier.fillMaxWidth().padding(20.dp).animateContentSize()){
       Text(attention(history).note,style=MaterialTheme.typography.labelLarge)
       Text(caption(history.first()),style=MaterialTheme.typography.titleLarge)
+      if(key in conflicts)Text(conflictText,modifier=Modifier.semantics{liveRegion=LiveRegionMode.Polite})
       Spacer(Modifier.height(8.dp))
       Text(balanceText(history),style=MaterialTheme.typography.titleMedium,modifier=Modifier.testTag("businessBalance"))
      }
@@ -145,7 +167,7 @@ import java.util.UUID
      }
     }}
    }
-   items(history.asReversed(),key={it[2]}){event->
+   itemsIndexed(history.asReversed(),key={index,_->"event:$key:"+(history.size-index)}){_,event->
     val spec=catalogue[event[0].toInt()]
     var expanded by remember{mutableStateOf(false)}
     Column(Modifier.fillMaxWidth().clickable{expanded=!expanded}.padding(vertical=8.dp)){
@@ -176,6 +198,7 @@ import java.util.UUID
    items(results.asReversed(),key={it[1]}){r->
     Column(Modifier.fillMaxWidth().clickable{key=r[1];scope.launch{scroll.scrollToItem(0)}}.padding(vertical=10.dp)){
      Text(caption(r),style=MaterialTheme.typography.titleMedium)
+     if(r[1] in conflicts)Text(conflictText,color=MaterialTheme.colorScheme.error)
      Text(balanceText(byId.getValue(r[1])))
      Text(focus.getValue(r[1]).note,style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary)
      HorizontalDivider()
