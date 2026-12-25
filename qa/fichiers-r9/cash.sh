@@ -10,9 +10,12 @@ owner,other,ph,client,credit,sale,request,op=map(uid,range(1,9))
 balance=1000
 requested=False
 class Handler(h.BaseHTTPRequestHandler):
+  protocol_version="HTTP/1.1"
   def send(self,code,data):
     buf=json.dumps(data).encode()
+    print(self.command, urlsplit(self.path).path,code)
     self.send_response(code)
+    self.send_header("Connection","keep-alive")
     self.send_header("Content-Type","application/json")
     self.send_header("Content-Length",str(len(buf)))
     self.end_headers()
@@ -20,6 +23,7 @@ class Handler(h.BaseHTTPRequestHandler):
   def log_message(self,*args): pass
   def handle_test(self):
     global balance,requested
+    raw=self.rfile.read(int(self.headers.get("Content-Length","0")))
     u=urlsplit(self.path)
     q=parse_qs(u.query)
     x=u.path.split("/")[-1]
@@ -32,7 +36,7 @@ class Handler(h.BaseHTTPRequestHandler):
       print("INVALID_ACTOR_REQUEST")
       return self.send(403,{})
     if self.command=="POST":
-      args=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+      args=json.loads(raw)
       if x=="naxa_active_role_pharmacy":return self.send(200,ph)
       if x=="naxa_business_function":return self.send(200,"caisse")
       if x=="client_credit_rembourser" and actor=="cash-test":
@@ -93,7 +97,7 @@ for id in $TARGETS; do
   esac
   adb shell pm clear "$pkg" | grep Success
   adb shell am instrument -w -e class "cm.naxa.app.QaCashFileR9Test#$method" "$pkg.test/androidx.test.runner.AndroidJUnitRunner" | tee "proof/$id.log" || fail=1
-  if ! grep -E '^OK \(1 tests?\)' "proof/$id.log"; then fail=1; fi
+  if ! grep -E '^OK \(1 tests?\)' "proof/$id.log"; then fail=1; adb exec-out screencap -p > "proof/$id-failure.png"; fi
   for f in $files; do
     adb exec-out run-as "$pkg" cat "files/$f.png" > "proof/$f.png" || fail=1
     if ! file "proof/$f.png" | grep 'PNG image data'; then rm -f "proof/$f.png"; fail=1; fi
