@@ -48,7 +48,7 @@ class MainActivity:ComponentActivity(){
   }
  }
  Scaffold(bottomBar={NavigationBar {securityTabs.forEach { item ->
-  NavigationBarItem(selected=tab==item,onClick={tab=item;selected=""},icon={Text(item.take(1))},label={Text(item)})
+  NavigationBarItem(selected=tab==item,onClick={tab=item;selected=""},icon={Text(item.take(1),Modifier.clearAndSetSemantics { })},label={Text(if(item=="Surveillance") "Suivi" else item,modifier=Modifier.semantics { contentDescription=item },maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)})
  } }}) { padding ->
   Column(Modifier.fillMaxSize().padding(padding).padding(16.dp)){
    Text("VIGIL by Naxa",style=MaterialTheme.typography.headlineSmall)
