@@ -1,6 +1,10 @@
 package cm.naxa.kultiva
 
 import android.os.Bundle
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.foundation.selection.toggleable
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -136,12 +140,13 @@ class MainActivity : ComponentActivity() {
     val farm = rememberNavBackStack(Farm)
     val market = rememberNavBackStack(Market)
     val assistant = rememberNavBackStack(Assistant)
-    val stacks = listOf(today, farm, market, assistant)
+    val journal = rememberNavBackStack(Detail("task-journal"))
+    val stacks = listOf(today, farm, market, assistant, journal)
     val stack = stacks[selected]
     val holder = rememberSaveableStateHolder()
     var shellEnglish by rememberSaveable { mutableStateOf(context.getSharedPreferences("agricolte-ui",0).getBoolean("shellEnglish",false)) }
-    val labels = if(shellEnglish) listOf("Today","Farm","Market","Assistant") else listOf("Accueil", "Exploitation", "Marché", "Assistant")
-    val icons = listOf(Icons.Default.Home, Icons.Default.List, Icons.Default.ShoppingCart, Icons.Default.Info)
+    val labels = if(shellEnglish) listOf("Today","Farm","Market","Assistant","Tasks") else listOf("Accueil", "Exploitation", "Marché", "Assistant", "Tâches")
+    val icons = listOf(Icons.Default.Home, Icons.Default.List, Icons.Default.ShoppingCart, Icons.Default.Info, Icons.Default.Check)
     var input by rememberSaveable { mutableStateOf("") }
     var showTask by rememberSaveable { mutableStateOf(false) }
     val open: (String) -> Unit = { if (stack.lastOrNull() != Detail(it)) stack.add(Detail(it)) }
@@ -163,16 +168,16 @@ class MainActivity : ComponentActivity() {
             } },
             bottomBar = { if (!wide) {
                 if(enlargedText) Column(Modifier.navigationBarsPadding()) {
-                    labels.indices.chunked(2).forEach { group ->
+                    listOf(listOf(0,1),listOf(2,3,4)).forEach { group ->
                         NavigationBar(windowInsets=WindowInsets(0,0,0,0)) {
-                            group.forEach { index -> NavigationBarItem(selected == index, { selected = index }, { Icon(icons[index], null) }, modifier=Modifier.semantics{contentDescription=(if(shellEnglish) "Tab " else "Onglet ")+labels[index]}, label = { Text(labels[index]) }) }
+                            group.forEach { index -> NavigationBarItem(selected == index, { selected = index }, { if (index == 2) Surface(shape=RoundedCornerShape(12.dp),color=MaterialTheme.colorScheme.primary) { Icon(icons[index],null,Modifier.padding(horizontal=9.dp,vertical=3.dp)) } else Icon(icons[index], null) }, modifier=Modifier.semantics{contentDescription=(if(shellEnglish) "Tab " else "Onglet ")+labels[index]}, label = { Text(labels[index]) }) }
                         }
                     }
-                } else NavigationBar { labels.forEachIndexed { index, label -> NavigationBarItem(selected == index, { selected = index }, { Icon(icons[index], null) }, modifier=Modifier.semantics{contentDescription=(if(shellEnglish) "Tab " else "Onglet ")+label}, label = { Text(label) }) } }
+                } else NavigationBar { labels.forEachIndexed { index, label -> NavigationBarItem(selected == index, { selected = index }, { if (index == 2) Surface(shape=RoundedCornerShape(12.dp),color=MaterialTheme.colorScheme.primary) { Icon(icons[index],null,Modifier.padding(horizontal=9.dp,vertical=3.dp)) } else Icon(icons[index], null) }, modifier=Modifier.semantics{contentDescription=(if(shellEnglish) "Tab " else "Onglet ")+label}, label = { Text(label) }) } }
             } }
         ) { padding ->
             Row(Modifier.fillMaxSize().padding(padding)) {
-                if (wide) NavigationRail { labels.forEachIndexed { index, label -> NavigationRailItem(selected == index, { selected = index }, { Icon(icons[index], null) }, modifier=Modifier.semantics{contentDescription=(if(shellEnglish) "Tab " else "Onglet ")+label}, label = { Text(label) }) } }
+                if (wide) NavigationRail { labels.forEachIndexed { index, label -> NavigationRailItem(selected == index, { selected = index }, { if (index == 2) Surface(shape=RoundedCornerShape(12.dp),color=MaterialTheme.colorScheme.primary) { Icon(icons[index],null,Modifier.padding(horizontal=9.dp,vertical=3.dp)) } else Icon(icons[index], null) }, modifier=Modifier.semantics{contentDescription=(if(shellEnglish) "Tab " else "Onglet ")+label}, label = { Text(label) }) } }
                 Box(Modifier.weight(1f).fillMaxHeight()) {
                     holder.SaveableStateProvider(selected) {
                         NavDisplay(backStack = stack, onBack = { if (stack.size > 1) stack.removeAt(stack.lastIndex) },
@@ -183,7 +188,12 @@ class MainActivity : ComponentActivity() {
                                 entry<Market> { AgrHub("Marché agricole","Vendre et gérer vos échanges",AgrNavigation.market,open,shellEnglish) }
                                 entry<Assistant> { AgrHub("Assistant agricole","Vos services et outils intelligents",AgrNavigation.groups.getValue("hub:assistant"),open,shellEnglish) }
                                 entry<Detail> { key ->
-                                    if (key.section in AgrNavigation.groups) {
+                                    if (key.section == "task-journal") {
+                                        TaskJournal(tasks, shellEnglish, { showTask = true }) { id ->
+                                            tasks = tasks.map { if (it.id == id) it.copy(completed = !it.completed) else it }
+                                            store.save(tasks)
+                                        }
+                                    } else if (key.section in AgrNavigation.groups) {
                                         AgrHub(AgrNavigation.title(key.section),"Choisissez une option",AgrNavigation.groups.getValue(key.section),open,shellEnglish)
                                     } else if(key.section.startsWith("farm:")) { FarmScreen(farmState,farmEnabled,applyFarm,key.section.substringAfter(":")) }
                                     else if(key.section.startsWith("market:")) { MarketScreen(farmState,farmEnabled,applyFarm,key.section.substringAfter(":")) }
@@ -235,5 +245,40 @@ class MainActivity : ComponentActivity() {
 @Composable private fun Module(title: String, body: String, action: () -> Unit, label: String = "Ouvrir") {
     Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Text(title, style = MaterialTheme.typography.headlineMedium); Text(body); Button(onClick = action) { Text(label) }
+    }
+}
+
+
+@Composable
+private fun TaskJournal(tasks: List<DemoTask>, en: Boolean, add: () -> Unit, toggle: (String) -> Unit) {
+    var pendingOnly by rememberSaveable { mutableStateOf(false) }
+    val rows = tasks.asReversed().filter { !pendingOnly || !it.completed }
+    val remaining = tasks.count { !it.completed }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item {
+            Text(if (en) "Local tasks" else "Tâches locales", Modifier.semantics { heading() },
+                style = MaterialTheme.typography.headlineMedium)
+            Text(if (en) "$remaining remaining" else "$remaining à faire",
+                Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+        }
+        item {
+            Button(onClick = add) { Text(if (en) "Add a task" else "Ajouter une tâche") }
+            FilterChip(selected = pendingOnly, onClick = { pendingOnly = !pendingOnly },
+                label = { Text(if (en) "Pending only" else "À faire uniquement") })
+        }
+        if (rows.isEmpty()) item {
+            Text(if (tasks.isEmpty()) {
+                if (en) "No local tasks yet." else "Aucune tâche locale."
+            } else if (en) "All tasks completed." else "Toutes les tâches sont terminées.")
+        }
+        items(rows, key = { it.id }) { task ->
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                .toggleable(task.completed, role = androidx.compose.ui.semantics.Role.Checkbox,
+                    onValueChange = { toggle(task.id) })) {
+                Checkbox(task.completed, null)
+                Text(task.title, Modifier.padding(vertical = 12.dp))
+            }
+        }
     }
 }
