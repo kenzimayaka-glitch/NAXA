@@ -13,10 +13,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
+import kotlinx.coroutines.android.asCoroutineDispatcher
 import java.util.UUID
 
 @Composable fun BusinessPage(session:DraftSession?,store:Vault,ink:Color,tint:Color,contrast:Color){
  val scope=rememberCoroutineScope()
+ // LazyList scrolling forces a synchronous remeasure. Always resume the
+ // screen coroutine on the Android view owner after storage I/O.
+ val uiThread=remember{android.os.Handler(android.os.Looper.getMainLooper()).asCoroutineDispatcher("Journal UI").immediate}
  var log by remember{mutableStateOf<Journal>(emptyList())}
  var loading by remember{mutableStateOf(true)}
  var locked by remember{mutableStateOf(false)}
@@ -64,7 +68,7 @@ import java.util.UUID
  fun edit(index:Int){
   fields=ArrayList(List(catalogue[index].names.size){""})
   message="";op=index
-  scope.launch{scroll.animateScrollToItem(0)}
+  scope.launch(uiThread){scroll.animateScrollToItem(0)}
  }
  LaunchedEffect(store){
   try{log=withContext(Dispatchers.IO){store.read()}}catch(e:Exception){locked=true}
@@ -136,7 +140,7 @@ import java.util.UUID
       if(!saving){
        saving=true
        val nextKey=if(op==0)UUID.randomUUID().toString() else key
-       scope.launch{
+       scope.launch(uiThread){
         try{
          val updated=log+listOf(propose(log,nextKey,op,v))
          log=withContext(Dispatchers.IO){store.save(updated);store.read().also{check(it==updated)}}
@@ -185,7 +189,7 @@ import java.util.UUID
         saving=true
         val document=key
         val value=replacement
-        scope.launch{
+        scope.launch(uiThread){
          try{
           log=withContext(Dispatchers.IO){session.saveCorrection(store,log,document,value)}
           scroll.scrollToItem(0)
@@ -233,7 +237,7 @@ import java.util.UUID
     OutlinedTextField(query,{query=it},modifier=Modifier.fillMaxWidth(),label={Text("Rechercher dans les dossiers")},singleLine=true)}
    if(results.isEmpty())item{Text(if(log.isEmpty())"Aucun dossier enregistré" else "Aucun résultat")}
    items(results.asReversed(),key={it[1]}){r->
-    Column(Modifier.fillMaxWidth().clickable{key=r[1];scope.launch{scroll.scrollToItem(0)}}.padding(vertical=10.dp)){
+    Column(Modifier.fillMaxWidth().clickable{key=r[1];scope.launch(uiThread){scroll.scrollToItem(0)}}.padding(vertical=10.dp)){
      Text(caption(r),style=MaterialTheme.typography.titleMedium)
      if(r[1] in conflicts)Text(conflictText,color=MaterialTheme.colorScheme.error)
      Text(balanceText(byId.getValue(r[1])))
