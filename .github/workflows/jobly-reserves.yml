@@ -1,0 +1,106 @@
+name: Réserves Jobly
+on:
+  push:
+    branches: [bulk/qualification-20261225]
+permissions:
+  contents: read
+jobs:
+  security:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: integration/FAMILLE-NAXA
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: integration/FAMILLE-NAXA
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - env:
+          VITE_SECURITY_PUBLISHABLE_KEY: ${{ secrets.VITE_SECURITY_PUBLISHABLE_KEY || vars.VITE_SECURITY_PUBLISHABLE_KEY }}
+        run: |
+          [[ "$VITE_SECURITY_PUBLISHABLE_KEY" =~ ^sb_publishable_[A-Za-z0-9_-]+$ && "$VITE_SECURITY_PUBLISHABLE_KEY" != *fixture* ]] || { echo "Configuration SECURITY absente"; exit 1; }
+          sed 's|^cd .*show-toplevel.*|cd "$GITHUB_WORKSPACE/integration/FAMILLE-NAXA"|' docs/naxa-security/deployment/build-pages.sh | bash
+          grep -Fl "$VITE_SECURITY_PUBLISHABLE_KEY" apps/web/naxa-security/dist/assets/*.js >/dev/null
+          sed -i 's/preproduction/production/g' apps/web/naxa-security/dist/release.json docs/naxa-security/deployment/verify-hosted.mjs
+          npm install --prefix /tmp/cli --no-audit --no-fund wrangler@4.173.1 playwright-core
+          test ! -d apps/web/naxa-security/functions
+          cp -r apps/web/naxa-security/dist /tmp/security
+      - env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          cd /tmp/cli
+          cli=node_modules/.bin/wrangler
+          project=naxa-security-web
+          code=$(curl -sS -o /tmp/status -w '%{http_code}' -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/pages/projects/$project")
+          if [ "$code" = 404 ]; then
+            "$cli" pages project create "$project" --production-branch=main
+          else
+            test "$code" = 200 && jq -e '.result.canonical_deployment==null' /tmp/status || exit 1
+          fi
+          "$cli" pages deploy /tmp/security --project-name="$project" --branch=main --commit-hash="$GITHUB_SHA"
+      - env:
+          SECURITY_HOSTED_ORIGIN: https://naxa-security-web.pages.dev
+        run: |
+          for i in {1..8}; do
+            if node docs/naxa-security/deployment/verify-hosted.mjs; then break; fi
+            sleep 5
+          done
+          node docs/naxa-security/deployment/verify-hosted.mjs
+          cd /tmp/cli
+          node --input-type=module <<'JS'
+          import {chromium} from 'playwright-core'
+          let b=await chromium.launch({channel:'chrome'})
+          for(let width of [360,768,1440]){
+            let p=await b.newPage({viewport:{width,height:880}})
+            await p.route('**/*',route=>new URL(route.request().url()).origin===process.env.SECURITY_HOSTED_ORIGIN?route.continue():route.abort())
+            await p.goto(process.env.SECURITY_HOSTED_ORIGIN)
+            await p.waitForTimeout(2200)
+            if(!await p.locator('input,button').count()||await p.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1))throw Error('Rendu '+width)
+            console.log('OK',width)
+            await p.close()
+          }
+          await b.close()
+          JS
+
+  ecarts:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        lot: [catalogue, android, passerelle, web, variantes]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: integration
+          persist-credentials: false
+      - working-directory: integration
+        run: |
+          case "${{ matrix.lot }}" in
+            catalogue)
+              git grep -liE 'naxa_business_function.*(127|89)|89 fonctions|127 occurrences' -- NAXA | head -30 || true
+              python3 - <<'PY'
+          import re,pathlib
+          P=pathlib.Path
+          for p in sorted(P('NAXA/supabase').glob('migration_0*.sql')):
+            if not 12<=int(p.name[10:13])<=86:continue
+            for body in re.split(r'(?i)create (?:or replace )?function ',p.read_text(errors='ignore'))[1:]:
+              if 'public.naxa_business_function(' in body.split('$function$;')[0]:print(p.name,body.split('(')[0][:75])
+          PY
+              ;;
+            android)
+              cd FAMILLE-NAXA
+              git grep -nE 'bootikB2bConnected|BOOTIK_B2B_CONNECTED|NativeConnectedRecipeTest|LivingDetailMotionProofTest|NativeHeaderVisualTest' -- .github docs apps/android | cut -c1-190 | head -45 || true ;;
+            passerelle)
+              cd FAMILLE-NAXA
+              git grep -n -i 'loyable_maintenance' -- supabase/functions/naxa-services-auth apps/web/naxa-services/src apps/android/naxa-services | cut -c1-200 | head -25 || true ;;
+            web)
+              cd FAMILLE-NAXA
+              git grep -ohE 'https://[a-z0-9-]+\.pages\.dev' -- docs apps/web | sort -u | grep -E 'campus|edu|hotel|suite|kiosko|kultiva|agricolte|admin|security' | head -30 || true ;;
+            variantes)
+              git grep -n 'validateSyncEnvelope' -- FAMILLE-NAXA | cut -c1-175 | head -25 || true
+              git grep -nE 'parseModelJson|requestAiJson' -- NAXA/src/lib/medical-specialty-intent.ts NAXA/src/lib/ai* | head -15 || true ;;
+          esac
