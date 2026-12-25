@@ -458,3 +458,12 @@ Branche `work/naxa360`, reprise `387d1194`, candidat `53053a81849edbd21264f12461
 Lecture asynchrone liée à la session fournie par CockpitHost, renouvellement du contexte, masquage et retrait de la valeur après révocation. Scénarios sur transport de test. Le manifeste ne déclare pas Internet et aucune implémentation de production de CockpitHost n’est installée. B9 reste à raccorder aux sources autorisées.
 
 Les 24 références de la BULK 2 restent le corpus. Les captures de lancement clair et sombre à 200 % ne permettent pas de conclure sur la parité complète, les animations ou TalkBack réel. Restent ouverts les espaces authentifiés à cinq onglets selon droits, la validation métier connectée et le contrôle physique. Aucune publication ni migration.
+
+
+## 25 décembre 2026 — BULK 4 Android
+
+Branche `work/naxa360`, reprise `f4756a50`, candidat `d0cfff7df5eec353476447c8ef98762bcce692df`. [GitHub Actions 51702083883](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51702083883) sans validation complète. Ne pas compter les tests non exécutés comme réussis. Classe `cm.naxa.naxa360.ReadScreenFixtureTest`.
+
+Sélecteur de score, commission, objectif ou cycle de vie limité aux demandes fournies par l’hôte pour la même organisation, personne, unité et date. Test ajouté de changement de score vers commission et exclusion d’une autre unité. [Première compilation](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51701627919) interrompue par D8. Le contrôle a été déplacé hors de key. Les deux tentatives suivantes ont été bloquées avant démarrage par le plafond Actions. Relancer 51702083883 pour compiler le correctif puis exécuter les cinq scénarios. B9, transport et fournisseur de session réels restent non qualifiés.
+
+Les 24 références vidéo restent applicables. La parité immersive exhaustive, les parcours authentifiés selon rôles, TalkBack sur appareil et la recette physique restent ouverts. Aucun déploiement.
