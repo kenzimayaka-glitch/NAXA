@@ -1,3 +1,6 @@
+import { hasActiveDeviceSession, verifiedTokenSessionId } from "../_shared/naxa-services-device-session.ts";
+import { parseSubscriptionCredit } from "./subscription_credit_contract.ts";
+import { isLegalDocumentVersion, isNaxaActivityProfile, isNaxaBusinessMode, isNaxaLocale, isNaxaSiteCode, isNaxaWorkstationCode, isNaxaWorkstationKind, nativeSiteIdsForScopes, allowsOrganizationOffline } from "./scope_contract.ts";
 // NAXA SERVICES authentication gateway — source only, NOT deployed.
 // Required server-side secrets: SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY.
 // Never set SUPABASE_SERVICE_ROLE_KEY in Android/Web build variables.
@@ -61,26 +64,96 @@ async function accountByAuthUser(authUserId: string) {
   return rows?.[0] ?? null;
 }
 async function activeMember(accountId: string) {
-  const q = "ns_members?select=id,org_id,display_name,role_code,status&account_id=eq." + encodeURIComponent(accountId) + "&status=eq.active&limit=2";
-  const rows = await rest(q, { headers: serviceHeaders() }) as Record<string, unknown>[];
+  const encodedId = encodeURIComponent(accountId);
+  let rows: Record<string, unknown>[];
+  try {
+    rows = await rest(
+      "ns_members?select=id,org_id,display_name,role_code,status,preferred_locale,discovery_completed_at,tour_completed_at&account_id=eq." + encodedId + "&status=eq.active&limit=2",
+      { headers: serviceHeaders() },
+    ) as Record<string, unknown>[];
+  } catch {
+    // Keep authentication usable until the additive v2 migration is applied.
+    rows = await rest(
+      "ns_members?select=id,org_id,display_name,role_code,status&account_id=eq." + encodedId + "&status=eq.active&limit=2",
+      { headers: serviceHeaders() },
+    ) as Record<string, unknown>[];
+  }
   if (!rows || rows.length !== 1) return null;
   return rows[0];
 }
 async function activeSiteIds(memberId: string, orgId: string) {
   const q = "ns_member_scopes?select=scope_type,site_id,scope_id&member_id=eq." + encodeURIComponent(memberId) + "&org_id=eq." + encodeURIComponent(orgId) + "&can_read=eq.true";
   const rows = await rest(q, { headers: serviceHeaders() }) as Record<string, unknown>[];
-  const explicitSites = (rows ?? []).flatMap((row) => row.site_id ? [String(row.site_id)] : []);
+  // The current native ERP operates at site scope. Workstation-only assignments
+  // must not be widened to the whole site until workstation-level filters exist.
   const hasOrganizationScope = (rows ?? []).some((row) => row.scope_type === "organization");
-  if (!hasOrganizationScope) return [...new Set(explicitSites)];
+  if (!hasOrganizationScope) return nativeSiteIdsForScopes(rows ?? []);
   const sites = await rest("ns_sites?select=id&org_id=eq." + encodeURIComponent(orgId) + "&status=eq.active", { headers: serviceHeaders() }) as Record<string, unknown>[];
-  return [...new Set([...explicitSites, ...(sites ?? []).map((site) => String(site.id))])];
+  return nativeSiteIdsForScopes(rows ?? [], (sites ?? []).map((site) => String(site.id)));
 }
 async function sessionPayload(authData: Record<string, unknown>, account: Record<string, unknown>) {
   if (account.status !== "active") throw new Error("ACCOUNT_NOT_ACTIVE");
   const member = await activeMember(String(account.id));
   if (!member) throw new Error("MEMBER_SCOPE_INVALID");
-  const sites = await activeSiteIds(String(member.id), String(member.org_id));
+  const scopedSiteIds = await activeSiteIds(String(member.id), String(member.org_id));
+  const siteRows = scopedSiteIds.length
+    ? await rest(
+      "ns_sites?select=id,code,name,address_label,phone_contact&org_id=eq." +
+        encodeURIComponent(String(member.org_id)) + "&status=eq.active",
+      { headers: serviceHeaders() },
+    ) as Record<string, unknown>[]
+    : [];
+  const activeSites = (siteRows ?? [])
+    .filter((site) => scopedSiteIds.includes(String(site.id)))
+    .map((site) => ({
+      id: String(site.id),
+      code: String(site.code ?? ""),
+      name: String(site.name ?? ""),
+      address_label: String(site.address_label ?? ""),
+      phone_contact: String(site.phone_contact ?? ""),
+    }));
+  // Return only active site records; never expose inactive or workstation-only scopes.
+  const sites = activeSites.map((site) => site.id);
+  let organizationRows: Record<string, unknown>[];
+  try {
+    organizationRows = await rest(
+      "ns_organizations?select=display_name,business_mode,default_locale,activity_profile&id=eq." +
+        encodeURIComponent(String(member.org_id)) + "&status=eq.active&limit=1",
+      { headers: serviceHeaders() },
+    ) as Record<string, unknown>[];
+  } catch {
+    // Backward-compatible session response before the v2 activity migration is installed.
+    organizationRows = await rest(
+      "ns_organizations?select=display_name,business_mode,default_locale&id=eq." +
+        encodeURIComponent(String(member.org_id)) + "&status=eq.active&limit=1",
+      { headers: serviceHeaders() },
+    ) as Record<string, unknown>[];
+  }
+  const organization = organizationRows?.[0];
+  if(!organization||!isNaxaBusinessMode(String(organization.business_mode??"")))throw new Error("ORGANIZATION_MODE_INVALID");
+  let legalRows: Record<string, unknown>[] = [];
+  try {
+    legalRows = await rest(
+      "ns_legal_acceptances?select=document_type,document_version&member_id=eq." +
+        encodeURIComponent(String(member.id)),
+      { headers: serviceHeaders() },
+    ) as Record<string, unknown>[];
+  } catch {
+    // Missing v2 acceptance table means the client must show the legal acceptance flow.
+  }
+  const acceptedLegalDocuments = (legalRows ?? []).map((item) =>
+    String(item.document_type) + ":" + String(item.document_version)
+  );
+  const sessionId = jwtClaim(String(authData.access_token ?? ""), "session_id");
+  const deviceRows = sessionId ? await rest(
+    "ns_devices?select=id&account_id=eq." + encodeURIComponent(String(account.id)) +
+      "&session_id=eq." + encodeURIComponent(sessionId) + "&revoked_at=is.null&limit=1",
+    { headers: serviceHeaders() },
+  ) as Record<string, unknown>[] : [];
+  const deviceId = String(deviceRows?.[0]?.id ?? "");
+  if (!deviceId) throw new Error("DEVICE_SESSION_BINDING_REQUIRED");
   return {
+    device_id: deviceId,
     access_token: authData.access_token,
     refresh_token: authData.refresh_token,
     expires_in: authData.expires_in ?? 3600,
@@ -91,7 +164,15 @@ async function sessionPayload(authData: Record<string, unknown>, account: Record
       display_name: member.display_name,
       role_code: member.role_code,
       organization_id: member.org_id,
+      organization_name: organization.display_name ?? "",
+      business_mode: organization.business_mode,
+      default_locale: member.preferred_locale ?? organization.default_locale ?? "fr",
+      activity_profile: organization.activity_profile ?? null,
+      accepted_legal_documents: acceptedLegalDocuments,
+      discovery_completed: Boolean(member.discovery_completed_at),
+      tour_completed: Boolean(member.tour_completed_at),
       active_site_ids: sites,
+      active_sites: activeSites,
     },
   };
 }
@@ -237,7 +318,7 @@ async function refreshSession(body: Record<string, unknown>, device: Record<stri
     await touchDevice(
       String(account.id),
       device,
-      true,
+      body.remember_device === true,
       false,
       await sha256(refreshToken),
       await sha256(String(auth.data.refresh_token ?? "")),
@@ -280,13 +361,17 @@ async function requestRecovery(body: Record<string, unknown>, request: Request) 
 async function changePassword(body: Record<string, unknown>, token: string) {
   const currentPassword = String(body.current_password ?? "");
   const newPassword = String(body.new_password ?? "");
-  if (newPassword.length < 10 || newPassword.length > 256 || !currentPassword) {
-    return { status: 400, body: { message: "Le nouveau mot de passe doit contenir au moins 10 caractères." } };
+  if (Array.from(newPassword).length < 8 || Array.from(newPassword).length > 64 || new TextEncoder().encode(newPassword).length > 72 || !/[a-z]/.test(newPassword) || !/[A-Z]/.test(newPassword) || !/[0-9]/.test(newPassword) || newPassword === currentPassword || !currentPassword) {
+    return { status: 400, body: { message: "Le nouveau mot de passe doit contenir 8 à 64 caractères, dont une majuscule, une minuscule et un chiffre, et être différent du mot de passe actuel." } };
   }
   const user = await authCall("user", { method: "GET" }, token);
   if (!user.ok || !user.data.id) return { status: 401, body: { message: "Session expirée." } };
   const account = await accountByAuthUser(String(user.data.id));
   if (!account || account.status !== "active") return { status: 403, body: { message: "Accès suspendu." } };
+
+  if (!await hasActiveDeviceSession(token, String(account.id), path => rest(path, { headers: serviceHeaders() }))) {
+    return { status: 401, body: { message: "Cet appareil ou cette session a été révoqué." } };
+  }
 
   // Re-check the current/temporary password without revealing the technical alias.
   const aliasRows = await rest("ns_accounts?select=auth_alias&id=eq." + encodeURIComponent(String(account.id)) + "&limit=1", { headers: serviceHeaders() }) as Record<string, unknown>[];
@@ -301,17 +386,13 @@ async function changePassword(body: Record<string, unknown>, token: string) {
     headers: serviceHeaders({ Prefer: "return=minimal" }),
     body: JSON.stringify({ password_change_required: false }),
   });
-  return {
-    status: 200,
-    body: {
-      access_token: token,
-      refresh_token: body.refresh_token,
-      expires_in: 1800,
-      token_type: "bearer",
-      require_password_change: false,
-      account: await accountSummary(account),
-    },
-  };
+  const refreshedSession = await sessionPayload({
+    access_token: token,
+    refresh_token: body.refresh_token,
+    expires_in: 1800,
+    token_type: "bearer",
+  }, { ...account, password_change_required: false });
+  return { status: 200, body: { ...refreshedSession, require_password_change: false } };
 }
 
 async function accountSummary(account: Record<string, unknown>) {
@@ -333,19 +414,19 @@ async function logout(body: Record<string, unknown>, token: string) {
   const installationId = String((body.device as Record<string, unknown> | undefined)?.installation_id ?? "");
   const sessionId = jwtClaim(token, "session_id");
   if (account && installationId && sessionId) {
-    await rest(
-      "ns_devices?account_id=eq." + encodeURIComponent(String(account.id)) +
+    const revoked = await rest(
+      "ns_devices?select=id&account_id=eq." + encodeURIComponent(String(account.id)) +
         "&installation_id=eq." + encodeURIComponent(installationId) +
         "&session_id=eq." + encodeURIComponent(sessionId),
       {
         method: "PATCH",
-        headers: serviceHeaders({ Prefer: "return=minimal" }),
+        headers: serviceHeaders({ Prefer: "return=representation" }),
         body: JSON.stringify({ revoked_at: new Date().toISOString(), remember_device: false }),
       },
-    );
+    ) as Record<string, unknown>[];
     const member = await activeMember(String(account.id));
-    if (member) {
-      await auditAction(String(member.org_id), String(user.data.id), String(member.id), "session.logout", "device", installationId, "Déconnexion de l'appareil");
+    if (member && revoked?.[0]?.id) {
+      await auditAction(String(member.org_id), String(user.data.id), String(member.id), "session.logout", "device", String(revoked[0].id), "Déconnexion de l'appareil");
     }
   }
   const result = await authCall("logout?scope=local", { method: "POST" }, token);
@@ -373,7 +454,8 @@ async function actorContext(token: string) {
   const auth = await authCall("user", { method: "GET" }, token);
   if (!auth.ok || !auth.data.id) return null;
   const account = await accountByAuthUser(String(auth.data.id));
-  if (!account || account.status !== "active") return null;
+  if (!account || account.status !== "active" || account.password_change_required !== false) return null;
+  if (!await hasActiveDeviceSession(token, String(account.id), path => rest(path, { headers: serviceHeaders() }))) return null;
   const member = await activeMember(String(account.id));
   if (!member) return null;
   const scopes = await rest(
@@ -384,13 +466,177 @@ async function actorContext(token: string) {
   return { authUserId: String(auth.data.id), account, member, scopes: scopes ?? [] };
 }
 function actorCanManageSite(actor: NonNullable<Awaited<ReturnType<typeof actorContext>>>, siteId: string) {
-  if (actor.member.role_code === "promoter") return true;
+  // A workstation grant is never sufficient to manage an entire site.
   return actor.scopes.some((s) =>
     s.can_manage === true &&
-    ((s.scope_type === "organization") ||
+    (s.scope_type === "organization" ||
+      (s.scope_type === "site" && String(s.site_id) === siteId))
+  );
+}
+function actorCanReadSite(actor: NonNullable<Awaited<ReturnType<typeof actorContext>>>, siteId: string) {
+  return actor.scopes.some((s) =>
+    s.can_read === true &&
+    (s.scope_type === "organization" ||
       ((s.scope_type === "site" || s.scope_type === "workstation") && String(s.site_id) === siteId))
   );
 }
+
+async function createSite(body: Record<string, unknown>, token: string) {
+  const actor = await actorContext(token);
+  if (!actor) return { status: 401, body: { message: "Session expirée." } };
+  const canManageOrganization = actor.member.role_code === "promoter" &&
+    actor.scopes.some((scope) => scope.scope_type === "organization" && scope.can_manage === true);
+  if (!canManageOrganization) {
+    return { status: 403, body: { message: "Seul le Promoteur avec périmètre Organisation peut créer un point de vente." } };
+  }
+  const code = String(body.code ?? "").trim().toUpperCase();
+  const name = String(body.name ?? "").trim();
+  const addressLabel = String(body.address_label ?? "").trim();
+  const phoneContact = String(body.phone_contact ?? "").trim();
+  if (!isNaxaSiteCode(code) || !name || name.length > 120 || addressLabel.length > 200 || phoneContact.length > 32) {
+    return { status: 400, body: { message: "Code, nom ou coordonnées du point de vente invalides." } };
+  }
+  const organizations = await rest(
+    "ns_organizations?select=id,business_mode,status&id=eq." + encodeURIComponent(String(actor.member.org_id)) + "&limit=1",
+    { headers: serviceHeaders() },
+  ) as Record<string, unknown>[];
+  const organization = organizations?.[0];
+  if (!organization || organization.status !== "active") {
+    return { status: 404, body: { message: "Organisation introuvable ou inactive." } };
+  }
+  if (organization.business_mode !== "multi_site_network") {
+    return { status: 409, body: { message: "Le modèle multi-sites doit être activé avant de créer plusieurs points de vente." } };
+  }
+  const existing = await rest(
+    "ns_sites?select=id&org_id=eq." + encodeURIComponent(String(actor.member.org_id)) + "&code=eq." + encodeURIComponent(code) + "&limit=1",
+    { headers: serviceHeaders() },
+  ) as Record<string, unknown>[];
+  if (existing?.length) return { status: 409, body: { message: "Ce code de point de vente existe déjà dans l’organisation." } };
+
+  const rows = await rest("ns_sites", {
+    method: "POST",
+    headers: serviceHeaders({ Prefer: "return=representation" }),
+    body: JSON.stringify({
+      org_id: actor.member.org_id,
+      code,
+      name,
+      address_label: addressLabel || null,
+      phone_contact: phoneContact || null,
+      status: "active",
+      settings: {},
+    }),
+  }) as Record<string, unknown>[];
+  const site = rows?.[0];
+  if (!site?.id) throw new Error("SITE_INSERT_FAILED");
+  await auditAction(
+    String(actor.member.org_id), actor.authUserId, String(actor.member.id),
+    "site.created", "site", String(site.id), "Création du point de vente " + code,
+  );
+  return {
+    status: 201,
+    body: {
+      saved: true,
+      site: {
+        id: String(site.id), code: String(site.code), name: String(site.name),
+        address_label: String(site.address_label ?? ""), phone_contact: String(site.phone_contact ?? ""),
+      },
+    },
+  };
+}
+
+async function createWorkstation(body: Record<string, unknown>, token: string) {
+  const actor = await actorContext(token);
+  if (!actor) return { status: 401, body: { message: "Session expirée." } };
+  if (!["promoter", "network_manager", "site_manager"].includes(String(actor.member.role_code))) {
+    return { status: 403, body: { message: "Ce rôle ne peut pas créer un emplacement de travail." } };
+  }
+  const siteId = String(body.site_id ?? "");
+  if (!siteId || !actorCanManageSite(actor, siteId)) {
+    return { status: 403, body: { message: "Périmètre du point de vente insuffisant pour créer cet emplacement." } };
+  }
+  const code = String(body.code ?? "").trim().toUpperCase();
+  const name = String(body.name ?? "").trim();
+  const kind = String(body.kind ?? "");
+  const capacity = Number(body.capacity);
+  if (!isNaxaWorkstationCode(code) || !name || name.length > 120 ||
+      !isNaxaWorkstationKind(kind) || !Number.isInteger(capacity) || capacity < 1 || capacity > 100) {
+    return { status: 400, body: { message: "Code, nom, type ou capacité de l’emplacement invalide." } };
+  }
+  const sites = await rest(
+    "ns_sites?select=id&org_id=eq." + encodeURIComponent(String(actor.member.org_id)) +
+      "&id=eq." + encodeURIComponent(siteId) + "&status=eq.active&limit=1",
+    { headers: serviceHeaders() },
+  ) as Record<string, unknown>[];
+  if (!sites?.length) return { status: 404, body: { message: "Point de vente absent ou inactif." } };
+  const existing = await rest(
+    "ns_workstations?select=id&org_id=eq." + encodeURIComponent(String(actor.member.org_id)) +
+      "&site_id=eq." + encodeURIComponent(siteId) + "&code=eq." + encodeURIComponent(code) + "&limit=1",
+    { headers: serviceHeaders() },
+  ) as Record<string, unknown>[];
+  if (existing?.length) return { status: 409, body: { message: "Ce code d’emplacement existe déjà dans ce point de vente." } };
+
+  const rows = await rest("ns_workstations", {
+    method: "POST",
+    headers: serviceHeaders({ Prefer: "return=representation" }),
+    body: JSON.stringify({
+      org_id: actor.member.org_id, site_id: siteId, code, name, kind,
+      capacity, status: "active",
+    }),
+  }) as Record<string, unknown>[];
+  const workstation = rows?.[0];
+  if (!workstation?.id) throw new Error("WORKSTATION_INSERT_FAILED");
+  await auditAction(
+    String(actor.member.org_id), actor.authUserId, String(actor.member.id),
+    "workstation.created", "workstation", String(workstation.id),
+    "Création de l’emplacement " + code + " sur le point de vente " + siteId,
+  );
+  return {
+    status: 201,
+    body: {
+      saved: true,
+      workstation: {
+        id: String(workstation.id), site_id: String(workstation.site_id),
+        code: String(workstation.code), name: String(workstation.name),
+        kind: String(workstation.kind), capacity: Number(workstation.capacity),
+        status: String(workstation.status),
+      },
+    },
+  };
+}
+
+async function listWorkstations(body: Record<string, unknown>, token: string) {
+  const actor = await actorContext(token);
+  if (!actor) return { status: 401, body: { message: "Session expirée." } };
+  const siteId = String(body.site_id ?? "");
+  if (!siteId || !actorCanReadSite(actor, siteId)) {
+    return { status: 403, body: { message: "Ce compte ne dispose pas d’un accès à ce point de vente." } };
+  }
+  const rows = await rest(
+    "ns_workstations?select=id,site_id,code,name,kind,capacity,status&org_id=eq." +
+      encodeURIComponent(String(actor.member.org_id)) + "&site_id=eq." + encodeURIComponent(siteId) + "&status=eq.active&order=created_at.asc",
+    { headers: serviceHeaders() },
+  ) as Record<string, unknown>[];
+  const hasSiteWideRead = actor.scopes.some((scope) =>
+    scope.can_read === true &&
+    (scope.scope_type === "organization" ||
+      (scope.scope_type === "site" && String(scope.site_id) === siteId))
+  );
+  const allowedWorkstationIds = new Set(actor.scopes
+    .filter((scope) => scope.scope_type === "workstation" && scope.can_read === true && String(scope.site_id) === siteId)
+    .map((scope) => String(scope.workstation_id ?? scope.scope_id)));
+  const visible = hasSiteWideRead ? (rows ?? []) : (rows ?? []).filter((row) => allowedWorkstationIds.has(String(row.id)));
+  return {
+    status: 200,
+    body: {
+      workstations: visible.map((row) => ({
+        id: String(row.id), site_id: String(row.site_id), code: String(row.code),
+        name: String(row.name), kind: String(row.kind), capacity: Number(row.capacity),
+        status: String(row.status),
+      })),
+    },
+  };
+}
+
 async function adminCreateAuthUser(alias: string, password: string) {
   const res = await fetch(SUPABASE_URL + "/auth/v1/admin/users", {
     method: "POST",
@@ -436,6 +682,193 @@ async function auditAction(orgId: string, actorUserId: string, actorMemberId: st
       metadata_redacted: { app_code: "naxa-services" },
     }),
   });
+}
+
+async function updateOrganizationProfile(body: Record<string, unknown>, token: string) {
+  const actor = await actorContext(token);
+  if (!actor) return { status: 401, body: { message: "Session expirée." } };
+  const canManageOrg = actor.member.role_code === "promoter" &&
+    actor.scopes.some((scope) => scope.scope_type === "organization" && scope.can_manage === true);
+  if (!canManageOrg) {
+    return { status: 403, body: { message: "Seul le Promoteur disposant du périmètre Organisation peut modifier ce profil." } };
+  }
+  const displayName = String(body.display_name ?? "").trim().slice(0, 120);
+  const businessMode = String(body.business_mode ?? "");
+  const defaultLocale = String(body.default_locale ?? "fr");
+  if (!displayName || !isNaxaBusinessMode(businessMode) || !isNaxaLocale(defaultLocale)) {
+    return { status: 400, body: { message: "Profil d'organisation invalide." } };
+  }
+  const organizationRows = await rest(
+    "ns_organizations?select=id&status=eq.active&id=eq." +
+      encodeURIComponent(String(actor.member.org_id)) + "&limit=1",
+    { headers: serviceHeaders() },
+  ) as Record<string, unknown>[];
+  if (!organizationRows?.length) {
+    return { status: 404, body: { message: "Organisation introuvable ou inactive." } };
+  }
+  await rest("ns_organizations?id=eq." + encodeURIComponent(String(actor.member.org_id)), {
+    method: "PATCH",
+    headers: serviceHeaders({ Prefer: "return=representation" }),
+    body: JSON.stringify({
+      display_name: displayName,
+      business_mode: businessMode,
+      default_locale: defaultLocale,
+    }),
+  });
+  await auditAction(
+    String(actor.member.org_id),
+    actor.authUserId,
+    String(actor.member.id),
+    "organization.profile_updated",
+    "organization",
+    String(actor.member.org_id),
+    "Mise à jour du modèle d'exploitation et de la langue",
+  );
+  return { status: 200, body: { saved: true, business_mode: businessMode, default_locale: defaultLocale } };
+}
+
+async function setOrganizationActivityProfile(body: Record<string, unknown>, token: string) {
+  const actor = await actorContext(token);
+  if (!actor) return { status: 401, body: { message: "Session expirée." } };
+  const allowed = actor.member.role_code === "promoter" &&
+    actor.scopes.some((scope) => scope.scope_type === "organization" && scope.can_manage === true);
+  if (!allowed) return { status: 403, body: { message: "Le Promoteur doit choisir l’activité principale de l’organisation." } };
+  const activityProfile = String(body.activity_profile ?? "");
+  if (!isNaxaActivityProfile(activityProfile)) return { status: 400, body: { message: "Profil d’activité non reconnu." } };
+  const rows = await rest(
+    "ns_organizations?select=id,activity_profile&id=eq." + encodeURIComponent(String(actor.member.org_id)) + "&status=eq.active&limit=1",
+    { headers: serviceHeaders() },
+  ) as Record<string, unknown>[];
+  const organization = rows?.[0];
+  if (!organization) return { status: 404, body: { message: "Organisation introuvable." } };
+  const current = organization.activity_profile;
+  if (current) {
+    if (current === activityProfile) return { status: 200, body: { saved: true, activity_profile: current, already_selected: true } };
+    return { status: 409, body: { message: "L’activité de cette organisation a déjà été choisie. Une modification exige une procédure administrée." } };
+  }
+  const updatedRows = await rest(
+    "ns_organizations?id=eq." + encodeURIComponent(String(actor.member.org_id)) + "&activity_profile=is.null",
+    {
+      method: "PATCH",
+      headers: serviceHeaders({ Prefer: "return=representation" }),
+      body: JSON.stringify({
+        activity_profile: activityProfile,
+        activity_profile_selected_at: new Date().toISOString(),
+        activity_profile_selected_by: actor.member.id,
+      }),
+    },
+  ) as Record<string, unknown>[];
+  if (!updatedRows?.length) {
+    const latestRows = await rest(
+      "ns_organizations?select=activity_profile&id=eq." + encodeURIComponent(String(actor.member.org_id)) + "&limit=1",
+      { headers: serviceHeaders() },
+    ) as Record<string, unknown>[];
+    const latest = latestRows?.[0]?.activity_profile;
+    if (latest === activityProfile) {
+      return { status: 200, body: { saved: true, activity_profile: activityProfile, already_selected: true } };
+    }
+    return { status: 409, body: { message: "Un autre choix d’activité vient d’être enregistré. Recharge l’application." } };
+  }
+  await auditAction(
+    String(actor.member.org_id), actor.authUserId, String(actor.member.id),
+    "organization.activity_profile_selected", "organization", String(actor.member.org_id),
+    "Premier choix du profil d’activité : " + activityProfile,
+  );
+  return { status: 200, body: { saved: true, activity_profile: activityProfile, already_selected: false } };
+}
+
+async function acceptLegalDocument(body: Record<string, unknown>, token: string) {
+  const actor = await actorContext(token);
+  if (!actor) return { status: 401, body: { message: "Session expirée." } };
+  const documentType = String(body.document_type ?? "");
+  const documentVersion = String(body.document_version ?? "");
+  const locale = String(body.locale ?? "fr");
+  if (!["terms", "privacy"].includes(documentType) || !isLegalDocumentVersion(documentType, documentVersion) || !["fr", "en"].includes(locale)) {
+    return { status: 400, body: { message: "Acceptation légale invalide." } };
+  }
+  await rest("ns_legal_acceptances?on_conflict=member_id,document_type,document_version", {
+    method: "POST",
+    headers: serviceHeaders({ Prefer: "resolution=ignore-duplicates,return=minimal" }),
+    body: JSON.stringify({
+      org_id: actor.member.org_id,
+      member_id: actor.member.id,
+      document_type: documentType,
+      document_version: documentVersion,
+      locale,
+      accepted_at: new Date().toISOString(),
+    }),
+  });
+  const acceptances = await rest("ns_legal_acceptances?select=id&org_id=eq." + encodeURIComponent(String(actor.member.org_id)) +
+    "&member_id=eq." + encodeURIComponent(String(actor.member.id)) +
+    "&document_type=eq." + encodeURIComponent(documentType) +
+    "&document_version=eq." + encodeURIComponent(documentVersion) + "&limit=1",
+    { headers: serviceHeaders() }) as Record<string, unknown>[];
+  const acceptance = acceptances?.[0];
+  if (!acceptance?.id) throw new Error("LEGAL_ACCEPTANCE_NOT_FOUND");
+  await auditAction(
+    String(actor.member.org_id), actor.authUserId, String(actor.member.id),
+    "legal.document_accepted", "legal_document", String(acceptance.id),
+    "Acceptation du document légal " + documentType + " (" + locale + ")",
+  );
+  return { status: 200, body: { saved: true, document_type: documentType, document_version: documentVersion } };
+}
+
+async function setMemberPreferredLocale(body: Record<string, unknown>, token: string) {
+  const actor = await actorContext(token);
+  if (!actor) return { status: 401, body: { message: "Session expirée." } };
+  const locale = String(body.locale ?? "");
+  if (!isNaxaLocale(locale)) return { status: 400, body: { message: "Langue non prise en charge." } };
+  await rest(
+    "ns_members?id=eq." + encodeURIComponent(String(actor.member.id)),
+    {
+      method: "PATCH",
+      headers: serviceHeaders({ Prefer: "return=minimal" }),
+      body: JSON.stringify({ preferred_locale: locale }),
+    },
+  );
+  await auditAction(
+    String(actor.member.org_id), actor.authUserId, String(actor.member.id),
+    "member.preferred_locale_changed", "member", String(actor.member.id),
+    "Langue utilisateur : " + locale,
+  );
+  return { status: 200, body: { saved: true, locale } };
+}
+
+async function completeOnboardingStep(body: Record<string, unknown>, token: string) {
+  const actor = await actorContext(token);
+  if (!actor) return { status: 401, body: { message: "Session expirée." } };
+  const step = String(body.step ?? "");
+  if (!["discovery", "tour"].includes(step)) return { status: 400, body: { message: "Étape d’intégration invalide." } };
+  const organizationRows = await rest(
+    "ns_organizations?select=activity_profile&id=eq." + encodeURIComponent(String(actor.member.org_id)) + "&limit=1",
+    { headers: serviceHeaders() },
+  ) as Record<string, unknown>[];
+  if (!organizationRows?.[0]?.activity_profile) {
+    return { status: 409, body: { message: "L’activité de l’organisation doit être définie avant de terminer l’intégration." } };
+  }
+  const legalRows = await rest(
+    "ns_legal_acceptances?select=document_type,document_version&member_id=eq." + encodeURIComponent(String(actor.member.id)),
+    { headers: serviceHeaders() },
+  ) as Record<string, unknown>[];
+  const accepted = new Set((legalRows ?? []).map((row) => String(row.document_type) + ":" + String(row.document_version)));
+  if (!accepted.has("terms:2026-11-v1") || !accepted.has("privacy:2026-11-v1")) {
+    return { status: 409, body: { message: "Les conditions et la politique de confidentialité doivent être acceptées." } };
+  }
+  const column = step === "discovery" ? "discovery_completed_at" : "tour_completed_at";
+  await rest(
+    "ns_members?id=eq." + encodeURIComponent(String(actor.member.id)) + "&" + column + "=is.null",
+    {
+      method: "PATCH",
+      headers: serviceHeaders({ Prefer: "return=minimal" }),
+      body: JSON.stringify({ [column]: new Date().toISOString() }),
+    },
+  );
+  await auditAction(
+    String(actor.member.org_id), actor.authUserId, String(actor.member.id),
+    "member.onboarding_completed", "member", String(actor.member.id),
+    "Étape de découverte terminée : " + step,
+  );
+  return { status: 200, body: { saved: true, step } };
 }
 
 async function provisionMember(body: Record<string, unknown>, token: string) {
@@ -649,6 +1082,48 @@ async function completeRecovery(body: Record<string, unknown>, token: string) {
   return { status: 200, body: { login_id: account.login_id, temporary_password: tempPassword, password_change_required: true, revoked_devices: true } };
 }
 
+async function staffManagerB1(token:string) {
+  const actor=await actorContext(token);
+  if(!actor||actor.member.role_code!=="promoter"||!actor.scopes.some(s=>s.scope_type==="organization"&&s.can_manage===true))return null;
+  return actor;
+}
+async function listStaffB1(token:string) {
+  const actor=await staffManagerB1(token);
+  if(!actor)return {status:403,body:{message:"Accès organisation du promoteur requis."}};
+  const rows=await rest("ns_members?select=id,display_name,role_code,status&org_id=eq."+encodeURIComponent(String(actor.member.org_id))+"&role_code=neq.promoter&status=in.(active,suspended)&order=display_name.asc&limit=200",{headers:serviceHeaders()});
+  return {status:200,body:{members:rows}};
+}
+async function suspendStaffB1(body:Record<string,unknown>,token:string) {
+  const actor=await staffManagerB1(token);
+  const session=verifiedTokenSessionId(token);
+  if(!actor||!session)return {status:403,body:{message:"Accès organisation du promoteur requis."}};
+  const target=String(body.member_id??"");
+  if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(target))return {status:400,body:{message:"Collaborateur non valide."}};
+  try {
+    const result=await rest("rpc/ns_suspend_staff_b1",{method:"POST",headers:serviceHeaders(),body:JSON.stringify({p_actor_auth:actor.authUserId,p_session:session,p_target:target})}) as Record<string,unknown>;
+    if(result?.suspended!==true)throw Error("SUSPENSION_NOT_CONFIRMED");
+    return {status:200,body:{suspended:true,already_suspended:result.already_suspended===true}};
+  }catch(error){
+    if(error instanceof Error&&error.message==="REST_403")return {status:403,body:{message:"Désactivation non autorisée."}};
+    return {status:503,body:{message:"Désactivation non confirmée. Actualisez la liste avant de réessayer."}};
+  }
+}
+
+async function listOwnDevices(token: string) {
+  const actor = await actorContext(token);
+  if (!actor) return { status: 401, body: { message: "Session expirée." } };
+  const rows = await rest("ns_devices?select=id,installation_id,platform,label,last_seen_at,revoked_at,session_id&account_id=eq." +
+    encodeURIComponent(String(actor.account.id)) + "&order=last_seen_at.desc&limit=100",
+    { headers: serviceHeaders() }) as Record<string, unknown>[];
+  const currentSessionId = jwtClaim(token, "session_id");
+  const devices = (rows ?? []).map(device => ({
+    id: device.id, installation_id: device.installation_id, platform: device.platform, label: device.label,
+    last_seen_at: device.last_seen_at, revoked_at: device.revoked_at,
+    current: device.session_id === currentSessionId && device.revoked_at === null,
+  }));
+  return { status: 200, body: { devices } };
+}
+
 async function revokeDevice(body: Record<string, unknown>, token: string) {
   const actor = await actorContext(token);
   if (!actor) return { status: 401, body: { message: "Session expirée." } };
@@ -667,13 +1142,108 @@ async function revokeDevice(body: Record<string, unknown>, token: string) {
       if (!allowed) return { status: 403, body: { message: "Périmètre de révocation non autorisé." } };
     }
   }
-  await rest("ns_devices?account_id=eq." + encodeURIComponent(targetAccountId) + "&installation_id=eq." + encodeURIComponent(installationId), {
+  const revoked = await rest("ns_devices?select=id&account_id=eq." + encodeURIComponent(targetAccountId) + "&installation_id=eq." + encodeURIComponent(installationId) + "&revoked_at=is.null", {
     method: "PATCH",
-    headers: serviceHeaders({ Prefer: "return=minimal" }),
+    headers: serviceHeaders({ Prefer: "return=representation" }),
     body: JSON.stringify({ revoked_at: new Date().toISOString(), remember_device: false }),
-  });
-  await auditAction(String(actor.member.org_id), actor.authUserId, String(actor.member.id), "device.revoked", "device", targetAccountId, "Révocation d'un appareil");
+  }) as Record<string, unknown>[];
+  if (!revoked?.length) return { status: 404, body: { message: "Appareil introuvable ou déjà révoqué." } };
+  await auditAction(String(actor.member.org_id), actor.authUserId, String(actor.member.id), "device.revoked", "device", String(revoked[0].id), "Révocation d'un appareil");
   return { status: 200, body: { revoked: true } };
+}
+
+// Restricted to a central beneficiary device explicitly enrolled out of band.
+async function subscriptionAdminCapture(body:Record<string,unknown>,token:string) {
+  const auth=await authCall("user",{method:"GET"},token);
+  const sessionId=verifiedTokenSessionId(token);
+  if(!auth.ok||!auth.data.id||!sessionId||body.capture_source!=="sms_receiver")return {status:403,body:{message:"Capture SMS bénéficiaire autorisée uniquement."}};
+  const id=String(body.device_id??"");
+  if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))return {status:403,body:{message:"Appareil non autorisé."}};
+  const rows=await rest("ns_subscription_admin_devices?select=id,auth_user_id,channel,session_id,destination_reference&id=eq."+encodeURIComponent(id)+"&auth_user_id=eq."+encodeURIComponent(String(auth.data.id))+"&session_id=eq."+encodeURIComponent(sessionId)+"&active=eq.true&sms_capture_allowed=eq.true&limit=2",{headers:serviceHeaders()}) as Record<string,unknown>[];
+  if(!Array.isArray(rows)||rows.length!==1)return {status:403,body:{message:"Appareil non autorisé."}};
+  const device=rows[0],channel=device.channel;
+  if(channel!=="mtn_momo"&&channel!=="orange_money")return {status:403,body:{message:"Canal non autorisé."}};
+  const sender=channel==="mtn_momo"?"MobileMoney":"OrangeMoney";
+  const captured=typeof body.captured_at==="string"?new Date(body.captured_at):new Date(NaN);
+  if(body.sender_origin_id!==sender||!Number.isFinite(captured.getTime())||captured.getTime()>Date.now()+300000||captured.getTime()<Date.now()-86400000)return {status:422,body:{message:"Capture hors fenêtre ou origine non reconnue ; revue requise."}};
+  const proof=parseSubscriptionCredit(body.sms,channel,String(device.destination_reference),captured.toISOString());
+  if(!proof)return {status:422,body:{message:"SMS crédit incomplet ou non reconnu ; revue requise."}};
+  try {
+    const data=await rest("rpc/ns_subscription_ingest_credit",{method:"POST",headers:serviceHeaders(),body:JSON.stringify({p_device:id,p_admin:auth.data.id,p_session:sessionId,p_channel:channel,p_ref:proof.ref,p_destination:proof.destination,p_amount:proof.amount,p_payer:proof.payer,p_occurred:proof.occurredAt,p_captured:captured.toISOString(),p_sha:await sha256(String(body.sms)),p_sender:sender})});
+    return {status:200,body:{capture_result:data}};
+  }catch{return {status:409,body:{message:"Capture non acceptée ; rapprochement manuel nécessaire."}};}
+}
+
+async function subscriptionAdminDeviceStatus(body:Record<string,unknown>,token:string) {
+  const auth=await authCall("user",{method:"GET"},token);
+  const sessionId=verifiedTokenSessionId(token);
+  const id=String(body.device_id??"");
+  if(!auth.ok||!auth.data.id||!sessionId||!(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)))return {status:403,body:{message:"Appareil non autorisé."}};
+  const rows=await rest("ns_subscription_admin_devices?select=id,channel&id=eq."+encodeURIComponent(id)+"&auth_user_id=eq."+encodeURIComponent(String(auth.data.id))+"&session_id=eq."+encodeURIComponent(sessionId)+"&active=eq.true&sms_capture_allowed=eq.true&limit=2",{headers:serviceHeaders()}) as Record<string,unknown>[];
+  if(!Array.isArray(rows)||rows.length!==1||!["mtn_momo","orange_money"].includes(String(rows[0].channel)))return {status:403,body:{message:"Appareil non autorisé."}};
+  return {status:200,body:{device_status:{id:rows[0].id,channel:rows[0].channel}}};
+}
+
+async function subscriptionAdminReview(action:string,body:Record<string,unknown>,token:string) {
+  const auth=await authCall("user",{method:"GET"},token);
+  const sessionId=verifiedTokenSessionId(token);
+  const id=String(body.device_id??"");
+  const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  if(!auth.ok||!auth.data.id||!sessionId||!uuid.test(id))return {status:403,body:{message:"Appareil administrateur non autorisé."}};
+  const reject=action==="subscription_admin_review_reject";
+  if(reject&&(!uuid.test(String(body.candidate_id??""))||!["wrong_amount","wrong_payer","wrong_destination","ambiguous_reference","outside_window","other"].includes(String(body.reason_code??""))))return {status:422,body:{message:"Motif et référence de revue requis."}};
+  try{
+    const payload={p_device:id,p_admin:auth.data.id,p_session:sessionId,...(reject?{p_candidate:body.candidate_id,p_reason:body.reason_code}:{})};
+    const data=await rest("rpc/"+(reject?"ns_subscription_review_reject":"ns_subscription_review_list"),{method:"POST",headers:serviceHeaders(),body:JSON.stringify(payload)});
+    return {status:200,body:{review_result:data}};
+  }catch{return {status:403,body:{message:"Revue refusée ou preuve non admissible."}};}
+}
+async function subscriptionAccess(token:string) {
+  const actor=await actorContext(token);
+  if(!actor)return {status:403,body:{message:"Session non autorisée."}};
+  const data=await rest("rpc/ns_subscription_access_state",{method:"POST",headers:{...anonHeaders(),Authorization:"Bearer "+token},body:JSON.stringify({p_org:actor.member.org_id})});
+  // This is only a fresh scope proof, not a paid entitlement or a longer session.
+  // Keep the normal subscription response intact for existing clients.
+  let offlineScope: Record<string, unknown> | null = null;
+  const role=String(actor.member.role_code), memberId=String(actor.member.id), orgId=String(actor.member.org_id);
+  const sessionId=verifiedTokenSessionId(token);
+  if(sessionId && actor.account.password_change_required !== true && allowsOrganizationOffline(role,actor.scopes)) {
+    const orgs=await rest("ns_organizations?select=business_mode&id=eq."+encodeURIComponent(orgId)+"&status=eq.active&limit=1",{headers:serviceHeaders()}) as Record<string,unknown>[];
+    const mode=String(orgs?.[0]?.business_mode??"");
+    if(isNaxaBusinessMode(mode)) {
+      const siteIds=await activeSiteIds(memberId,orgId);
+      if(siteIds.length>0) offlineScope={version:1,level:"organization",member_id:memberId,organization_id:orgId,role_code:role,business_mode:mode,session_id:sessionId,site_ids:siteIds};
+    }
+  }
+  return {status:200,body:{subscription_access:data,offline_scope:offlineScope}};
+}
+async function subscriptionAction(action:string,body:Record<string,unknown>,token:string) {
+  const actor=await actorContext(token);
+  if(!actor || actor.member.role_code!=="promoter") return {status:403,body:{message:"Gestionnaire de l’organisation requis."}};
+  const org=String(actor.member.org_id);
+  let rpc:string; let payload:Record<string,unknown>;
+  if(action==="subscription_list"){rpc="ns_subscription_list";payload={p_org:org};}
+  else if(action==="subscription_create"){rpc="ns_subscription_create";payload={p_org:org,p_plan:body.plan_code,p_months:body.months,p_channel:body.channel};}
+  else if(action==="subscription_cancel"){rpc="ns_subscription_cancel";payload={p_id:body.intent_id,p_not_paid:body.not_paid===true};}
+  else {rpc="ns_subscription_declare_sms";payload={p_id:body.intent_id,p_sms:body.sms,p_payer:body.payer_number,p_occurred:body.occurred_at??null};}
+  try {
+    const data=await rest("rpc/"+rpc,{method:"POST",headers:{...anonHeaders(),Authorization:"Bearer "+token},body:JSON.stringify(payload)});
+    return {status:200,body:{subscription_result:data}};
+  } catch {return {status:409,body:{message:"Paiement non accepté. Vérifiez le SMS, le montant et la destination, ou contactez le support. Aucun abonnement activé sur cette demande."}};}
+}
+
+async function loyableMaintenance(body: Record<string, unknown>, token: string) {
+  const actor = await actorContext(token);
+  const device = body.device as Record<string, unknown> | undefined;
+  const installation = String(device?.installation_id ?? "");
+  const sid = verifiedTokenSessionId(token);
+  const operation = String(body.operation ?? "");
+  if (!actor || !sid || !installation || actor.account.password_change_required === true || !["missions","decide","quote","message","message_read"].includes(operation)) return {status:403,body:{message:"Accès non autorisé."}};
+  const input = body.input;
+  if (!input || typeof input !== "object" || Array.isArray(input)) return {status:400,body:{message:"Demande invalide."}};
+  const data = await rest("rpc/ly_bridge_ns_workspace", {method:"POST",headers:serviceHeaders(),body:JSON.stringify({p_auth_user:actor.authUserId,p_session:sid,p_installation:installation,p_operation:operation,p:input})});
+  if (!data || typeof data !== "object") return {status:403,body:{message:"Mission ou opération non autorisée."}};
+  return {status:200,body:{ok:true,data}};
 }
 
 Deno.serve(async (request: Request) => {
@@ -696,8 +1266,25 @@ Deno.serve(async (request: Request) => {
     else if (action === "change_password") result = await changePassword(body, bearer);
     else if (action === "logout") result = await logout(body, bearer);
     else if (action === "provision_member") result = await provisionMember(body, bearer);
+    else if (action === "create_site") result = await createSite(body, bearer);
+    else if (action === "create_workstation") result = await createWorkstation(body, bearer);
+    else if (action === "list_workstations") result = await listWorkstations(body, bearer);
+    else if (action === "update_organization_profile") result = await updateOrganizationProfile(body, bearer);
+    else if (action === "set_activity_profile") result = await setOrganizationActivityProfile(body, bearer);
+    else if (action === "set_member_locale") result = await setMemberPreferredLocale(body, bearer);
+    else if (action === "accept_legal_document") result = await acceptLegalDocument(body, bearer);
+    else if (action === "complete_onboarding_step") result = await completeOnboardingStep(body, bearer);
     else if (action === "complete_recovery") result = await completeRecovery(body, bearer);
+    else if (action === "list_own_devices") result = await listOwnDevices(bearer);
+    else if (action === "list_staff_b1") result = await listStaffB1(bearer);
+    else if (action === "suspend_staff_b1") result = await suspendStaffB1(body,bearer);
+    else if (action === "loyable_maintenance") result = await loyableMaintenance(body, bearer);
     else if (action === "revoke_device") result = await revokeDevice(body, bearer);
+    else if (["subscription_list","subscription_create","subscription_declare","subscription_cancel"].includes(action)) result = await subscriptionAction(action,body,bearer);
+    else if (action === "subscription_admin_device_status") result = await subscriptionAdminDeviceStatus(body,bearer);
+    else if (action === "subscription_admin_capture") result = await subscriptionAdminCapture(body,bearer);
+    else if (["subscription_admin_review_list","subscription_admin_review_reject"].includes(action)) result = await subscriptionAdminReview(action,body,bearer);
+    else if (action === "subscription_access") result = await subscriptionAccess(bearer);
     else result = { status: 400, body: { message: "Action non reconnue." } };
 
     return response(result.status, result.body, origin);
