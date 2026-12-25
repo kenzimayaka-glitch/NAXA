@@ -67,7 +67,15 @@ export function createCalculationHandler({authenticate,repository,clock=()=>new 
    const computed=snapshot(resolved.policy,data.input,body.asOf);
    if(computed.result.status!=='OK')return json(200,{status:computed.result.status});
    const envelope={tenantId,actorId:principal.subject,subjectId:body.subjectId,scope:body.scope,factIds:data.factIds,calculation:computed};
-   if(mode==='preview')return json(200,{status:'PREVIEW',calculation:computed.result,policyId:computed.policyId,policyVersion:computed.policyVersion});
+   if(mode==='preview'){
+    // A grant can change while the repository loads facts. Discard a late preview.
+    const fresh=await authenticate(bearer[1]);
+    if(fresh?.subject!==principal.subject||fresh.tenantId!==principal.tenantId)return denied();
+    const access=await repository.membership(fresh.subject,tenantId);
+    if(access?.active!==true||access.actorId!==principal.subject||access.tenantId!==tenantId||
+       !Array.isArray(access.grants)||!access.grants.some(g=>hasGrant(g,body.subjectId,body.scope,body.type,mode)))return denied();
+    return json(200,{status:'PREVIEW',calculation:computed.result,policyId:computed.policyId,policyVersion:computed.policyVersion});
+   }
    // Production repository must enforce membership and idempotency atomically on write.
    // Fingerprint binds request identity, not current facts: repeated request returns original snapshot.
    const result=await repository.recordOnce({tenantId,actorId:principal.subject,requestId:body.requestId,fingerprint,envelope});
