@@ -210,6 +210,11 @@ internal fun ExpressScanDialog(draft:JSONObject,busy:Boolean,notice:String?,onCo
                     Text("Ticket express",style=MaterialTheme.typography.titleLarge,modifier=Modifier.weight(1f))
                     IconButton({fallback=!fallback},modifier=Modifier.testTag("express-scanner-alternative").semantics{contentDescription="Scanner alternatif"},enabled=!busy){Icon(Icons.Rounded.QrCodeScanner,null)}
                 }
+                // Keep the price and checkout visible. On a short screen large type
+                // needs room for both a product description and its quantity controls.
+                val largeType = LocalDensity.current.fontScale > 1.3f
+                val compact = largeType && androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 740
+                val cameraWeight = if (compact) .22f else .38f
                 if(fallback) {
                     if(!busy) CounterBarcodeCapture(label="Scanner une boîte",onCode={onCode(it)})
                     OutlinedTextField(codeInput,{if(!busy)codeInput=it.take(512)},readOnly=busy,
@@ -222,10 +227,12 @@ internal fun ExpressScanDialog(draft:JSONObject,busy:Boolean,notice:String?,onCo
                         keyboardOptions=KeyboardOptions(imeAction=ImeAction.Done),
                         keyboardActions=KeyboardActions(onDone={if(!busy&&codeInput.isNotBlank()){val value=codeInput;codeInput="";onCode(value)}}),
                         trailingIcon={IconButton({val value=codeInput;codeInput="";onCode(value)},modifier=Modifier.testTag("express-scanner-add").semantics{contentDescription="Ajouter le code lu"},enabled=!busy&&codeInput.isNotBlank()){Icon(Icons.Rounded.Check,null)}})
-                } else ExpressLiveCamera(enabled=!busy && remove==null,onCode=onCode,modifier=Modifier.fillMaxWidth().weight(.38f))
-                Surface(Modifier.fillMaxWidth().weight(.62f),shape=MaterialTheme.shapes.extraLarge,color=MaterialTheme.colorScheme.surfaceContainerLow) {
+                } else ExpressLiveCamera(enabled=!busy && remove==null,onCode=onCode,modifier=Modifier.fillMaxWidth().weight(cameraWeight))
+                Surface(Modifier.fillMaxWidth().weight(1f - cameraWeight),shape=MaterialTheme.shapes.extraLarge,color=MaterialTheme.colorScheme.surfaceContainerLow) {
                     Column(Modifier.fillMaxSize().padding(14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                        if(LocalDensity.current.fontScale>1.3f) {
+                        if(compact) {
+                            ExpressBasketTotal(draft.getLong("total_net"))
+                        } else if(largeType) {
                             Column {
                                 ExpressBasketCount(rows.sumOf{it.qty})
                                 ExpressBasketTotal(draft.getLong("total_net"))
@@ -237,8 +244,12 @@ internal fun ExpressScanDialog(draft:JSONObject,busy:Boolean,notice:String?,onCo
                             }
                         }
                         if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                        notice?.let{Text(it,style=MaterialTheme.typography.bodySmall)}
+                        if (!compact) notice?.let{Text(it,style=MaterialTheme.typography.bodySmall)}
                         LazyColumn(Modifier.weight(1f).testTag("express-basket"),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                            if (compact) {
+                                if (notice != null) item { Text(notice, style=MaterialTheme.typography.bodySmall) }
+                                item { ExpressBasketCount(rows.sumOf { it.qty }) }
+                            }
                             if(rows.isEmpty())item {
                                 Box(Modifier.fillMaxWidth().padding(32.dp),contentAlignment=Alignment.Center) {
                                     Column(horizontalAlignment=Alignment.CenterHorizontally){
