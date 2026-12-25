@@ -50,9 +50,12 @@ object NativeCanonical {
   return CanonicalNativeCommand(c.id,c.entityId,c.farmId,kind,c.expectedVersion,p)
  }
  private fun request(base:String,token:String,path:String,p:JsonObject):String{
-  val u=URI(base);require(u.scheme=="http"&&u.host=="127.0.0.1"&&u.port>0&&u.rawPath.isNullOrEmpty()&&u.rawUserInfo==null&&u.rawQuery==null&&u.rawFragment==null&&token.isNotBlank())
+  val u=URI(base)
+  val loopback=BuildConfig.DEBUG&&u.scheme=="http"&&u.host=="127.0.0.1"&&u.port>0
+  val fieldReader=base==BuildConfig.FIELD_ORIGIN&&u.scheme=="https"&&!u.host.isNullOrBlank()&&path in setOf("/v1/session","/v1/canonical/field")
+  require((loopback||fieldReader)&&u.rawPath.isNullOrEmpty()&&u.rawUserInfo==null&&u.rawQuery==null&&u.rawFragment==null&&token.length in 1..8192&&token.all{it.code in 33..126&&it!=','})
   val c=URI(base+path).toURL().openConnection() as HttpURLConnection
-  try{c.instanceFollowRedirects=false;c.connectTimeout=5000;c.readTimeout=15000;c.requestMethod="POST";c.doOutput=true;c.setRequestProperty("Content-Type","application/json");c.setRequestProperty("Authorization","Bearer "+token)
+  try{c.useCaches=false;c.instanceFollowRedirects=false;c.connectTimeout=5000;c.readTimeout=15000;c.requestMethod="POST";c.doOutput=true;c.setRequestProperty("Content-Type","application/json");c.setRequestProperty("Authorization","Bearer "+token)
    c.outputStream.use{it.write(p.toString().toByteArray(Charsets.UTF_8))};require(c.responseCode==200)
    return c.inputStream.use{input->val out=java.io.ByteArrayOutputStream();val buf=ByteArray(1024);while(true){val n=input.read(buf);if(n<0)break;require(out.size()+n<=4_000_000);out.write(buf,0,n)};out.toString("UTF-8")}
   }finally{c.disconnect()}

@@ -7,10 +7,12 @@ plugins {
 }
 val landSearchUrl = providers.gradleProperty("agricolteLandSearchUrl").orElse("").get()
 require(landSearchUrl.isEmpty() || Regex("https://[A-Za-z0-9.-]+/land-search").matches(landSearchUrl)) { "Invalid land search HTTPS endpoint" }
+val fieldOrigin = providers.gradleProperty("agricolteFieldOrigin").orElse("").get()
+require(fieldOrigin.isEmpty() || Regex("https://[A-Za-z0-9.-]+(:[0-9]{1,5})?").matches(fieldOrigin))
 android {
     namespace = "cm.naxa.kultiva"
     compileSdk = 36
-    defaultConfig { applicationId = "cm.naxa.kultiva"; minSdk = 24; targetSdk = 36; versionCode = 3; versionName = "0.2.1"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"; buildConfigField("String", "LAND_SEARCH_URL", "\"$landSearchUrl\"") }
+    defaultConfig { buildConfigField("String", "FIELD_ORIGIN", "\"$fieldOrigin\""); applicationId = "cm.naxa.kultiva"; minSdk = 24; targetSdk = 36; versionCode = 3; versionName = "0.2.1"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"; buildConfigField("String", "LAND_SEARCH_URL", "\"$landSearchUrl\"") }
     sourceSets.getByName("main").assets.srcDir("../../web/kultiva/scientific-data")
     buildFeatures { compose = true; buildConfig = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }

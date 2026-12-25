@@ -64,13 +64,24 @@ import java.util.Locale
 import java.util.TimeZone
 
 class MainActivity : ComponentActivity() {
+    private val visible = mutableStateOf(false)
+    override fun onStart() { super.onStart(); visible.value = true }
+    override fun onStop() { visible.value = false; super.onStop() }
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
             var dynamic by rememberSaveable { mutableStateOf(false) }
-            KultivaTheme(dynamic) { KultivaApp(dynamic, { dynamic = it }) }
+            val app=application as FieldApplication
+            val account by app.account.collectAsState()
+            KultivaTheme(dynamic) {
+                val active=account
+                if(active==null) KultivaApp(dynamic, { dynamic = it })
+                else if(visible.value) key(active) {
+                    LiveField(active,app,androidx.compose.ui.platform.LocalConfiguration.current.locales[0].language=="en")
+                }
+            }
         }
     }
 }
