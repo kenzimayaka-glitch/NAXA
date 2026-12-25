@@ -31,8 +31,6 @@ jobs:
           dst=integration/FAMILLE-NAXA/apps/android/bootik/src/androidTest/java/cm/naxa/bootik/PaperPickerReturnTest.kt
           echo "SOURCE_REVISION=$(git rev-parse HEAD)"
           test ! -e "$dst"
-
-
           cp _harness/qa/cinq-bons/PaperPickerReturnTest.kt "$dst"
           # The legacy synthetic DocumentsProvider is only used by the previous fixture test.
           # Keep the real DocumentsUI and the system Downloads provider for this run.
@@ -60,7 +58,30 @@ jobs:
       - working-directory: integration/FAMILLE-NAXA
         run: |
           set -euo pipefail
-          gradle -p apps/android/bootik/qualification -PbootikApiUrl= --configure-on-demand -Dorg.gradle.jvmargs=-Xmx5g --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process :bootik:assembleDebug :bootik:assembleDebugAndroidTest
+          cat > "$RUNNER_TEMP/central.gradle" <<'GROOVY'
+          settingsEvaluated { s ->
+            [s.pluginManagement.repositories, s.dependencyResolutionManagement.repositories].each { repos ->
+              repos.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).each { repo ->
+                if (repo.url.host == 'repo.maven.apache.org') {
+                  repo.setUrl('https://maven-central.storage-download.googleapis.com/maven2/')
+                }
+              }
+            }
+          }
+          GROOVY
+          args=()
+          probe='org/jetbrains/kotlin/kotlin-stdlib/2.0.21/kotlin-stdlib-2.0.21.pom'
+          status="$(curl -sS -o /dev/null --max-time 15 -w '%{http_code}' "https://repo.maven.apache.org/maven2/$probe" || true)"
+          if [[ "$status" == 429 || "$status" == 5?? ]]; then args=(-I "$RUNNER_TEMP/central.gradle"); fi
+          build() {
+            gradle "${args[@]}" --console=plain -p apps/android/bootik/qualification -PbootikApiUrl= --configure-on-demand -Dorg.gradle.jvmargs=-Xmx5g --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process :bootik:assembleDebug :bootik:assembleDebugAndroidTest 2>&1 | tee "$RUNNER_TEMP/compile.log"
+          }
+          if ! build; then
+            grep -Eq 'Received status code (429|5[0-9]{2})|Read timed out' "$RUNNER_TEMP/compile.log" || exit 1
+            if [[ "${#args[@]}" == 0 ]]; then args=(-I "$RUNNER_TEMP/central.gradle"); else args=(); fi
+            sleep 15
+            build
+          fi
           cd apps/android/bootik
           cp build/outputs/apk/debug/*.apk /tmp/app.apk
           cp build/outputs/apk/androidTest/debug/*.apk /tmp/test.apk
