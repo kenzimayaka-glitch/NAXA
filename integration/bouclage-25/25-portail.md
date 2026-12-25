@@ -2,6 +2,18 @@
 
 25 décembre 2026 · 🟡 Technique · 🔴 Commercial
 
+## Reprise du 25 décembre · contrôles complémentaires
+
+[Source retenue d472f3ba](https://github.com/kenzimayaka-glitch/NAXA/commit/d472f3ba8d74b9fe54a3cb9308cfcb754a2cdd3d) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)
+
+| Contrôle réussi | Source et tâche GitHub Actions | Limite de la preuve |
+|---|---|---|
+| 🟢 6 vérifications des visas et du retour arrière. Compilation WebAssembly et tests navigateur Compose réussis. Les 198 routes du portail sont conservées, avec 6 routes AGRICOLTE sous Compose et 45 ressources reprises. La vitrine V2 affiche 15 produits, 20 images et 4 filtres aux largeurs 320, 390, 768 et 1 366 pixels. | [33e18ea4](https://github.com/kenzimayaka-glitch/NAXA/commit/33e18ea44577c1018699873dbd420642b21964ca) · [Tâche 160029843668](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51765342514/job/160029843668) | V2 en français, polices système en l’absence des polices archivées. Les cinq liens documentés ont été vérifiés sans trafic client. Sept visas, droits média et manifestes font toujours obstacle à la publication. |
+
+Le résultat vaut pour le scénario et la révision cités. Les conditions commerciales restent ouvertes.
+
+## Références de la campagne antérieure
+
 Branche `bulk/qualification-20261225` · [9d4ac613](https://github.com/kenzimayaka-glitch/NAXA/commit/9d4ac613c86f07b5255d2fa71e9a22d60c7d020f) · [Contrôle commun](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51755718326)
 
 ## Acquis antérieurs conservés
@@ -23,7 +35,7 @@ Le [contrôle du dossier](https://github.com/kenzimayaka-glitch/NAXA/actions/run
 
 | État | Prochain contrôle | Responsable et dépendance |
 |:---:|---|---|
-| 🟡 | Rapprocher les trois versions, leurs liens, l’assistance et les mesures mobiles | Équipe produit et recette · candidat intégré et données de test |
+| 🟡 | Qualifier le support et les liens distants, les langues de V2 et les performances mobiles des trois versions | Équipe produit et recette · candidat intégré et données de test |
 | 🟡 | Contrôler les manifestes avec les livrables réels et la procédure de retour arrière | Équipe produit et recette · candidat intégré et données de test |
 | 🔴 | Compléter les huit visas du dossier de publication, les droits médias et les manifestes signés | Référent Portail et exploitation · accès, matériel ou visa requis |
 | 🔴 | Vérifier le retour arrière sur l’environnement Cloudflare autorisé | Référent Portail et exploitation · accès, matériel ou visa requis |

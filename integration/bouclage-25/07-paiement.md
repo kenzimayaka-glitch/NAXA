@@ -2,6 +2,18 @@
 
 25 décembre 2026 · 🟡 Technique · 🔴 Commercial
 
+## Reprise du 25 décembre · contrôles complémentaires
+
+[Source retenue d472f3ba](https://github.com/kenzimayaka-glitch/NAXA/commit/d472f3ba8d74b9fe54a3cb9308cfcb754a2cdd3d) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)
+
+| Contrôle réussi | Source et tâche GitHub Actions | Limite de la preuve |
+|---|---|---|
+| 🟢 18/18 JVM, six tests sur chacune des trois variantes. Référence unique obligatoire, montants et confidentialité. | [0e96dbc3](https://github.com/kenzimayaka-glitch/NAXA/commit/0e96dbc38785ae1d1205cbe2be2591fc74837c65) · [Tâche 160028130937](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51764805265/job/160028130937) | Deux appareils réels et approbation du circuit opérateur nécessaires. |
+
+Le résultat vaut pour le scénario et la révision cités. Les conditions commerciales restent ouvertes.
+
+## Références de la campagne antérieure
+
 Branche `bulk/qualification-20261225` · [9d4ac613](https://github.com/kenzimayaka-glitch/NAXA/commit/9d4ac613c86f07b5255d2fa71e9a22d60c7d020f) · [Contrôle commun](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51755718326)
 
 ## Acquis antérieurs conservés

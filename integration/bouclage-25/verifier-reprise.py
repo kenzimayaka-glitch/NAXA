@@ -1,0 +1,248 @@
+import ast,subprocess,pathlib,json,os,time,urllib.request
+from concurrent.futures import ThreadPoolExecutor
+meta=json.loads(pathlib.Path("integration/bouclage-25/reprise.json").read_text())
+start=meta['prior']
+sources=meta['sources']
+expected=meta['heads']
+assert len(expected)==14 and len(meta['products'])==25
+
+def git(*args):
+    return subprocess.check_output(['git',*args],text=True).strip()
+script=pathlib.Path('integration/qualification-14/compose.py')
+refs={}
+for n in ast.parse(script.read_text()).body:
+    if isinstance(n,ast.Assign) and getattr(n.targets[0],'id',None) in ['modules','standalone']:
+        refs[n.targets[0].id]=ast.literal_eval(n.value)
+assert len(refs)==2
+prior='53256d52d06e454140cbce920000c4e2fafc5b09'
+main=git('rev-parse','origin/main')
+assert main==meta['main'], ('updated main',main)
+assert git('merge-base',start,'HEAD')==start
+merged=git('merge-tree','--write-tree',main,'HEAD')
+print('MAIN',main,'HEAD',git('rev-parse','HEAD'),'ASSEMBLY',merged,flush=True)
+fail=[]
+prefix='integration/FAMILLE-NAXA/'
+paths=[prefix+'apps/',prefix+'packages/']
+def delta(a,b,areas):
+    return set(git('diff','--name-only','--no-renames',a,b,'--',*areas).splitlines())
+def blob(r,p):return git('ls-tree',r,'--',':(literal)'+p)
+# Include changes in main since the actual merge base, even if the PR
+# still reports its original base revision.
+base=git('merge-base',main,'HEAD')
+before=delta(base,main,['.'])
+proposed=delta(base,'HEAD',['.'])
+impact=delta(main,merged,['.'])
+print('BASE',base,'MAIN_DELTA',len(before),'PR',len(proposed),'MERGED_DELTA',len(impact))
+# Compare metadata by tree. Avoid checking out, applying or making
+# assumptions on the numbering of database scripts.
+def migrations(files):
+    return {p for p in files if {'migrations','hosted-migrations'} & set(p.split('/'))}
+print('MIGRATIONS_DELTA',len(migrations(impact)))
+fail.extend('migration '+p for p in sorted(migrations(impact)))
+print('COMMON',len(before & proposed))
+for p in sorted(before & proposed):
+    if blob('HEAD',p)!=blob(main,p):fail.append('concurrent '+p)
+if impact-proposed:fail.append('changes outside PR')
+changed=delta(prior,'HEAD',['integration'])
+for name in git('for-each-ref','--format=%(refname:short)','refs/remotes/origin/work/').splitlines():
+    if name.removeprefix('origin/work/') in {*refs['modules'],*refs['standalone']}:continue
+    branch=delta(git('merge-base',main,name),name,['integration'])
+    overlap=sorted(p for p in branch & changed if blob(merged,p)!=blob(name,p))
+    print('EXTRA',name,'OVERLAP',len(overlap))
+    fail.extend(name+' '+p for p in overlap)
+print('MODIFIED',len(changed))
+for p in sorted(changed):
+    if '/migrations/' in p or '/hosted-migrations/' in p:fail.append('migration '+p)
+    if blob('HEAD',p)!=blob(merged,p):fail.append('merge '+p)
+for kind,group in refs.items():
+    for name,old in group.items():
+        new=git('rev-parse','origin/work/'+name)
+        if new==old:
+            print('UNCHANGED',name);continue
+        files=delta(old,new,paths if kind=='modules' else ['.'])
+        if kind=='standalone':
+            print('INDEPENDENT',name,new,len(files));continue
+        diverged=[]
+        for p in sorted(files):
+            if blob(new,p)==blob(merged,p):continue
+            # Two reviewed merges instead of wholesale file replacement.
+            # Source and integrated versions are both pinned. A later
+            # change on either side requires another review.
+            if name=='vigil-by-naxa' and p in [prefix+'apps/web/naxa-security/src/'+n for n in ('security-api.ts','main.tsx')]:
+                donor='3f0eba889a4a1adfb54d5b5aad093d332dd0daee'
+                integrated='192c1fba108063c4710ba901b2e3a0efae0dc883'
+                if blob(new,p)==blob(donor,p) and blob(start,p)==blob(integrated,p) and (blob(merged,p)==blob(start,p) or p in sources):
+                    print('COMBINED 51754872768',p)
+                    continue
+            diverged.append(p)
+            r=blob(new,p)
+            if r and blob(merged,p)==blob(old,p):print('CANDIDATE',name,r.split()[0],r.split()[2],p)
+        print('DELTA',name,new,len(files),'OPEN',len(diverged))
+        fail.extend(name+' '+p for p in sorted(diverged))
+# The original register is indexed after the header. Presence alone
+# is not evidence that a user journey works.
+import re,collections
+def symbols(r,p,names):
+    if not blob(r,p):return set()
+    src=git('show',r+':'+p)
+    return {name for name in names if re.search(r'(?<![\w$])'+re.escape(name)+r'(?![\w$])',src)}
+lines=git('show','HEAD:integration/REVUE_R03_R04.tsv').splitlines()[1:]
+assert len(lines)==106
+groups=collections.defaultdict(list)
+for i,line in enumerate(lines,1):
+    project,f,old_symbols,_=line.split('\t')
+    path='integration/'+project+'/'+f
+    if path not in impact:
+        groups['MAIN_RETAINED'].append(i)
+        continue
+    names=set(old_symbols.split(','))-{''}
+    lost=symbols(main,path,names)-symbols(merged,path,names)
+    if lost:
+        print('REVIEW',i,','.join(sorted(lost)))
+        fail.append('symbol removal '+str(i))
+        groups['MAIN_SYMBOLS_REMOVED'].append(i)
+    elif not blob(merged,path):
+        groups['REDIRECTION_OR_DELETION'].append(i)
+    else:groups['CHANGED'].append(i)
+for key,values in groups.items():print('REGISTER',key,len(values),','.join(map(str,values)))
+# Record pushes to main for release review. A matching workflow file
+# still needs a matching path filter before it can run.
+for path in git('ls-tree','-r','--name-only',merged,'--','.github/workflows').splitlines():
+    import re
+    body=git('show',merged+':'+path)
+    trigger=re.search(r'(?m)^  push:.*(?:\n    .*)*',body)
+    if trigger and ('branches' not in trigger[0] or re.search(r'(?<![\w-])main(?![\w-])',trigger[0])):
+        print('REVIEW MAIN PUSH',path)
+# This PR must preserve the administrative UI and its disabled PWA profile.
+control=prefix+'apps/web/naxa-control/'
+retained=['AccessPanel.tsx','ClientProvisionPanel.tsx','client.mjs','main.tsx','StaffPanel.tsx',
+          'LoyableClientPanel.tsx','ManagedPasswordPanel.tsx','ProfilePanel.tsx',
+          'release-profile.mjs','release-profile.test.mjs','BillingPanel.tsx','BaCommissionsPanel.tsx']
+for file in retained:
+    path=control+'src/'+file
+    if not blob(main,path):fail.append('missing control '+file)
+    elif blob(merged,path)!=blob(main,path):
+        reference='a5062da0e83624e49eb49ecd498eaf0d01407fa3'
+        overview='751ef76691e55b7539af26918c27b4f3307ce536'
+        # Only the two additions verified by the dashboard checks
+        # can differ from the restored authorization implementation.
+        if file not in ('main.tsx','client.mjs') or blob(main,path)!=blob(reference,path) or blob(start,path)!=blob(overview,path) or (blob(merged,path)!=blob(start,path) and path not in sources):
+            fail.append('review control '+file)
+        else:print('DASHBOARD',file,overview)
+profile=git('show',merged+':'+control+'build-release.mjs')
+if not all(token in profile for token in ['pwa-preview','authentication:false','payments:false','scoped_staff_preview_origin']):
+    fail.append('review inactive PWA')
+print('CONTROL compared',len(retained),'files with main')
+register=git('show',merged+':integration/REPRISE_35_JOBLY.md')
+cases=[row.split('|') for row in register.splitlines() if row.startswith('| ') and chr(96) in row]
+unique={(row[1].strip(),row[2].strip()) for row in cases}
+assert len(unique)==len(cases)==35
+def credited_case(row):
+    if row[3].strip() in ('Réussi','Enrôlement pilote réussi'):return True
+    # Job 159961480787 completed the reboot case and subsequently
+    # failed in navigation. Only credit this exact case and evidence.
+    return (row[1].strip()=='naxaservices' and
+            row[2].strip(chr(96)+' ')=='B1HostedRebootSessionTest.authenticatedRecoveryAfterBoot' and
+            row[3].strip()=='Réussi dans une campagne partielle' and
+            '/runs/51744064125/job/159961480787)' in row[4])
+credited=[row for row in cases if credited_case(row)]
+assert all('github.com/kenzimayaka-glitch/NAXA/actions/runs/' in row[4] for row in credited)
+print('ANDROID REGISTER',len(credited),'of',len(cases),'documented across multiple revisions')
+for row in cases:
+    if row not in credited:print('PENDING',row[1].strip(),row[2].strip())
+print('Structural check only. No release or merge authorization.')
+for p in fail[:50]: print('OPEN',p)
+assert not fail, len(fail)
+print('PASS no new module divergence or migration edits')
+# Individually compare the 101 files from the original reconciliation.
+first="a791f5b9cf9546ec92efbcd9786d4f9810615805"
+initial=delta(first+"^",first,paths)
+assert len(initial)==101, len(initial)
+same=0
+for path in sorted(initial):
+    entry=blob(merged,path)
+    assert entry,('removed',path)
+    if blob(first,path)==entry:same+=1
+    else:
+        print("EVOLVED",path)
+        if path.endswith(('.ts','.mjs','.tsx','.kt','.kts','.xml','.java')):
+            contents=git("show",merged+":"+path)
+            assert not re.search(r'^(<<<<<<<|>>>>>>>) ',contents,re.M),path
+print('R10_INITIAL',len(initial),'IDENTICAL',same,'EVOLVED',len(initial)-same)
+# Verify the previous record without attributing superseded code to the current release.
+previous=json.loads(git('show',start+':integration/bouclage-25/revisions.json'))
+replaced=[]
+for path,rev in previous['source_proofs'].items():
+    assert blob(rev,path),path
+    if blob(rev,path)!=blob(merged,path):
+        assert path in sources,('unreviewed evolution',path)
+        replaced.append(path)
+print('HISTORICAL_FILES',len(previous['source_proofs']),'SUPERSEDED',len(replaced))
+for name,pin in expected.items():
+    old=previous['heads'][name]
+    assert git('merge-base',pin,old)==old
+    if name.startswith('work/'):
+        assert git('rev-parse','origin/'+name)==pin, ('moved branch',name)
+    else:
+        assert git('merge-base',pin,'HEAD')==pin
+    assert not migrations(delta(old,pin,['.']))
+    print('PIN',name,pin)
+# Compare the application, integration and scenario deltas. Do not count workflow or report text as product tests.
+def product_path(p):
+    return (p.startswith('integration/NAXA/') or p.startswith('integration/FAMILLE-NAXA/') or p.startswith('qa/'))
+actual={p for p in delta(start,merged,['integration','qa']) if product_path(p)}
+assert set(sources)==actual,sorted(actual.symmetric_difference(sources))
+for path,record in sources.items():
+    linked=meta['checks'][str(record['run'])]
+    proof=linked['sha']
+    assert blob(merged,path) and blob(merged,path)==blob(proof,path),('changed after test',path)
+    assert git('rev-parse',merged+':'+path)==record['blob']
+print('SOURCE_FILES_MATCH',len(sources))
+def verify_run(pair):
+    rid,record=pair
+    ids=record['jobs']
+    assert ids and len(ids)==len(set(ids))
+    sha=record['sha']
+    url=os.environ['GITHUB_API_URL']+'/repos/'+os.environ['GITHUB_REPOSITORY']+'/actions/runs/'+rid+'/jobs?per_page=100'
+    req=urllib.request.Request(url,headers={"Authorization":"Bearer "+os.environ['GH_TOKEN'],"Accept":"application/vnd.github+json"})
+    for attempt in range(4):
+        try:
+            with urllib.request.urlopen(req,timeout=20) as fh: jobs=json.load(fh)['jobs']
+            break
+        except Exception:
+            if attempt==3: raise
+            time.sleep(2**attempt)
+    match=[j for j in jobs if j['id'] in ids and j['conclusion']=='success' and j['head_sha']==sha]
+    assert len(match)==len(ids),(rid,'job not verified',ids)
+    if record['branch']=='qa/metiers-deux-clients-2512':
+        assert sha=='68f08201f1e9b03cbc5cdc0eb75751b08bf96864'
+        flow=git('show',sha+':.github/workflows/ledger-race.yml')
+        for app in ['btp','collect','finance','logistics']:
+            assert ('product: '+app+'\n            source: '+expected['work/naxa-'+app]) in flow
+        return rid,len(match),record['scope']
+    target=expected[record['branch']]
+    assert git('merge-base',sha,target)==sha,(rid,'unexpected revision')
+    if record['branch'].startswith('work/') and rid in meta['checks']:
+        changes=delta(sha,target,['.'])
+        assert all(p.startswith('docs/') or p.endswith('.md') for p in changes),(rid,'standalone source drift',changes)
+    return rid,len(match),record['scope']
+for label,rows in [('HISTORY',previous['checks']),('CURRENT',meta['checks'])]:
+    coverage=set()
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for rid,count,scope in pool.map(verify_run,rows.items()):
+            assert all(1<=n<=25 for n in scope)
+            coverage.update(scope)
+            print('JOB',label,rid,count,scope,flush=True)
+    assert coverage==set(range(1,26)),sorted(coverage)
+    print(label,'SCOPES',len(coverage),'RUNS',len(rows),'JOBS',sum(len(r['jobs']) for r in rows.values()))
+for num,product in enumerate(meta['products'],1):
+    assert product['id']==num
+    page=pathlib.Path('integration/bouclage-25',product['page']).read_text()
+    assert product['technical'] in page and product['commercial'] in page
+    assert product['evidence'] and product['open']
+    for link in product['evidence']:
+        run=meta['checks'][str(link['run'])]
+        url='/actions/runs/'+str(link['run'])+'/job/'+str(link['job'])
+        assert link['job'] in run['jobs'] and num in run['scope'] and url in page and run['sha'] in page
+assert len(list(pathlib.Path('integration/bouclage-25').glob('[0-9][0-9]-*.md')))==25
+print('R10_RECONCILED_25_DIFFERENTIAL_ONLY')

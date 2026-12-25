@@ -2,6 +2,19 @@
 
 25 décembre 2026 · 🟡 Technique · 🔴 Commercial
 
+## Reprise du 25 décembre · contrôles complémentaires
+
+[Source retenue ad2f7d8e](https://github.com/kenzimayaka-glitch/NAXA/commit/ad2f7d8e427ae3b23f8ac72043b118d970934db4) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)
+
+| Contrôle réussi | Source et tâche GitHub Actions | Limite de la preuve |
+|---|---|---|
+| 🟢 7 tests JVM et 3 essais Android, dont conflit de version et erreur 503. La correction ne réactive pas un consentement retiré. | [d638cd13](https://github.com/kenzimayaka-glitch/NAXA/commit/d638cd133983d5daa30bb8bac85ae25cde61d1af) · [Tâche 160028122140](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51764802838/job/160028122140) | Les encaissements et la remise à deux restent à démontrer en situation réelle. |
+| 🟢 Deux sessions PostgreSQL 17. Après interruption et rejeu, une promesse unique subsiste sans rappel SMS hérité de la tentative abandonnée. | [68f08201](https://github.com/kenzimayaka-glitch/NAXA/commit/68f08201f1e9b03cbc5cdc0eb75751b08bf96864) · [Tâche 160031510312](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51765857787/job/160031510312) | Aucun SMS externe ni encaissement. |
+
+Le résultat vaut pour le scénario et la révision cités. Les conditions commerciales restent ouvertes.
+
+## Références de la campagne antérieure
+
 Branche `work/naxa-collect` · [9adad6f9](https://github.com/kenzimayaka-glitch/NAXA/commit/9adad6f90fc41f18352e1b30a8aa77fd3d9dd754) · [Contrôle commun](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51755718326)
 
 ## Acquis antérieurs conservés

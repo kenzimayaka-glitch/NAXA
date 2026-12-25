@@ -2,6 +2,18 @@
 
 25 décembre 2026 · 🟡 Technique · 🔴 Commercial
 
+## Reprise du 25 décembre · contrôles complémentaires
+
+[Source retenue d472f3ba](https://github.com/kenzimayaka-glitch/NAXA/commit/d472f3ba8d74b9fe54a3cb9308cfcb754a2cdd3d) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)
+
+| Contrôle réussi | Source et tâche GitHub Actions | Limite de la preuve |
+|---|---|---|
+| 🟢 Huit événements, trois livraisons, un rapprochement, un écart et une absence. L’annuaire refuse une ancienne réponse après réaffectation et changement d’administrateur. | [117b17b6](https://github.com/kenzimayaka-glitch/NAXA/commit/117b17b6fb0bb012bf9fae8db652e589e732ad98) · [Tâche 160028845580](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51765028092/job/160028845580) | Données synthétiques. La validation scientifique et les accès partenaires restent ouverts. |
+
+Le résultat vaut pour le scénario et la révision cités. Les conditions commerciales restent ouvertes.
+
+## Références de la campagne antérieure
+
 Branche `work/agricolte` · [395f7ad4](https://github.com/kenzimayaka-glitch/NAXA/commit/395f7ad447a8d973cca560ce228de47a947160ab) · [Contrôle commun](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51755718326)
 
 ## Acquis antérieurs conservés

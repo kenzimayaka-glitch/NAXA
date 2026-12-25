@@ -2,6 +2,19 @@
 
 25 décembre 2026 · 🟡 Technique · 🔴 Commercial
 
+## Reprise du 25 décembre · contrôles complémentaires
+
+[Source retenue d472f3ba](https://github.com/kenzimayaka-glitch/NAXA/commit/d472f3ba8d74b9fe54a3cb9308cfcb754a2cdd3d) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)
+
+| Contrôle réussi | Source et tâche GitHub Actions | Limite de la preuve |
+|---|---|---|
+| 🟢 2/2 JVM. Refus du crédit ambigu ou mêlé à un code privé. | [0e96dbc3](https://github.com/kenzimayaka-glitch/NAXA/commit/0e96dbc38785ae1d1205cbe2be2591fc74837c65) · [Tâche 160028130876](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51764805265/job/160028130876) | Notification réelle et rattachement à la bonne commande ouverts. |
+| 🟢 8/8 Node dont sept sous-tests. Chromium et PostgreSQL jetable avec les fonctions métier des deux stocks. ZIPPLE 17 → 14 → 17 et GrillaD 2 → 0 → 2, commande concurrente, reprise, erreurs de site, annulations et restitutions uniques. | [c0e45a07](https://github.com/kenzimayaka-glitch/NAXA/commit/c0e45a076ec6f3f3b9a3bdb0ebf462def4233eee) · [Tâche 160030079717](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51765416323/job/160030079717) | Fixtures de schéma, identité et transport simulés, pas de synchronisation hébergée ni de restauration Google. |
+
+Le résultat vaut pour le scénario et la révision cités. Les conditions commerciales restent ouvertes.
+
+## Références de la campagne antérieure
+
 Branche `bulk/qualification-20261225` · [9d4ac613](https://github.com/kenzimayaka-glitch/NAXA/commit/9d4ac613c86f07b5255d2fa71e9a22d60c7d020f) · [Contrôle commun](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51755718326)
 
 ## Acquis antérieurs conservés
@@ -22,7 +35,7 @@ Conservation des paniers incertains, rejet des champs ambigus et des SMS avec de
 | État | Prochain contrôle | Responsable et dépendance |
 |:---:|---|---|
 | 🟡 | Enchaîner QR de table, commande, cuisine, addition fractionnée et reçu | Équipe produit et recette · candidat intégré et données de test |
-| 🟡 | Comparer les deux stocks indépendants après annulation et tester la restauration Web multisite | Équipe produit et recette · candidat intégré et données de test |
+| 🟡 | Valider la restauration Web multisite et le retour des stocks sur les deux clients en conditions réseau réelles | Équipe produit et recette · candidat intégré et données de test |
 | 🔴 | Recevoir la notification sur un appareil autorisé et ouvrir la bonne commande | Référent Restauration et exploitation · accès, matériel ou visa requis |
 
 Vérifier les parcours modifiés avec les références visuelles, les langues attendues, les deux thèmes, les grands caractères, le lecteur d’écran et le retour natif selon la plateforme.

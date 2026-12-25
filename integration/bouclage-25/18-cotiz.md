@@ -2,6 +2,19 @@
 
 25 décembre 2026 · 🟡 Technique · 🔴 Commercial
 
+## Reprise du 25 décembre · contrôles complémentaires
+
+[Source retenue d472f3ba](https://github.com/kenzimayaka-glitch/NAXA/commit/d472f3ba8d74b9fe54a3cb9308cfcb754a2cdd3d) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)
+
+| Contrôle réussi | Source et tâche GitHub Actions | Limite de la preuve |
+|---|---|---|
+| 🟢 5 essais Android 15 sur la décision de tirage et les habilitations. Le procès-verbal est relu avant validation. | [5882d80d](https://github.com/kenzimayaka-glitch/NAXA/commit/5882d80d1030e8c58dace61c6a18e4316e13610b) · [Tâche 160028039183](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51764776559/job/160028039183) | Données de recette. L’ouverture hébergée et les paramètres B1 restent à contrôler. |
+| 🟢 Deux parcours tactiles Chromium, français et anglais. Une réponse perdue puis une relecture aboutissent au PDF du même procès-verbal. | [22bcf888](https://github.com/kenzimayaka-glitch/NAXA/commit/22bcf888a675927937e5adfa4d34a950f23e197a) · [Tâche 160029489645](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51765232427/job/160029489645) | La production et ses paramètres KYC restent hors de cette preuve. |
+
+Le résultat vaut pour le scénario et la révision cités. Les conditions commerciales restent ouvertes.
+
+## Références de la campagne antérieure
+
 Branche `bulk/qualification-20261225` · [9d4ac613](https://github.com/kenzimayaka-glitch/NAXA/commit/9d4ac613c86f07b5255d2fa71e9a22d60c7d020f) · [Contrôle commun](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51755718326)
 
 ## Acquis antérieurs conservés

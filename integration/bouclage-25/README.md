@@ -1,4 +1,13 @@
-# Bouclage Jobly · registre des 25 périmètres
+# NAXA · registre de continuité
+
+[**Reprise en cours et résultats des 25 périmètres**](REPRISE.md)
+
+**25 périmètres couverts par au moins une nouvelle recette ciblée.** 38 tâches réussies dans 23 exécutions métier distinctes. Les contrôles de distribution et les essais antérieurs sont comptés séparément. Les 25 verdicts techniques restent partiels et les 25 mises en service restent bloquées.
+
+[Source partagée d472f3ba](https://github.com/kenzimayaka-glitch/NAXA/commit/d472f3ba8d74b9fe54a3cb9308cfcb754a2cdd3d) · [14 révisions et correspondance des fichiers](reprise.json) · [987 entrées documentaires](EXIGENCES.md) · [PR nº 2](https://github.com/kenzimayaka-glitch/NAXA/pull/2)
+
+## Historique du premier bouclage
+
 
 25 décembre 2026 · [PR nº 2](https://github.com/kenzimayaka-glitch/NAXA/pull/2) · [Révision vérifiée d8911184d8](https://github.com/kenzimayaka-glitch/NAXA/commit/d8911184d8a43930794efd7caaeac003fbcfc3cc) · [Contrôle transversal](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51755718326)
 

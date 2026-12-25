@@ -2,6 +2,19 @@
 
 25 décembre 2026 · 🟡 Technique · 🔴 Commercial
 
+## Reprise du 25 décembre · contrôles complémentaires
+
+[Source retenue d472f3ba](https://github.com/kenzimayaka-glitch/NAXA/commit/d472f3ba8d74b9fe54a3cb9308cfcb754a2cdd3d) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)
+
+| Contrôle réussi | Source et tâche GitHub Actions | Limite de la preuve |
+|---|---|---|
+| 🟢 2/2 Compose Android 15. Devis modifié, expiré ou remplacé, nouvelle approbation après relecture. | [bc9292c6](https://github.com/kenzimayaka-glitch/NAXA/commit/bc9292c62a83a4f5269094e30d9e624047091f1d) · [Tâche 160028401864](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51764890019/job/160028401864) | Transport simulé, les deux appareils sur le même serveur restent à vérifier. |
+| 🟢 7 jalons Chromium avec deux sessions, Auth et PostgreSQL isolés, devis de 10 000 FCFA, changement de validité avant décision, approbation après relecture, clôture, refus et révocation relus. | [97c0ced9](https://github.com/kenzimayaka-glitch/NAXA/commit/97c0ced97a0c80c74cb1438048aff76eece9f991) · [Tâche 160029086282](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51765101888/job/160029086282) | Aucune preuve sur deux appareils physiques. |
+
+Le résultat vaut pour le scénario et la révision cités. Les conditions commerciales restent ouvertes.
+
+## Références de la campagne antérieure
+
 Branche `bulk/qualification-20261225` · [9d4ac613](https://github.com/kenzimayaka-glitch/NAXA/commit/9d4ac613c86f07b5255d2fa71e9a22d60c7d020f) · [Contrôle commun](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51755718326)
 
 ## Acquis antérieurs conservés

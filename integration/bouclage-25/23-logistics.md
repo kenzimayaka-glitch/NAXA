@@ -2,6 +2,19 @@
 
 25 décembre 2026 · 🟡 Technique · 🔴 Commercial
 
+## Reprise du 25 décembre · contrôles complémentaires
+
+[Source retenue 051f0014](https://github.com/kenzimayaka-glitch/NAXA/commit/051f0014531cbf54ca3f7beefca3b33d409e9524) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)
+
+| Contrôle réussi | Source et tâche GitHub Actions | Limite de la preuve |
+|---|---|---|
+| 🟢 7 tests JVM et 2 essais Android. Le contrôle des sièges écarte une correction sans effet et protège le journal après une mise à jour concurrente. | [c4fc378a](https://github.com/kenzimayaka-glitch/NAXA/commit/c4fc378ad31a95331ade31abb026d14ee227308b) · [Tâche 160028100958](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51764796144/job/160028100958) | Billet, passage du QR et remboursement restent à démontrer de bout en bout. |
+| 🟢 Deux sessions PostgreSQL 17. Deux groupes de sièges se chevauchent. La reprise et le rejeu tardif ne réattribuent pas les sièges libérés. | [68f08201](https://github.com/kenzimayaka-glitch/NAXA/commit/68f08201f1e9b03cbc5cdc0eb75751b08bf96864) · [Tâche 160031510392](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51765857787/job/160031510392) | Réservations synthétiques. Le paiement et le contrôle physique du billet restent ouverts. |
+
+Le résultat vaut pour le scénario et la révision cités. Les conditions commerciales restent ouvertes.
+
+## Références de la campagne antérieure
+
 Branche `work/naxa-logistics` · [e0cef190](https://github.com/kenzimayaka-glitch/NAXA/commit/e0cef190e7a85409575e45486e0a5ef34aea3557) · [Contrôle commun](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51755718326)
 
 ## Acquis antérieurs conservés

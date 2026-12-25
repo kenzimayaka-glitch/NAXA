@@ -2,6 +2,18 @@
 
 25 décembre 2026 · 🟡 Technique · 🔴 Commercial
 
+## Reprise du 25 décembre · contrôles complémentaires
+
+[Source retenue d472f3ba](https://github.com/kenzimayaka-glitch/NAXA/commit/d472f3ba8d74b9fe54a3cb9308cfcb754a2cdd3d) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)
+
+| Contrôle réussi | Source et tâche GitHub Actions | Limite de la preuve |
+|---|---|---|
+| 🟢 26 tests sur données synthétiques. Parent de trois enfants dans deux établissements. Une affectation retirée ou expirée pendant la lecture bloque le résultat et la correction comptable. | [117b17b6](https://github.com/kenzimayaka-glitch/NAXA/commit/117b17b6fb0bb012bf9fae8db652e589e732ad98) · [Tâche 160028845542](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51765028092/job/160028845542) | Minesecpay, OCR et retraits des droits enseignants restent à prouver sur les services autorisés. |
+
+Le résultat vaut pour le scénario et la révision cités. Les conditions commerciales restent ouvertes.
+
+## Références de la campagne antérieure
+
 Branche `work/naxa-edu` · [c76415bd](https://github.com/kenzimayaka-glitch/NAXA/commit/c76415bd997329d055746e6a44f7bcff0bd78f73) · [Contrôle commun](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51755718326)
 
 ## Acquis antérieurs conservés
@@ -22,7 +34,7 @@ Bibliothèque, prêts, file, renouvellements, retards, retours. L’annulation d
 
 | État | Prochain contrôle | Responsable et dépendance |
 |:---:|---|---|
-| 🟡 | Rapprocher deux établissements et le dossier d’un parent multi-enfants | Équipe produit et recette · candidat intégré et données de test |
+| 🟡 | Rapprocher sur le service autorisé les deux établissements et le dossier multi-enfants après le test synthétique | Équipe produit et recette · candidat intégré et données de test |
 | 🟡 | Achever bulletins, classes virtuelles, bibliothèque, tarifs, ERP et OCR de bout en bout | Équipe produit et recette · candidat intégré et données de test |
 | 🔴 | Confirmer le reçu Minesecpay, les habilitations des écoles et la cible Cloudflare | Référent Éducation et exploitation · accès, matériel ou visa requis |
 

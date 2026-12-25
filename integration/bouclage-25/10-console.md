@@ -2,6 +2,19 @@
 
 25 décembre 2026 · 🟡 Technique · 🔴 Commercial
 
+## Reprise du 25 décembre · contrôles complémentaires
+
+[Source retenue d472f3ba](https://github.com/kenzimayaka-glitch/NAXA/commit/d472f3ba8d74b9fe54a3cb9308cfcb754a2cdd3d) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)
+
+| Contrôle réussi | Source et tâche GitHub Actions | Limite de la preuve |
+|---|---|---|
+| 🟢 4 tests Node et un parcours Chromium. Relecture avant réinitialisation. Le passage d’une demande en traitement bloque la deuxième tentative et efface la saisie. | [a9a68a3c](https://github.com/kenzimayaka-glitch/NAXA/commit/a9a68a3c445fe9e83265bc880cc31414b3128388) · [Tâche 160028842623](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51765027072/job/160028842623) | API simulée. Le second facteur réel reste à qualifier. |
+| 🟢 PostgreSQL 17 jetable et adaptateur ZIPPLE. La tentative interrompue et sa reprise laissent quatre écritures d’audit. L’accès et le renouvellement antérieurs sont refusés. La nouvelle session peut écrire. | [a9a68a3c](https://github.com/kenzimayaka-glitch/NAXA/commit/a9a68a3c445fe9e83265bc880cc31414b3128388) · [Tâche 160028842678](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51765027072/job/160028842678) | Ce contrôle porte sur le schéma ZIPPLE isolé. |
+
+Le résultat vaut pour le scénario et la révision cités. Les conditions commerciales restent ouvertes.
+
+## Références de la campagne antérieure
+
 Branche `bulk/qualification-20261225` · [9d4ac613](https://github.com/kenzimayaka-glitch/NAXA/commit/9d4ac613c86f07b5255d2fa71e9a22d60c7d020f) · [Contrôle commun](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51755718326)
 
 ## Acquis antérieurs conservés
@@ -20,7 +33,7 @@ La nouvelle lecture annule la sélection et efface le mot de passe temporaire. A
 
 | État | Prochain contrôle | Responsable et dépendance |
 |:---:|---|---|
-| 🟡 | Vérifier le journal d’audit et l’invalidation distante de l’ancienne session | Équipe produit et recette · candidat intégré et données de test |
+| 🟡 | Vérifier sur le serveur autorisé le journal et la révocation déjà validés sur PostgreSQL jetable | Équipe produit et recette · candidat intégré et données de test |
 | 🟡 | Rapprocher les commandes GrillaD et le support WideMeet avec les habilitations réelles | Équipe produit et recette · candidat intégré et données de test |
 | 🔴 | Identifier la cible de la console Cloudflare et prouver le retour à la version précédente | Référent Administration et exploitation · accès, matériel ou visa requis |
 

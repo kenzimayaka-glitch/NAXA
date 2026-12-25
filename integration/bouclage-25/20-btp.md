@@ -2,6 +2,19 @@
 
 25 décembre 2026 · 🟡 Technique · 🔴 Commercial
 
+## Reprise du 25 décembre · contrôles complémentaires
+
+[Source retenue 31f9368d](https://github.com/kenzimayaka-glitch/NAXA/commit/31f9368d64ed431a596c62e48da3cb75fea45dd4) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)
+
+| Contrôle réussi | Source et tâche GitHub Actions | Limite de la preuve |
+|---|---|---|
+| 🟢 7 tests JVM et 2 essais Android. Une sauvegarde obsolète est refusée et le mouvement conserve l’écart d’inventaire. | [00871d50](https://github.com/kenzimayaka-glitch/NAXA/commit/00871d50332f07c9c3d0e51a63e128c86a594e6f) · [Tâche 160028134293](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51764806447/job/160028134293) | Démonstration locale. La remise à un autre agent reste ouverte. |
+| 🟢 Deux sessions PostgreSQL 17. Après abandon du premier client, une seule validation de 20 kg. La seconde lecture reste limitée à son propre journal. | [68f08201](https://github.com/kenzimayaka-glitch/NAXA/commit/68f08201f1e9b03cbc5cdc0eb75751b08bf96864) · [Tâche 160031510326](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51765857787/job/160031510326) | 🔴 La remise à un autre agent n’est pas démontrée. Les 20 kg sont visibles par l’émetteur et non par son collègue. |
+
+Le résultat vaut pour le scénario et la révision cités. Les conditions commerciales restent ouvertes.
+
+## Références de la campagne antérieure
+
 Branche `work/naxa-btp` · [41db3336](https://github.com/kenzimayaka-glitch/NAXA/commit/41db3336b0ea1a3f3ac586a342d11a0403881fdc) · [Contrôle commun](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51755718326)
 
 ## Acquis antérieurs conservés

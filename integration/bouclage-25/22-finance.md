@@ -2,6 +2,19 @@
 
 25 décembre 2026 · 🟡 Technique · 🔴 Commercial
 
+## Reprise du 25 décembre · contrôles complémentaires
+
+[Source retenue 1eeb419e](https://github.com/kenzimayaka-glitch/NAXA/commit/1eeb419e12bf951071c2dde5a6b8d0352fb6dc61) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)
+
+| Contrôle réussi | Source et tâche GitHub Actions | Limite de la preuve |
+|---|---|---|
+| 🟢 9 tests JVM et 2 essais Android. Un excédent est détecté sur un relevé partiel. Un journal périmé ne peut pas écraser le journal courant. | [fa15f02e](https://github.com/kenzimayaka-glitch/NAXA/commit/fa15f02ef3859f9f487bace0a130687d54e26498) · [Tâche 160028112067](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51764799516/job/160028112067) | Restent les pièces réelles, la séparation des profils et la clôture complète. |
+| 🟢 Deux sessions PostgreSQL 17. Avoir et règlement sur la même référence, deux soldes nuls après reprise. Le dépassement d’un franc est refusé. | [68f08201](https://github.com/kenzimayaka-glitch/NAXA/commit/68f08201f1e9b03cbc5cdc0eb75751b08bf96864) · [Tâche 160031510025](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51765857787/job/160031510025) | Livre de recette isolé. |
+
+Le résultat vaut pour le scénario et la révision cités. Les conditions commerciales restent ouvertes.
+
+## Références de la campagne antérieure
+
 Branche `work/naxa-finance` · [cb9ad07b](https://github.com/kenzimayaka-glitch/NAXA/commit/cb9ad07bbc69c817f6837ab6e7516161e161660f) · [Contrôle commun](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51755718326)
 
 ## Acquis antérieurs conservés

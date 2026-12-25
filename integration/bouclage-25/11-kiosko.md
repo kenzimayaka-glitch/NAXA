@@ -2,6 +2,18 @@
 
 25 décembre 2026 · 🟡 Technique · 🔴 Commercial
 
+## Reprise du 25 décembre · contrôles complémentaires
+
+[Source retenue d472f3ba](https://github.com/kenzimayaka-glitch/NAXA/commit/d472f3ba8d74b9fe54a3cb9308cfcb754a2cdd3d) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)
+
+| Contrôle réussi | Source et tâche GitHub Actions | Limite de la preuve |
+|---|---|---|
+| 🟢 8 essais Android 15. Actualiser relit le journal après une panne. Une seule clôture est envoyée. Les soldes contradictoires restent masqués. Le reçu PDF est écrit et relu. | [9f9f6e7b](https://github.com/kenzimayaka-glitch/NAXA/commit/9f9f6e7b6534ecaa7452c10d04c8c43009b30022) · [Tâche 160028157871](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51764814062/job/160028157871) | Serveur de caisse simulé. Refaire le parcours entre deux sites autorisés. |
+
+Le résultat vaut pour le scénario et la révision cités. Les conditions commerciales restent ouvertes.
+
+## Références de la campagne antérieure
+
 Branche `bulk/qualification-20261225` · [9d4ac613](https://github.com/kenzimayaka-glitch/NAXA/commit/9d4ac613c86f07b5255d2fa71e9a22d60c7d020f) · [Contrôle commun](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51755718326)
 
 ## Acquis antérieurs conservés

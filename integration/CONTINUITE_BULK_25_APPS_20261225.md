@@ -1,5 +1,9 @@
 # Jobly · état du BULK du 25 décembre 2026
 
+[**Dernière reprise différentielle**](bouclage-25/REPRISE.md) · 38 tâches métier supplémentaires dans 23 exécutions. 25 périmètres avec une validation ciblée, 0 autorisation de diffusion. Les résultats et révisions ci-dessous décrivent la campagne antérieure.
+
+## Historique avant cette reprise
+
 **[Bouclage des 25 périmètres et fiches de continuité](bouclage-25/README.md)** · Le [contrôle transversal du candidat d8911184](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51755718326/job/159998889046) rattache 45 tâches réussies dans 39 exécutions à 14 révisions. Le [contrôle des SMS et reçus](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51756758696/job/160002246985) porte le total à 46 tâches sur 40 exécutions. Le [détail de huit registres](bouclage-25/EXIGENCES.md) distingue les 37 critères Services actifs et les six retirés. Les fiches détaillent les corrections les plus récentes et les réserves. Les résultats antérieurs ci-dessous restent rattachés à leur propre révision.
 
 25 décembre 2026 · mise à jour hors migrations. [Registre des écarts et des preuves](REPRISE_35_JOBLY.md). Les 25 lignes reprennent le périmètre de l’audit, soit 21 produits et 4 composants. Les sources sont sur 14 branches. La [demande de fusion nº 2](https://github.com/kenzimayaka-glitch/NAXA/pull/2) porte le travail partagé. Chaque preuve vise la révision de sa campagne. La recette d’ensemble sur main et la distribution restent ouvertes.

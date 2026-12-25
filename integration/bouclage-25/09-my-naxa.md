@@ -2,6 +2,21 @@
 
 25 décembre 2026 · 🟡 Technique · 🔴 Commercial
 
+## Reprise du 25 décembre · contrôles complémentaires
+
+[Source retenue d472f3ba](https://github.com/kenzimayaka-glitch/NAXA/commit/d472f3ba8d74b9fe54a3cb9308cfcb754a2cdd3d) · [Registre des preuves](REPRISE.md) · [Parcours restant à qualifier](#conditions-restant-à-remplir)
+
+| Contrôle réussi | Source et tâche GitHub Actions | Limite de la preuve |
+|---|---|---|
+| 🟢 9 tests JVM. Le second facteur doit renouveler le jeton sans changer de titulaire. Les tests couvrent aussi le retrait de droits et l’interruption. | [9f9f6e7b](https://github.com/kenzimayaka-glitch/NAXA/commit/9f9f6e7b6534ecaa7452c10d04c8c43009b30022) · [Tâche 160028158256](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51764814062/job/160028158256) | L’identité est simulée. |
+| 🟢 34 tests Node et construction Web. La console relit les droits WideMeet après les indicateurs. Un jeton provisoire inchangé est refusé. | [a9a68a3c](https://github.com/kenzimayaka-glitch/NAXA/commit/a9a68a3c445fe9e83265bc880cc31414b3128388) · [Tâche 160028842268](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51765027072/job/160028842268) | Transport simulé pour GrillaD et WideMeet. |
+| 🟢 35 tests Node. À 48 h et 72 h, le rappel respecte l’affectation. Les crédits ZIPPLE, LOYABLE, GrillaD, BOOTIK et Services restent liés au compte et au forfait. La reprise conserve la référence de paiement. | [e929f2c8](https://github.com/kenzimayaka-glitch/NAXA/commit/e929f2c8428fdfb560608c92dfdcb825c1ab2241) · [Tâche 160030265026](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51765473185/job/160030265026) | Horloge et adaptateurs simulés. Restent le programme d’envoi réel et la vérification du livre de commissions. |
+| 🟢 PostgreSQL 17 isolé. L’ambassadeur ne peut ni lire ni confirmer la déclaration. Une saisie administrateur est horodatée au serveur. Une interruption, un écart de montant, le rejeu et une révocation laissent une seule preuve en attente. | [8f5dd0ac](https://github.com/kenzimayaka-glitch/NAXA/commit/8f5dd0acceb77323cdc3f22d6d59ba702c3510d7) · [Tâche 160030550188](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51765562268/job/160030550188) | Brouillon du serveur corrigé après l’échec 51765482166. Aucune modification du serveur hébergé. |
+
+Le résultat vaut pour le scénario et la révision cités. Les conditions commerciales restent ouvertes.
+
+## Références de la campagne antérieure
+
 Branche `bulk/qualification-20261225` · [9d4ac613](https://github.com/kenzimayaka-glitch/NAXA/commit/9d4ac613c86f07b5255d2fa71e9a22d60c7d020f) · [Contrôle commun](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51755718326)
 
 ## Acquis antérieurs conservés
@@ -23,7 +38,7 @@ Lecture des affectations et du rôle, second facteur lorsque requis, rejet des r
 |:---:|---|---|
 | 🟡 | Tester les affectations interapplications, l’essai de 72 h et les rappels | Équipe produit et recette · candidat intégré et données de test |
 | 🟡 | Rapprocher commissions, support et abonnements avec les écritures d’origine | Équipe produit et recette · candidat intégré et données de test |
-| 🟡 | Prouver au serveur le refus de confirmation de paiement par un ambassadeur | Équipe produit et recette · candidat intégré et données de test |
+| 🟡 | Confirmer sur une instance autorisée le refus ambassadeur déjà prouvé sur le schéma de recette | Équipe produit et recette · candidat intégré et données de test |
 | 🔴 | Contrôler les affectations et la révocation sur les comptes hébergés autorisés | Référent Pilotage et exploitation · accès, matériel ou visa requis |
 
 Vérifier les parcours modifiés avec les références visuelles, les langues attendues, les deux thèmes, les grands caractères, le lecteur d’écran et le retour natif selon la plateforme.
