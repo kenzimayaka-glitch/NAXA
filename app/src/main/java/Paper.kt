@@ -18,25 +18,31 @@ private const val paperTitle="Préparer la remise d’espèces"
 private val paperFields=listOf("Numéro de bordereau","Montant déclaré en XAF","Coupures × nombres, par ex. 1000x3 500x4")
 private fun paperKey(raw:String)=raw.trim().lowercase()
 
+private fun countCash(denominations:String):Triple<Long,Long,Map<Long,Long>>{
+ val seen=mutableMapOf<Long,Long>()
+ var count=0L
+ var total=0L
+ for(part in denominations.split(Regex("\\s+"))){
+  val pair=part.lowercase().replace('×','x').split('x')
+  require(pair.size==2){"Inscrivez la valeur et le nombre de chaque coupure"}
+  val unit=positive(pair[0])
+  require(unit in setOf(1L,2L,5L,10L,25L,50L,100L,200L,500L,1000L,2000L,5000L,10000L)){"Valeur de coupure inconnue"}
+  require(!seen.containsKey(unit)){"Regroupez les coupures de même valeur"}
+  val n=positive(pair[1])
+  seen[unit]=n
+  count=Math.addExact(count,n)
+  total=Math.addExact(total,Math.multiplyExact(n,unit))
+ }
+ return Triple(count,total,seen)
+}
+
 internal fun paperSummary(all:Journal,id:String,fields:Line):String{
  val v=fields.map{it.trim()}
  require(v.size==paperFields.size && v.all{s->s.isNotBlank() && s.length<=100 && s.none{it.isISOControl()}}){"Complétez chaque champ sur une ligne"}
  val h=all.filter{it[1]==id}
  require(h.isNotEmpty() && h.first()[0]=="0"){"Dossier absent"}
-  val declared=positive(v[1])
- val seen=mutableSetOf<Long>()
- var count=0L
- var total=0L
- for(part in v[2].split(Regex("\\s+"))){
-  val pair=part.lowercase().replace('×','x').split('x')
-  require(pair.size==2){"Inscrivez la valeur et le nombre de chaque coupure"}
-  val unit=positive(pair[0])
-  require(unit in setOf(1L,2L,5L,10L,25L,50L,100L,200L,500L,1000L,2000L,5000L,10000L)){"Valeur de coupure inconnue"}
-  require(seen.add(unit)){"Regroupez les coupures de même valeur"}
-  val n=positive(pair[1])
-  count=Math.addExact(count,n)
-  total=Math.addExact(total,Math.multiplyExact(n,unit))
- }
+ val declared=positive(v[1])
+ val (count,total)=countCash(v[2])
  require(total==declared){"Comptage · "+total+" XAF. Écart · "+(total-declared)+" XAF"}
  return count.toString()+" coupures · "+total+" XAF comptés\nBordereau en attente du caissier · Aucun reçu émis"
 }
@@ -58,7 +64,8 @@ internal fun addPaper(rows:Journal,all:Journal,id:String,fields:Line):Journal{
  paperSummary(all,id,v)
  val active=checkedPapers(rows).filter{it[4].isEmpty()}
  require(active.none{paperKey(it[5])==paperKey(v[0])}){"Référence déjà utilisée dans ce registre"}
- require(active.none{it[1]==id && it[6]==v[1] && it[7]==v[2]}){"Comptage identique déjà enregistré dans ce dossier"}
+ val breakdown=countCash(v[2]).third
+ require(active.none{it[1]==id && countCash(it[7]).third==breakdown}){"Comptage identique déjà enregistré dans ce dossier"}
  val record=listOf("1",id,UUID.randomUUID().toString(),Instant.now().toString(),"")+v
  return rows+listOf(record)
 }

@@ -33,6 +33,10 @@ class PaperTest{
   val duplicate=input.toMutableList().apply{set(0," "+input.first().lowercase()+" ")}
   assertTrue(runCatching{addPaper(first,twin,"b",duplicate)}.isFailure)
   assertTrue(runCatching{addPaper(first,h,id,input)}.isFailure)
+  val equivalent=listOf("BD-999","5000","500×4   1000X3")
+  assertTrue(paperSummary(h,id,equivalent).contains("7 coupures"))
+  assertTrue(runCatching{addPaper(first,h,id,equivalent)}.isFailure)
+  assertEquals(2,addPaper(first,h,id,listOf("BD-999","5000","5000x1")).size)
   assertEquals(1,first.size)
  }
  @Test fun cancellationIsScopedAndReissueKeepsHistory(){
