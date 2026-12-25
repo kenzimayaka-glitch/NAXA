@@ -53,4 +53,42 @@ class DrawDecisionTest {
   node("record").assertIsNotEnabled()
   node("adopt").assertIsOff()
  }
+ private fun recorded()=JSONObject().put("id","cycle").put("state","draft").put("draw_roster",list())
+  .put("draw_record",JSONObject().put("state","recorded").put("recorded_by","manager")
+   .put("roster",list()).put("order",list()).put("contests",JSONArray()))
+ private fun reviewer()=JSONObject().put("actor_id","reviewer").put("controller",true).put("manager",false)
+ @Test fun independentReviewAndCurrentShares(){
+  val cycle=recorded();val review=reviewer()
+  assertTrue(cotizCanPublishDraw(cycle,review))
+  assertFalse(cotizCanPublishDraw(cycle,reviewer().put("actor_id","MANAGER")))
+  assertFalse(cotizCanPublishDraw(cycle,reviewer().put("controller",false)))
+  assertFalse(cotizCanPublishDraw(cycle,reviewer().put("manager",true)))
+  assertFalse(cotizCanPublishDraw(recorded().put("state","closed"),review))
+  assertFalse(cotizCanPublishDraw(recorded().put("draw_roster",list("C")),review))
+  val draw=cycle.getJSONObject("draw_record")
+  val dispute=JSONObject().put("state","pending")
+  draw.getJSONArray("contests").put(dispute)
+  assertFalse(cotizCanPublishDraw(cycle,review))
+  dispute.put("state","resolved")
+  assertTrue(cotizCanPublishDraw(cycle,review))
+  draw.put("order",list("B"))
+  assertFalse(cotizCanPublishDraw(cycle,review))
+  draw.put("order",list()).put("publication_id","PV1")
+  assertFalse(cotizCanPublishDraw(cycle,review))
+ }
+ @Test fun approvalWaitsForFreshSnapshotBeforeRetry(){
+  val cycle=recorded();val current=mutableStateOf(reviewer());val sent=mutableListOf<String>()
+  ui.setContent{MaterialTheme{Column(Modifier.verticalScroll(rememberScrollState())){
+   MeetingDrawNative(cycle,current.value,true,{action,_->sent.add(action)},{})
+  }}}
+  fun approve()=ui.onNodeWithTag("draw-approve").performScrollTo()
+  approve().performClick()
+  approve().assertIsNotEnabled()
+  ui.runOnIdle{assertEquals(listOf("b2_draw_approve"),sent);current.value=reviewer().put("controller",false)}
+  ui.onNodeWithTag("draw-approve").assertDoesNotExist()
+  ui.runOnIdle{current.value=reviewer().put("actor_id","manager")}
+  approve().assertIsNotEnabled()
+  ui.runOnIdle{current.value=reviewer()}
+  approve().assertIsEnabled()
+ }
 }
