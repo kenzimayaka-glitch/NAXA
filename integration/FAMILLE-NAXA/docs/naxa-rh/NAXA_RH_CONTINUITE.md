@@ -56,3 +56,12 @@ Consolidation du diagnostic : dernier candidat binaire prouvé [8d0145ab / 50853
 
 ### 22/12/2026 à 17h48 — décision porteur : exactement cinq onglets et le troisième mis en avant
 [Prompt corrigé commit b504755f](https://github.com/audreymendomo23-netizen/FAMILLE-NAXA/commit/b504755f9fb4c9144cb3d262468b20f553177b73) : exactement cinq onglets inférieurs ; le troisième central Activité est une destination métier réelle, visuellement mise en avant mais ni FAB, ni action prise de service, ni sixième onglet. Taille tactile ≥48dp, contraste, sémantique TalkBack/état actif et libellé, thème clair/sombre, texte agrandi, courte animation 150–250ms stable sans déplacement, préférence mouvement réduit. Cette décision explicite supplante toutes réserves/propositions antérieures à quatre ou « cinq par défaut » UNIQUEMENT sur nombre et emphase centrale ; toutes destinations/tâches/droits existants demeurent. La fiche RH03 conserve ses onglets internes. Aucun autre détail changé, aucun code/CI/production ni coût.
+
+
+## 25 décembre 2026 — Reprise Android sur le compte Jobly
+
+Branche `work/naxa-rh`, base intégrée `e7de4a7d`, candidat `c2e079cc8fa38383c380906153f463eb1fa55282`. Annuaire en lecture seule. Les lignes sans nom, identifiants absents ou dupliqués et périmètres incomplets invalident la page entière. Deux tests de régression ajoutés. Tests unitaires et assemblages réussis. Le raccordement de l’identité reste à qualifier avant affichage de données RH réelles.
+
+[GitHub Actions 51689903353](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51689903353) — success. Les tâches assembleDebug et assembleDebugAndroidTest ne constituent pas une exécution sur appareil. Recette visuelle, TalkBack et parcours réels ouverts.
+
+Références 06, 07, 19 et 23 contrôlées par échantillonnage des originaux (préfixes SHA-256 3466a38679cc, bc4a220f3790, 524ee596c366, 9c4bea52281b). Les 24 planches consultées portent une empreinte PDF 9334901f88cc différente de 7ea1f12006b2. Ne pas certifier la parité sur cette seule base.
