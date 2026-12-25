@@ -1,17 +1,17 @@
 set -euo pipefail
 export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
 export PGHOST=localhost PGPASSWORD=ci_local PGUSER=postgres
-sudo chmod 666 /dev/kvm
+trap 'tail -50 emulator5556.log || true; adb devices' EXIT
+adb devices
 image='system-images;android-35;google_apis;x86_64'
-sdkmanager 'emulator' 'platform-tools' "$image"
-adb start-server
-for port in 5554 5556; do
- echo no | avdmanager create avd --force --name tv$port --package "$image" --device pixel_2
- emulator -avd tv$port -port "$port" -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 2048 -cores 2 -camera-back none -camera-front none > emulator$port.log 2>&1 &
-done
+echo no | avdmanager create avd --force --name tvsecond --package "$image"
+"$ANDROID_HOME/emulator/emulator" -avd tvsecond -port 5556 -no-window -noaudio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 2048 -cores 2 -camera-back none > emulator5556.log 2>&1 &
+second=$!
+sleep 6
+kill -0 "$second"
 for port in 5554 5556; do
  serial=emulator-$port
- timeout 240 adb -s "$serial" wait-for-device
+ timeout 180 adb -s "$serial" wait-for-device
  for n in {1..120}; do
   if [[ "$(adb -s "$serial" shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; then break; fi
   sleep 2
