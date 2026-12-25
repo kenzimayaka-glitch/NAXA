@@ -9,7 +9,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   android:
-    if: ${{ !contains(github.event.head_commit.message, '[mobile:review]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[mobile:review]') && !contains(github.event.head_commit.message, '[mobile:pieces]') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -30,7 +30,7 @@ jobs:
             app/build/reports/tests/
 
   recovery:
-    if: ${{ !contains(github.event.head_commit.message, '[mobile:review]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[mobile:review]') && !contains(github.event.head_commit.message, '[mobile:pieces]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -83,7 +83,7 @@ jobs:
           path: app/build/reports/androidTests/
 
   supabase:
-    if: ${{ !contains(github.event.head_commit.message, '[mobile:review]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[mobile:review]') && !contains(github.event.head_commit.message, '[mobile:pieces]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 18
     steps:
@@ -185,6 +185,96 @@ jobs:
         if: always()
         with:
           name: btp-review
+          path: |
+            app/build/test-results/testDebugUnitTest/**/*.xml
+            app/build/reports/androidTests/
+            app/build/outputs/androidTest-results/connected/**/*.xml
+      - uses: actions/upload-artifact@v4
+        with:
+          name: naxa-btp-demo-hors-ligne
+          path: ${{ runner.temp }}/demonstration
+          if-no-files-found: error
+
+  pieces:
+    if: contains(github.event.head_commit.message, '[mobile:pieces]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+      - name: PostgreSQL 17 temporaire et identités de laboratoire sur la boucle locale
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          python3 -m venv "$RUNNER_TEMP/qa"
+          "$RUNNER_TEMP/qa/bin/pip" install --disable-pip-version-check --quiet 'psycopg[binary]==3.2.10'
+          export POSTGRES_PASSWORD=$(openssl rand -hex 24)
+          echo "::add-mask::$POSTGRES_PASSWORD"
+          docker run --rm -d -e POSTGRES_PASSWORD --name book -p 127.0.0.1::5432 postgres:17-alpine
+          for i in {1..40}; do docker exec book pg_isready -h 127.0.0.1 -U postgres >/dev/null && break; sleep 1; done
+          export PG_LAB_PORT=$(docker port book 5432/tcp | cut -d: -f2)
+          "$RUNNER_TEMP/qa/bin/python" tests/journal_lab.py >"$RUNNER_TEMP/journal.log" 2>&1 &
+          for i in {1..20}; do curl -sf http://127.0.0.1:54321/ready && break; sleep 1; done
+          curl -fsS http://127.0.0.1:54321/ready
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Compiler le client et les contrôles tactiles
+        run: |
+          set -euo pipefail
+          mv app/src/debug/assets/runner.json "$RUNNER_TEMP/runner.json"
+          gradle :app:testDebugUnitTest --tests cm.naxa.btp.PaperTest :app:assembleDebug
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          import xml.etree.ElementTree as E
+          rows=[c for p in Path('app/build/test-results/testDebugUnitTest').rglob('*.xml') for c in E.parse(p).iter('testcase')]
+          assert len(rows)==5 and all(c.get('classname')=='cm.naxa.btp.PaperTest' and not any(c.find(t) is not None for t in ('failure','error','skipped')) for c in rows)
+          print('PASS JVM 5/5')
+          apk, = Path('app/build/outputs/apk/debug').glob('*.apk')
+          with ZipFile(apk) as z:
+              assert not any(name.endswith(('runner.json','fixture.json')) for name in z.namelist())
+          PY
+          mkdir -p "$RUNNER_TEMP/demonstration"
+          cp app/build/outputs/apk/debug/*.apk "$RUNNER_TEMP/demonstration/naxa-btp.apk"
+          (cd "$RUNNER_TEMP/demonstration"; sha256sum *.apk | tee SHA256SUMS)
+          mv "$RUNNER_TEMP/runner.json" app/src/debug/assets/runner.json
+          cp tests/PaperTouchTest.kt app/src/androidTest/java/
+          gradle assembleDebug assembleDebugAndroidTest
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          disable-animations: true
+          script: |
+            adb reverse tcp:54321 tcp:54321
+            gradle connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.btp.PaperTouchTest
+      - name: Vérifier les résultats instrumentés
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as E
+          cases=[c for f in Path('app/build/outputs/androidTest-results/connected').rglob('*.xml') for c in E.parse(f).iter('testcase')]
+          assert sorted(c.get('name') for c in cases)==['paperTouchRecoveryAndAccountIsolation']
+          assert all(c.find(t) is None for c in cases for t in ['skipped','failure','error'])
+          for c in cases: print('PASS',c.get('classname'),c.get('name'))
+          PY
+      - if: always()
+        run: |
+          if test -f "$RUNNER_TEMP/journal.log"; then grep -E '^(LAB |.*(Error|Exception):)' "$RUNNER_TEMP/journal.log" | cut -c1-120 || true; fi
+          docker stop book || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: btp-pieces
           path: |
             app/build/test-results/testDebugUnitTest/**/*.xml
             app/build/reports/androidTests/
