@@ -15,6 +15,14 @@ internal class KioskoAccess private constructor(
         access.also { check(it.isNotEmpty()) }
     } }
     override fun clear() { access = "" }
+    override fun signOut(): () -> Unit {
+        val previous = access
+        clear()
+        return {
+            if (previous.isNotBlank()) call("/auth/v1/logout?scope=local", JSONObject(), previous)
+            Unit
+        }
+    }
     override fun revalidate() {
         try {
             check(System.currentTimeMillis() < untilMillis && verify(call, actor, access) == scope)

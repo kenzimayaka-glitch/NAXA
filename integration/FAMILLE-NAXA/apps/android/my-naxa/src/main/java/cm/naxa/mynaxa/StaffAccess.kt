@@ -34,6 +34,14 @@ internal class StaffAccess private constructor(private val call: Request, val sc
     override val untilMillis: Long, token: String) : AuthorizedRead {
     @Volatile private var access = token
     override fun clear() { access = "" }
+    override fun signOut(): () -> Unit {
+        val previous = access
+        clear()
+        return {
+            if (previous.isNotBlank()) call("/auth/v1/logout?scope=local", JSONObject(), previous)
+            Unit
+        }
+    }
     override fun revalidate() {
         val state = StaffWorkspaceRead.load({
             val token = access

@@ -72,6 +72,8 @@ fun expiry(token: String, actor: String, seconds: Int, now: Long): Long {
 
 interface AuthorizedRead {
     val untilMillis: Long
+    /** Drop access synchronously. The UI executes the one-time revocation on an I/O thread. */
+    fun signOut(): () -> Unit
     fun clear()
     fun revalidate()
 }

@@ -8,6 +8,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.LinkAnnotation
@@ -74,6 +75,8 @@ fun <T : AuthorizedRead> AccessForm(title: String, staff: Boolean,
     var password by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    var logoutPending by remember { mutableStateOf(false) }
+    var logoutUnconfirmed by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val current = active
@@ -85,6 +88,11 @@ fun <T : AuthorizedRead> AccessForm(title: String, staff: Boolean,
         DisposableEffect(current) { onDispose { current.clear() } }
         LaunchedEffect(current) {
             val limit = SystemClock.elapsedRealtime() + (current.untilMillis - System.currentTimeMillis())
+            // Expiration cannot wait for a slow revalidation request.
+            val deadline = launch {
+                delay((limit - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+                if (active === current) { disconnect(); failed = true }
+            }
             while (isActive && active === current) {
                 val remaining = minOf(current.untilMillis - System.currentTimeMillis(), limit - SystemClock.elapsedRealtime())
                 if (remaining <= 0) break
@@ -95,10 +103,21 @@ fun <T : AuthorizedRead> AccessForm(title: String, staff: Boolean,
                 } catch (e: CancellationException) { throw e }
                 catch (_: Exception) { break }
             }
+            deadline.cancel()
             if (active === current) { disconnect(); failed = true }
         }
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-            TextButton(onClick = { disconnect() }) { Text(if (en) "Sign out" else "Se déconnecter") }
+            TextButton(modifier = Modifier.testTag("account-sign-out"), onClick = {
+                val revoke = current.signOut()
+                disconnect()
+                logoutPending = true
+                scope.launch {
+                    try { withContext(Dispatchers.IO) { revoke() } }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { logoutUnconfirmed = true }
+                    finally { logoutPending = false }
+                }
+            }) { Text(if (en) "Sign out" else "Se déconnecter") }
             Box(Modifier.weight(1f)) { content(current, en) }
         }
         return
@@ -107,17 +126,20 @@ fun <T : AuthorizedRead> AccessForm(title: String, staff: Boolean,
         Column(Modifier.safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(22.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineMedium)
-            OutlinedTextField(identifier, { identifier = it.take(254) }, Modifier.fillMaxWidth(),
+            OutlinedTextField(identifier, { identifier = it.take(254) }, Modifier.fillMaxWidth().testTag("account-id"),
                 enabled = !busy, singleLine = true, label = { Text(if (staff) { if (en) "Staff email" else "E-mail professionnel" } else "Identifiant KS / KS ID") })
-            OutlinedTextField(password, { password = it.take(256) }, Modifier.fillMaxWidth(), enabled = !busy,
+            OutlinedTextField(password, { password = it.take(256) }, Modifier.fillMaxWidth().testTag("account-secret"), enabled = !busy,
                 singleLine = true, visualTransformation = PasswordVisualTransformation(), label = { Text(if (en) "Password" else "Mot de passe") })
             if (staff) OutlinedTextField(code, { code = it.filter { c -> c in '0'..'9' }.take(6) },
-                Modifier.fillMaxWidth(), enabled = !busy, singleLine = true, visualTransformation = PasswordVisualTransformation(),
+                Modifier.fillMaxWidth().testTag("account-code"), enabled = !busy, singleLine = true, visualTransformation = PasswordVisualTransformation(),
                 label = { Text(if (en) "Authenticator code if enabled" else "Code de vérification si activé") })
             if (failed) Text(if (en) "Access unavailable. Check your sign-in details, permissions and connection."
                 else "Accès indisponible. Vérifiez vos identifiants, vos droits et votre connexion.")
+            if (logoutUnconfirmed) Text(if (en) "Signed out locally. Server confirmation unavailable."
+                else "Session locale fermée. Révocation distante à confirmer.")
             Terms(en)
             Button(onClick = {
+                logoutUnconfirmed = false
                 busy = true
                 failed = false
                 val login = identifier.trim()
@@ -139,8 +161,8 @@ fun <T : AuthorizedRead> AccessForm(title: String, staff: Boolean,
                         busy = false
                     }
                 }
-            }, enabled = !busy && identifier.isNotBlank() && password.isNotEmpty() && (code.isEmpty() || code.length == 6),
-                modifier = Modifier.fillMaxWidth()) {
+            }, enabled = !busy && !logoutPending && identifier.isNotBlank() && password.isNotEmpty() && (code.isEmpty() || code.length == 6),
+                modifier = Modifier.fillMaxWidth().testTag("account-submit")) {
                 Text(if (busy) { if (en) "Checking…" else "Vérification…" } else if (en) "Sign in" else "Se connecter")
             }
         }
