@@ -191,3 +191,22 @@ Les sept jobs ont réussi sur les trois révisions indiquées. [Archive APK debu
 Pour le Web Push, configurer endpoint, key et vapidPublicKey publics dans web/config.mjs. Le processus my-naxa/dispatch.mjs requiert ses dépendances et les variables serveur TV_DATABASE_URL, TV_CONTACT, TV_VAPID_PUBLIC et TV_VAPID_PRIVATE. Aucun secret dans le client. Envoi externe et réception appareil à qualifier.
 
 Restent ouverts les droits et le catalogue réel, l’exploitation de l’enregistreur et de la régie My NAXA réservée au Régisseur, les transports réels du chat et des appels, TURN, les notifications natives et l’installation commerciale, les formats de jeu et de compétition manquants, les médias privés, TalkBack et la couverture intégrale des 207 parcours et 252 interfaces. Les contrôles automatisés d’accessibilité Web restent limités à six vues sur 36 configurations.
+
+
+## BULK 9 — 25 décembre 2026
+
+Reprise de f225efe6 sur work/naxa-tv. Dernier candidat applicatif 98c287c4. Huit jobs GitHub Actions réussis sur les trois révisions ci-dessous. Les bases PostgreSQL sont éphémères. Aucune opération sur Supabase dédié.
+
+| Révision | Recette | Limites |
+|---|---|---|
+| 3f580f6f | [Android, 2 jobs](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51692215918) · quiz solo de logique hors ligne, 100 séries contrôlées, version périodique par JobScheduler avec session valide, sept scénarios instrumentés API 35. Le nouveau scénario contrôle planification, affichage natif, report, déduplication, retrait et annulation du job. [Archive debug](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51692215918/artifacts/17812071290) | Version injectée sur émulateur. Pas de preuve de réveil après une heure, de réception FCM ni de distribution signée commerciale. |
+| a3fee40e | [PostgreSQL et enregistreur](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51692424973) · reprise au démarrage sur état interrompu reconstitué, isolement du fichier incomplet, préservation de la capture scellée, expiration des tâches même sans nouvelle demande | Deux mires locales. Journal lié au répertoire verrouillé. Les fichiers .quarantine restent privés sur disque et nécessitent une procédure de rétention et de purge avant exploitation. |
+| 98c287c4 | [Web et My NAXA, 5 jobs](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51692740364) · auteur, spectateur et Régisseur dans trois sessions Chromium sur PostgreSQL via adaptateur de recette. Attente, approbation, signalement, masquage, arrêt et purge. Commandes de modération FR/EN/AR. Contrôle avant envoi Web Push, construction de requête par web-push, retrait après réservation, déduplication et réponse 410 simulée. | Aucun envoi fournisseur. L’adaptateur ne qualifie pas le transport hébergé. 60 configurations axe sur dix vues ou états, trois langues et deux formats. |
+
+Réserves de reprise hors Supabase dédié
+
+- Obtenir et vérifier les droits par source, le catalogue réellement diffusable et les médias privés.
+- Qualifier My NAXA avec le compte Régisseur exclusif, les appels et TURN, le chat hébergé et l'exploitation de la capture avec flux autorisés.
+- Qualifier réception réelle des alertes, signature et installation commerciales, reprise après redémarrage du téléphone.
+- Compléter les jeux et formats de compétition, les deux corpus de quiz éditoriaux et les parcours restants. Le quiz de logique est un entraînement local.
+- Achever la revue manuelle TalkBack et les preuves par parcours et par interface sur les 207 parcours et 252 interfaces. Aucun vert commercial global déduit des huit jobs.
