@@ -97,6 +97,28 @@ internal class RoomDesk(val roomId:String,private val organizationId:String,priv
     val lastQuote = mutableStateOf<StayQuote?>(null)
     val confirmationUncertain = mutableStateOf(false)
     fun close()=connection.revoke()
+    suspend fun readReceipts(reference:String?=null):List<StayQuote> = withContext(Dispatchers.IO) {
+        val request=JSONObject().put("action","receipts").put("organizationId",organizationId)
+            .put("siteId",siteId).put("roomId",roomId)
+        if(reference!=null)request.put("requestId",reference)
+        val (status,body)=connection.post("/api/hotel/reservation",request)
+        if(status==401 || status==403)ReservationSession.signOut(this@RoomDesk)
+        require(status==200 && body!=null)
+        for(key in listOf("organizationId","siteId","roomId")) require(body.get(key)==request.get(key))
+        val list=body.getJSONArray("receipts")
+        require(list.length()<=20)
+        val seen=mutableSetOf<String>()
+        List(list.length()){i->
+            val row=list.getJSONObject(i)
+            val id=row.get("bookingId") as String
+            require(UUID.fromString(id).toString()==id && seen.add(id) && (reference==null||id==reference))
+            val amount=row.get("baseTotal")
+            require((amount is Long || amount is Int) && row.get("confirmed")==true && row.get("taxesIncluded")==false)
+            val total=(amount as Number).toLong()
+            require(total in 0..9007199254740991L)
+            StayQuote(Stay(row.get("arrival") as String,row.get("departure") as String,row.get("guests") as Int),total,id,true)
+        }
+    }
     suspend fun check(stay: Stay) = exchange(stay,null)
     suspend fun confirm(quote: StayQuote): StayQuote? {
         require(!quote.confirmed)
@@ -161,9 +183,10 @@ internal fun ReservationScreen(desk: RoomDesk) {
     var uncertain by desk.confirmationUncertain
     var pending by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf("") }
+    var receipts by remember(desk){ mutableStateOf<List<StayQuote>?>(null) }
     val editable = !pending && !uncertain && quote?.confirmed!=true
     val scope=rememberCoroutineScope()
-    fun reset(){quote=null;feedback=""}
+    fun reset(){quote=null;feedback="";receipts=null}
     val stay=runCatching{Stay(start,end,count.toInt())}.getOrNull()
     Column(Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(20.dp),
         verticalArrangement=Arrangement.spacedBy(12.dp)) {
@@ -191,6 +214,7 @@ internal fun ReservationScreen(desk: RoomDesk) {
             Button(enabled=stay!=null && !pending,onClick={
                 if(!pending && stay!=null) {
                     pending=true
+                    receipts=null
                     feedback=""
                     if(current!=null) uncertain=true
                     scope.launch {
@@ -214,6 +238,43 @@ internal fun ReservationScreen(desk: RoomDesk) {
         if(current?.confirmed==true) {
             OutlinedButton(onClick={ reset();start="";end="";count="1" },enabled=!pending) {
                 Text(if(en)"New stay" else "Nouveau séjour")
+            }
+        }
+        if(current==null || uncertain) {
+            OutlinedButton(enabled=!pending, modifier=Modifier.testTag("read-receipts"),onClick={
+                if(!pending) {
+                    pending=true
+                    receipts=null
+                    feedback=""
+                    scope.launch {
+                        try {
+                            val found=desk.readReceipts(current?.id)
+                            if(ReservationSession.desk.value!==desk)return@launch
+                            if(current!=null && found.isNotEmpty()){
+                                require(found.single()==current.copy(confirmed=true))
+                                quote=found.single()
+                                uncertain=false
+                            } else receipts=found
+                        } catch(e:CancellationException){throw e}
+                        catch(e:Exception) { feedback=if(en)"Unable to verify receipts." else "Vérification des reçus indisponible." }
+                        finally { pending=false }
+                    }
+                }
+            }) { Text(if(uncertain) (if(en)"Check this receipt" else "Vérifier ce reçu")
+                    else if(en)"My last 20 receipts for this room" else "Mes 20 derniers reçus pour cette chambre") }
+            if(receipts?.isEmpty()==true)Text(if(en)"No confirmed receipt found." else "Aucun reçu confirmé trouvé.",
+                modifier=Modifier.testTag("no-receipts"))
+            receipts.orEmpty().forEach { item ->
+                OutlinedButton(modifier=Modifier.fillMaxWidth().testTag("receipt-"+item.id),enabled=!pending,onClick={
+                    start=item.stay.arrival;end=item.stay.departure;count=item.stay.guests.toString()
+                    quote=item;receipts=null;feedback=""
+                }) {
+                    Column{
+                        Text(item.stay.arrival+" – "+item.stay.departure)
+                        Text(item.amount.toString()+" FCFA · "+if(en)"before taxes" else "hors taxes")
+                        Text(item.id)
+                    }
+                }
             }
         }
         if(feedback.isNotEmpty())Text(feedback, color=MaterialTheme.colorScheme.error)
