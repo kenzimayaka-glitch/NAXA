@@ -65,3 +65,12 @@ Branche `work/naxa-rh`, base intégrée `e7de4a7d`, candidat `c2e079cc8fa38383c3
 [GitHub Actions 51689903353](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51689903353) — success. Les tâches assembleDebug et assembleDebugAndroidTest ne constituent pas une exécution sur appareil. Recette visuelle, TalkBack et parcours réels ouverts.
 
 Références 06, 07, 19 et 23 contrôlées par échantillonnage des originaux (préfixes SHA-256 3466a38679cc, bc4a220f3790, 524ee596c366, 9c4bea52281b). Les 24 planches consultées portent une empreinte PDF 9334901f88cc différente de 7ea1f12006b2. Ne pas certifier la parité sur cette seule base.
+
+
+## 25 décembre 2026 — BULK 2 Android
+
+Branche `work/naxa-rh`, candidat `2b9098f40c2470e9a1d07d3e455e2df608e76b2e`. [GitHub Actions 51693811396](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51693811396) · Android 15 API 35, 3/3 tests instrumentés réussis, sans omission. [Rapports et captures](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51693811396/artifacts/17812867450) conservés 14 jours.
+
+Recherche par nom FR/EN en mémoire sur les seules entrées autorisées, effacement à la révocation, annuaire défilable et prise en compte du clavier. Accès retiré, recherche réinitialisée, page vide et échec distincts validés sur fixtures. Les captures masquées par la configuration Google du run 51692763846 sont écartées. Le nouveau run vérifie la fenêtre active. L’identité et le serveur RH réels restent à qualifier.
+
+Corpus commun vérifié au manifeste Campus237 du 22 décembre. 22 originaux de la bibliothèque contrôlés sur SHA-256 complet, 2 objets GitHub [contrôlés par Actions](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/51692763846). Les originaux sont la référence en cas de divergence du PDF. Les captures d’entrée en clair et en sombre à 200 % ne couvrent ni tous les écrans ni les transitions. TalkBack réel, qualification physique et parité exhaustive restent ouverts. Aucune publication.
