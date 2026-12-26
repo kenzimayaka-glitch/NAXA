@@ -1,4 +1,4 @@
-name: MY NAXA · Qualification du candidat Audrey be96f7a3
+name: MY NAXA · Qualification du candidat Audrey 5c7439e0
 on:
   push:
     branches: [main]
@@ -6,8 +6,8 @@ on:
 permissions:
   contents: read
 env:
-  SOURCE: be96f7a35aeecd77b0f7fa849cb418dceb8793f5
-  CHECKSUM: 80117af35943c721501cf715ccf04b2b6b35b19e2b876420d789c9dc922d748a
+  SOURCE: 5c7439e0b28059605be1cf6df49737f6049badcd
+  CHECKSUM: 359304b51e2d24d981fb9e7a4b538de6fc9199378107dba090ea01f79d7450c4
 jobs:
   test:
     if: github.repository == 'kenzimayaka-glitch/NAXA' && github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -92,14 +92,28 @@ jobs:
               path.parent.mkdir(parents=True,exist_ok=True)
               path.write_bytes(body)
               if entry['mode']=='100755': path.chmod(0o755)
+          assert re.fullmatch(r'sb_publishable_[A-Za-z0-9_-]+',source['androidPublicKey'])
+          print('::add-mask::'+source['androidPublicKey'])
+          config=pathlib.Path(os.environ['RUNNER_TEMP'],'client-public')
+          config.write_text(source['androidPublicKey'])
+          config.chmod(0o600)
           print('AUDREY_VERIFIED',source['source'],len(source['files']))
           PY
       - uses: actions/setup-node@v5
         with:
           node-version: 22
           package-manager-cache: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+          cache-disabled: true
       - name: Tests d’intégration SQL du chat et du rapprochement
         id: sql
+        continue-on-error: true
         env:
           PGHOST: 127.0.0.1
           PGPASSWORD: isolated
@@ -131,6 +145,59 @@ jobs:
           echo MY_NAXA_SQL_COMPLETE
       - name: Métier et projections serveur
         id: server
-        if: always()
+        continue-on-error: true
         working-directory: apps/server/naxa-control
         run: node --test *.test.mjs
+      - name: Console Web et navigateur sans connexion réelle
+        id: web
+        continue-on-error: true
+        working-directory: apps/web/naxa-control
+        run: |
+          set -eu
+          npm install --ignore-scripts --no-audit --no-fund
+          npm test
+          npm run build
+          npm install --no-save --no-audit --no-fund --ignore-scripts playwright@1.55.1 esbuild@0.25.12
+          npx playwright install chromium
+          node inventory-browser.mjs
+          node chat-browser.mjs
+          echo CHAT_BROWSER_SCOPED_OK
+      - name: Android JVM, compilation debug et instrumentation
+        id: android
+        continue-on-error: true
+        working-directory: apps/android/my-naxa
+        run: |
+          set -eu
+          MY_NAXA_PUBLISHABLE_KEY="$(cat "$RUNNER_TEMP/client-public")"
+          rm "$RUNNER_TEMP/client-public"
+          test -n "$MY_NAXA_PUBLISHABLE_KEY"
+          export MY_NAXA_PUBLISHABLE_KEY
+          gradle --no-daemon --console plain assembleDebug assembleDebugAndroidTest testDebugUnitTest || { grep -h -o -E '<failure [^>]{1,350}' build/test-results/testDebugUnitTest/*.xml | head -20 || true; exit 1; }
+          python3 - <<'PY'
+          import glob,xml.etree.ElementTree as ET
+          rows=[ET.parse(p).getroot() for p in glob.glob('build/test-results/testDebugUnitTest/TEST-*.xml')]
+          assert len(rows)>=5 and all(all(int(r.get(k))==0 for k in ('errors','skipped','failures')) for r in rows)
+          print('TESTS_JVM_OK',sum(int(r.get('tests')) for r in rows))
+          PY
+      - name: Activer KVM
+        if: steps.android.outcome == 'success'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Installation API 35 et parcours Compose
+        id: device
+        if: steps.android.outcome == 'success'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: MY_NAXA_REQUIRE_CONFIGURED=1 bash apps/android/my-naxa/qualification/emulator-smoke.sh
+      - name: Verdict cumulatif
+        if: always()
+        run: |
+          echo "Audrey $SOURCE"
+          echo "SQL ${{ steps.sql.outcome }} · Node ${{ steps.server.outcome }} · Web ${{ steps.web.outcome }} · Android ${{ steps.android.outcome }} · API35 ${{ steps.device.outcome }}"
+          test "${{ steps.sql.outcome }}-${{ steps.server.outcome }}-${{ steps.web.outcome }}-${{ steps.android.outcome }}-${{ steps.device.outcome }}" = 'success-success-success-success-success'
