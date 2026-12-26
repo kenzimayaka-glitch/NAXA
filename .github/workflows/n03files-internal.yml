@@ -13,7 +13,7 @@ jobs:
     env:
       APP: n03files
       SOURCE: 4fac0a1b42d05a7cb78395f4d4d97b2044ce04d4
-      CHECKSUM: 322aa36310b88dcdb66605a91d99ce706cde5fd0e19dac0feef8d3babd160a16
+      CHECKSUM: 18e2488843e73463fd66b29b43efa48c816a4dcc58c7ead2d45abce395dd3508
     steps:
       - name: Préparer le canal éphémère du runner
         id: delivery
@@ -118,7 +118,12 @@ jobs:
           SERVER=$!
           trap 'kill "$SERVER" || true' EXIT
           printf '%s\n' 'settingsEvaluated { settings ->' '  [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories].each { repos ->' '    repos.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).all { repo ->' '      if(repo.url.host == "repo.maven.apache.org") repo.url = new URI("https://maven-central.storage-download.googleapis.com/maven2/")' '    }' '  }' '}' 'gradle.projectsEvaluated {' '  gradle.rootProject.allprojects { p -> p.tasks.withType(org.gradle.api.tasks.testing.Test).configureEach { forkEvery = 1; systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2") } }' '}' > "$RUNNER_TEMP/central.gradle"
-          gradle --init-script "$RUNNER_TEMP/central.gradle" --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process -PNAXA_PARALLEL_ALPHA=true -PNAXA_VISUAL_TESTS=true :app:testDebugUnitTest --tests 'cm.naxa.app.ParcoursV10Proof'
+          mkdir -p "$RUNNER_TEMP/device"
+          cp app/src/androidTest/java/cm/naxa/app/Receipt156DeviceTest.kt "$RUNNER_TEMP/device/"
+          mv app/src/androidTest "$RUNNER_TEMP/originalAndroidTest"
+          mkdir -p app/src/androidTest/java/cm/naxa/app
+          cp "$RUNNER_TEMP/device/"*.kt app/src/androidTest/java/cm/naxa/app/
+          gradle --init-script "$RUNNER_TEMP/central.gradle" --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process -PNAXA_PARALLEL_ALPHA=true -PNAXA_VISUAL_TESTS=true :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest --tests 'cm.naxa.app.ParcoursV10Proof'
           test ! -s "$RUNNER_TEMP/fixture-proof.log"
       - name: Empreintes et titres des contrôles
         if: always()
@@ -128,3 +133,24 @@ jobs:
           find app/build/reports/naxa/ -name '*.tsv' -exec wc -l {} \; -exec sha256sum {} \;
           test ! -s "$RUNNER_TEMP/fixture-proof.log" || grep -E 'File |Error|Warning' "$RUNNER_TEMP/fixture-proof.log" | head -40
 
+      - name: Préparer le lecteur PDF
+        run: |
+          sudo chmod 666 /dev/kvm
+          command -v pdftotext || (sudo apt-get update -qq && sudo apt-get install -y poppler-utils)
+      - name: Reçu 156 sur Android
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: default
+          disable-animations: true
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -camera-back none
+          script: |
+            adb install -t $(find source/android/app/build/outputs/apk/debug -name '*.apk' | head -1)
+            adb install -t $(find source/android/app/build/outputs/apk/androidTest/debug -name '*.apk' | head -1)
+            adb shell am instrument -w -e class cm.naxa.app.Receipt156DeviceTest cm.naxa.app.alpha4.test/androidx.test.runner.AndroidJUnitRunner | tee result156
+            grep -F 'OK (1 test)' result156
+            adb exec-out run-as cm.naxa.app.alpha4 cat cache/receipt156.pdf > ticket.pdf
+            pdftotext -layout ticket.pdf ticket.txt
+            python3 -c "s=''.join(open('ticket.txt').read().split());assert 'R-156' in s and '15700FCFA' in s and '13:00' in s and 'ID-QA' in s,s;print('N03_PDF_156_OK')"
+            sha256sum ticket.pdf
