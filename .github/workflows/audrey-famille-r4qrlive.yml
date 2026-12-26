@@ -1,0 +1,166 @@
+name: Audrey · r4qrlive · 8bdbc8c4
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/audrey-famille-r4qrlive.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  controle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    env:
+      APP: r4qrlive
+      SOURCE: 8bdbc8c436272b4393e5bfa3bf42cad7cefa80b7
+      CHECKSUM: 5fde17f8690a6e53f3b43a71fa6e0b97324c1db0df6b92326df0e2d62ea98640
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Recevoir uniquement les entrées de recette d’Audrey et vérifier leurs empreintes Git
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=ci%2Faudrey-famille-cinq-2512'
+          for i in range(90):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          data=b''.join(base64.b64decode(read("git/blobs/"+sha)['content']) for sha in ids)
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+          plain=AESGCM(aes).decrypt(data[32:44],data[44:],None)
+          assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
+          pkg=json.loads(zlib.decompress(plain))
+          assert pkg['ref']==os.environ["SOURCE"]
+          for p,(mode,digest,size) in pkg['manifest'].items():
+              assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
+              b=base64.b64decode(pkg['files'][p])
+              assert len(b)==size and hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest, p
+              out=Path(p)
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+              out.chmod(int(mode[-3:],8))
+          for name,value in pkg.get('props',{}).items():
+              assert name in ('securityPublishableKey','suitePublishableKey','agricoltePublishableKey','kultivaPublishableKey') and value.startswith('sb_publishable_') and value.replace('_','').replace('-','').isalnum()
+              with open(os.environ["GITHUB_ENV"],'a') as env: print("ORG_GRADLE_PROJECT_"+name+"="+value,file=env)
+          print('Fichiers vérifiés',len(pkg['manifest']),'Audrey',pkg['ref'])
+          PY
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Contrôles de consultation bilingue sous Chrome
+        run: |
+          set -euo pipefail
+          umask 077
+          export BROWSER_BIN="$(command -v google-chrome)"
+          npm install --prefix "$GITHUB_WORKSPACE" --ignore-scripts --no-audit --no-fund --no-save --loglevel=error react@18.3.1 react-dom@18.3.1 playwright-core@1.52.0 vite@5.4.21 @vitejs/plugin-react@4.7.0 qrcode@1.5.4 jsqr@1.4.0
+          for file in apps/web/naxa-hotel/server/*.mjs packages/core-web/src/operations/duo-professional-http.mjs; do node --check "$file"; done
+          (cd apps/web/naxa-hotel && SUITE_STAFF_BUILD=true "$GITHUB_WORKSPACE/node_modules/.bin/vite" build) > "$RUNNER_TEMP/build.log" 2>&1 || { grep -E "error|Could not resolve|Failed to resolve|is not exported" "$RUNNER_TEMP/build.log" | cut -c1-190 | head -6; exit 1; }
+          node tools/suite/room-web.mjs
+      - name: Vérifier la sélection des fichiers destinés au public
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/release"
+          cp -r apps/web/naxa-hotel/dist "$RUNNER_TEMP/release/public"
+          cd "$RUNNER_TEMP/release"
+          python3 - <<'PY'
+          from pathlib import Path
+          for f in Path('public').rglob('*'):
+            assert not f.is_symlink()
+            if f.is_file():
+              assert f.suffix in ['.css','.js','.webmanifest','.svg','.html','.ttf','.txt','.jpg','.png','.ico','.woff2','.webp'], 'unexpected type'
+              import re
+              assert not re.search(rb'sb_secret_[A-Za-z0-9_-]+',f.read_bytes()),'private key detected'
+              assert not any(k in f.read_bytes() for k in [b'BEGIN PRIVATE KEY',b'BEGIN RSA PRIVATE KEY',b'postgres://',b'postgresql://'])
+          PY
+          cat > public/_headers <<'HDR'
+          /*
+            X-Content-Type-Options: nosniff
+            Referrer-Policy: no-referrer
+            Content-Security-Policy: default-src 'self'; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' https://idupfjbkwjcavyisxteo.supabase.co; frame-ancestors 'none'; base-uri 'none'; form-action 'self'
+            X-Frame-Options: DENY
+          /sw.js
+            Cache-Control: no-cache
+          /
+            Cache-Control: no-cache
+          HDR
+          echo "$SOURCE" > public/version.txt
+          cp "$GITHUB_WORKSPACE/apps/web/naxa-hotel/server/suite-worker.mjs" ./worker.mjs
+          cat > wrangler.json <<'CF'
+          {"name":"suite-by-naxa","compatibility_date":"2025-11-01","workers_dev":true,"preview_urls":false,"main":"worker.mjs","assets":{"directory":"./public","binding":"ASSETS","run_worker_first":["/api/*"]}}
+          CF
+          node -e 'const fs=require("node:fs"),config=require("./wrangler.json"),k=process.env.ORG_GRADLE_PROJECT_suitePublishableKey;if(!k?.startsWith("sb_publishable_"))throw Error("key");config.vars={SUITE_PUBLIC_KEY:k};fs.writeFileSync("wrangler.json",JSON.stringify(config))'
+          npm install --no-audit --no-fund --save-exact wrangler@4.54.0 > "$RUNNER_TEMP/install.log" 2>&1
+      - name: Cible de production dédiée chez Audrey
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/release"
+          node --input-type=module <<'JS'
+          const account='d36bf94078c26b43b0a70df395b601b6',env=process.env;
+          if(!env.CLOUDFLARE_API_TOKEN || (env.CLOUDFLARE_ACCOUNT_ID&&env.CLOUDFLARE_ACCOUNT_ID!==account))throw Error('account');
+          const get=async path=>{const r=await fetch('https://api.cloudflare.com/client/v4/accounts/'+account+'/'+path,{headers:{Authorization:'Bearer '+env.CLOUDFLARE_API_TOKEN},redirect:'error'});if(!r.ok)throw Error('HTTP '+r.status);return (await r.json()).result};
+          const current=await get('pages/projects/cotiz');
+          if(current.source?.config?.owner!=='audreymendomo23-netizen'||current.source.config.repo_name!=='FAMILLE-NAXA'||(await get('workers/subdomain')).subdomain!=='naxa-home')throw Error('account');
+          const found=(await get('workers/scripts')).some(s=>s.id==='suite-by-naxa');
+          if(!found || (await (await fetch('https://suite-by-naxa.naxa-home.workers.dev/version.txt',{redirect:'error'})).text()).trim()!=='70b9d6946e75190b0347b815d97db1df669cb7d1')throw Error('target changed');
+          console.log('PASS Cloudflare target suite-by-naxa');
+          JS
+          export CLOUDFLARE_ACCOUNT_ID=d36bf94078c26b43b0a70df395b601b6
+          ./node_modules/.bin/wrangler deploy --config wrangler.json > "$RUNNER_TEMP/publish.log" 2>&1 || {
+            grep -Ei 'code: [0-9]+|Unexpected response|Authentication error|not authorized|not allowed|Unknown argument|permission|error|does not exist' "$RUNNER_TEMP/publish.log" | cut -c1-140 | head -4 || true
+            exit 1
+          }
+          echo "PASS Worker upload"
+      - name: Contrôle du domaine de production sans compte client
+        run: |
+          set -euo pipefail
+          url=https://suite-by-naxa.naxa-home.workers.dev
+          for i in {1..15}; do
+            if [ "$(curl -fsS --max-time 6 "$url/version.txt" 2>/dev/null)" = "$SOURCE" ]; then break; fi
+            sleep 4
+          done
+          test "$(curl -fsS --max-time 10 "$url/version.txt")" = "$SOURCE"
+          echo "PASS LIVE $SOURCE $url"
+          BROWSER_BIN="$(command -v google-chrome)" node tools/suite/room-web.mjs remote
