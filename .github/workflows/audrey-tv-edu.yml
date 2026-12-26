@@ -1,5 +1,5 @@
 name: Audrey · NAXA TV et NAXA Edu
-run-name: "Audrey 68627b79f2 · Pilote régie, trois invités et modération"
+run-name: "Audrey 34e1e6c9aa · Portail scolaire de démonstration"
 on:
   push:
     branches: [main]
@@ -9,7 +9,7 @@ permissions:
   contents: read
   actions: read
 env:
-  SOURCE: "68627b79f232c8ff90c627c555eb4e0a267c5db2"
+  SOURCE: "34e1e6c9aa34f96dbf358915f1eabc20f4f897c4"
 jobs:
   verify:
     if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main'
@@ -17,9 +17,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - lane: tw
-            title: TV · Pilote de régie
-            pack: "e3ac3f7e93df889aa4b6d080f93899da7746f08164bb1f19b00bfed063886821"
+          - lane: ew
+            title: Edu · Connexion et consultation par HTTP
+            pack: "b5aebaab6283bce31d44a5efb682c692822b5951a598fcd3c0977824610c4a57"
+            cache: "ff177f4bb017da4a1cfaa1af7ac19a4b7be8b3e0"
+            dirs: |
+              integration/FAMILLE-NAXA/apps/web/campus237
+              integration/FAMILLE-NAXA/packages/core-web
+              integration/FAMILLE-NAXA/packages/contracts
+              integration/FAMILLE-NAXA/packages/design-system
+              integration/FAMILLE-NAXA/packages/assistant
+              integration/FAMILLE-NAXA/packages/billing-core
+              integration/FAMILLE-NAXA/packages/offline-web
     name: ${{ matrix.title }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -48,7 +57,14 @@ jobs:
           name: delivery-${{ matrix.lane }}-${{ steps.delivery.outputs.pub }}
           path: recipient.txt
           retention-days: 1
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.cache }}
+          path: objects
+          persist-credentials: false
+          sparse-checkout: ${{ matrix.dirs }}
       - name: Vérifier la révision et chaque fichier source Audrey
+        id: verified
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -98,38 +114,40 @@ jobs:
               dest=output/name
               dest.parent.mkdir(parents=True,exist_ok=True)
               dest.write_bytes(content)
+          if lane in ['ta','tw','ea']:
+              import re
+              client=payload['client']
+              tv=lane.startswith('t')
+              urls=['TV_URL'] if tv else ['NAXA_EDU_SUPABASE_URL','NAXA_EDU_PORTAL_URL']
+              field='TV_PUBLIC_KEY' if tv else 'NAXA_EDU_PUBLISHABLE_KEY'
+              assert set(client)==set(urls+[field])
+              assert all(re.fullmatch(r'https://[a-z]{20}\.supabase\.co',client[u]) for u in urls)
+              assert len(set(client[u] for u in urls))==1
+              assert re.fullmatch('sb_publishable_[a-zA-Z0-9_-]{12,256}',client[field])
+              print('::add-mask::'+client[field])
+              os.umask(0o077)
+              (Path(env['RUNNER_TEMP'])/'qualification-client.json').write_text(json.dumps(client))
           print('AUDREY VERIFIED',env['SOURCE'],lane,len(payload['entries']),'blobs')
           with open(env['GITHUB_STEP_SUMMARY'],'a') as out:print('Audrey',env['SOURCE'],lane,len(payload['entries']),'fichiers conformes',file=out)
           PY
-      - name: Essai PostgreSQL 17 isolé sans droit sur les données réelles
+      - uses: actions/setup-node@v4
+        if: endsWith(matrix.lane,'w')
+        with:
+          node-version: 24
+      - name: Éprouver la passerelle HTTP de l’école sur PostgreSQL 17 privé
         working-directory: audrey
         run: |
           set -euo pipefail
-          db=$(docker run -d --network=none -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17)
+          npm install --no-save --ignore-scripts --no-audit --no-fund pg@8.16.3
+          export PGHOST=127.0.0.1 PGUSER=postgres PGDATABASE=campus237_portal_ci PGPORT=55284
+          export PGPASSWORD="$(openssl rand -hex 24)"
+          echo "::add-mask::$PGPASSWORD"
+          db=$(docker run -d -p 127.0.0.1:55284:5432 -e POSTGRES_DB="$PGDATABASE" -e POSTGRES_PASSWORD="$PGPASSWORD" postgres:17)
           trap 'docker rm -f "$db" >/dev/null' EXIT
-          for i in {1..60}; do
-            if docker exec "$db" pg_isready -U postgres -h 127.0.0.1 >/dev/null 2>&1; then break; fi
-            sleep 1
-          done
-          python3 supabase/shared/hosted_install.py > "$RUNNER_TEMP/hosted.sql"
-          echo "HOSTED_SHA256 $(sha256sum "$RUNNER_TEMP/hosted.sql" | cut -d' ' -f1)"
-          docker cp "$RUNNER_TEMP/hosted.sql" "$db:/tmp/hosted.sql"
-          python3 - <<'PY'
-          from pathlib import Path
-          p=Path('tests/session-guard.sql')
-          s=p.read_text()
-          assert s.count('DO $test$')==1 and s.count('ROLLBACK;')==1
-          p.write_text(s.replace('DO $test$','SAVEPOINT first_pilot;\nDO $test$').replace('ROLLBACK;', 'ROLLBACK TO SAVEPOINT first_pilot;\n\\i /tmp/session-studio.sql\nROLLBACK;'))
-          PY
-          docker cp tests/session-studio.sql "$db:/tmp/session-studio.sql"
-          docker cp tests/session-guard.sql "$db:/tmp/session-guard.sql"
-          (
-            echo 'create role anon nologin; create role authenticated nologin; create role service_role nologin bypassrls;'
-            sed '/^begin;$/,$d' tests/shared.sql
-          ) | docker exec -i "$db" psql -X -U postgres -v ON_ERROR_STOP=1
-          docker exec "$db" psql -X -U postgres -v ON_ERROR_STOP=1 -f /tmp/session-guard.sql | tee "$RUNNER_TEMP/result"
-          grep -Fx TV_SESSION_GUARD_OK "$RUNNER_TEMP/result"
-          grep -Fx TV_STUDIO_PILOT_OK "$RUNNER_TEMP/result"
+          for i in {1..60}; do pg_isready -q && break; sleep 1; done
+          cd apps/web/campus237
+          timeout 145 node --test test/edu-school-pilot.pg.mjs | tee "$RUNNER_TEMP/result"
+          grep -F EDU_PILOT_HTTP_CONFIRMED_EMAIL_RLS_GRADE_CORRECTION_WITHDRAWAL_REVOCATION_OK "$RUNNER_TEMP/result"
       - name: Retirer la clé à usage unique
         if: always()
         run: rm -f "$RUNNER_TEMP/recipient.key"
