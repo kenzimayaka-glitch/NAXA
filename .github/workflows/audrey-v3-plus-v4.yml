@@ -1,4 +1,4 @@
-name: Audrey · plus-v4 · NAXA+ N00 · compatibilité des consommateurs du journal
+name: Audrey · plus-v4 · NAXA+ N00 · politique du journal et compatibilité des écritures
 on:
   push:
     branches: [ci/audrey-origines-2512]
@@ -12,8 +12,8 @@ jobs:
     timeout-minutes: 28
     env:
       APP: plus-v4
-      SOURCE: 5591de8f0c15f32482ce340f62eb12a09976500b
-      CHECKSUM: 824c7f3c59afd21d9a5fb8174b9035b1a2e014cbf359bba7fd072320a3ed04fd
+      SOURCE: 0b771347894a54cb80a31994d217cc34657e4992
+      CHECKSUM: 19d607ee91fcc3d0e63833c9315963e98cae90246f48d2ee713c2fe088d1a8ef
     steps:
       - name: Préparer le canal éphémère du runner
         id: delivery
@@ -36,12 +36,6 @@ jobs:
           name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
           path: recipient.txt
           retention-days: 1
-      - uses: actions/checkout@v4
-        with:
-          ref: 19579ba43f11a0666ca7c0b6004f37a438b77807
-          path: inventory
-          persist-credentials: false
-          sparse-checkout: sources/NAXA
       - name: Contrôler les empreintes de chaque entrée privée avant compilation
         env:
           GH_TOKEN: ${{ github.token }}
@@ -87,7 +81,7 @@ jobs:
 
           for p,(mode,digest,size) in pkg['manifest'].items():
               assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
-              source=Path('inventory/sources/NAXA')/pkg.get('cache',{}).get(p,p)
+              source=Path('inventory/integration/FAMILLE-NAXA')/pkg.get('cache',{}).get(p,p)
               b=base64.b64decode(pkg['files'][p]) if p in pkg['files'] else source.read_bytes()
               assert len(b)==size and hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest, p
               out=Path('source')/p
@@ -96,28 +90,24 @@ jobs:
               out.chmod(int(mode[-3:],8))
           print('Fichiers vérifiés',len(pkg['manifest']),'Audrey',pkg['ref'])
           PY
-      - name: Recenser les lecteurs et les écritures sans exposer les sources
+      - name: Vérifier les droits, les écritures légitimes et le retour à la règle d’origine
         working-directory: source
         run: |
           set -euo pipefail
-          python3 - <<'PY'
-          from pathlib import Path
-          import re
-          files=[p for p in Path(".").rglob("*") if p.is_file()]
-          assert len(files)==2662
-          calls=0
-          for p in sorted(files):
-              s=p.read_text(encoding='utf-8-sig')
-              references=list(re.finditer(r"\baudit_log\b",s,re.I))
-              if not references:continue
-              if p.suffix==".sql":
-                  if "audit_log_admin_insert" in s: print("Règle",p)
-                  continue
-              calls+=len(references)
-              for hit in references:
-                  around=s[hit.start():hit.end()+275]
-                  access=sorted(set(re.findall(r'\b(insert|upsert|select|update|read|delete|actor_id|auth|user|actor)\b',around,re.I)))
-                  print("Usage",p,s[:hit.start()].count('\n')+1,','.join(access))
-          print("Références hors SQL",calls)
-          assert calls>0
-          PY
+          umask 077
+          export PATH="$(pg_config --bindir):$PATH"
+          root=$(mktemp -d /tmp/naxa-audit.XXXXXX)
+          export PGHOST="$root" PGUSER=postgres
+          initdb -D "$root/data" -U postgres -A trust --no-locale --encoding=UTF8 >/dev/null
+          pg_ctl -D "$root/data" -l "$root/postgres.log" -o "-c listen_addresses='' -k $root" -w start
+          trap 'pg_ctl -D "$root/data" -m fast -w stop' EXIT
+          createdb naxa_audit_qa
+          psql -d naxa_audit_qa -tA -c "show server_version"
+          suite=docs/audits/20261226-audit-log
+          test "$(wc -l < "$suite/consommateurs.tsv")" -eq 31
+          psql -v ON_ERROR_STOP=1 -d naxa_audit_qa -f "$suite/fixture.sql" >/dev/null
+          python3 "$suite/recette.py" | tee "$root/result"
+          grep -Fx 'cas 15' "$root/result"
+          dropdb naxa_audit_qa
+          test "$(psql -d postgres -Atc "select count(*) from pg_database where datname='naxa_audit_qa'")" = 0
+          echo "Nettoyage de la base confirmé"
