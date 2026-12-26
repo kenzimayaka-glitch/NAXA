@@ -1,4 +1,4 @@
-name: Audrey · plus-v4 · NAXA+ N00 · bornes, échéances et preuves de prise en charge
+name: Audrey · plus-v4 · NAXA+ N00 · devis après import et contrôle des deux officines
 on:
   push:
     branches: [ci/audrey-origines-2512]
@@ -12,8 +12,8 @@ jobs:
     timeout-minutes: 28
     env:
       APP: plus-v4
-      SOURCE: 3b9781c88f692bb74346225158ef87796aad4e47
-      CHECKSUM: fe1a01aeefad1910f335f5dc260e84086c4f62ce0c81088356b0102604b9c9b6
+      SOURCE: 4c4af54338fcb4c5064b3e943bf070796e6efb80
+      CHECKSUM: 680b83b43ab9e840e0963be2a4422b0f3cf0187723db6385ab6450494678e10c
     steps:
       - name: Préparer le canal éphémère du runner
         id: delivery
@@ -91,36 +91,33 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Vérifier le format texte des numéros dans les trois formats acceptés
+      - name: Deux officines et deux connexions PostgreSQL éphémères
         working-directory: source
         run: |
           set -euo pipefail
-          curl --retry 2 --max-time 35 -fsSL 'https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz' -o xlsx.tgz
-          test "sha512-$(openssl dgst -sha512 -binary xlsx.tgz | base64 -w0)" = 'sha512-oLDq3jw7AcLqKWH2AhCpVTZl8mf6X2YReP+Neh0SJUzV/BdZYjth94tG5toiMB1PPrYtxOCfaoUCkvtuH+3AJA=='
-          curl --retry 2 --max-time 35 -fsSL 'https://registry.npmjs.org/typescript/-/typescript-5.6.2.tgz' -o typescript.tgz
-          test "sha512-$(openssl dgst -sha512 -binary typescript.tgz | base64 -w0)" = 'sha512-NW8ByodCSNCwZeghjN3o+JX5OFH0Ojg6sadjEKY4huZ52TqbJTJnDo5+Tw98lSy63NZvi4n+ez5m2u5d4PkZyw=='
-          npm install --offline --no-fund --no-audit --ignore-scripts --no-save ./xlsx.tgz ./typescript.tgz
-          node_modules/.bin/tsc --strict --isolatedModules --noEmit --target es2020 --lib dom,dom.iterable,esnext --module esnext --moduleResolution bundler --skipLibCheck src/lib/assurance/roster-import.ts src/lib/supabase/naxa-rpc-contrats.ts
-          run_private(){
-            local dest="$1"
-            shift
-            if ! "$@" > "$dest" 2>&1; then
-              grep -E '^not ok |^# (pass|fail|skipped)|^  (code|operator):|^    [A-Za-z]+Error:|^  error: ' "$dest" | head -50 || true
-              exit 1
-            fi
-            grep -E '^ok |^# (pass|fail|skipped)' "$dest"
-          }
-          run_private witness.tap node docs/audits/20261226-assurance/frontieres.test.cjs --avant
-          grep -Fx '# pass 7' witness.tap
-          run_private candidate.tap node docs/audits/20261226-assurance/frontieres.test.cjs
-          grep -Fx '# pass 12' candidate.tap
-          run_private receipts.tap node --test --test-name-pattern='assurance' scripts/test-naxa-rpc-contrats.cjs
-          grep -Fx '# pass 2' receipts.tap
-          run_private regression.tap node scripts/test-assurance-import-membership.cjs
-          grep -Fx '# pass 13' regression.tap
-          grep -Fx '# fail 0' regression.tap
-          grep -Fx '# skipped 0' regression.tap
-          run_private proof.tap node --experimental-strip-types docs/audits/20261226-assurance/lecture-fichier.test.mjs
-          grep -Fx '# pass 10' proof.tap
+          umask 077
+          npm install --no-fund --no-audit --ignore-scripts --no-save pg@8.13.1
+          export PATH="$(pg_config --bindir):$PATH"
+          root=$(mktemp -d /tmp/receipt.XXXXXX)
+          export PGHOST="$root" PGUSER=postgres
+          initdb -D "$root/data" -U postgres -A trust --no-locale --encoding=UTF8 >/dev/null
+          pg_ctl -D "$root/data" -l "$root/postgres.log" -o "-c listen_addresses='' -k $root" -w start
+          trap 'pg_ctl -D "$root/data" -m fast -w stop' EXIT
+          createdb naxa_assurance_qa
+          psql -d naxa_assurance_qa -tA -c 'show server_version'
+          suite=docs/audits/20261226-assurance
+          python3 "$suite/proposition.py" "$root"
+          psql -v ON_ERROR_STOP=1 -d naxa_assurance_qa -f "$root/fixture.sql" >/dev/null
+          psql -v ON_ERROR_STOP=1 -d naxa_assurance_qa -f "$root/candidate.sql" >/dev/null
+          if ! node "$suite/devis.test.mjs" >proof.tap 2>&1; then
+            grep -E '^not ok |^ok |^# (pass|fail|skipped)|^  (code|operator|error):|^    (Assertion|Type|Reference)Error:' proof.tap | head -50 || true
+            exit 1
+          fi
+          grep '^ok ' proof.tap
+          grep -Fx '# pass 8' proof.tap
           grep -Fx '# fail 0' proof.tap
           grep -Fx '# skipped 0' proof.tap
+
+          dropdb naxa_assurance_qa
+          test "$(psql -d postgres -Atc "select count(*) from pg_database where datname='naxa_assurance_qa'")" = 0
+          echo "Nettoyage confirmé"
