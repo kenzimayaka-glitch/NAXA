@@ -1,0 +1,85 @@
+name: Audrey · contrats de livraison et versions en service
+on:
+  push:
+    branches: [ci/audrey-origines-2512]
+    paths: ['.github/workflows/audrey-v3-bilan-livraison.yml']
+permissions: {}
+jobs:
+  published:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/audrey-origines-2512'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - name: Vérifier la présence d’un appareil Android sans publier d’identifiant
+        run: |
+          echo "SHA CI $GITHUB_SHA"
+          if test -x "$ANDROID_HOME/platform-tools/adb"; then export PATH="$ANDROID_HOME/platform-tools:$PATH"; fi
+          if command -v adb >/dev/null; then adb devices | awk '$2=="device" && $1!~/^emulator-/ {n++} END{print "Appareils ADB hors émulateur",n+0}'; else echo 'ADB indisponible'; fi
+      - name: Lire les seules versions publiées et les révisions restaurables
+        shell: python
+        env:
+          ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          import http.client as http, os, re, json, sys
+          account, token = os.environ['ACCOUNT'], os.environ['TOKEN']
+          if not token or not re.fullmatch('[a-fA-F0-9]{32}',account): sys.exit('Cloudflare indisponible')
+          def read(name, suffix=''):
+              c=http.HTTPSConnection('api.cloudflare.com',timeout=15)
+              c.request('GET','/client/v4/accounts/'+account+'/pages/projects/'+name+suffix, headers={'Authorization':'Bearer '+token})
+              r=c.getresponse()
+              if r.status!=200:print(name, 'HTTP',r.status);return None
+              data=json.load(r)
+              return data.get('result') if data.get('success') else None
+          def public(d):
+              d=d or {}
+              info=(d.get('deployment_trigger') or {}).get('metadata') or {}
+              sha=info.get('commit_hash') or ''
+              ident=d.get('id') or ''
+              return (sha if re.fullmatch('[a-f0-9]{7,40}',sha) else 'inconnu',ident if re.fullmatch('[0-9a-f-]{36}',ident) else 'inconnu')
+          targets={"bootik":["bootik-d7k.pages.dev","20fa2720d02b3a8c8060788e1838245db132f095","2e7b4c1b-8f99-4f0e-889f-a86adb61a899"],"famille-naxa":["famille-naxa.pages.dev","9b178d3d8e3eeec8adf7b90a7a73f8aa78b852f3","d2827db1-06ef-4ad5-b816-44a7ca3062e5"],"naxa-zipple":["naxa-zipple.pages.dev","6271c2d4ad2d179a4637cd299e9cb9b3073e642a","18b7371b-61d6-4991-8fdd-9569fc27bce9"],"grillad":["grillad.pages.dev","6c582921525e5ad10d1eb698d289ef81a0323327","e02b8a70-ab08-4581-8334-ca41c8bc9360"],"loyable":["loyable-r0g.pages.dev","accb8c49ef77c65a1ef1ebabe1fa68579f822293","6e40896f-48fe-4ddc-89ce-883d513cc3cd"]}
+          import subprocess as sp,hashlib
+          for name,(host,sha,ident) in targets.items():
+              item=read(name)
+              assert item['name']==name and item['subdomain']==host
+              current=item['canonical_deployment']
+              assert public(current)==(sha,ident) and current['environment']=='production'
+              assert current['latest_stage']['status']=='success'
+              data=sp.check_output(['curl','--fail','--silent','--retry','2','--max-time','15','https://'+host+'/?proof='+os.environ['GITHUB_RUN_ID']])
+              assert len(data)>150 and b'<script' in data.lower()
+              print('PRODUCTION',name,host,sha,ident,'html',hashlib.sha256(data).hexdigest())
+          print('5/5 versions Audrey de production vérifiées')
+
+          c=http.HTTPSConnection('api.cloudflare.com',timeout=15)
+          c.request('GET','/client/v4/accounts/'+account+'/workers/scripts/naxa-plus/deployments',headers={'Authorization':'Bearer '+token})
+          r=c.getresponse()
+          assert r.status==200, r.status
+          vs=json.load(r)['result']['deployments'][0]['versions']
+          assert [(x['version_id'],x['percentage']) for x in vs]==[('fd81baae-18d1-4e91-b60a-d3d19ee08d80',100)]
+          print('NAXA+ Worker version active à 100 %',vs[0]['version_id'])
+
+          c=http.HTTPSConnection('api.cloudflare.com',timeout=15)
+          c.request('GET','/client/v4/accounts/'+account+'/workers/scripts/naxa-plus/schedules',headers={'Authorization':'Bearer '+token})
+          r=c.getresponse()
+          assert r.status==200,r.status
+          assert sorted(x['cron'] for x in json.load(r)['result']['schedules'])==['* * * * *','*/5 * * * *']
+          print('Worker: deux horaires vérifiés, sans exécution manuelle')
+
+      - name: Rapprocher le site BootiK de sa passerelle sans ouvrir de session
+        shell: python
+        run: |
+          import http.client as http,json,os
+          host="bootik-d7k.pages.dev"
+          for method,route,expected in [('GET','healthz',200),('POST','operation',401),('POST','family-pending',404)]:
+              c=http.HTTPSConnection(host,timeout=20)
+              body=json.dumps({"app_id":"BOOTIK","action":"network-trade","payload":{"kind":"list"}}) if method=='POST' else None
+              c.request(method,"/bootik-api/"+route,body=body,headers={"Content-Type":"application/json","Origin":"https://"+host})
+              r=c.getresponse()
+              assert r.status==expected,(route,r.status)
+              assert 'no-store' in (r.getheader('Cache-Control') or '').lower(),route
+              assert r.getheader('X-Bootik-Proxy')=='fixed-rpc-v1'
+              if route=='healthz':
+                  h=json.load(r)
+                  assert h.get('status')=='ready' and h.get('transport')=='fixed-rpc-v2-candidate'
+              print(route, r.status, 'no-store OK')
+              c.close()
