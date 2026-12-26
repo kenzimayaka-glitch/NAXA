@@ -1,0 +1,202 @@
+name: Audrey · loyable-v6-corrected · Loyable · parcours et accessibilité V6
+on:
+  push:
+    branches: [ci/audrey-origines-2512]
+    paths: ['.github/workflows/audrey-v3-loyable-v6-corrected.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  journeys:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/audrey-origines-2512' && github.run_attempt == 1 && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    env:
+      APP: loyable-v6-corrected
+      SOURCE: 5224b1d659809f2db762e7fad0004a0c1f1af02a
+      CHECKSUM: a58f6ffe9a8a60bea0fb5aa8f4995823900fbf054b20c868ead0a2389b7a14ff
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - uses: actions/checkout@v4
+        with:
+          ref: ff177f4bb017da4a1cfaa1af7ac19a4b7be8b3e0
+          path: inventory
+          persist-credentials: false
+          sparse-checkout: integration/FAMILLE-NAXA
+      - name: Contrôler les empreintes de chaque entrée privée avant compilation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          print('SHA CI',os.environ['GITHUB_SHA'])
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=ci%2Faudrey-origines-2512'
+          for i in range(90):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          data=b''.join(base64.b64decode(read("git/blobs/"+sha)['content']) for sha in ids)
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+          plain=AESGCM(aes).decrypt(data[32:44],data[44:],None)
+          assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
+          pkg=json.loads(zlib.decompress(plain))
+          assert pkg['ref']==os.environ["SOURCE"]
+          assert os.environ["GITHUB_SHA"]==read("actions/runs/"+os.environ["GITHUB_RUN_ID"])["head_sha"]
+          (Path(os.environ['RUNNER_TEMP'])/'delivery').write_bytes(base64.b64decode(pkg['delivery']))
+
+          for p,(mode,digest,size) in pkg['manifest'].items():
+              assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
+              source=Path('inventory/integration/FAMILLE-NAXA')/pkg.get('cache',{}).get(p,p)
+              b=base64.b64decode(pkg['files'][p]) if p in pkg['files'] else source.read_bytes()
+              assert len(b)==size and hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest, p
+              out=Path('source')/p
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+              out.chmod(int(mode[-3:],8))
+          print('Fichiers vérifiés',len(pkg['manifest']),'Audrey',pkg['ref'])
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+          cache-disabled: true
+      - name: Compiler le banc de parcours Loyable
+        working-directory: source
+        run: |
+          set -euo pipefail
+          sudo chmod 666 /dev/kvm
+          mkdir -p apps/android/loyable/src/androidTest/java/cm/naxa/loyable
+          cp docs/loyable/qualification/bulk-v6/LivingV6Test.kt apps/android/loyable/src/androidTest/java/cm/naxa/loyable/
+          build_app() {
+            name="$1"
+            shift
+            gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4200m -Pkotlin.compiler.execution.strategy=in-process "$@" > "$RUNNER_TEMP/$name.log" 2>&1 || {
+              grep -E '^e: |^> Task .*FAILED|^FAILURE:|^Execution failed|^Plugin |^Could not |^> |^A problem occurred| FAILED$' "$RUNNER_TEMP/$name.log" | cut -c1-180 | head -32 || true
+              return 1
+            }
+            echo "Compilation $name OK"
+          }
+          build_app Loyable -p apps/android/loyable-navigation3 :loyable:assembleDebug :loyable:assembleDebugAndroidTest
+
+          cat > ../device.sh <<'SH'
+          set -euo pipefail
+          cd source
+          adb shell cmd connectivity airplane-mode enable
+          adb shell svc wifi disable
+          adb shell svc data disable
+          adb shell cmd connectivity airplane-mode | tr -d '\r' | grep -Fx enabled
+          for app in loyable; do
+            base="apps/android/$app/build/outputs/apk"
+            adb install -t "$base"/debug/*.apk
+            adb install -t "$base"/androidTest/debug/*.apk
+          done
+          mkdir -p ../records
+          adb shell cmd overlay enable-exclusive --user 0 --category com.android.internal.systemui.navbar.gestural
+          adb shell settings put global enable_back_animation 1
+          adb shell settings put system font_scale 1.6
+          sleep 3
+          adb shell wm size
+          adb shell wm density
+          adb shell settings get secure navigation_mode | tr -d '\r' | grep -Fx 2
+          adb shell settings get system font_scale | tr -d '\r' | grep -Fx 1.6
+          adb shell am start -W -S -n cm.naxa.loyable/.MainActivity > "$RUNNER_TEMP/start"
+          grep -E '^(Status|LaunchState|TotalTime|WaitTime):' "$RUNNER_TEMP/start"
+          sleep 5
+          adb shell dumpsys gfxinfo cm.naxa.loyable > "$RUNNER_TEMP/gfx"
+          grep -E '^(Total frames rendered|Janky frames:|[0-9]+th percentile|Number Missed)' "$RUNNER_TEMP/gfx" | head -10 || true
+          adb shell am force-stop cm.naxa.loyable
+          failures=0
+          run_case() {
+            n=$1; count=$2; policy=$3
+            echo "Parcours $n $policy"
+            adb shell pm clear cm.naxa.loyable >/dev/null
+            adb shell settings put global animator_duration_scale "$4"
+            sleep 1
+            timeout 270 adb shell am instrument -w -r -e policy "$policy" -e class "cm.naxa.loyable.$n" cm.naxa.loyable.test/androidx.test.runner.AndroidJUnitRunner | tr -d '\r' > result.log || true
+            grep -E '^INSTRUMENTATION_STATUS: (test|stack)=|^INSTRUMENTATION_RESULT: shortMsg=|^OK |^Tests run:|^java.lang.AssertionError|^Reason:|^androidx.test.platform|.*V6Test.kt:[0-9]+' result.log | cut -c1-144 | head -38 || true
+            if [ "$(grep -c '^INSTRUMENTATION_STATUS_CODE: 0$' result.log)" != "$count" ] || ! grep -q '^OK (' result.log; then
+              failures=$((failures+1))
+            fi
+            for f in $(adb shell run-as cm.naxa.loyable ls files | tr -d '\r' | grep '^v6-.*\.png$' || true); do
+              adb exec-out run-as cm.naxa.loyable cat "files/$f" > "../records/$f"
+            done
+          }
+          run_case EntryAccessV6Test 4 reduced 0
+          run_case ListingV6Test 3 normal 1
+          adb shell pm clear cm.naxa.loyable >/dev/null
+          sha256sum ../records/*.png
+          echo "Groupes en échec $failures"
+          test "$failures" = 0
+          SH
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_2
+          disable-animations: false
+          script: bash device.sh
+      - name: Protéger les preuves synthétiques
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import os,io,zipfile
+          from pathlib import Path
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          images=list(Path("records").glob("v6-*.png"))
+          if not images:raise SystemExit()
+          buffer=io.BytesIO()
+          with zipfile.ZipFile(buffer,'w') as z:
+              for p in images:z.write(p,p.name)
+          keyfile=Path(os.environ["RUNNER_TEMP"])/"delivery"
+          nonce=os.urandom(12)
+          Path("proof.enc").write_bytes(nonce+AESGCM(keyfile.read_bytes()).encrypt(nonce,buffer.getvalue(),None))
+          keyfile.unlink()
+          print("Images de synthèse",len(images))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: capture-${{ env.APP }}
+          path: proof.enc
+          retention-days: 1
