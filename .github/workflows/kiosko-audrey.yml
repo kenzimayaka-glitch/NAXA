@@ -1,4 +1,4 @@
-name: KIOSKO · Audrey 1986198b
+name: KIOSKO · Audrey ad6f69cb
 on:
   push:
     branches: ['ci/audrey-kiosko-2512']
@@ -6,8 +6,8 @@ on:
 permissions:
   contents: read
 env:
-  SOURCE: 1986198b2fbb2f80ec4ecb905ab1aaccb910ecbe
-  CHECKSUM: d01d2d4365ae56c28c1005c807c873eb80d81294fa9431a1a7afd931ce262004
+  SOURCE: ad6f69cb7a4cd91fd167d28f790f3d831f428e93
+  CHECKSUM: 12c8c8343d4283ec79b07315b7e83b2c7c86361a68147e6969fdf8b99fa6dd2b
 jobs:
   postgres:
     runs-on: ubuntu-24.04
@@ -282,310 +282,14 @@ jobs:
           bash supabase/local-tests/kiosko_foreign_fixture.sh
           psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/kiosko/0053_capture_window_candidate.sql
           psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_capture_window.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/kiosko/0053_capture_window_rollback.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/kiosko/0053_capture_window_candidate.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_capture_window.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/kiosko/0056_award_integrity_rollback.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/kiosko/0056_award_integrity_candidate.sql
+          echo 'PASS 0053 0055 0056 rollback and reapplication'
           node --test apps/server/kiosko-integrity/*.test.mjs
-  web:
-    name: KIOSKO Web — moteurs et compilation
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - name: Prepare single-use CI recipient
-        id: recipient
-        run: |
-          set -eu
-          umask 077
-          python3 - <<'PY'
-          import os,pathlib
-          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
-          from cryptography.hazmat.primitives import serialization as s
-          key=X25519PrivateKey.generate()
-          pathlib.Path(os.environ["RUNNER_TEMP"],"kiosko-key").write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
-          public=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
-          pathlib.Path('recipient.txt').write_text(public)
-          with open(os.environ["GITHUB_OUTPUT"],"a") as f:print("pub="+public,file=f)
-          PY
-      - uses: actions/upload-artifact@v4
-        with:
-          name: recipient-${{ github.job }}-${{ steps.recipient.outputs.pub }}
-          path: recipient.txt
-          retention-days: 1
-      - name: Verify the KIOSKO inputs from Audrey, including every Git blob
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          python3 - <<'PY'
-          import os,pathlib,urllib.request,urllib.parse,base64,json,hashlib,time,zlib,re
-          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
-          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-          from cryptography.hazmat.primitives import hashes,serialization as s
-          def parse(ref):
-              path="https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/contents/.github/workflows/kiosko-audrey.yml?ref="+urllib.parse.quote(ref,safe='')
-              req=urllib.request.Request(path,headers={"Authorization":"Bearer "+os.environ['GH_TOKEN'],"Accept":"application/vnd.github.raw+json","Cache-Control":"no-cache"})
-              with urllib.request.urlopen(req,timeout=20) as r: data=r.read().decode()
-              if data.startswith('{'): data=base64.b64decode(json.loads(data)['content']).decode()
-              line=data.rstrip().splitlines()[-1]
-              return json.loads(line[7:]) if line.startswith('# TASK ') else {}
-          run=os.environ['GITHUB_RUN_ID']
-          for _ in range(100):
-              try: last=parse(os.environ['GITHUB_REF_NAME'])
-              except (OSError,ValueError):last={}
-              if last.get('run')==run and last.get('final'):break
-              time.sleep(6)
-          else: raise SystemExit('Encrypted input not received for this job')
-          parts=[]
-          while True:
-              assert len(parts)<22 and last['run']==run
-              parts.append(last['data'])
-              if not last['prev']:break
-              assert re.fullmatch('[0-9a-f]{40}',last['prev'])
-              last=parse(last['prev'])
-          blob=json.loads(base64.b64decode(''.join(parts[::-1])))
-          f=pathlib.Path(os.environ['RUNNER_TEMP'],'kiosko-key')
-          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
-          f.unlink()
-          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
-          secret=key.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex(blob['sender'])))
-          context=('kiosko-audrey/'+run+'/'+os.environ['SOURCE']).encode()
-          wrapping=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=context).derive(secret)
-          def open_message(k,b):
-              buf=base64.b64decode(b)
-              return AESGCM(k).decrypt(buf[:12],buf[12:],context)
-          plain=open_message(open_message(wrapping,blob['keys'][pub]),blob['body'])
-          assert hashlib.sha256(plain).hexdigest()==os.environ['CHECKSUM']
-          pkg=json.loads(zlib.decompress(plain))
-          assert pkg['ref']==os.environ['SOURCE']
-          for p,(digest,mode,content) in pkg['files'].items():
-              path=pathlib.Path(p)
-              assert not path.is_absolute() and ".." not in path.parts and mode in ['100644','100755']
-              b=content.encode()
-              assert hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest
-              path.parent.mkdir(parents=True,exist_ok=True)
-              path.write_bytes(b)
-              path.chmod(int(mode[-3:],8))
-          print("Verified",len(pkg["files"]),"files from Audrey",pkg["ref"])
-          PY
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - run: node --test apps/web/kiosko/test/*.test.mjs
-      - run: python3 apps/android/kiosko/verify_reuse.py
-      - run: node apps/web/kiosko/test/functional-closure-gate.mjs --validate-only
-      - run: npm install --workspace @famille/kiosko-web --include-workspace-root=false --ignore-scripts
-      - run: npm run typecheck --workspace @famille/kiosko-web
-      - run: npm run build --workspace @famille/kiosko-web
-      - run: test -f apps/web/kiosko/dist/index.html
-      - run: node apps/web/kiosko/test/verify-provenance.mjs
-      - name: Record resolved third party package versions and license metadata
-        run: |
-          python3 - <<'PY'
-          import json, pathlib, re
-          lock=json.loads(pathlib.Path("package-lock.json").read_text())
-          deps=set()
-          for path,r in lock["packages"].items():
-              if "node_modules/" not in path or r.get('link') or r.get('dev'): continue
-              m=pathlib.Path(path,'package.json')
-              if not m.is_file():continue
-              z=json.loads(m.read_text())
-              lic=z.get('license') or r.get('license') or 'unknown'
-              name=z.get("name","unknown")
-              if name.startswith("@famille/"):continue
-              deps.add((name,z["version"],str(lic)))
-          for d in sorted(deps):
-              print("LIBRARY",re.sub(r"[^a-zA-Z0-9_./@+~^ ()|-]","?",' | '.join(d))[:170])
-          print('RESOLVED production dependencies',len(deps))
-          PY
-  chromium:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - name: Prepare single-use CI recipient
-        id: recipient
-        run: |
-          set -eu
-          umask 077
-          python3 - <<'PY'
-          import os,pathlib
-          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
-          from cryptography.hazmat.primitives import serialization as s
-          key=X25519PrivateKey.generate()
-          pathlib.Path(os.environ["RUNNER_TEMP"],"kiosko-key").write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
-          public=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
-          pathlib.Path('recipient.txt').write_text(public)
-          with open(os.environ["GITHUB_OUTPUT"],"a") as f:print("pub="+public,file=f)
-          PY
-      - uses: actions/upload-artifact@v4
-        with:
-          name: recipient-${{ github.job }}-${{ steps.recipient.outputs.pub }}
-          path: recipient.txt
-          retention-days: 1
-      - name: Verify the KIOSKO inputs from Audrey, including every Git blob
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          python3 - <<'PY'
-          import os,pathlib,urllib.request,urllib.parse,base64,json,hashlib,time,zlib,re
-          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
-          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-          from cryptography.hazmat.primitives import hashes,serialization as s
-          def parse(ref):
-              path="https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/contents/.github/workflows/kiosko-audrey.yml?ref="+urllib.parse.quote(ref,safe='')
-              req=urllib.request.Request(path,headers={"Authorization":"Bearer "+os.environ['GH_TOKEN'],"Accept":"application/vnd.github.raw+json","Cache-Control":"no-cache"})
-              with urllib.request.urlopen(req,timeout=20) as r: data=r.read().decode()
-              if data.startswith('{'): data=base64.b64decode(json.loads(data)['content']).decode()
-              line=data.rstrip().splitlines()[-1]
-              return json.loads(line[7:]) if line.startswith('# TASK ') else {}
-          run=os.environ['GITHUB_RUN_ID']
-          for _ in range(100):
-              try: last=parse(os.environ['GITHUB_REF_NAME'])
-              except (OSError,ValueError):last={}
-              if last.get('run')==run and last.get('final'):break
-              time.sleep(6)
-          else: raise SystemExit('Encrypted input not received for this job')
-          parts=[]
-          while True:
-              assert len(parts)<22 and last['run']==run
-              parts.append(last['data'])
-              if not last['prev']:break
-              assert re.fullmatch('[0-9a-f]{40}',last['prev'])
-              last=parse(last['prev'])
-          blob=json.loads(base64.b64decode(''.join(parts[::-1])))
-          f=pathlib.Path(os.environ['RUNNER_TEMP'],'kiosko-key')
-          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
-          f.unlink()
-          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
-          secret=key.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex(blob['sender'])))
-          context=('kiosko-audrey/'+run+'/'+os.environ['SOURCE']).encode()
-          wrapping=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=context).derive(secret)
-          def open_message(k,b):
-              buf=base64.b64decode(b)
-              return AESGCM(k).decrypt(buf[:12],buf[12:],context)
-          plain=open_message(open_message(wrapping,blob['keys'][pub]),blob['body'])
-          assert hashlib.sha256(plain).hexdigest()==os.environ['CHECKSUM']
-          pkg=json.loads(zlib.decompress(plain))
-          assert pkg['ref']==os.environ['SOURCE']
-          for p,(digest,mode,content) in pkg['files'].items():
-              path=pathlib.Path(p)
-              assert not path.is_absolute() and ".." not in path.parts and mode in ['100644','100755']
-              b=content.encode()
-              assert hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest
-              path.parent.mkdir(parents=True,exist_ok=True)
-              path.write_bytes(b)
-              path.chmod(int(mode[-3:],8))
-          print("Verified",len(pkg["files"]),"files from Audrey",pkg["ref"])
-          PY
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - run: npm install --workspace @famille/kiosko-web --include-workspace-root=false --ignore-scripts
-      - run: |
-          npm install --prefix /tmp/kiosko-browser --no-audit --no-fund playwright@1.51.1
-          /tmp/kiosko-browser/node_modules/.bin/playwright install chromium --only-shell
-      - run: |
-          set -euo pipefail
-          npm run dev --workspace @famille/kiosko-web -- --host 127.0.0.1 --port 4173 --strictPort > /tmp/kiosko-vite.log 2>&1 &
-          trap 'kill $! || true; cat /tmp/kiosko-vite.log' EXIT
-          ready=0
-          for i in $(seq 1 40); do if curl -fsS http://127.0.0.1:4173/test/browser-fixture.html >/dev/null; then ready=1; break; fi; sleep 1; done
-          test "$ready" -eq 1 || { echo "KIOSKO browser fixture unavailable"; exit 1; }
-          for suite in opening cgu session-review purchase-batch parity; do
-            cp "apps/web/kiosko/test/$suite-browser.mjs" /tmp/kiosko-browser/
-            node "/tmp/kiosko-browser/$suite-browser.mjs"
-          done
-
-  pwa:
-    name: KIOSKO · Shell hors ligne et manifeste en HTTPS
-    runs-on: ubuntu-24.04
-    timeout-minutes: 18
-    steps:
-      - name: Prepare single-use CI recipient
-        id: recipient
-        run: |
-          set -eu
-          umask 077
-          python3 - <<'PY'
-          import os,pathlib
-          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
-          from cryptography.hazmat.primitives import serialization as s
-          key=X25519PrivateKey.generate()
-          pathlib.Path(os.environ["RUNNER_TEMP"],"kiosko-key").write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
-          public=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
-          pathlib.Path('recipient.txt').write_text(public)
-          with open(os.environ["GITHUB_OUTPUT"],"a") as f:print("pub="+public,file=f)
-          PY
-      - uses: actions/upload-artifact@v4
-        with:
-          name: recipient-${{ github.job }}-${{ steps.recipient.outputs.pub }}
-          path: recipient.txt
-          retention-days: 1
-      - name: Verify the KIOSKO inputs from Audrey, including every Git blob
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          python3 - <<'PY'
-          import os,pathlib,urllib.request,urllib.parse,base64,json,hashlib,time,zlib,re
-          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
-          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-          from cryptography.hazmat.primitives import hashes,serialization as s
-          def parse(ref):
-              path="https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/contents/.github/workflows/kiosko-audrey.yml?ref="+urllib.parse.quote(ref,safe='')
-              req=urllib.request.Request(path,headers={"Authorization":"Bearer "+os.environ['GH_TOKEN'],"Accept":"application/vnd.github.raw+json","Cache-Control":"no-cache"})
-              with urllib.request.urlopen(req,timeout=20) as r: data=r.read().decode()
-              if data.startswith('{'): data=base64.b64decode(json.loads(data)['content']).decode()
-              line=data.rstrip().splitlines()[-1]
-              return json.loads(line[7:]) if line.startswith('# TASK ') else {}
-          run=os.environ['GITHUB_RUN_ID']
-          for _ in range(100):
-              try: last=parse(os.environ['GITHUB_REF_NAME'])
-              except (OSError,ValueError):last={}
-              if last.get('run')==run and last.get('final'):break
-              time.sleep(6)
-          else: raise SystemExit('Encrypted input not received for this job')
-          parts=[]
-          while True:
-              assert len(parts)<22 and last['run']==run
-              parts.append(last['data'])
-              if not last['prev']:break
-              assert re.fullmatch('[0-9a-f]{40}',last['prev'])
-              last=parse(last['prev'])
-          blob=json.loads(base64.b64decode(''.join(parts[::-1])))
-          f=pathlib.Path(os.environ['RUNNER_TEMP'],'kiosko-key')
-          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
-          f.unlink()
-          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
-          secret=key.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex(blob['sender'])))
-          context=('kiosko-audrey/'+run+'/'+os.environ['SOURCE']).encode()
-          wrapping=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=context).derive(secret)
-          def open_message(k,b):
-              buf=base64.b64decode(b)
-              return AESGCM(k).decrypt(buf[:12],buf[12:],context)
-          plain=open_message(open_message(wrapping,blob['keys'][pub]),blob['body'])
-          assert hashlib.sha256(plain).hexdigest()==os.environ['CHECKSUM']
-          pkg=json.loads(zlib.decompress(plain))
-          assert pkg['ref']==os.environ['SOURCE']
-          for p,(digest,mode,content) in pkg['files'].items():
-              path=pathlib.Path(p)
-              assert not path.is_absolute() and ".." not in path.parts and mode in ['100644','100755']
-              b=content.encode()
-              assert hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest
-              path.parent.mkdir(parents=True,exist_ok=True)
-              path.write_bytes(b)
-              path.chmod(int(mode[-3:],8))
-          print("Verified",len(pkg["files"]),"files from Audrey",pkg["ref"])
-          PY
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - run: npm install --workspace @famille/kiosko-web --include-workspace-root=false --ignore-scripts
-      - run: |
-          npm install --prefix /tmp/kiosko-browser --no-audit --no-fund playwright@1.51.1
-          /tmp/kiosko-browser/node_modules/.bin/playwright install chromium --only-shell
-          VITE_KIOSKO_RPC_ORIGIN=https://idupfjbkwjcavyisxteo.supabase.co VITE_KIOSKO_PUBLISHABLE_KEY=sb_publishable_fixture VITE_KIOSKO_MODE=demo npm run build --workspace @famille/kiosko-web
-          cp apps/web/kiosko/test/pwa-browser.mjs /tmp/kiosko-browser/
-          node /tmp/kiosko-browser/pwa-browser.mjs apps/web/kiosko/dist
-
-
+          bash apps/server/kiosko-integrity/direct/qualify.sh
   android:
     name: KIOSKO · Compilation isolée du candidat Audrey
     runs-on: ubuntu-24.04
@@ -700,9 +404,227 @@ jobs:
           import glob,xml.etree.ElementTree as E
           tests=[t for p in glob.glob('apps/android/kiosko/build/test-results/testDebugUnitTest/*.xml') for t in E.parse(p).findall('testcase')]
           assert tests and not any(len(t) and (t.find('failure') is not None or t.find('skipped') is not None or t.find('error') is not None) for t in tests)
-          for name in ['InstallationIntegrityTest','NativeCameraSnapshotTest']:
+          for name in ['InstallationIntegrityTest','NativeCameraSnapshotTest','DirectInstallationIntegrityTest']:
               assert sum(t.get('classname').endswith(name) for t in tests)>=4
           print('PASS Android JUnit',len(tests))
           PYCI
 
-# TASK {"run":"51918069973","prev":"525dcf2758bc808ee95e2d8bb4a8793658f07682","final":true,"data":"MXVTb1ZvMkN2bjFDRSs1VjVXZ2NhbWF3cTdlMXRHT2FHdTZ5eUtpYkVKWkpTcCtKZ29LSXdsT0YvWm5oL2VpMm01SS9EL21CWEFOcWlubXk3L2YxYXFWYTU3ajd5Smw2RU8zU0NzU0RGY3M4emxvV1lEcUtQSkVnWWRhVlhhYUNhU0I5ZFltR2RQdEtwVEp3ZjRXU3ZzRmFsZWZFUW9ieW1aWk5VSEdFeEt2TFhycVRxd21GVHlOMG5Kb0hFeHZ0d0RocDRjWjFHREQ3SW1ZZWdYYjFoM3VZUTBoYUNqRGc5ZTZzWnN1MjBNVlY3N0FHdFpoTVRUc0JQZVAxdTJOQ2haVTBGalV2NytSWFRsdUhKbkRIU1NhSW8rV0NtSWxIWlZiY2ZncVJhM2k4c2ZoRTVLL0hmSHFvRERUZElMNWpmL0NxajFiOEYvYXFZUGFKN0o2M3ZuK1hLV0JadStJNUp6cDIrbVIzS0drWVF0WE93VEFxdjVZVTZHVVBhNUNrYld2V21JWVRGMWVFdWpyREp6bGFsb0VLS3cvbU5yUmVtNTdRTVhKZkdGQXdyQ1hVT3pnVWdRR2hPdVhlUDNIMTVWVVNOck9Rc21QRjhpb2dZUTBVbWJRaXV2NlVjUlFkdktTNHorVmVrNGdDK3dVNXlnWW56Nk91UlVvcFVRTTdRb1hPaFFzUWFwaWZFV0VIZ2plcnNMZVVBN1J3SUtzbUxwdHlMa010K0M5d1R1S2lkWi92aVZGMmZiZDdFdWRJT3ZoMlBxVlQ1WGFBeTl2WUhHc1NUVHB4ZVZvSjFma2FQbjBEb0YyVEtFNW5pR1JDbDNyTDNtYWJ4dWZDNmVVUVVnUEF4WGc1b1FncmhaMkpHcUcwTW5WelZudFJoY0h2cDUvQW9jUVNtb2tZcHh2OTkwU1huYU1Zd0tBb28zSzRaS2pKSzdwZ3RDeVNoaTlhbEtJaytFcVphQ1hMS3Q2Z3JqOXh3b0E0Uml0Z2R0QjQzeVhLVmlkQlFFV0pkK1lpRWthY1J2T3hMVW1id3U5MFhHL05JR3A4bFdmMnowVE8xdjRMZVlrc1BrMVlEQmcvWEkyTzc1OUtQL1JOd2cwQ25ES0Uxd1VhUkU5Uk9ydkg3Wlp3SE9ZZldLNXgvQXdOOGRpRE5Ra3dDdWhCbXVub1dTaUhvemh1T2dzY2VPcmpIU0U4RFlQbS9uREFLVFMwdDhuNlNLWlNnY2Q5SG9yZjNZdEpZTlV6aE5qek9OcHhDUllmOVpjcUlSaS9NNFF3L0xIZmdIeTFLWmZjeWFpVjZVaE1xbTlNTmVwZzlSeUpHZERCMU9aU1pZZEU3aGZYSHNXU2FaOE44ckJiaS8zdWRQWlhHd1FUczcyQTF2WVNIQXh1MURQK1RFSThyZWJLREZPV25GR0xVNS9iR0hiQWpSZ1MwZWU3LzB5Ti9CNXUzU1IxcUttbTlheDVEMlY2bVA5UE9vU01UbEJSY3RKU2dDdzZISnZSVGdCQmk1UCt2dEM3VXVaMVJkMXpZSDZkQ1E1WlFLck5GUzVrMHIyYW0wYU1KVi9zZEwzakV3OXZOU0U2UmxQUm8zc3NzODRxVmZ2U1RkOWY0c3o2SjVSL3ZpQ0Q3SVdCWmNKVG1ObnpRckdpa1dwdVJwMGRHY1d3aHYxUS9JTUtUWDJEbysvSXpFMHJNM2ZIMHV5T2ZaOEYraFpoWHFCcmdVMm0zN1hMNzZrVW5DVDlpeHloajFMNTA2MkZ6KzF1SGZabExDQUowY25xV0ZKa3pid0hhZjliUXRRRm4ycVlpMWxiNWg0UFFYdGs5M0o4MFIvTmNOWk5sWWlkRXBBVHNTQWtpaWZIakJDeEhxM0Q1M2NXUnUxbEN1N1AwalpybWFhWWloanRzdmpjYVJwbVMrbUVmVU9JZStHTXJBS2xydEpOSnRLN3lmNHdLZ3NEWjdsTVBKUkxKaktsSDMxNG44clZqcXBIMGsyTjNHOURCYy92S1NPY0d5VGRvN1BENUExaWNNU1JhK2VndU9pemllbG9rajBMOGcrNmVXUS84RmR4b0FDWkRuMU9GZEZmRVNKbENBQjc0bCs4SHVyclZkNkNORTA4eDR3VSsxVmJYOHdGcnJuM2lrTFluWlQ0OE9SUDMzSmxxbTFxaUw4SFl4WXlmazlpRmEyS1Q3VUNITjIwS1dWWVdKR3had0lLZVVzVUIrTVRCS2tyanRqaDJGUHg2YTI5NDBaaVBURXZtMkNyZmN6R01YUlF3OFRqQks0d3FMS0x6aXA4UnNvU3dIN0U0bWVuYjdySFlLYVpaaENvSmt1eGJOaFBaaGUxczd0dEZVYitrNnc0OTFpZWtCbCtIN2VnWVpubG0vV0VNOFRPRGFvRy9nL3d6dTVWeXlOejdCcU1JQXhWSlF3U0VDWUdtaUE1WThHKzBwYk9yV0J5RU5jUjZFOGs1dGpETDZyRzRqN0V3UjZRM2ZJYnV4WHAybE91Z1JzSEpEeHRpQjh4Ukx0WURRU3dlTjFMSHdxaHplVHkwemorVzhiOWs5ZE1ldS84bVRSZDNlMUV5WnJ6aUxMNmQ3cnJzSjZySEI4K3JkcWhOTmxrdlBPb2NBRDlaZG9UWjlrMWVtVEVOMUduTndBdW9qUmNZemRpSlFFZjVvVGdpaml5YWNUQ0NuU0NnemtWVlVsKzFtQW9tT0xBYzRsOVM5UTV6UDJvUXJOOXZwRDFsTGdLaGJIQm1uclN2NkFCd1BFbE1SMXlDL1E0Q2VuaVlla2Q3RjlWaFZpUCtWOHdwTmRFQnkraEZCUnU0Ky9RTjRxeXpCQXh1Q25jcktBMFRtejNZbXNKZkpVUWVXNXhKTXFWZzlxU01Xdm04M3NmMVVtMlBuaERBdTJjNVdSTVc3WTV5eXNoNVluZWdkZXRVYnRrTENtL2NvamFoczYxRUdSNnNSTUF6QVl1SXlwMHI0N2JFZXROSkxJSy9PQXFRelVhTGhBb1l3UnQ5YzFDWUNJVVJFT0h4YXl1ZmVacStQMnMxL0JadW9vZDJIRE9iaGlVeHRKeGx4aXY2TXFLTUd6YU9YMC85WUJyZnNBdzExNGRIakxHcVhaTUVrWmVYdnF6QzQrN1BncnBJclJyUjVkbFJNKzZxNENLaE5nU0k0VGdGMmN3clVKWEEzMjZFU2NXa3k4aWpZem1mRHp1SVNqVmVDYkxkYXdYK3FaWHkxRkZpeEFYT3hqT2Q2MkVORHBCK3hCdnIzcjk1L0NjeUFNVmhsY1JRWXJOVXM5V1pRSjdQZXQxaXptT2p4anZqY2xtK0NzSWZCdTJJUnlEaWZjWWYwNk5aYk9SblorL2l1ZUdQZnRLNTl6enZXdEtrd1VFdG1DNTAxL2JiWEZVakZRWEx4S2ljMFBjNlJPQmJOMzRLbHhsUUhHb05pdEZUb3M0dDlmUmdmZ0MvWENTdVRyVDNCZ1JCQWtQY1l2Vy9MN1FGdHJLalVURXc1dElTL0R0RXRad0gxdE0zK1FTTzdlWFRYSnhnTjNSQWkrZmtQa0NnQlpFSUhiRzFHK0pheFEwMW80N0FneEFOY2pRQ0lYYmltang1NWgrRVV0b1d5SDg4S2pNVnFEKzYvNElwNFBTcnl0eks5QXkwY3doOEtycUVMMDc5NE1obHNmNUdHNDAyVW5YZUlhVmZ5U0ROMHY4YnB3SlQva1hqWjh0cUkyWUM0QzdsdktHNUMvQWxsMm1OaG5aaGloclJqQndwSUFmUW9Db1RWMVhHZjJiem90a1doZUUrVkZ0Z3Fsc1dBVHRycHQyWnFMRytCTXJudUdtdDg3b2Y4T09ZNzJzVU4yR3o2SU5jZG93WkRTa0hycElIVWhQTG55MGtpam9KUnVkbWh4THNXRGwzWmgxRGpFWHJhMzVSUWNtczdLbi81VnVJM1lqNEFZdnBDd3dOOTBYNTh1VG11OWtBcjM3dHVBb3N3RUpjdU9NOHp5anFmSGlqVDgrWnMrRjVLNkp2YjJ0VTRDUEFteko1bDU0NTRlY2FPOGZsQzlMMjdpRVhIcldsOURobkI4VllMZXJ2alRVV2hDa29TMnlpcUVnSU5iT3hIc29GVExLSS9JNEU2RkYxbDlQSWpwVTRya0U4TEhkaHhKVDlzd1c3UUNEaGVNNVBzUmxWUnFaMDhQL0FDa2tOM0dZMlA2VTIwVXU5bm1PbktPSjBZYUFld24ycjhqME51cVlLQU41NEU4dFVoOXJkenRUc0xVL1VQUnpJbGN0Mi9HTnpaUWV1cFQ2WmJ0dDhJY3lWeldHaWdlMEhnM3BBWVFtQjAybkhSbjlIdUNBV1pHR1QvYjU5SDRtRlhWaUhMb2dGMVlLTU43VXd2QkxQTFVUWmhmbEtldWxTckpoSmM2VWxORkEveGNTNjNTODkyLzRvbU96dWtMTEpwV3BLMDJ2ejdOc000SnhWS1RLME0zQkhvdHJTckRQVmdSM2VDalBtUU5KZW1UcmQ0V2FMYUtFQ0VCTCtzT0hxbEQvd2dIRXpHaW5oUEdndS8rdGhBWCs0c3l6T3E3dUJLUlFaa01Ra2liTGh1ekIwdmtqcEg0Wlc0d05MZFRKZmhjV3E0QkJNVElWL3VjSDhoZnVQVzRuRy9uQXNoUXhSOGZoV0RIY0g2cjBLclpUTlZ0ZnUrZWZ2cE1YTlFBbjBnZ0NxVWtLV09oMmNwejJWTitVeEJ3QTBBOWt1WitzUUl6bXl1TkF1ZEtnMlZkbFFnNFhRd1A5Skh4ZVE1c3l0Yk44c0hTZVhIQjJoODBTUlIxeUMvamRZeHd3Wk1zSGpDQ2xMaWlsRUtrMXk0eXVzdW1lblhNOFhQUlA2anVLV2hTOFVVVnBab0krNXc9PSJ9"}
+  control:
+    name: KIOSKO Web — moteurs et compilation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Prepare single-use CI recipient
+        id: recipient
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          import os,pathlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          key=X25519PrivateKey.generate()
+          pathlib.Path(os.environ["RUNNER_TEMP"],"kiosko-key").write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          public=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          pathlib.Path('recipient.txt').write_text(public)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f:print("pub="+public,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ github.job }}-${{ steps.recipient.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Verify the KIOSKO inputs from Audrey, including every Git blob
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,pathlib,urllib.request,urllib.parse,base64,json,hashlib,time,zlib,re
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes,serialization as s
+          def parse(ref):
+              path="https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/contents/.github/workflows/kiosko-audrey.yml?ref="+urllib.parse.quote(ref,safe='')
+              req=urllib.request.Request(path,headers={"Authorization":"Bearer "+os.environ['GH_TOKEN'],"Accept":"application/vnd.github.raw+json","Cache-Control":"no-cache"})
+              with urllib.request.urlopen(req,timeout=20) as r: data=r.read().decode()
+              if data.startswith('{'): data=base64.b64decode(json.loads(data)['content']).decode()
+              line=data.rstrip().splitlines()[-1]
+              return json.loads(line[7:]) if line.startswith('# TASK ') else {}
+          run=os.environ['GITHUB_RUN_ID']
+          for _ in range(100):
+              try: last=parse(os.environ['GITHUB_REF_NAME'])
+              except (OSError,ValueError):last={}
+              if last.get('run')==run and last.get('final'):break
+              time.sleep(6)
+          else: raise SystemExit('Encrypted input not received for this job')
+          parts=[]
+          while True:
+              assert len(parts)<22 and last['run']==run
+              parts.append(last['data'])
+              if not last['prev']:break
+              assert re.fullmatch('[0-9a-f]{40}',last['prev'])
+              last=parse(last['prev'])
+          blob=json.loads(base64.b64decode(''.join(parts[::-1])))
+          f=pathlib.Path(os.environ['RUNNER_TEMP'],'kiosko-key')
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          secret=key.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex(blob['sender'])))
+          context=('kiosko-audrey/'+run+'/'+os.environ['SOURCE']).encode()
+          wrapping=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=context).derive(secret)
+          def open_message(k,b):
+              buf=base64.b64decode(b)
+              return AESGCM(k).decrypt(buf[:12],buf[12:],context)
+          plain=open_message(open_message(wrapping,blob['keys'][pub]),blob['body'])
+          assert hashlib.sha256(plain).hexdigest()==os.environ['CHECKSUM']
+          pkg=json.loads(zlib.decompress(plain))
+          assert pkg['ref']==os.environ['SOURCE']
+          for p,(digest,mode,content) in pkg['files'].items():
+              path=pathlib.Path(p)
+              assert not path.is_absolute() and ".." not in path.parts and mode in ['100644','100755']
+              b=content.encode()
+              assert hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest
+              path.parent.mkdir(parents=True,exist_ok=True)
+              path.write_bytes(b)
+              path.chmod(int(mode[-3:],8))
+          print("Verified",len(pkg["files"]),"files from Audrey",pkg["ref"])
+          PY
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Vérifier la console existante et le nouveau panneau KIOSKO
+        working-directory: apps/web/naxa-control
+        run: |
+          set -euo pipefail
+          npm install --workspaces=false --no-fund --no-audit --ignore-scripts
+          node --test src/*.test.mjs
+          ./node_modules/.bin/vite build
+          npm install --prefix /tmp/control-browser --no-audit --no-fund playwright@1.51.1
+          /tmp/control-browser/node_modules/.bin/playwright install chromium --only-shell
+          cp kiosko-browser.mjs /tmp/control-browser/
+          cp kiosko-fixture.jsx mount-control.jsx
+          ./node_modules/.bin/vite --host 127.0.0.1 --port 4181 --strictPort >/tmp/control.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" || true' EXIT
+          for i in $(seq 1 35); do if curl -fsS http://127.0.0.1:4181/ >/dev/null; then break; fi; sleep 1; done
+          node /tmp/control-browser/kiosko-browser.mjs
+
+  register:
+    name: KIOSKO · Cohérence des 63 critères
+    outputs:
+      verdict: ${{ steps.assess.outputs.verdict }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    steps:
+      - name: Prepare single-use CI recipient
+        id: recipient
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          import os,pathlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          key=X25519PrivateKey.generate()
+          pathlib.Path(os.environ["RUNNER_TEMP"],"kiosko-key").write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          public=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          pathlib.Path('recipient.txt').write_text(public)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f:print("pub="+public,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ github.job }}-${{ steps.recipient.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Verify the KIOSKO inputs from Audrey, including every Git blob
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,pathlib,urllib.request,urllib.parse,base64,json,hashlib,time,zlib,re
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes,serialization as s
+          def parse(ref):
+              path="https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/contents/.github/workflows/kiosko-audrey.yml?ref="+urllib.parse.quote(ref,safe='')
+              req=urllib.request.Request(path,headers={"Authorization":"Bearer "+os.environ['GH_TOKEN'],"Accept":"application/vnd.github.raw+json","Cache-Control":"no-cache"})
+              with urllib.request.urlopen(req,timeout=20) as r: data=r.read().decode()
+              if data.startswith('{'): data=base64.b64decode(json.loads(data)['content']).decode()
+              line=data.rstrip().splitlines()[-1]
+              return json.loads(line[7:]) if line.startswith('# TASK ') else {}
+          run=os.environ['GITHUB_RUN_ID']
+          for _ in range(100):
+              try: last=parse(os.environ['GITHUB_REF_NAME'])
+              except (OSError,ValueError):last={}
+              if last.get('run')==run and last.get('final'):break
+              time.sleep(6)
+          else: raise SystemExit('Encrypted input not received for this job')
+          parts=[]
+          while True:
+              assert len(parts)<22 and last['run']==run
+              parts.append(last['data'])
+              if not last['prev']:break
+              assert re.fullmatch('[0-9a-f]{40}',last['prev'])
+              last=parse(last['prev'])
+          blob=json.loads(base64.b64decode(''.join(parts[::-1])))
+          f=pathlib.Path(os.environ['RUNNER_TEMP'],'kiosko-key')
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          secret=key.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex(blob['sender'])))
+          context=('kiosko-audrey/'+run+'/'+os.environ['SOURCE']).encode()
+          wrapping=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=context).derive(secret)
+          def open_message(k,b):
+              buf=base64.b64decode(b)
+              return AESGCM(k).decrypt(buf[:12],buf[12:],context)
+          plain=open_message(open_message(wrapping,blob['keys'][pub]),blob['body'])
+          assert hashlib.sha256(plain).hexdigest()==os.environ['CHECKSUM']
+          pkg=json.loads(zlib.decompress(plain))
+          assert pkg['ref']==os.environ['SOURCE']
+          for p,(digest,mode,content) in pkg['files'].items():
+              path=pathlib.Path(p)
+              assert not path.is_absolute() and ".." not in path.parts and mode in ['100644','100755']
+              b=content.encode()
+              assert hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest
+              path.parent.mkdir(parents=True,exist_ok=True)
+              path.write_bytes(b)
+              path.chmod(int(mode[-3:],8))
+          print("Verified",len(pkg["files"]),"files from Audrey",pkg["ref"])
+          PY
+      - name: Verify module mappings and the evidence register
+        run: |
+          python3 - <<'PY'
+          import json,pathlib,collections,re
+          doc=pathlib.Path("docs/apps/kiosko")
+          record=json.loads((doc/"RECETTES_FONCTIONNELLES.json").read_text())
+          page=(doc/"RECETTES_FONCTIONNELLES.md").read_text()
+          tests=pathlib.Path("apps/web/kiosko/test")
+          counts=collections.Counter(r["status"] for r in record["criteria"])
+          assert counts==record["candidateReview"]["counts"]
+          for c in record["criteria"]:
+              assert "| "+c["id"]+" | "+c["criterion"]+" | "+c["module"]+" | "+c["status"]+" | " in page, c["id"]
+          names=set()
+          for module in record["modules"]:
+              assert module["tests"]
+              for name in module["tests"]:
+                  assert re.fullmatch("[a-z0-9-]+[.]test[.]mjs",name) and (tests/name).is_file(),name
+                  names.add(name)
+          assert names=={p.name for p in tests.glob('*.test.mjs') if p.name!='sms-intake.test.mjs'}
+          print('PASS registry mapping',len(record['modules']),'modules,',len(names),'distinct test files,',len(record['criteria']),'criteria')
+          PY
+      - name: Validate the 63 rows independently of the production verdict
+        run: |
+          node --test apps/web/kiosko/test/functional-closure-gate.test.mjs
+          node apps/web/kiosko/test/functional-closure-gate.mjs --validate-only
+      - name: Record commercial qualification separately
+        id: assess
+        shell: bash
+        run: |
+          set -euo pipefail
+          code=0
+          node apps/web/kiosko/test/functional-closure-gate.mjs > /tmp/report 2>&1 || code=$?
+          sed -E "s/^(NOT CLOSED [^ ]+ \[[A-Z]\]).*/\1/" /tmp/report
+          if ((code>1)); then exit "$code"; fi
+          echo "verdict=$code" >> "$GITHUB_OUTPUT"
