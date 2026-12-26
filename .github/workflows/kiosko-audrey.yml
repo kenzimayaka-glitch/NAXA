@@ -1,19 +1,26 @@
-name: KIOSKO · Audrey ad6f69cb
+name: KIOSKO · Audrey 62c787dc
 on:
   push:
     branches: ['ci/audrey-kiosko-2512']
     paths: ['.github/workflows/kiosko-audrey.yml']
 permissions:
   contents: read
-  actions: read
 env:
-  SOURCE: ad6f69cb7a4cd91fd167d28f790f3d831f428e93
-  CHECKSUM: f8908e83528c20666f67ab8ebe0bab3399319a5023f2685e1cb243172f5ff8f7
+  SOURCE: 62c787dcfc9eb8026749b348470a52b69b118ce0
+  CHECKSUM: bcb14cab65041003674259618338ac307758473d3f120418431254d515d9bd4a
 jobs:
-  room:
-    name: KIOSKO Room and Keystore API 35
+  postgres:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: local-ci-only
+          POSTGRES_DB: kiosko_ci
+        ports:
+          - 5432:5432
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 3s --health-retries 10
     steps:
       - name: Prepare single-use CI recipient
         id: recipient
@@ -54,14 +61,14 @@ jobs:
               return json.loads(line[7:]) if line.startswith('# TASK ') else {}
           run=os.environ['GITHUB_RUN_ID']
           for _ in range(100):
-              try: last=parse('ci/audrey-kiosko-2512')
+              try: last=parse(os.environ['GITHUB_REF_NAME'])
               except (OSError,ValueError):last={}
               if last.get('run')==run and last.get('final'):break
               time.sleep(6)
           else: raise SystemExit('Encrypted input not received for this job')
           parts=[]
           while True:
-              assert len(parts)<12 and last['run']==run
+              assert len(parts)<22 and last['run']==run
               parts.append(last['data'])
               if not last['prev']:break
               assert re.fullmatch('[0-9a-f]{40}',last['prev'])
@@ -91,282 +98,258 @@ jobs:
               path.chmod(int(mode[-3:],8))
           print("Verified",len(pkg["files"]),"files from Audrey",pkg["ref"])
           PY
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-node@v4
         with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.14.3'
-          cache-disabled: true
-      - name: Build isolated KIOSKO and run JVM suites
-        run: |
-          set -euo pipefail
-          gradle -p apps/android/kiosko/standalone --no-daemon --max-workers=2 :kiosko:assembleDebug :kiosko:testDebugUnitTest :kiosko:assembleDebugAndroidTest
-          python3 - <<'PYJ'
-          import pathlib,xml.etree.ElementTree as ET
-          root=pathlib.Path("apps/android/kiosko/build/test-results/testDebugUnitTest")
-          cases=[c for p in root.rglob("*.xml") for c in ET.parse(p).iter("testcase")]
-          assert len(cases)>=100 and all(not any(c.find(k) is not None for k in ("failure","error","skipped")) for c in cases)
-          print("Executed JVM tests",len(cases))
-          PYJ
-      - name: Enable KVM for ephemeral emulator
-        run: |
-          set -euo pipefail
-          id
-          ls -l /dev/kvm
-          test -c /dev/kvm
-          # Dedicated ephemeral runner: grant access to this runner user only.
-          sudo chown "$(id -u):$(id -g)" /dev/kvm
-          sudo chmod 0600 /dev/kvm
-          ls -l /dev/kvm
-          test -r /dev/kvm
-          test -w /dev/kvm
-      - name: Install Android SDK and boot test device
-        shell: bash
-        run: |
-          set -euo pipefail
-          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?SDK absent}}"
-          manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
-          "$manager" --sdk_root="$sdk" "platforms;android-35" "build-tools;35.0.0" "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64"
-          "$sdk/emulator/emulator" -accel-check
-          export ANDROID_USER_HOME="$RUNNER_TEMP/kiosko-android-user"
-          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
-          mkdir -p "$ANDROID_AVD_HOME"
-          printf 'ANDROID_USER_HOME=%s\nANDROID_AVD_HOME=%s\n' "$ANDROID_USER_HOME" "$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
-          printf 'no\n' | "$sdk/cmdline-tools/latest/bin/avdmanager" create avd -n kiosko_ci -k "system-images;android-35;google_apis;x86_64" -p "$ANDROID_AVD_HOME/kiosko_ci.avd" --force
-          test -s "$ANDROID_AVD_HOME/kiosko_ci.ini"
-          test -s "$ANDROID_AVD_HOME/kiosko_ci.avd/config.ini"
-          "$sdk/emulator/emulator" -list-avds | grep -Fx kiosko_ci
-          adb="$sdk/platform-tools/adb"
-          "$adb" start-server
-          "$sdk/emulator/emulator" -avd kiosko_ci -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/kiosko-emulator.log" 2>&1 &
-          pid=$!
-          trap 'rc=$?; if [ "$rc" != 0 ]; then cat "$RUNNER_TEMP/kiosko-emulator.log" || true; "$adb" devices -l || true; fi' EXIT
-          ready=0
-          for i in $(seq 1 180); do
-            kill -0 "$pid" || { echo "Emulator exited before boot"; exit 1; }
-            if [ "$(timeout 5 "$adb" -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" = 1 ]; then ready=1; break; fi
-            sleep 2
-          done
-          test "$ready" = 1
-          "$adb" devices -l
-          "$adb" shell input keyevent 82
-      - name: Execute instrumented Room tests
-        run: gradle -p apps/android/kiosko/standalone --no-daemon --max-workers=2 :kiosko:connectedDebugAndroidTest
-      - name: Verify all instrumented recipes
-        shell: bash
-        run: |
-          python3 - <<'PY'
-          import pathlib, xml.etree.ElementTree as ET
-          root=pathlib.Path("apps/android/kiosko/build/outputs/androidTest-results")
-          cases=[x for p in root.rglob("*.xml") for x in ET.parse(p).iter("testcase")]
-          expected={'SeparateInstallRestoreTest':1,'DistributionNoticesTest':1,'PortableRecoveryTest':1,'CaptureReopenTest': 1, 'EntryAndCaptureComposeTest': 3, 'MySessionsComposeTest': 1, 'OnlineReceiptsComposeTest': 1, 'KioskoHostBackTest': 1, 'OwnerToolsComposeTest': 2, 'NativeRecoveryInstrumentedTest': 3, 'NativeStockScreenTest': 1, 'SiteTabsComposeTest': 1, 'StockJournalReopenTest': 3, 'StockPendingScreenTest': 1, 'TreasuryClosureReadbackTest': 1, 'TreasuryJournalReadComposeTest': 1, 'TreasuryReceiptPdfTest': 3, 'TreasuryRecoveryComposeTest': 3}
-          for name,n in expected.items():
-              actual=[c for c in cases if c.get("classname","").split(".")[-1]==name]
-              assert len(actual)>=n,(name,len(actual),n)
-          assert all(not any(x.find(tag) is not None for tag in ("failure","error","skipped")) for x in cases)
-          print("Executed instrumented tests",len(cases))
-          PY
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: kiosko-room-results
-          path: |
-            apps/android/kiosko/build/test-results/testDebugUnitTest/
-            apps/android/kiosko/build/outputs/androidTest-results/
-            ${{ runner.temp }}/kiosko-emulator.log
-          if-no-files-found: warn
-          retention-days: 7
-  pair:
-    name: KIOSKO · Reprise de A vers B sur deux émulateurs Android 15
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    steps:
-      - name: Prepare single-use CI recipient
-        id: recipient
-        run: |
-          set -eu
-          umask 077
-          python3 - <<'PY'
-          import os,pathlib
-          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
-          from cryptography.hazmat.primitives import serialization as s
-          key=X25519PrivateKey.generate()
-          pathlib.Path(os.environ["RUNNER_TEMP"],"kiosko-key").write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
-          public=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
-          pathlib.Path('recipient.txt').write_text(public)
-          with open(os.environ["GITHUB_OUTPUT"],"a") as f:print("pub="+public,file=f)
-          PY
-      - uses: actions/upload-artifact@v4
-        with:
-          name: recipient-${{ github.job }}-${{ steps.recipient.outputs.pub }}
-          path: recipient.txt
-          retention-days: 1
-      - name: Verify the KIOSKO inputs from Audrey, including every Git blob
+          node-version: '22'
+      - name: Local isolated PostgreSQL recipe
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          python3 - <<'PY'
-          import os,pathlib,urllib.request,urllib.parse,base64,json,hashlib,time,zlib,re
-          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
-          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-          from cryptography.hazmat.primitives import hashes,serialization as s
-          def parse(ref):
-              path="https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/contents/.github/workflows/kiosko-audrey.yml?ref="+urllib.parse.quote(ref,safe='')
-              req=urllib.request.Request(path,headers={"Authorization":"Bearer "+os.environ['GH_TOKEN'],"Accept":"application/vnd.github.raw+json","Cache-Control":"no-cache"})
-              with urllib.request.urlopen(req,timeout=20) as r: data=r.read().decode()
-              if data.startswith('{'): data=base64.b64decode(json.loads(data)['content']).decode()
-              line=data.rstrip().splitlines()[-1]
-              return json.loads(line[7:]) if line.startswith('# TASK ') else {}
-          run=os.environ['GITHUB_RUN_ID']
-          for _ in range(100):
-              try: last=parse('ci/audrey-kiosko-2512')
-              except (OSError,ValueError):last={}
-              if last.get('run')==run and last.get('final'):break
-              time.sleep(6)
-          else: raise SystemExit('Encrypted input not received for this job')
-          parts=[]
-          while True:
-              assert len(parts)<12 and last['run']==run
-              parts.append(last['data'])
-              if not last['prev']:break
-              assert re.fullmatch('[0-9a-f]{40}',last['prev'])
-              last=parse(last['prev'])
-          blob=json.loads(base64.b64decode(''.join(parts[::-1])))
-          f=pathlib.Path(os.environ['RUNNER_TEMP'],'kiosko-key')
-          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
-          f.unlink()
-          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
-          secret=key.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex(blob['sender'])))
-          context=('kiosko-audrey/'+run+'/'+os.environ['SOURCE']).encode()
-          wrapping=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=context).derive(secret)
-          def open_message(k,b):
-              buf=base64.b64decode(b)
-              return AESGCM(k).decrypt(buf[:12],buf[12:],context)
-          plain=open_message(open_message(wrapping,blob['keys'][pub]),blob['body'])
-          assert hashlib.sha256(plain).hexdigest()==os.environ['CHECKSUM']
-          pkg=json.loads(zlib.decompress(plain))
-          assert pkg['ref']==os.environ['SOURCE']
-          for p,(digest,mode,content) in pkg['files'].items():
-              path=pathlib.Path(p)
-              assert not path.is_absolute() and ".." not in path.parts and mode in ['100644','100755']
-              b=content.encode()
-              assert hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest
-              path.parent.mkdir(parents=True,exist_ok=True)
-              path.write_bytes(b)
-              path.chmod(int(mode[-3:],8))
-          print("Verified",len(pkg["files"]),"files from Audrey",pkg["ref"])
-          PY
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.14.3'
-          cache-disabled: true
-      - name: Assemble two-installation qualification
-        run: gradle -p apps/android/kiosko/standalone --no-daemon --max-workers=2 :kiosko:assembleDebug :kiosko:assembleDebugAndroidTest
-      - name: Enable KVM for ephemeral emulator
+          PGHOST: 127.0.0.1
+          PGPORT: 5432
+          PGUSER: postgres
+          PGPASSWORD: local-ci-only
+          PGDATABASE: kiosko_ci
         run: |
           set -euo pipefail
-          id
-          ls -l /dev/kvm
-          test -c /dev/kvm
-          # Dedicated ephemeral runner: grant access to this runner user only.
-          sudo chown "$(id -u):$(id -g)" /dev/kvm
-          sudo chmod 0600 /dev/kvm
-          ls -l /dev/kvm
-          test -r /dev/kvm
-          test -w /dev/kvm
-      - name: Install Android SDK and boot test device
-        shell: bash
-        run: |
-          set -euo pipefail
-          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?SDK absent}}"
-          manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
-          "$manager" --sdk_root="$sdk" "platforms;android-35" "build-tools;35.0.0" "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64"
-          "$sdk/emulator/emulator" -accel-check
-          export ANDROID_USER_HOME="$RUNNER_TEMP/kiosko-android-user"
-          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
-          mkdir -p "$ANDROID_AVD_HOME"
-          printf 'ANDROID_USER_HOME=%s\nANDROID_AVD_HOME=%s\n' "$ANDROID_USER_HOME" "$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
-          printf 'no\n' | "$sdk/cmdline-tools/latest/bin/avdmanager" create avd -n kiosko_ci -k "system-images;android-35;google_apis;x86_64" -p "$ANDROID_AVD_HOME/kiosko_ci.avd" --force
-          test -s "$ANDROID_AVD_HOME/kiosko_ci.ini"
-          test -s "$ANDROID_AVD_HOME/kiosko_ci.avd/config.ini"
-          "$sdk/emulator/emulator" -list-avds | grep -Fx kiosko_ci
-          adb="$sdk/platform-tools/adb"
-          "$adb" start-server
-          "$sdk/emulator/emulator" -avd kiosko_ci -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/kiosko-emulator.log" 2>&1 &
-          pid=$!
-          trap 'rc=$?; if [ "$rc" != 0 ]; then cat "$RUNNER_TEMP/kiosko-emulator.log" || true; "$adb" devices -l || true; fi' EXIT
-          ready=0
-          for i in $(seq 1 180); do
-            kill -0 "$pid" || { echo "Emulator exited before boot"; exit 1; }
-            if [ "$(timeout 5 "$adb" -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" = 1 ]; then ready=1; break; fi
-            sleep 2
+          psql -X -v ON_ERROR_STOP=1 -c "create role service_role nologin noinherit;"
+          for f in supabase/local-tests/0002_bootstrap_local_auth.sql supabase/drafts/0001_famille_core_proposed.sql supabase/migrations/0002_famille_core_rls.sql supabase/drafts/0003_prompt_0_3_contextual_rls.sql; do
+            psql -X -v ON_ERROR_STOP=1 -f "$f"
           done
-          test "$ready" = 1
-          "$adb" devices -l
-          "$adb" shell input keyevent 82
-      - name: Restore an encrypted journal across two API 35 virtual devices
-        shell: bash
-        run: |
-          set -euo pipefail
-          umask 077
-          SDK="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
-          export PATH="$SDK/platform-tools:$PATH"
-          base=apps/android/kiosko/build/outputs/apk
-          app=$(find "$base/debug" -name '*-debug.apk' | head -1)
-          suite=$(find "$base/androidTest/debug" -name '*.apk' | head -1)
-          test -s "$app" && test -s "$suite"
-          pk=cm.naxa.kiosko
-          scratch=$(mktemp -d)
-          trap 'rm -rf -- "$scratch"' EXIT
-          for side in A B; do
-            if [ "$side" = A ]; then
-              export ANDROID_SERIAL=emulator-5554
-            else
-              adb -s emulator-5554 emu kill || true
-              sleep 6
-              printf 'no\n' | "$SDK/cmdline-tools/latest/bin/avdmanager" create avd -n kiosko_b -k "system-images;android-35;google_apis;x86_64" -p "$ANDROID_AVD_HOME/kiosko_b.avd"
-              "$SDK/emulator/emulator" -avd kiosko_b -port 5556 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/kiosko-emulator-b.log" 2>&1 &
-              pid=$!
-              export ANDROID_SERIAL=emulator-5556
-              for i in $(seq 1 160); do
-                kill -0 "$pid"
-                if [ "$(timeout 5 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" = 1 ]; then break; fi
-                sleep 2
-              done
-              test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
-            fi
-            adb shell wm dismiss-keyguard
-            adb install -t "$app" | grep Success
-            adb install -t "$suite" | grep Success
-            device=$(adb shell settings get secure android_id | tr -d '\r')
-            test -n "$device"
-            if [ "$side" = B ]; then
-              test "$device" != "$first"
-              adb shell run-as "$pk" mkdir -p cache
-              for name in transfer.bin recovery.txt; do
-                adb shell -T "run-as $pk sh -c 'cat > cache/$name'" < "$scratch/$name"
-                adb exec-out run-as "$pk" cat "cache/$name" | cmp - "$scratch/$name"
-              done
-            else
-              first="$device"
-            fi
-            adb shell am instrument -w -e class cm.naxa.kiosko.SeparateInstallRestoreTest -e side "$side" cm.naxa.kiosko.test/androidx.test.runner.AndroidJUnitRunner | tee "$scratch/result"
-            grep -F 'OK (1 test)' "$scratch/result"
-            if [ "$side" = A ]; then
-              for name in transfer.bin recovery.txt; do
-                adb exec-out run-as "$pk" cat "cache/$name" > "$scratch/$name"
-                test -s "$scratch/$name"
-              done
-              test "$(wc -c < "$scratch/recovery.txt")" = 43
-            fi
-          done
-          echo 'PASS A to B · two distinct API 35 AVDs, independent application stores, verified transfer, duplicate denied'
 
-# TASK {"run":"51919039548","prev":"8e9b15b6260152a670c1dc36b2ad1575b978a2fb","final":true,"data":"Rmsrc256Y1QxSVpnZVRYRjNoWEdGNGQwMHZ2Z0szeDA0eE9OVlp0ZlF4TE5xTGozaU4rTk5CaXEwUCtpc3ZTZExTc2lpR29xMWZhV3g3OEdOM2REWTJOb0xJUXFmMlNGMHpQZXA3UnJ1ekM5Mmp5Ujh0MlhmUTNmWFkvKzg5NmNPcVJvczFSTzFhOEVSTFFrSlhsMXVFKzlRY1R2M1pEVlBLcnpKQlFnNzd0SVRwTHl5L0VzRU1PVkpwOFc2UXZPRk1nTjJwV054YjErNjFZOFJNZkhlN0FMKzArN2pkTWl5YVNTS3kwbWtsVFhlL0NqTzc5RDV3RnNWR09ZbnNaQ3g4N1hRSm9CT1FyTjBQZHgzdzFOUjh0dzhuV0FqWCs1b2dIeE5xWXQ1TjVGZ2pVNUNkc1hBYXBxUDBOZ3hIcEtjeVNZdm5NaTc1V3J2OTFkY1o5THFidDRvd1o0ZHVrYTQxcUE1QkJ0dWpRbWNhcjZGT2tmeE13TFU2M2pmNU9VcC82bTB2TUhrNVI1U2QwZFhWZ05sMzFTam92WCt0UTZGL29sTzl6RUpqampXRU1hcmpnV3VpbjVTM1FPTWhSdGY5a0s0enRFVnpzMG9tWEs4My85U3RIVFEvbGJiaWJ4OEZMZm1WenBOVlFqTytwT2JDK1dWYWNia29IMVdMdm1UM29KNWxKSDZGVEYwTjVCSnBGV0pTQVphMFBoWUtoVDllQmJjdTA0NEw5NTB3M0liUy9oTk9SeWxwcnVFL3VCV0UrcWFFSmp1OE9qRXhYcmlPakRIOWRZNVRnUlRaU0lvSHdmZjd5UmdtZ0xnNE5iVE5rRG9YUEtoZ1RYbFdMSWhkR1RpUW42OVlsUG5DZE5sYUhtUEtMc2dmZVVlMU5KR2wwQjh2VHZQTW5zbTkzQlNHTGh1MStZbVNrK1BMK3QyMDd3ZUdoVDdJS3hlSDZhY2lmVU15am9qdjRSTjZEeUd4VTJVUW1KeDZPTkVtVm9jV05zaXRHOC9tS3U4aGE1Q3VLWTZKVUQ5eVhEWk01bklxaWdBNkpXRDVYbmVaVmVVMHhFMnFVKytLSUluYmtWZzBDOXZDV0xWNUlXSDF3SmlGVDhSYVVrN3hpU21MbDkvYXBrL2xBNUptcG9FZE1GZVIzc1lWOWJvUk1NOGxLYmFMMU1NdVF6elhXUTdaakR4bDFYTlhYRDNDS0t3cE1xZTN2THBtL0VuM0U3UWVab0M0ZHNDa05MTXdLR05YRkFiQmIzWE5mYm1rN3lNa0h6TGpXVHZHUW9PY2JoSXh0VFFZL2hxRE1aRWx5NVdRblJzOS9TN0NNRVVETlY0cEJwdE1SblZKTk5BZDRuSzdLK3RxNitJT2hUMmlqR1VKMlhmcUhuOWEyeXRERnU4VzhycHloNklwYW1jT2Y1RU9RdWx0M3VmMHFmVnpqQTY0eVJ1ejlXUWMzQXpGNGgzR3NCZGJLOEtxbkZiYXBYUEhPMnlLWncwZGtqTVZyNGJ0eEtKQ2dVblplWGZ4Wmo0ZTFxbVBJcDIyQ1JnVmFlNG44eE53U3hJeTJDbHJ6MlAvR1JXY3U0WXhLTUxNajdycUxBRCtmZENXVGxiVUVaYlIxcTVzc3NTMTVuM0QvajJlbXlndXh5ZXZRSnVUSktxMlBjaG54SjdJMlBRcW5Uem9QTG9LdGMwTU45NUEwcFVMVVRua0FwR3dHczRMU3BmZWlLN3lXWEhXb21iblZUb2pocE02ZTVEdndrRXBRV20wd0s3U050ZjgyU1pmY1cybW5pSmVsaWwweGZ6aFpTUWMrRHFBQjBUQ2dqekJqMk8vMFpFYnBLNmJENWRKUnFxNGZUWThjeEFWbm4wR3NNNlJOcWxxREh1VERVaHMvQWR3ZlB2UGRsSUM5eXhTQU5ra3BtS3owNHA5RE1IQXB3cVJ6TmVJNDE5V2NzWGgzckk2WkNOYWcyejhHR3ZyLzkrTWlSdENjVVhBYkJlSUdQV2xmZEZwSjVOODVxcDlsMkV3WkpBbjRsbTFHcG84TXZpZ09pZXlVV2h3VEFVdXZMenlxazFsMU1HLy9oM0YyKzQxcjVLTnpuNkxuWmFqdzQ1WFhJcWRxWkE2aUxUYlhKcUltYUNNN2ZVSmRxU1ZhL2drT01IbHhvMXBSam5uTWZQSTJWb3JlNjl0b1lCNkxzVFcrNkNmSHV4YmxyQ2JsNVRwbUZvaGFsRVAzMXp1WjFwcW5wRklZbkl5a1c1QkIyOFROeVovZ0krZ015c3Q3ZGJiNzFFQWVQbjVTSXdLQ3pKU2tIS3hzMFhGSXNZSVR6MFN6MDRRS21NMzl6NWpiQkVFOGVHaFdCa1F3TklsU1pNNnEwSjVIcmZaWDc1SzdlcmozNmJQeERDeDhMYkN6Qk0rTlZpdk11bFdacUZSWjFEN0JKTWNTd3BYdHovVnljR3VNem5BNGJ2UEtyVzlkM2Y2bGhqckgwY3hwbTJjWVh2WlEzVUcvRWorbG9XbmR5Mkl5aDBkb3J4ZTJYMVhIVWhWNnd3ZWh1QjZ2cDBXbjlnSjJUdmYvT25vdi9DZGhFRjk3UEo3cWUvSGNmRVZ0cThDVzlDam1CNU1qOWJqTzNWaXBaRWgvaGw0SDBvQ05YbmM0d2l6WVh1WWk2V2p3ekFLVDZUZDhvMk1Lc2huSUR3Q0hCY3hhY094L0t1SFFza1kvSTN5cG1GZ0dJR1lRdysrYVhIVkdST1VLM1dVTTJqcGdzRW53WXVmd1dqazQ0T2tNMjlxRU00WDgyWTE3NHNmU0JUUE5lN2svVEduYzd5eG5XMEppU2szeXFMd0J4VFFwUVZqa1AwbjB3SUVxTVNHdkJCQUZQVGY1VWRtcUcraGlmcEVkVXhCdkd1YisydElxZUFzVUwzVjQvL0huYTQxNEd6VTVlTU5YaWg2UXhWWmdQNVRmOWdJSFhkWUZIS0FNbWE4bkc1U1Z0YVJUN0syZzN4MXIzV2s5YUMvemVtd1lWZGVNdWtWVW5mSDlId2lOdzVFN0s2Uk9wSEpqZXdBeWRiTkZaQXBvc2RHdzlUYlZIY2ZNeGpjbmN3b3hmTnlhUXd2ZW1vYitNN0k1dTZ4aGhDUm9vWktxa2dPUkVEZFd0Y2RBb3ZvaDRKNGV5aVVQSDkvOGRBaVAvK2dnOUJMN3V3NE00dVRUN0J4VFZhU3QwN0l2aFcyVVpsS083UFZUY3FFbUw1VFQxZDl2d2VyRG1RM3I3dDVWalBPZWZnSys4b09nOXd2NzR2TUl2d2pvZFJsTkNpdWlWa3pGM2lnUVUzOGRZUjFTU0FIcVBORHZQUjhacWV1UG9pdjhPSktWaTFqRkZJVk5IZ2prYmRRc053WHRCM2I5Z1BOUTlKVmJlSTJwd1c0QWlnRVQycVdRcEFJNjBqZHlyWStiakVhZFlkZXNqUVpUVEpvdE5UaGlWbnR5UURvZm1MbUVoWlQ0WjlRSHFVWHJXaVRGZUtLOHdUS21paHN5dUpSVGhsUzRKTGtxaExnd01Ldmg1ZUFrRDFzbTZjZkxNeHRHQ0pFM0pZOFZlY2VuNWJCVlIzSFE2VTgyYy9DOHZ5V2lqek95bDlZVnV2dk5XNDJXSVRONWJuWHlGdldsclA0cnpoK3VlYjRwaE4zd3V1Q2dtRVVjZERSOUorcVBWd3hGNk1aYkVocTNUdmI5ODFrYXU4THlkWktITkllT3VjZHJpYXpQQnNpS3A2Sk5obzczTjBlWEg2YXhCcWszWDZla2ZSalhyNTFIWStldHIrUkZmWnVJSUxUNW04TWkzWkdpUlNIN3l2WHRCY21sanBmejVpYm52bTRndDFGT2NBNnl3dm5PRDVwT05RRDJaVFh5OE04cVhUeXlpOWROcXptK2xhc0Vza0l4WjI4YnFrc0ZBN1JxSHV1Qng0djRnc3prTVVNbVBEcjdobm9XSGQ3eWJka05oTStibnJKNTVrS244QmgzNWFibDRsVGJiakJsZFFpTzVLRGRqMWVqU2FWUkpSUjByd0ZvWU5LQUN1K2FPQURvM0FZZU9DOEkrY2c3S0wxalJ6VGtOM3NQT1B0aEhIRFVBSkVuMTFhVnpoemRPQkRvUm9lV1FtdS9ONngwd3NYRWFzaDI0eDh0RTlHTC9kNHE5ei9BRHV5MUQySjJBMmJMOFRYQ3ZQajFOTXNTb0pGYzMvcmRzNm1EM2JidTlSYzNqZHo5QmtRZWxHUUZ4Q0hESmx2NzFKbXg4UEtVRjhVZEYyVVhPTWxkbldSMW12aWxzd1RPVGgzaERJa3l5RmFsalFtekxjaDQ4d2ZVZEgxTFcxWnYzd1RkZ0NpU1NSaHhjclhGVGRqa0QycFMzSGl3QTloejVwSXFSM1RKUHo2K0xaaUxnRVc2bHVOUXU0T1NLZTdaazR1MENSOTF4Ylh3cjJNTDdPWVFxc3FqNXRSTXlya2MzWG1NLzRmckplalVUV0xzclgzUG9ySUtyNUR4VmwwL0YwSnMyQVJLTzNNV3pwaytuVGZxbmVBT0c4dkVOY2hYcVEyR2pDSVc3a24wZUJYMS9XWUZTd3hWV251Y0FNODRVYk1jaS9ZRHN5NW5KRDZHNU8wd0lSbnNEbW9KQ0FYSFR0SEJzUmZDOE1vdUkxVzFHcFRrZDd1ekRScjlyU05QQWlEVnhURXNCeGxhcmdVdW9GRE9CZjFiVUFCenJWWUtsQnplZERtV1VSbkhUM0dBbzExSG5Ub09zaU11UTVzT2gwWXZpa2hOSzRQZlBSUUQ0R1FMeWtyREl3RTFyRmJTRXcyTGtZNUsyT1g3bTdSWkJqUlE2VWRrRmFEMnpZQVRuMzB2SktyTHJwSXJtSktVNUdNeXEyaURjdUtCRUhROE5WV3RvT2FSUnhDVExNSzZpK3RCampjZUhsZGE3WDROWUoxTEpjK2hQeWEzZFNIelRsUnJrRnYwdmhkZ0plNDJRTXdSNzdZWjY2TnR0VWNKaUZmQndoTnpXZHI3N3FBMXovTHlVcFNkdEZoSHZ5VjR3Y0lMdml4VWg0c2tjajB2Mm84cEZheDlxdlBYeE04SFN6b0w0T1k3a3RqT2JOVTdXOExJVjUwK3RSUWJNVlpMSmRob0hNSnYrUUc5UkVZdzloZWdnSHlwRmdZOWJndTltVm03SkhhZ3ZPSS8ramY3c2o2dWRKYmc5cDNNQlE2NzcyYWNaWUNrK1FCenpSQlZCMCtER2FyOW1qRS9qZG1LdkE2anQ4S0FtMUpaUlF1MnB3Ym9MT050Z3VURTFtd1p2TTJOWi92NHNYMzA1WnRaTW8zcUc2VDdrRm1VTTFna0t0a1lsNWRocG50NWh2VHQ0VXpnV1pjNkw1elpId1lGSE9Xa011YmV2ekxodldiWnNvZGR3N1lLaWxPZ1ZnTGNYU0xYUEpZOHFreUdGSER2THNLUFFtSmNuL2l1VnViYTJiQWx5RGlzc1ZBT1F3WDI1R24vRHg1Q0NBMk1qdXFxbXZEY1pkT0VLb1d0OWVCRjNBeUhRdkp0N29selFPMWt5UUhzQkdHdUZZYmN1TWdweFlwTGtCKzdoNW5mcmNIeC9uNDdSK1lVT3Q3ZXdvRkZzMEx3QkZZM21UYkhVZklCVSs3MjExVHIwc2tzZWt2NGpaOUtRQ1VOaG4raUZFbmZRUy8wTysrNld0TER6LzZ0a3R6MWtjekYvSmg2T242U2MwZTR5RTZvaTFCa0FUWFM1M290RktvMHplMXRvY0RoWWdQZjlCeG1rK2lIaXVWaTMva3l3Z2ZZbHdGZVJ5eERrdTRFcEhkdWViVEdodlhFb2JaZ0JRTFlDdUtsSG4rVVFvYVNmZU91RFg4SzlMbk9KYVF1c1oxL3MxU0JhalNOTnhaajN3SVc3b3BITTVidXNVK1dsa0gxSkZoR1FIcmtsN0tTK054V0dobnpRcnJ1bnZ3ZUdzTktmN0V3c0Q1ZzY0UlBZazVYekJUS3UycWI3aVczaFNqaDJrZVRTb0RTaFJ2YXlIamFsRzlCSkFLRFFpZDR1cHdJT2Y2R2JwL1FOSjBrUVhaTHdrYmtYZjdCSGRPaWU1QnhVTkxwbVZoalVqUXpjNUJkaHhyb0RCVWlPNjVPU2p3VVpJZlQyN3Uyc29sZmIwbHpoN29wNlZ2Q2F2NUNsdGhZdzRZcjJka3BDeGdvSlpMRTJXY3A4U2toeFFWalc0a2xTNFd5dWJBcFZsUGtnU2Jzc0dic1lEMUtZdmxJRnNKNCt1Y21HV2dBODd0RDR3WWg5d1FIUXUwdEVJdmtqWk1ueEFjeTRGZTNSR3V2d3pWby9Na0FjejJyK1Jna3h1TGJOWVJ4VU9BZys0ckJyclEvb1U3ZVovaFZlTW1XS2NVdVZsaFlrWXRUSjlkZG91bDR2bXYwZXFvbXpZNFZLSXExUWlDUjlHeHFOQWtyb2F1MHdXUitIKzJNN1RoUVJ3eUZwYUw4MW5Eb3NIS3A4dFNweVhONlFFeFNFSVliaC95NVhtQVA2MlBqb2pqUFlNZ2hQZUJxK2NVT1JQb21ubnVPTEhvUnlyWEpzK3gwY0hhLzBMTW8rNTBLK0h0Zno4a1ZiSlRYS2VHYlRydkk0TjY5WEdvMGM4MU1lZ1g1ME5TT1o3Y01hbUlYcnJjOUd3UnI3L2VHTVBQbkdCRUUvMENya3daM3NDTWR5UDIxbFJaV1ZvbE16bXprbW1zUHd4YnFQS2FhaGZQcTRSTEZrdlNRV0Q1bitmRER4STQydFErSnN1a2w0ekRLK1dvMTZDYVlrRlhacmNHOUE5RmJkQWk2SXRLaFVydldOQ0VrUXZMaFJaekNmeEczQXBhVUhYdnBWSmxDcWRUWEI3ZU9tcEdaQjBvcTB2c2VuYXFoUlI3MEZpOXZrMWNHdzdPRms3ZEk1VHNiOWo2dXF6UW1TVzhjV20yaFBlVnNYemFPLzFxcFRUWCtmL1YxL3pWZW9zNlA2ME9wNG85a3ZmUGZYVVkwdno0aVkwU3Fuc3JFdlNYdnRtV04vT3RvU2djNm5pY3V4UkU0Z3VJZi84eHF5UFcyQ2N6Tmt1aHJzeStTeis1NUs5bnpJaW1UQmNnbVFPdVI3SlhrMGE0ZGNTMmp6NFdQOXhGcFRrVngrY0NkZWNrTzNtOVlRYkZ6T1IzZ0pBbVR2NkNxZlBneWpvQk1FU085SXM1ZWxNZGp2bWZVc0IzdTI3NkplQWpXa2hUeTNrTDdRV2dNUzhnK0dwUmgrUnpFMWZ3emFYeVlyK3JyVnk0eG50VXNCWElONkg4YXladHFGZmcrRlB3K0tHRERVZGsvWWlwT0pwU20zbmRhbUc0SHpBVU5ZUUEybUVPOWhjbzNYbFpBeGZJN1paQmUvcHd4QlRuNUYrUlZ1bC93Z0N5TFRUY0JkenVoUHdmZUZpN0VoeEV1UDNERVFkUndvT2VtbTN2N2Y4cEl0cnAva2Q1MVdTQjc3WWkxMjZIcC9KaUR3WGVUOGg1MGNKNmhib2FOMGFnQ0VPRlpIOTFuMTM0dTVTcUxaKzk4THBOR210MUNmVWt1eFVmbWV4LzN5LzdJeHg5alFmaXlNOGdLSEY5VHZJbGE2bmlrT1NJZTdDVXVtd2JqcllZbTd3RmcrUE1vbnI3NzB4SmlORU1LNWhUT1hhak9BK294OUJaSVZkODJxUUhyK2tMOTNiTHVaRG5FRmtaWXorNW9XV0RtaklmeE1uNjl6VGFOV3RKVi9aQTdvN0cyNXRVMytVcERJMDBPbk1RN1VERndvQW5LMThiTUE4WCt6c3hjM1pITm1Cb2xpL2sxRkVOdWd3ODBNbzFUWWRMT1NyRGNDSFgzczJsK0o3TmRhQXdSNEg1ZzRqN1V0MG0zenBnOHdUSnZRd0ZubUVqTWJKTEpNSTN2Qm16RVVaOThrNUtVS1Zja3NhZHlNSTBJM2o4aVNKVzRZdS9UdXZULzRJYUNTc3NoVm1raGtzMjJLNm5iSFBaWnVyM0NIbHM1cWdLbVA2R0J2YTB3MDZtM0lRUDRWR2RyNnRwTW5BcHZaUDduYk5UTTl2UEJ5ekx2bnp0emRCMUVBVHpBWU1GRjBiYTFmSnFmSGw5b2ZwN2RjWmZkNDZ4RVpKR21PNllUNTNMdDBUbS9kaTZJeUJrSkNvbEhtQ1BTczVZaGdtVGN2K3BIME1kaTFnTm1zWUM4QWNKaEk5NDYvd2FYeDhVYVRLcUZEdXdLbThqajE3SUtJWE52TWZGZ0NudWZKZnZCMStoOU8yUG9vdmN5SGY0ckhxUnRvUURCa01SZjAwRHFKMHM5d3ZLblZIR0RTZEYyeWg5U216MHJINWxubGxRQkozNVhFdE82a1d5eTBTMklkTk92RVFEcmJaV2NCWm1iMDN5TE9KYzA3VzRyNXNZSnlaMVUrYTh0MHAzeEpmQWpZMVZkNEQyK0Y3QlFFNm9OMElCTjNlYmFGUVZ5aWFIdEhKbVBzS29za2JMOEt2WWZOT3dKVWJTbE1mZmpzV0RsaG9mMUJYa21Sb29TRDBLQUliMUdXYlUxYTUxZWtlTCsyUFhSQ3BEU3BCYXRvNVZjWk10cjBhRVRCNUxoTHlzK1g3bW8rRjZHK3R5Nko5K3FlTWtncXZMOHZpeVBUU2JlVVhPQUdEUkRmQXhqclVLaVd0MFdraVNLRHdrd0Y2Tm1HNzdTNi9Gdm1OQndYZXdYanJqSmZPMEFwc0kydnMvTmt2UGhiTWpsd0N1bFVzMEhlWE1UZ01MTCtpd3p3clgwVE1MM29VOHlmWEY5aWltNVpYaU9Hb21paVVoMnFnZFpub0YzRTN1ZXd1aStTcGVrV1hNZDZib0s2UmE1S3VLN0RDVHpZT1RVT3k4SDVxZWk3dW0rU09nWnlaVEdqbEthWnhWTldHSFYwUURrNlhHZm4xbEE2SXVBUkFvbHJ2TG9idXN0TXpEcTNOTFpBdGN0aXlpUXBTR0MxOEdiS1RwYjE3dStQcjVIeUdaa3JJZ3IwNXY3M21NVVo0ZkFvWUtLeWVRUkZBSzA4NWRpUVBJOUszMm9BYlVubENnU21vZmVIYmkybDYxbTQ0djJqZG90R3UvaWF3cXNqcC9HUGM5SnpyY3dRemtJcVR3cXM3RDIxajNhL3MyclY3b3Jjem40YzJTalA1eFJtMzR3ZnJ3N3V0OStzdHNzUURBL2M2b1ZJa1JKYXl4cWRVTklOREhicVZ2ZW5PeUJMazFUMW1sQmtPbEVkdFlwZmJVaVljTUFRQTFRM1V6VGpZMzh2WnI2M3I4cjRRNWRHYkJKSTJvNmpFNkFtYlZTZ3VpUE5hZWsweUFUQ1BqUlFId3BUQzZreTVoanp0Z1JaOWV5KzdvZ29CS1l4Z1BVRWdEenV6WXRpT3Y0TkpmajZoYlZLNENxN1RJU3pCVEt5ZDFRZjBWSTJNQWtDanZ6TzR4YXdkalRrN21QNzZPb2d5OWxWSE9GazNhV3JwTFZVdzlDKzgvbWlCVmo1UnJzaTgvR0pBeXJvVk51M0VtZkZiSVU4WU9hcnlvWXBEYzV4MnJpTk1mR0NYRGlUeXE1UG9XaW1oSnVIT3J4NDlJbnJINTgybnRlUW9iQ0lBd1ZJVjEyRGcwbFdLQmRqM3NLZUJIdlk3dEtoWFUrMEtzdFB6NUlsQnNpc09Kelg2L3Bta1JlVUdEMDFDd3djb04vSnR0bzdQSk5LQnh5cko2a3hwMFBkeTg3blBvYWJ1T3VSUVIwNDZZMm9ma21VQ1JlNjdmRXZPdGt5MWRzZkhwSm1vVU4wLzRETmxjRkJoNEpjRDBWLzJSMTN5aHQwcHFGNHFhUmI3YUwvZm41MmpSbDhmc2JqMVpnNHB5ZjM5WE5SN3lja0VxK1VJT2lrUm5Ga3RycmVyMmlvQjdQYXNIck42cUhZb28xVzFKZENqM3lvcHROUnhLY0JxclRaN1N3S3lBUEtGNEJ3TXp2NnhiSWlWaUtlNUI2YXdOMlJLRjJ0WVFRMWdnenFqRG5QYnYrdno0Y21leUVnQzVTUkRPaU1sMjVrei83cVREdnlrZEZ5bVpSNm55NDI0SEFwRFg1MHpibEQ4d09hZXFpUjBIaFlrZGdnMHZYdTZtdVBjR3dBS1RETFJ1cHJ2M2pZanZGTFMwbFFPNFNjaThsTGpyRHlNbTFUNXpDbXRNL2t4MUhtbUswdEtFZjFVWnV4eXpxeVVRWlFlQXFLdituT3RWLytQVEErMlI4bHo2U2NZdDVUNGg0TkprTmUxWFRKNzgxc2l5Ykt0ODJSNW56Yk1WYlRRcDRWZ2VKcW5ZSGRkOVJYVjFFRzlySlJYcXhobm9zbyt4bHR5c3AydGM4M2s0MnlRVklSN3p2dXBVNHhuK0JTTEMzaU0rQW5PcW4wSUdFYzExeCtqZTY0NEVrdVBBR0FkNEFLWExXR3dNS0Fvd3g2OW5rTXUrck5qbEN3bHc3cVpOOUhIU3pUbk95bk1xdGh3bWRHeTBqTEFBOHZhN2FiODJxQnowZ1g0Y3RzdTVKWlVuc3U5VWNZM283UmRla3RoUnBJSlh4YVc1clBHZW9EVVdjeldVUWNmcHBnUWs3NWdyQzdPR3QxYW9wYmV4ZWUxNkdTV0VPYW9oNmZPSnBCUklhL1ZUMzFOZzFtREdHcUE0OVF1YUhmNXBTK0NHaUVyNmlpTDh2RThOUVpUK0lIbW5HNXRGRzBJVEZFWDhlQ0Z0cTNGVUVSaUtFcWMwQTBaL05QUFh4TDFPTnZVRWJ2cEVNSWdHaFpyekZRenJVSTFEUmdZOWpUYlVVdC9HT2tobmdBOU9aMG44MkU5SFhpV2FWbXdCOFlkWHBLZTdiNmI1ZWU3eXFSWGRSNjl6U0RyT1ZzaTBvK0xrMzlXSjUxZ0NIUDN6NnJidWRyNzR5OFo3MW4rS1EvZWdZYlZoSE4ydnk5NlF4aFVIbmN5S040VlBoQ0hqbnBJSlVuRkZqUjR0NjVvd2RBS3FnQ3o3TWVnNzU4aVFFRlEweU00a1VyT0xJYk1kMk84clVRa0pmMitLaHB6ODd5UU5XNWF2aTdLNDJCOHNiRGljcjRMMWY5dllEY2UxVHlMSXZGdG1NckkyenVjbGc0cWM1MWxlVzBEVDhwaFNlSEVhMmtQL2t5YXJwdjVuZERZSHRCTEYxdUc4K05NMy9lUDlhN0N1QmJiUENkdndSTktyZDczUUVyWUtvRWRobGdkR0pVemlhWEM5c0x5QmhYWDNZbVp5UmdNWFd1LzVsb0orUng3K1doTjNOOFp3YzlKTFRpVEJBNUhiMVNZWXUxc3hjSHRPc3J6aisvMHJISkxmVnR3TUU2YUNkU2RrVEtYQ05hemhwUm5SazFVdnhnVXVGbkgvakhoSjRGQVJiY29iS2tZeEVTazBxNlZuaUF3NU82dlJmKzdxL3QrL25XcEVuNVM0WVFkMDROZGdzWks0Q3ZmalVlVWxuRVJQK09wZDI1RERtazdIMmhBZFZnV2N5ZjBqeklOZGc2T1pUVHJtV0NzRDZhVktWaDlTR1BXUGU2ckdDSUJzL3VpamJjZlV5K2dJRE1Wd0dDMTNFQlRVRkRjeWY2YjFxb1UyRlBnTkljMGhWK1dSYzlPS3N3WE9HWVZWZE9zcXorTUNrTXlRdWtHd3g5K3FHc0gwa3EyV1RlQW5UMkNqdlJTY1JlblZhZkJPaXZxaGhQY0ZxMDBCYjVsUjhWbHlkRlQ1MU5WNTRaeHVhMGR6L2hKN1FJQVVwNHhTU1BXYzBLb3FOUWpTK0NyZ1lUY01MdUNFZk9JUjR5c3NuMHVNR3F4SlBpTTZ3ZGVFWHorNEI2VG44M3B5UThNc3hscGMzQnltUkloNlN5RFIzekZ6SVd3ZjlKaitqZlZWQ1BLaXBuZllsU0t0a3BTYjdjTUpUTjdmZlJPa3hWSXVheEFZUXFJZWJRaDFvWnFIN0h2U0N4aUVBekhCdUV0WnRUblBmck5Ja3ArVjJ2WkUxNzVyRHEvclFrZGhVM1ZoazVmOG1nM3E3cDJoUzdsSUhEUTZMQWRYR1NGS2Q1Uk9OMmV1V3FRTFYyZHEwZGpCMllrSzZDSGpSbTNFVkJkb0VQR0k2NXdseGNQWDM0c2laYmpQVDRJR0VCNUp4T2MxV0hEZkJ1Mm05TEYvR0lSekRQZDRzY2oyUnhLTHhqRjlrRG9RS2Q1S3dUVk1ueHl6QTJHUjMycWZRektqdE9VOGlaZm5qK2hWZkJHdnJyN2dMVjRuR3hyUmt0TmphOWdvZGZwcmJsZnVDKy93MmVCREtCdjRsSTZTSTMvSmZCRkgzRnd6cjRUenZxODJWZkZBdjI4RU1QbitMTE5RekJEeDJvQVhqOVB6M25uUjhBTWlIZW5VVW9RKzdyTG9nY09GbFZhMmtJQnBRUmpPLzY3ZW5HT0NsWFhyQ2dWcE9CQzhJSUlhYUd2bmxIaEJzVlVQWGNDcWYvaVIvRmZxNjMxdzFweXAvNnFlVngxSmZxVWFFNExDNzZYUXJYelBUTXBCYm82aFo2WFJVWGRFb2RwMlVHMUQvQXJSTHo4eEk4YXRjaE1UdXpndjNMT1ljZXZtNlFndHd2enEydkd6Nm9HOHFwZlB2YnF2cTVjMkNnTy80QmYwcDVVTU1CTU9zbUsweWgxTFJXT05PUGpFdkxPTUh4Z3ZnTk5QK29LckowWW8zWUI5WlY2bEd5NytiR1NXR0N4bEN4WlR2NmRpSDUvY1BHdXh5UjhaT3RBN2R3cE81TVlhaFgrNDFUZHpzcE5HbTRFZkhWdXgxcEc4L3NneWxUUDhtUVFEK0JzNUEzeWhYVmVaRzJ0a0puRnpJVHl3S3EzSUJBaGptWHh1THYyOWhnQWVGMjhnQ3JVRmNPNit1TndiQXY3VUMxcUdLdVo1RUtzaGo2eGtvZkd1Nkg3VTdzOERpRElQZE9vMEtlSFZKMXJ6a1RwNFNGY3lTemUxZEowczdjTWVrTDYxR1VhaHV5ZVoyY2xkeXRSK1JzajFhWWRnQzdLWTlmbW41KzFjNzI2djhXeEc4T3NUcllYNjI3MllLQ0pTOUdvQXJISFBxakRZbCtMcy9iN2JWTGtpOExXU01IWjM5eCtqL05BMk1BQzFrZjk5MWdaeDhFVWs4aldIVTlpUWdLV1c2Q1FjNXFyeVRwM1dWTEY4RktnZ0hQVEVoTTYvUXFJbXc3N2x5aDVBUkxQM3pQczd1VG9LaTJtZmZldWpLOWlrWWJHc2tQSVd1cHNrZGREY0VLdXRqbTl6TEF5ajh5VmJScWIzc05qbXR1NkN2RlNiMHJUMjRwQ0J6enVRcW1mZTVrei85TXNmYWVhRGYrTEtwZDliVGY0cmJmZ3g2bGNIeEFyZEt3dDd1czZKdlBBODR4RXdNRXpWK2xNQ0NVOEt3M0EvRmlxVk9YS1J5dEl5ekp3U2hMenB0WGMxTXJ1dFZ6dUdWb3hGK0hkaGlSdm5WcEh0NnByVUU0TGY1Sk9XdjBveXMxTkRxRUdFQVVHNWZNQXNBWkpuRVNrZmh6MDRkOVFTcFRyeG1QV3dtb2FPZWVIQjR1allFMUMvbm53am5yOGZhU09sTlRzblViS3lPMS96TmlvZERVTTFlNFdaWW91SCsrbzlyR3QwbjRVYjZMNTI0SUVmVjlyUzNMM3kxT29pVGJTZnJrbjMwQVhEc2RZQ3dQVG1VZllHRnczY0NxN1R6YXZjMk45SmNxMVRpUGl3MldVWEdVZG1ubTNvTndIVEJwR1UzeWhkbW80NEtRa05jdGhjdlBoV3FBaEdtaERONDNTcGdpdnVUdU1GRWEwK29TS3lLdS90S2t1cEZWZDZ5aHVrc283a2hyRzU2WlhnZHBMaUNuT21kYUlBeThqOHJpYXcwU1d6Nzd0UTZoNWhoaEdmKzVDSE05TWlOTXRWV2lwYk1OTndhSmVqVFN4THQrUkpHNnB1VzRHVm9UVzBEV3pPS2c3N0VWZXdtQ0RNMHpHVGZYUkZhV1NvbHkrL0V5SmsyUXMyK1pNbnBZZzF5NEsvTlpwOVpIdmxDdFl2TWJuWU80U1g5MXVUUWZ2R0NOcEVBOEh4Ymgzd0R4dkVBNUo0eXJsN0llVldRejRsUHNBYnlhZXBkU3l5WFJDZXJLV3p5VTVpSXdTRS9oWTBNcjRJdVhJV1JBTWIrbWhoVkZWejlKakxaZHNIS0FpbjUzTVZ5YVRnOVNsaWRBYS85SVpLcFZZNmpxZTlsSm0rbmhGYVpFOTBWNXk0VDdxdVMzUmJrblRRSEVZMTUvc1RSN2N5UGpJSERxYlV1NzE3RjNSenBteFp0bjZkbGhvZG1yb2o0Um5ISHMwRGRQeEoyK29DejBad3dZeHVnK1p4SWRicUhpZGZNMEsxR3ZKMnhOYnlxV0p0UXVDbDdvRnBIYUJjMVl1UXJ1ZE05Kzkrb1pvYTRsUmc3a1VvTk13ajd2TE9CcUNVQ0Q5RmJ2WFJtVVUwSnA0aDFKZE1CTVlEMWpvRlpaeENTc2tHWkc0ZkFYWVpsSXRhdGtMZHlJaUZwMGl2R0tCdjMweUhPMEhPT0dUWVRzcHNkTW02V0pIZjJaSk5YNk4xS1llanI4QjUxRDdoSVp5Qm5zYnRReU9tYjBIYzN0UlJ5OHFkc2pFdWZwQlRFVFlCYkkwQ2hsYVloeVVsMElzTjNocTlBRGsreS9LeGpsUWJsUGJkN1Y5STh4b3lQSVJVZXZselJRYW42MWtpOXpCeU13cVB2K211WkNIR2hUZThPY3UxK3pUamRGUHJXbXpkLzFRdXZsYkNCaUpOVFdmR25nTlJhWGNSZit2VFdCZDZWMTNZbDlwSldVd1Z2Ym1MZFBsdmwwblpLRFI5c1lFM2JadW0zd1BYOStrV2dQRjlMQnl6M0hUOU5HSmtBYzBtUGRuZURMZkpMUnNiVTh0a21Kd0ZmVExIYVRnUzVJanNqTDZWWnlyVFh5dG82MWhTM3JBOVRrNWVWNHRaTjlzai9zcDAwN1dOUGR3ajdWditYWS9mZHU3RjROcFM5VUlrMmlMNDJjTFNJL0UrUVRUZFdva3BJWlhLcHhxaGswNVBNZTQ4MGlkcUcySUYzb3lDWnk0NTBwekVCcWJpQjg1TVpaU3RXb2s2OUgwVHFiTWhTVzhITTEwYTU1R1QrQ1RJUUpZdjNQZHNLVnZXeU5CUnVvL1ZzS3o2eVl1b1lyRGFxQTVWcXBMRk9kdDkrSVNBOENGcnRhalR6cVlGREduMm8yYXFkK0FOclNxZ3pPdVVVNUF2WGljQlkzZFlBdWZpOWUyNlIwMjNRUk5OWFYrK0trNWZEWjVaMkdGMEwzR1QrOGN3QVdSbkFTbGd4Z01ka2dwSlNYOCtncHN5TnpvYnllOXFid0NZOTBlY05CSlNYS2ZyMVdMQVZzT0xJa0hReXVRNG9JaE1LOUpJcWJOMGMzc0F6akVNeGpJcHV2MTE4Qk1FUzFQTUZaeHNYMFNrdVlqTStGdklWWE5meFVyU210RnROWXhmaDZzcW90WjZhelorTDVaSElmbExqS3VvSVJ5SEt0TEpaODNlNVpZRkh6TFUrbGpwYU1weWNwbVRGYlZNUHNhUFRobStMZzB1MmErNldtZ0lYcG5UTHgyK0FxNUFFTm9iV2V0S0tVdkFlVm1MMHNiTnJUaXVEc3gvRWd3QVU5ck9UWFdZTUJzOXl2eURvUUNCRWpoT014UnppdFNzdjFDbTBsK0lieVRUdXkzMk9zdU5jSTFuOHNMWnJPc3BNZVZmRHZORVJYa0JNUUZXSEhOS0RaZFNaT0xyNWpqVzhOeU8xZGc4S3lod0FFMVd5eis3N2pUeklPbTd0a0FGRjVjMDdiS1ZjMXNYcjZLYzlIZlN4WHREd1pLYjdGSGJvVUdTSVVHM1BrSnpKcUdiam4wMTQ5L1FYdjRnMGxCeWh6ckpJeEFZeHNBVlhwcVp1N0N2bzdXNit3bGszbDlXYjBsU2hUempMR3RLZG8wUXNaL3laSU9EN3dsN1VMblVvSWd4TnE1b2ZUbzRTSndpTFdrN0JVeHIwaXJqaE9CYW9wSGs1bng1OXc5SGl1YU1hSGYzWTNyVDZmZUxqVHRCLzM0T0RYS1IvdVVJTG5hOHNtYjhFTWpsQkNlUnlLRUJscFZEa3ROUlhwNVphQUJzT3FuQ2JnK2lLNHZ6dk80VE1sbTFCV2hWVDFCTjF1KzhIdDZEZGVya1BFU3owUU5iRFNHd0ZEckZQc1dsYnBvTFNuSk1WYjd4bXpEaFBMYTEzY2pzNGxYK09VV1UxbHFqSjBzSTlabzVEZVhnQ0wxVXNMQTNtdTh1NndaVy9BeWNXTVpVR1IwZUdrK2NyUVBKVnZhQzRTZVRFK3N2OVVYdC95UmVCSDZQRnJqWjFGUnBPT1VERDczdmR5Sjh2eWtMVXU3YTJXeXM0WHByQitIMkFqcWtHeDkzUVN3alBZY2xRU2ZmYmtqMTJjR0grSm9HMHRiSERiNk90Ty9GdCs5aUx0cFZkM3ZXZzgyZ1p4a2diRXpQRWg4VUEyU2FiSmpWN0hkdE9SWmNSMi9Gd3BDK21Fd0pnOFRkMERxZWJkTG9MUVF6bU1Cd2Qvek5KNzZ5a2dFOHpoQmNQdFhYQ2FoUk5DUE01QWVuK1pBaWxocDB6UUQ2eVNZcE45Vlg3S0kzeVhIekR4dXFUV1laOS9mWVo5ZUZ2RHY3bG9MNlRQaHFERWN6YzQxK2RJRnBvTnp4bmRqVlY3MWQ2c2hMSi80MTZJem9PdGIzYTVqQWdIdTJxZlBOWkhtYS9pRTEzVnlKbFhRdlVhSldnZUdGNVcyb1grMFZiV00xTUVZWGlraG52am9NbXhXWStFeEN0UVMyc2FKOGFjWm5Sc2xpd21vQ1FQNVdYQVE2TkV1QnlONFc5d0ZmVDd0blB6T3ZlUTNXVnEraDF1T0F6N2VxdEhKS01XM2pKeCtKU1gyR2pVa0xuZnhZQ2RTZzh1VTFzUjdEZzk3ZHNYTS9qQmREb2dFNmxiakVZWGNQbGhPaVQwbFVBYjlmS0lCOE9SdnNYVHk3Mmw4NVJYNmFHWlE2Rm9Fa2RMNWliK0QrQUtNYlgzRXJQNWtZdGtRWEllMVR5b2xwd2JkcU1xT1E4ZVBMV2pEazRrTEhMVWxUZ0p3L1VveFM5RGIrK3ltenEzQkxPT2xoL3hibzFlaGZ4UzhxR3Jlbm91U2hyZ1pWNmdUYlFqYUVWWWJDQnl0TWhmTkVyYmpkZEZrbHhPYTZ1QkVqMWlPQTNoZmhIeDM4N0FmWmNHMFE1YURNN2dRcXVhbFg4T0hqYVU0VllybHA0cFExNStZMjJYNEl5L01zbFRtSFpCYzgzUHZpL3FScVFNUzliQXJYNndCTkZWZWdsbnZabWJFQkZIdUNkd0F3Uk8zMk9GWjJXOHNrdERzbkhRZUt6UDJaL290bk9nT2lZYjFha3BhWlhxQkdFMWRneWgyMFFlb2pVc0xPQ1J3TlczdjVZaG5IUlExdG9Cc3l6d2NNdFVtWTI5Unk1ak5KcHkvbkpQV05oK0ZkdFl1ZWV4TzZxWWRmVjZOOUM3V3FOMWE2MUpCZDk4ZmFBYlVURHNFWkQyWVNlcDYvVURLVHJCMFA1T05jd0RiUGJPZTlOOHpLQU9zV1RaNUJZZnFTSkFmK0lyNTJpYXRjaE5YNkkxVDFWYjMzdllSTGJHU0YveHJJQ2Z6R3hkazdJTWZHdEMvUWkwK1NXc25sdUo4RUQ5Y1BUa2lmWUJwRzZqRFVKRnp0NlRNK0JqLzltL2ZtY2ZiK0lkZkxQOXlDbmdrdUxqQ3BWdE9EUHh2T0tqSlhLNEtDWjh6amdYc0Q3QVBhTTJVRTdTeDhSWkpsdnNFUEY5aGQrTS9xZ1M3YXZmYy9vL2ZRaHBPWStvRTNyQmpseTdMcUd1TSsyNHh5K3hsbTlXTVo4NTBmRlVqNTN5OTFTdWRSNElKZCtjeDJqMjd2UkRwY1pqMkxUbGEvTUxwckRtemRBUDJKR2pjbmhDYkdBWTY1dk5OYmowZXpqZFoxRGEzY05RR09Kb0lmZi9RUzlFME5YcGtWMTZXaG1MTUo1Qkt5dmJ0K3NGSjZEeVFsUXloUUdSQlkyTDBIYnlpSUxqZXU4dGw3ZDkwc1FCSkNsV213QkNtQkI3M3VEWlY4d21PU2NPTTZ4TWxCQjA5cjZrTWF5ZFIreW5rY3oyZXJjVTZ4c1Y3MzRCNkxpY0FCZVF0d1lkRnZDZ1lSS3dKOWRwS2ZPSWMrT0hzRkx0anRkNzFTcVB4NTJiRjBSaWFxQnhXM2F3MVdBR0NYeGxKVDhEYVlqVWZzZFBhMXBqRjJRR2tBS3lpbjJiTEtvNGRkUUsyamdrV0p2VlBnYWM4SDZiemN0TTB3Mm8yaDBmaTFjT1hlR0JIaGhuTlNCTlRTYVUzdkkxYzcwdEpuRkkvSW15YXZReVMrNWZqL1Vtd0NxS2JsL2E1ODluZ1k0VTIxTFRyaHEzWlRZTDF5Sm1yMWdPbW82L0pIQTZOTzQ2blFWYjVCOGhxTDQzUzhQSVlZWlhNcnFabDBYU1dHYnRoUm4wRzVwTi81a0lEMnNjbm9zWnRMWForNzNwUkFsMFdGVzgyUWNSZThhYTdpOVBiWVZ1R010Z1kvejhhUWJ4WlZIVnJ0WHpKdWluWC95UFVuTUFJcElZaktUbGJ5WlhwOVZDZUZ6WElwdkp2Mjlxa0xBQWZxU1hMVm9BeStzV1hUL2pWb0NUUnUybnUvN2ZnajFXZ2gvUDBzeXhPUFJUMXpoT0krVXJlR1JtU2hxSnFnbW5VcDl4NGxwSUxBdUI1bmY1L3hEOHRUanhLZ2p1NTB5UXFIdmxxeUZqcFRZYkVoTDZ4RDBFYmxDSFkvbjRhNElmb3lvVmdSMG5CTE13V0xKamRKTVZHZWU4S2t2TEdWd0FBZys3TGlFWStSeHoySmhzY045QU1PbGlKS1lYczdPOHM0S0Uwd2RReWpmcCtCbGVqd2pFRytUMTJYUlJCOTdKTE94OXVRKzJib1duak9QZ0pLdjJDc2tOK09udDA4b0JldVdRTDl5aFF6ZTJoeFEyQ3pBeGllRFNuMmduelRpWmg1cEpNNzRZYWxQWjhpUWs1NHlIMEFPcTFUdFUvaTVqSTZXZWsxT1l1OTJydHdxeUx2ZXl3VWJvN0hESXd5WmpOc0FVRHpCcWI5bExXZGNrYXVOb0xwWHVRRUVjcUlaTkNxZnVhZlIvbVFUY3g0SEJ3cy83ZE1qMmVMWnBzZWZ1aGF1M29PQWtzelF6aksxZVRqZXFLUExIMitTWGY0Qk9RZ1dST3VKeHhaSmpkMHdVK0cvc3dBUU5DZ0dOT05weWp3SVVsWWsxbklFWU5XZytqMEJtQXY1TXNDODZ5YTZNb1I1NjhYc0F4MTF4Y1dHakpnTmlKM21QYlJiN2VQVjNjT24wWGpETGNQM3NyVXlQL280Y1VNRy9oMkNxR1R5K0RhUzFiWnc2bVBZd0RmbFBTTWFtcFVsdjJRZ0ZsNk40Z3UzSFJYc2lZZzllN3NGTjFaUTZ6bnk1a0pveTRoYUZwanljcitsTjhwK1AvczFzbWg1aFFYSUM1OVRmTkMrSzZSSm1UUjBZY1hDNWtLVkt4WXphenhGTzFxNU5iRVRhYXdKa0pxNjBtc1ZqZ1p5dC82RXZybHBHR3BMcUliLytUdlIzcGcwallKajJ1TGtLaS9zdG9qbFlXY3FJMTFjYVBZN2VzUE5HWlFPeEJmcFk0VnFvLzhFejBabUVzQkRORDVwcG43SFZ3QXJGc3NZQk9sR09HNVRXRTNyZGZ2ZFI1Q1ViUlNDVWFySHFkUmhTeEk5L1RMbVkxN1BGMXhldC9Td1EwQm5TcjRWeDFSNldkVHV0a0tKTFJjS0FrZFJGWkRqdHRKUmVlM09Kck4rOWhRSVlnZHdxU2RjU3hwZ3FvbDR2M2lUeU9OQTRxUlM1VWk3a1YzZkY1TWdSS3FtL1JrbVRlcFFvOGRVekxPNTg5K3RiWHNYK2M5cGR2NXhBZXBGa052YnhqL1R2OU04WFNmd1RvNEQ5NnpnNDRQSnFCUXVvWlFKRGo3blRRNFdRQndFYjl2OGljcWZVMnFHa0d6d1hjbmZwQXVIK2NuQ3l5L2plTHFEZkwvRmRRNWlhYzNyNk9vZjhNem5EOFZpaVFDc2dpU1NRZnJ1QmpWWW1iWCtuK3F4bmV4YUlxdnVpT2dQZDdqcjB1c1pDR3hOUGo3K2Vqb2MvQU1mT1RvQzFHSnN3eDN2S0FlYjhLQTJtSHRxWVRQd0F1M1c4d1JqU05UVVAvek9BUXpVUjBJM0pqOTJ2Mm9LT3dnUTk2MFhXcXpOSHFZUmh1bjg4U3dwSjB0c1NmTTVlWVZTNjR4UUhSTzY5cnJubmpacHJhMFJGWDdlanRPRmNOVmRkdmpZK3lOMW05S0lwQW5wcVZucHkwdEYrQVgzbXdrYXJjUVY1OHhHNVhTQ1lIMXhJRzdZclJEWjRXQ3JrUnMza3Q4a2NIWnF6dEJLd0pTa3VHTkxTRWxYMURFUW9TRkdjOFJLbE5LN2lYYWRwUFB1Q0drcGh6VTM5eGtvbkFQM3VwMEhPcTFGSFdMcGNKTUpZelh3VXBhNTJCbW1RQnpWNHZTRU1YdHJXekR2RXRqRTlLZXJmMEVENXl6S01peGdxWld6eUUyeGQvTU04R2JtL1dkeldRblBoQzhDSyt2OG9jbEFHRG9KWHJGd3Fjb3JxNDY2UUxuVWoyT3A0MXZ3TnYzOFlvdzlNcTgxSzBweGtuWFgwUVUxVDJuRHFLY2NqT0ZrWmE5L3YrNEZmRkZ2ZVErQVlsS3FzMVdLVFB1R3ZpRmVVQjNnbnNsY0VWN2tsMFVkODgxQ1hlZG5RRzFWOEtBZmJDMUFVUWoxeEh6bmdjMGUrRm5NZ0Zpczhyb0pUdTJVRG95UnVRSmhyNzJReFhqZDBrTGNEQnNNWVhJallJdk1xVHZhS1VZY2VFVVRSLzViYXhvOW91MFdvczFxbFlVRlk3MitvOVNWelZUSGlRb2tHYnluU1FNUWhQL3c0NWV2RmNSdk9Rd0V4akxvRjAwcjlQZ1hXVWw3OUQ3dHUyNThqbTZMWGxEaFhUNzl3L2RvaFFsYm9LeWkzWk9oZG9ONFNnZU5GS1dPWXpEbW9tTCtvS0xzclRiQWNuODd0WVZsRkxza2J3Wkxac1BBcHFEMzFNbUlxV2tRVUpzZytGSDVVSDFVcGw5WlVOeHVTNTUxU1E3ZndDMUJ5Qkh0SFZOVTBnaDBRM0x0T1BjNUVpdWgrczhTVmpxekRxRExxeHZyWWdLbTdtdG5mb0MrWEFORDh1TmYvaTBvREpZNGp2NENjUUczVWZVa0thcVpDL21ES1JrZEU4a2hNNG16TkFacUlFb3FXUHZGQmxubkpPRWd6R2hjeDB3TTVLcGhwU1k1enBVRTJyVU1QQTlVNWd4Q1R2bkFNMGVFY3VWNHB0T2pvZ0dCT05FdHVzT3NRaVR0cWRWR0dNY3FBL3dZNFBJUGtQc2VFelg4WTBnMzZOL3RqT3Z0Qk5uQVV4M1BWeWtYdGFud09BV1JaVk8zMHM1cXRpcnBiOWNIaGRVMmdCTWkrMDZJejRJc1VYZ2ltdkFoMEVncUZnTmRDb0ZtT3kxNlVpVnVTNEFVRENCMjBISlNyeW5Ia0ZkSDhOdWJQVlo0NG5lSnlqRE1CemFpU01rZUd4YnltQ09NZE0yNE1raGZVVlFVWmFZdkZSMkVFZHM1V3RwbjFaMHJ6TUxSeUVMOHVXOUo5MXAvZFN3Y3o2bkNWSmRBbGl4eVc3QUJpVWFiQitLSFcvZ2FINjRDVzNHV2dtN0ozNmpWKzNTM2xGMmpsV1FpRUl0aVFiNWgvT3pRa21UVVo3dkxzaHM4QllsVXFaMzRVTTdIcERic1J5SkNucWV6MFEwMWp6RHhGTVdOUXJrbi9uaWdYN2hrL3UwMWY1anA0cFdnUWxhVkYrNW0wZWxKdkg5OEpRWW4relR5My9UaldzQ1NiOTBuWWpnYVRQOEtJZSsxMExiOXZCejJleEFRNVc2N1lnYldRZGczb1VESU9KdlNzS3N0ODNaU1RWZDJ3d0l6SDNTQ0tvU2FkajVsaGVoa05Pc0Z6bjNkUHQ3dTVINlVFVHV0ajRzeHFlS2d0aUR1aGMxRFd0eWlBQ1hDVDlTTnZxOXFoWHgvYWpzcTVkZlphN0cwUVVYblNaMStxY0hlVVRiSkNJdkNIamxHQnkzZks4RlJiTmlKY3p4bWFMRU9ZYXJmVWpBL3M2eUZYWFBCOG54VTdyN2lsSHZ0VWpOaHlnVjR1ZGE4Mk5tMXFnNEY1cThaUllEeHA3UEkyc254NmJrcllPMmZZcHpvSENwOGM2MUQ2YURUT0h3Z0lWOGFrSDdvUkdIdDZScU1BVlY2VTUydTF6MzBieU1QdDMwZTUycXZuU0Y5Z3k0dEdxdmFVY1RxWnpaSjVnWGttVUlGMlM2dGt4U0FtUTVrb1lNcVlkd1pQMjAyOXhUcFdJU2tBQjEyZjN4V2RrTlhZbXR4cnpXMkVhZU1rL3RXVm82QUdnL2JwMFZhOCtqNTBreGJ3bFpJWVVJOUNnaXZWd0didm5Ea2M5MlpPQ0FydXdvZGQyS2ZMMHdLZmxsMDVEdkZyWXQwWWIwS3ZTV0FHUHNmSWE1QWNPaVFnNXBrUXlId2FJSTNVZ2xPS1BiWDEvaTJMNCt6QjlKNVdUc3BKakhDa1JXQWI0L2RtTzc1bU1YcTdOMlUwTThZTU9vYkt2N2l6VG0xb1lIUTREZElvMW5WeTNEV0xVUUk2Zjd3d3duRFk1WHg2WnF1VDIvWTAwcGwzR0x3Q0k1T2lJdkdrUytTam1UM1h3di9pUXg3blRRZHhXTXM0emNBcW9KcFhBQUsxUW83c3EyTHNZTlBkNndvMS9PMFAzbTNvV2ppL2J4ZVluaHIwYWVKbjk2UXAyazAyTWNFajJqUEtDKzFUWnhXTWhqOTc2QjF2cHhha2FNb2Q0dU5JcDhrSnVXM2FKSFFSRXJXUjE3SFVGVDZDWTVwYXlCallFbTB6STJlcGJMV0hRajdSWnpVZTJJM3JMM2lQUkNHVHVMWFA4ZFBxeFlmZit0UjJGNUJTeDVQMzBYdjdoczZpbkYvbGpPSnBaSWk2TzM4VW56WE5GTUpiQm9RREpLV1BqMVJZUE9YSGtDQ1dOU01YY2djZlNxVEhCcjdRVklPTHI0QTF1elRBaUVYVlFCVEJOVnY2cHJxZno5NTh3aGxhQkdLeWxidDRhbDBaMVZ4MExzMkJTenZla2E2VGlxck1udnArQXZjaGhPTlRqYmpERmI0bHh5L1Y2MGhNeVNNY3JMM0c2eEF4STJvSVFJclB3a203bVUwakgxbFcxK1hWdzdNMFNKS01SMnFiUk5qSCtQTFcrNTNZVlNWSmd4NzBCSmRYa05CVnBwSjhXdzZVYzFwNjhDWUZCUEc5amxOSHJHemZSNEEyOUFSaW9YVWVYbmJEbmZLd1VnV1FLK1oyRmhHeGtlY3p1cGNwWTFJMkRaUUgzbUlWeC9wT3NxRXBvZ25oNVdiVnBORnJIS0dQNEdNa0x4cExCaTBqc2R4bUF6QjhENWxRZnBGNVp2Ui8vcThxSnJaNTVJYmhNYXNKQXNSVEdjSmdZWHNsaDVWbjlrS2xmVGM0eDJLMWZNNWU0SVI1Y3RldWlyL2tQQUdyV05RREo0cHJ2bmdWWDFGWDRWR0MzU0pQemRVRks5Q1cvcjlhcG1kWHYrUFpHRCtTUUhJbnBBbEkzVXU5NlhvMW1jbFAxdHlxYlpycUFveGwwMkcxb2F6bjFjODJ3S2ZuN1UwK25vN21tdEJVUGJmZWZEZzVlNGc0akp0WG1yU0x6NFRsTmtXRlh0Wk1IaDFQWHJRczFNOVl5ZEFhYVlDSGdlbUpjVXp6TlZKaTRKSlVNdFJXdndoL0pIMWVGbFpzUEtVVUc0OFVqL1l3dWxxS2tRTW5XS2lEclFob254cTNFMEVhUVdoN3lia21EQ1h4TitDa2RDOWZWc1VhTW5GQUd1WFBtbytNOWhqcFc5SEF0THU5UE5ORFZqWjZhaHBvdFRFZ2ZySUFYb2tLZUI0bGpWNit0VVVRSWhGMjZJcFJUSy9LVXBobE50cUE3MjVvQ1dkVHR1ODZ6VkVZS2phb214eW1iWFpVRVEyNmVqMFNrUUpwVis3Znc5eExySU5MVUZMV3dmVjRjelJ2dFpuUkZIRjM3NWk0QUFxbk10UWhsb2s1MGZaM0VUZXpLUkxMRjZpcWJZS0tMR3VlK3FOTjA2K0VnTGM4K2dpelNZSTVHMW9TWUpRd1ZMNmp1K1FKTkprc2JpR2V2VHgyYThHcVJqOEYrbGg5eUNkWjJDNEJ0QWxiN3dVTVU0SlRqejZ5QUNwbzRMZ3NwR1ZjdzQvNFU4aXQzWTN6Y2JxTFdGcGJvZTU2NWI5WEpER05pdHk3K2dvTjJkTUEzYnVMY1c0dFU1UzgxS2IyTks0MERUcjRFQzVYUnVrVmdoc01BMERINkpJTFNSTkwzNzI2Y2tSTjNtUWsrZm1zNk1nZThOMi9mSHpwcTJ0ZndDNlZkQ0Y5RE9YcVUzR0V0emwraklKalZ2Mm1yaCtNejAwWWVoc3hXMDlpVjduSFNxUWRKY0k5TStON0hyaCtjRHRpM0RaZExlV3RWdE1GZjdRK0J1aGVpZEtmcVFKc2U2VEQ0OGZWdEY2cDZuMnp5aW9abjdUNW5tSTFWdVZOblkzLzZOVlZ3cThHS3RFZ29xK1N6RGc3NWM4MDMxRW1xY1I3WkJCK0pKRzI2WkNQeWRRSGxwM1JyMERiVitBQ1ZrSXhTZXdjdE5wNVBpRkVPNGJxbnRBSk5oNHVIUWpiTmpnWXRSQzlKWkdlSW54cTlJM3E5bmxTSy9td0tqdzRuQ0F2eExCZVpCTUE0UWYxMDZaMHo2a0pDZ2RzdVFUdHdGdGFaaGQ1WEJQaXRBS2NsTFhuYm91NC9Mb1M5aG91WkQ5bVl1TDdIb3FPS2dmVEMvRjF5eVFWaENnMkRKUGhNbGRUUVBzNTJpNE5UdkhUQ09BZWtld1E3QmpBU3hNdERJSVJ2SDBmSjFxd1RoRXBmUnprd0pJU2MzRDErZnloQ0lqMVE5LytUN2dPQkxCMlNncnNCWWRuUmx3Mk5VWm81NVg2VG1PM1gzVUt2N2J2ckhka040QUtPalgzVWx4aW4xUitkUDA2Ky9oemF0ajVCUDQzeXhsRU1wTUNhYUlwQldQeEtTMytZT2x3eS9IKy9Ma3hOMCtjQm1tNThmSnU3YktJdmMzUFpKZU9XVlhGOHN0cStNeFpLblNSbTVOZkhuOFBSbWdiMzVJZnZYV21UZ3hMWHFPNEtXM21QcWdYUjhJSjI1WG9pSDlZbzA2ZW1IeDAzbWRnU3lXZStrUWVINHU5aFF5aU45eVdGZFB1YlQybDljMTlOL1ZQMGJzLzlHOFJwZHNnVlU2VUsxaVVjeHpCQzd2S1U5MjVzZEVMcW5pbVBJWjlDL0RDMnlCSThtRHBUMmxwN0lJbTI4TlpVWHVtZGpRdmdWQWNGalM4R3A1TytrQm9MSE1NaWRRNXRXNkNYL2VCQ3ovbmJOTFRCYzNtNFN5S3NQN2QwdEJZMmdwdkNHekhxL1lWRjROV0FQaW1GZnBOQlJQY1BPOVFlZlZqMHIyZmpjUjBWYWJQYVpLK1l3emxOTjYrYk9kUEFxYy8wSVI3T0FkZXhad3I5Sm83UERvWk9manhxeTd2TWppNDQ0U0FEZXJjM2E4UEJiRWlPT28rL1NlU3ZIb1U2dmhFbkZJM2ZRTzhrZ1RNVjI5ZlZzK3YvaDRjL204ekswZGRRNURVL2VPNEVuUVB0S1BXeFpxUjhsWVA1eGY4NDVvaDViZStCNzRadHJVNHdqMUprbWtDVDNjRXg2WVJsRU8xWXZHSTlTZUczMTR0clpnZTRqaStNRCtVM1FNRlRCbENVTmt4RW4rdjFINU4wOXdhQ0JMTFlQZWVWTXRsMnV1TSs3ajFOL0RBS1huRXdEUzdXL1JSaExPczdIK0YyYlBNNnBvRmg2b01qWFpmMFJjckw1cGRTb1BEVWdjZFAva3lGMmltUldKZXlnQ3ZMZTJyVGZOODg2VEFBVzVrR1Q0U1ZnSklvR1JpVkZiSlk1dHVHcmZNUDFnMWJ2RThQQlQ5dGFEa1laZENqeEdzeE5zUFcrMWdJVXlhdGRQV3k2ZWFQVlVUdnRVdStVb2pnVGN0eVB3T0Q5K3BxU0JGTGkvbjZwWlBndVZ5R1YybEcvaXl4bEdRMVN2YTVxQ1dKaG5sc1hNMGFVaTMzcTI2a3g3MUdlSkp4T0N2SnFhTFlFWmtKTXhUR3dVTnB2TERLdVR0bFhzZDR1RTR3Q1VrWDUrKzVveWk5NWdNREg0YVdZamVLSnJnaEtzS1pudkdqTjlHaXIwWUQ1M3l5a1Z3aVk1TUJYOG5xSUh2RFNxNFVrZnc3VittWjYxT0laKzBTRG45VTFaRkhYa2lQZFVCK00wQ3NLczNUMXhsM1NyenV3RWlCUGEvd0RucDFtcmIwYTF1bjVVcXVTTG9DOXBoWlNTVE81THhNSnVkcnJWRy9ZSSthWC9NUnZHQlFzcTV5Y2hvSWxxVXFYY3orc2lKZnZGdkMyaUI0MW1hWDJ0RUlHK21TaUsxZjdsU2swRUMvNDZ0Vjk4L1JUSG84d2lMR1M0NCtBSm4za2thMmZYbnZSTys5dG5NU2xyVHpmRHhmMWFscHZUeWV4SUhvRGs0NVdmSW5zeXE5aTlJOVNIYXgvdEhML3A0UXdxZ3BqWmhrR05KaDN4M2NZenByUjdqY2xPbTJHd1ZKdkpuMjFkZXpyREhHVmdlZkxja3lpSHk5dnAzWXYzNXNzR1QrNHA2dVdNMTNxSURPZGhycXhmYXZoZFcxQkEvcTh3a2VVWlROdzVqZVVsQ3BUbWlQdGo1NFJ0eGdUb2V0UVY5ckxub3ExTVZBWHZ3VFcyQkFhMCs1NkxpOU5odHFnbUpQNGVzVCt3L3k5VmlkY1g5VC9obVFaV1lmR0cyaGIvK2pOK3QxYmlWZFpneFozOHNGbUhReFYxUXJwNW5MZXh2U0VXU2kzMkZ4cFc2eW44NVVOT2Robzl4SHpxNTRKTTZISXRCRld0Q0xPaUg3TnFLVzlLdEF4VGgwNjNlSEJpVW1XaG5wa1huY2pQVzFzVytQSTMreGp3TUdnMllLQ05FTUwyaWpNVnE2Mmh3VnZVK2lmUGMzNkt0Q3d2Y09uUXVhNjVKbDdqNjlrWjJ0S3I3YmtWMjN4QUFpSlRObHM3VWoraUxUdDBDWFhoVzkrbFNFR2ZrdVRDOGg2NjFvUlBHWUV3OUllYkNHaWkrYkllcGc3djhpcldpWWUvR2R0VFlnWUd4TjdzS2NkVmJQQjFsc0UvUXB0TVFoYnI1LzA4QndJRjhHMWdybGwzcDlEOUkvQWF1dFdTL0J1dytDWmJsc3grNW80YWY5Yk1GSHEvVzk2aDlxVE93Z3paejc4K3pVeFVLNG4zRjBCRmIzalZzVDF4eHNhUWJha29TcEJFUFNIMUFWTmNjMXg4T0pZdjRZdkxWTzQ2M1J5em1nVFhZb010Nk1GQXZhM1pWZFB5YlNraXRCdHVFOXNheVoyRnl4eE1GT0txK2dkalluREFKYnNIbXhlVGs5Y1pmTVcvb0Z6em1RRHNnVytYUFR4ZWtZMUREMmpzTTR1c1NRajNRSTdLT0hBTnEyWFY0MFhOeVErRjczUW0xcGU0aXFJMWV0TGJNL0VhaG9oVW5qMGpsbnlsQURmMTlLcHUvYi9lTFhkZC94TjU1aTJLR0R2M2hlOXFKNGZVQ1BWa2JpVENseDJOeWNkNXJtcEptMXlqY2RzeHFXNG5jMm45clZvNDZsWmwvVFpkaVl0WEtGN2lJUmphaXlqbHY3VHFPbE5oZkxSUUNqaHM2aFAxMHNLWDFvcVNOSlgvUDNPRjcyNVpTYUh3N1RjRDdpMDFlZmVBMWlFT0JTTko4RFRIVFlIR283V24wNjQ2Mi9odmp0dXVLUVZJU2FqYXBSTUM5YzhTQmVzcEQzbU5BRjYyZjF3SjN2NjAyQVgvV0orelJKQzNLRWRvTUp2bWJRb3ZqejgyOHRiVzlyaXUwOFU3SzZ1TUxUL3hVaWJyZXFXU1pMUUtuNjVoQVFVdlRHclA2b2h0VTVvcFMydDgvSjV5cm10NjFhQXJpOGhZSWgrS1QrdTBFQ2VwbjZRNlNhVEpUSnpOZ2lOb0NsMlVHdFlMMTNic3oxWGpRZnBJekViUWFPbE1ESVNqc3FrdmQ5SUVPT2tZbGpYL2VBeEx1UXJyYUxZWkNPZ2U4WDM4WHZ5SG9YWDFhVmkxaVl6ZXN4cmhyeFdVbjVtWk1YVHVkalppbEJWbTloWnY3M2FRRDV4TFRZUHlvcnJGUlZHb2EzYzI5bWlnd1I3cC9XQUdNU0hFRzJ4VG9xWmlNeVNkVFlkOGdKZEorT2NxcU5Cc3hvbklrQzVvdU14aVFLeVZLRXJ2Wi9sL2ZILytaY3VKalR2ODBpOUVvTDQzR3NJU044VjJqYUNxMEp5NUxuZnEzRmczeE1rdFg0NE1FQko3dWxNbFhTd0JTWXBFdFJudldYUnI3ZytKKys5aWxnMkRBVktIOEphdlY1WFRqd2pHTHlHeTVzRXMyWnA2aUJ5aHV4MVBFRzZvM092RjJHNXY3UmhBTTVJa2RHZHpGelFXcWZFZnlFdWNtdGdOV0VjcklaaDMrc1FiTEpRNzlRWWNvS2plYWxOdzFBRUV3ekIyVUtRQmhpMFl6eEVjY3BTRVBRb05GSGx2ZjBOekFPZkRMNmRjVXpZZHZsTUpzTTBEd01YZ1pLamgrV0pHNkhwUVRnMjZlRE5RTlByZTlUMlNTYUhRYjlxVWU2VkkrdnRDSENPNjNyTFUyNFQwdEZMMFRDZUhyWFFjNGRPQkJ5YmhVenU0VEtoOXQ2RGYwVEFZTFphRnJ1YTNScmVhRlNEZEV2QjlHaG1YR3dzZmhsc1o5TjJhVTVNUmNIMFBxQ3RSQmdqUzVNeFY1bnR6WHVPSEROWldvVFBYcjhsSmY3dXdlcEtueHNWNlRvWGNxc1VhQ2prYVFyNlJOeUVreW5WVGMyL2ZCVXVaUmU0STNWVTVsOTdGeTE2ME9GdUF0NUcreUcwVXh4VnZmZC81UE44cGxqWGxXN0EyYnRCbkRyWXg1S2wreW4zWjNza2Mzd1JaUkxoZWlrTERYNytrVnlxZ3hqQmMzV0FkUGpvTTFGMjR2SUIzdmZwemlxczZYbVY3SnRFRGFHdjc4Ly8wTlA1RXVMTEdNVExwNU9MM2gveDdsVjJYVi9UbGxlZ3VVcG5WTFdmaWVaL3oxOUxYMjIxejFRYkdaK1RnVHdBa1NqMGJsZzVsNjFZd3p3WllvM01LV1FrZGpxTXRtTmNlUXRPaDVrd1h1Q054V3dFaUtmLzcxQUtjSW9QeCtUQm1hSVBNRVhzaDBVbmtRTlRTcVhmUDdBRGpJNHM1RkRnYXBCWTFOdHdsRkRLUUJHajlqenlpRDZUKzI1dlZpQ2xzaWx3anpjQ1R3V1FkVnNzblJYN2NyNzdhMmpQK2JHN1ZsdTY2ZXI0cmhUL2N2bDZYNFZoZXdaYXZWam4wNjJmamN6bUxxa0QrTGo1THNYRDZqRHdoRXEraUd6am9lcS81RlpsM0g3Rlg1MDZjdWR1dlM4RG02K0IvOWZXbUJ5RytXNFVja2hBY1Z1RFlCVzM5UWxIUUcxeTg4aWtxVkdPWTVsbUN1TjBDWE9QTGFZR3R3WFNwb25pUmF3SXpYODZsTDMvTUFlVkVTNnpqVFRaWU5xZ240Wmw5anVkdEg3YWVXS2FJTytRRUxnZW5oTXlMcU02akJwQkNyYjNGM1ZmT2FVcXRqQldJNTRVcEozUy9nN3VidmcvUGdaVSsyUERPQnZrK2Qya3AvdkVHQzM2WGRZc1AxcWpHRW9NeG5sd05NdnRrWUlRNW94SjR3bWY4TVhXT29DSnRkZlBUeUtUcTZsR2J6TjJ0Zjc0bVhHRElOQVpyV0I5bEh4NE15cXFUWlRZcm9Kc1o2VGd3bmhkcGE4d2NmYUtVN2ltMkdJTTVGVmNiSGZIdmh0VHZWZ095NnhoaDNkdzNXYzZySWoxTnZveXN6d2FGM1ZwL0lTMU12ZWZUcjI1bUREZ3o3anc1ZUo0eHJNVU9NdkpmcjYvZzVLbnV1OHd6VDAxSE1JV2pDTkk2RXdyelZxQVorbEp1cTdGQ0hYUDQrd3hFYVlOTHY0RlJTZG4wVndyK2d1NE9iSU1KanJBUDdPcTZVdlNmQS84bHVOTS9lZWtiTmZLTStuRGJpR0pNTE5FWFVQU1pwNTdrZERBUGlDZjhhaFlmL1FUejBmdEx0cnJqcmNoQW1yU1BQcURUNlJ4NlBtdkNVdHBXb0RIclMvMW54cDlSN0k3d1gxcFBUZ1dmelRycGlCSE9xK3BHT3hrdG9CMEVHSm16bkxCWlhzcFp5WjF5L0N5STdtUXB6bEJyc043WER0cGhtZDgzTW90ZElHM0Y2dFIwT21rd2pLenpFSFUwVUN2LzM1eHd4ZXRlOEx1VVU2d3kvcC9vdnlvZ2Z3REtmOHQ4RTgxSlFCUkZsSHF3ZDVCOGJnMUpOZmZGenM3YTJpajh5SHo2TWc2ZmtRaGh4LzN1UE9mL2h2QlEybGdCVXJuUlBoN1M3eDJPbDg2OFNmTXU1Z082bkNjRFo3MUYyaFhFMjNnUkg0NFJqdHg2cGNFL0FJaXhkdVMvT1U2ZVhOY09WKzdabXBPRklhU2ZrclJxTy9GdGhnNUF6ZXQ1T3Q3UFRvalRBa2tRdXlLd2pGVWxJSjZKMEkyWnZUQjFNelJWZ3ZmOHhyR0Z6M2xuWGRZeTI1eC8wVGpKWm0zNkZ5SmxHd1ljZFBSelFMejlKVXpSZVBobTRZdzhXVFB2WnhiUkFwcC94MnBTeVhabzVBUGNpUm9wMVdPUlBPcFIrakZqQnpXcDZCWlFIOUxNU0VRcndWcTU0T1FCSXJncHpRSm5EQVlOOUdoT3RyZ1dWZEdYVWQ2MEdndE9xaDVBMmlhdEhNSzc1dVdvYUNDRyticzZKdTR0RFAwU1lzZWFiRVY0U0lqUjM3MzQ3cll0NnVPNnF3RVlvdUxTb21DNGpxQjJKTmhBY2dGOXZWMFNuNUhDNkJKRGhxTGZDRUFES0VzMXBIR0R0NFlZN0FRdW9KK0xvUDhnQW80TUwwQUplMWU3dUcyV2VKMlhHaDl3WlFrT3NqRVhnZE9WVCttdGtLMy9nNXE3NWcyZmFjTkRLdEZvWXlMRWNoeDFhV2FCbjhTQnVud0Z5THlpUUNLV2FNQTZvWUsrbDRGTU4wMUpGVWtyai9QdmV2azN5R0UwbWtXT1hxby9vbktZWFJobWI3VE1PTlFYT0g1ZnBOQWI2MU04NExOTnFrMWRvNkJ5dTR5RTVWaEFQR01mUUxZRWlGelZZd1JJb2xuN2h3UmFnVFpFemUyRE1NUGlOYUdpek1KL1lHUWsxenVBY010OGZjWDY3NGQ0RlhCSk5keHlva0IyNnZ0YWtNTWNwUzJhaHZKWkdMRkhtL1JhT3pMVllBRi9mMEE4UWdmQXVJVkdMcUQ3VXp0dlFIM2k5VjY0UGV6dmEyc0NXbUx5b1FocndUUXYvWFVTdDUvNWFNTTFEcTZsN1dEazZTUGZHbk8xZXd6SEord1FQbStVc0VNVEFZd2tDZnFxdVBwbE1QTHhscElOWmEycyt3RjVKTWNmSGJXVUZucjVDcFpyaFhSS2lZRENVWlE3Wnh0bVc1VHlEVlc5TGphcXlJb0VYQXEwRlphVjJld05Rdzc0TmJmVTFyYnFkV2xXRnI3YStJUEVzbExSdTEvK1MzWm82bVd4QVNSM1BPQ1dKeXEwZGVnb2hod08wMFFiL1dGZmFabjFIeFlDclp2MkNCZEQ3YUpnT0piUDZPaDZ0K3AxVmtvMkhMTE85OE9SNTgzWmo2em1KYkNLcDBYRGlvaWpiNGpjMWgvZVMrWEVHbHdmT3FVZ3BSZ0wwZWpjMk9YcGpuVVNDSVlnMUd1RDNiS0ZJSFVQdXlaQSsyekJ1QUxkd3lqQkVQbnlrTVhWdG9YcXhnc1VqVllvVytEMWNNNjcwRm9Cd0tJTHc1amMyU20yRFFWTjVLZnZrS1NNSlhOY1NSMUhFQ2M0aFdTbmtBaFVlK1VqbDRaSVJxVWFqN25paE1CSk5CVWwvN2ZwdDdBLzdUeURxUE11S2YxdGk0TDI1WVlpZ1RVZXJ4cXJVMW9CS1V2T3BUZUFVVEtoUmdDcmI5NEVqUTVoTHV2MEYyb0VDdHhxbWhtemFQYmhxanBHK2V1a2RLQkhuL210TnVnM09OakRYK0ppcXdCRm4yL3FYZEV1MmFBUGxJeUJ5ZmczR05JbUhYTjZycDk3ZWpFdlNsRWRNUTVzcy9renN3cDQ0TlJXclNPWVhjdFVyRTZ2QktMMkhTeDg4ZndHNVhwZ1F4TU1sMytTcnRXZzdtMnVydEg1Qm5TKzhEU3ZhODI0bEFRTFVIYmhxaHFSaHRlQXZEUitNbjBHUHQ2elZSTVZYYlFibVF3anpBdXlIOUJseFY5ZmVJMGhNNzQ0L1FPZDRzT2pqb3ErL2t2T01CQU8vT3grbDJENTNnS05GL2VNTGIvZktGWkNIRUk2T2lmUEs5dXdiaWdEUndlN0xINmxKZ0t4Q2hzTzdGRUNNalh6cTZpNk05RUtWTmRlcFo1ZVh6d3dVZVRaTm5PNmZwejZPVDJlL3laNDJITjZwZDRuSU04L1p0bEU2T0JyY0xheS9GaWNBVVJUbHBOZzNvdWJxRzNabWV1aE53cW84N1VjS202dVgvOEM2MExPNlFwVTQwNVhhZG5KZFdIOUFqZjFTWllOMGhiT3RXWmtrblpzb1QzTTZzaERTR1RKNm9ZUDNyOXJSMDJZOXVJaitza05pdXNuVXY5ZGd5RG4yZDFCcGdYWjcwOWVLMTQxOG5Oalh4aXc1UVdnMmRQNFIzcjVIQ2pDVS9Icm1rWFFHYmo5TVhrWkFZNzd1aEYzNVMvRTl0ZmFrclZhcUdFMjRFb1BMRHdBUnEzQTBRZkxJY0NhZEovc1B3eHRTNUZmb1ltSHVYNCtOZENBeUxMdmgwQ3NhczVrSlN0RmxMS1crOHRsM0dtZGdqTEMyQm02b3N0OGxUbWlYRU5RbHY3T3RVZTZTdXZNODBpempobVhyUVRrWHNiV2x1WkpJSzdKckdFa1V3MkpHVUlSeFZJcjJUSDNSTUd3ZVZXR1RHY0ZUbkhBTnVNcjE5WnNwa1RZLzdwSzN3N3NkRmJ0ZTJ5cWJrZHFjY0NmNThLd29WSisvcGJmblYvSUhDVUJNNnVCUlVrbFQ3ME5BWFh4VTh2QjNRbTFEUnY3VGdnVjBwUDFCOFkrUkY3MmU2QWU5dHRLSFhaMVZsSFNaL3piMlBKQ2x0T3lkSjR1b1ZNaWEyb0RBMWNrSlhJY0FicHNDRmdXZ2hnVDMvYzNFM0c0Wk5jVU11K2UvOCtnbGJMWXlaTU5BSUtGUUJIUlp1Wk1XSDlPRXM3L1dVcSsvdjBhMCtuV3AxaWlaZC90N0dJWEhZanJmdGlLYmR5SXVhcVZ1TzFXYkxVL2N4cUl3OFIvZC9DM2paNENyL1FCRDYyTS9sRFRmN0tEdVdnNFBEMlBKb1ZhWTc2ZUEyTXdvK243c2lMdXhPZUVyWXdaNDZIc2U1cFlZaVRSWDY5emhzK2FnTnE1Q2ZQWjA0UWFnUU82UEVHekFFQmx2VGs3SE0zTldha3JMUVFlRTZwcGdZLy9Oc0pmanQxRDcrb0pHUHIyMTh5Tm54M21RMG84dUFuV1A1YlJQam9OSUljd2FVY2srZjhMWFp5TW1UWmo4VURWaFEyMEE1RE5XYVdvOVVORjY4V3FDY1Z0dHAvZlNjNDhldjRoMlNUajVXQXk3SkV1cFNsREJQTWZ6K1RveXhKcTkvMGUrenNHVHMrYStRR0Z0NGxvS3VHZ3VVM1ZBNDZTTUxiWi9wZ3BnajVubjVnWERpOEdVcWR1ZEFjTnFnZ2VubDNadS9CTmFvTjFBbVo3OC8xSEFSV2c3M0RIRE95L1BWSWVEUGZCMnRQRGNtRXoxejUvcyszcU96ZUlac1RibmVMWUNBY1NocGx1SW1DYTk1MWdLc2x4RmRzL2xOejlUeDVHc2dpKzNyTTRmTUcrT3pQc0pESjc5YVUzcnRUWWwxVmNKQVBWS21WK0JQdm13MHUwWUNxdm9FdXkxZHpsSUV3ZUVTZUZXSGhnUWRRQm1XRlljeFpWcXIwRVpFa3V1LzhsUlpTMEpQOEtUYmM3S3BnMzY2TzYxWm45TFczeEJPSk9tWWI1amxzODRQOWxzYTQrWVFOVmdhOXEzeDg3SGVrT3YrekV3MWovUS8xVnY5cU81VHhKTURVbjN5RWRrVTI0ekNjMGFoUEo3NCtGdEQ5bkErSi9VOUNiQ01JNVk2T2I1emNsamhxMWE1bWUreUFrbzZQZ2dBVEpHSzFUbHNJUkxFczcrVVZTLzYwMDFaRzc5MmZDd0lpNzUwZ2hrQVdwRndMV081QTlrZldJOTg4WU5jUTgrWWUwdXppWFBRa3ROdjhsemt5RWx6ei9kRFB2UXczdjU0R2pmVUFORi9mYmFhem5ZTG5DeUxnR3l5RDBFM0FRbkVNbGxvbitCQWlweXFIZFp4d2lRVm00NXhHUCtqcFltMDR0VElVSHpnalJsNll4VU1wMGRjdStmV01QL1RGaDNTK2cydWtLWUdIUUVHL0I2UTVPZFVKd1N4Q2l5WDBodU1WS2hvblo1MUJSWDR1elhwTFlaL0lEQzNpMmR5NjVZQkJXcWpGQWQ3RnhVd2U0bExqUXMyaW5rMDQ4MC9hSEMzM0xRdzVRWVRvaStPR0NDK0tUTm41RjFHZFMzcXBySSs4LzZxSXVLL0VaNkcxWVBjZHBpR1c1QWwyZVNaTHdQNnoxOWlVWExQaTVjQVBlZ1FPZjVQZ3pmVFBEQmZZaTNBa2daYzMweUN0WTJNR0tCMVNpL0pKVXFPNlArWGFMUXJRZkFkTE9XeGNjemlteWdRV2Z6Vnh2Si9yNDRrUVBrNE5EcmNXVkhKaktsNERxS0txTTVMeUgzTkFZN05WbDQzeEhiZ2NsbW80RFVHV2hsY1VJM25Md1llRDRUWTRyK0IwUnFjQ3RrMWlDRGZ4YURyTEhVOVBUMGpiWUJ6UUhLNHZTQjJOWEtvaDhRNTVPT0l3NnFQTXY5RW03dmloRnNFR0E0bmZkZTc5V1k0aE9wTGV0MW43eC9ZeTFsVFpBN3lwbUZIbHpIQXNYdlB4TXY0aU9pTmhLaVZDdW01TWJGZDRpUy9uejNscnI5Z01qK3JoR0xmVmRzU1VXQnd0cUtHQWFBbU5rWXIzRmNDQ1pLUk5FaUhNUjE3aTlQRlNOMXlJS0p0eURIcFY5Wk4wdy9KM293bVhLVGRXMlNZRmR1eFJzc3JOM2liTDdNU2F0VVBTRTc5R1Y5ZWM3aG1pMjQ0VHlnbzZXSFNsYVNmdk9MdXdudUQ4TWpRc1ZnUDc5OFBDQ0hKUXhPb3RjM2ZRN2Fsbk8wZitFbjVTR2tJVXltWGl0QXdpS2RDM21yU1NCRVBzMlhzbWgwa0RFSkVxZmxSM1MwaEh6OGVVSldlNVRmNWVvN2lQNlVQVkZQdHlSRXJZdTJaQmppeHY1L0VTZUJ2Vitzb2xpd3NvUlQyZFZ6MWg2Mi8wMm1iWHByNVUrcDBxTS9vcFBGUHp2b0lkbzU3VjZvVkJtU3lnYWV2TDNNbzJSVitOdUtCT3k5VHpRTjV6QzhDUmVoMVNOMEo2K1o5ZFBrVlZiOWtlM1JUZzlGbS9xMEY2YkZ2YnRUK2drMW1TZ054M0VJOVRVaU1Bd3RjMDdRTFdCQXhQY0s1aFN6c3lIM3UxbFdnU0RGVVd3UzQxVTFBUUY5YzlSc0FJelNyWFFPdHR1clA4WDhtSUlWaDdsalBrWDJwZEVrLzhaTjJtWFlxRnphcmJCZXlKWk5Xdk5WTDJRemxkMkMybDRDUlYweGhVQWxaZVo1QWppaGI2Vmg2Ym56KytkQ2I0cU9pS2JVcGIvYkFKL2IxdUJWN3lDMmEyelBPclY0aDVRVFRGdnFyZ3JvQ2ppeVRVbitINHdsZUtiWDAzOGwvY2RKVEN0N0Rla1BYWGJiWmY3TnhsZmVHN2MxdkU1bzkybHdZTmlQbWxNU29SaWgrQlFKcjVnMVBRRE5PSGp3OWtvdHZweUFVS0dFYVdReFhkT3Z3M1Z2eHQ2c3FhUTZtSW5LSzR6ZHVHc3VBZFJqbE1La1N6bkFTN0NVVmJvZEZKL3J1bHBscWpkcGtUWW5IWmlBeE1zSnUzNkNDU2NncWpzNkhHZWlBbzVabUJxdUdweXkrRVlEa1hRVmgrQjN5QXlHUFppWFFwb3pJZzgxSUtIMnZZOUgxNmhJNVFidnJRRlN3aVNNZ1hTODhLZVNZWjZSOGtUWFl3THhxUnVqbjJOZVcyL1FGOVh1SlQ0cDVadjJqMGx4RlpjbUZHWTRJWG9PKy9QMnpzMlN0MzYrc3lJdUtYd0ZCbEphcFg0T0N5NXN4S0EyTEMvQzdPOXloV3h5YTZJWG9XRnMwU0lFZVFrbWxyWnRKNm41aEsyU3pVdkM4SVNMVm9ES05lWGhLZ3plNm1EbFpaWVVqdmJERHZGS1dvWldBQkV1L3FUbytVWFFiZGNEUW1uYWY2VW15KzFDL3BWUEhUTWpmcmtTTEoxTU1laEVSOWI0MXo4U1laZ3pwRkNDckE5bmRFdE1sV3lWcG5xWmxjbmtaWC8xY1FZUm9rdVp6TG15VUVvL0wwYWJOd1FVN0xOZVIwcmVkWDc2aTlhM2RVQUVNYmI5WTNmY09pV1F1VzBFeWpiSXZoU25rdFA3Wm9MWXBhNXdVYlFGalNCZ094Y2dZZXFOOE43T0IwM1ZzaDFBbEtKZlNqSm1xNmRBTU5FbXVxZUQ0L3JVa2lFODVUZnd2QXRpeDJXbFJ5anE2MlRyRFpQL0FoRnNweUVGcE9DQTNXa3cwbXpMbjgwMkNKK2hxTkhoQkd5Y1dmYlZFa0l0TzI4YUpKVXF4RWlTb0VXbVpIWEVtSWZLZ0NuZEdkSUpEbFdPR0V0UWEvV2xqeDVvVmtHYUZSaE8rV0EyR0o4NC80dnE2UjNWdWpmZm9zN0twVXY4OGdubUpObmJHL1Z1MG9EdEpMaE1PeERGeExaSk90cFB4Sy9lVTNBQllLcWFSV1I5YklLRnA3QmZ2eE04N0V2YmduaW9haHJKc3Q2SXRjU0tmdnBsRnNxa0dkdEdnU3ZyOGNtcXVzR1hkdU9MdGNYYStXRHlBMHFGT1NUK2Zpa1kwVXV5dGdmanFCTWo2WTg1Q3M0VXdneWNVNDdBdEFwV3lvTnY4aFVpUTRBckVJMWlJRmlJaGc5NVJVMnlZRWFrbWJnczVoSXVpTW13ditGWDJSb2RsMXJyVkpadE1xTHJwUDdBaTc4bW8yUS96K2RIM2ZKYVAvczZYWWh2aGVmT01WU09nY2ZXZVMyYzVGdW9Ib3liRG1BNjNDZG5UVG9zMjdYcXZzb2RLNGxKQXN2ckVUOVZxbUlYOEU0dG81TE42V1JKdzNVNm1OQTBzNng4TnRYNUllT0QwMWpMVDIxWHVnT3ppSVJUWXN1dEtXOEhJS2tKYVBhNTZOeUlhbHVwVHFCWmt2eVRhaklaM2NtTGJIMzdpMlQ1RWNrbTd6L0R1TG1ZWkZXTE0yTkczelduWEJhMzlEODBhWlNkcU8vMGhrQktvdTRmb3BJRW82L01wUGlPT1hOczJSTDdVTEpiamVGQmU1RUZ2UytoMURxMjRkSWZQVDNpMXBvWkpDaVJMeHZ2c2J4ZmZBcXlYUFY2M1hXdkxwR3cvc1VPUjluVzRwYjZ6dUtZUmtJQVBYdkFrYVVYZ1JJNURORS83NVBzNk9uY3dZQ1Nid0FyM0xhcytxZ0RqNDVwdTFMcGZIbWtTQXcrQ2RNeEpGeWJPdllxd0lOb1pwUVRxMFgrTDRGS0ZQc20rNG5IMjAvMUxjako2MEhvUTJYN0hjT3BVeFN2WVdMNVZ3bXVzb3FWamlxWXBYSzZmS0Jub2RicDU3cnJuYWg1VzJpdmo0YlAxcmM5TFUySVVtNmtjK1J2clZ0ZTFHVURmVlBNWVVrc2NOOFhSY2pYcGFYa1pzS24yRU5TdHlOMmwybkZZU1NISGNBakJNdm40MUdmV3Rqc3I1RW9Xd0xJNktVZDZUR2RwelRYdjRlbGxOcWk4NGNuelBaeFRrRmo2SmNDOGxRSlNZa1FiM0lBbnkyWVkyMVh4QTNVMVg5aWZvY3h3WENrN0hTZWF1cXZydnpBcHVqUEZuVXFTdjFkMFdaMXZlZ3hxcXZvZTBBUzlJSFRFMnlFWkVnRTRpMHNicFZSM242VnphNlVOSytUZXA5Q1MwMEttVEQ5YnFXVGRmc3RzK05jaDd3NHMxaUdaREcvQ2tCOU9xbVYrNTloMng2NGlncXRJd0NuZDNHZmpwWUt2eDAxK09vNi9aYi9sWU5NeW5MNFZyczlxNUE3NW5XenBXZ3gxT3ZRd08xTzNBWWoydGV1OFNVWjZ1RDB2UkxUUmZIN2ttak0yeUNPZVUrczdDQU9takdOczk3ZXcvR2tFb3ZpbDlnZGFieUhrTFA5SW1UN2NocHdXUnEwRXYwMCtiT3N2d2pod1o4bnZqVUhmNk9aOWo1aEpoa2pHMDJmTkRWa25sblVKSnhTZjN2WmUyM2RkMjlPQmJlOWg2Y0pCamtFempIdEV4UFNUcDA0WTZ5NlZ0UDV0S0hOdHFja0ZteVIvYWFDT3RHWGRZSzFMR3Bjamo3V3FjQXhiM1FZdGJnYU9GbUczSVRSajZzQ05KYTREQUhWYzJkaTh6SHBKdVF3VjVMVGdkZFNsQ21jNmlpeEp6bjdCUmxIN1ByM1Z6T2tnV3Q4cjJRaXNyRjVtWmpxS2lwRVZHS1NZMTJrejhiLzNuSWk5b1ptUXg2U2ptbk5vTFc5UTBqS1ZndnhLWnJwa3ZKdVNSMGpuUUcxdnFrUmoxRlc2R2doQ3Q0elNJQndMNklEK1pTb1R4UUVPRVljejZNamNOdFp0clNxalhKVjE4cmFTcXMzaFUxeXVJZC94ZFlCVFkrWVE2cVdIZ1NmVXhEeUFXZVljMThrWFhpTjkySXg4YWZ0OUozV2FpZjVnTDVoOUEvR09LREdqOUhOTGF0NW5weFJSWkVmRDBqQ1NjWnJ5UU01a1VtY1I2RWlvakRGb2l6MmNsU1RudXlpR08zRTAzaEFnSzlhRkdVcFZWSEFNRTVwVk9KS3g3Y1VJY2M1Qm8wNEZ1UnAvb0gwa1NQYW9ha293dGpYVGcwN0VCV1Q1RDNMdUViNmdPUkc3NmxQTXBVK3FWVXcvNUZqZ3FGYnhQOG1nVXpDMkVTQ1lSc2NJVG51d29YZkVQMlNLYTFmUUQ0Vys4N3dtaTJoVW5FMFNtckF5NDhBNWtua1IvUzZtSERITlptWFN2azJNSWJFMXdFNXgxR0ZQRytlbmtWTDFyaFNTUjVlZ1M2ZGFVZWVqdDVIZitsZWl4N0JWTitFNjBmZklVM0M4YVM0bjBVREhoQWtsbEM3SXA4UGViTU1wc25kdFZVcjA0V1RCcFhhV3JzQzRBS3BKVU9Eem9vMytFek0zSU1wNFBaQkc2L2lLTXlQZUV0V3U0eUZMaW41T3ZoeDRxNkk2cEt2OFh1RDYwL1JCVERXWVBPYStXa0FtVis2YVMxRHZySGFJSDlwcnJMTllra1pRZzU3N25Vc00wYjRaOWZzbkFpaCtsSkFlSmp3S25zTm5wQ3owaU5tRzdPVDliNVcwRjVVdzE2NGhlclcxeWF5U3ZyTjk3WDhrNWMvRzhhTFZabmFxMjU0dEh2TkkyYVM3bS80TlJ4TTJPbzNJdDJDUktmTUE3TjJENHpiY216VWw3QVA0Y3hJcEdkWkUvb3VmUkpOZXM2Rk1YSnhqVStyanNSMU42ZTMvUlY1MFd2Tkd6M0YySUd4S1BoM3J6dUJQV1lvZndJVXZ3V0t0NWlFOEdrblBWUnhUR0txM053U2o3c0FFZEhWZVR4MTlybXFrU0ptejk0aFJCdG9lTytQVWd0N05LdVJ0SGpXeUtFR0dvM3p3NGFNVnN6TXg2K0x2SzRwc3RKMFBmOGlYZjdpTlh0QjZqR0hXMHJmTUQ3RUh6dnNUcVMyVmg1MFg4ZkkxN0hMVlFZVG5WUm1MeUNUekw1elBuei9YajRpK3JQaHgycld2bDFmdGRsMTNBZW9qUzRuUGluUG9XaDVvem5lRHArN0RmdHduMVNjSDNNSlE2S2poVnhMT2szeWd6bXowcWZDbXdhOUs1WTlQc05xZVh6R1JBN1ErUW5kOUs3NE56bzV4NXRZRXd3OVltbUVPZ0dVT2wrblV2S3ZGdGEwK2xLTkM3VnZkUmQ4emt3UkFldEQvQUNhOHdmNmhTZG43ZS94cHVBTWxFeWhxRXRmTFNEYzJ3R2dETEJyN2FHN2Vnb1NoOXVrbFZqcEdmVGJkL0VlV1M4ZnliM0hvQ0ZMYXBrb0xjU25xR1J2eVJRallrcnAwREUyc2NGUWtmOXlab0N1T0lBVWdreFFVT2N5elJ2ZHpscHdzcXpHejczRFJhSWJGZnRvTGIxNm5MY2Uwc2pKMW5sMDBCdnc1cDlhYWtpUlhDang0U1phMDMxOFl4WVR6ZG1BUVBWdG1JdnZWQXdxallHTlBhR2RyeVpwdzViUWtRQjRYcko0K21DOTJ3dStscHkzM1B3ZDlJQXZaZDVnTGZEcFBYOXNqUmFQR0Y1WUZhOE43WWEvTmN1V0FzVWpEU3NUdkM5L2RrcEwxNWw4bUxGRElBeFAzbE13djUxekVPSGpPY2JwcWpleEp4cWtmZExWL1NPdEVYTGl1aEl1RkdJRm1MamtWOW9GVy9qdkpqamh1TGI1NHB5YkppaWlPUjcvY1dYcXdCc3A5M1UzNEpmNVptTnJwekxYalVqT2dVN2ZwOXFYNmxjdzRuR2IzRC9iWXNkeWcxanJiRWpOVHdFRFRnQmdoRllaTnIxU3dOcjdNMWhYeWtpeXhKYTBOUG5XK2cvSFk1RnFRdUFwK3BIWlFyVjJVeFBybGZjMjRYdjJpenpsOE9jc1hSam5GVEhMbWRIYjNvK09Gb1lvOEQ3K25Ba0RXMWV6a2ExZE02ODBnaW9yR2prSnRZbzNrN2FvYm91QW4rbnVvVjFtVDlvZUQ3V3JVZHlXbUFMSEdGU1g4c3lLM2hrZThyOWZXS0Z4Q1hETnIrVU9OOExLQUMxSFA3MmsraThhR05CSDV5MTBsSzJHYVI1TkdTN3N1VjFMTUlKWE5VSWVoS2VubWUwS21ESjBCSm83NFREYm1vZGZRVWFVUGFaMnZKTlU5VlZjUEI0eWhubkQ2U0swN3lLNll2RHZITm5oMWJ6OXRRTDZUbFYxRWIxbjZwUk4xRGdXc3NzdEJ0U1lmN1hubWtiUHdZWG1qdnYyTHp2UzNkTGZGd29xM2x1TmR2a3NHaHV2QmR4ZWdEcXlEVWZ2OVFtSG8veFdDQmZHMmQzRzA0UUs4VE1EV3NVYnpXVTFYcDBEOTV6NUVKQ3NRL2haZmZxTlNIVzNJa2xMNFQ3bFcvWEtVbk1lSHg4YlJvLzhNYUo2UkxSNmhDMS9GdTFXMldiZ1dRcmRCTGRzZ0NaWk53TmJTYXpnUThwKzY3Tm1aTG5pN2g3ZUpXSDRLVEw1bkhGUHQzZW1vZHp2WTF2TzdDaklDdTJHbms0NmVpY1Rvc1VFM1o0OUx4dERXa3B0bWhoR2ZreEpCS3Vkd1AzN0srK2Q4Umg1eG8xR3FIeUFRSlpxRk5QVTBGZHJORFB3M0R5TEFCaTVoS2VKQ1RMVU5qN2k0NjNyeUVmLzFmVlV3ZWhqckZKekJDVnM0V2JXZXFzNUp3VWphK2hhMWNReFhQYnJXdjNoUisrME1lQXdwSVFNK2pCY3p0OTNhdmdkKzhmYVBjWDVBS0M5V0NkOG9WeVJoT29JZ25Cb0FVQmFiTkJZekxNemRCWGl5bmRrRmZlRCsyWUxqMWRrRyt6a2t4bmF6Rk5oKys5ZE1aVlJtUnVjby8vZUVaTGU2TE9rcE9LU1R3MUhFczBKcWFiV0lIRzFMQWdUM2RCbURIUlVTWGVQSDBrRk5ZYUd2ZENDdFlTSzIrc1oyejhUeUlDWm1FM3NYMXRRcmRneHR2MHpXV0hQR0FzSUU4c0REaEtaSWE1TjVEbmFmWlNWM256dzhEcDBFQ0IwSzRHUUNqUGZFbFhCbE5tQm9VbWhwdm1YZzBIamNCaTNxQVNvM25SV2JxZjB5VnZ0ZU8wV2Z4RTQ1dUNHcUdpdXlMUFBhNW5VWk5zS2x0SFdlaTRYMmhnMWo0aFZTVHEzSEVlKzlQb3Rkd3dHWDE2T0ZlUHZVTnhaMTVBcWFzSGMvYms0QjYzdWtqbjRIRFhadTgrQ0xkckpEY1h6R2VyTDI4U3hXWXRwTU5WcVZ5Rld0RGM5SEg3bFlrTzI3aXZhLzN5eDQxek1ZMytRdG9DWG85UDZJS2ZiNEZEYkR5aDVLbGJqanlSYm9rNHI3WjN6OTk5NWJsR1JHSXNPYmE1T2NHMnRBV3JFS1FBOWhlUlFSRy9uZDBhczZsb0tpdUdSam0wUDY1bS80dGVIdFNKeWVrWHdpUGVoQ0dFTFVlZEliaXlma1RTa2VWeFRmVVltelV5T1l6ZFJHdUxEbnVnZjFLcnBuVFR3ZnU1aGpPVWFKRGFEaGxmWVJ1QVJ2Y0RRL0tHeDBXTVBnNFZBRUN3dWZoMmZFL2FyK1JBMWR4RGxnRHR5disxUUVCV1VldTg2RnBSRUhESEdWWnRHVHEwSkV6UGxFMHYwUCtnRlBGWEcyU2VjQ01paWRicUZUT2lPbEo0S1BQNERuUm5wLzFuSXpHR29GTHo3cTRRVEFYREFVMGROYmRvOUtyVXZudkRuUXRMWUxCWFk1QVo2Rnh5RkovZDJLMUFidXRpUlhhVm1vNDJaZkdkRnl0MkpwRFhJOEx2c1JONXVqRk4xcFA4QnJnd1hoVUEvc3ltNW1ZOW5qb1NxY2tRd1ZxenIyT2pRVHFGYllDdXQ0bVhnVml4YUlQem8rTTVaQ3RyM2pWWHFFcDZwTzU3NlpyRXZMQTlGYVdxenFpU0R1SEZqTFpGLzBTMmdjNzB4T1BXbEJ3bEFxaDJLMEhPY2pXV1Vjc20zT3JMZXRhcFh1UkFLMHVJb3VsazRoY21nZXRYUmQrNkRIanI3cWJ1L0VnanFDcUg5V2QwUS8vQXgxZnJWNXdTZ1NSdkRCWWR2OUh6eE85MTZ1MjVSNng4U1h6b0k3ZFdvWEl0NXZFT2o4OTJBL0tBeTFxWHZLWUtRZDR4L2s4L0Fra280UnI4MmQ0c1JvV0FlY0NocTY1TG5VWUJNdG10UXNEV1dBYlZJT1NtaDVJajB6OTdId0xiZ2lmRXdIZWZIOTUydytDcDAwYlpOdU1Fb0R4SlhRbzBQVkpMUTc1N3hMMFovQ2d4Vkl5YUF0WGQzQ0NVWjBCcnU2allCQnBWY3BQTnVnVllUdEViOXJ3bjA1OUVFUGs4ek1hbXpWcjRHVzV6K1RmT0E1UjM3cGRNZlZyaVprUmxNNVExcUlPTElBUFV2aDlvVGZHb1YxRTRZN0Y5aEtlMmJYY1hBczdHRnV4WE8vdE9BUlVtZzlWMVlxSm8xNk5vMkNBVGRldTFHVjhOS1JXc2pOK1Q5UU55aEpXdDh3TWZXM3QvQmF3VU9tRUVpeGUyZ2RrOU1qemI0MFRZMXZUS0pPZ042VUhDbVZuVktDb213UEwvb0JXekszT3JvenFxTTN3VGVWYzgwYVpsSXR4dXNKWjJFaW9JbmFpZ3dWaE85aTE4bmRobG42b2dQTEdYT09mUzduaVZhSWt2Z2ppS2dSSjJxNllMRFRyU1FWV1FSUE80d21paWdhZ0V1Qzc5UXp0RmwrTHkzcC9pNDJjZnN4Q3pKejZFdVprSGlyYlVPWEFLR2k2czRML0J5RjVrcUUyVnJTc041dVF3VzYxazVEbmlDcGMyQnFtT2pqcS9UeVh4Z0J1YmZWSzA2c3o2RVJlamVQQkc0Szk5cVJlb3VsMFAxY1l1WDJZTHc3b0ZrUHQzTlVzR1dVR3JrSmFxTDBwcWk3ajQxTVJvOVFkRytSMUMyNWF6T1I5MHVMbk91R3Qrc05ER1JPVkJZZWlKSHJhQ3hGd2JoZ1A1aXR5dlB3Zks3SmcyWDhTS1g5SHI0Vmw5ci9hY2xjbkpveHg1UEp3eXUxZ2dsdjBlVW03UXhTZmxHNno1TjRUb2VxWXFRS3d6VDErcngxYi9IaEZCWVF0VTV2Z0hwbjNyeVBiUSt4cEtCWjBBMTljS0pHYlpIb3BvV2VGcFVJdGlxZDJYZXJOMnJEcExBd1RVQ2V0aURaSnBBRlU5cys2VnNRMzZwWUZqVFh6UTFDMVdXL0J5S0N5bkhhaHUzT213OCt2YlJhR3ZKeU5NSlVGc0loTXFid1hia2MyVndnZXVYSm53Umk3aGFHcnFYT0JxdS85NVZaMDVhdDBTQ3F3OFZ3ejBQakZSVU04Qm1XQjlCbkYyRTROSFB1SFZTbUVkVlJBdHBtU29HQjdiTm51V3ErUnFEU2FNc1d6TUlqc0FmOWlmSzlmMHpEZm1tNXRrZXFvTGdTbzBvS2V0ZEw1dUgrNFJieFNmUGNkamN1Vkh3czRqU3FEMlRUazYwSWVTazZlakIvTktTaXk1RTRkRUEzVjlORW5CTUVhSWgyeGh3bzJYRlp2MFVkYkJySHlsdFdTalZIeExwTlFOMkJ5cHFKZ3I1WmMyTERnMjBIRFF4bWQxQmZyZkJxM052dFlRelljbUphcCtCS3NLNWVkeS91UWR4V0JvVWs1Q2dhTmdJMjZEYTdVdTFsZnNHeW04QzZQNnNRc1lHY2l2Zml5MFp2cWVZWG5CWHFvR09XbmhwWXdPWjJPYlpIQnJqazJ2Q3pNWXErMnFEWHI4VjB5NlAwZmpZQkRXWmhENnNGQjR5OVhlU1p6cnZPek5TWWNucjFGWUZrcG1nL1RSalB0aHlFbjF5ZFRIZ0x5bDVnbW4zN3pkcEVSRlhCdEEvV0dhRjhrcy9DTDFwTFp5bVhmNUhuMzFpTWh1dEtpOXpZemJrdXNyUXJDdUxwakQ4amMrVkU0UEhqdGQ1RlV4SjNpS0RLUUlac1JkSUtBbzR3dGRPNWdTOFpjTm00YlQwT2NoaVlBcXJ1NTBBZ2lHMVl5MlpwQ3Uxc3czcVpMWUdlT28wQUFUS2VuVXVRYWppdytPL2NNV2RieWpCRWNtaEN0UmdRZTdkeWVsUTFDdmlIMVB5OVlZSml3WUkvbCtMRCt4cTdxcC9xcmtEMGFmL1hsWmJZQU8yZTJaZjRGV3FUZXpOQVVZRWNaNi9TcDI4bWVneDRMMi9ZS09XRm5uazN2cDIrZWNIcEQ1U2FQMm8vcit4R2hyWVNsYnRwaWVHeHBNdXpnM1RRMHBQRWpuaS9HRHdQbWhncWE4NGNLQzd0R25SZDNHTzhZOThTYTdUTXRjU2JVT2Ftd0NFcHhxRGZOWFdTY0JUbkVVY0dmUzE0N2ZMQVh3OE5kUFhFdXYzZWwrNmpJcnpSTTlqd0NFNjUyTzVZTTQvT2ZoOXluRnRZNXBOU3V3bW8zaUFqbFlzWm0yVzMrVFErdGpYc3lUZWNtQVIrb051RFBmWTZaR2lSa2ZjK1lCTkFzaUVnZGc0K1FmRktsUVozRmZnN1FsblBWL0VsV0JQTWZXWitxWFdPVFpoajAvSW0zRmZLMmdKbWtqdW1CdlF3ZDdndXF6YkJQT2RpMTh3Mkd2TG1XQlczWWE3N0gzVU11SE8yWjJhZ2kyTnlmajZWZG1BaGc1RFFUV3NnYzlVY1RDanhxUkd5bUprVGdaN29XTDVlTmpTOU1qZTF3NnoyTVFxb25FNzVwUjc4RnZGeHZGTEJTbGR4NXlkd0l6enV3cFEyeWdlclROMUpYMHpHdG0ydW0rdHRmQ2o2Rk16VnRxMnFGWGo3SnQwbGxNRVdjRzVLSHh1SnNPR0JYRXViVDlLRkF6eld6aTJ1WU5ocHJtSnF4S2pMSWZHcmpVMXNqVUNwWW5SamUzL0hUa1JSUDVhWFpHUzVUZ25mUUZMRU9kSGdhQUZycG1wbStqZTJtU3BYNmMzZCtiNzhua2Y3elBLSkdlUTNJTEszU1lSSTZaRnZqMmUvNUFVaU1SeVc0cC9TTzB2QnFlWFZVcUNOa08zU01iN2FmdkVxa1dDVE1BSjI1SmtSZlhRelUxYlo2VGNYNXQyeVRFVkJZbkcweE9oVUR5UEh0VkpTK3FzN1hWODg5VzQ3RWNFSEtMYit0QlpReldqa0Zlb1R6d0hiT2g0Yk9qem0zYmR6N25SWHcwbkRzRFFrYTVpTE1vV3QrWUpkN2t2aU1mU1c2MWJLY21zWUZ2UGxrUDR4RHVadFJGUGV4eWpIUC8rWG5ERXZkbG8yM1RkV1ZmOFV1VVVxbEhtOUJTM2t5N1J1dXNUajBYOGp5eHBBSVpDelVoR3duZVBJR3EySHJqQkp4aVRxNnEzZmZxSVk4MXcyTHlhWXNTRk5oZ1F5K2JObEIvWHdqUENGbnBhMVB1U1M3S3dZODViNzQyY3dxUFBlVTFrMjQ1SHhkVjBudERuMEgzOSs2ZU5GR1diZjkvV01TblhyMmNjY3NpMU5hU0pYaHNTM21qSVVTY0RZVWFrS21aQVdteDhXdWZBMlpqU0xybXNsMWdJb2ovMkVvT3BxZ3RtR2E4OEp0RnBLMXJCYXdBc04zYW1qZW9LVWtGRHpWVXBYVUJBbFVXS2J6Y1JBS3M4QW1lVm5KNkw5UkNZOHlTUzQyRS9ZQlpvejZsYjhOeTJOaW1VYWFQelFYS0V0L25OeElrR3ExN3BYelpEemlxandXekkrYXdUM1QvMlVBb1IvTEh2ZDMzeEozajFMdndrWUlPWEV2Qi9uTEVMdmo0bDZOU2tvd2lqZXRMRTJ3VHFwYWpBZTdaVGlIYlY5RGZnMHNYOE9mUXhWaWZGenNMNkhWQWMxQTYrdEk5ZlZ4TWJxMGl3bEorNTJsakpDZlkybGZSa0NuVFpwQnBMekFOZnl0KzFDZFpwTXFUdEkzUmFMK2duVmZBYUY5VkgzT2xsTytqRVEyOG5OWmZ4dW5SVHhIVlhzQ2FoV0FIMDNyTkk1WGF0dS80a01uZHhuK3JmQmptTTArajRYVUNEUGU0a2RTYUd5WnZNYjhTVHFpSkFXb2RSVWJUZituTHQ0L3VKTVEzYjBuVTFKZ01zVlhSekNSMkxOTWtNOUJqRWhhTUNtVG1yaE1YV2hhUTM0clVZdUhTK3pKTmozTXlLMFlyQnc2Yk40YkVlWUtnZGUxU0lvdUh0cGhkUmdwODZQOWlxaUZtdFRUMzZ4V3NHMjVKYUtaZVNjSFBtRE1JN3FUZU5DZkN0Q0lXdi9wamRrc1FiWEEvSHU0SHBtMnk3YjdsWkpxZjMyMGNyQ01LaTA4S0NETkcxbXR3QmxlbkJQeGV3SUxqMDgvWWVRcXlZMzNBbXdPNFFVMUFGdjh3VmpnZkV5SUMreFZXWEJwWTVzZlVPN1gzU2xjQlpkMlFzSnlocCtGM0dvU2J1VFBhLy9pNVAwN1l0dWcreGlxaG1KVUt0eU0xNEpFVE0wTms3Q0tGaXdhcXJtU1JzTlA4T0NiK01GcEtzZGNWaEpDOUFYdTZJNzU1L0hTbE9zbElTNTN2Qlg1OUwvWHNuMDUwaXl5ZTk3elBkc255bmRTMENKVGlicWtSV3dKY3Z4U2dQRTBMYXZBTUtpUEJCbXYxQWo2elpjOWRuS3NjQUdlMjdLbUJuSFFCWXZXNE90SThaVXB6eCtVdzk1MW5oRXRoMlVLRDVwa3ZLL3hSZURSc3pROTFZbG95Z3BFQnd3THdsZEFpSE5PY2ZkT1ZNemhjanRuQTYraXNESUhBeXh2TXNZeDRlWnNET1hEQXhxRGk0N2xHbmpmcGFSNTM3dnR1amxrMllxa3pjMHJ0UXBzL3l6SFB0Z29IRFRRSGFjVS9neEc4SS9TQ0Q2VFdqc2c3b1FPS2s3RUJmZFlVN2doTlB4bFZyalhEemtzM0I4SGN2dlBXNEdHcU9hVCtXSjdSOW94NFkwY3U2MVFwaGZiTjh6eVIwVm8xQ2F5UktVbktvZGttUnZkV25rY0MyNFFtSXd6VU5zandtMndYTW02bzZYQTlmMXpIVjF1WVlLd0ZvRUNKRmhsc3A2NW5mU0VZVTJ2b1oyYUE3Vm9ycGNZZkNHWWRRRlBGeW1ZNnp3UGZSMTBxZlJhWGxaOEFFcDZISUUrb0hCWFlMdmlCeGNDd0Npc2VHUlhMOENaWUYxamxhL3kyNWpwWklNREEvSjdBVSsybWNWdW5LUGVhdzNHUjVldkUwMGN6NDFsSHJjc0lzNGJUeXYvNk9BZTBRUUplbkJiNjE0U2kwUElzbUowSTdWZmhqNmZ5OXlVRmQ4bkdBa3dhSDAyMlg5SUNVRGF5SHZBWGhtcjN1SXBjYkdiVlQ2U0lhRUFiOWxDa2g5U2xDNzN4WlJpbml1NVpleC9FMnZ1c2ovcytPWURsQ2FXbHQ4dnpBbmN1cFZxR095NjZlOUFhRGJNaEY3N3JKMDZ1bmZkb2hLSlJSZ1pZV1kxV0t6aS9VcFFwYUpZMUYxOXlBa2VUSjQ2TERQcDhKZXRFdk5nc0EyZG5mdlg5SWlOSU1uR0ZBOWxPZFZEa0ZWTUNmV0ZPazVBOTFST0o4cFNaYzBFSTJYQXZnU2Z2L3d0OWpnL0RiT1RYK3h6d3JqSFZJckNoZDVYY25jNkFwcCsrc2cxa3AzdHA2ekZPVFB2RkJhRitKZXhnNlEvdEpyVnRKcWVpSDM5NmZOaVREYlA4Y2pZYUl0eVRjd1BkbHEvdmRXR0FjWWcwR0w2Nmt3dk90bWY0RWdHTk4zMU1QcGwxbkcyc0c4ZURWL0lJWGRNNEtCT0ZiZDRPY0Vwbk5EY3pZaEw4OWF6SG1PajVSd0g0VFI2bHpRQmt6dXU5eUh0MUh5dERjN3JxTmErdTNDNWlkd1M0U0xzYmQ2WnRHdHFjQzdOYXArc1ErcytWelg5eHdxbERRWjYyZWJKMG12L1BtL2JBSW9GaEgvSG5sL0E1Q0xTaFFIWXN5TFBYQ0kvSlcwQ3haQXl5Q2N6eUE5Y1VQR2MyWFVsNDhkTTZjWFFiSEZScVBpQ1dKSTlPYzB1TXhNam1lWmdibll5Z2xSQ0gwcUxZUGovYjUwQk5XMFkxaEcrSnNrTUhkR1Q0UWVCNDZYU2JqQURZdGlmREJ2Rm5LZ2JHTExJVmgrWWdTS3NDTXc4czVMNk1Ba0x4ci9VU1RDMXIzWUd6dHh2bnBMc3NQaEhrWUU3L0Z0dWVWS1dvT2licEFBcHd1NXI3amw1NHgyUWpWNWMybE5RZTdxbmJCcWdCSFhqdUUxWE43cDFubm9rZDUxUzRRelBvSXZzQzQ0cnNtNEorQ0JkYlNDRTlET3BJZlNYUjVhWDNkZStLTWlxdENaMFVBVGVSQzBQQ2N2dU5HeFhrRW5pWHlYKzg4YzA4TnBUUUlJbStobjNJaCtaZXF0UzIwY2ZDMkxvc250elcrNDJSSHFzRmY4OVZuQmtLTytCWklISVRsSW9zR3ArTzVqeW9nMmFlTjNQMVJyemlkMWFDako4UndnK0NnNWZYdHh6SldxeFdjV1FpY0ZFVEJ0Zlp1RjV0anlvOGVjcFpuV2RVVVEwei9WVWprRFEvbGR5aHhLZzdicGVpbm4vOHBuR0hCWVVEY1F2VGh2ZzRESUpnUDdrSG1aa3RxU3VBN3orQ3NMRU9mdFVUY0NJTVgzenNjbzBvK0YxdHlIUUVNaFF6dlNFa09maHA3alRVeFdCOUcvMjh5NzBWdFRBSDMvSUdvd0VROHVnU2pFdGNhazBEWjRzL1VLRXplelFpQkt4V2hyQ3QrbXo3aFd3Q3ppSHBQSXNCRjVSNkVGOHBaWGNERGtKYjJHeFF2ZEh3a3pBOW1qZ1hFamQ0MkZlZXV2TE1zM1RUOXpsSnF0YTVoNThpY2UxYWFRS1BDRHlXLzc4VVgvcnMrTU9ZTnFudndpNXlPdFpjS1BtUTUrVytFcTRicUNTeFgvditpRitjSGtzdHlWaVJST2M4VHRPNitNRjhLS1M2V1plOFRYYyszWWJzUTVTQ2NYd0s5SXVOY3YwR0szOU5lWWhGN09rSG10TTNRRmZQTitxZDJibENwK2dJWEhuWmsxRkRiQzhnbFg4ZEZneG5sNXVoV0doYnhqaVJ4MmROZzV3UnBPTTQyV3EzR3BYbWY3M21XWURjNDN6WDRFYVgxUFU4WlpRUzkzZkJQNTVyMm5nMUtOK1V6VXQ2VGhQcDZOaURvQ0d5eUlySWN6Y2UxMjhJaW44d0xrM3pPS2gvZUppRFpES0tpaHFDVzdiblVFbnEvSGpES1c2R0YwaWZham91QWpjMU83dVNlYU9UMkpyZldwRFRNYXBJc1hjcTlrZS9aMFRUTFhpRWo4TnliRGp3eFFreVhSM2ZaNHZXdlZlZkJXMHRRV2FNcVhPeVlBeWo5VjA4dHpXWjlMaDV4djJ2ZlIvc3JBWlJpaWNNc211NzJWWjBUVVdUZkZIVHN2UVpqV2VKamEyQkJjcmV4NGFmY3JRTEJQWklrbll4ZVBKcVNoNk1NWXZkRG11WWtheUFzZ1YvWmhNeVFRc1NDOHM2KzBLWGJ0RUszbTNXS0drbndQUW1vUVQ0ZGQ2K3QzejJybjRkNE5jNGloTnlpeVZ6T1VWQ0xldnExYmxvNi9mNmRCUHRMRlBDUUlqRUNjU0p4N0duRG1OekFxUlRkaWVIaituaFhFOTBKOC9rYmQybjFXU1RrVzJnOXpBVFhQaERiZ1dHU2drTlpQTUZMcW9HWGJpVkxHWFFUbG1mazlCN3BTVUkybVZJWVZtRTgvYmNMcGtqeDdIRGh5VFlYTE1wejQ2QTdSQzd0RlRmRmpZbFIveWRQYnBsTFVuR0NJdUtEUk9vQXM0L3RZaEFTcUVCQ1diN2M2d3dWZkxXZXhtSUJZTUxjdzd2ZUc4Z0FLWEZIcm5ueWh2Y2ZvcHhpUHhCellCSHlVUmFXRXpBZEZOc0RySWp1aU5VS3RITHpFRHlrMUE4bjdjeG85RlpvVityU2d4T2hBajBIWGJoUjNyQ2ZsZGcvZGlwZTZBWXd0aUNvczFXRkNmL3hkdE5BQUV0QmVsWlZBZGhOSzhDNHAwelRNdUpoZ2hpUk5mSm5mZ045UU82bWdZajI1S2M5S1VLQmNJRXN6YTZFZ1F0NUdjc1Y4QjBjM0dXakx6WDVMNlBJSC92cWZid1Zvd1RPZHg2VWQ2RytyTlFTWHBDV1lrRktFdGtyeDZVM1hqWGhCK2ZYd3ozMDQ4d1gzZ29UT1hVMi9zd1dsdTY5dDQ3SXJTVmRUOTZLVTZkMWw5aHQ5eWZORUZwZHc1MEQwam42SXpRemdnYUVvbkY0Qyt0S1dyWTZhT1pmb2FiTTlRSStCc0N6M2lzejhjV29kRW5QRFZpTG1FQndzOVdoUWlaTmNSaWx2c2VkVkpuU2dNRWVQUmlxVEhGSkpWN0lwSElIMHNrT1lPcWFnajZCZ1hEczFzWU90VFJEeVJrSHJvNWtxNXo5cTZvS0drRmxlZUJJdDJBeUpHWlFzblBCQmkyOVdBTWYycVQxRUxaRUsvQjVKU2dkSzk2NmxZRWVxZy9ldG5PSnIwOEFzQTg3d0xHc1JpLy84QSt5cGl0bFVZZmRtbWtwSGV6dy81M3JSbHFQNGhYZGhmVU5aWGJzWDRkQkpjaG1qMVlOcUFTaFB5Y1htWlVNOS9nR2ZBOUxMNHJFK3pxR1l5MGJ1b0ZQNElvT1l2aUJTazczMXJqSmpFUk05ZkpHN2lvYzlvV0ZVNEk3b1g0djRjd0l0Wm03STVlWWE2MXF2ZjE1Zmo3V1VBaHhIVUdvMWpDNzlVby9OYjNneEYzc2JEUUQrL28wa3I5ZnZsdGtaaDQvQ1FRa2NuREZacjNFZWNXWC84d2doR0VPYW51UDZpenc2S2k0ZmQxYjVzWWtDck9HeG1lVDZCd202UnVXZ3VIOFo2ZGt1R2JiQlJ4MXRHdEVCbkFLeFlGVU1jSnVKc2RLRzg5V0tpU1I2T3czRWttSUtnNXhTSHcyMjhvL3NXKzBjdFlYSEZoclFSUnlXRzljQThOK2JlSnZGNEpBTXdNemg0S1lpaG1lQWFSMUh0QitxNlRsNEtQZ0VTTlVqZjFCb0dPMDZjZFlwOU13c0Q4VWEwMUNTdnFFYlp3WExvc0drcmMzVnMxYW9vWlhmOFgxZkNObW84NTFXbEVFS2lUUHA2Q21kcUxYc1hPUWhrWW9vaXdKVUZKeHRGN1A0NWdITk9hZTlzQW5rbCtYRXZYejZ4aHNGNnRsajFuR2RBWXZlNzdIc0FPa2FyNlQ0TUJQM1hRcXlZbnJsemhhVnl2WE9oWkxKN0ZLUmVia2p6RTZrMW9rWGtRS1dTaSt5NjZXNCtFZkdZQXJLdmVaenlFL1VSanpnRmZXL0hZVTY5dGNLKzVsWkdtVFlNMUt3MFNJemdYUm1OU1dGWnNGYVNvK0NENWZSNDdnODJHdTR3cHY1dncwVFJoN0FqWmJ0Z0loQW5PMlkzSi9hWWxlVW9UdkFvR0JTcnhMRGFHUFZFQnpHdWl4YmFwS2FsQXo4eEttbkxvSXQrTm1SekdLWTdXVmZRVXRUa2J3dWx3Z1FLNWsxTUFqRlJtNVprZGVxZU9oQkxaSlp3bGdHazEwQU9WZldpL3JWV3Znd04wQ3NrdytiUFdvbTZJWU5WS1hXR3Rqb1F5dXRUZFEzVkFDdFpkR3VZa2VUSUR5VjIwUTAvNHdNYmtPS3BjR1dObkp1Qm5VNkViVnFheWVncGJkTzN6U0dwODhMM05oSFRPTkloL2hJTHh3dmpTeVB5MDkzeW95dXRYNTJHdkVOcEdKb3dXS25CTzVabzh5NC9BMStlNUhpaHJzQ0I3Q3NXRFdaYnVvMHFTcDBuU05YOVRVMysxckNnVm5pYlRxeXdoQ3hqN2ZmV1dkWUwwUWJaREI4bldNKzJtemRWREloNWR0bE5WRmlub29SU0prZ1lQZGdlTnVKTkZXM0pmZEJTVUpON0JXYWpxWmhYQlFCSmlyVFRWU1dJY1RZMm5SekxPeVdSOGJlSStmRWhrdVQ0YjNQd3hPVlZDZkdDV1NUK2padU9JYndQMEhRNk1ia2FMRjU2NlgwbzNLRG41MC9tcHZMMEZEVU9zUXBDQWNiUHEzaUxCYXZtVUkrQUN5cG8xMlRxNTA5dkJNUjdzVE44cnJHMlkxTGNsODR1OUxhN2dhUk9oWEgrT2Y2QjJXemc5UXZSbE5yNC9CQStTWTBCOUMvRTRFb0JjMTFjOU83bHFzTmRiVXRmQ09TSWQvUXo2VzZEOU1RZmJkTTZ1UkNzMTBrWW8xZFY5NytLSHpQbE10akJlVi9OZjJQblQ1WnFseVhUcFJscGNxTEEvQWlMOFZlaWJXc1E4cFU4WUlmZUUrcVVXc1AyQitpRHdHRTFtNGp0SkJrQk1YT2orN0ROTFFJdXRjd2VqNldhUDc5dnd2RGxaU0lUcUZSYUFLYlRQbFRPWFNsRENUUzJlOXRiTWF1Z240WVEzZU4yY0hJdWdHMGRSWTd3d0txU09ydGJaWlU3SzhNZXpteTBCOWZ6TzJxdDlGcE9OSkxQTlpwYmJtbGJTU2pmeWhkczJKZzFrN0plZHF3N3lzcDlkREFRQVNUUnhPQXNCQmh1NDRHTktkK0pWZlhUYTJ1OTBDSXNpQ3k2cjBHMDBSK2JjVjExaTk1NCs0UE5ucXRMVUF2WmFwdzk1bDV1Z0lzWDJ2TENEa2l1YlAvLzdMbHhoMEtOSEZFOTdDUTFlMXBob2JOZjJtNTBtMVAxWEoxZkZ0UjlUOGM0WHZjVGp2ODZNK293V0JYVXZZWTBPeWVjUmVjQmI1eDZEWnRpQTlFN0kvbTMwLzNBZ1FDUjVzYTFnV2xxR1VJRWdUNlBvRytoL05KTHdJUm8wbnhBbXY3VVk3ODY3YjZXMUYyZ0swN3JqbERYN0tWTE5zUUZIQlBMTFllQUtJQy9WdTN5WDl4UVNtVmh3ZzJDNGozbzJrRmRoaFk2eU1LTHJQMHAvNmRPdHphOTlCZERtK3NVK1ZybGI1TjROaXZKY3loQnllMHBUQUtKUkxIV2txdE13a2x4SitLaVZKN2t3ZUFJUUF6dEx4Z3RVM1hhVjNHellVSlUyREp3WVdWVUdkMEpBQStOdmZlK0dydEF5c2w0TFJMNzAwU01EWWtwbElJZlpaQVllQmwrUlgrU0xqYUhCZmpQNjBQYkJJcldQeENhWE9KTXNaM1NhOWluV0gyb2wxY3VNTGk5NlQ3MXFJcEF6ZVFyUktieGFZdFdhSGFLTlFnMGZWM01LRmlKL01DR2dWZXJQUXd4eHVYUGxJeGpwTnZRRzZUcDhCMi9peVZUTUpjNWRmdXJmTjVLOGxPRjlUUmFJSzhILzc2VGYyY2FMRTRjK3N4cEc5ZklBbGdqM3liZmsrMU1jWXp4S3V0WUxsb3hVUUpucGJVditScU45Z281VkxZTjNvdkNDOVBoWXB3QXNuQkdXVnZjMFkya3hoa2w4V1dJY3dnR25jdWRvZkF6bElUSWlhdy9SampHcW1kWmxaT0tzUnZjTi8zOEhvZWJrY3oxL3RLZDBLb0l0T2lyN003RTVla2VBM2xrMmxqTmJJLzJOQUxudFR5MDFkbnBwMlpjK3BOSU5SNVlNcXlBVFhDTFdING5hWEQzTmtkREpPTXRNWUk0ZnpMTEkyYzV4ckkxTlpXUmpGYnlxSkJ3bFMvY2w0T1RHSEcxb0N2a1c0empvdUdlcyt0MXcrSzh6Yjl6clVRS1RDMVZiT2N0OTduZjY3bVgvWkdvVmxUanlJbjcwT3VVSE5RR2Z0TktiUzRTMWlPWU8rY2J5eDBYRHlmbGlBa3UwcTR6TWNQdGs2SVI3UmczeWRYNW5XUkRQMmJGazdoTWdHMldCeEVRQ296OVdtQlgrT21sSUdxd2hhY0d6YTQwdHpSWkJNQS9mWHBZOW50YXg2RVRiVERCVGp2ckdWN245R3N3NHI1blNtQ2tKR2pnTlNLc3lHRm9jWEpSZktYdVFIRFVpVGVySm91MXIxc2lrY3hCWDYydW5yUG5Vc3J0clZ0UjBtUkJiUjFJRThVblk2bWFydUlQRDF0YkNMQlliQkxlalJ0NXUxS3A2L21nemc1UHpxRjBUcTZvT2pmN2N6RU5rZ3l2RWRQTkNlT2ppRWpkVy82K2JscDJFSDRKbmNHa25ZRFhhY3hINUUxNHNhUkYyREdocXJPRDg0MkhNRW1xMWF4ZmJmZ0hXR2JtTGRkaXF5NElMT0RxMGtDME15aExEUUxVYklNcWxkUlhlQ3BUTFExaXNXOXlaaVdLTEFsMWx6UVAyOGpIOEI3QWFTWC94dG1kRXc5MXZ3Tjllc0pDRFYzTVZVM2trdW5acyszK0NBSmVpdmE1QVZueDBrUGlHaDVpakhhbi9ZWEJrSlFEL0Njb0VyNHdFQWFJbGVjWXBLSW5BSXNNMUpNN0lGMllEMjZ3OTZkSUJmZ3N4ekx1Q3E5WlJHOGxUd1VUZy9NODV0UTFWSTFoTVl5RDR0L3VZSFBGYnJSTDVRaHI4c05GOXV2SmVCQkEyUEgzRG1XQmhpamx0K080eWJVMEtXRFBWSlRDalExUEwwa1QvTUEvODNocFp4bFZnNXVhRTNTTWx5QW0zVzZpc0t5bU1MRWNJVE5OU0o1OVpEVktGMUpRRTluc0VobXc5T0JlZ3lZWGhta3NWdEdZL0lWQmd4ZDFFOWlNVkNBWjJZQ1FQSndpN1JKQkJtT3VWdEdOVWRORGMxMFFucTRkL1ZvdUVBVEFhWFozUVVRYnhYMW1SckFBSEx0anBOVjRLU3NZSFUxSnEzQ2thaW9PRjdncVloangzRnQ2aGthU09zMzdXZFpVWU9pNTdXczhuK2RGTmhGdGF6UEU5dy9lMGV4YjVQY1psTDlzZmxJRHNGRUU1YXpPT2VKVC9QemFUSVVGUjBYcGJlRVNNcks2bVNsaEE5d25Oa3J6bVduV1QyN3FzQnhVTm1RTTJMV0QzVnFLTEJ3ZmIrTW5EdkNFcTZWeWFpeDhObXdkZm9ETVdwMzA2Z3hCdHYzQit6VzVZdVN5QkRobmlleE1RcDhwTmdXNnVROGZMWFQ3OUxZejNHUG5JdUFwS2RWbU11bDZ4VHJ1aXRycHNwVEFxV09CYU5OdldBYWdxZW5tQ0QwZnpZc0RqL3l1di85SEFQTGNXSFhFc1ZRQzM1UHduMkZUeThGNm1JNEg1YWd2OUo0WVI5Vks2cHZUdlNFWENLTHUwc0tVeG8zeExzNnFPK3J5TFlpVmdWd0w5M3EzYS9MYld4NFZzRXhGSEh1aFRwd1Q3NVlwaVhKK2FMTjBVWkg1NGFWN3gwZ09VUkc5aGpXbmVPUjQzcnh2UzJMK1ZSalJyUFZEM3BPYU9pc1ZNSnNGV2RXd2hwZElrb1k3WDYwaVFKR0pZZE5tL1VkVDdyOTV6L3dEREUyb1NUSTRMOFFVQm42aTExLzVVdWpPM2VCOW42TFMzQTlndFA5NjJCYkY5eFJ5QU9OS0lvaXptb3cyeVNLNktvYlZjemE0YkNLb1RGNXRRNEdiN3VLRlg5UUF2N1JJTTZrdC9JclVMTXRmNEY5VkN0ZnF4bjc5MVVJdlMzVndXdkkyWmZrU0dpOS9HdlNPeWdOL1JLSUZXLzYycjMrMmNjbDRrRm5mTWowZXNVcjhGQUg2NTd5UnR4L3gxcFYxMXdnYVhYOHAxUlNHZW95N08rbEkyWGRqQkZDZ080QnQvdzNOTDcrQUVxcHB0QVBlTDF3c2hQSGpIOEE4dlVOTmp5RTY0YWtSS2trbXZDblFZdjZsWElYaldxb1BnaUlpa1U1S3Rad1BVSnVJcG14TVJIVHR0VGtBZDRIaXhBSzJnOGxVYkhqYy9EWGlUamc0Z3dTTE5rcGliM0MzMUR0bDFKaHkrN3ZydFRCNy9JWkRZSFVsT09kcURDRlh4U083TXV2Y29qYXovcVREMjB3Z2VkaVZ0RE9LUUZXQ01VMHNtUTROMzYrVllIdjFlOXFSbGZHUHpSQ0trWnJUV1ZDSitLWGs4U0pueEZrVTJlUTRzNHhPYlRSL1k0eVh6dnBVdEQyZVhtZWFNSC8vSXg3SWZzVUFxcEF2Q1R6K25ydGpXcU16VjNEaFpraDdTSXg5YlNEME9wNW01VitVSGd2Wi9ZT0NKczR3Q0hLRzV6b2VGcXJiN2F4THBEWFd6dTFIWHZEcW56b2xJLytXZy85L0lFSU1yaE5jeVU2VUpVZ1VKVkI2QlVCYmtvMUorVC9sbXYrVUtJNkw4S0xvSG9QRnVlK2t6NEdTT0RaYTBLamtXZlpMSGplYzY4U1BRWHg5WVA2NkFaTlZmYmdrZklLeHdmV3N0THhGMFpqb3VPVWRGOERjeG82RVVTaWlUWW9ESGZmdUI3N2dra1pBQ2ZsTjF1eHBwdDdQaXRtSFlVMjJzM0tjR0xmQU84NXVQd3ZhOEhFbjFSREtlcnVjU1Nqb1lUZnNqemZNcEhyMGw2Q085S1Y1SkJ5YmFVTXhQWS9saW1uSFJNZWxkOU92d0VGUWh3SXFTaC81V0dERVRaeXhJUzZtNG90UU5SS0hhZVkySlVCL2lTdmswSE82Sjk0YlFHWGN4VWwvYmhkd0ZiQTFsMzdvczJaZ0pPOEtzcHFhM050Z2RIbFBveEhsZ3JubkE1aHlpK2R3U3cxcjNSUEQ0cVlWS1dYZWNINEVkSERNVnlFdlZ2eVVMWXZjcjZLSGNqUUMvUXphRHVBQkpkd05jZkZrSjN3VWFXQVJqR29FZWZqSE1HT0VBMzFTempJb0JVdTFUMXFVNjdtTWJwRXRDYXpPNUltOFRuY1RaaFZDV2ZJaGwwem1kanJyM0huME5nTWR5RUtYd0VuWjhmd0dGSE9ldlA5TlRzMHA3L3FEUDlkMk9obmNhL2xTdzRmZi8wSWlwQXBqbnhTaXFGK1NHVUJ5dnh5WFJiZEk4K1U5OW5hZzRQVjgvcFU3c280QmJnVkVYTEIvd2RKTFlEaEhUclB4VWgvakJIRi9MekQzcnp1Y1owdEluNjlyYjZ3eWNOSlFoYXRON2VjYVc3UzJFbi8zT1krUTFKaS9EQUhORUE0VkxPWWg2bVVpR2RpOVRDc3lzV1oyOXMyUnYrTXRKdzduQXZnZXhvb0ZXUnNseTNJeUV5ZkhEbzd2NFpPbUFucGMxbG1IZm8vZnptVTJWb1ZaTUQyYVlHcW5jM0U2alIrWGF3RXBCdWl2Z3k0K1d0K09oVGdFVHZPTWw1U0w2VmtHUnB4dUlwemV4YTE3R2FRZ1p1ZkRBUmhOZkFpK3lmTGdkc1l2UzN0SXY0ODhFVkNOS2dKcWZCeS9ZeVl2VVZoYXFKZmQ4Q1pLM1JEUmpVT2R2Qm0wZUZjTDYyQ3Zvd21ROEpUNSs3UldQTXpNU2pvK2ZqMHd6aGNqUHZpWlhOMHlJUzR2Qi9yT3o3YWV0eTBOWk1zSXZkbEJJeW5TbXNiUElwVXhMOGNpekV4ZFFUdGtsR1RkMi9ray8wVWk1empRa01FTlVUNHl2cUJoWVd3V3h0cjNwRmxUL2xrbjNnRFdDVWNQVUFVWU5TS2NyOVd5Y2ZyNGt1aHNzT0VlUnVBdkJBcDZBNXgraWZSY0VWRERnYml6dUt0L3I2VnlBaTdiQ1BKYWZLVmpHbkNTejZqQUdmdlNLSFFqbm9WcUY0SHNIRmdxQVdWYk15WmVCdklWcmlDdUJuVjY1bk9hL2hxQ1lzMldZOTJZK0FSYjJWcURxcExreExhMDBoUEZ2VFJ3OVNKaVByaFIrNDJmSExGVzFRS1pFMjlCUGlSc3R3SFdnQ0JtaUpDRU93djNkVTJScXlzUXFnblNNUDBudjdQRDEzcU1NM0NTeTU2Z2xTUWlRZFM5OTV4VW1PTzJKMGpaME9EZmtFUEdRcTFEQysrcWFaTC96ZmdwOUcxaGVmelJDcGVaYXhpSEdJUTRPczhPajhHdVVZL3lBR3o1UkZ5b0RZdFoza1JLckdXRlVqYUR1amFaTzRGR1hLa1dJMzhlOW45ZUdXYWsrMWdYNDQweHd0RTRRemZjSzJxeWxwYkRva0VYYWREVWgrNHEwU2JObHBZVmhqWkVwU2NWNm9qQnZ3NkJoTVZIMy9DTkN6czYrckpmQTJUcVVMbk15Y3FqNDlZeGt3WVFNeG00cklTL1dYQVVNNE9nOHQ2NEd4UW1QendVS3pMcndWVnhlT0FCRm5jWmZ2VXJEdTk0SU5XbmlSMHdzVHZwR2ZtTkRRYWd4TSt3am44dDZsYmFlYVFvVHRWd1B5UG5TUEZpVEU4VDNFRlFDZUhqKzJ4WU5qZWdlUzQyRVk4VFVtRUNpa2o0MlMwZmZsTWVtRU9TYUFsQzloRlYyZ3dYYkVGdVdNMHBpYTRNQldvd01JMG5Bc0ZJS0tPUGgwb21mMHluNnFFTTRnWkdUVndsdnpxd0lSamZuRExGa0Z3S3g5eGNqN1luMnd2aTZiMC9BdTRyejh4c0dMNFRBUW1KNTlIUVRzQzF4NTd0WkZYMGdQd2Mxa3VtU0lDOHBFUXUzSmNyQ2NNQklFWVVPOUJYc0tTelFNdGs3VFZyWVdEQmJHblhZYm1WNTM4by91TTRybUZPY3MxTWNkbGd5R1M0aEduOWtyOXBYR0V0bTRyMHBkRklyb3Z3a1h4NUhNZ0hYMzB3RlZyeWRabnZmYjd4T3NzNDh5ZnZzUDB6QlBacEdwQjhrc25SVVBnalF3TTRObkU5N0dhV0cvQVIyendPN2htNEM2c1YwWmJNdmFrVzhPZVBjN2hxUkxYTFRSUWNGQURpTDR2bVZkMHJiMlNNaFFCMFZwMXdPYUZLQXVTeTZvelhWTnBRb3d4bDJDY2w1TnlIQVRsNFNOTFRvUFFsRGYzWHJraTVQK3NiNXMvTDExQ2dkWVZ2UG4zclJqaS9pRjdsM2crMUxFRlgwSXA4d1FWaVhwWlN3VFNHZUwxK05YNnFDKzdpcFFJTEZVNW4vbWdzRjJqNEUvUThaRHdxeHBUU3RpNmxiOWwwdThTQndpU2pqcG9yUEVNY2wxSzBIOXdvTWJsVjhBSEYrQSsrUTNYODNUZEdLODQ2TEEyNVlCb0ZzaXJrMml2c1NhZmQ0WnpkZE93SGEwdmRMcnVjNVNMelNZNm9KdU5Qc0JNWm5YbllON1ZRQnhFb3RZSlIwK2svZnljeFQvMS9iS3pNemgwanc0TGRxWDRhQUcrWFNiZDI5Y0tSc3c0NnZhUUo1ZmRTQ3Z4R01sSHpPSng5TWFTUkV3UFllcWZSOW16Mk9BQkhETmUxWno4WWNFbDNNWkVCZ1BOdzhWaTBFaXdEREpLNDA1RFh1K3lPRDQzMlQzenFYNlh3Z2dLcThKZ0ltcHFtdWFVZzcrcklwSDlDQVRQRUNoUzVNT0xJa2ZPTElraG44TUgrY2tMSk14WnF5Q2lhQzAxeXZ3cHF5WkhHN1dWYUo2MUo4ejlENWs2Uzh1ZFVIUm5wWlFVNFJ3ZFdMMmJBOFQ5UWxuaHV4QmJSbngxSURzV2JnMjZDUGdiY3g0a3pPampTNmduZXhrS2lPRWhJRGlwUmN1Tis1SWFEbFF5Nzh4and6RlpoRXJYYm9VVmRBWnBVaUJGVzJ0TEcxdXFZZDJpMlR4SFVlQmtjN2dWdW93SENPSmFLR2g5MUhlemwrOTViaUh4WDlRaTRnVVp2OXBXVlZ0K0pXTld0SjdjWVRDZlJVQlhEZHlPZXQrcWUrb0YwNUtaMFBINXV5eDV0SnlEVXdkb1FZcVpaR3hTc3BWaWRuWEZCTnFBcUJTeE5hNjBNd0hCVkd3SmRwK2UzQXN4R2hsblBNUldHZ0ZIN3Zac0JJTHdmUlY0Mys0UXNDL3V0enhhVTNIVFFZMU4ra3pGbis1Ynl4T2dMK0ZicVM5NlArRnY4YWNHbXd4cTFlVnVtWFRoT1JFSWRJb1JaQzBNVkh4SG1zcEI3cHZSYXByZjVMN1kyL2hJK1pEalMvYUF2ZmIrZGRIdHh3dFQ0QzRLTzdzenl0VWIxT3d6Q0RMck9rUXVKOUFWZUVjeEY3WVhnSFJTYkNnMmFhZk1zSnB2ZE5HaFZxTUwyVjh0YTZLSzc1VkhRbmRsZFgvMk8xWmovYmNkdmt3cGZxQm1tVncyaks0K2FQMjNPcHVDa0d3dUtZN0VqTEtTL3kyQjNHb2VFdDMxcVNtMWZkbnkxbFRBRklSODBpVHcySUNqQWxlYmM0cFFjN3JJTVNmVkxQRno1aS85ZENPcE1PdzRlYTNWc1Y1V2VEOGZSbk9CWFVNMi9nT3JNMVVCaW5uTVd4by83YUdCd1RoSjRFc2lPQ3g3TlozdlZlOTQ4ME04L25OSDd5M3lHT2ZxWTBvSEdXUm51QjFyTWJxWkRJeDVGeGExUGJVUFVUZkhnMURqZXM2ZXY1REtaY2VGTTB2a25UL2dpcE5kTUJZQ2dMcEpsMVJabjJLRmdZUkxxd1pJZjcyY2JjL1RTRWpLazVWWTZIZ2ZxUGJGRExpRHdyeVlqeElmcTVhTjIvY3BRdks4aHVzT2xmQURzS0g4NXc3c1FWajlqRkxEUGdhbGFJVnRmYnN2QWpHWm1idmNEUkZYV1p0RkxBcEhxWTFVZ05sT1cxYUFyMVFiMzJ2TmRSKzhrNklheXZIaGZIVUFKRUhWbHlUNG5TVGZrTjYxdDNQOUxPQk0wMDdrcjJ2eHl5L1lGRk9GT3RrZ0VaQ2lOdnNETlRBa2RPTjV1dW5zcnp1bSt4akZ5N1ZFTGxuUE9QN0dOT2FKQXA2ZFdpSjVab0dhZFFpQ29KUjZIUytmSUtxcE84bmcxY3o4NmVGL21KSjVDalZNMnF2SmxFWWlaUWl2R2hDYU9GMWhDYWFsY1VKMDkrQ2s4SjM3OUZyL0V3eitnZnhyaVRxdGFtS29Tc1QxQ3BJdGoyWDNLMFFKc2d0TGw3Rlo2ZTQwUVFpdWN2NTVvS2k0ZC95TFNQdzJ3YnRIYnJnMnArN3Q5RnFDMm1Fd1FLTnlvSWEyY3hjZGxDd01KT3ltSjBlZExudUlRd0VuZ2xjWExWMFpXRHRlOVlSMGl2WGpXYzE1UENFcWRRZ1VDdmZ3ZWlFajFtcXRSUk9FNFZPSWpZUnM1R1ZIemcyWVVabE5oSDVDWExndE5xMTRoU1I2WStteW9yRkhCN0VrV3NhRU1iaHJNVWkyK3hsd2VzcVdRUkFCaXNEVnJGYjQwK0IxeTlwcDJsM1ZtMGNSei9HK29PRVY2SEpJZlRxaW9zOU5wVkR3T0tqanU0YmRKV2p5dExmYkxua2tHTHloemNJeGt5V004QjdkaXBIQjUrMXN5YS8zSVcvMVZNYjJqMGkyeHZvNktXOC93Z2NlSThzSW5SVlY2bkVJOElLQU1LRGs3MXUzY1dUcDhiaU1idnZkb3U2QjBlSk4vMVFCU3g1dFR6ZzVrK3dkb250RU42Tlo0VnZlK0NMZkVhS3hDeU1jem9ZQTh5VU9DT28wZkxybExLNUF3Z1VncnJKWjMrdHZiK3dZdUhMbG9kcEtGdWJFTHFiOHFoRjVDbDRUS3dqUzBhZERTeTgvdVpibkRKVWdQS2NxN280QXR4UWpDOE1NQVhpaUg1YUZFcnpqdWlCaGdnUHczVWRoQnlHR1ViU3FZSXpFUGNVdWIrQkM0TFAvV05UTlFiaVFUQ3dBY1F6MDUzUUJKbVF4ZXJ3bG5FcGhqNk96ay9hd3ZwdzNNdW9WRkU5VVBHVmxqM1ZaS0FnbmZVYlVnVWRnZzQ0Mm4yVkdkbXlKZjFZQmlaNVA5QklwZnJIYStkQXo3U1FiR01lcUVkRjErTE11OW9QL0FwL1BJdTZNZ2s0WStiaUNoeDh2ZElrV0ZBWk50QzNqMi9DT0ZLdDh6SkhNWGpVaUlDM1gxbnVUS3pBU3ladEwxSFJ0cFgzK3cwUEdDL1RFR3dWZlVuYnZNSGxZdGxTNVEyYVM1MFdSMDlmRDFqVndLSGxoUUE5UnJSc3h0K0lqMHNSRXpiRW5HSTYxdCszOVR1bDluTWlvdTVpcTJqcXM3UWoyOFFvbXFYcEg3eVRjNHpleXBjQkhzU1d5U2FGMlA2QUtrZ2NlTHhEeitTekIvQ0F2SS9SSjFQU0d1MkE0NFBBVFBVUlNOaElXdUhlR20ybTR2bHR5MXJzcTZHMDR3ajIwc0pxWUhhYmhkT3l2amtRUHB2Q29jVzZibDdPWjBUSUxsREJOaTRYMVF2UjNDblcxdFpBVmtnNjhteG54Rkx0TFFnemI3amlDeUVnYW9vQ0lDazJQVHRZbkg1YjVDYnFpY2NSaUNxOEU5eEErVys2Mk53eEIvZTQrQ1RxUDB6S0luOHE5dStCYVlJeW1pbnBKS0JxbVNzZVVDK3JYOVl5aDVGcW9TTDNsc2JHaGE2RWpjS3hpWFZTdmRLU3V3NFNOcGR5UG9nNGIvSjB6ajdIeFpPNW9aS29KUGVLOGQ4eHEwUWd4QlA2Q0phWTN6Y3paTmc4bnJyelNpTXE0TWdWK0YrSGxPL0RNZHYya2lvWE1PSW5jYU5yZm1uZ2JQNFc5aWRFbUdLOWhVeDZvUFBIRmZoZjZHeEdEbVNTOXpwZ0c1alYxeHZYaXZQdldFN2xvOXJKV2pWdDFqYXhvWUpRbHpZOWoyRi85YU8yWEpGdUFMa0pWaVZXU25CNTVJUlpmLzhRTVJzS2wwaU44TWZKdlk0dFIxR0hnbHVVQlZUTzFnbjQ2Tmd4a0ZCSlZEOHRWUHI2b01DRHNUbEU2NGN2ZUhxL1dML3BzR0ZBYWNhY05BdDNycDdxeHhleHZXbzFLK3lFcnRCS3QzbndGaWpnbEZVY09JcVlMMkhxeVh0REdVelUzemkyY1VKWVh1TC9ZWmZSV2FGN3MzZFpYbXo3Nm9NUmpoMFkrUDcvWjFDZDR3Q3EwM2pkN2p1SDVDSzNrOHh4Qi9FeXBiVTRZdkZDc1B3UXlOYU9iTmM0NVZmN0tWT2pvcTgvNkszb2E0VWhXeDJpejBqUDNqdStKSVVKalZCNWdEYkFQaUZsNm1IRjVmZG1JK1JWb2tOUmZnMW9lZTlYTXlHc24zN05sblRCZkJIVy95ZndJRjF6QURmNzJCM3BlSWx3TmtCQTJZSHRueWVnQVVleVBZdHJnWlJIT0EwdTJKWEFpN2UxTnByRlNWMXM3ZkRoMGg1azd4dncxbmJsU2RieVhTbGFqUitSSjRSb245Si9SbmxBWkFZT0lHNVdhWWl1Mko5bjJySkk2elk5UnFxV1hDak5iK0ppcTNHNDM3NXhvVDBuLzFvV2pIaHorL2pNaC80WHdKODlGN0VsekRDRUZzMmZhWlpEL0Q1S2wzWG02bFlkMHhMNVpyNm1BTzVHRVlaYUtCdUl5bG9FeWhDZFJ1ZjFySzJzTFVoWUZzeXZzYnNDSzZQWU15ZEphQjFma2s5dDhwWU1WblB4V2M5dGxmR1NEZmR4RDJqbkFYOWNsRXRGMlYxNHVrNUt3ajhQSFdXR2F0MGZKWFhjZWYxaGg5RjROK3djYmZGZVlVUHdUWSs4d0hGMDZONXpSZ1VhbDYzbFB6NjQ2VC9BMDF5NkJZRUxEb0pIM0gxMkZuMzBnWVQrNnZick1NaVJwNitOZGFCL2lKalV1ZEFROXRxYmZlbzNLbXlvMll4QXU2U2hBS1o3ZUNaMkQ0UGNiVEp5QnhhOW5hZ1c1cUdmSy9FenNJZjVtSzlwdm9rLzJoTURKQjRYS3BldUZBRlNsY0Foczlxc2d6N21BaHgrcGt6TWE5bVd0VlpDU25iSkdNZG5XeEFqcms1QjF4NHZrQm5YajVrTkFPZ0lYSVRuQ2JNZkwrbXhzRkk4RTlNa0ZxOHg4S3lUUUNoZlNkUHZHcDlLQStpd0VLUi9NV2VWY0p6NWh1eThTSmJacVducVBCc1lpMkJsNXkvQUtzUEZITkJ0YkVmOXkxeWkzZWhRUDVEd0NPeDM3NkUxWW1TTkp1VnBxNnM2T1FOYkpjcEZVaDhydmpGdUZTYWM2aFlxajhlL1BsOGloZC9rd0hzeUFQWDZmU1IrZ2lHQnM4RUVzOWZlcnhUOG44MFl5T0VKaGhLV3Fmb2FuS0djNXRrWUtkYlVwTHMrN2dHbE9xOXJaaGxCRjlzOVZBV25TVUZsR2lRUWJZNi9hV0ZLdmhYQTFnQTRBNVdHZFNiOUR2cVhuQUVhdXcrVlZoanFXWVdMdDV1cE1JNjNpVjJxKzdKc3NKMG0rTHFsTnVpS1BrN1JkczAvYXJFQllYQlp0UVdzVGZsb2d3VWpKV2wrTW5WYXBiTStPbzUwNVhPK2hIZXEzRGdQMWxwSnpIQVlHZzVSaEk3ekcrOGRWNVNGWERzc1BINVNROVAySWdOaHcvaG8vMk1Ea2drVGpyUmNxdWlYTlNSY2xkSnRrSDlQL3FGaEc2bnpnQXgxendzNFRnSDd1Sk9XZ1BGY2N2QVptL3h5MmN3bnJnQjAya2lsN0dRK2dtQlplN2thSFordWlWWndaT2YvMnRwZ1RXaXpWODd5VmpXYU0yMU8yeU1taFp1dkZKeXBTdnBpSGt3b040ZisvTitoMlpBY2V2SjhEOTIzUDkrd0ZOSHM1NUlhYXhGMWtZU0RrcTlTMUdQT0s1ZGZSenNVQUhScndoU25UcVRFeDJZM3dGaE1rMGJkeHdaRDMveWhXSStTWlRXek1LRXp1OC9nc3U4MmdraWdyNXFEQ3QwU2E1cVA2MVIrKy9rRXE3RzlPbitNVTBYcjRvVEhOZG9UYWplQnRYMlp2VjBYUzZLM1RWUXFIY0Q3SGc0UGFDc0J2OEFydytaR3N2N3lXK1VzVzVQckNDdTkwWnZ0M0h0NFBaREVuT2VkTFR4eXBRaDV1ZW5ERVVGU1g4ZVdYb3pOTk1RZUFqcllzWjViNzRBL1J5R1hoNzZjRzZKZVpDcGlpTjhZUUdCOENaeCswdWRnVnR2bjRaM0k0VjFrZUY2YmR1Y2h1N3NjeDVlOTMvc29WZUJpbHBsTGxyemxpQ2FBeWVvN3F1cHl5aU9ra1ErY2xTR2t5MnZrZ1pnbWhDSjFNTnlYcVN5MjVmVWJIc2hNVExrOVk4VDNSTDFTeGNUZVl2SHNGS21HSVprK2pCZ2tZL3NTTmxDT1N5UnhRZTVxR2J0bys0eGp2ZFJXUnB4dnk4cXgvSFJzTVhhS3Q0UXA0N05qY1BOMVVHTVVjdDFMWE56UTM2NWFWNW1mQlRnTG1qRGxkdkJBdE5NK2pBc25aVnczdGJMUlFGWXBNaDZ5RDJTdW50RmN4ZG14Y3NUcENlYjBRTjNqVmgvN2JyTk84QVNqQmdhNXpVajZDM0V1bzVCUkx6SFNUTGlNVVN0STd2aUVOeWlFUFV2aDFHZDlrd1RXZ1BZQnZ6enVOQmw1YXNWcWdDaXJHeVhKR1RuY1ZYZm9GVFlvOS9YZFBFaXIycWhrTjZTU2xSYmp0V2c2Q2lkbjZCdm5YQlNVbEpxcDg2akJNeFRpNDRRQWczYklVMmJIQU1CTTlkTFJpTyszRFppdkR4dm9xWkFHZmtoWUhzd2h2d2RoZmxvQnlia3FISlhPbU91NlVRWVR6M25vRVRDSUZFdnkveHZWSmcrR3Z0QWQwOHlJM3JZYkZHSFJYVW1wSHhMTkFxdVppc3pieVdpWGk5Z0FKSGR6OVdJWHlkSng3NFFTbFY5TUdpaGpaZk52VWVMRVMyWkxoM2kyZ2ZDWXo5OHg1QzB2WjAzV05MTE9QZ1FYUGlQekt0ZC9NbmJoL3Y3QmFFdG9KZmV5QVQ0aUVOWndXNnhEaUtvN0JhYlZxV1FJSm5CS1V0NTFDK09STCsvdWNhaXF4bW5xSERORUxEdXd1ZUticVFOYXQ1Y3JZeDF3RVJBc1E5bVhLUkpDeVFjdHZ4MXFOYytLaFBhMEJVaGU4YlhNbjg0YjlmTkE3Z1hMZnEvY0J2bEhDV2RxQjBkcElJS2E0cDlEVC9vMGVCUklBdU9GV3pnK1YxUldPcHFSV3YvNVMyWG92aWNNaUh6K2I3ODlBOERMaGhjU3lMRWFGMENiL3pxVTNvV29CaGdQdzhZSzVvRW93ejFoRDBOOEpnV1NqYlgxSFR3ZjhuVUxLSnpVeWJkOWc5MjBXd29IWUlOcmlKYWZlSUttYTRFSFVhNlZ1SEdwc2czMi85U00zWnBXbEwvWkNZaWgweFlxR1FLL2lhejRWbVB6ME44QytFWFlFMWxtZDN6anNCVUxtTHIxRUszdS9qT284M0I5S2JUR2hiUk4vN2h2NWZlL3hPZzlFcGFjYVFqNkNvZm1wWkFuNURvaHhGOEljN0JVSlV3bm95SWhhTEVsNUt0NU1ZanZUYjd0U1ZYYVhGS0ZnSWF3WHRXcDhtVnVDMGpCMFFnaHdEelhpWHA5WW9wUitvWHZ3S1ZqMVBmRHZsR0hGbGxUckVmMEtzdWpjV1Y5Z3J4MFVjMWtaa3dkUEVhTXp1ODRLcDRaS0U5bUVLTkJ6clFjclZQVllVUE5OaUZPeWlkSXQ5TmorOXNWVzh5ZlBBZzNCc08rR3ZPWFNrTG1aRzhiSk1Ia2VxeVJGWk9YZG8vQzdJRnJHcGJESHhxNFg3bmxCdlZKaU1UMHUwMVVaSDNabmlOVi9VOXFLSEhZamdvejBMejNMbm9VeE5VVTlCRVQ0ZkhpSmRQSTRHYnlvV2FYMXNyUC9ZMWo5Rmw0QVFPays1WEJCQ0F0ZVljNFNVWHFWWFZwcUhzTk9QamFlNFNwalh6MjU0TE03ZGsxeHJsc1hCWEpMamx4djg1MlBuREkwbnhUVU5ETWticTEvS1hrbjdSVnRZMUE1YkxvVTgreWcyVE1yNGdueDl2OE9EYW1qbzZyakV1TG5FNUcxY1FMS05SSEtsQlN2NUwzZFVZeHNweFZPZmxWSnF2dlNrRkNlZW0yYWFVTTcxL1VpUER0NlI0OHQwU2g1RHVMNW9vTXA4MiswajdscjNTWkQxR05kaUpJamM0N2Z6eEtIWjBraG1QbXVXN1Y3QjdkWFNxVk5HNkRLS2xqNitvNUtTdDBkaXFqNFFaN0pMd1dseXZ5U2UzeVRjVDFqRXU5eHVUUW01RkV5QWtESlkzenhCcXdGblZ3Vi8vZzRMSm8zMldyb21TSXdtV2lJWkl0aTlDUEtYdVZpUmFGaWg2ZXRKU3hlVnlTU1hCcUJ2aFA4SHdlbWxHaVpzeHgrZ1N1aFFhdmFVNit6cGZSSGtYVGRsaStsV3c2eThuVXRYMjQwamdQMnd3VUtmVTVhcnlSRGU5NERnenlTOUROckM0Q1lJWTc5TkpjMnBqdVZsZTVMZjF2YlNBVUtKaXdkTE9GamxTM2pITjBwMkhHWmF0ZzVIc2lSRVpRYkE9PSJ9"}
+          python3 supabase/drafts/kiosko/production.py install > /tmp/install.sql
+          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/install.sql
+          python3 supabase/drafts/kiosko/production.py upgrade > /tmp/upgrade.sql
+          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/upgrade.sql
+          sha256sum /tmp/upgrade.sql
+          python3 supabase/drafts/kiosko/production.py activate > /tmp/activate.sql
+          (echo 'begin;'; cat /tmp/activate.sql; echo 'rollback;') | psql -X -v ON_ERROR_STOP=1
+          sha256sum /tmp/install.sql /tmp/activate.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_manual_treasury.sql
+          contract=$(psql -X -At -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_production_contract.sql)
+          echo "$contract"
+          [[ "$contract" = 't|'* ]]
+          bash supabase/local-tests/kiosko_concurrency.sh
+          python3 supabase/drafts/kiosko/production.py ledger > /tmp/ledger.sql
+          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/ledger.sql
+          sha256sum /tmp/ledger.sql
+
+
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_float_commission.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_transfer_roles.sql
+          python3 supabase/drafts/kiosko/production.py consent > /tmp/consent.sql
+          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/consent.sql
+          sha256sum /tmp/consent.sql
+          python3 supabase/drafts/kiosko/production.py dispatch > /tmp/dispatch.sql
+          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/dispatch.sql
+          sha256sum /tmp/dispatch.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_dispatch.sql
+          python3 supabase/drafts/kiosko/production.py consolidation > /tmp/consolidation.sql
+          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/consolidation.sql
+          sha256sum /tmp/consolidation.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_consolidation.sql
+          python3 supabase/drafts/kiosko/production.py commercial > /tmp/commercial.sql
+          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/commercial.sql
+          sha256sum /tmp/commercial.sql
+          psql -X -At -v ON_ERROR_STOP=1 -c "select 'GW36='||md5(prosrc) from pg_proc where oid='public.kiosko_gateway(text,jsonb,uuid)'::regprocedure;"
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_commercial_book.sql
+          echo 'PASS commercial book and independent totals'
+          python3 supabase/drafts/kiosko/production.py credit > /tmp/credit.sql
+          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/credit.sql
+          sha256sum /tmp/credit.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_credit_schedule.sql
+          echo 'PASS credit schedule and controlled reminders'
+          python3 supabase/drafts/kiosko/production.py stock_batch > /tmp/stock_batch.sql
+          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/stock_batch.sql
+          sha256sum /tmp/stock_batch.sql
+          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/stock_batch.sql
+          python3 supabase/drafts/kiosko/production.py site_modes > /tmp/site_modes.sql
+          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/site_modes.sql
+          sha256sum /tmp/site_modes.sql
+          python3 supabase/drafts/kiosko/production.py owner_tools > /tmp/owner_tools.sql
+          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/owner_tools.sql
+          sha256sum /tmp/owner_tools.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_stock_batch.sql
+          python3 supabase/drafts/kiosko/production.py catalog_import > /tmp/catalog_import.sql
+          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/catalog_import.sql
+          sha256sum /tmp/catalog_import.sql
+          python3 supabase/drafts/kiosko/production.py inventory > /tmp/inventory.sql
+          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/inventory.sql
+          sha256sum /tmp/inventory.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_inventory.sql
+          echo 'PASS inventory'
+          echo 'PASS stock_batch' 
+
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_commerce.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_service_margin.sql
+
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_crm_staff_finance.sql
+
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_roster_rewards.sql
+
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_margin.sql
+
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_budget_group.sql
+
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_central_billing.sql
+          python3 supabase/drafts/kiosko/production.py match_review > /tmp/match_review.sql
+          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/match_review.sql
+          sha256sum /tmp/match_review.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_referral_match.sql
+
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_identity_registry.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_onboarding.sql
+          node supabase/local-tests/kiosko_identity_e2e.mjs
+          node supabase/local-tests/kiosko_gateway_e2e.mjs
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_declaration_review.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_network_controls.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_personal_sessions.sql
+          python3 supabase/drafts/kiosko/production.py device_link > /tmp/device_link.sql
+          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/device_link.sql
+          sha256sum /tmp/device_link.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_device_link.sql
+          echo 'PASS device_link' 
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_android_attestation.sql
+          python3 supabase/drafts/kiosko/production.py release_pin > /tmp/release_pin.sql
+          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/release_pin.sql
+          sha256sum /tmp/release_pin.sql
+          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/release_pin.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_release_pin.sql
+          echo 'PASS signed release registration, replay and isolation'
+          python3 supabase/drafts/kiosko/production.py release_012 > /tmp/release_012.sql
+          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/release_012.sql
+          sha256sum /tmp/release_012.sql
+          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/release_012.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_release_012.sql
+          echo 'PASS release_012' 
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_tariffs.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_identity_edge.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_capture_recovery.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_camera_scope.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_accountant.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_timeline.sql
+          python3 supabase/drafts/kiosko/production.py plans > /tmp/plans.sql
+          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/plans.sql
+          sha256sum /tmp/plans.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_plan_limits.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_site_modes.sql
+          python3 supabase/local-tests/kiosko_capacity_race.py
+          python3 supabase/local-tests/kiosko_dispatch_race.py
+          python3 supabase/local-tests/kiosko_billing_race.py
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_billing_handoff.sql
+          echo 'PASS billing_handoff'
+          python3 supabase/drafts/kiosko/production.py central_settlement > /tmp/central_settlement.sql
+          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/central_settlement.sql
+          sha256sum /tmp/central_settlement.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_central_settlement.sql
+          python3 supabase/local-tests/kiosko_settlement_race.py
+          echo 'PASS central_settlement'
+          python3 supabase/drafts/kiosko/production.py release_013 > /tmp/release_013.sql
+          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/release_013.sql
+          sha256sum /tmp/release_013.sql
+          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/release_013.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_release_013.sql
+          echo 'PASS release_013'
+          python3 supabase/drafts/kiosko/production.py release_014 > /tmp/release_014.sql
+          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/release_014.sql
+          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/release_014.sql
+          sha256sum /tmp/release_014.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_release_014.sql
+          echo 'PASS release_014'
+          python3 supabase/drafts/kiosko/production.py referral_awards > /tmp/referral_awards.sql
+          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/referral_awards.sql
+          sha256sum /tmp/referral_awards.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/kiosko/0056_award_integrity_candidate.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_referral_awards.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_control_cycle.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_award_integrity.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_referral_chain.sql
+          python3 supabase/local-tests/kiosko_referral_race.py
+          echo 'PASS referral_awards'
+          python3 supabase/drafts/kiosko/production.py session_policy > /tmp/session_policy.sql
+          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/session_policy.sql
+          sha256sum /tmp/session_policy.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_session_policy.sql
+          echo 'PASS session_policy'
+          python3 supabase/drafts/kiosko/production.py checkout_delivery > /tmp/checkout_delivery.sql
+          psql -X -1 -v ON_ERROR_STOP=1 -f /tmp/checkout_delivery.sql
+          sha256sum /tmp/checkout_delivery.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_checkout.sql
+          python3 supabase/local-tests/kiosko_checkout_race.py
+          echo 'PASS checkout'
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_cart_reports.sql
+          echo 'PASS cart_reports'
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_catalog_import.sql
+          echo 'PASS catalog_import'
+          bash supabase/local-tests/kiosko_foreign_fixture.sh
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/kiosko/0053_capture_window_candidate.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_capture_window.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/kiosko/0053_capture_window_rollback.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/kiosko/0053_capture_window_candidate.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_capture_window.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/kiosko/0056_award_integrity_rollback.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/drafts/kiosko/0056_award_integrity_candidate.sql
+          echo 'PASS 0053 0055 0056 rollback and reapplication'
+          node --test apps/server/kiosko-integrity/*.test.mjs
+      - name: Verify module mappings and the evidence register
+        run: |
+          python3 - <<'PY'
+          import json,pathlib,collections,re
+          doc=pathlib.Path("docs/apps/kiosko")
+          record=json.loads((doc/"RECETTES_FONCTIONNELLES.json").read_text())
+          page=(doc/"RECETTES_FONCTIONNELLES.md").read_text()
+          tests=pathlib.Path("apps/web/kiosko/test")
+          counts=collections.Counter(r["status"] for r in record["criteria"])
+          assert counts==record["candidateReview"]["counts"]
+          for c in record["criteria"]:
+              assert "| "+c["id"]+" | "+c["criterion"]+" | "+c["module"]+" | "+c["status"]+" | " in page, c["id"]
+          names=set()
+          for module in record["modules"]:
+              assert module["tests"]
+              for name in module["tests"]:
+                  assert re.fullmatch("[a-z0-9-]+[.]test[.]mjs",name) and (tests/name).is_file(),name
+                  names.add(name)
+          assert names=={p.name for p in tests.glob('*.test.mjs') if p.name!='sms-intake.test.mjs'}
+          print('PASS registry mapping',len(record['modules']),'modules,',len(names),'distinct test files,',len(record['criteria']),'criteria')
+          PY
+      - name: Validate the 63 rows independently of the production verdict
+        run: |
+          node --test apps/web/kiosko/test/functional-closure-gate.test.mjs
+          node apps/web/kiosko/test/functional-closure-gate.mjs --validate-only
+      - name: Record commercial qualification separately
+        id: assess
+        shell: bash
+        run: |
+          set -euo pipefail
+          code=0
+          node apps/web/kiosko/test/functional-closure-gate.mjs > /tmp/report 2>&1 || code=$?
+          sed -E "s/^(NOT CLOSED [^ ]+ \[[A-Z]\]).*/\1/" /tmp/report
+          if ((code>1)); then exit "$code"; fi
+          echo "verdict=$code" >> "$GITHUB_OUTPUT"
+      - run: node --test apps/web/kiosko/test/*.test.mjs
+      - run: python3 apps/android/kiosko/verify_reuse.py
+      - run: node apps/web/kiosko/test/functional-closure-gate.mjs --validate-only
+      - run: npm install --workspace @famille/kiosko-web --include-workspace-root=false --ignore-scripts
+      - run: npm run typecheck --workspace @famille/kiosko-web
+      - run: npm run build --workspace @famille/kiosko-web
+      - run: test -f apps/web/kiosko/dist/index.html
+      - run: node apps/web/kiosko/test/verify-provenance.mjs
+      - name: Record resolved third party package versions and license metadata
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, re
+          lock=json.loads(pathlib.Path("package-lock.json").read_text())
+          deps=set()
+          for path,r in lock["packages"].items():
+              if "node_modules/" not in path or r.get('link') or r.get('dev'): continue
+              m=pathlib.Path(path,'package.json')
+              if not m.is_file():continue
+              z=json.loads(m.read_text())
+              lic=z.get('license') or r.get('license') or 'unknown'
+              name=z.get("name","unknown")
+              if name.startswith("@famille/"):continue
+              deps.add((name,z["version"],str(lic)))
+          for d in sorted(deps):
+              print("LIBRARY",re.sub(r"[^a-zA-Z0-9_./@+~^ ()|-]","?",' | '.join(d))[:170])
+          print('RESOLVED production dependencies',len(deps))
+          PY
+      - name: Android Key Attestation et connexion native complète
+        run: bash apps/server/kiosko-integrity/direct/qualify.sh
