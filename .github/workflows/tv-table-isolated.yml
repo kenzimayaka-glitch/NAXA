@@ -1,4 +1,4 @@
-name: TV team table
+name: TV team table race
 on:
   push:
     branches: [ci/audrey-tv-edu-20261226-r2]
@@ -148,3 +148,41 @@ jobs:
           for i in {1..40}; do docker exec tabledb pg_isready -h localhost -U postgres && break; sleep 1; done
           docker cp table.sql tabledb:/table.sql
           docker exec -i -w / tabledb psql -U postgres -X -v ON_ERROR_STOP=1 <check.sql
+      - name: Two concurrent rooms
+        run: |
+          set -euo pipefail
+          db(){ docker exec tabledb psql -XAtq -v ON_ERROR_STOP=1 -U postgres -c "$1"; }
+          rpc(){ db "set qa.person='$(printf %s "$1" | md5sum | cut -d' ' -f1)';set role authenticated;select public.tv_team_table($2) $3"; }
+          db "update tv_internal.memberships set enabled=true;insert into auth.users select md5(i::text)::uuid, jsonb_build_object('tv_policy',jsonb_build_object('age_limit',18,'adult_verified',true)) from generate_series(7,10)i;insert into tv_internal.memberships select id,true from auth.users on conflict do nothing;"
+          a=$(rpc 1 "'create',p_consent=>true" "->>'id'")
+          b=$(rpc 2 "'create',p_consent=>true" "->>'id'")
+          test "$a" != "$b"
+          join_room(){ rpc "$1" "'join','$2',p_consent=>true" "->>'seat'"; }
+          race(){
+           local first second
+           join_room "$1" "$2" >one 2>error1 & first=$!
+           join_room "$3" "$4" >two 2>error2 & second=$!
+           local wins=0
+           if wait "$first"; then wins=$((wins+1)); fi
+           if wait "$second"; then wins=$((wins+1)); fi
+           test "$wins" = 1
+           grep -Eq 'active|permission denied|insufficient_privilege' error1 error2
+          }
+          race 3 "$a" 3 "$b"
+          test "$(db "select count(*) from tv_internal.team_seats where person=md5('3')::uuid")" = 1
+          room=$(db "select room from tv_internal.team_seats where person=md5('3')::uuid")
+          test "$(join_room 4 "$room")" = 3
+          race 5 "$room" 7 "$room"
+          test "$(db "select count(*) from tv_internal.team_seats where room='$room'")" = 4
+          echo 'Two simultaneous sessions, one membership. Two candidates, one final seat.'
+          before=$(rpc 3 "'read','$room'" "")
+          python3 -c 'import json,sys
+          s=json.loads(sys.argv[1])
+          assert set(s)==set("id seat count closed revision board turn result".split())
+          assert s["seat"]==2 and s["turn"]==1 and s["count"]==4' "$before"
+          if rpc 8 "'read','$room'" ""; then exit 1;fi
+          db "delete from tv_internal.team_seats where room='$room' and person=md5('3')::uuid"
+          if rpc 3 "'read','$room'" ""; then exit 1;fi
+          test "$(rpc 4 "'read','$room'" "->>'closed'")" = true
+          if join_room 8 "$room"; then exit 1;fi
+          echo 'Removal closes the table, former seat and outsider denied'
