@@ -1,101 +1,229 @@
-name: KIOSKO · Audrey Production f782069b · contrôle hébergé
+name: KIOSKO · Audrey 70690114
 on:
   push:
     branches: ['ci/audrey-kiosko-2512']
     paths: ['.github/workflows/kiosko-audrey.yml']
 permissions:
   contents: read
+  actions: read
+env:
+  SOURCE: 70690114370ff288bce7c7f32d64b6810b514c90
+  CHECKSUM: f22e42b9be654f0effe2296567acf8a7ad643ce432b60d000f3f48cbebc01f41
 jobs:
-  hosted:
-    name: KIOSKO · Accès hébergé sans compte ni écriture
+  room:
+    name: KIOSKO · 24 références FR et EN et TalkBack API 35
     runs-on: ubuntu-24.04
-    timeout-minutes: 6
+    timeout-minutes: 40
     steps:
-      - name: Validate public family client configuration at its source
+      - name: Prepare single-use CI recipient
+        id: recipient
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          import os,pathlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          key=X25519PrivateKey.generate()
+          pathlib.Path(os.environ["RUNNER_TEMP"],"kiosko-key").write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          public=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          pathlib.Path('recipient.txt').write_text(public)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f:print("pub="+public,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ github.job }}-${{ steps.recipient.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Verify the KIOSKO inputs from Audrey, including every Git blob
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           python3 - <<'PY'
-          import os,hashlib,re,urllib.request
-          url='https://api.github.com/repos/'+os.environ["GITHUB_REPOSITORY"]+'/contents/.github/actions/original-clients/action.yml?ref=e61fc67da8296be4ca53364438f4e9f7eb3f0666'
-          request=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github.raw+json'})
-          with urllib.request.urlopen(request,timeout=30) as response: b=response.read()
-          assert hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()=='35a63edaca09310239898fc08c8ac82322ba53df'
-          source=b.decode()
-          assert "if plus else 'idupfjbkwjcavyisxteo'" in source and "VITE_KIOSKO_PUBLISHABLE_KEY=key" in source
-          public=re.search(r"key='sb_publishable_[\w-]+' if plus else '(sb_publishable_[\w-]+)'",source)[1]
-          with open(os.environ["GITHUB_ENV"],"a") as f:
-              for name in ["KIOSKO_PUBLISHABLE_KEY","VITE_KIOSKO_PUBLISHABLE_KEY"]: print(name+'='+public,file=f)
-              print('VITE_KIOSKO_RPC_ORIGIN=https://idupfjbkwjcavyisxteo.supabase.co',file=f)
+          import os,pathlib,urllib.request,urllib.parse,base64,json,hashlib,time,zlib,re
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes,serialization as s
+          def parse(ref):
+              path="https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/contents/.github/workflows/kiosko-audrey.yml?ref="+urllib.parse.quote(ref,safe='')
+              req=urllib.request.Request(path,headers={"Authorization":"Bearer "+os.environ['GH_TOKEN'],"Accept":"application/vnd.github.raw+json","Cache-Control":"no-cache"})
+              with urllib.request.urlopen(req,timeout=20) as r: data=r.read().decode()
+              if data.startswith('{'): data=base64.b64decode(json.loads(data)['content']).decode()
+              line=data.rstrip().splitlines()[-1]
+              return json.loads(line[7:]) if line.startswith('# TASK ') else {}
+          run=os.environ['GITHUB_RUN_ID']
+          for _ in range(100):
+              try: last=parse('ci/audrey-kiosko-2512')
+              except (OSError,ValueError):last={}
+              if last.get('run')==run and last.get('final'):break
+              time.sleep(6)
+          else: raise SystemExit('Encrypted input not received for this job')
+          parts=[]
+          while True:
+              assert len(parts)<12 and last['run']==run
+              parts.append(last['data'])
+              if not last['prev']:break
+              assert re.fullmatch('[0-9a-f]{40}',last['prev'])
+              last=parse(last['prev'])
+          blob=json.loads(base64.b64decode(''.join(parts[::-1])))
+          f=pathlib.Path(os.environ['RUNNER_TEMP'],'kiosko-key')
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          secret=key.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex(blob['sender'])))
+          context=('kiosko-audrey/'+run+'/'+os.environ['SOURCE']).encode()
+          wrapping=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=context).derive(secret)
+          def open_message(k,b):
+              buf=base64.b64decode(b)
+              return AESGCM(k).decrypt(buf[:12],buf[12:],context)
+          plain=open_message(open_message(wrapping,blob['keys'][pub]),blob['body'])
+          assert hashlib.sha256(plain).hexdigest()==os.environ['CHECKSUM']
+          pkg=json.loads(zlib.decompress(plain))
+          assert pkg['ref']==os.environ['SOURCE']
+          for p,(digest,mode,content) in pkg['files'].items():
+              path=pathlib.Path(p)
+              assert not path.is_absolute() and ".." not in path.parts and mode in ['100644','100755']
+              b=content.encode()
+              assert hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest
+              path.parent.mkdir(parents=True,exist_ok=True)
+              path.write_bytes(b)
+              path.chmod(int(mode[-3:],8))
+          print("Verified",len(pkg["files"]),"files from Audrey",pkg["ref"])
           PY
-      - name: Verify the hosted KIOSKO contract with no user or admin token
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Préparer le lecteur Google indépendant
+        run: |
+          (bash apps/android/kiosko/standalone/check-talkback.sh build > "$RUNNER_TEMP/build-reader.log" 2>&1 && touch "$RUNNER_TEMP/reader.ready" || touch "$RUNNER_TEMP/reader.failed") </dev/null >/dev/null 2>&1 &
+      - name: Build isolated KIOSKO and run JVM suites
+        run: |
+          set -euo pipefail
+          gradle -p apps/android/kiosko/standalone --no-daemon --max-workers=2 :kiosko:assembleDebug :kiosko:testDebugUnitTest :kiosko:assembleDebugAndroidTest
+          python3 - <<'PYJ'
+          import pathlib,xml.etree.ElementTree as ET
+          root=pathlib.Path("apps/android/kiosko/build/test-results/testDebugUnitTest")
+          cases=[c for p in root.rglob("*.xml") for c in ET.parse(p).iter("testcase")]
+          assert len(cases)>=106 and all(not any(c.find(k) is not None for k in ("failure","error","skipped")) for c in cases)
+          print("Executed JVM tests",len(cases))
+          PYJ
+      - name: Enable KVM for ephemeral emulator
+        run: |
+          set -euo pipefail
+          id
+          ls -l /dev/kvm
+          test -c /dev/kvm
+          # Dedicated ephemeral runner: grant access to this runner user only.
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 0600 /dev/kvm
+          ls -l /dev/kvm
+          test -r /dev/kvm
+          test -w /dev/kvm
+      - name: Install Android SDK and boot test device
         shell: bash
         run: |
-          node --input-type=module <<'JS'
-          import assert from 'node:assert/strict';
-          const base=process.env.VITE_KIOSKO_RPC_ORIGIN;
-          const key=process.env.VITE_KIOSKO_PUBLISHABLE_KEY;
-          assert.equal(base,'https://idupfjbkwjcavyisxteo.supabase.co');
-          async function request(path,body,headers={}){
-            const r=await fetch(base+path,{method:'POST',redirect:'error',cache:'no-store',credentials:'omit',
-              signal:AbortSignal.timeout(20000),headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(body)});
-            const v=await r.json().catch(()=>null);
-            console.log(path.split('/').pop(),r.status);
-            return [r,v];
-          }
-          const edge='/functions/v1/kiosko-identity-v2';
-          const origin='https://kiosko-d3c.pages.dev';
-          const pre=await fetch(base+edge,{method:'OPTIONS',headers:{origin},redirect:'error'});
-          assert.equal(pre.status,204);
-          assert.equal(pre.headers.get('access-control-allow-origin'),origin);
-          const [client]=await request(edge,{},{origin});
-          assert.equal(client.status,400);
-          assert.equal(client.headers.get('access-control-allow-origin'),origin);
-          console.log('PASS Web origin exact, invalid payload rejected');
-          for(const [fields,headers,code] of [[{},{},400],[{},{Origin:'https://kiosko-client.invalid'},403]]){
-            const [r,v]=await request(edge,fields,headers);
-            assert.equal(r.status,code);
-            assert.ok(r.headers.get('cache-control')?.includes('no-store'));
-            assert.ok(r.headers.get('access-control-allow-origin')===null);
-            assert.ok(v?.ok===false&&v?.error==='REQUEST_DENIED'&&Object.keys(v).length===2);
-          }
-          console.log('PASS Edge reached, empty request and unsupported Web origin rejected without disclosure');
-          const [activation,reply]=await request(edge,{action:'begin',identifier:'',code:''});
-          assert.ok(activation.status===400&&reply?.ok===false&&Object.keys(reply).length===2);
-          assert.equal(reply.error,'ACTIVATION_DENIED');
-          console.log('PASS first activation configured, blank credentials refused, no real user created');
-          for(const [name,args] of [
-            ['kiosko_gateway',{p_operation:'inventory_history',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'inventory_count',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'catalog_import',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'cart_history',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'cart_sale',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'cart_return',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'workspace_context',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'accept_web_terms',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'ticket_diagnostic',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'dispatch_list',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'dispatch_event',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'billing_catalog',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'referral_snapshot',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'consolidation_snapshot',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'commercial_book',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'commercial_post',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'credit_schedule',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'credit_followup',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'purchase_batch_snapshot',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'order_purchase_batch',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'receive_purchase_batch',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'site_mode_snapshot',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'set_site_mode',p_args:{},p_actor:null}],
-            ['kiosko_identity_edge',{p_identifier:''}],
-            ['kiosko_identity_edge_activation',{p_operation:'',p_args:[]}]
-          ]){
-            const [r,v]=await request('/rest/v1/rpc/'+name,args,{apikey:key});
-            assert.ok([401,403].includes(r.status)&&v?.code==='42501','Expected PostgreSQL refusal for anonymous role on '+name);
-          }
-          console.log('PASS gateway including cart, inventory, CSV catalogue, Web notice, support diagnostic, dispatch, consolidation, commercial book, credit, batches, site policies, billing, referral and both server-only RPCs refuse anonymous callers');
-          const [r,v]=await request('/rest/v1/rpc/kiosko_gateway',{p_operation:'workspace_context',p_args:{},p_actor:null},{apikey:key,'Content-Profile':'kiosko_private'});
-          assert.ok(r.status===406&&v?.code==='PGRST106','Expected private schema exclusion');
-          console.log('PASS private KIOSKO schema outside PostgREST');
-          JS
+          set -euo pipefail
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?SDK absent}}"
+          manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          "$manager" --sdk_root="$sdk" "platforms;android-35" "build-tools;35.0.0" "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64"
+          "$sdk/emulator/emulator" -accel-check
+          export ANDROID_USER_HOME="$RUNNER_TEMP/kiosko-android-user"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'ANDROID_USER_HOME=%s\nANDROID_AVD_HOME=%s\n' "$ANDROID_USER_HOME" "$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          printf 'no\n' | "$sdk/cmdline-tools/latest/bin/avdmanager" create avd -n kiosko_ci -k "system-images;android-35;google_apis;x86_64" -p "$ANDROID_AVD_HOME/kiosko_ci.avd" --force
+          test -s "$ANDROID_AVD_HOME/kiosko_ci.ini"
+          test -s "$ANDROID_AVD_HOME/kiosko_ci.avd/config.ini"
+          "$sdk/emulator/emulator" -list-avds | grep -Fx kiosko_ci
+          adb="$sdk/platform-tools/adb"
+          "$adb" start-server
+          "$sdk/emulator/emulator" -avd kiosko_ci -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/kiosko-emulator.log" 2>&1 &
+          pid=$!
+          trap 'rc=$?; if [ "$rc" != 0 ]; then cat "$RUNNER_TEMP/kiosko-emulator.log" || true; "$adb" devices -l || true; fi' EXIT
+          ready=0
+          for i in $(seq 1 180); do
+            kill -0 "$pid" || { echo "Emulator exited before boot"; exit 1; }
+            if [ "$(timeout 5 "$adb" -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" = 1 ]; then ready=1; break; fi
+            sleep 2
+          done
+          test "$ready" = 1
+          "$adb" devices -l
+          "$adb" shell input keyevent 82
+      - name: Installer le candidat de test et exécuter toutes les recettes
+        id: visuals
+        run: |
+          set -euo pipefail
+          adb shell wm size 864x1824
+          adb shell wm density 384
+          adb shell settings put system screen_off_timeout 1800000
+          adb shell wm dismiss-keyguard
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+          adb install apps/android/kiosko/build/outputs/apk/debug/kiosko-debug.apk
+          adb install -t apps/android/kiosko/build/outputs/apk/androidTest/debug/kiosko-debug-androidTest.apk
+          adb logcat -b main -v raw -s KioskoProof:I '*:S' > tree-live.log &
+          watcher=$!
+          timeout 720 adb shell am instrument -w cm.naxa.kiosko.test/androidx.test.runner.AndroidJUnitRunner | tee suite.txt
+          kill "$watcher" || true
+          grep -E 'OK \(([5-9][0-9]|[1-9][0-9]{2}) tests\)' suite.txt
+      - name: Sceller les rendus et valider les 48 correspondances
+        if: always() && steps.visuals.outcome != 'skipped'
+        run: |
+          set -euo pipefail
+          adb exec-out run-as cm.naxa.kiosko tar -cf - files/references > refs.tar
+          tar -xf refs.tar
+          grep '^TREE ' tree-live.log | sort -u | tee tree.txt || true
+          zip -q -r visuals.zip files/references tree.txt
+          echo 'LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUVEekNDQW5lZ0F3SUJBZ0lVS1YzaWZZdDNLb1oyZk1FM0l3SzZQVHFZcnZFd0RRWUpLb1pJaHZjTkFRRUwKQlFBd0Z6RVZNQk1HQTFVRUF3d01TMmx2YzJ0dklEQXVNUzQyTUI0WERUSTJNVEl5TmpBNU16a3hNMW9YRFRJMgpNVEl5T1RBNU16a3hNMW93RnpFVk1CTUdBMVVFQXd3TVMybHZjMnR2SURBdU1TNDJNSUlCb2pBTkJna3Foa2lHCjl3MEJBUUVGQUFPQ0FZOEFNSUlCaWdLQ0FZRUF5TDhPSWpFVWl2T2s3RTY0ZW41dzlkc3o0NmtNalVVSVBkeS8KaWQyQVV5UG1iYW9tQnRiMGpRc21aYy9qVi9Xd21hVzlXcHF4Qm1GaktmKzZ2Z3JUVXdTaTRlOGZXTldWU1kzWAp6MjZkaGhucDZTbnVnQmlSR2NPblR0TjQ5NFVIVk5yUWVLb1lLRStMU2lVV0ZMZG5aemtSMHdnWlpjR1YxK0NiCkFES1pGRDVBK2xlN2NSTU5neEdEU1kvTVQ3VlRHZmZENU9LOGl6RjNOTTd4eXQrVkpSMXBKQ2luUy9PQzV1alIKUHFTRlhjUDJYYXd0MzZvWkdGV1gxRDMvWmh2NXhCT3FoQzFpaXFqNVJFVnEza0U3Rk9tRVRMKzAwditvd1dxVApNakhOazloOCtIK0QvTDFtS2dNREVPeHA5ME1hdFRIUDM4OWxrQTlMb2hyaGpZYXRFbGpzcXhsdnFCVllVekZ0CkZuWTl5TGJaand4ZUwzOG9KTzIxbWJNMmJ2S1J1MENMbThua2hiT0liOUY3R2dtZTJ3VjBaTyt4ekVPMEpYdzYKVjVYdkxBT0YzR3BNV2dNeld1empranJYZUZXV2gwRWRsQUdnZHRJZ1R3MWtybGVYZWZSNVRCZUFiZ2U4UFNRdwpuTEJTdHYzaXZ6bVBNbzBSZXo3U04yeDZlOFREQWdNQkFBR2pVekJSTUIwR0ExVWREZ1FXQkJSaUpuUmZaZEdGCktOeUxNNlErL3dRdW1Sc0pqekFmQmdOVkhTTUVHREFXZ0JSaUpuUmZaZEdGS055TE02USsvd1F1bVJzSmp6QVAKQmdOVkhSTUJBZjhFQlRBREFRSC9NQTBHQ1NxR1NJYjNEUUVCQ3dVQUE0SUJnUUNxNGFzTk1XUjdiaHo2ZldObgpJTFpjbmI2emV1S1Q2eVM5OTRrTmZNRWVxQ1JuTUZzS2FRT05CWXlrbXdWUXVnVHJ4aVBCVmVMbldkRkN6ZzBKCi80WlpZMzdTeno0K3o0aWt0aUowRmZnR1JlRkNRSnQxbjBCMzFZVTVDRWUzdHVYcFZpVlMzYkxGdUZDeXBwL1MKVGMyNGlhb0RGQkJUZ2RDQzZ5bFMwU3BJUFVzMStzU3BxckZUVHV3dzlacTBJSWJyb2pFV3ovUlZRKzcyU0g3cwpSSjlCYWdadVZpSzNMZ2tocEptZU1uaTdzMGdLWEkweVBQYndlRUJoZGhqVkMxemtuaE12UnNTM0hpclhMbXMrCnJYTlJzSE96WWZIL2ZwdnhOeVF5eWhJVmxTQTkxOXE0dERCNldtaW1ad3RNdnhhWDlZRzVwOE1iU3U4UFNMeW8KTjlvL0ljcGMrZXhDTDFZM1J1RmY1MjJ2bXZSdE5tNnEzRjd5eEY4U1Y3WDdMZlVhTFVnVFhSQmgvaWZhK0VOYgpFaHpDQ3lwNm4velhZUFdudGhEWVBvaWN6bjE1TmF6cEdONERFYkxHM0NIQjYxaFZEcDhlb1hLTmt0YWUvZzhSCndGb3Evb2VDSlh1by80cVdoeWhKSTY1aENnYU9TZ0oySWQ2SHdmUHIrcWZmK3hvPQotLS0tLUVORCBDRVJUSUZJQ0FURS0tLS0tCg==' | base64 -d > delivery.crt
+          openssl cms -encrypt -binary -aes-256-gcm -in visuals.zip -outform DER -out visuals.cms delivery.crt
+          sha256sum visuals.zip
+          python3 - <<'PY'
+          import pathlib,hashlib
+          files=list(pathlib.Path('files/references').glob('*.png'))
+          ids={f'{n:02d}-{lang}' for n in range(1,25) for lang in ('fr','en')}
+          actual={p.stem[1:] for p in files}
+          print('Captures',len(actual),'missing',sorted(ids-actual))
+          assert actual==ids
+          assert {r.split()[1] for r in open('tree.txt') if r.startswith('TREE ')}==ids
+          assert all(p.stat().st_size>4000 for p in files)
+          assert len({hashlib.sha256(p.read_bytes()).digest() for p in files})==48
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('visuals.cms') != ''
+        with:
+          name: rendus-kiosko-${{ github.run_id }}
+          path: visuals.cms
+          retention-days: 1
+          compression-level: 0
+      - name: Contrôler la compilation de TalkBack
+        if: always()
+        id: reader
+        run: |
+          for n in $(seq 1 150); do
+            if [[ -f "$RUNNER_TEMP/reader.ready" || -f "$RUNNER_TEMP/reader.failed" ]]; then break; fi
+            sleep 2
+          done
+          tail -55 "$RUNNER_TEMP/build-reader.log"
+          test -f "$RUNNER_TEMP/reader.ready"
+      - name: Activer le lecteur sur l’émulateur isolé
+        if: always() && steps.reader.outcome == 'success' && steps.visuals.outcome != 'skipped'
+        id: enable
+        run: bash apps/android/kiosko/standalone/check-talkback.sh enable
+      - name: Déplacer le focus et vérifier les annonces
+        if: always() && steps.enable.outcome == 'success'
+        run: |
+          set -euo pipefail
+          classes=cm.naxa.kiosko.NavigationVisualTest,cm.naxa.kiosko.CatalogVisualTest,cm.naxa.kiosko.PilotOwnerParityTest,cm.naxa.kiosko.PilotReceiptParityTest,cm.naxa.kiosko.FulfilmentReferenceTest
+          timeout 780 adb shell am instrument -w -e talkback true -e class "$classes" cm.naxa.kiosko.test/androidx.test.runner.AndroidJUnitRunner | tee talk.txt
+          bash apps/android/kiosko/standalone/check-talkback.sh verify
+          grep -F 'OK (24 tests)' talk.txt
+      - name: Retirer le lecteur et la sonde
+        if: always() && steps.enable.outcome == 'success'
+        run: bash apps/android/kiosko/standalone/check-talkback.sh disable
