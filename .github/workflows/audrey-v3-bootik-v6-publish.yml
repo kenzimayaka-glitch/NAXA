@@ -1,0 +1,317 @@
+name: Audrey · bootik-v6-publish · BootiK · validation, publication et repli
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/audrey-v3-bootik-v6-publish.yml']
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: bootik-pages-release
+  cancel-in-progress: false
+jobs:
+  journeys:
+    environment: production
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main' && github.event.before == 'a85d3d2f75df71874f0aded9c79565e93396af1f' && github.run_attempt == 1 && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    env:
+      APP: bootik-v6-publish
+      SOURCE: a2b05e020a423207529cd08765a8532fa5d8017c
+      CHECKSUM: 0c481a161cf93ffaf69a9c7fbff60129b5fe516de96da77c3d6b433dcead9d57
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - uses: actions/checkout@v4
+        with:
+          ref: ff177f4bb017da4a1cfaa1af7ac19a4b7be8b3e0
+          path: inventory
+          persist-credentials: false
+          sparse-checkout: integration/FAMILLE-NAXA
+      - name: Contrôler les empreintes de chaque entrée privée avant compilation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          print('SHA CI',os.environ['GITHUB_SHA'])
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=ci%2Faudrey-origines-2512'
+          for i in range(90):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          data=b''.join(base64.b64decode(read("git/blobs/"+sha)['content']) for sha in ids)
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+          plain=AESGCM(aes).decrypt(data[32:44],data[44:],None)
+          assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
+          pkg=json.loads(zlib.decompress(plain))
+          assert pkg['ref']==os.environ["SOURCE"]
+          assert os.environ["GITHUB_SHA"]==read("actions/runs/"+os.environ["GITHUB_RUN_ID"])["head_sha"]
+          assert os.environ['GITHUB_SHA']==os.environ['GITHUB_WORKFLOW_SHA']
+
+          for p,(mode,digest,size) in pkg['manifest'].items():
+              assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
+              source=Path('inventory/integration/FAMILLE-NAXA')/pkg.get('cache',{}).get(p,p)
+              if p=='apps/web/bootik/public/vecteezy_cctv-security-camera_1384453.jpg':
+                  import subprocess
+                  script="fetch(process.argv[1], {signal:AbortSignal.timeout(45000), redirect:'error'}).then(async r=>{ if(r.status!==200)throw Error('HTTP '+r.status);process.stdout.write(Buffer.from(await r.arrayBuffer()))})"
+                  for host in ['2e7b4c1b.bootik-d7k.pages.dev','bootik-d7k.pages.dev']:
+                      try:
+                          b=subprocess.check_output(['node','-e',script,'https://'+host+'/'+Path(p).name],env={'PATH':os.environ['PATH']},timeout=52)
+                          if len(b)==size:break
+                      except subprocess.SubprocessError:continue
+                  else:raise SystemExit('Actif public indisponible')
+              else:b=base64.b64decode(pkg['files'][p]) if p in pkg['files'] else source.read_bytes()
+              assert len(b)==size and hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest, p
+              out=Path('source')/p
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+              out.chmod(int(mode[-3:],8))
+          print('Fichiers vérifiés',len(pkg['manifest']),'Audrey',pkg['ref'])
+          PY
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Compiler le client de la passerelle et son service worker
+        working-directory: source
+        run: |
+          set -euo pipefail
+          cd apps/web/bootik
+          npm install --workspaces=false --ignore-scripts --no-package-lock --no-fund --no-audit --fetch-retries=3 --no-save playwright-core@1.57.0 electron-to-chromium@1.5.496 rollup@4.64.7 > "$RUNNER_TEMP/deps" 2>&1 || { grep -E 'npm error code' "$RUNNER_TEMP/deps" | head -6; exit 1; }
+          npm run build > "$RUNNER_TEMP/vite" 2>&1 || { grep -E '([Ee]rror|failed|resolved|resolve)' "$RUNNER_TEMP/vite" |cut -c1-120 |head -6; exit 1; }
+          test -f dist/_worker.js
+          sha256sum dist/index.html dist/sw.js
+      - name: Rejouer les cartes de commandes et de consignes
+        working-directory: source
+        run: |
+          set -euo pipefail
+          result="$RUNNER_TEMP/browser"
+          node --test --test-reporter=tap docs/bootik-n0/bulk-v6/web-v6.mjs > "$result" 2>&1 || {
+            grep -E '^(ok |not ok |# pass|# fail|Error:|SyntaxError:|TypeError:)|STALE_|^ +(error:|actual:|expected:)|Timeout|waiting for|locator[.]|web-v6.mjs:[0-9]' "$result" |cut -c1-154|head -76
+            exit 1
+          }
+          grep -E '^(ok |# pass|# fail|# skipped)' "$result"
+          grep -Fx '# pass 10' "$result"
+          grep -Fx '# skipped 0' "$result"
+      - name: Contrôler l’empreinte éprouvée et relire la version précédente
+        run: |
+          set -euo pipefail
+          echo '3200fbf80ccb59ce7d753f576324a294f4efa201acbd1dd778cb8031d93cd45b  source/apps/web/bootik/dist/index.html' | sha256sum -c -
+          echo 'cc3085abbbb86146d971cff26a3ec299f3579a31e0bd161f98f5645fca0045ce  source/apps/web/bootik/dist/sw.js' | sha256sum -c -
+          test -s source/apps/web/bootik/dist/_routes.json
+          cmp source/apps/web/bootik/{public,dist}/_worker.js
+          npm install --prefix /tmp/cli --no-audit --no-fund wrangler@4.164.0 playwright-core@1.57.0 >/dev/null
+          cat >/tmp/cli/version.mjs <<'JS'
+          import {createHash} from 'node:crypto'
+          import assert from 'node:assert/strict'
+          import fs from 'node:fs'
+          const prior=process.argv[2]==='prior'
+          const id=process.argv[3]
+          assert.match(id,/^[0-9a-f]{8}$/)
+          const dist='source/apps/web/bootik/dist'
+          const hashes={}
+          const host='bootik-d7k.pages.dev'
+          const get=async (h,p)=>{
+            for(let i=0;i<3;i++){
+              try{
+                const r=await fetch('https://'+h+p,{signal:AbortSignal.timeout(18000),redirect:'error'})
+                if(r.status!==200)throw Error('HTTP '+r.status)
+                return Buffer.from(await r.arrayBuffer())
+              }catch(e){if(i===2)throw Error('HTTP '+p+' '+e.name)}
+            }
+          }
+          const verify=async p=>{
+            const [a,b]=await Promise.all([get(host,p),get(id+'.'+host,p)])
+            assert.ok(a.equals(b),'live/alias mismatch '+p)
+            const key=p==='/'?'index.html':p.slice(1)
+            if(!prior)assert.ok(a.equals(fs.readFileSync(dist+'/'+key)),'empreinte du candidat')
+            hashes[key]=createHash('sha256').update(a).digest('hex')
+            return a
+          }
+          const sw=(await verify('/sw.js')).toString()
+          const part=/^const RELEASE=(.+);$/m.exec(sw)[1]
+          const release=JSON.parse(part)
+          const template=sw.replace(part,'/* BOOTIK_RELEASE */null')
+          const original=createHash('sha1').update('blob '+Buffer.byteLength(template)+'\0').update(template).digest('hex')
+          assert.equal(original,'976793109c3356a6f0c33cf7fd1a9cd6fa2f44c6')
+          const sum=createHash('sha256').update(template)
+          for(const path of release.files){
+            assert.ok(/^\/(?:assets\/)?[a-zA-Z0-9_.-]+$/.test(path))
+            const data=await verify(path==='/index.html'?'/':path)
+            if(prior&&path==='/index.html')assert.equal(createHash('sha256').update(data).digest('hex'),'b3b91e25d162724db392973d67bdf5f47d4b2de9d15fe101f0ba56b7a955258c')
+            sum.update(path).update(data)
+          }
+          assert.equal(sum.digest('hex').slice(0,24),release.id)
+          console.log('VERSION_OK',release.id,release.files.length)
+          assert.equal(release.files.length,10)
+          assert.equal(Object.keys(hashes).length,11)
+          if(prior)assert.equal(release.id,'f6631e69a726a171dd8dffcb')
+          else{
+            assert.equal(hashes['index.html'],'3200fbf80ccb59ce7d753f576324a294f4efa201acbd1dd778cb8031d93cd45b')
+            assert.equal(hashes['sw.js'],'cc3085abbbb86146d971cff26a3ec299f3579a31e0bd161f98f5645fca0045ce')
+          }
+          console.log("EMPREINTES",JSON.stringify(hashes))
+          JS
+          cat >/tmp/cli/cache.mjs <<'JS'
+          import {chromium} from 'playwright-core'
+          import assert from 'node:assert/strict'
+          const origin='https://bootik-d7k.pages.dev'
+          const b=await chromium.launch({executablePath:'/usr/bin/google-chrome',args:['--no-sandbox']})
+          try{
+            const ctx=await b.newContext({locale:'fr-FR',viewport:{width:360,height:760},reducedMotion:'reduce'})
+            let writes=0
+            await ctx.route('**/*',r=>{
+              const q=r.request(),u=new URL(q.url())
+              if(q.method()!=='GET'){writes++;return r.abort()}
+              if(u.origin!==origin||u.pathname.startsWith('/bootik-api/'))return r.abort()
+              return r.continue()
+            })
+            const p=await ctx.newPage();p.setDefaultTimeout(13000)
+            const errors=[];p.on('pageerror',()=>errors.push(true))
+            await p.goto(origin+'/manifest.webmanifest')
+            await p.evaluate(async()=>{const c=await caches.open('bootik-shell-previous');await c.put('/qa-expired',new Response('qa'))})
+            await p.goto(origin)
+            await p.waitForFunction(()=>!!navigator.serviceWorker.controller,{},{timeout:35000})
+            const root=p.locator('main.bootik-public'),lang=p.locator('.bootik-language select'),pw=p.locator('input[type=password]'),toggle=p.locator('.bootik-theme-toggle')
+            await pw.waitFor()
+            await p.addStyleTag({content:'html {font-size:160% !important}'})
+            for(const code of ['fr','en','ar','ff-CM']){
+              await lang.selectOption(code)
+              await p.waitForFunction(code=>document.querySelector('main').lang===code,code)
+              assert.equal(await root.getAttribute('dir'),code==='ar'?'rtl':'ltr')
+              assert.ok(await toggle.getAttribute('aria-label'))
+              const old=await toggle.getAttribute('aria-pressed')
+              await toggle.click()
+              assert.notEqual(await toggle.getAttribute('aria-pressed'),old)
+              const username=p.locator('input[autocomplete=username]')
+              await username.focus()
+              await p.keyboard.press('Tab')
+              assert.ok(await pw.evaluate(x=>x===document.activeElement))
+              await p.locator('.bootik-text-action').first().click()
+              await pw.waitFor({state:'hidden'})
+              await p.locator('.bootik-text-action').first().click()
+              await pw.waitFor()
+              console.log('LANG_THEME_RECOVERY',code)
+            }
+            const cache=await p.evaluate(async()=>{
+              const names=await caches.keys()
+              const urls=(await Promise.all(names.map(async id=>(await (await caches.open(id)).keys()).map(q=>new URL(q.url))))).flat()
+              return [names.includes('bootik-shell-previous'),urls.length,urls.some(u=>u.search||u.origin!==location.origin||u.pathname.startsWith('/bootik-api/'))]
+            })
+            assert.equal(cache[0],false);assert.ok(cache[1]>1);assert.equal(cache[2],false)
+            await ctx.setOffline(true)
+            const response=await p.reload({waitUntil:'domcontentloaded'})
+            assert.ok(response.ok()&&response.fromServiceWorker())
+            await pw.waitFor()
+            await ctx.setOffline(false)
+            await p.reload({waitUntil:'domcontentloaded'})
+            await pw.waitFor()
+            assert.equal(writes,0);assert.equal(errors.length,0)
+            console.log('CACHE_RELEASE',cache[1],'OFFLINE_ONLINE_OK','ZERO_POST')
+          }finally{await b.close()}
+          JS
+          node /tmp/cli/version.mjs prior 2e7b4c1b
+          node /tmp/cli/cache.mjs
+      - name: Publier le paquet contrôlé et rétablir le précédent si nécessaire
+        shell: python
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          import os,time,hashlib,json,re,urllib.request as req,subprocess as sp,pathlib as pl
+          project='bootik'
+          old='2e7b4c1b-8f99-4f0e-889f-a86adb61a899'
+          parent='20fa2720d02b3a8c8060788e1838245db132f095'
+          candidate=os.environ['SOURCE']
+          host='bootik-d7k.pages.dev'
+          safe={k:v for k,v in os.environ.items() if k in ('PATH','HOME','LANG','CI','TMPDIR')}
+          def api(path='',method='GET'):
+              url='https://api.cloudflare.com/client/v4/accounts/'+os.environ['CLOUDFLARE_ACCOUNT_ID']+'/pages/projects/'+project+path
+              headers={'Authorization':'Bearer '+os.environ['CLOUDFLARE_API_TOKEN']}
+              with req.urlopen(req.Request(url,headers=headers,method=method),timeout=35) as r:
+                  response=json.load(r)
+                  assert response['success']
+                  return response['result']
+          def receipt(item):
+              return item['deployment_trigger']['metadata'].get('commit_hash')
+          def wait_for(sha,ref):
+              for i in range(22):
+                  live=api()['canonical_deployment']
+                  if live['id']==ref and receipt(live)==sha and live['environment']=='production':
+                      proc=sp.run(['node','/tmp/cli/version.mjs','prior' if ref==old else 'candidate',ref[:8]],env=safe,stderr=sp.DEVNULL,timeout=135)
+                      if not proc.returncode:return
+                  time.sleep(4)
+              raise RuntimeError('Contrôle des empreintes')
+          def browser():
+              sp.run(['node','/tmp/cli/cache.mjs'],env=safe,check=True,timeout=110)
+          p=api()
+          assert p['name']==project and p['subdomain']==host
+          branch=p['production_branch']
+          original=p['canonical_deployment']
+          assert original['id']==old and receipt(original)==parent and original['environment']=='production'
+          assert branch and original['deployment_trigger']['metadata']['branch']==branch
+          dest=pl.Path('source/apps/web/bootik')
+          assert hashlib.sha256((dest/'dist/index.html').read_bytes()).hexdigest()=='3200fbf80ccb59ce7d753f576324a294f4efa201acbd1dd778cb8031d93cd45b'
+          assert hashlib.sha256((dest/'dist/sw.js').read_bytes()).hexdigest()=='cc3085abbbb86146d971cff26a3ec299f3579a31e0bd161f98f5645fca0045ce'
+          args=['/tmp/cli/node_modules/.bin/wrangler','pages','deploy','dist','--project-name='+project,'--branch='+branch,'--commit-hash='+candidate,'--commit-dirty=true','--commit-message=Audrey BootiK '+candidate[:8]]
+          try:
+              proc=sp.run(args,cwd=dest,stdout=sp.PIPE,stderr=sp.STDOUT,text=True,timeout=235)
+              if proc.returncode:raise RuntimeError('Publication')
+              for _ in range(25):
+                  live=api()['canonical_deployment']
+                  if live['id']!=old:break
+                  time.sleep(3)
+              assert live['id']!=old and receipt(live)==candidate and live['environment']=='production'
+              print('VERSION',project,live['id'],flush=True)
+              wait_for(candidate,live['id'])
+              browser()
+              wait_for(candidate,live['id'])
+              assert api()['canonical_deployment']['id']==live['id']
+              print('LIVE',project,live['id'],host,candidate,'fichiers',11,flush=True)
+          except Exception as exc:
+              print('REFUS',project,type(exc).__name__,flush=True)
+              live=api()['canonical_deployment']
+              if live['id']!=old and receipt(live)==candidate:
+                  api('/deployments/'+old+'/rollback','POST')
+                  wait_for(parent,old)
+                  browser()
+                  print('ROLLBACK',project,old,'confirmé',flush=True)
+              raise
