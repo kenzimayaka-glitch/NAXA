@@ -1,0 +1,337 @@
+name: Audrey · plus-v12-sign-12 · NAXA+ 1.0.4 (12) · mise à jour depuis Code11
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/audrey-v3-plus-v12-sign-12.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  signature:
+    environment: production
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && github.event_name == 'push' && github.event.before == 'c1f906872896e14d952b04db5050aec4851c2f6e'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 26
+    env:
+      APP: plus-v12-sign-12
+      SOURCE: a358b79f9d69271eb01ee6829004dd36fec53250
+      CHECKSUM: b3a24b439e8fd6206e8907c5e631d4614af55cd5a3e81b55957141892f93ca37
+      PREDECESSOR: c1f906872896e14d952b04db5050aec4851c2f6e
+      QUALIFICATION_RUN: '51994627252'
+      QUALIFICATION_CI: b782bd7df058a2b45d20f089be974c52ae228ea9
+      QUALIFICATION_ARTIFACT: plus-v12-release-sealed
+      SEALED_SHA: b9ee52953df6890a00044fb1acaaf779df0fd521b0bc650eca83f97df8a11e40
+      UNSIGNED_SHA: f7d902377ed3a7a4640f70fe3a397630f16f9b64c42fde1ec197ecef6b27783e
+      Code11_SHA: e732d528869b070daffa41dc8f6a2fbb4139eccfdd623d7f049a9b133b51eabc
+      OFFICIAL_CERT: 7a63082628aaeceee3d0965adb678939f5ef2c5de18d666172d3e300736c52b0
+    steps:
+      - name: Créer la clé éphémère de cette seule exécution
+        id: channel
+        run: |
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as fmt
+          import os,pathlib
+          k=X25519PrivateKey.generate()
+          pathlib.Path(os.environ["RUNNER_TEMP"],"recipient").write_bytes(k.private_bytes(fmt.Encoding.Raw,fmt.PrivateFormat.Raw,fmt.NoEncryption()))
+          pub=k.public_key().public_bytes(fmt.Encoding.Raw,fmt.PublicFormat.Raw).hex()
+          pathlib.Path("recipient.pub").write_text(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as out: print('pub='+pub,file=out)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ steps.channel.outputs.pub }}
+          path: recipient.pub
+          retention-days: 1
+      - name: Vérifier les entrées Git Audrey avant toute exécution
+        env:
+          READ_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import base64,hashlib,json,os,pathlib,re,time,urllib.request,zlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(ref):
+              url='https://api.github.com/repos/'+os.environ['GITHUB_REPOSITORY']+'/contents/.github/workflows/plus-lab-12.yml?ref='+ref
+              req=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ['READ_TOKEN'],'Accept':'application/vnd.github.raw+json','Cache-Control':'no-cache'})
+              with urllib.request.urlopen(req,timeout=25) as r: s=r.read().decode()
+              if s.startswith('{'): s=base64.b64decode(json.loads(s)['content']).decode()
+              line=s.rstrip().splitlines()[-1]
+              return json.loads(line[8:]) if line.startswith('# INPUT ') else {}
+          run=os.environ['GITHUB_RUN_ID']
+          env=os.environ
+          assert env['GITHUB_SHA']==env['GITHUB_WORKFLOW_SHA']
+          def api(path):
+              req=urllib.request.Request('https://api.github.com/repos/'+env['GITHUB_REPOSITORY']+'/'+path,headers={'Authorization':'Bearer '+env['READ_TOKEN']})
+              with urllib.request.urlopen(req,timeout=25) as r:return json.load(r)
+          assert [p['sha'] for p in api('git/commits/'+env['GITHUB_SHA'])['parents']]==[env['PREDECESSOR']]
+          for i,h in [(env['QUALIFICATION_RUN'],env['QUALIFICATION_CI']),('51996494815','efb8321273d07e4910005108c23a60a27ffb0a12')]:
+              r=api('actions/runs/'+i)
+              assert r['head_sha']==h and r['head_branch']=='qa/plus-r02-20261226-8605fc' and r['conclusion']=='success'
+          for attempt in range(145):
+              try: part=read('qa/plus-r02-20261226-8605fc')
+              except (ValueError,OSError): part={}
+              if part.get('run')==run and part.get('last'): break
+              time.sleep(5)
+          else: raise SystemExit('Input not received')
+          parts=[]
+          while True:
+              assert len(parts)<70 and part['run']==run
+              parts.append(part['data'])
+              if not part['prev']: break
+              assert re.fullmatch('[a-f0-9]{40}',part['prev'])
+              part=read(part['prev'])
+          data=base64.b64decode(''.join(reversed(parts)),validate=True)
+          fp=pathlib.Path(os.environ["RUNNER_TEMP"],"recipient")
+          private=X25519PrivateKey.from_private_bytes(fp.read_bytes())
+          fp.unlink()
+          ctx=(run+':'+os.environ["SOURCE"]).encode()
+          key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=ctx).derive(private.exchange(X25519PublicKey.from_public_bytes(data[:32])))
+          packet=AESGCM(key).decrypt(data[32:44],data[44:],ctx)
+          assert hashlib.sha256(packet).hexdigest()==os.environ["CHECKSUM"]
+          pathlib.Path('input.zip').write_bytes(packet)
+          import zipfile
+          pathlib.Path(env['RUNNER_TEMP'],'relay.key').write_bytes(zipfile.ZipFile('input.zip').read('relay12'))
+          PY
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ env.QUALIFICATION_ARTIFACT }}
+          github-token: ${{ github.token }}
+          run-id: ${{ env.QUALIFICATION_RUN }}
+      - name: Vérifier et ouvrir le seul binaire qualifié
+        run: |
+          set -euo pipefail
+          umask 077
+          echo "$SEALED_SHA  sealed.bin" | sha256sum -c -
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          python3 - <<'PY'
+          import os
+          from pathlib import Path as P
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          n=P('sealed.bin').read_bytes()
+          key=P(os.environ['RUNNER_TEMP'],'relay.key').read_bytes()
+          P('app-release-unsigned.apk').write_bytes(AESGCM(key).decrypt(n[:12],n[12:],os.environ['SOURCE'].encode()))
+          PY
+          apk=app-release-unsigned.apk
+          echo "$UNSIGNED_SHA  $apk" | sha256sum -c -
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" > meta
+          grep "^package: name='cm.naxa.app' versionCode='12' versionName='1.0.4'" meta
+          if grep -q '^application-debuggable' meta; then exit 1; fi
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 "$apk"
+          python3 - <<'PY'
+          import io,json,struct,zipfile,pathlib
+          b=pathlib.Path('app-release-unsigned.apk').read_bytes()
+          z=zipfile.ZipFile(io.BytesIO(b))
+          with zipfile.ZipFile('input.zip') as delta,open('previous.apk','wb') as out:
+              parts=json.loads(delta.read('parts'))
+              for i,n in enumerate(parts):
+                  out.write(delta.read(str(i)))
+                  e=z.getinfo(n)
+                  p=e.header_offset
+                  start=p+30+sum(struct.unpack_from('<HH',b,p+26))
+                  out.write(b[start:start+e.compress_size])
+              out.write(delta.read(str(len(parts))))
+          pathlib.Path('input.zip').unlink()
+          PY
+          echo "$Code11_SHA  previous.apk" | sha256sum -c -
+          "$tools/aapt" dump badging previous.apk > prior-meta
+          grep "^package: name='cm.naxa.app' versionCode='11' versionName='1.0.3'" prior-meta
+          "$tools/apksigner" verify --verbose --print-certs previous.apk > prior-cert
+          grep -Fx "Signer #1 certificate SHA-256 digest: $OFFICIAL_CERT" prior-cert
+          grep 'Verified using v2 scheme .*true' prior-cert
+          grep 'Verified using v3 scheme .*true' prior-cert
+      - name: Signature officielle avec le certificat approuvé pour NAXA+
+        env:
+          STORE: ${{ secrets.NAXA_ANDROID_KEYSTORE_BASE64 }}
+          SECRET: ${{ secrets.NAXA_STORE_PASS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$GITHUB_WORKSPACE"
+          d=$(mktemp -d /dev/shm/official.XXXXXX)
+          trap 'rm -rf -- "$d"' EXIT
+          printf '%s' "$STORE" | tr -d '[:space:]' | base64 -d > "$d/official.p12"
+          unset STORE
+          keytool -J-Duser.language=en -J-Duser.country=US -list -rfc -keystore "$d/official.p12" -storetype PKCS12 -storepass:env SECRET > "$d/cert"
+          test "$(grep -c '^Alias name: ' "$d/cert")" = 1
+          grep -q '^Entry type: PrivateKeyEntry' "$d/cert"
+          aliasName=$(sed -n 's/^Alias name: //p' "$d/cert")
+          openssl x509 -in "$d/cert" -out "$d/leaf.pem"
+          openssl x509 -in "$d/leaf.pem" -checkend 0 -noout
+          start=$(openssl x509 -in "$d/leaf.pem" -noout -startdate)
+          (( $(date -d "${start#*=}" +%s) <= $(date +%s) ))
+          pin=$(openssl x509 -in "$d/leaf.pem" -outform DER | sha256sum | cut -d' ' -f1)
+          test "$pin" = "7a63082628aaeceee3d0965adb678939f5ef2c5de18d666172d3e300736c52b0"
+          echo "$UNSIGNED_SHA  app-release-unsigned.apk" | sha256sum -c -
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks "$d/official.p12" --ks-type PKCS12 --ks-key-alias "$aliasName" --ks-pass env:SECRET --key-pass env:SECRET --out signed.apk app-release-unsigned.apk
+          unset SECRET
+      - name: Vérifier les deux schémas et le certificat du binaire
+        run: |
+          set -euo pipefail
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 signed.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs signed.apk | tee proof
+          grep 'Verified using v2 scheme .*true' proof
+          grep 'Verified using v3 scheme .*true' proof
+          grep -Fx 'Signer #1 certificate SHA-256 digest: 7a63082628aaeceee3d0965adb678939f5ef2c5de18d666172d3e300736c52b0' proof
+          sha256sum signed.apk
+          test "$(grep -c '^Signer #[0-9]* certificate SHA-256 digest:' proof)" = 1
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging signed.apk > meta-signed
+          grep "^package: name='cm.naxa.app' versionCode='12' versionName='1.0.4'" meta-signed
+          if grep -q '^application-debuggable' meta-signed; then exit 1; fi
+      - name: Sortie privée du candidat, chiffrement avec contexte distinct
+        run: |
+          umask 077
+          python3 - <<'PY'
+          from pathlib import Path as P
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          import os
+          k=P(os.environ['RUNNER_TEMP'],'relay.key')
+          n=os.urandom(12)
+          P('delivery.bin').write_bytes(n+AESGCM(k.read_bytes()).encrypt(n,P('signed.apk').read_bytes(),b'signed:'+os.environ['SOURCE'].encode()))
+          k.unlink()
+          PY
+          sha256sum delivery.bin
+          split -d -b 40M delivery.bin delivery-
+          test -f delivery-02 && test ! -f delivery-03
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plus-v12-sign-12-part-0
+          path: delivery-00
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plus-v12-sign-12-part-1
+          path: delivery-01
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plus-v12-sign-12-part-2
+          path: delivery-02
+          if-no-files-found: error
+          retention-days: 1
+      - name: Préparer la vérification Code11 vers Code12, invitation et mode hors ligne
+        run: |
+          sudo chmod 666 /dev/kvm
+          cat > install.sh <<'SH'
+          set -euo pipefail
+          # Disposable emulator only. Check that an app-private synthetic marker survives.
+          pkg=cm.naxa.app
+          adb root
+          adb wait-for-device
+          test "$(adb shell id -u | tr -d '\r')" = 0
+          check_screen() {
+            adb shell pidof "$pkg"
+            for n in 1 2 3; do
+              if adb shell uiautomator dump /sdcard/screen.xml >/dev/null && adb exec-out cat /sdcard/screen.xml > screen.xml && grep -Fq 'package="cm.naxa.app"' screen.xml; then
+                return
+              fi
+              sleep 2
+            done
+            exit 4
+          }
+          check_version() {
+            adb shell dumpsys package "$pkg" > version
+            grep -F "versionCode=$1 " version
+            grep -F "versionName=$2" version
+          }
+          check_apk() {
+            remote="$(adb shell pm path "$pkg" | awk -F: 'NR==1{print $2}' | tr -d '\r')"
+            test -n "$remote"
+            test "$(adb shell sha256sum "$remote" | cut -d' ' -f1)" = "$(sha256sum "$1" | cut -d' ' -f1)"
+          }
+          adb install previous.apk | tee old-install
+          grep -Fx 'Success' old-install
+          check_version 11 1.0.3
+          check_apk previous.apk
+          adb shell am start -W -n cm.naxa.app/.MainActivity | tee old-start
+          grep -F 'Status: ok' old-start
+          sleep 6
+          check_screen
+          adb shell am force-stop "$pkg"
+          data=/data/user/0/cm.naxa.app
+          adb shell stat -c '%u:%i' "$data" > before
+          grep -Eq '^[0-9]+:[0-9]+$' before
+          adb shell dumpsys package "$pkg" | grep -m1 'firstInstallTime=' > first || test -s first
+          marker="$data/files/upgrade-proof"
+          adb shell mkdir -p "$data/files"
+          adb shell "echo r7-detached-fixture > $marker"
+          adb shell "chown $(cut -d: -f1 before) $marker"
+          adb shell sha256sum "$marker" > fixture
+          adb install -r signed.apk | tee upgraded
+          grep -Fx 'Success' upgraded
+          check_version 12 1.0.4
+          adb shell stat -c '%u:%i' "$data" | cmp - before
+          adb shell dumpsys package "$pkg" | grep -m1 'firstInstallTime=' > second || test -s second
+          cmp first second
+          adb shell sha256sum "$marker" | cmp - fixture
+          check_apk signed.apk
+          adb shell am start -W -n cm.naxa.app/.MainActivity | tee updated-start
+          grep 'Status: ok' updated-start
+          sleep 5
+          check_screen
+          adb shell sha256sum "$marker" | cmp - fixture
+          echo 'UPGRADE_STORAGE_PRESERVED Code11 -> Code12 same first install time, UID, data directory, synthetic file and installed APK digest verified'
+          adb uninstall "$pkg" | tee removed
+          grep -Fx 'Success' removed
+          adb install signed.apk | tee clean
+          grep -Fx 'Success' clean
+          check_version 12 1.0.4
+          check_apk signed.apk
+          adb shell dumpsys package "$pkg" | grep -m1 'firstInstallTime=' > third || test -s third
+          if cmp -s first third; then exit 1; fi
+          adb shell "test ! -e $marker"
+          echo 'INSTALL_OK_CLEAN Code12 without the marker'
+          adb shell dumpsys package cm.naxa.app > installed.txt
+          grep 'versionCode=12 ' installed.txt
+          adb shell pm verify-app-links --re-verify cm.naxa.app
+          for t in {1..25}; do
+            adb shell pm get-app-links --user 0 cm.naxa.app > links
+            if grep -Fq 'naxa-plus.naxa-home.workers.dev: verified' links; then break; fi
+            sleep 3
+          done
+          cat links
+          grep -Fq 'naxa-plus.naxa-home.workers.dev: verified' links
+          url="https://naxa-plus.naxa-home.workers.dev/invitation/acces#token=$(printf 'a%.0s' {1..64})"
+          adb shell cmd package query-activities --brief --user 0 -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d "$url" | sed 's/#token=.*/#REDACTED/'
+          adb shell cmd package resolve-activity --brief --user 0 -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d "$url" | sed 's/#token=.*/#REDACTED/'
+          adb shell am start -W --user 0 -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d "$url" | sed 's/#token=.*/#REDACTED/' | tee started
+          grep 'Status: ok' started
+          sleep 7
+          adb shell am start -W --user 0 -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d "$url" 2>&1 | sed 's/#token=.*/#REDACTED/' | tee warm
+          grep 'Status: ok' warm
+          sleep 4
+          adb shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity|ResumedActivity:' | tee focused
+          grep -F 'cm.naxa.app/' focused
+          adb shell pidof cm.naxa.app
+          check_screen
+          grep -q 'package="cm.naxa.app"' screen.xml
+          if grep -q 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' screen.xml; then exit 1; fi
+          echo 'Verified domain and implicit URL launch with redacted fixture'
+          adb shell svc wifi disable
+          adb shell svc data disable
+          adb shell 'if ip link show eth0 >/dev/null 2>&1; then ip link set eth0 down; fi'
+          adb shell 'sleep 2; if ip route get 192.0.2.1 >/dev/null 2>&1; then exit 1; fi'
+          adb shell am force-stop "$pkg"
+          adb shell am start -W -n cm.naxa.app/.MainActivity | tee offline-start
+          grep -F 'Status: ok' offline-start
+          sleep 7
+          check_screen
+          if adb logcat -b crash -d -v raw | grep -F "Process: $pkg"; then exit 1; fi
+          echo OFFLINE_COLD_START_OK
+          SH
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          script: bash install.sh
+
+      - name: Retirer les fichiers temporaires du runner
+        if: always()
+        run: |
+          rm -f -- "$RUNNER_TEMP/relay.key" "$RUNNER_TEMP/one-use.key" previous.apk signed.apk signed.apk.idsig app-release-unsigned.apk sealed.bin delivery.bin delivery-0[012] screen.xml
