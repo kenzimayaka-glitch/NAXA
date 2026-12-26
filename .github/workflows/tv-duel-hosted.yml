@@ -1,4 +1,4 @@
-name: TV hosted duel
+name: TV hosted team
 on:
   push:
     branches: [ci/audrey-tv-edu-20261226-r2]
@@ -28,7 +28,7 @@ jobs:
           name: recipient-${{ steps.receive.outputs.pub }}
           path: recipient.txt
           retention-days: 1
-      - name: Two sessions and five rounds
+      - name: Four team sessions
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -58,36 +58,47 @@ jobs:
               ans=call('/auth/v1/token?grant_type=password',cfg['accounts'][i])
               assert ans['user']['id']==cfg['ids'][i]
               return ans['access_token']
-          tokens=[login(0),login(1)]
-          print('Two distinct authenticated accounts')
+          from concurrent.futures import ThreadPoolExecutor
+          tokens=[login(i) for i in range(4)]
           def rpc(i,action,**args):
-              return call('/rest/v1/rpc/tv_quiz',dict(p_action=action,p_game=7,**args),tokens[i])
-          room=rpc(0,'create')['id']
+              return call('/rest/v1/rpc/tv_team_table',dict(p_action=action,**args),tokens[i])
+          def denied(fn):
+              try:fn()
+              except errors.HTTPError as e:assert e.code in (400,401,403)
+              else:raise AssertionError('Unexpected authorization')
+          denied(lambda:rpc(0,'create'))
+          room=rpc(0,'create',p_consent=True)['id']
           def play(i,action='read',**args):return rpc(i,action,p_room=room,**args)
-          assert play(1,'join')['id']==room
-          for n in range(1,6):
-              for _ in range(32):
-                  a=play(0)
-                  if a.get('round')==n:break
-                  time.sleep(1)
-              b=play(1)
-              assert a['round']==b['round']==n and a['prompt']==b['prompt'] and 'review' not in a and 'review' not in b
-              for i in range(2):
-                  play(i,'answer',p_round=n,p_pick=i)
-                  if n==2:tokens[i]=login(i)
-                  assert play(i)['answered']
-              print('Round',n,'synchronized')
-          for _ in range(32):
-              a=play(0)
-              if a.get('done'):break
-              time.sleep(1)
-          b=play(1)
-          assert a['mine']==b['other'] and b['mine']==a['other'] and len(a['review'])==len(b['review'])==5
-          print('Mirrored results verified')
-          call('/auth/v1/logout?scope=local',{},tokens[1])
-          try:play(1)
-          except errors.HTTPError as e:assert e.code in (401,403)
-          else:raise AssertionError('Session not revoked')
-          assert play(0)['done']
-          print('Revoked session refused, other session preserved')
+          for i in range(1,4):
+              denied(lambda:play(i))
+              assert play(i,'join',p_consent=True)['seat']==i+1
+              assert play(i,'join',p_consent=True)['count']==i+1
+          assert all(play(i)['count']==4 for i in range(4))
+          print('Four seats and private admission verified')
+          def move(i,r,c):return play(i,'move',p_revision=r,p_cell=c)
+          denied(lambda:move(2,0,3))
+          with ThreadPoolExecutor(2) as pool:
+              futures=[pool.submit(move,0,0,1) for _ in range(2)]
+              assert len([f for f in futures if f.exception() is None])==1
+              err=[f.exception() for f in futures if f.exception()][0]
+              assert isinstance(err,errors.HTTPError) and err.code==400
+          assert play(1)['board']=='X........'
+          denied(lambda:move(1,1,1))
+          for r,c in enumerate([4,2,5,3],1):
+              i=r%4
+              if i==2:
+                  tokens[i]=login(i)
+                  assert rpc(i,'resume')['revision']==r
+              move(i,r,c)
+              assert all(play(j)['revision']==r+1 for j in range(4))
+          for i in range(4):
+              s=play(i)
+              assert s['result']=='X' and s['turn']==0 and s['board']=='XXXOO....'
+          print('Concurrent duplicates refused, resumed and final results identical')
+          denied(lambda:move(1,5,6))
+          call('/auth/v1/logout?scope=local',{},tokens[2])
+          denied(lambda:play(2))
+          assert play(0,'leave')['closed']
+          assert all(play(i)['closed'] for i in (1,3))
+          print('Logout and closure verified')
           PY
