@@ -1,4 +1,4 @@
-name: KIOSKO · Contrôle des cibles
+name: KIOSKO · Audrey Production f782069b · contrôle hébergé
 on:
   push:
     branches: ['ci/audrey-kiosko-2512']
@@ -6,53 +6,96 @@ on:
 permissions:
   contents: read
 jobs:
-  trust:
+  hosted:
+    name: KIOSKO · Accès hébergé sans compte ni écriture
     runs-on: ubuntu-24.04
-    timeout-minutes: 3
+    timeout-minutes: 6
     steps:
-      - run: |
-          node --input-type=module <<'JS'
-          import {X509Certificate} from 'node:crypto';
-          for(const path of ['root','status']){
-            const r=await fetch('https://android.googleapis.com/attestation/'+path,{redirect:'error'});
-            console.log('TRUST',path,r.status,r.headers.get('date'),r.headers.get('cache-control'),r.headers.get('age'));
-            const data=await r.json();
-            if (path==='root') for(const p of data)console.log('ROOT',new X509Certificate(p).fingerprint256.replaceAll(':','').toLowerCase())
-            else console.log('STATUS',Object.keys(data.entries).length,Object.entries(data.entries).filter(([id,row])=>!/^[1-9a-f][0-9a-f]*$/.test(id)||!['REVOKED','SUSPENDED'].includes(row.status)).length);
-          }
-          for(const host of ['kiosko-d3c','naxa-control']){
-            for (const suffix of ['',host==='kiosko-d3c'?'/api/session':'/control-release.json']){
-              try{const r=await fetch('https://'+host+'.pages.dev'+suffix,{redirect:'error'});console.log('LIVE',host,suffix,r.status,r.headers.get('content-type'),r.headers.get('cache-control'));if(suffix.endsWith('json')&&r.ok&&r.headers.get('content-type').includes('json')) {const {commit,profile,inventory}=await r.json();console.log('WEB',commit,profile,inventory)}}
-              catch{console.log('UNAVAILABLE',host,suffix)}
-            }
-          }
-          JS
-  pages:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 3
-    steps:
-      - name: Inspect both Pages projects without writing
+      - name: Validate public family client configuration at its source
         env:
-          TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,hashlib,re,urllib.request
+          url='https://api.github.com/repos/'+os.environ["GITHUB_REPOSITORY"]+'/contents/.github/actions/original-clients/action.yml?ref=e61fc67da8296be4ca53364438f4e9f7eb3f0666'
+          request=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github.raw+json'})
+          with urllib.request.urlopen(request,timeout=30) as response: b=response.read()
+          assert hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()=='35a63edaca09310239898fc08c8ac82322ba53df'
+          source=b.decode()
+          assert "if plus else 'idupfjbkwjcavyisxteo'" in source and "VITE_KIOSKO_PUBLISHABLE_KEY=key" in source
+          public=re.search(r"key='sb_publishable_[\w-]+' if plus else '(sb_publishable_[\w-]+)'",source)[1]
+          with open(os.environ["GITHUB_ENV"],"a") as f:
+              for name in ["KIOSKO_PUBLISHABLE_KEY","VITE_KIOSKO_PUBLISHABLE_KEY"]: print(name+'='+public,file=f)
+              print('VITE_KIOSKO_RPC_ORIGIN=https://idupfjbkwjcavyisxteo.supabase.co',file=f)
+          PY
+      - name: Verify the hosted KIOSKO contract with no user or admin token
+        shell: bash
         run: |
           node --input-type=module <<'JS'
-          const {ACCOUNT,TOKEN}=process.env;
-          console.log('CONFIGURED',!!ACCOUNT,!!TOKEN);
-          if(!TOKEN||!/^[0-9a-f]{32}$/.test(ACCOUNT))process.exit(0);
-          for (const name of ['kiosko','naxa-control']){
-            const r=await fetch('https://api.cloudflare.com/client/v4/accounts/'+ACCOUNT+'/pages/projects/'+name,{headers:{authorization:'Bearer '+TOKEN},redirect:'error'});
-            console.log('PAGES',name,r.status);
-            if(r.ok){const {result:p}=await r.json();console.log('TARGET',p.subdomain,p.production_branch,p.canonical_deployment?.id,p.source?.type, Object.keys(p.deployment_configs.production.env_vars??{}).filter(x=>/^(VITE_|KIOSKO_)/.test(x)).join(','))}
+          import assert from 'node:assert/strict';
+          const base=process.env.VITE_KIOSKO_RPC_ORIGIN;
+          const key=process.env.VITE_KIOSKO_PUBLISHABLE_KEY;
+          assert.equal(base,'https://idupfjbkwjcavyisxteo.supabase.co');
+          async function request(path,body,headers={}){
+            const r=await fetch(base+path,{method:'POST',redirect:'error',cache:'no-store',credentials:'omit',
+              signal:AbortSignal.timeout(20000),headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(body)});
+            const v=await r.json().catch(()=>null);
+            console.log(path.split('/').pop(),r.status);
+            return [r,v];
           }
+          const edge='/functions/v1/kiosko-identity-v2';
+          const origin='https://kiosko-d3c.pages.dev';
+          const pre=await fetch(base+edge,{method:'OPTIONS',headers:{origin},redirect:'error'});
+          assert.equal(pre.status,204);
+          assert.equal(pre.headers.get('access-control-allow-origin'),origin);
+          const [client]=await request(edge,{},{origin});
+          assert.equal(client.status,400);
+          assert.equal(client.headers.get('access-control-allow-origin'),origin);
+          console.log('PASS Web origin exact, invalid payload rejected');
+          for(const [fields,headers,code] of [[{},{},400],[{},{Origin:'https://kiosko-client.invalid'},403]]){
+            const [r,v]=await request(edge,fields,headers);
+            assert.equal(r.status,code);
+            assert.ok(r.headers.get('cache-control')?.includes('no-store'));
+            assert.ok(r.headers.get('access-control-allow-origin')===null);
+            assert.ok(v?.ok===false&&v?.error==='REQUEST_DENIED'&&Object.keys(v).length===2);
+          }
+          console.log('PASS Edge reached, empty request and unsupported Web origin rejected without disclosure');
+          const [activation,reply]=await request(edge,{action:'begin',identifier:'',code:''});
+          assert.ok(activation.status===400&&reply?.ok===false&&Object.keys(reply).length===2);
+          assert.equal(reply.error,'ACTIVATION_DENIED');
+          console.log('PASS first activation configured, blank credentials refused, no real user created');
+          for(const [name,args] of [
+            ['kiosko_gateway',{p_operation:'inventory_history',p_args:{},p_actor:null}],
+            ['kiosko_gateway',{p_operation:'inventory_count',p_args:{},p_actor:null}],
+            ['kiosko_gateway',{p_operation:'catalog_import',p_args:{},p_actor:null}],
+            ['kiosko_gateway',{p_operation:'cart_history',p_args:{},p_actor:null}],
+            ['kiosko_gateway',{p_operation:'cart_sale',p_args:{},p_actor:null}],
+            ['kiosko_gateway',{p_operation:'cart_return',p_args:{},p_actor:null}],
+            ['kiosko_gateway',{p_operation:'workspace_context',p_args:{},p_actor:null}],
+            ['kiosko_gateway',{p_operation:'accept_web_terms',p_args:{},p_actor:null}],
+            ['kiosko_gateway',{p_operation:'ticket_diagnostic',p_args:{},p_actor:null}],
+            ['kiosko_gateway',{p_operation:'dispatch_list',p_args:{},p_actor:null}],
+            ['kiosko_gateway',{p_operation:'dispatch_event',p_args:{},p_actor:null}],
+            ['kiosko_gateway',{p_operation:'billing_catalog',p_args:{},p_actor:null}],
+            ['kiosko_gateway',{p_operation:'referral_snapshot',p_args:{},p_actor:null}],
+            ['kiosko_gateway',{p_operation:'consolidation_snapshot',p_args:{},p_actor:null}],
+            ['kiosko_gateway',{p_operation:'commercial_book',p_args:{},p_actor:null}],
+            ['kiosko_gateway',{p_operation:'commercial_post',p_args:{},p_actor:null}],
+            ['kiosko_gateway',{p_operation:'credit_schedule',p_args:{},p_actor:null}],
+            ['kiosko_gateway',{p_operation:'credit_followup',p_args:{},p_actor:null}],
+            ['kiosko_gateway',{p_operation:'purchase_batch_snapshot',p_args:{},p_actor:null}],
+            ['kiosko_gateway',{p_operation:'order_purchase_batch',p_args:{},p_actor:null}],
+            ['kiosko_gateway',{p_operation:'receive_purchase_batch',p_args:{},p_actor:null}],
+            ['kiosko_gateway',{p_operation:'site_mode_snapshot',p_args:{},p_actor:null}],
+            ['kiosko_gateway',{p_operation:'set_site_mode',p_args:{},p_actor:null}],
+            ['kiosko_identity_edge',{p_identifier:''}],
+            ['kiosko_identity_edge_activation',{p_operation:'',p_args:[]}]
+          ]){
+            const [r,v]=await request('/rest/v1/rpc/'+name,args,{apikey:key});
+            assert.ok([401,403].includes(r.status)&&v?.code==='42501','Expected PostgreSQL refusal for anonymous role on '+name);
+          }
+          console.log('PASS gateway including cart, inventory, CSV catalogue, Web notice, support diagnostic, dispatch, consolidation, commercial book, credit, batches, site policies, billing, referral and both server-only RPCs refuse anonymous callers');
+          const [r,v]=await request('/rest/v1/rpc/kiosko_gateway',{p_operation:'workspace_context',p_args:{},p_actor:null},{apikey:key,'Content-Profile':'kiosko_private'});
+          assert.ok(r.status===406&&v?.code==='PGRST106','Expected private schema exclusion');
+          console.log('PASS private KIOSKO schema outside PostgREST');
           JS
-  protected:
-    environment: production
-    runs-on: ubuntu-24.04
-    timeout-minutes: 3
-    steps:
-      - name: Check Pages configuration
-        env:
-          HAS_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
-          HAS_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID != '' || vars.CLOUDFLARE_ACCOUNT_ID != '' }}
-        run: echo "READY $HAS_TOKEN $HAS_ACCOUNT"
