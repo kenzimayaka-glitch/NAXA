@@ -1,0 +1,111 @@
+name: Audrey · czfinweb · 20d2f2eb
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/audrey-famille-czfinweb.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  controle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    env:
+      APP: czfinweb
+      SOURCE: 20d2f2eb6a34da565ff90c92ec16ea53de9ad854
+      CHECKSUM: 53f446d086b3fa75e757229a19caa64bcb0af4f79a2984bf07e3af66bbd976ed
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Recevoir uniquement les entrées de recette d’Audrey et vérifier leurs empreintes Git
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=ci%2Faudrey-famille-cinq-2512'
+          for i in range(90):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          data=b''.join(base64.b64decode(read("git/blobs/"+sha)['content']) for sha in ids)
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+          plain=AESGCM(aes).decrypt(data[32:44],data[44:],None)
+          assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
+          pkg=json.loads(zlib.decompress(plain))
+          assert pkg['ref']==os.environ["SOURCE"]
+          for p,(mode,digest,size) in pkg['manifest'].items():
+              assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
+              b=base64.b64decode(pkg['files'][p])
+              assert len(b)==size and hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest, p
+              out=Path(p)
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+              out.chmod(int(mode[-3:],8))
+          for name,value in pkg.get('props',{}).items():
+              assert name in ('securityPublishableKey','suitePublishableKey','agricoltePublishableKey','kultivaPublishableKey') and value.startswith('sb_publishable_') and value.replace('_','').replace('-','').isalnum()
+              with open(os.environ["GITHUB_ENV"],'a') as env: print("ORG_GRADLE_PROJECT_"+name+"="+value,file=env)
+          print('Fichiers vérifiés',len(pkg['manifest']),'Audrey',pkg['ref'])
+          PY
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Construire le client de recette
+        run: |
+          set -euo pipefail
+          umask 077
+          cd apps/web/cotiz
+          npm install --workspaces=false --ignore-scripts --no-audit --no-fund > "$RUNNER_TEMP/package.log" 2>&1 || { grep -E "npm error code" "$RUNNER_TEMP/package.log" | head -3; exit 1; }
+          VITE_COTIZ_B1_API=https://cotiz.invalid/qa npm run build --workspaces=false > "$RUNNER_TEMP/vite.log" 2>&1 || { echo 'Build failed'; grep -E '^error|^Error|failed to resolve' "$RUNNER_TEMP/vite.log" | head -3 | cut -c1-150; exit 1; }
+          test -s dist/index.html && test -s dist/sw.js && test -s dist/manifest.webmanifest
+          echo 'PASS PWA build'
+      - name: Tester les liens, le consentement et le retrait sur Chromium
+        run: |
+          set -euo pipefail
+          umask 077
+          npm install --no-audit --no-fund --ignore-scripts --no-save playwright@1.55.0
+          npx playwright install chromium --only-shell > "$RUNNER_TEMP/engine" 2>&1
+          python3 -m http.server 4173 --directory apps/web/cotiz/dist --bind 127.0.0.1 > "$RUNNER_TEMP/web" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" || true' EXIT
+          for i in {1..10}; do if curl -sf http://127.0.0.1:4173/ >/dev/null; then break; fi; sleep 1; done
+          node docs/cotiz/deployment/2026-12-26/registration-ui.mjs > "$RUNNER_TEMP/browser" 2>&1 || { grep -E 'PASS|Error|Timeout|registration-ui.mjs:' "$RUNNER_TEMP/browser" | head -8 | cut -c1-130; exit 1; }
+          grep '^PASS' "$RUNNER_TEMP/browser"
+          node docs/cotiz/deployment/2026-12-26/backup-ui.mjs > "$RUNNER_TEMP/test2" 2>&1 || { grep -E 'PASS|Error|Timeout|backup-ui.mjs:' "$RUNNER_TEMP/test2" | head -8 | cut -c1-130; exit 1; }
+          grep '^PASS' "$RUNNER_TEMP/test2"
