@@ -1,0 +1,119 @@
+name: Audrey · wmfincap · 5979dfea
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/audrey-famille-wmfincap.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  controle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    env:
+      APP: wmfincap
+      SOURCE: 5979dfeae2ff0941b82156ed34b4bbc15228cab7
+      CHECKSUM: b551e68823c80bd3c171ef774a5a5bd7a439a3f14055fa382735174e7af36297
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Recevoir uniquement les entrées de recette d’Audrey et vérifier leurs empreintes Git
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=ci%2Faudrey-famille-cinq-2512'
+          for i in range(90):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          data=b''.join(base64.b64decode(read("git/blobs/"+sha)['content']) for sha in ids)
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+          plain=AESGCM(aes).decrypt(data[32:44],data[44:],None)
+          assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
+          pkg=json.loads(zlib.decompress(plain))
+          assert pkg['ref']==os.environ["SOURCE"]
+          for p,(mode,digest,size) in pkg['manifest'].items():
+              assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
+              b=base64.b64decode(pkg['files'][p])
+              assert len(b)==size and hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest, p
+              out=Path(p)
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+              out.chmod(int(mode[-3:],8))
+          for name,value in pkg.get('props',{}).items():
+              assert name in ('securityPublishableKey','suitePublishableKey','agricoltePublishableKey','kultivaPublishableKey') and value.startswith('sb_publishable_') and value.replace('_','').replace('-','').isalnum()
+              with open(os.environ["GITHUB_ENV"],'a') as env: print("ORG_GRADLE_PROJECT_"+name+"="+value,file=env)
+          print('Fichiers vérifiés',len(pkg['manifest']),'Audrey',pkg['ref'])
+          PY
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Déployer les schémas privés en base éphémère
+        run: |
+          set -eu
+          sudo systemctl start postgresql
+          sudo -u postgres createdb wm_disposable
+          sudo -u postgres psql -Xq -d wm_disposable -v ON_ERROR_STOP=1 <<'SQL'
+          create role anon;
+          create role authenticated;
+          create role service_role bypassrls;
+          create schema auth;
+          create table auth.users(id uuid primary key);
+          grant usage on schema auth to service_role;
+          grant select on auth.users to service_role;
+          SQL
+          i=0
+          for src in supabase/drafts/widemeet_n1_identity.sql supabase/drafts/widemeet_n2_n3_rooms.sql supabase/drafts/widemeet_n1_billing.sql supabase/drafts/widemeet_n2_external.sql supabase/drafts/widemeet_n4_minutes.sql supabase/drafts/widemeet_n4_tasks.sql supabase/drafts/widemeet_n2_series.sql supabase/drafts/widemeet_n4_presence.sql supabase/drafts/widemeet_n2_expiry.sql supabase/drafts/widemeet_n4_notifications.sql supabase/drafts/widemeet_n4_reports.sql supabase/drafts/widemeet_support.sql supabase/drafts/widemeet_workspace_centers.sql supabase/drafts/widemeet_mail.sql; do
+            i=$((i+1))
+            sudo -u postgres psql -Xq -d wm_disposable -v ON_ERROR_STOP=1 < "$src" > "$RUNNER_TEMP/replay" 2>&1 || { echo "Schéma $i refusé"; grep -E 'ERROR:|LINE [0-9]+:' "$RUNNER_TEMP/replay" | cut -c1-110; exit 1; }
+          done
+          for sql in docs/widemeet/hosted-edge/v30/registration.sql docs/widemeet/hosted-migrations/widemeet_push_scan_rotation.sql; do
+            sudo -u postgres psql -Xq -d wm_disposable -v ON_ERROR_STOP=1 -1 -f - < "$sql" > "$RUNNER_TEMP/replay" 2>&1 || { grep -E "ERROR:|LINE [0-9]+:" "$RUNNER_TEMP/replay" | cut -c1-120;exit 1; }
+          done
+      - name: Vérifier la confidentialité et la reprise de transcription sur données fictives
+        run: |
+          set -eu
+          for sql in supabase/drafts/widemeet_n3_recording.sql scripts/widemeet/hosted-caption-baseline.sql docs/widemeet/hosted-migrations/widemeet_caption_review.sql scripts/widemeet/caption-review-assertions.sql; do
+            extra=""
+            case "$sql" in *hosted-migrations/*) extra="-1 -f -";; esac
+            sudo -u postgres psql -Xq -d wm_disposable -v ON_ERROR_STOP=1 $extra < "$sql" > "$RUNNER_TEMP/caption" 2>&1 || { grep -E 'ERROR|LINE|CONTEXT' "$RUNNER_TEMP/caption" | tail -5 |cut -c1-160;exit 1; }
+          done
+          grep 'PASS WIDEMEET' "$RUNNER_TEMP/caption" | xargs
