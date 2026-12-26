@@ -11,8 +11,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 42
     env:
-      SOURCE: 'ea7ebb27bddf106a10ab2f0538555e3006758732'
-      DIGEST: '22a1c4ef2000e46f12602a62822b4b55b789c3da26d03a1be387d3980e7c14f3'
+      SOURCE: 'f8e110651bb68d68dd59eca5ef80cc07e5dbd987'
+      DIGEST: 'c60e5411a2e3fc723c4809b41ccbe8fa2100c0b62336e8e93cfb8e28ae31ff8a'
       APP: naxa-rh
     steps:
       - name: Clé éphémère de cette exécution
@@ -82,11 +82,22 @@ jobs:
           cd candidate
           git init -q
           git add --force apps scripts
-          test "$(git write-tree --prefix=apps/android/naxa-rh/)" = '78269f65d99e91b63b90cd15803c83dd2b6c0010'
+          test "$(git write-tree --prefix=apps/android/naxa-rh/)" = '9bb625796b965f038cb44ae9043a987caf24229b'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          cache-disabled: true
       - uses: supabase/setup-cli@v1
         with:
           version: 3.8.0
-      - name: Préparer et qualifier RH08 dans une base jetable
+      - name: Préparer et tester les schémas RH01 à RH08 dans une base jetable
         run: |
           set -euo pipefail
           test "$RUNNER_ENVIRONMENT" = github-hosted
@@ -113,6 +124,46 @@ jobs:
           grep -q 'NAXA_RH04_PROSPECTIVE_CLASSIFICATION_ARCHIVE_OK' "$RUNNER_TEMP/rh01-sql.log"
           grep -q 'NAXA_RH07_APPROVED_VERSION_PUBLICATION_GATE_OK' "$RUNNER_TEMP/rh01-sql.log"
           grep -q 'NAXA_RH08_RECIPIENT_IDEMPOTENCY_WITHDRAWAL_UNCERTAIN_OK' "$RUNNER_TEMP/rh01-sql.log"
-      - name: Nettoyer les éléments éphémères
+      - name: Préparer le miroir Maven Central et valider la compilation
+        run: |
+          set -euo pipefail
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          cat > "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/central.gradle" <<'GRADLE'
+          gradle.settingsEvaluated { settings ->
+              [settings.pluginManagement.repositories,settings.dependencyResolutionManagement.repositories].each { rs ->
+                  rs.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url?.host == 'repo.maven.apache.org' && repo.url.path.replaceAll('/+$', '') == '/maven2') {
+                          repo.url = java.net.URI.create('https://maven-central.storage-download.googleapis.com/maven2/')
+                      }
+                  }
+              }
+          }
+          GRADLE
+          bash candidate/scripts/qualification-naxa-six/recette.sh naxa-rh build
+          sudo chmod 666 /dev/kvm
+      - name: Vérifier les scénarios sur Android 15
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          disk-size: 2048M
+          disable-animations: true
+          script: |
+            bash -euo pipefail -c 'bash candidate/scripts/qualification-naxa-six/recette.sh naxa-rh device; bash candidate/scripts/qualification-naxa-six/device/run.sh naxa-rh prepare; bash candidate/scripts/qualification-naxa-six/device/run.sh naxa-rh device | tee "$RUNNER_TEMP/rh08-connected.log"; grep -q NAXA_RH07_CONNECTED_NATIVE_APPROVAL_GATE_OK "$RUNNER_TEMP/rh08-connected.log"; grep -q NAXA_RH07_ALL_ENTERPRISE_SESSIONS_ENDED_OK "$RUNNER_TEMP/rh08-connected.log"; grep -q NAXA_RH08_HTTP_LOST_ACK_RETRY_WITHDRAW_LOGIN_SCOPE_OK "$RUNNER_TEMP/rh08-connected.log"; grep -q NAXA_RH08_CONNECTED_NATIVE_PREVIEW_RECEIPT_WITHDRAWAL_OK "$RUNNER_TEMP/rh08-connected.log"; grep -q NAXA_RH27_ERP_TWO_DAYS_90_OF_120_EMPTY_AND_SESSION_REVOKED_OK "$RUNNER_TEMP/rh08-connected.log"'
+      - name: Résultats
         if: always()
-        run: rm -f "$RUNNER_TEMP/rh-recipient.key"
+        run: |
+          python3 - <<'PY'
+          import pathlib,xml.etree.ElementTree as ET
+          for f in pathlib.Path("candidate").rglob("TEST-*.xml"):
+              for case in ET.parse(f).iter("testcase"):
+                  for err in case:
+                      if err.tag in ("error","failure","skipped"):
+                          print(err.tag,case.get("classname"),case.get("name"),(err.text or "")[:350])
+          PY
+          work="$RUNNER_TEMP/sites-naxa-rh"
+          if [[ -d "$work" ]]; then
+            (cd "$work" && supabase stop --no-backup) >/dev/null 2>&1 || true
+            rm -f "$work/public" "$work/db" "$work/local.env" "$work/rh08-bridge.json"
+          fi
+          rm -f "$RUNNER_TEMP/rh-recipient.key"
