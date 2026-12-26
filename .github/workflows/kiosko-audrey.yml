@@ -1,4 +1,4 @@
-name: KIOSKO · Audrey 954818f4
+name: KIOSKO · Audrey 357fd306
 on:
   push:
     branches: ['ci/audrey-kiosko-2512']
@@ -6,13 +6,13 @@ on:
 permissions:
   contents: read
 env:
-  SOURCE: 954818f4a1b2acdc892b506a3367ff12aa2a866f
-  CHECKSUM: 9a73cbb9ff5b0b9fe50cc6f033186fa08d7184fe7b568aeca8db7badd98ba5ca
+  SOURCE: 357fd3060efb599758cbf934f01b9c0a07118e19
+  CHECKSUM: 6f0cdff336e5284adb9f8f08e77fc4f633f212d6f7578c860c00b8c5e73672e4
 jobs:
-  identity:
-    name: KIOSKO · Entrée Deno isolée
+  web:
+    name: KIOSKO Web — moteurs et compilation
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 20
     steps:
       - name: Prepare single-use CI recipient
         id: recipient
@@ -90,21 +90,131 @@ jobs:
               path.chmod(int(mode[-3:],8))
           print("Verified",len(pkg["files"]),"files from Audrey",pkg["ref"])
           PY
-      - uses: denoland/setup-deno@v2
+      - uses: actions/setup-node@v4
         with:
-          deno-version: v2.x
+          node-version: '22'
+      - run: node --test apps/web/kiosko/test/*.test.mjs
+      - run: node apps/web/kiosko/test/functional-closure-gate.mjs --validate-only
+      - run: npm install --workspace @famille/kiosko-web --include-workspace-root=false --ignore-scripts
+      - run: npm run typecheck --workspace @famille/kiosko-web
+      - run: npm run build --workspace @famille/kiosko-web
+      - run: test -f apps/web/kiosko/dist/index.html
+      - run: node apps/web/kiosko/test/verify-provenance.mjs
+      - name: Record resolved third party package versions and license metadata
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, re
+          lock=json.loads(pathlib.Path("package-lock.json").read_text())
+          deps=set()
+          for path,r in lock["packages"].items():
+              if "node_modules/" not in path or r.get('link') or r.get('dev'): continue
+              m=pathlib.Path(path,'package.json')
+              if not m.is_file():continue
+              z=json.loads(m.read_text())
+              lic=z.get('license') or r.get('license') or 'unknown'
+              name=z.get("name","unknown")
+              if name.startswith("@famille/"):continue
+              deps.add((name,z["version"],str(lic)))
+          for d in sorted(deps):
+              print("LIBRARY",re.sub(r"[^a-zA-Z0-9_./@+~^ ()|-]","?",' | '.join(d))[:170])
+          print('RESOLVED production dependencies',len(deps))
+          PY
+  chromium:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Prepare single-use CI recipient
+        id: recipient
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          import os,pathlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          key=X25519PrivateKey.generate()
+          pathlib.Path(os.environ["RUNNER_TEMP"],"kiosko-key").write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          public=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          pathlib.Path('recipient.txt').write_text(public)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f:print("pub="+public,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ github.job }}-${{ steps.recipient.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Verify the KIOSKO inputs from Audrey, including every Git blob
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,pathlib,urllib.request,urllib.parse,base64,json,hashlib,time,zlib,re
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes,serialization as s
+          def parse(ref):
+              path="https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/contents/.github/workflows/kiosko-audrey.yml?ref="+urllib.parse.quote(ref,safe='')
+              req=urllib.request.Request(path,headers={"Authorization":"Bearer "+os.environ['GH_TOKEN'],"Accept":"application/vnd.github.raw+json","Cache-Control":"no-cache"})
+              with urllib.request.urlopen(req,timeout=20) as r: data=r.read().decode()
+              if data.startswith('{'): data=base64.b64decode(json.loads(data)['content']).decode()
+              line=data.rstrip().splitlines()[-1]
+              return json.loads(line[7:]) if line.startswith('# TASK ') else {}
+          run=os.environ['GITHUB_RUN_ID']
+          for _ in range(100):
+              try: last=parse(os.environ['GITHUB_REF_NAME'])
+              except (OSError,ValueError):last={}
+              if last.get('run')==run and last.get('final'):break
+              time.sleep(6)
+          else: raise SystemExit('Encrypted input not received for this job')
+          parts=[]
+          while True:
+              assert len(parts)<12 and last['run']==run
+              parts.append(last['data'])
+              if not last['prev']:break
+              assert re.fullmatch('[0-9a-f]{40}',last['prev'])
+              last=parse(last['prev'])
+          blob=json.loads(base64.b64decode(''.join(parts[::-1])))
+          f=pathlib.Path(os.environ['RUNNER_TEMP'],'kiosko-key')
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          secret=key.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex(blob['sender'])))
+          context=('kiosko-audrey/'+run+'/'+os.environ['SOURCE']).encode()
+          wrapping=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=context).derive(secret)
+          def open_message(k,b):
+              buf=base64.b64decode(b)
+              return AESGCM(k).decrypt(buf[:12],buf[12:],context)
+          plain=open_message(open_message(wrapping,blob['keys'][pub]),blob['body'])
+          assert hashlib.sha256(plain).hexdigest()==os.environ['CHECKSUM']
+          pkg=json.loads(zlib.decompress(plain))
+          assert pkg['ref']==os.environ['SOURCE']
+          for p,(digest,mode,content) in pkg['files'].items():
+              path=pathlib.Path(p)
+              assert not path.is_absolute() and ".." not in path.parts and mode in ['100644','100755']
+              b=content.encode()
+              assert hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest
+              path.parent.mkdir(parents=True,exist_ok=True)
+              path.write_bytes(b)
+              path.chmod(int(mode[-3:],8))
+          print("Verified",len(pkg["files"]),"files from Audrey",pkg["ref"])
+          PY
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --workspace @famille/kiosko-web --include-workspace-root=false --ignore-scripts
+      - run: |
+          npm install --prefix /tmp/kiosko-browser --no-audit --no-fund playwright@1.51.1
+          /tmp/kiosko-browser/node_modules/.bin/playwright install chromium --only-shell
       - run: |
           set -euo pipefail
-          cd supabase/functions/kiosko-identity-v2
-          deno check --config deno.json index.ts
-          (cd ../../.. && node --test apps/web/kiosko/test/identity-edge.test.mjs)
-          deno run --config deno.json --allow-env --allow-net=0.0.0.0:8000,127.0.0.1:8000 index.ts > /tmp/edge.log 2>&1 &
-          pid=$!
-          trap 'kill "$pid" || true; cat /tmp/edge.log' EXIT
-          for i in $(seq 1 30); do
-            if code=$(curl -s -o /tmp/answer -w '%{http_code}' -X POST -H 'Content-Type: application/json' --data '{}' http://127.0.0.1:8000/); then break; fi
-            sleep 1
+          npm run dev --workspace @famille/kiosko-web -- --host 127.0.0.1 --port 4173 --strictPort > /tmp/kiosko-vite.log 2>&1 &
+          trap 'kill $! || true; cat /tmp/kiosko-vite.log' EXIT
+          ready=0
+          for i in $(seq 1 40); do if curl -fsS http://127.0.0.1:4173/test/browser-fixture.html >/dev/null; then ready=1; break; fi; sleep 1; done
+          test "$ready" -eq 1 || { echo "KIOSKO browser fixture unavailable"; exit 1; }
+          for suite in purchase-batch; do
+            cp "apps/web/kiosko/test/$suite-browser.mjs" /tmp/kiosko-browser/
+            node "/tmp/kiosko-browser/$suite-browser.mjs"
           done
-          test "$code" = 503
-          node -e 'const a=JSON.parse(require("fs").readFileSync("/tmp/answer")); if(a.ok!==false || a.error!=="REQUEST_DENIED" || Object.keys(a).length!==2) process.exit(1)'
-          echo "PASS Deno isolated launch and refusal without bindings"
+
