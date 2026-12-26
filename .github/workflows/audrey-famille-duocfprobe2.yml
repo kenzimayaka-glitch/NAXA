@@ -1,0 +1,49 @@
+name: Audrey · VIGIL et SUITE · Vérification de la cible Pages
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/audrey-famille-duocfprobe2.yml']
+permissions: {}
+jobs:
+  cible:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Vérifier sans modifier le projet et son domaine
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'JS'
+          const account='d36bf94078c26b43b0a70df395b601b6',env=process.env;
+          if(!env.CLOUDFLARE_API_TOKEN)throw Error('Cloudflare token absent');
+          if(env.CLOUDFLARE_ACCOUNT_ID&&env.CLOUDFLARE_ACCOUNT_ID!==account)throw Error('Cloudflare account mismatch');
+          let matched=0,checked=0;
+          for (let page=1;page<=20;page++) {
+          const resp=await fetch("https://api.cloudflare.com/client/v4/accounts/"+account+"/pages/projects?page="+page,{headers:{Authorization:"Bearer "+env.CLOUDFLARE_API_TOKEN},redirect:"error",signal:AbortSignal.timeout(12000)});
+          if(!resp.ok){const body=await resp.json().catch(()=>({}));throw Error('Pages HTTP '+resp.status+' '+(body.errors||[]).map(e=>Number(e.code)).join(','));}
+          const res=await resp.json();
+          if(!res.success||!Array.isArray(res.result))throw Error('Pages list inaccessible');
+          for(const p of res.result) {
+            const cfg=p.source?.config;
+            if(cfg?.owner!=='audreymendomo23-netizen'||cfg?.repo_name!=='FAMILLE-NAXA')continue;
+            checked++;
+            if(!/hotel|suite|securit|vigil/i.test([p.name,p.production_branch,p.build_config?.root_dir,p.build_config?.destination_dir].join(' ')))continue;
+            const live=p.canonical_deployment,ep=p.deployment_configs?.production;
+            if(!/^[a-z0-9-]+$/.test(p.name)||!/^[-a-z0-9]+\.pages\.dev$/.test(p.subdomain))throw Error('Unsupported domain');
+            matched++;
+            const path=v=>/^[-a-zA-Z0-9_./]{0,120}$/.test(v||'')?v||'':'nonstandard';
+            console.log('MATCH',p.name,p.subdomain,JSON.stringify({
+              branch:path(p.production_branch),destination:path(p.build_config?.destination_dir),root:path(p.build_config?.root_dir),
+              domains:(p.domains||[]).filter(x=>/^[a-z0-9.-]+\.(?:naxa\.cm|pages\.dev)$/.test(x)),
+              live:live?.latest_stage?.status==='success',commit:path(live?.deployment_trigger?.metadata?.commit_hash),
+              bindings:!!(['kv_namespaces','d1_databases','r2_buckets','services','durable_object_namespaces'].some(k=>Object.keys(ep?.[k]||{}).length)),
+              staticConfig:Object.keys(ep?.env_vars||{}).every(k=>['SKIP_DEPENDENCY_INSTALL','NODE_VERSION','VITE_SECURITY_PUBLISHABLE_KEY'].includes(k)),
+              production:!/(preproduction|demo|preview|qa|test|staging)/i.test(p.name)
+            }));
+          }
+          if(res.result_info?.total_pages?page>=res.result_info.total_pages:!res.result.length)break;
+          }
+          console.log('Scoped matches',matched,'FAMILLE projects reviewed',checked);
+          JS
