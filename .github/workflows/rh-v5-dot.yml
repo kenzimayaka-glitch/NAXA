@@ -11,8 +11,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 42
     env:
-      SOURCE: '67340962ca911bc444550e4c02dcbbda6ae07e42'
-      DIGEST: 'db4950bbde6e164fa26fbe98bc9cf7cfbd3828c9044261fab7b1a18ab5538b80'
+      SOURCE: '10a0532bccf0f8726f874edc9aaf39226afc7150'
+      DIGEST: '794830ced069be1ff51825b5970ddcb5aa8c2e94762a9c4f2ceab6abc6bd16ca'
       APP: naxa-rh
     steps:
       - name: Clé éphémère de cette exécution
@@ -82,11 +82,22 @@ jobs:
           cd candidate
           git init -q
           git add --force apps scripts
-          test "$(git write-tree --prefix=apps/android/naxa-rh/)" = 'abc8cdfbc00ab18a48d124ac9cb668222ddccbf3'
+          test "$(git write-tree --prefix=apps/android/naxa-rh/)" = 'b3e2889b8e0bf4af879a2ec60e52f4dfb5cc2815'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          cache-disabled: true
       - uses: supabase/setup-cli@v1
         with:
           version: 3.8.0
-      - name: Préparer et qualifier RH04 dans une base jetable
+      - name: Préparer et tester le schéma RH01 dans une base jetable
         run: |
           set -euo pipefail
           test "$RUNNER_ENVIRONMENT" = github-hosted
@@ -111,6 +122,48 @@ jobs:
           grep -q 'NAXA_RH01_CATALOGUE_ATOMIC_REVISION_AUTHORITY_OK' "$RUNNER_TEMP/rh01-sql.log"
           grep -q 'NAXA_RH03_DUPLICATE_SELF_SCOPE_HISTORY_OK' "$RUNNER_TEMP/rh01-sql.log"
           grep -q 'NAXA_RH04_PROSPECTIVE_CLASSIFICATION_ARCHIVE_OK' "$RUNNER_TEMP/rh01-sql.log"
-      - name: Nettoyer les éléments éphémères
+      - name: Préparer le miroir Maven Central et valider la compilation
+        run: |
+          set -euo pipefail
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          cat > "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/central.gradle" <<'GRADLE'
+          gradle.settingsEvaluated { settings ->
+              [settings.pluginManagement.repositories,settings.dependencyResolutionManagement.repositories].each { rs ->
+                  rs.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url?.host == 'repo.maven.apache.org' && repo.url.path.replaceAll('/+$', '') == '/maven2') {
+                          repo.url = java.net.URI.create('https://maven-central.storage-download.googleapis.com/maven2/')
+                      }
+                  }
+              }
+          }
+          GRADLE
+          bash candidate/scripts/qualification-naxa-six/recette.sh naxa-rh build
+          sudo chmod 666 /dev/kvm
+      - name: Vérifier les scénarios sur Android 15
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          disk-size: 2048M
+          disable-animations: true
+          script: |
+            bash candidate/scripts/qualification-naxa-six/recette.sh naxa-rh device
+            bash candidate/scripts/qualification-naxa-six/device/run.sh naxa-rh prepare
+            bash candidate/scripts/qualification-naxa-six/device/run.sh naxa-rh device
+      - name: Résultats
         if: always()
-        run: rm -f "$RUNNER_TEMP/rh-recipient.key"
+        run: |
+          python3 - <<'PY'
+          import pathlib,xml.etree.ElementTree as ET
+          for f in pathlib.Path("candidate").rglob("TEST-*.xml"):
+              for case in ET.parse(f).iter("testcase"):
+                  for err in case:
+                      if err.tag in ("error","failure","skipped"):
+                          print(err.tag,case.get("classname"),case.get("name"),(err.text or "")[:350])
+          PY
+          work="$RUNNER_TEMP/sites-naxa-rh"
+          if [[ -d "$work" ]]; then
+            (cd "$work" && supabase stop --no-backup) >/dev/null 2>&1 || true
+            rm -f "$work/public" "$work/db" "$work/local.env"
+          fi
+          rm -f "$RUNNER_TEMP/rh-recipient.key"
