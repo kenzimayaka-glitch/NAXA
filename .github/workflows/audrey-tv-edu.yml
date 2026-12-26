@@ -1,5 +1,5 @@
 name: Audrey · NAXA TV et NAXA Edu
-run-name: "Audrey 3cb53ee7f · Edu · contrôler le déploiement et les refus explicites du portail"
+run-name: "Audrey 0e72cbda · TV · publier et vérifier les tournois sur Workers"
 on:
   push:
     branches: [main]
@@ -9,26 +9,28 @@ permissions:
   contents: read
   actions: read
 env:
-  SOURCE: "3cb53ee7f159cbc1263d3215ae6ce86ad9536394"
+  SOURCE: "0e72cbdadb872c6783beb7af120b6e793b14f4b1"
 jobs:
   verify:
     if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main'
+    environment:
+      name: production
+      deployment: false
     strategy:
       fail-fast: false
       matrix:
         include:
-          - lane: ew
-            title: Edu · Connexion et consultation par HTTP
-            pack: "a8e1b9e0e825036a7571dbeb22e5330a2b7754ac2890be00cc02b93b96e5e8b8"
-            cache: "ff177f4bb017da4a1cfaa1af7ac19a4b7be8b3e0"
+          - lane: tw
+            title: TV Web et services
+            pack: "a9e2732d7da3a0fd152c3c678e5bf40ce5146238fc44f0d0f861d56e9c6d1fe7"
+            cache: "31fb9fc3901bcab9c2a488f60fe154caff18282d"
             dirs: |
-              integration/FAMILLE-NAXA/apps/web/campus237
-              integration/FAMILLE-NAXA/packages/core-web
-              integration/FAMILLE-NAXA/packages/contracts
-              integration/FAMILLE-NAXA/packages/design-system
-              integration/FAMILLE-NAXA/packages/assistant
-              integration/FAMILLE-NAXA/packages/billing-core
-              integration/FAMILLE-NAXA/packages/offline-web
+              web
+              my-naxa
+              recorder
+              supabase
+              tests
+              docs/apps/naxa-tv/recensement
     name: ${{ matrix.title }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -114,6 +116,19 @@ jobs:
               dest=output/name
               dest.parent.mkdir(parents=True,exist_ok=True)
               dest.write_bytes(content)
+          if lane in ['ta','tw','ea']:
+              import re
+              client=payload['client']
+              tv=lane.startswith('t')
+              urls=['TV_URL'] if tv else ['NAXA_EDU_SUPABASE_URL','NAXA_EDU_PORTAL_URL']
+              field='TV_PUBLIC_KEY' if tv else 'NAXA_EDU_PUBLISHABLE_KEY'
+              assert set(client)==set(urls+[field])
+              assert all(re.fullmatch(r'https://[a-z]{20}\.supabase\.co',client[u]) for u in urls)
+              assert len(set(client[u] for u in urls))==1
+              assert re.fullmatch('sb_publishable_[a-zA-Z0-9_-]{12,256}',client[field])
+              print('::add-mask::'+client[field])
+              os.umask(0o077)
+              (Path(env['RUNNER_TEMP'])/'qualification-client.json').write_text(json.dumps(client))
           print('AUDREY VERIFIED',env['SOURCE'],lane,len(payload['entries']),'blobs')
           with open(env['GITHUB_STEP_SUMMARY'],'a') as out:print('Audrey',env['SOURCE'],lane,len(payload['entries']),'fichiers conformes',file=out)
           PY
@@ -121,46 +136,182 @@ jobs:
         if: endsWith(matrix.lane,'w')
         with:
           node-version: 24
-      - name: Modules pour les prestataires de test
-        working-directory: audrey
-        run: npm install --no-save --ignore-scripts --no-audit --no-fund pg@8.16.3
-      - name: Portail Edu · droits privés, isolation, révocation et retour arrière
-        if: "!cancelled() && steps.verified.outcome == 'success'"
+      - name: Contrôler le guide Android et les modules de jeux
         working-directory: audrey
         run: |
-          set -euo pipefail
-          export PGHOST=127.0.0.1 PGUSER=postgres PGDATABASE=campus237_portal_ci PGPORT=55284
-          export PGPASSWORD="$(openssl rand -hex 24)"
-          echo "::add-mask::$PGPASSWORD"
-          db=$(docker run -d -p 127.0.0.1:55284:5432 -e POSTGRES_DB="$PGDATABASE" -e POSTGRES_PASSWORD="$PGPASSWORD" postgres:17)
-          trap 'docker rm -f "$db" >/dev/null' EXIT
-          for i in {1..60}; do pg_isready -q && break; sleep 1; done
-          cd apps/web/campus237
-          EDU_PRIVATE_GATEWAY_TEST=1 timeout 150 node --test test/edu-school-pilot.pg.mjs | tee "$RUNNER_TEMP/edu"
-          grep -F EDU_PRIVATE_GATEWAY_SQL_HTTP_SCOPE_ROLLBACK_OK "$RUNNER_TEMP/edu"
-      - name: Finance · justificatif PDF, rapprochement et corrections
-        if: "!cancelled() && steps.verified.outcome == 'success'"
+          python3 guide/build_guide.py --inputs docs/apps/naxa-tv/recensement --out web/guide.json
+          echo 'cb0053d16c2983598ba80dfd5b9222fab7cce3c27a28cc419df8cd9dfbaec9b7  web/guide.json' | sha256sum -c -
+          node --check web/sw.js
+          node --check web/cup.mjs
+          node --check web/quiz.mjs
+          node --check my-naxa/dispatch.mjs
+          python3 supabase/shared/fresh_install.py > "$RUNNER_TEMP/fresh.sql"
+          echo "238c14b3a5964e1c27eecaa7c69674e95a30d9082f668a808207f6824d12081a  $RUNNER_TEMP/fresh.sql" | sha256sum -c -
+          npm install --ignore-scripts --no-save --no-fund --no-audit pg@8.16.3 web-push@3.6.7 playwright@1.56.1
+          ./node_modules/.bin/playwright install chromium --only-shell
+      - name: Qualifier les tournois, quiz et notifications sur la base partagée jetable
         working-directory: audrey
         run: |
           set -euo pipefail
-          export PGHOST=127.0.0.1 PGUSER=postgres PGDATABASE=campus237_finance_ci PGPORT=55285
-          export PGPASSWORD="$(openssl rand -hex 24)"
-          echo "::add-mask::$PGPASSWORD"
-          db=$(docker run -d -p 127.0.0.1:55285:5432 -e POSTGRES_DB="$PGDATABASE" -e POSTGRES_PASSWORD="$PGPASSWORD" postgres:17)
+          export PGDATABASE=naxa_tv_push_ci PGHOST=127.0.0.1 PGUSER=postgres PGPORT=55331
+          export PGPASSWORD="$(openssl rand -hex 22)"
+          db=$(docker run -d -p 127.0.0.1:55331:5432 -e POSTGRES_DB="$PGDATABASE" -e POSTGRES_PASSWORD="$PGPASSWORD" postgres:17)
           trap 'docker rm -f "$db" >/dev/null' EXIT
-          for i in {1..60}; do pg_isready -q && break; sleep 1; done
-          cd apps/web/campus237
-          timeout 150 node --test test/edu-finance-cycle.pg.mjs | tee "$RUNNER_TEMP/finance"
-          grep -F EDU_PDF_PRIVATE_MINESECPAY_RECONCILED_REJECTED_CORRECTED_DUPLICATE_REFUND_PROJECTION_OK "$RUNNER_TEMP/finance"
-      - name: Régression des parcours Edu et ateliers pédagogiques
-        if: "!cancelled() && steps.verified.outcome == 'success'"
-        working-directory: audrey/apps/web/campus237
+          for i in {1..60}; do
+            if pg_isready -q; then break; fi
+            sleep 1
+          done
+          psql -X -v ON_ERROR_STOP=1 -qc "create role anon nologin; create role authenticated nologin; create role service_role nologin bypassrls"
+          sed '/^begin;$/,$d' tests/shared.sql | psql -X -v ON_ERROR_STOP=1 -q
+          psql -X -v ON_ERROR_STOP=1 -q -1 -f "$RUNNER_TEMP/fresh.sql"
+          failed=0
+          psql -X -v ON_ERROR_STOP=1 -q -f tests/competitions-shared.sql | tee "$RUNNER_TEMP/cups" || failed=1
+          grep -F COMPETITIONS_OK "$RUNNER_TEMP/cups" || failed=1
+          node my-naxa/delivery-test.mjs --shared | tee "$RUNNER_TEMP/push" || failed=1
+          grep -F TV_PUSH_REVOCATION_OK "$RUNNER_TEMP/push" || failed=1
+          python3 -m http.server 8111 -d web --bind 127.0.0.1 >/dev/null 2>&1 &
+          timeout 145 node tests/competition-browser.mjs || failed=1
+          exit "$failed"
+      - name: TV · préparer la PWA sur la même origine que le canal Android
+        if: "success() && matrix.lane == 'tw'"
+        working-directory: audrey
         run: |
-          node --test test/{edu-private-options,edu-learning-cycle,knowledge-access,knowledge-catalogue,meeting-access,meeting-provider,virtual-class-revocation,library-circulation,library-reservation,payment-audit,payment-local-repository,payment-transaction,school-portal-ledger,school-portal-receipts,edu-inspector,school-portal-http,school-portal-directory}.test.mjs
-      - uses: denoland/setup-deno@v2
-        with:
-          deno-version: v2.x
-      - name: Vérifier les refus du point d’entrée Supabase
-        working-directory: audrey/apps/web/campus237
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,subprocess,shutil
+          temp=pathlib.Path(os.environ['RUNNER_TEMP'])
+          config=temp/'qualification-client.json'
+          settings=json.loads(config.read_text())
+          config.unlink()
+          web=temp/'web-tv'
+          shutil.copytree('web',web)
+          envfile=temp/'tv.env'
+          envfile.touch(mode=0o600)
+          try:
+              subprocess.run(['python3','tests/profile/prepare_tv.py',settings['TV_URL'].split('/')[2].split('.')[0],web/'config.mjs'],env=dict(os.environ,**settings,GITHUB_ENV=str(envfile)),check=True)
+              staged=(web/'config.mjs').read_text()
+              assert all(v in staged for v in settings.values())
+              assert (web/'index.html').is_file() and (web/'sw.js').is_file()
+              assert json.loads((web/'manifest.webmanifest').read_text())['name']
+              for script in web.glob('*.mjs'):subprocess.run(['node','--check',script],check=True)
+              manifest=''.join(hashlib.sha256(p.read_bytes()).hexdigest()+' '+p.name+'\n' for p in sorted(web.iterdir()) if p.is_file())
+              print('PWA_STAGED_SHA256',hashlib.sha256(manifest.encode()).hexdigest())
+          finally:
+              envfile.unlink(missing_ok=True)
+              pass
+          PY
+      - name: Isoler les ressources publiques et contrôler la cible
         run: |
-          deno test --no-config --node-modules-dir=none test/edu-edge.deno.mjs test/edu-private-options.deno.mjs
+          set -eu
+          cd "$RUNNER_TEMP"
+          if [ "$LANE" = "tw" ]; then
+            cp -R "$GITHUB_WORKSPACE/audrey/cloudflare" worker
+            cp -R web-tv worker/public
+            echo 'PROJECT=naxa-tv' >> "$GITHUB_ENV"
+            node --check worker/public/app.mjs
+          else
+            cp -R "$GITHUB_WORKSPACE/audrey/apps/web/campus237/cloudflare" worker
+            cp -R "$GITHUB_WORKSPACE/audrey/apps/web/campus237/production" worker/public
+            echo 'PROJECT=naxa-edu' >> "$GITHUB_ENV"
+            node --check worker/public/edu.js
+          fi
+          node --check worker/worker.mjs
+          python3 - <<'PY'
+          from pathlib import Path
+          import os,json
+          root=Path('worker')
+          target={'tw':'naxa-tv','ew':'naxa-edu'}[os.environ['LANE']]
+          cfg=json.loads((root/'wrangler.jsonc').read_text())
+          assert cfg['name']==target and cfg['main']=='worker.mjs' and cfg['assets']['directory']=='./public'
+          assert not set(cfg)-{'name','main','assets','compatibility_date','workers_dev','preview_urls'}
+          for p in (root/'public').rglob('*'):
+              assert p.is_file() and not p.is_symlink() and p.suffix in ['.html','.svg','.mjs','.js','.css','.webmanifest','.json']
+              if p.suffix=='.json': assert p.name=='guide.json'
+          PY
+          mkdir cf-cli
+          cd cf-cli
+          npm install --no-save --no-fund --no-audit wrangler@4 playwright@1.56.1
+          ./node_modules/.bin/playwright install chromium --only-shell
+      - name: Mettre à jour uniquement le Worker TV identifié
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN || secrets.CF_API_TOKEN || secrets.CLOUDFLARE_WORKERS_API_TOKEN || secrets.CF_WORKERS_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || secrets.CF_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID || vars.CF_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP/worker"
+          python3 - <<'PY'
+          import os,urllib.request,json
+          def read(p):
+              url='https://api.cloudflare.com/client/v4/accounts/'+os.environ['CLOUDFLARE_ACCOUNT_ID']+'/workers/'+p
+              q=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ['CLOUDFLARE_API_TOKEN']})
+              with urllib.request.urlopen(q,timeout=20) as r:return json.load(r)['result']
+          assert read('subdomain')['subdomain']=='naxa-home'
+          assert os.environ['PROJECT']=='naxa-tv'
+          deployments=read('scripts/naxa-tv/deployments')['deployments']
+          assert any(v['version_id']=='fa97bc72-433d-4b55-81dc-be16a2a17a36' and v['percentage']==100 for v in max(deployments,key=lambda x:x['created_on'])['versions']), 'Version changed'
+          PY
+          ../cf-cli/node_modules/.bin/wrangler deploy --config wrangler.jsonc --keep-vars
+      - name: Contrôler la production sur le domaine public et dans Chromium mobile
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP/cf-cli"
+          export SITE="https://$PROJECT.naxa-home.workers.dev"
+          curl -LfsS --connect-timeout 8 --max-time 15 --retry 12 --retry-delay 5 --retry-all-errors "$SITE/api/health" -o check.json
+          node --input-type=module - <<'JS'
+          import {chromium} from 'playwright'
+          import assert from 'node:assert/strict'
+          import {createHash} from 'node:crypto'
+          import {readFileSync} from 'node:fs'
+          const url=process.env.SITE
+          assert.deepEqual(JSON.parse(readFileSync('check.json')),{service:process.env.PROJECT,status:'ok'})
+          const browser=await chromium.launch({headless:true})
+          try {
+            const page=await browser.newPage({viewport:{width:390,height:844},isMobile:true,locale:'fr-FR'})
+            const issues=[]
+            page.on('pageerror',e=>issues.push(e.name))
+            page.setDefaultTimeout(15000)
+            const res=await page.goto(url+'/',{waitUntil:'domcontentloaded',timeout:40000})
+            console.log('HOST',url,res.status(),await page.title())
+            assert.equal(res.status(),200)
+            await page.locator('h1').first().waitFor()
+            assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1))
+            const get=async path=>{for(let i=0;i<10;i++){const r=await page.request.get(url+path);if(r.status()===200)return r;await page.waitForTimeout(2500)}throw Error(path)}
+            if(process.env.PROJECT==='naxa-tv'){
+              await page.locator('input[type=email]').waitFor()
+              await page.locator('select').first().selectOption({index:1})
+              await page.locator('select').first().selectOption({index:2})
+              await page.locator('select').first().selectOption({index:0})
+              const digest=createHash('sha256').update(await (await get('/guide.json')).body()).digest('hex')
+              assert.equal(digest,'cb0053d16c2983598ba80dfd5b9222fab7cce3c27a28cc419df8cd9dfbaec9b7')
+              for(const path of ['/sw.js','/app.mjs','/config.mjs','/directory.mjs'])assert.match((await get(path)).headers()['content-type'],/javascript/)
+              await page.waitForFunction(async()=>!!(await navigator.serviceWorker.getRegistration())?.active)
+              for(const path of ['/cup.mjs','/sw.js','/projection.mjs']){
+                const wanted=readFileSync('../worker/public'+path)
+                let matches=false
+                for(let i=0;i<36&&!matches;i++){
+                  matches=(await (await get(path)).body()).equals(wanted) && (await (await get(path+'?build='+process.env.SOURCE+'&check='+i)).body()).equals(wanted)
+                  if(!matches)await page.waitForTimeout(2200)
+                }
+                assert.ok(matches,path)
+              }
+              console.log('TV_MODULES_MATCH_AUDREY')
+              console.log('TV_GUIDE_OK',digest,'PWA_ACTIVE')
+            } else {
+              await page.locator('#availability:is([data-state=unavailable],[data-state=configured])').waitFor()
+              console.log('SCHOOL_SERVICE',await page.locator('#availability').getAttribute('data-state'))
+              await page.click('#en')
+              assert.equal(await page.locator('html').getAttribute('lang'),'en')
+              await page.click('#fr')
+              await page.click('a[href="#family"]')
+              await page.locator('#family[open]').waitFor()
+              await page.click('#school summary')
+              await page.locator('#school[open]').waitFor()
+              assert.equal((await (await get('/api/availability')).json()).status,'ok')
+            }
+            assert.deepEqual(issues,[])
+            console.log('PUBLIC_MOBILE_OK',url)
+          } finally { await browser.close() }
+          JS
+      - name: Nettoyer la clé éphémère
+        if: always()
+        run: rm -f "$RUNNER_TEMP/recipient.key" "$RUNNER_TEMP/qualification-client.json"
