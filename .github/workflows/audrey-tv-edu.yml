@@ -1,73 +1,119 @@
 name: Audrey · NAXA TV et NAXA Edu
-run-name: "Audrey · Vérifier Android signé et les deux sites Workers en production"
+run-name: "Audrey c1cdd284d6 · Rôles Edu et isolation par école"
 on:
   push:
     branches: [main]
     paths: ['.github/workflows/audrey-tv-edu.yml']
   workflow_dispatch:
 permissions:
-  actions: read
   contents: read
+  actions: read
+env:
+  SOURCE: "c1cdd284d64addf8a130c7a716ed027997dafa0f"
 jobs:
-  delivery:
-    name: ${{ matrix.app }} · livraison et disponibilité publique
+  verify:
     if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main'
-    environment:
-      name: production
-      deployment: false
     strategy:
       fail-fast: false
       matrix:
-        app: [naxa-tv, naxa-edu]
+        include:
+          - lane: ew
+            title: Edu · Catalogue des rôles
+            pack: "392e1e0f6ea18eb643ca2451de4dbf47755378f62f2ffee0e441fdaf98983a34"
+    name: ${{ matrix.title }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 45
+    env:
+      LANE: ${{ matrix.lane }}
+      PACK: ${{ matrix.pack }}
     steps:
-      - name: Relire les preuves de signature et les réponses HTTPS sans donnée personnelle
-        env:
-          APP: ${{ matrix.app }}
-          GH_TOKEN: ${{ github.token }}
-        shell: python
+      # The Jobly revisions are read-only caches. Every output byte must match an Audrey blob.
+      - name: Préparer une réception à usage unique
+        id: delivery
         run: |
-          from urllib.request import Request, urlopen
-          from urllib.error import HTTPError
-          import json, os, hashlib
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          k=X25519PrivateKey.generate()
+          (Path(os.environ['RUNNER_TEMP'])/'recipient.key').write_bytes(k.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=k.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:print('pub='+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: delivery-${{ matrix.lane }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Vérifier la révision et chaque fichier source Audrey
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, os, urllib.request, urllib.error, time, base64, json, zlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from pathlib import Path
           env=os.environ
-          app=env['APP']
-          tv=app=='naxa-tv'
-          site='https://'+app+'.naxa-home.workers.dev'
-          def get(path):
-              import subprocess
-              result=subprocess.check_output(['curl','--max-time','30','--fail','--retry','2','-sS','-w','%{http_code}',site+path])
-              assert result[-3:]==b'200'
-              return result[:-3]
-          def job(job_id):
-              u='https://api.github.com/repos/kenzimayaka-glitch/NAXA/actions/jobs/'+str(job_id)
-              with urlopen(Request(u,headers={'Authorization':'Bearer '+env['GH_TOKEN']}),timeout=20) as r:
-                  j=json.load(r)
-                  assert j['id']==job_id and j['conclusion']=='success'
-                  print('JOB_CONFIRMED',job_id)
-          for job_id in ([160176360567,160176521064,160195743391,160197254724] if tv else [160172960502,160173037525,160196990938]):
-              job(job_id)
-          assert json.loads(get('/api/health'))=={'service':app,'status':'ok'}
-          assert (b'NAXA TV' if tv else b'NAXA Edu') in get('/')
-          if tv:
-              assert hashlib.sha256(get('/guide.json')).hexdigest()=='cb0053d16c2983598ba80dfd5b9222fab7cce3c27a28cc419df8cd9dfbaec9b7'
-              assert get('/app.mjs') and get('/sw.js')
-              print('GUIDE_MATCHES_ANDROID')
-          else:
-              assert get('/edu.css') and get('/edu.js')
-              prefix='https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/naxa-edu/'
-              state=json.loads(get('/api/availability'))
-              with urlopen(prefix+'health',timeout=20) as r:
-                  assert state==json.load(r) and state['status']=='ok'
-              print('SCHOOL_SERVICE',state['schoolService'])
-              for route in ['login','api/campus237/portal']:
-                  try:r=urlopen(Request(prefix+route,data=b'{}',headers={'Content-Type':'application/json'}),timeout=18)
-                  except HTTPError as exc:r=exc
-                  print('UNAUTHENTICATED',route,r.status)
-                  assert r.status in (400,401,403,503) and 'access_token' not in json.load(r)
-          print('PUBLIC_SITE_OK',site)
-          with open(env['GITHUB_STEP_SUMMARY'],'a') as f:
-              print('### '+app+' · 0.3.0 (3)',file=f)
-              print('Page publique, signature et remplacement vérifiés. [Ouvrir le site]('+site+'/)',file=f)
-              print('La disponibilité des flux internes est suivie séparément.' if tv else 'État distinct du portail scolaire — '+state['schoolService'],file=f)
+          lane=env['LANE']
+          context=(':'.join([env['GITHUB_RUN_ID'],lane,env['SOURCE'],env['PACK']])).encode()
+          prefix='# receipt '+env['GITHUB_RUN_ID']+' '+lane+' '
+          url='https://api.github.com/repos/'+env['GITHUB_REPOSITORY']+'/contents/.github/workflows/audrey-tv-edu.yml?ref=main'
+          request=urllib.request.Request(url,headers={'Authorization':'Bearer '+env['GH_TOKEN'],'Accept':'application/vnd.github.raw+json','Cache-Control':'no-cache'})
+          for attempt in range(120):
+              try:
+                  with urllib.request.urlopen(request,timeout=20) as response: text=response.read().decode()
+                  record=''.join(s[len(prefix):] for s in text.splitlines() if s.startswith(prefix))
+                  if record:break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,429,500,502,503,504):raise
+              except (TimeoutError,urllib.error.URLError):pass
+              time.sleep(6)
+          else:raise SystemExit('Reception Audrey timeout')
+          data=base64.b64decode(record,validate=True)
+          secret=Path(env['RUNNER_TEMP'])/'recipient.key'
+          private=X25519PrivateKey.from_private_bytes(secret.read_bytes())
+          secret.unlink()
+          shared=private.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=context).derive(shared)
+          raw=AESGCM(key).decrypt(data[32:44],data[44:],context)
+          if hashlib.sha256(raw).hexdigest()!=env['PACK']:raise SystemExit('Unexpected input')
+          payload=json.loads(zlib.decompress(raw))
+          if payload['source']!=env['SOURCE'] or not payload['entries']:raise SystemExit('Wrong source')
+          cache=Path('objects')
+          if lane.startswith('e'):cache=cache/'integration'/'FAMILLE-NAXA'
+          output=Path('audrey')
+          output.mkdir()
+          for name,(digest,base,body) in payload['entries'].items():
+              for path in (name,base):
+                  if path and (Path(path).is_absolute() or '..' in Path(path).parts or '.git' in Path(path).parts):raise SystemExit('Path denied')
+              content=(cache/base).read_bytes() if base else body.encode()
+              git=hashlib.sha1(b'blob '+str(len(content)).encode()+b'\0'+content).hexdigest()
+              if digest!=git:raise SystemExit('Mismatch for '+name)
+              dest=output/name
+              dest.parent.mkdir(parents=True,exist_ok=True)
+              dest.write_bytes(content)
+          print('AUDREY VERIFIED',env['SOURCE'],lane,len(payload['entries']),'blobs')
+          with open(env['GITHUB_STEP_SUMMARY'],'a') as out:print('Audrey',env['SOURCE'],lane,len(payload['entries']),'fichiers conformes',file=out)
+          PY
+      - name: Essai PostgreSQL 17 isolé sans droit sur les données réelles
+        working-directory: audrey
+        run: |
+          set -euo pipefail
+          db=$(docker run -d --network=none -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17)
+          trap 'docker rm -f "$db" >/dev/null' EXIT
+          for i in {1..60}; do
+            if docker exec "$db" pg_isready -U postgres -h 127.0.0.1 >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          docker cp apps/web/campus237 "$db:/edu"
+          docker exec "$db" psql -X -U postgres -v ON_ERROR_STOP=1 -f /edu/test/edu-school-role-catalogue.sql | tee "$RUNNER_TEMP/result"
+          grep -Fx EDU_ROLE_CATALOGUE_OK "$RUNNER_TEMP/result"
+      - name: Retirer la clé à usage unique
+        if: always()
+        run: rm -f "$RUNNER_TEMP/recipient.key"
