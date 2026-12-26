@@ -1,4 +1,4 @@
-name: KIOSKO · Audit indépendant APK 0.1.7
+name: KIOSKO · Audrey Production f782069b · contrôle hébergé
 on:
   push:
     branches: ['ci/audrey-kiosko-2512']
@@ -6,43 +6,96 @@ on:
 permissions:
   contents: read
 jobs:
-  audit:
+  hosted:
+    name: KIOSKO · Accès hébergé sans compte ni écriture
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 6
     steps:
-      - name: Vérifier le fichier publié et le certificat
+      - name: Validate public family client configuration at its source
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          set -euo pipefail
-          curl -fsSL --retry 3 "https://raw.githubusercontent.com/audreymendomo23-netizen/FAMILLE-NAXA/77ce6bca7eea675e29012df0544fbc36dabceb83/downloads/kiosko/Kiosko-0.1.7-8-Audrey.apk" -o kiosko.apk
-          echo "a139a31b4cf082ea974a2aad5adfe97d2ebcd903615c572d8b0e21a3ce3d2393  kiosko.apk" | sha256sum -c -
-          cd "$ANDROID_HOME/build-tools"; bt="$PWD/$(ls -d [0-9]* | sort -V | tail -1)"; cd -
-          "$bt/apksigner" verify --verbose --print-certs kiosko.apk > signer
-          grep -E 'Verified using|certificate SHA-256 digest:' signer
-          grep -q 'ae528795d08e6615fa1f48bf341c75afbcc107f683ada0b66fdbea38a02648de' signer
-          "$bt/aapt" dump badging kiosko.apk > info
-          grep -E '^(package:|sdkVersion|targetSdkVersion|uses-permission|application-label:|native-code:|launchable-activity)' info
-          grep -q "name='cm.naxa.kiosko' versionCode='8' versionName='0.1.7'" info
-          ! grep -q application-debuggable info || exit 1
           python3 - <<'PY'
-          from zipfile import ZipFile
-          z=ZipFile('kiosko.apk')
-          assert not z.testzip()
-          b=b''.join(z.read(n) for n in z.namelist() if n.endswith('.dex'))
-          for key in 'workspace_context billing_catalog billing_snapshot billing_history credit_schedule consolidation_snapshot referral_snapshot cart_sale notice_center service_reminder_center advisor_snapshot support_snapshot security_camera_snapshot purchase_batch_snapshot list_my_sessions accept_android_terms mark_android_session kiosko-identity-v2'.split():
-              print('DEX',key,key.encode() in b)
-          print('DEX total',len(b),'entries',len(z.namelist()))
+          import os,hashlib,re,urllib.request
+          url='https://api.github.com/repos/'+os.environ["GITHUB_REPOSITORY"]+'/contents/.github/actions/original-clients/action.yml?ref=e61fc67da8296be4ca53364438f4e9f7eb3f0666'
+          request=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github.raw+json'})
+          with urllib.request.urlopen(request,timeout=30) as response: b=response.read()
+          assert hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()=='35a63edaca09310239898fc08c8ac82322ba53df'
+          source=b.decode()
+          assert "if plus else 'idupfjbkwjcavyisxteo'" in source and "VITE_KIOSKO_PUBLISHABLE_KEY=key" in source
+          public=re.search(r"key='sb_publishable_[\w-]+' if plus else '(sb_publishable_[\w-]+)'",source)[1]
+          with open(os.environ["GITHUB_ENV"],"a") as f:
+              for name in ["KIOSKO_PUBLISHABLE_KEY","VITE_KIOSKO_PUBLISHABLE_KEY"]: print(name+'='+public,file=f)
+              print('VITE_KIOSKO_RPC_ORIGIN=https://idupfjbkwjcavyisxteo.supabase.co',file=f)
           PY
-      - run: echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules && sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-      - uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 35
-          arch: x86_64
-          disable-animations: true
-          script: |
-            adb install kiosko.apk
-            adb shell am start -W -n cm.naxa.kiosko/.MainActivity
-            sleep 5
-            adb shell uiautomator dump /sdcard/home.xml
-            adb pull /sdcard/home.xml .
-            python3 -c "import xml.etree.ElementTree as E; t=[n.get('text') for n in E.parse('home.xml').iter('node') if n.get('text')];print('HOME',t[:16]);assert any('connexion' in x.lower() or 'connecter' in x.lower() for x in t)"
-            adb shell pidof cm.naxa.kiosko
+      - name: Verify the hosted KIOSKO contract with no user or admin token
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          const base=process.env.VITE_KIOSKO_RPC_ORIGIN;
+          const key=process.env.VITE_KIOSKO_PUBLISHABLE_KEY;
+          assert.equal(base,'https://idupfjbkwjcavyisxteo.supabase.co');
+          async function request(path,body,headers={}){
+            const r=await fetch(base+path,{method:'POST',redirect:'error',cache:'no-store',credentials:'omit',
+              signal:AbortSignal.timeout(20000),headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(body)});
+            const v=await r.json().catch(()=>null);
+            console.log(path.split('/').pop(),r.status);
+            return [r,v];
+          }
+          const edge='/functions/v1/kiosko-identity-v2';
+          const origin='https://kiosko-d3c.pages.dev';
+          const pre=await fetch(base+edge,{method:'OPTIONS',headers:{origin},redirect:'error'});
+          assert.equal(pre.status,204);
+          assert.equal(pre.headers.get('access-control-allow-origin'),origin);
+          const [client]=await request(edge,{},{origin});
+          assert.equal(client.status,400);
+          assert.equal(client.headers.get('access-control-allow-origin'),origin);
+          console.log('PASS Web origin exact, invalid payload rejected');
+          for(const [fields,headers,code] of [[{},{},400],[{},{Origin:'https://kiosko-client.invalid'},403]]){
+            const [r,v]=await request(edge,fields,headers);
+            assert.equal(r.status,code);
+            assert.ok(r.headers.get('cache-control')?.includes('no-store'));
+            assert.ok(r.headers.get('access-control-allow-origin')===null);
+            assert.ok(v?.ok===false&&v?.error==='REQUEST_DENIED'&&Object.keys(v).length===2);
+          }
+          console.log('PASS Edge reached, empty request and unsupported Web origin rejected without disclosure');
+          const [activation,reply]=await request(edge,{action:'begin',identifier:'',code:''});
+          assert.ok(activation.status===400&&reply?.ok===false&&Object.keys(reply).length===2);
+          assert.equal(reply.error,'ACTIVATION_DENIED');
+          console.log('PASS first activation configured, blank credentials refused, no real user created');
+          for(const [name,args] of [
+            ['kiosko_gateway',{p_operation:'inventory_history',p_args:{},p_actor:null}],
+            ['kiosko_gateway',{p_operation:'inventory_count',p_args:{},p_actor:null}],
+            ['kiosko_gateway',{p_operation:'catalog_import',p_args:{},p_actor:null}],
+            ['kiosko_gateway',{p_operation:'cart_history',p_args:{},p_actor:null}],
+            ['kiosko_gateway',{p_operation:'cart_sale',p_args:{},p_actor:null}],
+            ['kiosko_gateway',{p_operation:'cart_return',p_args:{},p_actor:null}],
+            ['kiosko_gateway',{p_operation:'workspace_context',p_args:{},p_actor:null}],
+            ['kiosko_gateway',{p_operation:'accept_web_terms',p_args:{},p_actor:null}],
+            ['kiosko_gateway',{p_operation:'ticket_diagnostic',p_args:{},p_actor:null}],
+            ['kiosko_gateway',{p_operation:'dispatch_list',p_args:{},p_actor:null}],
+            ['kiosko_gateway',{p_operation:'dispatch_event',p_args:{},p_actor:null}],
+            ['kiosko_gateway',{p_operation:'billing_catalog',p_args:{},p_actor:null}],
+            ['kiosko_gateway',{p_operation:'referral_snapshot',p_args:{},p_actor:null}],
+            ['kiosko_gateway',{p_operation:'consolidation_snapshot',p_args:{},p_actor:null}],
+            ['kiosko_gateway',{p_operation:'commercial_book',p_args:{},p_actor:null}],
+            ['kiosko_gateway',{p_operation:'commercial_post',p_args:{},p_actor:null}],
+            ['kiosko_gateway',{p_operation:'credit_schedule',p_args:{},p_actor:null}],
+            ['kiosko_gateway',{p_operation:'credit_followup',p_args:{},p_actor:null}],
+            ['kiosko_gateway',{p_operation:'purchase_batch_snapshot',p_args:{},p_actor:null}],
+            ['kiosko_gateway',{p_operation:'order_purchase_batch',p_args:{},p_actor:null}],
+            ['kiosko_gateway',{p_operation:'receive_purchase_batch',p_args:{},p_actor:null}],
+            ['kiosko_gateway',{p_operation:'site_mode_snapshot',p_args:{},p_actor:null}],
+            ['kiosko_gateway',{p_operation:'set_site_mode',p_args:{},p_actor:null}],
+            ['kiosko_identity_edge',{p_identifier:''}],
+            ['kiosko_identity_edge_activation',{p_operation:'',p_args:[]}]
+          ]){
+            const [r,v]=await request('/rest/v1/rpc/'+name,args,{apikey:key});
+            assert.ok([401,403].includes(r.status)&&v?.code==='42501','Expected PostgreSQL refusal for anonymous role on '+name);
+          }
+          console.log('PASS gateway including cart, inventory, CSV catalogue, Web notice, support diagnostic, dispatch, consolidation, commercial book, credit, batches, site policies, billing, referral and both server-only RPCs refuse anonymous callers');
+          const [r,v]=await request('/rest/v1/rpc/kiosko_gateway',{p_operation:'workspace_context',p_args:{},p_actor:null},{apikey:key,'Content-Profile':'kiosko_private'});
+          assert.ok(r.status===406&&v?.code==='PGRST106','Expected private schema exclusion');
+          console.log('PASS private KIOSKO schema outside PostgREST');
+          JS
