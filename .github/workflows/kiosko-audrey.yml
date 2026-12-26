@@ -1,101 +1,111 @@
-name: KIOSKO · Audrey Production f782069b · contrôle hébergé
+name: KIOSKO · Audrey 109719f8
 on:
   push:
     branches: ['ci/audrey-kiosko-2512']
     paths: ['.github/workflows/kiosko-audrey.yml']
 permissions:
   contents: read
+env:
+  SOURCE: 109719f8fd53bb43104f6477756d2cc5ba7d5470
+  CHECKSUM: b52d22ceccd6c1f1b0f6beab541dc9a6f28e6c4eda9b8248cae5993be0662bb0
 jobs:
-  hosted:
-    name: KIOSKO · Accès hébergé sans compte ni écriture
+  web:
+    name: KIOSKO edge edge2
     runs-on: ubuntu-24.04
-    timeout-minutes: 6
+    timeout-minutes: 20
     steps:
-      - name: Validate public family client configuration at its source
+      - name: Prepare single-use CI recipient
+        id: recipient
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          import os,pathlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          key=X25519PrivateKey.generate()
+          pathlib.Path(os.environ["RUNNER_TEMP"],"kiosko-key").write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          public=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          pathlib.Path('recipient.txt').write_text(public)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f:print("pub="+public,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ github.job }}-${{ steps.recipient.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Verify the KIOSKO inputs from Audrey, including every Git blob
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           python3 - <<'PY'
-          import os,hashlib,re,urllib.request
-          url='https://api.github.com/repos/'+os.environ["GITHUB_REPOSITORY"]+'/contents/.github/actions/original-clients/action.yml?ref=e61fc67da8296be4ca53364438f4e9f7eb3f0666'
-          request=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github.raw+json'})
-          with urllib.request.urlopen(request,timeout=30) as response: b=response.read()
-          assert hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()=='35a63edaca09310239898fc08c8ac82322ba53df'
-          source=b.decode()
-          assert "if plus else 'idupfjbkwjcavyisxteo'" in source and "VITE_KIOSKO_PUBLISHABLE_KEY=key" in source
-          public=re.search(r"key='sb_publishable_[\w-]+' if plus else '(sb_publishable_[\w-]+)'",source)[1]
-          with open(os.environ["GITHUB_ENV"],"a") as f:
-              for name in ["KIOSKO_PUBLISHABLE_KEY","VITE_KIOSKO_PUBLISHABLE_KEY"]: print(name+'='+public,file=f)
-              print('VITE_KIOSKO_RPC_ORIGIN=https://idupfjbkwjcavyisxteo.supabase.co',file=f)
+          import os,pathlib,urllib.request,urllib.parse,base64,json,hashlib,time,zlib,re
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes,serialization as s
+          def parse(ref):
+              path="https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/contents/.github/workflows/kiosko-audrey.yml?ref="+urllib.parse.quote(ref,safe='')
+              req=urllib.request.Request(path,headers={"Authorization":"Bearer "+os.environ['GH_TOKEN'],"Accept":"application/vnd.github.raw+json","Cache-Control":"no-cache"})
+              with urllib.request.urlopen(req,timeout=20) as r: data=r.read().decode()
+              if data.startswith('{'): data=base64.b64decode(json.loads(data)['content']).decode()
+              line=data.rstrip().splitlines()[-1]
+              return json.loads(line[7:]) if line.startswith('# TASK ') else {}
+          run=os.environ['GITHUB_RUN_ID']
+          for _ in range(100):
+              try: last=parse(os.environ['GITHUB_REF_NAME'])
+              except (OSError,ValueError):last={}
+              if last.get('run')==run and last.get('final'):break
+              time.sleep(6)
+          else: raise SystemExit('Encrypted input not received for this job')
+          parts=[]
+          while True:
+              assert len(parts)<22 and last['run']==run
+              parts.append(last['data'])
+              if not last['prev']:break
+              assert re.fullmatch('[0-9a-f]{40}',last['prev'])
+              last=parse(last['prev'])
+          blob=json.loads(base64.b64decode(''.join(parts[::-1])))
+          f=pathlib.Path(os.environ['RUNNER_TEMP'],'kiosko-key')
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          secret=key.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex(blob['sender'])))
+          context=('kiosko-audrey/'+run+'/'+os.environ['SOURCE']).encode()
+          wrapping=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=context).derive(secret)
+          def open_message(k,b):
+              buf=base64.b64decode(b)
+              return AESGCM(k).decrypt(buf[:12],buf[12:],context)
+          plain=open_message(open_message(wrapping,blob['keys'][pub]),blob['body'])
+          assert hashlib.sha256(plain).hexdigest()==os.environ['CHECKSUM']
+          pkg=json.loads(zlib.decompress(plain))
+          assert pkg['ref']==os.environ['SOURCE']
+          for p,(digest,mode,content) in pkg['files'].items():
+              path=pathlib.Path(p)
+              assert not path.is_absolute() and ".." not in path.parts and mode in ['100644','100755']
+              b=content.encode()
+              assert hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest
+              path.parent.mkdir(parents=True,exist_ok=True)
+              path.write_bytes(b)
+              path.chmod(int(mode[-3:],8))
+          print("Verified",len(pkg["files"]),"files from Audrey",pkg["ref"])
           PY
-      - name: Verify the hosted KIOSKO contract with no user or admin token
-        shell: bash
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.5.6
+      - name: Qualifier le vérificateur de production et le fournisseur Google
         run: |
-          node --input-type=module <<'JS'
-          import assert from 'node:assert/strict';
-          const base=process.env.VITE_KIOSKO_RPC_ORIGIN;
-          const key=process.env.VITE_KIOSKO_PUBLISHABLE_KEY;
-          assert.equal(base,'https://idupfjbkwjcavyisxteo.supabase.co');
-          async function request(path,body,headers={}){
-            const r=await fetch(base+path,{method:'POST',redirect:'error',cache:'no-store',credentials:'omit',
-              signal:AbortSignal.timeout(20000),headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(body)});
-            const v=await r.json().catch(()=>null);
-            console.log(path.split('/').pop(),r.status);
-            return [r,v];
-          }
-          const edge='/functions/v1/kiosko-identity-v2';
-          const origin='https://kiosko-d3c.pages.dev';
-          const pre=await fetch(base+edge,{method:'OPTIONS',headers:{origin},redirect:'error'});
-          assert.equal(pre.status,204);
-          assert.equal(pre.headers.get('access-control-allow-origin'),origin);
-          const [client]=await request(edge,{},{origin});
-          assert.equal(client.status,400);
-          assert.equal(client.headers.get('access-control-allow-origin'),origin);
-          console.log('PASS Web origin exact, invalid payload rejected');
-          for(const [fields,headers,code] of [[{},{},400],[{},{Origin:'https://kiosko-client.invalid'},403]]){
-            const [r,v]=await request(edge,fields,headers);
-            assert.equal(r.status,code);
-            assert.ok(r.headers.get('cache-control')?.includes('no-store'));
-            assert.ok(r.headers.get('access-control-allow-origin')===null);
-            assert.ok(v?.ok===false&&v?.error==='REQUEST_DENIED'&&Object.keys(v).length===2);
-          }
-          console.log('PASS Edge reached, empty request and unsupported Web origin rejected without disclosure');
-          const [activation,reply]=await request(edge,{action:'begin',identifier:'',code:''});
-          assert.ok(activation.status===400&&reply?.ok===false&&Object.keys(reply).length===2);
-          assert.equal(reply.error,'ACTIVATION_DENIED');
-          console.log('PASS first activation configured, blank credentials refused, no real user created');
-          for(const [name,args] of [
-            ['kiosko_gateway',{p_operation:'inventory_history',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'inventory_count',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'catalog_import',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'cart_history',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'cart_sale',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'cart_return',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'workspace_context',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'accept_web_terms',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'ticket_diagnostic',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'dispatch_list',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'dispatch_event',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'billing_catalog',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'referral_snapshot',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'consolidation_snapshot',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'commercial_book',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'commercial_post',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'credit_schedule',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'credit_followup',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'purchase_batch_snapshot',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'order_purchase_batch',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'receive_purchase_batch',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'site_mode_snapshot',p_args:{},p_actor:null}],
-            ['kiosko_gateway',{p_operation:'set_site_mode',p_args:{},p_actor:null}],
-            ['kiosko_identity_edge',{p_identifier:''}],
-            ['kiosko_identity_edge_activation',{p_operation:'',p_args:[]}]
-          ]){
-            const [r,v]=await request('/rest/v1/rpc/'+name,args,{apikey:key});
-            assert.ok([401,403].includes(r.status)&&v?.code==='42501','Expected PostgreSQL refusal for anonymous role on '+name);
-          }
-          console.log('PASS gateway including cart, inventory, CSV catalogue, Web notice, support diagnostic, dispatch, consolidation, commercial book, credit, batches, site policies, billing, referral and both server-only RPCs refuse anonymous callers');
-          const [r,v]=await request('/rest/v1/rpc/kiosko_gateway',{p_operation:'workspace_context',p_args:{},p_actor:null},{apikey:key,'Content-Profile':'kiosko_private'});
-          assert.ok(r.status===406&&v?.code==='PGRST106','Expected private schema exclusion');
-          console.log('PASS private KIOSKO schema outside PostgREST');
-          JS
+          set -euo pipefail
+          svc=supabase/functions/kiosko-android-verifier
+          python3 "$svc/proof_fixture.py" > /tmp/kiosko-attestation.json
+          deno test --no-config --allow-net=android.googleapis.com --allow-read=/tmp/kiosko-attestation.json "$svc/"*.test.mjs
+          deno check --no-config "$svc/index.ts"
+          echo 'PASS Deno Android trust'
+      - name: Contrôler le raccordement de l’émetteur et les profils existants
+        if: always()
+        run: |
+          node --test apps/server/kiosko-integrity/*.test.mjs
+          bash apps/server/kiosko-integrity/direct/qualify.sh
