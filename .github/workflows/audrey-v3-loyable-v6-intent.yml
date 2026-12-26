@@ -1,0 +1,117 @@
+name: Audrey · loyable-v6-intent · Loyable · parcours et accessibilité V6
+on:
+  push:
+    branches: [ci/audrey-origines-2512]
+    paths: ['.github/workflows/audrey-v3-loyable-v6-intent.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  journeys:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/audrey-origines-2512' && github.run_attempt == 1 && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    env:
+      APP: loyable-v6-intent
+      SOURCE: bbf35048974acb6c611c4f44d92d9a9c2e778bb9
+      CHECKSUM: a5b9a3495feab7603292ef51c6bd20a404954be7594a88f178dd50f68ad41c25
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - uses: actions/checkout@v4
+        with:
+          ref: ff177f4bb017da4a1cfaa1af7ac19a4b7be8b3e0
+          path: inventory
+          persist-credentials: false
+          sparse-checkout: integration/FAMILLE-NAXA
+      - name: Contrôler les empreintes de chaque entrée privée avant compilation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          print('SHA CI',os.environ['GITHUB_SHA'])
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=ci%2Faudrey-origines-2512'
+          for i in range(90):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          data=b''.join(base64.b64decode(read("git/blobs/"+sha)['content']) for sha in ids)
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+          plain=AESGCM(aes).decrypt(data[32:44],data[44:],None)
+          assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
+          pkg=json.loads(zlib.decompress(plain))
+          assert pkg['ref']==os.environ["SOURCE"]
+          assert os.environ["GITHUB_SHA"]==read("actions/runs/"+os.environ["GITHUB_RUN_ID"])["head_sha"]
+          (Path(os.environ['RUNNER_TEMP'])/'delivery').write_bytes(base64.b64decode(pkg['delivery']))
+
+          for p,(mode,digest,size) in pkg['manifest'].items():
+              assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
+              source=Path('inventory/integration/FAMILLE-NAXA')/pkg.get('cache',{}).get(p,p)
+              b=base64.b64decode(pkg['files'][p]) if p in pkg['files'] else source.read_bytes()
+              assert len(b)==size and hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest, p
+              out=Path('source')/p
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+              out.chmod(int(mode[-3:],8))
+          print('Fichiers vérifiés',len(pkg['manifest']),'Audrey',pkg['ref'])
+          PY
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Construire les ressources PWA et installer Chromium
+        working-directory: source
+        run: |
+          set -euo pipefail
+          bash docs/loyable/qualification/install-web-ci.sh > "$RUNNER_TEMP/deps" 2>&1 || { grep -E 'npm error code' "$RUNNER_TEMP/deps" | head -6; exit 1; }
+          npm --prefix apps/web/loyable run build > "$RUNNER_TEMP/vite" 2>&1 || { grep -E '([Ee]rror|failed|resolved|resolve)' "$RUNNER_TEMP/vite" | cut -c1-160 | head -6; exit 1; }
+          sha256sum apps/web/loyable/dist/{sw,marketplace-sw,tenant-sw}.js
+          apps/web/loyable/node_modules/.bin/playwright install --with-deps chromium > "$RUNNER_TEMP/chromium" 2>&1
+      - name: Deux navigateurs, deux sessions, un contrat métier isolé
+        working-directory: source
+        run: |
+          set -euo pipefail
+          result="$RUNNER_TEMP/results"
+          node --test --test-reporter=tap --test-timeout=38000 docs/loyable/qualification/bulk-v6/sessions-v6.mjs docs/loyable/qualification/bulk-v6/interruption-v6.mjs > "$result" 2>&1 || {
+            grep -E '^(not ok|ok |# tests|# pass|# fail)|^ *(location:|error:|expected:|actual:)|Timeout|waiting for|locator\.|STALE_OWNER|\(.*(sessions|interruption)-v6.mjs:' "$result" |cut -c1-155|head -85
+            exit 1
+          }
+          grep -E '^(ok |# tests|# pass|# fail|# skipped)' "$result"
+          grep -Fx '# pass 18' "$result"
+          grep -Fx '# skipped 0' "$result"
