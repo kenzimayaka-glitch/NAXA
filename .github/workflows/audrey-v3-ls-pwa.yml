@@ -1,0 +1,100 @@
+name: Audrey · ls-pwa · Loyable · trois profils et liens Android
+on:
+  push:
+    branches: [ci/audrey-origines-2512]
+    paths: ['.github/workflows/audrey-v3-ls-pwa.yml']
+permissions: {}
+jobs:
+  anonymous:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      APP: ls-pwa
+    steps:
+      - name: Tester les caches, les entrées et le domaine du certificat
+        run: |
+          npm install --prefix /tmp/cli --no-audit --no-fund --ignore-scripts playwright-core@1.57.0
+          cat > /tmp/cli/access.cjs <<'JS'
+          const {chromium}=require('playwright-core')
+          const {createHash}=require('node:crypto')
+          const assert=require('node:assert/strict')
+          const origin='https://loyable-r0g.pages.dev'
+          const sha='8ea9ef24862d0b5710235b144cb3b4ca99a3672509d0ab66afb1b13c0a7616c9'
+          const routes=[
+            ['/', '/sw.js', '/manifest.webmanifest',200],
+            ['/locataire/', '/tenant-sw.js','/tenant-manifest.webmanifest',503],
+            ['/marketplace/', '/marketplace-sw.js','/marketplace-manifest.webmanifest',200]
+          ]
+          const expected='ee4ae58ceed87fdd9576f037f2bd3b2deadc0135051a2258000c31b77b86f493'
+          async function association(host){
+            const r=await fetch('https://'+host+'/.well-known/assetlinks.json',{redirect:'error',signal:AbortSignal.timeout(16000)})
+            assert.equal(r.status,200)
+            assert.ok(r.headers.get('content-type')?.includes('application/json'))
+            const entries=await r.json()
+            assert.ok(entries.some(e=>e.relation?.includes('delegate_permission/common.handle_all_urls') &&
+             e.target?.namespace==='android_app' && e.target.package_name==='cm.naxa.loyable' &&
+             e.target.sha256_cert_fingerprints.some(f=>f.replaceAll(':','').toLowerCase()===expected)))
+            console.log('ASSOCIATION VERIFIED',host,expected)
+          }
+          ;(async()=>{
+            const failed=[]
+            const b=await chromium.launch({executablePath:'/usr/bin/google-chrome',args:['--no-sandbox']})
+            for(const [path,worker,manifest,offlineStatus] of routes){
+              const ctx=await b.newContext({viewport:{width:390,height:840},locale:'fr-FR',serviceWorkers:'allow',reducedMotion:'reduce'})
+              try{
+                const p=await ctx.newPage(),errors=[]
+                p.on('pageerror',e=>errors.push(e.name))
+                await ctx.route('**/*',r=>{
+                  const q=r.request(),url=new URL(q.url())
+                  if(url.origin!==origin)return r.abort()
+                  if(q.method()==='GET')return r.continue()
+                  if(url.pathname==='/session/refresh'&&q.method()==='POST'&&q.postData()===JSON.stringify({action:'refresh',app_code:'loyable'})&&!q.headers().cookie)return r.continue()
+                  return r.abort()
+                })
+                await p.goto(origin+'/loyable-pwa-route.js',{waitUntil:'domcontentloaded',timeout:25000})
+                const previous=path==='/'?'loyable-shell-v2-test':path==='/marketplace/'?'loyable-marketplace-offline-v0-test':null
+                if(previous)await p.evaluate(async key=>{const cache=await caches.open(key);await cache.put('/old-placeholder',new Response('marker'))},previous)
+                const response=await p.goto(origin+path,{waitUntil:'domcontentloaded',timeout:25000})
+                if(path==='/')assert.equal(createHash('sha256').update(await response.body()).digest('hex'),sha)
+                await p.waitForFunction(script=>navigator.serviceWorker.controller?.scriptURL===location.origin+script,worker,{timeout:30000})
+                await p.waitForTimeout(3600)
+                const getShell=()=>p.evaluate(async ()=>{
+                  const keys=await caches.keys()
+                  const urls=(await Promise.all(keys.map(async key=>(await (await caches.open(key)).keys()).map(x=>new URL(x.url))))).flat()
+                  return {keys,count:urls.length,private:urls.filter(u=>u.origin!==location.origin||u.search||/^\/(old-placeholder|session|api|functions|auth|rest|storage|locataire)\b/.test(u.pathname)).length}
+                })
+                const shell=await getShell()
+                console.log('CACHE',path,JSON.stringify(shell))
+                if(previous)assert.ok(!shell.keys.includes(previous))
+                assert.equal(shell.private,0)
+                if(path==='/locataire/')assert.equal(shell.count,0)
+                else assert.ok(shell.count>0)
+                const href=await p.locator('link[rel=manifest]').first().getAttribute('href')
+                assert.equal(new URL(href,origin).pathname,manifest)
+                assert.equal(errors.length,0)
+                await ctx.setOffline(true)
+                const r=await p.reload({waitUntil:'domcontentloaded',timeout:22000})
+                await p.waitForTimeout(3200)
+                const body=await p.locator('body').innerText()
+                console.log('OFFLINE',path,r.status(),r.fromServiceWorker(),body.length)
+                assert.ok(r.fromServiceWorker()&&body.length>12)
+                assert.equal(r.status(),offlineStatus)
+                assert.equal(errors.length,0)
+                await ctx.setOffline(false)
+                const restored=await p.reload({waitUntil:'domcontentloaded',timeout:22000})
+                await p.waitForTimeout(5000)
+                const active=await p.locator('input:visible,a:visible,button:visible,select:visible').count()
+                const after=await getShell()
+                assert.ok(restored.ok()&&active>0&&!errors.length&&!after.private)
+                console.log('ONLINE RESTORED',path,active,'interactive elements, no private cached URL')
+              }catch(e){console.log('FAIL',path,e.name,String(e.message).slice(0,110));failed.push(path)}
+              finally{await ctx.close()}
+            }
+            await b.close()
+            for(const host of ['loyable-r0g.pages.dev','loyable.naxa.cm']){
+              try{await association(host)}catch(e){console.log('ASSOCIATION ERROR',host,e.name,e.cause?.code||'',String(e.message).slice(0,90));failed.push(host)}
+            }
+            if(failed.length)process.exitCode=1
+          })().catch(e=>{console.error(e.name);process.exitCode=1})
+          JS
+          node /tmp/cli/access.cjs
