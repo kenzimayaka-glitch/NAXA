@@ -1,4 +1,4 @@
-name: Audrey · loyable-v7-android · Loyable · parcours et accessibilité V7
+name: Audrey · loyable-v7-web · Loyable · parcours et accessibilité V7
 on:
   push:
     branches: [qa/loyable-v7-26-c07811-b0ebe25]
@@ -11,9 +11,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 28
     env:
-      APP: loyable-v7-android
+      APP: loyable-v7-web
       SOURCE: b0ebe2506b2af300008bcfb2461eab6ad9e1e22b
-      CHECKSUM: 8d0d1ac35e50977106199352477933370e59248a729978473e5ca3b6ac1718f7
+      CHECKSUM: 1b84873965018d2a41cfae0102e0f44672dd8a94bce4f93839d8c6b0db90fb16
     steps:
       - name: Préparer le canal éphémère du runner
         id: delivery
@@ -89,105 +89,26 @@ jobs:
               out.chmod(int(mode[-3:],8))
           print('Fichiers vérifiés',len(pkg['manifest']),'Audrey',pkg['ref'])
           PY
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-node@v4
         with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.11.1'
-          cache-disabled: true
-      - name: Compiler le banc de parcours Loyable
+          node-version: 24
+      - name: Construire les ressources PWA et installer Chromium
         working-directory: source
         run: |
           set -euo pipefail
-          sudo chmod 666 /dev/kvm
-          mkdir -p apps/android/loyable/src/androidTest/java/cm/naxa/loyable
-          cp docs/loyable/qualification/bulk-v7/*.kt apps/android/loyable/src/androidTest/java/cm/naxa/loyable/
-          build_app() {
-            name="$1"
-            shift
-            gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4200m -Pkotlin.compiler.execution.strategy=in-process "$@" > "$RUNNER_TEMP/$name.log" 2>&1 || {
-              grep -E '^e: |^> Task .*FAILED|^FAILURE:|^Execution failed|^Plugin |^Could not |^> |^A problem occurred| FAILED$' "$RUNNER_TEMP/$name.log" | cut -c1-180 | head -32 || true
-              return 1
-            }
-            echo "Compilation $name OK"
-          }
-          build_app Loyable -p apps/android/loyable-navigation3 :loyable:assembleDebug :loyable:assembleDebugAndroidTest
-
-          bash docs/loyable/qualification/bulk-v7/reader.sh build > "$RUNNER_TEMP/readerbuild.log" 2>&1 || {
-            tail -35 "$RUNNER_TEMP/readerbuild.log" | cut -c1-180
+          bash docs/loyable/qualification/install-web-ci.sh > "$RUNNER_TEMP/deps" 2>&1 || { grep -E 'npm error code' "$RUNNER_TEMP/deps" | head -6; exit 1; }
+          npm --prefix apps/web/loyable run build > "$RUNNER_TEMP/vite" 2>&1 || { grep -E '([Ee]rror|failed|resolved|resolve)' "$RUNNER_TEMP/vite" | cut -c1-160 | head -6; exit 1; }
+          sha256sum apps/web/loyable/dist/{sw,marketplace-sw,tenant-sw}.js
+          apps/web/loyable/node_modules/.bin/playwright install --with-deps chromium > "$RUNNER_TEMP/chromium" 2>&1
+      - name: Deux navigateurs, deux sessions, un contrat métier isolé
+        working-directory: source
+        run: |
+          set -euo pipefail
+          result="$RUNNER_TEMP/results"
+          node --test --test-reporter=tap --test-timeout=38000 docs/loyable/qualification/bulk-v7/*.mjs > "$result" 2>&1 || {
+            grep -E '^(not ok|ok |# tests|# pass|# fail)|^ *(location:|error:|expected:|actual:)|Timeout|waiting for|locator\.|STALE_OWNER|\(.*sessions-v6.mjs:' "$result" |cut -c1-155|head -85
             exit 1
           }
-          grep -E 'TalkBack 16|[a-f0-9]{64} ' "$RUNNER_TEMP/readerbuild.log" || true
-          cat > ../device.sh <<'SH'
-          set -euo pipefail
-          cd source
-          adb shell cmd connectivity airplane-mode enable
-          adb shell svc wifi disable
-          adb shell svc data disable
-          adb shell cmd connectivity airplane-mode | tr -d '\r' | grep -Fx enabled
-          for app in loyable; do
-            base="apps/android/$app/build/outputs/apk"
-            adb install -t "$base"/debug/*.apk
-            adb install -t "$base"/androidTest/debug/*.apk
-          done
-          mkdir -p ../records
-          adb shell cmd overlay enable-exclusive --user 0 --category com.android.internal.systemui.navbar.gestural
-          adb shell settings put global enable_back_animation 1
-          adb shell settings put system font_scale 1.6
-          sleep 3
-          adb shell wm size
-          adb shell wm density
-          adb shell settings get secure navigation_mode | tr -d '\r' | grep -Fx 2
-          adb shell settings get system font_scale | tr -d '\r' | grep -Fx 1.6
-          adb shell am start -W -S -n cm.naxa.loyable/.MainActivity > "$RUNNER_TEMP/start"
-          grep -E '^(Status|LaunchState|TotalTime|WaitTime):' "$RUNNER_TEMP/start"
-          sleep 5
-          adb shell dumpsys gfxinfo cm.naxa.loyable > "$RUNNER_TEMP/gfx"
-          grep -E '^(Total frames rendered|Janky frames:|[0-9]+th percentile|Number Missed)' "$RUNNER_TEMP/gfx" | head -10 || true
-          adb shell am force-stop cm.naxa.loyable
-          failures=0
-          run_case() {
-            n=$1; count=$2; policy=$3
-            echo "Parcours $n $policy"
-            adb shell pm clear cm.naxa.loyable >/dev/null
-            adb shell settings put global animator_duration_scale "$4"
-            sleep 1
-            timeout 270 adb shell am instrument -w -r -e talkback true -e policy "$policy" -e class "cm.naxa.loyable.$n" cm.naxa.loyable.test/androidx.test.runner.AndroidJUnitRunner | tr -d '\r' > result.log || true
-            grep -E '^INSTRUMENTATION_STATUS: (test|stack)=|^INSTRUMENTATION_RESULT: shortMsg=|^OK |^Tests run:|^java.lang.AssertionError|^Reason:|^androidx.test.platform|.*V7Test.kt:[0-9]+' result.log | cut -c1-144 | head -38 || true
-            if [ "$(grep -c '^INSTRUMENTATION_STATUS_CODE: 0$' result.log)" != "$count" ] || ! grep -q '^OK (' result.log; then
-              failures=$((failures+1))
-            fi
-            for f in $(adb shell run-as cm.naxa.loyable ls files | tr -d '\r' | grep '^v7-.*\.png$' || true); do
-              adb exec-out run-as cm.naxa.loyable cat "files/$f" > "../records/$f"
-            done
-          }
-          run_case LoyableKeyboardV7Test 1 normal 1
-          run_case LoyableMotionV7Test 1 normal 1
-          test "$(find ../records -name 'v7-*.png' |wc -l)" = 48
-          sha256sum ../records/*.png > ../normal.tsv
-          mv ../records ../records-normal
-          mkdir ../records
-          run_case LoyableMotionV7Test 1 reduced 0
-          test "$(find ../records -name 'v7-*.png' |wc -l)" = 48
-          sha256sum ../records/*.png > ../reduced.tsv
-          wc -l ../{normal,reduced}.tsv
-          probe=docs/loyable/qualification/bulk-v7/reader.sh
-          bash "$probe" enable
-          run_case LoyableReaderV7Test 4 normal 1
-          bash "$probe" verify
-          bash "$probe" disable
-          adb shell pm clear cm.naxa.loyable >/dev/null
-          sha256sum ../normal.tsv ../reduced.tsv
-          echo "Groupes en échec $failures"
-          test "$failures" = 0
-          SH
-      - uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 35
-          arch: x86_64
-          target: google_apis
-          profile: pixel_2
-          disable-animations: false
-          script: bash device.sh
+          grep -E '^(ok |# tests|# pass|# fail|# skipped)' "$result"
+          grep -Fx '# pass 6' "$result"
+          grep -Fx '# skipped 0' "$result"
