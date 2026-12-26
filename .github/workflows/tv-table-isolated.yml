@@ -96,6 +96,121 @@ jobs:
           end $$;
           revoke all on function public.tv_team_table(text,uuid,int,int,boolean) from public,anon,service_role;
           grant execute on function public.tv_team_table(text,uuid,int,int,boolean) to authenticated;
+          alter table tv_internal.team_tables add column cards boolean not null default false,
+           add column stock int[] not null default '{}', add column discards int[] not null default '{}',
+           add column suit int, add column passes int not null default 0;
+          alter table tv_internal.team_tables drop constraint team_tables_revision_check,
+           add constraint team_revision_limit check(revision between 0 and 10000 and (cards or revision<=9));
+          alter table tv_internal.team_seats add column hand int[] not null default '{}';
+          create or replace function public.tv_team_table(p_action text,p_room uuid default null,p_revision int default null,p_cell int default null,p_consent boolean default false)
+          returns jsonb language plpgsql security definer set search_path='' as $$
+          declare
+           u uuid:=auth.uid(); t tv_internal.team_tables; mine int; n int; mark text; line int[]; ok boolean; card int; chosen int; topcard int; deck int[]; own int[]; allowed boolean; response jsonb;
+           cards_requested boolean:=p_action in ('create_cards','join_cards');
+          begin
+           if cards_requested then p_action:=split_part(p_action,'_',1);end if;
+           if u is null or naxa_tv.is_member() is not true or not exists(
+            select from auth.users where id=u and raw_app_meta_data->'tv_policy' @> '{"age_limit":18,"adult_verified":true}'
+            and coalesce(raw_app_meta_data->'tv_policy'->'revoked','false'::jsonb)='false'::jsonb
+           ) then raise insufficient_privilege;end if;
+           if p_action in ('create','join') then
+            if p_consent is not true then raise insufficient_privilege;end if;
+            perform pg_advisory_xact_lock(hashtextextended('tv-team:'||u::text,0));
+            delete from tv_internal.team_tables where id in (select id from tv_internal.team_tables where expires<clock_timestamp() order by expires limit 32 for update skip locked);
+            if exists(select from tv_internal.team_seats s join tv_internal.team_tables a on a.id=s.room
+              where s.person=u and not a.closed and a.result is null and a.expires>clock_timestamp() and (p_action='create' or s.room<>p_room))
+            then raise exception 'active'; end if;
+           end if;
+           if p_action='resume' then
+            select a.id into p_room from tv_internal.team_tables a join tv_internal.team_seats s on s.room=a.id
+             where s.person=u and not a.closed and a.expires>clock_timestamp() order by a.result is null desc,a.expires desc limit 1;
+            if p_room is null then return '{}'::jsonb; end if;
+           elsif p_action='create' then
+            insert into tv_internal.team_tables(cards) values(cards_requested) returning id into p_room;
+           end if;
+           select * into t from tv_internal.team_tables where id=p_room for update;
+           if not found or t.expires<=clock_timestamp() then raise insufficient_privilege;end if;
+           if p_action='join' and cards_requested is distinct from t.cards then raise insufficient_privilege;end if;
+           select seat into mine from tv_internal.team_seats where room=t.id and person=u;
+           select count(*) into n from tv_internal.team_seats where room=t.id;
+           if mine is null then
+            if p_action is null or p_action not in ('create','join') or n>=4 or t.closed or t.revision<>0 or t.result is not null then raise insufficient_privilege;end if;
+            mine:=n+1;
+            insert into tv_internal.team_seats(room,seat,person) values(t.id,mine,u);
+            n:=mine;
+            if t.cards and n=4 then
+             select array_agg(x order by gen_random_uuid()) into deck from generate_series(0,51) x;
+             update tv_internal.team_seats set hand=deck[(seat-1)*7+1:seat*7] where room=t.id;
+             update tv_internal.team_tables set stock=deck[30:52],discards=deck[29:29],suit=deck[29]/13 where id=t.id returning * into t;
+            end if;
+           end if;
+           select count(*)=n into ok from tv_internal.team_seats s join tv_internal.memberships m on m.account=s.person
+           join auth.users a on a.id=s.person where s.room=t.id and m.enabled and a.deleted_at is null
+           and (a.banned_until is null or a.banned_until<=clock_timestamp())
+           and a.raw_app_meta_data->'tv_policy' @> '{"age_limit":18,"adult_verified":true}'
+           and coalesce(a.raw_app_meta_data->'tv_policy'->'revoked','false'::jsonb)='false'::jsonb;
+           if p_action='leave' or not ok then
+            update tv_internal.team_tables set closed=true where id=t.id;
+            t.closed:=true;
+           elsif p_action='remove' then
+            if mine<>1 or p_cell is null or p_cell not between 2 and 4 or t.closed or t.result is not null
+             or p_revision is distinct from t.revision or p_consent is not true then raise insufficient_privilege;end if;
+            delete from tv_internal.team_seats where room=t.id and seat=p_cell;
+            if not found then raise insufficient_privilege;end if;
+            n:=n-1;t.closed:=true;
+           elsif p_action in ('take','card') then
+            if not t.cards or t.closed or n<>4 or t.result is not null or mine<>1+t.revision%4 or p_revision is distinct from t.revision then raise exception 'invalid turn';end if;
+            select hand into strict own from tv_internal.team_seats where room=t.id and seat=mine;
+            topcard:=t.discards[cardinality(t.discards)];
+            if p_action='card' then
+             if p_cell is null or p_cell not between 0 and 207 then raise exception 'invalid card';end if;
+             card:=p_cell%52;chosen:=p_cell/52;
+             if not(card=any(own)) or (card%13<>7 and (chosen<>card/13 or (card/13<>t.suit and card%13<>topcard%13))) then raise exception 'invalid card';end if;
+             if cardinality(own)=2 and p_consent is not true then raise exception 'announce last card';end if;
+             own:=array_remove(own,card);
+             t.discards:=array_append(t.discards,card);t.suit:=chosen;t.passes:=0;
+             if cardinality(own)=0 then t.result:=case when mine%2=1 then 'X' else 'O' end;end if;
+            else
+             if exists(select from unnest(own) x where x%13=7 or x/13=t.suit or x%13=topcard%13) then raise exception 'legal play available';end if;
+             if cardinality(t.stock)=0 and cardinality(t.discards)>1 then
+              select array_agg(x order by gen_random_uuid()) into t.stock from unnest(t.discards[1:cardinality(t.discards)-1]) x;
+              t.discards:=array[topcard];
+             end if;
+             if cardinality(t.stock)>0 then
+              own:=array_append(own,t.stock[1]);t.stock:=t.stock[2:];t.passes:=0;
+             else t.passes:=t.passes+1;end if;
+            end if;
+            update tv_internal.team_seats set hand=own where room=t.id and seat=mine;
+            t.revision:=t.revision+1;
+            if t.passes>=4 or t.revision>=10000 then t.result:='=';end if;
+            update tv_internal.team_tables set stock=t.stock,discards=t.discards,suit=t.suit,passes=t.passes,revision=t.revision,result=t.result where id=t.id;
+           elsif p_action='move' then
+            if t.cards then raise exception 'wrong game';end if;
+            if t.closed or n<>4 or t.result is not null or mine<>1+t.revision%4 or p_revision is distinct from t.revision
+             or p_cell is null or p_cell not between 1 and 9 or substr(t.board,p_cell,1)<>'.' then raise exception 'invalid move';end if;
+            mark:=case when mine%2=1 then 'X' else 'O' end;
+            t.board:=overlay(t.board placing mark from p_cell for 1);
+            t.revision:=t.revision+1;
+            foreach line slice 1 in array array[[1,2,3],[4,5,6],[7,8,9],[1,4,7],[2,5,8],[3,6,9],[1,5,9],[3,5,7]] loop
+             if substr(t.board,line[1],1)=mark and substr(t.board,line[2],1)=mark and substr(t.board,line[3],1)=mark then t.result:=mark;exit;end if;
+            end loop;
+            if t.revision=9 and t.result is null then t.result:='=';end if;
+            update tv_internal.team_tables set board=t.board,revision=t.revision,result=t.result where id=t.id;
+           elsif p_action is null or p_action not in ('create','join','read','resume') then raise exception 'invalid action';end if;
+           response:=jsonb_build_object('id',t.id,'seat',mine,'count',n,'closed',t.closed,'revision',t.revision,'board',t.board,
+           'turn',case when n=4 and not t.closed and t.result is null then 1+t.revision%4 else 0 end,'result',coalesce(t.result,''));
+           if t.cards then
+            response:=response||jsonb_build_object('cards',true);
+            if n=4 and not t.closed then
+             select hand into own from tv_internal.team_seats where room=t.id and seat=mine;
+             response:=response||jsonb_build_object('hand',own,'top',t.discards[cardinality(t.discards)],'suit',t.suit,
+              'sizes',(select jsonb_agg(cardinality(hand) order by seat) from tv_internal.team_seats where room=t.id));
+            end if;
+           end if;
+           return response;
+          end $$;
+          revoke all on function public.tv_team_table(text,uuid,int,int,boolean) from public,anon,service_role;
+          grant execute on function public.tv_team_table(text,uuid,int,int,boolean) to authenticated;
           SQL
           cat >check.sql <<'SQL'
           create role anon;create role authenticated;create role service_role;
@@ -143,6 +258,64 @@ jobs:
            delete from tv_internal.team_tables where id=room;
            assert not exists(select from tv_internal.team_seats);
           end $check$;
+          do $cards$
+          declare r uuid; s jsonb; i int; all_cards int[]:='{}'; mine int[]; c int; rev int; actor int; count_cards int;
+          begin
+           update tv_internal.memberships set enabled=true;
+           perform set_config('qa.person',md5('1'),true);
+           r:=(public.tv_team_table('create_cards',p_consent=>true)->>'id')::uuid;
+           for i in 2..4 loop
+            perform set_config('qa.person',md5(i::text),true);
+            begin perform public.tv_team_table('join',r,p_consent=>true);assert false;exception when insufficient_privilege then null;end;
+            s:=public.tv_team_table('join_cards',r,p_consent=>true);
+            if i<4 then assert not s?'hand';end if;
+           end loop;
+           for i in 1..4 loop
+            perform set_config('qa.person',md5(i::text),true);
+            s:=public.tv_team_table('read',r);
+            assert s->'sizes'='[7,7,7,7]' and not s?|array['stock','discards','hands','person'];
+            select array_agg(value::int) into mine from jsonb_array_elements_text(s->'hand');
+            assert cardinality(mine)=7 and not (mine && all_cards);
+            all_cards:=all_cards||mine;
+           end loop;
+           begin perform public.tv_team_table('remove',r,0,2,true);assert false;exception when insufficient_privilege then null;end;
+           perform set_config('qa.person',md5('1'),true);
+           begin perform public.tv_team_table('card',r,0,mine[1],true);assert false;exception when raise_exception then null;end;
+           s:=public.tv_team_table('remove',r,0,2,true);
+           assert s->>'closed'='true' and not s?'hand';
+           perform set_config('qa.person',md5('2'),true);
+           begin perform public.tv_team_table('read',r);assert false;exception when insufficient_privilege then null;end;
+           delete from tv_internal.team_tables where id=r;
+           for run in 1..8 loop
+            perform set_config('qa.person',md5('1'),true);
+            r:=(public.tv_team_table('create_cards',p_consent=>true)->>'id')::uuid;
+            for i in 2..4 loop
+             perform set_config('qa.person',md5(i::text),true);
+             s:=public.tv_team_table('join_cards',r,p_consent=>true);
+            end loop;
+            for rev in 0..999 loop
+             actor:=1+rev%4;
+             perform set_config('qa.person',md5(actor::text),true);
+             s:=public.tv_team_table('resume');
+             assert (s->>'turn')::int=actor;
+             select value::int into c from jsonb_array_elements_text(s->'hand') where value::int%13=7 or value::int/13=(s->>'suit')::int or value::int%13=(s->>'top')::int%13 limit 1;
+             if c is null then s:=public.tv_team_table('take',r,rev);
+             else
+              if jsonb_array_length(s->'hand')=2 then
+               begin perform public.tv_team_table('card',r,rev,c+52*(c/13),false);assert false;exception when raise_exception then null;end;
+              end if;
+              s:=public.tv_team_table('card',r,rev,c+52*(c/13),true);
+             end if;
+             select count(distinct x) into count_cards from (
+               select unnest(hand) x from tv_internal.team_seats where room=r union all
+               select unnest(stock||discards) from tv_internal.team_tables where id=r) d;
+             assert count_cards=52;
+             exit when s->>'result'<>'';
+            end loop;
+            assert s->>'result' in ('X','O','=');
+            delete from tv_internal.team_tables where id=r;
+           end loop;
+          end $cards$;
           SQL
           docker run -d --name tabledb -e POSTGRES_PASSWORD=local postgres:17
           for i in {1..40}; do docker exec tabledb pg_isready -h localhost -U postgres && break; sleep 1; done
