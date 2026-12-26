@@ -1,0 +1,214 @@
+name: TV table Android
+on:
+  push:
+    branches: [ci/audrey-tv-edu-20261226-r2]
+    paths: [.github/workflows/tv-team-android.yml]
+permissions:
+  contents: read
+jobs:
+  duel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 24
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: ci_local
+        ports: ['127.0.0.1:5432:5432']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 31fb9fc3901bcab9c2a488f60fe154caff18282d
+          persist-credentials: false
+      - name: Table Android
+        run: |
+          cat >app/src/main/java/cm/naxa/tv/TeamTable.kt <<'KT'
+          package cm.naxa.tv
+          
+          import androidx.compose.runtime.*
+          import androidx.compose.material3.*
+          import androidx.compose.foundation.layout.*
+          import androidx.compose.foundation.text.selection.SelectionContainer
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.semantics.*
+          import androidx.compose.ui.unit.dp
+          import kotlinx.coroutines.*
+          import org.json.JSONObject
+          
+          @Composable internal fun TeamTable(token:String,t:TranslateTV,allowed:()->Boolean){
+           key(token){
+            var open by remember{mutableStateOf(false)}
+            TextButton(onClick={open=!open}){Text(t("Morpion en ligne · 2 contre 2","Online tic-tac-toe · 2 vs 2","إكس أو عبر الإنترنت · فريقان"))}
+            if(open) TeamSession(t,allowed){args->JSONObject(Api.request("/rest/v1/rpc/tv_team_table",args,token))}
+           }
+          }
+          
+          @Composable internal fun TeamSession(t:TranslateTV,allowed:()->Boolean,call:(JSONObject)->JSONObject){
+           var invite by remember{mutableStateOf("")}
+           var state by remember{mutableStateOf<JSONObject?>(null)}
+           var pending by remember{mutableStateOf(false)}
+           var empty by remember{mutableStateOf(false)}
+           var problem by remember{mutableStateOf(false)}
+           var confirm by remember(state?.optString("id")){mutableStateOf(false)}
+           val scope=rememberCoroutineScope()
+           val permitted by rememberUpdatedState(allowed)
+           fun send(action:String,cell:Int?=null){
+            if(pending || !permitted())return
+            val old=state
+            val args=JSONObject().put("p_action",action)
+            when(action){
+             "join"->args.put("p_room",invite.trim()).put("p_consent",true)
+             "create"->args.put("p_consent",true)
+             "resume"->Unit
+             else->args.put("p_room",old?.getString("id")?:return)
+            }
+            if(cell!=null)args.put("p_cell",cell).put("p_revision",old?.getInt("revision")?:return)
+            pending=true
+            scope.launch{
+             try{
+              val row=withContext(Dispatchers.IO){call(args)}
+              if(!permitted()){state=null;return@launch}
+              empty=action=="resume"&&!row.has("id")
+              state=row.takeIf{it.has("id") && action!="leave"}
+              problem=false
+              invite=""
+             }catch(e:CancellationException){throw e}
+             catch(_:AccessDenied){state=null;problem=true}
+             catch(_:Exception){problem=true}
+             finally{pending=false}
+            }
+           }
+           val s=state
+           LaunchedEffect(s?.getString("id")){
+            if(s!=null)while(isActive){
+             delay(if(problem)5000L else 2000L)
+             val current=state?:break
+             if(current.getBoolean("closed") || current.getString("result").isNotEmpty())break
+             if(!pending)send("read")
+            }
+           }
+           Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
+            Text(t("Places 1 et 3 contre 2 et 4. Alignez trois signes. La table expire après 2 h.","Seats 1 and 3 vs 2 and 4. Get three in a row. Table expires after 2 hours.","١ و٣ ضد ٢ و٤. اجمع ثلاث علامات في صف. تنتهي الطاولة بعد ساعتين."))
+            if(problem)Text(t("Action non confirmée. Vérifiez votre connexion et votre accès.","Action unconfirmed. Check your connection and access.","لم يتم تأكيد الإجراء. تحقق من الاتصال والصلاحية."))
+            if(s==null){
+             if(empty)Text(t("Aucune table en cours","No active table","لا توجد طاولة نشطة"))
+             Button(onClick={send("resume")},enabled=!pending){Text(t("Retrouver ma table","Resume my table","استعادة طاولتي"))}
+             OutlinedButton(onClick={send("create")},enabled=!pending){Text(t("Créer et prendre place","Create and take a seat","إنشاء الطاولة والانضمام"))}
+             OutlinedTextField(invite,{invite=it.trim().take(36)},singleLine=true,label={Text(t("Code privé de la table","Private table code","رمز الطاولة الخاص"))})
+             Button(onClick={send("join")},enabled=!pending && invite.length==36){Text(t("Accepter et rejoindre","Accept and join","الموافقة والانضمام"))}
+            }else{
+             val mine=s.getInt("seat")
+             val turn=s.getInt("turn")
+             val board=s.getString("board")
+             val closed=s.getBoolean("closed")
+             val result=s.getString("result")
+             val count=s.getInt("count")
+             val team=if(mine%2==1)"X" else "O"
+             Text(t("Votre place","Your seat","مقعدك")+" · $mine ($team) · $count/4")
+             if(!closed && count<4)SelectionContainer{Text(s.getString("id"))}
+             val status=when{
+              closed->t("Table fermée","Table closed","الطاولة مغلقة")
+              result=="="->t("Égalité","Draw","تعادل")
+              result!=""->t("Équipe gagnante","Winning team","الفريق الفائز")+" · "+result
+              count<4->t("En attente des joueurs","Waiting for players","بانتظار اللاعبين")
+              turn==mine->t("À vous de jouer","Your turn","دورك")
+              else->t("Au tour du joueur","Turn for seat","الدور للمقعد")+" "+turn
+             }
+             Text(status,Modifier.semantics{liveRegion=LiveRegionMode.Polite})
+             if(!closed && count==4)repeat(3){r->Row{repeat(3){c->
+              val index=r*3+c
+              val label=t("Case","Cell","خانة")+" "+(index+1)
+              OutlinedButton(onClick={send("move",index+1)},enabled=!pending&&!problem&&turn==mine&&board[index]=='.',
+                modifier=Modifier.weight(1f).heightIn(min=48.dp).semantics{contentDescription=label}){
+               Text(if(board[index]=='.')"·" else board[index].toString())
+              }
+             }}}
+             if(problem)TextButton(onClick={send("read")},enabled=!pending){Text(t("Actualiser","Refresh","تحديث"))}
+             if(closed||result!="")TextButton(onClick={state=null;confirm=false}){Text(t("Retour","Back","رجوع"))}
+             else if(!confirm)TextButton(onClick={confirm=true}){Text(t("Quitter la table","Leave table","مغادرة الطاولة"))}
+             else{
+              Button(enabled=!pending,onClick={confirm=false;send("leave")}){Text(t("Fermer pour les quatre joueurs","Close for all four players","إغلاق للجميع"))}
+              TextButton(onClick={confirm=false}){Text(t("Annuler","Cancel","إلغاء"))}
+             }
+            }
+           }
+          }
+          KT
+          test "$(git hash-object app/src/main/java/cm/naxa/tv/TeamTable.kt)" = 5bea14bd66bfde80051490fd083b3032d487b643
+          mkdir -p app/src/androidTest/java/cm/naxa/tv
+          cat >app/src/androidTest/java/cm/naxa/tv/TeamRecoveryTest.kt <<'KT'
+          package cm.naxa.tv
+          import androidx.compose.ui.test.*
+          import androidx.compose.ui.test.junit4.createComposeRule
+          import androidx.compose.material3.MaterialTheme
+          import androidx.compose.foundation.verticalScroll
+          import androidx.compose.foundation.rememberScrollState
+          import androidx.compose.foundation.layout.Column
+          import androidx.compose.ui.Modifier
+          import org.json.JSONObject
+          import org.junit.Rule
+          import org.junit.Test
+          import org.junit.Assert.*
+          
+          class TeamRecoveryTest {
+           @get:Rule val ui=createComposeRule()
+           @Test fun lostMoveIsReadBack(){
+            val moves=java.util.concurrent.atomic.AtomicInteger()
+            val t:TranslateTV={fr,_,_->fr}
+            ui.setContent {MaterialTheme{Column(Modifier.verticalScroll(rememberScrollState())){
+             TeamSession(t,{true}){args->
+              when(args.getString("p_action")){
+               "resume","read"->Unit
+               "move"->{
+                assertEquals(1,args.getInt("p_cell"))
+                assertEquals(0,args.getInt("p_revision"))
+                moves.incrementAndGet()
+                throw java.io.IOException("lost ack")
+               }
+               else->error("unexpected")
+              }
+              val played=moves.get()>0
+              JSONObject().put("id","room").put("count",4).put("seat",1).put("closed",false).put("result","")
+               .put("board",if(played)"X........" else ".........").put("turn",if(played)2 else 1).put("revision",moves.get())
+             }
+            }}}
+            ui.onNodeWithText("Retrouver ma table").performScrollTo().performClick()
+            ui.waitUntil(7000){ui.onAllNodesWithText("À vous de jouer").fetchSemanticsNodes().isNotEmpty()}
+            ui.onNodeWithContentDescription("Case 1").performScrollTo().performClick()
+            ui.waitUntil(14000){ui.onAllNodesWithText("Au tour du joueur · 2").fetchSemanticsNodes().isNotEmpty()}
+            ui.onNodeWithContentDescription("Case 1").assertIsNotEnabled()
+            assertEquals(1,moves.get())
+           }
+          }
+          KT
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Maven Central mirror
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cat >"$HOME/.gradle/init.d/mirror.gradle" <<'EOF'
+          settingsEvaluated { s ->
+            [s.pluginManagement.repositories,s.dependencyResolutionManagement.repositories].each { repos ->
+              repos.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                if (repo.url.host in ['repo.maven.apache.org','repo1.maven.org']) repo.url = java.net.URI.create("https://maven-central.storage-download.googleapis.com/maven2/")
+              }
+            }
+          }
+          EOF
+      - run: gradle --no-daemon --max-workers=2 :app:assembleDebug :app:assembleDebugAndroidTest
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: gradle --no-daemon --max-workers=2 :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.tv.TeamRecoveryTest
