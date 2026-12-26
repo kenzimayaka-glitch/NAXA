@@ -1,0 +1,104 @@
+name: TV private deal
+on:
+  push:
+    branches: [ci/audrey-tv-edu-20261226-r2]
+    paths: [.github/workflows/tv-table-hosted.yml]
+permissions:
+  contents: read
+jobs:
+  hosted:
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    steps:
+      - id: receive
+        run: |
+          umask 077
+          /usr/bin/python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          import os,pathlib
+          k=X25519PrivateKey.generate()
+          pathlib.Path(os.environ['RUNNER_TEMP'],'private').write_bytes(k.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=k.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          pathlib.Path('recipient.txt').write_text(pub)
+          print('pub='+pub,file=open(os.environ['GITHUB_OUTPUT'],'a'))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ steps.receive.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Four team sessions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          /usr/bin/python3 - <<'PY'
+          import os,time,json,pathlib,urllib.request as http,urllib.error as errors,hashlib,base64
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          env=os.environ
+          k=X25519PrivateKey.from_private_bytes(pathlib.Path(env['RUNNER_TEMP'],'private').read_bytes())
+          ctx=env['GITHUB_RUN_ID'].encode()
+          url='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/.github/workflows/tv-duel-hosted.yml?ref=ci%2Faudrey-tv-edu-20261226-r2'
+          for _ in range(65):
+              req=http.Request(url,headers={'Authorization':'Bearer '+env['GH_TOKEN'],'Accept':'application/vnd.github.raw+json','Cache-Control':'no-cache'})
+              msg=http.urlopen(req,timeout=12).read().decode().splitlines()[-1]
+              if msg.startswith('# sealed '):break
+              time.sleep(6)
+          else:raise RuntimeError('No delivery')
+          data=base64.b64decode(msg[9:])
+          key=hashlib.sha256(k.exchange(X25519PublicKey.from_public_bytes(data[:32]))+ctx).digest()
+          cfg=json.loads(AESGCM(key).decrypt(data[32:44],data[44:],ctx))
+          def call(path,body,token=None):
+              headers={'Content-Type':'application/json','apikey':cfg['key']}
+              if token:headers['Authorization']='Bearer '+token
+              req=http.Request('https://ykgjfindlgseegmznaog.supabase.co'+path,json.dumps(body).encode(),headers)
+              with http.urlopen(req,timeout=8) as r:return json.loads(r.read() or b'{}')
+          def login(i):
+              ans=call('/auth/v1/token?grant_type=password',cfg['accounts'][i])
+              assert ans['user']['id']==cfg['ids'][i]
+              return ans['access_token']
+          from concurrent.futures import ThreadPoolExecutor
+          tokens=[login(i) for i in range(4)]
+          def rpc(i,action,**args):
+              return call('/rest/v1/rpc/tv_team_table',dict(p_action=action,**args),tokens[i])
+          def denied(fn):
+              try:fn()
+              except errors.HTTPError as e:assert e.code in (400,401,403)
+              else:raise AssertionError('Unexpected authorization')
+          denied(lambda:rpc(0,'create'))
+          room=rpc(0,'create_cards',p_consent=True)['id']
+          def play(i,action='read',**args):return rpc(i,action,p_room=room,**args)
+          for i in range(1,4):
+              denied(lambda:play(i))
+              s=play(i,'join_cards',p_consent=True)
+              assert s['seat']==i+1 and s['cards']
+              if i<3:assert 'hand' not in s
+          snapshots=[play(i) for i in range(4)]
+          for i,s in enumerate(snapshots):
+              assert s['sizes']==[7]*4 and len(s['hand'])==7 and s['seat']==i+1
+              assert set(s)==set('cards id hand top suit sizes seat count closed revision board turn result'.split())
+          assert len({card for s in snapshots for card in s['hand']})==28
+          assert len({s['top'] for s in snapshots})==1
+          denied(lambda:play(2,'remove',p_cell=2,p_revision=0,p_consent=True))
+          denied(lambda:play(0,'card',p_cell=snapshots[1]['hand'][0],p_revision=0,p_consent=True))
+          print('Distinct private hands, invalid card and privilege checks passed')
+          for n in range(4):
+              s=play(n)
+              assert s['turn']==n+1 and s['revision']==n
+              moves=[c for c in s['hand'] if c%13==7 or c//13==s['suit'] or c%13==s['top']%13]
+              if moves:a=play(n,'card',p_cell=moves[0]+52*(moves[0]//13),p_revision=n)
+              else:a=play(n,'take',p_revision=n)
+              assert a['revision']==n+1
+              if n==2:
+                  tokens[n]=login(n)
+                  assert rpc(n,'resume')['hand']==a['hand']
+          assert all(play(i)['revision']==4 for i in range(4))
+          assert play(0,'remove',p_cell=2,p_consent=True,p_revision=4)['closed']
+          denied(lambda:play(1))
+          for i in (0,2,3):
+              s=play(i)
+              assert s['closed'] and 'hand' not in s
+          print('Four turns, authenticated recovery, host-only removal and private closure verified')
+          for token in tokens:call('/auth/v1/logout?scope=global',{},token)
+          PY
