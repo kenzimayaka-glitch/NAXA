@@ -3,7 +3,8 @@ on:
   push:
     branches: [ci/audrey-tv-edu-20261226-r2]
     paths: [.github/workflows/tv-duel-recovery.yml]
-permissions: {}
+permissions:
+  contents: read
 jobs:
   duel:
     runs-on: ubuntu-latest
@@ -15,10 +16,84 @@ jobs:
           POSTGRES_PASSWORD: ci_local
         ports: ['127.0.0.1:5432:5432']
     steps:
-      - name: Source Audrey
+      - uses: actions/checkout@v4
+        with:
+          ref: 31fb9fc3901bcab9c2a488f60fe154caff18282d
+          persist-credentials: false
+      - name: Source Audrey d9b09f67c961c6a72c6100d3e4f676a4b3b84695
         run: |
           set -eo pipefail
-          curl --retry 2 -fsSL https://codeload.github.com/audreymendomo23-netizen/FAMILLE-NAXA/tar.gz/d9b09f67c961c6a72c6100d3e4f676a4b3b84695 | tar xz --strip-components=3 --wildcards '*/apps/naxa-tv/*'
+          git apply --recount <<'DIFF'
+          --- a/app/src/main/java/cm/naxa/tv/QuizDuel.kt
+          +++ b/app/src/main/java/cm/naxa/tv/QuizDuel.kt
+          @@ -13,2 +13,5 @@
+           }){
+          + key(token){ QuizSession(t,request) }
+          +}
+          +@Composable private fun QuizSession(t:TranslateTV,request:(JSONObject)->JSONObject){
+            var open by rememberSaveable{mutableStateOf(false)}
+          @@ -16,5 +19,6 @@
+            var room by rememberSaveable{mutableStateOf("")}
+          - var state by remember(token,room){mutableStateOf<JSONObject?>(null)}
+          + var state by remember(room){mutableStateOf<JSONObject?>(null)}
+            var busy by remember{mutableStateOf(false)}
+            var error by remember{mutableStateOf(false)}
+          + var retries by remember(room){mutableIntStateOf(0)}
+            val scope=rememberCoroutineScope()
+          @@ -31,5 +35,10 @@
+               if(room==id)state=result else room=id
+          +    retries=0
+               error=false
+              }catch(e:CancellationException){throw e}
+          -   catch(_:Exception){error=true}
+          +   catch(_:AccessDenied){room="";code="";error=true}
+          +   catch(_:Exception){
+          +    error=true
+          +    if(room.isNotEmpty())retries=(retries+1).coerceAtMost(4)
+          +   }
+              finally{busy=false}
+          @@ -39,4 +48,4 @@
+             if(open&&room.isNotEmpty())while(isActive){
+          -   if(state?.optBoolean("done")!=true&&!error)send("read")
+          -   delay(1500)
+          +   if(state?.optBoolean("done")!=true&&(!error||retries in 1..3))send("read")
+          +   delay(if(error) 1500L * (retries+1) else 1500L)
+             }
+          @@ -73,3 +82,3 @@
+                 Text(s.getJSONArray("prompt").getString(lang))
+          -      for(i in 0..2)Button(enabled=!busy&&!s.getBoolean("answered"),onClick={send("answer",choice=i)}){Text(s.getJSONArray("options").getJSONArray(i).getString(lang))}
+          +      for(i in 0..2)Button(enabled=!busy&&!error&&!s.getBoolean("answered"),onClick={send("answer",choice=i)}){Text(s.getJSONArray("options").getJSONArray(i).getString(lang))}
+                 if(s.getBoolean("answered"))Text(t("Réponse enregistrée","Answer saved","تم حفظ الإجابة"))
+          --- a/tests/dual/TwoDevicesTest.kt
+          +++ b/tests/dual/TwoDevicesTest.kt
+          @@ -29,2 +29,5 @@
+            @Volatile private var latest:JSONObject?=null
+          + private val sent=java.util.concurrent.atomic.AtomicInteger()
+          + @Volatile private var recovered=false
+          + @Volatile private var lost=false
+            @Test fun compete(){
+          @@ -34,3 +37,12 @@
+             ui.setContent{MaterialTheme{Column(Modifier.verticalScroll(rememberScrollState())){
+          -   QuizDuel("runner",t){data->rpc(1,data).also{latest=it}}
+          +   QuizDuel("runner",t){data->val action=data.getString("p_action")
+          +    if(action=="answer")sent.incrementAndGet()
+          +    rpc(1,data).also{
+          +     if(action=="answer" && data.getInt("p_round")==2){
+          +      lost=true
+          +      throw java.io.IOException("Simulated loss after commit")
+          +     }
+          +     if(lost && action=="read" && it.optInt("round")==2 && it.optBoolean("answered"))recovered=true
+          +     latest=it
+          +    }}
+             }}}
+          @@ -55,2 +67,4 @@
+             ui.onNodeWithText(label+" "+result.getInt("mine")+" / "+result.getInt("other")).assertExists()
+          +  assertTrue(lost && recovered)
+          +  assertEquals(5,sent.get())
+             assertEquals(5,result.getJSONArray("review").length())
+          DIFF
+          test "$(git hash-object app/src/main/java/cm/naxa/tv/QuizDuel.kt)" = 038891b65b359bdcf0428425c3b183c1276d3b9f
+          test "$(git hash-object tests/dual/TwoDevicesTest.kt)" = 21fdf3f238b072464ade25cda87b55f588cbc183
           mkdir -p app/src/androidTest/java/cm/naxa/tv
           cp tests/dual/TwoDevicesTest.kt app/src/androidTest/java/cm/naxa/tv/
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
