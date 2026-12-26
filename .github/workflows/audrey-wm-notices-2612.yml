@@ -1,4 +1,4 @@
-name: Audrey · WideMeet · Notifications et continuité métier 1676dc18
+name: Audrey · WideMeet · Stockage privé et appels WebRTC 1676dc18
 on:
   push:
     branches: ['ci/audrey-famille-cinq-2512']
@@ -13,8 +13,8 @@ jobs:
     timeout-minutes: 15
     env:
       SOURCE: 1676dc181d0df14f39730ef9b134cdf85b4876dd
-      CHECKSUM: a871c67cfe91141f28f724a9bff384770b67713105d5449485696bd31afac204
-      APP: wm-sql26
+      CHECKSUM: 28dc1f87a525cfdb52addcf7e6eff09eba9fa9df4a9798b6a20b1602d6a37b3c
+      APP: wm-video26
     steps:
       - name: Préparer le canal éphémère du runner
         id: delivery
@@ -87,47 +87,95 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Valider la livraison et la révocation sur fournisseur simulé
+      - name: Prepare pinned test dependencies
         run: |
-          set -eu
-          node --test packages/widemeet-domain/push-delivery.test.mjs
-      - name: Déployer les schémas privés en base éphémère
+          npm install --no-save --no-package-lock --no-audit --no-fund livekit-client@2.25.0 livekit-server-sdk@2.20.1 ws@8.18.3 @playwright/test@1.56.1
+          # NAXA Replay already uses the hosted Ubuntu Chromium system libraries.
+          # Keep the pinned Playwright version; check the actual browser before SFU.
+          npx playwright install chromium
+          node --input-type=module -e 'import {chromium} from "@playwright/test"; const b=await chromium.launch({headless:true,args:["--use-fake-device-for-media-stream","--use-fake-ui-for-media-stream"]}); try { const p=await b.newPage(); await p.goto("about:blank"); console.log("WIDEMEET_SFU_CHROMIUM_READY"); } finally { await b.close(); }'
+      - name: Start disposable SFU bound to loopback
         run: |
-          set -eu
-          sudo systemctl start postgresql
-          sudo -u postgres createdb wm_disposable
-          sudo -u postgres psql -Xq -d wm_disposable -v ON_ERROR_STOP=1 <<'SQL'
-          create role anon;
-          create role authenticated;
-          create role service_role bypassrls;
-          create schema auth;
-          create table auth.users(id uuid primary key);
-          grant usage on schema auth to service_role;
-          grant select on auth.users to service_role;
-          SQL
-          i=0
+          set -euo pipefail
+          KEY="naxareplay"
+          SECRET="$(openssl rand -hex 32)"
+          echo "::add-mask::$SECRET"
+          echo "LK_TEST_KEY=$KEY" >> "$GITHUB_ENV"
+          echo "LK_TEST_SECRET=$SECRET" >> "$GITHUB_ENV"
+          cat > "$RUNNER_TEMP/lk.yaml" <<EOF
+          port: 7880
+          bind_addresses: ["127.0.0.1"]
+          rtc:
+            node_ip: 127.0.0.1
+            use_external_ip: false
+            tcp_port: 7882
+            udp_port: 7883
+          room:
+            auto_create: false
+            enable_remote_unmute: false
+          keys:
+            $KEY: $SECRET
+          EOF
+          chmod 600 "$RUNNER_TEMP/lk.yaml"
+          docker run -d --name naxa-lk --network host -v "$RUNNER_TEMP/lk.yaml:/etc/livekit.yaml:ro" livekit/livekit-server:v1.13.8 --config /etc/livekit.yaml
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:7880/ >/dev/null; then exit 0; fi
+            sleep 1
+          done
+          docker logs naxa-lk
+          exit 1
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.122.1
+      - name: Start disposable product database and install exact schema
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/wm-media-db"
+          cd "$RUNNER_TEMP/wm-media-db"
+          supabase init
+          supabase start -x studio,imgproxy,edge-runtime,logflare,vector,supavisor,postgres-meta,mailpit > "$RUNNER_TEMP/sb-start" 2>&1 || { grep -Ei "failed|unhealthy|denied|invalid|error:" "$RUNNER_TEMP/sb-start" | tail -5 | cut -c1-120; exit 1; }
+          supabase status -o env > "$RUNNER_TEMP/wm-media.env"
+          chmod 600 "$RUNNER_TEMP/wm-media.env"
+          set -a; source "$RUNNER_TEMP/wm-media.env"; set +a
+          [[ "$API_URL" == http://127.0.0.1:54321 ]] || exit 1
+          [[ "$DB_URL" == postgresql://postgres:*@127.0.0.1:54322/postgres ]] || exit 1
+          # Same preinstalled-client strategy as NAXA SERVICES technical gate.
+          if ! command -v psql >/dev/null; then
+            sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- update
+            sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- install -y postgresql-client
+          fi
+          psql --version
           for src in supabase/drafts/widemeet_n1_identity.sql supabase/drafts/widemeet_n2_n3_rooms.sql supabase/drafts/widemeet_n1_billing.sql supabase/drafts/widemeet_n2_external.sql supabase/drafts/widemeet_n4_minutes.sql supabase/drafts/widemeet_n4_tasks.sql supabase/drafts/widemeet_n2_series.sql supabase/drafts/widemeet_n4_presence.sql supabase/drafts/widemeet_n2_expiry.sql supabase/drafts/widemeet_n4_notifications.sql supabase/drafts/widemeet_n4_reports.sql supabase/drafts/widemeet_support.sql supabase/drafts/widemeet_workspace_centers.sql supabase/drafts/widemeet_mail.sql; do
-            i=$((i+1))
-            sudo -u postgres psql -Xq -d wm_disposable -v ON_ERROR_STOP=1 < "$src" > "$RUNNER_TEMP/replay" 2>&1 || { echo "Schéma $i refusé"; grep -E 'ERROR:|LINE [0-9]+:' "$RUNNER_TEMP/replay" | cut -c1-110; exit 1; }
+            psql "$DB_URL" -Xq -v ON_ERROR_STOP=1 -f "$GITHUB_WORKSPACE/$src" >/dev/null 2>&1 || { echo "Échec du schéma $src"; exit 1; }
           done
-      - name: Reproduire la limite puis vérifier sa correction
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -c "notify pgrst, 'reload schema'"
+      - name: Courrier privé avec utilisateurs temporaires et stockage réel
         run: |
-          set -eu
-          replay() { sudo -u postgres psql -Xq -d wm_disposable -v ON_ERROR_STOP=1 "$@" > "$RUNNER_TEMP/replay" 2>&1; }
-          failure() { grep -E 'ERROR:|LINE [0-9]+:' "$RUNNER_TEMP/replay" | cut -c1-110; exit 1; }
-          if replay < scripts/widemeet/push-direct-replay.sql; then echo "Défaut attendu non constaté";exit 1; fi
-          grep -q 'device 101 starved' "$RUNNER_TEMP/replay" || failure
-          echo WM_PUSH_101_BASELINE_REPRODUCED
-          replay --single-transaction -f - < docs/widemeet/hosted-migrations/widemeet_push_scan_rotation.sql || failure
-          replay < scripts/widemeet/push-direct-replay.sql || failure
-          grep -E 'WM_DIRECT_SIGNALLING_PASS|WM_PUSH_101_PASS' "$RUNNER_TEMP/replay"
-      - name: Vérifier courrier, pièces jointes, abonnements et communication entre espaces
+          set -euo pipefail
+          set -a; source "$RUNNER_TEMP/wm-media.env"; set +a
+          [[ "$API_URL" == http://127.0.0.1:54321 ]] || exit 1
+          sleep 2
+          node scripts/widemeet/mail-storage-replay.mjs > "$RUNNER_TEMP/mail.log" 2>&1 || { grep -E 'AssertionError|ERR_| at .*\.mjs:|HTTP [45][0-9]{2}|Error:' "$RUNNER_TEMP/mail.log" | cut -c1-150 | tail -6;exit 1; }
+          grep '^PASS ' "$RUNNER_TEMP/mail.log"
+      - name: Exercise real product sessions
+        if: success() || failure()
         run: |
-          set -eu
-          i=0
-          for src in scripts/widemeet/mail-replay.sql supabase/tests/drafts/widemeet_billing.sql supabase/tests/drafts/widemeet_b2_communication.sql; do
-            i=$((i+1))
-            sudo -u postgres psql -Xq -d wm_disposable -v ON_ERROR_STOP=1 < "$src" > "$RUNNER_TEMP/replay" 2>&1 || { echo "Circuit $i refusé"; grep -E 'ERROR:|LINE [0-9]+:' "$RUNNER_TEMP/replay" | cut -c1-110; exit 1; }
-            grep -E 'PASS' "$RUNNER_TEMP/replay" | cut -c1-100
-            echo "Circuit $i vérifié"
-          done
+          set -euo pipefail
+          set -a; source "$RUNNER_TEMP/wm-media.env"; set +a
+          [[ "$API_URL" == http://127.0.0.1:54321 ]] || exit 1
+          export SUPABASE_URL="$API_URL" SUPABASE_ANON_KEY="$ANON_KEY" SUPABASE_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY"
+          export WM_AUTH_QUALIFIED=true WM_ROOM_QUALIFIED=true WM_PRESENCE_QUALIFIED=true WM_EXTERNAL_GUESTS_QUALIFIED=true WM_MEDIA_QUALIFIED=true WM_CONNECT_QUALIFIED=false WM_WORKSPACE_CENTERS_QUALIFIED=true WM_DIRECT_CALL_SIGNAL_QUALIFIED=true WM_DIRECT_CALL_MEDIA_QUALIFIED=true WM_ALLOWED_ORIGINS=http://127.0.0.1:4173
+          export WM_LIVEKIT_URL=wss://127.0.0.1:7881 WM_LIVEKIT_API_KEY="$LK_TEST_KEY" WM_LIVEKIT_API_SECRET="$LK_TEST_SECRET"
+          node scripts/widemeet/media-product-replay.mjs > "$RUNNER_TEMP/av.log" 2>&1 || { grep -E '^PASS|AssertionError|ERR_| at .*\.mjs:|HTTP [45][0-9]{2}|Error:' "$RUNNER_TEMP/av.log" | cut -c1-150 | tail -12;exit 1; }
+          grep '^PASS ' "$RUNNER_TEMP/av.log"
+          grep -q '^PASS direct call' "$RUNNER_TEMP/av.log"
+      - name: Stop disposable product database
+        if: always()
+        run: |
+          if test -d "$RUNNER_TEMP/wm-media-db"; then cd "$RUNNER_TEMP/wm-media-db" && supabase stop --no-backup; fi
+      - name: Cleanup
+        if: always()
+        run: docker rm -f naxa-lk || true
