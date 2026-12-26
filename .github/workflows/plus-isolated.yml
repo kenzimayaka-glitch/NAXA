@@ -1,96 +1,52 @@
-name: Android - contrôle des trois modes de recette
+name: Android - rejeu du schéma sur instance vierge
 on:
   push:
     branches: [qa/plus-schema-4e32cd]
-permissions: {}
+    paths: [.github/workflows/plus-isolated.yml]
+permissions:
+  contents: read
 jobs:
-  render:
+  lab:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - name: Vérifier le rendu sur des entrées synthétiques
+      - uses: actions/checkout@v4
+        with:
+          ref: 19579ba43f11a0666ca7c0b6004f37a438b77807
+          persist-credentials: false
+          sparse-checkout: sources/NAXA
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+      - name: Démarrage Supabase sans liaison distante
         run: |
-          set -eu
-          cat > launch.py <<'PY'
-          #!/usr/bin/env python3
-          """Préparer puis transmettre la recette privée à un runner Jobly déjà identifié.
-          Utilisation depuis la racine du dépôt Audrey, avec gh authentifié chez Jobly.
-          """
-          import argparse,base64,hashlib,io,json,os,pathlib,re,subprocess,sys,zipfile
-          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
-          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-          from cryptography.hazmat.primitives import hashes,serialization
-          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-          
-          root=pathlib.Path(__file__).resolve().parent
-          repo='kenzimayaka-glitch/NAXA'
-          branch='qa/plus-lab-422771a3'
-          workflow='.github/workflows/plus-isolated.yml'
-          def git(*args):
-              return subprocess.check_output(['git',*args])
-          def api(path,body=None):
-              cmd=['gh','api','--hostname','github.com','repos/'+repo+'/'+path]
-              if body is not None:cmd+=['--method','PUT','--input','-']
-              return json.loads(subprocess.check_output(cmd,input=json.dumps(body).encode() if body is not None else None))
-          def require(condition,message):
-              if not condition: raise SystemExit(message)
-          parser=argparse.ArgumentParser()
-          parser.add_argument('source',help='commit Audrey complet')
-          mode=parser.add_mutually_exclusive_group()
-          mode.add_argument('--release',action='store_true',help='Tests unitaires Release, sans signature')
-          mode.add_argument('--provisioning',action='store_true',help='Banc distinct du provisionnement 007')
-          parser.add_argument('--run',type=int)
-          parser.add_argument('--jobly-commit')
-          args=parser.parse_args()
-          require(re.fullmatch('[a-f0-9]{40}',args.source),'SHA complet requis')
-          buf=io.BytesIO()
-          with zipfile.ZipFile(buf,'w') as z:
-              if args.provisioning:
-                  for target,src in [('compat.sql','docs/audits/20261226-r05-lab/compat.sql'),('agent007.sql','supabase/reconciliation/applied/20261226204251_naxa_plus_support_activation_007.sql')]:
-                      z.writestr(zipfile.ZipInfo(target),git('show',args.source+':'+src),compress_type=zipfile.ZIP_DEFLATED)
-              for name in (root/'inputs.txt').read_text().splitlines():
-                  path='docs/audits/20261226-android-v10/controle-008.sql' if name=='qa008.sql' else name
-                  require(path.startswith(('android/app/src/main/java/','android/app/build.gradle.kts','docs/audits/20261226-android-v10/','src/app/api/v1/auth/session/')) and '..' not in path,'Entrée inattendue')
-                  z.writestr(zipfile.ZipInfo(name),git('show',args.source+':'+path),compress_type=zipfile.ZIP_DEFLATED)
-          data=buf.getvalue()
-          sha=hashlib.sha256(data).hexdigest()
-          template=(root/('provisioning.yml.in' if args.provisioning else 'release.yml.in' if args.release else 'lab.yml.in')).read_text().replace('@AUDREY_SHA@',args.source).replace('@INPUT_SHA256@',sha)
-          if not args.run:
-              sys.stdout.write(template)
-              sys.exit()
-          require(args.jobly_commit and re.fullmatch('[a-f0-9]{40}',args.jobly_commit),'Commit Jobly requis')
-          run=api('actions/runs/'+str(args.run))
-          require(run['head_sha']==args.jobly_commit and run['head_branch']==branch and run['status']=='in_progress' and run['path']==workflow and run['event']=='push','Exécution incorrecte')
-          require(api('git/ref/heads/'+branch)['object']['sha']==args.jobly_commit,'Branche modifiée')
-          file=api('contents/'+workflow+'?ref='+args.jobly_commit)
-          require(base64.b64decode(file['content']).decode()==template,'Modèle différent')
-          public=[a['name'][9:] for a in api('actions/runs/'+str(args.run)+'/artifacts')['artifacts'] if re.fullmatch('receiver-[a-f0-9]{64}',a['name']) and not a['expired']]
-          require(len(public)==1,'Clé unique du runner indisponible')
-          ctx=(str(args.run)+':'+args.source).encode()
-          k=X25519PrivateKey.generate()
-          key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=ctx).derive(k.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex(public[0]))))
-          nonce=os.urandom(12)
-          sealed=k.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)+nonce+AESGCM(key).encrypt(nonce,data,ctx)
-          line=json.dumps(dict(run=str(args.run),last=True,prev='',data=base64.b64encode(sealed).decode()))
-          content=base64.b64encode((template+'\n# INPUT '+line+'\n').encode()).decode()
-          result=api('contents/'+workflow,dict(message='Recette Android chiffrée [skip ci] [CF-Pages-Skip]',sha=file['sha'],content=content,branch=branch))
-          print(result['commit']['sha'])
-          
+          mkdir "$RUNNER_TEMP/lab"
+          cd "$RUNNER_TEMP/lab"
+          supabase init --yes
+          timeout 300 supabase start -x studio,edge-runtime,logflare,vector,imgproxy,realtime,postgres-meta,supavisor > "$RUNNER_TEMP/start" 2>&1 || { grep -Ei '(failed|error|unhealthy)' "$RUNNER_TEMP/start" | tail -5; exit 1; }
+          supabase status -o env > "$RUNNER_TEMP/config" 2>/dev/null
+          chmod 600 "$RUNNER_TEMP/config"
+          test -s "$RUNNER_TEMP/config"
+      - name: Restaurer le schéma sans données réelles
+        run: |
+          python3 - <<'PY'
+          import os,json,secrets,urllib.request as u,urllib.error,subprocess,pathlib
+          from urllib.parse import urlparse
+          config=dict(line.split('=',1) for line in pathlib.Path(os.environ['RUNNER_TEMP'],'config').read_text().splitlines() if '=' in line)
+          config={k:v.strip('"') for k,v in config.items()}
+          for key in ['API_URL','DB_URL']:
+              assert urlparse(config[key]).hostname in ('127.0.0.1','localhost')
+          import re
+          root=pathlib.Path('sources/NAXA')
+          for path in root.rglob('*'):
+              if path.is_file() and re.search('replay|baseline|db-reset',path.name,re.I) and path.suffix in ['.sh','.mjs','.py','.md']:print('GUIDE',str(path.relative_to(root))[:145])
+          files=sorted([*(root/'supabase/migrations').glob('*.sql'),*(root/'supabase/reconciliation/applied').glob('*.sql')],key=lambda p:p.name)
+          for i,f in enumerate(files):
+              q=f.read_text()
+              if re.search(r'(?im)^\s*\\|\bdblink_connect\s*\(|\bcopy\b[^;]+\bprogram\s*\x27',q):
+                  print('REVIEW',i,f.name);exit(2)
+              r=subprocess.run(['psql','-XAtq','-v','ON_ERROR_STOP=1',config['DB_URL']],input=q,text=True,capture_output=True)
+              if r.returncode:
+                  print('BLOCK',i,f.name,next((s[:130] for s in r.stderr.splitlines() if 'ERROR:' in s),'SQL'));exit(1)
+          print('REPLAY_OK',len(files))
           PY
-          git init -q
-          echo android/app/build.gradle.kts > inputs.txt
-          for f in android/app/build.gradle.kts docs/audits/20261226-r05-lab/compat.sql supabase/reconciliation/applied/20261226204251_naxa_plus_support_activation_007.sql; do
-            mkdir -p "$(dirname "$f")"
-            echo synthetic > "$f"
-          done
-          git add .
-          git -c user.name=lab -c user.email=lab@example.org commit -qm sample
-          sha=$(git rev-parse HEAD)
-          for m in lab release provisioning; do
-            echo "$m @AUDREY_SHA@ @INPUT_SHA256@" > "$m.yml.in"
-            option=""
-            if [ "$m" != lab ]; then option="--$m"; fi
-            python3 launch.py "$sha" $option > first
-            python3 launch.py "$sha" $option > second
-            cmp first second
-            grep -E "^$m $sha [a-f0-9]{64}$" first
-          done
