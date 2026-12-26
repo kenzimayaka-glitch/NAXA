@@ -1,0 +1,207 @@
+name: Audrey · ls-protected · Services · 17 destinations protégées et 2 échelles
+on:
+  push:
+    branches: [ci/audrey-origines-2512]
+    paths: ['.github/workflows/audrey-v3-ls-protected.yml']
+permissions:
+  contents: read
+jobs:
+  nship:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/audrey-origines-2512'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 42
+    env:
+      APP: ls-protected
+      SOURCE: 056218d6f6d65a761fd8c361dfb1f7fd1fa03b78
+      CHECKSUM: 840ce39056545f1306b4fd0572931a8d3a8a82d3027f6f2ec7d159e62ff9f592
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - uses: actions/checkout@v4
+        with:
+          ref: ff177f4bb017da4a1cfaa1af7ac19a4b7be8b3e0
+          path: inventory
+          persist-credentials: false
+          sparse-checkout: |
+            integration/FAMILLE-NAXA/apps/android/naxa-services
+            integration/FAMILLE-NAXA/assets/naxa-services
+            integration/FAMILLE-NAXA/packages/core-android
+            integration/FAMILLE-NAXA/qa/naxa-services
+            integration/FAMILLE-NAXA/scripts/naxa-services
+      - name: Contrôler les empreintes de chaque entrée privée avant compilation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=ci%2Faudrey-origines-2512'
+          for i in range(90):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          data=b''.join(base64.b64decode(read("git/blobs/"+sha)['content']) for sha in ids)
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+          plain=AESGCM(aes).decrypt(data[32:44],data[44:],None)
+          assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
+          pkg=json.loads(zlib.decompress(plain))
+          assert pkg['ref']==os.environ["SOURCE"]
+          (Path(os.environ['RUNNER_TEMP'])/'delivery').write_bytes(base64.b64decode(pkg['delivery']))
+          for p,(mode,digest,size) in pkg['manifest'].items():
+              assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
+              source=Path('inventory/integration/FAMILLE-NAXA')/pkg.get('cache',{}).get(p,p)
+              b=base64.b64decode(pkg['files'][p]) if p in pkg['files'] else source.read_bytes()
+              assert len(b)==size and hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest, p
+              out=Path('source')/p
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+              out.chmod(int(mode[-3:],8))
+          print('Fichiers vérifiés',len(pkg['manifest']),'Audrey',pkg['ref'])
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          cache-disabled: true
+      - name: Préparer le candidat hors réseau
+        working-directory: source
+        run: |
+          set -euo pipefail
+          sudo chmod 666 /dev/kvm
+          NS_CI_DIRECT_KSP=1 bash qa/naxa-services/build.sh --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process -PNS_AUTH_FUNCTION_URL= -PNS_SUPABASE_ANON_KEY= -PNS_REFERRALS_FUNCTION_URL= -PNS_ACCOUNTING_FUNCTION_URL= :naxa-services:assembleDebug :naxa-services:assembleDebugAndroidTest > "$RUNNER_TEMP/build.log" 2>&1 || {
+            grep -E '^e: |^> Task .*FAILED|^FAILURE:|^Execution failed|^Plugin |^Could not |^> |^A problem occurred| FAILED$' "$RUNNER_TEMP/build.log" | cut -c1-180 | tail -35 || true
+            exit 1
+          }
+          cat > ../device.sh <<'SH'
+          set -euo pipefail
+          adb shell cmd connectivity airplane-mode enable
+          adb shell svc wifi disable
+          adb shell svc data disable
+          adb shell settings put secure show_ime_with_hard_keyboard 0
+          adb shell settings put secure immersive_mode_confirmations confirmed
+          adb shell settings put secure long_press_timeout 600
+          base=source/apps/android/naxa-services/build/outputs/apk
+          sha256sum "$base"/debug/*.apk
+          adb install "$base"/debug/*.apk
+          adb install "$base"/androidTest/debug/*.apk
+          app=cm.naxa.naxaservices
+          mkdir -p evidence
+          failed=0
+          run_case() {
+            klass=$1
+            scale=$2
+            expected=$3
+            adb shell pm clear "$app" >/dev/null
+            adb shell settings put system font_scale "$scale"
+            sleep 2
+            log="$klass-$scale.log"
+            echo "CASE $klass $scale"
+            timeout 480 adb shell am instrument -w -r -e class "$app.$klass" -e nsProtectedVisualCapture true -e nsProtectedScale "$scale" -e nsOnboardingVisualCapture true -e nsPublicVisualCapture true -e nsChargesVisualCapture true -e nsChargesFontScale "$scale" "$app.test/androidx.test.runner.AndroidJUnitRunner" > "$log" || failed=1
+            grep -E 'protected-[A-Z_]+-|OK \(|FAILURES|^INSTRUMENTATION_STATUS: stack=|^INSTRUMENTATION_RESULT: shortMsg=|Tests run:|^Caused by:' "$log" | head -20 | cut -c1-180 || true
+            grep -Eq "OK \\($expected tests?\\)" "$log" || failed=1
+            out="evidence/$klass-$scale"
+            mkdir "$out"
+            adb shell run-as "$app" ls files | tr -d '\r' | grep -E '^[[:alnum:]_.-]+\.(png|csv)$' > frames || failed=1
+            while read -r frame; do
+              adb exec-out run-as "$app" cat "files/$frame" > "$out/$frame" </dev/null
+            done < frames
+            wc -l frames
+          }
+          # This starts only on an ephemeral Android Emulator. Do not disable
+          # any interface on a physical device or on the GitHub runner itself.
+          [[ "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" == 1 || "$(adb shell getprop ro.boot.qemu | tr -d '\r')" == 1 ]]
+          adb root
+          adb wait-for-device
+          adb shell cmd connectivity airplane-mode enable
+          adb shell svc data disable
+          adb shell svc wifi disable
+          adb shell 'for f in /sys/class/net/eth*; do if [ -e "$f" ]; then ip link set dev "$(basename "$f")" down; fi; done'
+          sleep 4
+          adb shell dumpsys connectivity | grep -i 'active default network' || true
+          run_case ProtectedDestinationsVisualTest 1.0 1
+          run_case ProtectedDestinationsVisualTest 1.5 1
+          exit "$failed"
+          SH
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_2
+          disable-animations: false
+          script: bash device.sh
+      - name: Contrôler et sceller les preuves de rendu
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import os,pathlib,hashlib,zipfile,io,struct
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          P=pathlib.Path
+          files=sorted(P("evidence").rglob("*.png"))
+          assert files
+          proof=[]
+          data=io.BytesIO()
+          with zipfile.ZipFile(data,"w") as z:
+              for path in files:
+                  raw=path.read_bytes()
+                  assert raw.startswith(bytes.fromhex("89504e470d0a1a0a"))
+                  assert b'IEND' in raw[-12:]
+                  w,h=struct.unpack(">II",raw[16:24])
+                  assert min(w,h)>320
+                  proof.append(hashlib.sha256(raw).hexdigest()+"  "+str(path))
+                  z.writestr(str(path),raw)
+              for path in P("evidence").rglob("*.csv"):z.write(path)
+              z.writestr("SHA256SUMS", "\n".join(proof)+"\n")
+          key=P(os.environ['RUNNER_TEMP'])/'delivery'
+          n=os.urandom(12)
+          raw=data.getvalue()
+          print("IMAGES",len(files),"UNIQUE",len(set(p[:64] for p in proof)),hashlib.sha256(raw).hexdigest())
+          P("frames.enc").write_bytes(n+AESGCM(key.read_bytes()).encrypt(n,raw,b"frames"))
+          key.unlink()
+          assert len(files)==136
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('frames.enc') != ''
+        with:
+          name: ls-frames-protected
+          path: frames.enc
+          retention-days: 1
+          if-no-files-found: error
