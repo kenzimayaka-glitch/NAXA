@@ -18,8 +18,151 @@ jobs:
       - name: Inventaire du miroir Jobly
         working-directory: sources/NAXA
         run: |
-          grep -rilE '(function (public\.)?naxa_rate_limit_v1|create table (if not exists )?(public\.)?support_agents|create table (if not exists )?(public\.)?profiles)' supabase --include='*.sql' | head -50
-          ls -d supabase/*/ | head -40
-          grep -rl 'support_agents' supabase --include='*.sql' | head -24
-          find android -name '*.gradle.kts' | head
-          grep -E 'okhttp|coroutines|org.json' android/app/build.gradle.kts
+          find supabase -type f -name '*.sql' | sort > "$RUNNER_TEMP/list"
+          wc -l "$RUNNER_TEMP/list"
+          grep -Ei '(schema|base|agent|support|foundati|bootstrap|initia)' "$RUNNER_TEMP/list" | head -80
+          find . -path '*/api/support-agent/*' -name route.ts
+          head -8 "$RUNNER_TEMP/list"
+          tail -10 "$RUNNER_TEMP/list"
+          find android/app/src -name '*.kt' | grep -Ei '(activation|support|agent|[Aa]uth|account|session)' | head -80
+          find scripts -type f | grep -Ei '(replay|migrat|bootstrap|fixture|supabase|seed|local-db)' | head -70
+      - name: Préparer les API consommées par le client Android
+        working-directory: sources/NAXA
+        run: |
+          set -eu
+          api="$RUNNER_TEMP/api"
+          mkdir -p "$api"
+          cp --parents src/app/api/{auth/login,support-agent/session,v1/auth/professional-activation}/route.ts src/lib/{auth/{professional-activation*,pwned-passwords,finalized-profile},pharmacie-rate-limit,support/agent-auth,supabase/server}.ts "$api"
+          cd "$api"
+          echo '{"private":true}' > package.json
+          echo '{"compilerOptions":{"baseUrl":".","paths":{"@/*":["./src/*"]}}}' > tsconfig.json
+          npm install --ignore-scripts --no-audit --no-fund --legacy-peer-deps next@16.4.6 react@18.3.1 react-dom@18.3.1 typescript@5.6.2 @types/node@20 @types/react@18 @supabase/ssr@0.5.2 @supabase/supabase-js@2.45.4 > /dev/null
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+      - name: Démarrage Supabase sans liaison distante
+        run: |
+          mkdir "$RUNNER_TEMP/lab"
+          cd "$RUNNER_TEMP/lab"
+          supabase init --yes
+          timeout 300 supabase start -x studio,edge-runtime,logflare,vector,imgproxy,realtime,postgres-meta,storage-api,supavisor > "$RUNNER_TEMP/start" 2>&1 || { grep -Ei '(failed|error|unhealthy)' "$RUNNER_TEMP/start" | tail -5; exit 1; }
+          supabase status -o env > "$RUNNER_TEMP/config" 2>/dev/null
+          chmod 600 "$RUNNER_TEMP/config"
+          test -s "$RUNNER_TEMP/config"
+      - name: Authentifier les quinze comptes isolés sur la passerelle locale
+        run: |
+          python3 - <<'PY'
+          import os,json,secrets,urllib.request as u,urllib.error,subprocess,pathlib
+          from urllib.parse import urlparse
+          config=dict(line.split('=',1) for line in pathlib.Path(os.environ['RUNNER_TEMP'],'config').read_text().splitlines() if '=' in line)
+          config={k:v.strip('"') for k,v in config.items()}
+          for key in ['API_URL','DB_URL']:
+              assert urlparse(config[key]).hostname in ('127.0.0.1','localhost')
+          base=config['API_URL']
+          def call(path,key,body=None,bearer=None):
+              req=u.Request(base+path,data=None if body is None else json.dumps(body).encode(),headers={'Content-Type':'application/json','apikey':key,'Authorization':'Bearer '+(bearer or key)})
+              try:
+                  with u.urlopen(req,timeout=12) as r: return json.load(r)
+              except urllib.error.HTTPError as e:
+                  print('HTTP',e.code,path.split('?')[0],json.loads(e.read()).get('code'))
+                  raise
+          def sql(q):
+              return subprocess.run(['psql','-XAtq','-v','ON_ERROR_STOP=1',config['DB_URL']],input=q,text=True,capture_output=True,check=True).stdout.strip()
+          profiles='agent admin assistance patient exams connected partner stock promoter professional pharmacy cash accounting delivery pharmacist'.split()
+          sessions={}
+          for role in profiles:
+              creds={'email':'qa-'+role+'@example.org','password':secrets.token_urlsafe(30)+'a9!A'}
+              user=call('/auth/v1/admin/users',config['SERVICE_ROLE_KEY'],dict(creds,email_confirm=True))
+              token=call('/auth/v1/token?grant_type=password',config['ANON_KEY'],creds)
+              assert token['user']['id']==user['id']
+              assert call('/auth/v1/user',config['ANON_KEY'],bearer=token['access_token'])['id']==user['id']
+              sessions[role]=[user['id'],token['access_token'],creds]
+          print('AUTH_OK',len(sessions),len(set(v[0] for v in sessions.values())))
+          sql("""create table public.qa_scope(uid uuid primary key references auth.users(id), label text not null);
+          alter table public.qa_scope enable row level security;
+          revoke all on public.qa_scope from anon,authenticated;
+          grant select on public.qa_scope to authenticated;
+          create policy owner_read on public.qa_scope for select to authenticated using (uid=auth.uid());
+          insert into public.qa_scope select id,split_part(email,'@',1) from auth.users where email like 'qa-%@example.org';
+          notify pgrst,'reload schema';""")
+          import time
+          time.sleep(2)
+          for role,(uid,token,creds) in sessions.items():
+              assert call('/rest/v1/qa_scope?select=label',config['ANON_KEY'],bearer=token)==[{'label':'qa-'+role}]
+          print('RLS_FIXTURE_OK',len(sessions),'own rows, 210 cross-user exclusions')
+          import uuid,hashlib,hmac
+          root=pathlib.Path('sources/NAXA/supabase')
+          files=["migrations/20261019100000_naxa_base_schema.sql","migrations/20261117224500_naxa_rate_limit_allow_password_reset_scope.sql","migrations/20261118211446_naxa_support_agent_identity_foundation.sql","qualification/naxa_professional_activation_store.sql","qualification/naxa_professional_activation_support_adapter.sql"]
+          def apply(q):
+              r=subprocess.run(['psql','-XAtq','-v','ON_ERROR_STOP=1',config['DB_URL']],input=q,text=True,capture_output=True)
+              if r.returncode:
+                  print([l[:160] for l in r.stderr.splitlines() if 'ERROR:' in l])
+                  raise RuntimeError('SQL')
+              return r.stdout.strip()
+          apply((root/files[0]).read_text())
+          apply("""create schema if not exists private;
+          create table if not exists public.tickets_support(id uuid primary key);
+          alter table profiles add column if not exists first_name text,add column if not exists last_name text,add column if not exists phone text,add column if not exists date_of_birth date,add column if not exists age_verified boolean,add column if not exists consent_accepted_at timestamptz,add column if not exists actif boolean;
+          create table public.tentatives_code(scope text,key_hash text,last_seen_at timestamptz, window_started_at timestamptz default now(), failures integer default 0,block_seconds int default 30, blocked_until timestamptz,primary key(scope,key_hash));""")
+          for i in [1,2,3,4]:
+              print('migration',i)
+              apply((root/files[i]).read_text())
+              if i==2: apply("alter table support_agents add column must_change_password boolean default true,add column consent_accepted_at timestamptz;")
+          apply("grant usage on schema public to service_role; grant all on all tables in schema public to service_role; notify pgrst,'reload schema';")
+          pepper=secrets.token_hex(32)
+          codes={}
+          for role in ['agent','assistance']:
+              uid=sessions[role][0]
+              challenge=str(uuid.uuid4())
+              code=str(secrets.randbelow(900000)+100000)
+              codes[role]=code
+              data=json.dumps(['naxa-plus','activation-v2','code',uid,challenge,code],separators=(',',':')).encode()
+              digest=hmac.new(pepper.encode(),data,hashlib.sha256).hexdigest()
+              apply(f"""update auth.users set raw_app_meta_data=raw_app_meta_data||jsonb_build_object('naxa_professional_activation_v2','{challenge}'::text) where id='{uid}';
+              insert into support_agents(user_id,username,first_name,last_name,status,must_change_password) values('{uid}','qa{role}','Agent','Recette','active',true);""")
+              assert apply(f"select naxa_iam_support_issue('{challenge}','{uid}','qa{role}','{digest}');")=='t'
+              if role=='assistance': apply(f"update naxa_iam_internal.challenges set code_expires_at=now()-interval '1 minute' where id='{challenge}'")
+          print('SQL_ACTIVATION_OK')
+          tmp=pathlib.Path(os.environ['RUNNER_TEMP'])
+          env=dict(os.environ,NEXT_PUBLIC_SUPABASE_URL=base,NEXT_PUBLIC_SUPABASE_ANON_KEY=config['ANON_KEY'],SUPABASE_SECRET_KEY=config['SERVICE_ROLE_KEY'],NAXA_PROFESSIONAL_ACTIVATION_V2='true',NAXA_RATE_LIMIT_SECRET=pepper,NEXT_TELEMETRY_DISABLED='1')
+          server=subprocess.Popen(['node_modules/.bin/next','dev','--webpack','-H','127.0.0.1','-p','3000'],cwd=tmp/'api',env=env,stdout=open(tmp/'api.log','w'),stderr=subprocess.STDOUT)
+          import requests
+          api='http://127.0.0.1:3000/api/'
+          url=api+'v1/auth/professional-activation'
+          for _ in range(40):
+              time.sleep(1)
+              try:
+                  resp=requests.get(url,timeout=45)
+                  if resp.status_code==200 and resp.json()['available']: break
+                  print('activation status',resp.status_code)
+                  break
+              except requests.ConnectionError: pass
+          else: raise RuntimeError('service failed')
+          assert resp.status_code==200 and resp.json()['available']
+          print('API_READY')
+          def exchange(role,status):
+              r=requests.post(url,json={'action':'exchange','identifier':'qa'+role,'code':codes[role]},timeout=30)
+              print('exchange',role,r.status_code,r.json().get('code'))
+              assert r.status_code==status
+              return r.json()
+          exchange('assistance',400)
+          g=exchange('agent',200)
+          exchange('agent',400)
+          pwd=secrets.token_hex(12)+'Xa7!'
+          body=dict(action='complete',challengeId=g['challengeId'],setupGrant=g['setupGrant'],consent_accepted=True,fields=dict(identifier='labuser',password=pwd,confirmation=pwd))
+          for expected in [200,400]:
+              r=requests.post(url,json=body,timeout=35)
+              print('complete',r.status_code,r.json().get('code'))
+              assert r.status_code==expected
+          s=requests.Session()
+          r=s.post(api+'auth/login',json=dict(username='labuser',password=pwd,remember=False),timeout=35)
+          print('login',r.status_code)
+          assert r.json()['espace']=='support_agent'
+          r=s.get(api+'support-agent/session',timeout=35)
+          assert r.json()['agent']['username']=='labuser'
+          assert requests.get(api+'support-agent/session',timeout=15).status_code==401
+          print('API_007_OK')
+          PY
+      - if: failure()
+        run: |
+          grep -Ei 'Cannot find|Module not found|Error:|UNAVAILABLE|Failed to compile' "$RUNNER_TEMP/api.log" | cut -c1-120 | head -8 || true
