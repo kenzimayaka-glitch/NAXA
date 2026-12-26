@@ -1,4 +1,4 @@
-name: TV hosted team
+name: TV integrated recovery
 on:
   push:
     branches: [ci/audrey-tv-edu-20261226-r2]
@@ -10,6 +10,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 14
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 31fb9fc3901bcab9c2a488f60fe154caff18282d
+          persist-credentials: false
+          path: reference
       - id: receive
         run: |
           umask 077
@@ -28,7 +33,7 @@ jobs:
           name: recipient-${{ steps.receive.outputs.pub }}
           path: recipient.txt
           retention-days: 1
-      - name: Four team sessions
+      - name: Audrey c3fbeb2c
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -48,57 +53,55 @@ jobs:
           else:raise RuntimeError('No delivery')
           data=base64.b64decode(msg[9:])
           key=hashlib.sha256(k.exchange(X25519PublicKey.from_public_bytes(data[:32]))+ctx).digest()
-          cfg=json.loads(AESGCM(key).decrypt(data[32:44],data[44:],ctx))
-          def call(path,body,token=None):
-              headers={'Content-Type':'application/json','apikey':cfg['key']}
-              if token:headers['Authorization']='Bearer '+token
-              req=http.Request('https://ykgjfindlgseegmznaog.supabase.co'+path,json.dumps(body).encode(),headers)
-              with http.urlopen(req,timeout=8) as r:return json.loads(r.read() or b'{}')
-          def login(i):
-              ans=call('/auth/v1/token?grant_type=password',cfg['accounts'][i])
-              assert ans['user']['id']==cfg['ids'][i]
-              return ans['access_token']
-          from concurrent.futures import ThreadPoolExecutor
-          tokens=[login(i) for i in range(4)]
-          def rpc(i,action,**args):
-              return call('/rest/v1/rpc/tv_team_table',dict(p_action=action,**args),tokens[i])
-          def denied(fn):
-              try:fn()
-              except errors.HTTPError as e:assert e.code in (400,401,403)
-              else:raise AssertionError('Unexpected authorization')
-          denied(lambda:rpc(0,'create'))
-          room=rpc(0,'create',p_consent=True)['id']
-          def play(i,action='read',**args):return rpc(i,action,p_room=room,**args)
-          for i in range(1,4):
-              denied(lambda:play(i))
-              assert play(i,'join',p_consent=True)['seat']==i+1
-              assert play(i,'join',p_consent=True)['count']==i+1
-          assert all(play(i)['count']==4 for i in range(4))
-          print('Four seats and private admission verified')
-          def move(i,r,c):return play(i,'move',p_revision=r,p_cell=c)
-          denied(lambda:move(2,0,3))
-          with ThreadPoolExecutor(2) as pool:
-              futures=[pool.submit(move,0,0,1) for _ in range(2)]
-              assert len([f for f in futures if f.exception() is None])==1
-              err=[f.exception() for f in futures if f.exception()][0]
-              assert isinstance(err,errors.HTTPError) and err.code==400
-          assert play(1)['board']=='X........'
-          denied(lambda:move(1,1,1))
-          for r,c in enumerate([4,2,5,3],1):
-              i=r%4
-              if i==2:
-                  tokens[i]=login(i)
-                  assert rpc(i,'resume')['revision']==r
-              move(i,r,c)
-              assert all(play(j)['revision']==r+1 for j in range(4))
-          for i in range(4):
-              s=play(i)
-              assert s['result']=='X' and s['turn']==0 and s['board']=='XXXOO....'
-          print('Concurrent duplicates refused, resumed and final results identical')
-          denied(lambda:move(1,5,6))
-          call('/auth/v1/logout?scope=local',{},tokens[2])
-          denied(lambda:play(2))
-          assert play(0,'leave')['closed']
-          assert all(play(i)['closed'] for i in (1,3))
-          print('Logout and closure verified')
+          import gzip,shutil
+          blob=AESGCM(key).decrypt(data[32:44],data[44:],ctx)
+          assert hashlib.sha256(blob).hexdigest()=='2eaa3db9d68ed8fb47833322a7f61a04d2789fbcae4ab9c9ea0f70fa59d74199'
+          sources=json.loads(gzip.decompress(blob))
+          for name,(sha,body) in sources.items():
+              path=pathlib.Path(name)
+              assert not path.is_absolute() and '..' not in path.parts
+              content=body.encode()
+              assert hashlib.sha1(b'blob '+str(len(content)).encode()+b'\0'+content).hexdigest()==sha,name
+              path.parent.mkdir(exist_ok=True,parents=True)
+              path.write_bytes(content)
+          shutil.copytree('reference/app/src/main/res','app/src/main/res')
+          shutil.copytree('reference/docs/apps/naxa-tv/recensement','docs/apps/naxa-tv/recensement')
+          print('Verified',len(sources),'Audrey inputs')
           PY
+      - name: Android KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Maven Central mirror
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cat >"$HOME/.gradle/init.d/mirror.gradle" <<'EOF'
+          settingsEvaluated { s ->
+            [s.pluginManagement.repositories,s.dependencyResolutionManagement.repositories].each { repos ->
+              repos.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                if (repo.url.host in ['repo.maven.apache.org','repo1.maven.org']) repo.url = java.net.URI.create("https://maven-central.storage-download.googleapis.com/maven2/")
+              }
+            }
+          }
+          EOF
+      - run: gradle --no-daemon --max-workers=2 :app:assembleDebug :app:assembleDebugAndroidTest
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: |
+            adb install app/build/outputs/apk/debug/app-debug.apk
+            adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+            adb shell am instrument -w -e class cm.naxa.tv.TeamRecoveryTest cm.naxa.tv.test/androidx.test.runner.AndroidJUnitRunner | tee status.txt
+            grep -F 'OK (1 test)' status.txt
