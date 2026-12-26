@@ -26,6 +26,81 @@ jobs:
           tail -10 "$RUNNER_TEMP/list"
           find android/app/src -name '*.kt' | grep -Ei '(activation|support|agent|[Aa]uth|account|session)' | head -80
           find scripts -type f | grep -Ei '(replay|migrat|bootstrap|fixture|supabase|seed|local-db)' | head -70
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.14.3
+          cache-disabled: true
+      - name: Compiler le client de recette et ses tests Android
+        working-directory: sources/NAXA/android
+        run: |
+          set -eu
+          printf '%s\n' 'settingsEvaluated { settings ->' '  [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories].each { repos ->' '    repos.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).all { repo ->' '      if(repo.url.host == "repo.maven.apache.org") repo.url = new URI("https://maven-central.storage-download.googleapis.com/maven2/")' '    }' '  }' '}' 'gradle.projectsEvaluated {' '  gradle.rootProject.allprojects { p -> p.tasks.withType(org.gradle.api.tasks.testing.Test).configureEach { forkEvery = 1; systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2") } }' '}' > "$RUNNER_TEMP/central.gradle"
+          mkdir -p app/src/debug/res/{raw,xml}
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -keyout "$RUNNER_TEMP/qa.key" -out app/src/debug/res/raw/qa.pem -subj '/CN=localhost' -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' 2>/dev/null
+          cp app/src/debug/res/raw/qa.pem "$RUNNER_TEMP/qa.pem"
+          echo '<network-security-config><domain-config><domain>localhost</domain><trust-anchors><certificates src="@raw/qa"/></trust-anchors></domain-config></network-security-config>' > app/src/debug/res/xml/lab.xml
+          echo '<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:networkSecurityConfig="@xml/lab"/></manifest>' > app/src/debug/AndroidManifest.xml
+          echo 'dependencies { androidTestImplementation(platform("androidx.compose:compose-bom:2024.12.01")); androidTestImplementation("androidx.compose.ui:ui-test-junit4"); debugImplementation("androidx.compose.ui:ui-test-manifest") }' >> app/build.gradle.kts
+          mv app/src/androidTest "$RUNNER_TEMP/other-tests"
+          mkdir -p app/src/androidTest/java/cm/naxa/app
+          sed -i 's/^private class StaffSession : CookieJar/internal class StaffSession : CookieJar/' app/src/main/java/cm/naxa/app/NativeStaffSupport.kt
+          cat > app/src/androidTest/java/cm/naxa/app/Connected007.kt <<'KT'
+          package cm.naxa.app
+          import androidx.compose.ui.test.*
+          import androidx.compose.ui.test.junit4.createComposeRule
+          import androidx.compose.runtime.*
+          import androidx.compose.material3.MaterialTheme
+          import androidx.test.platform.app.InstrumentationRegistry
+          import org.junit.Rule
+          import org.junit.Test
+          import kotlinx.coroutines.runBlocking
+          import org.json.JSONObject
+          class Connected007 {
+           @get:Rule val ui=createComposeRule()
+           fun awaitText(label:String) {
+             ui.waitUntil(55000){ui.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty()}
+           }
+           fun input(i:Int,value:String) {
+              ui.onAllNodes(hasSetTextAction())[i].performScrollTo().performTextReplacement(value)
+           }
+           fun click(label:String) {ui.onNodeWithText(label).performScrollTo().performClick()}
+           @Test fun activate() {
+             val args=InstrumentationRegistry.getArguments()
+             val pin=requireNotNull(args.getString("pin"))
+             val expired=requireNotNull(args.getString("expired"))
+             val password=java.util.UUID.randomUUID().toString()+"Ab9!"
+             ui.setContent {
+               var login by remember { mutableStateOf(false) }
+               MaterialTheme {
+                 if(login) StaffAgentLogin({}) else NativeProfessionalActivationPage({},{login=true})
+               }
+             }
+             awaitText("Première connexion")
+             input(0,"qaassistance");input(1,expired);click("Vérifier mes accès")
+             awaitText("Accès provisoires incorrects ou expirés.")
+             input(0,"qaagent");input(1,pin);click("Vérifier mes accès")
+             awaitText("Personnalisez vos accès")
+             input(0,"labuser");input(1,password);input(2,password)
+             ui.onNodeWithText("Valider et continuer").assertIsNotEnabled()
+             ui.onNode(isToggleable()).performScrollTo().performClick()
+             click("Valider et continuer")
+             awaitText("Vos accès sont personnalisés")
+             runBlocking {
+                val replay=runCatching { ProfessionalActivationTransport().submit(JSONObject().put("action","exchange").put("identifier","qaagent").put("code",pin)) }
+                check(replay.exceptionOrNull()?.message=="Accès provisoires incorrects ou expirés.")
+                val other=runCatching{StaffSession().request("support-agent/session")}
+                check(other.isFailure)
+             }
+             click("Se connecter")
+             awaitText("Nom d’utilisateur Agent")
+             input(0,"labuser");input(1,password);click("Se connecter")
+             awaitText("Aucun dossier.")
+             ui.onNodeWithText("Quitter le support").assertExists()
+           }
+          }
+          KT
+          export NAXA_BASE_URL=https://localhost:8443 SUPABASE_URL=https://localhost:8443 SUPABASE_ANON_KEY=lab-only NAXA_ANDROID_VERSION_CODE=12 NAXA_ANDROID_VERSION_NAME=1.0.4
+          gradle --init-script "$RUNNER_TEMP/central.gradle" --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process -PNAXA_PARALLEL_ALPHA=true :app:assembleDebug :app:assembleDebugAndroidTest
       - name: Préparer les API consommées par le client Android
         working-directory: sources/NAXA
         run: |
@@ -140,29 +215,41 @@ jobs:
           else: raise RuntimeError('service failed')
           assert resp.status_code==200 and resp.json()['available']
           print('API_READY')
-          def exchange(role,status):
-              r=requests.post(url,json={'action':'exchange','identifier':'qa'+role,'code':codes[role]},timeout=30)
-              print('exchange',role,r.status_code,r.json().get('code'))
-              assert r.status_code==status
-              return r.json()
-          exchange('assistance',400)
-          g=exchange('agent',200)
-          exchange('agent',400)
-          pwd=secrets.token_hex(12)+'Xa7!'
-          body=dict(action='complete',challengeId=g['challengeId'],setupGrant=g['setupGrant'],consent_accepted=True,fields=dict(identifier='labuser',password=pwd,confirmation=pwd))
-          for expected in [200,400]:
-              r=requests.post(url,json=body,timeout=35)
-              print('complete',r.status_code,r.json().get('code'))
-              assert r.status_code==expected
-          s=requests.Session()
-          r=s.post(api+'auth/login',json=dict(username='labuser',password=pwd,remember=False),timeout=35)
-          print('login',r.status_code)
-          assert r.json()['espace']=='support_agent'
-          r=s.get(api+'support-agent/session',timeout=35)
-          assert r.json()['agent']['username']=='labuser'
-          assert requests.get(api+'support-agent/session',timeout=15).status_code==401
-          print('API_007_OK')
+          (tmp/'codes').write_text(codes['agent']+' '+codes['assistance']+'\n')
+          (tmp/'codes').chmod(0o600)
+          (tmp/'bridge.cjs').write_text("""
+          const fs=require('fs'),https=require('https'),http=require('http');
+          https.createServer({key:fs.readFileSync('qa.key'),cert:fs.readFileSync('qa.pem')},(req,res)=>{
+           if(!['/api/v1/auth/professional-activation','/api/auth/login','/api/support-agent/session'].includes(req.url)){res.writeHead(404);res.end();return}
+           const out=http.request({host:'127.0.0.1',port:3000,path:req.url,method:req.method,headers:{...req.headers,host:'127.0.0.1:3000'}},r=>{console.log(req.url,r.statusCode);res.writeHead(r.statusCode,r.headers);r.pipe(res)});
+           out.on('error',()=>{res.writeHead(502);res.end()});req.pipe(out)
+          }).listen(8443,'127.0.0.1')
+          """)
+          subprocess.Popen(['node','bridge.cjs'],cwd=tmp,stdout=open(tmp/'bridge.log','w'),stderr=subprocess.STDOUT)
           PY
       - if: failure()
         run: |
           grep -Ei 'Cannot find|Module not found|Error:|UNAVAILABLE|Failed to compile' "$RUNNER_TEMP/api.log" | cut -c1-120 | head -8 || true
+      - name: Préparer l'émulateur
+        run: |
+          sudo chmod 666 /dev/kvm
+          cat > "$RUNNER_TEMP/test.sh" <<'SH'
+          set -euo pipefail
+          adb reverse tcp:8443 tcp:8443
+          adb shell settings put system system_locales fr-FR
+          adb install sources/NAXA/android/app/build/outputs/apk/debug/*.apk
+          adb install sources/NAXA/android/app/build/outputs/apk/androidTest/debug/*.apk
+          read -r pin expired < "$RUNNER_TEMP/codes"
+          adb shell am instrument -w -r -e class cm.naxa.app.Connected007 -e pin "$pin" -e expired "$expired" cm.naxa.app.alpha4.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/result"
+          grep -E 'OK \(|FAILURES|^at cm.naxa.app.Connected007|^INSTRUMENTATION_CODE|^INSTRUMENTATION_STATUS: stack=' "$RUNNER_TEMP/result" | cut -c1-145 || true
+          grep -F 'OK (1 test)' "$RUNNER_TEMP/result"
+          SH
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: bash "$RUNNER_TEMP/test.sh"
+      - if: always()
+        run: cat "$RUNNER_TEMP/bridge.log" || true
