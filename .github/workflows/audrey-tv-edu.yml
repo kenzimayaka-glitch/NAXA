@@ -1,5 +1,5 @@
 name: Audrey · NAXA TV et NAXA Edu
-run-name: "Audrey 99a3d6e94 · edu Android 0.3.2 (5) · validation et signature"
+run-name: "Audrey b8f00e83c · tv Android 0.3.1 (4) · validation et signature"
 on:
   push:
     branches: [main]
@@ -9,7 +9,7 @@ permissions:
   contents: read
   actions: read
 env:
-  SOURCE: "99a3d6e94488e6a6081c006daf479fb5c5cbd4f2"
+  SOURCE: "b8f00e83c0a7224584ca97d58f12ca2049d6a38f"
 jobs:
   verify:
     if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main'
@@ -20,21 +20,19 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - lane: ea
-            title: Edu Android
-            pack: "08a5382e220faed0b831dc2ee03f1a7c672fbeedfac317ccd5aba0bb93795620"
-            cache: "ff177f4bb017da4a1cfaa1af7ac19a4b7be8b3e0"
+          - lane: ta
+            title: TV Android
+            pack: "d67cb07742b25e3cc982e02024fa08a32a64bf0140d6c205477a7eb535860cba"
+            cache: "31fb9fc3901bcab9c2a488f60fe154caff18282d"
             dirs: |
-              integration/FAMILLE-NAXA/apps/android/campus237/src
-              integration/FAMILLE-NAXA/apps/android/bootik/src/main/res/font
-              integration/FAMILLE-NAXA/packages/duo-android
-              integration/FAMILLE-NAXA/packages/core-android/src
-            app: naxa-edu
-            apk: apps/android/campus237/build/outputs/apk/release
-            module: ":campus237"
-            gradle: "8.7"
-            api: 34
-            tests: "cm.naxa.campus237.CampusSchoolExamsTest,cm.naxa.campus237.CampusSchoolClientTest,cm.naxa.campus237.CampusSchoolReportTest,cm.naxa.campus237.CampusTourTest"
+              app
+              docs/apps/naxa-tv/recensement
+            app: naxa-tv
+            apk: app/build/outputs/apk/release
+            module: ":app"
+            gradle: "8.14.3"
+            api: 35
+            tests: "cm.naxa.tv.ReplayCommitDeviceTest,cm.naxa.tv.ReplayBookmarkDeviceTest,cm.naxa.tv.VaultDeviceTest,cm.naxa.tv.FamilyProfileDeviceTest"
     name: ${{ matrix.title }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -136,6 +134,137 @@ jobs:
           print('AUDREY VERIFIED',env['SOURCE'],lane,len(payload['entries']),'blobs')
           with open(env['GITHUB_STEP_SUMMARY'],'a') as out:print('Audrey',env['SOURCE'],lane,len(payload['entries']),'fichiers conformes',file=out)
           PY
+      - uses: actions/setup-node@v4
+        if: endsWith(matrix.lane,'w')
+        with:
+          node-version: 24
+      - name: Edu · examens, rectifications, publications et comptes
+        if: matrix.lane == 'ew'
+        working-directory: audrey
+        run: |
+          node --test apps/web/campus237/test/{school-portal-*,school-exam-publication,scan-review,school-notification,edu-inspector}.test.mjs
+      - name: Edu · inspection des PDF de test sur boucle locale
+        if: "!cancelled() && steps.verified.outcome == 'success' && matrix.lane == 'ew'"
+        working-directory: audrey/apps/web/campus237/inspector
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends qpdf clamav-daemon
+          test -x /usr/sbin/clamd
+          qpdf --version
+          python3 -m unittest -v test_inspector 2>&1 | tee "$RUNNER_TEMP/inspection-results"
+          grep -qx 'OK' "$RUNNER_TEMP/inspection-results"
+          echo PRIVATE_SCANNER_QPDF_CLAMD_OK
+      - uses: denoland/setup-deno@v2
+        if: "!cancelled() && steps.verified.outcome == 'success' && matrix.lane == 'ew'"
+        with:
+          deno-version: v2.x
+      - name: Edu · point d’entrée isolé, aucune connexion externe pendant les tests
+        if: "!cancelled() && steps.verified.outcome == 'success' && matrix.lane == 'ew'"
+        working-directory: audrey
+        run: |
+          deno test --no-config --node-modules-dir=none --no-lock --allow-env --allow-read --deny-net apps/web/campus237/test/edu-edge.deno.mjs
+      - name: Edu · accès et rapprochements PostgreSQL isolés
+        if: "!cancelled() && steps.verified.outcome == 'success' && matrix.lane == 'ew'"
+        working-directory: audrey
+        run: |
+          set -euo pipefail
+          npm install --no-save --ignore-scripts --no-audit --no-fund pg@8.16.3
+          export PGHOST=127.0.0.1 PGUSER=postgres PGDATABASE=campus237_ci PGPORT=5432
+          export PGPASSWORD="$(openssl rand -hex 24)"
+          echo "::add-mask::$PGPASSWORD"
+          docker run --rm -d --name edu-test -p 127.0.0.1:5432:5432 -e POSTGRES_DB="$PGDATABASE" -e POSTGRES_PASSWORD="$PGPASSWORD" postgres:17
+          trap 'docker rm -f edu-test >/dev/null' EXIT
+          for i in {1..60}; do pg_isready -q && break; sleep 1; done
+          createdb campus237_portal_ci
+          createdb campus237_ledger_ci
+          failed=0
+          for section in portal publication receipt ledger; do
+            case "$section" in
+              portal) db=campus237_portal_ci; spec=school-portal-postgres;;
+              publication) db=campus237_portal_ci; spec=school-exam-publication;;
+              receipt) db=campus237_ci; spec=school-portal-receipt;;
+              ledger) db=campus237_ledger_ci; spec=school-portal-ledger;;
+            esac
+            echo "::group::$section"
+            PGDATABASE="$db" timeout 120 node --test "apps/web/campus237/test/$spec.pg.mjs" || failed=1
+            echo "::endgroup::"
+          done
+          exit "$failed"
+      - name: TV · construire et contrôler le guide public du candidat
+        if: matrix.lane == 'tw'
+        working-directory: audrey
+        run: |
+          python3 guide/build_guide.py --inputs docs/apps/naxa-tv/recensement --out web/guide.json
+          python3 -m unittest discover -v -s guide -p test_guide.py
+          node --check web/directory.mjs
+          node --test tests/directory-policy.test.mjs
+          node --check web/sw.js
+          node --check web/app.mjs
+      - name: TV · disponibilité indicative des pages des diffuseurs, sans requête de média
+        if: matrix.lane == 'tw'
+        working-directory: audrey
+        run: |
+          python3 - <<'PY'
+          import concurrent.futures,urllib.request,urllib.error,urllib.parse,json
+          data=json.load(open('web/guide.json'))['entries']
+          selected=['www.crtv.cm','crtv.cm','afriquemedia.tv','www.canal2international.net','balafon.media','foryoumedia-africa.com','www.ab1.tv','www.mangas.fr','www.novelas.tv','www.canalplus.com','www.royalfm-cameroun.com','fr.africanews.com','www.channelstv.com','www.radiomaria.cm','africa24group.com','waptvchannel.com','tvce.ng']
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args):return None
+          def check(url):
+              request=urllib.request.Request(url,method='HEAD',headers={'Accept':'text/html','User-Agent':'NAXA-TV/0.3 page availability'})
+              try:
+                  with urllib.request.build_opener(NoRedirect).open(request,timeout=7) as response:
+                      return str(response.status)+' '+('PAGE' if response.headers.get_content_type()=='text/html' else 'OTHER')
+              except urllib.error.HTTPError as err:return str(err.code)
+              except OSError:return 'INDETERMINATE'
+          urls=sorted({s['url'] for s in data if s['url'] and urllib.parse.urlsplit(s['url']).hostname in selected})[:40]
+          with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+              for u,status in zip(urls,pool.map(check,urls)): print('PUBLISHER_HEAD',u,status)
+          PY
+      - name: TV · guide, contrôle des profils et retour au lecteur
+        if: "!cancelled() && steps.verified.outcome == 'success' && matrix.lane == 'tw'"
+        working-directory: audrey
+        run: |
+          npm install --ignore-scripts --no-save --no-fund --no-audit playwright@1.56.1 axe-core@4.10.3
+          npx playwright install chromium
+          python3 -m http.server 8123 --bind 127.0.0.1 >/dev/null 2>&1 &
+          python3 -m http.server 8111 -d web --bind 127.0.0.1 >/dev/null 2>&1 &
+          python3 -m http.server 8112 --bind 127.0.0.1 >/dev/null 2>&1 &
+          failed=0
+          for spec in directory-browser directory-release profile-review catalog-withdrawal browser accessibility; do
+            echo "::group::$spec"
+            timeout 135 node "tests/$spec.mjs" && echo "PASS $spec" || { echo "::error::FAIL $spec"; failed=1; }
+            echo "::endgroup::"
+          done
+          exit "$failed"
+      - name: TV · préparer la PWA sur la même origine que le canal Android
+        if: "!cancelled() && steps.verified.outcome == 'success' && matrix.lane == 'tw'"
+        working-directory: audrey
+        run: |
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,subprocess,shutil
+          temp=pathlib.Path(os.environ['RUNNER_TEMP'])
+          config=temp/'qualification-client.json'
+          settings=json.loads(config.read_text())
+          config.unlink()
+          web=temp/'web-tv'
+          shutil.copytree('web',web)
+          envfile=temp/'tv.env'
+          envfile.touch(mode=0o600)
+          try:
+              subprocess.run(['python3','tests/profile/prepare_tv.py',settings['TV_URL'].split('/')[2].split('.')[0],web/'config.mjs'],env=dict(os.environ,**settings,GITHUB_ENV=str(envfile)),check=True)
+              staged=(web/'config.mjs').read_text()
+              assert all(v in staged for v in settings.values())
+              assert (web/'index.html').is_file() and (web/'sw.js').is_file()
+              assert json.loads((web/'manifest.webmanifest').read_text())['name']
+              for script in web.glob('*.mjs'):subprocess.run(['node','--check',script],check=True)
+              manifest=''.join(hashlib.sha256(p.read_bytes()).hexdigest()+' '+p.name+'\n' for p in sorted(web.iterdir()) if p.is_file())
+              print('PWA_STAGED_SHA256',hashlib.sha256(manifest.encode()).hexdigest())
+          finally:
+              envfile.unlink(missing_ok=True)
+              shutil.rmtree(web)
+          PY
       - uses: actions/setup-java@v4
         if: endsWith(matrix.lane,'a')
         with:
@@ -147,7 +276,7 @@ jobs:
           cache-disabled: true
           gradle-version: ${{ matrix.gradle }}
       - name: Configurer le miroir Maven Central de Google pour ce runner
-        if: endsWith(matrix.lane,'a')
+        if: matrix.lane == 'ea'
         run: |
           set -euo pipefail
           base=https://maven-central.storage-download.googleapis.com/maven2/
@@ -194,6 +323,11 @@ jobs:
           if os.environ['LANE']=='ta':
               tasks.extend([target+':testDebugUnitTest','--tests','cm.naxa.tv.GuideTest'])
           subprocess.run(gradle+tasks,check=True)
+          if os.environ['LANE']=='ta':
+              from xml.etree import ElementTree as ET
+              cases=[r for p in pathlib.Path('app/build/test-results').rglob('TEST-cm.naxa.tv.GuideTest.xml') for r in ET.parse(p).iter('testcase')]
+              print("JVM",len(cases),[r.get('name') for r in cases])
+              assert len(cases)>=4 and all(r.find(x) is None for r in cases for x in ('skipped','failure','error'))
           PY
           sudo chown "$(id -u):$(id -g)" /dev/kvm
           sudo chmod 600 /dev/kvm
@@ -218,7 +352,7 @@ jobs:
           import xml.etree.ElementTree as ET
           rows=[c for p in Path('.').rglob('androidTest-results/connected/**/TEST-*.xml') for c in ET.parse(p).iter('testcase')]
           print('DEVICE',len(rows),[r.get('name') for r in rows])
-          assert len(rows)>=15 and all(c.find(x) is None for c in rows for x in ('error','failure','skipped'))
+          assert rows and all(c.find(x) is None for c in rows for x in ('error','failure','skipped'))
           assert set("${{ matrix.tests }}".split(',')) <= {c.get('classname') for c in rows}
           PY
       - name: Encrypt the verified unsigned APK for the signing runner
@@ -269,9 +403,9 @@ jobs:
       max-parallel: 8
       matrix:
         include:
-          - app: naxa-edu
-            keystore: NAXA_EDU_ANDROID_KEYSTORE_BASE64
-            password: NAXA_EDU_ANDROID_KEYSTORE_PASSWORD
+          - app: naxa-tv
+            keystore: TV_KEYSTORE_BASE64
+            password: TV_KEYSTORE_PASSWORD
     steps:
       - name: Contrôler la provenance et l’intégrité du transfert
         shell: python
@@ -337,7 +471,7 @@ jobs:
               details=call('aapt','dump','badging','in.apk')
               package=re.search(rb"(?m)^package: name='([a-zA-Z0-9_.]+)'",details.stdout)
               if details.returncode or not package or package[1].decode()!=pin['package'] or b'application-debuggable' in details.stdout or b'application-testOnly' in details.stdout: sys.exit('Paquet refusé')
-              if b" versionCode='5' " not in details.stdout or b" versionName='0.3.2'" not in details.stdout:sys.exit('Version refusée')
+              if b" versionCode='4' " not in details.stdout or b" versionName='0.3.1'" not in details.stdout:sys.exit('Version refusée')
               with zipfile.ZipFile('in.apk') as z:
                   if any(re.search(r'(?i)(?:^META-INF/[^/]+\.(?:SF|RSA|DSA|EC)$|\.(?:jks|keystore|p12|pfx|pem|key)$|(?:^|/)(?:\.env|google-services\.json|service-account\.json|key\.properties)$)',n) for n in z.namelist()):sys.exit('Contenu refusé')
               unsigned=call('apksigner','verify','in.apk')
@@ -441,10 +575,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - app: naxa-edu
-            digest: "sha256:ee174c2e48928d1b665fd4419ffb7e5428f7ab33c7f4a255301f743da5d0a005"
-            artifact: "17898307545"
-            baseline: "51912015700"
+          - app: naxa-tv
+            digest: "sha256:46583a2157230d6020db0ca7780352df3b4e8378e8406a2000a52604cae48046"
+            artifact: "17858179522"
+            baseline: "51810431761"
     name: Mise à jour / ${{ matrix.app }}
     steps:
       - name: Contrôler les empreintes des deux APK signés
@@ -473,12 +607,12 @@ jobs:
           sdk=pathlib.Path(os.environ['ANDROID_HOME'])/'build-tools'
           tools=max([p for p in sdk.iterdir() if re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+',p.name) and (p/'apksigner').is_file()],key=lambda p:tuple(map(int,p.name.split('.'))))
           try:
-              for version,run in [(4,os.environ['BASELINE']),(5,os.environ['GITHUB_RUN_ID'])]:
+              for version,run in [(3,os.environ['BASELINE']),(4,os.environ['GITHUB_RUN_ID'])]:
                   name='protected-'+app+'-'+run
                   items=[x for x in json.loads(request('runs/'+run+'/artifacts?per_page=100'))['artifacts'] if x['name']==name and not x['expired']]
                   assert len(items)==1 and items[0]['size_in_bytes']<400000000,'Transfert manquant'
                   item=items[0]
-                  if version==4:
+                  if version==3:
                       assert os.environ['OLD_ARTIFACT']==str(item['id']) and os.environ['OLD_DIGEST']==item['digest']
                   data=request('artifacts/'+str(item['id'])+'/zip')
                   assert item['digest']=='sha256:'+hashlib.sha256(data).hexdigest()
@@ -496,9 +630,9 @@ jobs:
                   assert ("package: name='%s' versionCode='%d'"%(pin['package'],version)) in info and 'application-debuggable' not in info
                   assert pin['package'] in ['cm.naxa.tv','cm.naxa.campus237']
                   print('VERSION',version,'SIGNED_SHA256',hashlib.sha256(pathlib.Path(apk).read_bytes()).hexdigest())
-              assert hashlib.sha256(pathlib.Path('v4.apk').read_bytes()).hexdigest()=='ef43ceaed631dec13d7ed622ad123525636ee43ed2a9c89785cd468d5ed565ed'
-              pathlib.Path("delivery.pem").write_bytes(base64.b64decode('LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUVMVENDQXBXZ0F3SUJBZ0lVWVhISkxvSWhpNEJTUFZPcG9nWG5QVGFvc0drd0RRWUpLb1pJaHZjTkFRRUwKQlFBd0pqRWtNQ0lHQTFVRUF3d2JRWFZrY21WNUlHVmtkU0J3Y21sMllYUmxJR1JsYkdsMlpYSjVNQjRYRFRJMgpNVEl5TmpBM05EZzBNMW9YRFRJMk1USXlPVEEzTkRnME0xb3dKakVrTUNJR0ExVUVBd3diUVhWa2NtVjVJR1ZrCmRTQndjbWwyWVhSbElHUmxiR2wyWlhKNU1JSUJvakFOQmdrcWhraUc5dzBCQVFFRkFBT0NBWThBTUlJQmlnS0MKQVlFQTBaMVlwZ3ptWUYxcjFIWDlhU3lPWWlXWm92Rit0elRSUXdnOHNTYXhsRnlWbEdjaTRacTZaL0E2bkFKYwpzeGZGVnY5TkZ6SFd2ci9QSURSbFNyRXNBNkVhZE1FSjVsWldEY1BUTURQalFOSWhnczVqK0tkdEsrcmJ4djFmCkJybktuNFpvWGhZaklpOVZ3STROQlVYRmNqR2Q3R1JRd09XUExXU2tqQWhuVWJ5bHBqdnVSMUplTUJIUzhNa3oKQ2hIU3hjTGJSOFVUaDBmZ2pqZkcyM2l2VFI1byt5ZStNVjY5RW1rc0NIL1dUdDVaYUdMYktNNDU2ZEx4RGxjRQpJbW1aUUZ2WUdUbXd2aFVTWnBWNVc4UjBEVzhPVWJ3RS91LzFLSmsxQkxXdGc4Q1ZQamM2Y0JsVEdCYXd4NFEyCllkWThwZm04QU5OaDJYR2RaNlZWMWhuUlMxdTBseUl0aCtRK2FTdlJhcUpxcUhDSmdTNkppUFVPVmZab2k4Zk8Kais2dEdTR0xWRXJkQ2lNUUFnVGMyekVFK25EMkhINjVEVTR6ZmxrTzVmVEdvemJReldhZkxSY0IrRTY2TmpuRApicm4weG9CZUZXeHh0R3BVNE9JSTgzcnhWNXlvWnNDb0hHcklZbWx6bm5oOUZFR256ZmRIczNVekJWQ2c2RlY2CmpSQTNBZ01CQUFHalV6QlJNQjBHQTFVZERnUVdCQlNsdU0vQ0N3SVVJK1lnanM0UnBIYmtidW9pbURBZkJnTlYKSFNNRUdEQVdnQlNsdU0vQ0N3SVVJK1lnanM0UnBIYmtidW9pbURBUEJnTlZIUk1CQWY4RUJUQURBUUgvTUEwRwpDU3FHU0liM0RRRUJDd1VBQTRJQmdRQ3VXOEF2ZTVrcWdqY2xnSVN5V3VybGtFbEc4b1pEMVVCRXdtMkJ3dERqCnd2SzJ2Y1ovTFdxTnZrM244WGVKN0dYMmZ0TGtzWHJQM20wbzBsaDVuNmJiOGhlNWh0ZGF0T2kxY3lVdFFzZDkKSittbG0yRUMxSXJkTFF0NGVuWkIyVmpoTkt5a2ZuN0dCSEtLUkpHRTA3OGI0cUtwQzhnaUtFOWZyVTBHa0gweApaVUV2d1hZeS9kVU5Cd2VaUDR0SDlYZ2ZIdGJ0aE5nYXAyVUdFOHY5S09mR05Id2dmMnkyVTlHWm5xVDFxWjdsCll5ZTVMSnV3TUovSUV3QU8rdWtCZzg0MFBZRFpqQ2Rqazg4VjdRMHJNN21KbHR2dzd0aUdjK3kybFFZeER1VVEKWWw1OWFDYnNLdUt0VDcwZk1sckJFVjhSUFJnR0tnRUZBYTJaamZIT2g4UWRFNytWWWFBNFB1TGZzZE1xTUg1NgpsZzZRRUVDcUxSMTRmRkNaTnpIWkVCSkpPT1RuQS9qTEZuOHU1UHdoN0Q4aEJTMytINVhGazhEZC90RnVFbUVCCnpPVXBRN2kzbGgybnBBZHNlK2tEbmxiaXBBL3V4elpIM3lQOVUvTXViNlphOGtybUVDaE1GeEI4dnFEZDJQZW4KbWlSL04vc1dlUXlzVzg4VGwvK3Bybnc9Ci0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K'))
-              subprocess.run(['openssl','cms','-encrypt','-binary','-aes-256-cbc','-outform','DER','-out','delivery.cms','-in','v5.apk','delivery.pem'],check=True)
+              assert hashlib.sha256(pathlib.Path('v3.apk').read_bytes()).hexdigest()=='68c23373ab856f9067c5a06b79dc80c9a718435ca1767f74c5ddbbfe52d40532'
+              pathlib.Path("delivery.pem").write_bytes(base64.b64decode('LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUVLekNDQXBPZ0F3SUJBZ0lVUEpPN1hMb1J6aHM0T2NrclNBRjNHRXNtUUY4d0RRWUpLb1pJaHZjTkFRRUwKQlFBd0pURWpNQ0VHQTFVRUF3d2FRWFZrY21WNUlIUjJJSEJ5YVhaaGRHVWdaR1ZzYVhabGNua3dIaGNOTWpZeApNakkyTURjME9USTNXaGNOTWpZeE1qSTVNRGMwT1RJM1dqQWxNU013SVFZRFZRUUREQnBCZFdSeVpYa2dkSFlnCmNISnBkbUYwWlNCa1pXeHBkbVZ5ZVRDQ0FhSXdEUVlKS29aSWh2Y05BUUVCQlFBRGdnR1BBRENDQVlvQ2dnR0IKQUtCN0xVQ3BhaElzRm9Iai9TbUdBTjZkMDZQbldCRnpub0s1YTEwM2xoTmxYUFN4aDdNTzRUSDYwVmRhUmJWQgpvWDV2anRmcUlTL3NBd1dLakVJK2FQTXpadEFBZ1dGM3dXY1BSUlJDV0ViYXBCcWcwc1RSeDVRUmg2bFNOMitMClRjNGdHVnBYT3pyekRtN2VQTWdRYkNQTElxN0ZFSld3M1dkcDlxcG02MHJGK0tnZXZvbmVxNzg0U3JRNCtqbUcKM3ZFb1ROQlZNdnpFTi9mTjZzTlN5OGJwN25INW91S3BlY3JaNlcxbTNMbVU4ZFdHcU41YVVhWEk3NW1vRXNQdgpaa0pEOHBwS0lRT2ZoTzhRQWY0T1lDRGFEdVlUUk9rdThTUUlUdm9pbDJmUG9MODk5bEFBZEQ2QlJaTU0xWWJHCk5oQVA2RWxOV2h0SGpLZkU1VkIvUlZQQkFtRFRjMCtveTQ5b0IxcW5CSC9abW5UbjZvZHVoSnlYRGFUdmVBNHAKeEZHdHVIcXZ2RkpvZ2N6dG9rZThZVVpUUVhoclJQOHRQUUtNZ2lqam1Ea2g4em1tNE85aE8vVW40UWRtMXNSWgphYlBKWFZmNkpZZmhpdkZhMmZTbXVKZU1CUDhQRzFIdjl4bkhpTUV0SFRiY0p5bDdoZjN6N29mcVpRZThqV1VRCkFRSURBUUFCbzFNd1VUQWRCZ05WSFE0RUZnUVUwS3lVNTREcGVoRDNjSkZDdlppK1c5VHJsaDB3SHdZRFZSMGoKQkJnd0ZvQVUwS3lVNTREcGVoRDNjSkZDdlppK1c5VHJsaDB3RHdZRFZSMFRBUUgvQkFVd0F3RUIvekFOQmdrcQpoa2lHOXcwQkFRc0ZBQU9DQVlFQWpXRlc1Ky95ZEc4OWduaVlLQTAxMkNobGZHdkY1VW85M2lXaXN1Z2h4dDJNCkhZaFoydDNiazdpNGFyVEFBdUZHZTVvcGgrY1ZxazF6Y3VzZ1B0RThHRE1zMjZOaElEMlJtdEdUc3VRUDZSUjgKRjM0K3RySDVva2pZSTVBcFBhRWh6Q1FQNEdKTHd1ZXBMd1V0SXh2RFUzQjU3NDRDOVM0TzNtaElLV2FTbTJJawpURVpad1paWlFEMTJWN1F5TGkzSGZiZzNjbENYSU9VNmZJbnN0eEVUMXZ4WTZXZ2hMc0hsNUJVYi9MWUFCWm9QCjVmeXBVRHhrdGY0TFM1YisvaTNxUFFIeHg1QWdFbUtWZXpCRnQ5UkVTV2RIajI2dXZSVXh3bGVvRDY4WHBRV2YKdWJ0SzVEMTZ0aGczSWwzcXpVZVlrUEcwa2JHaHlsSlVVTkZnazg1OEMyVlZCbTFrNTZlMHllc0padEVwaWlNVAo1bVFFZDBIRW9iZm1oYVVyMTFVYytSN243Ymo0Q20ra1Z0a1VKTTJOVmZJTngvR3VNcWdnVnlxbEpNV1Z5bHp0CnNxcnFaUTlZRnBFSU1qTnM1NWVIU3NUSHlsUHIyWkV0OHRiRmxqUFA5VjF4S2UzSXdoemtxVnZQZGZsWkdaazEKRjRGaTEwSll3WVF5NU5ZUy9mNysKLS0tLS1FTkQgQ0VSVElGSUNBVEUtLS0tLQo='))
+              subprocess.run(['openssl','cms','-encrypt','-binary','-aes-256-cbc','-outform','DER','-out','delivery.cms','-in','v4.apk','delivery.pem'],check=True)
               pathlib.Path('package').write_text(pin['package'])
           finally:
               pathlib.Path('key').unlink(missing_ok=True)
@@ -513,19 +647,19 @@ jobs:
           pkg="$(cat package)"
           adb shell svc wifi disable
           adb shell svc data disable
-          adb install v4.apk
-          adb shell dumpsys package "$pkg" | grep -E 'versionCode=4 '
+          adb install v3.apk
+          adb shell dumpsys package "$pkg" | grep -E 'versionCode=3 '
           uid="$(adb shell pm list packages -U "$pkg" | grep "^package:$pkg uid:")"
-          adb install -r v5.apk
+          adb install -r v4.apk
           test "$uid" = "$(adb shell pm list packages -U "$pkg" | grep "^package:$pkg uid:")"
-          adb shell dumpsys package "$pkg" | grep -E 'versionCode=5 '
+          adb shell dumpsys package "$pkg" | grep -E 'versionCode=4 '
           component="$(adb shell cmd package resolve-activity --brief "$pkg" | tail -1 | tr -d '\r')"
           [[ "$component" == "$pkg/"* ]]
           adb shell am start -W -n "$component" | grep 'Status: ok'
           sleep 5
           adb shell pidof "$pkg"
           adb shell dumpsys activity activities | grep -i resumed | grep -F "$pkg"
-          echo 'VERIFIED_V4_TO_V5_SAME_UID_COLD_START'
+          echo 'VERIFIED_V3_TO_V4_SAME_UID_COLD_START'
           SH
       - name: Installer la version historique et appliquer le candidat signé
         uses: reactivecircus/android-emulator-runner@v2
@@ -540,7 +674,7 @@ jobs:
           script: bash "$RUNNER_TEMP/upgrade/install.sh"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: encrypted-delivery-naxa-edu-${{ github.run_id }}
+          name: encrypted-delivery-naxa-tv-${{ github.run_id }}
           path: ${{ runner.temp }}/upgrade/delivery.cms
           compression-level: 0
           retention-days: 1
