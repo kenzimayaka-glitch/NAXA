@@ -1,100 +1,183 @@
 name: Audrey · NAXA TV et NAXA Edu
-run-name: "Audrey · Vérifier les services après les migrations TV et Edu"
+run-name: "Audrey 68627b79f2 · Pilote régie, trois invités et modération"
 on:
   push:
     branches: [main]
     paths: ['.github/workflows/audrey-tv-edu.yml']
   workflow_dispatch:
 permissions:
-  actions: read
   contents: read
+  actions: read
+env:
+  SOURCE: "68627b79f232c8ff90c627c555eb4e0a267c5db2"
 jobs:
-  delivery:
-    name: ${{ matrix.app }} · APK, sites et isolement des accès
+  verify:
     if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main'
-    environment:
-      name: production
-      deployment: false
     strategy:
       fail-fast: false
       matrix:
-        app: [naxa-tv, naxa-edu]
+        include:
+          - lane: tw
+            title: TV · Pilote de régie
+            pack: "e3ac3f7e93df889aa4b6d080f93899da7746f08164bb1f19b00bfed063886821"
+    name: ${{ matrix.title }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 7
+    timeout-minutes: 45
+    env:
+      LANE: ${{ matrix.lane }}
+      PACK: ${{ matrix.pack }}
     steps:
-      - name: Relire les preuves de signature et les réponses HTTPS sans donnée personnelle
-        env:
-          APP: ${{ matrix.app }}
-          GH_TOKEN: ${{ github.token }}
-        shell: python
+      # The Jobly revisions are read-only caches. Every output byte must match an Audrey blob.
+      - name: Préparer une réception à usage unique
+        id: delivery
         run: |
-          from urllib.request import Request, urlopen
-          from urllib.error import HTTPError
-          import json, os, hashlib
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          k=X25519PrivateKey.generate()
+          (Path(os.environ['RUNNER_TEMP'])/'recipient.key').write_bytes(k.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=k.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:print('pub='+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: delivery-${{ matrix.lane }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Vérifier la révision et chaque fichier source Audrey
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, os, urllib.request, urllib.error, time, base64, json, zlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from pathlib import Path
           env=os.environ
-          app=env['APP']
-          tv=app=='naxa-tv'
-          site='https://'+app+'.naxa-home.workers.dev'
-          def get(path):
-              import subprocess
-              result=subprocess.check_output(['curl','--max-time','30','--fail','--retry','2','-sS','-w','%{http_code}',site+path])
-              assert result[-3:]==b'200'
-              return result[:-3]
-          def job(job_id):
-              u='https://api.github.com/repos/kenzimayaka-glitch/NAXA/actions/jobs/'+str(job_id)
-              import time
-              for attempt in range(24):
-                  with urlopen(Request(u,headers={'Authorization':'Bearer '+env['GH_TOKEN']}),timeout=20) as r:
-                      j=json.load(r)
-                  assert j['id']==job_id
-                  if j['status']=='completed':break
-                  time.sleep(10)
-              print('JOB_RESULT',job_id,j['status'],j['conclusion'])
-              assert j['conclusion']=='success',job_id
-              print('JOB_CONFIRMED',job_id)
-          for job_id in ([160176360567,160176521064,160197254724,160502209564,160509441172] if tv else [160499258492,160501522656,160502781005,160498921653,160502210134,160508877837,160510871645]):
-              job(job_id)
-          assert json.loads(get('/api/health'))=={'service':app,'status':'ok'}
-          assert (b'NAXA TV' if tv else b'NAXA Edu') in get('/')
-          expected={"/cup.mjs":"00f67f369f07166ae656e12854f0d11f0c39477c","/quiz.mjs":"e678f1e7c4f771a40a984676cb5236475db0ee95","/sw.js":"59a17572092fcffe56ccc32ec91dbd6f67d2be52"} if tv else {"/index.html":"286e822c34bd7749cc4e9f7806b42ff71c216437","/edu.js":"0e3dca38e5f16019a891ac26915643348d75f211","/edu.css":"6f4753472cad11f7477f2795659771f8097f68e1","/guide-sw.js":"ab361a92ae3642ed25baacc9d527498241068348"}
-          for path,blob in expected.items():
-              data=get(path)
-              assert hashlib.sha1(b'blob '+str(len(data)).encode()+b'\0'+data).hexdigest()==blob,path
-              print('AUDREY_OK',path,blob)
-          if tv:
-              assert hashlib.sha256(get('/guide.json')).hexdigest()=='cb0053d16c2983598ba80dfd5b9222fab7cce3c27a28cc419df8cd9dfbaec9b7'
-              assert get('/app.mjs') and get('/sw.js')
-              print('GUIDE_MATCHES_ANDROID')
-              import re
-              key=re.search(rb'sb_publishable_[A-Za-z0-9_-]{12,256}',get('/config.mjs'))
-              assert key
-              prefix='https://ykgjfindlgseegmznaog.supabase.co/rest/v1/'
-              results=[]
-              for path in ('tv_catalog?select=id&limit=1','tv_agenda?select=event&limit=1','tv_favorites?select=programme&limit=1','tv_schedule?select=id&limit=1','tv_releases?select=version_code&limit=1','tv_stage?select=room&limit=1','rpc/tv_console'):
-                  req=Request(prefix+path,headers={'apikey':key.group().decode(),'Content-Type':'application/json'},data=b'{}' if path.startswith('rpc/') else None)
-                  try:r=urlopen(req,timeout=20)
-                  except HTTPError as exc:r=exc
-                  print('TV_REST_ANONYMOUS',path,r.status)
-                  if r.status in (401,403):assert json.load(r).get('code')=='42501'
-                  results.append(r.status)
-                  r.close()
-              if not all(s in (401,403) for s in results):raise AssertionError(results)
-              print('TV_ANONYMOUS_DENIED')
-          else:
-              assert get('/edu.css') and get('/edu.js')
-              prefix='https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/naxa-edu/'
-              state=json.loads(get('/api/availability'))
-              with urlopen(prefix+'health',timeout=20) as r:
-                  assert state==json.load(r) and state['status']=='ok'
-              print('SCHOOL_SERVICE',state['schoolService'])
-              if state['schoolService']!='configured':print('::warning::Service scolaire privé indisponible.')
-              for route in ['login','api/campus237/portal']:
-                  try:r=urlopen(Request(prefix+route,data=b'{}',headers={'Content-Type':'application/json'}),timeout=18)
-                  except HTTPError as exc:r=exc
-                  print('UNAUTHENTICATED',route,r.status)
-                  assert r.status in (400,401,403,503) and 'access_token' not in json.load(r)
-          print('PUBLIC_SITE_OK',site)
-          with open(env['GITHUB_STEP_SUMMARY'],'a') as f:
-              print('### '+app+' · '+('0.3.0 (3)' if tv else '0.3.1 (4)'),file=f)
-              print('Page publique, signature et remplacement vérifiés. [Ouvrir le site]('+site+'/)',file=f)
-              print('Accès anonyme TV — '+str(results)+'. Ouverture commerciale à vérifier séparément.' if tv else 'État distinct du portail scolaire — '+state['schoolService'],file=f)
+          lane=env['LANE']
+          context=(':'.join([env['GITHUB_RUN_ID'],lane,env['SOURCE'],env['PACK']])).encode()
+          prefix='# receipt '+env['GITHUB_RUN_ID']+' '+lane+' '
+          url='https://api.github.com/repos/'+env['GITHUB_REPOSITORY']+'/contents/.github/workflows/audrey-tv-edu.yml?ref=main'
+          request=urllib.request.Request(url,headers={'Authorization':'Bearer '+env['GH_TOKEN'],'Accept':'application/vnd.github.raw+json','Cache-Control':'no-cache'})
+          for attempt in range(120):
+              try:
+                  with urllib.request.urlopen(request,timeout=20) as response: text=response.read().decode()
+                  record=''.join(s[len(prefix):] for s in text.splitlines() if s.startswith(prefix))
+                  if record:break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,429,500,502,503,504):raise
+              except (TimeoutError,urllib.error.URLError):pass
+              time.sleep(6)
+          else:raise SystemExit('Reception Audrey timeout')
+          data=base64.b64decode(record,validate=True)
+          secret=Path(env['RUNNER_TEMP'])/'recipient.key'
+          private=X25519PrivateKey.from_private_bytes(secret.read_bytes())
+          secret.unlink()
+          shared=private.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=context).derive(shared)
+          raw=AESGCM(key).decrypt(data[32:44],data[44:],context)
+          if hashlib.sha256(raw).hexdigest()!=env['PACK']:raise SystemExit('Unexpected input')
+          payload=json.loads(zlib.decompress(raw))
+          if payload['source']!=env['SOURCE'] or not payload['entries']:raise SystemExit('Wrong source')
+          cache=Path('objects')
+          if lane.startswith('e'):cache=cache/'integration'/'FAMILLE-NAXA'
+          output=Path('audrey')
+          output.mkdir()
+          for name,(digest,base,body) in payload['entries'].items():
+              for path in (name,base):
+                  if path and (Path(path).is_absolute() or '..' in Path(path).parts or '.git' in Path(path).parts):raise SystemExit('Path denied')
+              content=(cache/base).read_bytes() if base else body.encode()
+              git=hashlib.sha1(b'blob '+str(len(content)).encode()+b'\0'+content).hexdigest()
+              if digest!=git:raise SystemExit('Mismatch for '+name)
+              dest=output/name
+              dest.parent.mkdir(parents=True,exist_ok=True)
+              dest.write_bytes(content)
+          print('AUDREY VERIFIED',env['SOURCE'],lane,len(payload['entries']),'blobs')
+          with open(env['GITHUB_STEP_SUMMARY'],'a') as out:print('Audrey',env['SOURCE'],lane,len(payload['entries']),'fichiers conformes',file=out)
+          PY
+      - name: Essai PostgreSQL 17 isolé sans droit sur les données réelles
+        working-directory: audrey
+        run: |
+          set -euo pipefail
+          db=$(docker run -d --network=none -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17)
+          trap 'docker rm -f "$db" >/dev/null' EXIT
+          for i in {1..60}; do
+            if docker exec "$db" pg_isready -U postgres -h 127.0.0.1 >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          python3 supabase/shared/hosted_install.py > "$RUNNER_TEMP/hosted.sql"
+          echo "HOSTED_SHA256 $(sha256sum "$RUNNER_TEMP/hosted.sql" | cut -d' ' -f1)"
+          docker cp "$RUNNER_TEMP/hosted.sql" "$db:/tmp/hosted.sql"
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('tests/session-guard.sql')
+          s=p.read_text()
+          assert s.count('DO $test "$db:/tmp/session-guard.sql"
+          (
+            echo 'create role anon nologin; create role authenticated nologin; create role service_role nologin bypassrls;'
+            sed '/^begin;$/,$d' tests/shared.sql
+          ) | docker exec -i "$db" psql -X -U postgres -v ON_ERROR_STOP=1
+          docker exec "$db" psql -X -U postgres -v ON_ERROR_STOP=1 -f /tmp/session-guard.sql | tee "$RUNNER_TEMP/result"
+          grep -Fx TV_SESSION_GUARD_OK "$RUNNER_TEMP/result"
+          grep -Fx TV_STUDIO_PILOT_OK "$RUNNER_TEMP/result"
+      - name: Retirer la clé à usage unique
+        if: always()
+        run: rm -f "$RUNNER_TEMP/recipient.key"
+)==1 and s.count('ROLLBACK;')==1
+          p.write_text(s.replace('DO $test "$db:/tmp/session-guard.sql"
+          (
+            echo 'create role anon nologin; create role authenticated nologin; create role service_role nologin bypassrls;'
+            sed '/^begin;$/,$d' tests/shared.sql
+          ) | docker exec -i "$db" psql -X -U postgres -v ON_ERROR_STOP=1
+          docker exec "$db" psql -X -U postgres -v ON_ERROR_STOP=1 -f /tmp/session-guard.sql | tee "$RUNNER_TEMP/result"
+          grep -Fx TV_SESSION_GUARD_OK "$RUNNER_TEMP/result"
+          # A prior record with missing objects must also fail closed.
+          docker exec "$db" psql -X -U postgres -v ON_ERROR_STOP=1 -c "create schema supabase_migrations;create table supabase_migrations.schema_migrations(name text);insert into supabase_migrations.schema_migrations values('naxa_tv_prior');"
+          sed -n '/^ALTER TABLE auth.users ADD/,/^ALTER TABLE auth.sessions ENABLE/p' tests/session-guard.sql | docker exec -i "$db" psql -X -U postgres -v ON_ERROR_STOP=1
+          if docker exec "$db" psql -X -U postgres -v ON_ERROR_STOP=1 -1 -f /tmp/hosted.sql >"$RUNNER_TEMP/collision" 2>&1; then exit 1; fi
+          grep -F 'Prior TV migration detected' "$RUNNER_TEMP/collision"
+          echo TV_HISTORY_COLLISION_OK
+      - name: Retirer la clé à usage unique
+        if: always()
+        run: rm -f "$RUNNER_TEMP/recipient.key"
+,'SAVEPOINT first_pilot;\nDO $test "$db:/tmp/session-guard.sql"
+          (
+            echo 'create role anon nologin; create role authenticated nologin; create role service_role nologin bypassrls;'
+            sed '/^begin;$/,$d' tests/shared.sql
+          ) | docker exec -i "$db" psql -X -U postgres -v ON_ERROR_STOP=1
+          docker exec "$db" psql -X -U postgres -v ON_ERROR_STOP=1 -f /tmp/session-guard.sql | tee "$RUNNER_TEMP/result"
+          grep -Fx TV_SESSION_GUARD_OK "$RUNNER_TEMP/result"
+          # A prior record with missing objects must also fail closed.
+          docker exec "$db" psql -X -U postgres -v ON_ERROR_STOP=1 -c "create schema supabase_migrations;create table supabase_migrations.schema_migrations(name text);insert into supabase_migrations.schema_migrations values('naxa_tv_prior');"
+          sed -n '/^ALTER TABLE auth.users ADD/,/^ALTER TABLE auth.sessions ENABLE/p' tests/session-guard.sql | docker exec -i "$db" psql -X -U postgres -v ON_ERROR_STOP=1
+          if docker exec "$db" psql -X -U postgres -v ON_ERROR_STOP=1 -1 -f /tmp/hosted.sql >"$RUNNER_TEMP/collision" 2>&1; then exit 1; fi
+          grep -F 'Prior TV migration detected' "$RUNNER_TEMP/collision"
+          echo TV_HISTORY_COLLISION_OK
+      - name: Retirer la clé à usage unique
+        if: always()
+        run: rm -f "$RUNNER_TEMP/recipient.key"
+).replace('ROLLBACK;', 'ROLLBACK TO SAVEPOINT first_pilot;\n\\i /tmp/session-studio.sql\nROLLBACK;'))
+          PY
+          docker cp tests/session-studio.sql "$db:/tmp/session-studio.sql"
+          docker cp tests/session-guard.sql "$db:/tmp/session-guard.sql"
+          (
+            echo 'create role anon nologin; create role authenticated nologin; create role service_role nologin bypassrls;'
+            sed '/^begin;$/,$d' tests/shared.sql
+          ) | docker exec -i "$db" psql -X -U postgres -v ON_ERROR_STOP=1
+          docker exec "$db" psql -X -U postgres -v ON_ERROR_STOP=1 -f /tmp/session-guard.sql | tee "$RUNNER_TEMP/result"
+          grep -Fx TV_SESSION_GUARD_OK "$RUNNER_TEMP/result"
+          # A prior record with missing objects must also fail closed.
+          docker exec "$db" psql -X -U postgres -v ON_ERROR_STOP=1 -c "create schema supabase_migrations;create table supabase_migrations.schema_migrations(name text);insert into supabase_migrations.schema_migrations values('naxa_tv_prior');"
+          sed -n '/^ALTER TABLE auth.users ADD/,/^ALTER TABLE auth.sessions ENABLE/p' tests/session-guard.sql | docker exec -i "$db" psql -X -U postgres -v ON_ERROR_STOP=1
+          if docker exec "$db" psql -X -U postgres -v ON_ERROR_STOP=1 -1 -f /tmp/hosted.sql >"$RUNNER_TEMP/collision" 2>&1; then exit 1; fi
+          grep -F 'Prior TV migration detected' "$RUNNER_TEMP/collision"
+          echo TV_HISTORY_COLLISION_OK
+      - name: Retirer la clé à usage unique
+        if: always()
+        run: rm -f "$RUNNER_TEMP/recipient.key"
