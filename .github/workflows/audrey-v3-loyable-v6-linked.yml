@@ -1,0 +1,87 @@
+name: Audrey · loyable-v6-linked · contrôle en lecture du domaine et des liens
+on:
+  push:
+    branches: [ci/audrey-origines-2512]
+    paths: ['.github/workflows/audrey-v3-loyable-v6-linked.yml']
+permissions: {}
+jobs:
+  liens:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/audrey-origines-2512' && github.run_attempt == 1 && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Vérifier les huit fichiers de la publication bbf35048974acb6c611c4f44d92d9a9c2e778bb9 et la délégation du certificat
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'JS'
+          import {createHash} from "node:crypto";
+          const files={"index.html":"487e9751c1fde043fa576666c6bd285ef60d84cc0ac6cc309cb6e88b22ad7f8c","sw.js":"18f8f5d4ce113e9941a2355bb35a9187dc48fe7221e0fb3c7abc7e701160bf91","manifest.webmanifest":"502061627a5e1190cd22003542f502596f975121aaaba2e651226581fbfc3083","marketplace-sw.js":"d99ab8d9494eaaa853713edce1db51d33ed4dc167c69fbb3cadd9c9dd129f0d6","tenant-sw.js":"a7fbe70c3bcdc18e54e16f7b5fdf1b1835767f5966a1539245393e577ba0e9fc","assets/index-BlZ_I4Tx.js":"3ab620faddcb18930924548c4f6c79263f374ce6043c287f8641da027beca467","loyable-pwa-route.js":"dd38497e9c7f9b53509f934cd41fc3c0cf595c74dc29f1f493c0e3b9a15221eb","assets/index-CuWCJ26h.css":"f585e3eae99d376be116de4b283cfff37873d8dc359b32b4e8837b093068d07e"};
+          const cert="ee4ae58ceed87fdd9576f037f2bd3b2deadc0135051a2258000c31b77b86f493";
+          for(const host of ["loyable-r0g.pages.dev","loyable.naxa.cm"]){
+            let count=0;
+            const get=async path=>{
+              let error;
+              for(let i=0;i<3;i++){
+                try{
+                  const r=await fetch("https://"+host+path,{redirect:"manual",signal:AbortSignal.timeout(12000)});
+                  if(r.status>=500)throw Error("status");
+                  return r
+                }catch(e){error=e;await new Promise(r=>setTimeout(r,1600))}
+              }
+              throw error
+            }
+            await Promise.all(Object.entries(files).map(async ([key,hash])=>{
+              try{
+                const r=await get(key==="index.html"?"/":"/"+key);
+                const equal=r.status===200&&createHash("sha256").update(Buffer.from(await r.arrayBuffer())).digest("hex")===hash;
+                if(equal)count++;
+                console.log("FILE",host,key,r.status,equal)
+              }catch(e){console.log("NO_FILE",host,key,e.cause?.code||e.name)}
+            }));
+            console.log("FINGERPRINTS",host,count);
+            if(count!==8)process.exitCode=1;
+            try{
+              const r=await get("/.well-known/assetlinks.json");
+              const ok=r.status===200&&r.headers.get("content-type")?.includes("application/json")&&(await r.json()).some(e=>e.target?.namespace==="android_app"&&e.target?.package_name==="cm.naxa.loyable"&&e.relation?.includes("delegate_permission/common.handle_all_urls")&&e.target.sha256_cert_fingerprints?.some(s=>s.replaceAll(":","").toLowerCase()===cert));
+              console.log("APK_ASSOCIATION",host,r.status,!!ok)
+              if(!ok)process.exitCode=1
+            }catch(e){console.log("NO_ASSOCIATION",host,e.cause?.code||e.name);process.exitCode=1}
+          }
+          JS
+      - name: Ouvrir les chemins des filtres Android anonymement, sessions simulées
+        if: always()
+        run: |
+          set -euo pipefail
+          npm install --no-audit --no-fund --ignore-scripts playwright-core@1.57.0
+          node --input-type=module <<'JS'
+          import {chromium} from "playwright-core";
+          const browser=await chromium.launch({executablePath:"/usr/bin/google-chrome",args:["--no-sandbox"]});
+          for(const host of ["loyable-r0g.pages.dev","loyable.naxa.cm"]){
+            const origin="https://"+host;
+            for(const path of ["/locataire","/parrainage"]){
+              const page=await browser.newPage({locale:"fr-FR",serviceWorkers:"block",viewport:{width:390,height:840}});
+              try{
+                let errors=0;
+                page.on("pageerror",()=>errors++);
+                await page.route("**/*",r=>{
+                  const q=r.request(),u=new URL(q.url());
+                  if(u.origin!==origin)return r.abort();
+                  if(u.pathname==="/session/refresh")return r.fulfill({status:401,json:{error:"unauthorized"}});
+                  if(q.method()!=="GET"||/^\/(session|api|auth|functions)\//.test(u.pathname))return r.abort();
+                  return r.continue();
+                });
+                const response=await page.goto(origin+path,{waitUntil:"domcontentloaded",timeout:22000});
+                const pwd=page.locator("input[type=password]:visible");
+                await pwd.first().waitFor({timeout:14000});
+                const n=await page.locator("input:visible").count();
+                const actual=new URL(page.url());
+                const passed=response.ok()&&actual.origin===origin&&actual.pathname.replace(/\/$/,"")===path&&n>=2&&errors===0;
+                console.log("LINK",host,path,response.status(),n,errors,passed);
+                if(!passed)process.exitCode=1
+              }catch(e){console.log("NO_LINK",host,path,e.name);process.exitCode=1}
+              finally{await page.close()}
+            }
+          }
+          await browser.close();
+          JS
