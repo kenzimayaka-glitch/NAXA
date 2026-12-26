@@ -1,4 +1,4 @@
-name: Audrey · plus-v7-cross · NAXA+ a1d6de82
+name: Audrey · six-v7-grillad-fin · contrôle du candidat
 on:
   push:
     branches: [qa/six-20261226-v7-isole]
@@ -6,13 +6,26 @@ on:
 permissions:
   contents: read
 jobs:
-  postes:
+  bship:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/qa/six-20261226-v7-isole' && github.event_name == 'push'
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 24
+    services:
+      pg:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: ephemeral
+          POSTGRES_DB: naxa_v5_qa
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U postgres" --health-interval 3s --health-timeout 5s --health-retries 10
     env:
-      APP: plus-v7-cross
-      SOURCE: a1d6de82395671faf6e7da70471cefda07d6b3a7
-      CHECKSUM: 19a42f0efd4b09fb4fdf194d3f3b81346bb8401ae158df9311cc89cbffd76b56
+      PGHOST: 127.0.0.1
+      PGUSER: postgres
+      PGPASSWORD: ephemeral
+      PGDATABASE: naxa_v5_qa
+      APP: six-v7-grillad-fin
+      SOURCE: 70540ca6bff6396fe08c8bd0713e6f72d23f5b1d
+      CHECKSUM: a025e29560b55bdd3e4dfdda46fabd4166f60a3c1c4fdaf2f7cff0c3665227ca
     steps:
       - name: Préparer le canal éphémère du runner
         id: delivery
@@ -35,12 +48,6 @@ jobs:
           name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
           path: recipient.txt
           retention-days: 1
-      - uses: actions/checkout@v4
-        with:
-          ref: 19579ba43f11a0666ca7c0b6004f37a438b77807
-          path: inventory
-          persist-credentials: false
-          sparse-checkout: sources/NAXA
       - name: Contrôler les empreintes de chaque entrée privée avant compilation
         env:
           GH_TOKEN: ${{ github.token }}
@@ -55,6 +62,11 @@ jobs:
           def read(path):
               req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
               with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          print('SHA CI',os.environ['GITHUB_SHA'])
+          import os
+          assert os.environ['GITHUB_SHA']==os.environ['GITHUB_WORKFLOW_SHA']
+          assert read('actions/runs/'+os.environ['GITHUB_RUN_ID'])['head_sha']==os.environ['GITHUB_SHA']
+          print("CI",os.environ['GITHUB_SHA'])
           app=os.environ["APP"]
           dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=qa%2Fsix-20261226-v7-isole'
           for i in range(90):
@@ -75,52 +87,33 @@ jobs:
           assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
           pkg=json.loads(zlib.decompress(plain))
           assert pkg['ref']==os.environ["SOURCE"]
-          assert len(pkg['manifest'])==380
+          assert hashlib.sha256(pkg['private'].encode()).hexdigest()==pkg['private_sha256']
+          Path('private.sql').write_text(pkg['private'])
           for p,(mode,digest,size) in pkg['manifest'].items():
               assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
-              source=Path('inventory/sources/NAXA')/p
+              source=Path('inventory/integration/FAMILLE-NAXA')/pkg.get('cache',{}).get(p,p)
               b=base64.b64decode(pkg['files'][p]) if p in pkg['files'] else source.read_bytes()
               assert len(b)==size and hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest, p
-              out=Path('inventory/sources/NAXA')/p
+              out=Path('source')/p
               out.parent.mkdir(parents=True,exist_ok=True)
               out.write_bytes(b)
               out.chmod(int(mode[-3:],8))
-          assert os.environ['GITHUB_REF']=='refs/heads/qa/six-20261226-v7-isole' and os.environ['GITHUB_SHA']==os.environ['GITHUB_WORKFLOW_SHA']
-          print('Workflow',os.environ['GITHUB_SHA'])
           print('Fichiers vérifiés',len(pkg['manifest']),'Audrey',pkg['ref'])
           PY
-      - name: Vérifier les arbres et la configuration
-        working-directory: inventory
-        run: |
-          git add -A -f -- sources/NAXA
-          test "$(git write-tree --prefix=sources/NAXA/android/)" = 40b437f42801aee70a5be710de65172c6e8f5d23
-          test "$(git hash-object sources/NAXA/wrangler.jsonc)" = 64fd84fea7f3f71a29d238774961e7d1e3e1a4fe
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-node@v4
         with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.14.3'
-          cache-disabled: true
-      - name: Sessions simulées sur le client R8d vérifié
-        working-directory: inventory/sources/NAXA/android
+          node-version: '24'
+      - name: Reproduire les sept erreurs de sauvegarde
+        working-directory: source/before
         run: |
-          set -eu
-          mkdir -p app/src/test/resources
-          cp ../docs/audits/20261226-lots-android-v5.tsv app/src/test/resources/batches.tsv
-          cp ../docs/audits/20261226-android-v6/*.kt app/src/visualTest/java/cm/naxa/app/
-          export NAXA_BASE_URL=http://127.0.0.1:18387 SUPABASE_URL=http://127.0.0.1:18387 SUPABASE_ANON_KEY=fixture-local
-          python3 ../docs/audits/20261226-android-v7/fixture7.py app/build/reports/naxa/session >"$RUNNER_TEMP/fixture-proof.log" 2>&1 &
-          SERVER=$!
-          trap 'kill "$SERVER" || true' EXIT
-          printf '%s\n' 'settingsEvaluated { settings ->' '  [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories].each { repos ->' '    repos.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).all { repo ->' '      if(repo.url.host == "repo.maven.apache.org") repo.url = new URI("https://maven-central.storage-download.googleapis.com/maven2/")' '    }' '  }' '}' 'gradle.projectsEvaluated {' '  gradle.rootProject.allprojects { p -> p.tasks.withType(org.gradle.api.tasks.testing.Test).configureEach { systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2") } }' '}' > "$RUNNER_TEMP/central.gradle"
-          gradle --init-script "$RUNNER_TEMP/central.gradle" --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process -PNAXA_PARALLEL_ALPHA=true -PNAXA_VISUAL_TESTS=true :app:testDebugUnitTest --tests 'cm.naxa.app.CrossProof'
-          test ! -s "$RUNNER_TEMP/fixture-proof.log"
-      - name: Empreintes et titres des contrôles
-        if: always()
-        working-directory: inventory/sources/NAXA/android
-        run: |
-          grep -hE '<testsuite |<failure message|<testcase|at cm.naxa.app.' app/build/test-results/testDebugUnitTest/TEST-*.xml | cut -c1-280 | head -140 || true
-          find app/build/reports/naxa/ -name '*.tsv' -exec wc -l {} \; -exec sha256sum {} \;
-          test ! -s "$RUNNER_TEMP/fixture-proof.log" || grep -E 'File |Error|Warning' "$RUNNER_TEMP/fixture-proof.log" | head -40
+          set +e
+          node --test --test-reporter=tap docs/grillad/bulk-v7/drive.test.mjs > "$RUNNER_TEMP/pre.tap"
+          rc=$?
+          set -e
+          cat "$RUNNER_TEMP/pre.tap"
+          test "$rc" = 1
+          test "$(grep -c '^not ok ' "$RUNNER_TEMP/pre.tap")" = 7
+          for id in 05 06 07 08 09 13 14; do grep -E "^not ok .*C04-$id" "$RUNNER_TEMP/pre.tap"; done
+      - name: Rejouer les 23 contrôles GrillaD après correction
+        working-directory: source/after
+        run: node --test --test-reporter=spec docs/grillad/bulk-v7/*.test.mjs supabase/functions/grillad-drive/worker.test.mjs
