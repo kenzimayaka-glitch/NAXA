@@ -1,20 +1,31 @@
-name: Audrey · bootik-v7-retour · BootiK · confrontation Android
+name: Audrey · six-v7-bootik · contrôle du candidat
 on:
   push:
     branches: [qa/six-20261226-v7-isole]
     paths: ['.github/workflows/six-v7.yml']
 permissions:
-  actions: read
   contents: read
 jobs:
   bship:
     if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/qa/six-20261226-v7-isole' && github.event_name == 'push'
     runs-on: ubuntu-24.04
-    timeout-minutes: 28
+    timeout-minutes: 24
+    services:
+      pg:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: ephemeral
+          POSTGRES_DB: naxa_v5_qa
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U postgres" --health-interval 3s --health-timeout 5s --health-retries 10
     env:
-      APP: bootik-v7-retour
+      PGHOST: 127.0.0.1
+      PGUSER: postgres
+      PGPASSWORD: ephemeral
+      PGDATABASE: naxa_v5_qa
+      APP: six-v7-bootik
       SOURCE: e985b22f1344fdf23ea0d1297bdab24f69ebf94f
-      CHECKSUM: 4230b7610b411fa8edcf9478da4989714145d8e2c45be50c8810bed223c252e8
+      CHECKSUM: c4a232dc21f174dac8c2b410c55044602235e412016c966486ce264bf4be2a2c
     steps:
       - name: Préparer le canal éphémère du runner
         id: delivery
@@ -37,12 +48,6 @@ jobs:
           name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
           path: recipient.txt
           retention-days: 1
-      - uses: actions/checkout@v4
-        with:
-          ref: ff177f4bb017da4a1cfaa1af7ac19a4b7be8b3e0
-          path: inventory
-          persist-credentials: false
-          sparse-checkout: integration/FAMILLE-NAXA
       - name: Contrôler les empreintes de chaque entrée privée avant compilation
         env:
           GH_TOKEN: ${{ github.token }}
@@ -58,6 +63,10 @@ jobs:
               req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
               with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
           print('SHA CI',os.environ['GITHUB_SHA'])
+          import os
+          assert os.environ['GITHUB_SHA']==os.environ['GITHUB_WORKFLOW_SHA']
+          assert read('actions/runs/'+os.environ['GITHUB_RUN_ID'])['head_sha']==os.environ['GITHUB_SHA']
+          print("CI",os.environ['GITHUB_SHA'])
           app=os.environ["APP"]
           dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=qa%2Fsix-20261226-v7-isole'
           for i in range(90):
@@ -78,8 +87,8 @@ jobs:
           assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
           pkg=json.loads(zlib.decompress(plain))
           assert pkg['ref']==os.environ["SOURCE"]
-          assert os.environ["GITHUB_SHA"]==read("actions/runs/"+os.environ["GITHUB_RUN_ID"])["head_sha"]
-
+          assert hashlib.sha256(pkg['private'].encode()).hexdigest()==pkg['private_sha256']
+          Path('private.sql').write_text(pkg['private'])
           for p,(mode,digest,size) in pkg['manifest'].items():
               assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
               source=Path('inventory/integration/FAMILLE-NAXA')/pkg.get('cache',{}).get(p,p)
@@ -91,72 +100,9 @@ jobs:
               out.chmod(int(mode[-3:],8))
           print('Fichiers vérifiés',len(pkg['manifest']),'Audrey',pkg['ref'])
           PY
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-node@v4
         with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.13'
-          cache-disabled: true
-      - name: Compiler les tests de reprise BootiK et de documents
+          node-version: '24'
+      - name: Relire la commande et le terminal avant remise simulée
         working-directory: source
-        run: |
-          set -euo pipefail
-          sudo chmod 666 /dev/kvm
-          cp docs/bootik-n0/receipts-20261226/TradeEntryTest.kt apps/android/bootik/src/androidTest/java/cm/naxa/bootik/
-          cp docs/bootik-n0/bulk-v6/*.kt apps/android/bootik/src/androidTest/java/cm/naxa/bootik/
-          build_app() {
-            name="$1"
-            shift
-            gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4200m -Pkotlin.compiler.execution.strategy=in-process "$@" > "$RUNNER_TEMP/$name.log" 2>&1 || {
-              grep -E '^e: |^> Task .*FAILED|^FAILURE:|^Execution failed|^Plugin |^Could not |^> Could|^> Failed|^> Cannot|^> No |^ +> Could not|^ +> No |^A problem occurred| FAILED$' "$RUNNER_TEMP/$name.log" | cut -c1-180 | tail -52 || true
-              return 1
-            }
-            echo "Compilation $name OK"
-          }
-          build_app Bootik -p apps/android/bootik/qualification -PbootikB2bDocumentPreview=true -PbootikFirebasePilot=false -PbootikFirebaseOrders=false :bootik:assembleDebug :bootik:assembleDebugAndroidTest
-          cat > ../device.sh <<'SH'
-          set -euo pipefail
-          cd source
-          adb shell cmd connectivity airplane-mode enable
-          adb shell svc wifi disable
-          adb shell svc data disable
-          adb shell cmd connectivity airplane-mode | tr -d '\r' | grep -Fx enabled
-          for app in bootik; do
-            base="apps/android/$app/build/outputs/apk"
-            adb install -t "$base"/debug/*.apk
-            adb install -t "$base"/androidTest/debug/*.apk
-          done
-          failures=0
-          run_case() {
-            pkg=cm.naxa.$1
-            case_name="$2"
-            expected="$3"
-            echo "Recette $case_name"
-            timeout 280 adb shell am instrument -w -r -e bootikPredictiveGesture true -e class "$pkg.$case_name" "$pkg.test/androidx.test.runner.AndroidJUnitRunner" > result.log || true
-            grep -E '^INSTRUMENTATION_STATUS: stack=|^INSTRUMENTATION_RESULT: shortMsg=|^INSTRUMENTATION_STATUS: test=|^OK |^Tests run:|^java.lang.AssertionError|^Reason:|^androidx.test.platform' result.log | cut -c1-175 | head -30 || true
-            if [ "$(grep -c '^INSTRUMENTATION_STATUS_CODE: 0' result.log)" != "$expected" ] || ! grep -q '^OK (' result.log; then
-              failures=$((failures+1))
-              grep -A5 'stack=' result.log | cut -c1-150 | head -30 || true
-            fi
-          }
-          adb shell cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.gestural
-          adb shell settings put global enable_back_animation 1
-          adb shell settings put global animator_duration_scale 1
-          adb shell settings put global transition_animation_scale 1
-          adb shell settings put global window_animation_scale 1
-          sleep 2
-          adb shell settings get secure navigation_mode | tr -d '\r' | grep -Fx 2
-          run_case bootik 'BootikPredictiveBackInstrumentedTest' 2
-          adb logcat -d | grep -iE 'BOOTIK_BACK_FRAME=|back gesture|BackNavigationController|BackAnimationController' | tail -45 || true
-          echo "Groupes en échec $failures"
-          test "$failures" = 0
-          SH
-      - uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 35
-          arch: x86_64
-          target: google_apis
-          disable-animations: false
-          script: bash device.sh
+        run: BOOTIK_PUSH_EXPORT=edge/bootik-order-push node --test --test-reporter=spec docs/bootik-n0/bulk-v7/notification.test.mjs
