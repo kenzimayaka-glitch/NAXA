@@ -1,5 +1,5 @@
 name: Audrey · NAXA TV et NAXA Edu
-run-name: "Audrey 2713688ba · dossier de présentation TV et Edu en mode avion"
+run-name: "Audrey 2713688ba · TV · qualifications des compétitions et notifications"
 on:
   push:
     branches: ['ci/audrey-tv-edu-20261226-r2']
@@ -18,8 +18,17 @@ jobs:
       matrix:
         include:
           - lane: tw
-            title: Vérifier les deux démonstrations dans leur dossier final
-            pack: "50da964da8095a07f1862902d255b83e9f392bb159cd64ce3c5d54acc2f80d04"
+            title: TV Web et services
+            pack: "81f832d36fc4409bbaf4cdc10a82f4a8cd6201547e203b9ee61d7f0919deaf77"
+            cache: "31fb9fc3901bcab9c2a488f60fe154caff18282d"
+            dirs: |
+              web
+              guide
+              my-naxa
+              recorder
+              supabase
+              tests
+              docs/apps/naxa-tv/recensement
     name: ${{ matrix.title }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -27,7 +36,7 @@ jobs:
       LANE: ${{ matrix.lane }}
       PACK: ${{ matrix.pack }}
     steps:
-      # Isolated runners. No hosted data or signing keys. Verify the file hashes of the handover package.
+      # The Jobly revisions are read-only caches. Every output byte must match an Audrey blob.
       - name: Préparer une réception à usage unique
         id: delivery
         run: |
@@ -48,6 +57,12 @@ jobs:
           name: delivery-${{ matrix.lane }}-${{ steps.delivery.outputs.pub }}
           path: recipient.txt
           retention-days: 1
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.cache }}
+          path: objects
+          persist-credentials: false
+          sparse-checkout: ${{ matrix.dirs }}
       - name: Vérifier la révision et chaque fichier source Audrey
         id: verified
         env:
@@ -86,28 +101,62 @@ jobs:
           if hashlib.sha256(raw).hexdigest()!=env['PACK']:raise SystemExit('Unexpected input')
           payload=json.loads(zlib.decompress(raw))
           if payload['source']!=env['SOURCE'] or not payload['entries']:raise SystemExit('Wrong source')
+          cache=Path('objects')
+          if lane.startswith('e'):cache=cache/'integration'/'FAMILLE-NAXA'
           output=Path('audrey')
           output.mkdir()
           for name,(digest,base,body) in payload['entries'].items():
               for path in (name,base):
                   if path and (Path(path).is_absolute() or '..' in Path(path).parts or '.git' in Path(path).parts):raise SystemExit('Path denied')
-              if base:raise SystemExit('Not a self-contained input')
-              content=body.encode()
+              content=(cache/base).read_bytes() if base else body.encode()
               git=hashlib.sha1(b'blob '+str(len(content)).encode()+b'\0'+content).hexdigest()
               if digest!=git:raise SystemExit('Mismatch for '+name)
               dest=output/name
               dest.parent.mkdir(parents=True,exist_ok=True)
               dest.write_bytes(content)
-          print('DOSSIER VERIFIED',env['SOURCE'],lane,len(payload['entries']),'blobs')
+          print('AUDREY VERIFIED',env['SOURCE'],lane,len(payload['entries']),'blobs')
           with open(env['GITHUB_STEP_SUMMARY'],'a') as out:print('Audrey',env['SOURCE'],lane,len(payload['entries']),'fichiers conformes',file=out)
           PY
       - uses: actions/setup-node@v4
         if: endsWith(matrix.lane,'w')
         with:
           node-version: 24
-      - name: Navigation dans les deux démonstrations intégrées
+      - name: Contrôler le guide Android et les modules de jeux
         working-directory: audrey
         run: |
-          npm install --no-save --ignore-scripts --no-audit --no-fund playwright@1.56.1
-          npx playwright install chromium --only-shell
-          node review.mjs
+          python3 guide/build_guide.py --inputs docs/apps/naxa-tv/recensement --out web/guide.json
+          echo 'cb0053d16c2983598ba80dfd5b9222fab7cce3c27a28cc419df8cd9dfbaec9b7  web/guide.json' | sha256sum -c -
+          node --check web/sw.js
+          node --check web/cup.mjs
+          node --check web/quiz.mjs
+          node --check my-naxa/dispatch.mjs
+          python3 supabase/shared/fresh_install.py > "$RUNNER_TEMP/fresh.sql"
+          echo "238c14b3a5964e1c27eecaa7c69674e95a30d9082f668a808207f6824d12081a  $RUNNER_TEMP/fresh.sql" | sha256sum -c -
+          npm install --ignore-scripts --no-save --no-fund --no-audit pg@8.16.3 web-push@3.6.7 playwright@1.56.1
+          ./node_modules/.bin/playwright install chromium --only-shell
+      - name: Qualifier les tournois, quiz et notifications sur la base partagée jetable
+        working-directory: audrey
+        run: |
+          set -euo pipefail
+          export PGDATABASE=naxa_tv_push_ci PGHOST=127.0.0.1 PGUSER=postgres PGPORT=55331
+          export PGPASSWORD="$(openssl rand -hex 22)"
+          db=$(docker run -d -p 127.0.0.1:55331:5432 -e POSTGRES_DB="$PGDATABASE" -e POSTGRES_PASSWORD="$PGPASSWORD" postgres:17)
+          trap 'docker rm -f "$db" >/dev/null' EXIT
+          for i in {1..60}; do
+            if pg_isready -q; then break; fi
+            sleep 1
+          done
+          psql -X -v ON_ERROR_STOP=1 -qc "create role anon nologin; create role authenticated nologin; create role service_role nologin bypassrls"
+          sed '/^begin;$/,$d' tests/shared.sql | psql -X -v ON_ERROR_STOP=1 -q
+          psql -X -v ON_ERROR_STOP=1 -q -1 -f "$RUNNER_TEMP/fresh.sql"
+          failed=0
+          psql -X -v ON_ERROR_STOP=1 -q -f tests/competitions-shared.sql | tee "$RUNNER_TEMP/cups" || failed=1
+          grep -F COMPETITIONS_OK "$RUNNER_TEMP/cups" || failed=1
+          node my-naxa/delivery-test.mjs --shared | tee "$RUNNER_TEMP/push" || failed=1
+          grep -F TV_PUSH_REVOCATION_OK "$RUNNER_TEMP/push" || failed=1
+          python3 -m http.server 8111 -d web --bind 127.0.0.1 >/dev/null 2>&1 &
+          timeout 145 node tests/competition-browser.mjs || failed=1
+          timeout 80 node tests/chat.mjs || failed=1
+          timeout 80 node tests/notice.mjs || failed=1
+          node --test tests/*.test.mjs || failed=1
+          exit "$failed"
