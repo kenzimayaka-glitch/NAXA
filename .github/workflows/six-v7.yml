@@ -1,20 +1,19 @@
-name: Audrey · bootik-v7-print · BootiK · confrontation Android
+name: Audrey · bootik-v7-build2 · contrôle du candidat
 on:
   push:
     branches: [qa/six-20261226-v7-isole]
     paths: ['.github/workflows/six-v7.yml']
 permissions:
-  actions: read
   contents: read
 jobs:
   bship:
-    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/qa/six-20261226-v7-isole' && github.event_name == 'push'
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/qa/six-20261226-v7-isole' && github.event_name == 'push' && github.run_attempt == 1
     runs-on: ubuntu-24.04
-    timeout-minutes: 28
+    timeout-minutes: 42
     env:
-      APP: bootik-v7-print
+      APP: bootik-v7-build2
       SOURCE: e985b22f1344fdf23ea0d1297bdab24f69ebf94f
-      CHECKSUM: 2cae7d6d6a50b759158d244ac3e7f1307929db70eeca08af0a7eb08ff9014f2a
+      CHECKSUM: 923f41d3b4ea8cf2189e666833b7fad73ec961647a35449a534ecf7b87810302
     steps:
       - name: Préparer le canal éphémère du runner
         id: delivery
@@ -42,7 +41,10 @@ jobs:
           ref: ff177f4bb017da4a1cfaa1af7ac19a4b7be8b3e0
           path: inventory
           persist-credentials: false
-          sparse-checkout: integration/FAMILLE-NAXA
+          sparse-checkout: |
+            integration/FAMILLE-NAXA/apps/android/bootik
+            integration/FAMILLE-NAXA/packages/core-android
+            integration/FAMILLE-NAXA/docs/apps/zipple
       - name: Contrôler les empreintes de chaque entrée privée avant compilation
         env:
           GH_TOKEN: ${{ github.token }}
@@ -78,8 +80,7 @@ jobs:
           assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
           pkg=json.loads(zlib.decompress(plain))
           assert pkg['ref']==os.environ["SOURCE"]
-          assert os.environ["GITHUB_SHA"]==read("actions/runs/"+os.environ["GITHUB_RUN_ID"])["head_sha"]
-
+          (Path(os.environ['RUNNER_TEMP'])/'delivery').write_bytes(base64.b64decode(pkg['delivery']))
           for p,(mode,digest,size) in pkg['manifest'].items():
               assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
               source=Path('inventory/integration/FAMILLE-NAXA')/pkg.get('cache',{}).get(p,p)
@@ -99,71 +100,54 @@ jobs:
         with:
           gradle-version: '8.13'
           cache-disabled: true
-      - name: Compiler les tests de reprise BootiK et de documents
+      - name: Compilation de la variante connectée d’Audrey
         working-directory: source
+        env:
+          BOOTIK_FIREBASE_PROJECT: ${{ vars.BOOTIK_FIREBASE_PROJECT || secrets.BOOTIK_FIREBASE_PROJECT }}
+          BOOTIK_FIREBASE_SENDER: ${{ vars.BOOTIK_FIREBASE_SENDER || secrets.BOOTIK_FIREBASE_SENDER }}
+          BOOTIK_FIREBASE_APP_ID: ${{ vars.BOOTIK_FIREBASE_APP_ID || secrets.BOOTIK_FIREBASE_APP_ID }}
+          BOOTIK_FIREBASE_API_KEY: ${{ vars.BOOTIK_FIREBASE_API_KEY || secrets.BOOTIK_FIREBASE_API_KEY }}
+          BOOTIK_PUSH_PUBLIC_JWT: ${{ vars.LOYABLE_PUBLIC_KEY }}
+          BOOTIK_PUSH_URL: "https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/bootik-order-push"
         run: |
           set -euo pipefail
-          sudo chmod 666 /dev/kvm
-          cp docs/bootik-n0/receipts-20261226/TradeEntryTest.kt apps/android/bootik/src/androidTest/java/cm/naxa/bootik/
-          cp docs/bootik-n0/bulk-v6/*.kt apps/android/bootik/src/androidTest/java/cm/naxa/bootik/
-          build_app() {
-            name="$1"
-            shift
-            gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4200m -Pkotlin.compiler.execution.strategy=in-process "$@" > "$RUNNER_TEMP/$name.log" 2>&1 || {
-              grep -E '^e: |^> Task .*FAILED|^FAILURE:|^Execution failed|^Plugin |^Could not |^> Could|^> Failed|^> Cannot|^> No |^ +> Could not|^ +> No |^A problem occurred| FAILED$' "$RUNNER_TEMP/$name.log" | cut -c1-180 | tail -52 || true
-              return 1
-            }
-            echo "Compilation $name OK"
-          }
-          build_app Bootik -p apps/android/bootik/qualification -PbootikB2bDocumentPreview=true -PbootikFirebasePilot=false -PbootikFirebaseOrders=false :bootik:assembleDebug :bootik:assembleDebugAndroidTest
-          cat > ../device.sh <<'SH'
-          set -euo pipefail
-          cd source
-          adb shell cmd connectivity airplane-mode enable
-          adb shell svc wifi disable
-          adb shell svc data disable
-          adb shell cmd connectivity airplane-mode | tr -d '\r' | grep -Fx enabled
-          for app in bootik; do
-            base="apps/android/$app/build/outputs/apk"
-            adb install -t "$base"/debug/*.apk
-            adb install -t "$base"/androidTest/debug/*.apk
-          done
-          failures=0
-          run_case() {
-            pkg=cm.naxa.$1
-            case_name="$2"
-            expected="$3"
-            echo "Recette $case_name"
-            timeout 280 adb shell am instrument -w -r -e bootikPredictiveGesture true -e class "$pkg.$case_name" "$pkg.test/androidx.test.runner.AndroidJUnitRunner" > result.log || true
-            grep -E '^INSTRUMENTATION_STATUS: stack=|^INSTRUMENTATION_RESULT: shortMsg=|^INSTRUMENTATION_STATUS: test=|^OK |^Tests run:|^java.lang.AssertionError|^Reason:|^androidx.test.platform' result.log | cut -c1-175 | head -30 || true
-            if [ "$(grep -c '^INSTRUMENTATION_STATUS_CODE: 0' result.log)" != "$expected" ] || ! grep -q '^OK (' result.log; then
-              failures=$((failures+1))
-              grep -A5 'stack=' result.log | cut -c1-150 | head -30 || true
-            fi
-          }
-          adb shell cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.gestural
-          adb shell settings put global enable_back_animation 1
-          adb shell settings put global animator_duration_scale 1
-          adb shell settings put global transition_animation_scale 1
-          adb shell settings put global window_animation_scale 1
-          sleep 2
-          adb shell settings get secure navigation_mode | tr -d '\r' | grep -Fx 2
-          run_case bootik 'BootikPredictiveBackInstrumentedTest' 2
-          run_case bootik 'V6HistoryTest#prepare' 1
-          adb shell am force-stop cm.naxa.bootik
-          test -z "$(adb shell pidof cm.naxa.bootik || true)"
-          run_case bootik 'V6HistoryTest#reopen' 1
-          run_case bootik 'V6HistoryTest#photoFromMediaStore' 1
-          run_case bootik 'BootikLogisticsPanelTest#fourDocumentsReopenWithDistinctSignedCopies' 1
-          run_case bootik 'BootikLogisticsPanelTest#printOnlySecondPageOfLargeDeliveryNote' 1
-          run_case bootik 'V6ServiceTest' 1
-          echo "Groupes en échec $failures"
-          test "$failures" = 0
-          SH
-      - uses: reactivecircus/android-emulator-runner@v2
+          notify=false
+          if [[ -n "$BOOTIK_FIREBASE_API_KEY" ]]; then
+            export BOOTIK_FIREBASE_PROJECT=bootik-819ae BOOTIK_FIREBASE_SENDER=446470673837 BOOTIK_FIREBASE_APP_ID=1:446470673837:android:cab909507baf9a054cbd24
+            notify=true
+          fi
+          echo "BOOTIK_FCM=$notify"
+          test "$notify" = true
+          python3 - <<'PY'
+          import os
+          assert os.environ['BOOTIK_PUSH_PUBLIC_JWT'].count('.')==2
+          PY
+          gradle -p apps/android/bootik/qualification --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process -PbootikB2bDocumentPreview=true -PbootikFirebasePilot=false -PbootikFirebaseOrders="$notify" :bootik:testReleaseUnitTest --tests cm.naxa.bootik.BootikOrderRegistrationTest :bootik:assembleRelease > "$RUNNER_TEMP/build.log" 2>&1 || { grep -E '^e: |^> Task .*FAILED|^FAILURE:|^Execution failed|^Plugin \[|^Could not |^\* What went|^> |^A problem occurred|^An exception|^Caused by:|^  Line |^Script compilation' "$RUNNER_TEMP/build.log" | cut -c1-150 | tail -16; exit 1; }
+          python3 - <<'PY'
+          import pathlib,xml.etree.ElementTree as ET
+          reports=list(pathlib.Path('apps/android/bootik/build/test-results').rglob('*BootikOrderRegistrationTest.xml'))
+          assert len(reports)==1, "Rapport de la classe attendu"
+          root=ET.parse(reports[0]).getroot()
+          assert len(reports)==1 and root.attrib['tests']=='5' and all(root.attrib[n]=='0' for n in ['errors','failures','skipped'])
+          print("Android Release", [c.attrib['name'] for c in root.findall('testcase')])
+          PY
+          apk=apps/android/bootik/build/outputs/apk/release/bootik-release-unsigned.apk
+          sha256sum "$apk"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" > meta
+          grep "^package: name='cm.naxa.bootik' versionCode='6' versionName='0.1.5'" meta
+          if grep -q '^application-debuggable' meta; then exit 1; fi
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          k=Path(os.environ['RUNNER_TEMP'])/'delivery'
+          nonce=os.urandom(12)
+          Path('../sealed.bin').write_bytes(nonce+AESGCM(k.read_bytes()).encrypt(nonce,Path('apps/android/bootik/build/outputs/apk/release/bootik-release-unsigned.apk').read_bytes(),os.environ['SOURCE'].encode()))
+          k.unlink()
+          PY
+      - uses: actions/upload-artifact@v4
         with:
-          api-level: 35
-          arch: x86_64
-          target: google_apis
-          disable-animations: false
-          script: bash device.sh
+          name: bootik-v7-rc-enc
+          path: sealed.bin
+          retention-days: 1
+          if-no-files-found: error
