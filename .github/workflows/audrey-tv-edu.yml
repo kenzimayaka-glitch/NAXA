@@ -1,5 +1,5 @@
 name: Audrey · NAXA TV et NAXA Edu
-run-name: "Audrey a8e7b2c0c · TV · limiter la cible du direct camerounais aux sept stations retenues"
+run-name: "Audrey 85e2001a6 · TV 0.3.5 · recettes Android d9a"
 on:
   push:
     branches: ['ci/audrey-tv-edu-20261226-r2']
@@ -9,7 +9,7 @@ permissions:
   contents: read
   actions: read
 env:
-  SOURCE: "a8e7b2c0cde516b69d51064937bc2990441faf93"
+  SOURCE: "85e2001a677c02f0f6b67cf99cd7018b799f838a"
 jobs:
   verify:
     if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/audrey-tv-edu-20261226-r2'
@@ -17,18 +17,19 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - lane: tw
-            title: TV et Edu
-            pack: "dcf4c5df8461986de64f4012c5a0fbc37066eb0ed6b07fcfb2f2bd0df09f7e2e"
+          - lane: ta
+            title: TV Android
+            pack: "b758e6f7c8fa0ef1bd9de85d89d06ddc07eb7e9cc7be33c0fd4859d4dd506fbb"
             cache: "31fb9fc3901bcab9c2a488f60fe154caff18282d"
             dirs: |
-              web
-              guide
-              my-naxa
-              recorder
-              supabase
-              tests
+              app
               docs/apps/naxa-tv/recensement
+            app: naxa-tv
+            apk: app/build/outputs/apk/release
+            module: ":app"
+            gradle: "8.14.3"
+            api: 35
+            tests: "cm.naxa.tv.ReplayCommitDeviceTest,cm.naxa.tv.ReplayBookmarkDeviceTest,cm.naxa.tv.VaultDeviceTest,cm.naxa.tv.FamilyProfileDeviceTest,cm.naxa.tv.OriginalStoryDeviceTest,cm.naxa.tv.AccessBulkTest,cm.naxa.tv.MediaBulkTest,cm.naxa.tv.GamesBulkTest,cm.naxa.tv.OfflineFormatsTest,cm.naxa.tv.GuideLiveDeviceTest,cm.naxa.tv.LivePolicyDeviceTest,cm.naxa.tv.GuideDeviceTest,cm.naxa.tv.CameroonScopeDeviceTest,cm.naxa.tv.AccessJourneyDeviceTest,cm.naxa.tv.WatchV9DeviceTest,cm.naxa.tv.GameNineDeviceTest"
     name: ${{ matrix.title }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -114,6 +115,19 @@ jobs:
               dest=output/name
               dest.parent.mkdir(parents=True,exist_ok=True)
               dest.write_bytes(content)
+          if lane in ['ta','tw','ea']:
+              import re
+              client=payload['client']
+              tv=lane.startswith('t')
+              urls=['TV_URL'] if tv else ['NAXA_EDU_SUPABASE_URL','NAXA_EDU_PORTAL_URL']
+              field='TV_PUBLIC_KEY' if tv else 'NAXA_EDU_PUBLISHABLE_KEY'
+              assert set(client)==set(urls+[field])
+              assert all(re.fullmatch(r'https://[a-z]{20}\.supabase\.co',client[u]) for u in urls)
+              assert len(set(client[u] for u in urls))==1
+              assert re.fullmatch('sb_publishable_[a-zA-Z0-9_-]{12,256}',client[field])
+              print('::add-mask::'+client[field])
+              os.umask(0o077)
+              (Path(env['RUNNER_TEMP'])/'qualification-client.json').write_text(json.dumps(client))
           print('AUDREY VERIFIED',env['SOURCE'],lane,len(payload['entries']),'blobs')
           with open(env['GITHUB_STEP_SUMMARY'],'a') as out:print('Audrey',env['SOURCE'],lane,len(payload['entries']),'fichiers conformes',file=out)
           PY
@@ -121,10 +135,230 @@ jobs:
         if: endsWith(matrix.lane,'w')
         with:
           node-version: 24
-      - name: TV · limiter la cible du direct camerounais aux sept stations retenues
+      - name: Edu · examens, rectifications, publications et comptes
+        if: matrix.lane == 'ew'
+        working-directory: audrey
+        run: |
+          node --test apps/web/campus237/test/{school-portal-*,school-exam-publication,scan-review,school-notification,edu-inspector}.test.mjs
+      - name: Edu · inspection des PDF de test sur boucle locale
+        if: "!cancelled() && steps.verified.outcome == 'success' && matrix.lane == 'ew'"
+        working-directory: audrey/apps/web/campus237/inspector
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends qpdf clamav-daemon
+          test -x /usr/sbin/clamd
+          qpdf --version
+          python3 -m unittest -v test_inspector 2>&1 | tee "$RUNNER_TEMP/inspection-results"
+          grep -qx 'OK' "$RUNNER_TEMP/inspection-results"
+          echo PRIVATE_SCANNER_QPDF_CLAMD_OK
+      - uses: denoland/setup-deno@v2
+        if: "!cancelled() && steps.verified.outcome == 'success' && matrix.lane == 'ew'"
+        with:
+          deno-version: v2.x
+      - name: Edu · point d’entrée isolé, aucune connexion externe pendant les tests
+        if: "!cancelled() && steps.verified.outcome == 'success' && matrix.lane == 'ew'"
+        working-directory: audrey
+        run: |
+          deno test --no-config --node-modules-dir=none --no-lock --allow-env --allow-read --deny-net apps/web/campus237/test/edu-edge.deno.mjs
+      - name: Edu · accès et rapprochements PostgreSQL isolés
+        if: "!cancelled() && steps.verified.outcome == 'success' && matrix.lane == 'ew'"
         working-directory: audrey
         run: |
           set -euo pipefail
-          python3 apps/naxa-tv/guide/build_guide.py --inputs docs/apps/naxa-tv/recensement --out apps/naxa-tv/guide.json
-          cd apps/naxa-tv
-          python3 tests/live/verify_publication.py
+          npm install --no-save --ignore-scripts --no-audit --no-fund pg@8.16.3
+          export PGHOST=127.0.0.1 PGUSER=postgres PGDATABASE=campus237_ci PGPORT=5432
+          export PGPASSWORD="$(openssl rand -hex 24)"
+          echo "::add-mask::$PGPASSWORD"
+          docker run --rm -d --name edu-test -p 127.0.0.1:5432:5432 -e POSTGRES_DB="$PGDATABASE" -e POSTGRES_PASSWORD="$PGPASSWORD" postgres:17
+          trap 'docker rm -f edu-test >/dev/null' EXIT
+          for i in {1..60}; do pg_isready -q && break; sleep 1; done
+          createdb campus237_portal_ci
+          createdb campus237_ledger_ci
+          failed=0
+          for section in portal publication receipt ledger; do
+            case "$section" in
+              portal) db=campus237_portal_ci; spec=school-portal-postgres;;
+              publication) db=campus237_portal_ci; spec=school-exam-publication;;
+              receipt) db=campus237_ci; spec=school-portal-receipt;;
+              ledger) db=campus237_ledger_ci; spec=school-portal-ledger;;
+            esac
+            echo "::group::$section"
+            PGDATABASE="$db" timeout 120 node --test "apps/web/campus237/test/$spec.pg.mjs" || failed=1
+            echo "::endgroup::"
+          done
+          exit "$failed"
+      - name: TV · construire et contrôler le guide public du candidat
+        if: matrix.lane == 'tw'
+        working-directory: audrey
+        run: |
+          python3 guide/build_guide.py --inputs docs/apps/naxa-tv/recensement --out web/guide.json
+          python3 -m unittest discover -v -s guide -p test_guide.py
+          node --check web/directory.mjs
+          node --test tests/directory-policy.test.mjs
+          node --check web/sw.js
+          node --check web/app.mjs
+      - name: TV · disponibilité indicative des pages des diffuseurs, sans requête de média
+        if: matrix.lane == 'tw'
+        working-directory: audrey
+        run: |
+          python3 - <<'PY'
+          import concurrent.futures,urllib.request,urllib.error,urllib.parse,json
+          data=json.load(open('web/guide.json'))['entries']
+          selected=['www.crtv.cm','crtv.cm','afriquemedia.tv','www.canal2international.net','balafon.media','foryoumedia-africa.com','www.ab1.tv','www.mangas.fr','www.novelas.tv','www.canalplus.com','www.royalfm-cameroun.com','fr.africanews.com','www.channelstv.com','www.radiomaria.cm','africa24group.com','waptvchannel.com','tvce.ng']
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args):return None
+          def check(url):
+              request=urllib.request.Request(url,method='HEAD',headers={'Accept':'text/html','User-Agent':'NAXA-TV/0.3 page availability'})
+              try:
+                  with urllib.request.build_opener(NoRedirect).open(request,timeout=7) as response:
+                      return str(response.status)+' '+('PAGE' if response.headers.get_content_type()=='text/html' else 'OTHER')
+              except urllib.error.HTTPError as err:return str(err.code)
+              except OSError:return 'INDETERMINATE'
+          urls=sorted({s['url'] for s in data if s['url'] and urllib.parse.urlsplit(s['url']).hostname in selected})[:40]
+          with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+              for u,status in zip(urls,pool.map(check,urls)): print('PUBLISHER_HEAD',u,status)
+          PY
+      - name: TV · guide, contrôle des profils et retour au lecteur
+        if: "!cancelled() && steps.verified.outcome == 'success' && matrix.lane == 'tw'"
+        working-directory: audrey
+        run: |
+          npm install --ignore-scripts --no-save --no-fund --no-audit playwright@1.56.1 axe-core@4.10.3
+          npx playwright install chromium
+          python3 -m http.server 8123 --bind 127.0.0.1 >/dev/null 2>&1 &
+          python3 -m http.server 8111 -d web --bind 127.0.0.1 >/dev/null 2>&1 &
+          python3 -m http.server 8112 --bind 127.0.0.1 >/dev/null 2>&1 &
+          failed=0
+          for spec in directory-browser directory-release profile-review catalog-withdrawal browser accessibility; do
+            echo "::group::$spec"
+            timeout 135 node "tests/$spec.mjs" && echo "PASS $spec" || { echo "::error::FAIL $spec"; failed=1; }
+            echo "::endgroup::"
+          done
+          exit "$failed"
+      - name: TV · préparer la PWA sur la même origine que le canal Android
+        if: "!cancelled() && steps.verified.outcome == 'success' && matrix.lane == 'tw'"
+        working-directory: audrey
+        run: |
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,subprocess,shutil
+          temp=pathlib.Path(os.environ['RUNNER_TEMP'])
+          config=temp/'qualification-client.json'
+          settings=json.loads(config.read_text())
+          config.unlink()
+          web=temp/'web-tv'
+          shutil.copytree('web',web)
+          envfile=temp/'tv.env'
+          envfile.touch(mode=0o600)
+          try:
+              subprocess.run(['python3','tests/profile/prepare_tv.py',settings['TV_URL'].split('/')[2].split('.')[0],web/'config.mjs'],env=dict(os.environ,**settings,GITHUB_ENV=str(envfile)),check=True)
+              staged=(web/'config.mjs').read_text()
+              assert all(v in staged for v in settings.values())
+              assert (web/'index.html').is_file() and (web/'sw.js').is_file()
+              assert json.loads((web/'manifest.webmanifest').read_text())['name']
+              for script in web.glob('*.mjs'):subprocess.run(['node','--check',script],check=True)
+              manifest=''.join(hashlib.sha256(p.read_bytes()).hexdigest()+' '+p.name+'\n' for p in sorted(web.iterdir()) if p.is_file())
+              print('PWA_STAGED_SHA256',hashlib.sha256(manifest.encode()).hexdigest())
+          finally:
+              envfile.unlink(missing_ok=True)
+              shutil.rmtree(web)
+          PY
+      - uses: actions/setup-java@v4
+        if: endsWith(matrix.lane,'a')
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        if: endsWith(matrix.lane,'a')
+        with:
+          cache-disabled: true
+          gradle-version: ${{ matrix.gradle }}
+      - name: Configurer le miroir Maven Central de Google pour ce runner
+        if: matrix.lane == 'ea'
+        run: |
+          set -euo pipefail
+          base=https://maven-central.storage-download.googleapis.com/maven2/
+          curl -fsSL --max-time 20 --retry 2 "${base}org/jetbrains/kotlin/kotlin-reflect/1.9.22/kotlin-reflect-1.9.22.pom" -o /dev/null
+          init="${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          mkdir -p "$init"
+          cat >"$init/naxa-central.gradle" <<'GROOVY'
+          settingsEvaluated { s ->
+              [s.pluginManagement.repositories,s.dependencyResolutionManagement.repositories].each { repos ->
+                  repos.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url.host in ['repo.maven.apache.org','repo1.maven.org']) {
+                          repo.url = java.net.URI.create("https://maven-central.storage-download.googleapis.com/maven2/")
+                      }
+                  }
+              }
+          }
+          GROOVY
+      - name: Générer les trois formats originaux pour le lecteur Media3
+        working-directory: audrey
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get install -y -qq --no-install-recommends ffmpeg python3-pil
+          TV_TEST_ASSETS="$PWD/app/src/androidTest/assets/wouri" /usr/bin/python3 tests/format-fixtures.py
+      - name: Construire la version distribuable avec les paramètres publics vérifiés
+        if: endsWith(matrix.lane,'a')
+        working-directory: audrey
+        run: |
+          python3 - <<'PY'
+          import json,os,subprocess,zipfile,pathlib,hashlib
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'qualification-client.json'
+          settings=json.loads(p.read_text())
+          p.unlink()
+          gradle=['gradle','--no-daemon','--configure-on-demand','--max-workers=2']
+          target='${{ matrix.module }}'
+          tasks=[target+':assembleDebug',target+':assembleDebugAndroidTest']
+          if os.environ['LANE']=='ta':
+              tasks.extend([target+':testDebugUnitTest'])
+          subprocess.run(gradle+tasks,check=True)
+          if os.environ['LANE']=='ta':
+              from xml.etree import ElementTree as ET
+              cases=[r for p in pathlib.Path('app/build/test-results').rglob('TEST-*.xml') for r in ET.parse(p).iter('testcase')]
+              print("JVM",len(cases),[r.get('name') for r in cases])
+              for r in cases: print("PASSED_JVM",r.get("classname"),r.get("name"))
+              assert len(cases)>=4 and all(r.find(x) is None for r in cases for x in ('skipped','failure','error'))
+          PY
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 600 /dev/kvm
+      - name: Parcours sur émulateur Android
+        if: endsWith(matrix.lane,'a')
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          arch: x86_64
+          target: default
+          profile: pixel_6
+          disk-size: 4096M
+          emulator-boot-timeout: 420
+          disable-animations: true
+          script: |
+            cd audrey && gradle --no-daemon --configure-on-demand --max-workers=2 ${{ matrix.module }}:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=${{ matrix.tests }}
+            bash "$GITHUB_WORKSPACE/audrey/tests/probe.sh"
+      - name: Vérifier les scénarios réellement exécutés
+        if: endsWith(matrix.lane,'a')
+        working-directory: audrey
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          rows=[c for p in Path('.').rglob('androidTest-results/connected/**/TEST-*.xml') for c in ET.parse(p).iter('testcase')]
+          print('DEVICE',len(rows),[r.get('name') for r in rows])
+          for r in rows: print("PASSED_DEVICE",r.get("classname"),r.get("name"))
+          assert len(rows)>=7 and all(c.find(x) is None for c in rows for x in ('error','failure','skipped'))
+          assert set("${{ matrix.tests }}".split(',')) <= {c.get('classname') for c in rows}
+          PY
+      - name: Relever les cas échoués
+        if: failure()
+        working-directory: audrey
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          for xml in Path('app/build').rglob('TEST-*.xml'):
+              for c in ET.parse(xml).iter('testcase'):
+                  for e in c:
+                      if e.tag in ('failure','error','skipped'):
+                          print("CASE_FAIL",c.get('classname'),c.get('name'),(e.text or '')[:430].replace('\n',' '),[s.strip() for s in (e.text or '').splitlines() if 'cm.naxa.tv.' in s][:3])
+          PY
