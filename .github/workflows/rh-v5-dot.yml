@@ -11,8 +11,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 42
     env:
-      SOURCE: 'fa8e53b3ca528139e93ed52cd8498d31185a6e14'
-      DIGEST: '6039c38fa1cab90fc65eb19eb3591d78fb824ecefa85954750c18b659429b3c4'
+      SOURCE: '758bf10cfb6b95b1686807538c260279dd2d56c1'
+      DIGEST: '9f517a1a3b179e8177dcb6dd56a0808991cdb063155fdff02dbc8785586d1be4'
       APP: naxa-rh
     steps:
       - name: Clé éphémère de cette exécution
@@ -97,7 +97,30 @@ jobs:
       - uses: supabase/setup-cli@v1
         with:
           version: 3.8.0
-      - name: Préparer le miroir Maven Central et le banc connecté
+      - name: Préparer et tester le schéma RH01 dans une base jetable
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          work="$(mktemp -d "$RUNNER_TEMP/rh01-db-XXXXXX")"
+          cleanup(){ (cd "$work" && supabase stop --no-backup) >/dev/null 2>&1 || true; rm -f "$work/local.env"; }
+          trap cleanup EXIT
+          (
+            cd "$work"
+            supabase init >/dev/null
+            supabase start -x studio,storage-api,imgproxy,edge-runtime,logflare,vector,realtime,postgres-meta,inbucket,supavisor >logs 2>&1
+            supabase status -o env >local.env
+          )
+          source "$work/local.env"
+          pattern='^postgres(ql)?://postgres:([a-zA-Z0-9_.~-]+)@127[.]0[.]0[.]1:54322/postgres$'
+          [[ "$DB_URL" =~ $pattern ]]
+          pass="${BASH_REMATCH[2]}"
+          for key in "${!PG@}"; do [[ -z "$key" ]] || unset "$key"; done
+          export PGHOSTADDR=127.0.0.1 PGCONNECT_TIMEOUT=5 PGSSLMODE=disable PGPASSWORD="$pass"
+          unset DB_URL ANON_KEY SERVICE_ROLE_KEY JWT_SECRET pass
+          psql -X -q -w -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 54322 -U postgres -d postgres -f candidate/scripts/qualification-naxa-six/cohabitation/production-check.sql | tee "$RUNNER_TEMP/rh01-sql.log"
+          grep -q 'NAXA_RH01_TENANT_SITE_CLOSURE_CONSOLIDATION_OK' "$RUNNER_TEMP/rh01-sql.log"
+          grep -q 'NAXA_RH01_CATALOGUE_ATOMIC_REVISION_AUTHORITY_OK' "$RUNNER_TEMP/rh01-sql.log"
+      - name: Préparer le miroir Maven Central et valider la compilation
         run: |
           set -euo pipefail
           mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
@@ -112,16 +135,16 @@ jobs:
               }
           }
           GRADLE
+          bash candidate/scripts/qualification-naxa-six/recette.sh naxa-rh build
           sudo chmod 666 /dev/kvm
-          bash candidate/scripts/qualification-naxa-six/device/run.sh naxa-rh prepare
-      - name: Vérifier les scénarios connectés sur Android 15
+      - name: Vérifier les scénarios sur Android 15
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
           arch: x86_64
           disk-size: 2048M
           disable-animations: true
-          script: bash candidate/scripts/qualification-naxa-six/device/run.sh naxa-rh device
+          script: bash candidate/scripts/qualification-naxa-six/recette.sh naxa-rh device
       - name: Résultats
         if: always()
         run: |
@@ -133,9 +156,4 @@ jobs:
                       if err.tag in ("error","failure","skipped"):
                           print(err.tag,case.get("classname"),case.get("name"),(err.text or "")[:350])
           PY
-          work="$RUNNER_TEMP/sites-naxa-rh"
-          if [[ -d "$work" ]]; then
-            (cd "$work" && supabase stop --no-backup) >/dev/null 2>&1 || true
-            rm -f "$work/public" "$work/db" "$work/local.env"
-          fi
           rm -f "$RUNNER_TEMP/rh-recipient.key"
