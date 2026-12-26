@@ -1,0 +1,126 @@
+name: Audrey · plus-v4 · NAXA+ N00 · bornes, échéances et preuves de prise en charge
+on:
+  push:
+    branches: [ci/audrey-origines-2512]
+    paths: ['.github/workflows/audrey-v3-plus-v4.yml']
+permissions:
+  contents: read
+jobs:
+  bship:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/audrey-origines-2512' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    env:
+      APP: plus-v4
+      SOURCE: 3b9781c88f692bb74346225158ef87796aad4e47
+      CHECKSUM: fe1a01aeefad1910f335f5dc260e84086c4f62ce0c81088356b0102604b9c9b6
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Contrôler les empreintes de chaque entrée privée avant compilation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          ci=os.environ['GITHUB_SHA']
+          assert ci == read("actions/runs/"+os.environ["GITHUB_RUN_ID"])["head_sha"]
+          print("SHA CI",ci)
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=ci%2Faudrey-origines-2512'
+          for i in range(90):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          data=b''.join(base64.b64decode(read("git/blobs/"+sha)['content']) for sha in ids)
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+          plain=AESGCM(aes).decrypt(data[32:44],data[44:],None)
+          assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
+          pkg=json.loads(zlib.decompress(plain))
+          assert pkg['ref']==os.environ["SOURCE"]
+          assert pkg['original']=='b039ba62315f9e3a4af5a4dbebef9ea2f4e26e63'
+          print('Témoin Audrey',pkg['original'])
+          (Path(os.environ['RUNNER_TEMP'])/'delivery').write_bytes(base64.b64decode(pkg['delivery']))
+
+          for p,(mode,digest,size) in pkg['manifest'].items():
+              assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
+              source=Path('inventory/integration/FAMILLE-NAXA')/pkg.get('cache',{}).get(p,p)
+              b=base64.b64decode(pkg['files'][p]) if p in pkg['files'] else source.read_bytes()
+              assert len(b)==size and hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest, p
+              out=Path('source')/p
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+              out.chmod(int(mode[-3:],8))
+          print('Fichiers vérifiés',len(pkg['manifest']),'Audrey',pkg['ref'])
+          PY
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Vérifier le format texte des numéros dans les trois formats acceptés
+        working-directory: source
+        run: |
+          set -euo pipefail
+          curl --retry 2 --max-time 35 -fsSL 'https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz' -o xlsx.tgz
+          test "sha512-$(openssl dgst -sha512 -binary xlsx.tgz | base64 -w0)" = 'sha512-oLDq3jw7AcLqKWH2AhCpVTZl8mf6X2YReP+Neh0SJUzV/BdZYjth94tG5toiMB1PPrYtxOCfaoUCkvtuH+3AJA=='
+          curl --retry 2 --max-time 35 -fsSL 'https://registry.npmjs.org/typescript/-/typescript-5.6.2.tgz' -o typescript.tgz
+          test "sha512-$(openssl dgst -sha512 -binary typescript.tgz | base64 -w0)" = 'sha512-NW8ByodCSNCwZeghjN3o+JX5OFH0Ojg6sadjEKY4huZ52TqbJTJnDo5+Tw98lSy63NZvi4n+ez5m2u5d4PkZyw=='
+          npm install --offline --no-fund --no-audit --ignore-scripts --no-save ./xlsx.tgz ./typescript.tgz
+          node_modules/.bin/tsc --strict --isolatedModules --noEmit --target es2020 --lib dom,dom.iterable,esnext --module esnext --moduleResolution bundler --skipLibCheck src/lib/assurance/roster-import.ts src/lib/supabase/naxa-rpc-contrats.ts
+          run_private(){
+            local dest="$1"
+            shift
+            if ! "$@" > "$dest" 2>&1; then
+              grep -E '^not ok |^# (pass|fail|skipped)|^  (code|operator):|^    [A-Za-z]+Error:|^  error: ' "$dest" | head -50 || true
+              exit 1
+            fi
+            grep -E '^ok |^# (pass|fail|skipped)' "$dest"
+          }
+          run_private witness.tap node docs/audits/20261226-assurance/frontieres.test.cjs --avant
+          grep -Fx '# pass 7' witness.tap
+          run_private candidate.tap node docs/audits/20261226-assurance/frontieres.test.cjs
+          grep -Fx '# pass 12' candidate.tap
+          run_private receipts.tap node --test --test-name-pattern='assurance' scripts/test-naxa-rpc-contrats.cjs
+          grep -Fx '# pass 2' receipts.tap
+          run_private regression.tap node scripts/test-assurance-import-membership.cjs
+          grep -Fx '# pass 13' regression.tap
+          grep -Fx '# fail 0' regression.tap
+          grep -Fx '# skipped 0' regression.tap
+          run_private proof.tap node --experimental-strip-types docs/audits/20261226-assurance/lecture-fichier.test.mjs
+          grep -Fx '# pass 10' proof.tap
+          grep -Fx '# fail 0' proof.tap
+          grep -Fx '# skipped 0' proof.tap
