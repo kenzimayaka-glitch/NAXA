@@ -1,4 +1,4 @@
-name: ZIPPLE · V7 · six univers et 222 critères
+name: ZIPPLE · contre-épreuves V7 · all
 on:
   push:
     branches: [ci/zipple-qa-v7-261226-1124]
@@ -11,7 +11,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 23
     env:
+      APP: zipple-v7
       SOURCE: 6c4fd7ce37eff4c403b13755101cad423f7a2f10
+      CHECKSUM: 1422117c637af4cd0ed8e93da697cb6bd3f108f37cd205527a7ad611415c5409
     services:
       postgres:
         image: postgres:17
@@ -21,23 +23,80 @@ jobs:
         ports: ['127.0.0.1:5432:5432']
         options: --health-cmd "pg_isready -U postgres -d connect_qa" --health-interval 5s --health-timeout 5s --health-retries 12
     steps:
-      - name: Lire la révision publique Audrey
-        uses: actions/checkout@v4
-        with:
-          repository: audreymendomo23-netizen/FAMILLE-NAXA
-          ref: 6c4fd7ce37eff4c403b13755101cad423f7a2f10
-          persist-credentials: false
-          path: source
-          sparse-checkout: |
-            apps/web/zipple
-            docs/apps/zipple
-      - name: Vérifier la révision et les dépendances
-        working-directory: source
+      - name: Préparer le canal éphémère du runner
+        id: delivery
         run: |
-          test "$(git rev-parse HEAD)" = "$SOURCE"
-          git ls-files docs/apps/zipple | grep -Ei 'grillad|connect|v6-.+mjs' | head -80
-          test -e docs/apps/zipple/n2-n5/v6-service.mjs
-          ls -l package*.json || true
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Contrôler les empreintes de chaque entrée privée avant compilation
+        id: verified
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          ci=os.environ['GITHUB_SHA']
+          assert os.environ['GITHUB_WORKFLOW_SHA']==ci and os.environ['GITHUB_REF']=='refs/heads/ci/zipple-qa-v7-261226-1124'
+          assert read('git/commits/'+ci)['sha']==ci
+          print('CI Jobly',ci)
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=ci%2Fzipple-qa-v7-261226-1124'
+          for i in range(90):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          data=b''.join(base64.b64decode(read("git/blobs/"+sha)['content']) for sha in ids)
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+          plain=AESGCM(aes).decrypt(data[32:44],data[44:],None)
+          assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
+          pkg=json.loads(zlib.decompress(plain))
+          assert pkg['ref']==os.environ["SOURCE"]
+          assert pkg['zipple']=='6c4fd7ce37eff4c403b13755101cad423f7a2f10'
+          print('ZIPPLE',pkg['zipple'])
+          for p,(mode,digest,size) in pkg['manifest'].items():
+              assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
+              assert p in pkg['files']
+              b=base64.b64decode(pkg['files'][p])
+              assert len(b)==size and hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest, p
+              out=Path('source')/p
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+              out.chmod(int(mode[-3:],8))
+          print('Fichiers vérifiés',len(pkg['manifest']),'Audrey',pkg['ref'])
+          PY
+
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -78,13 +137,40 @@ jobs:
           PY
           npm install --no-audit --ignore-scripts --no-fund --no-save tsx@4.20.6 pg@8.13.3 jsonwebtoken@9.0.2 react@18.3.1 react-dom@18.3.1 playwright-core@1.55.0 esbuild@0.25.10 jspdf@4.2.1 qrcode@1.5.4
           docker pull postgrest/postgrest:v12.2.3
+          python3 docs/apps/zipple/qualification-immersive/contre-epreuves-v7.py
+          x=docs/apps/zipple/n2-n5
+          result=0
           psql -Xq -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/prix-v6.sql
           export ZIPPLE_PRICE_CANDIDATE=1
-          location=docs/apps/zipple/n2-n5
-          sed -i "s/style.fontSize='125%'/style.fontSize='200%'/g" "$location/v6-volume.mjs"
-          grep -F "fontSize='200%'" "$location/v6-volume.mjs"
-          node --import tsx "$location/v6-volume.mjs" | tee "$RUNNER_TEMP/volume"
-          node --import tsx "$location/v6-browser.mjs" | tee "$RUNNER_TEMP/orders"
+          node --import tsx "$x/v7-volume.mjs" | tee "$RUNNER_TEMP/volume" || result=1
+          node --import tsx "$x/v7-browser.mjs" | tee "$RUNNER_TEMP/orders" || result=1
+          dropdb --force connect_qa
+          createdb connect_qa
+          unset ZIPPLE_V7_ONLY
+          export ZIPPLE_COLLABORATION_V5=1
+          psql -Xq -v ON_ERROR_STOP=1 <<'SQL'
+          alter database connect_qa set log_min_error_statement='fatal';
+          alter database connect_qa set log_min_messages='fatal';
+          create schema auth;
+          create table auth.users(id uuid primary key);
+          SQL
+          python3 - <<'PY'
+          from pathlib import Path
+          import subprocess
+          order=["docs/apps/zipple/n1/backend/schema.sql","docs/apps/zipple/n2-n5/schema.sql","docs/apps/zipple/n2-n5/operations.sql","docs/apps/zipple/n2-n5/inventory-finance.sql","docs/apps/zipple/n2-n5/procurement.sql","docs/apps/zipple/n2-n5/customer-service.sql","docs/apps/zipple/n2-n5/transfers.sql","docs/apps/zipple/n2-n5/containers.sql","docs/apps/zipple/n2-n5/pilotage.sql","docs/apps/zipple/n2-n5/bulk1-boundary.sql","docs/apps/zipple/n2-n5/bulk2-core.sql","docs/apps/zipple/n2-n5/bulk2-formulas.sql","docs/apps/zipple/n2-n5/bulk2-group-pay.sql","docs/apps/zipple/n2-n5/bulk2-choices-pricing.sql","docs/apps/zipple/n2-n5/bulk2-queue.sql","docs/apps/zipple/n2-n5/bulk2-operational-roles.sql","docs/apps/zipple/n2-n5/bulk3-cash.sql","docs/apps/zipple/n2-n5/bulk3-prepared-transfer.sql","docs/apps/zipple/n2-n5/bulk3-ledger.sql","docs/apps/zipple/n2-n5/bulk3-credit.sql","docs/apps/zipple/n2-n5/bulk3-braise.sql","docs/apps/zipple/n2-n5/bulk3-offline.sql","docs/apps/zipple/n2-n5/bulk3-documents.sql","docs/apps/zipple/n2-n5/bulk3-ledger-split.sql","docs/apps/zipple/n2-n5/bulk3-outflows.sql","docs/apps/zipple/n2-n5/bulk3-expiry.sql","docs/apps/zipple/n2-n5/bulk3-inventory-gains.sql","docs/apps/zipple/n2-n5/bulk3-direct-sale.sql","docs/apps/zipple/n2-n5/bulk3-financial-statements.sql","docs/apps/zipple/n2-n5/bulk3-weighted-preparation.sql","docs/apps/zipple/n2-n5/bulk3-treasury-reconciliation.sql","docs/apps/zipple/n2-n5/bulk3-commercial-notes.sql","docs/apps/zipple/n2-n5/bulk3-intermediates.sql","docs/apps/zipple/n2-n5/bulk3-purchase-consolidation.sql","docs/apps/zipple/n2-n5/bulk3-controls.sql","docs/apps/zipple/n2-n5/bulk3-supplier-returns.sql","docs/apps/zipple/n2-n5/bulk3-tax.sql","docs/apps/zipple/n2-n5/bulk4-5-workspaces.sql","docs/apps/zipple/n2-n5/bulk4-commerce.sql","docs/apps/zipple/n2-n5/bulk5-hr.sql","docs/apps/zipple/n2-n5/guest-receipt.sql","docs/apps/zipple/n2-n5/refonte-own-preferences.sql","docs/apps/zipple/n2-n5/refonte-table-collaboration.sql","docs/apps/zipple/n2-n5/refonte-collaboration-settlement.sql","docs/apps/zipple/n2-n5/refonte-collaboration-admission.sql","docs/apps/zipple/n2-n5/refonte-collaboration-guest-bill.sql","docs/apps/zipple/n2-n5/refonte-collaboration-payment-policy.sql","docs/apps/zipple/n2-n5/refonte-collaboration-recovery.sql","docs/apps/zipple/n2-n5/refonte-experience-context.sql","docs/apps/zipple/n2-n5/refonte-site-design.sql","docs/apps/zipple/n2-n5/credit-note-replay-v3.sql"]
+          assert len(order)==len(set(order))==51
+          for path in order:
+              assert Path(path).is_file() and path.startswith('docs/apps/zipple/') and path.endswith('.sql')
+              a=subprocess.run(['psql','-Xq','-v','ON_ERROR_STOP=1','-f',path],text=True,capture_output=True)
+              if a.returncode:
+                  print(path,[e[:220] for e in a.stderr.splitlines() if 'ERROR:' in e][:1])
+                  raise SystemExit(1)
+          print('ZIPPLE SQL',len(order),'sources')
+          PY
+          psql -Xq -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/prix-v6.sql
+          export ZIPPLE_PRICE_CANDIDATE=1
+          node --import tsx "$x/v7-bills.mjs" | tee "$RUNNER_TEMP/bills" || result=1
+          test "$result" = 0
       - name: Supprimer le transport et la base de recette du runner
         if: always()
         env:
