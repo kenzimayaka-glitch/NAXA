@@ -1,0 +1,86 @@
+name: Audrey · COTIZ · Vérification de la cible Pages
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/audrey-famille-czfinsmoke.yml']
+permissions: {}
+jobs:
+  cible:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - name: Vérifier sans modifier le projet et son domaine
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'JS'
+          const account='d36bf94078c26b43b0a70df395b601b6',env=process.env;
+          if(!env.CLOUDFLARE_API_TOKEN)throw Error('Cloudflare token absent');
+          if(env.CLOUDFLARE_ACCOUNT_ID&&env.CLOUDFLARE_ACCOUNT_ID!==account)throw Error('Cloudflare account mismatch');
+          const resp=await fetch("https://api.cloudflare.com/client/v4/accounts/"+account+"/pages/projects/cotiz",{headers:{Authorization:"Bearer "+env.CLOUDFLARE_API_TOKEN},redirect:"error",signal:AbortSignal.timeout(12000)});
+          if(!resp.ok)throw Error("Cloudflare Pages read HTTP "+resp.status);
+          const res=await resp.json(), p=res.result;
+          if(!res.success||p?.name!=='cotiz'||p?.subdomain!=='cotiz-8ay.pages.dev'||p?.source?.config?.owner!=='audreymendomo23-netizen'||p?.source?.config?.repo_name!=='FAMILLE-NAXA'||p?.production_branch!=='cotiz-b1-closure-20261130')throw Error('Cloudflare Pages target mismatch');
+          console.log('PASS Cloudflare Pages target verified');
+          const prod=p.canonical_deployment;
+          if(!prod||prod.environment!=='production')throw Error('Production deployment missing');
+          const branch=prod.deployment_trigger?.metadata?.branch;
+          const matches=prod.deployment_trigger?.metadata?.commit_hash==='20d2f2eb6a34da565ff90c92ec16ea53de9ad854';
+          console.log('Production branch='+String(branch===p.production_branch)+' sha='+String(matches)+' status='+prod.latest_stage?.status);
+          JS
+      - name: Vérifier la version publique et sa configuration
+        run: |
+          node --input-type=module <<'JS'
+          const origin='https://cotiz-8ay.pages.dev',read=async path=>fetch(origin+path,{cache:'no-store',redirect:'error',signal:AbortSignal.timeout(16000)});
+          const r=await read('/'),html=await r.text();
+          const path=html.match(/src="(\/assets\/index-[a-zA-Z0-9_-]+\.js)"/)?.[1];
+          if(!path||!r.ok)throw Error('Index HTTP '+r.status);
+          const js=await read(path),body=await js.text();
+          const api=body.includes('https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/cotiz-gateway'), links=body.includes('cotiz-terms-link')&&body.includes('cotiz-privacy-link');
+          const sw=await read('/sw.js'),current=(await sw.text()).includes('cotiz-b1-public-shell-v4');
+          console.log('HTTP '+r.status+' endpoint='+api+' links='+links+' sw='+current+' bundle='+path);
+          if(!api||!links||!current||!js.ok||!body.includes('backup_issue')||!body.includes('backup_reset'))throw Error('Public release mismatch');
+          JS
+      - name: Tester les parcours publics sans utilisation de compte
+        if: always()
+        run: |
+          set -euo pipefail
+          npm install --ignore-scripts --no-save --no-fund --no-audit playwright@1.55.0
+          npx playwright install chromium --only-shell > "$RUNNER_TEMP/engine" 2>&1
+          node --input-type=module <<'JS'
+          import {chromium} from 'playwright';
+          import assert from 'node:assert/strict';
+          const url='https://cotiz-8ay.pages.dev',api='https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/cotiz-gateway';
+          for(const [action,status,error] of [['backup_reset',400,'recovery_refused'],['backup_issue',401,'unauthorized']]){
+            const r=await fetch(api,{method:'POST',headers:{'Content-Type':'application/json',Origin:url},body:JSON.stringify({action,payload:{},request_id:crypto.randomUUID()}),redirect:'error'});
+            assert.equal(r.status,status);assert.equal((await r.json()).error,error);
+            console.log('PASS',action,'empty request denied',r.status);
+          }
+          const browser=await chromium.launch();
+          try{
+            for(const locale of ['fr','en']){
+              const page=await browser.newPage({viewport:{width:360,height:780},serviceWorkers:'block'});
+              page.setDefaultTimeout(12000);
+              await page.route('**/*',r=>{
+                const req=r.request();
+                if(req.method()==='GET'&&req.url().startsWith(url+'/')||req.url()===api&&(req.method()==='OPTIONS'||req.method()==='POST'&&req.postDataJSON().action==='published_terms'))return r.continue();
+                return r.abort();
+              });
+              await page.goto(url+'/');
+              if(locale==='en')await page.getByText('English',{exact:true}).click();
+              await page.getByTestId('backup-open').click();
+              const form=page.getByTestId('backup-form');
+              await form.locator('[name=confirmation]').waitFor();
+              await page.getByTestId('backup-close').click();
+              await page.getByRole('button',{name:locale==='fr'?'Créer un compte':'Create account',exact:true}).click();
+              for(const id of ['cotiz-terms-link','cotiz-privacy-link']){
+                const el=page.getByTestId(id);await el.click();
+                await el.locator('..').locator('article').waitFor();
+              }
+              console.log('PASS production Chromium, recovery form, terms and privacy',locale);
+              await page.close();
+            }
+          }finally{await browser.close()}
+          JS
