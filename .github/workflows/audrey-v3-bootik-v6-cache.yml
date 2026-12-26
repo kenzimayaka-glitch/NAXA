@@ -1,0 +1,112 @@
+name: Audrey · bootik-v6-cache · intégrité publique et lecture hors ligne
+on:
+  push:
+    branches: [ci/audrey-origines-2512]
+    paths: ['.github/workflows/audrey-v3-bootik-v6-cache.yml']
+permissions: {}
+jobs:
+  client:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/audrey-origines-2512' && github.event_name == 'push' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Comparer les actifs et recomposer la version du client 20fa2720
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'JS'
+          import {createHash} from 'node:crypto'
+          import assert from 'node:assert/strict'
+          const host='bootik-d7k.pages.dev'
+          const get=async (h,p)=>{
+            for(let i=0;i<3;i++){
+              try{
+                const r=await fetch('https://'+h+p,{signal:AbortSignal.timeout(18000),redirect:'error'})
+                if(r.status!==200)throw Error('HTTP '+r.status)
+                return Buffer.from(await r.arrayBuffer())
+              }catch(e){if(i===2)throw Error('HTTP '+p+' '+e.name)}
+            }
+          }
+          const verify=async p=>{
+            const [a,b]=await Promise.all([get(host,p),get('2e7b4c1b.'+host,p)])
+            assert.ok(a.equals(b),'live/alias mismatch '+p)
+            return a
+          }
+          const sw=(await verify('/sw.js')).toString()
+          const part=/^const RELEASE=(.+);$/m.exec(sw)[1]
+          const release=JSON.parse(part)
+          const template=sw.replace(part,'/* BOOTIK_RELEASE */null')
+          const original=createHash('sha1').update('blob '+Buffer.byteLength(template)+'\0').update(template).digest('hex')
+          assert.equal(original,'976793109c3356a6f0c33cf7fd1a9cd6fa2f44c6')
+          const sum=createHash('sha256').update(template)
+          for(const path of release.files){
+            assert.ok(/^\/(?:assets\/)?[a-zA-Z0-9_.-]+$/.test(path))
+            const data=await verify(path==='/index.html'?'/':path)
+            if(path==='/index.html')assert.equal(createHash('sha256').update(data).digest('hex'),'b3b91e25d162724db392973d67bdf5f47d4b2de9d15fe101f0ba56b7a955258c')
+            sum.update(path).update(data)
+          }
+          assert.equal(sum.digest('hex').slice(0,24),release.id)
+          console.log('VERSION_OK',release.id,release.files.length)
+          JS
+      - name: Changer de langue, de thème et de connexion sans envoi
+        if: always()
+        run: |
+          set -euo pipefail
+          npm install --no-audit --no-fund --ignore-scripts playwright-core@1.57.0
+          node --input-type=module <<'JS'
+          import {chromium} from 'playwright-core'
+          import assert from 'node:assert/strict'
+          const origin='https://bootik-d7k.pages.dev'
+          const b=await chromium.launch({executablePath:'/usr/bin/google-chrome',args:['--no-sandbox']})
+          try{
+            const ctx=await b.newContext({locale:'fr-FR',viewport:{width:360,height:760},reducedMotion:'reduce'})
+            let writes=0
+            await ctx.route('**/*',r=>{
+              const q=r.request(),u=new URL(q.url())
+              if(q.method()!=='GET'){writes++;return r.abort()}
+              if(u.origin!==origin||u.pathname.startsWith('/bootik-api/'))return r.abort()
+              return r.continue()
+            })
+            const p=await ctx.newPage();p.setDefaultTimeout(13000)
+            const errors=[];p.on('pageerror',()=>errors.push(true))
+            await p.goto(origin+'/manifest.webmanifest')
+            await p.evaluate(async()=>{const c=await caches.open('bootik-shell-previous');await c.put('/qa-expired',new Response('qa'))})
+            await p.goto(origin)
+            await p.waitForFunction(()=>!!navigator.serviceWorker.controller,{},{timeout:35000})
+            const root=p.locator('main.bootik-public'),lang=p.locator('.bootik-language select'),pw=p.locator('input[type=password]'),toggle=p.locator('.bootik-theme-toggle')
+            await pw.waitFor()
+            await p.addStyleTag({content:'html {font-size:160% !important}'})
+            for(const code of ['fr','en','ar','ff-CM']){
+              await lang.selectOption(code)
+              await p.waitForFunction(code=>document.querySelector('main').lang===code,code)
+              assert.equal(await root.getAttribute('dir'),code==='ar'?'rtl':'ltr')
+              assert.ok(await toggle.getAttribute('aria-label'))
+              const old=await toggle.getAttribute('aria-pressed')
+              await toggle.click()
+              assert.notEqual(await toggle.getAttribute('aria-pressed'),old)
+              const username=p.locator('input[autocomplete=username]')
+              await username.focus()
+              await p.keyboard.press('Tab')
+              assert.ok(await pw.evaluate(x=>x===document.activeElement))
+              await p.locator('.bootik-text-action').first().click()
+              await pw.waitFor({state:'hidden'})
+              await p.locator('.bootik-text-action').first().click()
+              await pw.waitFor()
+              console.log('LANG_THEME_RECOVERY',code)
+            }
+            const cache=await p.evaluate(async()=>{
+              const names=await caches.keys()
+              const urls=(await Promise.all(names.map(async id=>(await (await caches.open(id)).keys()).map(q=>new URL(q.url))))).flat()
+              return [names.includes('bootik-shell-previous'),urls.length,urls.some(u=>u.search||u.origin!==location.origin||u.pathname.startsWith('/bootik-api/'))]
+            })
+            assert.equal(cache[0],false);assert.ok(cache[1]>1);assert.equal(cache[2],false)
+            await ctx.setOffline(true)
+            const response=await p.reload({waitUntil:'domcontentloaded'})
+            assert.ok(response.ok()&&response.fromServiceWorker())
+            await pw.waitFor()
+            await ctx.setOffline(false)
+            await p.reload({waitUntil:'domcontentloaded'})
+            await pw.waitFor()
+            assert.equal(writes,0);assert.equal(errors.length,0)
+            console.log('CACHE_RELEASE',cache[1],'OFFLINE_ONLINE_OK','ZERO_POST')
+          }finally{await b.close()}
+          JS
