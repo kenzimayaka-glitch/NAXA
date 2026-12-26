@@ -26,6 +26,72 @@ jobs:
           tail -10 "$RUNNER_TEMP/list"
           find android/app/src -name '*.kt' | grep -Ei '(activation|support|agent|[Aa]uth|account|session)' | head -80
           find scripts -type f | grep -Ei '(replay|migrat|bootstrap|fixture|supabase|seed|local-db)' | head -70
+      - name: Clé éphémère du banc Android
+        id: receiver
+        run: |
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as fmt
+          import os,pathlib
+          k=X25519PrivateKey.generate()
+          pathlib.Path(os.environ["RUNNER_TEMP"],"recipient").write_bytes(k.private_bytes(fmt.Encoding.Raw,fmt.PrivateFormat.Raw,fmt.NoEncryption()))
+          pub=k.public_key().public_bytes(fmt.Encoding.Raw,fmt.PublicFormat.Raw).hex()
+          pathlib.Path("recipient.pub").write_text(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as out: print('pub='+pub,file=out)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: receiver-${{ steps.receiver.outputs.pub }}
+          path: recipient.pub
+          retention-days: 1
+      - name: Vérifier les entrées privées Audrey
+        env:
+          READ_TOKEN: ${{ github.token }}
+          SOURCE: 4e32cda3c5685bc1be442dcc3dbe256868f564b9
+          CHECKSUM: 80ff57279e6662fd469c36b8ddf085008cefed72af71302ad1d74603fd380439
+        run: |
+          python3 - <<'PY'
+          import base64,hashlib,json,os,pathlib,re,time,urllib.request,zlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(ref):
+              url='https://api.github.com/repos/'+os.environ['GITHUB_REPOSITORY']+'/contents/.github/workflows/plus-isolated.yml?ref='+ref
+              req=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ['READ_TOKEN'],'Accept':'application/vnd.github.raw+json','Cache-Control':'no-cache'})
+              with urllib.request.urlopen(req,timeout=25) as r: s=r.read().decode()
+              if s.startswith('{'): s=base64.b64decode(json.loads(s)['content']).decode()
+              line=s.rstrip().splitlines()[-1]
+              return json.loads(line[8:]) if line.startswith('# INPUT ') else {}
+          run=os.environ['GITHUB_RUN_ID']
+          for attempt in range(145):
+              try: part=read('qa/plus-lab-422771a3')
+              except (ValueError,OSError): part={}
+              if part.get('run')==run and part.get('last'): break
+              time.sleep(5)
+          else: raise SystemExit('Input not received')
+          parts=[]
+          while True:
+              assert len(parts)<70 and part['run']==run
+              parts.append(part['data'])
+              if not part['prev']: break
+              assert re.fullmatch('[a-f0-9]{40}',part['prev'])
+              part=read(part['prev'])
+          data=base64.b64decode(''.join(reversed(parts)),validate=True)
+          fp=pathlib.Path(os.environ["RUNNER_TEMP"],"recipient")
+          private=X25519PrivateKey.from_private_bytes(fp.read_bytes())
+          fp.unlink()
+          ctx=(run+':'+os.environ["SOURCE"]).encode()
+          key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=ctx).derive(private.exchange(X25519PublicKey.from_public_bytes(data[:32])))
+          packet=AESGCM(key).decrypt(data[32:44],data[44:],ctx)
+          assert hashlib.sha256(packet).hexdigest()==os.environ["CHECKSUM"]
+          import zipfile,io
+          z=zipfile.ZipFile(io.BytesIO(packet))
+          assert all(not p.startswith("/") and ".." not in p.split("/") for p in z.namelist())
+          z.extractall("sources/NAXA")
+          print("Archive vérifiée",len(z.namelist()),"fichiers")
+          PY
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -44,7 +110,7 @@ jobs:
           cp app/src/debug/res/raw/qa.pem "$RUNNER_TEMP/qa.pem"
           echo '<network-security-config><domain-config><domain>localhost</domain><trust-anchors><certificates src="@raw/qa"/></trust-anchors></domain-config></network-security-config>' > app/src/debug/res/xml/lab.xml
           echo '<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:networkSecurityConfig="@xml/lab"/></manifest>' > app/src/debug/AndroidManifest.xml
-          echo 'dependencies { androidTestImplementation(platform("androidx.compose:compose-bom:2024.12.01")); androidTestImplementation("androidx.compose.ui:ui-test-junit4"); debugImplementation("androidx.compose.ui:ui-test-manifest") }' >> app/build.gradle.kts
+          echo 'dependencies { debugImplementation("androidx.compose.ui:ui-test-manifest") }' >> app/build.gradle.kts
           mv app/src/androidTest "$RUNNER_TEMP/other-tests"
           mkdir -p app/src/androidTest/java/cm/naxa/app
           sed -i 's/^private class StaffSession : CookieJar/internal class StaffSession : CookieJar/' app/src/main/java/cm/naxa/app/NativeStaffSupport.kt
@@ -101,6 +167,38 @@ jobs:
              awaitText("Aucun dossier.")
              ui.onNodeWithText("Quitter le support").assertExists()
            }
+           @Test fun partnerQueue() {
+             val arg=InstrumentationRegistry.getArguments()
+             val store=SecureTokenStore(InstrumentationRegistry.getInstrumentation().targetContext)
+             store.save(requireNotNull(arg.getString("session8")),"unused")
+             try {
+               val auth=AuthRepository(store)
+               val admin=runBlocking { requireNotNull(auth.restoreSession()) }
+               check(admin.activeWorkspace=="admin")
+               val ops=NativeOperations(auth,admin)
+               val row=runBlocking { ops.subscriptions().single() }
+               check(row.hasVerifiedFeeScope())
+               check(row.getString("owner_name")=="Titulaire QA")
+               check(row.getString("payer_account")=="••••2345")
+               check(row.getString("universe_slug")=="examens")
+               check(row.getString("period_start")=="2026-12-01" && row.getString("due_date")=="2026-12-31")
+               val changed=JSONObject(row.toString()).put("due_date","2027-01-01")
+               runBlocking {
+                  check(runCatching {ops.reviewFee(changed,true,"")}.exceptionOrNull() is IllegalArgumentException)
+               }
+               ui.setContent { MaterialTheme { SubscriptionPage(ops) } }
+               awaitText("Titulaire · Titulaire QA")
+               ui.onNode(isToggleable()).assertIsEnabled()
+               val client=okhttp3.OkHttpClient()
+               client.newCall(okhttp3.Request.Builder().url("https://localhost:8443/fixture/suspend").build()).execute().use { check(it.isSuccessful) }
+               click("Actualiser")
+               awaitText("Titulaire, univers ou accès à vérifier")
+               ui.onNode(isToggleable()).assertIsNotEnabled()
+               runBlocking {
+                  check(runCatching {ops.reviewFee(row,true,"")}.exceptionOrNull() is IllegalArgumentException)
+               }
+             } finally {store.clear()}
+           }
           }
           KT
           export NAXA_BASE_URL=https://localhost:8443 SUPABASE_URL=https://localhost:8443 SUPABASE_ANON_KEY=lab-only NAXA_ANDROID_VERSION_CODE=12 NAXA_ANDROID_VERSION_NAME=1.0.4
@@ -111,7 +209,7 @@ jobs:
           set -eu
           api="$RUNNER_TEMP/api"
           mkdir -p "$api"
-          cp --parents src/app/api/{auth/login,support-agent/session,v1/auth/professional-activation}/route.ts src/lib/{auth/{professional-activation*,pwned-passwords,finalized-profile},pharmacie-rate-limit,support/agent-auth,supabase/server}.ts "$api"
+          cp --parents src/app/api/{auth/login,v1/auth/session,support-agent/session,v1/auth/professional-activation}/route.ts src/lib/{auth/{professional-activation*,pwned-passwords,finalized-profile},pharmacie-rate-limit,support/agent-auth,email/queue-welcome,supabase/{server,android-partner,bearer-auth}}.ts "$api"
           cd "$api"
           echo '{"private":true}' > package.json
           echo '{"compilerOptions":{"baseUrl":".","paths":{"@/*":["./src/*"]}}}' > tsconfig.json
@@ -219,17 +317,55 @@ jobs:
           else: raise RuntimeError('service failed')
           assert resp.status_code==200 and resp.json()['available']
           print('API_READY')
+          qa8=pathlib.Path('sources/NAXA/qa008.sql').read_text()
+          a=sessions['admin'][0]
+          o=sessions['partner'][0]
+          p=str(uuid.uuid4())
+          apply(qa8[qa8.index('create table partners'):qa8.index('-- N03-008')])
+          apply("""create function public.naxa_business_function() returns text language sql stable as $select role::text from public.profiles where id=auth.uid()$;
+          grant select on public.profiles to authenticated;
+          revoke all on partners,admin_partner_dossiers,partner_members,partner_universes,partner_subscriptions,partner_subscription_payments from anon,authenticated;""")
+          apply(qa8[qa8.index('-- N03-008'):qa8.index('do $')])
+          apply(f"""insert into profiles(id,actif,role,first_name,last_name,age_verified) values('{a}',true,'admin','Adm','QA',true),('{o}',true,'client','Titulaire','QA',true);
+          insert into partners values('{p}','Site A','active');
+          insert into admin_partner_dossiers values('{p}','{o}','examens','validated');
+          insert into partner_members values('{p}','{o}','owner');
+          insert into partner_universes values('{p}','examens',true);
+          insert into partner_subscriptions values('{p}','examens','2026-12-01','2026-12-31','active');
+          insert into partner_subscription_payments select gen_random_uuid(),'{p}',100,'orange_money','000012345','QA',now(),s,now(),'{o}' from unnest(array['pending','confirmed']) s;
+          notify pgrst,'reload schema';""")
+          time.sleep(2)
+          rpc=base+'/rest/v1/rpc/admin_lister_reglements_partenaires'
+          for role,status in [('admin',200),('patient',403),('partner',403)]:
+              response=requests.post(rpc,json={'p_status':'pending'},headers={'apikey':config['ANON_KEY'],'Authorization':'Bearer '+sessions[role][1]})
+              print('QA008',role,response.status_code)
+              assert response.status_code==status
+              if role=='admin': assert len(response.json())==1 and response.json()[0]['payer_account']=='••••2345'
+          assert requests.get(api+'v1/auth/session',headers={'Authorization':'Bearer '+sessions['admin'][1]},timeout=25).json()['profile']['activeWorkspace']=='admin'
+          (tmp/'admin').write_text(sessions['admin'][1]+'\n')
+          (tmp/'admin').chmod(0o600)
+          (tmp/'anon').write_text(config['ANON_KEY'])
+          (tmp/'anon').chmod(0o600)
           (tmp/'codes').write_text(codes['agent']+' '+codes['assistance']+'\n')
           (tmp/'codes').chmod(0o600)
           (tmp/'bridge.cjs').write_text("""
           const fs=require('fs'),https=require('https'),http=require('http');
           https.createServer({key:fs.readFileSync('qa.key'),cert:fs.readFileSync('qa.pem')},(req,res)=>{
-           if(!['/api/v1/auth/professional-activation','/api/auth/login','/api/support-agent/session'].includes(req.url)){res.writeHead(404);res.end();return}
+           if(req.url==='/fixture/suspend'){
+             const sql="update partners set status='suspended';update partner_universes set enabled=false;"
+             require('child_process').execFileSync('psql',['-Xq','-v','ON_ERROR_STOP=1',process.env.LOCAL_DB,'-c',sql])
+             res.writeHead(200);res.end();return
+           }
+           if(req.url==='/rest/v1/rpc/admin_lister_reglements_partenaires'){
+             const out=http.request({host:'127.0.0.1',port:54321,path:req.url,method:req.method,headers:{...req.headers,host:'127.0.0.1:54321',apikey:fs.readFileSync('anon','utf8')}},r=>{console.log(req.url,r.statusCode);res.writeHead(r.statusCode,r.headers);r.pipe(res)})
+             req.pipe(out);return
+           }
+           if(!['/api/v1/auth/session','/api/v1/auth/professional-activation','/api/auth/login','/api/support-agent/session'].includes(req.url)){res.writeHead(404);res.end();return}
            const out=http.request({host:'127.0.0.1',port:3000,path:req.url,method:req.method,headers:{...req.headers,host:'127.0.0.1:3000'}},r=>{console.log(req.url,r.statusCode);res.writeHead(r.statusCode,r.headers);r.pipe(res)});
            out.on('error',()=>{res.writeHead(502);res.end()});req.pipe(out)
           }).listen(8443,'127.0.0.1')
           """)
-          subprocess.Popen(['node','bridge.cjs'],cwd=tmp,stdout=open(tmp/'bridge.log','w'),stderr=subprocess.STDOUT)
+          subprocess.Popen(['node','bridge.cjs'],cwd=tmp,env=dict(os.environ,LOCAL_DB=config['DB_URL']),stdout=open(tmp/'bridge.log','w'),stderr=subprocess.STDOUT)
           PY
       - if: failure()
         run: |
@@ -244,9 +380,10 @@ jobs:
           adb install sources/NAXA/android/app/build/outputs/apk/debug/*.apk
           adb install sources/NAXA/android/app/build/outputs/apk/androidTest/debug/*.apk
           read -r pin expired < "$RUNNER_TEMP/codes"
-          adb shell am instrument -w -r -e class cm.naxa.app.Connected007 -e pin "$pin" -e expired "$expired" cm.naxa.app.alpha4.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/result"
+          read -r session8 < "$RUNNER_TEMP/admin"
+          adb shell am instrument -w -r -e class cm.naxa.app.Connected007 -e session8 "$session8" -e pin "$pin" -e expired "$expired" cm.naxa.app.alpha4.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/result"
           grep -E 'OK \(|FAILURES|^at cm.naxa.app.Connected007|^INSTRUMENTATION_CODE|^INSTRUMENTATION_STATUS: stack=' "$RUNNER_TEMP/result" | cut -c1-145 || true
-          grep -F 'OK (1 test)' "$RUNNER_TEMP/result"
+          grep -F 'OK (2 tests)' "$RUNNER_TEMP/result"
           SH
       - uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -256,4 +393,6 @@ jobs:
           disable-animations: true
           script: bash "$RUNNER_TEMP/test.sh"
       - if: always()
-        run: cat "$RUNNER_TEMP/bridge.log" || true
+        run: |
+          cat "$RUNNER_TEMP/bridge.log" || true
+          grep -E "Connected007.kt:|^java.lang|^androidx.compose.ui.test.*Error|^Caused by:" "$RUNNER_TEMP/result" | cut -c1-145 | head -12 || true
