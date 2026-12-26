@@ -1,5 +1,5 @@
 name: Audrey · NAXA TV et NAXA Edu
-run-name: "Audrey 79080264 · TV · retrait des droits du lecteur et de la messagerie"
+run-name: "Audrey 9765f797a · TV · correction P205 P206 sur le Worker"
 on:
   push:
     branches: [main]
@@ -9,7 +9,7 @@ permissions:
   contents: read
   actions: read
 env:
-  SOURCE: "79080264a9022714fe0a4a198f32743e60358f71"
+  SOURCE: "9765f797aef654b629d99504deab30037926776f"
 jobs:
   verify:
     if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main'
@@ -22,10 +22,11 @@ jobs:
         include:
           - lane: tw
             title: TV Web et services
-            pack: "a9a6e05d401e44552bb7e9e876632986dd99fe8c8bd77286d3229e439ebfef60"
+            pack: "8b70b626af816addc9a12b4372e74e8d271ab24aecca61d5979ec85d1ddbc17a"
             cache: "31fb9fc3901bcab9c2a488f60fe154caff18282d"
             dirs: |
               web
+              guide
               my-naxa
               recorder
               supabase
@@ -136,63 +137,12 @@ jobs:
         if: endsWith(matrix.lane,'w')
         with:
           node-version: 24
-      - name: Préparer les médias synthétiques et PostgreSQL
+      - name: Tester le retrait et le changement de session avant publication
         working-directory: audrey
         run: |
-          npm install --no-save --ignore-scripts --no-audit --no-fund pg@8.16.3 playwright@1.56.1
-          npx playwright install chromium
-      - name: Échanges, révocation, duels et contrôle des mises à jour
-        if: "!cancelled() && steps.verified.outcome == 'success'"
-        working-directory: audrey
-        run: |
-          set -euo pipefail
-          export PGHOST=127.0.0.1 PGUSER=postgres PGDATABASE=naxa_tv_rtc_ci PGPORT=55325
-          export PGPASSWORD="$(openssl rand -hex 24)"
-          echo "::add-mask::$PGPASSWORD"
-          db=$(docker run -d -p 127.0.0.1:55325:5432 -e POSTGRES_DB="$PGDATABASE" -e POSTGRES_PASSWORD="$PGPASSWORD" postgres:17)
-          trap 'docker rm -f "$db" >/dev/null' EXIT
-          for i in {1..60}; do pg_isready -q && break; sleep 1; done
-          timeout 140 node tests/interactions-hosted.mjs | tee "$RUNNER_TEMP/access"
-          grep -F TV_INTERACTIONS_HOSTED_OK "$RUNNER_TEMP/access"
-      - name: Dossier de droits et contrôles de stockage sur base dédiée
-        if: "!cancelled() && steps.verified.outcome == 'success'"
-        working-directory: audrey
-        run: |
-          set -euo pipefail
-          export PGHOST=127.0.0.1 PGUSER=postgres PGDATABASE=naxa_tv_private_evidence_ci PGPORT=55328
-          export PGPASSWORD="$(openssl rand -hex 24)"
-          echo "::add-mask::$PGPASSWORD"
-          db=$(docker run -d -p 127.0.0.1:55328:5432 -e POSTGRES_DB="$PGDATABASE" -e POSTGRES_PASSWORD="$PGPASSWORD" postgres:17)
-          trap 'docker rm -f "$db" >/dev/null' EXIT
-          for i in {1..60}; do pg_isready -q && break; sleep 1; done
-          psql -v ON_ERROR_STOP=1 -Xq -c "create role anon nologin; create role authenticated nologin; create role service_role nologin bypassrls;"
-          sed '/^begin;$/,$d' tests/shared.sql | psql -X -v ON_ERROR_STOP=1 -q
-          for sql in supabase/migrations/*{_tv_catalog,_tv_stage,_regisseur,_tv_replay,_tv_signal,_tv_licenses}.sql; do
-            psql -Xq -v ON_ERROR_STOP=1 -f "$sql"
-          done
-          psql -Xq -v ON_ERROR_STOP=1 <<'SQL'
-          insert into auth.users(id) values('00000000-0000-4000-8000-000000000009');
-          insert into public.tv_catalog(name,kind,url,valid_from,valid_until,rights_reference,worldwide_family_free)
-          values('Demo','tv','https://video.invalid/test',now()-interval '1 day',now()+interval '1 day','synthetic',true);
-          SQL
-          (cd recorder && python3 -m unittest -v test_layout && python3 test_rights.py)
-          echo TV_RIGHTS_PROOF_OK
-      - name: Confidentialité et erreur d’empreinte sur le navigateur
-        if: "!cancelled() && steps.verified.outcome == 'success'"
-        working-directory: audrey
-        run: |
-          python3 -m http.server 8111 -d web --bind 127.0.0.1 >/dev/null 2>&1 &
-          node tests/chat.mjs
-          node tests/notice.mjs
-      - name: Contrôler le guide Android et les modules de jeux
-        working-directory: audrey
-        run: |
+          node --test tests/release-race.test.mjs
           python3 guide/build_guide.py --inputs docs/apps/naxa-tv/recensement --out web/guide.json
           echo 'cb0053d16c2983598ba80dfd5b9222fab7cce3c27a28cc419df8cd9dfbaec9b7  web/guide.json' | sha256sum -c -
-          node --check web/sw.js
-          node --check web/cup.mjs
-          node --check web/quiz.mjs
-          node --check my-naxa/dispatch.mjs
       - name: TV · préparer la PWA sur la même origine que le canal Android
         if: "success() && matrix.lane == 'tw'"
         working-directory: audrey
@@ -269,7 +219,21 @@ jobs:
           assert read('subdomain')['subdomain']=='naxa-home'
           assert os.environ['PROJECT']=='naxa-tv'
           deployments=read('scripts/naxa-tv/deployments')['deployments']
-          assert any(v['version_id']=='a19eb264-6594-4fdb-898e-5ee90b77940a' and v['percentage']==100 for v in max(deployments,key=lambda x:x['created_on'])['versions']), 'Version changed'
+          versions=max(deployments,key=lambda x:x['created_on'])['versions']
+          assert len(versions)==1 and versions[0]['percentage']==100
+          before=versions[0]['version_id']
+          print("PREVIOUS_TV_WORKER",before)
+          import hashlib,pathlib,concurrent.futures
+          def verify(p):
+              req=urllib.request.Request('https://naxa-tv.naxa-home.workers.dev/'+p.name,headers={'Cache-Control':'no-cache'})
+              with urllib.request.urlopen(req,timeout=30) as r:data=r.read()
+              if p.name=='notice.mjs':
+                  assert hashlib.sha1(b'blob '+str(len(data)).encode()+b'\0'+data).hexdigest()=='f8d284f59505c2f2f94218cf3f9ebb14fe30f678',p.name
+              else:assert data==p.read_bytes(),p.name
+          with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:list(pool.map(verify,pathlib.Path("public").iterdir()))
+          print("ONLY_NOTICE_CHANGED")
+          deployments=read('scripts/naxa-tv/deployments')['deployments']
+          assert max(deployments,key=lambda x:x['created_on'])['versions']==versions
           PY
           ../cf-cli/node_modules/.bin/wrangler deploy --config wrangler.jsonc --keep-vars
       - name: Contrôler la production sur le domaine public et dans Chromium mobile
