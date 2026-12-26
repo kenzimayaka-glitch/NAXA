@@ -1,5 +1,5 @@
 name: Audrey · NAXA TV et NAXA Edu
-run-name: "Audrey aac2aa736 · TV 0.3.5 · recettes de régie d9n"
+run-name: "Audrey 0a346af8d · TV 0.3.5 · recettes Android d9c"
 on:
   push:
     branches: ['ci/audrey-tv-edu-20261226-r2']
@@ -9,7 +9,7 @@ permissions:
   contents: read
   actions: read
 env:
-  SOURCE: "aac2aa736c92c3833d272e322c4e0821197e4baf"
+  SOURCE: "0a346af8d10f6dff46d697fc7dc7e90d8b94bedb"
 jobs:
   verify:
     if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/audrey-tv-edu-20261226-r2'
@@ -19,7 +19,7 @@ jobs:
         include:
           - lane: ta
             title: TV Android
-            pack: "4a5eb71fd5ee451bf0ddffb459590b7d7b6564b591ebd5ad4f02b2d509e44fd6"
+            pack: "f20e703e73bf3064187cbb5e427bbac96e15d8dd31d8be403854395690c9525a"
             cache: "31fb9fc3901bcab9c2a488f60fe154caff18282d"
             dirs: |
               app
@@ -262,6 +262,35 @@ jobs:
               envfile.unlink(missing_ok=True)
               shutil.rmtree(web)
           PY
+      - uses: actions/setup-java@v4
+        if: endsWith(matrix.lane,'a')
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        if: endsWith(matrix.lane,'a')
+        with:
+          cache-disabled: true
+          gradle-version: ${{ matrix.gradle }}
+      - name: Configurer le miroir Maven Central de Google pour ce runner
+        if: matrix.lane == 'ea'
+        run: |
+          set -euo pipefail
+          base=https://maven-central.storage-download.googleapis.com/maven2/
+          curl -fsSL --max-time 20 --retry 2 "${base}org/jetbrains/kotlin/kotlin-reflect/1.9.22/kotlin-reflect-1.9.22.pom" -o /dev/null
+          init="${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          mkdir -p "$init"
+          cat >"$init/naxa-central.gradle" <<'GROOVY'
+          settingsEvaluated { s ->
+              [s.pluginManagement.repositories,s.dependencyResolutionManagement.repositories].each { repos ->
+                  repos.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url.host in ['repo.maven.apache.org','repo1.maven.org']) {
+                          repo.url = java.net.URI.create("https://maven-central.storage-download.googleapis.com/maven2/")
+                      }
+                  }
+              }
+          }
+          GROOVY
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -273,3 +302,74 @@ jobs:
           grep -Fx '# pass 30' "$RUNNER_TEMP/regie.tap"
       - name: Continuer la préparation Android
         run: echo "REGIE_30"
+      - name: Générer les trois formats originaux pour le lecteur Media3
+        working-directory: audrey
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get install -y -qq --no-install-recommends ffmpeg python3-pil
+          TV_TEST_ASSETS="$PWD/app/src/androidTest/assets/wouri" /usr/bin/python3 tests/format-fixtures.py
+      - name: Construire la version distribuable avec les paramètres publics vérifiés
+        if: endsWith(matrix.lane,'a')
+        working-directory: audrey
+        run: |
+          python3 - <<'PY'
+          import json,os,subprocess,zipfile,pathlib,hashlib
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'qualification-client.json'
+          settings=json.loads(p.read_text())
+          p.unlink()
+          gradle=['gradle','--no-daemon','--configure-on-demand','--max-workers=2']
+          target='${{ matrix.module }}'
+          tasks=[target+':assembleDebug',target+':assembleDebugAndroidTest']
+          if os.environ['LANE']=='ta':
+              tasks.extend([target+':testDebugUnitTest'])
+          subprocess.run(gradle+tasks,check=True)
+          if os.environ['LANE']=='ta':
+              from xml.etree import ElementTree as ET
+              cases=[r for p in pathlib.Path('app/build/test-results').rglob('TEST-*.xml') for r in ET.parse(p).iter('testcase')]
+              print("JVM",len(cases),[r.get('name') for r in cases])
+              for r in cases: print("PASSED_JVM",r.get("classname"),r.get("name"))
+              assert len(cases)>=4 and all(r.find(x) is None for r in cases for x in ('skipped','failure','error'))
+          PY
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 600 /dev/kvm
+      - name: Parcours sur émulateur Android
+        if: endsWith(matrix.lane,'a')
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          arch: x86_64
+          target: default
+          profile: pixel_6
+          disk-size: 4096M
+          emulator-boot-timeout: 420
+          disable-animations: true
+          script: |
+            cd audrey && gradle --no-daemon --configure-on-demand --max-workers=2 ${{ matrix.module }}:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=${{ matrix.tests }}
+            bash "$GITHUB_WORKSPACE/audrey/tests/probe.sh"
+      - name: Vérifier les scénarios réellement exécutés
+        if: endsWith(matrix.lane,'a')
+        working-directory: audrey
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          rows=[c for p in Path('.').rglob('androidTest-results/connected/**/TEST-*.xml') for c in ET.parse(p).iter('testcase')]
+          print('DEVICE',len(rows),[r.get('name') for r in rows])
+          for r in rows: print("PASSED_DEVICE",r.get("classname"),r.get("name"))
+          assert len(rows)>=7 and all(c.find(x) is None for c in rows for x in ('error','failure','skipped'))
+          assert set("${{ matrix.tests }}".split(',')) <= {c.get('classname') for c in rows}
+          PY
+      - name: Relever les cas échoués
+        if: failure()
+        working-directory: audrey
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          for xml in Path('app/build').rglob('TEST-*.xml'):
+              for c in ET.parse(xml).iter('testcase'):
+                  for e in c:
+                      if e.tag in ('failure','error','skipped'):
+                          print("CASE_FAIL",c.get('classname'),c.get('name'),(e.text or '')[:430].replace('\n',' '),[s.strip() for s in (e.text or '').splitlines() if 'cm.naxa.tv.' in s][:3])
+          PY
