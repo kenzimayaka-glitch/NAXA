@@ -1,0 +1,110 @@
+name: MY NAXA · Validation SQL privée a1f3714b
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/my-naxa-validation-privee-a1f3714b.yml']
+permissions:
+  contents: read
+env:
+  SOURCE: a1f3714b4f25b1c8eb0a7592a70bf0f2f7e9e0b7
+  CHECKSUM: 7929a2bf0e5d9d90098699a2764258a1a1df14fe1d18db985572b8e1d99ea049
+jobs:
+  test:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: isolated
+          POSTGRES_DB: control_jobly_test
+        ports: ['127.0.0.1:5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d control_jobly_test"
+          --health-interval 4s --health-timeout 5s --health-retries 15
+    steps:
+      - name: Créer la clé éphémère de cette seule exécution
+        id: channel
+        run: |
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as fmt
+          import os,pathlib
+          k=X25519PrivateKey.generate()
+          pathlib.Path(os.environ["RUNNER_TEMP"],"recipient").write_bytes(k.private_bytes(fmt.Encoding.Raw,fmt.PrivateFormat.Raw,fmt.NoEncryption()))
+          pub=k.public_key().public_bytes(fmt.Encoding.Raw,fmt.PublicFormat.Raw).hex()
+          pathlib.Path("recipient.pub").write_text(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as out: print('pub='+pub,file=out)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ steps.channel.outputs.pub }}
+          path: recipient.pub
+          retention-days: 1
+      - name: Vérifier les entrées Git Audrey avant toute exécution
+        env:
+          READ_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import base64,hashlib,json,os,pathlib,re,time,urllib.request,zlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(ref):
+              url='https://api.github.com/repos/'+os.environ['GITHUB_REPOSITORY']+'/contents/.github/workflows/my-naxa-validation-privee-a1f3714b.yml?ref='+ref
+              req=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ['READ_TOKEN'],'Accept':'application/vnd.github.raw+json','Cache-Control':'no-cache'})
+              with urllib.request.urlopen(req,timeout=25) as r: s=r.read().decode()
+              if s.startswith('{'): s=base64.b64decode(json.loads(s)['content']).decode()
+              line=s.rstrip().splitlines()[-1]
+              return json.loads(line[8:]) if line.startswith('# INPUT ') else {}
+          run=os.environ['GITHUB_RUN_ID']
+          for attempt in range(65):
+              try: part=read('main')
+              except (ValueError,OSError): part={}
+              if part.get('run')==run and part.get('last'): break
+              time.sleep(5)
+          else: raise SystemExit('Input not received')
+          parts=[]
+          while True:
+              assert len(parts)<15 and part['run']==run
+              parts.append(part['data'])
+              if not part['prev']: break
+              assert re.fullmatch('[a-f0-9]{40}',part['prev'])
+              part=read(part['prev'])
+          data=base64.b64decode(''.join(reversed(parts)),validate=True)
+          fp=pathlib.Path(os.environ["RUNNER_TEMP"],"recipient")
+          private=X25519PrivateKey.from_private_bytes(fp.read_bytes())
+          fp.unlink()
+          ctx=(run+':'+os.environ["SOURCE"]).encode()
+          key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=ctx).derive(private.exchange(X25519PublicKey.from_public_bytes(data[:32])))
+          packet=AESGCM(key).decrypt(data[32:44],data[44:],ctx)
+          assert hashlib.sha256(packet).hexdigest()==os.environ["CHECKSUM"]
+          source=json.loads(zlib.decompress(packet))
+          assert source["source"]==os.environ["SOURCE"]
+          for entry in source["files"]:
+              path=pathlib.Path(entry['path'])
+              assert not path.is_absolute() and '..' not in path.parts and str(path).startswith(('apps/android/my-naxa/','apps/web/naxa-control/','apps/server/naxa-control/','supabase/drafts/','supabase/local-tests/'))
+              body=base64.b64decode(entry['data'])
+              assert hashlib.sha1(b'blob '+str(len(body)).encode()+b'\0'+body).hexdigest()==entry['sha']
+              path.parent.mkdir(parents=True,exist_ok=True)
+              path.write_bytes(body)
+              if entry['mode']=='100755': path.chmod(0o755)
+          print("VERIFIED_MY_NAXA_ISOLATED",len(source['files']))
+          PY
+      - name: Rejouer uniquement sur PostgreSQL 17 jetable
+        env:
+          PGHOST: 127.0.0.1
+          PGPASSWORD: isolated
+          PGUSER: postgres
+          PGDATABASE: postgres
+        run: |
+          set -euo pipefail
+          psql -X -q -v ON_ERROR_STOP=1 -f supabase/local-tests/check.sql > "$RUNNER_TEMP/qa.log" 2>&1 || {
+            grep -E 'ERROR:|PHASE_|FATAL:|NOTICE: .*_OK' "$RUNNER_TEMP/qa.log" | tail -20 | cut -c1-185
+            exit 1
+          }
+          grep -E 'PHASE_|NOTICE: .*_OK' "$RUNNER_TEMP/qa.log"
+          echo MY_NAXA_THREE_TRANSACTIONS_OK
