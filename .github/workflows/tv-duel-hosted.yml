@@ -1,0 +1,93 @@
+name: TV hosted duel
+on:
+  push:
+    branches: [ci/audrey-tv-edu-20261226-r2]
+    paths: [.github/workflows/tv-duel-hosted.yml]
+permissions:
+  contents: read
+jobs:
+  hosted:
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    steps:
+      - id: receive
+        run: |
+          umask 077
+          /usr/bin/python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          import os,pathlib
+          k=X25519PrivateKey.generate()
+          pathlib.Path(os.environ['RUNNER_TEMP'],'private').write_bytes(k.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=k.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          pathlib.Path('recipient.txt').write_text(pub)
+          print('pub='+pub,file=open(os.environ['GITHUB_OUTPUT'],'a'))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ steps.receive.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Two sessions and five rounds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          /usr/bin/python3 - <<'PY'
+          import os,time,json,pathlib,urllib.request as http,urllib.error as errors,hashlib,base64
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          env=os.environ
+          k=X25519PrivateKey.from_private_bytes(pathlib.Path(env['RUNNER_TEMP'],'private').read_bytes())
+          ctx=env['GITHUB_RUN_ID'].encode()
+          url='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/.github/workflows/tv-duel-hosted.yml?ref=ci%2Faudrey-tv-edu-20261226-r2'
+          for _ in range(65):
+              req=http.Request(url,headers={'Authorization':'Bearer '+env['GH_TOKEN'],'Accept':'application/vnd.github.raw+json','Cache-Control':'no-cache'})
+              msg=http.urlopen(req,timeout=12).read().decode().splitlines()[-1]
+              if msg.startswith('# sealed '):break
+              time.sleep(6)
+          else:raise RuntimeError('No delivery')
+          data=base64.b64decode(msg[9:])
+          key=hashlib.sha256(k.exchange(X25519PublicKey.from_public_bytes(data[:32]))+ctx).digest()
+          cfg=json.loads(AESGCM(key).decrypt(data[32:44],data[44:],ctx))
+          def call(path,body,token=None):
+              headers={'Content-Type':'application/json','apikey':cfg['key']}
+              if token:headers['Authorization']='Bearer '+token
+              req=http.Request('https://ykgjfindlgseegmznaog.supabase.co'+path,json.dumps(body).encode(),headers)
+              with http.urlopen(req,timeout=8) as r:return json.loads(r.read() or b'{}')
+          def login(i):
+              ans=call('/auth/v1/token?grant_type=password',cfg['accounts'][i])
+              assert ans['user']['id']==cfg['ids'][i]
+              return ans['access_token']
+          tokens=[login(0),login(1)]
+          print('Two distinct authenticated accounts')
+          def rpc(i,action,**args):
+              return call('/rest/v1/rpc/tv_quiz',dict(p_action=action,p_game=7,**args),tokens[i])
+          room=rpc(0,'create')['id']
+          def play(i,action='read',**args):return rpc(i,action,p_room=room,**args)
+          assert play(1,'join')['id']==room
+          for n in range(1,6):
+              for _ in range(32):
+                  a=play(0)
+                  if a.get('round')==n:break
+                  time.sleep(1)
+              b=play(1)
+              assert a['round']==b['round']==n and a['prompt']==b['prompt'] and 'review' not in a and 'review' not in b
+              for i in range(2):
+                  play(i,'answer',p_round=n,p_pick=i)
+                  if n==2:tokens[i]=login(i)
+                  assert play(i)['answered']
+              print('Round',n,'synchronized')
+          for _ in range(32):
+              a=play(0)
+              if a.get('done'):break
+              time.sleep(1)
+          b=play(1)
+          assert a['mine']==b['other'] and b['mine']==a['other'] and len(a['review'])==len(b['review'])==5
+          print('Mirrored results verified')
+          call('/auth/v1/logout?scope=local',{},tokens[1])
+          try:play(1)
+          except errors.HTTPError as e:assert e.code in (401,403)
+          else:raise AssertionError('Session not revoked')
+          assert play(0)['done']
+          print('Revoked session refused, other session preserved')
+          PY
