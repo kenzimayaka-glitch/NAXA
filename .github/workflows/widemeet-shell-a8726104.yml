@@ -1,4 +1,4 @@
-name: WideMeet · Test média local et compilation release non signée
+name: WideMeet · Admission de réunion et retrait des droits en cours de session
 on:
   push:
     branches: ['qa/widemeet-native-shell-a8726104']
@@ -51,7 +51,7 @@ jobs:
           keyfile=pathlib.Path(os.environ['RUNNER_TEMP'])/'receiver.pem'
           private=serialization.load_pem_private_key(keyfile.read_bytes(),password=None)
           keyfile.unlink()
-          key=HKDF(hashes.SHA256(),32,None,b'wm-qa-v1').derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('91f616fce502e7850b5b734fd3c00b0b86af4ca76e25f55779bc92073c36900f'))))
+          key=HKDF(hashes.SHA256(),32,None,b'wm-qa-v1').derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('c801e09d879b800daa5c91c082b5827f706bf9ad80c49d205719e7c899de3658'))))
           req=urllib.request.Request('https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/wm-qa-a8726104.capsule?ref=qa%2Fwidemeet-native-shell-a8726104',headers={'Authorization':'Bearer '+os.environ.pop('GH_TOKEN'),'Accept':'application/vnd.github.raw+json'})
           for attempt in range(48):
               try:
@@ -63,7 +63,7 @@ jobs:
                   time.sleep(10)
           else: raise SystemExit('No capsule')
           data=AESGCM(key).decrypt(blob[:12],blob[12:],b'wm-qa-v1')
-          assert hashlib.sha256(data).hexdigest()=='62b179b63994f63cba596eacd8160def9fa4c05d04b6349265de9ded69c20d67'
+          assert hashlib.sha256(data).hexdigest()=='bd8b00d51a41f51b88e793b23b8c46e6f75772f5f55f061855affdb28ba34545'
           state=json.loads(zlib.decompress(data))
           dest=pathlib.Path(os.environ['RUNNER_TEMP'])/'wm-only'
           for path,h in state['manifest'].items():
@@ -89,16 +89,18 @@ jobs:
           root=pathlib.Path(os.environ['RUNNER_TEMP'])
           key=secrets.token_hex(8)
           secret=secrets.token_hex(32)
-          room=str(uuid.uuid4())
+          callId,meetingId,mismatchId=[str(uuid.uuid4()) for _ in range(3)]
+          room="wm-direct-"+callId
           member,peer,other=[str(uuid.uuid4()) for i in range(3)]
           (root/'lab.yaml').write_text('port: 7880\nrtc:\n  tcp_port: 7881\n  udp_port: 7882\n  use_external_ip: false\n  node_ip: 10.0.2.2\nkeys:\n  "'+key+'": "'+secret+'"\n')
           def enc(b):return base64.urlsafe_b64encode(b).rstrip(b'=')
-          def token(person):
+          def token(person,target=room):
               now=int(time.time())
-              claims=dict(iss=key,sub=person,exp=now+2400,nbf=now-30,video=dict(room=room,roomJoin=True,canPublish=person==member,canSubscribe=True,canPublishData=False))
+              claims=dict(iss=key,sub=person,exp=now+2400,nbf=now-30,video=dict(room=target,roomJoin=True,canPublish=person==member,canSubscribe=True,canPublishData=False))
               body=enc(b'{"alg":"HS256","typ":"JWT"}')+b'.'+enc(json.dumps(claims).encode())
               return (body+b'.'+enc(hmac.digest(secret.encode(),body,'sha256'))).decode()
-          pathlib.Path('apps/android/widemeet/src/androidTest/assets/wm-lab.json').write_text(json.dumps(dict(member=member,peer=peer,memberGrant=token(member),peerGrant=token(peer),otherGrant=token(other))))
+          pathlib.Path('apps/android/widemeet/src/androidTest/assets/wm-lab.json').write_text(json.dumps(dict(member=member,peer=peer,callId=callId,meetingId=meetingId,mismatchId=mismatchId,memberGrant=token(member),peerGrant=token(peer),otherGrant=token(other))))
+          (root/'wm-lab-grant.json').write_text(json.dumps(dict(meetingId=meetingId,mismatchId=mismatchId,token=token(member,"wm-"+meetingId))))
           PY
           cat > "$RUNNER_TEMP/wm-proxy.py" <<'PY'
           import asyncio,ssl,sys
@@ -111,9 +113,25 @@ jobs:
           async def handle(r,w):
               ir,iw=await asyncio.open_connection('127.0.0.1',7880)
               await asyncio.gather(copy(r,iw),copy(ir,w),return_exceptions=True)
+          import os,json,time,pathlib
+          access=json.loads((pathlib.Path(os.environ['RUNNER_TEMP'])/'wm-lab-grant.json').read_text())
+          async def fixture(r,w):
+              try:
+                  head=(await r.readuntil(b'\r\n\r\n')).decode().split('\r\n')
+                  headers=dict((k.lower(),v.strip()) for k,v in (item.split(':',1) for item in head[1:] if ':' in item))
+                  size=int(headers.get("content-length","0"))
+                  if size<0 or size>8192: return
+                  body=json.loads(await r.readexactly(size))
+                  ok=head[0].startswith("POST /widemeet-room/media-grant ") and headers.get("authorization")=="Bearer "+"a"*64 and body.get("app_id")=="WIDEMEET" and body.get("room_id") in (access["meetingId"],access["mismatchId"])
+                  reply=json.dumps(dict(url="wss://10.0.2.2:7443",token=access["token"],expires_at=int(time.time()*1000)+90000) if ok else dict(error="refused")).encode()
+                  status="200 OK" if ok else "403 Forbidden"
+                  w.write(("HTTP/1.1 "+status+"\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: "+str(len(reply))+"\r\n\r\n").encode()+reply)
+                  await w.drain()
+              finally: w.close()
           async def main():
               ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
               ctx.load_cert_chain(sys.argv[1],sys.argv[2])
+              api=await asyncio.start_server(fixture,'127.0.0.1',7444,ssl=ctx)
               async with await asyncio.start_server(handle,'127.0.0.1',7443,ssl=ctx) as server:
                   await server.serve_forever()
           asyncio.run(main())
@@ -177,11 +195,11 @@ jobs:
             grep -E '^(OK |Tests run:|FAILURES!!!)' /tmp/wm-routing-tests || true
             grep -oE '(java.lang.[A-Za-z]+Exception|io.livekit.android.[a-zA-Z.]+Exception|java.net.[A-Za-z]+Exception|SSL[A-Za-z]+Exception|[a-zA-Z]+Error|ComposeTimeoutException|java.util.concurrent.TimeoutException)' /tmp/wm-routing-tests | sort -u || true
             adb logcat -d | grep -oE '(SSLHandshakeException|CertPathValidatorException|SSLPeerUnverifiedException|ConnectException|SocketTimeoutException|UnknownHostException|Permission denied|ICE failed|ICE connection failed|Connection refused|Connection reset|[Cc]amera[A-Za-z]+Exception|WebSocketException|Failed to connect|No route to host|401 Unauthorized|Client network socket disconnected)' | sort -u || true
-            grep -qF 'OK (3 tests)' /tmp/wm-routing-tests
+            grep -qF 'OK (5 tests)' /tmp/wm-routing-tests
       - name: Purger les fichiers de qualification WideMeet
         if: always()
         run: |
           docker stop wm-test-local > /dev/null 2>&1 || true
           if test -f "$RUNNER_TEMP/wm-proxy.pid"; then kill "$(cat "$RUNNER_TEMP/wm-proxy.pid")" || true; fi
-          rm -f -- "$RUNNER_TEMP/lab.yaml" "$RUNNER_TEMP/lab.key" "$RUNNER_TEMP/wm-proxy.pid" "$RUNNER_TEMP/wm-proxy.py"
+          rm -f -- "$RUNNER_TEMP/wm-lab-grant.json" "$RUNNER_TEMP/lab.yaml" "$RUNNER_TEMP/lab.key" "$RUNNER_TEMP/wm-proxy.pid" "$RUNNER_TEMP/wm-proxy.py"
           rm -rf -- "$RUNNER_TEMP/wm-only" "$RUNNER_TEMP/receiver.pem" "$RUNNER_TEMP/gradle.log" /tmp/wm-routing-tests
