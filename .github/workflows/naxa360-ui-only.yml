@@ -1,5 +1,5 @@
 name: NAXA 360 Android UI
-run-name: NAXA 360 · 1f1ed7bf · API 35
+run-name: NAXA 360 · 584b360f · API 35
 on:
   push:
     branches: ['ci/naxa360-ui-20261227']
@@ -12,9 +12,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
-      SOURCE: '1f1ed7bf816d9af55395f5d44ad03654620d4f9a'
-      TREE: '99e205a1a3d73672ad5da528822205f34929426a'
-      PACKED: '5d888644e3de28dd834b1a318c522973409dab18abc2097551729f25cbd3a8b9'
+      SOURCE: '584b360f7071521084d2ab4c95afc3e626cfc2c1'
+      TREE: '9e74c9b6ca3755e443e9ef94e7692af26e12321d'
+      PACKED: '85cd0f98babcf52a1c4d21b84d08c998ce881e28ab8c9c199046917b37a78335'
       GRADLE_OPTS: '-Dorg.gradle.jvmargs=-Xmx4096m'
       APP: apps/android/naxa360
     steps:
@@ -356,7 +356,7 @@ jobs:
           svc_pid=$(sudo -n systemctl show --property=MainPID --value "$unit.service")
           test "$svc_pid" -gt 0
           rc=0
-          gradle -p apps/android/naxa360 --console=plain --max-workers=1 -Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.naxa360.CatalogDeviceTest,cm.naxa.naxa360.DirectoryDeviceTest,cm.naxa.naxa360.FieldLabTest,cm.naxa.naxa360.ServiceLabDeviceTest,cm.naxa.naxa360.GuidedBackSemanticsTest connectedDebugAndroidTest > "$RUNNER_TEMP/android.log" 2>&1 || rc=$?
+          gradle -p apps/android/naxa360 --console=plain --max-workers=1 -Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.naxa360.LargeTypeDeepJourneyTest,cm.naxa.naxa360.ConnectorDeviceTest connectedDebugAndroidTest > "$RUNNER_TEMP/android.log" 2>&1 || rc=$?
           adb reverse "$port" "$port"
           python3 "$tmp/durable.py" > "$tmp/durable.log" 2>&1 || rc=$?
           test "$(sudo -n systemctl show --property=MainPID --value "$unit.service")" = "$svc_pid"
@@ -508,6 +508,102 @@ jobs:
           graph["configuration"]="releaseRuntimeClasspath"
           (tmp/"license-private.json").write_text(json.dumps(graph,ensure_ascii=False,sort_keys=True))
           PY
+      - name: Inspect unsigned release locally
+        if: always() && !cancelled()
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$APP"
+          t="$RUNNER_TEMP"
+          export GRADLE_USER_HOME="${GRADLE_USER_HOME:-$HOME/.gradle}"
+          export ANDROID_HOME="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          test -f ci/release_check.py
+          cat > "$t/unsigned-only.gradle" <<'GRADLE'
+          gradle.projectsEvaluated {
+              def android=gradle.rootProject.extensions.getByName("android")
+              if (android.buildTypes.getByName("release").signingConfig != null || (android.defaultConfig.hasProperty('signingConfig') && android.defaultConfig.signingConfig != null)) {
+                  throw new GradleException("Unexpected release signing configuration")
+              }
+          }
+          gradle.taskGraph.whenReady { graph ->
+              if (graph.allTasks.any { t -> t.name.toLowerCase().startsWith("sign") || t.name.toLowerCase().startsWith("validatesigning") }) {
+                  throw new GradleException("Unexpected signing task")
+              }
+          }
+          GRADLE
+          gradle -I "$t/unsigned-only.gradle" --console=plain --max-workers=1 assembleRelease > "$t/release-build.log" 2>&1
+          shopt -s nullglob
+          apks=(build/outputs/apk/release/*-unsigned.apk)
+          test "${#apks[@]}" -eq 1
+          apk="$(realpath "${apks[0]}")"
+          sdk="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          test -x "$sdk/apksigner"
+          test -x "$sdk/aapt"
+          "$sdk/aapt" dump badging "$apk" > "$t/badging.txt" 2>&1
+          if "$sdk/apksigner" verify "$apk" > "$t/verify-unsigned.log" 2>&1; then exit 1; fi
+          python3 - "$apk" <<'PY' > "$t/metadata.log" 2>&1
+          import hashlib,os,pathlib,sys,re,zipfile
+          t=pathlib.Path(os.environ["RUNNER_TEMP"])
+          apk=pathlib.Path(sys.argv[1])
+          text=(t/"badging.txt").read_text()
+          assert re.search(r"^package: name='cm\.naxa\.naxa360\.nativeqa' versionCode='9' versionName='0\.9\.0'",text,re.M)
+          assert "sdkVersion:'26'" in text and "targetSdkVersion:'35'" in text
+          assert "application-debuggable" not in text and "android.permission.ACCESS_FINE_LOCATION" not in text and "android.permission.ACCESS_COARSE_LOCATION" not in text
+          assert "DOES NOT VERIFY" in (t/"verify-unsigned.log").read_text()
+          with zipfile.ZipFile(apk) as z:
+              assert z.testzip() is None and "classes.dex" in z.namelist()
+              assert not any(re.match(r"(?i)^META-INF/[^/]+\.(SF|RSA|DSA|EC)$",n) for n in z.namelist())
+          (t/"release-meta").write_text(hashlib.sha256(apk.read_bytes()).hexdigest())
+          PY
+          python3 ci/release_check.py "$apk" > "$t/release-check.log" 2>&1
+          touch "$t/release-ok"
+      - name: Isolated temporary loopback load validation
+        if: always() && !cancelled()
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$APP"
+          test -f ci/load_check.py
+          sudo -n systemd-run --quiet --wait --pipe --collect --unit="naxa360-load-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            --uid="$(id -u)" --gid="$(id -g)" --working-directory="$PWD" \
+            --property=PrivateTmp=yes --property=NoNewPrivileges=yes --property=RuntimeMaxSec=480 \
+            --property=IPAddressDeny=any --property=IPAddressAllow=127.0.0.1/32 --property="RestrictAddressFamilies=AF_INET AF_UNIX" \
+            --setenv=PYTHONDONTWRITEBYTECODE=1 --setenv=PYTHONUNBUFFERED=1 \
+            /usr/bin/python3 ci/load_check.py > "$RUNNER_TEMP/load-check.log" 2>&1
+          touch "$RUNNER_TEMP/load-ok"
+      - name: Detect official Google Play SDK image
+        id: stock
+        if: always() && !cancelled()
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --list > "$RUNNER_TEMP/sdk-list.log" 2>&1
+          for api in 35 34; do
+            if grep -Fq "system-images;android-$api;google_apis_playstore;x86_64 " "$RUNNER_TEMP/sdk-list.log"; then
+              echo "api=$api" >> "$GITHUB_OUTPUT"
+              break
+            fi
+          done
+      - name: Check stock accessibility components without a Play login
+        if: always() && !cancelled() && steps.stock.outputs.api != ''
+        continue-on-error: true
+        timeout-minutes: 8
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ steps.stock.outputs.api }}
+          arch: x86_64
+          target: google_apis_playstore
+          profile: pixel_6
+          avd-name: stock_accessibility
+          disable-animations: false
+          script: |
+            adb shell svc wifi disable
+            adb shell svc data disable
+            adb shell cmd connectivity airplane-mode enable
+            adb shell pm list packages > "$RUNNER_TEMP/play-pkgs.txt"
+            adb shell cmd package query-services --brief --user 0 -a android.accessibilityservice.AccessibilityService > "$RUNNER_TEMP/play-services.txt"
+            adb shell settings get secure enabled_accessibility_services > "$RUNNER_TEMP/play-enabled.txt"
+            adb shell getprop ro.build.version.sdk > "$RUNNER_TEMP/play-api.txt"
       - name: Enforce JVM and assembly result after instrumentation
         run: test ! -f "$RUNNER_TEMP/gradle-failed"
       - name: Verify selected coverage and report sanitized diagnostics
@@ -516,7 +612,7 @@ jobs:
           python3 - <<'PY'
           import hashlib,os,pathlib,re,xml.etree.ElementTree as ET
           root=pathlib.Path(os.environ["APP"])/"build"
-          scopes={"jvm":[],"android":["CatalogDeviceTest","DirectoryDeviceTest","FieldLabTest","ServiceLabDeviceTest","GuidedBackSemanticsTest"]}
+          scopes={"jvm":[],"android":["LargeTypeDeepJourneyTest","ConnectorDeviceTest"]}
           ok=True
           tags=("Could not resolve","Could not find","Compilation error","status code 429","No connected devices","OutOfMemoryError","SDK location not found","requires Android Gradle plugin","Minimum supported Gradle version","incompatible version of Kotlin","compileSdk","resource linking failed","Manifest merger failed","Duplicate class","daemon disappeared","Failed to install","Could not determine the dependencies")
           messages=("Unresolved reference","Cannot infer type","Type mismatch","Argument type mismatch","No value passed","Too many arguments","None of the following","Overload resolution ambiguity","Cannot access","Syntax error","Expecting","Composable invocations","Redeclaration","Conflicting overloads","Cannot find a parameter","Cannot assign","Return type mismatch","Initializer type mismatch","is not abstract","does not have a companion object","must be exhaustive","is deprecated","opt-in","Inapplicable candidate","Cannot use")
@@ -549,7 +645,7 @@ jobs:
               failed=[t for t in tests if t.find("error") is not None or t.find("failure") is not None]
               passed=[t for t in tests if t not in failed and t.find("skipped") is None]
               print("Coverage",key,len(passed),"failed",len(failed),"skipped",len(tests)-len(failed)-len(passed))
-              ok &= len(passed)==len(tests)==(0 if key=='jvm' else 28)
+              ok &= len(passed)==len(tests)==(0 if key=='jvm' else 38)
               matched=0
               for cls in scopes[key]:
                   name,_,method=cls.partition("#")
@@ -598,6 +694,29 @@ jobs:
               for key in ("total","unresolved","pom_missing","pom_invalid","declared","parent_unchecked","no_license","apache2","mit","bsd","other","multiple"):
                   print("POM",key,int(stat[key]))
           else: print("POM","unknown")
+          pkg=temp/"play-pkgs.txt"
+          if pkg.exists() and (temp/"play-api.txt").exists():
+              api=(temp/"play-api.txt").read_text().strip()
+              packages=set(pkg.read_text().lower().splitlines())
+              play="package:com.android.vending" in packages
+              talk="package:com.google.android.marvin.talkback" in packages
+              found="talkback" in (temp/"play-services.txt").read_text().lower()
+              enabled="talkback" in (temp/"play-enabled.txt").read_text().lower()
+              if api.isdecimal():print("Accessibility","api",int(api),"store",play,"package",talk,"registered",found,"enabled",enabled)
+          else:print("Accessibility","Play image unverified")
+          meta=temp/"release-meta"
+          if meta.is_file() and re.fullmatch("[0-9a-f]{64}",meta.read_text()):print("Package","unsigned",meta.read_text())
+          for prefix,log,marker in (("ReleaseCheck","release-check.log","release-ok"),("LoadCheck","load-check.log","load-ok")):
+              check=(temp/marker).exists()
+              print("LocalCheck",prefix,check)
+              ok &= check
+              if (temp/log).is_file():
+                  lines=(temp/log).read_text(errors="replace").splitlines()
+                  for line in lines:
+                      if re.fullmatch(r"ReleaseCheck package=cm\.naxa\.naxa360\.nativeqa code=9 version=0\.9\.0 unsigned=1 pom=109 artifacts=74 notices=49 dex_match=\d{1,12} empty=\d{1,12} other=\d{1,12}",line):print(line)
+                      if re.fullmatch(r"LoadCheck tenants=4 facts=24000 clients=8 count=320 read_us=\d{1,12} dashboard_us=\d{1,12} read_sql_us=\d{1,12} dashboard_sql_us=\d{1,12} restart_us=\d{1,12} integrity=1 rollback=1",line):print(line)
+                      for script,num in re.findall(r'(release_check.py|load_check.py)", line ([0-9]+)',line):print("LocalCheck",script,num)
+                      for code in re.findall(r"^([a-zA-Z]+Error|[a-zA-Z]+Exception):",line):print("LocalCheck",code)
           if not ok: raise SystemExit(1)
           PY
       - name: Seal failed build diagnostics and private notice inventory
@@ -614,7 +733,7 @@ jobs:
           from cryptography.hazmat.primitives import hashes,serialization as s
           from cryptography.hazmat.primitives.ciphers.aead import AESGCM
           temp=pathlib.Path(os.environ['RUNNER_TEMP'])
-          logs={n:(temp/n).read_text(errors='replace') for n in ('jvm.log','android.log','loopback.log' ,'service.log','durable.log','pom.log','restart-requestOnce.log','restart-verifyWithdrawal.log','restart-seed.log','restart-restore.log') if (temp/n).is_file()}
+          logs={n:(temp/n).read_text(errors='replace') for n in ('jvm.log','android.log','loopback.log' ,'service.log','durable.log','pom.log','restart-requestOnce.log','restart-verifyWithdrawal.log','restart-seed.log','restart-restore.log','release-build.log','metadata.log','load-check.log','release-check.log','verify-unsigned.log') if (temp/n).is_file()}
           for i,p in enumerate((pathlib.Path(os.environ['APP'])/'build/outputs/androidTest-results/connected').rglob('TEST-*.xml')):
               logs['android-'+str(i)+'.xml']=p.read_text(errors='replace')
           for i,p in enumerate((pathlib.Path(os.environ['APP'])/'build/test-results/testDebugUnitTest').rglob('TEST-*.xml')):
@@ -624,7 +743,7 @@ jobs:
           if not logs: raise SystemExit(0)
           raw=zlib.compress(json.dumps(logs).encode(),9)
           aad=('diagnostic/'+os.environ['GITHUB_RUN_ID']+'/'+os.environ['SOURCE']).encode()
-          receiver=X25519PublicKey.from_public_bytes(bytes.fromhex('e78fa20ebeaade2e3ddb629dc088939222094d2b073b27f04e24ce34aba8eb5a'))
+          receiver=X25519PublicKey.from_public_bytes(bytes.fromhex('f60d215d80aa62486fab66e4df1cced66a877a02ac1c9a3097d19d68f4585036'))
           key=X25519PrivateKey.generate()
           derived=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=aad).derive(key.exchange(receiver))
           nonce=os.urandom(12)
@@ -645,7 +764,11 @@ jobs:
           if [[ -d "$GITHUB_WORKSPACE/$APP/build/test-results" ]]; then
             find "$GITHUB_WORKSPACE/$APP/build/test-results" -type f -name 'TEST-*.xml' -delete
           fi
-          rm -f nfr.txt metric-us.txt durable.py durable.log restart-requestOnce.log restart-verifyWithdrawal.log pom.log release-pom.gradle release-poms.json release-counts.json release-graph.json license-private.json access.json field.json restart.json restart-seed.log restart-restore.log service.log loopback.log jvm.log android.log offline.py loopback.sh diagnostic.sealed
+          if [[ -d "$GITHUB_WORKSPACE/$APP/build/outputs/apk/release" ]]; then
+            find "$GITHUB_WORKSPACE/$APP/build/outputs/apk/release" -type f -name '*.apk' -delete
+          fi
+          rm -f release-graph.json release-poms.json release-counts.json license-private.json release-pom.gradle unsigned-only.gradle release-build.log release-meta badging.txt metadata.log release-check.log load-check.log verify-unsigned.log sdk-list.log play-api.txt play-pkgs.txt play-services.txt play-enabled.txt pom.log
+          rm -f nfr.txt metric-us.txt durable.py durable.log restart-requestOnce.log restart-verifyWithdrawal.log pom.log release-pom.gradle release-poms.json release-counts.json access.json field.json restart.json restart-seed.log restart-restore.log service.log loopback.log jvm.log android.log offline.py loopback.sh diagnostic.sealed
           if [[ -d "$GITHUB_WORKSPACE/$APP/build/outputs/androidTest-results" ]]; then
             find "$GITHUB_WORKSPACE/$APP/build/outputs/androidTest-results" -type f -name 'TEST-*.xml' -delete
           fi
