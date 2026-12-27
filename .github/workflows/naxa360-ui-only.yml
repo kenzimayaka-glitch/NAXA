@@ -144,33 +144,68 @@ jobs:
               p=subprocess.run(["adb",*args],capture_output=True,text=True,timeout=timeout)
               check(p.returncode==0,"ADB "+args[0]+" failed")
               return p.stdout.replace("\r","").strip()
-          def pid():
-              s=adb("shell","pidof "+target+" || true")
-              return int(s) if s.isdigit() else None
-          def install(sub):
-              files=list((root/sub).glob("*.apk"))
-              check(len(files)==1,"APK count")
-              check("Success" in adb("install","-r","-t",str(files[0]),timeout=100),"Installation failed")
-          def offline():
-              for _ in range(25):
-                  airplane=adb("shell","settings get global airplane_mode_on")
-                  wifi=adb("shell","settings get global wifi_on")
-                  conn=adb("shell","dumpsys connectivity")
-                  routes=adb("shell","ip route list table all; ip -6 route list table all")
-                  active=re.search(r"Active default network:\s*([^\s]+)",conn,re.I)
-                  if airplane=="1" and wifi in ("0","3") and not re.search(r"(?m)^default\b.*\bdev\s+(wlan|rmnet|eth|ccmni|v4-)",routes) and (not active or active[1].lower() in ("none","null","-1")):
-                      return True
-                  time.sleep(.5)
-              raise RuntimeError("Could not verify offline state")
-          if sys.argv[1:]==["post"]:
-              offline()
-              (tmp/"post-offline.ok").write_text("yes")
+          def read_state(stage):
+              ap=adb("shell","settings get global airplane_mode_on")
+              wifi=adb("shell","settings get global wifi_on")
+              data=adb("shell","settings get global mobile_data")
+              conn=adb("shell","dumpsys connectivity")
+              routes=adb("shell","ip route list table all && ip -6 route list table all")
+              active=re.search(r"Active default network:\s*([^\s]+)",conn,re.I)
+              idle=not active or active[1].lower() in ("none","null","-1")
+              kinds=("wlan","rmnet","eth","ccmni","v4-")
+              present=[int(bool(re.search(r"(?m)^default\b.*\bdev\s+"+k,routes))) for k in kinds]
+              def num(s):
+                  return s if s in ("0","1","2","3") else "9"
+              valid=ap=="1" and wifi in ("0","3") and not any(present) and idle and bool(conn)
+              print("Network",stage,"airplane="+num(ap),"wifi="+num(wifi),"data="+num(data),"active="+str(int(not idle)),"reported="+str(int(bool(active))),"routes="+''.join(map(str,present)),"ok="+str(int(valid)),flush=True)
+              return valid
+          if len(sys.argv)==1:
+              for _ in range(90):
+                  if adb("shell","getprop sys.boot_completed")=="1": break
+                  time.sleep(1)
+              else: raise RuntimeError("boot incomplete")
+              time.sleep(20)
+              check(adb("shell","getprop sys.boot_completed")=="1","boot unstable")
+              adb("shell","settings put global wifi_wakeup_enabled 0")
+              adb("shell","cmd connectivity airplane-mode enable")
+              adb("shell","svc data disable")
+              adb("shell","svc wifi disable")
+              consecutive=0
+              for i in range(60):
+                  consecutive=consecutive+1 if read_state("settle") else 0
+                  if consecutive>=8: break
+                  if i in (12,30) and not consecutive:
+                      adb("shell","cmd connectivity airplane-mode enable")
+                      adb("shell","svc data disable")
+                      adb("shell","svc wifi disable")
+                  time.sleep(1)
+              check(consecutive>=8,"not stable")
               raise SystemExit(0)
-          adb("shell","svc wifi disable")
-          adb("shell","svc data disable")
-          adb("shell","cmd connectivity airplane-mode enable")
-          offline()
-          (tmp/"before-offline.ok").write_text("yes")
+          check(sys.argv[1]=="gradle","unexpected invocation")
+          for _ in range(3):
+              check(read_state("before"),"preflight")
+              time.sleep(.6)
+          (tmp/"before-offline.ok").touch()
+          with (tmp/"android.log").open("wb") as f:
+              proc=subprocess.Popen(sys.argv[1:],stdout=f,stderr=subprocess.STDOUT)
+              valid=True
+              samples=0
+              while proc.poll() is None:
+                  try:
+                      valid &= read_state("during")
+                      samples+=1
+                  except Exception:
+                      valid=False
+                      print("Network during unavailable",flush=True)
+                  try: proc.wait(timeout=1.5)
+                  except subprocess.TimeoutExpired: pass
+          if valid and samples>0:(tmp/"during-offline.ok").touch()
+          post=True
+          for _ in range(5):
+              post &= read_state("after")
+              time.sleep(1)
+          if post:(tmp/"post-offline.ok").touch()
+          check(valid and samples>0 and post and proc.returncode==0,"instrumentation or network")
           PY
           cat > "$RUNNER_TEMP/combined.sh" <<'SH'
           #!/usr/bin/env bash
@@ -188,8 +223,7 @@ jobs:
           kill -0 "$server"
           test "$(curl -s --max-time 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:17863/health)" = 200
           adb reverse tcp:17863 tcp:17863 >/dev/null
-          gradle -p apps/android/naxa360 --console=plain --max-workers=1 -Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.naxa360.ConnectorDeviceTest,cm.naxa.naxa360.LargeTypeDeepJourneyTest,cm.naxa.naxa360.GuidedBackSemanticsTest connectedDebugAndroidTest > "$RUNNER_TEMP/android.log" 2>&1
-          python3 "$RUNNER_TEMP/offline.py" post >> "$RUNNER_TEMP/offline.log" 2>&1
+          python3 "$t/offline.py" gradle -p apps/android/naxa360 --console=plain --max-workers=1 -Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.naxa360.ConnectorDeviceTest,cm.naxa.naxa360.LargeTypeDeepJourneyTest,cm.naxa.naxa360.GuidedBackSemanticsTest connectedDebugAndroidTest >> "$RUNNER_TEMP/offline.log" 2>&1
           SH
       - name: Android instrumentation API 35
         uses: reactivecircus/android-emulator-runner@v2
@@ -512,8 +546,13 @@ jobs:
                       reason=next((m for m in ("AssertionError","AssertionFailedError","IllegalStateException","NullPointerException","TimeoutException","ComposeTimeoutException","IllegalArgumentException","NoSuchMethodError","ClassNotFoundException") if m in str(node.attrib)+str(node.text)),"Test failure")
                       print("Failure",reason,*re.findall(r'([A-Za-z0-9_]+Test\.kt:\d+)',node.text or '')[:2])
           temp=pathlib.Path(os.environ["RUNNER_TEMP"])
-          checks=[(temp/(s+".ok")).exists() for s in ("before-offline","post-offline")]
-          print("Persistence","offline",checks[0],"offline-after",checks[1])
+          checks=[(temp/(s+".ok")).exists() for s in ("before-offline","post-offline","during-offline")]
+          print("Persistence","offline",checks[0],"offline-during",checks[2],"offline-after",checks[1])
+          if (temp/"offline.log").exists():
+              rows=(temp/"offline.log").read_text().splitlines()
+              for stage in ("settle","before","during","after"):
+                  states=[row for row in rows if re.fullmatch(r"Network "+stage+r" (?:airplane=[0-9] wifi=[0-9] data=[0-9] active=[01] reported=[01] routes=[01]{5} ok=[01]|unavailable)",row)]
+                  for state in sorted(set(states))[:12]: print("Persistence",state,"count",states.count(state))
           ok &= all(checks)
           meta=temp/"release-meta"
           if meta.is_file() and re.fullmatch("[0-9a-f]{64}",meta.read_text()):print("Package","unsigned",meta.read_text())
@@ -554,7 +593,7 @@ jobs:
           if not logs: raise SystemExit(0)
           raw=zlib.compress(json.dumps(logs).encode(),9)
           aad=('diagnostic/'+os.environ['GITHUB_RUN_ID']+'/'+os.environ['SOURCE']).encode()
-          receiver=X25519PublicKey.from_public_bytes(bytes.fromhex('4b0f0990563ce6d399247726af58a2d1807511ce62e0551e1785fc1032a6ba15'))
+          receiver=X25519PublicKey.from_public_bytes(bytes.fromhex('769a5362ce8f1981b99b942089fdbd5b9598c23e3e5f398b241c6086e7450369'))
           key=X25519PrivateKey.generate()
           derived=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=aad).derive(key.exchange(receiver))
           nonce=os.urandom(12)
