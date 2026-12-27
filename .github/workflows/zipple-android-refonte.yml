@@ -11,8 +11,8 @@ jobs:
     timeout-minutes: 35
     env:
       APP: zipple-android
-      CHECKSUM: 02fd5ba293c408da291db041b99a9e8d82888c7ccc551839b70b4d9baa1c9381
-      SOURCE: 5ff6cca2417c3c5ccfb561c2c7ce9c87d567f287
+      CHECKSUM: 001c773b731ea740b8e76e472c891c279727db8bf5a4584c24c9940afe18a448
+      SOURCE: aee7f8f5e21159b62e2e7b614705fa9ed599f8cb
       ORG_GRADLE_PROJECT_ZIPPLE_API_URL: https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/zipple-n1
       ORG_GRADLE_PROJECT_ZIPPLE_BUSINESS_API_URL: https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/zipple-business
     steps:
@@ -95,6 +95,7 @@ jobs:
               out=Path('source')/path
               out.parent.mkdir(parents=True,exist_ok=True)
               out.write_bytes(b)
+          (Path(os.environ['RUNNER_TEMP'])/'delivery').write_bytes(bytes.fromhex(pkg['transfer']))
           print('Source vérifiée',pkg['ref'],len(pkg['manifest']))
           PY
       - uses: actions/setup-java@v4
@@ -114,18 +115,59 @@ jobs:
           apk=apps/android/zipple/build/outputs/apk/release/zipple-release-unsigned.apk
           test -s "$apk"
           sha256sum "$apk"
-          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" | head -n 1 || true
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging"
+          grep "^package: name='cm.naxa.zipple' versionCode='2' versionName='0.2.0'" "$RUNNER_TEMP/badging"
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 "$apk"
+          python3 - "$apk" <<'PY'
+          from pathlib import Path
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          import os,sys,xml.etree.ElementTree as ET
+          results=[ET.parse(x).getroot() for x in Path('apps/android/zipple/build/test-results/testDebugUnitTest').glob("TEST-*.xml")]
+          assert results and all(int(r.get('errors'))+int(r.get('failures'))==0 for r in results)
+          print("JUNIT",sum(int(r.get('tests'))-int(r.get('skipped','0')) for r in results))
+          f=Path(os.environ['RUNNER_TEMP'])/'delivery'
+          key=f.read_bytes()
+          f.unlink()
+          iv=os.urandom(12)
+          Path('../sealed.bin').write_bytes(iv+AESGCM(key).encrypt(iv,Path(sys.argv[1]).read_bytes(),os.environ["SOURCE"].encode()))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zipple-rc-enc
+          path: sealed.bin
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
       - name: Préparer KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0660", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-android-kvm.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           sudo chown "$(whoami)" /dev/kvm
+          test -w /dev/kvm
       - uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
           target: google_apis
           arch: x86_64
           disable-animations: true
-          script: gradle -p source --no-daemon --configure-on-demand --max-workers=2 :zipple:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.zipple.ZippleOrderUiTest,cm.naxa.zipple.ZippleRouteHostInstrumentedTest,cm.naxa.zipple.ZippleServiceDirectoryTest,cm.naxa.zipple.ZippleReplayTest
-      - run: gradle -p source --no-daemon --configure-on-demand --max-workers=2 :zipple:lintDebug
+          script: gradle -p source --no-daemon --configure-on-demand --max-workers=2 :zipple:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.zipple.ZippleOrderUiTest,cm.naxa.zipple.ZippleRouteHostInstrumentedTest,cm.naxa.zipple.ZippleServiceDirectoryTest,cm.naxa.zipple.ZippleReplayTest,cm.naxa.zipple.ZippleOfflineDurabilityInstrumentedTest,cm.naxa.zipple.Bulk3DeviceTest
+      - name: Lire le bilan Android
+        if: always()
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          for p in Path('source/apps/android/zipple/build/outputs/androidTest-results').rglob('TEST-*.xml'):
+              root=ET.parse(p).getroot()
+              print("ANDROID_TEST",root.get("tests"),"failures",root.get("failures"),"errors",root.get("errors"),"skipped",root.get("skipped"))
+              for case in root.iter("testcase"):
+                  print(case.get("classname"),case.get("name"),"FAIL" if case.find("failure") is not None else "OK")
+          PY
+      - name: Contrôle lint
+        if: always()
+        run: |
+          gradle -p source --no-daemon --configure-on-demand --max-workers=2 :zipple:lintDebug || {
+            grep -E "Error:| errors," source/apps/android/zipple/build/reports/lint-results-debug.txt | head -60
+            exit 1
+          }
