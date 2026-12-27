@@ -1,10 +1,10 @@
-name: ZippLe Android · Publication Android 1.0.0 (6)
+name: ZippLe Web et PWA · Recette 2
 on:
   push:
     branches: ['ci/zipple-android-refonte-service']
     paths: ['.github/workflows/zipple-android-refonte.yml']
 permissions:
-  contents: write
+  contents: read
   actions: read
 jobs:
   android:
@@ -12,8 +12,8 @@ jobs:
     timeout-minutes: 18
     env:
       APP: zipple-android
-      CHECKSUM: 5dbc6c7a6ea39b4a935fd29fd33ff81e11440b133157301e46647509315077cd
-      SOURCE: f55ed7930bd42489f225b6910d9ed7b08f72aaac
+      CHECKSUM: 39cd5167a8f1e7ced2ed10f92938cb22abbd608ee7c38dde977b4bd7e2f625d8
+      SOURCE: 2797ad120613c9cdcd77dcd73107819e5972f449
     steps:
       - name: Préparer le canal éphémère du runner
         id: delivery
@@ -75,76 +75,79 @@ jobs:
           assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
           pkg=json.loads(plain)
           assert pkg['ref']==os.environ["SOURCE"]
-          assert pkg["apk"]=="641ea2a01efd255a2f8286f092d0b91ab60d2ae871ed0f3b20085963beee6670"
-          assert read("actions/runs/52123110345")["head_sha"]=="e9b6512bbdbff9b61407eeb3300b5c1e1556d591"
-          assert read("actions/runs/52123110345")["conclusion"]=="success"
-          j=Path(os.environ["RUNNER_TEMP"])/"transfer"
-          j.write_text(json.dumps(pkg))
-          j.chmod(0o600)
+          from concurrent.futures import ThreadPoolExecutor
+          def unpack(entries):
+              parts=[]
+              for k,sha in entries:
+                  b=base64.b64decode(read('git/blobs/'+sha)['content'])
+                  parts.append(zlib.decompress(AESGCM(bytes.fromhex(k)).decrypt(b[:12],b[12:],b'zipple-web')))
+              return json.loads(b''.join(parts))
+          files=unpack(pkg['slices'])
+          files.update(unpack(pkg['changes']))
+          root=Path('site')
+          assert set(files)<=set(pkg['manifest'])
+          def recover(entry):
+              name,sha=entry
+              assert '..' not in name and not name.startswith('/')
+              def check(b):return hashlib.sha1(b'blob '+str(len(b)).encode()+b'\0'+b).hexdigest()==sha
+              if name in files:b=files[name].encode()
+              else:
+                  assert name.startswith('public/')
+                  asset=name[7:]
+                  for i in range(5):
+                      alt=asset.replace('zipple-dining/','assets/dining-reference/').replace('zipple-scans/','assets/dining-scans/')
+                      try:
+                          with urllib.request.urlopen('https://naxa-zipple.pages.dev/'+(asset if i%2==0 else alt),timeout=24) as r:b=r.read()
+                          if check(b):break
+                      except Exception:pass
+                      time.sleep(i+1)
+                  else:raise RuntimeError('asset '+name)
+              assert check(b),name
+              f=root/name
+              f.parent.mkdir(parents=True,exist_ok=True)
+              f.write_bytes(b)
+          with ThreadPoolExecutor(7) as pool:list(pool.map(recover,pkg['manifest'].items()))
+          print("VERIFIED",len(pkg['manifest']),pkg['ref'])
+          p=root/'package.json'
+          d=json.loads(p.read_text())
+          for dep in ['@famille/contracts','@famille/design-system']:
+              assert d['dependencies'].pop(dep).startswith("file:")
+          p.write_text(json.dumps(d))
+          Path('/tmp/qa.cjs').write_text(pkg['qa'])
           PY
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/setup-node@v4
         with:
-          name: ZippLe-Android-1.0.0-6-prive
-          github-token: ${{ github.token }}
-          run-id: 52123110345
-      - name: Vérifier le binaire de distribution
-        run: |
-          set -eu
-          umask 077
-          python3 - <<'PY'
-          import json,hashlib,pathlib,os,subprocess,urllib.parse,urllib.request,urllib.error,sys
-          folder=pathlib.Path(os.environ["RUNNER_TEMP"])
-          transfer=folder/"transfer"
-          pkg=json.loads(transfer.read_text())
-          transfer.unlink()
-          dest={"file_size_bytes":63258038}
-          apk=folder/"ZippLe-1.0.0-6.apk"
-          try:
-              r=subprocess.run(["7z","x","-so","-p"+pkg["password"],"ZippLe-prive.zip"],capture_output=True)
-              assert r.returncode==0 and len(r.stdout)==dest["file_size_bytes"]
-              assert hashlib.sha256(r.stdout).hexdigest()==pkg["apk"]
-              apk.write_bytes(r.stdout)
-              tools=pathlib.Path(os.environ["ANDROID_HOME"])/"build-tools"/"35.0.0"
-              verified=subprocess.run([tools/"apksigner","verify","--verbose","--print-certs",apk],capture_output=True,text=True)
-              assert verified.returncode==0 and "aed43a5434a73007e326cd20376e3dd1c93627902365e29f91c7802693e25c48" in verified.stdout
-              assert all(any(line.startswith("Verified using v"+i+" scheme") and line.endswith("true") for line in verified.stdout.splitlines()) for i in ["2","3"])
-              assert subprocess.run([tools/"zipalign","-c","-P","16","4",apk],capture_output=True).returncode==0
-              print("VERIFIED",len(r.stdout),pkg["apk"],"v2 v3 16K",flush=True)
-              assert "package: name='cm.naxa.zipple' versionCode='6' versionName='1.0.0'" in subprocess.check_output([tools/"aapt","dump","badging",apk],text=True)
-              (folder/"SHA256SUMS.txt").write_text(pkg["apk"]+"  "+apk.name+"\n")
-          finally:
-              pathlib.Path("ZippLe-prive.zip").unlink(missing_ok=True)
-          PY
-      - name: Publier uniquement la version ZippLe vérifiée
-        env:
-          GH_TOKEN: ${{ github.token }}
+          node-version: 22
+      - name: Compiler le site, les images et la PWA
         run: |
           set -euo pipefail
-          cd "$RUNNER_TEMP"
-          tag=zipple-1.0.0-6
-          name=ZippLe-1.0.0-6.apk
-          sha256sum -c SHA256SUMS.txt
-          test "$GITHUB_REPOSITORY" = kenzimayaka-glitch/NAXA
-          if ! gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create "$tag" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false --title "ZippLe 1.0.0 · Android" --notes "Installation directe pour Android 8 et versions ultérieures. Téléchargez ZippLe-1.0.0-6.apk et ouvrez le fichier. Pour une mise à jour, gardez votre installation officielle en place. Le fichier SHA256SUMS.txt permet de contrôler le téléchargement." "$name" SHA256SUMS.txt
-          fi
-          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$name"
-          curl --fail --silent --show-error -L --retry 5 --retry-all-errors "$url" -o check.apk
-          cmp "$name" check.apk
-          sha256sum check.apk
-          echo "PUBLIC $url"
-      - name: Inspecter les chemins publics du projet Web
-        if: always()
+          export VITE_ZIPPLE_API_URL=https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/zipple-n1
+          export VITE_ZIPPLE_BUSINESS_API_URL=https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/zipple-business
+          mkdir proof
+          npm install --prefix /tmp/cli --no-audit --no-fund playwright-core@1.57.0 tsx@4.21.0 wrangler@4.164.0 axe-core@4.11.0 >/tmp/tools.txt &
+          tools=$!
+          cd site
+          npm install --ignore-scripts --no-audit --no-fund >/tmp/npm.txt
+          npm run build >/tmp/build.txt 2>&1 || { head -c 390 /tmp/build.txt; exit 1; }
+          test -f dist/_worker.js
+          test -f dist/zipple-precache.json
+          ! grep -q 'shell-v8' dist/sw.js
+          wait "$tools"
+          cd ..
+          mkdir -p apps/web
+          ln -s "$PWD/site" apps/web/zipple
+          /tmp/cli/node_modules/.bin/tsx --test site/src/business/GuestStudio.test.tsx >/tmp/spec || { grep -E '^(not ok|# fail)' /tmp/spec; exit 1; }
+          grep -E '^# (pass|fail)' /tmp/spec
+          /tmp/cli/node_modules/.bin/tsx site/src/business/ExperienceVisualFixture.tsx
+          (cd site/dist && find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum) | tee proof/build.sha
+      - name: Valider la navigation responsive, les cartes et la reprise hors ligne
         run: |
-          python3 - <<'PY'
-          import urllib.request,json
-          try:
-              x=json.load(urllib.request.urlopen("https://api.github.com/repos/audreymendomo23-netizen/FAMILLE-NAXA/git/trees/c1d9e979cb57c23186227b7f87bf31692b1cd5a0?recursive=1",timeout=35))
-              for item in x["tree"]:
-                  p=item['path']
-                  if item['type']=='blob' and (p.startswith("apps/web/zipple/") and not "/public/" in p or "zipple" in p.lower() and ("prompt" in p.lower() or p.startswith("scripts/zipple/"))):print("TREE",p)
-          except Exception as e:print("TREE_ERROR",str(e)[:100])
-          PY
-      - name: Nettoyage
+          set -eu
+          python3 -m http.server 4173 --directory site/dist >/tmp/server.log 2>&1 &
+          node /tmp/qa.cjs
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
-        run: rm -f ZippLe-prive.zip "$RUNNER_TEMP/transfer" "$RUNNER_TEMP/one-use.key" "$RUNNER_TEMP/ZippLe-1.0.0-6.apk" "$RUNNER_TEMP/check.apk"
+        with:
+          name: ZippLe-Web-PWA
+          path: proof/
+          retention-days: 14
