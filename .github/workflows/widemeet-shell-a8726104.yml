@@ -1,170 +1,50 @@
-name: WideMeet · Focus TalkBack et synthèse vocale Android 35
+name: WideMeet · Vérification et distribution Android 0.1.2-3
 on:
   push:
     branches: ['qa/widemeet-native-shell-a8726104']
     paths: ['.github/workflows/widemeet-shell-a8726104.yml']
 permissions:
-  contents: read
+  contents: write
 jobs:
-  android:
+  distribution:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/qa/widemeet-native-shell-a8726104'
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
+    timeout-minutes: 10
+    env:
+      APK: WideMeet-0.1.2-3-9c1cff64e49c.apk
+      DIGEST: 9c1cff64e49cdf4ec03751530839eb858076f847f5886178a514b24cf64cde7e
+      TAG: widemeet-android-0.1.2-3-9c1cff64e49c
     steps:
-      - uses: actions/setup-java@v5
+      - uses: actions/checkout@v4
         with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.14.3'
-          cache-disabled: true
-      - name: Créer une clé de réception à usage unique
-        id: key
+          persist-credentials: false
+          sparse-checkout: wm-delivery-9c1cff64
+      - name: Vérifier le binaire officiel sans recompilation
         run: |
-          umask 077
-          openssl genpkey -algorithm X25519 -out "$RUNNER_TEMP/receiver.pem"
-          openssl pkey -in "$RUNNER_TEMP/receiver.pem" -pubout -outform der | tail -c 32 | od -An -tx1 | tr -d ' \n' > "$RUNNER_TEMP/public.txt"
-          echo "pub=$(cat "$RUNNER_TEMP/public.txt")" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: wm-receive-${{ steps.key.outputs.pub }}
-          path: ${{ runner.temp }}/public.txt
-          retention-days: 1
-      - name: Vérifier la capsule et les empreintes Git en mémoire
+          set -eu
+          cat wm-delivery-9c1cff64/part-* > "$APK"
+          test "$(stat -c%s "$APK")" = 57779041
+          echo "$DIGEST  $APK" | sha256sum -c -
+          test "$(git hash-object "$APK")" = 'e022fc7554a46c2f27e97baef098a8e4227c755d'
+          bt="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          "$bt/apksigner" verify --print-certs "$APK" > "$RUNNER_TEMP/cert"
+          grep -Fx 'Signer #1 certificate SHA-256 digest: cbdb4125a4d212c9395358eb0254c3692a7fac415b1e261bd5198d62072bd90c' "$RUNNER_TEMP/cert"
+          "$bt/aapt" dump badging "$APK" > "$RUNNER_TEMP/info"
+          grep -F "package: name='cm.naxa.widemeet' versionCode='3' versionName='0.1.2'" "$RUNNER_TEMP/info"
+          if grep -q '^application-debuggable' "$RUNNER_TEMP/info";then exit 1;fi
+          echo WM_VERIFIED
+      - name: Publier uniquement WideMeet sans changer la version vedette du dépôt
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          /usr/bin/python3 - <<'PY'
-          import base64, pathlib, os, hashlib, json, time, zlib, urllib.request, urllib.error, shutil
-          from cryptography.hazmat.primitives import serialization, hashes
-          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
-          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-          keyfile=pathlib.Path(os.environ['RUNNER_TEMP'])/'receiver.pem'
-          private=serialization.load_pem_private_key(keyfile.read_bytes(),password=None)
-          keyfile.unlink()
-          key=HKDF(hashes.SHA256(),32,None,b'wm-qa-v1').derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('9563158f349e2cfcc4c96f58d61422fabac880b70ffe270a8f4de7fb313f201c'))))
-          req=urllib.request.Request('https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/wm-qa-a8726104.capsule?ref=qa%2Fwidemeet-native-shell-a8726104',headers={'Authorization':'Bearer '+os.environ.pop('GH_TOKEN'),'Accept':'application/vnd.github.raw+json'})
-          for attempt in range(48):
-              try:
-                  with urllib.request.urlopen(req,timeout=15) as response:
-                      blob=base64.b64decode(response.read())
-                  break
-              except urllib.error.HTTPError as e:
-                  if e.code != 404: raise
-                  time.sleep(10)
-          else: raise SystemExit('No capsule')
-          data=AESGCM(key).decrypt(blob[:12],blob[12:],b'wm-qa-v1')
-          assert hashlib.sha256(data).hexdigest()=='9f09e74bb13e7fc0701b2eb78b5b1a2384476d76bdc2f1b42069ec69ffa2fb8f'
-          state=json.loads(zlib.decompress(data))
-          dest=pathlib.Path(os.environ['RUNNER_TEMP'])/'wm-only'
-          for path,h in state['manifest'].items():
-              content=state['files'][path].encode() if path in state['files'] else (pathlib.Path('integration/FAMILLE-NAXA')/path).read_bytes()
-              assert hashlib.sha1(b'blob '+str(len(content)).encode()+b'\x00'+content).hexdigest()==h
-              target=dest/path
-              target.parent.mkdir(parents=True,exist_ok=True)
-              target.write_bytes(content)
-          print('Verified files',len(state['manifest']))
-          PY
-      - name: Assembler le composant de distribution isolé
-        working-directory: ${{ runner.temp }}/wm-only
-        run: |
-          cat > settings.gradle <<'END'
-          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
-          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
-          rootProject.name='WMLab'
-          include ':widemeet'
-          project(':widemeet').projectDir=file('apps/android/widemeet')
-          END
-          echo 'android.useAndroidX=true' > gradle.properties
-          cat > apps/android/widemeet/build.gradle <<'END'
-          plugins {
-            id 'com.android.application' version '8.13.2'
-            id 'org.jetbrains.kotlin.android' version '2.2.21'
-            id 'org.jetbrains.kotlin.plugin.compose' version '2.2.21'
-          }
-          android {
-            buildFeatures { compose true }
-            namespace 'cm.naxa.widemeet'
-            compileSdk 36
-            defaultConfig {
-              minSdk 26
-              targetSdk 35
-              testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
-            }
-            compileOptions {
-              sourceCompatibility JavaVersion.VERSION_17
-              targetCompatibility JavaVersion.VERSION_17
-            }
-            kotlinOptions { jvmTarget = '17' }
-          }
-          dependencies {
-            implementation platform('androidx.compose:compose-bom:2025.12.00')
-            implementation 'androidx.activity:activity-compose:1.12.1'
-            implementation 'androidx.compose.ui:ui'
-            implementation 'androidx.compose.material3:material3'
-            androidTestImplementation 'androidx.test.ext:junit:1.2.1'
-            androidTestImplementation 'androidx.test:runner:1.6.2'
-          }
-          END
-          gradle --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g :widemeet:assembleDebug :widemeet:assembleDebugAndroidTest > "$RUNNER_TEMP/compile" 2>&1 || {
-            grep -E '^e: |^Execution failed|^> ' "$RUNNER_TEMP/compile" | cut -c1-190 | head -15
-            exit 1
-          }
-
-          cat > "$RUNNER_TEMP/tb.sh" <<'WM'
           set -eu
-          pkg=com.google.android.marvin.talkback
-          uid=$(adb shell pm list packages -U "$pkg" | grep "^package:$pkg " | sed -E 's/.*uid:([0-9]+).*/\1/' | tr -d '\r')
-          test -n "$uid"
-          adb logcat -c
-          adb logcat -v epoch -b main -s WideMeetLab:I > "$RUNNER_TEMP/focus" &
-          logpid=$!
-          trap 'kill "$logpid" || true' EXIT
-          adb shell settings put secure tts_default_synth com.google.android.tts
-          adb shell settings put secure accessibility_enabled 1
-          adb shell settings put secure enabled_accessibility_services "$pkg/com.google.android.marvin.talkback.TalkBackService"
-          sleep 14
-          adb shell dumpsys accessibility | grep -i talkback | grep -oE '[a-zA-Z.]+TalkBackService' | head -3 || true
-          adb shell pidof "$pkg" >/dev/null && echo WM_TALKBACK_RUNNING
-          adb shell settings get secure enabled_accessibility_services | grep -oE "TalkBackService|FocusReader"
-          adb shell input keyevent KEYCODE_HOME
-          sleep 2
-          timeout 100 adb shell am instrument -w -e class cm.naxa.widemeet.TalkBackTest cm.naxa.widemeet.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/report" || true
-          grep -oE '(TalkBackTest.java:[0-9]+|[a-zA-Z0-9]+Exception|[a-zA-Z0-9]+Error|OK .1 test.)' "$RUNNER_TEMP/report" || true
-          sleep 4
-          adb shell pidof "$pkg" >/dev/null
-          cat "$RUNNER_TEMP/focus" | grep -oE 'WM_PROOF_[A-Z0-9_]+' || true
-          adb logcat -d -b events | grep -iE 'tts_speak|tts_v2_speak' | awk -v id="$uid" 'index($0,","id","){if ($0 ~ /success/)s++;else f++} END{print "WM_TTS_OK_"s+0"_FAIL_"f+0}'
-          adb logcat -d -b events | grep -oiE 'tts_[a-z0-9_]+' | sort | uniq -c | head -10 || true
-          adb shell dumpsys window | grep mCurrentFocus | grep -oE 'cm.naxa.widemeet|talkback|launcher|permissioncontroller|systemui' || true
-          adb logcat -d -b events -v epoch | awk -v id="$uid" 'index($0,","id",") && /tts_speak_success/{print "WM_SPEECH_TIME_"$1}' | tail -25
-          awk '/WM_PROOF_/{print "WM_FOCUS_TIME_"$1"_"$NF}' "$RUNNER_TEMP/focus" | tail -32
-          adb logcat -d | grep -Ei 'TalkBackService|TextToSpeech|TtsEngine|GoogleTTS' | grep -oEi 'unable to [a-z]+|failed|error|connected|success|missing|initialized|not installed' | sort | uniq -c | head -20 || true
-          cat "$RUNNER_TEMP/focus" | grep -q WM_PROOF_TAB_FOCUS_0
-          adb logcat -d -b events | awk -v id="$uid" 'index($0,","id",") && /tts_speak_success/{s++} END{exit (s<5)}'
-          grep -qF 'OK (1 test)' "$RUNNER_TEMP/report"
-          adb shell settings delete secure enabled_accessibility_services >/dev/null
-          WM
-      - name: Enable hardware acceleration
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" "$APK" --target "$GITHUB_SHA" --latest=false --title "WideMeet Android 0.1.2 · code 3" --notes "APK Android signé de WideMeet. Certaines fonctions hébergées, en particulier les appels et les services vocaux, ne sont pas encore validées en production. SHA-256 : $DIGEST"
+          fi
+          test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = false
+      - name: Retélécharger en accès public et comparer
         run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-      - name: Android instrumentation
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 35
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-front emulated -camera-back emulated
-          arch: x86_64
-          target: google_apis_playstore
-          profile: pixel_6
-          emulator-boot-timeout: 420
-          disable-animations: false
-          working-directory: ${{ runner.temp }}/wm-only
-          script: |
-            adb shell input keyevent KEYCODE_WAKEUP
-            adb shell wm dismiss-keyguard
-            adb install -r apps/android/widemeet/build/outputs/apk/debug/widemeet-debug.apk
-            adb install -r apps/android/widemeet/build/outputs/apk/androidTest/debug/widemeet-debug-androidTest.apk
-            bash "$RUNNER_TEMP/tb.sh"
+          curl -fsSL --retry 5 --retry-all-errors 'https://github.com/kenzimayaka-glitch/NAXA/releases/download/widemeet-android-0.1.2-3-9c1cff64e49c/WideMeet-0.1.2-3-9c1cff64e49c.apk' -o "$RUNNER_TEMP/recu.apk"
+          echo "$DIGEST  $RUNNER_TEMP/recu.apk" | sha256sum -c -
+          cmp "$APK" "$RUNNER_TEMP/recu.apk"
+          echo WM_PUBLIC_APK_SHA256_$DIGEST
