@@ -8,6 +8,7 @@ import java.io.IOException
 import org.json.JSONObject
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
+import androidx.compose.ui.semantics.*
 import androidx.compose.runtime.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -188,27 +189,36 @@ internal fun ReservationScreen(desk: RoomDesk) {
     val scope=rememberCoroutineScope()
     fun reset(){quote=null;feedback="";receipts=null}
     val stay=runCatching{Stay(start,end,count.toInt())}.getOrNull()
-    Column(Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(20.dp),
+    Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(20.dp),
         verticalArrangement=Arrangement.spacedBy(12.dp)) {
-        Text("SUITE by Naxa",style=MaterialTheme.typography.titleLarge)
-        Text((if(en)"Room " else "Chambre ")+desk.roomId,style=MaterialTheme.typography.titleMedium)
+        Text("SUITE by Naxa",modifier=Modifier.semantics { heading() }, style=MaterialTheme.typography.headlineMedium)
+        Text((if(en)"Room " else "Chambre ")+desk.roomId,color=MaterialTheme.colorScheme.primary, style=MaterialTheme.typography.titleMedium)
         OutlinedTextField(start,{start=it.trim();reset()},label={Text(if(en)"Arrival (YYYY-MM-DD)" else "Arrivée (AAAA-MM-JJ)")},
-            modifier=Modifier.testTag("arrival"),enabled=editable,singleLine=true)
+            modifier=Modifier.fillMaxWidth().testTag("arrival"),enabled=editable,singleLine=true)
         OutlinedTextField(end,{end=it.trim();reset()},label={Text(if(en)"Departure (YYYY-MM-DD)" else "Départ (AAAA-MM-JJ)")},
-            modifier=Modifier.testTag("departure"),enabled=editable,singleLine=true)
-        OutlinedTextField(count,{count=it.trim();reset()},label={Text(if(en)"Guests" else "Occupants")},enabled=editable,singleLine=true)
+            modifier=Modifier.fillMaxWidth().testTag("departure"),enabled=editable,singleLine=true)
+        OutlinedTextField(count,{count=it.trim();reset()},label={Text(if(en)"Guests" else "Occupants")},modifier=Modifier.fillMaxWidth(),enabled=editable,singleLine=true)
         val current=quote
         if(current!=null) {
-            Text(current.amount.toString()+" FCFA · "+(if(en)"before taxes" else "hors taxes"))
-            Text(if(current.confirmed)(if(en)"Confirmed · " else "Réservation confirmée · ")+current.id
-                else if(uncertain) (if(en)"Request ID · " else "Référence · ")+current.id
-                else if(en)"Available at last check. Room not held." else "Disponible au dernier contrôle. Chambre non bloquée.",
-                Modifier.testTag(if(current.confirmed)"committed" else "quoted"))
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(current.amount.toString()+" FCFA · "+(if(en)"before taxes" else "hors taxes"), style = MaterialTheme.typography.titleLarge)
+                    Text(if(current.confirmed)(if(en)"Confirmed · " else "Réservation confirmée · ")+current.id
+                        else if(uncertain) (if(en)"Request ID · " else "Référence · ")+current.id
+                        else if(en)"Available at last check. Room not held." else "Disponible au dernier contrôle. Chambre non bloquée.",
+                        Modifier.semantics { liveRegion = LiveRegionMode.Polite }.testTag(if(current.confirmed)"committed" else "quoted"))
+                }
+            }
         }
         if(uncertain && !pending) {
             Text(if(en)"Confirmation pending. Check the same request again before making another booking."
                 else "Confirmation incertaine. Vérifiez cette même demande avant toute autre réservation.",
-                color=MaterialTheme.colorScheme.error, modifier=Modifier.testTag("verify-receipt"))
+                color=MaterialTheme.colorScheme.error, modifier=Modifier.semantics { liveRegion = LiveRegionMode.Polite }.testTag("verify-receipt"))
         }
         if(current?.confirmed!=true) {
             Button(enabled=stay!=null && !pending,onClick={
@@ -229,19 +239,19 @@ internal fun ReservationScreen(desk: RoomDesk) {
                         finally {pending=false}
                     }
                 }
-            },modifier=Modifier.testTag("availability-action")) {
+            },modifier=Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("availability-action")) {
                 Text(if(current==null){if(en)"Check availability" else "Vérifier la disponibilité"}
                     else if(uncertain) {if(en)"Retry the same confirmation" else "Relancer la même confirmation"}
                     else if(en)"Confirm this booking" else "Confirmer la réservation")
             }
         }
         if(current?.confirmed==true) {
-            OutlinedButton(onClick={ reset();start="";end="";count="1" },enabled=!pending) {
+            OutlinedButton(modifier=Modifier.fillMaxWidth().heightIn(min=48.dp), onClick={ reset();start="";end="";count="1" },enabled=!pending) {
                 Text(if(en)"New stay" else "Nouveau séjour")
             }
         }
         if(current==null || uncertain) {
-            OutlinedButton(enabled=!pending, modifier=Modifier.testTag("read-receipts"),onClick={
+            OutlinedButton(enabled=!pending, modifier=Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("read-receipts"),onClick={
                 if(!pending) {
                     pending=true
                     receipts=null
@@ -263,7 +273,7 @@ internal fun ReservationScreen(desk: RoomDesk) {
             }) { Text(if(uncertain) (if(en)"Check this receipt" else "Vérifier ce reçu")
                     else if(en)"My last 20 receipts for this room" else "Mes 20 derniers reçus pour cette chambre") }
             if(receipts?.isEmpty()==true)Text(if(en)"No confirmed receipt found." else "Aucun reçu confirmé trouvé.",
-                modifier=Modifier.testTag("no-receipts"))
+                modifier=Modifier.semantics { liveRegion = LiveRegionMode.Polite }.testTag("no-receipts"))
             receipts.orEmpty().forEach { item ->
                 OutlinedButton(modifier=Modifier.fillMaxWidth().testTag("receipt-"+item.id),enabled=!pending,onClick={
                     start=item.stay.arrival;end=item.stay.departure;count=item.stay.guests.toString()
@@ -277,7 +287,7 @@ internal fun ReservationScreen(desk: RoomDesk) {
                 }
             }
         }
-        if(feedback.isNotEmpty())Text(feedback, color=MaterialTheme.colorScheme.error)
-        OutlinedButton(onClick={ReservationSession.signOut(desk)}, enabled=!pending) {Text(if(en)"Close desk" else "Fermer la réception")}
+        if(feedback.isNotEmpty())Text(feedback, modifier=Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color=MaterialTheme.colorScheme.error)
+        OutlinedButton(modifier=Modifier.fillMaxWidth().heightIn(min=48.dp), onClick={ReservationSession.signOut(desk)}, enabled=!pending) {Text(if(en)"Close desk" else "Fermer la réception")}
     }
 }

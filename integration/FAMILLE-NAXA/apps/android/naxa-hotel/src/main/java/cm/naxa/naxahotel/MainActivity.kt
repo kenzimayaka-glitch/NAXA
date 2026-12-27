@@ -6,6 +6,7 @@ import java.time.temporal.ChronoUnit
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.ui.semantics.*
 import androidx.activity.ComponentActivity
@@ -23,6 +24,30 @@ import cm.naxa.duo.offline.*
 import kotlinx.coroutines.launch
 import java.util.UUID
 
+private val SuiteLight = lightColorScheme(
+    primary = Color(0xFF2058F4), onPrimary = Color.White,
+    primaryContainer = Color(0xFFE5ECFF), onPrimaryContainer = Color(0xFF153AA8),
+    secondary = Color(0xFF153AA8), onSecondary = Color.White,
+    secondaryContainer = Color(0xFFFDA601), onSecondaryContainer = Color(0xFF111111),
+    tertiary = Color(0xFF197A33), onTertiary = Color.White,
+    background = Color.White, onBackground = Color(0xFF111111),
+    surface = Color.White, onSurface = Color(0xFF111111),
+    surfaceVariant = Color(0xFFF1F5FF), onSurfaceVariant = Color(0xFF526171),
+    outline = Color(0xFF526171), error = Color(0xFFC62828)
+)
+
+private val SuiteDark = darkColorScheme(
+    primary = Color(0xFFB9CBFF), onPrimary = Color(0xFF0B1B4D),
+    primaryContainer = Color(0xFF153AA8), onPrimaryContainer = Color.White,
+    secondary = Color(0xFFFDA601), onSecondary = Color(0xFF111111),
+    secondaryContainer = Color(0xFFFDA601), onSecondaryContainer = Color(0xFF111111),
+    tertiary = Color(0xFF8EE4A2), onTertiary = Color(0xFF111111),
+    background = Color(0xFF0B1B4D), onBackground = Color.White,
+    surface = Color(0xFF0B1B4D), onSurface = Color.White,
+    surfaceVariant = Color(0xFF15296E), onSurfaceVariant = Color(0xFFDFE7FF),
+    outline = Color(0xFFB9CBFF)
+)
+
 class MainActivity: ComponentActivity() {
     private val db by lazy { Room.databaseBuilder(applicationContext,ScopedOutboxDb::class.java,"duo_synthetic_outbox_v1.db").build() }
     override fun onCreate(savedInstanceState:Bundle?) {
@@ -31,7 +56,7 @@ class MainActivity: ComponentActivity() {
         // Synthetic validation only. No real account or business payload can enter this screen.
         val scope=OutboxScope("naxa-hotel","00000000-0000-4000-8000-000000000001","00000000-0000-4000-8000-000000000002","00000000-0000-4000-8000-000000000003","00000000-0000-4000-8000-000000000004")
         val outbox=ScopedOutbox(db.outbox(),scope)
-        setContent { MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) { Surface(Modifier.fillMaxSize()) {
+        setContent { MaterialTheme(colorScheme = if (isSystemInDarkTheme()) SuiteDark else SuiteLight) { Surface(Modifier.fillMaxSize()) {
             val desk by ReservationSession.desk.collectAsState()
             if (desk!=null) {
                 val authorized=requireNotNull(desk)
@@ -52,7 +77,7 @@ class MainActivity: ComponentActivity() {
                 catch(e:kotlinx.coroutines.CancellationException){throw e}
                 catch(e:Exception){failed=true}
             }
-            Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
+            Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(24.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
                 Text("SUITE by Naxa", modifier=Modifier.semantics { heading() },style=MaterialTheme.typography.headlineMedium)
                 Text(stringResource(R.string.duo_demo_notice))
                 OutlinedButton(onClick={connected=true}) { Text(if (androidx.compose.ui.platform.LocalConfiguration.current.locales[0].language == "en") "Open professional workspace" else "Ouvrir l’espace professionnel") }

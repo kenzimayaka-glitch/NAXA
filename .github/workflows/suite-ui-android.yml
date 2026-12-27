@@ -1,0 +1,134 @@
+name: SUITE Android · réception et accessibilité
+on:
+  push:
+    branches: ['qa/suite-android-commercial-20261227']
+  workflow_dispatch:
+    inputs:
+      recovery:
+        type: boolean
+        description: 'Isoler la reprise interprocessus sur émulateur'
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: android-naxa-hotel-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          persist-credentials: false
+          sparse-checkout: |
+            integration/FAMILLE-NAXA/apps/android/naxa-hotel
+            integration/FAMILLE-NAXA/apps/web/naxa-hotel
+            integration/FAMILLE-NAXA/packages/core-web
+            integration/FAMILLE-NAXA/packages/core-android
+            integration/FAMILLE-NAXA/packages/duo-android
+            integration/FAMILLE-NAXA/gradle
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+      - name: Prepare Android packages
+        working-directory: integration/FAMILLE-NAXA
+        if: inputs.recovery != true
+        run: gradle --no-daemon -Pandroid.useAndroidX=true --configure-on-demand :naxa-hotel:testDebugUnitTest :naxa-hotel:assembleDebug :naxa-hotel:assembleDebugAndroidTest
+      - name: Compile targeted Android packages
+        if: inputs.recovery == true
+        working-directory: integration/FAMILLE-NAXA
+        run: gradle --no-daemon -Pandroid.useAndroidX=true --configure-on-demand :naxa-hotel:assembleDebug :naxa-hotel:assembleDebugAndroidTest
+      - name: Reserve Android emulator space on disposable GitHub runner
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          df -h "$HOME"
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android/sdk/ndk /opt/ghc
+          df -h "$HOME"
+          test "$(df -Pm "$HOME" | awk 'NR==2 {print $4}')" -gt 8500
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Start isolated HTTP integration service
+        env:
+          FOCUS: ${{ inputs.recovery == true }}
+        working-directory: integration/FAMILLE-NAXA/apps/android/naxa-hotel
+        run: |
+          if [[ "$FOCUS" == true ]]; then export SUITE_DB="$RUNNER_TEMP/recovery.sqlite"; else node ../../web/naxa-hotel/server/reservation-concurrency.test.mjs; fi
+          node ci/android-server.mjs > "$RUNNER_TEMP/android-service.log" 2>&1 < /dev/null &
+          pid=$!
+          for i in {1..30}; do
+            if grep -q 'Android lab ready' "$RUNNER_TEMP/android-service.log"; then exit 0; fi
+            kill -0 $pid || break
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/android-service.log"
+          exit 1
+      - name: Enable KVM
+        run: sudo chmod 666 /dev/kvm
+      - name: New targeted qualification API 35
+        if: inputs.recovery == true
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          ram-size: 4096M
+          emulator-boot-timeout: 360
+          disable-animations: true
+          script: |
+            adb reverse tcp:17863 tcp:17863
+            adb shell pm disable-user --user 0 com.google.android.googlesdksetup
+            sleep 8
+            cd integration/FAMILLE-NAXA/apps/android/naxa-hotel && bash ci/recover.sh
+      - name: Emulator API 35
+        if: inputs.recovery != true
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          ram-size: 4096M
+          emulator-boot-timeout: 360
+          disable-animations: true
+          script: |
+            mkdir -p evidence
+            adb reverse tcp:17863 tcp:17863
+            adb shell pm disable-user --user 0 com.google.android.googlesdksetup
+            sleep 12
+            adb install -r integration/FAMILLE-NAXA/apps/android/naxa-hotel/build/outputs/apk/debug/*.apk
+            adb shell monkey -p cm.naxa.naxahotel -c android.intent.category.LAUNCHER 1
+            sleep 14
+            adb shell pidof cm.naxa.naxahotel
+            bash integration/FAMILLE-NAXA/apps/android/naxa-hotel/ci/await-foreground.sh
+            adb exec-out screencap -p > evidence/light.png
+            adb shell cmd uimode night yes
+            adb shell settings put system font_scale 2.0
+            sleep 9
+            adb shell pidof cm.naxa.naxahotel
+            bash integration/FAMILLE-NAXA/apps/android/naxa-hotel/ci/await-foreground.sh
+            adb exec-out screencap -p > evidence/dark-large.png
+            adb shell uiautomator dump /sdcard/window.xml
+            adb pull /sdcard/window.xml evidence/
+            adb shell settings put system font_scale 1.0
+            adb shell cmd uimode night no
+            adb shell am force-stop cm.naxa.naxahotel
+            cd integration/FAMILLE-NAXA && gradle --no-daemon -Pandroid.useAndroidX=true --configure-on-demand :naxa-hotel:connectedDebugAndroidTest
+      - name: Check instrumented test counts
+        if: always() && inputs.recovery != true
+        run: |
+          python3 - <<'PY'
+          import pathlib, xml.etree.ElementTree as ET
+          cases = [t for f in pathlib.Path('integration/FAMILLE-NAXA/apps/android/naxa-hotel/build/outputs/androidTest-results/connected').rglob('TEST-*.xml') for t in ET.parse(f).iter('testcase')]
+          for t in cases:
+              print(t.get('classname'),t.get('name'),[n.tag for n in t])
+          print('INSTRUMENTED',len(cases))
+          assert len(cases) >= 22 and not any(t.find(tag) is not None for t in cases for tag in ('failure','error','skipped'))
+          PY
