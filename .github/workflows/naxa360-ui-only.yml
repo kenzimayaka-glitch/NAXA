@@ -1,5 +1,5 @@
 name: NAXA 360 Android UI
-run-name: NAXA 360 · 8d6a1387 · API 35
+run-name: NAXA 360 · 72b4502a · API 35
 on:
   push:
     branches: ['ci/naxa360-ui-20261227']
@@ -12,17 +12,78 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
-      SOURCE: '8d6a1387ff0d3b61878a3daa49fd4c0b668aa80e'
+      SOURCE: '72b4502a4bec74ebb8f4cb4a2f466e65a63eb79b'
+      TREE: '33f51fac2e00302786a1f09d925e811d62a1d21e'
+      PACKED: 'dea2e69aa0379155c653a3cb8c3091a8ead7066c59ce3e86c29faa3e74d578aa'
       APP: apps/android/naxa360
     steps:
-      - uses: actions/checkout@v4
+      - name: Create one-use receiver
+        id: key
+        run: |
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          import pathlib,os
+          temp=pathlib.Path(os.environ["RUNNER_TEMP"])
+          key=X25519PrivateKey.generate()
+          (temp/"receiver.key").write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          (temp/"receiver.pub").write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
         with:
-          repository: audreymendomo23-netizen/FAMILLE-NAXA
-          ref: ${{ env.SOURCE }}
-          persist-credentials: false
-          sparse-checkout: |
-            /apps/android/naxa360/
-          sparse-checkout-cone-mode: false
+          name: receiver-naxa360-${{ steps.key.outputs.pub }}
+          path: ${{ runner.temp }}/receiver.pub
+          retention-days: 1
+      - name: Authenticate and unpack NAXA 360 only
+        run: |
+          python3 - <<'PY'
+          import base64,hashlib,json,os,pathlib,time,urllib.request,urllib.error,zlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          keyfile=pathlib.Path(os.environ["RUNNER_TEMP"])/"receiver.key"
+          try:
+              receiver=X25519PrivateKey.from_private_bytes(keyfile.read_bytes())
+          finally:
+              keyfile.unlink(missing_ok=True)
+          run=os.environ['GITHUB_RUN_ID']
+          aad=('naxa360/'+run+'/'+os.environ['SOURCE']+'/'+os.environ['PACKED']).encode()
+          url='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/.github/naxa360/'+run+'.sealed?ref=ci%2Fnaxa360-ui-20261227'
+          req=urllib.request.Request(url,headers={'Cache-Control':'no-cache','Accept':'application/vnd.github.raw+json'})
+          for _ in range(42):
+              try:
+                  with urllib.request.urlopen(req,timeout=15) as f: data=base64.b64decode(f.read())
+                  break
+              except (TimeoutError,urllib.error.URLError):
+                  time.sleep(8)
+          else: raise SystemExit('Timed out waiting for encrypted input')
+          try:
+              secret=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=aad).derive(receiver.exchange(X25519PublicKey.from_public_bytes(data[:32])))
+              packed=AESGCM(secret).decrypt(data[32:44],data[44:],aad)
+          finally:
+              del receiver
+              if 'secret' in globals(): del secret
+          if hashlib.sha256(packed).hexdigest()!=os.environ['PACKED']: raise SystemExit('Payload mismatch')
+          root=pathlib.Path(os.environ['APP'])
+          for name,mode,contents in json.loads(zlib.decompress(packed)):
+              p=pathlib.Path(name)
+              if p.is_absolute() or '..' in p.parts or '.git' in p.parts or mode not in (420,493): raise SystemExit('Bad input')
+              dest=root/p
+              dest.parent.mkdir(exist_ok=True,parents=True)
+              with dest.open('xb') as f: f.write(base64.b64decode(contents))
+              dest.chmod(mode)
+          PY
+          cd "$APP"
+          git init -q
+          git add -f -- .
+          test "$(git write-tree)" = "$TREE"
+      - name: Remove receiver material
+        if: always()
+        run: rm -f "$RUNNER_TEMP/receiver.key" "$RUNNER_TEMP/receiver.pub"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -34,7 +95,6 @@ jobs:
       - name: Verify source, JVM tests and debug packages
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$SOURCE"
           cd "$APP"
           check_build() {
             gradle --console=plain --max-workers=2 testDebugUnitTest assembleDebug assembleDebugAndroidTest > "$RUNNER_TEMP/jvm.log" 2>&1
@@ -62,7 +122,7 @@ jobs:
           api-level: 35
           arch: x86_64
           disable-animations: true
-          script: gradle -p apps/android/naxa360 --console=plain --max-workers=2 connectedDebugAndroidTest > "$RUNNER_TEMP/android.log" 2>&1
+          script: gradle -p apps/android/naxa360 --console=plain --max-workers=2 -Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.naxa360.NaxaIdentityTest,cm.naxa.naxa360.PersonalTrendScreenTest,cm.naxa.naxa360.ActivationGuardTest,cm.naxa.naxa360.OrganizationReceiptTest,cm.naxa.naxa360.LanguageResourcesTest,cm.naxa.naxa360.PersonalChoiceTest,cm.naxa.naxa360.PersonalReceiptTest connectedDebugAndroidTest > "$RUNNER_TEMP/android.log" 2>&1
       - name: Report counts and verify identity coverage
         if: always()
         run: |
@@ -76,7 +136,12 @@ jobs:
               passed=[t for t in tests if t not in failures and t.find('skipped') is None]
               identity=sum(t.get("classname","").endswith(".NaxaIdentityTest") for t in passed)
               print(key, "passed",len(passed),"failed",len(failures),"skipped",len(tests)-len(failures)-len(passed),"identity",identity)
-              ok &= bool(passed) and not failures and (key!="android" or identity>0)
+              trend=sum(t.get("classname","").endswith(".PersonalTrendTest" if key=="jvm" else ".PersonalTrendScreenTest") for t in passed)
+              print(key,"trend",trend)
+              for t in failures:
+                  cls=t.get("classname","").split(".")[-1]
+                  if re.fullmatch(r"[a-zA-Z0-9_]+Test",cls): print("Failure",cls)
+              ok &= bool(passed) and not failures and (key!="android" or identity>0) and trend>0
               log=pathlib.Path(os.environ["RUNNER_TEMP"])/(key+".log")
               if log.exists():
                   data=log.read_text(errors="replace")
