@@ -1,4 +1,4 @@
-name: ZippLe Android · contrôle privé du candidat
+name: ZippLe Android · contrôle complémentaire sous Android 8
 on:
   push:
     branches: ['ci/zipple-android-refonte-service']
@@ -11,8 +11,8 @@ jobs:
     timeout-minutes: 35
     env:
       APP: zipple-android
-      CHECKSUM: 389ed192c4902c160ceffaa2d5b2fecb2657a496c1af103fc6ae4878867a2533
-      SOURCE: 6c68c7837f557640ce5aaa488f2fd5ed06e2f055
+      CHECKSUM: 9bce2fe50fca328eeabafdb0e60595725b574c3f04e73f6006e69a94b093eeb1
+      SOURCE: 4e5b1ced435a9c423513d63736a7d75c97f3d830
       ORG_GRADLE_PROJECT_ZIPPLE_API_URL: https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/zipple-n1
       ORG_GRADLE_PROJECT_ZIPPLE_BUSINESS_API_URL: https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/zipple-business
     steps:
@@ -142,64 +142,189 @@ jobs:
           }
           GRADLE
           fi
-          gradle --no-daemon --max-workers=2 --configure-on-demand --continue :zipple:testDebugUnitTest :zipple:assembleDebug :zipple:assembleDebugAndroidTest :zipple:assembleRelease 2>&1 | tee "$RUNNER_TEMP/build.log"
-          apk=apps/android/zipple/build/outputs/apk/release/zipple-release-unsigned.apk
-          test -s "$apk"
-          sha256sum "$apk"
-          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging"
-          grep "^package: name='cm.naxa.zipple' versionCode='4' versionName='0.4.0'" "$RUNNER_TEMP/badging"
-          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 "$apk"
-          python3 - "$apk" <<'PY'
-          from pathlib import Path
-          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-          import os,sys,xml.etree.ElementTree as ET
-          results=[ET.parse(x).getroot() for x in Path('apps/android/zipple/build/test-results/testDebugUnitTest').glob("TEST-*.xml")]
-          assert results and all(int(r.get('errors'))+int(r.get('failures'))==0 for r in results)
-          print("JUNIT",sum(int(r.get('tests'))-int(r.get('skipped','0')) for r in results))
-          f=Path(os.environ['RUNNER_TEMP'])/'delivery'
-          key=f.read_bytes()
-          f.unlink()
-          iv=os.urandom(12)
-          Path('../sealed.bin').write_bytes(iv+AESGCM(key).encrypt(iv,Path(sys.argv[1]).read_bytes(),os.environ["SOURCE"].encode()))
-          PY
-      - uses: actions/upload-artifact@v4
-        with:
-          name: zipple-rc-enc
-          path: sealed.bin
-          retention-days: 1
-          compression-level: 0
-          if-no-files-found: error
-      - name: Préparer KVM
+          gradle --no-daemon --max-workers=2 --configure-on-demand :zipple:assembleDebug :zipple:assembleDebugAndroidTest
+      - name: Préparer la revue sur Android 8
         run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0660", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-android-kvm.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
           sudo chown "$(whoami)" /dev/kvm
-          test -w /dev/kvm
+          cat > review.sh <<'SH'
+          set -eu
+          base=source/apps/android/zipple/build/outputs/apk
+          adb install "$base/debug/zipple-debug.apk"
+          adb install "$base/androidTest/debug/zipple-debug-androidTest.apk"
+          adb shell am instrument -w -e class cm.naxa.zipple.ZippleAccessDeviceTest,cm.naxa.zipple.ZippleOrderUiTest,cm.naxa.zipple.ZippleDiningDeviceTest cm.naxa.zipple.test/androidx.test.runner.AndroidJUnitRunner | tee result
+          grep -F 'OK (14 tests)' result
+          for item in menu credits basket; do
+            adb exec-out run-as cm.naxa.zipple cat cache/visual-$item.png > $item.png
+          done
+          sdk=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
+          entry=cm.naxa.zipple/.MainActivity
+          adb shell wm size
+          wsize=$(adb shell wm size | head -1 | sed 's/.*: //' | tr -d '\r')
+          width=${wsize%x*}
+          height=${wsize#*x}
+          dump() {
+            adb shell uiautomator dump /sdcard/window.xml
+            adb exec-out cat /sdcard/window.xml > view.xml
+          }
+          for scale in 1.0 1.6 2.0; do
+            adb shell am force-stop cm.naxa.zipple
+            adb shell settings put system font_scale "$scale"
+            sleep 2
+            adb shell am start -W -n "$entry" | grep 'Status: ok'
+            sleep 5
+            adb shell pidof cm.naxa.zipple
+            adb shell dumpsys input_method > ime
+            if grep -q 'mInputShown=true' ime; then adb shell input keyevent 4; sleep 1; fi
+            adb exec-out screencap -p > "login-$sdk-$scale.png"
+            if [ "$scale" = 1.6 ]; then
+              got=0
+              for attempt in 1 2 3 4 5 6; do
+                dump
+                point=$(python3 - <<'PW'
+          import re,xml.etree.ElementTree as ET,sys
+          for p in ET.parse("view.xml").iter("node"):
+              if p.get("class")!="android.widget.EditText":continue
+              a,b,c,d=map(int,re.findall(r"-?\d+",p.get("bounds")))
+              name=p.get("content-desc")
+              print("EDIT",name,p.get("bounds"),p.get("password"),p.get("focused"),file=sys.stderr)
+              if p.get("password")=="true" and name=="Mot de passe" and c>a and d>b:
+                  if p.get("focused")=="true":
+                      print("READY")
+                  elif d-b>=28:
+                      print((a+c)//2,(b+d)//2)
+                  break
+          PW
+          )
+                if [ "$point" = READY ]; then got=1; break; fi
+                adb shell dumpsys input_method > ime
+                if grep -q 'mInputShown=true' ime; then
+                  adb shell input keyevent 4
+                elif [ -n "$point" ]; then
+                  adb shell input tap $point
+                else
+                  adb shell input swipe $((width/2)) $((height*2/5)) $((width/2)) $((height/8)) 400
+                fi
+                sleep 2
+              done
+              test "$got" = 1
+              echo "FOCUSED_PASSWORD_OK api=$sdk scale=$scale"
+              adb shell am force-stop cm.naxa.zipple
+              adb shell am start -W -n "$entry" | grep 'Status: ok'
+              sleep 4
+              adb shell dumpsys input_method > ime
+              if grep -q 'mInputShown=true' ime; then adb shell input keyevent 4; sleep 1; fi
+            fi
+            for lang in fr en; do
+              dump
+              python3 - "$lang" <<'LANG'
+          import sys,xml.etree.ElementTree as ET
+          title="Connexion professionnelle" if sys.argv[1]=="fr" else "Professional sign-in"
+          assert any(title in n.get("text","") for n in ET.parse("view.xml").iter("node")),title
+          LANG
+              found=0
+              for attempt in 1 2 3 4 5 6; do
+                if [ "$attempt" != 1 ]; then
+                  adb shell dumpsys input_method > ime
+                  if grep -q 'mInputShown=true' ime; then
+                    echo "IME_VISIBLE api=$sdk scale=$scale lang=$lang"
+                    adb shell input keyevent 4
+                    sleep 1
+                    dump
+                  fi
+                fi
+                python3 - "$lang" <<'FIELDS' > fields
+          import xml.etree.ElementTree as ET,re,sys
+          expected=("Identifiant","Mot de passe") if sys.argv[1]=="fr" else ("Identifier","Password")
+          for n in ET.parse("view.xml").iter("node"):
+              if n.get("class")!="android.widget.EditText":continue
+              a,b,c,d=map(int,re.findall(r"-?\d+",n.get("bounds")))
+              if a>=c or b>=d or n.get("enabled")!="true":continue
+              private=n.get("password")=="true"
+              name=n.get("content-desc","")
+              print("FIELD",n.get("bounds"),repr(name),private)
+              if name==expected[int(private)]:print("SECRET_OK" if private else "ID_OK")
+          FIELDS
+                cat fields
+                if grep -q ID_OK fields; then found=1; fi
+                if [ "$found" = 1 ] && grep -q SECRET_OK fields; then found=2; break; fi
+                adb shell dumpsys input_method > ime
+                if grep -q 'mInputShown=true' ime; then
+                  echo "IME_VISIBLE api=$sdk scale=$scale lang=$lang"
+                  adb shell input keyevent 4
+                else
+                  adb shell input swipe 7 $((height*3/4)) 7 $((height*7/20)) 480
+                fi
+                sleep 1
+                dump
+              done
+              if [ "$found" != 2 ]; then
+                python3 -c 'import xml.etree.ElementTree as ET;print([(n.get("class"),n.get("bounds"),n.get("package"),n.get("focused")) for n in ET.parse("view.xml").iter("node") if n.get("focusable")=="true"])'
+                exit 1
+              fi
+              echo "LABELS_OK api=$sdk scale=$scale language=$lang"
+              if [ "$lang" = fr ]; then
+                for attempt in 1 2 3 4 5; do
+                  point=$(python3 - <<'LANG'
+          import xml.etree.ElementTree as ET,re
+          for n in ET.parse("view.xml").iter("node"):
+              if n.get("text")=="EN" or n.get("content-desc")=="English":
+                  a,b,c,d=map(int,re.findall(r"-?\d+",n.get("bounds")))
+                  if d-b>15 and c-a>15:
+                      print((a+c)//2,(b+d)//2)
+                      break
+          LANG
+          )
+                  if [ -n "$point" ]; then break; fi
+                  adb shell input swipe $((width/2)) $((height/4)) $((width/2)) $((height*4/5)) 400
+                  sleep 1
+                  dump
+                done
+                test -n "$point"
+                adb shell input tap $point
+                sleep 2
+              fi
+            done
+          done
+          SH
       - uses: reactivecircus/android-emulator-runner@v2
         with:
           ram-size: 3072M
-          api-level: 35
-          target: google_apis
+          api-level: 26
           arch: x86_64
+          target: google_apis
           disable-animations: true
-          script: gradle -p source --no-daemon --configure-on-demand --max-workers=2 :zipple:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.zipple.ZippleOrderUiTest,cm.naxa.zipple.ZippleRouteHostInstrumentedTest,cm.naxa.zipple.ZippleServiceDirectoryTest,cm.naxa.zipple.ZippleReplayTest,cm.naxa.zipple.ZippleOfflineDurabilityInstrumentedTest,cm.naxa.zipple.Bulk3DeviceTest,cm.naxa.zipple.ZippleDiningDeviceTest,cm.naxa.zipple.ZippleOfflineIntentInstrumentedTest,cm.naxa.zipple.ZippleFinanceDriveTest,cm.naxa.zipple.N1DeviceTest,cm.naxa.zipple.ZippleAccessDeviceTest
-      - name: Lire le bilan Android
-        if: always()
+          script: bash review.sh
+      - name: Construire uniquement la sonde de migration hors de l’application
         run: |
-          python3 - <<'PY'
+          set -euo pipefail
+          cd source
+          folder=apps/android/zipple
+          mv "$folder/src/androidTest" ../ordinary-tests
+          mv "$folder/src/upgradeTest" "$folder/src/androidTest"
+          test "$(find "$folder/src/androidTest" -name '*.kt' | wc -l)" = 1
+          printf '%s\n' '<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:testOnly="true" android:allowBackup="false" /></manifest>' > "$folder/src/androidTest/AndroidManifest.xml"
+          printf '%s\n' 'android { testBuildType="release"; buildTypes.getByName("release").signingConfig=signingConfigs.getByName("debug") }' >> "$folder/build.gradle.kts"
+          gradle --no-daemon --max-workers=2 --configure-on-demand :zipple:assembleReleaseAndroidTest
+          apk=$(find "$folder/build/outputs/apk/androidTest/release" -name '*.apk' -print -quit)
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" | grep "^package: name='cm.naxa.zipple.test'"
+          python3 - "$apk" <<'PY'
           from pathlib import Path
-          import xml.etree.ElementTree as ET
-          for p in Path('source/apps/android/zipple/build/outputs/androidTest-results').rglob('TEST-*.xml'):
-              root=ET.parse(p).getroot()
-              print("ANDROID_TEST",root.get("tests"),"failures",root.get("failures"),"errors",root.get("errors"),"skipped",root.get("skipped"))
-              for case in root.iter("testcase"):
-                  print(case.get("classname"),case.get("name"),"FAIL" if case.find("failure") is not None else "OK")
+          import sys,os,hashlib,zipfile
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          apk=Path(sys.argv[1])
+          with zipfile.ZipFile(apk) as z:
+              files=[z.read(n) for n in z.namelist() if n.endswith(".dex")]
+              assert any(b"Lcm/naxa/zipple/ZippleUpgradeProbe;" in b for b in files)
+              assert not any(b"Lcm/naxa/zipple/ZippleOrderUiTest;" in b for b in files)
+          iv=os.urandom(12)
+          secret=(Path(os.environ["RUNNER_TEMP"])/"delivery").read_bytes()
+          print('PROBE_SHA256',hashlib.sha256(apk.read_bytes()).hexdigest())
+          Path("../probe.bin").write_bytes(iv+AESGCM(secret).encrypt(iv,apk.read_bytes(),os.environ["SOURCE"].encode()))
           PY
-      - name: Contrôle lint
-        if: always()
-        run: |
-          gradle -p source --no-daemon --configure-on-demand --max-workers=2 :zipple:lintDebug || {
-            grep -E "Error:| errors," source/apps/android/zipple/build/reports/lint-results-debug.txt | head -60
-            exit 1
-          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zipple-upgrade-fixture
+          path: probe.bin
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
