@@ -1,4 +1,4 @@
-name: NAXA BTP PostgreSQL isolé
+name: NAXA BTP registres intégrés BTP
 on:
   push:
     branches: [qa/naxa-btp-navigation-466fd987]
@@ -10,11 +10,19 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
-      CANDIDATE: 4bd6841456d40845cb7ae28bdb147fe75d0e9ebe
+      CANDIDATE: 43f7730bba3f54b324ea001ee443cf4965293d0d
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
       - name: Session de recette
         id: receiver
         shell: python
@@ -65,28 +73,65 @@ jobs:
           shared=sk.exchange(X25519PublicKey.from_public_bytes(packet[:32]))
           key=HKDF(algorithm=SHA256(),length=32,salt=hashlib.sha256(aad).digest(),info=b'BTP/v1').derive(shared)
           packed=AESGCM(key).decrypt(packet[32:44],packet[44:],aad)
-          assert hashlib.sha256(packed).hexdigest()=='3c60ca10b8d5bb5c2ac22f6f826192fd2a2fac9a978a4dbc387f2dd1a819d72d'
+          assert hashlib.sha256(packed).hexdigest()=='6b7cd90a2da1943087b137ca306e93293dba099bd742561df442a2a82dacfd54'
           parts=json.loads(zlib.decompress(packed))
-          assert len(parts)==13
+          assert len(parts)==120
           for name,(sha,body) in parts.items():
-              assert name.startswith('qualification/server/')
+              assert name.startswith('app/') or name in ('gradle.properties','settings.gradle.kts')
               p=(dest/name).resolve()
               assert dest in p.parents
               data=body.encode()
               assert hashlib.sha1(b'blob %d\0'%len(data)+data).hexdigest()==sha
               p.parent.mkdir(exist_ok=True,parents=True)
               p.write_bytes(data)
-          print("Fichiers vérifiés",len(parts))
-      - name: Exécuter les recettes isolées
+          name='app/src/main/res/drawable-nodpi/brand.png'
+          logo=pathlib.Path(name).read_bytes()
+          assert hashlib.sha1(b'blob %d\0'%len(logo)+logo).hexdigest()=='d664011154a51f8cb32393f75f0d540f8e8482f4'
+          (dest/name).parent.mkdir(exist_ok=True,parents=True)
+          (dest/name).write_bytes(logo)
+          print('Fichiers vérifiés',len(parts)+1)
+      - name: Compiler le candidat Android
         run: |
-          cd "$RUNNER_TEMP/candidate/qualification/server"
-          bash run.sh
-      - name: Effacer les données du laboratoire
+          cd "$RUNNER_TEMP/candidate"
+          gradle --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest > "$RUNNER_TEMP/build.log" 2>&1 || {
+            grep -oE '[A-Za-z0-9_]+\.kt(s)?:[0-9]+:[0-9]+' "$RUNNER_TEMP/build.log" | head -40 || true
+            exit 1
+          }
+      - name: KVM
+        run: sudo chmod 666 /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          disable-animations: false
+          script: |
+            adb shell cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.gestural
+            adb shell settings put global animator_duration_scale 1
+            adb shell pm list packages | grep -i talkback || echo "TalkBack absent"
+            cd "$RUNNER_TEMP/candidate" && gradle --no-daemon :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.btp.AccessSurfaceTest,cm.naxa.btp.BackGestureTest > "$RUNNER_TEMP/test.log" 2>&1
+      - name: Vérifier les cas Terrain
         if: always()
         shell: python
         run: |
-          import os,pathlib,shutil
+          import os, pathlib, xml.etree.ElementTree as et
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'candidate/app/build/outputs/androidTest-results'
+          cases=[c for p in root.rglob('*.xml') for c in et.parse(p).iter('testcase')]
+          import re
+          for c in cases:
+              for err in c:
+                  if err.tag in ('failure','error'):
+                      print('Picker',re.findall(r'META_[A-Za-z0-9_,]+;',err.text or '')[:1])
+                      print('Diagnostic',re.findall(r'BTP_(?:PICKER_STILL_OPEN|PICKER_NOT_BACK|CSV_INVALID)',err.text or '')[:1])
+                      print('FAIL', re.findall(r'[A-Za-z]+(?:Test|Desk|Reading)\.kt:[0-9]+',err.text or '')[:8])
+              print(c.get('name') if c.get('name','').isidentifier() else 'Case', 'FAIL' if len(c) else 'PASS')
+          print("Cas exécutés",len(cases))
+          assert len(set((c.get('classname'), c.get('name')) for c in cases))==len(cases)
+          assert len(cases)==5 and all(not any(x.tag in ('skipped','failure','error') for x in c) for c in cases)
+      - name: Effacer les fichiers temporaires
+        if: always()
+        shell: python
+        run: |
+          import os, pathlib, shutil
           root=pathlib.Path(os.environ['RUNNER_TEMP'])
-          (root/'receive.key').unlink(missing_ok=True)
-          for part in ('candidate','btpdb','btpsocket'):
-              if (root/part).is_dir(): shutil.rmtree(root/part)
+          for name in ('receive.key','test.log','build.log','recipient.txt'): (root/name).unlink(missing_ok=True)
+          if (root/'candidate').is_dir(): shutil.rmtree(root/'candidate')
