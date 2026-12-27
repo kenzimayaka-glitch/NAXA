@@ -1,0 +1,190 @@
+name: NAXA 360 · Web et PWA
+on:
+  push:
+    branches: ['ci/naxa360-ui-20261227']
+    paths: ['.github/workflows/naxa360-web-only.yml']
+permissions:
+  contents: read
+jobs:
+  web:
+    if: github.repository == 'kenzimayaka-glitch/NAXA'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    env:
+      SOURCE: '5872a1b9d5a87be65113bfc930b743c2bd059e53'
+      TREE: '4cb2594fd77b3e51ad0b8d83f9cea668e058157f'
+      PACKED: '05bf8b156339cdf00e2edfd36f52dc6de87b98e8009bcc5704616b030858df60'
+      APP: '.'
+    steps:
+      - name: Create one-use receiver
+        id: key
+        run: |
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          import pathlib,os
+          temp=pathlib.Path(os.environ["RUNNER_TEMP"])
+          key=X25519PrivateKey.generate()
+          (temp/"receiver.key").write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          (temp/"receiver.pub").write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: receiver-naxa360-${{ steps.key.outputs.pub }}
+          path: ${{ runner.temp }}/receiver.pub
+          retention-days: 1
+      - name: Authenticate and unpack NAXA 360 only
+        run: |
+          python3 - <<'PY'
+          import base64,hashlib,json,os,pathlib,time,urllib.request,urllib.error,zlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          keyfile=pathlib.Path(os.environ["RUNNER_TEMP"])/"receiver.key"
+          try:
+              receiver=X25519PrivateKey.from_private_bytes(keyfile.read_bytes())
+          finally:
+              keyfile.unlink(missing_ok=True)
+          run=os.environ['GITHUB_RUN_ID']
+          aad=('naxa360/'+run+'/'+os.environ['SOURCE']+'/'+os.environ['PACKED']).encode()
+          url='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/.github/naxa360/'+run+'.sealed?ref=ci%2Fnaxa360-ui-20261227'
+          raw='https://raw.githubusercontent.com/kenzimayaka-glitch/NAXA/refs/heads/ci/naxa360-ui-20261227/.github/naxa360/'+run+'.sealed'
+          for attempt in range(42):
+              kind='api' if attempt%2==0 else 'raw'
+              target=(url+'&poll=' if kind=='api' else raw+'?poll=')+str(attempt)
+              req=urllib.request.Request(target,headers={'Cache-Control':'no-cache','Accept':'application/vnd.github.raw+json' if kind=='api' else '*/*'})
+              try:
+                  with urllib.request.urlopen(req,timeout=12) as f:
+                      print('Receipt',kind,'HTTP',f.status,flush=True)
+                      data=base64.b64decode(f.read().strip(),validate=True)
+                  break
+              except urllib.error.HTTPError as e:
+                  print('Receipt',kind,'HTTP',e.code,flush=True)
+              except (TimeoutError,urllib.error.URLError):
+                  print('Receipt',kind,'unreachable',flush=True)
+              time.sleep(7)
+          else: raise SystemExit('Timed out waiting for encrypted input')
+          try:
+              secret=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=aad).derive(receiver.exchange(X25519PublicKey.from_public_bytes(data[:32])))
+              packed=AESGCM(secret).decrypt(data[32:44],data[44:],aad)
+          finally:
+              del receiver
+              if 'secret' in globals(): del secret
+          if hashlib.sha256(packed).hexdigest()!=os.environ['PACKED']: raise SystemExit('Payload mismatch')
+          root=pathlib.Path(os.environ['APP'])
+          import re
+          rows,profile,probe=json.loads(zlib.decompress(packed))
+          assert profile=={} and probe==''
+          for name,mode,contents in rows:
+              p=pathlib.Path(name)
+              if p.is_absolute() or '..' in p.parts or '.git' in p.parts or mode not in (420,493): raise SystemExit('Bad input')
+              dest=root/p
+              dest.parent.mkdir(exist_ok=True,parents=True)
+              with dest.open('xb') as f: f.write(base64.b64decode(contents))
+              dest.chmod(mode)
+          PY
+          cd apps/naxa360
+          git init -q
+          git add -f -- .
+          test "$(git write-tree)" = "$TREE"
+      - name: Remove receiver material
+        if: always()
+        run: rm -f "$RUNNER_TEMP/receiver.key" "$RUNNER_TEMP/receiver.pub"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Chromium et PostgreSQL isolé
+        run: |
+          set -eu
+          npm install --prefix "$RUNNER_TEMP/n360-browser" --no-save --ignore-scripts playwright@1.51.1 > /dev/null
+          "$RUNNER_TEMP/n360-browser/node_modules/.bin/playwright" install --with-deps chromium > /dev/null
+          echo "N360_BROWSER_MODULES=$RUNNER_TEMP/n360-browser" >> "$GITHUB_ENV"
+          echo "N360_WEB_SHOTS=$RUNNER_TEMP/screens" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/screens"
+          echo "$(pg_config --bindir)" >> "$GITHUB_PATH"
+      - name: Tests du navigateur et des interfaces de référence
+        run: |
+          set -euo pipefail
+          t="$RUNNER_TEMP"
+          export PGHOST="$t" PGUSER=postgres PGDATABASE=naxa360_test
+          failures=0
+          check() {
+            local key=$1
+            shift
+            if timeout 150 "$@" > "$t/$key.log" 2>&1; then
+              printf 'PASS %s\n' "$key"
+              grep -E '^(NAXA360_[A-Z_]+_PASS [0-9]+|NAXA 360 browser OK [0-9]+ [a-zA-Z-]+ (light|dark))$' "$t/$key.log" || true
+            else
+              printf 'FAIL %s\n' "$key"
+              grep -Eo '([a-zA-Z-]+\.mjs:[0-9]+:[0-9]+|TimeoutError|AssertionError|SyntaxError|TypeError|ReferenceError|ERR_[A-Z_]+|[a-z_-]+\.sql:[0-9]+|^portal [0-9]+ [a-z-]+|^NAXA 360 browser OK [0-9]+ [a-zA-Z-]+ (light|dark))' "$t/$key.log" | tail -15 || true
+              return 1
+            fi
+          }
+          check pwa node apps/naxa360/qualification/workspace-browser.test.mjs || failures=1
+          pgopen(){
+            initdb -U postgres -D "$t/pg$1" --auth-local=trust --auth-host=reject >/dev/null
+            pg_ctl -D "$t/pg$1" -o "-k $t -c listen_addresses=''" -l "$t/pg$1.log" start
+            createdb naxa360_test
+          }
+          pgopen 0
+          (
+            set -e
+            check sql0-0 psql -v ON_ERROR_STOP=1 -f apps/naxa360/db/reference.sql -f apps/naxa360/db/provenance-reference.sql || exit 1
+            check sql0-1 psql -v ON_ERROR_STOP=1 -f apps/naxa360/db/provenance-reference.test.sql || exit 1
+            check sql0-2 psql -v ON_ERROR_STOP=1 -f apps/naxa360/db/projection-reference.sql -f apps/naxa360/db/projection-fixture.sql || exit 1
+            check projection-reference-test-mjs node apps/naxa360/db/projection-reference.test.mjs || exit 1
+            check sql0-4 psql -v ON_ERROR_STOP=1 -f apps/naxa360/db/transaction-reference.sql -f apps/naxa360/db/iam-reference.sql -f apps/naxa360/db/transaction-fixture.sql -f apps/naxa360/db/projection-binding.sql -f apps/naxa360/db/projection-binding-fixture.sql || exit 1
+            check cockpit-reference-test-mjs node apps/naxa360/bi/cockpit-reference.test.mjs || exit 1
+            check sql0-6 psql -v ON_ERROR_STOP=1 -f apps/naxa360/db/session-directory-reference.sql -f apps/naxa360/db/session-directory-fixture.sql || exit 1
+            check signed-calculation-reference-test-mjs node apps/naxa360/api/signed-calculation-reference.test.mjs || exit 1
+            check sql0-8 psql -v ON_ERROR_STOP=1 -f apps/naxa360/db/team-cohort-reference.sql || exit 1
+            check team-postgres-reference-test-mjs node apps/naxa360/bi/team-postgres-reference.test.mjs || exit 1
+            check objective-cascade-test-mjs node apps/naxa360/bi/objective-cascade.test.mjs || exit 1
+            check sql0-11 psql -v ON_ERROR_STOP=1 -f apps/naxa360/db/objective-publication-reference.sql -f apps/naxa360/db/objective-publication-reference.test.sql || exit 1
+            check objective-publication-read-test-mjs node apps/naxa360/db/objective-publication-read.test.mjs || exit 1
+            check sql0-13 psql -v ON_ERROR_STOP=1 -f apps/naxa360/db/objective-studio-reference.sql || exit 1
+            check objective-studio-reference-test-mjs node apps/naxa360/bi/objective-studio-reference.test.mjs || exit 1
+            check cascade-browser-test-mjs node apps/naxa360/bi/cascade-browser.test.mjs || exit 1
+            check sql0-16 psql -v ON_ERROR_STOP=1 -f apps/naxa360/db/business-reference.sql -f apps/naxa360/db/workflow-reference.sql || exit 1
+            check business-reference-test-mjs node apps/naxa360/business/business-reference.test.mjs || exit 1
+            check business-browser-test-mjs node apps/naxa360/business/business-browser.test.mjs || exit 1
+            check projection-api-test-mjs node apps/naxa360/db/projection-api.test.mjs || exit 1
+          ) || failures=1
+          pg_ctl -D "$t/pg0" stop
+          pgopen 1
+          (
+            set -e
+            check sql1-0 psql -v ON_ERROR_STOP=1 -f apps/naxa360/db/reference.sql -f apps/naxa360/db/collect-reference.sql || exit 1
+            check collect-reference-test-mjs node apps/naxa360/collect/collect-reference.test.mjs || exit 1
+            check collect-browser-test-mjs node apps/naxa360/collect/collect-browser.test.mjs || exit 1
+            check sql1-3 psql -v ON_ERROR_STOP=1 -f apps/naxa360/db/form-studio-reference.sql || exit 1
+            check form-studio-browser-test-mjs node apps/naxa360/collect/form-studio-browser.test.mjs || exit 1
+          ) || failures=1
+          pg_ctl -D "$t/pg1" stop
+          pgopen 2
+          (
+            set -e
+            check sql2-0 psql -v ON_ERROR_STOP=1 -f apps/naxa360/db/reference.sql -f apps/naxa360/db/session-directory-reference.sql -f apps/naxa360/db/session-directory-fixture.sql -f apps/naxa360/db/crm-pipeline-reference.sql || exit 1
+            check pipeline-http-reference-test-mjs node apps/naxa360/crm/pipeline-http-reference.test.mjs || exit 1
+            check pipeline-browser-reference-test-mjs node apps/naxa360/crm/pipeline-browser-reference.test.mjs || exit 1
+            check sql2-3 psql -v ON_ERROR_STOP=1 -f apps/naxa360/db/collect-reference.sql -f apps/naxa360/db/crm-prospect-reference.sql || exit 1
+            check prospect-vertical-test-mjs node apps/naxa360/crm/prospect-vertical.test.mjs || exit 1
+            check prospect-browser-test-mjs node apps/naxa360/crm/prospect-browser.test.mjs || exit 1
+          ) || failures=1
+          pg_ctl -D "$t/pg2" stop
+          exit "$failures"
+      - name: Captures de contrôle sur comptes synthétiques
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: naxa360-web-shots
+          path: ${{ runner.temp }}/screens/*.png
+          retention-days: 1
+          if-no-files-found: warn
+      - name: Nettoyage du profil à usage unique
+        if: always()
+        run: rm -f "$RUNNER_TEMP/receiver.key" "$RUNNER_TEMP/receiver.pub"
