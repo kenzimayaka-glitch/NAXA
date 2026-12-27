@@ -1,0 +1,66 @@
+--- a/supabase/functions/naxa-services-auth/index.ts
++++ b/supabase/functions/naxa-services-auth/index.ts
+@@ -480,6 +480,17 @@
+   );
+ }
+ 
++// Read using the current organization and require an active parent site even
++// when the member still holds a previous site or workstation assignment.
++async function activeAssignmentSite(orgId: string, siteId: string) {
++  const rows = await rest(
++    "ns_sites?select=id&org_id=eq." + encodeURIComponent(orgId) +
++      "&id=eq." + encodeURIComponent(siteId) + "&status=eq.active&limit=1",
++    { headers: serviceHeaders() },
++  );
++  return Array.isArray(rows) && rows.length === 1 && rows[0]?.id === siteId;
++}
++
+ async function createSite(body: Record<string, unknown>, token: string) {
+   const actor = await actorContext(token);
+   if (!actor) return { status: 401, body: { message: "Session expirée." } };
+@@ -561,12 +572,9 @@
+       !isNaxaWorkstationKind(kind) || !Number.isInteger(capacity) || capacity < 1 || capacity > 100) {
+     return { status: 400, body: { message: "Code, nom, type ou capacité de l’emplacement invalide." } };
+   }
+-  const sites = await rest(
+-    "ns_sites?select=id&org_id=eq." + encodeURIComponent(String(actor.member.org_id)) +
+-      "&id=eq." + encodeURIComponent(siteId) + "&status=eq.active&limit=1",
+-    { headers: serviceHeaders() },
+-  ) as Record<string, unknown>[];
+-  if (!sites?.length) return { status: 404, body: { message: "Point de vente absent ou inactif." } };
++  if (!await activeAssignmentSite(String(actor.member.org_id), siteId)) {
++    return { status: 404, body: { message: "Point de vente absent ou inactif." } };
++  }
+   const existing = await rest(
+     "ns_workstations?select=id&org_id=eq." + encodeURIComponent(String(actor.member.org_id)) +
+       "&site_id=eq." + encodeURIComponent(siteId) + "&code=eq." + encodeURIComponent(code) + "&limit=1",
+@@ -610,6 +618,9 @@
+   if (!siteId || !actorCanReadSite(actor, siteId)) {
+     return { status: 403, body: { message: "Ce compte ne dispose pas d’un accès à ce point de vente." } };
+   }
++  if (!await activeAssignmentSite(String(actor.member.org_id), siteId)) {
++    return { status: 404, body: { message: "Point de vente absent ou inactif." } };
++  }
+   const rows = await rest(
+     "ns_workstations?select=id,site_id,code,name,kind,capacity,status&org_id=eq." +
+       encodeURIComponent(String(actor.member.org_id)) + "&site_id=eq." + encodeURIComponent(siteId) + "&status=eq.active&order=created_at.asc",
+@@ -899,12 +910,13 @@
+     const scopeType = String(scope.scope_type ?? "");
+     const siteId = String(scope.site_id ?? "");
+     if (!siteId || !actorCanManageSite(actor, siteId)) return { status: 403, body: { message: "Périmètre d'affectation non autorisé." } };
+-    const siteRows = await rest("ns_sites?select=id&org_id=eq." + encodeURIComponent(String(actor.member.org_id)) + "&id=eq." + encodeURIComponent(siteId) + "&limit=1", { headers: serviceHeaders() }) as Record<string, unknown>[];
+-    if (!siteRows?.length) return { status: 400, body: { message: "Point de vente invalide." } };
+-    if (scopeType === "workstation") {
+-      const workstationId = String(scope.workstation_id ?? "");
+-      const workstationRows = await rest("ns_workstations?select=id&org_id=eq." + encodeURIComponent(String(actor.member.org_id)) + "&site_id=eq." + encodeURIComponent(siteId) + "&id=eq." + encodeURIComponent(workstationId) + "&limit=1", { headers: serviceHeaders() }) as Record<string, unknown>[];
+-      if (!workstationRows?.length) return { status: 400, body: { message: "Emplacement invalide." } };
++    if (!await activeAssignmentSite(String(actor.member.org_id), siteId)) {
++      return { status: 400, body: { message: "Point de vente invalide." } };
++    }
++    if (scopeType === "workstation") {
++      const workstationId = String(scope.workstation_id ?? "");
++      const workstationRows = await rest("ns_workstations?select=id&org_id=eq." + encodeURIComponent(String(actor.member.org_id)) + "&site_id=eq." + encodeURIComponent(siteId) + "&id=eq." + encodeURIComponent(workstationId) + "&status=eq.active&limit=1", { headers: serviceHeaders() }) as Record<string, unknown>[];
++      if (!Array.isArray(workstationRows) || workstationRows.length !== 1 || workstationRows[0]?.id !== workstationId) return { status: 400, body: { message: "Emplacement invalide." } };
+       normalizedScopes.push({ org_id: actor.member.org_id, scope_type: "workstation", scope_id: workstationId, site_id: siteId, workstation_id: workstationId, can_read: true, can_operate: true, can_manage: role === "workstation_manager" });
+     } else if (scopeType === "site") {
+       normalizedScopes.push({ org_id: actor.member.org_id, scope_type: "site", scope_id: siteId, site_id: siteId, can_read: true, can_operate: true, can_manage: ["network_manager", "site_manager"].includes(role) });
