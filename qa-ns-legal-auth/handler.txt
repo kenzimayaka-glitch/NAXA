@@ -1,0 +1,52 @@
+async function acceptLegalDocument(body: Record<string, unknown>, token: string) {
+  const actor = await actorContext(token);
+  if (!actor) return { status: 401, body: { message: "Session expirée." } };
+  const documentType = String(body.document_type ?? "");
+  const documentVersion = String(body.document_version ?? "");
+  const locale = typeof body.locale === "string" ? body.locale : "";
+  if (!["terms", "privacy"].includes(documentType) || !isLegalDocumentVersion(documentType, documentVersion) || !["fr", "en"].includes(locale)) {
+    return { status: 400, body: { message: "Acceptation légale invalide." } };
+  }
+  await rest("ns_legal_acceptances?on_conflict=member_id,document_type,document_version", {
+    method: "POST",
+    headers: serviceHeaders({ Prefer: "resolution=ignore-duplicates,return=minimal" }),
+    body: JSON.stringify({
+      org_id: actor.member.org_id,
+      member_id: actor.member.id,
+      document_type: documentType,
+      document_version: documentVersion,
+      locale,
+      accepted_at: new Date().toISOString(),
+    }),
+  });
+  const acceptances = await rest("ns_legal_acceptances?select=id,locale&org_id=eq." + encodeURIComponent(String(actor.member.org_id)) +
+    "&member_id=eq." + encodeURIComponent(String(actor.member.id)) +
+    "&document_type=eq." + encodeURIComponent(documentType) +
+    "&document_version=eq." + encodeURIComponent(documentVersion) + "&limit=1",
+    { headers: serviceHeaders() }) as Record<string, unknown>[];
+  const acceptance = acceptances?.[0];
+  if (!acceptance?.id) throw new Error("LEGAL_ACCEPTANCE_NOT_FOUND");
+  // The first acceptance owns the locale, including after a partial save or a concurrent retry.
+  const recorded = String(acceptance.locale ?? "");
+  if (!["fr", "en"].includes(recorded)) throw new Error("LEGAL_ACCEPTANCE_LOCALE_INVALID");
+  const history = await rest("ns_audit_events?select=id&action_code=eq.legal.document_accepted&object_type=eq.legal_document" +
+    "&org_id=eq." + encodeURIComponent(String(actor.member.org_id)) +
+    "&actor_member_id=eq." + encodeURIComponent(String(actor.member.id)) +
+    "&object_id=eq." + encodeURIComponent(String(acceptance.id)) + "&limit=1",
+    { headers: serviceHeaders() }) as Record<string, unknown>[];
+  if (!history?.[0]?.id) {
+    // One event key per receipt. Never overwrite an existing audit record.
+    await rest("ns_audit_events?on_conflict=id", {
+      method: "POST",
+      headers: serviceHeaders({ Prefer: "resolution=ignore-duplicates,return=minimal" }),
+      body: JSON.stringify({
+        id: acceptance.id, org_id: actor.member.org_id, actor_auth_user_id: actor.authUserId,
+        actor_member_id: actor.member.id, action_code: "legal.document_accepted",
+        object_type: "legal_document", object_id: acceptance.id,
+        reason: "Acceptation du document légal " + documentType + " (" + recorded + ")",
+        metadata_redacted: { app_code: "naxa-services" },
+      }),
+    });
+  }
+  return { status: 200, body: { saved: true, document_type: documentType, document_version: documentVersion, locale: recorded } };
+}
