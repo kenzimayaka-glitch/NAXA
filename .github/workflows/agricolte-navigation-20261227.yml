@@ -12,8 +12,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 42
     env:
-      SOURCE: a8222db5ba328e52d96e784c3901ea1f563839f1
-      CHECKSUM: 8c964b1fe8d90a436b17fd3b2dad6cf7e016cda3479e28333088a1b4ce4db04c
+      SOURCE: f6152ddc14b7e636aaf8477e1af813e0759e354a
+      CHECKSUM: ab9d5118ceeb942b4683cd662cf5c033a7d42548afb0d356e6ed3e1efa6210e1
       APP: agricolte-navigation
     steps:
       - name: Préparer le canal éphémère du runner
@@ -109,44 +109,51 @@ jobs:
         run: |
           bash apps/android/kultiva/prepare-hero.sh
           bash apps/android/kultiva/prepare-fonts.sh
-      - name: Contrôler les droits, les calculs et les parcours métier
+      - name: Contrôler les règles de distribution sans lire de secret
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import subprocess,json
+          def read(path):
+              proc=subprocess.run(['gh','api','repos/kenzimayaka-glitch/NAXA/'+path],capture_output=True)
+              if proc.returncode!=0:return None
+              return json.loads(proc.stdout)
+          env=read('environments/production')
+          branch=read('branches/ci%2Fagricolte-navigation-20261227')
+          print('AGRI_BRANCH', 'unknown' if branch is None else 'protected' if branch.get('protected') else 'unprotected')
+          if env is None:
+              print('AGRI_ENV unavailable')
+          else:
+              p=env.get('deployment_branch_policy') or {}
+              review=any(x.get('type')=='required_reviewers' for x in env.get('protection_rules',[]))
+              print('AGRI_ENV', 'manual' if review else 'no_required_review', 'protected_only' if p.get('protected_branches') else 'custom' if p.get('custom_branch_policies') else 'unrestricted')
+              if p.get('custom_branch_policies'):
+                  spec=read('environments/production/deployment-branch-policies?per_page=100')
+                  if spec is None:print('AGRI_SCOPE unavailable')
+                  else:
+                      rules=spec.get('branch_policies',[])
+                      import fnmatch
+                      print('AGRI_SCOPE',len(rules),spec.get('total_count'),int(any(fnmatch.fnmatchcase('ci/agricolte-navigation-20261227',r['name']) for r in rules if r.get('type','branch')=='branch')))
+                      for name in ['main','ci/agricolte-navigation-20261227']:
+                          print('AGRI_EXACT',name,int(any(r.get('name')==name and r.get('type','branch')=='branch' for r in rules)))
+          PY
+      - name: Mesurer une variante de test isolée et non débogable
         run: |
           set -eu
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' 'platform-tools' >/dev/null
-          gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx6g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" -p apps/android/kultiva --stacktrace assembleDebug assembleDebugAndroidTest assembleRelease >"$RUNNER_TEMP/build.log" 2>&1 || {
+          app=apps/android/kultiva
+          mkdir -p "$app/src/debug"
+          test ! -e "$app/src/debug/AndroidManifest.xml"
+          printf '%s\n' '<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:testOnly="true"/></manifest>' > "$app/src/debug/AndroidManifest.xml"
+          printf '\nandroid { buildTypes.getByName("debug").isDebuggable = false }\n' >> "$app/build.gradle.kts"
+          gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx6g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" -p apps/android/kultiva --stacktrace assembleDebug assembleDebugAndroidTest >"$RUNNER_TEMP/build.log" 2>&1 || {
             grep -Ei '(^e: |D8:|Caused by:|.class|too (large|many|long)|exceeds|limit of |cannot fit)' "$RUNNER_TEMP/build.log" | grep -Eo '[[:alnum:]_$-]+\.class|[[:alnum:]]+\.kt:[0-9]+:[0-9]+|[Tt]oo (large|many|long)|[Ff]ile name too long|[Mm]ethod too large|[Mm]ethod code|[Rr]egister|[Pp]arameter|[Ll]imit of [0-9]+|[Cc]ompilation failed|[Ss]tack [Mm]ap|[Dd]uplicate class|[Cc]annot fit|[Jj]ava heap space|[Mm]aximum|[Nn]o space left|[Ii]nvalid [[:alnum:]]+|[Uu]nresolved reference' | cut -c1-130 | sort | uniq -c | head -40 || true
             grep -Eo '[[:alnum:]]+\.kt:[0-9]+:[0-9]+' "$RUNNER_TEMP/build.log" | head -30 || true
             grep -Eo 'Could not (resolve|download|find|GET|HEAD)|[a-zA-Z]+Exception|[a-zA-Z]+Error|timed out|[Uu]nresolved reference|Failed to install|[Dd]aemon disappeared|status code [0-9]+|not found|> Task :[a-zA-Z]+ FAILED|Could not determine|No space left|out of memory|Unable to resolve|[Cc]onnection reset' "$RUNNER_TEMP/build.log" | sort | uniq -c | head -30 || true
             grep -Eo '[[:alnum:]]+Test > [[:alnum:]_]+ FAILED|[[:alnum:]]+Test\.kt:[0-9]+|[0-9]+ tests completed, [0-9]+ failed' "$RUNNER_TEMP/build.log" | head -30 || true
             exit 1
           }
-          python3 - <<'PY'
-          import hashlib,os,subprocess,zipfile
-          from pathlib import Path
-          out=Path('apps/android/kultiva/build/outputs/apk/release')
-          apks=list(out.glob('*.apk'))
-          assert len(apks)==1 and apks[0].name.endswith('-unsigned.apk')
-          apk=apks[0]
-          tools=Path(os.environ['ANDROID_HOME'])/'build-tools'/'36.0.0'
-          def run(*args):
-              return subprocess.run(args,capture_output=True,timeout=120)
-          badge=run(tools/'aapt','dump','badging',apk)
-          assert not badge.returncode
-          assert all(x in badge.stdout for x in [b"package: name='cm.naxa.kultiva'",b"versionCode='6'",b"versionName='0.2.4'",b"sdkVersion:'24'",b"targetSdkVersion:'36'"])
-          assert b'application-testOnly' not in badge.stdout and b'application-debuggable' not in badge.stdout
-          assert run(tools/'apksigner','verify',apk).returncode != 0
-          assert run(tools/'zipalign','-c','-P','16','4',apk).returncode == 0
-          with zipfile.ZipFile(apk) as archive:
-              assert archive.testzip() is None
-              assert len(archive.namelist())==len(set(archive.namelist()))
-              assert not any(n.lower().endswith(('.p12','.jks','.keystore','.env','.pem','.kt','.sql')) for n in archive.namelist())
-              for font,expected in [('inter','29160a80ff49ddcab2c97711247e08b1fab27a484a329ce8b813d820dc559031'),('plus-jakarta-sans','89b3fb38aa0d275d7a731d0d817a4f1622b316b4d7fbdedcf02ee9099ff68bc8')]:
-                  assert hashlib.sha256(archive.read('assets/field-fonts/'+font+'.ttf')).hexdigest()==expected
-                  assert len(archive.read('assets/field-fonts/'+font+'-OFL.txt'))>1000
-              assert len(archive.read('assets/agricolte_hero.jpg'))>1024
-          print('AGRI_UNSIGNED',apk.stat().st_size,hashlib.sha256(apk.read_bytes()).hexdigest())
-          apk.unlink()
-          PY
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
@@ -158,74 +165,41 @@ jobs:
           adb shell svc data disable
           adb install -r -t "$(find apps/android/kultiva/build/outputs/apk/debug -name '*.apk' -print -quit)"
           adb install -r -t "$(find apps/android/kultiva/build/outputs/apk/androidTest/debug -name '*.apk' -print -quit)"
-          check_ui(){
-            log="$RUNNER_TEMP/$1.log"
-            if [[ "$1" == light || "$1" == dark ]]; then
-              (
-                sleep 12
-                while true; do
-                  adb shell dumpsys gfxinfo cm.naxa.kultiva > "$RUNNER_TEMP/sample-$1" || exit 0
-                  if grep -q "Total frames rendered:" "$RUNNER_TEMP/sample-$1"; then
-                    cp "$RUNNER_TEMP/sample-$1" "$RUNNER_TEMP/frames-$1"
-                    adb shell dumpsys meminfo cm.naxa.kultiva >"$RUNNER_TEMP/memory-$1" || true
-                  fi
-                  sleep 9
-                done
-              ) &
-              sampler=$!
-            fi
-            adb shell am instrument -w -e agricolteIsolated true -e displayCheck "$variant" -e talkback "$talkback" -e keyboard "$2" -e class "$3" cm.naxa.kultiva.test/androidx.test.runner.AndroidJUnitRunner > "$log"
-            if [[ "$1" == light || "$1" == dark ]]; then
-              kill "$sampler" >/dev/null 2>&1 || true
-              wait "$sampler" || true
-            fi
-            grep -F "OK ($4)" "$log" || {
-              grep -Eo '[a-zA-Z]+Test\.kt:[0-9]+|[a-zA-Z]+Exception|[a-zA-Z]+Error|Tests run: [0-9]+|Failures: [0-9]+|Process crashed|CompactScreenWidth|DoubleScale|WideScreenWidth|NormalScale|AndroidJUnitRunner|SystemGesturesMissing|TalkBack[A-Za-z]+|Document[A-Za-z]+|Error performing|Failed to perform|No node|No matching|LabelContrast|PictogramContrast|INSTRUMENTATION_FAILED|Failed to assert|Expected exactly' "$log" | head -30
-              return 1
-            }
-          }
-          fail=0
           pkg=cm.naxa.kultiva
-          talkback=true
-          variant=baseline
-          adb shell settings put global animator_duration_scale 0
-          adb shell settings put global window_animation_scale 0
-          adb shell settings put global transition_animation_scale 0
-          adb shell settings put system font_scale 1.0
-          adb shell wm size 1440x1120
-          adb shell wm density 240
-          adb shell cmd uimode night yes
-          sleep 6
-          service=$(adb shell cmd package query-services --brief -a android.accessibilityservice.AccessibilityService | tr -d '\r' | grep -Eo 'com.google.android.marvin.talkback/[.a-zA-Z0-9]+TalkBackService' | head -1)
-          test -n "$service" || service=com.google.android.marvin.talkback/com.google.android.marvin.talkback.TalkBackService
-          adb shell settings put secure enabled_accessibility_services "$service"
-          adb shell settings put secure accessibility_enabled 1
-          sleep 6
-          adb shell dumpsys accessibility | grep -iq talkback
-          adb shell input keyevent KEYCODE_HOME
-          sleep 2
-          adb shell am start -W -n "$pkg/.MainActivity" > "$RUNNER_TEMP/open"
-          sleep 5
-          check_ui lab_wide false cm.naxa.kultiva.LabSpeechTest '1 test' || fail=1
-          adb shell am force-stop "$pkg"
-          adb shell wm size 640x1480
-          adb shell wm density 320
-          adb shell settings put system font_scale 2.0
+          adb shell settings put global animator_duration_scale 1
+          adb shell settings put global transition_animation_scale 1
+          adb shell settings put global window_animation_scale 1
           adb shell cmd uimode night no
-          sleep 6
-          adb shell am start -W -n "$pkg/.MainActivity" > "$RUNNER_TEMP/open2"
-          sleep 5
-          check_ui lab_compact false cm.naxa.kultiva.LabSpeechTest '1 test' || fail=1
-          adb shell settings put secure accessibility_enabled 0
-          adb shell settings delete secure enabled_accessibility_services
+          sleep 8
+          fail=0
+          for pass in initial optimized; do
+            adb shell am force-stop "$pkg"
+            if [[ "$pass" == optimized ]]; then
+              adb shell cmd package compile -f -m speed "$pkg" > "$RUNNER_TEMP/compile"
+              grep -q Success "$RUNNER_TEMP/compile"
+            fi
+            adb shell am start -W -n "$pkg/.MainActivity" > "$RUNNER_TEMP/open"
+            awk -v pass="$pass" '/^TotalTime:/ {print "AGRI_START_MS",pass,$2+0}' "$RUNNER_TEMP/open"
+            sleep 4
+            adb shell am force-stop "$pkg"
+            log="$RUNNER_TEMP/$pass"
+            adb shell am instrument -w -e agricolteIsolated true -e agricolteTiming true -e class cm.naxa.kultiva.FieldTimingTest cm.naxa.kultiva.test/androidx.test.runner.AndroidJUnitRunner > "$log"
+            awk -v pass="$pass" -F= '/^INSTRUMENTATION_STATUS: agri_profile=[0-9 -]+\r?$/ {print "AGRI_PROFILE",pass,$2}' "$log"
+            grep -F "OK (1 test)" "$log" || {
+              grep -Eo '[a-zA-Z]+Test\.kt:[0-9]+|[a-zA-Z]+Exception|[a-zA-Z]+Error|Tests run: [0-9]+|Failures: [0-9]+|Process crashed|UnavailableAction|MissingFrames|DestinationUnavailable|INSTRUMENTATION_FAILED' "$log" | head -25 || true
+              fail=1
+            }
+            test "$(grep -c '^INSTRUMENTATION_STATUS: agri_profile=' "$log")" = 2 || fail=1
+          done
+          adb shell am force-stop "$pkg"
           exit "$fail"
           CHECK
-      - name: Vérifier le focus TalkBack à chaque étape du laboratoire sur deux tailles
+      - name: Relever les délais de deux séries de 15 actions avant et après compilation ART
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
           arch: x86_64
           target: google_apis
-          disable-animations: true
+          disable-animations: false
           profile: pixel_5
           script: bash "$RUNNER_TEMP/access.sh"
