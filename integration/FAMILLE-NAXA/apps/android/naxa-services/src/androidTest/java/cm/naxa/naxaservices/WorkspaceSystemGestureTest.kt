@@ -210,17 +210,25 @@ class WorkspaceSystemGestureTest {
                     acceptedCentral
                 } finally { gesture.cancel() }
                 println("NS_BACK_CENTRAL_SAMPLES=$centralSamples")
-                // Do not inject the next gesture during SystemUI's rollback.
-                SystemClock.sleep(650)
-                screen.mainClock.advanceTimeBy(400)
-                automation.waitForIdle(250, 5_000)
-                screen.waitForIdle()
-                val restored = checkNotNull(automation.takeScreenshot())
-                try {
-                    saveFrame("restored",restored)
-                    assertTrue("Cancelled gesture did not restore the visible profile",
-                        changedGridSamples(baseline,restored) < 6)
-                } finally { restored.recycle() }
+                // SystemUI completes the rollback asynchronously. Wait for actual
+                // restored pixels on consecutive frames, without issuing another input.
+                val rollbackStart = SystemClock.uptimeMillis()
+                var restoredFrames = 0
+                var lastChange = 0
+                while (restoredFrames < 2 && SystemClock.uptimeMillis() - rollbackStart < 5_000L) {
+                    SystemClock.sleep(120)
+                    screen.mainClock.advanceTimeBy(100)
+                    instrumentation.waitForIdleSync()
+                    assertEquals("The OS cancellation must keep the profile", AppRoute.PROFILE, current.value)
+                    val restored = checkNotNull(automation.takeScreenshot())
+                    try {
+                        lastChange = changedGridSamples(baseline,restored)
+                        restoredFrames = if(lastChange < 6) restoredFrames+1 else 0
+                        if (restoredFrames == 2) saveFrame("restored",restored)
+                    } finally { restored.recycle() }
+                }
+                println("NS_BACK_RESTORED_FRAMES=$restoredFrames delta=$lastChange")
+                assertEquals("Cancelled gesture did not restore the visible profile",2,restoredFrames)
                 assertRoute(current, AppRoute.PROFILE)
                 assertEquals("The OS cancellation must not navigate", before, screen.runOnIdle { visits.toList() })
                 println("NS_BACK_CANCEL_KEPT_PROFILE=true")
