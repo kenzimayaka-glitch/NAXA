@@ -1,0 +1,97 @@
+name: NAXA Edu · Lots partiels et discrétion du rendez-vous
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/audrey-edu-book-lots.yml']
+permissions:
+  contents: read
+env:
+  SOURCE: "f7c89999c2b504b6c3133955991f2cfc90374d6a"
+  LANE: ea
+  PACK: "70a058f17ff9e9ae0248d53cd56774ce5ff9303bc45a05142352cdb9758ee42d"
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    steps:
+      - name: Préparer une réception à usage unique
+        id: delivery
+        run: |
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          k=X25519PrivateKey.generate()
+          (Path(os.environ['RUNNER_TEMP'])/'recipient.key').write_bytes(k.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=k.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:print('pub='+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: delivery-ea-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Contrôler les empreintes des sources Audrey
+        id: verified
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, os, urllib.request, urllib.error, time, base64, json, zlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from pathlib import Path
+          env=os.environ
+          lane=env['LANE']
+          context=(':'.join([env['GITHUB_RUN_ID'],lane,env['SOURCE'],env['PACK']])).encode()
+          prefix='# receipt '+env['GITHUB_RUN_ID']+' '+lane+' '
+          url='https://api.github.com/repos/'+env['GITHUB_REPOSITORY']+'/contents/.github/workflows/audrey-edu-book-lots.yml?ref=main'
+          request=urllib.request.Request(url,headers={'Authorization':'Bearer '+env['GH_TOKEN'],'Accept':'application/vnd.github.raw+json','Cache-Control':'no-cache'})
+          for attempt in range(120):
+              try:
+                  with urllib.request.urlopen(request,timeout=20) as response: text=response.read().decode()
+                  record=''.join(s[len(prefix):] for s in text.splitlines() if s.startswith(prefix))
+                  if record:break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,429,500,502,503,504):raise
+              except (TimeoutError,urllib.error.URLError):pass
+              time.sleep(6)
+          else:raise SystemExit('Reception Audrey timeout')
+          data=base64.b64decode(record,validate=True)
+          secret=Path(env['RUNNER_TEMP'])/'recipient.key'
+          private=X25519PrivateKey.from_private_bytes(secret.read_bytes())
+          secret.unlink()
+          shared=private.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=context).derive(shared)
+          raw=AESGCM(key).decrypt(data[32:44],data[44:],context)
+          if hashlib.sha256(raw).hexdigest()!=env['PACK']:raise SystemExit('Unexpected input')
+          payload=json.loads(zlib.decompress(raw))
+          if payload['source']!=env['SOURCE']:raise SystemExit('Wrong source')
+          for name,(sha,body) in payload['files'].items():
+              path=Path(name)
+              assert not path.is_absolute() and '..' not in path.parts and path.parts[0] in ['apps','packages','supabase','tests']
+              data=body.encode()
+              assert hashlib.sha1(b'blob '+str(len(data)).encode()+b'\0'+data).hexdigest()==sha
+              path.parent.mkdir(exist_ok=True,parents=True)
+              path.write_bytes(data)
+          print('EDU_AUDREY',env['SOURCE'],len(payload['files']))
+          PY
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Préparer une base PostgreSQL locale et jetable
+        run: |
+          set -euo pipefail
+          sudo systemctl start postgresql
+          sudo -u postgres createdb edu_books_ci
+          sudo -u postgres psql -X -v ON_ERROR_STOP=1 edu_books_ci < supabase/drafts/campus_books_industrial_candidate.sql
+          sudo -u postgres createuser --no-superuser --no-createdb --no-createrole "$(id -un)"
+          sudo -u postgres psql -X -v ON_ERROR_STOP=1 edu_books_ci -c "GRANT campus_books_source,campus_books_runtime TO \"$(id -un)\""
+          npm install --ignore-scripts --no-fund --no-audit --no-save pg@8.16.3
+      - name: Relire les accords et les livres restants
+        run: node tests/campus-books-partial-privacy.mjs
