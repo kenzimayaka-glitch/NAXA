@@ -1,4 +1,4 @@
-name: Cotiz Android · qualification 177ca0f2
+name: Cotiz Android · qualification 7a6a76d8
 on:
   push:
     branches: [qa/cotiz-android-177ca0f2]
@@ -12,8 +12,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 42
     env:
-      SOURCE: 177ca0f224b744f9066e091f593d4791a93e4610
-      CHECKSUM: 690431e181106dc4d67e3ef833a693c5974ff82a45a3a5ffe03341806b09e2c0
+      SOURCE: 7a6a76d8c52c6bae7861c43c98567cd03ec9559c
+      CHECKSUM: 1de42f40ca1f85d4963a2e142aec9f9294266727fc9063f5080a2ac30466e5a2
       APP: rc-cotiz
       PACKAGE_SHA256: 793f15e9b9c831ecd9e15e3ea1c046b1f8d633cbf5bc2cc19685ca4722b21f04
     steps:
@@ -88,18 +88,36 @@ jobs:
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.7'
+          gradle-version: '8.11.1'
           cache-disabled: true
       - name: Compilation et tests JVM Cotiz
         run: |
           set -eu
           sudo chown "$(id -u):$(id -g)" /dev/kvm
           sudo chmod 600 /dev/kvm
-          if ! gradle --no-daemon --max-workers=2 :cotiz:testDebugUnitTest :cotiz:assembleDebug :cotiz:assembleDebugAndroidTest > "$RUNNER_TEMP/gradle.txt" 2>&1; then
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;35.0.0" >/dev/null
+          build_cotiz() {
+            gradle -p apps/android/cotiz/isolated --max-workers=2 --console=plain :cotiz:testDebugUnitTest :cotiz:assembleDebug :cotiz:assembleDebugAndroidTest > "$RUNNER_TEMP/gradle.txt" 2>&1
+          }
+          if ! build_cotiz; then
+            if grep -Eq 'Could not GET|Could not HEAD|429 Too Many Requests|timed out|Bad Gateway|Connection reset' "$RUNNER_TEMP/gradle.txt"; then
+              echo "Reprise du téléchargement des dépendances"
+              sleep 15
+              if build_cotiz; then exit 0; fi
+            fi
             python3 - <<'PY'
           import re,os,pathlib
           data=(pathlib.Path(os.environ['RUNNER_TEMP'])/'gradle.txt').read_text(errors='ignore')
+          for signal in ['Could not resolve','Could not find','requires Android Gradle plugin','requires libraries','Could not GET','requires Java','Inconsistent JVM-target','Could not determine','Daemon disappeared','Could not compile','A problem occurred','Build file','Script compilation','Unsupported class','timed out','Compilation error','Error resolving plugin','Could not initialize','not found in any','requires version','Duplicate class','Kotlin version','Minimum supported Gradle','namespace','SDK location','must be set','AAR metadata']:
+              if signal.lower() in data.lower(): print(signal)
+          for signal in ['429','502','Could not HEAD','was not found','Could not download','No matching variant','e: file:', 'out of memory','exception','deprecated','not a valid directory','Could not create','Could not get','unable to find','Unable to resolve','Build failed with an exception','unknown property','add an explicit dependency']:
+              if signal.lower() in data.lower(): print(signal)
+          print('tasks',len(re.findall('> Task', data)))
           for line in data.splitlines():
+              where=re.search(r'/([a-zA-Z0-9_.-]+\.kts):?(?: line: )?(\d+)',line)
+              if where: print('script',*where.groups())
+              artifact=re.search(r'(?:Could not resolve |Could not find |Could not download )((?:com\.android|org\.jetbrains|androidx|org\.gradle)[a-zA-Z0-9._:-]+)',line)
+              if artifact: print('dependency',artifact.group(1)[:100])
               m=re.search(r'/([a-zA-Z0-9_]+\.kt):(\d+):(\d+)',line)
               if m: print(*m.groups(),next((v for v in ['Unresolved reference','Cannot infer','Type mismatch','Syntax error','Overload resolution'] if v in line),'compiler error'))
               elif line.startswith('> Task ') and 'FAILED' in line:print(line.split()[2][:100])
@@ -113,10 +131,11 @@ jobs:
           arch: x86_64
           target: google_apis
           disable-animations: true
-          script: gradle --no-daemon --max-workers=2 :cotiz:connectedDebugAndroidTest '-Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.cotiz.CotizAppearanceTest,cm.naxa.cotiz.PublicSystemBackNavigationTest,cm.naxa.cotiz.CotizRecoveryTest,cm.naxa.cotiz.ActivityInboxTest' > "$RUNNER_TEMP/device.txt" 2>&1
+          script: gradle -p apps/android/cotiz/isolated --no-daemon --max-workers=2 :cotiz:connectedDebugAndroidTest '-Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.cotiz.CotizNavigationTest,cm.naxa.cotiz.CotizAppearanceTest,cm.naxa.cotiz.PublicSystemBackNavigationTest,cm.naxa.cotiz.CotizRecoveryTest,cm.naxa.cotiz.ActivityInboxTest' > "$RUNNER_TEMP/device.txt" 2>&1
       - name: Contrôler les résultats XML
         if: always()
         run: |
+          test -d apps/android/cotiz/build || exit 1
           cd apps/android/cotiz/build
           python3 - <<'PY'
           import xml.etree.ElementTree as ET
@@ -124,6 +143,8 @@ jobs:
           for root in ['test-results','outputs/androidTest-results']:
               cases=[c for f in Path(root).rglob('TEST-*.xml') for c in ET.parse(f).iter('testcase')]
               print(root,len(cases),'tests')
+              for case in cases:
+                  if any(case.find(x) is not None for x in ['error','failure','skipped']): print('failed',case.get('classname'),case.get('name'))
               assert cases and all(c.find('error') is None and c.find('failure') is None for c in cases)
               assert all(c.find('skipped') is None for c in cases)
               if root.startswith('outputs'): assert any('CotizAppearanceTest' in c.get('classname','') for c in cases)
