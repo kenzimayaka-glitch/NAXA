@@ -1,0 +1,89 @@
+name: NAXA Services - Périphériques Android
+on:
+  push:
+    branches: ['qa/services-double-sim-20261227']
+    paths: ['.github/workflows/ns-coherent-peripheriques.yml', 'qa-phase/coherent/dispatch.txt']
+permissions:
+  contents: read
+jobs:
+  compose:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: integration/FAMILLE-NAXA
+    env:
+      NS_CI_DIRECT_KSP: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            qa-phase/coherent
+            integration/FAMILLE-NAXA/apps/android/naxa-services
+            integration/FAMILLE-NAXA/packages/core-android
+            integration/FAMILLE-NAXA/assets/naxa-services
+            integration/FAMILLE-NAXA/qa/naxa-services
+            integration/FAMILLE-NAXA/scripts/naxa-services
+            qa-races
+            qa-phase/device
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          cache-disabled: true
+      - name: Valider les fichiers du candidat
+        run: |
+          cp -a "$GITHUB_WORKSPACE/qa-races/." .
+          cp -a "$GITHUB_WORKSPACE/qa-phase/coherent/snapshot/." .
+          cp "$GITHUB_WORKSPACE/qa-phase/coherent/manifests/qa-races.json" entrees.json
+          python - <<'PY'
+          from pathlib import Path
+          import hashlib, json
+          source=json.load(open("entrees.json"))
+          for p,(mode,h,size) in source["manifest"].items():
+            f=Path(p)
+            assert f.is_file() and not f.is_symlink() and str(oct(f.stat().st_mode))[2:]==mode,p
+            b=f.read_bytes()
+            assert len(b)==size and hashlib.sha1(b"blob %d\0"%len(b)+b).hexdigest()==h,p
+          print("SOURCE",source["ref"],len(source["manifest"]),"blobs et modes vérifiés")
+          PY
+      - name: Compilation avec les seuls contrôles de banc ajoutés
+        run: |
+          cp "$GITHUB_WORKSPACE/qa-phase/device/LocalDeviceQualificationTest.kt" apps/android/naxa-services/src/androidTest/java/cm/naxa/naxaservices/
+          bash qa/naxa-services/build.sh --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process :naxa-services:assembleDebug :naxa-services:assembleDebugAndroidTest
+          sudo chown "$(id -u)" /dev/kvm
+      - name: Caméra virtuelle, fournisseur simulé, permissions, rotation, rapport
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_5
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front emulated
+          script: bash "$GITHUB_WORKSPACE/qa-phase/device/test.sh"
+      - name: Préparer la synthèse et le service IPP locaux
+        if: ${{ !cancelled() }}
+        run: |
+          sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- update -qq
+          sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- install -y cups-ipp-utils avahi-daemon espeak-ng poppler-utils
+      - name: Voix de banc hors ligne distincte du moteur Android
+        if: ${{ !cancelled() }}
+        run: |
+          cd "$RUNNER_TEMP"
+          test -s voice.txt
+          espeak-ng -v fr -f voice.txt -w output.wav
+          python - <<'PY'
+          import wave, array
+          with wave.open('output.wav') as w:
+            duration=w.getnframes()/w.getframerate()
+            assert duration>1 and max(array.array('h',w.readframes(w.getnframes())))>200
+            print('PASS LOCAL_FR_SPEECH_BENCH',round(duration,2))
+          PY
+      - name: Vérifier XLSX, PDF et impression IPP de test
+        if: ${{ !cancelled() }}
+        run: bash "$GITHUB_WORKSPACE/qa-phase/device/print.sh"

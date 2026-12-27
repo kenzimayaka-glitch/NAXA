@@ -1,0 +1,80 @@
+name: NAXA Services - Lecture des bilans sur Android
+on:
+  push:
+    branches: ['qa/services-double-sim-20261227']
+    paths: ['.github/workflows/ns-coherent-lecture.yml', 'qa-phase/coherent/dispatch.txt']
+permissions:
+  contents: read
+jobs:
+  compose:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: integration/FAMILLE-NAXA
+    env:
+      NS_CI_DIRECT_KSP: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            qa-phase/coherent
+            integration/FAMILLE-NAXA/apps/android/naxa-services
+            integration/FAMILLE-NAXA/packages/core-android
+            integration/FAMILLE-NAXA/assets/naxa-services
+            integration/FAMILLE-NAXA/qa/naxa-services
+            integration/FAMILLE-NAXA/scripts/naxa-services
+            qa-races
+            qa-phase/lecture
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          cache-disabled: true
+      - name: Valider les fichiers du candidat
+        run: |
+          cp -a "$GITHUB_WORKSPACE/qa-races/." .
+          cp -a "$GITHUB_WORKSPACE/qa-phase/coherent/snapshot/." .
+          cp "$GITHUB_WORKSPACE/qa-phase/coherent/manifests/qa-races.json" entrees.json
+          python - <<'PY'
+          from pathlib import Path
+          import hashlib, json
+          source=json.load(open("entrees.json"))
+          for p,(mode,h,size) in source["manifest"].items():
+            f=Path(p)
+            assert f.is_file() and not f.is_symlink() and str(oct(f.stat().st_mode))[2:]==mode,p
+            b=f.read_bytes()
+            assert len(b)==size and hashlib.sha1(b"blob %d\0"%len(b)+b).hexdigest()==h,p
+          print("SOURCE",source["ref"],len(source["manifest"]),"blobs et modes vérifiés")
+          PY
+      - name: Compilation avec les seuls contrôles de banc ajoutés
+        run: |
+          umask 077
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=NAXA Replay disposable CA' -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' -keyout "$RUNNER_TEMP/ns-replay-ca.key" -out "$RUNNER_TEMP/ns-replay-ca.crt" 2>/dev/null
+          openssl req -new -newkey rsa:2048 -nodes -subj '/CN=127.0.0.1' -keyout "$RUNNER_TEMP/ns-replay.key" -out "$RUNNER_TEMP/ns-replay.csr" 2>/dev/null
+          printf '%s\n' 'basicConstraints=critical,CA:FALSE' 'keyUsage=critical,digitalSignature,keyEncipherment' 'extendedKeyUsage=serverAuth' 'subjectAltName=IP:127.0.0.1' > "$RUNNER_TEMP/ns-replay.ext"
+          openssl x509 -req -in "$RUNNER_TEMP/ns-replay.csr" -CA "$RUNNER_TEMP/ns-replay-ca.crt" -CAkey "$RUNNER_TEMP/ns-replay-ca.key" -CAcreateserial -days 1 -extfile "$RUNNER_TEMP/ns-replay.ext" -out "$RUNNER_TEMP/ns-replay.crt" 2>/dev/null
+          openssl verify -CAfile "$RUNNER_TEMP/ns-replay-ca.crt" "$RUNNER_TEMP/ns-replay.crt"
+          d=apps/android/naxa-services/src/debug
+          mkdir -p "$d/res/raw" "$d/res/xml"
+          cp "$RUNNER_TEMP/ns-replay-ca.crt" "$d/res/raw/ns_local.crt"
+          echo '<network-security-config><base-config cleartextTrafficPermitted="false"><trust-anchors><certificates src="@raw/ns_local"/></trust-anchors></base-config></network-security-config>' > "$d/res/xml/local_security.xml"
+          echo '<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:networkSecurityConfig="@xml/local_security"/></manifest>' > "$d/AndroidManifest.xml"
+          cp "$GITHUB_WORKSPACE/qa-phase/lecture/ReportReadingTest.kt" apps/android/naxa-services/src/androidTest/java/cm/naxa/naxaservices/
+          export ORG_GRADLE_PROJECT_NS_SUPABASE_ANON_KEY=public-test
+          export ORG_GRADLE_PROJECT_NS_AUTH_FUNCTION_URL=https://127.0.0.1:8443/functions/v1/naxa-services-auth
+          bash qa/naxa-services/build.sh -PNS_ENABLE_BRIEFING=true --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process :naxa-services:assembleDebug :naxa-services:assembleDebugAndroidTest
+          sudo chown "$(id -u)" /dev/kvm
+      - name: Lecture, pause, indisponibilité et mise en arrière-plan
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_5
+          disable-animations: true
+          script: bash "$GITHUB_WORKSPACE/qa-phase/lecture/test.sh"

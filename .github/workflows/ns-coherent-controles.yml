@@ -1,0 +1,692 @@
+name: Services - Contrôles communs du candidat
+on:
+  push:
+    branches: ['qa/services-double-sim-20261227']
+    paths: ['.github/workflows/ns-coherent-controles.yml', 'qa-phase/coherent/dispatch.txt']
+permissions:
+  contents: read
+jobs:
+  postgres-rls-runtime:
+    name: NAXA SERVICES PostgreSQL 17 schema and runtime RLS tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: naxa_services_ci
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d naxa_services_ci"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: localhost
+      PGPORT: "5432"
+      PGDATABASE: naxa_services_ci
+      PGUSER: postgres
+      PGPASSWORD: postgres
+    defaults:
+      run:
+        working-directory: integration/FAMILLE-NAXA
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            qa-phase/coherent
+            qa-registre
+            integration/FAMILLE-NAXA/.github/scripts/naxa-services
+            integration/FAMILLE-NAXA/.github/workflows
+            integration/FAMILLE-NAXA/docs/naxa-services/operations
+            integration/FAMILLE-NAXA/apps/android/naxa-services
+            integration/FAMILLE-NAXA/apps/android/naxa-services-beneficiary
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-customer-promotions
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-notifications
+            integration/FAMILLE-NAXA/apps/web/naxa-services/src
+            integration/FAMILLE-NAXA/apps/web/naxa-services/e2e
+            integration/FAMILLE-NAXA/scripts/naxa-services
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-referrals
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-meeting-media
+            integration/FAMILLE-NAXA/supabase/functions/_shared
+            integration/FAMILLE-NAXA/infra/backup
+            integration/FAMILLE-NAXA/supabase/drafts
+            integration/FAMILLE-NAXA/supabase/tests/drafts
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-auth
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-accounting
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-attendance-cleanup
+            integration/FAMILLE-NAXA/packages
+      - name: Contrôler le contenu du candidat avant exécution
+        id: integrity
+        run: |
+          cp -a "$GITHUB_WORKSPACE/qa-registre/." .
+          cp -a "$GITHUB_WORKSPACE/qa-phase/coherent/snapshot/." .
+          cp "$GITHUB_WORKSPACE/qa-phase/coherent/manifests/qa-registre.json" source.json
+          python - <<'PY'
+          import pathlib, json, hashlib
+          manifest = json.load(open("source.json"))
+          for p, expected in manifest["blobs"].items():
+              b = pathlib.Path(p).read_bytes()
+              assert hashlib.sha1(b"blob %d\0"%len(b)+b).hexdigest() == expected, p
+          print("SOURCE", manifest["commit"],len(manifest["blobs"]), "blobs vérifiés")
+          PY
+      - name: Install PostgreSQL client
+        run: |
+          set -euo pipefail
+          # Prefer the client already on the runner. Do not update unrelated vendor repositories.
+          if ! command -v psql >/dev/null; then
+            sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- update
+            sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- install -y postgresql-client
+          fi
+          psql --version
+      - name: Bootstrap disposable Supabase Auth compatibility layer
+        run: psql -v ON_ERROR_STOP=1 -f supabase/tests/drafts/naxa_services_postgres_bootstrap.sql
+      - name: Apply candidate schemas to disposable PostgreSQL only
+        shell: bash
+        run: |
+          set -euo pipefail
+          for draft in \
+            supabase/drafts/naxa_services_v1.sql \
+            supabase/drafts/naxa_services_v2_activity_onboarding_management.sql \
+            supabase/drafts/naxa_services_v3_operations_rewards_sync.sql \
+            supabase/drafts/naxa_services_v4_supplier_accounting_forecast.sql \
+            supabase/drafts/naxa_services_referrals_v1.sql \
+            supabase/drafts/naxa_services_v5_customer_referrals_promotions.sql \
+            supabase/drafts/naxa_services_v6_notifications.sql \
+            supabase/drafts/naxa_services_v7_financial_controls.sql \
+            supabase/drafts/naxa_services_v8_subscription_payment.sql; do
+            echo "Applying disposable test copy of $draft"
+            # Reject any candidate that would commit when run directly.
+            test "$(tail -n 1 "$draft")" = "rollback;" || { echo "Unsafe candidate transaction: $draft" >&2; exit 1; }
+            # The repository candidate files remain ROLLBACK-by-default.
+            sed -E '$s/rollback;/commit/' "$draft" | psql -v ON_ERROR_STOP=1
+          done
+      - name: Paiements et non-régression des encaissements sur PostgreSQL éphémère
+        run: |
+          test "$PGDATABASE" = naxa_services_ci
+          psql -X -v ON_ERROR_STOP=1 -f supabase/tests/drafts/naxa_services_subscription_payment.sql
+          psql -X -At -c "select count(*) from public.ns_subscription_destinations" | grep -Fx 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Crédits SMS synthétiques du gestionnaire Edge à PostgreSQL
+        run: node docs/naxa-services/operations/double-sim/credits-postgres.mjs
+      - name: Qualify advanced attendance authorization independently of Supabase CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$PGDATABASE" = naxa_services_ci
+          psql -v ON_ERROR_STOP=1 <<'SQL'
+          -- Metadata-only Storage shim on disposable PostgreSQL; never evidence of binary transfer.
+          create schema storage;
+          create table storage.buckets(id text primary key,name text not null,public boolean not null,file_size_limit bigint,allowed_mime_types text[]);
+          create table storage.objects(id uuid primary key default gen_random_uuid(),bucket_id text not null references storage.buckets(id),name text not null,owner_id text,metadata jsonb,created_at timestamptz default now(),updated_at timestamptz default now(),unique(bucket_id,name));
+          alter table storage.objects enable row level security;
+          grant usage on schema storage to authenticated,anon,service_role;
+          grant select,insert,update,delete on storage.objects to authenticated,anon,service_role;
+          SQL
+          { sed '/^rollback;$/,$d' supabase/tests/drafts/naxa_services_attendance_staging.sql; sed '1d;$d' supabase/drafts/naxa_services_v21_attendance_mandatory_gps.sql; cat supabase/tests/drafts/naxa_services_attendance_mandatory_gps.sql; sed '1d;$d' supabase/drafts/naxa_services_v33_attendance_scoped_policy.sql; cat supabase/tests/drafts/naxa_services_attendance_scoped_policy.sql; echo 'rollback;'; } | psql -v ON_ERROR_STOP=1
+          psql -v ON_ERROR_STOP=1 -Atc "select to_regclass('public.ns_attendance_scope_rules') is null and to_regclass('public.ns_attendance_evidence') is null" | grep -Fx t
+          psql -v ON_ERROR_STOP=1 -f supabase/tests/drafts/naxa_services_attendance_orphans.sql
+          psql -v ON_ERROR_STOP=1 -c 'drop schema storage cascade'
+      - name: Qualify optional commission configuration with rollback
+        run: |
+          { sed '$d' supabase/drafts/naxa_services_v24_commission_configuration.sql; cat supabase/tests/drafts/naxa_services_commission_configuration.sql; sed '1,/^begin;$/d;$d' supabase/drafts/naxa_services_v25_commission_settlement.sql; cat supabase/tests/drafts/naxa_services_commission_settlement.sql; sed '1,/^begin;$/d;$d' supabase/drafts/naxa_services_v26_transverse_operations.sql; cat supabase/tests/drafts/naxa_services_transverse_operations.sql; sed '1,/^begin;$/d;$d' supabase/drafts/naxa_services_v28_commission_multiline.sql; cat supabase/tests/drafts/naxa_services_commission_multiline.sql; sed '1,/^begin;$/d;$d' supabase/drafts/naxa_services_v29_commission_deferred.sql; cat supabase/tests/drafts/naxa_services_commission_deferred.sql; sed '1,/^begin;$/d;$d' supabase/drafts/naxa_services_v30_commission_events.sql; cat supabase/tests/drafts/naxa_services_commission_events.sql; echo 'rollback;'; } | psql -v ON_ERROR_STOP=1
+      - name: Execute tenant, site, device, payment and server-only RLS tests
+        run: psql -v ON_ERROR_STOP=1 -f supabase/tests/drafts/naxa_services_rls_runtime_test.sql
+      - name: Qualify strict activity field matrix without persistent schema change
+        run: |
+          { sed '$d' supabase/drafts/naxa_services_v20_activity_field_parity.sql; cat supabase/tests/drafts/naxa_services_activity_field_matrix.sql; echo 'rollback;'; } | psql -v ON_ERROR_STOP=1
+      - name: Verify strict management scope and unbound privileged RPC guards
+        run: |
+          psql -v ON_ERROR_STOP=1 -f supabase/tests/drafts/naxa_services_strict_site_management_scope.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/tests/drafts/naxa_services_unbound_session_guards.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/tests/drafts/naxa_services_push_only_notifications.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/tests/drafts/naxa_services_bound_push_tokens.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/tests/drafts/naxa_services_notification_device_deliveries.sql
+
+      - name: Race four workers on two paid appointments
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$PGDATABASE" = naxa_services_ci && test "$PGHOST" = localhost
+          sed '/^do .*processed boolean:=false/,$d' supabase/tests/drafts/naxa_services_commission_events.sql > "$RUNNER_TEMP/event.sql"
+          grep -q '^insert into public.ns_payments' "$RUNNER_TEMP/event.sql"
+          { sed '$d' supabase/drafts/naxa_services_v24_commission_configuration.sql; cat supabase/tests/drafts/naxa_services_commission_configuration.sql; sed '1,/^begin;$/d;$d' supabase/drafts/naxa_services_v25_commission_settlement.sql; cat supabase/tests/drafts/naxa_services_commission_settlement.sql; sed '1,/^begin;$/d;$d' supabase/drafts/naxa_services_v26_transverse_operations.sql; cat supabase/tests/drafts/naxa_services_transverse_operations.sql; sed '1,/^begin;$/d;$d' supabase/drafts/naxa_services_v28_commission_multiline.sql; cat supabase/tests/drafts/naxa_services_commission_multiline.sql; sed '1,/^begin;$/d;$d' supabase/drafts/naxa_services_v29_commission_deferred.sql; cat supabase/tests/drafts/naxa_services_commission_deferred.sql; sed '1,/^begin;$/d;$d' supabase/drafts/naxa_services_v30_commission_events.sql; cat "$RUNNER_TEMP/event.sql"; echo 'reset role;'; sed -e 's/000000000245/000000000295/g' -e 's/QA-EVENT/QA-SECOND/g' -e 's/2026-11-27 10:00/2026-11-27 09:00/g' -e 's/2026-11-27 11:00/2026-11-27 10:00/g' -e '/^do .*declare r jsonb;begin$/,/^end .*;$/d' "$RUNNER_TEMP/event.sql"; echo 'commit;'; } | psql -v ON_ERROR_STOP=1
+          psql -v ON_ERROR_STOP=1 -Atc 'select count(distinct plan_id) from ns_commission_internal.events' | grep -Fx 2
+          pids=()
+          for i in 1 2 3 4; do
+            psql -v ON_ERROR_STOP=1 -c "begin;set local role service_role;set local lock_timeout='10s';select public.ns_process_next_commission_event();select pg_sleep(0.4);commit;" &
+            pids+=("$!")
+          done
+          for pid in "${pids[@]}"; do wait "$pid"; done
+          psql -v ON_ERROR_STOP=1 <<'SQL'
+          set role service_role;
+          select public.ns_process_next_commission_event() from generate_series(1,10);
+          reset role;
+          do $$ begin
+            if exists(select from ns_commission_internal.events) then raise exception 'queue not empty';end if;
+            if (select count(*) from public.ns_commission_entries where sale_id in ('83000000-0000-4000-8000-000000000245','83000000-0000-4000-8000-000000000295'))<>2 then raise exception 'duplicate or missing entry';end if;
+            if (select count(distinct sale_id) from public.ns_commission_entries where sale_id in ('83000000-0000-4000-8000-000000000245','83000000-0000-4000-8000-000000000295') and status='pending_approval')<>2 then raise exception 'incorrect allocation';end if;
+          end $$;
+          SQL
+          echo 'PASS B4 two payments, four workers, one pending commission per sale'
+      - name: Measure 800 scoped reads and check cross-tenant isolation
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/read.sql" <<'SQL'
+          begin;
+          set local role authenticated;
+          select set_config('request.jwt.claim.sub','10000000-0000-4000-8000-000000000241',true);
+          select set_config('request.jwt.claims','{"sub":"10000000-0000-4000-8000-000000000241","session_id":"qa-com241-session","role":"authenticated"}',true);
+          select 1 / (case when count(*)=1 and bool_and(org_id='20000000-0000-4000-8000-000000000241') then 1 else 0 end)
+            from public.ns_sites where code in ('QA241','QA242');
+          commit;
+          SQL
+          pgbench -n -c 16 -j 2 -t 50 -f "$RUNNER_TEMP/read.sql" -l --log-prefix=nsload | tee "$RUNNER_TEMP/result"
+          grep -Eq 'transactions actually processed: 800/800' "$RUNNER_TEMP/result"
+          awk '{print $3}' nsload.* | sort -n | awk 'NR==760 {print "p95 ms", $1/1000} NR==792 {print "p99 ms", $1/1000} END{if(NR!=800)exit 1}'
+
+      - name: Vérifier les outils du service local
+        run: |
+          pg_dump --version
+          gpg --version
+          chmod +x infra/backup/{backup,restore}-postgres.sh
+      - name: Create isolated source and restore databases
+        run: |
+          createdb naxa_backup_source
+          createdb naxa_backup_target
+      - name: Run encrypted backup and full restore drill
+        env:
+          BACKUP_TEST_SOURCE_URL: postgres://postgres:postgres@localhost:5432/naxa_backup_source
+          BACKUP_TEST_TARGET_URL: postgres://postgres:postgres@localhost:5432/naxa_backup_target
+        run: bash infra/backup/test-backup-restore.sh
+
+  register:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: integration/FAMILLE-NAXA
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            qa-phase/coherent
+            qa-registre
+            qa-session
+            qa-controles
+            qa-web-exact
+            integration/FAMILLE-NAXA/.github/scripts/naxa-services
+            integration/FAMILLE-NAXA/.github/workflows
+            integration/FAMILLE-NAXA/docs/naxa-services/operations
+            integration/FAMILLE-NAXA/apps/android/naxa-services
+            integration/FAMILLE-NAXA/apps/android/naxa-services-beneficiary
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-customer-promotions
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-notifications
+            integration/FAMILLE-NAXA/apps/web/naxa-services
+            integration/FAMILLE-NAXA/scripts/naxa-services
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-referrals
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-meeting-media
+            integration/FAMILLE-NAXA/supabase/functions/_shared
+            integration/FAMILLE-NAXA/infra/backup
+            integration/FAMILLE-NAXA/supabase/drafts
+            integration/FAMILLE-NAXA/supabase/tests/drafts
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-auth
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-accounting
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-attendance-cleanup
+            integration/FAMILLE-NAXA/packages
+      - name: Contrôler le contenu du candidat avant exécution
+        id: integrity
+        run: |
+          cp -a "$GITHUB_WORKSPACE/qa-registre/." .
+          cp -a "$GITHUB_WORKSPACE/qa-session/." .
+          cp -a "$GITHUB_WORKSPACE/qa-controles/." .
+          cp -a "$GITHUB_WORKSPACE/qa-web-exact/." .
+          cp -a "$GITHUB_WORKSPACE/qa-phase/coherent/snapshot/." .
+          cp "$GITHUB_WORKSPACE/qa-phase/coherent/manifests/qa-web-exact.json" source.json
+          rm -f apps/web/naxa-services/src/erp/loyable-missions.tsx apps/web/naxa-services/src/erp/meeting-media-contract.test.ts apps/web/naxa-services/src/erp/meeting-media-contract.ts apps/web/naxa-services/src/erp/meeting-media-panel.tsx packages/design-system/src/naxa-startup.css packages/design-system/src/naxa-startup.ts packages/design-system/src/vision-product-360.css packages/billing-core/test/catalogue.test.js
+          python - <<'PY'
+          import pathlib, json, hashlib
+          manifest = json.load(open("source.json"))
+          for p, expected in manifest["blobs"].items():
+              b = pathlib.Path(p).read_bytes()
+              assert hashlib.sha1(b"blob %d\0"%len(b)+b).hexdigest() == expected, p
+          print("SOURCE", manifest["commit"],len(manifest["blobs"]), "blobs vérifiés")
+          PY
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Inventaire du registre
+        run: |
+          ls -1 scripts/naxa-services
+          ls -1 docs/naxa-services/operations/bulk-v7
+          ls -1 .github/scripts/naxa-services
+          ls -1 docs/naxa-services/immersion | tail -55
+      - name: Contrôles en mémoire S01 à S04 et téléphone simulé
+        run: node --test --test-reporter=spec docs/naxa-services/operations/bulk-v7/*.test.mjs docs/naxa-services/operations/double-sim/telephone.test.mjs
+      - name: Périmètre et preuves
+        if: ${{ !cancelled() && steps.integrity.outcome == 'success' }}
+        run: |
+          node --test .github/scripts/naxa-services/qualification-status.test.mjs
+          node scripts/naxa-services/audit-execution-registry.mjs
+          node scripts/naxa-services/verify-global-qualification.mjs
+      - name: Préparation des paramètres sans secret
+        if: ${{ !cancelled() && steps.integrity.outcome == 'success' }}
+        run: node --test scripts/naxa-services/release-config.test.mjs scripts/naxa-services/firebase-android-config.test.mjs
+      - name: Contrats financiers des deux canaux
+        if: ${{ !cancelled() && steps.integrity.outcome == 'success' }}
+        run: node --test --test-reporter=tap packages/finance-core/test/finance.test.js
+      - name: Inventaire des interactions du miroir
+        if: ${{ !cancelled() && steps.integrity.outcome == 'success' }}
+        run: node scripts/naxa-services/audit-commercial-interactions.mjs
+      - name: File de synchronisation et inventaire des fonctions
+        run: |
+          node scripts/naxa-services/verify-outbox-registry.mjs
+          node scripts/naxa-services/edge-candidate-inventory.mjs
+          node scripts/naxa-services/retired-media.test.mjs
+      - uses: denoland/setup-deno@v2
+        if: ${{ !cancelled() && steps.integrity.outcome == 'success' }}
+        with:
+          deno-version: v2.x
+      - name: Contrats des fonctions et règles SQL
+        if: ${{ !cancelled() && steps.integrity.outcome == 'success' }}
+        run: |
+          deno check supabase/functions/naxa-services-auth/index.ts supabase/functions/naxa-services-auth/scope_contract.ts supabase/functions/naxa-services-auth/contract_test.ts
+          deno test supabase/functions/naxa-services-auth/contract_test.ts supabase/functions/naxa-services-auth/subscription_credit_contract_test.ts
+          deno check supabase/functions/naxa-services-referrals/index.ts supabase/functions/naxa-services-referrals/referral_contract.ts supabase/functions/naxa-services-referrals/contract_test.ts
+          deno test supabase/functions/naxa-services-referrals/contract_test.ts
+          deno check supabase/functions/naxa-services-notifications/index.ts supabase/functions/naxa-services-notifications/notification_contract.ts supabase/functions/naxa-services-notifications/contract_test.ts
+          deno test supabase/functions/naxa-services-notifications/contract_test.ts
+          deno check supabase/functions/naxa-services-customer-promotions/index.ts supabase/functions/naxa-services-customer-promotions/promotion_contract.ts supabase/functions/naxa-services-customer-promotions/contract_test.ts
+          deno test supabase/functions/naxa-services-customer-promotions/contract_test.ts
+          deno check supabase/functions/naxa-services-accounting/index.ts supabase/functions/naxa-services-accounting/accounting_contract.ts supabase/functions/naxa-services-accounting/contract_test.ts supabase/functions/naxa-services-accounting/sync_contract.ts supabase/functions/naxa-services-accounting/sync_contract_test.ts
+          deno test supabase/functions/naxa-services-accounting/contract_test.ts supabase/functions/naxa-services-accounting/sync_contract_test.ts
+          deno test --allow-read=supabase/drafts supabase/tests/drafts/naxa_services_static_security_test.ts
+          deno test supabase/functions/naxa-services-attendance-cleanup/contract_test.ts
+          deno test supabase/functions/naxa-services-auth/active_credit_test.ts supabase/functions/naxa-services-notifications/binding_test.ts supabase/functions/naxa-services-notifications/inbox_ack_test.ts
+
+      - name: Compare native locale keys, placeholders and direct Web translations
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, json, xml.etree.ElementTree as ET
+          root=pathlib.Path("apps/android/naxa-services/src/main/res")
+          def catalog(suffix):
+              elements=ET.parse(root/("values"+suffix)/"strings.xml").findall("string")
+              entries={x.attrib["name"]:"".join(x.itertext()) for x in elements}
+              assert len(entries)==len(elements)>300
+              return entries
+          base=catalog("")
+          for suffix in ["-en","-b+ff+CM"]:
+              trans=catalog(suffix)
+              assert trans.keys()==base.keys()
+              for key,source in base.items():
+                  assert not source.strip() or trans[key].strip(), key
+                  assert sorted(re.findall(r"%[0-9]+\$\w",source))==sorted(re.findall(r"%[0-9]+\$\w",trans[key])),key
+          web=pathlib.Path("apps/web/naxa-services/src")
+          pairs=json.JSONDecoder().raw_decode((web/"locale.ts").read_text().split("]> = ",1)[1])[0]
+          direct=set(re.findall(r'\bt\("([^"]+)"\)',(web/"main.tsx").read_text()))
+          assert len(direct)>230 and direct<=pairs.keys(), direct-pairs.keys()
+          assert all(len(pair)==2 and all(str(x).strip() for x in pair) for pair in pairs.values())
+          print("PASS",len(base),"native strings per language",len(pairs),"pairs",len(direct),"direct web labels")
+          PY
+
+      - name: Contrôles directs du registre
+        run: |
+          set -euo pipefail
+          echo 'B4-02'
+          node --test packages/finance-core/test/finance.test.js
+          echo 'B4-03'
+          node --test '--test-name-pattern=commission' packages/finance-core/test/finance.test.js
+          echo 'B4-04'
+          node --test '--test-name-pattern=commission|reversal' packages/finance-core/test/finance.test.js
+          echo 'B5-03'
+          node --test '--test-name-pattern=payment|provider' packages/finance-core/test/finance.test.js
+          echo 'B6-01'
+          node scripts/naxa-services/audit-commercial-interactions.mjs
+
+  naxa-services-web-build:
+    name: NAXA SERVICES Web build
+    # Playwright 1.56.1 does not support Ubuntu 26.04 yet; pin this browser job
+    # to the supported 24.04 image. Other native/contract jobs keep ubuntu-latest.
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: integration/FAMILLE-NAXA
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            qa-phase/coherent
+            qa-registre
+            qa-session
+            qa-controles
+            qa-web-exact
+            integration/FAMILLE-NAXA/.github/scripts/naxa-services
+            integration/FAMILLE-NAXA/.github/workflows
+            integration/FAMILLE-NAXA/docs/naxa-services/operations
+            integration/FAMILLE-NAXA/apps/android/naxa-services
+            integration/FAMILLE-NAXA/apps/android/naxa-services-beneficiary
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-customer-promotions
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-notifications
+            integration/FAMILLE-NAXA/apps/web/naxa-services
+            integration/FAMILLE-NAXA/scripts/naxa-services
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-referrals
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-meeting-media
+            integration/FAMILLE-NAXA/supabase/functions/_shared
+            integration/FAMILLE-NAXA/infra/backup
+            integration/FAMILLE-NAXA/supabase/drafts
+            integration/FAMILLE-NAXA/supabase/tests/drafts
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-auth
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-accounting
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-attendance-cleanup
+            integration/FAMILLE-NAXA/packages
+      - name: Contrôler le contenu du candidat avant exécution
+        id: integrity
+        run: |
+          cp -a "$GITHUB_WORKSPACE/qa-registre/." .
+          cp -a "$GITHUB_WORKSPACE/qa-session/." .
+          cp -a "$GITHUB_WORKSPACE/qa-controles/." .
+          cp -a "$GITHUB_WORKSPACE/qa-web-exact/." .
+          cp -a "$GITHUB_WORKSPACE/qa-phase/coherent/snapshot/." .
+          cp "$GITHUB_WORKSPACE/qa-phase/coherent/manifests/qa-web-exact.json" source.json
+          rm -f apps/web/naxa-services/src/erp/loyable-missions.tsx apps/web/naxa-services/src/erp/meeting-media-contract.test.ts apps/web/naxa-services/src/erp/meeting-media-contract.ts apps/web/naxa-services/src/erp/meeting-media-panel.tsx packages/design-system/src/naxa-startup.css packages/design-system/src/naxa-startup.ts packages/design-system/src/vision-product-360.css packages/billing-core/test/catalogue.test.js
+          python - <<'PY'
+          import pathlib, json, hashlib
+          manifest = json.load(open("source.json"))
+          for p, expected in manifest["blobs"].items():
+              b = pathlib.Path(p).read_bytes()
+              assert hashlib.sha1(b"blob %d\0"%len(b)+b).hexdigest() == expected, p
+          print("SOURCE", manifest["commit"],len(manifest["blobs"]), "blobs vérifiés")
+          PY
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+      - name: Install workspace dependencies
+        run: npm install --no-audit --no-fund
+      - name: Contrats des documents en lecture seule pour les clients Android et navigateur
+        run: |
+          node - < "$GITHUB_WORKSPACE/qa-phase/coherent/documents.cjs"
+      - name: Contrats et tests du catalogue de la révision
+        run: |
+          node --test packages/billing-core/test/*.test.js
+          npm run test:contracts
+          npm test --workspace @famille/offline-web
+      - name: Run Web authentication session tests
+        run: npm test --workspace @famille/naxa-services-web
+      - name: Build NAXA SERVICES Web
+        run: npm run build --workspace @famille/naxa-services-web
+      - name: Install Chromium browser test runner
+        run: |
+          npm install --no-save --no-package-lock --no-audit --no-fund @playwright/test@1.56.1
+          # GitHub-hosted Ubuntu includes Chromium system libraries; avoid unrelated apt repository failures.
+          npx playwright install chromium
+          node --input-type=module -e 'import { chromium } from "@playwright/test"; const browser=await chromium.launch({headless:true}); await browser.close();'
+      - name: Run NAXA SERVICES Web and PWA browser E2E
+        run: npx playwright test --config apps/web/naxa-services/playwright.config.ts
+      - name: Build conservative V1.0 commercial PWA candidate (no deploy)
+        env:
+          VITE_NAXA_SERVICES_MEETINGS_ENABLED: "false"
+          VITE_NAXA_SERVICES_BRIEFING_ENABLED: "true"
+          VITE_NAXA_SERVICES_COMMISSION_CONFIG_ENABLED: "true"
+          VITE_NAXA_SERVICES_ATTENDANCE_ENABLED: "true"
+        run: npm run build --workspace @famille/naxa-services-web -- --mode commercial
+
+      - name: Inspect public app on small and large screens
+        run: |
+          set -euo pipefail
+          npm install --no-save --no-package-lock --no-audit --no-fund @playwright/test@1.56.1 axe-core@4.10.3
+          npx playwright install chromium
+          export VITE_NAXA_SERVICES_AUTH_URL=https://naxa-services-e2e.invalid/functions/v1/naxa-services-auth
+          export VITE_SUPABASE_ANON_KEY=naxa-services-e2e-public-anon-key-not-a-secret
+          npm run dev --workspace @famille/naxa-services-web -- --host 127.0.0.1 --port 4173 --strictPort &
+          curl -fsS --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:4173 >/dev/null
+          node <<'JS'
+          const {chromium}=require('@playwright/test');
+          (async()=>{
+            const browser=await chromium.launch();
+            try {
+              for(const width of [320,412,1280]){
+                const page=await browser.newPage({viewport:{width,height:800}});
+                await page.goto('http://127.0.0.1:4173');
+                await page.locator('button:visible').first().waitFor();
+                await page.keyboard.press('Tab');
+                if(!await page.evaluate(()=>document.activeElement!==document.body && document.documentElement.scrollWidth<=innerWidth+1))throw Error('Focus or overflow '+width);
+                await page.addScriptTag({path:require.resolve('axe-core/axe.min.js')});
+                for(const theme of ["light","dark"])for(const locale of ["fr","en","ff-CM"]){
+                if(!await page.locator(".auth-app."+theme).count())await page.locator(".auth-theme-toggle").click();
+                await page.locator(".language-picker select").first().selectOption(locale);
+                await page.waitForFunction(l=>document.documentElement.lang===l,locale);
+                await page.locator(".auth-app."+theme).waitFor();
+                if(!await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1))throw Error("Overflow "+width+locale);
+                for(const screen of ['login','recovery']){
+                if(screen==='recovery')await page.locator('.auth-form-wrap .link-button').click();
+                const results=await page.evaluate(async()=>{const r=await axe.run(document,{runOnly:{type:'tag',values:['wcag2a','wcag2aa','wcag21a','wcag21aa']}});return r.violations.map(v=>[v.id,v.impact,v.nodes.map(n=>n.target)])});
+                console.log(width,theme,locale,screen,JSON.stringify(results));
+                if(results.some(v=>['critical','serious'].includes(v[1])))process.exitCode=1;
+                if(screen==='recovery')await page.locator('.auth-form-wrap .link-button').click();
+                }
+                }
+                await page.close();
+              }
+            } finally {await browser.close()}
+          })().catch(e=>{console.error(e);process.exitCode=1});
+          JS
+
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: integration/FAMILLE-NAXA
+    env:
+      NS_CI_DIRECT_KSP: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            qa-phase/coherent
+            integration/FAMILLE-NAXA/apps/android/naxa-services
+            integration/FAMILLE-NAXA/packages/core-android
+            integration/FAMILLE-NAXA/assets/naxa-services
+            integration/FAMILLE-NAXA/qa/naxa-services
+            integration/FAMILLE-NAXA/scripts/naxa-services
+            qa-races
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          cache-disabled: true
+      - name: Valider les fichiers du candidat
+        run: |
+          cp -a "$GITHUB_WORKSPACE/qa-races/." .
+          cp -a "$GITHUB_WORKSPACE/qa-phase/coherent/snapshot/." .
+          cp "$GITHUB_WORKSPACE/qa-phase/coherent/manifests/qa-races.json" entrees.json
+          python - <<'PY'
+          from pathlib import Path
+          import hashlib, json
+          source=json.load(open("entrees.json"))
+          for p,(mode,h,size) in source["manifest"].items():
+            f=Path(p)
+            assert f.is_file() and not f.is_symlink() and str(oct(f.stat().st_mode))[2:]==mode,p
+            b=f.read_bytes()
+            assert len(b)==size and hashlib.sha1(b"blob %d\0"%len(b)+b).hexdigest()==h,p
+          print("SOURCE",source["ref"],len(source["manifest"]),"blobs et modes vérifiés")
+          PY
+      - name: Contrôler les classes du journal et de la planification
+        run: |
+          test "$(git hash-object 'packages/core-android/src/main/java/cm/naxa/core/notifications/BriefingWorker.kt')" = '776bd05a4ef567c264d1679f8c1fdb54459a6533'
+          test "$(git hash-object 'packages/core-android/src/main/java/cm/naxa/core/notifications/NotificationChannels.kt')" = 'db3bf1d6592d3b91b28014a85a4319d844519f1f'
+          test "$(git hash-object 'packages/core-android/src/main/java/cm/naxa/core/notifications/BriefingScheduler.kt')" = '65cde676b1dcd5817e4019ed44c91a565e7c9e4e'
+          test "$(git hash-object 'apps/android/naxa-services/build.gradle.kts')" = '9f968026782a4de9ea2d53304fd182b9ea7ebf90'
+          test "$(git hash-object 'apps/android/naxa-services/src/androidTest/java/cm/naxa/naxaservices/AttendanceRebootQualificationTest.kt')" = '01fa2a5b0eec85a5fd14aa3113143337c1cefd0d'
+          test "$(git hash-object 'apps/android/naxa-services/src/androidTest/java/cm/naxa/naxaservices/auth/B1OfflineVaultQualificationTest.kt')" = '87d3ff9b0c33ac1dd845dcce98faf338c4ab709d'
+          test "$(git hash-object 'scripts/naxa-services/reboot-journal-recipe.sh')" = '3e1e97237d85736111405dc3ee1af4abff9145fc'
+      - name: Compilation et tests du module
+        run: |
+          bash qa/naxa-services/build.sh -PNS_ENABLE_COMMISSION_RECONCILIATION=true -PNS_ENABLE_BILLING_V23=false -PNS_ENABLE_MEETINGS=false -PNS_ENABLE_ATTENDANCE=true --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process :naxa-services:testDebugUnitTest :naxa-services:assembleDebug :naxa-services:assembleDebugAndroidTest :naxa-services:compileReleaseKotlin
+      - run: sudo chown "$(id -u)" /dev/kvm
+      - name: Contrôler le bilan unitaire
+        run: |
+          python - <<'PY'
+          import glob,xml.etree.ElementTree as ET
+          suites = [ET.parse(p).getroot() for p in glob.glob("apps/android/naxa-services/build/test-results/testDebugUnitTest/TEST-*.xml")]
+          counts=[sum(int(s.get(k,0)) for s in suites) for k in ('tests','failures','errors','skipped')]
+          print('UNIT TOTAL',counts)
+          assert counts==[85,0,0,0]
+          PY
+      - name: Utiliser les APK de la compilation autonome précédente
+        run: |
+          set -euo pipefail
+          grep -Fxq 'gradle --no-daemon :naxa-services:assembleDebug :naxa-services:assembleDebugAndroidTest' scripts/naxa-services/reboot-journal-recipe.sh
+          sed '/^gradle --no-daemon /d' scripts/naxa-services/reboot-journal-recipe.sh > "$RUNNER_TEMP/verify-reboot.sh"
+      - name: Recette Android 15
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          profile: pixel_5
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: |
+            cd "$GITHUB_WORKSPACE/integration/FAMILLE-NAXA" && bash "$RUNNER_TEMP/verify-reboot.sh"
+            cd "$GITHUB_WORKSPACE/integration/FAMILLE-NAXA" && bash qa/naxa-services/build.sh -PNS_ENABLE_COMMISSION_RECONCILIATION=true -PNS_ENABLE_BILLING_V23=false -PNS_ENABLE_MEETINGS=false -PNS_ENABLE_ATTENDANCE=true --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process -Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.naxaservices.CommissionSettingsUiInstrumentedTest :naxa-services:connectedDebugAndroidTest
+      - name: Verify exact B4-03 native commission instrumented outcomes
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          root = Path("apps/android/naxa-services/build/outputs/androidTest-results/connected")
+          expected = {
+              "promoterCanConfigureAllScopesAndRetireWithoutDefaultRate",
+              "nonPromoterCannotReachSettingsOrTransport",
+          }
+          observed = {name: [] for name in expected}
+          for file in sorted(root.rglob("*.xml")):
+              for case in ET.parse(file).getroot().iter("testcase"):
+                  if case.get("classname") != "cm.naxa.naxaservices.CommissionSettingsUiInstrumentedTest":
+                      continue
+                  name = case.get("name")
+                  if name in observed:
+                      observed[name].append(not any(case.find(tag) is not None for tag in ("failure", "error", "skipped")))
+          for name, outcomes in sorted(observed.items()):
+              if outcomes != [True]:
+                  raise SystemExit(f"B4-03 native evidence missing, duplicate, skipped or failed: {name}")
+              print(f"PASS B4-03 native Compose exact test: {name}")
+          print("B4-03 native transport double only; not hosted or canonical RPC evidence.")
+          PY
+
+  bridge:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: naxa_bridge_ci
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d naxa_bridge_ci"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: "5432"
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGDATABASE: naxa_bridge_ci
+    defaults:
+      run:
+        working-directory: integration/FAMILLE-NAXA
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            qa-phase/coherent
+            qa-registre
+            qa-support
+            integration/FAMILLE-NAXA/docs/naxa-security/contracts
+            integration/FAMILLE-NAXA/supabase/migrations
+            integration/FAMILLE-NAXA/.github/scripts/naxa-services
+            integration/FAMILLE-NAXA/.github/workflows
+            integration/FAMILLE-NAXA/docs/naxa-services/operations
+            integration/FAMILLE-NAXA/apps/android/naxa-services
+            integration/FAMILLE-NAXA/apps/android/naxa-services-beneficiary
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-customer-promotions
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-notifications
+            integration/FAMILLE-NAXA/apps/web/naxa-services
+            integration/FAMILLE-NAXA/scripts/naxa-services
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-referrals
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-meeting-media
+            integration/FAMILLE-NAXA/supabase/functions/_shared
+            integration/FAMILLE-NAXA/infra/backup
+            integration/FAMILLE-NAXA/supabase/drafts
+            integration/FAMILLE-NAXA/supabase/tests/drafts
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-auth
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-accounting
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-attendance-cleanup
+            integration/FAMILLE-NAXA/packages
+      - name: Contrôler le contenu du candidat avant exécution
+        id: integrity
+        run: |
+          cp -a "$GITHUB_WORKSPACE/qa-registre/." .
+          cp -a "$GITHUB_WORKSPACE/qa-support/." .
+          cp -a "$GITHUB_WORKSPACE/qa-phase/coherent/snapshot/." .
+          cp "$GITHUB_WORKSPACE/qa-phase/coherent/manifests/qa-support.json" source.json
+          python - <<'PY'
+          import pathlib, json, hashlib
+          manifest = json.load(open("source.json"))
+          for p, expected in manifest["blobs"].items():
+              b = pathlib.Path(p).read_bytes()
+              assert hashlib.sha1(b"blob %d\0"%len(b)+b).hexdigest() == expected, p
+          print("SOURCE", manifest["commit"],len(manifest["blobs"]), "blobs vérifiés")
+          PY
+      - name: Verify exact donor and isolated database
+        run: |
+          test "$(git hash-object docs/naxa-security/contracts/backend-candidate.sql)" = 3f437d637cd6efdf9c5f30917a12f580e71e8599
+          test "$(git hash-object docs/naxa-security/contracts/media-issue-candidate.sql)" = 16c1872b296238fceb7a735c7a7854c2685f8a89
+          test "$(git hash-object docs/naxa-security/contracts/media-manage-candidate.sql)" = 09affeb8080de1d4abeec70b826eb2595dbc53b7
+          test "$PGHOST" = 127.0.0.1
+          test "$PGDATABASE" = naxa_bridge_ci
+          if ! command -v psql >/dev/null; then
+            sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- update
+            sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- install -y postgresql-client
+          fi
+      - name: Apply existing contracts in disposable PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql -v ON_ERROR_STOP=1 -f supabase/tests/drafts/naxa_services_postgres_bootstrap.sql
+          for draft in supabase/drafts/naxa_services_v1.sql supabase/drafts/naxa_services_v2_activity_onboarding_management.sql supabase/drafts/naxa_services_v3_operations_rewards_sync.sql supabase/drafts/naxa_services_v4_supplier_accounting_forecast.sql; do
+            test "$(tail -n 1 "$draft")" = "rollback;"
+            sed -E '$s/rollback;/commit/' "$draft" | psql -v ON_ERROR_STOP=1
+          done
+          psql -v ON_ERROR_STOP=1 -f supabase/drafts/0001_famille_core_proposed.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/0002_famille_core_rls.sql
+          for name in backend operations attendance module-requests module-review service-execution integration-boundary field-operations gateway-ingest trust-services safety-source media-issue diagnostic-correlation livecare case-report erp-execution visitor-pass audit-timeline activity-notifications extended-report audit-page audit-access audit-export audit-retention business-catalog control-environment media-manage; do
+            psql -v ON_ERROR_STOP=1 -f "docs/naxa-security/contracts/$name-candidate.sql"
+          done
+      - name: Verify bridge and permissions using synthetic fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          draft=docs/naxa-services/NAXA_SERVICES_SUPPORT_SECURITY_BRIDGE_CANDIDATE.sql
+          test "$(tail -n 1 "$draft")" = "rollback;"
+          sed -E '$s/rollback;/commit/' "$draft" | psql -v ON_ERROR_STOP=1
+          psql -v ON_ERROR_STOP=1 -f docs/naxa-services/NAXA_SERVICES_SUPPORT_SECURITY_BRIDGE_TEST.sql

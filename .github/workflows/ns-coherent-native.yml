@@ -1,0 +1,219 @@
+name: Services - Validation Android connectée et compatibilité
+on:
+  push:
+    branches: ['qa/services-double-sim-20261227']
+    paths: ['.github/workflows/ns-coherent-native.yml', 'qa-phase/coherent/dispatch.txt']
+permissions:
+  contents: read
+jobs:
+  local-auth:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      NS_CI_DIRECT_KSP: '1'
+    defaults:
+      run:
+        working-directory: integration/FAMILLE-NAXA
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            qa-phase/coherent
+            qa-phase
+            qa-races
+            integration/FAMILLE-NAXA/assets/naxa-services
+            integration/FAMILLE-NAXA/qa/naxa-services
+            qa-registre
+            qa-session
+            integration/FAMILLE-NAXA/.github/scripts/naxa-services
+            integration/FAMILLE-NAXA/.github/workflows
+            integration/FAMILLE-NAXA/docs/naxa-services/operations
+            integration/FAMILLE-NAXA/apps/android/naxa-services
+            integration/FAMILLE-NAXA/apps/android/naxa-services-beneficiary
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-customer-promotions
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-notifications
+            integration/FAMILLE-NAXA/apps/web/naxa-services
+            integration/FAMILLE-NAXA/scripts/naxa-services
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-referrals
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-meeting-media
+            integration/FAMILLE-NAXA/supabase/functions/_shared
+            integration/FAMILLE-NAXA/infra/backup
+            integration/FAMILLE-NAXA/supabase/drafts
+            integration/FAMILLE-NAXA/supabase/tests/drafts
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-auth
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-accounting
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-attendance-cleanup
+            integration/FAMILLE-NAXA/packages
+      - name: Contrôler le contenu du candidat avant exécution
+        id: integrity
+        run: |
+          cp -a "$GITHUB_WORKSPACE/qa-registre/." .
+          cp -a "$GITHUB_WORKSPACE/qa-session/." .
+          cp -a "$GITHUB_WORKSPACE/qa-phase/coherent/snapshot/." .
+          cp "$GITHUB_WORKSPACE/qa-phase/coherent/manifests/qa-session.json" source.json
+          python - <<'PY'
+          import pathlib, json, hashlib
+          manifest = json.load(open("source.json"))
+          for p, expected in manifest["blobs"].items():
+              b = pathlib.Path(p).read_bytes()
+              assert hashlib.sha1(b"blob %d\0"%len(b)+b).hexdigest() == expected, p
+          print("SOURCE", manifest["commit"],len(manifest["blobs"]), "blobs vérifiés")
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          cache-disabled: true
+      - name: Libérer l’espace du runner éphémère
+        run: |
+          df -h .
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - uses: supabase/setup-cli@v2
+        with:
+          version: 2.122.1
+      - name: Start disposable Supabase (no linked project or hosted secrets)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ns-replay"
+          cd "$RUNNER_TEMP/ns-replay"
+          supabase --version
+          supabase init --help >/dev/null
+          supabase start --help >/dev/null
+          supabase status --help >/dev/null
+          supabase init
+          # Email catcher is not part of the Services authentication path. Keep it
+          # enabled, but allocate a fresh loopback host port instead of 54324.
+          python3 - <<'PY'
+          import pathlib, re, socket, tomllib
+          p = pathlib.Path("supabase/config.toml")
+          raw = p.read_text()
+          parsed = tomllib.loads(raw)
+          sections = [name for name in ("local_smtp", "inbucket", "mailpit") if name in parsed]
+          if len(sections) != 1 or "port" not in parsed[sections[0]]:
+              raise SystemExit("Unexpected local mail configuration")
+          with socket.socket() as sock:
+              sock.bind(("127.0.0.1", 0))
+              port = sock.getsockname()[1]
+          section = sections[0]
+          pattern = r"(?ms)(^\[" + re.escape(section) + r"\]\s*\n(?:(?!^\[).)*?^port\s*=\s*)\d+"
+          updated, count = re.subn(pattern, lambda m: m.group(1) + str(port), raw, count=1)
+          if count != 1 or tomllib.loads(updated)[section]["port"] != port:
+              raise SystemExit("Local mail port replacement failed")
+          p.write_text(updated)
+          print("Isolated mail catcher port configured:", port)
+          PY
+          supabase start
+          supabase status -o env > "$RUNNER_TEMP/ns-replay.env"
+          chmod 600 "$RUNNER_TEMP/ns-replay.env"
+      - name: Install exact NAXA SERVICES schema only on local DB
+        shell: bash
+        run: |
+          set -euo pipefail
+          set -a; source "$RUNNER_TEMP/ns-replay.env"; set +a
+          [[ "$API_URL" == http://127.0.0.1:54321 ]] || { echo 'Unexpected API host'; exit 1; }
+          [[ "$DB_URL" == postgresql://postgres:*@127.0.0.1:54322/postgres ]] || { echo 'Unexpected DB host'; exit 1; }
+          sudo apt-get update -qq
+          sudo apt-get install -y postgresql-client
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -c "create extension if not exists pgcrypto with schema extensions"
+          for file in naxa_services_v1.sql naxa_services_v2_activity_onboarding_management.sql naxa_services_v3_operations_rewards_sync.sql naxa_services_v4_supplier_accounting_forecast.sql naxa_services_referrals_v1.sql naxa_services_v5_customer_referrals_promotions.sql naxa_services_v6_notifications.sql naxa_services_v7_financial_controls.sql naxa_services_v8_subscription_payment.sql; do
+            test "$(tail -n 1 "supabase/drafts/$file")" = "rollback;" || exit 1
+            sed -E '$s/rollback;/commit/' "supabase/drafts/$file" | psql "$DB_URL" -v ON_ERROR_STOP=1 >/dev/null
+            echo "Applied local draft: $file"
+          done
+          for file in 20261126080317_naxa_services_strict_site_management_scope.sql 20261126133458_naxa_services_push_only_notification_claim.sql 20261126133841_naxa_services_bound_push_tokens.sql 20261126140054_naxa_services_notification_device_deliveries.sql 20261126140440_naxa_services_private_profile_photo_access.sql; do
+            psql "$DB_URL" -v ON_ERROR_STOP=1 -f "docs/naxa-services/hosted-migrations/$file" >/dev/null
+            echo "Applied local archive: $file"
+          done
+          psql "$DB_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          insert into storage.buckets(id,name,public,file_size_limit,allowed_mime_types)
+          values('ns-profile-photos','ns-profile-photos',false,2097152,array['image/jpeg','image/png','image/webp']);
+          notify pgrst, 'reload schema';
+          SQL
+      - name: Install candidate staff suspension on disposable local DB only
+        shell: bash
+        run: |
+          set -euo pipefail
+          set -a; source "$RUNNER_TEMP/ns-replay.env"; set +a
+          [[ "$API_URL" == http://127.0.0.1:54321 ]] || exit 1
+          [[ "$DB_URL" == postgresql://postgres:*@127.0.0.1:54322/postgres ]] || exit 1
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f scripts/naxa-services/b1-staff-deactivation-candidate.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -c "notify pgrst, 'reload schema'"
+      - name: Activate attendance candidates on disposable DB for actual browser proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          set -a; source "$RUNNER_TEMP/ns-replay.env"; set +a
+          [[ "$DB_URL" == postgresql://postgres:*@127.0.0.1:54322/postgres ]] || exit 1
+          for file in naxa_services_v9_attendance_evidence.sql naxa_services_v9_attendance_sync.sql naxa_services_v15_attendance_staging.sql naxa_services_v16_attendance_review.sql naxa_services_v17_attendance_orphans.sql naxa_services_v10_hierarchical_roster.sql naxa_services_v10_roster_service_comparison.sql naxa_services_v10_roster_targets.sql naxa_services_v11_meeting_briefing.sql naxa_services_v12_meeting_lifecycle.sql naxa_services_v12_media_grant.sql naxa_services_v13_meeting_collaboration.sql naxa_services_v14_recording_request.sql naxa_services_v18_meeting_creation.sql naxa_services_v19_meeting_series.sql naxa_services_v20_activity_field_parity.sql naxa_services_v21_attendance_mandatory_gps.sql naxa_services_v22_first_password_gate.sql naxa_services_v23_erp_financial_consistency.sql naxa_services_v24_commission_configuration.sql naxa_services_v25_commission_settlement.sql naxa_services_v26_transverse_operations.sql naxa_services_v27_briefing_archive.sql naxa_services_v28_commission_multiline.sql naxa_services_v29_commission_deferred.sql naxa_services_v30_commission_events.sql naxa_services_v31_briefing_notifications.sql naxa_services_v32_briefing_reminders.sql naxa_services_v33_attendance_scoped_policy.sql; do
+            test "$(tail -n 1 "supabase/drafts/$file")" = "rollback;" || exit 1
+            sed -E '$s/rollback;/commit/' "supabase/drafts/$file" | psql "$DB_URL" -v ON_ERROR_STOP=1 >/dev/null
+          done
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -f scripts/naxa-services/retire-meeting-media.sql
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -c "notify pgrst, 'reload schema'"
+      - name: Préparer la connexion TLS de test et compiler
+        run: |
+          set -euo pipefail
+          cp -a "$GITHUB_WORKSPACE/qa-races/." .
+          cp -a "$GITHUB_WORKSPACE/qa-phase/coherent/snapshot/." .
+          cp "$GITHUB_WORKSPACE/qa-phase/coherent/manifests/qa-races.json" entrees.json
+          python - <<'PY'
+          import hashlib,pathlib,json
+          entries=json.load(open('entrees.json'))['manifest']
+          for p,(_,h,size) in entries.items():
+              b=pathlib.Path(p).read_bytes()
+              assert len(b)==size and hashlib.sha1(b"blob %d\0"%len(b)+b).hexdigest()==h,p
+          print("Contrôle initial",len(entries))
+          PY
+          umask 077
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=NAXA Replay disposable CA' -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' -keyout "$RUNNER_TEMP/ns-replay-ca.key" -out "$RUNNER_TEMP/ns-replay-ca.crt" 2>/dev/null
+          openssl req -new -newkey rsa:2048 -nodes -subj '/CN=127.0.0.1' -keyout "$RUNNER_TEMP/ns-replay.key" -out "$RUNNER_TEMP/ns-replay.csr" 2>/dev/null
+          printf '%s\n' 'basicConstraints=critical,CA:FALSE' 'keyUsage=critical,digitalSignature,keyEncipherment' 'extendedKeyUsage=serverAuth' 'subjectAltName=IP:127.0.0.1' > "$RUNNER_TEMP/ns-replay.ext"
+          openssl x509 -req -in "$RUNNER_TEMP/ns-replay.csr" -CA "$RUNNER_TEMP/ns-replay-ca.crt" -CAkey "$RUNNER_TEMP/ns-replay-ca.key" -CAcreateserial -days 1 -extfile "$RUNNER_TEMP/ns-replay.ext" -out "$RUNNER_TEMP/ns-replay.crt" 2>/dev/null
+          openssl verify -CAfile "$RUNNER_TEMP/ns-replay-ca.crt" "$RUNNER_TEMP/ns-replay.crt"
+          d=apps/android/naxa-services/src/debug
+          mkdir -p "$d/res/raw" "$d/res/xml"
+          cp "$RUNNER_TEMP/ns-replay-ca.crt" "$d/res/raw/ns_local.crt"
+          echo '<network-security-config><base-config cleartextTrafficPermitted="false"><trust-anchors><certificates src="@raw/ns_local"/></trust-anchors></base-config></network-security-config>' > "$d/res/xml/local_security.xml"
+          echo '<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:networkSecurityConfig="@xml/local_security"/></manifest>' > "$d/AndroidManifest.xml"
+          for cls in B1HostedRebootSessionTest HostedBusinessNavigationUiTest; do
+            file=apps/android/naxa-services/src/androidTest/java/cm/naxa/naxaservices/$cls.kt
+            sed -i 's/idupfjbkwjcavyisxteo.supabase.co/127.0.0.1:8443/g;s/B1_HOSTED_/B1_ISOLATED_/g' "$file"
+            grep -q 'https://127.0.0.1:8443/functions/v1/naxa-services-auth' "$file"
+          done
+          cp "$GITHUB_WORKSPACE/qa-phase/coherent/ScopeCompatibilityTest.kt" apps/android/naxa-services/src/androidTest/java/cm/naxa/naxaservices/
+          cp "$GITHUB_WORKSPACE/qa-phase/coherent/native.kt" apps/android/naxa-services/src/androidTest/java/cm/naxa/naxaservices/HostedBusinessNavigationUiTest.kt
+          source "$RUNNER_TEMP/ns-replay.env"
+          [[ "$API_URL" == http://127.0.0.1:54321 ]]
+          export ORG_GRADLE_PROJECT_NS_SUPABASE_ANON_KEY="$ANON_KEY"
+          export ORG_GRADLE_PROJECT_NS_AUTH_FUNCTION_URL=https://127.0.0.1:8443/functions/v1/naxa-services-auth
+          bash qa/naxa-services/build.sh --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process :naxa-services:assembleDebug :naxa-services:assembleDebugAndroidTest
+          sudo chown "$(id -u)" /dev/kvm
+      - name: Authentification après redémarrage et parcours natifs
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_5
+          disable-animations: true
+          script: bash "$GITHUB_WORKSPACE/qa-phase/coherent/native.sh"
+      - name: Destroy isolated stack even if a test failed
+        if: always()
+        shell: bash
+        run: |
+          if [ -d "$RUNNER_TEMP/ns-replay/supabase" ]; then
+            cd "$RUNNER_TEMP/ns-replay"
+            supabase stop --no-backup
+          fi
+          rm -f "$RUNNER_TEMP/ns-replay.env"
+

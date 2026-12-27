@@ -1,0 +1,102 @@
+name: Services - Recette Android intégrale
+on:
+  push:
+    branches: ['qa/services-double-sim-20261227']
+    paths: ['.github/workflows/ns-coherent-complet.yml', 'qa-phase/coherent/dispatch.txt']
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: integration/FAMILLE-NAXA
+    env:
+      NS_CI_DIRECT_KSP: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            qa-phase/coherent
+            integration/FAMILLE-NAXA/apps/android/naxa-services
+            integration/FAMILLE-NAXA/packages/core-android
+            integration/FAMILLE-NAXA/assets/naxa-services
+            integration/FAMILLE-NAXA/qa/naxa-services
+            integration/FAMILLE-NAXA/scripts/naxa-services
+            qa-races
+            qa-phase/full
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          cache-disabled: true
+      - name: Valider les fichiers du candidat
+        run: |
+          cp -a "$GITHUB_WORKSPACE/qa-races/." .
+          cp -a "$GITHUB_WORKSPACE/qa-phase/coherent/snapshot/." .
+          cp "$GITHUB_WORKSPACE/qa-phase/coherent/manifests/qa-races.json" entrees.json
+          python - <<'PY'
+          from pathlib import Path
+          import hashlib, json
+          source=json.load(open("entrees.json"))
+          for p,(mode,h,size) in source["manifest"].items():
+            f=Path(p)
+            assert f.is_file() and not f.is_symlink() and str(oct(f.stat().st_mode))[2:]==mode,p
+            b=f.read_bytes()
+            assert len(b)==size and hashlib.sha1(b"blob %d\0"%len(b)+b).hexdigest()==h,p
+          print("SOURCE",source["ref"],len(source["manifest"]),"blobs et modes vérifiés")
+          PY
+      - name: Contrôler les classes du journal et de la planification
+        run: |
+          test "$(git hash-object 'packages/core-android/src/main/java/cm/naxa/core/notifications/BriefingWorker.kt')" = '776bd05a4ef567c264d1679f8c1fdb54459a6533'
+          test "$(git hash-object 'packages/core-android/src/main/java/cm/naxa/core/notifications/NotificationChannels.kt')" = 'db3bf1d6592d3b91b28014a85a4319d844519f1f'
+          test "$(git hash-object 'packages/core-android/src/main/java/cm/naxa/core/notifications/BriefingScheduler.kt')" = '65cde676b1dcd5817e4019ed44c91a565e7c9e4e'
+          test "$(git hash-object 'apps/android/naxa-services/build.gradle.kts')" = '9f968026782a4de9ea2d53304fd182b9ea7ebf90'
+          test "$(git hash-object 'apps/android/naxa-services/src/androidTest/java/cm/naxa/naxaservices/AttendanceRebootQualificationTest.kt')" = '01fa2a5b0eec85a5fd14aa3113143337c1cefd0d'
+          test "$(git hash-object 'apps/android/naxa-services/src/androidTest/java/cm/naxa/naxaservices/auth/B1OfflineVaultQualificationTest.kt')" = '87d3ff9b0c33ac1dd845dcce98faf338c4ab709d'
+          test "$(git hash-object 'scripts/naxa-services/reboot-journal-recipe.sh')" = '3e1e97237d85736111405dc3ee1af4abff9145fc'
+      - name: Compilation et tests du module
+        run: |
+          cp "$GITHUB_WORKSPACE/qa-phase/full/RoleAndDaoTest.kt" apps/android/naxa-services/src/androidTest/java/cm/naxa/naxaservices/
+          bash qa/naxa-services/build.sh -PNS_ENABLE_COMMISSION_RECONCILIATION=true -PNS_ENABLE_BILLING_V23=false -PNS_ENABLE_MEETINGS=false --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process :naxa-services:testDebugUnitTest :naxa-services:assembleDebug :naxa-services:assembleDebugAndroidTest :naxa-services:compileReleaseKotlin
+      - run: sudo chown "$(id -u)" /dev/kvm
+      - name: Contrôler le bilan unitaire
+        run: |
+          python - <<'PY'
+          import glob,xml.etree.ElementTree as ET
+          suites = [ET.parse(p).getroot() for p in glob.glob("apps/android/naxa-services/build/test-results/testDebugUnitTest/TEST-*.xml")]
+          counts=[sum(int(s.get(k,0)) for s in suites) for k in ('tests','failures','errors','skipped')]
+          print('UNIT TOTAL',counts)
+          assert counts==[85,0,0,0]
+          PY
+      - name: Vérifier le paquet de test et enregistrer son empreinte sans le publier
+        run: |
+          python - <<'PY'
+          import re,pathlib
+          targets=list(pathlib.Path("apps/android/naxa-services/build/generated").rglob("BuildConfig.java"))
+          path=next(p for p in targets if '/release/' in str(p) and 'cm/naxa/naxaservices' in str(p))
+          body=path.read_text()
+          for flag,state in [('MEETINGS',False),('BILLING_SETTLEMENT',False),('ROSTER',True),('BRIEFING',True),('ATTENDANCE',True),('COMMISSION_RECONCILIATION',True)]:
+              assert re.search(flag+r'_ENABLED\s*=\s*'+str(state).lower()+';',body),flag
+              print('RELEASE PROFILE',flag,state)
+          PY
+          apk=apps/android/naxa-services/build/outputs/apk/debug/naxa-services-debug.apk
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$tools/apksigner" verify "$apk"
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
+          grep -F "package: name='cm.naxa.naxaservices' versionCode='5' versionName='0.3.0'" "$RUNNER_TEMP/badging.txt"
+          sha256sum "$apk"
+      - name: 54 cas et contrôles DAO, isolation, chiffrement et routes
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          profile: pixel_5
+          arch: x86_64
+          target: google_apis
+          disable-animations: false
+          script: bash "$GITHUB_WORKSPACE/qa-phase/full/run.sh"
