@@ -11,8 +11,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 42
     env:
-      SOURCE: 227fe59136281c1ad21abdbfaea294310699a6f5
-      CHECKSUM: 7494dc745637d26cb35aef855663ee9c05ad15e5207f2d482c7fde31a5535060
+      SOURCE: 742764aec6e17422ab01482892bd26669e8d1d1a
+      CHECKSUM: b8f742e52a399c03773257ab95ea6a2a2d3a5759e454ddd7af4964ab0fefd3bf
       APP: agricolte-navigation
     steps:
       - name: Préparer le canal éphémère du runner
@@ -136,7 +136,7 @@ jobs:
           adb install -r -t "$(find apps/android/kultiva/build/outputs/apk/androidTest/debug -name '*.apk' -print -quit)"
           check_ui(){
             log="$RUNNER_TEMP/$1.log"
-            adb shell am instrument -w -e agricolteIsolated true -e keyboard "$2" -e class "$3" cm.naxa.kultiva.test/androidx.test.runner.AndroidJUnitRunner > "$log"
+            adb shell am instrument -w -e agricolteIsolated true -e agricolteFrames "$1" -e keyboard "$2" -e class "$3" cm.naxa.kultiva.test/androidx.test.runner.AndroidJUnitRunner > "$log"
             grep -F "OK ($4)" "$log" || {
               grep -Eo '[a-zA-Z]+Test\.kt:[0-9]+|[a-zA-Z]+Exception|[a-zA-Z]+Error|Tests run: [0-9]+|Failures: [0-9]+|Process crashed|TalkBack[A-Za-z]+|Document[A-Za-z]+|Error performing|Failed to perform|No node|No matching|LabelContrast|PictogramContrast|INSTRUMENTATION_FAILED|Failed to assert|Expected exactly' "$log" | head -30
               return 1
@@ -148,7 +148,21 @@ jobs:
           check_ui membership false cm.naxa.kultiva.NativeMembershipDeviceTest '3 tests' || fail=1
           check_ui chart false cm.naxa.kultiva.NativeLabChartAndroidTest '2 tests' || fail=1
           check_ui day false cm.naxa.kultiva.TodayRecordTest '1 test' || fail=1
-          check_ui nav true cm.naxa.kultiva.DestinationCoverageTest '2 tests' || fail=1
+          pkg=cm.naxa.kultiva
+          adb shell am force-stop "$pkg"
+          adb shell am start -W -n "$pkg/.MainActivity" > "$RUNNER_TEMP/open"
+          awk '/^TotalTime:/ {print "AGRI_START_MS",$2+0}' "$RUNNER_TEMP/open"
+          adb shell dumpsys gfxinfo "$pkg" reset >/dev/null
+          check_ui light true cm.naxa.kultiva.DestinationCoverageTest '2 tests' || fail=1
+          adb shell dumpsys gfxinfo "$pkg" > "$RUNNER_TEMP/frames-light"
+          adb shell cmd uimode night yes
+          sleep 2
+          check_ui dark false cm.naxa.kultiva.DestinationCoverageTest '2 tests' || fail=1
+          adb shell dumpsys gfxinfo "$pkg" > "$RUNNER_TEMP/frames-dark"
+          for variant in light dark; do
+            awk -v mode="$variant" '/^Total frames rendered:/ {print "AGRI_TOTAL",mode,$4+0} /^Janky frames:/ {print "AGRI_JANK",mode,$3+0} /^95th percentile:/ {print "AGRI_P95",mode,$3+0}' "$RUNNER_TEMP/frames-$variant"
+          done
+          adb exec-out run-as "$pkg" tar -cf - files/review > "$RUNNER_TEMP/frames.tar" || fail=1
           exit "$fail"
           CHECK
       - name: Contexte du jour, courbes, adhésion, export et navigation à 55 surfaces
@@ -159,3 +173,91 @@ jobs:
           target: google_apis
           disable-animations: true
           script: bash "$RUNNER_TEMP/access.sh"
+      - name: Assembler les vues synthétiques chiffrées
+        env:
+          RECIPIENT: 75194f46618df6dbacb6355b9b7057b3c129afc49a25dbde930ad0d9cf43c82e
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 -m pip --disable-pip-version-check install --quiet --only-binary=:all: Pillow >"$RUNNER_TEMP/setup" 2>&1
+          python3 - <<'PY'
+          import os,io,base64,hashlib,tarfile
+          from pathlib import Path
+          from PIL import Image, ImageDraw
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives import serialization as s
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          root=Path(os.environ['RUNNER_TEMP'])
+          dst=root/'sealed'
+          dst.mkdir()
+          peer=X25519PublicKey.from_public_bytes(bytes.fromhex(os.environ['RECIPIENT']))
+          def publish(sheet,label):
+              buf=io.BytesIO()
+              sheet.save(buf,'JPEG',quality=86,optimize=True)
+              payload=buf.getvalue()
+              k=X25519PrivateKey.generate()
+              pub=k.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw)
+              key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'agricolte-surface-v1').derive(k.exchange(peer))
+              nonce=os.urandom(12)
+              aad=(os.environ['SOURCE']+'/'+label).encode()
+              sealed=pub+nonce+AESGCM(key).encrypt(nonce,payload,aad)
+              (dst/label).write_bytes(base64.b64encode(sealed))
+          with tarfile.open(root/'frames.tar','r:') as files:
+              for group in ['light-fr','light-en','dark-fr','dark-en']:
+                  for start in range(0,55,10):
+                      page=Image.new('RGB',(5*304,2*670),'#30353a')
+                      pen=ImageDraw.Draw(page)
+                      for index in range(start,min(55,start+10)):
+                          src='files/review/%s/%02d'%(group,index)
+                          picture=Image.open(files.extractfile(src+'.jpg')).convert('RGB')
+                          assert picture.width>=480 and picture.height>picture.width and picture.width<=2000 and picture.height<=3900
+                          picture.thumbnail((300,640),Image.Resampling.LANCZOS)
+                          name=files.extractfile(src+'.txt').read(80).decode('utf-8')
+                          x=(index%5)*304
+                          y=(index-start)//5*670
+                          pen.text((x+4,y+3),str(index)+'   '+name,fill='white')
+                          page.paste(picture,(x,y+24))
+                      publish(page,group+'-%02d'%start)
+          print('AGRI_FRAMES 220')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agricolte-visual-review
+          path: ${{ runner.temp }}/sealed/*
+          retention-days: 1
+          if-no-files-found: error
+  preview:
+    needs: navigation
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/agricolte-navigation-20261227'
+    permissions:
+      contents: write
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: agricolte-visual-review
+          path: sealed
+      - name: Rendre les planches chiffrées accessibles sans modifier de branche
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64,hashlib,json,subprocess
+          from pathlib import Path
+          for theme in ('light','dark'):
+              for lang in ('fr','en'):
+                  for i in range(0,55,10):
+                      name='%s-%s-%02d'%(theme,lang,i)
+                      data=(Path('sealed')/name).read_bytes()
+                      assert 64<len(data)<990000 and base64.b64decode(data,validate=True)
+                      result=subprocess.run(['gh','api','repos/kenzimayaka-glitch/NAXA/git/blobs','--input','-'],
+                           input=json.dumps({'encoding':'utf-8','content':data.decode('ascii')}).encode(),capture_output=True,check=True)
+                      digest=json.loads(result.stdout)['sha']
+                      assert hashlib.sha1(('blob %d\0'%len(data)).encode()+data).hexdigest()==digest
+                      print('AGRI_SHEET',name,digest)
+          PY
