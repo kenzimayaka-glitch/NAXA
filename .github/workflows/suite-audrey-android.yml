@@ -1,4 +1,4 @@
-name: SUITE Android · contrôle isolé 0cb5d8ab
+name: SUITE Android · contrôle isolé 9f38b775
 on:
   push:
     branches: [qa/suite-android-commercial-20261227]
@@ -12,8 +12,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 42
     env:
-      SOURCE: 0cb5d8ab8ed0bad15b50fdab437580ba461b8fbf
-      CHECKSUM: 4ad04e295c44be99edfc38fcca019106ebf7906caa689884f1ae44ec77eaefc3
+      SOURCE: 9f38b775937458d1a9f322b79bb3912e7e355997
+      CHECKSUM: 9a085aa683b0b8a7ad68dbc93c341cdac1c9060fcc99bc2304286c8a2e448f26
       APP: suite-qa
     steps:
       - name: Préparer le canal éphémère du runner
@@ -99,10 +99,12 @@ jobs:
           mkdir -p apps/android/naxa-hotel/src/debug/res/raw
           cp "$RUNNER_TEMP/loop.crt" apps/android/naxa-hotel/src/debug/res/raw/suite_training.crt
           result=0
-          node --test --test-reporter=tap apps/web/naxa-hotel/server/suite-{stays,sessions,recovery}.test.mjs > "$RUNNER_TEMP/service.log" 2>&1 || result=1
+          node --test --test-reporter=tap apps/web/naxa-hotel/server/suite-{stays,sessions,recovery,operations}.test.mjs > "$RUNNER_TEMP/service.log" 2>&1 || result=1
           grep -E '^# (pass|fail|tests|skipped) [0-9]+$' "$RUNNER_TEMP/service.log"
-          grep -qx '# pass 19' "$RUNNER_TEMP/service.log"
+          grep -qx '# pass 26' "$RUNNER_TEMP/service.log"
           test "$result" = 0
+          python3 apps/android/naxa-hotel/qualification/suite_strings.py
+          rm -f "$RUNNER_TEMP/suite-strings-private.json"
           sudo chmod 666 /dev/kvm
           mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
           cat > "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/suite-central.gradle" <<'GRADLE'
@@ -165,29 +167,33 @@ jobs:
 
           cat > "$RUNNER_TEMP/contract.sh" <<'SCRIPT'
           set -eu
+          node apps/web/naxa-hotel/server/suite-stays.fixture.mjs > "$RUNNER_TEMP/tls.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" || true' EXIT
           apk=apps/android/naxa-hotel/build/outputs/apk
           adb install -t "$(find "$apk/debug" -name '*.apk' | head -1)" >/dev/null
           adb install -t "$(find "$apk/androidTest/debug" -name '*.apk' | head -1)" >/dev/null
           adb shell settings put global device_provisioned 1
           adb shell settings put secure user_setup_complete 1
-          mkdir -p "$RUNNER_TEMP/shots"
-          for mode in 0 1; do
-            for flag in animator_duration_scale transition_animation_scale window_animation_scale; do
-              adb shell settings put global "$flag" "$mode"
-              adb shell settings get global "$flag" | grep -q "^$mode"
-            done
-            adb shell screenrecord --size 540x1200 --bit-rate 1200000 --time-limit 160 "/sdcard/visual-$mode.mp4" > "$RUNNER_TEMP/record-$mode.log" 2>&1 &
-            recorder=$!
-            sleep 2
-            prefix=cm.naxa.naxahotel.SuiteVisualTest
-            adb shell am instrument -w -e class "$prefix#deskFrenchLightLarge,$prefix#deskEnglishDarkLarge,$prefix#stayFrenchDarkLarge,$prefix#stayEnglishLightLarge" cm.naxa.naxahotel.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/visual-$mode.log" 2>&1 || true
-            cat "$RUNNER_TEMP/visual-$mode.log" >> "$RUNNER_TEMP/device.log"
-            adb shell pkill -2 screenrecord || true
-            wait "$recorder" || true
-            adb pull "/sdcard/visual-$mode.mp4" "$RUNNER_TEMP/shots/" >/dev/null
-            adb pull /sdcard/Android/data/cm.naxa.naxahotel/files/suite-visual "$RUNNER_TEMP/shots/mode-$mode" >/dev/null
-            echo "SUITE_MODE $mode"
+          adb reverse tcp:19427 tcp:19427
+          cert=$(openssl x509 -in "$RUNNER_TEMP/loop.crt" -outform DER | base64 -w0)
+          if adb shell pm list packages | grep -qi talkback; then echo TALKBACK_INSTALLED; else echo TALKBACK_ABSENT; fi
+          adb shell am instrument -w -e class cm.naxa.duo.offline.NativeSuiteHostInstrumentedTest,cm.naxa.naxahotel.SuiteEntryTest cm.naxa.naxahotel.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/device.log" 2>&1 || true
+          grep -q 'OK (10 tests)' "$RUNNER_TEMP/device.log" || exit 1
+          adb shell pm grant cm.naxa.naxahotel android.permission.POST_NOTIFICATIONS
+          for phase in maintenanceRoles optionsAndDining landscape tablet; do
+            case "$phase" in
+              landscape) adb shell wm set-user-rotation lock 1; sleep 3 ;;
+              tablet) adb shell wm set-user-rotation lock 0; adb shell wm size 1800x2400; adb shell wm density 260; sleep 4 ;;
+            esac
+            method="$phase"
+            if [ "$phase" = tablet ] || [ "$phase" = landscape ]; then method=responsivePlan; fi
+            adb shell am force-stop cm.naxa.naxahotel
+            adb shell am instrument -w -e class "cm.naxa.naxahotel.ConnectedDeskTest#$method" cm.naxa.naxahotel.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/$phase.log" 2>&1 || true
+            cat "$RUNNER_TEMP/$phase.log" >> "$RUNNER_TEMP/device.log"
+            if grep -q 'OK (1 test)' "$RUNNER_TEMP/$phase.log"; then echo "SUITE_OK $phase"; else echo "SUITE_FAILED $phase"; fi
           done
+          adb reverse --remove tcp:19427
           SCRIPT
       - name: Exécuter les parcours Android sur appareil vierge
         uses: reactivecircus/android-emulator-runner@v2
@@ -199,45 +205,13 @@ jobs:
           pre-emulator-launch-script: echo 'hw.mainKeys=no' >> "$HOME/.android/avd/test.avd/config.ini"
           disable-animations: true
           script: bash "$RUNNER_TEMP/contract.sh"
-      - name: Chiffrer les vidéos et captures synthétiques
-        if: always()
-        run: |
-          python3 - <<'PY'
-          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
-          from cryptography.hazmat.primitives import hashes,serialization as s
-          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-          from pathlib import Path
-          from zipfile import ZipFile
-          import os,io,hashlib
-          root=Path(os.environ["RUNNER_TEMP"])/'shots'
-          data=io.BytesIO()
-          with ZipFile(data,'w') as z:
-              for file in root.rglob('*'):
-                  if file.suffix in {'.mp4','.png'}: z.write(file,file.relative_to(root))
-          private=X25519PrivateKey.generate()
-          secret=private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('e993562dae3b1469a570e554685e209185a3f687d9a6e484ad51902d0e991e4d')))
-          key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'suite-visual').derive(secret)
-          nonce=os.urandom(12)
-          body=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw)+nonce+AESGCM(key).encrypt(nonce,data.getvalue(),os.environ['SOURCE'].encode())
-          (root.parent/'evidence.bin').write_bytes(body)
-          print('SUITE_SEALED',hashlib.sha256(body).hexdigest())
-          print('SUITE_VISUAL',len(list(root.rglob('*.png'))),len(list(root.rglob('*.mp4'))))
-          PY
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: suite-visual-encrypted
-          path: ${{ runner.temp }}/evidence.bin
-          retention-days: 1
-      - name: Contrôler la persistance et les sessions
+      - name: Contrôler les chambres et les parcours par rôle
         if: always()
         run: |
           set -eu
           grep -Eo '(UI_WAIT_[a-zA-Z0-9_-]+|OK \([0-9]+ tests?\)|Tests run: [0-9]+,  Failures: [0-9]+|[a-zA-Z]+Test.kt:[0-9]+|[a-zA-Z]+Exception|[a-zA-Z]+Error|[a-zA-Z]+\(cm.naxa.naxahotel.[A-Za-z]+Test\))' "$RUNNER_TEMP/device.log" | sort -u | head -40 || true
-          test "$(grep -c 'OK (4 tests)' "$RUNNER_TEMP/device.log")" = 2
-          test "$(find "$RUNNER_TEMP/shots" -name '*.png' | wc -l)" = 92
-          test "$(find "$RUNNER_TEMP/shots" -name '*.mp4' -size +10k | wc -l)" = 2
+          test "$(grep -c 'OK (1 test)' "$RUNNER_TEMP/device.log")" = 4
+
       - name: Nettoyer les fichiers temporaires
         if: always()
         run: |
