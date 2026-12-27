@@ -1,0 +1,150 @@
+name: My NAXA Android interne
+on:
+  push:
+    branches: ['qualification/my-naxa-android-20261227']
+    paths: ['.github/workflows/my-naxa-android-20261227.yml']
+permissions:
+  contents: read
+jobs:
+  android:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/qualification/my-naxa-android-20261227'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 32
+    steps:
+      - name: Isoler la qualification sans signature
+        run: test "$GITHUB_RUN_ATTEMPT" = 1
+      - name: Destinataire à usage unique
+        id: channel
+        run: |
+          umask 077
+          python - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          import os,pathlib
+          private=X25519PrivateKey.generate()
+          pathlib.Path(os.environ['RUNNER_TEMP'],'key').write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          pathlib.Path('recipient.pub').write_text(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f: print('pub='+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ steps.channel.outputs.pub }}
+          path: recipient.pub
+          retention-days: 1
+      - name: Réception et contrôle des 93 blobs Android
+        env:
+          READ_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import base64,hashlib,json,os,pathlib,time,urllib.request,urllib.error,zlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          run=os.environ['GITHUB_RUN_ID']
+          ctx=('android-0f3d5328dcff0657ce1d88ff0d464581ce0ffac6-'+run).encode()
+          url='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/my-naxa-'+run+'.sealed?ref=qualification/my-naxa-android-20261227'
+          req=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ['READ_TOKEN'],'Accept':'application/vnd.github.raw+json'})
+          keyfile=pathlib.Path(os.environ['RUNNER_TEMP'],'key')
+          private=X25519PrivateKey.from_private_bytes(keyfile.read_bytes())
+          keyfile.unlink()
+          for i in range(120):
+              try:
+                  with urllib.request.urlopen(req,timeout=15) as reply: data=base64.b64decode(reply.read().strip(),validate=True)
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code!=404: raise
+                  time.sleep(5)
+          else: raise SystemExit('Délai de réception dépassé')
+          key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=ctx).derive(private.exchange(X25519PublicKey.from_public_bytes(data[:32])))
+          packet=AESGCM(key).decrypt(data[32:44],data[44:],ctx)
+          assert hashlib.sha256(packet).hexdigest()=='b57c3cb0e12959398237f4c42a877bfbf982cbdb331e126b720afa6c7145a3a5'
+          files=json.loads(zlib.decompress(packet))
+          assert len(files)==len({row[0] for row in files})==93
+          for p,s,d in files:
+              path=pathlib.Path(p)
+              assert not path.is_absolute() and '..' not in path.parts
+              body=base64.b64decode(d,validate=True)
+              assert hashlib.sha1(b'blob '+str(len(body)).encode()+bytes([0])+body).hexdigest()==s
+              target=pathlib.Path('android')/path
+              target.parent.mkdir(parents=True,exist_ok=True)
+              target.write_bytes(body)
+          print('93/93 · 0f3d5328dcff0657ce1d88ff0d464581ce0ffac6')
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+          cache-disabled: true
+      - name: Qualification JVM, contrôle des journaux et compilation Android
+        working-directory: android
+        run: |
+          if grep -Erq 'android\.util\.Log|printStackTrace\(|System\.(out|err)\.|(^|[[:space:]])println\(' src/main/java; then exit 1; fi
+          echo NO_DIRECT_LOG_SINKS
+          for attempt in 1 2; do
+            if gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g --console plain assembleDebug assembleDebugAndroidTest testDebugUnitTest > "$RUNNER_TEMP/build.log" 2>&1; then
+              python - <<'PY'
+          import pathlib,xml.etree.ElementTree as et
+          tests=[et.parse(f).getroot() for f in pathlib.Path('build/test-results/testDebugUnitTest').glob('TEST-*.xml')]
+          assert tests and not any(int(t.get(k,0)) for t in tests for k in ['failures','errors','skipped'])
+          count=sum(int(t.get('tests')) for t in tests)
+          print('JVM',count)
+          assert count >= 143
+          PY
+              exit 0
+            fi
+            grep -Eo '[A-Za-z0-9_]+Test > [A-Za-z0-9_]+ FAILED|HTTP [0-9]{3}|[[:alnum:]_]+\.kt:[0-9]+:[0-9]+|[a-zA-Z]+Exception|[a-zA-Z]+Error|Could not [a-z]+|[Dd]aemon disappeared|status code [0-9]{3}|Execution failed for task .:[A-Za-z0-9:]+|[a-zA-Z]+ FAILED' "$RUNNER_TEMP/build.log" | head -25 || true
+            sleep 10
+          done
+          exit 1
+      - name: Diagnostic minimal sans données ni journaux bruts
+        run: |
+          cat > "$RUNNER_TEMP/check.sh" <<'END'
+          #!/bin/bash
+          set -e
+          adb logcat -c
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+          adb shell cmd uimode night no
+          adb shell settings put system font_scale 1.0
+          sleep 3
+          if ! bash -x android/qualification/emulator-smoke.sh > "$RUNNER_TEMP/android.log" 2>&1; then
+            adb logcat -d -b crash > "$RUNNER_TEMP/crash.txt"
+            grep -Eo '[A-Za-z0-9]+(Exception|Error)|[A-Za-z0-9]+\.kt:[0-9]+' "$RUNNER_TEMP/crash.txt" | head -16 || true
+            grep -Eo 'CHECK_FAILED [a-zA-Z]+|Missing staff entry heading|Expected either the account form|Could not verify the signed-out|Unknown emulator night mode|line [0-9]+, in <module>|[A-Za-z0-9]+(Exception|Error)|[A-Za-z0-9]+\.kt:[0-9]+|MY_NAXA_NATIVE_ENTRY_PASS|INSTALL_FAILED_[A-Z_]+|^OK \([0-9]+ tests?\)$' "$RUNNER_TEMP/android.log" | tail -100 || true
+            python - <<'PY'
+          import pathlib,xml.etree.ElementTree as ET
+          for p in pathlib.Path('android/build/qualification').glob('*.xml'):
+              try: nodes=list(ET.parse(p).iter('node'))
+              except Exception: continue
+              print('Nodes',len(nodes),'scoped',sum('mynaxa' in n.get('package','') for n in nodes))
+              for i,label in enumerate(['My NAXA','Staff workspace','Espace du personnel','Sign-in is not configured','Cette version ne']):
+                  print('Entry',i,sum(label in n.get(k,'') for n in nodes for k in ['text','content-desc']))
+          PY
+            exit 1
+          fi
+          echo EXPECTED_RENDERINGS_20_VERIFIED
+          END
+      - name: KVM
+        run: sudo chmod 666 /dev/kvm
+      - name: API 35 · 39 tests Compose et ouverture système
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: bash "$RUNNER_TEMP/check.sh"
+      - name: Résultats synthétiques
+        if: always()
+        run: |
+          test -f "$RUNNER_TEMP/android.log" && grep -E '^OK \([0-9]+ tests?\)$|^MY_NAXA_[A-Z_]+$' "$RUNNER_TEMP/android.log" || true
+          rm -rf -- "$GITHUB_WORKSPACE/android"
+          rm -f -- "$RUNNER_TEMP/key" "$RUNNER_TEMP/build.log" "$RUNNER_TEMP/android.log"
