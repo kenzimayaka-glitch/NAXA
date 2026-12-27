@@ -22,7 +22,7 @@ adb shell cmd connectivity airplane-mode enable
 adb shell svc wifi disable
 adb shell svc data disable
 status=0
-for lang in en fr ff-CM;do
+for lang in en fr ff-CM es it zh-CN;do
  f="$RUNNER_TEMP/$lang.log"
  adb shell am instrument -w -r -e nsLang "$lang" -e class "$pkg.ReportReadingTest" "$pkg.test/androidx.test.runner.AndroidJUnitRunner" >"$f"
  echo "RUN $lang"

@@ -22,6 +22,9 @@ class ReportReadingTest {
    "fr"->listOf("Écouter mon bilan","Pause","Reprendre","Arrêter","Voix locale ou données indisponibles.","Voici votre bilan partiel")
    "en"->listOf("Listen to my report","Pause","Resume","Stop","Local voice or data unavailable.","Here is your partial report")
    "ff-CM"->listOf("Heɗo jaŋtol am","Fowtu","Jokku","Dartin","Daande walla humpito heɓotaako.","Ɗoo ko jaŋtol maa")
+   "es"->listOf("Escuchar mi informe","Pausar","Reanudar","Detener","Voz local o datos no disponibles.","Este es tu informe parcial")
+   "it"->listOf("Ascolta il mio resoconto","Pausa","Riprendi","Interrompi","Voce locale o dati non disponibili.","Ecco il tuo resoconto parziale")
+   "zh-CN"->listOf("收听我的日报","暂停","继续","停止","本地语音或数据不可用。","这是根据已确认数据生成的部分报告")
    else->error("lang")
   }
   check(BuildConfig.BRIEFING_ENABLED&&BuildConfig.AUTH_FUNCTION_URL=="https://127.0.0.1:8443/functions/v1/naxa-services-auth")
