@@ -265,7 +265,7 @@ class WorkspaceSystemGestureTest {
     }
 
     private class EdgeGesture(val automation: UiAutomation, width: Int, height: Int) {
-        private val start = 1f
+        private val start = 3f
         private val finish = width * .48f
         private val y = height * .54f
         private var down = 0L
@@ -294,10 +294,20 @@ class WorkspaceSystemGestureTest {
         }
 
         private fun send(action: Int) {
-            val evt = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0)
+            val finger=MotionEvent.PointerProperties().apply {
+                id=0
+                toolType=MotionEvent.TOOL_TYPE_FINGER
+            }
+            val position=MotionEvent.PointerCoords().apply {
+                x=this@EdgeGesture.x
+                y=this@EdgeGesture.y
+                pressure=if(action==MotionEvent.ACTION_UP || action==MotionEvent.ACTION_CANCEL) 0f else 1f
+                size=.06f
+            }
+            val evt=MotionEvent.obtain(down,SystemClock.uptimeMillis(),action,1,
+                arrayOf(finger),arrayOf(position),0,0,1f,1f,0,0,InputDevice.SOURCE_TOUCHSCREEN,0)
             try {
-                evt.source = InputDevice.SOURCE_TOUCHSCREEN
-                assertTrue("Android did not accept input action $action", automation.injectInputEvent(evt, true))
+                assertTrue("Android did not accept input action $action", automation.injectInputEvent(evt, false))
             } finally { evt.recycle() }
         }
     }
