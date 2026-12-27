@@ -1,0 +1,78 @@
+name: Android accessibility tool build check
+run-name: Google TalkBack · 229212fd · Phone debug
+on:
+  push:
+    branches: ['ci/naxa360-talkback-229212fd']
+    paths: ['.github/workflows/naxa360-talkback-source-check.yml']
+permissions: {}
+jobs:
+  check:
+    if: github.repository == 'kenzimayaka-glitch/NAXA'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      TALKBACK_SHA: '229212fdf5842191d0a93fc95d9ca1423b346866'
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14'
+          cache-disabled: true
+          dependency-graph: disabled
+          generate-job-summary: never
+      - name: Fetch and verify the exact public Google revision
+        run: |
+          set -euo pipefail
+          git init -q talkback
+          cd talkback
+          git fetch --quiet --no-tags --depth=1 https://github.com/google/talkback.git "$TALKBACK_SHA"
+          git -c advice.detachedHead=false checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$TALKBACK_SHA"
+          printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
+      - name: Verify the Android platform and native toolchain
+        run: |
+          set -euo pipefail
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;35.0.0' 'ndk;21.4.7075529' > "$RUNNER_TEMP/sdk.log" 2>&1
+          test -f "$ANDROID_HOME/platforms/android-36/android.jar"
+          test -x "$ANDROID_HOME/ndk/21.4.7075529/ndk-build"
+      - name: Build the open source phone accessibility tool
+        run: |
+          set -euo pipefail
+          cd talkback
+          export ANDROID_SDK="$ANDROID_HOME"
+          gradle --no-daemon --max-workers=2 --console=plain -Dorg.gradle.parallel=false :assemblePhoneDebug > "$RUNNER_TEMP/compile.log" 2>&1
+      - name: Verify tool package and ABIs
+        run: |
+          set -euo pipefail
+          mapfile -t paths < <(find talkback/build/outputs/apk/phone/debug -name '*.apk' -type f)
+          test "${#paths[@]}" = 1
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "${paths[0]}"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "${paths[0]}" > "$RUNNER_TEMP/tool-meta"
+          grep -q "^package: name='com.android.talkback'" "$RUNNER_TEMP/tool-meta"
+          python3 - "${paths[0]}" <<'PY'
+          import sys,zipfile
+          z=zipfile.ZipFile(sys.argv[1])
+          assert z.testzip() is None
+          abis={p.split('/')[1] for p in z.namelist() if p.startswith('lib/') and p.endswith('.so')}
+          for name in ('arm64-v8a','armeabi-v7a','x86_64','x86'): print('ToolABI',name,name in abis)
+          print("ToolPackage verified")
+          PY
+      - name: Report diagnostic categories and remove outputs
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import os,pathlib,re
+          for name in ('sdk.log','compile.log'):
+              p=pathlib.Path(os.environ['RUNNER_TEMP'])/name
+              if not p.is_file():continue
+              s=p.read_text(errors="replace")
+              for tag in ('status code 429','Could not resolve','Could not find','OutOfMemoryError','Compilation error','No space left','license','not found','Unresolved reference','error:','NDK not configured','incompatible version','BUILD SUCCESSFUL','BUILD FAILED','failed to install','Unsupported class file','daemon disappeared','Syntax error','Could not determine','Could not read','SDK location not found','Execution failed for task'):
+                  if tag.lower() in s.lower():print("ToolBuild",tag)
+              for task in re.findall(r'> Task (:[A-Za-z0-9_:]+) FAILED',s)[:10]:print("ToolTask",task)
+              for location in re.findall(r'/([A-Za-z0-9_.-]+\.(?:kt|java|gradle|c|cpp):\d+)',s)[:10]:print("ToolSource",location)
+          PY
+          if test -d talkback; then find talkback -type f -name '*.apk' -delete; fi
+          rm -f "$RUNNER_TEMP/compile.log" "$RUNNER_TEMP/sdk.log" "$RUNNER_TEMP/tool-meta"
