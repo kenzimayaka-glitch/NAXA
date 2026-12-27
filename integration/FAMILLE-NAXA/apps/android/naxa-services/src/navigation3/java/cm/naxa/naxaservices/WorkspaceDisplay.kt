@@ -5,8 +5,10 @@ import androidx.activity.BackEventCompat
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -31,7 +33,7 @@ internal fun WorkspaceDisplay(
 ) {
     // QA-only observer: does not register a handler or consume a back event.
     val dispatcher = LocalNavigationEventDispatcherOwner.current?.navigationEventDispatcher
-    LaunchedEffect(dispatcher) {
+    if (BuildConfig.DEBUG) LaunchedEffect(dispatcher) {
         Log.i("NsBackQATrace", "dispatcher_present=${dispatcher != null}")
         if (dispatcher != null) {
             launch {
@@ -47,7 +49,7 @@ internal fun WorkspaceDisplay(
             }
         }
     }
-    LaunchedEffect(routes) {
+    if (BuildConfig.DEBUG) LaunchedEffect(routes) {
         Log.i("NsBackQATrace", "workspace_stack=${routes.joinToString("/") { it.name }}")
     }
     val motionContext = rememberCoroutineScope().coroutineContext
@@ -63,20 +65,22 @@ internal fun WorkspaceDisplay(
                 EnterTransition.None togetherWith ExitTransition.None
             } else {
                 val direction = if (edge == BackEventCompat.EDGE_RIGHT) -1 else 1
-                val enter = slideInHorizontally(tween(240)) { width -> (-direction * width * .08f).toInt() } +
-                    fadeIn(tween(240), initialAlpha = .85f)
-                val exit = slideOutHorizontally(tween(240)) { width -> (direction * width * .22f).toInt() } +
-                    fadeOut(tween(240), targetAlpha = .72f)
+                val enter = slideInHorizontally(tween(240)) { width -> (-direction * width * .08f).toInt() }
+                val exit = slideOutHorizontally(tween(240)) { width -> (direction * width * .22f).toInt() }
                 enter togetherWith exit
             }
         },
         entryProvider = { key ->
             androidx.navigation3.runtime.NavEntry(key) { route ->
-                DisposableEffect(route) {
+                if (BuildConfig.DEBUG) DisposableEffect(route) {
                     Log.i("NsBackQATrace", "scene_enter=${route.name}")
                     onDispose { Log.i("NsBackQATrace", "scene_leave=${route.name}") }
                 }
-                content(route)
+                // The previous entry remains visible only across the revealed edge.
+                // Opaque surfaces prevent labels and customer data bleeding through.
+                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+                    content(route)
+                }
             }
         }
     )

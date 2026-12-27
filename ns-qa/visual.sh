@@ -1,7 +1,16 @@
 set -eu
 cd "$GITHUB_WORKSPACE"
+python - <<'PY'
+import glob,xml.etree.ElementTree as E
+suites=[E.parse(f).getroot() for f in glob.glob("integration/FAMILLE-NAXA/apps/android/naxa-services/build/test-results/testDebugUnitTest/TEST-*.xml")]
+print('UNIT TOTAL', {k:sum(int(s.get(k,0)) for s in suites) for k in ['tests','failures','errors','skipped']})
+assert suites
+PY
 cd integration/FAMILLE-NAXA
 P=cm.naxa.naxaservices
+adb shell wm size 320x640
+adb shell wm density 160
+sleep 3
 adb shell cmd connectivity airplane-mode enable
 adb shell svc wifi disable
 adb shell svc data disable
@@ -39,6 +48,22 @@ checkgroup(){
   echo "RESULTS $label passed=$passed skipped=$skipped"
   if [ "$passed" -eq 0 ] || grep -Eq '^INSTRUMENTATION_STATUS_CODE: -(1|2)$' "/tmp/$label.txt" || ! grep -q '^INSTRUMENTATION_CODE: -1$' "/tmp/$label.txt"; then fails=1; fi
 }
+checkgroup login -e nsPublicVisualCapture true -e class "$P.PublicAccessVisualQualificationTest"
+checkgroup work -e nsCapture true -e class "$P.WorkspaceUiTest,$P.WorkspaceJourneyTest,$P.LoginScreenUiInstrumentedTest"
+checkgroup operations -e class "$P.AppointmentBulk3InstrumentedTest,$P.AttendanceProofJournalInstrumentedTest,$P.BriefingPayloadInstrumentedTest,$P.CashBulk5InstrumentedTest,$P.CommissionReconciliationInstrumentedTest,$P.CommissionSettingsUiInstrumentedTest,$P.InventoryBulk4InstrumentedTest,$P.LocalAccessPinManagerInstrumentedTest,$P.OutboxMigrationAndOrderingInstrumentedTest,$P.PasswordRotationUiInstrumentedTest,$P.PushTokenRegistryInstrumentedTest,$P.RecurringChargesNavigationTest"
+checkgroup header -e nsHeaderScale 1.0 -e class "$P.NativeHeaderVisualTest"
+checkgroup protected -e nsProtectedVisualCapture true -e nsProtectedScale 1.0 -e class "$P.ProtectedDestinationsVisualTest"
+checkgroup onboard -e nsOnboardingVisualCapture true -e class "$P.OnboardingVisualQualificationTest"
+checkgroup charges -e nsChargesFontScale 1.0 -e nsChargesVisualCapture true -e class "$P.RecurringChargesVisualQualificationTest"
+checkgroup nav -e nsWorkspaceNavigationProof true -e nsWorkspaceFontScale 1.0 -e class "$P.WorkspaceNavigationAccessibilityTest"
+adb shell settings put system font_scale 1.5
+sleep 2
+checkgroup protectedlarge -e nsProtectedVisualCapture true -e nsProtectedScale 1.5 -e class "$P.ProtectedDestinationsVisualTest"
+checkgroup headerlarge -e nsHeaderScale 1.5 -e class "$P.NativeHeaderVisualTest"
+checkgroup navlarge -e nsWorkspaceNavigationProof true -e nsWorkspaceFontScale 1.5 -e class "$P.WorkspaceNavigationAccessibilityTest"
+checkgroup chargeslarge -e nsChargesFontScale 1.5 -e nsChargesVisualCapture true -e class "$P.RecurringChargesVisualQualificationTest"
+adb shell wm size reset
+adb shell wm density reset
 adb shell settings put secure user_setup_complete 1
 adb shell settings put global device_provisioned 1
 adb shell settings put secure back_gesture_inset_scale_left 1.0
@@ -55,7 +80,6 @@ sleep 4
 adb shell settings get secure navigation_mode
 adb shell cmd overlay list | grep navbar || true
 checkgroup gesture -e nsWorkspaceSystemGestureProof true -e nsWorkspaceFontScale 1.0 -e class "$P.WorkspaceSystemGestureTest"
-adb shell dumpsys activity service com.android.systemui/.SystemUIService | grep -E 'mIsBackGestureAllowed|mIsGestureHandlingEnabled|mIsGesturalModeEnabled|mIsButtonForcedVisible|mEdgeWidth|Gesture \\[|mUsingThreeButtonNav|mDisabledForQuickstep|mIsInPip|mExcludeRegion|mDisplaySize' | tail -40 || true
 adb logcat -d -s NsBackQATrace:I System.out:I | grep -E 'NsBackQATrace|NS_BACK_' | tail -65 || true
 adb exec-out run-as "$P" tar -cf - files 2>/dev/null | tar -xf - -C /tmp/evidence --wildcards '*.png' '*.csv' '*-proof.txt' 2>/dev/null || true
 find /tmp/evidence -name '*-proof.txt' -exec cat {} \;
