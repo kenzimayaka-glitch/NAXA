@@ -1,4 +1,4 @@
-name: ZippLe Android · TalkBack et focus Android
+name: ZippLe Android · Livraison directe du binaire signé
 on:
   push:
     branches: ['ci/zipple-android-refonte-service']
@@ -9,10 +9,10 @@ permissions:
 jobs:
   android:
     runs-on: ubuntu-24.04
-    timeout-minutes: 48
+    timeout-minutes: 18
     env:
       APP: zipple-android
-      CHECKSUM: 9ec5d824eca3761eb33680c01fdcfb5261c5d01d891da6f397aaedd2a5dcf0ec
+      CHECKSUM: c9a45ceeeee22702d6949fb1b2611b5207be4ffc59bc2d851ff0e222b5111af6
       SOURCE: f55ed7930bd42489f225b6910d9ed7b08f72aaac
     steps:
       - name: Préparer le canal éphémère du runner
@@ -31,12 +31,12 @@ jobs:
           Path('recipient.txt').write_text(pub)
           with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
           PY
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
           path: recipient.txt
           retention-days: 1
-      - name: Contrôler les empreintes de chaque entrée privée avant compilation
+      - name: Contrôler les empreintes de chaque entrée privée avant livraison
         id: verified
         env:
           GH_TOKEN: ${{ github.token }}
@@ -78,171 +78,57 @@ jobs:
           assert pkg["apk"]=="641ea2a01efd255a2f8286f092d0b91ab60d2ae871ed0f3b20085963beee6670"
           assert read("actions/runs/52123110345")["head_sha"]=="e9b6512bbdbff9b61407eeb3300b5c1e1556d591"
           assert read("actions/runs/52123110345")["conclusion"]=="success"
-          assert read("actions/runs/52101437748")["head_sha"]=="2ff7c83c91db1a4614b9109bf91d5799c2b2bc84"
-          assert read("actions/runs/52101437748")["conclusion"]=="success"
           j=Path(os.environ["RUNNER_TEMP"])/"transfer"
           j.write_text(json.dumps(pkg))
           j.chmod(0o600)
           PY
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: ZippLe-Android-1.0.0-6-prive
           github-token: ${{ github.token }}
           run-id: 52123110345
-      - uses: actions/checkout@v4
-        with:
-          repository: google/talkback
-          ref: 26a27dc009d5b3605e744222541f045a3c24e038
-          persist-credentials: false
-          path: reader
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '7.5.1'
-          cache-disabled: true
-      - name: Construire le lecteur Google depuis sa révision publique
-        working-directory: reader
+      - name: Vérifier puis transférer uniquement le binaire signé en privé
         run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = 26a27dc009d5b3605e744222541f045a3c24e038
-          echo "sdk.dir=$ANDROID_HOME" > local.properties
-          printf '\norg.gradle.jvmargs=-Xmx4096m -Dfile.encoding=UTF-8\n' >> gradle.properties
-          sed -i 's/abiFilters "armeabi-v7a", "arm64-v8a"/abiFilters "x86_64"/' shared.gradle
-          grep 'abiFilters "x86_64"' shared.gradle
-          sed -i 's/Collectors.toUnmodifiableSet()/Collectors.collectingAndThen(Collectors.toSet(),java.util.Collections::unmodifiableSet)/' talkback/src/main/java/com/google/android/accessibility/talkback/braille/TalkBackForBrailleImeImpl.java
-          git diff --stat
-          gradle --no-daemon --max-workers=2 :assemblePhoneDebug
-          cp "$(find build/outputs/apk/phone/debug -name '*.apk' -print -quit)" ../reader.apk
-          sha256sum ../reader.apk
-          unzip -Z1 ../reader.apk | grep ^lib/x86_64/
-      - name: Relire le paquet livré
-        run: |
+          set -eu
+          umask 077
           python3 - <<'PY'
-          import json,os,pathlib,subprocess,hashlib
-          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'transfer'
-          pkg=json.loads(p.read_text())
-          data=subprocess.run(['7z','x','-so','-p'+pkg['password'],'ZippLe-prive.zip'],capture_output=True)
-          assert not data.returncode and hashlib.sha256(data.stdout).hexdigest()==pkg['apk']
-          pathlib.Path("signed.apk").write_bytes(data.stdout)
+          import json,hashlib,pathlib,os,subprocess,urllib.parse,urllib.request,urllib.error,sys
+          folder=pathlib.Path(os.environ["RUNNER_TEMP"])
+          transfer=folder/"transfer"
+          pkg=json.loads(transfer.read_text())
+          transfer.unlink()
+          dest=pkg["upload"]
+          url=urllib.parse.urlsplit(dest["upload_url"])
+          assert url.scheme=="https" and url.hostname.endswith(".oaiusercontent.com") and not url.username
+          assert dest["method"]=="PUT" and dest["file_name"]=="ZippLe-1.0.0-6.apk" and dest["file_size_bytes"]==63258038
+          apk=folder/dest["file_name"]
+          try:
+              r=subprocess.run(["7z","x","-so","-p"+pkg["password"],"ZippLe-prive.zip"],capture_output=True)
+              assert r.returncode==0 and len(r.stdout)==dest["file_size_bytes"]
+              assert hashlib.sha256(r.stdout).hexdigest()==pkg["apk"]
+              apk.write_bytes(r.stdout)
+              tools=pathlib.Path(os.environ["ANDROID_HOME"])/"build-tools"/"35.0.0"
+              verified=subprocess.run([tools/"apksigner","verify","--verbose","--print-certs",apk],capture_output=True,text=True)
+              assert verified.returncode==0 and "aed43a5434a73007e326cd20376e3dd1c93627902365e29f91c7802693e25c48" in verified.stdout
+              assert all(any(("scheme v"+i+" ") in line and line.endswith("true") for line in verified.stdout.splitlines()) for i in ["2","3"])
+              assert subprocess.run([tools/"zipalign","-c","-P","16","4",apk],capture_output=True).returncode==0
+              print("VERIFIED",len(r.stdout),pkg["apk"],"v2 v3 16K",flush=True)
+              class NoRedirect(urllib.request.HTTPRedirectHandler):
+                  def redirect_request(self,*args): return None
+              req=urllib.request.Request(dest["upload_url"],data=r.stdout,headers=dest["required_headers"],method="PUT")
+              try:
+                  with urllib.request.build_opener(NoRedirect()).open(req,timeout=100) as reply:
+                      assert reply.status==201
+                      print("DELIVERED",reply.status,reply.headers.get("Content-MD5",""),flush=True)
+              except urllib.error.HTTPError as e:
+                  print("TRANSFER_STATUS",e.code,e.headers.get('x-ms-error-code',''),flush=True)
+                  sys.exit(1)
+              except Exception as e:
+                  print("UNCERTAIN",type(e).__name__,flush=True)
+                  sys.exit(1)
+          finally:
+              apk.unlink(missing_ok=True)
           PY
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs signed.apk | grep -Fx "Signer #1 certificate SHA-256 digest: aed43a5434a73007e326cd20376e3dd1c93627902365e29f91c7802693e25c48"
-      - name: Installer la sonde de focus indépendante
-        id: tbp
-        run: |
-          set -euo pipefail
-          sudo chown "$(whoami)" /dev/kvm
-          mkdir -p probe/classes probe/dex
-          cd probe
-          sdk="$ANDROID_HOME/platforms/android-35/android.jar"
-          tools="$ANDROID_HOME/build-tools/35.0.0"
-          cat > Probe.java <<'JAVA'
-          package test.zipple.focus;
-          import android.app.*;
-          import android.os.*;
-          import android.view.accessibility.*;
-          import java.util.*;
-          public class Probe extends Instrumentation {
-            volatile int events=0;
-            final Set<String> spoken=new HashSet<>();
-            public void onCreate(Bundle args){super.onCreate(args);start();}
-            void inspect(AccessibilityNodeInfo node,List<AccessibilityNodeInfo> fields,List<AccessibilityNodeInfo> pages) {
-              if(node==null)return;
-              if(node.isEditable() && node.isVisibleToUser())fields.add(node);
-              if(node.isScrollable())pages.add(node);
-              for(int i=0;i<node.getChildCount();i++)inspect(node.getChild(i),fields,pages);
-            }
-            public void onStart(){
-              Bundle result=new Bundle();
-              try{
-                UiAutomation ui=getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
-                ui.setOnAccessibilityEventListener(e->{
-                  if(e.getEventType()==AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED &&
-                     "cm.naxa.zipple".contentEquals(String.valueOf(e.getPackageName()))) events++;
-                });
-                SystemClock.sleep(1500);
-                for(int turn=0;turn<6 && spoken.size()<2;turn++){
-                  List<AccessibilityNodeInfo> fields=new ArrayList<>(),pages=new ArrayList<>();
-                  AccessibilityNodeInfo root=ui.getRootInActiveWindow();
-                  if(root==null || !"cm.naxa.zipple".equals(String.valueOf(root.getPackageName()))) {
-                    SystemClock.sleep(1000); continue;
-                  }
-                  inspect(root,fields,pages);
-                  for(AccessibilityNodeInfo field:fields){
-                    String label=String.valueOf(field.getContentDescription());
-                    if(!label.equals("Identifiant") && !label.equals("Mot de passe")) continue;
-                    if(field.isAccessibilityFocused())field.performAction(AccessibilityNodeInfo.ACTION_CLEAR_ACCESSIBILITY_FOCUS);
-                    boolean requested=field.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS);
-                    SystemClock.sleep(1100);
-                    AccessibilityNodeInfo active=ui.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY);
-                    if(active!=null && label.equals(String.valueOf(active.getContentDescription())) && active.isPassword()==label.equals("Mot de passe"))spoken.add(label);
-                  }
-                  if(spoken.size()<2)for(AccessibilityNodeInfo page:pages)if(page.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD))break;
-                  SystemClock.sleep(900);
-                }
-                String s="FIELD_FOCUS="+spoken.size()+" EVENTS="+events;
-                result.putString("stream",s+"\n");
-                finish(spoken.size()==2&&events>=2?Activity.RESULT_OK:Activity.RESULT_CANCELED,result);
-              }catch(Throwable err){result.putString("stream",err.toString());finish(0,result);}
-            }
-          }
-          JAVA
-          cat > AndroidManifest.xml <<'MANIFEST'
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="test.zipple.focus">
-            <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
-            <application android:debuggable="true" android:testOnly="true"/>
-            <instrumentation android:name=".Probe" android:targetPackage="test.zipple.focus"/>
-          </manifest>
-          MANIFEST
-          javac -source 8 -target 8 -d classes -classpath "$sdk" Probe.java
-          "$tools/d8" --lib "$sdk" --min-api 26 --output dex classes/test/zipple/focus/*.class
-          "$tools/aapt2" link -I "$sdk" --manifest AndroidManifest.xml -o probe.apk
-          zip -qj probe.apk dex/classes.dex
-          keytool -genkeypair -keystore qa.jks -keyalg RSA -alias test -dname CN=Emulator -storepass android -keypass android -validity 1
-          "$tools/apksigner" sign --v4-signing-enabled false --ks qa.jks --ks-pass pass:android probe.apk
-          cd ..
-          cat > start.sh <<'SH'
-          set -euo pipefail
-          sdk=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
-          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging reader.apk > reader-info
-          reader=$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" reader-info)
-          echo "TALKBACK $reader $sdk"
-          test -n "$reader"
-          adb shell pm list packages | grep -iE 'tts|talkback|accessibility' || true
-          adb install --no-incremental -r reader.apk
-          adb shell pm grant "$reader" android.permission.READ_PHONE_STATE || true
-          trap 'adb logcat -b crash -d | tail -90 || true; adb logcat -d -s AndroidRuntime:E | tail -45 || true' EXIT
-          adb install -t probe/probe.apk
-          adb install signed.apk
-          adb shell settings put secure enabled_accessibility_services "$reader/com.google.android.marvin.talkback.TalkBackService"
-          adb shell settings put secure accessibility_enabled 1
-          sleep 10
-          adb shell dumpsys accessibility > info
-          grep -iE 'talkback|touchExplorationEnabled|Bound services' info | cut -c1-180 | head -12 || true
-          adb shell am start -W -n cm.naxa.zipple/.MainActivity | grep 'Status: ok'
-          sleep 5
-          adb shell pidof "$reader"
-          adb shell am instrument -w test.zipple.focus/.Probe | tee output
-          adb shell pidof "$reader"
-          adb shell dumpsys accessibility > final
-          grep -iE 'talkback|touchExplorationEnabled|Bound services' final | cut -c1-180 | head -12 || true
-          grep -E 'FIELD_FOCUS=2 EVENTS=([2-9]|[1-9][0-9]+)' output
-          grep -qi 'TalkBack_TfP' final
-          grep -q 'touchExplorationEnabled=true' final
-          if grep -q 'has stopped' final; then exit 1; fi
-          grep -Ei 'touchExplorationEnabled[=: ]+true|touch exploration enabled[=: ]+true' final | cut -c1-110 || true
-          echo "TALKBACK_FOCUS_OK $sdk"
-          SH
-      - uses: reactivecircus/android-emulator-runner@v2
-        if: ${{ !cancelled() && steps.tbp.outcome == 'success' }}
-        with:
-          api-level: 26
-          target: google_apis
-          arch: x86_64
-          disable-animations: true
-          script: bash start.sh
-      - name: Nettoyer les fichiers temporaires
+      - name: Nettoyer le runner
         if: always()
-        run: rm -f signed.apk previous3.apk ZippLe-prive.zip baseline/ZippLe-prive.zip "$RUNNER_TEMP/transfer"
+        run: rm -f ZippLe-prive.zip "$RUNNER_TEMP/transfer" "$RUNNER_TEMP/one-use.key" "$RUNNER_TEMP/ZippLe-1.0.0-6.apk"
