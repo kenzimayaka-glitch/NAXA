@@ -8,11 +8,80 @@ permissions:
 concurrency:
   group: kiosko-android-ux-20261227
   cancel-in-progress: false
+env:
+  SOURCE: 21ca08fa4581a97d515e7c64c8a1ead3aa9375b6
+  CHECKSUM: cd450163346ce60dd6102457f16aaae85f46b80fe7f242a042f4dc0e27ea55dc
 jobs:
-  graph:
+  android:
+    name: Kiosko · JVM et Android 15
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 75
     steps:
+      - name: Prepare single-use CI recipient
+        id: recipient
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          import os,pathlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          key=X25519PrivateKey.generate()
+          pathlib.Path(os.environ["RUNNER_TEMP"],"kiosko-key").write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          public=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          pathlib.Path('recipient.txt').write_text(public)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f:print("pub="+public,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ github.job }}-${{ steps.recipient.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Verify the KIOSKO inputs from Audrey, including every Git blob
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,pathlib,urllib.request,urllib.parse,base64,json,hashlib,time,zlib,re
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes,serialization as s
+          run=os.environ['GITHUB_RUN_ID']
+          path='https://api.github.com/repos/'+os.environ['GITHUB_REPOSITORY']+'/contents/kiosko-'+run+'.sealed?ref='+urllib.parse.quote(os.environ['GITHUB_REF_NAME'],safe='')
+          for _ in range(130):
+              try:
+                  req=urllib.request.Request(path,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github.raw+json','Cache-Control':'no-cache'})
+                  with urllib.request.urlopen(req,timeout=15) as response: blob=json.load(response)
+                  if 'content' in blob: blob=json.loads(base64.b64decode(blob['content']))
+                  if blob.get('run')==run: break
+              except (OSError,ValueError): pass
+              time.sleep(6)
+          else: raise SystemExit('Encrypted input not received')
+          f=pathlib.Path(os.environ['RUNNER_TEMP'],'kiosko-key')
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          secret=key.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex(blob['sender'])))
+          context=('kiosko-audrey/'+run+'/'+os.environ['SOURCE']).encode()
+          wrapping=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=context).derive(secret)
+          def open_message(k,b):
+              buf=base64.b64decode(b)
+              return AESGCM(k).decrypt(buf[:12],buf[12:],context)
+          plain=open_message(open_message(wrapping,blob['keys'][pub]),blob['body'])
+          assert hashlib.sha256(plain).hexdigest()==os.environ['CHECKSUM']
+          pkg=json.loads(zlib.decompress(plain))
+          assert pkg['ref']==os.environ['SOURCE']
+          for p,(digest,mode,content) in pkg['files'].items():
+              path=pathlib.Path(p)
+              assert not path.is_absolute() and ".." not in path.parts and mode in ['100644','100755']
+              b=content.encode()
+              assert hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest
+              path.parent.mkdir(parents=True,exist_ok=True)
+              path.write_bytes(b)
+              path.chmod(int(mode[-3:],8))
+          print("Verified",len(pkg["files"]),"files from Audrey",pkg["ref"])
+          PY
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -21,45 +90,173 @@ jobs:
         with:
           gradle-version: '8.14.3'
           cache-disabled: true
-      - name: Kiosko · inventorier les licences des dépendances Android
+      - name: Préparer la vérification TalkBack isolée
+        run: |
+          (bash apps/android/kiosko/standalone/check-talkback.sh build > "$RUNNER_TEMP/build-reader.log" 2>&1 && touch "$RUNNER_TEMP/reader.ready" || touch "$RUNNER_TEMP/reader.failed") </dev/null >/dev/null 2>&1 &
+      - name: Build isolated KIOSKO and run JVM suites
         run: |
           set -euo pipefail
-          echo 'pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }' > settings.gradle
-          cat > build.gradle <<'GRADLE'
-          plugins { id 'com.android.application' version '8.11.2'; id 'org.jetbrains.kotlin.android' version '2.2.21' }
-          repositories { google(); mavenCentral() }
-          android { namespace 'cm.naxa.kiosko'; compileSdk 36; defaultConfig { minSdk 26 } }
-          dependencies {
-            implementation platform('androidx.compose:compose-bom:2025.11.01')
-            implementation 'androidx.activity:activity-compose:1.12.0'
-            implementation 'androidx.compose.ui:ui'
-            implementation 'androidx.compose.material3:material3'
-            implementation 'androidx.room:room-runtime:2.7.2'
-            implementation 'androidx.room:room-ktx:2.7.2'
-            implementation 'androidx.navigation3:navigation3-runtime:1.0.0'
-            implementation 'androidx.navigation3:navigation3-ui:1.0.0'
-            implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1'
-            implementation 'androidx.core:core-ktx:1.15.0'
-            implementation 'androidx.work:work-runtime-ktx:2.9.1'
-            implementation 'androidx.biometric:biometric:1.1.0'
-            implementation 'androidx.fragment:fragment-ktx:1.8.5'
-            implementation 'androidx.security:security-crypto:1.1.0-alpha06'
-          }
-          tasks.register('inventory') {
-            doLast {
-              def ids=configurations.releaseRuntimeClasspath.incoming.artifacts.artifacts.collect { it.id.componentIdentifier.displayName }.unique().sort()
-              file('ids').text=ids.join('\n')
-            }
-          }
-          GRADLE
-          echo 'android.useAndroidX=true' > gradle.properties
-          gradle --no-daemon inventory
+          gradle -p apps/android/kiosko/standalone --no-daemon --max-workers=2 :kiosko:assembleDebug :kiosko:testDebugUnitTest :kiosko:assembleDebugAndroidTest > "$RUNNER_TEMP/build.log" 2>&1 || { grep -Eo '[A-Za-z0-9_]+\.kt:[0-9]+:[0-9]+|Unreviewed KIOSKO module [A-Za-z0-9.:_-]+|[A-Za-z0-9_]+Test[^ ]* FAILED|Task :[^ ]+ FAILED|[A-Za-z0-9.]+Exception|requires Android Gradle plugin [0-9.]+|Could not resolve [A-Za-z0-9.:_-]+' "$RUNNER_TEMP/build.log" | head -30 || true; exit 1; }
+          python3 - <<'PYJ'
+          import pathlib,xml.etree.ElementTree as ET
+          root=pathlib.Path("apps/android/kiosko/build/test-results/testDebugUnitTest")
+          cases=[c for p in root.rglob("*.xml") for c in ET.parse(p).iter("testcase")]
+          assert len(cases)>=175 and all(not any(c.find(k) is not None for k in ("failure","error","skipped")) for c in cases)
+          print("Executed JVM tests",len(cases))
+          PYJ
+      - name: Enable KVM for ephemeral emulator
+        run: |
+          set -euo pipefail
+          id
+          ls -l /dev/kvm
+          test -c /dev/kvm
+          # Dedicated ephemeral runner: grant access to this runner user only.
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 0600 /dev/kvm
+          ls -l /dev/kvm
+          test -r /dev/kvm
+          test -w /dev/kvm
+      - name: Install Android SDK and boot test device
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?SDK absent}}"
+          manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          "$manager" --sdk_root="$sdk" "platforms;android-35" "build-tools;35.0.0" "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64"
+          "$sdk/emulator/emulator" -accel-check
+          export ANDROID_USER_HOME="$RUNNER_TEMP/kiosko-android-user"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'ANDROID_USER_HOME=%s\nANDROID_AVD_HOME=%s\n' "$ANDROID_USER_HOME" "$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          printf 'no\n' | "$sdk/cmdline-tools/latest/bin/avdmanager" create avd -n kiosko_ci -k "system-images;android-35;google_apis;x86_64" -p "$ANDROID_AVD_HOME/kiosko_ci.avd" --force
+          test -s "$ANDROID_AVD_HOME/kiosko_ci.ini"
+          test -s "$ANDROID_AVD_HOME/kiosko_ci.avd/config.ini"
+          "$sdk/emulator/emulator" -list-avds | grep -Fx kiosko_ci
+          adb="$sdk/platform-tools/adb"
+          "$adb" start-server
+          "$sdk/emulator/emulator" -avd kiosko_ci -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/kiosko-emulator.log" 2>&1 &
+          pid=$!
+          trap 'rc=$?; if [ "$rc" != 0 ]; then cat "$RUNNER_TEMP/kiosko-emulator.log" || true; "$adb" devices -l || true; fi' EXIT
+          ready=0
+          for i in $(seq 1 180); do
+            kill -0 "$pid" || { echo "Emulator exited before boot"; exit 1; }
+            if [ "$(timeout 5 "$adb" -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" = 1 ]; then ready=1; break; fi
+            sleep 2
+          done
+          test "$ready" = 1
+          "$adb" devices -l
+          "$adb" shell input keyevent 82
+      - name: Installer le candidat de qualification sur Android 15
+        run: |
+          set -euo pipefail
+          adb shell wm size 864x1824
+          adb shell wm density 384
+          adb shell settings put system screen_off_timeout 1800000
+          adb shell wm dismiss-keyguard
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb install -t "$(find apps/android/kiosko/build/outputs/apk/debug -name '*.apk' | head -1)"
+          adb install -t "$(find apps/android/kiosko/build/outputs/apk/androidTest/debug -name '*.apk' | head -1)"
+          cat > "$RUNNER_TEMP/run-kiosko" <<'SCRIPT'
+          #!/bin/bash
+          set -euo pipefail
+          classes=cm.naxa.kiosko.NavigationVisualTest,cm.naxa.kiosko.CatalogVisualTest,cm.naxa.kiosko.PilotOwnerParityTest,cm.naxa.kiosko.PilotReceiptParityTest,cm.naxa.kiosko.FulfilmentReferenceTest
+          name=$1
+          shift
+          runner=cm.naxa.kiosko.test/androidx.test.runner.AndroidJUnitRunner
+          flag=class
+          if [[ "$name" == regression ]]; then flag=notClass; fi
+          log="$RUNNER_TEMP/$name.log"
+          adb logcat -c
+          timeout 1000 adb shell am instrument -w -e "$flag" "$classes" "$@" "$runner" > "$log" 2>&1
+          if ! grep -E '^OK \([0-9]+ tests\)' "$log"; then
+            grep -Eo '[A-Za-z0-9]+\(cm.naxa.kiosko.[A-Za-z0-9]+Test\)|[A-Za-z]+\.kt:[0-9]+|[A-Za-z0-9.]+Exception|[A-Za-z0-9.]+Error' "$log" | sort -u | head -35 || true
+            exit 1
+          fi
+          if [[ "$name" == regression ]]; then
+            grep -Eq '^OK \((4[5-9]|[5-9][0-9]|[1-9][0-9]{2,}) tests\)' "$log"
+            exit
+          fi
+          grep -q '^OK (24 tests)' "$log"
+          mkdir -p "$RUNNER_TEMP/proofs/$name"
+          cd "$RUNNER_TEMP/proofs/$name"
+          adb exec-out run-as cm.naxa.kiosko tar -cf - files/references | tar -xf -
           python3 - <<'PY'
-          import pathlib,hashlib,xml.etree.ElementTree as ET
-          root=pathlib.Path.home()/'.gradle/caches/modules-2/files-2.1'
-          for label in pathlib.Path('ids').read_text().splitlines():
-              group,name,v=label.split(':')
-              pom=next((root/group/name/v).glob('*/*.pom')).read_bytes()
-              lic=[n.text for n in ET.fromstring(pom).findall('./{*}licenses/{*}license/{*}name')]
-              print('KIOSKOPOM',label,hashlib.sha256(pom).hexdigest(),','.join(lic))
+          import pathlib,hashlib,struct
+          fps=list(pathlib.Path('files/references').glob('*.png'))
+          assert {f.stem for f in fps}=={f'R{i:02}-{lang}' for i in range(1,25) for lang in ('fr','en')}
+          assert len({hashlib.sha256(f.read_bytes()).hexdigest() for f in fps})==48
+          assert all(f.stat().st_size>4000 for f in fps)
+          print('Captures',len(fps),struct.unpack('>II',fps[0].read_bytes()[16:24]))
           PY
+          SCRIPT
+      - name: Parcours métier et navigation
+        id: base
+        run: |
+          adb shell settings put global animator_duration_scale 0
+          bash "$RUNNER_TEMP/run-kiosko" regression
+      - name: Français clair et anglais sombre
+        if: ${{ !cancelled() && steps.base.outcome != 'skipped' }}
+        run: |
+          adb shell settings put global animator_duration_scale 1
+          bash "$RUNNER_TEMP/run-kiosko" normal
+      - name: Français sombre et anglais clair en mouvement réduit
+        if: ${{ !cancelled() && steps.base.outcome != 'skipped' }}
+        run: |
+          adb shell settings put global animator_duration_scale 0
+          bash "$RUNNER_TEMP/run-kiosko" inverse -e reverseTheme true
+      - name: Lecture TalkBack et synthèse silencieuse
+        if: ${{ !cancelled() && steps.base.outcome != 'skipped' }}
+        run: |
+          set -euo pipefail
+          test -f "$RUNNER_TEMP/reader.ready"
+          reader=apps/android/kiosko/standalone/check-talkback.sh
+          trap 'bash "$reader" disable > /dev/null 2>&1 || true' EXIT
+          adb shell settings put global animator_duration_scale 0
+          bash "$reader" enable > "$RUNNER_TEMP/enable.log" 2>&1
+          bash "$RUNNER_TEMP/run-kiosko" spoken -e talkback true
+          bash "$reader" verify > "$RUNNER_TEMP/verify.log" 2>&1
+          echo 'TalkBack 48/48'
+      - name: Chiffrer les preuves pour le contrôle privé
+        if: always()
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          cat > recipient.pem <<'PEM'
+          -----BEGIN CERTIFICATE-----
+          MIIEITCCAomgAwIBAgIUchgBN8YrOXTOjtC3MIzRLg1LE6owDQYJKoZIhvcNAQEL
+          BQAwIDEeMBwGA1UEAwwVS2lvc2tvLUFuZHJvaWQtUmV2aWV3MB4XDTI2MTIyNzEw
+          MTA0NVoXDTI2MTIzMDEwMTA0NVowIDEeMBwGA1UEAwwVS2lvc2tvLUFuZHJvaWQt
+          UmV2aWV3MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAunyUF2hUcGLq
+          FxZJPZTg6S1tUcQTGXDEeoBPGp9Tf4vpn3LCfEwO4DkuiuRm6mefDprLPU6VK75w
+          zcDxKlrvg99Wc9ol6YBqXRWME+WL7xmZiO9zVwh/1Kz7HH1QbY4XLS33pV0BoprJ
+          D33Ml/1tCIT/2wQMLmFmcKyUt1mJImFAzE6+HFH65JFL70Gl2c5ra8wX05ESfjsC
+          0XvrFW0w9z17gi5c7WDubMWD/3MpwLJhGM5SkTdB8lOqHfDPOmdTYnmwcZYcE12u
+          WpwmUqNKXzLBgrfPuj1FSpSSt491MnyHSsOp1YBoAsjCbcSypaMhGxwwIBtIZliP
+          G5tnHmb80l3Urh4DMGkqJFEef11YIgU5q4+e7SCriHT9pmmuLa+qcKufL+m/986p
+          lSgiMfJuqCBNlK5VDyQI8Uu+Nvzsj6gwGA8FU1Rh5izmzWH4ke8HGhVUZG+HAOGh
+          ps9pR8IF0KfwqSXD+EzjmiyIvAzB5zHiP1ooTKHPzPfCO5+DBb8LAgMBAAGjUzBR
+          MB0GA1UdDgQWBBRD7Q12BA9SCdvJEZowqTroGb3RyjAfBgNVHSMEGDAWgBRD7Q12
+          BA9SCdvJEZowqTroGb3RyjAPBgNVHRMBAf8EBTADAQH/MA0GCSqGSIb3DQEBCwUA
+          A4IBgQA0GHf22sfvl9/g7pVo6v35sp6p12qaYPE9M6M/cA3qfXZ8kLJLZ6LZUn6Z
+          SRzPptA0IJXdDJnifVMEG5i5e1iH8cWPXNsqHG6h09TLYNY5xz4b+ry2LcBBYifj
+          hBl/XLyjJIJrC6dFl5AN+p5aYSbsX2HeGMcKGH9qDeIZwFeKAJNvZx7pET2lL8ht
+          njLhJM05kp3I16dFW9cIWjzycKG97DD6WTVkcHNdwJ18bP/Ij9+4BFdsYfv1uncX
+          /191a1qg0zvvihEMMjb1sEZxnoC7AyEDyg9l3bIyRUr4NCoC45rMPjb7GW1k/PRD
+          OFj31J2vmMC+KrQfyVtJVHX3SHdGC96ay1urY7e7I1yiczFiwb9P9g2MFI/R4k/x
+          kLK7MAZBKeB2bKJVMFRXp6LiVIxYjYbniCSy6jGYmSuSryKFeSg390nQwDrcbxAE
+          nv5Rn23VXFBg/0myJaojqEiVFxT5F3Ti7QkXIdwlE8pr9/t7vjEagUzKjbgBlBCc
+          bozWsH0=
+          -----END CERTIFICATE-----
+          PEM
+          mkdir -p proofs
+          for f in build.log normal.log inverse.log spoken.log regression.log verify.log build-reader.log enable.log; do
+            if test -f "$f"; then cp "$f" proofs/; fi
+          done
+          tar -czf - proofs | openssl cms -encrypt -binary -outform DER -aes256 -out "$GITHUB_WORKSPACE/kiosko-review.cms" recipient.pem
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && hashFiles('kiosko-review.cms') != '' }}
+        with:
+          path: kiosko-review.cms
+          name: kiosko-review
+          retention-days: 1
