@@ -1,0 +1,130 @@
+name: Cotiz Android · qualification 177ca0f2
+on:
+  push:
+    branches: [qa/cotiz-android-177ca0f2]
+    paths: ['.github/workflows/cotiz-android-177ca0f2.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/qa/cotiz-android-177ca0f2' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 42
+    env:
+      SOURCE: 177ca0f224b744f9066e091f593d4791a93e4610
+      CHECKSUM: 690431e181106dc4d67e3ef833a693c5974ff82a45a3a5ffe03341806b09e2c0
+      APP: rc-cotiz
+      PACKAGE_SHA256: 793f15e9b9c831ecd9e15e3ea1c046b1f8d633cbf5bc2cc19685ca4722b21f04
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Recevoir uniquement les entrées de recette d’Audrey et vérifier leurs empreintes Git
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=qa%2Fcotiz-android-177ca0f2'
+          for i in range(90):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          data=b''.join(base64.b64decode(read("git/blobs/"+sha)['content']) for sha in ids)
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+          plain=AESGCM(aes).decrypt(data[32:44],data[44:],None)
+          assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
+          pkg=json.loads(zlib.decompress(plain))
+          assert pkg['ref']==os.environ["SOURCE"]
+          for p,(mode,digest,size) in pkg['manifest'].items():
+              assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
+              b=base64.b64decode(pkg['files'][p])
+              assert len(b)==size and hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest, p
+              out=Path(p)
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+              out.chmod(int(mode[-3:],8))
+          print('Fichiers vérifiés',len(pkg['manifest']),'Audrey',pkg['ref'])
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+          cache-disabled: true
+      - name: Compilation et tests JVM Cotiz
+        run: |
+          set -eu
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 600 /dev/kvm
+          if ! gradle --no-daemon --max-workers=2 :cotiz:testDebugUnitTest :cotiz:assembleDebug :cotiz:assembleDebugAndroidTest > "$RUNNER_TEMP/gradle.txt" 2>&1; then
+            python3 - <<'PY'
+          import re,os,pathlib
+          data=(pathlib.Path(os.environ['RUNNER_TEMP'])/'gradle.txt').read_text(errors='ignore')
+          for line in data.splitlines():
+              m=re.search(r'/([a-zA-Z0-9_]+\.kt):(\d+):(\d+)',line)
+              if m: print(*m.groups(),next((v for v in ['Unresolved reference','Cannot infer','Type mismatch','Syntax error','Overload resolution'] if v in line),'compiler error'))
+              elif line.startswith('> Task ') and 'FAILED' in line:print(line.split()[2][:100])
+          PY
+            exit 1
+          fi
+      - name: Exécuter les parcours Android sur appareil vierge
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: gradle --no-daemon --max-workers=2 :cotiz:connectedDebugAndroidTest '-Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.cotiz.CotizAppearanceTest,cm.naxa.cotiz.PublicSystemBackNavigationTest,cm.naxa.cotiz.CotizRecoveryTest,cm.naxa.cotiz.ActivityInboxTest' > "$RUNNER_TEMP/device.txt" 2>&1
+      - name: Contrôler les résultats XML
+        if: always()
+        run: |
+          cd apps/android/cotiz/build
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+          for root in ['test-results','outputs/androidTest-results']:
+              cases=[c for f in Path(root).rglob('TEST-*.xml') for c in ET.parse(f).iter('testcase')]
+              print(root,len(cases),'tests')
+              assert cases and all(c.find('error') is None and c.find('failure') is None for c in cases)
+              assert all(c.find('skipped') is None for c in cases)
+              if root.startswith('outputs'): assert any('CotizAppearanceTest' in c.get('classname','') for c in cases)
+          PY
