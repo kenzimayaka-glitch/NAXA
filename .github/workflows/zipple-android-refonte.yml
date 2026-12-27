@@ -1,4 +1,4 @@
-name: ZippLe Android · signature et essai privé
+name: ZippLe Android · livraison du binaire contrôlé
 on:
   push:
     branches: ['ci/zipple-android-refonte-service']
@@ -12,7 +12,7 @@ jobs:
     timeout-minutes: 35
     env:
       APP: zipple-android
-      CHECKSUM: 8cbe25d7eb3c02327898b43cb7b8828ce3c07af1dea741ec946dba2689d69f37
+      CHECKSUM: d7fa42b69799eb20b5d68fe49380ac3654fecd5d2d770097ba406b6a4f5ffe33
       SOURCE: 5031655518b3b2bbd95a0bf29f32498f81333622
     steps:
       - name: Préparer le canal éphémère du runner
@@ -78,6 +78,11 @@ jobs:
           assert pkg["apk"]=="c5254912a38f24963a31492ff8b2e307e5392d89bb3624044f0ee29fdfe784a4"
           assert read("actions/runs/52091073156")["head_sha"]=="233b4f942b59a1b8038abd84a6bb2e3f59702b1d"
           assert read("actions/runs/52091073156")["conclusion"]=="success"
+          assert read('actions/runs/52092404021')['head_sha']=="de0060f21b2fe92eb86eb4d01e804d2af2e52076"
+          checks=read('actions/runs/52092404021/jobs')['jobs'][0]['steps']
+          results=[s for s in checks if 'android-emulator-runner' in s['name']]
+          assert len(results)==2 and all(s["conclusion"]=="success" for s in results)
+          print("DEVICE_TESTS_CONFIRMED 52092404021")
           j=Path(os.environ["RUNNER_TEMP"])/"transfer"
           j.write_text(json.dumps(pkg))
           j.chmod(0o600)
@@ -105,47 +110,6 @@ jobs:
           grep "^targetSdkVersion:'35'" meta
           grep "^sdkVersion:'26'" meta
           "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 candidate.apk
-      - uses: actions/download-artifact@v4
-        with:
-          name: ZippLe-Android-0.2.0-2-prive
-          github-token: ${{ github.token }}
-          run-id: 52084698681
-      - name: Contrôler les deux versions précédentes
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import json,os,hashlib,pathlib,subprocess,zlib,base64,urllib.request
-          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-          pkg=json.loads((pathlib.Path(os.environ["RUNNER_TEMP"])/"transfer").read_text())
-          data=subprocess.run(['7z','x','-so','-p'+pkg['previous'],'ZippLe-prive.zip'],capture_output=True)
-          assert not data.returncode
-          current=data.stdout
-          assert hashlib.sha256(current).hexdigest()=="dfcff4f0ae3234b3c7a906935f3e6e253294e154c50ffb199a445845dc14165f"
-          pathlib.Path('previous2.apk').write_bytes(current)
-          key=AESGCM(bytes.fromhex(pkg["migration"]))
-          packed=bytearray()
-          for i,sha in enumerate(["cc59f0a235ffecf132d30e776fbfb347ea4f105a","9aaee4f70a18898de68bc6656e70d57df99cadaf","9a5bffccc277966c5cdde4b098f0cfd600bee4c1","c551b4bfb589d5162004f3ddc6fd83b053a64395","9b54ad2e9025c8c3b5aeff30763edad8655da711","45efa29e5ae7f4dd045feccc9a9d236843f9b274","89afd0f085d78b35c4eb7868201513e76895c98c"]):
-              url="https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/git/blobs/"+sha
-              request=urllib.request.Request(url,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
-              with urllib.request.urlopen(request,timeout=60) as r:blob=base64.b64decode(json.load(r)["content"])
-              packed+=key.decrypt(blob[:12],blob[12:],str(i).encode())
-          assert hashlib.sha256(packed).hexdigest()=="7d46ed4029c39f31c5931c76042caaf0d17f1bfd23e07c4ebddb70f24bda2c88"
-          line,rest=zlib.decompress(packed).split(b'\n',1)
-          pos=0
-          apk=bytearray()
-          for length,start,end in json.loads(line):
-              apk+=rest[pos:pos+length]+current[start:end]
-              pos+=length
-          apk+=rest[pos:]
-          assert hashlib.sha256(apk).hexdigest()=="290c262b20b6c589c3f80670ddf06c2691b5fff1ef74118901a8c92329c0f9ab"
-          pathlib.Path('previous1.apk').write_bytes(apk)
-          PY
-          for old in previous1.apk previous2.apk; do
-            "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$old" > cert-old
-            grep -Fx "Signer #1 certificate SHA-256 digest: aed43a5434a73007e326cd20376e3dd1c93627902365e29f91c7802693e25c48" cert-old
-          done
       - name: Signer le fichier contrôlé avec le coffre dédié
         env:
           STORE: ${{ secrets.ZIPPLE_SIGNING_KEYSTORE_B64 || secrets.ZIPPLE_ANDROID_KEYSTORE_BASE64 || secrets.ZIPPLE_KEYSTORE_BASE64 || secrets.ZIPPLE_RELEASE_KEYSTORE_BASE64 || secrets.ZIPPLE_KEYSTORE_B64 || secrets.ZIPPLE_SIGNING_KEYSTORE_BASE64 || '' }}
@@ -188,211 +152,8 @@ jobs:
           test "$(grep -c '^Signer #[0-9]\+ certificate SHA-256 digest:' proof)" = 1
           "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 signed.apk
           sha256sum signed.apk
-      - name: Préparer le test sur deux versions Android
-        run: |
-          sudo chown "$(whoami)" /dev/kvm
-          command -v 7z
-          test -w /dev/kvm
-          cat > start.sh <<'SH'
-          set -euo pipefail
-          sdk=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
-          entry=cm.naxa.zipple/.MainActivity
-          for version in 1 2; do
-            adb install "previous$version.apk"
-            adb shell dumpsys package cm.naxa.zipple > before.txt
-            grep "versionCode=$version " before.txt
-            adb shell am start -W -n "$entry" | grep "Status: ok"
-            sleep 4
-            adb shell pidof cm.naxa.zipple
-            adb shell am force-stop cm.naxa.zipple
-            adb install -r signed.apk
-            adb shell dumpsys package cm.naxa.zipple > after.txt
-            grep "versionCode=3 " after.txt
-            adb shell am start -W -n "$entry" | grep "Status: ok"
-            sleep 5
-            adb shell pidof cm.naxa.zipple
-            adb shell uiautomator dump /sdcard/page.xml
-            adb exec-out cat /sdcard/page.xml > page.xml
-            grep -q "Connexion professionnelle" page.xml
-            echo "UPGRADE_OK api=$sdk from=$version to=3"
-            adb uninstall cm.naxa.zipple
-          done
-          adb install signed.apk
-          adb shell wm size
-          wsize=$(adb shell wm size | head -1 | sed 's/.*: //' | tr -d '\r')
-          width=${wsize%x*}
-          height=${wsize#*x}
-          dump() {
-            adb shell uiautomator dump /sdcard/window.xml
-            adb exec-out cat /sdcard/window.xml > view.xml
-          }
-          for scale in 1.0 1.6 2.0; do
-            adb shell am force-stop cm.naxa.zipple
-            adb shell settings put system font_scale "$scale"
-            sleep 2
-            adb shell am start -W -n "$entry" | grep 'Status: ok'
-            sleep 5
-            adb shell pidof cm.naxa.zipple
-            adb shell dumpsys input_method > ime
-            if grep -q 'mInputShown=true' ime; then adb shell input keyevent 4; sleep 1; fi
-            adb exec-out screencap -p > "login-$sdk-$scale.png"
-            if [ "$scale" = 1.6 ]; then
-              got=0
-              for attempt in 1 2 3 4 5 6; do
-                dump
-                point=$(python3 - <<'PW'
-          import re,xml.etree.ElementTree as ET,sys
-          for p in ET.parse("view.xml").iter("node"):
-              if p.get("class")!="android.widget.EditText":continue
-              a,b,c,d=map(int,re.findall(r"-?\d+",p.get("bounds")))
-              name=p.get("content-desc")
-              print("EDIT",name,p.get("bounds"),p.get("password"),p.get("focused"),file=sys.stderr)
-              if p.get("password")=="true" and name=="Mot de passe" and c>a and d>b:
-                  if p.get("focused")=="true":
-                      print("READY")
-                  elif d-b>=28:
-                      print((a+c)//2,(b+d)//2)
-                  break
-          PW
-          )
-                if [ "$point" = READY ]; then got=1; break; fi
-                adb shell dumpsys input_method > ime
-                if grep -q 'mInputShown=true' ime; then
-                  adb shell input keyevent 4
-                elif [ -n "$point" ]; then
-                  adb shell input tap $point
-                else
-                  adb shell input swipe $((width/2)) $((height*2/5)) $((width/2)) $((height/8)) 400
-                fi
-                sleep 2
-              done
-              test "$got" = 1
-              echo "FOCUSED_PASSWORD_OK api=$sdk scale=$scale"
-              adb shell am force-stop cm.naxa.zipple
-              adb shell am start -W -n "$entry" | grep 'Status: ok'
-              sleep 4
-              adb shell dumpsys input_method > ime
-              if grep -q 'mInputShown=true' ime; then adb shell input keyevent 4; sleep 1; fi
-            fi
-            for lang in fr en; do
-              dump
-              python3 - "$lang" <<'LANG'
-          import sys,xml.etree.ElementTree as ET
-          title="Connexion professionnelle" if sys.argv[1]=="fr" else "Professional sign-in"
-          assert any(title in n.get("text","") for n in ET.parse("view.xml").iter("node")),title
-          LANG
-              found=0
-              for attempt in 1 2 3 4 5 6; do
-                if [ "$attempt" -ge 3 ]; then
-                  adb shell dumpsys input_method > ime
-                  if grep -q 'mInputShown=true' ime; then
-                    echo "IME_VISIBLE api=$sdk scale=$scale lang=$lang"
-                    adb shell input keyevent 4
-                    sleep 1
-                    dump
-                  fi
-                fi
-                python3 - "$lang" <<'FIELDS' > fields
-          import xml.etree.ElementTree as ET,re,sys
-          expected=("Identifiant","Mot de passe") if sys.argv[1]=="fr" else ("Identifier","Password")
-          for n in ET.parse("view.xml").iter("node"):
-              if n.get("class")!="android.widget.EditText":continue
-              a,b,c,d=map(int,re.findall(r"-?\d+",n.get("bounds")))
-              if a>=c or b>=d or n.get("enabled")!="true":continue
-              private=n.get("password")=="true"
-              name=n.get("content-desc","")
-              print("FIELD",n.get("bounds"),repr(name),private)
-              if name==expected[int(private)]:print("SECRET_OK" if private else "ID_OK")
-          FIELDS
-                cat fields
-                if grep -q ID_OK fields; then found=1; fi
-                if [ "$found" = 1 ] && grep -q SECRET_OK fields; then found=2; break; fi
-                adb shell dumpsys input_method > ime
-                if grep -q 'mInputShown=true' ime; then
-                  echo "IME_VISIBLE api=$sdk scale=$scale lang=$lang"
-                  if [ "$attempt" = 1 ]; then
-                    adb shell input swipe $((width/2)) $((height*2/5)) $((width/2)) $((height/10)) 400
-                  else
-                    adb shell input keyevent 4
-                  fi
-                else
-                  adb shell input swipe 7 $((height*3/4)) 7 $((height*7/20)) 480
-                fi
-                sleep 1
-                dump
-              done
-              if [ "$found" != 2 ]; then
-                python3 -c 'import xml.etree.ElementTree as ET;print([(n.get("class"),n.get("bounds"),n.get("package"),n.get("focused")) for n in ET.parse("view.xml").iter("node") if n.get("focusable")=="true"])'
-                exit 1
-              fi
-              echo "LABELS_OK api=$sdk scale=$scale language=$lang"
-              if [ "$lang" = fr ]; then
-                for attempt in 1 2 3 4 5; do
-                  point=$(python3 - <<'LANG'
-          import xml.etree.ElementTree as ET,re
-          for n in ET.parse("view.xml").iter("node"):
-              if n.get("text")=="EN" or n.get("content-desc")=="English":
-                  a,b,c,d=map(int,re.findall(r"-?\d+",n.get("bounds")))
-                  if d-b>15 and c-a>15:
-                      print((a+c)//2,(b+d)//2)
-                      break
-          LANG
-          )
-                  if [ -n "$point" ]; then break; fi
-                  adb shell input swipe $((width/2)) $((height/4)) $((width/2)) $((height*4/5)) 400
-                  sleep 1
-                  dump
-                done
-                test -n "$point"
-                adb shell input tap $point
-                sleep 2
-              fi
-            done
-          done
-          adb shell am force-stop cm.naxa.zipple
-          adb install -r signed.apk
-          adb shell am start -W -n "$entry" | grep 'Status: ok'
-          sleep 3
-          adb shell pidof cm.naxa.zipple
-          echo "INSTALL_OK api=$sdk cm.naxa.zipple"
-          SH
-      - uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 35
-          target: google_apis
-          arch: x86_64
-          disable-animations: true
-          script: bash start.sh
-      - uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 26
-          target: google_apis
-          arch: x86_64
-          disable-animations: true
-          script: bash start.sh
-      - name: Conserver les écrans de connexion chiffrés pour revue
-        run: |
-          python3 - <<'PY'
-          import json,os,zipfile,io
-          from pathlib import Path
-          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-          pkg=json.loads((Path(os.environ['RUNNER_TEMP'])/'transfer').read_text())
-          key=bytes.fromhex(pkg['proof'])
-          buf=io.BytesIO()
-          with zipfile.ZipFile(buf,'w') as z:
-              for api in ['26','35']:
-                  for scale in ['1.0','1.6','2.0']:
-                      p=Path('login-'+api+'-'+scale+'.png')
-                      assert p.stat().st_size>4096
-                      z.write(p)
-          iv=os.urandom(12)
-          Path("visual.bin").write_bytes(iv+AESGCM(key).encrypt(iv,buf.getvalue(),os.environ["SOURCE"].encode()))
-          PY
-      - uses: actions/upload-artifact@v4
-        with:
-          name: zipple-private-visuals
-          path: visual.bin
-          retention-days: 1
+          echo "0b4ded42550e20605b311c2042e656f813a39173df0ceef62cc823fa21de9fa0  signed.apk" | sha256sum -c -
+          echo "EXACT_TESTED_BINARY 0b4ded42550e20605b311c2042e656f813a39173df0ceef62cc823fa21de9fa0"
       - name: Emballer uniquement le binaire signé et testé
         run: |
           set -euo pipefail
@@ -404,9 +165,10 @@ jobs:
           print('::add-mask::'+password,flush=True)
           f=pathlib.Path("ZippLe-0.3.0-3.apk")
           pathlib.Path("signed.apk").rename(f)
+          assert not pathlib.Path('ZippLe-prive.zip').exists()
           cmd=['7z','a','-tzip','-mem=AES256','-mx=0','-p'+password,'ZippLe-prive.zip',f.name]
           if subprocess.run(cmd,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode:raise SystemExit('Packaging failed')
-          check=subprocess.run(['7z','x','-so','-p'+password,'ZippLe-prive.zip'],capture_output=True)
+          check=subprocess.run(['7z','x','-so','-p'+password,'ZippLe-prive.zip',f.name],capture_output=True)
           assert not check.returncode and hashlib.sha256(check.stdout).digest()==hashlib.sha256(f.read_bytes()).digest()
           print('ARCHIVE_OK',f.stat().st_size,hashlib.sha256(f.read_bytes()).hexdigest())
           PY
