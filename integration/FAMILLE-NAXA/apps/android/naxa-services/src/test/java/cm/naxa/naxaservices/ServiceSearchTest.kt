@@ -21,4 +21,11 @@ class ServiceSearchTest {
         assertTrue(requireNotNull(AppointmentTime.parse("2028-02-29 18:30")) in noon..end)
         assertNull(AppointmentTime.parse("2027-02-29 12:00"))
     }
+    @Test fun pastedAmountsAreNeverSilentlyChanged() {
+        assertEquals(0L, cashAmount("0"))
+        assertEquals(15000L, cashAmount("15000"))
+        listOf("", "-500", "1,50", "1.50", "10 FCFA", "9223372036854775808").forEach {
+            assertNull(cashAmount(it))
+        }
+    }
 }

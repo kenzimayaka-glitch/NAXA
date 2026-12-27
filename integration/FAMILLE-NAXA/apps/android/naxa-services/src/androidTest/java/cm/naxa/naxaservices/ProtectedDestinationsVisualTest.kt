@@ -198,8 +198,8 @@ class ProtectedDestinationsVisualTest {
                     if (delta) {
                         screen.onNodeWithText("Access denied").assertDoesNotExist()
                         screen.onNodeWithText("Accès non autorisé").assertDoesNotExist()
-                        val labels = screen.onAllNodes(hasTextExactly("NAXA SERVICES")).fetchSemanticsNodes()
-                        check(labels.isNotEmpty())
+                        screen.onNodeWithTag("ns-active-organization")
+                            .assertIsDisplayed().assertTextEquals(account.organizationName)
                         val texts = screen.onAllNodes(SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsProperties.Text), useUnmergedTree = true)
                         check(texts.fetchSemanticsNodes().size >= 3)
                     } else {

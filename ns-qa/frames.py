@@ -5,6 +5,7 @@ print('IMAGES',len(frames))
 print('SAMPLE', [os.path.basename(x) for x in frames[:10]])
 for path in frames:
     name=os.path.basename(path)
+    if '1.5.png' in name and not any(k in name for k in ['DASHBOARD','AGENDA','CASH','MENU','PRESSING']):continue
     if not (name.startswith(('workspace-','header-', 'back-')) or '-fr-light-' in name or '-fr-light.' in name or 'login-fr' in name or 'DASHBOARD-fr-dark' in name):continue
     im=Image.open(path).convert('RGB')
     im.thumbnail((220,470))

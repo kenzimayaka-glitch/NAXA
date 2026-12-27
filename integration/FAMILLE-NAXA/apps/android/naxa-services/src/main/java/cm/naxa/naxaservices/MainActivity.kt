@@ -4,6 +4,8 @@ import android.os.Bundle
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalFocusManager
@@ -1239,6 +1241,15 @@ internal fun ErpScreen(
         activeSession.account.activeSiteIds.sorted(),roleCode,activityProfile,offlineLocal).toString()
     androidx.compose.runtime.key(identity) {
     val drawer = rememberDrawerState(DrawerValue.Closed)
+    val drawerButton = remember { FocusRequester() }
+    var returnDrawerFocus by remember { mutableStateOf(false) }
+    LaunchedEffect(drawer.currentValue) {
+        if (drawer.isOpen) returnDrawerFocus = true
+        else if (returnDrawerFocus) {
+            returnDrawerFocus = false
+            drawerButton.requestFocus()
+        }
+    }
     val scope = rememberCoroutineScope()
     val state = rememberSaveableStateHolder()
     var stacks by rememberSaveable { mutableStateOf(tabs.map { it.name }.toTypedArray()) }
@@ -1319,13 +1330,13 @@ internal fun ErpScreen(
                     val label = localizedLabel("Ouvrir le menu", "Open menu", "Uddit dosol")
                     IconButton(
                         onClick = { scope.launch { drawer.open() } },
-                        modifier = Modifier.testTag("ns-header-drawer").semantics { contentDescription = label }
+                        modifier = Modifier.focusRequester(drawerButton).testTag("ns-header-drawer").semantics { contentDescription = label }
                     ) {
                         WorkspaceHeaderGlyph(drawer = true)
                     }
                 },
                 title = { Column {
-                    Text(activeSession.account.organizationName.ifBlank { "NAXA SERVICES" },
+                    Text(activeSession.account.organizationName.ifBlank { "NAXA SERVICES" }, modifier=Modifier.testTag("ns-active-organization"),
                         style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(if(offlineLocal) localizedLabel("Hors connexion","Offline","Ala jokkol") else accountName, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 } },
@@ -1727,12 +1738,12 @@ private fun PressingLocalContent(
             (!readyOnly || ticket.status=="ready") && matchesModule(lookup,ticket.ticketNumber,ticket.customerName)
         }
     }
-    LazyColumn(modifier.fillMaxSize().padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    LazyColumn(modifier.testTag("ns-ticket-list").fillMaxSize().padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
             Spacer(Modifier.height(12.dp))
             ModulePageTitle(
                 when (session.account.defaultLocale) { "en" -> "Laundry tickets"; "ff-CM" -> "Lootugol — kayite e heɓtugol"; else -> "Tickets pressing" },
-                when (session.account.defaultLocale) { "en" -> "Follow every ticket from drop-off to pickup."; "ff-CM" -> "Kayit kala e innol mum, nokkuure mum, ñalnde fodoonde e jaŋtol feere mum."; else -> "Du dépôt au retrait, retrouvez chaque commande par son ticket." }
+                when (session.account.defaultLocale) { "en" -> "From drop-off to pickup."; "ff-CM" -> "Kayit kala e innol mum, nokkuure mum, ñalnde fodoonde e jaŋtol feere mum."; else -> "Du dépôt au retrait." }
             )
             AuthorizedSitePicker(
                 session.account.activeSiteIds,
@@ -1747,7 +1758,6 @@ private fun PressingLocalContent(
             }
             notice?.let { Text(it,color=MaterialTheme.colorScheme.secondary) }
         }
-        item { Text(when (session.account.defaultLocale) { "en" -> "Tickets and pickups"; "ff-CM" -> "Kayite e heɓtugol"; else -> "Tickets et retraits" }, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
         if (orders.isNotEmpty() || lookup.isNotEmpty() || readyOnly) item {
             ServiceLookup(lookup, {lookup=it},localizedLabel("Ticket ou client","Ticket or customer","Kayit walla kiliyaan"),
                 readyOnly,{ readyOnly=it },localizedLabel("Prêts au retrait","Ready for pickup","Hebii"),shown.size)
@@ -2254,7 +2264,7 @@ private fun CashLocalContent(
                 Column(Modifier.padding(vertical=8.dp)) {
                     Text(siteName,style=MaterialTheme.typography.labelMedium)
                     Text((if(english) "Sale total  " else "Total de la vente  ")+
-                        (saleTotal.toLongOrNull()?.let { dashboardXaf(it) } ?: "—"),
+                        (cashAmount(saleTotal)?.let { dashboardXaf(it) } ?: "—"),
                         style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)
                 }
             }
@@ -2266,21 +2276,22 @@ private fun CashLocalContent(
                         Text(stringResource(R.string.cash_open_session_title), style = MaterialTheme.typography.titleLarge)
                         OutlinedTextField(registerId, { registerId = it.trim() }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.cash_register_id)) }, singleLine = true)
                         OutlinedTextField(registerName, { editedRegisterName = it }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.cash_register_name)) }, singleLine = true)
-                        OutlinedTextField(openingFloat, { openingFloat = it.filter(Char::isDigit) }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.cash_opening_float)) }, keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number), singleLine = true)
+                        CashAmountField(openingFloat, { openingFloat=it }, stringResource(R.string.cash_opening_float), allowZero=true, enabled=!busy)
                         Button(
                             onClick = {
                                 if (busy) return@Button
                                 busy = true
                                 scope.launch {
                                     error = null
+                                    notice = null
                                     runCatching {
-                                        repository.openCashSession(session.account.organizationId, siteId, registerId, registerName, openingFloat.toLongOrNull() ?: 0L, session.account.memberId)
-                                    }.onSuccess { notice = "Caisse ouverte." }
-                                        .onFailure { error = it.message ?: "Ouverture de caisse impossible." }
+                                        repository.openCashSession(session.account.organizationId, siteId, registerId, registerName, requireNotNull(cashAmount(openingFloat)), session.account.memberId)
+                                    }.onSuccess { notice = if(english) "Register open." else "Caisse ouverte." }
+                                        .onFailure { error = if(english) "Could not open the register." else it.message ?: "Ouverture de caisse impossible." }
                                     busy = false
                                 }
                             },
-                            enabled = !busy && siteId.isNotBlank() && registerId.isNotBlank(),
+                            enabled = !busy && siteId in session.account.activeSiteIds && registerId.isNotBlank() && registerName.isNotBlank() && cashAmount(openingFloat) != null,
                             modifier = Modifier.fillMaxWidth()
                         ) { Text(stringResource(R.string.open_cash_session)) }
                     }
@@ -2332,7 +2343,7 @@ private fun CashLocalContent(
                                 label = { Text(localizedLabel("Quantité vendue (","Quantity sold (","Keewal jaayngal (") + selectedStockItem.unit + ")") },
                                 singleLine = true
                             )
-                            Text(localizedLabel("Prix unitaire : ","Unit price: ","Njoɓdi gootal : ") + linkedStockPrice + " F · Total calculé : " + linkedStockTotal + " F · Stock disponible : " + selectedStockItem.quantity,
+                            Text(localizedLabel("Prix unitaire : ","Unit price: ","Njoɓdi gootal : ") + linkedStockPrice + (if(english) " FCFA · Total " else " FCFA · Total calculé ") + linkedStockTotal + (if(english) " FCFA · In stock " else " FCFA · Stock disponible ") + selectedStockItem.quantity,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.bodySmall
                             )
@@ -2342,14 +2353,7 @@ private fun CashLocalContent(
                             Text(localizedLabel("Saisis uniquement les paiements déjà reçus hors application. La vente et la sortie de stock sont enregistrées ensemble.","Enter only payments already received outside the app. The sale and stock issue are recorded together.","Winndu tan ceede keɓaaɗe tawa aplikasiyoŋ alaa. Jaaygol e yaltugol jawdi ndanndetee gootum."), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         OutlinedTextField(saleDescription, { saleDescription = it }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.sale_description)) }, singleLine = true)
-                        OutlinedTextField(
-                            saleTotal,
-                            { saleTotal = it.filter(Char::isDigit) },
-                            Modifier.fillMaxWidth(),
-                            label = { Text(stringResource(R.string.sale_total_xaf)) },
-                            singleLine = true,
-                            enabled = selectedStockItem == null
-                        )
+                        CashAmountField(saleTotal, { saleTotal=it }, stringResource(R.string.sale_total_xaf), allowZero=false, enabled=!busy && selectedStockItem==null)
                         Text(if(english) "Payment method" else "Moyen de paiement",style=MaterialTheme.typography.titleMedium)
                         listOf("cash","mobile_money").forEach { method ->
                             Row(Modifier.fillMaxWidth().selectable(
@@ -2371,6 +2375,7 @@ private fun CashLocalContent(
                                 busy = true
                                 scope.launch {
                                     error = null
+                                    notice = null
                                     runCatching {
                                         repository.recordSale(
                                             session.account.organizationId,
@@ -2400,13 +2405,13 @@ private fun CashLocalContent(
                                                 if(english) "Payment recorded. Your receipt is ready." else "Encaissement enregistré. Votre reçu est prêt."
                                             }
                                         }
-                                    }.onFailure { error = it.message ?: "Vente impossible." }
+                                    }.onFailure { error = if(english) "Could not record the sale." else it.message ?: "Vente impossible." }
                                     busy = false
                                 }
                             },
                             enabled = !busy &&
                                 saleDescription.isNotBlank() &&
-                                (saleTotal.toLongOrNull() ?: 0L) > 0 &&
+                                (cashAmount(saleTotal) ?: 0L) > 0 &&
                                 paymentMethod in setOf("cash", "mobile_money") &&
                                 (selectedStockItem == null || (
                                     linkedStockPrice > 0L &&
@@ -2424,26 +2429,27 @@ private fun CashLocalContent(
                         Text(stringResource(R.string.cash_expense_title), fontWeight = FontWeight.Bold)
                         OutlinedTextField(expenseCategory, { expenseCategory = it }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.expense_category)) }, singleLine = true)
                         OutlinedTextField(expenseDescription, { expenseDescription = it }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.expense_description)) }, singleLine = true)
-                        OutlinedTextField(expenseAmount, { expenseAmount = it.filter(Char::isDigit) }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.expense_amount_xaf)) }, singleLine = true)
+                        CashAmountField(expenseAmount, { expenseAmount=it }, stringResource(R.string.expense_amount_xaf), allowZero=false, enabled=!busy)
                         Button(
                             onClick = {
                                 if (busy) return@Button
                                 busy = true
                                 scope.launch {
                                     error = null
+                                    notice = null
                                     runCatching {
                                         repository.addExpense(session.account.organizationId, siteId, openSession.id, expenseCategory, expenseDescription, expenseAmount.toLong(), session.account.memberId)
-                                    }.onSuccess { expenseCategory = ""; expenseDescription = ""; expenseAmount = ""; notice = "Dépense enregistrée, en attente de confirmation." }
-                                        .onFailure { error = it.message ?: "Dépense impossible." }
+                                    }.onSuccess { expenseCategory = ""; expenseDescription = ""; expenseAmount = ""; notice = if(english) "Expense recorded, awaiting confirmation." else "Dépense enregistrée, en attente de confirmation." }
+                                        .onFailure { error = if(english) "Could not record the expense." else it.message ?: "Dépense impossible." }
                                     busy = false
                                 }
                             },
-                            enabled = !busy && expenseCategory.isNotBlank() && expenseDescription.isNotBlank() && (expenseAmount.toLongOrNull() ?: 0L) > 0,
+                            enabled = !busy && expenseCategory.isNotBlank() && expenseDescription.isNotBlank() && (cashAmount(expenseAmount) ?: 0L) > 0,
                             modifier = Modifier.fillMaxWidth()
                         ) { Text(stringResource(R.string.record_expense_local)) }
                         Divider()
                         Text(stringResource(R.string.cash_close_title), fontWeight = FontWeight.Bold)
-                        OutlinedTextField(countedClose, { countedClose = it.filter(Char::isDigit) }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.cash_counted_amount)) }, singleLine = true)
+                        CashAmountField(countedClose, { countedClose=it }, stringResource(R.string.cash_counted_amount), allowZero=true, enabled=!busy)
                         OutlinedTextField(varianceReason, { varianceReason = it }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.cash_variance_reason)) }, minLines = 2)
                         Button(
                             onClick = {
@@ -2451,14 +2457,15 @@ private fun CashLocalContent(
                                 busy = true
                                 scope.launch {
                                     error = null
+                                    notice = null
                                     runCatching {
                                         repository.closeCashSession(session.account.organizationId, siteId, openSession.id, countedClose.toLong(), varianceReason, session.account.memberId)
-                                    }.onSuccess { notice = "Clôture enregistrée, en attente de confirmation. Écart : " + (it.varianceXaf ?: 0L) + " FCFA." }
-                                        .onFailure { error = it.message ?: "Clôture impossible." }
+                                    }.onSuccess { notice = (if(english) "Closing recorded, awaiting confirmation. Difference " else "Clôture en attente de confirmation. Écart de ") + dashboardXaf(it.varianceXaf ?: 0L) }
+                                        .onFailure { error = if(english) "Check the count and explain any difference before closing." else it.message ?: "Clôture impossible." }
                                     busy = false
                                 }
                             },
-                            enabled = !busy && (countedClose.toLongOrNull() ?: -1L) >= 0,
+                            enabled = !busy && (cashAmount(countedClose) ?: -1L) >= 0,
                             modifier = Modifier.fillMaxWidth()
                         ) { Text(stringResource(R.string.close_cash_session)) }
                     }
@@ -2507,9 +2514,10 @@ private fun CashLocalContent(
                                         )
                                     }.onSuccess {
                                         cancellationReason = ""
-                                        notice = "Vente annulée ; les articles réservés sont de nouveau disponibles."
+                                        notice = if(english) "Sale cancelled. Reserved items are available again." else "Vente annulée. Les articles réservés sont de nouveau disponibles."
                                         error = null
-                                    }.onFailure { error = it.message ?: "Annulation impossible." }
+                                    notice = null
+                                    }.onFailure { error = if(english) "Could not cancel the sale." else it.message ?: "Annulation impossible." }
                                 }
                             },
                             enabled = cancellationReason.trim().length >= 3,
@@ -3420,4 +3428,22 @@ private fun ServiceLookup(
             CountValue(count)
         }
     }
+}
+
+internal fun cashAmount(text: String): Long? =
+    text.takeIf { it.isNotEmpty() && it.all { ch -> ch in '0'..'9' } }?.toLongOrNull()
+
+@Composable
+private fun CashAmountField(
+    value:String, update:(String)->Unit, label:String, allowZero:Boolean, enabled:Boolean
+) {
+    val number = cashAmount(value)
+    val invalid = value.isNotEmpty() && (number==null || (!allowZero && number==0L))
+    OutlinedTextField(value,update,Modifier.fillMaxWidth(),enabled=enabled,
+        label={ Text(label) },singleLine=true,isError=invalid,
+        keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number),
+        supportingText=if(!invalid) null else ({
+            Text(if(allowZero) localizedLabel("Saisissez 0 ou un montant entier en FCFA.","Enter 0 or a whole FCFA amount.","Naɓɓu 0 walla ceede FCFA.")
+                else localizedLabel("Saisissez un montant entier supérieur à 0 en FCFA.","Enter a whole FCFA amount above 0.","Naɓɓu ceede FCFA ɓurɗe 0."))
+        }))
 }

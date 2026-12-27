@@ -16,6 +16,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -28,8 +31,8 @@ import kotlinx.coroutines.delay
 @Composable
 fun ActivitySelectionScreen(locale:String,initialSelection:String?,canChoose:Boolean,busy:Boolean,error:String?,onLogout:()->Unit,onSelect:(String)->Unit) {
  var expanded by remember { mutableStateOf(false) }
- var selected by rememberSaveable { mutableStateOf(initialSelection ?: "pressing") }
- val profile=NaxaActivityCatalog.find(selected); val fr=locale!="en"
+ var selected by rememberSaveable(initialSelection) { mutableStateOf(initialSelection.orEmpty()) }
+ val profile=NaxaActivityCatalog.profiles.firstOrNull { it.key==selected }; val fr=locale!="en"
  Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).verticalScroll(rememberScrollState()).padding(22.dp),verticalArrangement=Arrangement.Center) {
   Text("NAXA SERVICES",style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary,fontWeight=FontWeight.Black)
   Spacer(Modifier.height(16.dp))
@@ -39,8 +42,8 @@ fun ActivitySelectionScreen(locale:String,initialSelection:String?,canChoose:Boo
   Spacer(Modifier.height(20.dp))
   if(canChoose) {
    Box {
-    OutlinedButton(onClick={expanded=true},modifier=Modifier.fillMaxWidth().height(58.dp)) {
-     Text((if(fr) profile?.titleFr else profile?.titleEn).orEmpty())
+    OutlinedButton(onClick={expanded=true},enabled=!busy,modifier=Modifier.fillMaxWidth().heightIn(min=58.dp)) {
+     Text((if(fr) profile?.titleFr else profile?.titleEn) ?: if(fr) "Sélectionner un métier" else "Select a business")
     }
     DropdownMenu(expanded=expanded,onDismissRequest={expanded=false}) {
      NaxaActivityCatalog.profiles.forEach { item ->
@@ -57,23 +60,20 @@ fun ActivitySelectionScreen(locale:String,initialSelection:String?,canChoose:Boo
    }
   }
   Spacer(Modifier.height(12.dp))
-  if(canChoose) {
-  Card(colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surface),shape=RoundedCornerShape(20.dp)) {
-   Column(Modifier.fillMaxWidth().padding(18.dp)) {
-    BusinessPhotoBackdrop(activity=selected,modifier=Modifier.fillMaxWidth().height(140.dp))
-    Text(if(fr) profile?.titleFr ?: "" else profile?.titleEn ?: "",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)
-    Text(if(fr) profile?.descriptionFr ?: "" else profile?.descriptionEn ?: "",color=MaterialTheme.colorScheme.onSurfaceVariant)
+  if(canChoose && profile!=null) {
+   Column(Modifier.fillMaxWidth().padding(vertical=8.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+    BusinessPhotoBackdrop(activity=selected,modifier=Modifier.fillMaxWidth().height(150.dp).clip(MaterialTheme.shapes.medium))
+    Text(if(fr) profile.descriptionFr else profile.descriptionEn,color=MaterialTheme.colorScheme.onSurfaceVariant)
    }
-  }
   }
   if(!error.isNullOrBlank()) Text(error,color=MaterialTheme.colorScheme.error,modifier=Modifier.padding(top=12.dp))
   Spacer(Modifier.height(18.dp))
   if(canChoose) {
-   Button(onClick={onSelect(selected)},enabled=!busy && profile!=null,modifier=Modifier.fillMaxWidth().height(54.dp)) {
+   Button(onClick={onSelect(selected)},enabled=!busy && profile!=null,modifier=Modifier.fillMaxWidth().heightIn(min=54.dp)) {
     Text(if(busy) (when (locale) { "en" -> "Saving…"; "ff-CM" -> "Nana dannda…"; else -> "Enregistrement…" }) else when (locale) { "en" -> "Confirm activity"; "ff-CM" -> "Tabbitin golle am"; else -> "Confirmer mon activité" })
    }
   } else {
-   OutlinedButton(onClick=onLogout,modifier=Modifier.fillMaxWidth().height(52.dp)) {
+   OutlinedButton(onClick=onLogout,modifier=Modifier.fillMaxWidth().heightIn(min=52.dp)) {
     Text(when (locale) { "en" -> "Sign out"; "ff-CM" -> "Yaltu"; else -> "Se déconnecter" })
    }
   }
@@ -139,7 +139,7 @@ fun LegalAcceptanceScreen(
   }
   if(!error.isNullOrBlank()) item { Text(error,color=MaterialTheme.colorScheme.error) }
   item {
-   Button(onClick={onAccept(terms,privacy)},enabled=terms && privacy && termsViewed && privacyViewed && termsBody != null && privacyBody != null && !busy,modifier=Modifier.fillMaxWidth().height(52.dp)) {
+   Button(onClick={onAccept(terms,privacy)},enabled=terms && privacy && termsViewed && privacyViewed && termsBody != null && privacyBody != null && !busy,modifier=Modifier.fillMaxWidth().heightIn(min=52.dp)) {
     Text(if(busy)(when (locale) { "en" -> "Saving…"; "ff-CM" -> "Nana dannda…"; else -> "Enregistrement…" }) else when (locale) { "en" -> "Continue"; "ff-CM" -> "Jokku"; else -> "Continuer" })
    }
   }
@@ -179,25 +179,36 @@ private data class DiscoveryCard(val icon:String,val titleFr:String,val titleEn:
 fun DiscoveryScreen(locale:String,onComplete:()->Unit) {
  val fr=locale!="en"
  val cards=remember { listOf(
-  DiscoveryCard("🧭","Votre activité, votre gestion","Your business, your workspace","Les modules s’adaptent au métier que votre organisation a choisi.","Modules adapt to the business profile selected by your organization."),
+  DiscoveryCard("🧭","Votre espace de travail","Your workspace","Ouvrez le menu pour retrouver les tâches accessibles à votre poste.","Open the menu to find the tasks available for your role."),
   DiscoveryCard("📦","Opérations et stocks","Operations and inventory","Suivez les commandes, prestations, achats, consommations et coûts.","Track jobs, services, purchases, consumption and costs."),
   DiscoveryCard("📊","Pilotage au quotidien","Daily management","Comparez objectifs, ventes, caisse, marges et alertes.","Compare targets, sales, cash, margins and alerts."),
-  DiscoveryCard("🛡️","Votre organisation reste protégée","Your organization stays protected","Les accès suivent les rôles, les sites et les emplacements autorisés.","Access follows authorized roles, sites and workstations.")
+  DiscoveryCard("🛡️","Vérifier le site actif","Check the active location","Avant de valider une opération, vérifiez le site et le poste affichés.","Check the location and workstation before confirming a transaction.")
  ) }
  var page by rememberSaveable { mutableIntStateOf(0) }
 
 
- Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).verticalScroll(rememberScrollState()).padding(22.dp),verticalArrangement=Arrangement.Center) {
-  Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){cards.indices.forEach{idx->Box(Modifier.weight(1f).height(4.dp).background(if(idx<=page)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,RoundedCornerShape(4.dp)))}}
-  Spacer(Modifier.height(28.dp))
-  androidx.compose.animation.Crossfade(targetState=cards[page],label="discovery") { card ->
-   Column(Modifier.padding(24.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
-    BusinessPhotoBackdrop(modifier=Modifier.fillMaxWidth().height(170.dp))
-    Text(if(fr)card.titleFr else card.titleEn,style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
+ val progress = if(fr) "Étape ${page+1} sur ${cards.size}" else "Step ${page+1} of ${cards.size}"
+ androidx.activity.compose.BackHandler(enabled=page>0) { page-- }
+ Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(horizontal=22.dp,vertical=14.dp)) {
+  Row(Modifier.fillMaxWidth().semantics { stateDescription=progress },horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+   cards.indices.forEach { idx ->
+    Box(Modifier.weight(1f).height(4.dp).background(when {
+     idx<page -> MaterialTheme.colorScheme.primary
+     idx==page -> MaterialTheme.colorScheme.secondary
+     else -> MaterialTheme.colorScheme.outlineVariant
+    },RoundedCornerShape(4.dp)))
+   }
+  }
+  androidx.compose.animation.Crossfade(targetState=page,modifier=Modifier.weight(1f),label="discovery") { index ->
+   val card=cards[index]
+   Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical=16.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
+    val photo=listOf("impression","menuiserie","bureau","domicile")[index]
+    val height=(androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp*.31f).coerceIn(112f,280f)
+    BusinessPhotoBackdrop(activity=photo,modifier=Modifier.fillMaxWidth().height(height.dp).clip(MaterialTheme.shapes.large))
+    Text(if(fr)card.titleFr else card.titleEn,style=MaterialTheme.typography.headlineMedium)
     Text(if(fr)card.bodyFr else card.bodyEn,color=MaterialTheme.colorScheme.onSurfaceVariant,style=MaterialTheme.typography.bodyLarge)
    }
   }
-  Spacer(Modifier.height(22.dp))
   val skipLabel=when (locale) { "en" -> "Skip"; "ff-CM" -> "Waɗtu"; else -> "Passer" }
   val backLabel=when (locale) { "en" -> "Back"; "ff-CM" -> "Rutto"; else -> "Précédent" }
   val nextLabel=if(page==cards.lastIndex){when (locale) { "en" -> "Start"; "ff-CM" -> "Fuɗɗo"; else -> "Commencer" }}else{when (locale) { "en" -> "Next"; "ff-CM" -> "Aroowo"; else -> "Suivant" }}
@@ -237,7 +248,7 @@ fun FirstUseTourContent(locale:String,step:Int,onNext:()->Unit,onSkip:()->Unit) 
  val item=items[step.coerceIn(0,items.lastIndex)]
  Box(Modifier.fillMaxSize().background(Color(0xAA000000)).padding(18.dp),contentAlignment=Alignment.BottomCenter) {
   Card(shape=RoundedCornerShape(24.dp),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surface)) {
-   Column(Modifier.padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+   Column(Modifier.verticalScroll(rememberScrollState()).padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
     Text((step+1).toString()+" / 5",color=MaterialTheme.colorScheme.primary,fontWeight=FontWeight.Bold)
     Text(if(fr)item.second else listOf("Dashboard","First transaction","Inventory and costs","Access and subscription","Support")[step],style=MaterialTheme.typography.bodyMedium)
     Text(if(fr)item.third else listOf("Your activity, goals, alerts and key daily figures.","Create a ticket, appointment, work order or sale for your business.","Track quantities, purchase prices, consumption and margins.","Control roles, devices, access rights and subscription expiry.","Browse the FAQ and contact support from your workspace.")[step],style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)

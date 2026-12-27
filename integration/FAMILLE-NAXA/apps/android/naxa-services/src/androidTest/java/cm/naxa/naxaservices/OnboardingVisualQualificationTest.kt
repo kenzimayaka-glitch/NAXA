@@ -109,10 +109,10 @@ class OnboardingVisualQualificationTest {
         matrix({ v -> DiscoveryScreen(v.locale) { completed++ } }) { v ->
             app.runOnIdle { completed = 0 }
             val titles = listOf(
-                v.text("Votre activité, votre gestion", "Your business, your workspace"),
+                v.text("Votre espace de travail", "Your workspace"),
                 v.text("Opérations et stocks", "Operations and inventory"),
                 v.text("Pilotage au quotidien", "Daily management"),
-                v.text("Votre organisation reste protégée", "Your organization stays protected"),
+                v.text("Vérifier le site actif", "Check the active location"),
             )
             titles.forEachIndexed { index, title ->
                 app.onNodeWithText(title).performScrollTo().assertIsDisplayed()

@@ -37,6 +37,7 @@ checkgroup charges -e nsChargesFontScale 1.0 -e nsChargesVisualCapture true -e c
 checkgroup nav -e nsWorkspaceNavigationProof true -e nsWorkspaceFontScale 1.0 -e class "$P.WorkspaceNavigationAccessibilityTest"
 adb shell settings put system font_scale 1.5
 sleep 2
+checkgroup protectedlarge -e nsProtectedVisualCapture true -e nsProtectedScale 1.5 -e class "$P.ProtectedDestinationsVisualTest"
 checkgroup headerlarge -e nsHeaderScale 1.5 -e class "$P.NativeHeaderVisualTest"
 checkgroup navlarge -e nsWorkspaceNavigationProof true -e nsWorkspaceFontScale 1.5 -e class "$P.WorkspaceNavigationAccessibilityTest"
 checkgroup chargeslarge -e nsChargesFontScale 1.5 -e nsChargesVisualCapture true -e class "$P.RecurringChargesVisualQualificationTest"
