@@ -1,0 +1,91 @@
+name: Vigil Android · Recette sur APK de distribution · 2251b0fd
+on:
+  push:
+    branches: [ci/vigil-android-22b01305]
+    paths: ['.github/workflows/vigil-android-22b01305.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/vigil-android-22b01305' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 34
+    env:
+      CHECKSUM: 8b69a29b8ce0b86337a84dc49ee01a635b7f51c5d85c6475c7815571a8205c5b
+      APP: vigil-android
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Recevoir et vérifier le protocole privé de qualification
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=ci%2Fvigil-android-22b01305'
+          for i in range(120):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          data=base64.b64decode(ids['sealed'],validate=True)
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+          plain=AESGCM(aes).decrypt(data[32:44],data[44:],None)
+          assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
+          pkg=json.loads(plain)
+          root=Path(os.environ['RUNNER_TEMP'])
+          (root/'qa.key').write_text(pkg['token'])
+          (root/'qa.key').chmod(0o600)
+          (root/'verify.py').write_text(pkg['script'])
+          PY
+      - name: Activer KVM sur le runner isolé
+        run: |
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 600 /dev/kvm
+      - name: Tester la distribution signée sur Android 35
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: python3 -u "$RUNNER_TEMP/verify.py"
+      - name: Supprimer les fichiers temporaires
+        if: always()
+        run: rm -f "$RUNNER_TEMP"/{one-use.key,verify.py,qa.key,vigil-release.apk}
