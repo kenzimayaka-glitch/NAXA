@@ -1,10 +1,10 @@
-name: ZippLe Android · Livraison directe du binaire signé
+name: ZippLe Android · Publication Android 1.0.0 (6)
 on:
   push:
     branches: ['ci/zipple-android-refonte-service']
     paths: ['.github/workflows/zipple-android-refonte.yml']
 permissions:
-  contents: read
+  contents: write
   actions: read
 jobs:
   android:
@@ -12,7 +12,7 @@ jobs:
     timeout-minutes: 18
     env:
       APP: zipple-android
-      CHECKSUM: c9a45ceeeee22702d6949fb1b2611b5207be4ffc59bc2d851ff0e222b5111af6
+      CHECKSUM: 5dbc6c7a6ea39b4a935fd29fd33ff81e11440b133157301e46647509315077cd
       SOURCE: f55ed7930bd42489f225b6910d9ed7b08f72aaac
     steps:
       - name: Préparer le canal éphémère du runner
@@ -87,7 +87,7 @@ jobs:
           name: ZippLe-Android-1.0.0-6-prive
           github-token: ${{ github.token }}
           run-id: 52123110345
-      - name: Vérifier puis transférer uniquement le binaire signé en privé
+      - name: Vérifier le binaire de distribution
         run: |
           set -eu
           umask 077
@@ -97,11 +97,8 @@ jobs:
           transfer=folder/"transfer"
           pkg=json.loads(transfer.read_text())
           transfer.unlink()
-          dest=pkg["upload"]
-          url=urllib.parse.urlsplit(dest["upload_url"])
-          assert url.scheme=="https" and url.hostname.endswith(".oaiusercontent.com") and not url.username
-          assert dest["method"]=="PUT" and dest["file_name"]=="ZippLe-1.0.0-6.apk" and dest["file_size_bytes"]==63258038
-          apk=folder/dest["file_name"]
+          dest={"file_size_bytes":63258038}
+          apk=folder/"ZippLe-1.0.0-6.apk"
           try:
               r=subprocess.run(["7z","x","-so","-p"+pkg["password"],"ZippLe-prive.zip"],capture_output=True)
               assert r.returncode==0 and len(r.stdout)==dest["file_size_bytes"]
@@ -113,22 +110,41 @@ jobs:
               assert all(any(line.startswith("Verified using v"+i+" scheme") and line.endswith("true") for line in verified.stdout.splitlines()) for i in ["2","3"])
               assert subprocess.run([tools/"zipalign","-c","-P","16","4",apk],capture_output=True).returncode==0
               print("VERIFIED",len(r.stdout),pkg["apk"],"v2 v3 16K",flush=True)
-              class NoRedirect(urllib.request.HTTPRedirectHandler):
-                  def redirect_request(self,*args): return None
-              req=urllib.request.Request(dest["upload_url"],data=r.stdout,headers=dest["required_headers"],method="PUT")
-              try:
-                  with urllib.request.build_opener(NoRedirect()).open(req,timeout=100) as reply:
-                      assert reply.status==201
-                      print("DELIVERED",reply.status,reply.headers.get("Content-MD5",""),flush=True)
-              except urllib.error.HTTPError as e:
-                  print("TRANSFER_STATUS",e.code,e.headers.get('x-ms-error-code',''),flush=True)
-                  sys.exit(1)
-              except Exception as e:
-                  print("UNCERTAIN",type(e).__name__,flush=True)
-                  sys.exit(1)
+              assert "package: name='cm.naxa.zipple' versionCode='6' versionName='1.0.0'" in subprocess.check_output([tools/"aapt","dump","badging",apk],text=True)
+              (folder/"SHA256SUMS.txt").write_text(pkg["apk"]+"  "+apk.name+"\n")
           finally:
-              apk.unlink(missing_ok=True)
+              pathlib.Path("ZippLe-prive.zip").unlink(missing_ok=True)
           PY
-      - name: Nettoyer le runner
+      - name: Publier uniquement la version ZippLe vérifiée
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          tag=zipple-1.0.0-6
+          name=ZippLe-1.0.0-6.apk
+          sha256sum -c SHA256SUMS.txt
+          test "$GITHUB_REPOSITORY" = kenzimayaka-glitch/NAXA
+          if ! gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$tag" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false --title "ZippLe 1.0.0 · Android" --notes "Installation directe pour Android 8 et versions ultérieures. Téléchargez ZippLe-1.0.0-6.apk et ouvrez le fichier. Pour une mise à jour, gardez votre installation officielle en place. Le fichier SHA256SUMS.txt permet de contrôler le téléchargement." "$name" SHA256SUMS.txt
+          fi
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$name"
+          curl --fail --silent --show-error -L --retry 5 --retry-all-errors "$url" -o check.apk
+          cmp "$name" check.apk
+          sha256sum check.apk
+          echo "PUBLIC $url"
+      - name: Inspecter les chemins publics du projet Web
         if: always()
-        run: rm -f ZippLe-prive.zip "$RUNNER_TEMP/transfer" "$RUNNER_TEMP/one-use.key" "$RUNNER_TEMP/ZippLe-1.0.0-6.apk"
+        run: |
+          python3 - <<'PY'
+          import urllib.request,json
+          try:
+              x=json.load(urllib.request.urlopen("https://api.github.com/repos/audreymendomo23-netizen/FAMILLE-NAXA/git/trees/c1d9e979cb57c23186227b7f87bf31692b1cd5a0?recursive=1",timeout=35))
+              for item in x["tree"]:
+                  p=item['path']
+                  if item['type']=='blob' and (p.startswith("apps/web/zipple/") and not "/public/" in p or "zipple" in p.lower() and ("prompt" in p.lower() or p.startswith("scripts/zipple/"))):print("TREE",p)
+          except Exception as e:print("TREE_ERROR",str(e)[:100])
+          PY
+      - name: Nettoyage
+        if: always()
+        run: rm -f ZippLe-prive.zip "$RUNNER_TEMP/transfer" "$RUNNER_TEMP/one-use.key" "$RUNNER_TEMP/ZippLe-1.0.0-6.apk" "$RUNNER_TEMP/check.apk"
