@@ -9,7 +9,7 @@ jobs:
   navigation:
     if: github.repository == 'kenzimayaka-glitch/NAXA'
     runs-on: ubuntu-24.04
-    timeout-minutes: 42
+    timeout-minutes: 88
     env:
       SOURCE: d94b5e20b8e9f4fc19e993397e120285b1173941
       CHECKSUM: e6730e1972fe5dee051371c691ae670c314302f7acdfa210436e7fa1d7762a44
@@ -106,11 +106,12 @@ jobs:
           test "$(git hash-object "$f")" = 5ca2044f7333f1e6600f23caf6c9f4741ce77d9e
       - name: Incorporer la photographie historique et contrôler son empreinte
         run: bash apps/android/kultiva/prepare-hero.sh
-      - name: Éprouver les licences et les décisions du service isolé
+      - name: Compiler la sauvegarde et préparer les contrôles de reprise
+        id: setuprestore
         run: |
           set -eu
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' 'platform-tools' >/dev/null
-          gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx5g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" -p apps/android/kultiva testDebugUnitTest --tests cm.naxa.kultiva.IsolatedAuthorityTest --tests cm.naxa.kultiva.NativeKnowledgeTest assembleDebug assembleDebugAndroidTest >"$RUNNER_TEMP/build.log" 2>&1 || {
+          gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx5g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" -p apps/android/kultiva assembleDebug assembleDebugAndroidTest >"$RUNNER_TEMP/build.log" 2>&1 || {
             grep -Eo '[[:alnum:]]+\.kt:[0-9]+:[0-9]+' "$RUNNER_TEMP/build.log" | head -30 || true
             grep -Eo 'Could not (resolve|download|find|GET|HEAD)|[a-zA-Z]+Exception|[a-zA-Z]+Error|timed out|[Uu]nresolved reference|Failed to install|[Dd]aemon disappeared|status code [0-9]+|not found|> Task :[a-zA-Z]+ FAILED|Could not determine|No space left|out of memory|Unable to resolve|[Cc]onnection reset' "$RUNNER_TEMP/build.log" | sort | uniq -c | head -30 || true
             exit 1
@@ -118,46 +119,273 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Vérifier les huit modules et leurs sources
+          cat > "$RUNNER_TEMP/isolated-restore.sh" <<'RESTORE'
+          set -eu
+          umask 077
+          pkg=cm.naxa.kultiva
+          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          echo 'Emulator ready'
+          echo 'Verifying SDK'
+          device=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
+          echo "API $device"
+          adb install -r -t "$(find apps/android/kultiva/build/outputs/apk/debug -name '*.apk' -print -quit)"
+          adb install -r -t "$(find apps/android/kultiva/build/outputs/apk/androidTest/debug -name '*.apk' -print -quit)"
+          invoke(){
+            log="$RUNNER_TEMP/erase-$device-$1.log"
+            adb shell am instrument -w -e fixturePhase "$1" -e class "$2" cm.naxa.kultiva.test/androidx.test.runner.AndroidJUnitRunner > "$log"
+            grep -F "OK ($3)" "$log" || { grep -Eo '[a-zA-Z]+Test\.kt:[0-9]+|[a-zA-Z]+Exception|[a-zA-Z]+Error|Tests run: [0-9]+|Failures: [0-9]+|Process crashed|INSTRUMENTATION_FAILED' "$log" | head -20; exit 1; }
+          }
+          invoke backup cm.naxa.kultiva.PortableNotebookTest,cm.naxa.kultiva.BackupChoiceTest,cm.naxa.kultiva.RoomFarmRepositoryTest '5 tests'
+          invoke prepare 'cm.naxa.kultiva.DeviceErasureTest#preparePrivateFixture' '1 test'
+          copy="$RUNNER_TEMP/isolated-notebook-$device.bin"
+          trap 'rm -f "$copy"' EXIT
+          adb exec-out run-as "$pkg" cat files/fixture-backup > "$copy"
+          test -s "$copy"
+          adb shell pm clear "$pkg" | grep Success
+          adb shell run-as "$pkg" mkdir -p files
+          adb shell -T "run-as $pkg tee files/import-notebook" < "$copy" >/dev/null
+          invoke restore 'cm.naxa.kultiva.DeviceErasureTest#checkEmptyAndRestore' '1 test'
+          RESTORE
+          echo "prepared=yes" >> "$GITHUB_OUTPUT"
+      - name: Identifier l’image temporaire 25
+        if: ${{ !cancelled() && steps.setuprestore.outputs.prepared == 'yes' }}
+        run: |
+          if [ ! -d "$ANDROID_HOME/system-images/android-25/google_apis/x86_64" ]; then touch "$RUNNER_TEMP/temporary-25"; fi
+      - name: Restauration et effacement API 25
+        if: ${{ !cancelled() && steps.setuprestore.outputs.prepared == 'yes' }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 25
+          avd-name: agricolte25
+          arch: x86_64
+          ram-size: 2048M
+          cores: 2
+          target: google_apis
+          disable-animations: true
+          script: bash "$RUNNER_TEMP/isolated-restore.sh"
+
+      - name: Libérer l’image temporaire 25
+        if: ${{ !cancelled() && steps.setuprestore.outputs.prepared == 'yes' }}
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" delete avd -n agricolte25 >/dev/null || true
+          if [ -f "$RUNNER_TEMP/temporary-25" ]; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --uninstall 'system-images;android-25;google_apis;x86_64' >/dev/null; fi
+      - name: Identifier l’image temporaire 26
+        if: ${{ !cancelled() && steps.setuprestore.outputs.prepared == 'yes' }}
+        run: |
+          if [ ! -d "$ANDROID_HOME/system-images/android-26/google_apis/x86_64" ]; then touch "$RUNNER_TEMP/temporary-26"; fi
+      - name: Restauration et effacement API 26
+        if: ${{ !cancelled() && steps.setuprestore.outputs.prepared == 'yes' }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 26
+          avd-name: agricolte26
+          arch: x86_64
+          ram-size: 2048M
+          cores: 2
+          target: google_apis
+          disable-animations: true
+          script: bash "$RUNNER_TEMP/isolated-restore.sh"
+
+      - name: Libérer l’image temporaire 26
+        if: ${{ !cancelled() && steps.setuprestore.outputs.prepared == 'yes' }}
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" delete avd -n agricolte26 >/dev/null || true
+          if [ -f "$RUNNER_TEMP/temporary-26" ]; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --uninstall 'system-images;android-26;google_apis;x86_64' >/dev/null; fi
+      - name: Identifier l’image temporaire 27
+        if: ${{ !cancelled() && steps.setuprestore.outputs.prepared == 'yes' }}
+        run: |
+          if [ ! -d "$ANDROID_HOME/system-images/android-27/google_apis/x86_64" ]; then touch "$RUNNER_TEMP/temporary-27"; fi
+      - name: Restauration et effacement API 27
+        if: ${{ !cancelled() && steps.setuprestore.outputs.prepared == 'yes' }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 27
+          avd-name: agricolte27
+          arch: x86_64
+          ram-size: 2048M
+          cores: 2
+          target: google_apis
+          disable-animations: true
+          script: bash "$RUNNER_TEMP/isolated-restore.sh"
+
+      - name: Libérer l’image temporaire 27
+        if: ${{ !cancelled() && steps.setuprestore.outputs.prepared == 'yes' }}
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" delete avd -n agricolte27 >/dev/null || true
+          if [ -f "$RUNNER_TEMP/temporary-27" ]; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --uninstall 'system-images;android-27;google_apis;x86_64' >/dev/null; fi
+      - name: Identifier l’image temporaire 28
+        if: ${{ !cancelled() && steps.setuprestore.outputs.prepared == 'yes' }}
+        run: |
+          if [ ! -d "$ANDROID_HOME/system-images/android-28/google_apis/x86_64" ]; then touch "$RUNNER_TEMP/temporary-28"; fi
+      - name: Restauration et effacement API 28
+        if: ${{ !cancelled() && steps.setuprestore.outputs.prepared == 'yes' }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 28
+          avd-name: agricolte28
+          arch: x86_64
+          ram-size: 2048M
+          cores: 2
+          target: google_apis
+          disable-animations: true
+          script: bash "$RUNNER_TEMP/isolated-restore.sh"
+
+      - name: Libérer l’image temporaire 28
+        if: ${{ !cancelled() && steps.setuprestore.outputs.prepared == 'yes' }}
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" delete avd -n agricolte28 >/dev/null || true
+          if [ -f "$RUNNER_TEMP/temporary-28" ]; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --uninstall 'system-images;android-28;google_apis;x86_64' >/dev/null; fi
+      - name: Identifier l’image temporaire 29
+        if: ${{ !cancelled() && steps.setuprestore.outputs.prepared == 'yes' }}
+        run: |
+          if [ ! -d "$ANDROID_HOME/system-images/android-29/google_apis/x86_64" ]; then touch "$RUNNER_TEMP/temporary-29"; fi
+      - name: Restauration et effacement API 29
+        if: ${{ !cancelled() && steps.setuprestore.outputs.prepared == 'yes' }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 29
+          avd-name: agricolte29
+          arch: x86_64
+          ram-size: 2048M
+          cores: 2
+          target: google_apis
+          disable-animations: true
+          script: bash "$RUNNER_TEMP/isolated-restore.sh"
+
+      - name: Libérer l’image temporaire 29
+        if: ${{ !cancelled() && steps.setuprestore.outputs.prepared == 'yes' }}
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" delete avd -n agricolte29 >/dev/null || true
+          if [ -f "$RUNNER_TEMP/temporary-29" ]; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --uninstall 'system-images;android-29;google_apis;x86_64' >/dev/null; fi
+      - name: Identifier l’image temporaire 30
+        if: ${{ !cancelled() && steps.setuprestore.outputs.prepared == 'yes' }}
+        run: |
+          if [ ! -d "$ANDROID_HOME/system-images/android-30/google_apis/x86_64" ]; then touch "$RUNNER_TEMP/temporary-30"; fi
+      - name: Restauration et effacement API 30
+        if: ${{ !cancelled() && steps.setuprestore.outputs.prepared == 'yes' }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          avd-name: agricolte30
+          arch: x86_64
+          ram-size: 2048M
+          cores: 2
+          target: google_apis
+          disable-animations: true
+          script: bash "$RUNNER_TEMP/isolated-restore.sh"
+
+      - name: Libérer l’image temporaire 30
+        if: ${{ !cancelled() && steps.setuprestore.outputs.prepared == 'yes' }}
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" delete avd -n agricolte30 >/dev/null || true
+          if [ -f "$RUNNER_TEMP/temporary-30" ]; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --uninstall 'system-images;android-30;google_apis;x86_64' >/dev/null; fi
+      - name: Identifier l’image temporaire 31
+        if: ${{ !cancelled() && steps.setuprestore.outputs.prepared == 'yes' }}
+        run: |
+          if [ ! -d "$ANDROID_HOME/system-images/android-31/google_apis/x86_64" ]; then touch "$RUNNER_TEMP/temporary-31"; fi
+      - name: Restauration et effacement API 31
+        if: ${{ !cancelled() && steps.setuprestore.outputs.prepared == 'yes' }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 31
+          avd-name: agricolte31
+          arch: x86_64
+          ram-size: 2048M
+          cores: 2
+          target: google_apis
+          disable-animations: true
+          script: bash "$RUNNER_TEMP/isolated-restore.sh"
+
+      - name: Libérer l’image temporaire 31
+        if: ${{ !cancelled() && steps.setuprestore.outputs.prepared == 'yes' }}
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" delete avd -n agricolte31 >/dev/null || true
+          if [ -f "$RUNNER_TEMP/temporary-31" ]; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --uninstall 'system-images;android-31;google_apis;x86_64' >/dev/null; fi
+      - name: Identifier l’image temporaire 32
+        if: ${{ !cancelled() && steps.setuprestore.outputs.prepared == 'yes' }}
+        run: |
+          if [ ! -d "$ANDROID_HOME/system-images/android-32/google_apis/x86_64" ]; then touch "$RUNNER_TEMP/temporary-32"; fi
+      - name: Restauration et effacement API 32
+        if: ${{ !cancelled() && steps.setuprestore.outputs.prepared == 'yes' }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 32
+          avd-name: agricolte32
+          arch: x86_64
+          ram-size: 2048M
+          cores: 2
+          target: google_apis
+          disable-animations: true
+          script: bash "$RUNNER_TEMP/isolated-restore.sh"
+
+      - name: Libérer l’image temporaire 32
+        if: ${{ !cancelled() && steps.setuprestore.outputs.prepared == 'yes' }}
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" delete avd -n agricolte32 >/dev/null || true
+          if [ -f "$RUNNER_TEMP/temporary-32" ]; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --uninstall 'system-images;android-32;google_apis;x86_64' >/dev/null; fi
+      - name: Identifier l’image temporaire 33
+        if: ${{ !cancelled() && steps.setuprestore.outputs.prepared == 'yes' }}
+        run: |
+          if [ ! -d "$ANDROID_HOME/system-images/android-33/google_apis/x86_64" ]; then touch "$RUNNER_TEMP/temporary-33"; fi
+      - name: Restauration et effacement API 33
+        if: ${{ !cancelled() && steps.setuprestore.outputs.prepared == 'yes' }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 33
+          avd-name: agricolte33
+          arch: x86_64
+          ram-size: 2048M
+          cores: 2
+          target: google_apis
+          disable-animations: true
+          script: bash "$RUNNER_TEMP/isolated-restore.sh"
+
+      - name: Libérer l’image temporaire 33
+        if: ${{ !cancelled() && steps.setuprestore.outputs.prepared == 'yes' }}
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" delete avd -n agricolte33 >/dev/null || true
+          if [ -f "$RUNNER_TEMP/temporary-33" ]; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --uninstall 'system-images;android-33;google_apis;x86_64' >/dev/null; fi
+      - name: Identifier l’image temporaire 34
+        if: ${{ !cancelled() && steps.setuprestore.outputs.prepared == 'yes' }}
+        run: |
+          if [ ! -d "$ANDROID_HOME/system-images/android-34/google_apis/x86_64" ]; then touch "$RUNNER_TEMP/temporary-34"; fi
+      - name: Restauration et effacement API 34
+        if: ${{ !cancelled() && steps.setuprestore.outputs.prepared == 'yes' }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          avd-name: agricolte34
+          arch: x86_64
+          ram-size: 2048M
+          cores: 2
+          target: google_apis
+          disable-animations: true
+          script: bash "$RUNNER_TEMP/isolated-restore.sh"
+
+      - name: Libérer l’image temporaire 34
+        if: ${{ !cancelled() && steps.setuprestore.outputs.prepared == 'yes' }}
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" delete avd -n agricolte34 >/dev/null || true
+          if [ -f "$RUNNER_TEMP/temporary-34" ]; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --uninstall 'system-images;android-34;google_apis;x86_64' >/dev/null; fi
+      - name: Identifier l’image temporaire 35
+        if: ${{ !cancelled() && steps.setuprestore.outputs.prepared == 'yes' }}
+        run: |
+          if [ ! -d "$ANDROID_HOME/system-images/android-35/google_apis/x86_64" ]; then touch "$RUNNER_TEMP/temporary-35"; fi
+      - name: Restauration et effacement API 35
+        if: ${{ !cancelled() && steps.setuprestore.outputs.prepared == 'yes' }}
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
+          avd-name: agricolte35
           arch: x86_64
+          ram-size: 2048M
+          cores: 2
           target: google_apis
           disable-animations: true
-          script: |
-            adb shell cmd uimode night no
-            adb shell cmd uimode night | grep -i no
-            adb shell cmd connectivity airplane-mode enable
-            adb shell cmd connectivity airplane-mode | grep -i enabled
-            adb shell svc wifi disable
-            adb shell svc data disable
-            adb shell pm list packages | grep -i talkback || echo TalkBackAbsent
-            gradle --no-daemon --max-workers=2 -p apps/android/kultiva connectedDebugAndroidTest '-Pandroid.testInstrumentationRunnerArguments.agricolteIsolated=true' '-Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.kultiva.BundledAcademyTest,cm.naxa.kultiva.AgricolteProvenanceTest' >"$RUNNER_TEMP/ui.log" 2>&1
-      - name: Vérifier les rapports
-        if: always()
+          script: bash "$RUNNER_TEMP/isolated-restore.sh"
+
+      - name: Libérer l’image temporaire 35
+        if: ${{ !cancelled() && steps.setuprestore.outputs.prepared == 'yes' }}
         run: |
-          for f in "$RUNNER_TEMP"/{field-before,field-after,wide,ui}.log; do
-            if test -f "$f"; then
-              grep -Eo '([a-zA-Z]+Test\.kt:[0-9]+|[a-zA-Z]+Exception|[a-zA-Z]+Error|Tests run: [0-9]+|Failures: [0-9]+|Expected exactly|failed to scroll|Failed to assert|Performing action|OK \([0-9]+ tests?\))' "$f" | head -30 || true
-            fi
-          done
-          cd apps/android/kultiva/build
-          python3 - <<'PY'
-          import xml.etree.ElementTree as ET
-          from pathlib import Path
-          for root,minimum in [('test-results',5),('outputs/androidTest-results',7)]:
-              cases=[c for f in Path(root).rglob('TEST-*.xml') for c in ET.parse(f).iter('testcase')]
-              print(root,len(cases))
-              for name in sorted(set(c.get('classname','').split('.')[-1] for c in cases)):
-                  if name.isidentifier():print(name,sum(c.get('classname','').endswith('.'+name) for c in cases))
-              for c in cases:
-                  if len(c):
-                      print(c.get('name'),[e.tag for e in c])
-                      import re
-                      for e in c:
-                          print(re.findall(r'[a-zA-Z]+Test\.kt:\d+',e.text or '')[:4])
-                          print(re.findall(r'(?:detail|open|tab)/[A-Za-z0-9: ]{1,35}',e.get('message',''))[:2])
-                          print(re.findall(r'PickerAppVisible|PickerOtherRoot|PickerNoRoot|[a-zA-Z]+Exception|AssertionError|IllegalStateException|IllegalArgumentException|IndexOutOfBoundsException|NoMatchingViewException|ComposeTimeoutException|Expected exactly|failed to scroll|Failed to assert|Performing action',e.get('message',''))[:3])
-              assert len(cases)>=minimum and all(not len(c) for c in cases)
-          PY
+          "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" delete avd -n agricolte35 >/dev/null || true
+          if [ -f "$RUNNER_TEMP/temporary-35" ]; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --uninstall 'system-images;android-35;google_apis;x86_64' >/dev/null; fi
