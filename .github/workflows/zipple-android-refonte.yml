@@ -1,4 +1,4 @@
-name: ZippLe Android · réseau et endurance isolés
+name: ZippLe Android · TalkBack et focus Android
 on:
   push:
     branches: ['ci/zipple-android-refonte-service']
@@ -89,6 +89,33 @@ jobs:
           name: ZippLe-Android-1.0.0-6-prive
           github-token: ${{ github.token }}
           run-id: 52123110345
+      - uses: actions/checkout@v4
+        with:
+          repository: google/talkback
+          ref: 229212fdf5842191d0a93fc95d9ca1423b346866
+          persist-credentials: false
+          path: reader
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Construire le lecteur Google depuis sa révision publique
+        working-directory: reader
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 229212fdf5842191d0a93fc95d9ca1423b346866
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          printf '\norg.gradle.jvmargs=-Xmx4096m -Dfile.encoding=UTF-8\n' >> gradle.properties
+          sed -i 's/abiFilters "armeabi-v7a", "arm64-v8a"/abiFilters "x86_64"/' shared.gradle
+          grep 'abiFilters "x86_64"' shared.gradle
+          gradle --no-daemon --max-workers=2 :assemblePhoneDebug
+          cp "$(find build/outputs/apk/phone/debug -name '*.apk' -print -quit)" ../reader.apk
+          sha256sum ../reader.apk
+          unzip -Z1 ../reader.apk | grep ^lib/x86_64/
       - name: Relire le paquet livré
         run: |
           python3 - <<'PY'
@@ -100,122 +127,109 @@ jobs:
           pathlib.Path("signed.apk").write_bytes(data.stdout)
           PY
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs signed.apk | grep -Fx "Signer #1 certificate SHA-256 digest: aed43a5434a73007e326cd20376e3dd1c93627902365e29f91c7802693e25c48"
-      - uses: actions/download-artifact@v4
-        with:
-          name: ZippLe-Android-0.3.0-3-prive
-          github-token: ${{ github.token }}
-          run-id: 52101437748
-          path: baseline
-      - name: Contrôler le témoin 0.3.0
+      - name: Installer la sonde de focus indépendante
+        id: tbp
         run: |
           set -euo pipefail
-          python3 - <<'PY'
-          import json,os,pathlib,subprocess,hashlib
-          pkg=json.loads((pathlib.Path(os.environ['RUNNER_TEMP'])/'transfer').read_text())
-          data=subprocess.run(['7z','x','-so','-p'+pkg['previous'],'baseline/ZippLe-prive.zip'],capture_output=True)
-          assert not data.returncode and hashlib.sha256(data.stdout).hexdigest()=='0b4ded42550e20605b311c2042e656f813a39173df0ceef62cc823fa21de9fa0'
-          pathlib.Path('previous3.apk').write_bytes(data.stdout)
-          PY
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs previous3.apk | grep -Fx 'Signer #1 certificate SHA-256 digest: aed43a5434a73007e326cd20376e3dd1c93627902365e29f91c7802693e25c48'
-      - name: Préparer le test sur deux versions Android
-        run: |
           sudo chown "$(whoami)" /dev/kvm
-          command -v 7z
-          test -w /dev/kvm
+          mkdir -p probe/classes probe/dex
+          cd probe
+          sdk="$ANDROID_HOME/platforms/android-35/android.jar"
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          cat > Probe.java <<'JAVA'
+          package test.zipple.focus;
+          import android.app.*;
+          import android.os.*;
+          import android.view.accessibility.*;
+          import java.util.*;
+          public class Probe extends Instrumentation {
+            volatile int events=0;
+            final Set<String> spoken=new HashSet<>();
+            public void onCreate(Bundle args){super.onCreate(args);start();}
+            void inspect(AccessibilityNodeInfo node,List<AccessibilityNodeInfo> fields,List<AccessibilityNodeInfo> pages) {
+              if(node==null)return;
+              if(node.isEditable() && node.isVisibleToUser())fields.add(node);
+              if(node.isScrollable())pages.add(node);
+              for(int i=0;i<node.getChildCount();i++)inspect(node.getChild(i),fields,pages);
+            }
+            public void onStart(){
+              Bundle result=new Bundle();
+              try{
+                UiAutomation ui=getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
+                ui.setOnAccessibilityEventListener(e->{
+                  if(e.getEventType()==AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED &&
+                     "cm.naxa.zipple".contentEquals(String.valueOf(e.getPackageName()))) events++;
+                });
+                SystemClock.sleep(1500);
+                for(int turn=0;turn<6 && spoken.size()<2;turn++){
+                  List<AccessibilityNodeInfo> fields=new ArrayList<>(),pages=new ArrayList<>();
+                  AccessibilityNodeInfo root=ui.getRootInActiveWindow();
+                  if(root==null || !"cm.naxa.zipple".equals(String.valueOf(root.getPackageName()))) {
+                    SystemClock.sleep(1000); continue;
+                  }
+                  inspect(root,fields,pages);
+                  for(AccessibilityNodeInfo field:fields){
+                    String label=String.valueOf(field.getContentDescription());
+                    if(!label.equals("Identifiant") && !label.equals("Mot de passe")) continue;
+                    if(field.isAccessibilityFocused())field.performAction(AccessibilityNodeInfo.ACTION_CLEAR_ACCESSIBILITY_FOCUS);
+                    boolean requested=field.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS);
+                    SystemClock.sleep(1100);
+                    AccessibilityNodeInfo active=ui.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY);
+                    if(active!=null && label.equals(String.valueOf(active.getContentDescription())) && active.isPassword()==label.equals("Mot de passe"))spoken.add(label);
+                  }
+                  if(spoken.size()<2)for(AccessibilityNodeInfo page:pages)if(page.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD))break;
+                  SystemClock.sleep(900);
+                }
+                String s="FIELD_FOCUS="+spoken.size()+" EVENTS="+events;
+                result.putString("stream",s+"\n");
+                finish(spoken.size()==2&&events>=2?Activity.RESULT_OK:Activity.RESULT_CANCELED,result);
+              }catch(Throwable err){result.putString("stream",err.toString());finish(0,result);}
+            }
+          }
+          JAVA
+          cat > AndroidManifest.xml <<'MANIFEST'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="test.zipple.focus">
+            <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
+            <application android:debuggable="true" android:testOnly="true"/>
+            <instrumentation android:name=".Probe" android:targetPackage="test.zipple.focus"/>
+          </manifest>
+          MANIFEST
+          javac -source 8 -target 8 -d classes -classpath "$sdk" Probe.java
+          "$tools/d8" --lib "$sdk" --min-api 26 --output dex classes/test/zipple/focus/*.class
+          "$tools/aapt2" link -I "$sdk" --manifest AndroidManifest.xml -o probe.apk
+          zip -qj probe.apk dex/classes.dex
+          keytool -genkeypair -keystore qa.jks -keyalg RSA -alias test -dname CN=Emulator -storepass android -keypass android -validity 1
+          "$tools/apksigner" sign --v4-signing-enabled false --ks qa.jks --ks-pass pass:android probe.apk
+          cd ..
           cat > start.sh <<'SH'
           set -euo pipefail
-          pkg=cm.naxa.zipple
-          api=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
-          sdk=$api
+          sdk=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging reader.apk > reader-info
+          reader=$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" reader-info)
+          echo "TALKBACK $reader $sdk"
+          test -n "$reader"
+          adb install --no-incremental -r reader.apk
+          adb install -t probe/probe.apk
           adb install signed.apk
-          adb shell settings put system font_scale 1.0
+          adb shell settings put secure enabled_accessibility_services "$reader/com.google.android.marvin.talkback.TalkBackService"
+          adb shell settings put secure accessibility_enabled 1
+          sleep 10
+          adb shell dumpsys accessibility > info
+          grep -iE 'talkback|touchExplorationEnabled|Bound services' info | cut -c1-180 | head -12 || true
           adb shell am start -W -n cm.naxa.zipple/.MainActivity | grep 'Status: ok'
-          sleep 6
-          networkok=1
-          python3 - "$api" <<'NETWORK' || networkok=0
-          import subprocess as sp,sys,time,re,xml.etree.ElementTree as ET
-          api=sys.argv[1]
-          def shell(*args):
-              return sp.check_output(["adb","shell",*args],timeout=20).decode().strip()
-          def state():
-              shell('uiautomator','dump','/sdcard/screen.xml')
-              root=ET.fromstring(sp.check_output(['adb','exec-out','cat','/sdcard/screen.xml']))
-              nodes=[x for x in root.iter("node") if x.get('package')=='cm.naxa.zipple']
-              return nodes
-          def offline(expected):
-              for i in range(7):
-                  time.sleep(2)
-                  nodes=state()
-                  flag=any("Hors connexion" in n.get('text','') or 'Offline —' in n.get('text','') for n in nodes)
-                  if flag==expected and any(n.get('class')=='android.widget.EditText' for n in nodes):
-                      print("LINK",api,"offline" if expected else "online","OK",flush=True)
-                      return
-              print("LAST_STATE",api,flag,[(n.get('class'),n.get("text","")[:30]) for n in nodes][:18])
-              raise RuntimeError("network transition not observed")
-          def switch_airplane(on):
-              read=lambda:shell("settings","get","global","airplane_mode_on")
-              assert read()==str(int(not on))
-              for action in ("AIRPLANE_MODE_SETTINGS","WIRELESS_SETTINGS"):
-                  shell("am","start","-W","-a","android.settings."+action)
-                  time.sleep(2)
-                  for attempt in range(4):
-                      shell("uiautomator","dump","/sdcard/settings.xml")
-                      nodes=list(ET.fromstring(sp.check_output(["adb","exec-out","cat","/sdcard/settings.xml"])).iter("node"))
-                      options=[n for n in nodes if n.get("text","").strip().lower() in ("airplane mode","flight mode","mode avion") or n.get("content-desc","").strip().lower()=="airplane mode"]
-                      if not options:
-                          print("SETTINGS",api,action,[n.get("text")[:38] for n in nodes if n.get("text")][:10],flush=True)
-                          shell("input","swipe","170","420","170","170","500")
-                          time.sleep(1)
-                          continue
-                      a,b,c,d=map(int,re.findall(r"-?\d+",options[0].get("bounds")))
-                      shell("input","tap",str((a+c)//2),str((b+d)//2))
-                      time.sleep(3)
-                      if read()==str(int(on)):break
-                  if read()==str(int(on)):break
-              assert read()==str(int(on)),"airplane switch"
-              print("AIRPLANE_UI",api,read(),flush=True)
-              shell("am","start","-W","-n","cm.naxa.zipple/.MainActivity")
-              time.sleep(3)
-              print("NETWORK",api,[l.strip()[:75] for l in shell("dumpsys","connectivity").splitlines() if "active default" in l.lower()][:2],flush=True)
-          offline(False)
-          switch_airplane(True)
-          offline(True)
-          shell('am','force-stop','cm.naxa.zipple')
-          shell('am','start','-W','-n','cm.naxa.zipple/.MainActivity')
-          offline(True)
-          switch_airplane(False)
-          offline(False)
-          print("NETWORK_RETURN",api,"OK")
-          NETWORK
-          adb shell am start -W -n cm.naxa.zipple/.MainActivity | grep 'Status: ok'
-          sleep 3
-          adb shell dumpsys gfxinfo "$pkg" reset >/dev/null
-          size=$(adb shell wm size | head -1 | sed 's/.*: //' | tr -d '\r')
-          h=${size#*x}
-          for i in $(seq 1 30); do
-            adb shell input swipe 9 $((h*3/4)) 9 $((h/4)) 450
-            adb shell input swipe 9 $((h/4)) 9 $((h*3/4)) 450
-            if [[ $i == 1 || $i == 15 || $i == 30 ]]; then
-              adb shell pidof "$pkg"
-              adb shell dumpsys meminfo "$pkg" > memlog
-              echo "MEMORY $api $i"
-              grep -E 'TOTAL PSS|^ *TOTAL ' memlog | head -3
-            fi
-          done
-          adb shell dumpsys gfxinfo "$pkg" > frame
-          grep -E 'Total frames rendered|Janky frames:|95th percentile' frame
-          echo "STRESS_OK $api"
-          test "$networkok" = 1
+          sleep 5
+          adb shell pidof "$reader"
+          adb shell am instrument -w test.zipple.focus/.Probe | tee output
+          adb shell pidof "$reader"
+          adb shell dumpsys accessibility > final
+          grep -iE 'talkback|touchExplorationEnabled|Bound services' final | cut -c1-180 | head -12 || true
+          grep -E 'FIELD_FOCUS=2 EVENTS=([2-9]|[1-9][0-9]+)' output
+          grep -qi 'talkback' final
+          grep -Ei 'touchExplorationEnabled[=: ]+true|touch exploration enabled[=: ]+true' final | cut -c1-110 || true
+          echo "TALKBACK_FOCUS_OK $sdk"
           SH
       - uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 36
-          target: google_apis
-          arch: x86_64
-          disable-animations: true
-          script: bash start.sh
-      - uses: reactivecircus/android-emulator-runner@v2
-        if: ${{ !cancelled() && steps.verified.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.tbp.outcome == 'success' }}
         with:
           api-level: 26
           target: google_apis
