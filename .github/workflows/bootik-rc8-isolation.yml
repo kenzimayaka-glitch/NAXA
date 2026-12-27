@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   validation:
-    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.event_name == 'push' && github.ref == 'refs/heads/qa/six-20261226-v7-isole' && github.event.before == '7e8fe359257065ee31d0d2c9fc231fca872dadaf' && github.run_attempt == 1
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.event_name == 'push' && github.ref == 'refs/heads/qa/six-20261226-v7-isole' && github.event.before == '1200e9221fa2d6c1b573dbaca8a49c45b0d9a45a' && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 85
     services:
@@ -24,9 +24,9 @@ jobs:
           --health-timeout 4s
           --health-retries 12
     env:
-      SOURCE: 405799005aa7cb4c2dc0411a0b48f4024986a8d5
-      APP: rc8-android-server31
-      CHECKSUM: 85ac533641a87a28bf6639271af08e81663c5381247e913748ee81a8b9886175
+      SOURCE: 5eb89eec86fe17eb1f2de14a25b86b437f6a39ef
+      APP: rc8-android-server32
+      CHECKSUM: 53eee431e7064fdccf0137f19994a8fe19993f788276034f56165524a3eb2a3a
     steps:
       - name: Préparer le canal éphémère du runner
         id: delivery
@@ -137,8 +137,49 @@ jobs:
           node assemble.mjs > "$RUNNER_TEMP/release.sql"
           sha256sum "$RUNNER_TEMP/release.sql"
           sql -1 -f "$RUNNER_TEMP/release.sql"
+          sql -f rpc.test.sql
+          sql -f rollback.sql
+          sql -1 -f "$RUNNER_TEMP/release.sql"
+          test "$(sql -c "select pg_has_role('postgres','bootik_runtime','SET')")" = f
           sql -U supabase_admin -c "alter role postgres superuser"
+          echo BOOTIK_ROLLBACK_AND_REINSTALL_PASS
+          failed=0
+          for mod in outlook;do
+            echo "::group::$mod"
+            if ! sql -f "$mod.test.sql"; then failed=1
+            elif [[ -f "$mod.concurrent.sh" ]] && ! timeout 150 bash "$mod.concurrent.sh"; then failed=1
+            else echo "BOOTIK_MODULE_${mod}_PASS";fi
+            echo "::endgroup::"
+          done
+          sql -f rpc.test.sql
+          test "$before" = "$(others)"
+          test "$(sql -c 'select id from sibling.control')" = 123
+          echo BOOTIK_SIBLING_UNCHANGED
+          test "$failed" = 0
           cd ../../..
+          node --test docs/bootik-n0/fixed-rpc-v7/fixed-rpc.test.mjs supabase/functions/bootik-gateway/edge-handler.test.mjs
+          (cd apps/server/bootik; npm ci --omit=dev --ignore-scripts --no-audit --no-fund --workspaces=false)
+          export PGHOST=127.0.0.1 PGUSER=postgres PGPORT=5432 PGDATABASE=postgres PGPASSWORD=test
+          export BOOTIK_TEST_ADMIN_URL="postgresql://postgres:test@$PGHOST:$PGPORT/postgres"
+          export BOOTIK_DATABASE_URL="postgresql://bootik_runtime:bootik-test-only@$PGHOST:$PGPORT/postgres"
+          export BOOTIK_SECURITY_DATABASE_URL="postgresql://bootik_security_runtime:bootik-security-test-only@$PGHOST:$PGPORT/postgres"
+          export BOOTIK_PROVISION_DATABASE_URL="postgresql://bootik_provision_runtime:bootik-provision-test-only@$PGHOST:$PGPORT/postgres"
+          export BOOTIK_TEST_PAYMENT_URL="postgresql://bootik_payment_runtime:bootik-payment-test-only@$PGHOST:$PGPORT/postgres"
+          export BOOTIK_TEST_REFUND_URL="postgresql://bootik_refund_runtime:bootik-refund-test-only@$PGHOST:$PGPORT/postgres"
+          node docs/bootik-n0/fixed-rpc-v7/assemble.mjs "$RUNNER_TEMP/bootik-fixed-rpc"
+          command -v pdfinfo >/dev/null || (sudo apt-get -qq update && sudo apt-get -qq install -y poppler-utils)
+          export BOOTIK_EXTENSIONS=1 BOOTIK_V12=1
+          sed -n '14,22p' docs/bootik-n0/fixed-rpc-v7/connected-android-ci.sh > "$RUNNER_TEMP/http-only.sh"
+          sed -i 's/adb reverse --remove tcp:18443/true/g' "$RUNNER_TEMP/http-only.sh"
+          export BOOTIK_B2B_KEY="$RUNNER_TEMP/bootik-b2b.key" BOOTIK_B2B_CERT="$RUNNER_TEMP/bootik-b2b.crt"
+          bash -eu "$RUNNER_TEMP/http-only.sh"
+          for account in runtime security_runtime provision_runtime payment_runtime refund_runtime; do
+            suffix=${account%runtime}
+            sql -c "alter role bootik_$account login password 'bootik-${suffix//_/-}test-only'"
+          done
+          node --test --test-reporter=tap apps/server/bootik/service.test.mjs
+          echo BOOTIK_SERVICES_PASS
+
           for mod in bulk-v11/evidence bulk-v11/aftercare bulk-v12/float bulk-v12/fleet bulk-v12/showcase bulk-v12/profiles;do
             sed 's/^rollback;$/commit;/' "docs/bootik-n0/$mod.test.sql" | sql
             echo "Données fictives $mod"
@@ -150,7 +191,7 @@ jobs:
           done
           if sql -f docs/bootik-n0/bulk-v12/rollback.sql 2>"$RUNNER_TEMP/protection";then exit 1;fi
           grep BOOTIK_LIVE_DATA "$RUNNER_TEMP/protection"
-          export BOOTIK_TEST_RESTORE=synthetic-local
+          export BOOTIK_TEST_RESTORE=synthetic-local PGPORT=5432
           export PG_CLUSTER=$(docker ps --filter ancestor=postgres:17 -q | head -1)
           test -n "$PG_CLUSTER"
           docker exec "$PG_CLUSTER" mkdir /tmp/restore
@@ -161,4 +202,5 @@ jobs:
             chmod +x "$RUNNER_TEMP/pg17/$binary"
           done
           export PATH="$RUNNER_TEMP/pg17:$PATH"
+          echo BOOTIK_RESTORE_FIXTURES_READY
           bash docs/bootik-n0/bulk-v10/rehearsal-backup.sh
