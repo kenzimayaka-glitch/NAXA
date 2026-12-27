@@ -1,0 +1,264 @@
+name: SUITE · Recette du binaire signé 0.1.3
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/suite-apk-013-audit.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  delivery:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main' && github.event_name == 'push'
+    environment: production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [{"name":"SUITE-by-Naxa-0.1.3-4.apk","slug":"suite-by-naxa","sha":"33e6acba3f14b8cf1e1fa1ce39a56c6730a0a7e9bc9d30adb5381d6a68b582db","workflow":".github/workflows/audrey-suite-distribution-013.yml","run":"52137543123","commit":"b06c4666ce2072a9485cfc2a7e50cc0ebf0aa0c1","artifact":17986839415,"digest":"sha256:804472384d7edbf5894310989145cdf31b395a2d4b73387deb5d3cb3f64212a3"}]
+    name: Recette / ${{ matrix.app.slug }}
+    steps:
+      - name: Vérifier la provenance des paquets chiffrés
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GROUP: ${{ matrix.app.slug }}
+        run: |
+          import hashlib,os,sys,subprocess,json,io,zipfile,pathlib
+          os.umask(0o077)
+          images={'${{ matrix.app.slug }}':('${{ matrix.app.run }}','${{ matrix.app.commit }}')}
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'parcels'
+          root.mkdir(mode=0o700)
+          def api(path):
+              for _ in range(3):
+                  p=subprocess.run(['gh','api','repos/kenzimayaka-glitch/NAXA/actions/'+path],capture_output=True,timeout=85)
+                  if p.returncode==0:return p.stdout
+              raise SystemExit('Transfert GitHub impossible')
+          try:
+              for name in os.environ['GROUP'].split(','):
+                  run,sha=images[name]
+                  path='runs/'+run
+                  meta=json.loads(api(path))
+                  if meta['head_sha']!=sha or meta['head_branch']!='main' or meta['path']!='${{ matrix.app.workflow }}' or meta['event']!='push' or meta['conclusion']!='success' or meta['head_repository']['full_name']!='kenzimayaka-glitch/NAXA':raise SystemExit('Origine refusée')
+                  hits=[x for x in json.loads(api(path+'/artifacts?per_page=100'))['artifacts'] if not x['expired'] and x['name']=='protected-'+name+'-'+run]
+                  if len(hits)!=1 or hits[0]['size_in_bytes']>300000000:raise SystemExit('Paquet absent ou périmé')
+                  data=api('artifacts/'+str(hits[0]['id'])+'/zip')
+                  if hits[0]['id']!=${{ matrix.app.artifact }} or hits[0]['digest']!='${{ matrix.app.digest }}' or 'sha256:'+hashlib.sha256(data).hexdigest()!=hits[0]['digest']:raise SystemExit('Intégrité non établie')
+                  with zipfile.ZipFile(io.BytesIO(data)) as z:
+                      if z.namelist()!=['release.cms'] or z.infolist()[0].file_size>300000000:raise SystemExit('Archive inattendue')
+                      (root/(name+'.cms')).write_bytes(z.read('release.cms'))
+                  print('ARCHIVE_OK',name)
+          except Exception:raise SystemExit('Contrôle de provenance non concluant')
+      - name: Contrôler les signatures sans accéder aux clés de signature
+        shell: python
+        env:
+          GROUP: ${{ matrix.app.slug }}
+          TRANSFER: ${{ secrets.ANDROID_TRANSPORT_KEY_B64 }}
+          CERT: ${{ secrets.ANDROID_TRANSPORT_CERT_B64 }}
+          REFERENCE: ${{ secrets.ANDROID_RELEASE_PINS_B64 }}
+        run: |
+          import hashlib,os,sys,subprocess as sp,pathlib,base64,json,re
+          os.umask(0o077)
+          home=pathlib.Path(os.environ["RUNNER_TEMP"])
+          root=home/'parcels'
+          target=home/'verified'
+          target.mkdir(mode=0o700)
+          def run(args, data=None):
+              p=sp.run(args,input=data,capture_output=True,timeout=100,pass_fds=(fd,) if '-decrypt' in args else ())
+              if p.returncode:raise SystemExit('Contrôle Android refusé')
+              return p.stdout
+          try:
+              pins=json.loads(base64.b64decode(os.environ.pop('REFERENCE'),validate=True))
+              cert=base64.b64decode(os.environ.pop('CERT'),validate=True)
+              key=base64.b64decode(os.environ.pop('TRANSFER'),validate=True)
+              (root/'cert').write_bytes(cert)
+              fd=os.memfd_create("cms-input")
+              os.write(fd,key)
+              del key
+              run(['openssl','x509','-in',root/'cert','-checkend','0','-noout'])
+              sdk=pathlib.Path(os.environ['ANDROID_HOME'])/'build-tools'
+              tools=max([d for d in sdk.iterdir() if re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+',d.name) and (d/'apksigner').is_file()],key=lambda d:tuple(map(int,d.name.split('.'))))
+              for app in os.environ['GROUP'].split(','):
+                  apk=target/(app+'.apk')
+                  run(['openssl','cms','-decrypt','-binary','-inform','DER','-in',root/(app+'.cms'),'-inkey','/proc/self/fd/'+str(fd),'-recip',root/'cert','-out',apk])
+                  if hashlib.sha256(apk.read_bytes()).hexdigest()!='${{ matrix.app.sha }}':raise SystemExit('Empreinte APK inattendue')
+                  badging=run([tools/'aapt','dump','badging',apk])
+                  package=re.search(rb"(?m)^package: name='([a-zA-Z0-9_.]+)'",badging)
+                  if not package or package[1].decode()!=pins[app]['package'] or b'application-debuggable' in badging or b'application-testOnly' in badging:raise SystemExit('Package invalide')
+                  pem=run([tools/'apksigner','verify','--print-certs-pem',apk])
+                  if pem.count(b'-----BEGIN CERTIFICATE-----')!=1:raise SystemExit('Certificat non unique')
+                  der=run(['openssl','x509','-outform','DER'],pem)
+                  run(['openssl','x509','-inform','DER','-checkend','2592000','-noout'],der)
+                  if hashlib.sha1(der).hexdigest()!=pins[app]['cert1'] or hashlib.sha256(der).hexdigest()!=pins[app]['cert256']:raise SystemExit('Signataire différent')
+                  assert hashlib.sha256(apk.read_bytes()).hexdigest()=='33e6acba3f14b8cf1e1fa1ce39a56c6730a0a7e9bc9d30adb5381d6a68b582db'
+                  version=re.search(rb"versionCode='([0-9]+)' versionName='([0-9a-zA-Z.\\-]+)'",badging)
+                  assert version.groups()==(b'4',b'0.1.3') and hashlib.sha256(der).hexdigest()=='0d584d38e473fddef241344c215bab5bacf6e040d4c7206e2460b1d609ec2e8c'
+                  print('SIGNER_OK',app,package[1].decode(),version.groups() if version else '',hashlib.sha256(der).hexdigest())
+          except Exception:raise SystemExit('Contrôle des paquets impossible')
+          finally:
+              if 'fd' in globals():os.close(fd)
+      - name: Préparer les contrôles sans compte ni transaction
+        run: |
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 600 /dev/kvm
+          cat > "$RUNNER_TEMP/probe.py" <<'PY'
+          import subprocess as sp, xml.etree.ElementTree as ET, pathlib,os,re,time,hashlib
+          home=pathlib.Path(os.environ["RUNNER_TEMP"])
+          apk=home/'verified/suite-by-naxa.apk'
+          package="cm.naxa.naxahotel"
+          out=home/'proof'
+          out.mkdir(exist_ok=True)
+          def adb(*args):
+           return sp.check_output(['adb',*map(str,args)],stderr=sp.DEVNULL,timeout=40)
+          def shell(*args):
+           return adb('shell',*args).decode().strip()
+          def launch():
+           shell('am','force-stop',package)
+           assert 'Status: ok' in shell('am','start','-W','-n',package+'/.MainActivity')
+           time.sleep(2)
+          def nodes():
+           for _ in range(4):
+            time.sleep(.5)
+            try:
+             s=adb('exec-out','uiautomator','dump','/dev/tty')
+             root=ET.fromstring(s[s.index(b'<?xml'):s.index(b'</hierarchy>')+12])
+             return [(n.get('text',''),list(map(int,re.findall(r'\d+',n.get('bounds',''))))) for n in root.iter('node') if n.get('package')==package]
+            except (ValueError,ET.ParseError,sp.SubprocessError):pass
+           raise RuntimeError('SUITE_UI_DUMP')
+          def snap(name):
+           assert package in shell('dumpsys','window','windows').split('mCurrentFocus=')[-1][:350] or package in shell('dumpsys','activity','top')
+           data=adb('exec-out','screencap','-p')
+           assert data[:4]==b'\x89PNG'
+           (out/(name+'.png')).write_bytes(data)
+           print('SUITE_SCREEN',name,hashlib.sha256(data).hexdigest()[:16],flush=True)
+          def find(txt,click=False):
+           for i in range(6):
+            rows=nodes()
+            for value,b in rows:
+             if txt in value and len(b)==4 and b[2]>b[0] and b[3]-b[1]>12:
+              if click:shell('input','tap',(b[0]+b[2])//2,(b[1]+b[3])//2)
+              return
+            if i in (1,2,3):shell('input','swipe',535,1660,535,905,400)
+            if i==4:shell('input','swipe',535,750,535,1700,420)
+           raise RuntimeError('SUITE_SELECTOR_'+hashlib.sha256(txt.encode()).hexdigest()[:10])
+          def tap(t):find(t,True)
+          def commit(t):
+           tap(t)
+           tap("Simulate")
+          def back():
+           shell('input','keyevent',4)
+           time.sleep(.8)
+          def mode(theme,scale,motion):
+           for prop in ['window_animation_scale','transition_animation_scale','animator_duration_scale']:shell('settings','put','global',prop,motion)
+           shell('settings','put','system','font_scale',scale)
+           shell('cmd','uimode','night',theme)
+           time.sleep(2)
+          print("SUITE_APK_INPUT",hashlib.sha256(apk.read_bytes()).hexdigest(),flush=True)
+          shell('svc','wifi','disable')
+          shell('svc','data','disable')
+          shell('settings','put','global','device_provisioned',1)
+          shell('settings','put','secure','user_setup_complete',1)
+          shell('wm','size','1080x2200')
+          shell('wm','density',390)
+          assert 'Success' in adb('install','--no-streaming',apk).decode()
+          installed=shell("pm","path",package).split("package:")[-1]
+          assert shell('sha256sum',installed).split()[0]==hashlib.sha256(apk.read_bytes()).hexdigest()
+          mode("no",1,1)
+          launch()
+          find('Start shift')
+          snap('01-home-en')
+          tap('Open staff workspace')
+          find("Work email")
+          snap('02-staff-en')
+          back()
+          tap('Practice a stay')
+          find('60000')
+          snap('03-stay')
+          tap('Reserve')
+          find('Simulate')
+          snap('04-confirm')
+          tap('Cancel')
+          find('Reserve')
+          commit('Reserve')
+          find('Balance · 60000')
+          snap('05-booked')
+          commit('Cancel booking')
+          find('Reserve')
+          commit('Reserve')
+          commit('Check in')
+          find('Occupied')
+          snap('06-checkin')
+          commit('Post to folio')
+          find('Balance · 62500')
+          commit('Check the same receipt')
+          find('Balance · 62500')
+          snap('07-receipt')
+          commit('Settle')
+          find('Balance · 0')
+          snap('08-settled')
+          commit('Check out')
+          find('Cleaning needed')
+          commit('Finish cleaning')
+          find('Inspection needed')
+          commit('Approve inspection')
+          find('Ready')
+          snap('09-ready')
+          commit('Close drawer')
+          find('Last closing · 62500')
+          snap('10-closed')
+          print('SUITE_LOCAL_STAY_OK',flush=True)
+          back()
+          tap('Language · English')
+          tap('Français')
+          find('Prise de poste')
+          mode('yes',1.5,0)
+          launch()
+          find('Prise de poste')
+          snap('11-fr-home')
+          tap('Simuler un séjour')
+          find('Exercice')
+          snap('12-fr-stay')
+          back()
+          tap('Langue · Français')
+          tap('العربية')
+          find('بدء المناوبة')
+          mode("no",2,0)
+          launch()
+          find('بدء المناوبة')
+          snap('13-ar-home')
+          tap('فتح مساحة العمل')
+          find('البريد الإلكتروني')
+          snap('14-ar-staff')
+          launch()
+          shell('wm','size','1920x1280')
+          shell('wm','density',220)
+          mode("yes",1,1)
+          launch()
+          find('بدء المناوبة')
+          snap('15-ar-wide')
+          print('SUITE_LANGUAGES_OK',flush=True)
+          print('SUITE_APK_AFTER',shell('sha256sum',installed).split()[0],flush=True)
+          assert shell('sha256sum',installed).split()[0]==hashlib.sha256(apk.read_bytes()).hexdigest()
+          assert 'Success' in adb('uninstall',package).decode()
+          print('SUITE_DISTRIBUTION_UI_OK',flush=True)
+          PY
+      - name: Vérifier le même APK sur Pixel 6 et Android 35
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          script: python3 "$RUNNER_TEMP/probe.py"
+      - name: Captures des seules données synthétiques
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          path: ${{ runner.temp }}/proof/*.png
+          name: suite-proof-013
+          retention-days: 3
+          if-no-files-found: warn
+              print('PUBLIC_ACCESS_DENIED')
+      - name: Nettoyer les fichiers temporaires
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/parcels" "$RUNNER_TEMP/verified"
