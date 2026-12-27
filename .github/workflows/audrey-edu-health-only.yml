@@ -1,0 +1,123 @@
+name: NAXA Edu · Disponibilité publique
+run-name: "Edu · État public du service scolaire du code 11"
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/audrey-edu-health-only.yml']
+permissions:
+  contents: read
+  actions: read
+env:
+  SOURCE: "c3bdc713d1216bf72ba161c1ca2d554ebf325a2a"
+jobs:
+  verify:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: ea
+            title: Edu Android
+            pack: "6f13054028df380d84b8668f3427b247992ba8606014d96bf74b61c56025373c"
+            cache: "ff177f4bb017da4a1cfaa1af7ac19a4b7be8b3e0"
+            dirs: |
+              integration/FAMILLE-NAXA/apps/android/campus237/src
+              integration/FAMILLE-NAXA/apps/android/bootik/src/main/res/font
+              integration/FAMILLE-NAXA/packages/duo-android
+              integration/FAMILLE-NAXA/packages/core-android/src
+            app: naxa-edu
+            apk: apps/android/campus237/build/outputs/apk/release
+            module: ":campus237"
+            gradle: "8.7"
+            api: 34
+            tests: "cm.naxa.campus237.CampusPickerTest,cm.naxa.campus237.CampusToolsTest,cm.naxa.campus237.CampusLinkedTest,cm.naxa.campus237.CampusDisplayTest,cm.naxa.campus237.CampusSchoolClientTest,cm.naxa.campus237.CampusSchoolEntryTest,cm.naxa.campus237.CampusRoleDeviceTest,cm.naxa.campus237.CampusTourTest,cm.naxa.campus237.CampusScenesTest,cm.naxa.campus237.CampusSchoolExamsTest,cm.naxa.campus237.CampusSchoolReportTest,cm.naxa.campus237.CampusSchoolReceiptsTest,cm.naxa.campus237.CampusAccessTest,cm.naxa.campus237.BookNativeUiInstrumentedTest,cm.naxa.campus237.CampusUnslopUiInstrumentedTest"
+    name: ${{ matrix.title }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      PGHOST: 127.0.0.1
+      PGDATABASE: campus237_cases_ci
+      LANE: ${{ matrix.lane }}
+      PACK: ${{ matrix.pack }}
+    steps:
+      # The Jobly revisions are read-only caches. Every output byte must match an Audrey blob.
+      - name: Préparer une réception à usage unique
+        id: delivery
+        run: |
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          k=X25519PrivateKey.generate()
+          (Path(os.environ['RUNNER_TEMP'])/'recipient.key').write_bytes(k.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=k.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:print('pub='+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: delivery-${{ matrix.lane }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Vérifier la destination du candidat et lire uniquement la disponibilité publique
+        id: verified
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, os, urllib.request, urllib.error, time, base64, json, zlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from pathlib import Path
+          env=os.environ
+          lane=env['LANE']
+          context=(':'.join([env['GITHUB_RUN_ID'],lane,env['SOURCE'],env['PACK']])).encode()
+          prefix='# receipt '+env['GITHUB_RUN_ID']+' '+lane+' '
+          url='https://api.github.com/repos/'+env['GITHUB_REPOSITORY']+'/contents/.github/workflows/audrey-edu-health-only.yml?ref=main'
+          request=urllib.request.Request(url,headers={'Authorization':'Bearer '+env['GH_TOKEN'],'Accept':'application/vnd.github.raw+json','Cache-Control':'no-cache'})
+          for attempt in range(120):
+              try:
+                  with urllib.request.urlopen(request,timeout=20) as response: text=response.read().decode()
+                  record=''.join(s[len(prefix):] for s in text.splitlines() if s.startswith(prefix))
+                  if record:break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,429,500,502,503,504):raise
+              except (TimeoutError,urllib.error.URLError):pass
+              time.sleep(6)
+          else:raise SystemExit('Reception Audrey timeout')
+          data=base64.b64decode(record,validate=True)
+          secret=Path(env['RUNNER_TEMP'])/'recipient.key'
+          private=X25519PrivateKey.from_private_bytes(secret.read_bytes())
+          secret.unlink()
+          shared=private.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=context).derive(shared)
+          raw=AESGCM(key).decrypt(data[32:44],data[44:],context)
+          if hashlib.sha256(raw).hexdigest()!=env['PACK']:raise SystemExit('Unexpected input')
+          payload=json.loads(zlib.decompress(raw))
+          if payload['source']!=env['SOURCE']:raise SystemExit('Wrong source')
+          import re
+          origin=payload['client']['NAXA_EDU_PORTAL_URL']
+          assert re.fullmatch('https://[a-z0-9]{20}[.]supabase[.]co',origin) and origin==payload['client']['NAXA_EDU_SUPABASE_URL']
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args):return None
+          probe=urllib.request.build_opener(NoRedirect)
+          url=origin+'/functions/v1/naxa-edu/health'
+          try:
+              with probe.open(urllib.request.Request(url,method='GET',headers={'Accept':'application/json'}),timeout=30) as response:
+                  status=response.status
+                  obj=json.loads(response.read(1024))
+          except urllib.error.HTTPError as e:
+              print('EDU_SERVICE http',e.code)
+              raise SystemExit('Service status unavailable')
+          except Exception:
+              raise SystemExit('Service status unavailable')
+          assert status==200 and obj.get('status')=='ok'
+          state=obj.get('schoolService')
+          assert state in ['configured','unavailable']
+          print('EDU_SERVICE GET health',status,state)
+          if state!='configured':raise SystemExit('School service unavailable')
+          PY
