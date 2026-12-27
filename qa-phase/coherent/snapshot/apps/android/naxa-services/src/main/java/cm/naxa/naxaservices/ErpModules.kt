@@ -296,7 +296,7 @@ fun ServicesCatalogContent(
                                 }.onSuccess {
                                     resetForm()
                                     notice = when (session.account.defaultLocale) { "en" -> "Service saved for this site."; "ff-CM" -> "Golle danndaama e nokkuure jaaygol ndee."; else -> "Prestation enregistrée sur ce point de vente." }
-                                }.onFailure { error = it.message ?: when (session.account.defaultLocale) { "en" -> "Save failed."; "ff-CM" -> "Danndugol waawataa."; else -> "Enregistrement impossible." } }
+                                }.onFailure { error = when (session.account.defaultLocale) { "en" -> "Save failed."; "ff-CM" -> "Danndugol waawataa."; else -> "Enregistrement impossible." } }
                                 busy = false
                             }
                         },
@@ -548,7 +548,7 @@ fun CustomersContent(
                                     locationMessage = null
                                     editingCustomerId = ""
                                     notice = "Fiche client enregistrée."
-                                }.onFailure { error = it.message ?: "Création impossible." }
+                                }.onFailure { error = it.uiFailure(session.account.defaultLocale, UiFailure.SAVE) }
                                 busy = false
                             }
                         },
@@ -608,7 +608,7 @@ fun CustomersContent(
                                 }.onSuccess {
                                     followUpNotes = ""
                                     notice = "Routine enregistrée. La première échéance est calculée à partir d'aujourd'hui."
-                                }.onFailure { followUpError = it.message ?: "Création de relance impossible." }
+                                }.onFailure { followUpError = it.uiFailure(session.account.defaultLocale, UiFailure.SAVE) }
                             }
                         },
                         enabled = selectedCustomer != null && !busy,
@@ -694,7 +694,7 @@ fun CustomersContent(
                                         "completed", "Relance effectuée", session.account.memberId
                                     )
                                 }.onSuccess { notice = "Relance clôturée et prochaine échéance reprogrammée." }
-                                    .onFailure { followUpError = it.message ?: "Mise à jour impossible." }
+                                    .onFailure { followUpError = it.uiFailure(session.account.defaultLocale, UiFailure.CHANGE) }
                             }
                         }
                     ) { Text(localizedLabel("Marquer comme effectuée","Mark as completed","Maanto ko timmii")) }
@@ -774,7 +774,7 @@ fun StockContent(
             }.onSuccess {
                 importMessage = "Template CSV créé. Renseigne une ligne par article avant l'import."
             }.onFailure {
-                error = it.message ?: "Téléchargement du template impossible."
+                error = it.uiFailure(session.account.defaultLocale, UiFailure.EXPORT)
             }
         }
     }
@@ -794,7 +794,7 @@ fun StockContent(
                 error = null
             }.onFailure {
                 importPreview = emptyList()
-                error = it.message ?: "Lecture ou validation du fichier impossible."
+                error = it.uiFailure(session.account.defaultLocale, UiFailure.IMPORT)
             }
         }
     }
@@ -838,7 +838,7 @@ fun StockContent(
                 selectedItemId = ""; unitCostXaf = ""; sellingPriceXaf = ""
                 transferDestinationSiteId = ""; transferItemId = ""
             }
-            LocalOnlyNotice(if(session.account.defaultLocale=="en") "You cannot issue more than the available quantity." else "La sortie ne peut pas dépasser la quantité disponible.")
+            LocalOnlyNotice(localizedLabel("La sortie ne peut pas dépasser la quantité disponible.","You cannot issue more than the available quantity.","Ko yaltata foti ɓuraade ko woodi alaa."))
         }
         item {
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
@@ -900,7 +900,7 @@ fun StockContent(
                                         importFileName = ""
                                         updateExistingItems = false
                                         importMessage = null
-                                    }.onFailure { error = it.message ?: "Import annulé." }
+                                    }.onFailure { error = it.uiFailure(session.account.defaultLocale, UiFailure.IMPORT) }
                                     busy = false
                                 }
                             },
@@ -952,7 +952,7 @@ fun StockContent(
                             singleLine = true
                         )
                         if (transferItem != null) {
-                            Text("SKU " + transferItem.sku + " · disponible maintenant : " + transferItem.quantity + " " + transferItem.unit, style = MaterialTheme.typography.bodySmall)
+                            Text("SKU " + transferItem.sku + localizedLabel(" · disponible maintenant : "," · available now: "," · ko woodi jooni : ") + transferItem.quantity + " " + transferItem.unit, style = MaterialTheme.typography.bodySmall)
                         }
                         Button(
                             onClick = {
@@ -983,7 +983,7 @@ fun StockContent(
                                             transferQuantity = "1"
                                             transferMessage = "Demande " + record.reference + " créée. Le stock ne changera qu'à la réception."
                                             transferError = null
-                                        }.onFailure { transferError = it.message ?: "Création du transfert impossible." }
+                                        }.onFailure { transferError = it.uiFailure(session.account.defaultLocale, UiFailure.SAVE) }
                                         transferBusy = false
                                     }
                                 }
@@ -1063,7 +1063,7 @@ fun StockContent(
                                                 else -> "Transfert rejeté ; stocks inchangés."
                                             }
                                             transferError = null
-                                        }.onFailure { transferError = it.message ?: "Transition du transfert impossible." }
+                                        }.onFailure { transferError = it.uiFailure(session.account.defaultLocale, UiFailure.CHANGE) }
                                     }
                                 },
                                 enabled = transitionReason.trim().length >= 3,
@@ -1111,7 +1111,7 @@ fun StockContent(
                                 busy = true; error = null
                                 runCatching { repository.createInventoryItem(session.account.organizationId, siteId, sku, itemName, unit, reorder.replace(",", ".").toDouble(), newSupplierWhatsApp) }
                                     .onSuccess { itemName = ""; sku = ""; reorder = "0"; newSupplierWhatsApp = ""; notice = "Article créé avec un stock initial nul." }
-                                    .onFailure { error = it.message ?: "Création impossible." }
+                                    .onFailure { error = it.uiFailure(session.account.defaultLocale, UiFailure.SAVE) }
                                 busy = false
                             }
                         },
@@ -1181,7 +1181,7 @@ fun StockContent(
                                 scope.launch {
                                     runCatching { repository.saveSupplierWhatsApp(session.account.organizationId, siteId, selected.id, supplierWhatsApp) }
                                         .onSuccess { supplierWhatsApp = it.supplierWhatsApp; notice = "Contact WhatsApp fournisseur enregistré." }
-                                        .onFailure { error = it.message ?: "Enregistrement du contact impossible." }
+                                        .onFailure { error = it.uiFailure(session.account.defaultLocale, UiFailure.SAVE) }
                                 }
                             },
                             modifier = Modifier.fillMaxWidth()
@@ -1200,7 +1200,7 @@ fun StockContent(
                                             unitCostXaf.toLong(), sellingPriceXaf.toLong()
                                         )
                                     }.onSuccess { notice = "Coût et prix de vente enregistrés." }
-                                        .onFailure { error = it.message ?: "Enregistrement des coûts impossible." }
+                                        .onFailure { error = it.uiFailure(session.account.defaultLocale, UiFailure.SAVE) }
                                 }
                             },
                             enabled = unitCostXaf.toLongOrNull() != null && sellingPriceXaf.toLongOrNull() != null,
@@ -1224,7 +1224,7 @@ fun StockContent(
                                             session.account.memberId
                                         )
                                     }.onSuccess { quantity = ""; reason = ""; notice = if (movementType == "count") { if(session.account.defaultLocale=="en") "Count pending. Stock will change after confirmation." else "Comptage en attente. Le stock sera mis à jour après confirmation." } else if(session.account.defaultLocale=="en") "Stock movement saved." else "Mouvement de stock enregistré." }
-                                        .onFailure { error = it.message ?: "Mouvement impossible." }
+                                        .onFailure { error = it.uiFailure(session.account.defaultLocale, UiFailure.SAVE) }
                                     busy = false
                                 }
                             },
@@ -1560,7 +1560,7 @@ internal fun OrganizationWorkspaceContent(
                         }
                     }
                 }
-                .onFailure { error = it.message ?: (if (session.account.defaultLocale == "en") "Could not load the workstations." else "Impossible de charger les emplacements.") }
+                .onFailure { error = it.uiFailure(session.account.defaultLocale, UiFailure.LOAD) }
         }
     }
     val canManageNetwork = session.roleCanManageNetwork()
@@ -1645,10 +1645,10 @@ internal fun OrganizationWorkspaceContent(
                                         runCatching { repository.saveOrganizationProfile(orgId, displayName, mode, locale) }
                                             .onSuccess {
                                                 notice = (if (session.account.defaultLocale == "en") "Change awaiting confirmation." else "Modification en attente de confirmation.")
-                                                error = remoteError.message ?: (if (session.account.defaultLocale == "en") "The service is unavailable." else "Service distant indisponible.")
+                                                error = remoteError.uiFailure(session.account.defaultLocale, UiFailure.CONNECT)
                                             }
                                             .onFailure { localError ->
-                                                error = localError.message ?: remoteError.message ?: (if (session.account.defaultLocale == "en") "Could not save the changes." else "Enregistrement impossible.")
+                                                error = localError.uiFailure(session.account.defaultLocale, UiFailure.SAVE)
                                             }
                                     }
                                     busy = false
@@ -1720,7 +1720,7 @@ internal fun OrganizationWorkspaceContent(
                                                 siteCode = ""; siteName = ""; address = ""; phone = ""
                                                 notice = (if (session.account.defaultLocale == "en") "Location created and activated." else "Point de vente créé et activé.")
                                             }
-                                            .onFailure { error = it.message ?: (if (session.account.defaultLocale == "en") "Could not create the location." else "Création du point de vente impossible.") }
+                                            .onFailure { error = it.uiFailure(session.account.defaultLocale, UiFailure.SAVE) }
                                         busy = false
                                     }
                                 },
@@ -1779,7 +1779,7 @@ internal fun OrganizationWorkspaceContent(
                                         )
                                         workstationCode = ""; workstationName = ""; capacity = "1"
                                         notice = (if (session.account.defaultLocale == "en") "Workstation created and activated." else "Emplacement créé et activé.")
-                                    }.onFailure { error = it.message ?: (if (session.account.defaultLocale == "en") "Could not create the workstation." else "Création de l’emplacement impossible.") }
+                                    }.onFailure { error = it.uiFailure(session.account.defaultLocale, UiFailure.SAVE) }
                                     busy = false
                                 }
                             },
@@ -1856,7 +1856,7 @@ fun SupportContent(
                                 busy = true; error = null
                                 runCatching { repository.createSupportRequest(session.account.organizationId, siteId.ifBlank { null }, subject, description, priority) }
                                     .onSuccess { subject = ""; description = "" }
-                                    .onFailure { error = it.message ?: (if (session.account.defaultLocale == "en") "Could not submit the request." else "Demande impossible.") }
+                                    .onFailure { error = it.uiFailure(session.account.defaultLocale, UiFailure.REQUEST) }
                                 busy = false
                             }
                         },
@@ -1943,7 +1943,7 @@ fun SettingsContent(
                                             supplierSyncStatus = "Synchronisés : ${result.applied} · À réessayer : ${result.retried} · Bloqués : ${result.blocked} · Rejetés : ${result.rejected} · Restants : ${result.remaining}"
                                         }
                                         .onFailure { failure ->
-                                            supplierSyncStatus = failure.message ?: "Synchronisation impossible."
+                                            supplierSyncStatus = failure.uiFailure(session.account.defaultLocale, UiFailure.SYNC)
                                         }
                                     supplierSyncBusy = false
                                 }
