@@ -1,51 +1,138 @@
-name: WideMeet · Vérification et distribution Android 0.1.2-3
+name: WideMeet · Web et PWA, clavier et mode hors ligne
 on:
   push:
     branches: ['qa/widemeet-native-shell-a8726104']
     paths: ['.github/workflows/widemeet-shell-a8726104.yml']
 permissions:
-  contents: write
+  contents: read
 jobs:
-  distribution:
-    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/qa/widemeet-native-shell-a8726104'
+  responsive:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    env:
-      APK: WideMeet-0.1.2-3-9c1cff64e49c.apk
-      DIGEST: 9c1cff64e49cdf4ec03751530839eb858076f847f5886178a514b24cf64cde7e
-      TAG: widemeet-android-0.1.2-3-9c1cff64e49c
+    timeout-minutes: 14
     steps:
       - uses: actions/checkout@v4
         with:
+          repository: audreymendomo23-netizen/FAMILLE-NAXA
+          ref: ea2161acf9b7220f46db14dd65bb76bc55aaab5c
           persist-credentials: false
-          sparse-checkout: wm-delivery-9c1cff64
-      - name: Vérifier le binaire officiel sans recompilation
+          sparse-checkout: |
+            apps/web/widemeet
+            packages/widemeet-domain
+            packages/design-system
+            packages/contracts
+            packages/media-core
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Compiler la version de production sans accès aux comptes
+        working-directory: apps/web/widemeet
         run: |
           set -eu
-          cat wm-delivery-9c1cff64/part-* > "$APK"
-          test "$(stat -c%s "$APK")" = 57779041
-          echo "$DIGEST  $APK" | sha256sum -c -
-          test "$(git hash-object "$APK")" = 'e022fc7554a46c2f27e97baef098a8e4227c755d'
-          bt="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
-          "$bt/apksigner" verify --print-certs "$APK" > "$RUNNER_TEMP/cert"
-          grep -Ei 'certificate SHA-256 digest: cbdb4125a4d212c9395358eb0254c3692a7fac415b1e261bd5198d62072bd90c$' "$RUNNER_TEMP/cert"
-          "$bt/aapt" dump badging "$APK" > "$RUNNER_TEMP/info"
-          sed -n '1p' "$RUNNER_TEMP/info"
-          grep -F "package: name='cm.naxa.widemeet' versionCode='3' versionName='0.1.2'" "$RUNNER_TEMP/info"
-          if grep -q '^application-debuggable' "$RUNNER_TEMP/info";then exit 1;fi
-          echo WM_VERIFIED
-      - name: Publier uniquement WideMeet sans changer la version vedette du dépôt
-        env:
-          GH_TOKEN: ${{ github.token }}
+          test "$(git rev-parse HEAD)" = 'ea2161acf9b7220f46db14dd65bb76bc55aaab5c'
+          npm install --workspaces=false --no-audit --no-fund --ignore-scripts --no-save playwright@1.56.1 > "$RUNNER_TEMP/deps" 2>&1 || { grep -oE 'npm error code [A-Z_]+' "$RUNNER_TEMP/deps";exit 1; }
+          node --test --test-reporter=tap src/domain.test.mjs src/session.test.mjs ../../../packages/widemeet-domain/*.test.mjs > "$RUNNER_TEMP/tests" 2>&1 || { grep -E '^# (pass|fail)|^not ok' "$RUNNER_TEMP/tests" | cut -c1-90;exit 1; }
+          grep -E '^# (pass|fail|skipped)' "$RUNNER_TEMP/tests"
+          node_modules/.bin/vite build > "$RUNNER_TEMP/build" 2>&1 || { grep -E 'failed to resolve|Could not resolve|Error:|ERROR:|error during|not exported|not found' "$RUNNER_TEMP/build" | cut -c1-155 | head;exit 1; }
+          echo WM_BUILD_OK
+      - name: Mesurer les parcours publics à sept tailles et hors connexion
+        working-directory: apps/web/widemeet
         run: |
-          set -eu
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" "$APK" --target "$GITHUB_SHA" --latest=false --title "WideMeet Android 0.1.2 · code 3" --notes "APK Android signé de WideMeet. Certaines fonctions hébergées, en particulier les appels et les services vocaux, ne sont pas encore validées en production. SHA-256 : $DIGEST"
-          fi
-          test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = false
-      - name: Retélécharger en accès public et comparer
-        run: |
-          curl -fsSL --retry 5 --retry-all-errors 'https://github.com/kenzimayaka-glitch/NAXA/releases/download/widemeet-android-0.1.2-3-9c1cff64e49c/WideMeet-0.1.2-3-9c1cff64e49c.apk' -o "$RUNNER_TEMP/recu.apk"
-          echo "$DIGEST  $RUNNER_TEMP/recu.apk" | sha256sum -c -
-          cmp "$APK" "$RUNNER_TEMP/recu.apk"
-          echo WM_PUBLIC_APK_SHA256_$DIGEST
+          node_modules/.bin/playwright install chromium --only-shell >/dev/null
+          node_modules/.bin/vite preview --host 127.0.0.1 --port 4173 --strictPort >/dev/null &
+          trap 'kill $! || true' EXIT
+          curl --retry 8 --retry-connrefused -fsS http://127.0.0.1:4173/ -o /dev/null
+          cat > web-check.mjs <<'CHECK'
+          import {chromium} from "playwright";
+          import assert from "node:assert/strict";
+          const browser=await chromium.launch({headless:true});
+          const root="http://127.0.0.1:4173";
+          const failures=[];
+          async function trial(label,run){
+           try{await run();console.log("WM_OK_"+label)}catch(e){
+              failures.push(label);
+              console.log("WM_FAIL_"+label+" "+e.name+" "+(e.stack.match(/web-check.mjs:\d+/)?.[0]||""));
+           }
+          }
+          for(const [width,height] of [[320,640],[360,780],[412,915],[768,1024],[915,412],[1024,768],[1440,900]]){
+           const page=await browser.newPage({viewport:{width,height},reducedMotion:width%3===0?"reduce":"no-preference"});
+           const errors=[];
+           await page.route("**/*",r=>new URL(r.request().url()).origin===root && !r.request().url().includes("/api/")?r.continue():r.abort());
+           page.on("pageerror",()=>errors.push("page"));
+           page.setDefaultTimeout(4000);
+           const l=s=>page.locator(s);
+           async function fit(name){
+            let over=await page.evaluate(()=>document.documentElement.scrollWidth-window.innerWidth);
+            if(over>1)console.log("WM_OVERFLOW_"+name+"_"+width+"_"+over);
+            assert(over<=1);
+           }
+           await trial("VIEW_"+width,async()=>{
+            await page.goto(root);
+            await l(".wm-entry").waitFor();
+            await fit("home");
+            assert.equal(await l(".shell > nav button").count(),5);
+            assert.equal(await l("main .action").count(),4);
+            await page.evaluate(()=>window.scrollTo(0,document.body.scrollHeight));
+            await page.waitForTimeout(260);
+            assert(await l("main img").evaluateAll(a=>a.every(n=>n.naturalWidth>0)));
+            await l(".wm-discover").click();
+            await l(".tour").waitFor();
+            await fit("tour");
+            assert(await l("main").evaluate(n=>n.inert));
+            for(let i=0;i<5;i++){
+              assert.equal(await l(".tour progress").getAttribute("value"),String(i+1));
+              await l(".tour .wm-go").click();
+            }
+            await l(".tour").waitFor({state:"detached"});
+            assert(await l(".wm-discover").evaluate(e=>document.activeElement===e));
+            await l(".shell > nav button").nth(4).click();
+            await l('main[data-wm-view="profile"]').waitFor();
+            await l('.headActions [aria-expanded]').click();
+            await l('aside .close').waitFor();
+            await page.keyboard.press("Shift+Tab");
+            assert(await l("aside").evaluate(n=>n.contains(document.activeElement)));
+            await page.keyboard.press("Escape");
+            assert.equal(await l("main").getAttribute("data-wm-view"),"profile");
+            await l(".headActions .icon").first().click();
+            await page.waitForFunction(()=>document.documentElement.dataset.theme==="dark");
+            for(let i of [1,2,3,4,0]){
+              await l(".shell > nav button").nth(i).click();
+              assert.equal(await l(".shell > nav [aria-current]").count(),1);
+              await fit("tab"+i);
+            }
+            await l(".wm-entry button").first().click();
+            await l(".wm-signin").waitFor();
+            await l('button[lang=en]').click();
+            await page.waitForFunction(()=>document.documentElement.lang==="en");
+            await fit("login");
+            await l("input[autocomplete=username]").fill("lab");
+            await page.getByRole("button",{name:"Create an account",exact:true}).click();
+            await l(".wm-signup").waitFor();
+            await fit("signup");
+            await page.evaluate(()=>document.documentElement.style.fontSize="200%");
+            await fit("large");
+            assert.equal(errors.length,0);
+           });
+           await page.close();
+          }
+          await trial("OFFLINE",async()=>{
+           const page=await browser.newPage({viewport:{width:390,height:844},reducedMotion:"reduce"});
+           await page.goto(root);
+           await page.evaluate(()=>navigator.serviceWorker.ready);
+           await page.reload();
+           await page.waitForSelector(".actions");
+           assert(await page.evaluate(()=>!!navigator.serviceWorker.controller));
+           const safe=await page.evaluate(async()=>{const names=await caches.keys();const requests=await Promise.all(names.map(async n=>(await caches.open(n)).keys()));return names.length>0 && requests.flat().every(r=>!new URL(r.url).pathname.startsWith("/api/"))});
+           assert(safe);
+           await page.context().setOffline(true);
+           await page.reload({waitUntil:"domcontentloaded"});
+           await page.waitForSelector(".wm-offline",{timeout:8000});
+           assert.equal(await page.locator("nav button").count(),5);
+           assert.equal(await page.locator(".shell").getAttribute("data-motion"),"off");
+           await page.context().setOffline(false);
+           await page.locator(".wm-offline").waitFor({state:"hidden"});
+           await page.close();
+          });
+          await browser.close();
+          assert.equal(failures.length,0);
+          CHECK
+          timeout 230 node web-check.mjs
