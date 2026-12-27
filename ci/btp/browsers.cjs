@@ -17,7 +17,7 @@ async function test(engine,size,dark,english,reduce) {
  }
  const browser=await engine.launch({headless:true})
  const context=await browser.newContext({viewport:{width:size[0],height:size[1]},locale:english?'en-US':'fr-FR',colorScheme:dark?'dark':'light',reducedMotion:reduce?'reduce':'no-preference'})
- const p=await context.newPage()
+ let p=await context.newPage()
  p.setDefaultTimeout(6500)
  const errors=[], external=[]
  p.on('pageerror',e=>errors.push([e.name,e.message.slice(0,90)]))
@@ -137,7 +137,19 @@ async function test(engine,size,dark,english,reduce) {
    assert(await fetch(host).then(()=>false,()=>true))
    console.log('BTP_SERVER_STOPPED',engine.name(),size[0])
   }else await context.setOffline(true)
-  await p.reload()
+  if(server){
+   const original=p
+   assert(await original.evaluate(async()=>!!(await caches.match(location.href))))
+   p=await context.newPage()
+   p.on('pageerror',e=>errors.push(e.name))
+   p.on('requestfailed',r=>console.log("BTP_FAIL_REQUEST",r.resourceType(),r.failure().errorText.slice(0,65)))
+   p.on('response',r=>console.log('BTP_RESPONSE',r.request().resourceType(),r.status(),r.fromServiceWorker()))
+   await p.goto(host,{waitUntil:'domcontentloaded',timeout:30000})
+   await l('#pass').waitFor({timeout:12000})
+   await original.close()
+   console.log('BTP_COLD_OPEN',size[0])
+   await p.reload({waitUntil:'domcontentloaded',timeout:30000})
+  }else await p.reload()
   await fill('#pass',password)
   await click('#enter')
   await tab('field')
