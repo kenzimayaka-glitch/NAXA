@@ -120,6 +120,7 @@ jobs:
               grep -E '^(NAXA360_[A-Z_]+_PASS [0-9]+|NAXA 360 browser OK [0-9]+ [a-zA-Z-]+ (light|dark))$' "$t/$key.log" || true
             else
               printf 'FAIL %s\n' "$key"
+              grep -E '^(TRACE |(?:[a-zA-Z]+[.])?[a-zA-Z]+: |.*Timeout [0-9]+ms| *- waiting for)' "$t/$key.log" | cut -c1-180 | tail -22 || true
               grep -Eo '(^TRACE [a-zA-Z0-9 .:-]+|^entry [0-9]+ [a-z]+|^cockpit [0-9]+ [a-z]+|[a-zA-Z-]+\.mjs:[0-9]+:[0-9]+|TimeoutError|AssertionError|SyntaxError|TypeError|ReferenceError|ERR_[A-Z_]+|[a-z_-]+\.sql:[0-9]+|^portal [0-9]+ [a-z-]+|^NAXA 360 browser OK [0-9]+ [a-zA-Z-]+ (light|dark))' "$t/$key.log" | tail -15 || true
               return 1
             fi
@@ -132,6 +133,15 @@ jobs:
             const create=browser.newContext.bind(browser)
             browser.newContext=async(...params)=>{
               const c=await create(...params)
+              const newPage=c.newPage.bind(c)
+              c.newPage=async()=>{
+                const page=await newPage()
+                const cdp=await c.newCDPSession(page)
+                cdp.on('ServiceWorker.workerErrorReported',({errorMessage:e})=>console.log('TRACE error',e.lineNumber,e.errorMessage.replace(/https?:[^ ]+/g,'').slice(0,120)))
+                cdp.on('ServiceWorker.workerVersionUpdated',({versions})=>console.log('TRACE state',versions.map(v=>v.status).join(',')))
+                await cdp.send('ServiceWorker.enable')
+                return page
+              }
               c.on('serviceworker',worker=>console.log('TRACE worker'))
               c.on('page',p=>{
                 p.on('console',m=>{if(m.type()==='error')console.log('TRACE console-error')})
@@ -154,32 +164,7 @@ jobs:
             return browser
           }
           NODE
-          cat > "$t/inspect.cjs" <<'NODE'
-          const {chromium}=require(process.env.N360_BROWSER_MODULES+'/node_modules/playwright')
-          const http=require('node:http'),fs=require('node:fs'),path=require('node:path')
-          const types={js:'text/javascript',mjs:'text/javascript',html:'text/html',png:'image/png',svg:'image/svg+xml',css:'text/css',webmanifest:'application/manifest+json'}
-          const server=http.createServer((req,res)=>{
-            const f=req.url.slice(1)
-            if(!/^[-a-z0-9_/.]+$/.test(f)||f.includes('..')||!fs.existsSync('apps/naxa360/'+f)){console.log('TRACE missing');res.writeHead(404);res.end();return}
-            console.log('TRACE static',f)
-            res.writeHead(200,{'Content-Type':types[f.split('.').at(-1)]||'application/octet-stream'})
-            res.end(fs.readFileSync('apps/naxa360/'+f))
-          })
-          ;(async()=>{
-            await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
-            const browser=await chromium.launch()
-            const page=await browser.newPage()
-            const cdp=await page.context().newCDPSession(page)
-            cdp.on('ServiceWorker.workerErrorReported',({errorMessage:e})=>console.log('TRACE worker-error',e.lineNumber,e.errorMessage.replace(/https?:[^ ]+/g,'').slice(0,180)))
-            cdp.on('ServiceWorker.workerVersionUpdated',({versions})=>console.log('TRACE version',versions.map(v=>v.status).join(',')))
-            await cdp.send('ServiceWorker.enable')
-            await page.goto('http://127.0.0.1:'+server.address().port+'/index.html')
-            await page.waitForTimeout(3500)
-            console.log('TRACE sw',await page.evaluate(async()=>[Boolean(navigator.serviceWorker.controller),(await navigator.serviceWorker.getRegistrations()).length,await Promise.all((await caches.keys()).map(async k=>(await(await caches.open(k)).keys()).length))]))
-            await browser.close();server.close()
-          })()
-          NODE
-          timeout 35 node "$t/inspect.cjs"
+          export NODE_DEBUG=''
           check pwa node --require "$t/trace.cjs" apps/naxa360/qualification/workspace-browser.test.mjs || failures=1
           exit "$failures"
       - name: Captures de contrôle sur comptes synthétiques
