@@ -1,0 +1,271 @@
+name: Audrey · BootiK 0.1.9 · signature privée
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/audrey-v3-bk8-sign.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  apk:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && github.event_name == 'push' && github.event.before == '67a6fb7d4cc5ebd5b83c2e14c42daa662c6a12a4'
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 38
+    env:
+      APP: rc8-sign101
+      SOURCE: 4f0895867b02ab325673baec9c0db6ad32155e18
+      CHECKSUM: 7d7d8516e4d6209bf1a04e5813c19944b0ce2ae1adeadc124f516dda45bb6c44
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Contrôler les empreintes de chaque entrée privée avant compilation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          print('SHA CI',os.environ['GITHUB_SHA'])
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=qa%2Fsix-20261226-v7-isole'
+          for i in range(140):
+              try:
+                  info=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          data=base64.b64decode(info['envelope'])
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+          wrapped=AESGCM(aes).decrypt(data[32:44],data[44:],os.environ['GITHUB_RUN_ID'].encode())
+          blob=b''.join(base64.b64decode(read("git/blobs/"+sha)['content']) for sha in info['parts'])
+          plain=AESGCM(wrapped).decrypt(blob[:12],blob[12:],b'bootik-ci-v1')
+          assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
+          pkg=json.loads(zlib.decompress(plain))
+          assert pkg['ref']==os.environ["SOURCE"]
+          assert set(pkg["files"]) == set(pkg["manifest"]) == {'.ci-return','.ci-decrypt','.ci-baseline'}
+          for p,(mode,digest,size) in pkg['manifest'].items():
+              assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
+              b=base64.b64decode(pkg['files'][p])
+              assert len(b)==size and hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest, p
+              out=Path(p)
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+              out.chmod(int(mode[-3:],8))
+          print('Fichiers vérifiés',len(pkg['manifest']),'Audrey',pkg['ref'])
+          PY
+      - uses: actions/download-artifact@v4
+        with:
+          name: bootik-rc8-connected-enc
+          github-token: ${{ github.token }}
+          run-id: 52112155623
+      - uses: actions/download-artifact@v4
+        with:
+          name: bootik-rc8-connected-enc
+          github-token: ${{ github.token }}
+          run-id: 52097631208
+          path: baseline
+      - name: Vérifier les empreintes attestées des APK avant signature
+        run: |
+          set -euo pipefail
+          umask 077
+          mv .ci-return "$RUNNER_TEMP/return.key"
+          python3 - <<'PY'
+          from pathlib import Path
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          import os,hashlib,zipfile
+          def unseal(origin,file,key,target,digest):
+              k=Path(key).read_bytes()
+              Path(key).unlink()
+              s=Path(file).read_bytes()
+              b=AESGCM(k).decrypt(s[:12],s[12:],origin.encode())
+              assert hashlib.sha256(b).hexdigest()==digest
+              Path(target).write_bytes(b)
+              with zipfile.ZipFile(target) as z:
+                  assert z.testzip() is None and len(set(z.namelist()))==len(z.namelist())
+                  assert 'classes.dex' in z.namelist()
+          unseal(os.environ["SOURCE"],"sealed.bin",".ci-decrypt","candidate.apk","d36998d96ac830194cddfbd95548f690e3b89ba855eca2a8d07c0da88e7d5968")
+          unseal("52261b67ebf2b4b308bfe0646eea509292bdf3bd","baseline/sealed.bin",".ci-baseline","baseline.apk","b8c6f3e9a629558b4de88004657ca522d728e87479654a70e0f8fb1abcddbfad")
+          PY
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          validate() {
+            "$tools/zipalign" -c -P 16 4 "$1"
+            "$tools/aapt" dump badging "$1" > meta
+            grep -F "package: name='cm.naxa.bootik' versionCode='$2' versionName='$3'" meta
+            grep -F "targetSdkVersion:'35'" meta
+            if grep -Eq '^application-debuggable|^application-testOnly|android.permission.(READ_SMS|RECEIVE_SMS|SEND_SMS|READ_CONTACTS|RECORD_AUDIO|MANAGE_EXTERNAL_STORAGE)' meta; then exit 1; fi
+          }
+          validate candidate.apk 10 0.1.9
+          validate baseline.apk 9 0.1.8
+      - name: Signer le fichier contrôlé avec le coffre dédié
+        env:
+          STORE: ${{ secrets.BOOTIK_SIGNING_KEYSTORE_B64 || secrets.BOOTIK_ANDROID_KEYSTORE_BASE64 || secrets.BOOTIK_KEYSTORE_BASE64 || secrets.BOOTIK_RELEASE_KEYSTORE_BASE64 || secrets.BOOTIK_KEYSTORE_B64 || secrets.BOOTIK_SIGNING_KEYSTORE_BASE64 || '' }}
+          SECRET: ${{ secrets.BOOTIK_SIGNING_STORE_PASSWORD || secrets.BOOTIK_ANDROID_KEYSTORE_PASSWORD || secrets.BOOTIK_STORE_PASS || secrets.BOOTIK_STORE_PASSWORD || secrets.BOOTIK_RELEASE_STORE_PASSWORD || secrets.BOOTIK_KEYSTORE_PASSWORD || '' }}
+          KEYNAME: ${{ secrets.BOOTIK_SIGNING_KEY_ALIAS || vars.BOOTIK_SIGNING_KEY_ALIAS || secrets.BOOTIK_KEY_ALIAS || vars.BOOTIK_KEY_ALIAS || secrets.BOOTIK_RELEASE_KEY_ALIAS || vars.BOOTIK_RELEASE_KEY_ALIAS || '' }}
+          ENTRY: ${{ secrets.BOOTIK_SIGNING_KEY_PASSWORD || secrets.BOOTIK_KEY_PASS || secrets.BOOTIK_KEY_PASSWORD || secrets.BOOTIK_RELEASE_KEY_PASSWORD || '' }}
+          REFERENCE: ${{ vars.BOOTIK_SIGNING_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          d=$(mktemp -d /dev/shm/key.XXXXXX)
+          trap 'rm -rf -- "$d"' EXIT
+          printf '%s' "$STORE" | tr -d '[:space:]' | base64 -d > "$d/official.p12"
+          unset STORE
+          expected=$(printf '%s' "$REFERENCE" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')
+          test "$expected" = "62b72c21af8adc47831bbaa36a5847f11d00587323560c5c87b9428545f26d1d"
+          test "${#expected}" = 64
+          if [[ -z "$KEYNAME" ]]; then
+            keytool -J-Duser.language=en -J-Duser.country=US -list -rfc -keystore "$d/official.p12" -storetype PKCS12 -storepass:env SECRET > "$d/list"
+            test "$(grep -c '^Alias name: ' "$d/list")" = 1
+            KEYNAME=$(sed -n 's/^Alias name: //p' "$d/list")
+          fi
+          keytool -exportcert -keystore "$d/official.p12" -storetype PKCS12 -storepass:env SECRET -alias "$KEYNAME" > "$d/cert"
+          test "$(sha256sum "$d/cert" | cut -d' ' -f1)" = "$expected"
+          openssl x509 -inform DER -in "$d/cert" -checkend 0 -noout
+          export ENTRY="${ENTRY:-$SECRET}"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks "$d/official.p12" --ks-type PKCS12 --ks-key-alias "$KEYNAME" --ks-pass env:SECRET --key-pass env:ENTRY --out previous.apk baseline.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs previous.apk | grep -Fx "Signer #1 certificate SHA-256 digest: $expected"
+          echo "76314dda92031b1a14e358382639e2bd6eca9304aac9261c3c01c913591bf527  previous.apk" | sha256sum -c -
+          echo BOOTIK_ARCHIVE_8_IDENTICAL
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks "$d/official.p12" --ks-type PKCS12 --ks-key-alias "$KEYNAME" --ks-pass env:SECRET --key-pass env:ENTRY --out signed.apk candidate.apk
+      - name: Attester le certificat et les signatures du fichier final
+        env:
+          REFERENCE: ${{ vars.BOOTIK_SIGNING_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          expected=$(printf '%s' "$REFERENCE" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')
+          test "$expected" = "62b72c21af8adc47831bbaa36a5847f11d00587323560c5c87b9428545f26d1d"
+          test "${#expected}" = 64
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs signed.apk > proof
+          grep 'Verified using v2 scheme .*true' proof
+          grep 'Verified using v3 scheme .*true' proof
+          grep -Fx "Signer #1 certificate SHA-256 digest: $expected" proof
+          test "$(grep -c '^Signer #[0-9]\+ certificate SHA-256 digest:' proof)" = 1
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 signed.apk
+          sha256sum signed.apk
+          python3 - <<'PY'
+          import os,pathlib
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'return.key'
+          key=p.read_bytes()
+          p.unlink()
+          nonce=os.urandom(12)
+          pathlib.Path("final.bin").write_bytes(nonce+AESGCM(key).encrypt(nonce,pathlib.Path("signed.apk").read_bytes(),("signed:"+os.environ['SOURCE']).encode()))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bootik-rc8-signe-chiffre
+          path: final.bin
+          retention-days: 1
+          if-no-files-found: error
+      - name: Contrôler la mise à jour et le redémarrage hors connexion
+        run: |
+          set -eu
+          sudo chmod 666 /dev/kvm
+          cat > start.sh <<'SH'
+          set -euo pipefail
+          pkg=cm.naxa.bootik
+          for retry in {1..8}; do
+            timeout 15 adb wait-for-device || continue
+            if [ "$(adb shell id -u 2>/dev/null |tr -d '\r')" = 0 ];then break;fi
+            timeout 20 adb root || true
+            sleep 4
+          done
+          timeout 40 adb wait-for-device
+          test "$(adb shell id -u | tr -d '\r')" = 0
+          check() {
+            adb shell am force-stop "$pkg"
+            entry=$(adb shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "$pkg" | tail -1 | tr -d '\r')
+            case "$entry" in "$pkg/"*) ;; *) exit 3;; esac
+            adb shell am start -W -n "$entry" | tr -d '\r' > timing.txt
+            grep -Fx 'Status: ok' timing.txt
+            grep -E '^(LaunchState: |TotalTime: |WaitTime: )' timing.txt || true
+            sleep 10
+            adb shell pidof "$pkg"
+            adb shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity|ResumedActivity:' | grep -F "$pkg/"
+            for n in 1 2 3; do
+              if adb shell uiautomator dump /sdcard/qa.xml >/dev/null && adb exec-out cat /sdcard/qa.xml > qa.xml && grep -Fq "$pkg" qa.xml && grep -Eq 'Connexion|Sign in|Identifiant|Mot de passe|Password' qa.xml; then
+                echo "UI $pkg OK"
+                adb shell dumpsys meminfo "$pkg" | grep -E "^ +TOTAL PSS:|^ +TOTAL +" | head -2 || true
+                return
+              fi
+              sleep 2
+            done
+            exit 4
+          }
+          first() {
+            adb shell dumpsys package "$pkg" | tr -d '\r' | awk -F= '/firstInstallTime=/{if(!s){print $2;s=1}}'
+          }
+          version() {
+            adb shell dumpsys package "$pkg" | grep "versionCode=$1 "
+          }
+          adb shell svc wifi disable
+          adb shell svc data disable
+          adb shell 'if ip link show eth0 >/dev/null 2>&1; then ip link set eth0 down; fi'
+          adb shell 'sleep 2; if ip route get 192.0.2.1 >/dev/null 2>&1; then exit 1; fi'
+          adb install previous.apk
+          version 9
+          check
+          stamp=$(first)
+          test -n "$stamp"
+          marker="/data/user/0/$pkg/qa-naxa-$GITHUB_RUN_ID"
+          adb shell "echo $GITHUB_RUN_ID > '$marker'"
+          adb install -r signed.apk
+          version 10
+          check
+          test "$(first)" = "$stamp"
+          test "$(adb shell cat "$marker" | tr -d '\r')" = "$GITHUB_RUN_ID"
+          echo UPGRADE_STORAGE_PRESERVED
+          adb shell svc wifi disable
+          adb shell svc data disable
+          adb shell 'if ip link show eth0 >/dev/null 2>&1; then ip link set eth0 down; fi'
+          adb shell 'sleep 2; if ip route get 192.0.2.1 >/dev/null 2>&1; then exit 1; fi'
+          check
+          echo OFFLINE_COLD_START_OK
+          adb uninstall "$pkg"
+          adb install signed.apk
+          version 10
+          check
+          test "$(first)" != "$stamp"
+          adb shell "test ! -e '$marker'"
+          if adb logcat -b crash -d -v raw | grep -F "Process: $pkg"; then exit 1; fi
+          echo INSTALL_OK_CLEAN
+          SH
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          script: bash start.sh
