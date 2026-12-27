@@ -12,8 +12,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 42
     env:
-      SOURCE: 566099eb07ecb3b588352f8a40c75b397bbdd224
-      CHECKSUM: 62ef06bdf8970d754d05f48df9500c46b802ecf13eddb0fb0f48dde21d847459
+      SOURCE: e8ee76bcb1097bf55e33495098018e4a505a6b5f
+      CHECKSUM: 815f0b542f90a51345e01c5bf1088b30b4bf274936c201f326405493c48995be
       APP: agricolte-navigation
     steps:
       - name: Préparer le canal éphémère du runner
@@ -113,13 +113,19 @@ jobs:
         run: |
           set -eu
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' 'platform-tools' >/dev/null
-          gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx6g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" -p apps/android/kultiva --stacktrace assembleDebug assembleDebugAndroidTest assembleRelease >"$RUNNER_TEMP/build.log" 2>&1 || {
+          gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx6g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" -p apps/android/kultiva testDebugUnitTest --tests 'cm.naxa.kultiva.DoctorInputTest' --tests 'cm.naxa.kultiva.DoctorQualityTest' --continue --stacktrace assembleDebug assembleDebugAndroidTest assembleRelease >"$RUNNER_TEMP/build.log" 2>&1 || {
             grep -Ei '(^e: |D8:|Caused by:|.class|too (large|many|long)|exceeds|limit of |cannot fit)' "$RUNNER_TEMP/build.log" | grep -Eo '[[:alnum:]_$-]+\.class|[[:alnum:]]+\.kt:[0-9]+:[0-9]+|[Tt]oo (large|many|long)|[Ff]ile name too long|[Mm]ethod too large|[Mm]ethod code|[Rr]egister|[Pp]arameter|[Ll]imit of [0-9]+|[Cc]ompilation failed|[Ss]tack [Mm]ap|[Dd]uplicate class|[Cc]annot fit|[Jj]ava heap space|[Mm]aximum|[Nn]o space left|[Ii]nvalid [[:alnum:]]+|[Uu]nresolved reference' | cut -c1-130 | sort | uniq -c | head -40 || true
             grep -Eo '[[:alnum:]]+\.kt:[0-9]+:[0-9]+' "$RUNNER_TEMP/build.log" | head -30 || true
             grep -Eo 'Could not (resolve|download|find|GET|HEAD)|[a-zA-Z]+Exception|[a-zA-Z]+Error|timed out|[Uu]nresolved reference|Failed to install|[Dd]aemon disappeared|status code [0-9]+|not found|> Task :[a-zA-Z]+ FAILED|Could not determine|No space left|out of memory|Unable to resolve|[Cc]onnection reset' "$RUNNER_TEMP/build.log" | sort | uniq -c | head -30 || true
             grep -Eo '[[:alnum:]]+Test > [[:alnum:]_]+ FAILED|[[:alnum:]]+Test\.kt:[0-9]+|[0-9]+ tests completed, [0-9]+ failed' "$RUNNER_TEMP/build.log" | head -30 || true
             exit 1
           }
+          python3 - <<'PY'
+          import glob,xml.etree.ElementTree as E
+          suites=[E.parse(p).getroot() for p in glob.glob("apps/android/kultiva/build/test-results/testDebugUnitTest/TEST-*.xml")]
+          print("JVM",len(suites),sum(int(s.get('tests')) for s in suites),sum(int(s.get('skipped')) for s in suites))
+          assert suites and not any(int(s.get(k)) for s in suites for k in ('failures','skipped','errors'))
+          PY
           python3 - <<'PY'
           import hashlib,os,subprocess,zipfile
           from pathlib import Path
@@ -133,6 +139,8 @@ jobs:
           badge=run(tools/'aapt','dump','badging',apk)
           assert not badge.returncode
           assert all(x in badge.stdout for x in [b"package: name='cm.naxa.kultiva'",b"versionCode='6'",b"versionName='0.2.4'",b"sdkVersion:'24'",b"targetSdkVersion:'36'"])
+          assert b"uses-permission: name='android.permission.RECORD_AUDIO'" in badge.stdout
+          assert b"uses-feature-not-required: name='android.hardware.microphone'" in badge.stdout
           assert b'application-testOnly' not in badge.stdout and b'application-debuggable' not in badge.stdout
           assert run(tools/'apksigner','verify',apk).returncode != 0
           assert run(tools/'zipalign','-c','-P','16','4',apk).returncode == 0
@@ -204,11 +212,16 @@ jobs:
           adb pull /sdcard/gesture.mp4 "$RUNNER_TEMP/gesture.mp4" >/dev/null
           adb shell rm /sdcard/gesture.mp4
           echo AGRI_VIDEO "$(sha256sum "$RUNNER_TEMP/gesture.mp4" | cut -c1-64)"
-          check_ui large false cm.naxa.kultiva.LargeTextNavigationTest '6 tests' || fail=1
+          adb shell settings put global animator_duration_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global window_animation_scale 0
+          check_ui dictation false cm.naxa.kultiva.DraftDictationTest '5 tests' || fail=1
+          check_ui doctor false cm.naxa.kultiva.DoctorInputAndroidTest '2 tests' || fail=1
+          adb shell dumpsys package cm.naxa.kultiva | grep -F 'android.permission.RECORD_AUDIO: granted=false' > /dev/null || fail=1
           echo "$fail" > "$RUNNER_TEMP/status"
           exit 0
           CHECK
-      - name: Entrées de ferme et marché, retours Android et fluidité des 55 surfaces
+      - name: Contrôler les deux gestes de retour et le brouillon de dictée locale
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
@@ -259,7 +272,7 @@ jobs:
           frames=sorted(root.glob('s???.jpg'))
           print('AGRI_FRAMES',len(frames))
           assert len(frames)>=180
-          for start in range(0,180,15):
+          for start in range(0,len(frames),15):
               page=Image.new('RGB',(5*208,3*431),'#30353a')
               for i,frame in enumerate(frames[start:start+15]):
                   page.paste(Image.open(frame),((i%5)*208,(i//5)*431+19))
@@ -314,8 +327,9 @@ jobs:
           from pathlib import Path
           for theme in ('dark',):
               for lang in ('fr',):
-                  for i in range(0,180,15):
+                  for i in range(0,450,15):
                       name='%s-%s-%02d'%(theme,lang,i)
+                      if i>=180 and not (Path('sealed')/name).exists(): break
                       data=(Path('sealed')/name).read_bytes()
                       assert 64<len(data)<990000 and base64.b64decode(data,validate=True)
                       result=subprocess.run(['gh','api','repos/kenzimayaka-glitch/NAXA/git/blobs','--input','-'],
