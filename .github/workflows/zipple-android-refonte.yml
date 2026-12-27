@@ -1,20 +1,32 @@
-name: ZippLe Android · mesures du candidat signé
+name: ZippLe Android · contrôle privé du candidat
 on:
   push:
     branches: ['ci/zipple-android-refonte-service']
     paths: ['.github/workflows/zipple-android-refonte.yml']
 permissions:
   contents: read
-  actions: read
 jobs:
   android:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
       APP: zipple-android
-      CHECKSUM: 84c7d140f44b40cbef0cc0054087daa43cfbcef53255df7d4df8dadcf15bd91b
-      SOURCE: 5031655518b3b2bbd95a0bf29f32498f81333622
+      CHECKSUM: 389ed192c4902c160ceffaa2d5b2fecb2657a496c1af103fc6ae4878867a2533
+      SOURCE: 6c68c7837f557640ce5aaa488f2fd5ed06e2f055
+      ORG_GRADLE_PROJECT_ZIPPLE_API_URL: https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/zipple-n1
+      ORG_GRADLE_PROJECT_ZIPPLE_BUSINESS_API_URL: https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/zipple-business
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: base
+          ref: e7de4a7d8952e8d971fecd9e760cdc883bd5ed6d
+          sparse-checkout: |
+            integration/FAMILLE-NAXA/apps/android/zipple
+            integration/FAMILLE-NAXA/packages/core-android
+            integration/NAXA/android/app/src/main/assets/dsf
+            integration/FAMILLE-NAXA/apps/web/naxa-portal/media
+            integration/FAMILLE-NAXA/apps/web/zipple/public/zipple-dining
       - name: Préparer le canal éphémère du runner
         id: delivery
         run: |
@@ -75,132 +87,119 @@ jobs:
           assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
           pkg=json.loads(plain)
           assert pkg['ref']==os.environ["SOURCE"]
-          assert pkg["apk"]=="0b4ded42550e20605b311c2042e656f813a39173df0ceef62cc823fa21de9fa0"
-          assert read("actions/runs/52093249379")["head_sha"]=="f447c4f428b8fce26a0eae7bcc740436fbf24116"
-          assert read("actions/runs/52093249379")["conclusion"]=="success"
-          j=Path(os.environ["RUNNER_TEMP"])/"transfer"
-          j.write_text(json.dumps(pkg))
-          j.chmod(0o600)
+          assert set(pkg['delta'])<=set(pkg['manifest'])
+          aliases={"apps/android/zipple/src/main/assets/dsf/DSF_Normal_VEROUILLE-09-03-2021.xlsx":"integration/NAXA/android/app/src/main/assets/dsf/DSF_Normal_VEROUILLE-09-03-2021.xlsx","apps/android/zipple/src/main/assets/dsf/DSF_SMT_VEROUILLE-09-03-2021.xlsx":"integration/NAXA/android/app/src/main/assets/dsf/DSF_SMT_VEROUILLE-09-03-2021.xlsx","apps/android/zipple/src/main/res/drawable-nodpi/naxa_startup_brand.png":"integration/FAMILLE-NAXA/apps/web/naxa-portal/media/naxa-logo.png"}
+          for path,digest in pkg['manifest'].items():
+              assert '..' not in Path(path).parts and (path.startswith(('apps/android/zipple/','packages/core-android/')) or path in ['settings.gradle.kts','build.gradle.kts','gradle.properties'])
+              b=zlib.decompress(base64.b64decode(pkg['delta'][path])) if path in pkg['delta'] else (Path('base')/aliases.get(path,'integration/FAMILLE-NAXA/'+path)).read_bytes()
+              assert hashlib.sha1(b'blob %d\0'%len(b)+b).hexdigest()==digest,path
+              out=Path('source')/path
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+          root=Path("base/integration/FAMILLE-NAXA/apps/web/zipple/public/zipple-dining/")
+          out=Path("source/apps/web/zipple/public/zipple-dining/")
+          out.mkdir(parents=True,exist_ok=True)
+          index=(root/'index.json').read_bytes()
+          assert hashlib.sha1(b'blob %d\0'%len(index)+index).hexdigest()=="41f25ee6c3e1ff8403c3f8665eb0c03e2c3ffd0c"
+          (out/'index.json').write_bytes(index)
+          refs=json.loads(index)['references']
+          assert len(refs)==83
+          for ref in refs:
+              p=Path(ref["path"]).name
+              b=(root/p).read_bytes()
+              assert hashlib.sha256(b).hexdigest()==ref["sha256"]
+              (out/p).write_bytes(b)
+          print("PHOTO_REFERENCES",len(refs))
+          (Path(os.environ['RUNNER_TEMP'])/'delivery').write_bytes(bytes.fromhex(pkg['transfer']))
+          print('Source vérifiée',pkg['ref'],len(pkg['manifest']))
           PY
-      - uses: actions/download-artifact@v4
+      - uses: actions/setup-java@v4
         with:
-          name: ZippLe-Android-0.3.0-3-prive
-          github-token: ${{ github.token }}
-          run-id: 52093249379
-      - name: Relire le paquet livré
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+          cache-disabled: true
+      - name: Compiler et tester ZippLe
         run: |
-          python3 - <<'PY'
-          import json,os,pathlib,subprocess,hashlib
-          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'transfer'
-          pkg=json.loads(p.read_text())
-          data=subprocess.run(['7z','x','-so','-p'+pkg['password'],'ZippLe-prive.zip'],capture_output=True)
-          assert not data.returncode and hashlib.sha256(data.stdout).hexdigest()==pkg['apk']
-          pathlib.Path("signed.apk").write_bytes(data.stdout)
+          cd source
+          set -eo pipefail
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          status=$(curl -sL --max-time 12 -o /dev/null -w '%{http_code}' https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-reflect/1.9.22/kotlin-reflect-1.9.22.pom || true)
+          echo "Maven Central HTTP $status"
+          if [ "$status" != 200 ]; then
+            mkdir -p "$HOME/.gradle/init.d"
+            cat > "$HOME/.gradle/init.d/central.gradle" <<'GRADLE'
+          beforeSettings { s ->
+              [s.pluginManagement.repositories, s.dependencyResolutionManagement.repositories].each { repos ->
+                  repos.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).all { repo ->
+                      if (repo.url.host == 'repo.maven.apache.org') {
+                          repo.url = URI.create("https://maven-central.storage-download.googleapis.com/maven2/")
+                      }
+                  }
+              }
+          }
+          GRADLE
+          fi
+          gradle --no-daemon --max-workers=2 --configure-on-demand --continue :zipple:testDebugUnitTest :zipple:assembleDebug :zipple:assembleDebugAndroidTest :zipple:assembleRelease 2>&1 | tee "$RUNNER_TEMP/build.log"
+          apk=apps/android/zipple/build/outputs/apk/release/zipple-release-unsigned.apk
+          test -s "$apk"
+          sha256sum "$apk"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging"
+          grep "^package: name='cm.naxa.zipple' versionCode='4' versionName='0.4.0'" "$RUNNER_TEMP/badging"
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 "$apk"
+          python3 - "$apk" <<'PY'
+          from pathlib import Path
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          import os,sys,xml.etree.ElementTree as ET
+          results=[ET.parse(x).getroot() for x in Path('apps/android/zipple/build/test-results/testDebugUnitTest').glob("TEST-*.xml")]
+          assert results and all(int(r.get('errors'))+int(r.get('failures'))==0 for r in results)
+          print("JUNIT",sum(int(r.get('tests'))-int(r.get('skipped','0')) for r in results))
+          f=Path(os.environ['RUNNER_TEMP'])/'delivery'
+          key=f.read_bytes()
+          f.unlink()
+          iv=os.urandom(12)
+          Path('../sealed.bin').write_bytes(iv+AESGCM(key).encrypt(iv,Path(sys.argv[1]).read_bytes(),os.environ["SOURCE"].encode()))
           PY
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs signed.apk | grep -Fx "Signer #1 certificate SHA-256 digest: aed43a5434a73007e326cd20376e3dd1c93627902365e29f91c7802693e25c48"
-      - name: Mesurer le démarrage et le rendu de l’écran d’entrée
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zipple-rc-enc
+          path: sealed.bin
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+      - name: Préparer KVM
         run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0660", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-android-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
           sudo chown "$(whoami)" /dev/kvm
-          cat > perf.sh <<'SH'
-          set -euo pipefail
-          pkg=cm.naxa.zipple
-          api=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
-          adb install signed.apk
-          adb shell settings put system font_scale 2.0
-          sleep 4
-          for round in 1 2 3; do
-            adb shell am force-stop "$pkg"
-            adb shell am start -W -n "$pkg/.MainActivity" > launch
-            grep -q "Status: ok" launch
-            elapsed=$(awk '/TotalTime:/ {print $2}' launch)
-            test -n "$elapsed"
-            echo "Z08 START $api $round $elapsed"
-            sleep 4
-          done
-          adb shell dumpsys input_method > ime
-          if grep -q 'mInputShown=true' ime; then adb shell input keyevent 4; sleep 1; fi
-          size=$(adb shell wm size | head -1 | sed 's/.*: //' | tr -d '\r')
-          x=${size%x*}
-          y=${size#*x}
-          adb shell dumpsys gfxinfo "$pkg" reset >/dev/null
-          for cycle in 1 2 3 4; do
-            adb shell input swipe 9 $((y*3/4)) 9 $((y/4)) 550
-            sleep 0.5
-            adb shell input swipe 9 $((y/4)) 9 $((y*3/4)) 550
-            sleep 0.5
-          done
-          adb shell pidof "$pkg"
-          adb shell dumpsys gfxinfo "$pkg" > gfx
-          python3 - "$api" <<'REPORT'
-          import re,sys
-          data=open("gfx").read()
-          for line in data.splitlines():
-              if re.match('^(Total frames rendered|Janky frames|[0-9]+th percentile|Number Slow UI thread|Number Missed Vsync|Pipeline=)',line.strip()):
-                  print("Z08 FRAME",sys.argv[1],line.strip())
-          assert any(int(n)>0 for n in re.findall('Total frames rendered: (\\d+)',data))
-          REPORT
-          adb shell uiautomator dump /sdcard/current.xml
-          adb exec-out cat /sdcard/current.xml > screen
-          python3 - "$api" <<'REPORT'
-          import sys,xml.etree.ElementTree as ET,subprocess as sp,time,re
-          api=sys.argv[1]
-          def action(n):
-              return n.get("clickable")=="true" or n.get("long-clickable")=="true"
-          def names(n):
-              return [v for c in n.iter("node") for v in [c.get('text'),c.get('content-desc')] if v and v.strip()]
-          def inspect(data):
-              nodes=[n for n in ET.fromstring(data).iter('node') if n.get('package')=='cm.naxa.zipple']
-              assert len(nodes)>1
-              items=[n for n in nodes if action(n) and n.get('focusable')=='true']
-              for b in items:
-                  print("Z08 ACTION",api,b.get('class'),b.get('bounds'),b.get('enabled'),names(b))
-              assert items and all(names(b) for b in items)
-              roles=[b for b in nodes if b.get('class')=='android.widget.Button']
-              assert roles and all(any(b in list(target.iter('node')) and names(target) for target in items) for b in roles)
-              return items
-          def select(items,labels):
-              matches=[b for b in items if b.get('enabled')=='true' and any(label in v for label in labels for v in names(b))]
-              assert len(matches)==1,labels
-              return matches[0]
-          def tap(b):
-              a,y,c,d=map(int,re.findall(r'-?\d+',b.get('bounds')))
-              assert c>a and d>y
-              sp.run(['adb','shell','input','tap',str((a+c)//2),str((y+d)//2)],check=True)
-              time.sleep(2)
-              sp.run(['adb','shell','uiautomator','dump','/sdcard/current.xml'],check=True)
-              return inspect(sp.check_output(['adb','exec-out','cat','/sdcard/current.xml']))
-          start=inspect(open('screen','rb').read())
-          fr=['Allumer la lumière','Éteindre la lumière']
-          en=['Turn on the light','Turn off the light']
-          first=select(start,fr)
-          state=next(i for i,s in enumerate(fr) if any(s in v for v in names(first)))
-          dark=tap(first)
-          select(dark,[fr[1-state]])
-          english=tap(select(dark,['English']))
-          select(english,['Français'])
-          back=tap(select(english,[en[1-state]]))
-          select(back,[en[state]])
-          final=tap(select(back,['Français']))
-          select(final,['English'])
-          select(final,[fr[state]])
-          print("Z08 INTERACTION",api,"OK",len(start),len(final))
-          REPORT
-          SH
+          test -w /dev/kvm
       - uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 26
-          target: google_apis
-          arch: x86_64
-          disable-animations: true
-          script: bash perf.sh
-      - uses: reactivecircus/android-emulator-runner@v2
-        if: ${{ !cancelled() && steps.verified.outcome == 'success' }}
-        with:
+          ram-size: 3072M
           api-level: 35
           target: google_apis
           arch: x86_64
           disable-animations: true
-          script: bash perf.sh
-      - name: Nettoyer le runner
+          script: gradle -p source --no-daemon --configure-on-demand --max-workers=2 :zipple:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.zipple.ZippleOrderUiTest,cm.naxa.zipple.ZippleRouteHostInstrumentedTest,cm.naxa.zipple.ZippleServiceDirectoryTest,cm.naxa.zipple.ZippleReplayTest,cm.naxa.zipple.ZippleOfflineDurabilityInstrumentedTest,cm.naxa.zipple.Bulk3DeviceTest,cm.naxa.zipple.ZippleDiningDeviceTest,cm.naxa.zipple.ZippleOfflineIntentInstrumentedTest,cm.naxa.zipple.ZippleFinanceDriveTest,cm.naxa.zipple.N1DeviceTest,cm.naxa.zipple.ZippleAccessDeviceTest
+      - name: Lire le bilan Android
         if: always()
-        run: rm -f signed.apk ZippLe-prive.zip "$RUNNER_TEMP/transfer" "$RUNNER_TEMP/one-use.key"
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          for p in Path('source/apps/android/zipple/build/outputs/androidTest-results').rglob('TEST-*.xml'):
+              root=ET.parse(p).getroot()
+              print("ANDROID_TEST",root.get("tests"),"failures",root.get("failures"),"errors",root.get("errors"),"skipped",root.get("skipped"))
+              for case in root.iter("testcase"):
+                  print(case.get("classname"),case.get("name"),"FAIL" if case.find("failure") is not None else "OK")
+          PY
+      - name: Contrôle lint
+        if: always()
+        run: |
+          gradle -p source --no-daemon --configure-on-demand --max-workers=2 :zipple:lintDebug || {
+            grep -E "Error:| errors," source/apps/android/zipple/build/reports/lint-results-debug.txt | head -60
+            exit 1
+          }
