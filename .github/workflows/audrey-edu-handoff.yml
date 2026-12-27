@@ -1,0 +1,198 @@
+name: NAXA Edu · Remise privée Android
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/audrey-edu-handoff.yml']
+permissions:
+  contents: read
+  actions: read
+env:
+  SOURCE: "32a8654323e5dbbaa62ca9d06b06c5ebbe6cc5de"
+  LANE: ea
+  PACK: "281d541d7da625e511de2aa83e8594e5302c3a2ad24222a0b3ccbcff245e4459"
+jobs:
+  verify:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main'
+    environment:
+      name: production
+      deployment: false
+    strategy:
+      matrix:
+        include:
+          - app: naxa-edu
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Préparer une réception à usage unique
+        id: delivery
+        run: |
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          k=X25519PrivateKey.generate()
+          (Path(os.environ['RUNNER_TEMP'])/'recipient.key').write_bytes(k.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=k.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:print('pub='+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: delivery-ea-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Chiffrer les paramètres de remise
+        id: verified
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, os, urllib.request, urllib.error, time, base64, json, zlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from pathlib import Path
+          env=os.environ
+          lane=env['LANE']
+          context=(':'.join([env['GITHUB_RUN_ID'],lane,env['SOURCE'],env['PACK']])).encode()
+          prefix='# receipt '+env['GITHUB_RUN_ID']+' '+lane+' '
+          url='https://api.github.com/repos/'+env['GITHUB_REPOSITORY']+'/contents/.github/workflows/audrey-edu-handoff.yml?ref=main'
+          request=urllib.request.Request(url,headers={'Authorization':'Bearer '+env['GH_TOKEN'],'Accept':'application/vnd.github.raw+json','Cache-Control':'no-cache'})
+          for attempt in range(120):
+              try:
+                  with urllib.request.urlopen(request,timeout=20) as response: text=response.read().decode()
+                  record=''.join(s[len(prefix):] for s in text.splitlines() if s.startswith(prefix))
+                  if record:break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,429,500,502,503,504):raise
+              except (TimeoutError,urllib.error.URLError):pass
+              time.sleep(6)
+          else:raise SystemExit('Reception Audrey timeout')
+          data=base64.b64decode(record,validate=True)
+          secret=Path(env['RUNNER_TEMP'])/'recipient.key'
+          private=X25519PrivateKey.from_private_bytes(secret.read_bytes())
+          secret.unlink()
+          shared=private.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=context).derive(shared)
+          raw=AESGCM(key).decrypt(data[32:44],data[44:],context)
+          if hashlib.sha256(raw).hexdigest()!=env['PACK']:raise SystemExit('Unexpected input')
+          payload=json.loads(zlib.decompress(raw))
+          if payload['source']!=env['SOURCE']:raise SystemExit('Wrong source')
+          os.umask(0o077)
+          Path(env['RUNNER_TEMP'],'private.json').write_text(json.dumps(payload))
+          PY
+      - name: Contrôler les empreintes de l’APK à transmettre
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TRANSPORT_KEY: ${{ secrets.ANDROID_TRANSPORT_KEY_B64 }}
+          TRANSPORT_CERT: ${{ secrets.ANDROID_TRANSPORT_CERT_B64 }}
+          PINS: ${{ secrets.ANDROID_RELEASE_PINS_B64 }}
+          APP: ${{ matrix.app }}
+        run: |
+          import base64,hashlib,io,json,os,pathlib,re,subprocess,zipfile
+          os.umask(0o077)
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'upgrade'
+          root.mkdir(mode=0o700)
+          os.chdir(root)
+          def request(path):
+              return subprocess.run(['gh','api','repos/kenzimayaka-glitch/NAXA/actions/'+path],capture_output=True,timeout=120,check=True).stdout
+          original=json.loads(request('runs/52134972793'))
+          assert original['head_sha']=='bf5e7dbf29e5d8b7524ad1393f244a6cb20b8502' and original['conclusion']=='success'
+          assert original['head_branch']=='main' and original['path']=='.github/workflows/audrey-edu-android-ui.yml'
+          app=os.environ['APP']
+          pin=json.loads(base64.b64decode(os.environ.pop('PINS'),validate=True))[app]
+          for name,var in [('cert','TRANSPORT_CERT'),('key','TRANSPORT_KEY')]:
+              pathlib.Path(name).write_bytes(base64.b64decode(os.environ.pop(var),validate=True))
+          sdk=pathlib.Path(os.environ['ANDROID_HOME'])/'build-tools'
+          tools=max([p for p in sdk.iterdir() if re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+',p.name) and (p/'apksigner').is_file()],key=lambda p:tuple(map(int,p.name.split('.'))))
+          try:
+              for version,run in [(12,'52134972793')]:
+                  apk='v%d.apk'%version
+                  name='protected-'+app+'-'+run
+                  items=[x for x in json.loads(request('runs/'+run+'/artifacts?per_page=100'))['artifacts'] if x['name']==name and not x['expired']]
+                  assert len(items)==1 and items[0]['size_in_bytes']<400000000,'Transfert manquant'
+                  item=items[0]
+                  assert item['id']==17986049618 and item['digest']=='sha256:e71a5823d94d5fd239b61bf253456da1b0b9370483ec8bc6f20b733350728317'
+                  data=request('artifacts/'+str(item['id'])+'/zip')
+                  assert item['digest']=='sha256:'+hashlib.sha256(data).hexdigest()
+                  with zipfile.ZipFile(io.BytesIO(data)) as z:
+                      assert z.namelist()==['release.cms'] and z.infolist()[0].file_size<400000000
+                      apk='v%d.apk'%version
+                      subprocess.run(['openssl','cms','-decrypt','-binary','-inform','DER','-out',apk,'-inkey','key','-recip','cert'],input=z.read('release.cms'),capture_output=True,check=True,timeout=120)
+                  proof=subprocess.run([tools/'apksigner','verify','--print-certs-pem',apk],capture_output=True,check=True).stdout
+                  assert proof.count(b'-----BEGIN CERTIFICATE-----')==1,'Signataire absent ou ambigu'
+                  der=subprocess.run(['openssl','x509','-outform','DER'],input=proof,capture_output=True,check=True).stdout
+                  if hashlib.sha256(der).hexdigest()!=pin['cert256'] or hashlib.sha1(der).hexdigest()!=pin['cert1']:
+                      raise SystemExit('Certificat officiel différent pour la version '+str(version))
+                  print('OFFICIAL_DER',version,hashlib.sha256(der).hexdigest())
+                  info=subprocess.run([tools/'aapt','dump','badging',apk],capture_output=True,check=True).stdout.decode()
+                  assert ("package: name='%s' versionCode='%d'"%(pin['package'],version)) in info and 'application-debuggable' not in info
+                  assert pin['package'] in ['cm.naxa.tv','cm.naxa.campus237']
+                  print('VERSION',version,'SIGNED_SHA256',hashlib.sha256(pathlib.Path(apk).read_bytes()).hexdigest())
+              assert hashlib.sha256(pathlib.Path('v12.apk').read_bytes()).hexdigest()=='0e9f6a7caae0065bd1c5986d5ec4a79d3cc0057ce44ff9607f5d72d23d20f8ed'
+              pathlib.Path('package').write_text(pin['package'])
+          finally:
+              pathlib.Path('key').unlink(missing_ok=True)
+              pathlib.Path('cert').unlink(missing_ok=True)
+      - name: Transférer et relire le paquet signé sur le stockage privé
+        shell: python
+        run: |
+          import base64,hashlib,json,os,pathlib,re,sys,urllib.request,urllib.parse,urllib.error
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives import hashes,serialization
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          data=json.loads((root/'private.json').read_text())
+          origin=data['origin']
+          assert re.fullmatch(r'https://[a-z0-9]{20}\.supabase\.co',origin)
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*a): return None
+          op=urllib.request.build_opener(NoRedirect)
+          def perform(label,req):
+              try:
+                  with op.open(req,timeout=180) as r:
+                      return r.read(54000000)
+              except urllib.error.HTTPError as e:
+                  sys.exit(label+' HTTP '+str(e.code))
+              except Exception:
+                  sys.exit(label+' timeout')
+          health=origin+'/functions/v1/naxa-edu/health'
+          status=json.loads(perform('School service',urllib.request.Request(health)))
+          assert status.get('contract')==3 and status.get('schoolService') in ['configured','awaiting_enrolment']
+          print('EDU_AVAILABILITY',status.get('schoolService'))
+          try:
+              request=urllib.request.Request(origin+'/functions/v1/naxa-edu/api/campus237/portal',method='POST',data=b'{"action":"rate"}',headers={'Content-Type':'application/json'})
+              with op.open(request,timeout=15):sys.exit('Unauthenticated request unexpectedly accepted')
+          except urllib.error.HTTPError as e:
+              assert e.code==401 and 'no-store' in e.headers.get('Cache-Control','')
+              print('EDU_OPINION_UNAUTHENTICATED',e.code)
+          def endpoint(mode):
+              url=origin+'/functions/v1/naxa-edu-private-delivery/'+mode
+              reply=perform('Private '+mode,urllib.request.Request(url,method='POST',headers={'Authorization':'Bearer '+data['access']}))
+              dest=json.loads(reply)['url']
+              assert dest.startswith(origin+'/storage/v1/object/') and '/edu-android-private-12/NAXA-Edu-0.6.2-12.apk' in dest
+              return dest
+          apk=(root/'upgrade/v12.apk').read_bytes()
+          assert hashlib.sha256(apk).hexdigest()=='0e9f6a7caae0065bd1c5986d5ec4a79d3cc0057ce44ff9607f5d72d23d20f8ed' and len(apk)<=52428800
+          if not data.get('readOnly'):
+              dest=endpoint('issue')
+              perform('Private write',urllib.request.Request(dest,method='PUT',data=apk,headers={'Content-Type':'application/vnd.android.package-archive','x-upsert':'false'}))
+          link=endpoint('read')
+          artifact=perform('Read back',urllib.request.Request(link))
+          assert artifact==apk
+          print('VERIFIED_PRIVATE_APK',len(apk),hashlib.sha256(apk).hexdigest())
+          pair=X25519PrivateKey.generate()
+          info=('naxa-edu:'+os.environ['GITHUB_RUN_ID']).encode()
+          shared=pair.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex(data['recipient'])))
+          key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=info).derive(shared)
+          iv=os.urandom(12)
+          packet=pair.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)+iv+AESGCM(key).encrypt(iv,link.encode(),info)
+          print('SEALED_OWNER_RECEIPT',base64.b64encode(packet).decode())
+      - name: Effacer les fichiers de remise
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/upgrade" "$RUNNER_TEMP/private.json" "$RUNNER_TEMP/recipient.key"
