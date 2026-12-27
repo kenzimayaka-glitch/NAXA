@@ -157,6 +157,9 @@ class WorkspaceSystemGestureTest {
                     check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
                 }
             }
+            // The system compositor and the Compose test clock run independently.
+            automation.waitForIdle(250, 5_000)
+            screen.waitForIdle()
             val baseline = checkNotNull(automation.takeScreenshot())
             try {
                 saveFrame("baseline", baseline)
@@ -207,14 +210,30 @@ class WorkspaceSystemGestureTest {
                     acceptedCentral
                 } finally { gesture.cancel() }
                 println("NS_BACK_CENTRAL_SAMPLES=$centralSamples")
+                // Do not inject the next gesture during SystemUI's rollback.
+                SystemClock.sleep(650)
+                screen.mainClock.advanceTimeBy(400)
+                automation.waitForIdle(250, 5_000)
+                screen.waitForIdle()
+                val restored = checkNotNull(automation.takeScreenshot())
+                try {
+                    saveFrame("restored",restored)
+                    assertTrue("Cancelled gesture did not restore the visible profile",
+                        changedGridSamples(baseline,restored) < 6)
+                } finally { restored.recycle() }
                 assertRoute(current, AppRoute.PROFILE)
                 assertEquals("The OS cancellation must not navigate", before, screen.runOnIdle { visits.toList() })
                 println("NS_BACK_CANCEL_KEPT_PROFILE=true")
 
                 gesture.dragFromLeft()
                 gesture.commit()
+                // Wait for the OS callback and the renderer. No injected fallback.
+                screen.waitUntil(5_000L) { current.value == branchRoot }
                 assertRoute(current, branchRoot)
                 assertEquals("The committed OS gesture must pop once", before + branchRoot, screen.runOnIdle { visits.toList() })
+                automation.waitForIdle(250, 5_000)
+                val after = checkNotNull(automation.takeScreenshot())
+                try { saveFrame("committed",after) } finally { after.recycle() }
                 println("NS_BACK_COMMIT_POPPED_ONCE=true")
                 // Do not confuse a system arrow or a successful discrete pop with a native preview.
                 assertTrue("No two stable frames with measurable central change while the OS gesture was held: $centralSamples",
