@@ -93,20 +93,31 @@ jobs:
           set -euo pipefail
           umask 077
           test "$RUNNER_ENVIRONMENT" = github-hosted
+          trap 'echo "LAB_STAGE_FAILED $stage"; for marker in "rate limit" "timed out" "unhealthy" "denied" "reset by peer" "no space" "HTTP Error" "pull access" "TLS handshake" "timeout" "manifest unknown" "connection refused" "unexpected EOF" "could not resolve" "bad gateway" "unavailable"; do if grep -qi "$marker" "$RUNNER_TEMP/lab.log"; then echo "LAB_HINT $marker"; fi; done' ERR
+          stage=init
           supabase init > "$RUNNER_TEMP/lab.log" 2>&1
           mkdir -p supabase/migrations
           for file in database/00{1_drafts,2_links,3_session,4_book}.sql; do
             n=$(basename "$file")
             cp "$file" "supabase/migrations/20261225${n:0:3}000_${n:4}"
           done
-          supabase start -x studio,storage-api,imgproxy,edge-runtime,logflare,vector,realtime,postgres-meta,inbucket,supavisor >> "$RUNNER_TEMP/lab.log" 2>&1
+          stage=start
+          for attempt in 1 2 3; do
+            if supabase start -x studio,storage-api,imgproxy,edge-runtime,logflare,vector,realtime,postgres-meta,inbucket,supavisor >> "$RUNNER_TEMP/lab.log" 2>&1; then break; fi
+            if test "$attempt" = 3; then false; fi
+            supabase stop --no-backup >> "$RUNNER_TEMP/lab.log" 2>&1 || true
+            sleep 15
+          done
+          stage=status
           supabase status -o env > "$RUNNER_TEMP/local.env" 2>> "$RUNNER_TEMP/lab.log"
           set -a
           source "$RUNNER_TEMP/local.env"
           set +a
           test "$API_URL" = http://127.0.0.1:54321
           python3 -c "from urllib.parse import urlparse; import os; d=urlparse(os.environ['DB_URL']); assert d.hostname=='127.0.0.1' and d.port==54322 and d.scheme in ('postgres','postgresql')"
+          stage=seed
           python3 tests/seed.py >> "$RUNNER_TEMP/lab.log" 2>&1
+          trap - ERR
           python3 -I tests/isolated/ScopedDeliveryTest.py > "$RUNNER_TEMP/scope.log" 2>&1 || true
           grep -E '^LOGISTICS_SCOPED_DELIVERY_SQL_(OK|FAILED [[:alnum:]_-]+)$' "$RUNNER_TEMP/scope.log" || true
           python3 -I tests/isolated/ReportTripTest.py > "$RUNNER_TEMP/report.log" 2>&1 || true
