@@ -1,19 +1,23 @@
-name: Vigil Android · Web et PWA · 539d169b
+name: Vigil Android · Qualification native · d4feb25b
 on:
   push:
     branches: [ci/vigil-android-22b01305]
     paths: ['.github/workflows/vigil-android-22b01305.yml']
 permissions:
   contents: read
+  actions: read
 jobs:
-  ui:
-    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/vigil-android-22b01305'
+  build:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/vigil-android-22b01305' && github.event_name == 'push'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 55
     env:
-      SOURCE: 539d169bef17115f7505585dc8e2eb043b0f0500
-      CHECKSUM: 11c6a92206a22a8335779c4bb90f07d72e6b29678149f995c32d135e59b11f83
+      SOURCE: d4feb25ba96171ae31ed292cfd8a9f3f1dc63440
+      CHECKSUM: e34e90a078bef1e4dc41654f48268a188593da1db0423222f9d2a221a7736d00
       APP: vigil-android
+      OUTPUT: apps/android/naxa-security/build/outputs/apk
+      VARIANT: Release
+      PACKAGE_SHA256: 810cdf4543d5561bb37b0968c227818fda3d102c14c1f31c2181dcbea71e0596
     steps:
       - name: Préparer le canal éphémère du runner
         id: delivery
@@ -69,28 +73,134 @@ jobs:
           plain=AESGCM(aes).decrypt(data[32:44],data[44:],None)
           assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
           pkg=json.loads(zlib.decompress(plain))
-          assert pkg["ref"]==os.environ["SOURCE"]
-          for path,f in pkg["files"].items():
-              p=Path(path)
-              assert not p.is_absolute() and ".." not in p.parts
-              b=f["content"].encode()
-              assert hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()==f["sha"]
-              p.parent.mkdir(exist_ok=True,parents=True)
-              p.write_bytes(b)
-          print("OK Git",len(pkg["files"]))
-          Path("check.mjs").write_text(pkg["test"])
+          assert pkg['ref']==os.environ["SOURCE"]
+          for p,(mode,digest,size) in pkg['manifest'].items():
+              assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
+              b=base64.b64decode(pkg['files'][p])
+              assert len(b)==size and hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest, p
+              out=Path(p)
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+              out.chmod(int(mode[-3:],8))
+          props=pkg['props']
+          assert set(props)=={'securityPublishableKey','securityMediaOrigin'}
+          import re
+          assert re.fullmatch(r"https://[a-z0-9]+\.supabase\.co",props['securityMediaOrigin'])
+          assert re.fullmatch('sb_publishable_[a-zA-Z0-9_-]+',props['securityPublishableKey'])
+          target=Path(os.environ['RUNNER_TEMP'])/'vigil-props'
+          target.write_text(json.dumps(props))
+          target.chmod(0o600)
+          print('Sources vérifiées',len(pkg['manifest']))
           PY
-      - name: Compiler la variante isolée et préparer Chromium
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Compiler et contrôler les tests unitaires
         run: |
           set -eu
-          npm pkg delete 'dependencies.@famille/contracts' 'dependencies.@famille/design-system'
-          npm install --ignore-scripts --no-audit --no-fund --no-package-lock --no-save playwright@1.55.1 > "$RUNNER_TEMP/npm.log"
-          VITE_SECURITY_TRUST_ENABLED=true VITE_SECURITY_MODULE_REQUESTS_ENABLED=true VITE_SECURITY_FIELD_ENABLED=true VITE_SECURITY_ATTENDANCE_ENABLED=true VITE_SECURITY_PUBLISHABLE_KEY=sb_publishable_isolated_test npm run build > "$RUNNER_TEMP/vite.log" 2>&1 || { grep -E 'Could not resolve|^error|^Error|ENOENT' "$RUNNER_TEMP/vite.log" | cut -c1-125; exit 1; }
-          echo 'OK Vite'
-      - name: Contrôler les parcours Web et le cache PWA
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 600 /dev/kvm
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;35.0.0' 'platform-tools' >/dev/null
+          cat > "$RUNNER_TEMP/central.gradle" <<'EOF'
+          settingsEvaluated { s ->
+              [s.pluginManagement.repositories, s.dependencyResolutionManagement.repositories].each { repos ->
+                  def mirror=repos.maven { url=uri('https://maven-central.storage-download.googleapis.com/maven2/') }
+                  repos.remove(mirror)
+                  repos.add(1,mirror)
+              }
+          }
+          EOF
+          (
+          export ORG_GRADLE_PROJECT_securityPublishableKey="$(jq -r '.securityPublishableKey' "$RUNNER_TEMP/vigil-props")"
+          export ORG_GRADLE_PROJECT_securityMediaOrigin="$(jq -r '.securityMediaOrigin' "$RUNNER_TEMP/vigil-props")"
+          gradle -I "$RUNNER_TEMP/central.gradle" -p apps/android/naxa-security/standalone --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx5g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" :naxa-security:assembleRelease >"$RUNNER_TEMP/release.log" 2>&1 || {
+            grep -E '^e: .*\.kt[s]?:[0-9]+' "$RUNNER_TEMP/release.log" | cut -c1-165 | tail -18 || true
+            exit 1
+          }
+          )
+          gradle -I "$RUNNER_TEMP/central.gradle" --stacktrace -p apps/android/naxa-security/standalone --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx5g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" :naxa-security:testDebugUnitTest :naxa-security:assembleDebug :naxa-security:assembleDebugAndroidTest >"$RUNNER_TEMP/build.log" 2>&1 || {
+            grep -v '^> Task' "$RUNNER_TEMP/build.log" | grep -E '^Caused by: |^e: .*\.kt[s]?:[0-9]+|^Execution failed for task|^FAILURE:|^ *> |^error:|^.*requires Android Gradle|^.*Could not resolve |^.*Could not find androidx' | cut -c1-288 | tail -40 || true
+            exit 1
+          }
+      - name: Contrôler le paquet Release non signé en privé
         run: |
-          set -eu
-          node_modules/.bin/vite preview --host 127.0.0.1 --port 4173 --strictPort > "$RUNNER_TEMP/preview.log" 2>&1 &
-          trap 'kill $! || true' EXIT
-          curl --retry 10 --retry-connrefused --retry-delay 1 --silent --fail http://127.0.0.1:4173/ >/dev/null
-          CHROME_BIN="$(command -v google-chrome)" node check.mjs
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          import hashlib
+          packages=list(Path('apps/android/naxa-security/build/outputs/apk/release').glob('*unsigned.apk'))
+          assert len(packages)==1
+          with ZipFile(packages[0]) as apk:
+              dex=[apk.read(n) for n in apk.namelist() if n.startswith('classes') and n.endswith('.dex')]
+              import os,json
+              conf=Path(os.environ['RUNNER_TEMP'])/'vigil-props'
+              assert all(any(val.encode() in d for d in dex) for val in json.loads(conf.read_text()).values())
+              assert any(b'/functions/v1/vigil-media' in d for d in dex)
+              conf.unlink()
+              print('Configuration HTTPS et accès public embarqués')
+              assert dex and not any('vigil_network_test' in n for n in apk.namelist())
+              assert all(not any(t in d for d in dex) for t in (b'sec_vigil_transaction',b'127.0.0.1:18763',b'vigil_lab_retry',b'VigilDebugCommandsKt',b'vigil-android-test.invalid'))
+              assert all(any(t in d for d in dex) for t in (b'sec_case_action',b'sec_support_action',b'vigil_case_receipts',b'vigil_patrol_receipts'))
+          print('Release unsigned isolation passed',hashlib.sha256(packages[0].read_bytes()).hexdigest())
+          PY
+      - name: Démarrer le laboratoire local
+        run: |
+          python3 apps/android/naxa-security/qualification/vigil_http.py serve >"$RUNNER_TEMP/lab.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/vigil.pid"
+          sleep 1
+          kill -0 "$(cat "$RUNNER_TEMP/vigil.pid")"
+      - name: Contrats, rondes, incidents, catalogue et matériel virtuel
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: |
+            adb shell cmd uimode night yes
+            adb shell settings put system font_scale 2.0
+            adb shell settings get system font_scale | grep -x 2.0
+            adb shell cmd uimode night | grep -i yes
+            adb shell settings put secure enabled_accessibility_services com.google.android.marvin.talkback/com.google.android.marvin.talkback.TalkBackService
+            adb shell settings put secure accessibility_enabled 1
+            sleep 8
+            adb shell settings get secure accessibility_enabled | grep -x 1
+            adb shell dumpsys accessibility | grep -Ei 'bound services|services:|talkback|touchExplorationEnabled' | cut -c1-150 | head -14
+            adb shell input keyevent KEYCODE_HOME
+            adb reverse tcp:18763 tcp:18763
+            gradle -I "$RUNNER_TEMP/central.gradle" -p apps/android/naxa-security/standalone --no-daemon --max-workers=2 :naxa-security:connectedDebugAndroidTest > "$RUNNER_TEMP/device.log" 2>&1
+            adb shell dumpsys accessibility | grep -Ei 'bound services|services:|talkback|touchExplorationEnabled' | cut -c1-150 | head -14
+            adb shell settings get secure accessibility_enabled | grep -x 1
+      - name: Relire SQLite après arrêt
+        if: always()
+        run: |
+          test -f "$RUNNER_TEMP/vigil.pid"
+          kill "$(cat "$RUNNER_TEMP/vigil.pid")"
+          sleep 1
+          python3 apps/android/naxa-security/qualification/vigil_http.py verify
+      - name: Vérifier les résultats sans publier les captures
+        if: always()
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          root=Path('apps/android/naxa-security/build')
+          for folder,minimum in [('test-results/testDebugUnitTest',41),('outputs/androidTest-results/connected',47)]:
+              cases=[c for f in (root/folder).rglob('TEST-*.xml') for c in ET.parse(f).iter('testcase')]
+              print(folder,len(cases))
+              for c in cases:
+                  for err in c:
+                      if err.tag in ('failure','error','skipped'):
+                          import re
+                          kinds=re.findall(r'(?:SECURITY_HTTP_\d+|[a-zA-Z]+(?:Exception|Error)|B[1-6]\.\d\d|\w+\.kt:\d+)',str(err.get('message',''))+' '+str(err.text))
+                          print('diagnostics',kinds[:15])
+                          print(c.get('name'),err.tag,err.get('type'),re.findall(r'(?:B\d\.\d\d|\w+\.kt:\d+)',str(err.text))[:12])
+              assert len(cases)>=minimum and all(c.find('failure') is None and c.find('error') is None and c.find('skipped') is None for c in cases)
+          for cls in ['RosterHoursInstrumentedTest','SecurityIncidentNotesTimelineTest','VigilHttpContractTest','VigilRoleAccessibilityTest']:
+              assert any(c.get('classname','').endswith('.'+cls) for c in cases)
+          PY
