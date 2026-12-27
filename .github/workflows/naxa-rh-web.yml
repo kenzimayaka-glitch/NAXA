@@ -1,0 +1,146 @@
+name: NAXA RH · Portail Web et PWA
+on:
+  push:
+    branches: [ci/naxa-rh-ui-20261227]
+    paths: ['.github/workflows/naxa-rh-web.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa-rh-ui-20261227'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 42
+    env:
+      SOURCE: '4052386a1e744cc24b1d0bd0341895d00a4d86bb'
+      DIGEST: '9854fa5768d969341e7a5495770dc06a2e26676b6677ce7412b225e4435303ab'
+      BUNDLE: 'b6c41b75060bc92127e8b43449ddd89b0928868106e573b75add6ed7729bf2f4'
+      APP: naxa-rh
+    steps:
+      - name: Clé éphémère de cette exécution
+        id: recipient
+        run: |
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          key=X25519PrivateKey.generate()
+          (Path(os.environ['RUNNER_TEMP'])/'rh-recipient.key').write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as out: print('pub='+pub,file=out)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rh-ui-recipient-${{ steps.recipient.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Récupérer le candidat Audrey chiffré et vérifier chaque blob
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          import base64,hashlib,json,os,time,urllib.request,urllib.error,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey,X25519PrivateKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          run=os.environ['GITHUB_RUN_ID']
+          aad=('naxa-rh-ui:'+run).encode()
+          url='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/ci-rh-ui-'+run+'.sealed?ref=ci%2Fnaxa-rh-ui-20261227'
+          req=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Cache-Control':'no-cache'})
+          for i in range(100):
+              try:
+                  with urllib.request.urlopen(req,timeout=20) as f:
+                      data=base64.b64decode(base64.b64decode(json.load(f)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503,504): raise
+              except (TimeoutError,urllib.error.URLError): pass
+              time.sleep(7)
+          else: raise SystemExit('Aucune entrée chiffrée')
+          path=Path(os.environ['RUNNER_TEMP'])/'rh-recipient.key'
+          key=X25519PrivateKey.from_private_bytes(path.read_bytes())
+          path.unlink()
+          shared=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'gh-ci-naxa-rh-ui').derive(shared)
+          buf=AESGCM(aes).decrypt(data[32:44],data[44:],aad)
+          assert hashlib.sha256(buf).hexdigest()==os.environ['DIGEST']
+          import zipfile,io,struct
+          data=json.loads(zlib.decompress(buf))
+          archive=base64.b64decode(data['zip'])
+          assert hashlib.sha256(archive).hexdigest()==os.environ['BUNDLE']
+          dest=Path(os.environ['RUNNER_TEMP'])
+          (dest/'archive.zip').write_bytes(archive)
+          (dest/'delivery.json').write_text(json.dumps([data['upload_url'],data['required_headers']]))
+          with zipfile.ZipFile(io.BytesIO(archive)) as z:
+              assert sorted(z.namelist())==sorted(['index.html','manifest.webmanifest','app.js','style.css','sw.js','icon.svg','icon-192.png','icon-512.png','profile.js'])
+              assert z.testzip() is None and b'sb_publishable_' in z.read('profile.js')
+              for n in (192,512):
+                  assert struct.unpack('>II',z.read('icon-%s.png'%n)[16:24])==(n,n)
+              z.extractall('site')
+          Path('site/profile.js').write_text('globalThis.RH_CONFIG={origin:"https://webtest.supabase.co",key:"sb_publishable_local_fixture_only"};')
+          Path('test.cjs').write_text(data['test'])
+          for name,content in data['sql'].items():
+              assert Path(name).name==name and name.endswith('.sql')
+              Path(name).write_text(content)
+          print('RH_WEB archive integrity PASS',os.environ['BUNDLE'])
+          PY
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.75.0
+      - name: RH isolated authenticated acceptance
+        run: |
+          set -euo pipefail
+          umask 077
+          npm install --ignore-scripts --no-audit --no-fund playwright@1.56.1
+          supabase init >setup.log 2>&1
+          supabase start -x studio,storage-api,imgproxy,edge-runtime,logflare,vector,realtime,postgres-meta,inbucket,supavisor >>setup.log 2>&1
+          supabase status -o env >local.env 2>>setup.log
+          source local.env
+          [[ "$API_URL" == http://127.0.0.1:54321 ]]
+          pattern='^postgres(ql)?://postgres:([a-zA-Z0-9_.~-]+)@127[.]0[.]0[.]1:54322/postgres$'
+          [[ "$DB_URL" =~ $pattern ]]
+          export API_URL ANON_KEY PGPASSWORD="${BASH_REMATCH[2]}"
+          db=(psql -X -q -w -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 54322 -U postgres -d postgres)
+          [[ "$("${db[@]}" -Atc 'select count(*) from auth.users')" == 0 ]]
+          for f in *.sql; do
+            if ! "${db[@]}" -1 -f "$f" >install.log 2>&1; then
+              echo "Migration failed $(basename "$f")"
+              grep -E 'ERROR:' install.log | cut -c1-170 | head -1
+              exit 1
+            fi
+          done
+          "${db[@]}" -c "NOTIFY pgrst, 'reload schema'" >/dev/null
+          python3 -m http.server -b 127.0.0.1 -d site 8080 >server.log 2>&1 &
+          sleep 2
+          node test.cjs
+      - name: Archivage privé après qualification
+        run: |
+          python3 - <<'PY'
+          import hashlib,json,os,re,urllib.request,sys
+          from pathlib import Path
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args): raise RuntimeError("redirection refused")
+          dest=Path(os.environ['RUNNER_TEMP'])
+          content=(dest/'archive.zip').read_bytes()
+          assert hashlib.sha256(content).hexdigest()==os.environ['BUNDLE']
+          dst_url,headers=json.loads((dest/'delivery.json').read_text())
+          try:
+              if not re.fullmatch(r'https://[a-z0-9.-]+\.oaiusercontent\.com/[^\s]+',dst_url):sys.exit('Unexpected host')
+              if sorted(k.lower() for k in headers)!=['content-type','x-ms-blob-content-type','x-ms-blob-type','x-ms-version']:sys.exit('Unexpected headers')
+              req=urllib.request.Request(dst_url,data=content,headers=headers,method='PUT')
+              with urllib.request.build_opener(NoRedirect).open(req,timeout=45) as res:
+                  if res.status not in (200,201):sys.exit('Upload rejected')
+                  print("RH_WEB PUT PASS",res.status,len(content))
+          except Exception: sys.exit('Archive unavailable')
+          PY
+      - if: always()
+        name: Nettoyer les fichiers temporaires du portail
+        run: |
+          rm -f "$RUNNER_TEMP/recipient.key" "$RUNNER_TEMP/rh-recipient.key" "$RUNNER_TEMP/delivery.json" "$RUNNER_TEMP/archive.zip" local.env
+          rm -rf site
