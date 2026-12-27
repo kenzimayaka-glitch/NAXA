@@ -63,7 +63,7 @@ jobs:
           shared=priv.exchange(X25519PublicKey.from_public_bytes(data[:32]))
           aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'collect').derive(shared)
           buf=AESGCM(aes).decrypt(data[32:44],data[44:],rid.encode())
-          assert hashlib.sha256(buf).hexdigest()=='52fe821786a23e6d5c14af77df63cb7c3ecf013d8d67d4801f2beb01738272dc'
+          assert hashlib.sha256(buf).hexdigest()=='3e475794a572d8eedb4f07996f40f1415a0f5e08e1805d66bb8ada1884a28c5d'
           root=Path('apps/android/naxa-collect')
           for k,v in json.loads(zlib.decompress(buf)).items():
               assert not Path(k).is_absolute() and not set(Path(k).parts)&{'..','.git'}
@@ -77,8 +77,8 @@ jobs:
           cd apps/android/naxa-collect
           git init -q
           git add -f .
-          test "$(git write-tree)" = "484a3b3dfc91af9571d2daf66d5ca725053e3ae1"
-          echo "Verified f7a0b2d4b3af01d21a330bff6b4aa624603a2166 484a3b3dfc91af9571d2daf66d5ca725053e3ae1"
+          test "$(git write-tree)" = "e526807b418f5b81a0699a6e8bd930d48e173a69"
+          echo "Verified 892e7b0298dc3a13da53ac62901a010c1d9851a0 e526807b418f5b81a0699a6e8bd930d48e173a69"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -122,7 +122,7 @@ jobs:
             mkdir -p "$work/supabase/migrations"
             migrations=(database/00{1_drafts,2_links,3_session,4_book}.sql)
             case "$app" in
-              naxa-finance|naxa-collect) migrations+=(database/005_review.sql database/006_review_context.sql database/007_collect_institution.sql database/008_collect_session.sql database/009_collect_candidates.sql database/010_collect_care.sql database/011_collect_factor.sql database/012_collect_rounds.sql database/013_collect_restricted.sql database/014_collect_separation.sql database/015_collect_network.sql database/016_collect_evidence.sql database/017_collect_mandate.sql database/018_collect_handoff.sql database/019_collect_savings.sql database/020_collect_representative.sql database/021_collect_credit.sql) ;;
+              naxa-finance|naxa-collect) migrations+=(database/005_review.sql database/006_review_context.sql database/007_collect_institution.sql database/008_collect_session.sql database/009_collect_candidates.sql database/010_collect_care.sql database/011_collect_factor.sql database/012_collect_rounds.sql database/013_collect_restricted.sql database/014_collect_separation.sql database/015_collect_network.sql database/016_collect_evidence.sql database/017_collect_mandate.sql database/018_collect_handoff.sql database/019_collect_savings.sql database/020_collect_representative.sql database/021_collect_credit.sql database/022_collect_payment.sql database/023_collect_followup.sql) ;;
             esac
             for file in "${migrations[@]}"; do
               n=$(basename "$file")
@@ -176,7 +176,7 @@ jobs:
               replaceCentral(settings.dependencyResolutionManagement.repositories)
           }
           GRADLE
-          gradle --quiet --max-workers=2 -Dorg.gradle.jvmargs="-Xmx6g -Xss4m" -Pkotlin.compiler.execution.strategy=in-process :app:assembleDebug :app:assembleDebugAndroidTest >"$RUNNER_TEMP/compile.log" 2>&1 || {
+          gradle --quiet --max-workers=2 -Dorg.gradle.jvmargs="-Xmx6g -Xss4m" -Pkotlin.compiler.execution.strategy=in-process :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest --tests 'cm.naxa.collect.PaperProofTest' --tests 'cm.naxa.collect.CashKitTest' >"$RUNNER_TEMP/compile.log" 2>&1 || {
           python3 - "$RUNNER_TEMP/compile.log" <<'PY'
           import sys,re
           msg=open(sys.argv[1],errors='ignore').read()
@@ -188,14 +188,23 @@ jobs:
                       print('diagnostic',match[:95])
           PY
             grep -Eo '([[:alnum:]_]+\.kt:[0-9]+:[0-9]+|[[:alnum:]]+Exception|Could not resolve|Compilation error|Unresolved reference|No value passed|Type mismatch)' "$RUNNER_TEMP/compile.log" | head -60 || true
+            grep -Eho '([A-Za-z]+Test.kt:[0-9]+)' app/build/test-results/testDebugUnitTest/*.xml | head -15 || true
             exit 1
           }
+          python3 - <<'PY'
+          import glob,xml.etree.ElementTree as ET
+          for case in ['PaperProofTest','CashKitTest']:
+              root=ET.parse(glob.glob('app/build/test-results/testDebugUnitTest/TEST-*.'+case+'.xml')[0]).getroot()
+              assert int(root.get('tests'))>0 and all(int(root.get(k))==0 for k in ['failures','errors','skipped'])
+              print(case,'passed',root.get('tests'))
+          PY
       - name: KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Collect access and recovery
+        id: collect_device
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
@@ -207,9 +216,10 @@ jobs:
             adb reverse tcp:54324 tcp:54324
             adb install -r app/build/outputs/apk/debug/app-debug.apk
             adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-            python3 tests/run_access.py MailDeliveryTest AccountRecoveryTest RecoveryFlowTest HandoffTest MandateTest CandidateTest CareTest EvidenceTest RepresentativeTest SavingsTest CreditFileTest --loss
+            python3 tests/run_access.py HierarchyTest NetworkTest IdentityTest AgentFlowTest FactorTest MailDeliveryTest AccountRecoveryTest RecoveryFlowTest HandoffTest MandateTest CandidateTest CareTest EvidenceTest RepresentativeTest SavingsTest CreditFileTest PaymentTest FollowupTest --loss
 
       - name: Verify branch recovery and delivery
+        if: ${{ !cancelled() && steps.collect_device.outcome != 'skipped' }}
         working-directory: apps/android/naxa-collect
         run: |
           set -a
