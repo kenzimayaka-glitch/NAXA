@@ -1,0 +1,82 @@
+name: NAXA Edu · Android · Contrôler la remise signée sur GitHub
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/audrey-edu-release-download.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main'
+    environment:
+      name: production
+      deployment: false
+    strategy:
+      matrix:
+        include:
+          - app: naxa-edu
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Contrôler les empreintes de l’APK à transmettre
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TRANSPORT_KEY: ${{ secrets.ANDROID_TRANSPORT_KEY_B64 }}
+          TRANSPORT_CERT: ${{ secrets.ANDROID_TRANSPORT_CERT_B64 }}
+          PINS: ${{ secrets.ANDROID_RELEASE_PINS_B64 }}
+          APP: ${{ matrix.app }}
+        run: |
+          import base64,hashlib,io,json,os,pathlib,re,subprocess,zipfile
+          os.umask(0o077)
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'upgrade'
+          root.mkdir(mode=0o700)
+          os.chdir(root)
+          def request(path):
+              return subprocess.run(['gh','api','repos/kenzimayaka-glitch/NAXA/actions/'+path],capture_output=True,timeout=120,check=True).stdout
+          original=json.loads(request('runs/52144542713'))
+          assert original['head_sha']=='d4ac08ca384d4d1ec089501748976c30bb578152' and original['conclusion']=='success'
+          assert original['head_branch']=='main' and original['path']=='.github/workflows/audrey-edu-android-ui.yml'
+          app=os.environ['APP']
+          pin=json.loads(base64.b64decode(os.environ.pop('PINS'),validate=True))[app]
+          for name,var in [('cert','TRANSPORT_CERT'),('key','TRANSPORT_KEY')]:
+              pathlib.Path(name).write_bytes(base64.b64decode(os.environ.pop(var),validate=True))
+          sdk=pathlib.Path(os.environ['ANDROID_HOME'])/'build-tools'
+          tools=max([p for p in sdk.iterdir() if re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+',p.name) and (p/'apksigner').is_file()],key=lambda p:tuple(map(int,p.name.split('.'))))
+          try:
+              for version,run in [(14,'52144542713')]:
+                  apk='v%d.apk'%version
+                  name='protected-'+app+'-'+run
+                  items=[x for x in json.loads(request('runs/'+run+'/artifacts?per_page=100'))['artifacts'] if x['name']==name and not x['expired']]
+                  assert len(items)==1 and items[0]['size_in_bytes']<400000000,'Transfert manquant'
+                  item=items[0]
+                  assert item['id']==17990546449 and item['digest']=='sha256:354a0e522b9a6e8079256cb585bc8345f495944e33057c2cd6ea6f2e108dc098'
+                  data=request('artifacts/'+str(item['id'])+'/zip')
+                  assert item['digest']=='sha256:'+hashlib.sha256(data).hexdigest()
+                  with zipfile.ZipFile(io.BytesIO(data)) as z:
+                      assert z.namelist()==['release.cms'] and z.infolist()[0].file_size<400000000
+                      apk='v%d.apk'%version
+                      subprocess.run(['openssl','cms','-decrypt','-binary','-inform','DER','-out',apk,'-inkey','key','-recip','cert'],input=z.read('release.cms'),capture_output=True,check=True,timeout=120)
+                  proof=subprocess.run([tools/'apksigner','verify','--print-certs-pem',apk],capture_output=True,check=True).stdout
+                  assert proof.count(b'-----BEGIN CERTIFICATE-----')==1,'Signataire absent ou ambigu'
+                  der=subprocess.run(['openssl','x509','-outform','DER'],input=proof,capture_output=True,check=True).stdout
+                  if hashlib.sha256(der).hexdigest()!=pin['cert256'] or hashlib.sha1(der).hexdigest()!=pin['cert1']:
+                      raise SystemExit('Certificat officiel différent pour la version '+str(version))
+                  print('OFFICIAL_DER',version,hashlib.sha256(der).hexdigest())
+                  info=subprocess.run([tools/'aapt','dump','badging',apk],capture_output=True,check=True).stdout.decode()
+                  assert ("package: name='%s' versionCode='%d'"%(pin['package'],version)) in info and 'application-debuggable' not in info
+                  assert pin['package'] == 'cm.naxa.campus237' and "versionName='0.6.4'" in info
+                  print('VERSION',version,'SIGNED_SHA256',hashlib.sha256(pathlib.Path(apk).read_bytes()).hexdigest())
+              assert hashlib.sha256(pathlib.Path('v14.apk').read_bytes()).hexdigest()=='34651b56148b2728ec71f4da6fb493d661bf990f157e1a2d193b59f62b389ca3'
+              pathlib.Path('package').write_text(pin['package'])
+          finally:
+              pathlib.Path('key').unlink(missing_ok=True)
+              pathlib.Path('cert').unlink(missing_ok=True)
+          pathlib.Path('v14.apk').rename('NAXA-Edu-0.6.4-14.apk')
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          path: ${{ runner.temp }}/upgrade/NAXA-Edu-0.6.4-14.apk
+          archive: false
+          if-no-files-found: error
+          retention-days: 90
