@@ -1,0 +1,88 @@
+name: NAXA 360 Android UI
+run-name: NAXA 360 · 8d6a1387 · API 35
+on:
+  push:
+    branches: ['ci/naxa360-ui-20261227']
+    paths: ['.github/workflows/naxa360-ui-only.yml']
+permissions:
+  contents: read
+jobs:
+  android:
+    if: github.repository == 'kenzimayaka-glitch/NAXA'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      SOURCE: '8d6a1387ff0d3b61878a3daa49fd4c0b668aa80e'
+      APP: apps/android/naxa360
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: audreymendomo23-netizen/FAMILLE-NAXA
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
+          sparse-checkout: |
+            /apps/android/naxa360/
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          cache-disabled: true
+      - name: Verify source, JVM tests and debug packages
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          cd "$APP"
+          check_build() {
+            gradle --console=plain --max-workers=2 testDebugUnitTest assembleDebug assembleDebugAndroidTest > "$RUNNER_TEMP/jvm.log" 2>&1
+          }
+          if ! check_build && grep -Eq 'repo.maven.apache.org.*status code 429' "$RUNNER_TEMP/jvm.log"; then
+            mkdir -p "$HOME/.gradle/init.d"
+            cat > "$HOME/.gradle/init.d/central.gradle" <<'END'
+          gradle.settingsEvaluated { settings ->
+            [settings.pluginManagement.repositories,settings.dependencyResolutionManagement.repositories].each { repos ->
+              repos.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                if (repo.url?.host == 'repo.maven.apache.org') repo.url = java.net.URI.create('https://repo1.maven.org/maven2/')
+              }
+            }
+          }
+          END
+            check_build
+          fi
+          grep -q 'BUILD SUCCESSFUL' "$RUNNER_TEMP/jvm.log"
+          test -c /dev/kvm
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+      - name: Android instrumentation API 35
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          disable-animations: true
+          script: gradle -p apps/android/naxa360 --console=plain --max-workers=2 connectedDebugAndroidTest > "$RUNNER_TEMP/android.log" 2>&1
+      - name: Report counts and verify identity coverage
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, re, xml.etree.ElementTree as ET
+          root=pathlib.Path(os.environ["APP"])/"build"
+          ok=True
+          for key,folder in [('jvm','test-results/testDebugUnitTest'),('android','outputs/androidTest-results/connected')]:
+              tests=[t for p in (root/folder).rglob('TEST-*.xml') for t in ET.parse(p).iter("testcase")]
+              failures=[t for t in tests if t.find("error") is not None or t.find("failure") is not None]
+              passed=[t for t in tests if t not in failures and t.find('skipped') is None]
+              identity=sum(t.get("classname","").endswith(".NaxaIdentityTest") for t in passed)
+              print(key, "passed",len(passed),"failed",len(failures),"skipped",len(tests)-len(failures)-len(passed),"identity",identity)
+              ok &= bool(passed) and not failures and (key!="android" or identity>0)
+              log=pathlib.Path(os.environ["RUNNER_TEMP"])/(key+".log")
+              if log.exists():
+                  data=log.read_text(errors="replace")
+                  for tag in ("Could not resolve", "Compilation error", "status code 429", "No connected devices", "OutOfMemoryError", "SDK location not found"):
+                      if tag in data: print(tag)
+                  for line in re.findall(r'/([A-Za-z0-9_]+\.kt:\d+:\d+)',data)[:12]: print(line)
+                  for task in re.findall(r'> Task (:[A-Za-z0-9_:]+) FAILED',data): print(task)
+          if not ok: raise SystemExit(1)
+          PY
