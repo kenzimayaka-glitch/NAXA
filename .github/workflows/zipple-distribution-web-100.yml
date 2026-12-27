@@ -1,0 +1,234 @@
+name: ZippLe Web et PWA · Production 7
+on:
+  push:
+    branches: ['main']
+    paths: ['.github/workflows/zipple-distribution-web-100.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  android:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    environment: production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      APP: zipple-android
+      CHECKSUM: 88ccb77f9d7ee79377467b661755492aa0681f711c379d709c1a0d163fc40ab3
+      SOURCE: 20e5674af2a64ab4896034f87da4833ec2dbf538
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Contrôler les empreintes de chaque entrée privée avant livraison
+        id: verified
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          ci=os.environ['GITHUB_SHA']
+          assert os.environ['GITHUB_WORKFLOW_SHA']==ci and os.environ['GITHUB_REF']=='refs/heads/main'
+          assert read('git/commits/'+ci)['sha']==ci
+          print('CI Jobly',ci)
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=ci%2Fzipple-android-refonte-service'
+          for i in range(90):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          data=b''.join(base64.b64decode(read("git/blobs/"+sha)['content']) for sha in ids)
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+          plain=AESGCM(aes).decrypt(data[32:44],data[44:],None)
+          assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
+          pkg=json.loads(plain)
+          assert pkg['ref']==os.environ["SOURCE"]
+          import subprocess
+          from concurrent.futures import ThreadPoolExecutor
+          def unpack(entries):
+              parts=[]
+              for k,sha in entries:
+                  b=base64.b64decode(read('git/blobs/'+sha)['content'])
+                  parts.append(zlib.decompress(AESGCM(bytes.fromhex(k)).decrypt(b[:12],b[12:],b'zipple-web')))
+              return json.loads(b''.join(parts))
+          for dep,data in unpack(pkg['deps']).items():
+              assert (dep.startswith('apps/android/zipple/') or dep.startswith('docs/apps/zipple/')) and dep.endswith('.kt') and '..' not in dep
+              f=Path(dep)
+              f.parent.mkdir(parents=True,exist_ok=True)
+              f.write_text(data)
+          files=unpack(pkg['slices'])
+          files.update(unpack(pkg['changes']))
+          root=Path('site')
+          assert set(files)<=set(pkg['manifest'])
+          def recover(entry):
+              name,sha=entry
+              assert '..' not in name and not name.startswith('/')
+              def check(b):return hashlib.sha1(b'blob '+str(len(b)).encode()+b'\0'+b).hexdigest()==sha
+              if name in files:b=files[name].encode()
+              else:
+                  assert name.startswith('public/')
+                  asset=name[7:]
+                  for i in range(3):
+                      alt=asset.replace('zipple-dining/','assets/dining-reference/').replace('zipple-scans/','assets/dining-scans/')
+                      try:
+                          b=subprocess.check_output(['curl','-fsSL','--max-time','22','https://naxa-zipple.pages.dev/'+(asset if i%2==0 else alt)+'?ref='+pkg['ref'][:8]])
+                          if i==0 and name.endswith('.png'):print('IMAGE',name,len(b))
+                          if check(b):break
+                      except Exception:pass
+                      time.sleep(.5)
+                  else:raise RuntimeError('asset '+name)
+              assert check(b),name
+              f=root/name
+              f.parent.mkdir(parents=True,exist_ok=True)
+              f.write_bytes(b)
+          with ThreadPoolExecutor(7) as pool:list(pool.map(recover,pkg['manifest'].items()))
+          print("VERIFIED",len(pkg['manifest']),pkg['ref'])
+          p=root/'package.json'
+          d=json.loads(p.read_text())
+          for dep in ['@famille/contracts','@famille/design-system']:
+              assert d['dependencies'].pop(dep).startswith("file:")
+          p.write_text(json.dumps(d))
+          Path('/tmp/qa.cjs').write_text(pkg['qa'])
+          PY
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Compiler le site, les images et la PWA
+        run: |
+          set -euo pipefail
+          export VITE_ZIPPLE_API_URL=https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/zipple-n1
+          export VITE_ZIPPLE_BUSINESS_API_URL=https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/zipple-business
+          mkdir proof
+          npm install --prefix /tmp/cli --no-audit --no-fund playwright-core@1.57.0 tsx@4.21.0 wrangler@4.164.0 axe-core@4.11.0 >/tmp/tools.txt &
+          tools=$!
+          cd site
+          npm install --ignore-scripts --no-audit --no-fund >/tmp/npm.txt
+          npm run build >/tmp/build.txt 2>&1 || { head -c 390 /tmp/build.txt; exit 1; }
+          test -f dist/_worker.js
+          test -f dist/zipple-precache.json
+          ! grep -q 'shell-v8' dist/sw.js
+          wait "$tools"
+          cd ..
+          mkdir -p apps/web
+          ln -s "$PWD/site" apps/web/zipple
+          site/node_modules/.bin/esbuild site/src/business/{GuestStudio.test,ServiceState.test,ExperienceVisualFixture}.tsx --platform=node --bundle --loader:.css=empty --out-extension:.js=.cjs --outdir=site/qa
+          node --test site/qa/*.test.cjs >/tmp/spec || { grep -E '^(not ok|# fail)' /tmp/spec; touch /tmp/failed; }
+          grep -E '^# (pass|fail)' /tmp/spec
+          node site/qa/ExperienceVisualFixture.cjs
+          (cd site/dist && find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum) | tee proof/build.sha
+      - name: Valider la navigation responsive, les cartes et la reprise hors ligne
+        run: |
+          set -eu
+          python3 -m http.server 4173 --directory site/dist >/tmp/server.log 2>&1 &
+          node /tmp/qa.cjs
+          test ! -e /tmp/failed
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: ZippLe-Web-PWA
+          path: proof/
+          retention-days: 14
+      - name: Publier les paquets admis et revenir à la version initiale sur écart
+        shell: python
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          import os,sys,time,hashlib,json,urllib.request as req,urllib.parse as parse,subprocess as sp,pathlib as pl,re
+          P=pl.Path
+          def api(path,method='GET'):
+              url='https://api.cloudflare.com/client/v4/accounts/'+os.environ['CLOUDFLARE_ACCOUNT_ID']+'/pages/projects/'+path
+              headers={'Authorization':'Bearer '+os.environ['CLOUDFLARE_API_TOKEN']}
+              with req.urlopen(req.Request(url,headers=headers,method=method),timeout=35) as r:
+                  response=json.load(r)
+                  assert response['success']
+                  return response['result']
+          def receipt(item):
+              return item['deployment_trigger']['metadata'].get('commit_hash')
+          def read(host,path=''):
+              url='https://'+host+'/'+parse.quote(path,safe='/')+'?release='+os.environ['GITHUB_RUN_ID']+'&t='+str(time.time_ns())
+              return hashlib.sha256(sp.check_output(['curl','--silent','--show-error','--fail','--retry','2','--max-time','20',url])).hexdigest()
+          project='naxa-zipple'
+          host=project+'.pages.dev'
+          branch='work/zipple-completion-20261126'
+          old='70ffad2d-0fbe-43df-97f3-dd07bfcbce70'
+          candidate=os.environ['SOURCE']
+          p=api(project)
+          original=p['canonical_deployment']
+          print('CURRENT',original['id'],receipt(original),flush=True)
+          assert p['production_branch']==branch and original['id']==old and receipt(original)=='f162d4771b41ef1f44cbce8e68205f5212d1c820'
+          snapshot=read(host)
+          dest=P('site')
+          assert (dest/'dist/_worker.js').exists()
+          digest=sp.check_output("cd site/dist && find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum",shell=True).decode()
+          assert digest==P("proof/build.sha").read_text()
+          args=['/tmp/cli/node_modules/.bin/wrangler','pages','deploy','dist','--project-name='+project,'--branch='+branch,'--commit-hash='+candidate,'--commit-dirty=true','--commit-message=ZippLe Web '+candidate[:8]]
+          assert api(project)['canonical_deployment']['id']==old
+          try:
+              proc=sp.run(args,cwd=dest,stdout=sp.PIPE,stderr=sp.STDOUT,text=True,timeout=235)
+              if proc.returncode:raise RuntimeError('publication')
+              for _ in range(30):
+                  live=api(project)['canonical_deployment']
+                  if live['id']!=old:break
+                  time.sleep(3)
+              assert live['id']!=old and receipt(live)==candidate and live['environment']=='production'
+              print('VERSION',live['id'],flush=True)
+              def local(path):return hashlib.sha256((dest/'dist'/path).read_bytes()).hexdigest()
+              for _ in range(25):
+                  if read(host)==local('index.html'):break
+                  time.sleep(3)
+              assert read(host)==local('index.html')
+              index=(dest/'dist/index.html').read_text()
+              entries=['sw.js','manifest.webmanifest','zipple-precache.json']
+              entries+=re.findall(r'["\x27]/(assets/[^"\x27?#]+\.(?:js|css))["\x27]',index)
+              assert len(entries)>=5
+              for f in entries:assert read(host,f)==local(f),f
+              safe={k:v for k,v in os.environ.items() if k in ('PATH','HOME','LANG','CI','TMPDIR','DISPLAY')}
+              sp.run(['node','/tmp/qa.cjs','https://'+host+'/'],env=safe,check=True,timeout=165)
+              assert api(project)['canonical_deployment']['id']==live['id']
+              print('VERIFIED LIVE',live['id'],host,candidate,1+len(entries),flush=True)
+          except Exception:
+              live=api(project)['canonical_deployment']
+              if live['id']!=old and receipt(live)==candidate:
+                  api(project+'/deployments/'+old+'/rollback','POST')
+                  for _ in range(25):
+                      if api(project)['canonical_deployment']['id']==old and read(host)==snapshot:break
+                      time.sleep(3)
+                  assert api(project)['canonical_deployment']['id']==old and read(host)==snapshot
+                  print('ROLLBACK',old,'confirmed',flush=True)
+              raise
