@@ -1,20 +1,38 @@
-name: ZippLe Android · mesures du candidat signé
+name: ZippLe et GrillaD · Recette Connect isolée
 on:
   push:
     branches: ['ci/zipple-android-refonte-service']
     paths: ['.github/workflows/zipple-android-refonte.yml']
 permissions:
   contents: read
-  actions: read
 jobs:
   android:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
       APP: zipple-android
-      CHECKSUM: 84c7d140f44b40cbef0cc0054087daa43cfbcef53255df7d4df8dadcf15bd91b
-      SOURCE: 5031655518b3b2bbd95a0bf29f32498f81333622
+      CHECKSUM: 99e89461288e58536ac54c7e6c8cfeb539e58ae099510487a259e2fc4ba0414f
+      SOURCE: 58f686e2ea465cce875f04ca100ae7d64260380a
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: connect_qa
+          POSTGRES_PASSWORD: isolated-fixture
+        ports: ['127.0.0.1:5432:5432']
+        options: --health-cmd "pg_isready -U postgres -d connect_qa" --health-interval 5s --health-timeout 5s --health-retries 12
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: base
+          ref: e7de4a7d8952e8d971fecd9e760cdc883bd5ed6d
+          sparse-checkout: |
+            integration/FAMILLE-NAXA/docs/apps/zipple/n2-n5
+            integration/FAMILLE-NAXA/docs/apps/zipple/n1/backend
+            integration/FAMILLE-NAXA/apps/web/zipple/src
+            integration/FAMILLE-NAXA/supabase/drafts
+            integration/FAMILLE-NAXA/supabase/functions/grillad-drive
       - name: Préparer le canal éphémère du runner
         id: delivery
         run: |
@@ -65,107 +83,73 @@ jobs:
                   if e.code not in (404,502,503):raise
                   time.sleep(8)
           else: raise SystemExit('Entrée absente')
-          data=b''.join(base64.b64decode(read("git/blobs/"+sha)['content']) for sha in ids)
           f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
           key=X25519PrivateKey.from_private_bytes(f.read_bytes())
           f.unlink()
-          secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
-          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
-          plain=AESGCM(aes).decrypt(data[32:44],data[44:],None)
-          assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
-          pkg=json.loads(plain)
-          assert pkg['ref']==os.environ["SOURCE"]
-          assert pkg["apk"]=="0b4ded42550e20605b311c2042e656f813a39173df0ceef62cc823fa21de9fa0"
-          assert read("actions/runs/52093249379")["head_sha"]=="f447c4f428b8fce26a0eae7bcc740436fbf24116"
-          assert read("actions/runs/52093249379")["conclusion"]=="success"
-          j=Path(os.environ["RUNNER_TEMP"])/"transfer"
-          j.write_text(json.dumps(pkg))
-          j.chmod(0o600)
+          parts=[]
+          for sha in ids:
+              data=base64.b64decode(read("git/blobs/"+sha)['content'])
+              secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+              aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+              parts.append(AESGCM(aes).decrypt(data[32:44],data[44:],None))
+          assert hashlib.sha256(''.join(hashlib.sha256(p).hexdigest() for p in parts).encode()).hexdigest()==os.environ["CHECKSUM"]
+          pkg=json.loads(b''.join(parts))
+          assert pkg['ref']==os.environ['SOURCE']
+          for path,digest in pkg['manifest'].items():
+              assert '..' not in Path(path).parts and path.startswith(('docs/apps/zipple/','apps/web/zipple/','scripts/grillad/','supabase/','apps/web/grillad/'))
+              b=zlib.decompress(base64.b64decode(pkg['delta'][path])) if path in pkg['delta'] else (Path('base/integration/FAMILLE-NAXA')/path).read_bytes()
+              assert hashlib.sha1(b'blob %d\0'%len(b)+b).hexdigest()==digest,path
+              out=Path('source')/path
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+          print('Source vérifiée',pkg['ref'],len(pkg['manifest']))
+          print("GrillaD", "17bb6a636927b371d6be65e06315c7eff4b8d0f0")
           PY
-      - uses: actions/download-artifact@v4
+      - uses: actions/setup-node@v4
         with:
-          name: ZippLe-Android-0.3.0-3-prive
-          github-token: ${{ github.token }}
-          run-id: 52093249379
-      - name: Relire le paquet livré
+          node-version: 24
+      - name: Reprendre les deux paiements ZIPPLE et les deux commandes GrillaD
+        working-directory: source
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: "5432"
+          PGUSER: postgres
+          PGDATABASE: connect_qa
+          PGPASSWORD: isolated-fixture
+          CONNECT_HTTP_V5: '1'
+          CONNECT_HTTP_V6: '1'
         run: |
-          python3 - <<'PY'
-          import json,os,pathlib,subprocess,hashlib
-          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'transfer'
-          pkg=json.loads(p.read_text())
-          data=subprocess.run(['7z','x','-so','-p'+pkg['password'],'ZippLe-prive.zip'],capture_output=True)
-          assert not data.returncode and hashlib.sha256(data.stdout).hexdigest()==pkg['apk']
-          pathlib.Path("signed.apk").write_bytes(data.stdout)
-          PY
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs signed.apk | grep -Fx "Signer #1 certificate SHA-256 digest: aed43a5434a73007e326cd20376e3dd1c93627902365e29f91c7802693e25c48"
-      - name: Mesurer le démarrage et le rendu de l’écran d’entrée
-        run: |
-          sudo chown "$(whoami)" /dev/kvm
-          cat > perf.sh <<'SH'
           set -euo pipefail
-          pkg=cm.naxa.zipple
-          api=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
-          adb install signed.apk
-          adb shell settings put system font_scale 2.0
-          sleep 4
-          for round in 1 2 3; do
-            adb shell am force-stop "$pkg"
-            adb shell am start -W -n "$pkg/.MainActivity" > launch
-            grep -q "Status: ok" launch
-            elapsed=$(awk '/TotalTime:/ {print $2}' launch)
-            test -n "$elapsed"
-            echo "Z08 START $api $round $elapsed"
-            sleep 4
-          done
-          adb shell dumpsys input_method > ime
-          if grep -q 'mInputShown=true' ime; then adb shell input keyevent 4; sleep 1; fi
-          size=$(adb shell wm size | head -1 | sed 's/.*: //' | tr -d '\r')
-          x=${size%x*}
-          y=${size#*x}
-          adb shell dumpsys gfxinfo "$pkg" reset >/dev/null
-          for cycle in 1 2 3 4; do
-            adb shell input swipe 9 $((y*3/4)) 9 $((y/4)) 550
-            sleep 0.5
-            adb shell input swipe 9 $((y/4)) 9 $((y*3/4)) 550
-            sleep 0.5
-          done
-          adb shell pidof "$pkg"
-          adb shell dumpsys gfxinfo "$pkg" > gfx
-          python3 - "$api" <<'REPORT'
+          npm install --no-audit --ignore-scripts --no-fund --no-save tsx@4.20.6 react@18.3.1 react-dom@18.3.1 jspdf@4.2.1 qrcode@1.5.4 esbuild@0.25.10 playwright-core@1.55.0 jsonwebtoken@9.0.2
+          sudo apt-get update -qq
+          sudo apt-get install -qq -y poppler-utils zbar-tools
+          docker pull postgrest/postgrest:v12.2.3
+          flow="$RUNNER_TEMP/v5.log"
+          set +e
+          node scripts/grillad/verify-edge-v31.mjs --connect-served --inventory --test-name-pattern='^(ZG01 C01|V2 Z02)' > "$flow" 2>&1
+          result=$?
+          set -e
+          python3 - "$flow" <<'PY'
           import re,sys
-          data=open("gfx").read()
-          for line in data.splitlines():
-              if re.match('^(Total frames rendered|Janky frames|[0-9]+th percentile|Number Slow UI thread|Number Missed Vsync|Pipeline=)',line.strip()):
-                  print("Z08 FRAME",sys.argv[1],line.strip())
-          assert any(int(n)>0 for n in re.findall('Total frames rendered: (\\d+)',data))
-          REPORT
-          adb shell uiautomator dump /sdcard/current.xml
-          adb exec-out cat /sdcard/current.xml > screen
-          python3 - "$api" <<'REPORT'
-          import sys,xml.etree.ElementTree as ET
-          nodes=[n for n in ET.parse('screen').iter('node') if n.get('package')=='cm.naxa.zipple']
-          assert len(nodes)>1
-          buttons=[n for n in nodes if n.get("class")=="android.widget.Button"]
-          def named(b):
-              return any(n.get('text','').strip() or n.get('content-desc','').strip() for n in b.iter('node'))
-          print("Z08 TREE",sys.argv[1],len(nodes),len(buttons),sum(named(b) for b in buttons))
-          assert all(named(b) for b in buttons)
-          REPORT
-          SH
-      - uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 26
-          target: google_apis
-          arch: x86_64
-          disable-animations: true
-          script: bash perf.sh
-      - uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 35
-          target: google_apis
-          arch: x86_64
-          disable-animations: true
-          script: bash perf.sh
-      - name: Nettoyer le runner
+          for line in open(sys.argv[1]):
+            if re.search(r'Hosted manifests|^#? ?(V5 |V6 |Z02 |ZG01 |PostgREST|grillad_[a-z]+:|zp_[a-z_]+:)|^ℹ|^✔|^✖|^not ok|^ok |^# tests|^# pass|^# fail|Error|expected:|actual:| at .*(mjs|\.ts):|^\s*[0-9]+ !==|^\s*\d+ [|]',line):
+              if not re.search(r'([a-zA-Z0-9_-]{36,}\.|Bearer |apikey|password|Guest [a-f0-9]{32})',line,re.I):print(line[:180].rstrip())
+          PY
+          test "$result" = 0
+          grep -Fq 'Hosted manifests: GrillaD v34 6/6, Drive v4 2/2, ZIPPLE v8 2/2' "$flow"
+          grep -Fq 'V6 ZG01 C01 final unit' "$flow"
+          grep -Fq 'Z02 Chromium EN credit' "$flow"
+          grep -Fq 'Z02 Chromium FR mixed' "$flow"
+          grep -Eq '(pass +3$|pass 3$)' "$flow"
+      - name: Supprimer le transport et la base de recette du runner
         if: always()
-        run: rm -f signed.apk ZippLe-prive.zip "$RUNNER_TEMP/transfer" "$RUNNER_TEMP/one-use.key"
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGUSER: postgres
+          PGPASSWORD: isolated-fixture
+        run: |
+          docker rm -f "connect-qa-$GITHUB_RUN_ID" >/dev/null 2>&1 || true
+          dropdb --if-exists --force connect_qa
+          test "$(psql -XAtq -d postgres -c "select count(*) from pg_database where datname='connect_qa'")" = 0
+          echo "Base jetable supprimée"
