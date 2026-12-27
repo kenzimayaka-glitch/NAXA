@@ -1,0 +1,117 @@
+name: Services - Contrats directs et accessibilité
+on:
+  push:
+    branches: ['qa/services-double-sim-20261227']
+    paths: ['.github/workflows/ns-controles-directs.yml']
+permissions:
+  contents: read
+jobs:
+  contrats:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: integration/FAMILLE-NAXA
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            qa-registre
+            qa-session
+            integration/FAMILLE-NAXA/.github/scripts/naxa-services
+            integration/FAMILLE-NAXA/.github/workflows
+            integration/FAMILLE-NAXA/docs/naxa-services/operations
+            integration/FAMILLE-NAXA/apps/android/naxa-services
+            integration/FAMILLE-NAXA/apps/android/naxa-services-beneficiary
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-customer-promotions
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-notifications
+            integration/FAMILLE-NAXA/apps/web/naxa-services
+            integration/FAMILLE-NAXA/scripts/naxa-services
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-referrals
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-meeting-media
+            integration/FAMILLE-NAXA/supabase/functions/_shared
+            integration/FAMILLE-NAXA/infra/backup
+            integration/FAMILLE-NAXA/supabase/drafts
+            integration/FAMILLE-NAXA/supabase/tests/drafts
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-auth
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-accounting
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-attendance-cleanup
+            integration/FAMILLE-NAXA/packages
+      - name: Contrôler le contenu du candidat avant exécution
+        id: integrity
+        run: |
+          cp -a "$GITHUB_WORKSPACE/qa-registre/." .
+          cp -a "$GITHUB_WORKSPACE/qa-session/." .
+          python - <<'PY'
+          import pathlib, json, hashlib
+          manifest = json.load(open("source.json"))
+          for p, expected in manifest["blobs"].items():
+              b = pathlib.Path(p).read_bytes()
+              assert hashlib.sha1(b"blob %d\0"%len(b)+b).hexdigest() == expected, p
+          print("SOURCE", manifest["commit"],len(manifest["blobs"]), "blobs vérifiés")
+          PY
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Contrôles directs du registre
+        run: |
+          set -euo pipefail
+          echo 'B4-02'
+          node --test packages/finance-core/test/finance.test.js
+          echo 'B4-03'
+          node --test '--test-name-pattern=commission' packages/finance-core/test/finance.test.js
+          echo 'B4-04'
+          node --test '--test-name-pattern=commission|reversal' packages/finance-core/test/finance.test.js
+          echo 'B5-03'
+          node --test '--test-name-pattern=payment|provider' packages/finance-core/test/finance.test.js
+          echo 'B6-01'
+          node scripts/naxa-services/audit-commercial-interactions.mjs
+      - name: Installation isolée des dépendances de test
+        run: npm install --no-audit --no-fund
+      - name: Catalogue, service hors connexion et contrats de synchronisation
+        run: |
+          node --test packages/billing-core/test/*.test.js
+          npm test --workspace @famille/offline-web
+          npm run test:contracts
+      - name: Inspect public app on small and large screens
+        if: ${{ !cancelled() && steps.integrity.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          npm install --no-save --no-package-lock --no-audit --no-fund @playwright/test@1.56.1 axe-core@4.10.3
+          npx playwright install chromium
+          export VITE_NAXA_SERVICES_AUTH_URL=https://naxa-services-e2e.invalid/functions/v1/naxa-services-auth
+          export VITE_SUPABASE_ANON_KEY=naxa-services-e2e-public-anon-key-not-a-secret
+          npm run dev --workspace @famille/naxa-services-web -- --host 127.0.0.1 --port 4173 --strictPort &
+          curl -fsS --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:4173 >/dev/null
+          node <<'JS'
+          const {chromium}=require('@playwright/test');
+          (async()=>{
+            const browser=await chromium.launch();
+            try {
+              for(const width of [320,412,1280]){
+                const page=await browser.newPage({viewport:{width,height:800}});
+                await page.goto('http://127.0.0.1:4173');
+                await page.locator('button:visible').first().waitFor();
+                await page.keyboard.press('Tab');
+                if(!await page.evaluate(()=>document.activeElement!==document.body && document.documentElement.scrollWidth<=innerWidth+1))throw Error('Focus or overflow '+width);
+                await page.addScriptTag({path:require.resolve('axe-core/axe.min.js')});
+                for(const theme of ["light","dark"])for(const locale of ["fr","en","ff-CM"]){
+                if(!await page.locator(".auth-app."+theme).count())await page.locator(".auth-theme-toggle").click();
+                await page.locator(".language-picker select").first().selectOption(locale);
+                await page.waitForFunction(l=>document.documentElement.lang===l,locale);
+                await page.locator(".auth-app."+theme).waitFor();
+                if(!await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1))throw Error("Overflow "+width+locale);
+                for(const screen of ['login','recovery']){
+                if(screen==='recovery')await page.locator('.auth-form-wrap .link-button').click();
+                const results=await page.evaluate(async()=>{const r=await axe.run(document,{runOnly:{type:'tag',values:['wcag2a','wcag2aa','wcag21a','wcag21aa']}});return r.violations.map(v=>[v.id,v.impact,v.nodes.map(n=>n.target)])});
+                console.log(width,theme,locale,screen,JSON.stringify(results));
+                if(results.some(v=>['critical','serious'].includes(v[1])))process.exitCode=1;
+                if(screen==='recovery')await page.locator('.auth-form-wrap .link-button').click();
+                }
+                }
+                await page.close();
+              }
+            } finally {await browser.close()}
+          })().catch(e=>{console.error(e);process.exitCode=1});
+          JS
