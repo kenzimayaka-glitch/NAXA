@@ -1,0 +1,490 @@
+name: NAXA Edu · Variantes du portail isolé
+run-name: "Edu · 1bde40146 · Classe isolée sur deux Android"
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/audrey-edu-pair.yml']
+permissions:
+  contents: read
+  actions: read
+env:
+  SOURCE: "1bde40146e3388ff4dc89d5d45238cd2240bcc9b"
+jobs:
+  verify:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: ea
+            title: Edu Android
+            pack: "611313eca2a68e4878b2b591d99846c36187a89ddb94cb9efac8b8a93ca2b14a"
+            cache: "ff177f4bb017da4a1cfaa1af7ac19a4b7be8b3e0"
+            dirs: |
+              integration/FAMILLE-NAXA/apps/android/campus237/src
+              integration/FAMILLE-NAXA/apps/android/bootik/src/main/res/font
+              integration/FAMILLE-NAXA/packages/duo-android
+              integration/FAMILLE-NAXA/packages/core-android/src
+            app: naxa-edu
+            apk: apps/android/campus237/build/outputs/apk/release
+            module: ":campus237"
+            gradle: "8.7"
+            api: 34
+            tests: "cm.naxa.campus237.CampusLinkedTest,cm.naxa.campus237.CampusDisplayTest,cm.naxa.campus237.CampusSchoolClientTest,cm.naxa.campus237.CampusSchoolEntryTest,cm.naxa.campus237.CampusRoleDeviceTest,cm.naxa.campus237.CampusTourTest,cm.naxa.campus237.CampusScenesTest,cm.naxa.campus237.CampusSchoolExamsTest,cm.naxa.campus237.CampusSchoolReportTest,cm.naxa.campus237.CampusSchoolReceiptsTest"
+    name: ${{ matrix.title }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 68
+    env:
+      LANE: ${{ matrix.lane }}
+      PACK: ${{ matrix.pack }}
+    steps:
+      # The Jobly revisions are read-only caches. Every output byte must match an Audrey blob.
+      - name: Préparer une réception à usage unique
+        id: delivery
+        run: |
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          k=X25519PrivateKey.generate()
+          (Path(os.environ['RUNNER_TEMP'])/'recipient.key').write_bytes(k.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=k.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:print('pub='+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: delivery-${{ matrix.lane }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.cache }}
+          path: objects
+          persist-credentials: false
+          sparse-checkout: ${{ matrix.dirs }}
+      - name: Vérifier la révision et chaque fichier source Audrey
+        id: verified
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, os, urllib.request, urllib.error, time, base64, json, zlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from pathlib import Path
+          env=os.environ
+          lane=env['LANE']
+          context=(':'.join([env['GITHUB_RUN_ID'],lane,env['SOURCE'],env['PACK']])).encode()
+          prefix='# receipt '+env['GITHUB_RUN_ID']+' '+lane+' '
+          url='https://api.github.com/repos/'+env['GITHUB_REPOSITORY']+'/contents/.github/workflows/audrey-edu-pair.yml?ref=main'
+          request=urllib.request.Request(url,headers={'Authorization':'Bearer '+env['GH_TOKEN'],'Accept':'application/vnd.github.raw+json','Cache-Control':'no-cache'})
+          for attempt in range(120):
+              try:
+                  with urllib.request.urlopen(request,timeout=20) as response: text=response.read().decode()
+                  record=''.join(s[len(prefix):] for s in text.splitlines() if s.startswith(prefix))
+                  if record:break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,429,500,502,503,504):raise
+              except (TimeoutError,urllib.error.URLError):pass
+              time.sleep(6)
+          else:raise SystemExit('Reception Audrey timeout')
+          data=base64.b64decode(record,validate=True)
+          secret=Path(env['RUNNER_TEMP'])/'recipient.key'
+          private=X25519PrivateKey.from_private_bytes(secret.read_bytes())
+          secret.unlink()
+          shared=private.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=context).derive(shared)
+          raw=AESGCM(key).decrypt(data[32:44],data[44:],context)
+          if hashlib.sha256(raw).hexdigest()!=env['PACK']:raise SystemExit('Unexpected input')
+          payload=json.loads(zlib.decompress(raw))
+          if payload['source']!=env['SOURCE'] or not payload['entries']:raise SystemExit('Wrong source')
+          cache=Path('objects')
+          if lane.startswith('e'):cache=cache/'integration'/'FAMILLE-NAXA'
+          output=Path('audrey')
+          output.mkdir()
+          for name,(digest,base,body) in payload['entries'].items():
+              for path in (name,base):
+                  if path and (Path(path).is_absolute() or '..' in Path(path).parts or '.git' in Path(path).parts):raise SystemExit('Path denied')
+              content=(cache/base).read_bytes() if base else body.encode()
+              git=hashlib.sha1(b'blob '+str(len(content)).encode()+b'\0'+content).hexdigest()
+              if digest!=git:raise SystemExit('Mismatch for '+name)
+              dest=output/name
+              dest.parent.mkdir(parents=True,exist_ok=True)
+              dest.write_bytes(content)
+          print('AUDREY VERIFIED',env['SOURCE'],lane,len(payload['entries']),'blobs')
+          with open(env['GITHUB_STEP_SUMMARY'],'a') as out:print('Audrey',env['SOURCE'],lane,len(payload['entries']),'fichiers conformes',file=out)
+          PY
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Vérifier le contrat du portail et les droits en mémoire
+        working-directory: audrey
+        run: node --test apps/web/campus237/test/school-portal-http.test.mjs apps/web/campus237/test/school-case.test.mjs
+      - uses: actions/setup-java@v4
+        if: endsWith(matrix.lane,'a')
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        if: endsWith(matrix.lane,'a')
+        with:
+          cache-disabled: true
+          gradle-version: ${{ matrix.gradle }}
+      - name: Configurer le miroir Maven Central de Google pour ce runner
+        if: endsWith(matrix.lane,'a')
+        run: |
+          set -euo pipefail
+          base=https://maven-central.storage-download.googleapis.com/maven2/
+          curl -fsSL --max-time 20 --retry 2 "${base}org/jetbrains/kotlin/kotlin-reflect/1.9.22/kotlin-reflect-1.9.22.pom" -o /dev/null
+          init="${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          mkdir -p "$init"
+          cat >"$init/naxa-central.gradle" <<'GROOVY'
+          settingsEvaluated { s ->
+              [s.pluginManagement.repositories,s.dependencyResolutionManagement.repositories].each { repos ->
+                  repos.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url.host in ['repo.maven.apache.org','repo1.maven.org']) {
+                          repo.url = java.net.URI.create("https://maven-central.storage-download.googleapis.com/maven2/")
+                      }
+                  }
+              }
+          }
+          GROOVY
+      - name: Installer le relais et les clients de laboratoire sans aucune identité réelle
+        working-directory: audrey
+        run: |
+          cat > apps/android/campus237/src/androidTest/java/cm/naxa/campus237/CampusRoomDeviceTest.kt <<'KT'
+          package cm.naxa.campus237
+          
+          import java.io.ByteArrayOutputStream
+          import androidx.compose.runtime.*
+          import androidx.compose.foundation.Image
+          import androidx.compose.ui.graphics.asImageBitmap
+          import androidx.compose.foundation.layout.height
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.platform.testTag
+          import androidx.compose.ui.Alignment
+          import androidx.compose.foundation.layout.Box
+          import android.content.ContentValues
+          import android.graphics.Bitmap
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.Paint
+          import android.provider.MediaStore
+          import androidx.compose.ui.test.*
+          import androidx.compose.ui.unit.dp
+          import androidx.compose.ui.semantics.SemanticsActions
+          import androidx.test.platform.app.InstrumentationRegistry
+          import androidx.test.uiautomator.By
+          import androidx.test.uiautomator.UiDevice
+          import androidx.compose.ui.test.junit4.createComposeRule
+          import kotlinx.coroutines.*
+          import org.json.JSONObject
+          import org.junit.After
+          import org.junit.Assert.*
+          import org.junit.Rule
+          import org.junit.Test
+          import java.net.Socket
+          import java.net.InetSocketAddress
+          
+          // The only loopback adapter is compiled in the instrumentation APK.
+          // ADB reverse connects to the isolated portal listening on the disposable runner.
+          class CampusRoomDeviceTest {
+              @get:Rule val ui=createComposeRule()
+              private var lane="standard"
+              private var labBearer=""
+              @Volatile private var loseNextReply=false
+              private val transport=SchoolTransport { request,bearer,body ->
+                  if(bearer!=null && request==SchoolRequest.PORTAL)labBearer=bearer
+                  withContext(Dispatchers.IO) {
+                      Socket().use { socket->
+                          socket.connect(InetSocketAddress("127.0.0.1",41763),4000)
+                          socket.soTimeout=8000
+                          val message=JSONObject().put("lane",lane).put("request",request.name).put("bearer",bearer).put("body",body)
+                          socket.getOutputStream().write((message.toString()+"\n").toByteArray())
+                          val reply=JSONObject(socket.getInputStream().bufferedReader().readLine())
+                          checkSchoolStatus(reply.getInt("status"))
+                          if(loseNextReply && body.optString("action")=="transition") {
+                              loseNextReply=false
+                              throw java.io.IOException("lost acknowledgement after commit")
+                          }
+                          reply.getJSONObject("body")
+                      }
+                  }
+              }
+              private val client=CampusSchoolClient("classroom-fixture",transport)
+              @After fun close(){client.clear();CampusPortalSession.clear()}
+          
+              private fun signIn(role:String) {
+                  ui.runOnIdle { client.clear() }
+                  val slot=listOf("parent","student","teacher","director").indexOf(role)
+                  ui.waitForIdle()
+                  ui.runOnIdle { runBlocking { client.login("+23700000000"+slot,"fixture") } }
+                  assertEquals(role,CampusPortalSession.campusPortal.value?.scope?.role)
+                  ui.waitForIdle()
+              }
+              private fun snapshot()=checkNotNull(CampusPortalSession.campusPortal.value)
+              private val feed=mutableStateOf<Bitmap?>(null)
+              private fun start(){
+                  ui.setContent { CampusTheme { androidx.compose.material3.Surface {
+                      Box {
+                          CampusSchoolEntry(CampusPortalSession.campusPortal,client){}
+                          feed.value?.let { Image(it.asImageBitmap(),"Lab",Modifier.align(Alignment.Center).height(160.dp).testTag("peer-image")) }
+                      }
+                  } } }
+              }
+              private fun change(role:String,key:String,command:String) {
+                  signIn(role)
+                  val before=snapshot()
+                  val item=before.cases.single{it.ticket==key}
+                  ui.runOnIdle { runBlocking {client.transition(before,item,command)} }
+                  assertEquals(item.version+1,snapshot().cases.single{it.ticket==key}.version)
+              }
+              private fun open(key:String){
+                  val item=snapshot().cases.single{it.ticket==key}
+                  ui.onNodeWithTag("edu-tab-"+item.route).performClick()
+                  ui.onNodeWithText(item.title).performScrollTo().performClick()
+                  ui.waitForIdle()
+              }
+          
+              private fun link(requested:String,school:String=snapshot().scope.school):Socket{
+                  val s=Socket()
+                  s.connect(InetSocketAddress("127.0.0.1",41764),5000)
+                  s.soTimeout=50000
+                  val body=JSONObject().put("bearer",labBearer).put("role",requested).put("room","lesson").put("school",school)
+                  s.getOutputStream().write((body.toString()+"\n").toByteArray())
+                  return s
+              }
+              private fun rejected(role:String,school:String=snapshot().scope.school){
+                  link(role,school).use {assertEquals(0,it.getInputStream().read())}
+              }
+              private fun ownFrame(teacher:Boolean,n:Int):ByteArray {
+                  val b=Bitmap.createBitmap(320,180,Bitmap.Config.ARGB_8888)
+                  val paint=Paint().apply{color=Color.WHITE;textSize=32f}
+                  Canvas(b).apply {
+                      drawColor(if(teacher)Color.rgb(25,46,180) else Color.rgb(20,152,45))
+                      drawRect(12f,115f,14f+n*4,140f,paint)
+                      drawText(if(teacher)"$n / 60" else "60 - $n",40f,87f,paint)
+                  }
+                  val stream=ByteArrayOutputStream()
+                  check(b.compress(Bitmap.CompressFormat.JPEG,78,stream));b.recycle()
+                  return stream.toByteArray()
+              }
+              @Test fun exchangeAcrossVirtualDevices(){
+                  val role=checkNotNull(InstrumentationRegistry.getArguments().getString("eduSide"))
+                  val tutor=role=="teacher"
+                  require(tutor || role=="student")
+                  start()
+                  if(tutor){
+                      signIn("parent")
+                      rejected("parent")
+                      rejected("student")
+                      change("teacher","lesson","publish")
+                      rejected("teacher")
+                      println("EDU_READY_ROOM")
+                  }else{
+                      var ready=false
+                      repeat(16){
+                          if(!ready){
+                              signIn("student")
+                              ready=snapshot().cases.any{it.ticket=="lesson" && it.phase=="published"}
+                              if(!ready)Thread.sleep(1000)
+                          }
+                      }
+                      assertTrue(ready)
+                      change("student","lesson","join")
+                  }
+                  if(tutor) {
+                      var joined=false
+                      repeat(36){
+                          if(!joined){
+                              signIn(role)
+                              joined=snapshot().cases.any{it.ticket=="lesson" && it.phase=="present"}
+                              if(!joined)Thread.sleep(900)
+                          }
+                      }
+                      assertTrue(joined)
+                  }
+                  open("lesson")
+                  rejected(role,"other")
+                  rejected(if(tutor)"student" else "teacher")
+                  val fingerprints=mutableSetOf<Int>()
+                  link(role).use { sock->
+                      val input=java.io.DataInputStream(sock.getInputStream())
+                      val output=java.io.DataOutputStream(sock.getOutputStream())
+                      assertEquals(1,input.read())
+                      rejected(role)
+                      for(n in 1..60){
+                          val packet=ownFrame(tutor,n)
+                          output.writeInt(n)
+                          output.writeInt(packet.size)
+                          output.write(packet)
+                          output.write(ByteArray(1600)) // one 100 ms mono PCM block at 8 kHz, no microphone
+                          output.flush()
+                          assertEquals(n,input.readInt())
+                          val size=input.readInt()
+                          assertTrue(size in 32..65536)
+                          val encoded=ByteArray(size)
+                          input.readFully(encoded)
+                          val pcm=ByteArray(1600)
+                          input.readFully(pcm)
+                          assertTrue(pcm.all{it.toInt()==0})
+                          fingerprints.add(encoded.contentHashCode())
+                          val frame=checkNotNull(android.graphics.BitmapFactory.decodeByteArray(encoded,0,size))
+                          val pixel=frame.getPixel(10,10)
+                          assertEquals(tutor,Color.green(pixel)>Color.blue(pixel))
+                          InstrumentationRegistry.getInstrumentation().runOnMainSync{feed.value=frame}
+                          if(n==30)ui.onNodeWithTag("peer-image").assertIsDisplayed()
+                          Thread.sleep(95)
+                      }
+                      assertEquals(60,fingerprints.size)
+                      if(tutor) {
+                          val before=snapshot()
+                          val item=before.cases.single{it.ticket=="lesson"}
+                          ui.runOnIdle { runBlocking {client.transition(before,item,"withdraw")} }
+                          assertEquals("withdrawn",snapshot().cases.single{it.ticket=="lesson"}.phase)
+                      }
+                      assertEquals(-1,input.read())
+                      ui.runOnIdle{feed.value=null}
+                      ui.onNodeWithTag("peer-image").assertDoesNotExist()
+                  }
+                  signIn(role)
+                  rejected(role)
+                  assertTrue(snapshot().cases.none{it.ticket=="lesson" && it.clip!=null})
+              }
+          }
+          
+          KT
+          cat > apps/web/campus237/test/room-lab.mjs <<'JS'
+          import {createServer} from 'node:net';
+          import {lab} from './school-case-fixture.mjs';
+          const portal=lab();
+          const peers=new Map();
+          let paired=false,denied=0,done=false,checkBusy=false;
+          function readHeader(socket,callback){
+           let header='';
+           socket.setTimeout(55000,()=>socket.destroy());
+           socket.on('error',()=>socket.destroy());
+           function receive(bytes){
+              header+=bytes.toString('utf8');
+              if(header.length>4096)return socket.destroy();
+              if(!header.endsWith('\n'))return;
+              socket.off('data',receive);socket.pause();
+              try{Promise.resolve(callback(JSON.parse(header))).catch(()=>socket.destroy())}catch{socket.destroy()}
+           }
+           socket.on('data',receive);
+          }
+          createServer(socket=>readHeader(socket,async msg=>{
+           const result=await portal.handle(msg);
+           socket.end(JSON.stringify(result)+'\n');
+          })).listen(41763,'127.0.0.1');
+          async function mayJoin(m){
+           if(!['teacher','student'].includes(m.role)||m.room!=='lesson'||m.school!=='north')return false;
+           const user=portal.sessions.get(m.bearer);
+           if(user?.ctx?.role!==m.role||user.ctx.school!==m.school||user.ctx.active!==true)return false;
+           const reply=await portal.handle({request:'PORTAL',bearer:m.bearer,body:{action:'read',id:user.ctx.id}});
+           return reply.status===200 && reply.body.cases?.some(x=>x.ticket==='lesson'&&x.phase==='present'&&x.clip);
+          }
+          createServer(socket=>readHeader(socket,async m=>{
+           if(done || !(await mayJoin(m)) || peers.has(m.role)){denied++;socket.end(Buffer.from([0]));return}
+           peers.set(m.role,{m,socket});
+           if(peers.size!==2)return;
+           const [a,b]=[...peers.values()];
+           if(!await mayJoin(a.m)||!await mayJoin(b.m))throw Error('expired');
+           paired=true;
+           a.socket.write(Buffer.from([1]));b.socket.write(Buffer.from([1]));
+           a.socket.pipe(b.socket);b.socket.pipe(a.socket);
+           console.log('EDU_TWO_ANDROID roles=teacher,student admitted');
+          })).listen(41764,'127.0.0.1');
+          setInterval(async()=>{
+           if(!paired||done||checkBusy)return;
+           checkBusy=true;
+           try{
+              for(const {m} of peers.values())if(!await mayJoin(m)){
+                done=true;for(const {socket} of peers.values()){socket.unpipe();socket.end()}
+                console.log('EDU_TWO_ANDROID grant withdrawn, room closed');
+                break;
+              }
+           }finally{checkBusy=false}
+          },200);
+          process.on('SIGTERM',()=>{
+           console.log('EDU_TWO_ANDROID denied='+denied);
+           process.exit(done&&denied>=11?0:1);
+          });
+          JS
+          node --check apps/web/campus237/test/room-lab.mjs
+          cat > "$RUNNER_TEMP/room.sh" <<'SH'
+          set -euo pipefail
+          cd audrey
+          out=apps/android/campus237/build/outputs/apk
+          serial1=$(adb get-serialno)
+          serial2=emulator-5580
+          test "$serial1" != "$serial2"
+          "$ANDROID_HOME/emulator/emulator" -avd edu_pair -port 5580 -read-only -no-window -no-boot-anim -no-audio -no-snapshot -gpu swiftshader_indirect -camera-back none -camera-front none -memory 1536 -cores 2 -no-metrics > "$RUNNER_TEMP/second.log" 2>&1 &
+          second=$!
+          node apps/web/campus237/test/room-lab.mjs > "$RUNNER_TEMP/room.log" 2>&1 &
+          server=$!
+          cleanup(){
+             kill "$server" 2>/dev/null || true
+             adb -s "$serial2" emu kill || true
+             tail -10 "$RUNNER_TEMP/second.log"
+             grep '^EDU_' "$RUNNER_TEMP/room.log" || true
+          }
+          trap cleanup EXIT
+          for serial in "$serial1" "$serial2"; do
+              for i in {1..100};do
+                if adb -s "$serial" shell getprop sys.boot_completed 2>/dev/null | grep -q 1; then break;fi
+                kill -0 "$second"
+                sleep 3
+              done
+              adb -s "$serial" shell getprop sys.boot_completed | grep 1
+              adb -s "$serial" shell input keyevent 82
+              adb -s "$serial" shell svc wifi disable
+              adb -s "$serial" shell svc data disable
+              adb -s "$serial" install -t "$out"/debug/*.apk
+              adb -s "$serial" install -t "$out"/androidTest/debug/*.apk
+              adb -s "$serial" reverse tcp:41763 tcp:41763
+              adb -s "$serial" reverse tcp:41764 tcp:41764
+          done
+          kill -0 "$server"
+          run_peer(){
+            local target="$1" role="$2"
+            adb -s "$target" shell am instrument -w -e eduSide "$role" -e class cm.naxa.campus237.CampusRoomDeviceTest cm.naxa.campus237.test/androidx.test.runner.AndroidJUnitRunner >"$RUNNER_TEMP/$role.log" 2>&1
+          }
+          run_peer "$serial1" teacher &
+          tutor=$!
+          sleep 8
+          run_peer "$serial2" student &
+          pupil=$!
+          wait "$tutor";wait "$pupil"
+          for name in teacher student;do
+            grep -E 'OK \(|FAILURES|Exception|Error|at cm.naxa|Tests run:|^1\)' "$RUNNER_TEMP/$name.log" | tail -18 || true
+          done
+          for name in teacher student;do
+            grep -qF 'OK (1 test)' "$RUNNER_TEMP/$name.log"
+            echo "EDU_DEVICE $name decoded=60 pcm=60 revoked=1"
+          done
+          kill "$server"
+          wait "$server"
+          SH
+          bash -n "$RUNNER_TEMP/room.sh"
+          gradle --no-daemon --configure-on-demand --max-workers=2 :campus237:assembleDebug :campus237:assembleDebugAndroidTest
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 600 /dev/kvm
+      - name: Échange bidirectionnel et retrait par le professeur de test
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: default
+          profile: pixel_6
+          avd-name: edu_pair
+          ram-size: 1536M
+          disk-size: 4096M
+          emulator-boot-timeout: 420
+          disable-animations: true
+          script: bash "$RUNNER_TEMP/room.sh"
