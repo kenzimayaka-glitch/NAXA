@@ -8,7 +8,7 @@ async function test(engine,size,dark,english,reduce) {
  const p=await context.newPage()
  p.setDefaultTimeout(6500)
  const errors=[], external=[]
- p.on('pageerror',e=>errors.push(e.name))
+ p.on('pageerror',e=>errors.push([e.name,e.message.slice(0,90)]))
  p.on('request',r=>{if(r.url().startsWith('http')&&!r.url().startsWith(host))external.push(r.resourceType())})
  const l=s=>p.locator(s), click=async s=>{await l(s).click()}, fill=async(s,v)=>l(s).fill(v), tab=t=>click('[data-tab='+t+']')
  const check=async name=>{
