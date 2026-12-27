@@ -1,4 +1,4 @@
-name: SUITE Android · contrôle isolé 9d920f1b
+name: SUITE Android · contrôle isolé 23250dd6
 on:
   push:
     branches: [qa/suite-android-commercial-20261227]
@@ -12,8 +12,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 42
     env:
-      SOURCE: 9d920f1b61e884cc2a33bb55245b53682c465cec
-      CHECKSUM: 97a0c6b4e6fa287e7e1518b76c7e99e4e148cd32ef53319baea3b1f6d69abf64
+      SOURCE: 23250dd62beabf5e98f417cd2575bb384f5b6829
+      CHECKSUM: 44826b339d1a923b9b1b1915f253318f91420cd7730a2f8a33fdcbfe9f5fbbff
       APP: suite-qa
     steps:
       - name: Préparer le canal éphémère du runner
@@ -84,13 +84,111 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Contrats de séjour sur boucle locale et SQLite jetable
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          cache-disabled: true
+      - name: Compiler SUITE et exécuter les tests JVM
         run: |
           set -eu
-          log="$RUNNER_TEMP/suite-node.log"
-          trap 'rm -f "$log"' EXIT
-          node --test --test-reporter=tap apps/web/naxa-hotel/server/suite-stays.test.mjs > "$log" 2>&1 || failed=1
-          grep -E '^(not ok|ok) [0-9]+ - [A-Za-z ,.-]+$|^# (tests|pass|fail|skipped|cancelled) [0-9]+$' "$log" || true
-          grep -Eo '(suite-stays([.]test)?[.]mjs:[0-9]+:[0-9]+|ERR_[A-Z_]+|[a-zA-Z]+Error)' "$log" | sort -u | head -30 || true
-          test "${failed:-0}" = 0
-          grep -q '^# pass 7$' "$log"
+          sudo chmod 666 /dev/kvm
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          cat > "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/suite-central.gradle" <<'GRADLE'
+          settingsEvaluated { settings ->
+            [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories].each { repos ->
+              repos.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                if (repo.url.host == "repo.maven.apache.org") repo.url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
+              }
+            }
+          }
+          GRADLE
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "platforms;android-36" "build-tools;35.0.0" >/dev/null
+          if ! gradle -p apps/android/naxa-hotel/standalone --stacktrace --no-daemon --max-workers=2 --configure-on-demand -Dorg.gradle.jvmargs="-Xmx5g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8"  :naxa-hotel:assembleDebug :naxa-hotel:assembleDebugAndroidTest > "$RUNNER_TEMP/build-suite.log" 2>&1; then
+            python3 - "$RUNNER_TEMP/build-suite.log" <<'PY'
+          import re,sys
+          s=open(sys.argv[1]).read()
+          patterns=[r"(?i)(?:Unresolved reference|Cannot infer type for|No parameter with name|Argument type mismatch|Unresolved reference:|Conflicting overloads|No value passed for parameter|Too many arguments|Syntax error|Cannot access|Cannot inline bytecode|Could not find|cannot be applied|Inconsistent JVM-target|Requires Android Gradle plugin|minimum supported Gradle version|Failed to transform|requires libraries|requires version|checkDebugAarMetadata)",r'status code [0-9]+',r'(?i)\b(?:no matching variant|could not find method|could not set unknown property|cannot be resolved|could not create|certificate|not enough memory|compilation error|cannot infer|no value passed|cannot find a parameter|overload resolution ambiguity)\b',r"Could not resolve (project :[\w-]+|[a-z0-9.]+:[\w-]+:[\d.]+)",r'(?m)^> Task :[\w:-]+ FAILED', r'(?m)^\w: [^\n]*?([\w-]+\.kts?:[0-9]+(?::[0-9]+)?)', r'[A-Za-z0-9_]+Exception\b',r"(?m)^Execution failed for task '[:\w-]+'",r'(?m)^Build file [^\n]*?line: (\d+)',r'[0-9]+ tests completed, [0-9]+ failed', r'(?i)\b(?:could not resolve|could not find|could not get|unsupported|unresolved reference|unresolved symbol|type mismatch|none of the following|conflicting overloads|ambiguous|permission denied|heap space|daemon disappeared|SDK location not found|not installed|not found|plugin not found|failed to install|failed to find target|repository|invalid source release|missing|configuration cache|timeout|failed to apply plugin|a problem occurred|could not compile|settings file|build file|kotlin dsl|unknown project|cannot be cast|cannot access|could not initialize|incompatible version|out of memory|kapt|project directory|file does not exist|no such file or directory|process finished with non-zero exit value)\b']
+          for p in patterns:
+              print(list(dict.fromkeys(re.findall(p,s)))[:25])
+          print('tasks',re.findall(r'^> Task (:[\w:-]+)',s,re.M)[-5:])
+          PY
+            exit 1
+          fi
+      - name: Préparer le serveur local et la collecte privée
+        run: |
+          set -eu
+          umask 077
+          openssl req -new -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=127.0.0.1' -addext 'subjectAltName=IP:127.0.0.1' -keyout "$RUNNER_TEMP/loop.key" -out "$RUNNER_TEMP/loop.crt" 2>/dev/null
+          cat > "$RUNNER_TEMP/contract.sh" <<'SCRIPT'
+          set -eu
+          node apps/web/naxa-hotel/server/suite-stays.fixture.mjs > "$RUNNER_TEMP/tls.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" || true' EXIT
+          apk=apps/android/naxa-hotel/build/outputs/apk
+          adb install -t "$(find "$apk/debug" -name '*.apk' | head -1)" >/dev/null
+          adb install -t "$(find "$apk/androidTest/debug" -name '*.apk' | head -1)" >/dev/null
+          adb reverse tcp:19427 tcp:19427
+          cert=$(openssl x509 -in "$RUNNER_TEMP/loop.crt" -outform DER | base64 -w0)
+          adb shell am instrument -w -e trainingCA "$cert" -e class cm.naxa.naxahotel.SuiteContractTest,cm.naxa.naxahotel.SuiteVisualTest cm.naxa.naxahotel.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/device.log" 2>&1 || true
+          adb pull /sdcard/Android/data/cm.naxa.naxahotel/files/suite-visual "$RUNNER_TEMP/shots" >/dev/null 2>&1 || true
+          adb reverse --remove tcp:19427
+          SCRIPT
+      - name: Exécuter les parcours Android sur appareil vierge
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: bash "$RUNNER_TEMP/contract.sh"
+      - name: Chiffrer les captures synthétiques
+        if: always()
+        run: |
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives import serialization as s,hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from pathlib import Path
+          from zipfile import ZipFile
+          import os, re, io, hashlib
+          tmp=Path(os.environ['RUNNER_TEMP'])
+          images=list((tmp/'shots').rglob('*.png'))
+          data=io.BytesIO()
+          with ZipFile(data,'w') as z:
+              for p in images:
+                  assert re.fullmatch('[a-zA-Z0-9_-]+[.]png',p.name)
+                  z.write(p,p.name)
+          print("PNG_COUNT",len(images))
+          if images:
+              priv=X25519PrivateKey.generate()
+              secret=priv.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('0f9c4c8f2b85560f12f625acc0cb782d353ace25aaf018fff984a9f5f8c6580d')))
+              key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'suite-visual').derive(secret)
+              nonce=os.urandom(12)
+              body=priv.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw)+nonce+AESGCM(key).encrypt(nonce,data.getvalue(),os.environ['SOURCE'].encode())
+              (tmp/'evidence.bin').write_bytes(body)
+              print('SEALED_SHA256',hashlib.sha256(body).hexdigest())
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: suite-visual-encrypted
+          path: ${{ runner.temp }}/evidence.bin
+          retention-days: 1
+          if-no-files-found: warn
+      - name: Contrôler les tests et le nombre de vues
+        if: always()
+        run: |
+          set -eu
+          grep -Eo '(OK \([0-9]+ tests\)|Tests run: [0-9]+,  Failures: [0-9]+|[a-zA-Z]+Test.kt:[0-9]+|[a-zA-Z]+Exception|[a-zA-Z]+Error|[a-zA-Z]+\(cm.naxa.naxahotel.[A-Za-z]+Test\))' "$RUNNER_TEMP/device.log" | sort -u | head -40 || true
+          grep -q 'OK (9 tests)' "$RUNNER_TEMP/device.log"
+          test "$(find "$RUNNER_TEMP/shots" -name '*.png' | wc -l)" = 57
+      - name: Nettoyer les fichiers temporaires
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP"/{loop.key,loop.crt,evidence.bin,device.log,tls.log,synthetic-hotel.sqlite,build-suite.log}
+          rm -rf "$RUNNER_TEMP/shots"
