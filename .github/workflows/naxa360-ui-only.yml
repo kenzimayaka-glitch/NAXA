@@ -1,5 +1,5 @@
 name: NAXA 360 Android UI
-run-name: NAXA 360 · 898df024 · API 35
+run-name: NAXA 360 · a441d67f · API 35
 on:
   push:
     branches: ['ci/naxa360-ui-20261227']
@@ -12,9 +12,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
-      SOURCE: '898df024f9ee1612195f40e4383164101a14dff3'
-      TREE: '04d20296fe96273bee0159bc324e1df5129cf370'
-      PACKED: 'aa277c918781cd065704f6aba60752b2028f0e74aa7ac7098cae60cc7da993ca'
+      SOURCE: 'a441d67f7d9bd7453b43e77613fb58c83c01cb1f'
+      TREE: '7229067fb0e74a14f42aaf915fc66e3d0857f736'
+      PACKED: 'dfafd718e261323dcc03433ef8fba9f97a59f6fd841f81f23e29936c409f6ec3'
       GRADLE_OPTS: '-Dorg.gradle.jvmargs=-Xmx4096m'
       APP: apps/android/naxa360
     steps:
@@ -394,10 +394,26 @@ jobs:
                       def ids=graph.allComponents.collect { it.id }.findAll { it instanceof ModuleComponentIdentifier }.unique()
                       def query=app.dependencies.createArtifactResolutionQuery().forComponents(ids).withArtifacts(MavenModule, MavenPomArtifact).execute()
                       def paths=[]
+                      def direct=graph.root.dependencies.findAll { it instanceof org.gradle.api.artifacts.result.ResolvedDependencyResult && !it.constraint }.collect {it.selected.id}
+                      def records=ids.collectEntries { id -> [(id.displayName):[direct:direct.contains(id),binaries:[],children:[]]] }
+                      graph.allComponents.each { c ->
+                          if (c.id instanceof ModuleComponentIdentifier) records[c.id.displayName].children=c.dependencies.findAll { it instanceof org.gradle.api.artifacts.result.ResolvedDependencyResult && !it.constraint }.collect { it.selected.id.displayName }.unique()
+                      }
                       query.resolvedComponents.each { component ->
                           def pom=component.getArtifacts(MavenPomArtifact).find { it instanceof ResolvedArtifactResult }
-                          if (pom!=null) paths << pom.file.absolutePath
+                          if (pom!=null && records.containsKey(component.id.displayName)) {
+                              paths << pom.file.absolutePath
+                              records[component.id.displayName].pom= pom.file.absolutePath
+                          }
                       }
+                      def artifacts=app.configurations.getByName("releaseRuntimeClasspath").incoming.artifactView { lenient = true }.artifacts
+                      def unknown=0
+                      artifacts.artifacts.each { a ->
+                          def key=a.id.componentIdentifier.displayName
+                          if (records.containsKey(key)) records[key].binaries << a.file.absolutePath
+                          else unknown+=1
+                      }
+                      new File(System.getenv("RUNNER_TEMP"),"release-graph.json").text=JsonOutput.toJson([modules:records,unknown:unknown,failures:artifacts.failures.size(),unresolved:unresolved])
                       new File(System.getenv("RUNNER_TEMP"),"release-poms.json").text=JsonOutput.toJson([ids.size(),unresolved,paths])
                   }
               }
@@ -427,6 +443,70 @@ jobs:
               elif re.search(r"\bbsd\b",entries[0]): stats["bsd"]+=1
               else: stats["other"]+=1
           (tmp/"release-counts.json").write_text(json.dumps(stats))
+          
+          import hashlib,zipfile,io
+          graph=json.loads((tmp/"release-graph.json").read_text())
+          texts={}
+          def sha(b): return hashlib.sha256(b).hexdigest()
+          def scan(z,prefix,notes,errs):
+              for item in z.infolist():
+                  if item.is_dir():continue
+                  leaf=item.filename.split("/")[-1]
+                  if re.match(r"(?i)(?:.*[-_.])?(?:LICEN[CS]E[S]?|NOTICE[S]?|COPYING|ATTRIBUTIONS?|COPYRIGHT|THIRD[-_ ]?PARTY)(?:[-_. ].*)?$",leaf) and not leaf.lower().endswith((".class",".so",".jar",".png",".dex")):
+                      if item.file_size>2_000_000:
+                          errs.append("oversized "+prefix+item.filename);continue
+                      raw=z.read(item)
+                      texts[sha(raw)]=raw.decode("utf-8",errors="replace")
+                      notes.append({"entry":prefix+item.filename,"sha256":sha(raw)})
+                  elif not prefix and leaf.endswith(".jar") and (item.filename=="classes.jar" or item.filename.startswith("libs/")):
+                      if item.file_size>60_000_000:
+                          errs.append("oversized nested "+item.filename);continue
+                      with zipfile.ZipFile(io.BytesIO(z.read(item))) as sub: scan(sub,item.filename+"!/",notes,errs)
+          for coord,m in graph["modules"].items():
+              m["licenses"]=[]
+              m["issues"]=[]
+              file=m.pop("pom",None)
+              if file:
+                  try:
+                      blob=pathlib.Path(file).read_bytes()
+                      m["pom_sha256"]=sha(blob)
+                      root=ET.fromstring(blob)
+                      m["licenses"]=[{k:(x.findtext("{*}"+k) or "").strip() for k in ("name","url","distribution","comments")} for x in root.findall("{*}licenses/{*}license")]
+                      m["parent"]=[root.findtext("{*}parent/{*}"+k) for k in ("groupId","artifactId","version")]
+                      m["packaging"]=root.findtext("{*}packaging") or "jar"
+                  except (ET.ParseError,OSError):m["issues"].append("invalid POM")
+              else:m["issues"].append("missing POM")
+              if not any((x["name"] or x["url"]) and "$"+"{" not in x["name"]+x["url"] for x in m["licenses"]):m["issues"].append("missing or unresolved license declaration")
+              m["artifacts"]=[]
+              for file in sorted(set(m.pop("binaries"))):
+                  f=pathlib.Path(file)
+                  a={"name":f.name,"notices":[]}
+                  try:
+                      a["sha256"]=sha(f.read_bytes())
+                      with zipfile.ZipFile(f) as z:scan(z,"",a["notices"],m["issues"])
+                  except (zipfile.BadZipFile,OSError,RuntimeError):m["issues"].append("artifact not read: "+f.name)
+                  m["artifacts"].append(a)
+              if not m["artifacts"] and m.get("packaging")!="pom": m["issues"].append("no selected binary")
+          cache=pathlib.Path(os.environ.get("GRADLE_USER_HOME",pathlib.Path.home()/".gradle"))/"caches/modules-2/files-2.1"
+          for record in graph["modules"].values():
+              if not record.get("licenses") and record.get("parent"):
+                  parent=record["parent"]
+                  for _ in range(5):
+                      if not all(s and re.fullmatch(r"[0-9A-Za-z_.-]+",s) and s not in (".","..") for s in parent): break
+                      candidates=list(cache.joinpath(*parent).glob("*/*.pom"))
+                      if len(candidates)!=1:break
+                      try:
+                          data=candidates[0].read_bytes()
+                          doc=ET.fromstring(data)
+                      except (ET.ParseError,OSError):break
+                      decls=[{k:(x.findtext("{*}"+k) or "").strip() for k in ("name","url","distribution","comments")} for x in doc.findall("{*}licenses/{*}license")]
+                      record.setdefault("parent_chain",[]).append(dict(module=parent,sha256=sha(data),licenses=decls))
+                      if decls: break
+                      parent=[doc.findtext("{*}parent/{*}"+k) for k in ("groupId","artifactId","version")]
+          graph["texts"]=texts
+          graph["source"]=os.environ["SOURCE"]
+          graph["configuration"]="releaseRuntimeClasspath"
+          (tmp/"license-private.json").write_text(json.dumps(graph,ensure_ascii=False,sort_keys=True))
           PY
       - name: Enforce JVM and assembly result after instrumentation
         run: test ! -f "$RUNNER_TEMP/gradle-failed"
@@ -469,7 +549,7 @@ jobs:
               failed=[t for t in tests if t.find("error") is not None or t.find("failure") is not None]
               passed=[t for t in tests if t not in failed and t.find("skipped") is None]
               print("Coverage",key,len(passed),"failed",len(failed),"skipped",len(tests)-len(failed)-len(passed))
-              ok &= len(passed)==len(tests)==(0 if key=='jvm' else 24)
+              ok &= len(passed)==len(tests)==(0 if key=='jvm' else 28)
               matched=0
               for cls in scopes[key]:
                   name,_,method=cls.partition("#")
@@ -520,8 +600,10 @@ jobs:
           else: print("POM","unknown")
           if not ok: raise SystemExit(1)
           PY
-      - name: Seal failed build diagnostics for the one-use recipient
-        if: failure()
+      - name: Seal failed build diagnostics and private notice inventory
+        if: always()
+        env:
+          FAILURES: ${{ job.status }}
         id: sealed
         run: |
           umask 077
@@ -537,10 +619,12 @@ jobs:
               logs['android-'+str(i)+'.xml']=p.read_text(errors='replace')
           for i,p in enumerate((pathlib.Path(os.environ['APP'])/'build/test-results/testDebugUnitTest').rglob('TEST-*.xml')):
               logs['jvm-'+str(i)+'.xml']=p.read_text(errors='replace')
+          if os.environ["FAILURES"]=="success": logs={} if (temp/"license-private.json").is_file() else {"pom.log":logs.get("pom.log","")}
+          if (temp/"license-private.json").is_file(): logs["license-private.json"]=(temp/"license-private.json").read_text()
           if not logs: raise SystemExit(0)
           raw=zlib.compress(json.dumps(logs).encode(),9)
           aad=('diagnostic/'+os.environ['GITHUB_RUN_ID']+'/'+os.environ['SOURCE']).encode()
-          receiver=X25519PublicKey.from_public_bytes(bytes.fromhex('89fa3aa4bd01eae2b6e16b372a13148a3b4ef47d146df00075d5f2a26a01e125'))
+          receiver=X25519PublicKey.from_public_bytes(bytes.fromhex('3c10eec770ff113e5ca469b8374847e10f6ade383d850ef48243b1151bb22954'))
           key=X25519PrivateKey.generate()
           derived=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=aad).derive(key.exchange(receiver))
           nonce=os.urandom(12)
@@ -549,7 +633,7 @@ jobs:
           with open(os.environ['GITHUB_OUTPUT'],'a') as out: print('ready=true',file=out)
           PY
       - uses: actions/upload-artifact@v4
-        if: failure() && steps.sealed.outputs.ready == 'true'
+        if: always() && steps.sealed.outputs.ready == 'true'
         with:
           name: naxa360-diagnostic-${{ github.run_id }}
           path: ${{ runner.temp }}/diagnostic.sealed
@@ -561,7 +645,7 @@ jobs:
           if [[ -d "$GITHUB_WORKSPACE/$APP/build/test-results" ]]; then
             find "$GITHUB_WORKSPACE/$APP/build/test-results" -type f -name 'TEST-*.xml' -delete
           fi
-          rm -f nfr.txt metric-us.txt durable.py durable.log restart-requestOnce.log restart-verifyWithdrawal.log pom.log release-pom.gradle release-poms.json release-counts.json access.json field.json restart.json restart-seed.log restart-restore.log service.log loopback.log jvm.log android.log offline.py loopback.sh diagnostic.sealed
+          rm -f nfr.txt metric-us.txt durable.py durable.log restart-requestOnce.log restart-verifyWithdrawal.log pom.log release-pom.gradle release-poms.json release-counts.json release-graph.json license-private.json access.json field.json restart.json restart-seed.log restart-restore.log service.log loopback.log jvm.log android.log offline.py loopback.sh diagnostic.sealed
           if [[ -d "$GITHUB_WORKSPACE/$APP/build/outputs/androidTest-results" ]]; then
             find "$GITHUB_WORKSPACE/$APP/build/outputs/androidTest-results" -type f -name 'TEST-*.xml' -delete
           fi
