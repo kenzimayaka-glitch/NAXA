@@ -1,0 +1,251 @@
+name: GrillaD · Contrôles natifs Android · 1.0.4 (6)
+on:
+  push:
+    branches: [ci/audrey-origines-2512]
+    paths: ['.github/workflows/grillad-native-parity.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  grillad:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/audrey-origines-2512' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 27
+
+    env:
+      APP: grillad-v8
+      SOURCE: e32e5d331b5d9b697298eaeea8d585316f8cdc12
+      CHECKSUM: 2cb7b91a2d802eacd9b58ba08b5fc24de1346291086020fa8f7d639b25b11e69-cd3d965c7255b3bad2ca981375f8004c2695e0fef792eaa34336885f26de2cdc-12ea73e7bc0aaa061e5c4b24fe7da1f711150821f7bc42a59fff377667ea8d24-ebba0ae3f907e715191a033d595d68460cdf3684d9e60c24ff1e84ec41f97e04-0d6f44819296abae0b8ecfeac056a778eccbed57ce109f4871df1f0f0b26c1d3-0fcef0cc1a51bba56cf88037cb557e2cd6a60fb63bd5d2fcb59dd9952a8fc25e-a7716dec28d5b45b2982818fc8672ee92abee8bd1bc3e34d79110371e976f5b3-4bda49ff13730d14dcce016c5d6519f5a0a7044c04dc1649addc171f94ad1111
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - uses: actions/checkout@v4
+        with:
+          ref: ff177f4bb017da4a1cfaa1af7ac19a4b7be8b3e0
+          path: inventory
+          persist-credentials: false
+          sparse-checkout: |
+            integration/FAMILLE-NAXA/apps/android/grillad
+            integration/FAMILLE-NAXA/apps/android/grillad-navigation3
+            integration/FAMILLE-NAXA/packages/core-android
+            integration/FAMILLE-NAXA/scripts/grillad
+            integration/FAMILLE-NAXA/supabase/functions/grillad-replay
+            integration/FAMILLE-NAXA/supabase/drafts
+            integration/FAMILLE-NAXA/supabase/functions/grillad
+            integration/FAMILLE-NAXA/supabase/functions/grillad-push
+      - name: Contrôler les empreintes de chaque entrée privée avant compilation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          import concurrent.futures,re
+          env=os.environ
+          assert env['GITHUB_SHA']==env['GITHUB_WORKFLOW_SHA']
+          assert env['GITHUB_REF']=='refs/heads/ci/audrey-origines-2512'
+          assert env['GITHUB_RUN_ATTEMPT']=='1'
+          print('GrillaD',env['SOURCE'])
+
+          dest='contents/.github/ci-audrey/'+env['GITHUB_RUN_ID']+'-grillad-v8.json?ref=ci%2Faudrey-origines-2512'
+          for i in range(85):
+              try:
+                  chunks=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503): raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          f=Path(env["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          def open_chunk(encoded):
+              data=base64.b64decode(encoded)
+              secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+              aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+              return AESGCM(aes).decrypt(data[32:44],data[44:],env['SOURCE'].encode())
+          (Path(env['RUNNER_TEMP'])/'capture-key').write_bytes(open_chunk(chunks.pop()))
+          parts=[open_chunk(c) for c in chunks]
+          assert '-'.join(hashlib.sha256(p).hexdigest() for p in parts)==env['CHECKSUM']
+          pkg=json.loads(b''.join(parts))
+          assert pkg['ref']==env['SOURCE']
+          public=pkg['public'].encode()
+          assert hashlib.sha256(public).hexdigest()=='6a8c787320f31b14385a63d03f6a042f1e4af309d9523a4c047cb31e2cafd5f5'
+          (Path(env['RUNNER_TEMP'])/'public-key').write_bytes(public)
+          for p,digest in pkg['manifest'].items():
+              assert p.startswith(('apps/android/grillad/','apps/android/grillad-navigation3/','packages/core-android/','scripts/grillad/recettes/','supabase/functions/grillad/','supabase/functions/grillad-drive/'))
+              assert '..' not in Path(p).parts and not p.endswith(('.sh','.jar','.apk','.aar','.so'))
+              b=zlib.decompress(base64.b64decode(pkg['files'][p])) if p in pkg['files'] else (Path('inventory/integration/FAMILLE-NAXA')/p).read_bytes()
+              assert hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest, p
+              out=Path('source')/p
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+          print('Sources vérifiées',len(pkg['manifest']))
+          PY
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate the four Firebase client variables (no values in logs)
+        working-directory: inventory/integration/FAMILLE-NAXA
+        env:
+          GRILLAD_FIREBASE_PROJECT: ${{ vars.GRILLAD_FIREBASE_PROJECT }}
+          GRILLAD_FIREBASE_SENDER: ${{ vars.GRILLAD_FIREBASE_SENDER }}
+          GRILLAD_FIREBASE_APP_ID: ${{ vars.GRILLAD_FIREBASE_APP_ID }}
+          GRILLAD_FIREBASE_API_KEY: ${{ vars.GRILLAD_FIREBASE_API_KEY }}
+        run: |
+          node --input-type=module <<'JS'
+          import {extractFirebaseAndroidConfig} from './scripts/grillad/firebase-android-config.mjs';
+          const names=['PROJECT','SENDER','APP_ID','API_KEY'].map(s=>'GRILLAD_FIREBASE_'+s);
+          const missing=names.filter(n=>!process.env[n]);
+          if(missing.length){console.error('Missing GitHub Actions variables: '+missing.join(', '));process.exit(1);}
+          const [project,sender,app,key]=names.map(n=>process.env[n]);
+          const x=extractFirebaseAndroidConfig({project_info:{project_id:project,project_number:sender},client:[{client_info:{mobilesdk_app_id:app,android_client_info:{package_name:'cm.naxa.grillad'}},api_key:[{current_key:key}]}]});
+          if(x.projectId!=='grillad'||x.senderId!=='135636086659'||x.appId!=='1:135636086659:android:62c3e0bdcfdc51148f90b6')throw Error('GRILLAD_FIREBASE_PROJECT_MISMATCH');
+          console.log('PASS: dedicated GRILLAD Android Firebase client configuration validated');
+          JS
+      - name: Contrats identité, menus et rejeu hors réseau
+        working-directory: inventory/integration/FAMILLE-NAXA
+        run: node --test --test-reporter=spec scripts/grillad/{central-identity,menu-publication-contract,replay-central-owner}.test.mjs supabase/functions/grillad-replay/a1-policy.test.mjs supabase/functions/grillad/{employee-delegation,naxa-identity,naxa-session}.test.mjs supabase/functions/grillad/identity-v2-candidate/native-adapter.test.mjs supabase/functions/grillad-push/worker.test.mjs
+      - name: Contrôler les interfaces Android sur doublures isolées
+        working-directory: source
+        run: |
+          set -eu
+          echo 'globalThis.fetch = () => { throw Error("UNEXPECTED_NETWORK") }' > offline.mjs
+          failed=0
+          for suite in scripts/grillad/recettes/*.test.mjs supabase/functions/grillad/*.test.mjs supabase/functions/grillad/identity-v2-candidate/*.test.mjs supabase/functions/grillad-drive/*.test.mjs; do
+            echo "SUITE $suite"
+            if ! node --experimental-strip-types --import ./offline.mjs --test --test-reporter=spec "$suite" > result 2>&1; then
+              failed=1
+              grep -E 'Error:|✖|UNEXPECTED_NETWORK' result | grep -viE 'token|passw|sb_|eyJ|AIza|key|secret' | cut -c1-115 | head -10 || true
+            fi
+            grep -E '^ℹ (tests|pass |fail |skipped)' result || true
+          done
+          if [ "$failed" != 0 ]; then touch "$RUNNER_TEMP/contract-error"; fi
+      - name: Couverture des libellés de l’interface
+        working-directory: source/apps/android/grillad/src/main/java/cm/naxa/grillad
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          labels=Path('GrilladLocale.kt').read_text()
+          base,secondary=labels.split('private fun grilladSecondaryEnglish(')
+          ff='\n'.join(Path('GrilladFf'+n+'.kt').read_text() for n in 'ABCD')
+          fallback=set(re.findall(r'^\s*"(.+?)" -> .* else key$',base,re.M))
+          fallback.update(re.findall(r'^\s*"(.+?)" -> ',secondary,re.M))
+          links=re.findall(r'^\s*"(.+?)" -> ".+?"',ff,re.M)
+          print('FF-CM',len(fallback),len(links),len(set(links)),len(fallback-set(links)))
+          assert len(set(links))==len(links) and fallback<=set(links)
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          cache-disabled: true
+      - name: Compiler les écrans et contrôles Android
+        env:
+          GRILLAD_FIREBASE_PROJECT: ${{ vars.GRILLAD_FIREBASE_PROJECT }}
+          GRILLAD_FIREBASE_SENDER: ${{ vars.GRILLAD_FIREBASE_SENDER }}
+          GRILLAD_FIREBASE_APP_ID: ${{ vars.GRILLAD_FIREBASE_APP_ID }}
+          GRILLAD_FIREBASE_API_KEY: ${{ vars.GRILLAD_FIREBASE_API_KEY }}
+          GRILLAD_VERIFY_CANDIDATE: '1'
+          GRILLAD_SOURCE_REPOSITORY: audreymendomo23-netizen/FAMILLE-NAXA
+          GRILLAD_DISTRIBUTION: '1'
+        working-directory: source
+        run: |
+          set -euo pipefail
+          export GRILLAD_API_URL=https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/grillad
+          export GRILLAD_PUBLIC_KEY="$(cat "$RUNNER_TEMP/public-key")"
+          gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process -p apps/android/grillad-navigation3 :grillad:testDebugUnitTest :grillad:assembleQualification :grillad:assembleDebug :grillad:assembleDebugAndroidTest > "$RUNNER_TEMP/build.log" 2>&1 || { grep -E '^e: |^> Task .*FAILED|^FAILURE:|^Execution failed|^A problem occurred|FAILED$|^Could not|^> ' "$RUNNER_TEMP/build.log" | grep -viE 'sb_|eyJ|AIza|passw|token' | cut -c1-210 | tail -24; exit 1; }
+          python3 - <<'PY'
+          import glob,xml.etree.ElementTree as ET
+          tests=[ET.parse(p).getroot() for p in glob.glob('apps/android/grillad/build/test-results/testDebugUnitTest/TEST-*.xml')]
+          count=sum(int(x.get('tests')) for x in tests)
+          print('JVM',count)
+          assert count>0 and not any(int(x.get(k,'0')) for x in tests for k in ('skipped','errors','failures'))
+          PY
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          apk=$(find apps/android/grillad/build/outputs/apk/qualification -name '*.apk' -print -quit)
+          test -s "$apk"
+          "$bt/aapt" dump badging "$apk" | sed -n '1p' | grep "name='cm.naxa.grillad' versionCode='6' versionName='1.0.4-qualification'"
+          "$bt/aapt" dump xmltree "$apk" AndroidManifest.xml > "$RUNNER_TEMP/manifest"
+          grep -E 'android:testOnly.*0xffffffff' "$RUNNER_TEMP/manifest"
+          if grep -E 'android:debuggable.*0xffffffff' "$RUNNER_TEMP/manifest"; then exit 1; fi
+          "$bt/zipalign" -c -P 16 4 "$apk"
+          "$bt/apksigner" verify apps/android/grillad/build/outputs/apk/debug/grillad-debug.apk
+          echo 'Qualification non signée et isolée. Signature de développement vérifiée uniquement pour instrumentation.'
+          sudo chmod 666 /dev/kvm
+          cat > ../smoke.sh <<'SH'
+          set -euo pipefail
+          cd source/apps/android/grillad/build/outputs/apk
+          adb install -t debug/grillad-debug.apk
+          adb install -t androidTest/debug/grillad-debug-androidTest.apk
+          adb shell wm size 720x1440
+          adb shell wm density 320
+          adb shell cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.gestural
+          adb shell settings put global enable_back_animation 1
+          test "$(adb shell settings get secure navigation_mode | tr -d '\r')" = 2
+          failed=0
+          run_group(){
+            echo "BEGIN $1"
+            adb shell am force-stop cm.naxa.grillad
+            adb shell am instrument -w -e class "cm.naxa.grillad.$1" -e grilladPredictiveGesture true -e grilladRestart "$2" cm.naxa.grillad.test/androidx.test.runner.AndroidJUnitRunner > results
+            adb logcat -d -s System.out:I | grep 'GRILLAD_BACK_FRAME=' | tail -8 || true
+            if ! grep -E '^OK \([1-9][0-9]* tests?\)' results; then
+              grep -E '^[0-9]+\)|Error|Timeout|Exception|Assertion|expected|Failed|FAILURES|Tests run|^ +at cm.naxa.grillad' results | grep -viE 'sb_|eyJ|AIza|passw|token' | cut -c1-180 | head -20 || true
+              failed=1
+            fi
+          }
+          run_group GrilladRestartTest#seed seed
+          run_group GrilladRestartTest#resume resume
+          run_group GrilladParityTest normal
+          run_group GrilladPageHostNavigationTest normal
+          run_group GrilladPredictiveBackInstrumentedTest normal
+          if ! adb exec-out run-as cm.naxa.grillad cat files/grillad-predictive-proof.txt | grep -F grillad_os_predictive_preview_cancel_commit_verified; then failed=1; fi
+          adb shell settings put global animator_duration_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global window_animation_scale 0
+          run_group GrilladAccessLayoutTest normal
+          run_group GrilladActivationGateTest normal
+          run_group GrilladCommercialJournalTest normal
+          run_group GrilladWorkspaceTest#ownerLarge normal
+          adb shell am force-stop cm.naxa.grillad
+          test ! -f "$RUNNER_TEMP/contract-error"
+          exit "$failed"
+          SH
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          ram-size: 2048M
+          disable-animations: false
+          script: bash smoke.sh
