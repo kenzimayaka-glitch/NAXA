@@ -1,42 +1,227 @@
-name: ZippLe Android · Première connexion et disponibilité HTTPS
+name: ZippLe Android · réseau et endurance isolés
 on:
   push:
     branches: ['ci/zipple-android-refonte-service']
     paths: ['.github/workflows/zipple-android-refonte.yml']
 permissions:
   contents: read
+  actions: read
 jobs:
   android:
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 48
     env:
-      ORG_GRADLE_PROJECT_ZIPPLE_API_URL: https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/zipple-n1
-      ORG_GRADLE_PROJECT_ZIPPLE_BUSINESS_API_URL: https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/zipple-business
+      APP: zipple-android
+      CHECKSUM: 9ec5d824eca3761eb33680c01fdcfb5261c5d01d891da6f397aaedd2a5dcf0ec
+      SOURCE: f55ed7930bd42489f225b6910d9ed7b08f72aaac
     steps:
-      - name: Vérifier les accès publics sans ouvrir de session
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Contrôler les empreintes de chaque entrée privée avant compilation
+        id: verified
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          ci=os.environ['GITHUB_SHA']
+          assert os.environ['GITHUB_WORKFLOW_SHA']==ci and os.environ['GITHUB_REF']=='refs/heads/ci/zipple-android-refonte-service'
+          assert read('git/commits/'+ci)['sha']==ci
+          print('CI Jobly',ci)
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=ci%2Fzipple-android-refonte-service'
+          for i in range(90):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          data=b''.join(base64.b64decode(read("git/blobs/"+sha)['content']) for sha in ids)
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+          plain=AESGCM(aes).decrypt(data[32:44],data[44:],None)
+          assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
+          pkg=json.loads(plain)
+          assert pkg['ref']==os.environ["SOURCE"]
+          assert pkg["apk"]=="641ea2a01efd255a2f8286f092d0b91ab60d2ae871ed0f3b20085963beee6670"
+          assert read("actions/runs/52123110345")["head_sha"]=="e9b6512bbdbff9b61407eeb3300b5c1e1556d591"
+          assert read("actions/runs/52123110345")["conclusion"]=="success"
+          assert read("actions/runs/52101437748")["head_sha"]=="2ff7c83c91db1a4614b9109bf91d5799c2b2bc84"
+          assert read("actions/runs/52101437748")["conclusion"]=="success"
+          j=Path(os.environ["RUNNER_TEMP"])/"transfer"
+          j.write_text(json.dumps(pkg))
+          j.chmod(0o600)
+          PY
+      - uses: actions/download-artifact@v4
+        with:
+          name: ZippLe-Android-1.0.0-6-prive
+          github-token: ${{ github.token }}
+          run-id: 52123110345
+      - name: Relire le paquet livré
+        run: |
+          python3 - <<'PY'
+          import json,os,pathlib,subprocess,hashlib
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'transfer'
+          pkg=json.loads(p.read_text())
+          data=subprocess.run(['7z','x','-so','-p'+pkg['password'],'ZippLe-prive.zip'],capture_output=True)
+          assert not data.returncode and hashlib.sha256(data.stdout).hexdigest()==pkg['apk']
+          pathlib.Path("signed.apk").write_bytes(data.stdout)
+          PY
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs signed.apk | grep -Fx "Signer #1 certificate SHA-256 digest: aed43a5434a73007e326cd20376e3dd1c93627902365e29f91c7802693e25c48"
+      - uses: actions/download-artifact@v4
+        with:
+          name: ZippLe-Android-0.3.0-3-prive
+          github-token: ${{ github.token }}
+          run-id: 52101437748
+          path: baseline
+      - name: Contrôler le témoin 0.3.0
         run: |
           set -euo pipefail
-          npm install --no-audit --ignore-scripts --no-fund --no-save playwright-core@1.55.0
-          node --input-type=module <<'JS'
-          import {chromium} from 'playwright-core';
-          import assert from 'node:assert/strict';
-          const web="https://naxa-zipple.pages.dev";
-          const b=await chromium.launch({executablePath:"/usr/bin/google-chrome",headless:true});
-          try{
-           const page=await b.newPage({viewport:{width:390,height:844},locale:"fr-FR"});
-           await page.route('**/*',route=>['GET','HEAD','OPTIONS'].includes(route.request().method())?route.continue():route.abort());
-           const result=await page.goto(web+"/",{waitUntil:'domcontentloaded',timeout:45000});
-           console.log("WEB",result.status(),new URL(page.url()).origin);
-           assert(result.ok());
-           await page.waitForTimeout(5000);
-           const body=await page.locator('body').innerText();
-           console.log("PAGE",body.slice(0,280).replace(/\s+/g," "));
-           console.log("INPUTS",await page.locator('input:visible').count());
-           for(const [name,url] of [["login",process.env.ORG_GRADLE_PROJECT_ZIPPLE_API_URL+"/login"],["snapshot",process.env.ORG_GRADLE_PROJECT_ZIPPLE_BUSINESS_API_URL+"/workspace_snapshot"]]){
-             const r=await fetch(url,{method:"OPTIONS",redirect:"error",headers:{origin:web,'access-control-request-method':'POST','access-control-request-headers':'content-type,authorization'}});
-             console.log("PREFLIGHT",name,r.status,r.headers.get("access-control-allow-origin"));
-             assert(r.ok);
-           }
-           assert(body.trim().length>20 && /connexion|identifiant|login|compte|sign in|mot de passe/i.test(body));
-          }finally{await b.close()}
-          JS
+          python3 - <<'PY'
+          import json,os,pathlib,subprocess,hashlib
+          pkg=json.loads((pathlib.Path(os.environ['RUNNER_TEMP'])/'transfer').read_text())
+          data=subprocess.run(['7z','x','-so','-p'+pkg['previous'],'baseline/ZippLe-prive.zip'],capture_output=True)
+          assert not data.returncode and hashlib.sha256(data.stdout).hexdigest()=='0b4ded42550e20605b311c2042e656f813a39173df0ceef62cc823fa21de9fa0'
+          pathlib.Path('previous3.apk').write_bytes(data.stdout)
+          PY
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs previous3.apk | grep -Fx 'Signer #1 certificate SHA-256 digest: aed43a5434a73007e326cd20376e3dd1c93627902365e29f91c7802693e25c48'
+      - name: Préparer le test sur deux versions Android
+        run: |
+          sudo chown "$(whoami)" /dev/kvm
+          command -v 7z
+          test -w /dev/kvm
+          cat > start.sh <<'SH'
+          set -euo pipefail
+          pkg=cm.naxa.zipple
+          api=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
+          sdk=$api
+          adb install signed.apk
+          adb shell settings put system font_scale 1.0
+          adb shell am start -W -n cm.naxa.zipple/.MainActivity | grep 'Status: ok'
+          sleep 6
+          networkok=1
+          python3 - "$api" <<'NETWORK' || networkok=0
+          import subprocess as sp,sys,time,re,xml.etree.ElementTree as ET
+          api=sys.argv[1]
+          def shell(*args):
+              return sp.check_output(["adb","shell",*args],timeout=20).decode().strip()
+          def state():
+              shell('uiautomator','dump','/sdcard/screen.xml')
+              root=ET.fromstring(sp.check_output(['adb','exec-out','cat','/sdcard/screen.xml']))
+              nodes=[x for x in root.iter("node") if x.get('package')=='cm.naxa.zipple']
+              return nodes
+          def offline(expected):
+              for i in range(7):
+                  time.sleep(2)
+                  nodes=state()
+                  flag=any("Hors connexion" in n.get('text','') or 'Offline —' in n.get('text','') for n in nodes)
+                  if flag==expected and any(n.get('class')=='android.widget.EditText' for n in nodes):
+                      print("LINK",api,"offline" if expected else "online","OK",flush=True)
+                      return
+              print("LAST_STATE",api,flag,[(n.get('class'),n.get("text","")[:30]) for n in nodes][:18])
+              raise RuntimeError("network transition not observed")
+          def switch_airplane(on):
+              read=lambda:shell("settings","get","global","airplane_mode_on")
+              assert read()==str(int(not on))
+              for action in ("AIRPLANE_MODE_SETTINGS","WIRELESS_SETTINGS"):
+                  shell("am","start","-W","-a","android.settings."+action)
+                  time.sleep(2)
+                  for attempt in range(4):
+                      shell("uiautomator","dump","/sdcard/settings.xml")
+                      nodes=list(ET.fromstring(sp.check_output(["adb","exec-out","cat","/sdcard/settings.xml"])).iter("node"))
+                      options=[n for n in nodes if n.get("text","").strip().lower() in ("airplane mode","flight mode","mode avion") or n.get("content-desc","").strip().lower()=="airplane mode"]
+                      if not options:
+                          print("SETTINGS",api,action,[n.get("text")[:38] for n in nodes if n.get("text")][:10],flush=True)
+                          shell("input","swipe","170","420","170","170","500")
+                          time.sleep(1)
+                          continue
+                      a,b,c,d=map(int,re.findall(r"-?\d+",options[0].get("bounds")))
+                      shell("input","tap",str((a+c)//2),str((b+d)//2))
+                      time.sleep(3)
+                      if read()==str(int(on)):break
+                  if read()==str(int(on)):break
+              assert read()==str(int(on)),"airplane switch"
+              print("AIRPLANE_UI",api,read(),flush=True)
+              shell("am","start","-W","-n","cm.naxa.zipple/.MainActivity")
+              time.sleep(3)
+              print("NETWORK",api,[l.strip()[:75] for l in shell("dumpsys","connectivity").splitlines() if "active default" in l.lower()][:2],flush=True)
+          offline(False)
+          switch_airplane(True)
+          offline(True)
+          shell('am','force-stop','cm.naxa.zipple')
+          shell('am','start','-W','-n','cm.naxa.zipple/.MainActivity')
+          offline(True)
+          switch_airplane(False)
+          offline(False)
+          print("NETWORK_RETURN",api,"OK")
+          NETWORK
+          adb shell am start -W -n cm.naxa.zipple/.MainActivity | grep 'Status: ok'
+          sleep 3
+          adb shell dumpsys gfxinfo "$pkg" reset >/dev/null
+          size=$(adb shell wm size | head -1 | sed 's/.*: //' | tr -d '\r')
+          h=${size#*x}
+          for i in $(seq 1 30); do
+            adb shell input swipe 9 $((h*3/4)) 9 $((h/4)) 450
+            adb shell input swipe 9 $((h/4)) 9 $((h*3/4)) 450
+            if [[ $i == 1 || $i == 15 || $i == 30 ]]; then
+              adb shell pidof "$pkg"
+              adb shell dumpsys meminfo "$pkg" > memlog
+              echo "MEMORY $api $i"
+              grep -E 'TOTAL PSS|^ *TOTAL ' memlog | head -3
+            fi
+          done
+          adb shell dumpsys gfxinfo "$pkg" > frame
+          grep -E 'Total frames rendered|Janky frames:|95th percentile' frame
+          echo "STRESS_OK $api"
+          test "$networkok" = 1
+          SH
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: bash start.sh
+      - uses: reactivecircus/android-emulator-runner@v2
+        if: ${{ !cancelled() && steps.verified.outcome == 'success' }}
+        with:
+          api-level: 26
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: bash start.sh
+      - name: Nettoyer les fichiers temporaires
+        if: always()
+        run: rm -f signed.apk previous3.apk ZippLe-prive.zip baseline/ZippLe-prive.zip "$RUNNER_TEMP/transfer"
