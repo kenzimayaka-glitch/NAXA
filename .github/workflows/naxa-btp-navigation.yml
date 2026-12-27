@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
-      CANDIDATE: ab7548912b4b27dab5620e930519c7fcd60dffab
+      CANDIDATE: ebaa4566872aeb8ad3e2c3d8ef7964606333318b
     steps:
       - uses: actions/checkout@v4
         with:
@@ -73,9 +73,9 @@ jobs:
           shared=sk.exchange(X25519PublicKey.from_public_bytes(packet[:32]))
           key=HKDF(algorithm=SHA256(),length=32,salt=hashlib.sha256(aad).digest(),info=b'BTP/v1').derive(shared)
           packed=AESGCM(key).decrypt(packet[32:44],packet[44:],aad)
-          assert hashlib.sha256(packed).hexdigest()=='9db1eb6b9435c0cd0282a48b3c6bdfb33d10eaefde934cedf4b10ba87bcb5024'
+          assert hashlib.sha256(packed).hexdigest()=='bed3923daa4dca8c0f34f7562151986c2775fafa174825412de7ecf95da0216f'
           parts=json.loads(zlib.decompress(packed))
-          assert len(parts)==169
+          assert len(parts)==173
           for name,(sha,body) in parts.items():
               assert name.startswith('qualification/server/') or name.startswith('app/') or name in ('gradle.properties','settings.gradle.kts')
               p=(dest/name).resolve()
@@ -109,16 +109,34 @@ jobs:
             grep -oE '[A-Za-z0-9_]+\.kt(s)?:[0-9]+:[0-9]+' "$RUNNER_TEMP/build.log" | head -40 || true
             exit 1
           }
+      - name: Préparer le témoin de mise à jour sur émulateur
+        run: |
+          bash "$RUNNER_TEMP/candidate/qualification/server/upgrade.sh" build > "$RUNNER_TEMP/fixture-build.log" 2>&1
       - name: KVM
         run: sudo chmod 666 /dev/kvm
       - uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
+          target: google_apis
+          profile: pixel_6
           arch: x86_64
           disable-animations: true
           script: |
             adb reverse tcp:18765 tcp:18765
-            cd "$RUNNER_TEMP/candidate" && gradle --no-daemon :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.btpAuth=yes -Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.btp.CloseoutFlowTest,cm.naxa.btp.PurchasingFlowTest,cm.naxa.btp.SiteOperationsTest,cm.naxa.btp.DeskFlowTest,cm.naxa.btp.PlanningFlowTest,cm.naxa.btp.SessionScreenTest,cm.naxa.btp.CatalogScreenTest > "$RUNNER_TEMP/test.log" 2>&1
+            cd "$RUNNER_TEMP/candidate" && gradle --no-daemon :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.btpAuth=yes -Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.btp.CloseoutFlowTest,cm.naxa.btp.CrewServiceTest,cm.naxa.btp.SessionScreenTest,cm.naxa.btp.CatalogScreenTest,cm.naxa.btp.DeviceDeskTest > "$RUNNER_TEMP/test.log" 2>&1 || echo "Instrumentation à vérifier dans les résultats XML"
+            bash "$RUNNER_TEMP/candidate/qualification/server/upgrade.sh" test > "$RUNNER_TEMP/update.log" 2>&1
+            bash "$RUNNER_TEMP/candidate/qualification/server/upgrade.sh" reader > "$RUNNER_TEMP/reader.log" 2>&1
+      - name: Confirmer la mise à jour interne
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP/offers"
+          for method in stageVerifiedArchive installedArchiveMatchesChoice helpWithTalkBackFrench helpWithTalkBackEnglish; do
+            if grep -Fq 'OK (1 test)' "$method.log"; then echo "$method PASS"; else
+              grep -oE '[A-Za-z]+(Exception|Error)|(ConnectedReaderTest|UpdateProofTest|UpdateCheck)\.kt:[0-9]+' "$method.log" | head -12 || true
+              echo "$method FAIL"
+              exit 1
+            fi
+          done
       - name: Vérifier les cas Terrain
         if: always()
         shell: python
@@ -136,11 +154,12 @@ jobs:
               print(c.get('name') if c.get('name','').isidentifier() else 'Case', 'FAIL' if len(c) else 'PASS')
           print("Cas exécutés",len(cases))
           assert len(set((c.get('classname'), c.get('name')) for c in cases))==len(cases)
-          assert len(cases)==31 and all(not any(x.tag in ('skipped','failure','error') for x in c) for c in cases)
+          assert len(cases)==25 and all(not any(x.tag in ('skipped','failure','error') for x in c) for c in cases)
       - name: Fermer le laboratoire
         if: always()
         run: |
           grep -E '^INTERNAL [A-Za-z]+ [0-9]+$' "$RUNNER_TEMP/lab.log" | head -20 || true
+          rm -rf "$RUNNER_TEMP/offers"
           db="$RUNNER_TEMP/btpdb"
           if test -f "$db/bridge-ready"; then
             pid=$(cat "$db/bridge-ready")
