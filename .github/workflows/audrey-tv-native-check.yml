@@ -1,4 +1,4 @@
-name: NAXA TV Android · vérification 7891d329a PRIVATE17
+name: NAXA TV Android · vérification 7891d329a DELIVERY17
 on:
   push:
     branches: [main]
@@ -67,54 +67,6 @@ jobs:
           assert list(files)==["delivery"]
           Path(os.environ["RUNNER_TEMP"],"transfer").write_text(files["delivery"])
           PY
-      - name: Contrôler les empreintes des deux APK signés
-        shell: python
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TRANSPORT_KEY: ${{ secrets.ANDROID_TRANSPORT_KEY_B64 }}
-          TRANSPORT_CERT: ${{ secrets.ANDROID_TRANSPORT_CERT_B64 }}
-          PINS: ${{ secrets.ANDROID_RELEASE_PINS_B64 }}
-          APP: naxa-tv
-        run: |
-          import base64,hashlib,io,json,os,pathlib,re,subprocess,zipfile
-          os.umask(0o077)
-          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'upgrade'
-          root.mkdir(mode=0o700)
-          os.chdir(root)
-          def request(path):
-              return subprocess.run(['gh','api','repos/kenzimayaka-glitch/NAXA/actions/'+path],capture_output=True,timeout=120,check=True).stdout
-          app=os.environ['APP']
-          pin=json.loads(base64.b64decode(os.environ.pop('PINS'),validate=True))[app]
-          for name,var in [('cert','TRANSPORT_CERT'),('key','TRANSPORT_KEY')]:
-              pathlib.Path(name).write_bytes(base64.b64decode(os.environ.pop(var),validate=True))
-          sdk=pathlib.Path(os.environ['ANDROID_HOME'])/'build-tools'
-          tools=max([p for p in sdk.iterdir() if re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+',p.name) and (p/'apksigner').is_file()],key=lambda p:tuple(map(int,p.name.split('.'))))
-          try:
-              for version,run in [(20,'52145652969')]:
-                  name='protected-'+app+'-'+str(version)+'-'+run
-                  items=[x for x in json.loads(request('runs/'+run+'/artifacts?per_page=100'))['artifacts'] if x['name']==name and not x['expired']]
-                  assert len(items)==1 and items[0]['size_in_bytes']<400000000,'Transfert manquant'
-                  item=items[0]
-                  data=request('artifacts/'+str(item['id'])+'/zip')
-                  assert item['digest']=='sha256:'+hashlib.sha256(data).hexdigest()
-                  with zipfile.ZipFile(io.BytesIO(data)) as z:
-                      assert z.namelist()==['release.cms'] and z.infolist()[0].file_size<400000000
-                      apk='v%d.apk'%version
-                      subprocess.run(['openssl','cms','-decrypt','-binary','-inform','DER','-out',apk,'-inkey','key','-recip','cert'],input=z.read('release.cms'),capture_output=True,check=True,timeout=120)
-                  proof=subprocess.run([tools/'apksigner','verify','--print-certs-pem',apk],capture_output=True,check=True).stdout
-                  assert proof.count(b'-----BEGIN CERTIFICATE-----')==1,'Signataire absent ou ambigu'
-                  der=subprocess.run(['openssl','x509','-outform','DER'],input=proof,capture_output=True,check=True).stdout
-                  if hashlib.sha256(der).hexdigest()!=pin['cert256'] or hashlib.sha1(der).hexdigest()!=pin['cert1']:
-                      raise SystemExit('Certificat officiel différent pour la version '+str(version))
-                  print('OFFICIAL_DER',version)
-                  info=subprocess.run([tools/'aapt','dump','badging',apk],capture_output=True,check=True).stdout.decode()
-                  assert ("package: name='%s' versionCode='%d'"%(pin['package'],version)) in info and 'application-debuggable' not in info
-                  assert pin['package'] in ['cm.naxa.tv','cm.naxa.campus237']
-                  print('VERSION',version,'SIGNED_SHA256',hashlib.sha256(pathlib.Path(apk).read_bytes()).hexdigest())
-              assert hashlib.sha256(pathlib.Path('v20.apk').read_bytes()).hexdigest()=='106e59a70d659f815f17cffd48efc77ff0ea9952e7b2124c02bbf3c475448b24'
-          finally:
-              pathlib.Path('key').unlink(missing_ok=True)
-              pathlib.Path('cert').unlink(missing_ok=True)
       - name: Remise chiffrée au stockage privé TV
         shell: python
         run: |
@@ -141,14 +93,8 @@ jobs:
           blocked(url)
           blocked(url+'?ticket='+'0'*43)
           print('UNAUTHORIZED_GET_DENIED')
-          binary=(temp/'upgrade/v20.apk').read_bytes()
-          assert len(binary)==59043483 and hashlib.sha256(binary).hexdigest()=='106e59a70d659f815f17cffd48efc77ff0ea9952e7b2124c02bbf3c475448b24'
-          stride=4*1024*1024
-          for i in range(0,len(binary),stride):
-              part=i//stride
-              send(urllib.request.Request(url+'?part='+str(part),method='PUT',data=binary[i:i+stride],headers={"Content-Type":"application/octet-stream","x-delivery":access["up"]}),204)
-              print('PART_OK',part,flush=True)
-
+          blocked(urllib.request.Request(url+'?part=0',method='PUT',data=b"blocked",headers={"x-delivery":access["up"]}))
+          print("WRITE_DISABLED")
           result=send(url+'?ticket='+access['read'])
           assert len(result)==59043483 and hashlib.sha256(result).hexdigest()=='106e59a70d659f815f17cffd48efc77ff0ea9952e7b2124c02bbf3c475448b24'
           print('DELIVERY_SHA256_OK',len(result),hashlib.sha256(result).hexdigest())
@@ -166,9 +112,15 @@ jobs:
           apk.write_bytes(result)
           sdk=sorted((pathlib.Path(os.environ["ANDROID_HOME"])/'build-tools').glob('*/apksigner'))[-1].parent
           subprocess.run([sdk/'apksigner','verify',apk],check=True,capture_output=True)
-          print('APK_REVERIFIED')
+          facts=subprocess.run([sdk/'aapt','dump','badging',apk],check=True,capture_output=True).stdout.decode()
+          assert facts.startswith("package: name='cm.naxa.tv' versionCode='20' versionName='0.3.17'")
+          assert "sdkVersion:'26'" in facts and "targetSdkVersion:'36'" in facts
+          assert "application-debuggable" not in facts
+          print("APK_REVERIFIED",facts.splitlines()[0],"26 36")
+          proof=subprocess.run([sdk/'apksigner','verify','--print-certs',apk],check=True,capture_output=True).stdout.decode()
+          assert 'Signer #1 certificate SHA-256 digest: 352173de3db099ef50c2d554b099a799ee20e0cf35dc332d60bbaa32bf69ff59' in proof and 'Signer #2 certificate' not in proof
+          print("CERT_DOWNLOAD_MATCHES")
           apk.unlink()
       - name: Retirer la copie temporaire
         if: always()
         run: rm -rf -- "$RUNNER_TEMP/upgrade" "$RUNNER_TEMP/transfer"
-# tv 52146921404 Khf2IJHkNavusUFJGuEv7vwETj13zHgslNaR4VL9DgMCIItTuU2UyyAvUKuag3X307xzELMWAqpXMzQE1zMQozYXTm+QfzMcO/j2Djo1mpU+W5Xj+qwSQzQSs/sGE2JsitxhDBXgQcyAg1e9JX6EoQ+zIAIySz3D2PmjkbTa6LT6naxlXCXcDhh1b4IiIFO9TdR5+SLeJtWF2fHkhGkFagY65KnWCYy/14XTVW1d/X4+cswE9G85KxpUavXYgDcnFw==
