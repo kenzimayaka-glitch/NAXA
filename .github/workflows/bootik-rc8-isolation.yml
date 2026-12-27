@@ -1,4 +1,4 @@
-name: BootiK · Assemblage privé et contrôle de reproductibilité de la 7
+name: BootiK · Web et PostgreSQL isolés
 on:
   push:
     branches: [qa/six-20261226-v7-isole]
@@ -7,13 +7,26 @@ permissions:
   contents: read
 jobs:
   validation:
-    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.event_name == 'push' && github.ref == 'refs/heads/qa/six-20261226-v7-isole' && github.event.before == '44218bfe6249c602b867edafe9bb08fcdb83d2c8' && github.run_attempt == 1
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.event_name == 'push' && github.ref == 'refs/heads/qa/six-20261226-v7-isole' && github.event.before == '4e90e850713310069d9d8fd766b29272e855454c' && github.run_attempt == 1
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
+    timeout-minutes: 32
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_USER: postgres
+          POSTGRES_DB: postgres
+        ports: ["127.0.0.1:5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 5s
+          --health-timeout 4s
+          --health-retries 12
     env:
-      SOURCE: 4a5f6c0620a0dfeff1699ca127c2fa44c768deb3
-      APP: rc8-android-connected7
-      CHECKSUM: 6159469c9c253b30d9cb088f8dde45adc4cf135f8de4cc08ef89ad035e352512
+      SOURCE: 812b2bf192594c53ba05b746d3f10ee4260f2f5f
+      APP: rc8-web-total2
+      CHECKSUM: fa28f617f306e06257f1ad8f21d89d3fb732a1b847f6f8d6fd2afb5b473cfb65
     steps:
       - name: Préparer le canal éphémère du runner
         id: delivery
@@ -83,81 +96,68 @@ jobs:
               out.chmod(int(mode[-3:],8))
           print('Fichiers vérifiés',len(pkg['manifest']),'Audrey',pkg['ref'])
           PY
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-node@v4
         with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.13'
-          cache-disabled: true
-      - name: Rétablir les chemins du paquet de référence
+          node-version: '24'
+      - name: Installer les dépendances verrouillées de BootiK
         run: |
           set -euo pipefail
-          mkdir source
-          mv apps packages source/
-          chmod 600 .ci-return
-          mv .ci-return "$RUNNER_TEMP/delivery"
-      - name: Reconstruction isolée de la version 7 sans publication
-        working-directory: source
-        env:
-          BOOTIK_FIREBASE_PROJECT: ${{ vars.BOOTIK_FIREBASE_PROJECT || secrets.BOOTIK_FIREBASE_PROJECT }}
-          BOOTIK_FIREBASE_SENDER: ${{ vars.BOOTIK_FIREBASE_SENDER || secrets.BOOTIK_FIREBASE_SENDER }}
-          BOOTIK_FIREBASE_APP_ID: ${{ vars.BOOTIK_FIREBASE_APP_ID || secrets.BOOTIK_FIREBASE_APP_ID }}
-          BOOTIK_FIREBASE_API_KEY: ${{ vars.BOOTIK_FIREBASE_API_KEY || secrets.BOOTIK_FIREBASE_API_KEY }}
-          BOOTIK_PUSH_PUBLIC_JWT: ${{ vars.LOYABLE_PUBLIC_KEY }}
-          BOOTIK_PUSH_URL: "https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/bootik-order-push"
+          for pkg in apps/server/bootik apps/web/bootik;do
+            (cd "$pkg"; npm ci --ignore-scripts --no-audit --no-fund --workspaces=false)
+          done
+          echo "NODE_PATH=$PWD/apps/server/bootik/node_modules" >> "$GITHUB_ENV"
+          echo "CHROMIUM_PATH=$(which google-chrome)" >> "$GITHUB_ENV"
+      - name: Vérifier les contrats, le fonctionnement sans réseau et le Support
         run: |
           set -euo pipefail
-          notify=false
-          if [[ -n "$BOOTIK_FIREBASE_API_KEY" ]]; then
-            export BOOTIK_FIREBASE_PROJECT=bootik-819ae BOOTIK_FIREBASE_SENDER=446470673837 BOOTIK_FIREBASE_APP_ID=1:446470673837:android:cab909507baf9a054cbd24
-            notify=true
-          fi
-          echo "BOOTIK_FCM=$notify"
-          test "$notify" = true
-          python3 - <<'PY'
-          import os
-          assert os.environ['BOOTIK_PUSH_PUBLIC_JWT'].count('.')==2
-          PY
-          gradle -p apps/android/bootik/qualification --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process -PbootikB2bDocumentPreview=true -PbootikFirebasePilot=false -PbootikFirebaseOrders="$notify" :bootik:testReleaseUnitTest :bootik:assembleRelease > "$RUNNER_TEMP/build.log" 2>&1 || { grep -E '^> Task :[A-Za-z0-9:]+ FAILED$' "$RUNNER_TEMP/build.log" | tail -5 || true; echo "::error::Assemblage isolé en échec"; exit 1; }
-          python3 - <<'PY'
-          import pathlib,xml.etree.ElementTree as ET
-          reports=list(pathlib.Path('apps/android/bootik/build/test-results').rglob('*BootikOrderRegistrationTest.xml'))
-          assert len(reports)==1, "Rapport de la classe attendu"
-          root=ET.parse(reports[0]).getroot()
-          assert len(reports)==1 and root.attrib['tests']=='5' and all(root.attrib[n]=='0' for n in ['errors','failures','skipped'])
-          print("Android Release", [c.attrib['name'] for c in root.findall('testcase')])
-          PY
-          python3 - <<'PY'
-          import pathlib,xml.etree.ElementTree as ET
-          n=0
-          for f in pathlib.Path("apps/android/bootik/build/test-results").rglob("TEST-*.xml"):
-           a=ET.parse(f).getroot()
-           print(a.attrib['name'],a.attrib['tests'],a.attrib['failures'],a.attrib['skipped'])
-           assert not int(a.attrib['skipped'])
-           n+=int(a.attrib['tests'])
-          assert n>=13
-          print("Release total",n)
-          PY
-          apk=apps/android/bootik/build/outputs/apk/release/bootik-release-unsigned.apk
-          sha256sum "$apk"
-          echo "3c4ab7dd38bdf81f844ca2821a2317db53af9f448ace2c704bca716a39f9d128  $apk" | sha256sum -c -
-          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" > meta
-          grep "^package: name='cm.naxa.bootik' versionCode='7' versionName='0.1.6'" meta
-          if grep -q '^application-debuggable' meta; then exit 1; fi
-          python3 - <<'PY'
-          import os
-          from pathlib import Path
-          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-          k=Path(os.environ['RUNNER_TEMP'])/'delivery'
-          nonce=os.urandom(12)
-          Path('../sealed.bin').write_bytes(nonce+AESGCM(k.read_bytes()).encrypt(nonce,Path('apps/android/bootik/build/outputs/apk/release/bootik-release-unsigned.apk').read_bytes(),os.environ['SOURCE'].encode()))
-          k.unlink()
-          PY
-      - uses: actions/upload-artifact@v4
-        with:
-          name: bootik-rc8-v7-reference-enc
-          path: sealed.bin
-          retention-days: 1
-          if-no-files-found: error
+          node --test --test-reporter=tap --test-isolation=none apps/server/bootik/runtime-config.test.mjs supabase/functions/bootik-gateway/edge-handler.test.mjs docs/bootik-n0/bulk-v8/livechat.test.mjs apps/web/bootik/tests/*.test.mjs apps/server/bootik/outbox.test.mjs | tail -10
+      - name: Exercer le chat et les deux régimes DSF dans Chrome
+        working-directory: apps/web/bootik
+        run: |
+          set -euo pipefail
+          VITE_BOOTIK_API_URL=https://127.0.0.1:8787 npm run build --workspaces=false -- --mode qualification | tail -6
+          ./node_modules/.bin/vite preview --host 127.0.0.1 --port 4173 --strictPort >/tmp/preview.log 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for n in {1..50};do if curl -sf http://127.0.0.1:4173/ -o /dev/null;then break;fi;sleep .2;done
+          kill -0 "$server"
+          node ../../../docs/bootik-n0/bulk-v8/livechat-browser.cjs
+          node tests/dsf-owner.cjs
+      - name: Reconstruire la version destinée à Pages et vérifier ses empreintes
+        working-directory: apps/web/bootik
+        run: |
+          set -euo pipefail
+          npm run build --workspaces=false | tail -7
+          grep -q 'https://bootik-d7k.pages.dev' dist/assets/*.js
+          grep -q 'En attente du Support' dist/assets/*.js
+          grep -q 'sourceReview' dist/assets/*.js
+          test $(find dist -name '*.xlsx' | wc -l) = 2
+          find dist -type f -print0 | LC_ALL=C sort -z |xargs -0 sha256sum | tee /tmp/bkfiles
+          sum=$(sha256sum /tmp/bkfiles |cut -d' ' -f1)
+          echo "Web SHA $sum"
+          test "$sum" = "4596d87255efc77ff8652c38daa29e8ab4d20552b684e1484eab8c828249b016"
+      - name: Recette sur services fictifs et fichiers de livraison
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          export PGHOST=127.0.0.1 PGUSER=postgres PGPORT=5432 PGDATABASE=postgres PGPASSWORD=test
+          export BOOTIK_TEST_PAGES=1 BOOTIK_TEST_TLS_DIR="$work"
+          export PGOPTIONS='-c jit=off -c client_min_messages=warning'
+          export BOOTIK_TEST_ADMIN_URL="postgresql://postgres:test@$PGHOST:$PGPORT/postgres"
+          export BOOTIK_DATABASE_URL="postgresql://bootik_runtime:bootik-test-only@$PGHOST:$PGPORT/postgres"
+          export BOOTIK_SECURITY_DATABASE_URL="postgresql://bootik_security_runtime:bootik-security-test-only@$PGHOST:$PGPORT/postgres"
+          export BOOTIK_PROVISION_DATABASE_URL="postgresql://bootik_provision_runtime:bootik-provision-test-only@$PGHOST:$PGPORT/postgres"
+          export BOOTIK_TEST_PAYMENT_URL="postgresql://bootik_payment_runtime:bootik-payment-test-only@$PGHOST:$PGPORT/postgres"
+          export BOOTIK_TEST_REFUND_URL="postgresql://bootik_refund_runtime:bootik-refund-test-only@$PGHOST:$PGPORT/postgres"
+          export BOOTIK_VISUAL_DIR="$work/visual"
+          function sql {
+           psql -XqAt -v ON_ERROR_STOP=1 "$@"
+          }
+          sql -c 'create role anon; create role authenticated; create role service_role nologin bypassrls;'
+          sql -c 'create schema auth; create table auth.users(id uuid primary key);'
+          for f in supabase/drafts/bootik_{v1,operations,auth}.sql docs/bootik-n0/runtime-grants.sql supabase/drafts/bootik_payments.sql docs/bootik-n0/payment-grants.sql supabase/drafts/bootik_stock_events.sql docs/bootik-n0/stock-event-grants.sql supabase/drafts/bootik_{finance,management,people,credit,returns,loyalty,staff,engagement}.sql docs/bootik-n0/{isolation,operations,edge-throttle,edge-throttle-assertions}.sql; do sql -f "$f"; done
+          node --test --test-reporter=tap apps/server/bootik/service.test.mjs
+          sql -f docs/bootik-n0/incremental-opening-value.rehearsal.sql
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=127.0.0.1' -keyout "$work/bootik-test-key.pem" -out "$work/bootik-test-cert.pem" >/dev/null 2>&1
+          node --test --test-reporter=tap apps/server/bootik/browser.test.mjs
+          echo 'BOOTIK_WEB_PRIVATE_OK'
