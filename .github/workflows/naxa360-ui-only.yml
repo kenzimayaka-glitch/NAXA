@@ -1,5 +1,5 @@
 name: NAXA 360 Android UI
-run-name: NAXA 360 · 8fdeca83 · API 35
+run-name: NAXA 360 · 4f700adc · API 35
 on:
   push:
     branches: ['ci/naxa360-ui-20261227']
@@ -12,9 +12,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
-      SOURCE: '8fdeca83e1de30e9b14a6ed3cd2d12faffee6fcd'
-      TREE: '8c614a6e51b6ffb142d9c9fbb63a1a6538192d3e'
-      PACKED: 'd66799c04bf8f20f4b4e30fd6c7e2f40b23133e8227c654e2e605d61e556434d'
+      SOURCE: '4f700adcacc44415f4496c02f773d073d06e06f7'
+      TREE: '624e65c1d0ff22186c34719d40a26dea833d1c91'
+      PACKED: '4d4627b54a052fffe15f200feb94adfbdd0f01a5f223539e9ad687dae4cf8865'
       GRADLE_OPTS: '-Dorg.gradle.jvmargs=-Xmx4096m'
       APP: apps/android/naxa360
     steps:
@@ -120,13 +120,101 @@ jobs:
           test -c /dev/kvm
           sudo chgrp "$(id -gn)" /dev/kvm
           sudo chmod g+rw /dev/kvm
+      - name: Prepare offline restart checks
+        run: |
+          cat > "$RUNNER_TEMP/restart.py" <<'PY'
+          import os,pathlib,subprocess,time,re,json,hashlib,sys
+          tmp=pathlib.Path(os.environ["RUNNER_TEMP"])
+          root=pathlib.Path(os.environ["APP"])/"build"/"outputs"/"apk"
+          target="cm.naxa.naxa360.nativeqa"
+          runner=target+".test/androidx.test.runner.AndroidJUnitRunner"
+          cls="cm.naxa.naxa360.BookRestartTest"
+          proof={}
+          def check(condition,reason):
+              if not condition: raise RuntimeError(reason)
+          def adb(*args,timeout=30):
+              p=subprocess.run(["adb",*args],capture_output=True,text=True,timeout=timeout)
+              check(p.returncode==0,"ADB "+args[0]+" failed")
+              return p.stdout.replace("\r","").strip()
+          def pid():
+              s=adb("shell","pidof "+target+" || true")
+              return int(s) if s.isdigit() else None
+          def install(sub):
+              files=list((root/sub).glob("*.apk"))
+              check(len(files)==1,"APK count")
+              check("Success" in adb("install","-r","-t",str(files[0]),timeout=100),"Installation failed")
+          def offline():
+              for _ in range(25):
+                  airplane=adb("shell","settings get global airplane_mode_on")
+                  wifi=adb("shell","settings get global wifi_on")
+                  conn=adb("shell","dumpsys connectivity")
+                  routes=adb("shell","ip route list table all; ip -6 route list table all")
+                  active=re.search(r"Active default network:\s*([^\s]+)",conn,re.I)
+                  if airplane=="1" and wifi in ("0","3") and not re.search(r"(?m)^default\b.*\bdev\s+(wlan|rmnet|eth|ccmni|v4-)",routes) and (not active or active[1].lower() in ("none","null","-1")):
+                      return True
+                  time.sleep(.5)
+              raise RuntimeError("Could not verify offline state")
+          if sys.argv[1:]==["post"]:
+              offline()
+              (tmp/"post-offline.ok").write_text("yes")
+              raise SystemExit(0)
+          def instrument(name):
+              command=["adb","shell","am","instrument","-w","-r","-e","class",cls+"#"+name,runner]
+              with (tmp/("restart-"+name+".log")).open("wb") as stream:
+                  p=subprocess.Popen(command,stdout=stream,stderr=subprocess.STDOUT)
+                  deadline=time.monotonic()+120
+                  seen=set()
+                  try:
+                      while p.poll() is None and time.monotonic()<deadline:
+                          child=pid()
+                          if child: seen.add(child)
+                          time.sleep(.07)
+                      check(p.poll()==0,"Instrumentation exit")
+                  finally:
+                      if p.poll() is None: p.kill(); p.wait()
+              data=(tmp/("restart-"+name+".log")).read_text(errors="replace").replace("\r","")
+              check(re.findall(r"(?m)^INSTRUMENTATION_CODE: (-?\d+)\s*$",data)==["-1"],"Bad result")
+              codes=re.findall(r"(?m)^INSTRUMENTATION_STATUS_CODE: (-?\d+)\s*$",data)
+              check(codes.count("0")==1 and not any(c.startswith("-") for c in codes),"Bad test count")
+              check(("INSTRUMENTATION_STATUS: test="+name+"\n") in data and ("INSTRUMENTATION_STATUS: class="+cls+"\n") in data,"Bad selector")
+              declared=set(int(x) for x in re.findall(r"(?m)^INSTRUMENTATION_STATUS: naxa360_pid=(\d+)\s*$",data))
+              check(len(declared)==1,"Missing process marker")
+              seen.update(declared)
+              check(len(seen)==1,"Ambiguous PID")
+              return seen.pop()
+          install("debug")
+          install("androidTest/debug")
+          check(runner in adb("shell","pm list instrumentation"),"Unknown instrumentation")
+          adb("shell","am force-stop "+target)
+          check(pid() is None,"Unexpected process before seed")
+          adb("shell","svc wifi disable")
+          adb("shell","svc data disable")
+          adb("shell","cmd connectivity airplane-mode enable")
+          proof["seedBefore"]=offline()
+          proof["seed"]=instrument("seed")
+          proof["seedAfter"]=offline()
+          adb("shell","am force-stop "+target)
+          check(pid() is None,"Process survived force-stop")
+          proof["stopped"]=True
+          adb("shell","svc wifi disable")
+          adb("shell","svc data disable")
+          adb("shell","cmd connectivity airplane-mode enable")
+          proof["before"]=offline()
+          proof["restore"]=instrument("restore")
+          proof["after"]=offline()
+          check(proof["seed"]!=proof["restore"],"PID reuse")
+          (tmp/"restart.json").write_text(json.dumps(proof,sort_keys=True))
+          PY
       - name: Android instrumentation API 35
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
           arch: x86_64
           disable-animations: true
-          script: gradle -p apps/android/naxa360 --console=plain --max-workers=1 -Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.naxa360.PersonalShellTest,cm.naxa.naxa360.PersonalBookScreenTest,cm.naxa.naxa360.PersonalChoiceTest,cm.naxa.naxa360.PersonalReceiptTest,cm.naxa.naxa360.FollowPanelTest,cm.naxa.naxa360.OverviewSessionTest connectedDebugAndroidTest > "$RUNNER_TEMP/android.log" 2>&1
+          script: |
+            python3 "$RUNNER_TEMP/restart.py" > "$RUNNER_TEMP/restart.log" 2>&1
+            gradle -p apps/android/naxa360 --console=plain --max-workers=1 -Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.naxa360.BookVaultTest,cm.naxa.naxa360.ProfessionalGrantTest,cm.naxa.naxa360.OrganizationReceiptTest,cm.naxa.naxa360.PersonalReceiptTest,cm.naxa.naxa360.PersonalChoiceTest,cm.naxa.naxa360.PersonalBookScreenTest connectedDebugAndroidTest > "$RUNNER_TEMP/android.log" 2>&1
+            python3 "$RUNNER_TEMP/restart.py" post >> "$RUNNER_TEMP/restart.log" 2>&1
       - name: Seal failed build diagnostics for the one-use recipient
         if: failure()
         id: sealed
@@ -139,13 +227,13 @@ jobs:
           from cryptography.hazmat.primitives import hashes,serialization as s
           from cryptography.hazmat.primitives.ciphers.aead import AESGCM
           temp=pathlib.Path(os.environ['RUNNER_TEMP'])
-          logs={n:(temp/n).read_text(errors='replace') for n in ('jvm.log','android.log') if (temp/n).is_file()}
+          logs={n:(temp/n).read_text(errors='replace') for n in ('jvm.log','android.log','restart.log','restart-seed.log','restart-restore.log') if (temp/n).is_file()}
           for i,p in enumerate((pathlib.Path(os.environ['APP'])/'build/outputs/androidTest-results/connected').rglob('TEST-*.xml')):
               logs['android-'+str(i)+'.xml']=p.read_text(errors='replace')
           if not logs: raise SystemExit(0)
           raw=zlib.compress(json.dumps(logs).encode(),9)
           aad=('diagnostic/'+os.environ['GITHUB_RUN_ID']+'/'+os.environ['SOURCE']).encode()
-          receiver=X25519PublicKey.from_public_bytes(bytes.fromhex('e991950fd8dcfb73903ff9e4ceac4cd7b480b55a065c9f197d1e72f72ec83c33'))
+          receiver=X25519PublicKey.from_public_bytes(bytes.fromhex('276083869908b2456f0bf99d768f1451a485daeca9829a454b944497387c3208'))
           key=X25519PrivateKey.generate()
           derived=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=aad).derive(key.exchange(receiver))
           nonce=os.urandom(12)
@@ -165,7 +253,7 @@ jobs:
           python3 - <<'PY'
           import hashlib,os,pathlib,re,xml.etree.ElementTree as ET
           root=pathlib.Path(os.environ["APP"])/"build"
-          scopes={"jvm":[],"android":["PersonalShellTest","PersonalBookScreenTest","PersonalChoiceTest","PersonalReceiptTest","FollowPanelTest","OverviewSessionTest"]}
+          scopes={"jvm":[],"android":["BookVaultTest","ProfessionalGrantTest","OrganizationReceiptTest","PersonalReceiptTest","PersonalChoiceTest","PersonalBookScreenTest"]}
           ok=True
           tags=("Could not resolve","Could not find","Compilation error","status code 429","No connected devices","OutOfMemoryError","SDK location not found","requires Android Gradle plugin","Minimum supported Gradle version","incompatible version of Kotlin","compileSdk","resource linking failed","Manifest merger failed","Duplicate class","daemon disappeared","Failed to install","Could not determine the dependencies")
           messages=("Unresolved reference","Cannot infer type","Type mismatch","Argument type mismatch","No value passed","Too many arguments","None of the following","Overload resolution ambiguity","Cannot access","Syntax error","Expecting","Composable invocations","Redeclaration","Conflicting overloads","Cannot find a parameter","Cannot assign","Return type mismatch","Initializer type mismatch","is not abstract","does not have a companion object","must be exhaustive","is deprecated","opt-in","Inapplicable candidate","Cannot use")
@@ -208,5 +296,16 @@ jobs:
                       if node.tag not in ("failure","error"): continue
                       reason=next((m for m in ("AssertionError","AssertionFailedError","IllegalStateException","NullPointerException","TimeoutException","ComposeTimeoutException","IllegalArgumentException","NoSuchMethodError","ClassNotFoundException") if m in str(node.attrib)+str(node.text)),"Test failure")
                       print("Failure",reason,*re.findall(r'([A-Za-z0-9_]+Test\.kt:\d+)',node.text or '')[:2])
+          proof=pathlib.Path(os.environ["RUNNER_TEMP"])/"restart.json"
+          if proof.is_file():
+              import json
+              p=json.loads(proof.read_text())
+              valid=all(p[k] is True for k in ("before","after","seedBefore","seedAfter","stopped")) and all(type(p[k])==int and p[k]>0 for k in ("seed","restore")) and p["seed"]!=p["restore"]
+              post=(proof.parent/"post-offline.ok").exists()
+              if valid: print("Persistence","seed",p["seed"],"restore",p["restore"],"force-stop verified","offline before and after each process","post",post)
+              ok &= valid and post
+          else:
+              print("Persistence","not verified")
+              ok=False
           if not ok: raise SystemExit(1)
           PY
