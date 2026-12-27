@@ -1,16 +1,108 @@
-name: My NAXA · Vérifier la disponibilité de la publication Web
+name: My NAXA · Publication Web et PWA 121dacda
 on:
   push:
     branches: [main]
     paths: ['.github/workflows/my-naxa-publication-62fcfc87.yml']
-permissions: {}
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: my-naxa-web-production
+  cancel-in-progress: false
+env:
+  CANDIDATE: 121dacda6567e4c0cedda37636d0ec9e1908899c
 jobs:
   check:
     if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.run_attempt == '1'
     environment: production
     runs-on: ubuntu-24.04
-    timeout-minutes: 3
+    timeout-minutes: 25
     steps:
+      - name: Vérifier la recette des six profils sur Jobly
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json,urllib.request as r,os
+          u=r.Request('https://api.github.com/repos/kenzimayaka-glitch/NAXA/actions/runs/52150493873',headers={'Authorization':'Bearer '+os.environ['GH_TOKEN']})
+          with r.urlopen(u) as f:d=json.load(f)
+          assert d['head_sha']=='445cbf85e3d5afbff1418cbf698fc45055fce631' and d['conclusion']=='success'
+          PY
+      - name: Créer une clé de réception à usage unique
+        id: key
+        run: |
+          umask 077
+          openssl genpkey -algorithm X25519 -out "$RUNNER_TEMP/receiver.pem"
+          openssl pkey -in "$RUNNER_TEMP/receiver.pem" -pubout -outform der | tail -c 32 | od -An -tx1 | tr -d ' \n' > "$RUNNER_TEMP/public.txt"
+          echo "pub=$(cat "$RUNNER_TEMP/public.txt")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mn-web-${{ steps.key.outputs.pub }}
+          path: ${{ runner.temp }}/public.txt
+          retention-days: 1
+      - name: Vérifier la capsule et les empreintes Git en mémoire
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          /usr/bin/python3 - <<'PY'
+          import base64, pathlib, os, hashlib, json, time, zlib, urllib.request, urllib.error, shutil
+          from cryptography.hazmat.primitives import serialization, hashes
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          keyfile=pathlib.Path(os.environ['RUNNER_TEMP'])/'receiver.pem'
+          private=serialization.load_pem_private_key(keyfile.read_bytes(),password=None)
+          keyfile.unlink()
+          run=os.environ["GITHUB_RUN_ID"]
+          req=urllib.request.Request('https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/my-naxa-web-'+run+'.sealed?ref=qualification%2Fmy-naxa-android-20261227',headers={'Authorization':'Bearer '+os.environ.pop('GH_TOKEN'),'Accept':'application/vnd.github.raw+json'})
+          for attempt in range(90):
+              try:
+                  with urllib.request.urlopen(req,timeout=18) as r: parts=r.read().decode().strip().split('.')
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(10)
+          else: raise SystemExit('No capsule')
+          def receive(i,part):
+              wire=base64.b64decode(part,validate=True)
+              ctx=('mn-web-36201dc7-'+run+'-'+str(i)).encode()
+              key=HKDF(hashes.SHA256(),32,None,ctx).derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('ab102bc27e361108044a466ba6c27a4e70aa57e0c44c42a3f86ce31eceb4666f'))))
+              return AESGCM(key).decrypt(wire[:12],wire[12:],ctx)
+          digests=["efcd77cf6c8d0b7b5b0be229776b9365c81d45f1fc9c56eebf8db9ce6aac2c2c","eda271f969bbf8977e79c29fc24bde29fc1dabc40fc4271caa3220183873e54f","be7b27cd68ba5931fc302f127fc43b6b3c26a7064cc8d0299fb2fd9011cbb062","55e48607b063338a51452192c07ee7bbcc3b8bb9fe902cdfbd92c8800c0edd94","b2c8e4458ce53962851a93215def35b9f66d21ae142912afdd28231588a371b3","d797fec1a0e07a66920d0492e85bf6041bde8694224d50ca7b6d7018f4844e94","e79ae0fec23c811646793dc8f10bfd8042b642cb89df59e82c196bc3ebbdd7d8","1b40eb27a80ac83af6a607707a94be7f3b053060b38f60d1d17eb2c652d62b73","76f32675a82a7cf44ab2e7ed58f40e807af0bd3b82a756e3ce463c6dd9734b74","2fc8c54a88e1d846ca9d2ac3703309856547bb51dd71934d128ab8ad80aa4518","fbb0d6287b7383ddb00733c5fc2cf1661be7e5e486df4fe55902ab0f0ba6573d","1e4852adfa42de45c8993f1250c35e197e0048e92d9eff167c17c785c072955d","5c1b6116fe4980c4401ada83ae3b479a6c91dc405d87196535c30fc3911fa697","02264fbac0dc36502362a0d90628f4977745247e9cbad8632eb736a28f71d758","24c040eab90d5fe4c0bf712ef2416a05f31654a0e8139fdaa89249e7630625fb"]
+          assert len(parts)==len(digests)
+          for i,part in enumerate(parts):
+              data=receive(i,part)
+              assert hashlib.sha256(data).hexdigest()==digests[i]
+              for path,blob,val in json.loads(zlib.decompress(data)):
+                  target=pathlib.Path(path)
+                  assert not target.is_absolute() and '..' not in target.parts and not target.exists()
+                  raw=base64.b64decode(val)
+                  assert hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()==blob
+                  target.parent.mkdir(parents=True,exist_ok=True)
+                  target.write_bytes(raw)
+          for path,(pieces,binary,blob) in json.loads(pathlib.Path('parts.json').read_bytes()).items():
+              target=pathlib.Path(path)
+              assert not target.is_absolute() and '..' not in target.parts and not target.exists()
+              raw=b''.join(pathlib.Path(p).read_bytes() for p in pieces)
+              if binary:raw=base64.b64decode(raw)
+              def git(b):return hashlib.sha1(b'blob '+str(len(b)).encode()+b'\0'+b).hexdigest()
+              if git(raw)!=blob and git(raw+b'\n')==blob:raw+=b'\n'
+              assert git(raw)==blob
+              target.parent.mkdir(parents=True,exist_ok=True)
+              target.write_bytes(raw)
+          print('MN_WEB_RECEIVED')
+          PY
+      - name: Préparer le compilateur et le client de publication
+        run: |
+          set -eu
+          umask 077
+          mkdir -p "$RUNNER_TEMP/publisher"
+          npm install --prefix "$RUNNER_TEMP/publisher" --no-fund --no-audit --ignore-scripts wrangler@4.55.0 playwright@1.56.1 > "$RUNNER_TEMP/installcli" 2>&1
+          cd naxa-control
+          rm -f src/*.test.mjs
+          test ! -e qa.mjs
+          npm install --no-audit --ignore-scripts --no-fund > "$RUNNER_TEMP/installweb" 2>&1
       - name: Vérifier la provenance Cloudflare My NAXA et le profil public
         env:
           CF_ACCOUNT: ${{ secrets.NAXA_CONTROL_CLOUDFLARE_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
@@ -55,19 +147,107 @@ jobs:
           assert previous
           d=p.get('canonical_deployment') or {}
           sha=d.get('deployment_trigger',{}).get('metadata',{}).get('commit_hash')
-          if re.fullmatch('[0-9a-f]{40}',str(sha)):print('MN_CANONICAL_'+sha)
-          print('MN_AUTO_'+str(source.get('production_deployments_enabled')))
-          print('MN_STAGE_'+str(d.get('latest_stage',{}).get('status')))
-          print('MN_CONFIG_'+str(all((p['deployment_configs']['production'].get('env_vars') or {}).get(k,{}).get('type')=='plain_text' for k in ['VITE_ADMIN_SUPABASE_URL','VITE_ADMIN_PUBLIC_KEY','VITE_CONTROL_RELEASE_MODE','VITE_CONTROL_CLIENT_PROVISION'])))
+          assert sha=='e09aadd9af4ec386cce2ad0887fbc0a5d3c1598a' and d['latest_stage']['status']=='success', 'Production changed'
+          config=p["deployment_configs"]["production"].get("env_vars") or {}
+          allowed=set("VITE_ADMIN_SUPABASE_URL VITE_ADMIN_PUBLIC_KEY VITE_CONTROL_RELEASE_MODE VITE_CONTROL_CLIENT_PROVISION VITE_CONTROL_LOYABLE_PASSWORD_ONLY VITE_CONTROL_DUAL_WORKSPACE VITE_CONTROL_STAFF_DEFAULT VITE_CONTROL_FINANCIAL_READS VITE_CONTROL_MANAGED_PASSWORDS VITE_CONTROL_STAFF_WORKSPACE VITE_CONTROL_REGIONAL_WORKSPACE VITE_CONTROL_STAFF_GOVERNANCE VITE_CONTROL_INTEGRATION_READS VITE_CONTROL_NATIVE_CLIENTS VITE_CONTROL_GOOGLE_LOGIN VITE_CONTROL_WEBAUTHN_MFA VITE_CONTROL_GOOGLE_LINKED VITE_CONTROL_LOYABLE_IDENTITY_V2".split())
+          values={}
+          for name in allowed:
+              v=config.get(name) or {}
+              if v.get("type")=="plain_text" and isinstance(v.get("value"),str):
+                  assert "\n" not in v["value"] and "\r" not in v["value"]
+                  values[name]=v["value"]
+              elif v:
+                  raise SystemExit("Public build variable unavailable as plain text: "+name)
+          for name in ["VITE_ADMIN_SUPABASE_URL","VITE_ADMIN_PUBLIC_KEY","VITE_CONTROL_RELEASE_MODE","VITE_CONTROL_CLIENT_PROVISION"]:
+              assert values.get(name),"Required public build config missing: "+name
+          assert values["VITE_ADMIN_SUPABASE_URL"]=="https://idupfjbkwjcavyisxteo.supabase.co"
+          key=values["VITE_ADMIN_PUBLIC_KEY"]
+          import base64
+          if not key.startswith("sb_publishable_"):
+              payload=key.split(".")[1];assert json.loads(base64.urlsafe_b64decode(payload+"="*(-len(payload)%4)))["role"]=="anon"
+          values.update(CF_PAGES="1",CF_PAGES_BRANCH="work/naxa-control-20261203",CF_PAGES_URL="https://naxa-control.pages.dev",CF_PAGES_COMMIT_SHA=os.environ["CANDIDATE"])
+          import pathlib
+          fn=pathlib.Path(os.environ['RUNNER_TEMP'])/'build-values'
+          fn.touch(mode=0o600)
+          fn.write_text(json.dumps(values))
+          print('MN_ORIGIN_APPROVED')
           PY
-      - name: Vérifier le manifeste sur Chromium sans compte
-        if: always()
+      - name: Compiler avec la configuration publique du même projet
+        working-directory: naxa-control
         run: |
-          timeout 35s google-chrome --headless --no-sandbox --disable-gpu --disable-background-networking --dump-dom https://naxa-control.pages.dev/control-release.json > "$RUNNER_TEMP/check" 2>/dev/null
-          python - <<'PY'
-          import pathlib,os,re
-          s=(pathlib.Path(os.environ["RUNNER_TEMP"])/'check').read_text()
-          c=re.search(r'"commit":"([0-9a-f]{40})"',s)
-          if c:print("MN_SERVED_"+c[1])
-          else:raise SystemExit('Version non confirmée')
+          python3 - <<'PY'
+          import os,pathlib,json,subprocess
+          f=pathlib.Path(os.environ['RUNNER_TEMP'])/'build-values'
+          cfg=json.loads(f.read_text())
+          f.unlink()
+          subprocess.run(['node','build-release.mjs'],env=dict(os.environ,**cfg),stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
+          dist=pathlib.Path('dist')
+          p=json.loads((dist/'control-release.json').read_text())
+          assert p['commit']==os.environ['CANDIDATE'] and p['staff_default'] and p['password_only'] and not p['scoped_staff_preview']
+          assert not any(x.name.endswith(('.map','.ts','.tsx','.mjs','.apk','.env')) or x.name=='qa.mjs' for x in dist.rglob('*'))
+          assert not any(b'sb_publishable_synthetic' in x.read_bytes() or b'sb_secret_' in x.read_bytes() for x in dist.rglob('*.js'))
+          assert (dist/'sw.js').read_bytes()==pathlib.Path('public/sw.js').read_bytes()
+          print('MN_BUILD_PRODUCTION_OK')
           PY
+      - name: Publier uniquement sur le projet My NAXA existant
+        working-directory: naxa-control
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.NAXA_CONTROL_CLOUDFLARE_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.NAXA_CONTROL_CLOUDFLARE_API_TOKEN || secrets.CLOUDFLARE_API_TOKEN }}
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          set -eu
+          "$RUNNER_TEMP/publisher/node_modules/.bin/wrangler" pages deploy dist --project-name=naxa-control --branch=work/naxa-control-20261203 --commit-hash="$CANDIDATE" --commit-dirty=false --commit-message="My NAXA - Web et PWA" > "$RUNNER_TEMP/publish" 2>&1 || { grep -oE 'code: [0-9]+' "$RUNNER_TEMP/publish" | head -3; exit 1; }
+          echo MN_DEPLOYED
+      - name: Vérifier la production et les ressources du même build
+        env:
+          CF_ACCOUNT: ${{ secrets.NAXA_CONTROL_CLOUDFLARE_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
+          CF_TOKEN: ${{ secrets.NAXA_CONTROL_CLOUDFLARE_API_TOKEN || secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import os,urllib.request as r,json,time
+          url='https://api.cloudflare.com/client/v4/accounts/'+os.environ['CF_ACCOUNT']+'/pages/projects/naxa-control'
+          req=r.Request(url,headers={'Authorization':'Bearer '+os.environ['CF_TOKEN']})
+          for i in range(24):
+              with r.urlopen(req,timeout=18) as f:d=json.load(f)['result']['canonical_deployment']
+              if d['environment']=='production' and d['latest_stage']['status']=='success' and d['deployment_trigger']['metadata']['commit_hash']==os.environ['CANDIDATE']:break
+              time.sleep(5)
+          else:raise SystemExit('Non confirmé')
+          print('MN_CANONICAL_'+os.environ['CANDIDATE'])
+          PY
+      - name: Vérifier les deux entrées en lecture seule avec Chrome
+        run: |
+          cat > "$RUNNER_TEMP/publisher/live.mjs" <<'JS'
+          import { chromium } from 'playwright'
+          import fs from 'node:fs'
+          let b=await chromium.launch({executablePath:'/usr/bin/google-chrome',args:['--no-sandbox']})
+          const page=await b.newPage({serviceWorkers:'block',viewport:{width:360,height:740}})
+          const base='https://naxa-control.pages.dev'
+          await page.route('**/*',r=>r.request().method()==='GET'&&new URL(r.request().url()).origin===base?r.continue():r.abort())
+          let ok=false
+          for(let i=0;i<12&&!ok;i++){
+           try{
+            let assets=[]
+            for(let entry of ['/?workspace=staff','/?workspace=loyable']){
+             const response=await page.goto(base+entry,{timeout:15000})
+             if(response.status()!==200)throw Error()
+             await page.waitForSelector('#my-password',{timeout:4500})
+             if(await page.evaluate(()=>document.body.scrollWidth>innerWidth+1))throw Error()
+             assets=await page.evaluate(()=>[...document.querySelectorAll('script[src],link[rel=stylesheet]')].map(e=>new URL(e.src||e.href).pathname))
+            }
+            if(assets.length<2||assets.some(a=>!/^\/assets\/[\w.-]+$/.test(a)))throw Error()
+            for(let path of ['/control-release.json','/manifest.webmanifest','/sw.js',...assets]){
+             let res=await page.evaluate(async path=>{let r=await fetch(path,{cache:'no-store'});return r.ok?await r.text():null},path)
+             if(res!==fs.readFileSync('naxa-control/dist'+path,'utf8'))throw Error()
+            }
+            ok=true
+           }catch{await page.waitForTimeout(5500)}
+          }
+          await b.close()
+          if(!ok)process.exit(1)
+          console.log('MN_RELEASE_ASSETS_BOTH_ENTRIES_OK')
+          JS
+          node "$RUNNER_TEMP/publisher/live.mjs" 2>/dev/null
+      - name: Nettoyer les fichiers du runner
+        if: always()
+        run: rm -rf naxa-control pieces parts.json "$RUNNER_TEMP/publisher" "$RUNNER_TEMP/receiver.pem" "$RUNNER_TEMP/build-values" "$RUNNER_TEMP/publish" "$RUNNER_TEMP/installcli" "$RUNNER_TEMP/installweb"
