@@ -1,20 +1,37 @@
-name: ZippLe Android · livraison du binaire contrôlé
+name: ZippLe · Six univers, transactions et rendu isolés
 on:
   push:
     branches: ['ci/zipple-android-refonte-service']
     paths: ['.github/workflows/zipple-android-refonte.yml']
 permissions:
   contents: read
-  actions: read
 jobs:
   android:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
       APP: zipple-android
-      CHECKSUM: d7fa42b69799eb20b5d68fe49380ac3654fecd5d2d770097ba406b6a4f5ffe33
-      SOURCE: 5031655518b3b2bbd95a0bf29f32498f81333622
+      CHECKSUM: 7188e278d33b952739a8a8cac1d56107ade92b70fa0375160f5921c4e6187ab6
+      SOURCE: b4aed43e3c3265aac28babbb00311d87b72e5687
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: connect_qa
+          POSTGRES_PASSWORD: isolated-fixture
+        ports: ['127.0.0.1:5432:5432']
+        options: --health-cmd "pg_isready -U postgres -d connect_qa" --health-interval 5s --health-timeout 5s --health-retries 12
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: base
+          ref: e7de4a7d8952e8d971fecd9e760cdc883bd5ed6d
+          sparse-checkout: |
+            integration/FAMILLE-NAXA/docs/apps/zipple/n2-n5
+            integration/FAMILLE-NAXA/docs/apps/zipple/n1/backend
+            integration/FAMILLE-NAXA/apps/web/zipple/src
+            integration/FAMILLE-NAXA/apps/web/zipple/public/zipple-scans
       - name: Préparer le canal éphémère du runner
         id: delivery
         run: |
@@ -65,117 +82,119 @@ jobs:
                   if e.code not in (404,502,503):raise
                   time.sleep(8)
           else: raise SystemExit('Entrée absente')
-          data=b''.join(base64.b64decode(read("git/blobs/"+sha)['content']) for sha in ids)
           f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
           key=X25519PrivateKey.from_private_bytes(f.read_bytes())
           f.unlink()
-          secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
-          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
-          plain=AESGCM(aes).decrypt(data[32:44],data[44:],None)
-          assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
-          pkg=json.loads(plain)
-          assert pkg['ref']==os.environ["SOURCE"]
-          assert pkg["apk"]=="c5254912a38f24963a31492ff8b2e307e5392d89bb3624044f0ee29fdfe784a4"
-          assert read("actions/runs/52091073156")["head_sha"]=="233b4f942b59a1b8038abd84a6bb2e3f59702b1d"
-          assert read("actions/runs/52091073156")["conclusion"]=="success"
-          assert read('actions/runs/52092404021')['head_sha']=="de0060f21b2fe92eb86eb4d01e804d2af2e52076"
-          checks=read('actions/runs/52092404021/jobs')['jobs'][0]['steps']
-          results=[s for s in checks if 'android-emulator-runner' in s['name']]
-          assert len(results)==2 and all(s["conclusion"]=="success" for s in results)
-          print("DEVICE_TESTS_CONFIRMED 52092404021")
-          j=Path(os.environ["RUNNER_TEMP"])/"transfer"
-          j.write_text(json.dumps(pkg))
-          j.chmod(0o600)
+          parts=[]
+          for sha in ids:
+              data=base64.b64decode(read("git/blobs/"+sha)['content'])
+              secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+              aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+              parts.append(AESGCM(aes).decrypt(data[32:44],data[44:],None))
+          assert hashlib.sha256(''.join(hashlib.sha256(p).hexdigest() for p in parts).encode()).hexdigest()==os.environ["CHECKSUM"]
+          pkg=json.loads(b''.join(parts))
+          assert pkg['ref']==os.environ['SOURCE']
+          for path,digest in pkg['manifest'].items():
+              assert '..' not in Path(path).parts and path.startswith(('docs/apps/zipple/','apps/web/zipple/'))
+              b=zlib.decompress(base64.b64decode(pkg['delta'][path])) if path in pkg['delta'] else (Path('base/integration/FAMILLE-NAXA')/path).read_bytes()
+              assert hashlib.sha1(b'blob %d\0'%len(b)+b).hexdigest()==digest,path
+              out=Path('source')/path
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+          print('Source vérifiée',pkg['ref'],len(pkg['manifest']))
+          scans=Path("apps/web/zipple/public/zipple-scans")
+          apple=next(x for x in json.loads((Path('source')/scans/'index.json').read_bytes())['scans'] if x['asset']=='3DApple002')
+          for field in ['mesh','texture']:
+              path=scans/apple[field]
+              b=(Path('base/integration/FAMILLE-NAXA')/path).read_bytes()
+              assert hashlib.sha256(b).hexdigest()==apple[field+'_sha256']
+              (Path('source')/path).write_bytes(b)
           PY
-      - uses: actions/download-artifact@v4
+      - uses: actions/setup-node@v4
         with:
-          name: zipple-rc-enc
-          github-token: ${{ github.token }}
-          run-id: 52091073156
-      - name: Vérifier le binaire et son identité
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import os,json,pathlib
-          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-          p=pathlib.Path(os.environ["RUNNER_TEMP"])/"transfer"
-          pkg=json.loads(p.read_text())
-          blob=pathlib.Path('sealed.bin').read_bytes()
-          data=AESGCM(bytes.fromhex(pkg["transfer"])).decrypt(blob[:12],blob[12:],os.environ["SOURCE"].encode())
-          pathlib.Path("candidate.apk").write_bytes(data)
-          PY
-          echo "c5254912a38f24963a31492ff8b2e307e5392d89bb3624044f0ee29fdfe784a4  candidate.apk" | sha256sum -c -
-          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging candidate.apk > meta
-          grep "^package: name='cm.naxa.zipple' versionCode='3' versionName='0.3.0'" meta
-          grep "^targetSdkVersion:'35'" meta
-          grep "^sdkVersion:'26'" meta
-          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 candidate.apk
-      - name: Signer le fichier contrôlé avec le coffre dédié
+          node-version: 24
+      - name: Relier six tables au système de caisse sur base jetable
+        working-directory: source
         env:
-          STORE: ${{ secrets.ZIPPLE_SIGNING_KEYSTORE_B64 || secrets.ZIPPLE_ANDROID_KEYSTORE_BASE64 || secrets.ZIPPLE_KEYSTORE_BASE64 || secrets.ZIPPLE_RELEASE_KEYSTORE_BASE64 || secrets.ZIPPLE_KEYSTORE_B64 || secrets.ZIPPLE_SIGNING_KEYSTORE_BASE64 || '' }}
-          SECRET: ${{ secrets.ZIPPLE_SIGNING_STORE_PASSWORD || secrets.ZIPPLE_ANDROID_KEYSTORE_PASSWORD || secrets.ZIPPLE_STORE_PASS || secrets.ZIPPLE_STORE_PASSWORD || secrets.ZIPPLE_RELEASE_STORE_PASSWORD || secrets.ZIPPLE_KEYSTORE_PASSWORD || '' }}
-          KEYNAME: ${{ secrets.ZIPPLE_SIGNING_KEY_ALIAS || vars.ZIPPLE_SIGNING_KEY_ALIAS || secrets.ZIPPLE_KEY_ALIAS || vars.ZIPPLE_KEY_ALIAS || secrets.ZIPPLE_RELEASE_KEY_ALIAS || vars.ZIPPLE_RELEASE_KEY_ALIAS || '' }}
-          ENTRY: ${{ secrets.ZIPPLE_SIGNING_KEY_PASSWORD || secrets.ZIPPLE_KEY_PASS || secrets.ZIPPLE_KEY_PASSWORD || secrets.ZIPPLE_RELEASE_KEY_PASSWORD || '' }}
-          REFERENCE: ${{ vars.ZIPPLE_SIGNING_CERT_SHA256 }}
+          PGHOST: 127.0.0.1
+          PGPORT: "5432"
+          PGUSER: postgres
+          PGDATABASE: connect_qa
+          PGPASSWORD: isolated-fixture
+          ZIPPLE_V7_ONLY: '1'
+          DB_URL: postgresql://postgres:isolated-fixture@127.0.0.1:5432/connect_qa
         run: |
           set -euo pipefail
-          umask 077
-          d=$(mktemp -d /dev/shm/key.XXXXXX)
-          trap 'rm -rf -- "$d"' EXIT
-          printf '%s' "$STORE" | tr -d '[:space:]' | base64 -d > "$d/official.p12"
-          unset STORE
-          expected=$(printf '%s' "$REFERENCE" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')
-          :
-          test "$expected" = "aed43a5434a73007e326cd20376e3dd1c93627902365e29f91c7802693e25c48"
-          if [[ -z "$KEYNAME" ]]; then
-            keytool -J-Duser.language=en -J-Duser.country=US -list -rfc -keystore "$d/official.p12" -storetype PKCS12 -storepass:env SECRET > "$d/list"
-            test "$(grep -c '^Alias name: ' "$d/list")" = 1
-            KEYNAME=$(sed -n 's/^Alias name: //p' "$d/list")
-          fi
-          keytool -exportcert -keystore "$d/official.p12" -storetype PKCS12 -storepass:env SECRET -alias "$KEYNAME" > "$d/cert"
-          test "$(sha256sum "$d/cert" | cut -d' ' -f1)" = "$expected"
-          openssl x509 -inform DER -in "$d/cert" -checkend 0 -noout
-          export ENTRY="${ENTRY:-$SECRET}"
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks "$d/official.p12" --ks-type PKCS12 --ks-key-alias "$KEYNAME" --ks-pass env:SECRET --key-pass env:ENTRY --out signed.apk candidate.apk
-      - name: Attester le certificat et les signatures du fichier final
-        env:
-          REFERENCE: ${{ vars.ZIPPLE_SIGNING_CERT_SHA256 }}
-        run: |
-          set -euo pipefail
-          expected=$(printf '%s' "$REFERENCE" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')
-          :
-          test "$expected" = "aed43a5434a73007e326cd20376e3dd1c93627902365e29f91c7802693e25c48"
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs signed.apk > proof
-          grep 'Verified using v2 scheme .*true' proof
-          grep 'Verified using v3 scheme .*true' proof
-          grep -Fx "Signer #1 certificate SHA-256 digest: $expected" proof
-          test "$(grep -c '^Signer #[0-9]\+ certificate SHA-256 digest:' proof)" = 1
-          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 signed.apk
-          sha256sum signed.apk
-          echo "0b4ded42550e20605b311c2042e656f813a39173df0ceef62cc823fa21de9fa0  signed.apk" | sha256sum -c -
-          echo "EXACT_TESTED_BINARY 0b4ded42550e20605b311c2042e656f813a39173df0ceef62cc823fa21de9fa0"
-      - name: Emballer uniquement le binaire signé et testé
-        run: |
-          set -euo pipefail
+          test "$PGHOST/$PGDATABASE" = "127.0.0.1/connect_qa"
+          psql -Xq -v ON_ERROR_STOP=1 <<'SQL'
+          alter database connect_qa set log_min_error_statement='fatal';
+          alter database connect_qa set log_min_messages='fatal';
+          create role anon nologin;
+          create role authenticated nologin;
+          create role service_role nologin bypassrls;
+          create schema auth;
+          create table auth.users(id uuid primary key);
+          SQL
           python3 - <<'PY'
-          import json,os,subprocess,pathlib,hashlib
-          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'transfer'
-          password=json.loads(p.read_text())['password']
-          p.unlink()
-          print('::add-mask::'+password,flush=True)
-          f=pathlib.Path("ZippLe-0.3.0-3.apk")
-          pathlib.Path("signed.apk").rename(f)
-          assert not pathlib.Path('ZippLe-prive.zip').exists()
-          cmd=['7z','a','-tzip','-mem=AES256','-mx=0','-p'+password,'ZippLe-prive.zip',f.name]
-          if subprocess.run(cmd,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode:raise SystemExit('Packaging failed')
-          check=subprocess.run(['7z','x','-so','-p'+password,'ZippLe-prive.zip',f.name],capture_output=True)
-          assert not check.returncode and hashlib.sha256(check.stdout).digest()==hashlib.sha256(f.read_bytes()).digest()
-          print('ARCHIVE_OK',f.stat().st_size,hashlib.sha256(f.read_bytes()).hexdigest())
+          from pathlib import Path
+          import subprocess
+          order=["docs/apps/zipple/n1/backend/schema.sql","docs/apps/zipple/n2-n5/schema.sql","docs/apps/zipple/n2-n5/operations.sql","docs/apps/zipple/n2-n5/inventory-finance.sql","docs/apps/zipple/n2-n5/procurement.sql","docs/apps/zipple/n2-n5/customer-service.sql","docs/apps/zipple/n2-n5/transfers.sql","docs/apps/zipple/n2-n5/containers.sql","docs/apps/zipple/n2-n5/pilotage.sql","docs/apps/zipple/n2-n5/bulk1-boundary.sql","docs/apps/zipple/n2-n5/bulk2-core.sql","docs/apps/zipple/n2-n5/bulk2-formulas.sql","docs/apps/zipple/n2-n5/bulk2-group-pay.sql","docs/apps/zipple/n2-n5/bulk2-choices-pricing.sql","docs/apps/zipple/n2-n5/bulk2-queue.sql","docs/apps/zipple/n2-n5/bulk2-operational-roles.sql","docs/apps/zipple/n2-n5/bulk3-cash.sql","docs/apps/zipple/n2-n5/bulk3-prepared-transfer.sql","docs/apps/zipple/n2-n5/bulk3-ledger.sql","docs/apps/zipple/n2-n5/bulk3-credit.sql","docs/apps/zipple/n2-n5/bulk3-braise.sql","docs/apps/zipple/n2-n5/bulk3-offline.sql","docs/apps/zipple/n2-n5/bulk3-documents.sql","docs/apps/zipple/n2-n5/bulk3-ledger-split.sql","docs/apps/zipple/n2-n5/bulk3-outflows.sql","docs/apps/zipple/n2-n5/bulk3-expiry.sql","docs/apps/zipple/n2-n5/bulk3-inventory-gains.sql","docs/apps/zipple/n2-n5/bulk3-direct-sale.sql","docs/apps/zipple/n2-n5/bulk3-financial-statements.sql","docs/apps/zipple/n2-n5/bulk3-weighted-preparation.sql","docs/apps/zipple/n2-n5/bulk3-treasury-reconciliation.sql","docs/apps/zipple/n2-n5/bulk3-commercial-notes.sql","docs/apps/zipple/n2-n5/bulk3-intermediates.sql","docs/apps/zipple/n2-n5/bulk3-purchase-consolidation.sql","docs/apps/zipple/n2-n5/bulk3-controls.sql","docs/apps/zipple/n2-n5/bulk3-supplier-returns.sql","docs/apps/zipple/n2-n5/bulk3-tax.sql","docs/apps/zipple/n2-n5/bulk4-5-workspaces.sql","docs/apps/zipple/n2-n5/bulk4-commerce.sql","docs/apps/zipple/n2-n5/bulk5-hr.sql","docs/apps/zipple/n2-n5/guest-receipt.sql","docs/apps/zipple/n2-n5/credit-note-replay-v3.sql"]
+          assert len(order)==len(set(order))==42
+          for path in order:
+              assert Path(path).is_file() and path.startswith('docs/apps/zipple/') and path.endswith('.sql')
+              a=subprocess.run(['psql','-Xq','-v','ON_ERROR_STOP=1','-f',path],text=True,capture_output=True)
+              if a.returncode:
+                  print(path,[e[:220] for e in a.stderr.splitlines() if 'ERROR:' in e][:1])
+                  raise SystemExit(1)
+          print('ZIPPLE SQL',len(order),'sources')
           PY
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ZippLe-Android-0.3.0-3-prive
-          path: ZippLe-prive.zip
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 7
+          npm install --no-audit --ignore-scripts --no-fund --no-save tsx@4.20.6 pg@8.13.3 jsonwebtoken@9.0.2 react@18.3.1 react-dom@18.3.1 playwright-core@1.55.0 esbuild@0.25.10 jspdf@4.2.1 qrcode@1.5.4
+          docker pull postgrest/postgrest:v12.2.3
+          python3 docs/apps/zipple/qualification-immersive/contre-epreuves-v7.py
+          python3 docs/apps/zipple/qualification-immersive/mesures-v8.py
+          x=docs/apps/zipple/n2-n5
+          result=0
+          psql -Xq -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/prix-v6.sql
+          export ZIPPLE_PRICE_CANDIDATE=1
+          node --import tsx "$x/v8-volume.mjs" | tee "$RUNNER_TEMP/volume" || result=1
+          node --import tsx "$x/v8-browser.mjs" | tee "$RUNNER_TEMP/orders" || result=1
+          dropdb --force connect_qa
+          createdb connect_qa
+          unset ZIPPLE_V7_ONLY
+          export ZIPPLE_COLLABORATION_V5=1
+          psql -Xq -v ON_ERROR_STOP=1 <<'SQL'
+          alter database connect_qa set log_min_error_statement='fatal';
+          alter database connect_qa set log_min_messages='fatal';
+          create schema auth;
+          create table auth.users(id uuid primary key);
+          SQL
+          python3 - <<'PY'
+          from pathlib import Path
+          import subprocess
+          order=["docs/apps/zipple/n1/backend/schema.sql","docs/apps/zipple/n2-n5/schema.sql","docs/apps/zipple/n2-n5/operations.sql","docs/apps/zipple/n2-n5/inventory-finance.sql","docs/apps/zipple/n2-n5/procurement.sql","docs/apps/zipple/n2-n5/customer-service.sql","docs/apps/zipple/n2-n5/transfers.sql","docs/apps/zipple/n2-n5/containers.sql","docs/apps/zipple/n2-n5/pilotage.sql","docs/apps/zipple/n2-n5/bulk1-boundary.sql","docs/apps/zipple/n2-n5/bulk2-core.sql","docs/apps/zipple/n2-n5/bulk2-formulas.sql","docs/apps/zipple/n2-n5/bulk2-group-pay.sql","docs/apps/zipple/n2-n5/bulk2-choices-pricing.sql","docs/apps/zipple/n2-n5/bulk2-queue.sql","docs/apps/zipple/n2-n5/bulk2-operational-roles.sql","docs/apps/zipple/n2-n5/bulk3-cash.sql","docs/apps/zipple/n2-n5/bulk3-prepared-transfer.sql","docs/apps/zipple/n2-n5/bulk3-ledger.sql","docs/apps/zipple/n2-n5/bulk3-credit.sql","docs/apps/zipple/n2-n5/bulk3-braise.sql","docs/apps/zipple/n2-n5/bulk3-offline.sql","docs/apps/zipple/n2-n5/bulk3-documents.sql","docs/apps/zipple/n2-n5/bulk3-ledger-split.sql","docs/apps/zipple/n2-n5/bulk3-outflows.sql","docs/apps/zipple/n2-n5/bulk3-expiry.sql","docs/apps/zipple/n2-n5/bulk3-inventory-gains.sql","docs/apps/zipple/n2-n5/bulk3-direct-sale.sql","docs/apps/zipple/n2-n5/bulk3-financial-statements.sql","docs/apps/zipple/n2-n5/bulk3-weighted-preparation.sql","docs/apps/zipple/n2-n5/bulk3-treasury-reconciliation.sql","docs/apps/zipple/n2-n5/bulk3-commercial-notes.sql","docs/apps/zipple/n2-n5/bulk3-intermediates.sql","docs/apps/zipple/n2-n5/bulk3-purchase-consolidation.sql","docs/apps/zipple/n2-n5/bulk3-controls.sql","docs/apps/zipple/n2-n5/bulk3-supplier-returns.sql","docs/apps/zipple/n2-n5/bulk3-tax.sql","docs/apps/zipple/n2-n5/bulk4-5-workspaces.sql","docs/apps/zipple/n2-n5/bulk4-commerce.sql","docs/apps/zipple/n2-n5/bulk5-hr.sql","docs/apps/zipple/n2-n5/guest-receipt.sql","docs/apps/zipple/n2-n5/refonte-own-preferences.sql","docs/apps/zipple/n2-n5/refonte-table-collaboration.sql","docs/apps/zipple/n2-n5/refonte-collaboration-settlement.sql","docs/apps/zipple/n2-n5/refonte-collaboration-admission.sql","docs/apps/zipple/n2-n5/refonte-collaboration-guest-bill.sql","docs/apps/zipple/n2-n5/refonte-collaboration-payment-policy.sql","docs/apps/zipple/n2-n5/refonte-collaboration-recovery.sql","docs/apps/zipple/n2-n5/refonte-experience-context.sql","docs/apps/zipple/n2-n5/refonte-site-design.sql","docs/apps/zipple/n2-n5/credit-note-replay-v3.sql"]
+          assert len(order)==len(set(order))==51
+          for path in order:
+              assert Path(path).is_file() and path.startswith('docs/apps/zipple/') and path.endswith('.sql')
+              a=subprocess.run(['psql','-Xq','-v','ON_ERROR_STOP=1','-f',path],text=True,capture_output=True)
+              if a.returncode:
+                  print(path,[e[:220] for e in a.stderr.splitlines() if 'ERROR:' in e][:1])
+                  raise SystemExit(1)
+          print('ZIPPLE SQL',len(order),'sources')
+          PY
+          psql -Xq -v ON_ERROR_STOP=1 -f docs/apps/zipple/n2-n5/prix-v6.sql
+          export ZIPPLE_PRICE_CANDIDATE=1
+          node --import tsx "$x/v7-bills.mjs" | tee "$RUNNER_TEMP/bills" || result=1
+          test "$result" = 0
+          python3 docs/apps/zipple/qualification-immersive/verifier-v7.py "$RUNNER_TEMP/orders" "$RUNNER_TEMP/volume" "$RUNNER_TEMP/bills"
+      - name: Supprimer le transport et la base de recette du runner
+        if: always()
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGUSER: postgres
+          PGPASSWORD: isolated-fixture
+        run: |
+          docker rm -f "connect-qa-$GITHUB_RUN_ID" >/dev/null 2>&1 || true
+          dropdb --if-exists --force connect_qa
+          test "$(psql -XAtq -d postgres -c "select count(*) from pg_database where datname='connect_qa'")" = 0
+          echo "Base jetable supprimée"
