@@ -1819,12 +1819,13 @@ private fun PressingOrderCard(
     Column(Modifier.fillMaxWidth().testTag("ns-ticket")) {
         androidx.compose.material3.HorizontalDivider()
         Column(Modifier.fillMaxWidth().padding(vertical=16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(order.ticketNumber, modifier=Modifier.weight(1f), fontWeight = FontWeight.Bold)
-                Text(status, color = if(order.status in setOf("ready","picked_up")) completionColor() else MaterialTheme.colorScheme.secondary, style = MaterialTheme.typography.labelMedium)
+            Text(order.ticketNumber, modifier=Modifier.fillMaxWidth(), style=MaterialTheme.typography.titleSmall, fontWeight=FontWeight.Bold)
+            Row(verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                Text(order.customerName, Modifier.weight(1f), style=MaterialTheme.typography.titleMedium)
+                Text(status, color=if(order.status in setOf("ready","picked_up")) completionColor() else MaterialTheme.colorScheme.secondary,
+                    style=MaterialTheme.typography.labelLarge)
             }
             TicketProgress(order.status)
-            Text(order.customerName, style = MaterialTheme.typography.titleMedium)
             if (order.customerPhone.isNotBlank()) Text(order.customerPhone, style = MaterialTheme.typography.bodySmall)
             Text(order.itemsSummary, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             Text((when (locale) { "en" -> "Promised pickup: "; "ff-CM" -> "Heɓtugol fodoonde : "; else -> "Retrait promis : " }) + promised, style = MaterialTheme.typography.bodySmall)
@@ -2030,12 +2031,26 @@ private fun AgendaLocalContent(
             LocalOnlyNotice(when (session.account.defaultLocale) { "en" -> "External reminders are unavailable."; "ff-CM" -> "Ƴeewto sahaaaji golle maa. Tintine goɗɗe alaa jooni."; else -> "Les rappels externes sont indisponibles." })
         }
         item {
-            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                Button(onClick={error=null;editor="booking"},enabled=siteId.isNotBlank(),modifier=Modifier.weight(1f).testTag("ns-new-booking")) {
-                    Text(if(english) "Book" else "Réserver")
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val stacked = maxWidth < 320.dp || LocalDensity.current.fontScale > 1.15f
+                val reserve: @Composable (Modifier) -> Unit = { layout ->
+                    Button(onClick={error=null;editor="booking"}, enabled=siteId.isNotBlank(),
+                        modifier=layout.heightIn(min=48.dp).testTag("ns-new-booking")) {
+                        Text(if(english) "Book" else "Réserver")
+                    }
                 }
-                TextButton(onClick={error=null;editor="wait"},enabled=siteId.isNotBlank(),modifier=Modifier.weight(1f)) {
-                    Text(if(english) "Waitlist" else "Liste d’attente")
+                val waitList: @Composable (Modifier) -> Unit = { layout ->
+                    TextButton(onClick={error=null;editor="wait"}, enabled=siteId.isNotBlank(),
+                        modifier=layout.heightIn(min=48.dp)) {
+                        Text(if(english) "Waitlist" else "Liste d’attente")
+                    }
+                }
+                if (stacked) Column(Modifier.fillMaxWidth()) {
+                    reserve(Modifier.fillMaxWidth())
+                    waitList(Modifier.fillMaxWidth())
+                } else Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                    reserve(Modifier.weight(1f))
+                    waitList(Modifier.weight(1f))
                 }
             }
             message?.let { Text(it,color=MaterialTheme.colorScheme.secondary) }

@@ -45,6 +45,20 @@ checkgroup(){
   echo "RESULTS $label passed=$passed skipped=$skipped"
   if [ "$passed" -eq 0 ] || grep -Eq '^INSTRUMENTATION_STATUS_CODE: -(1|2)$' "/tmp/$label.txt" || ! grep -q '^INSTRUMENTATION_CODE: -1$' "/tmp/$label.txt"; then fails=1; fi
 }
+checkgroup login -e nsPublicVisualCapture true -e class "$P.PublicAccessVisualQualificationTest"
+checkgroup work -e nsCapture true -e class "$P.WorkspaceUiTest,$P.WorkspaceJourneyTest,$P.LoginScreenUiInstrumentedTest"
+checkgroup operations -e class "$P.AppointmentBulk3InstrumentedTest,$P.AttendanceProofJournalInstrumentedTest,$P.BriefingPayloadInstrumentedTest,$P.CashBulk5InstrumentedTest,$P.CommissionReconciliationInstrumentedTest,$P.CommissionSettingsUiInstrumentedTest,$P.InventoryBulk4InstrumentedTest,$P.LocalAccessPinManagerInstrumentedTest,$P.OutboxMigrationAndOrderingInstrumentedTest,$P.PasswordRotationUiInstrumentedTest,$P.PushTokenRegistryInstrumentedTest,$P.RecurringChargesNavigationTest"
+checkgroup header -e nsHeaderScale 1.0 -e class "$P.NativeHeaderVisualTest"
+checkgroup protected -e nsProtectedVisualCapture true -e nsProtectedScale 1.0 -e class "$P.ProtectedDestinationsVisualTest"
+checkgroup onboard -e nsOnboardingVisualCapture true -e class "$P.OnboardingVisualQualificationTest"
+checkgroup charges -e nsChargesFontScale 1.0 -e nsChargesVisualCapture true -e class "$P.RecurringChargesVisualQualificationTest"
+checkgroup nav -e nsWorkspaceNavigationProof true -e nsWorkspaceFontScale 1.0 -e class "$P.WorkspaceNavigationAccessibilityTest"
+adb shell settings put system font_scale 1.5
+sleep 2
+checkgroup protectedlarge -e nsProtectedVisualCapture true -e nsProtectedScale 1.5 -e class "$P.ProtectedDestinationsVisualTest"
+checkgroup headerlarge -e nsHeaderScale 1.5 -e class "$P.NativeHeaderVisualTest"
+checkgroup navlarge -e nsWorkspaceNavigationProof true -e nsWorkspaceFontScale 1.5 -e class "$P.WorkspaceNavigationAccessibilityTest"
+checkgroup chargeslarge -e nsChargesFontScale 1.5 -e nsChargesVisualCapture true -e class "$P.RecurringChargesVisualQualificationTest"
 adb shell wm size 720x1560
 adb shell wm density 300
 adb shell settings put global enable_back_animation 1
