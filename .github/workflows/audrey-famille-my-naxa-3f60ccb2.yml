@@ -107,14 +107,32 @@ jobs:
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           test -x "$ANDROID_HOME/platform-tools/adb"
           sudo chown "$(id -u)" /dev/kvm
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
           bin="$ANDROID_HOME/cmdline-tools/latest/bin"
           image='system-images;android-35;google_apis;x86_64'
-          if [[ ! -f "$ANDROID_HOME/system-images/android-35/google_apis/x86_64/system.img" ]];then "$bin/sdkmanager" "$image" > "$RUNNER_TEMP/sdk.log" 2>&1; fi
-          "$bin/avdmanager" create avd -f -n kyc -k "$image" <<<no > /dev/null
-          "$ANDROID_HOME/emulator/emulator" -avd kyc -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -cores 2 -memory 2560 > "$RUNNER_TEMP/avd.log" 2>&1 &
+          need=()
+          [[ -x "$ANDROID_HOME/emulator/emulator" ]] || need+=(emulator)
+          [[ -f "$ANDROID_HOME/system-images/android-35/google_apis/x86_64/system.img" ]] || need+=("$image")
+          if ((${#need[@]})); then
+            "$bin/sdkmanager" --sdk_root="$ANDROID_HOME" "${need[@]}" </dev/null > "$RUNNER_TEMP/sdk.log" 2>&1
+          fi
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avds"
+          mkdir -p "$ANDROID_AVD_HOME"
+          "$bin/avdmanager" create avd -f -n kyc -p "$ANDROID_AVD_HOME/kyc.avd" -k "$image" --device pixel_6 <<<no >/dev/null
+          adb start-server
+          "$ANDROID_HOME/emulator/emulator" -avd kyc -port 5554 -accel on -no-window -noaudio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -camera-back none -camera-front none -cores 2 -memory 3072 </dev/null > "$RUNNER_TEMP/avd.log" 2>&1 &
+          pid=$!
           trap 'adb emu kill || true' EXIT
-          timeout 240 adb wait-for-device
-          for i in {1..100}; do if adb shell getprop sys.boot_completed | grep -q 1; then break; fi; sleep 3; done
+          for i in {1..120};do
+            if ! kill -0 "$pid"; then
+              grep -Ei 'PANIC|ERROR|FATAL|not found|cannot' "$RUNNER_TEMP/avd.log" | cut -c 1-117 | tail -6 || :
+              exit 1
+            fi
+            if timeout 10 adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | grep -q 1;then break;fi
+            sleep 3
+          done
+          adb shell getprop sys.boot_completed | grep -q 1
+          echo MN_BOOTED
           adb shell wm dismiss-keyguard
           adb shell svc power stayon true
           adb shell cmd connectivity airplane-mode enable
@@ -122,8 +140,8 @@ jobs:
           for setting in window_animation_scale transition_animation_scale animator_duration_scale;do adb shell settings put global "$setting" 0;done
           adb install --no-streaming android/build/outputs/apk/debug/*-debug.apk
           adb install --no-streaming android/build/outputs/apk/androidTest/debug/*-androidTest.apk
-          adb shell am instrument -w -e class cm.naxa.mynaxa.KycProcedureDeviceTest,cm.naxa.mynaxa.KycReviewDeviceTest cm.naxa.mynaxa.nativeqa.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/android.log"
-          grep -F 'OK (4 tests)' "$RUNNER_TEMP/android.log" || { grep -oE '([A-Za-z]+(Error|Exception)|[A-Za-z]+Test.kt:[0-9]+)' "$RUNNER_TEMP/android.log" | head -10; exit 1; }
+          timeout 280 adb shell am instrument -w -e class cm.naxa.mynaxa.KycProcedureDeviceTest,cm.naxa.mynaxa.KycReviewDeviceTest cm.naxa.mynaxa.nativeqa.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/android.log"
+          grep -F 'OK (4 tests)' "$RUNNER_TEMP/android.log" || { grep -oE '([A-Za-z]+(Error|Exception)|[A-Za-z]+Test.kt:[0-9]+|[a-zA-Z]+\\(cm.naxa.mynaxa.[a-zA-Z]+Test\\)|INSTRUMENTATION_FAILED)' "$RUNNER_TEMP/android.log" | head -10; exit 1; }
           echo MN_ANDROID_KYC_OK
       - name: Compiler la version 0.3.0 et exclure les données de recette
         run: |
