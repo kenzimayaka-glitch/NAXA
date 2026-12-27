@@ -1,0 +1,167 @@
+name: GrillaD · Qualification Android · 1.0.4 (6)
+on:
+  push:
+    branches: [ci/audrey-origines-2512]
+    paths: ['.github/workflows/grillad-ui-recovery.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  grillad:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/audrey-origines-2512' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 27
+
+    env:
+      APP: grillad-v8
+      SOURCE: 1e0da9a6e2fc61f7a63cd4a5173273bca995c9ec
+      CHECKSUM: 7ff45ea24fb6a1828d7fb25fb9fc5daa61769691581d56b2f7556d48537124bc-eb60c63cede8fdf1f11d43f7ccaa70083129694266b067478a5e18a09a1b3f39-48d33bc87f297e93946ccd27ce3530978582de0a8418ae73136b156d7fb1e4b6-d076b82ed130a15c8133d7dff57228d0d39e50b01ada487a1fbd19c401b570bf
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - uses: actions/checkout@v4
+        with:
+          ref: ff177f4bb017da4a1cfaa1af7ac19a4b7be8b3e0
+          path: inventory
+          persist-credentials: false
+          sparse-checkout: |
+            integration/FAMILLE-NAXA/apps/android/grillad
+            integration/FAMILLE-NAXA/apps/android/grillad-navigation3
+            integration/FAMILLE-NAXA/packages/core-android
+      - name: Contrôler les empreintes de chaque entrée privée avant compilation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          import concurrent.futures,re
+          env=os.environ
+          assert env['GITHUB_SHA']==env['GITHUB_WORKFLOW_SHA']
+          assert env['GITHUB_REF']=='refs/heads/ci/audrey-origines-2512'
+          assert env['GITHUB_RUN_ATTEMPT']=='1'
+          print('GrillaD',env['SOURCE'])
+
+          dest='contents/.github/ci-audrey/'+env['GITHUB_RUN_ID']+'-grillad-v8.json?ref=ci%2Faudrey-origines-2512'
+          for i in range(85):
+              try:
+                  chunks=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503): raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          f=Path(env["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          def open_chunk(encoded):
+              data=base64.b64decode(encoded)
+              secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+              aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+              return AESGCM(aes).decrypt(data[32:44],data[44:],env['SOURCE'].encode())
+          (Path(env['RUNNER_TEMP'])/'capture-key').write_bytes(open_chunk(chunks.pop()))
+          parts=[open_chunk(c) for c in chunks]
+          assert '-'.join(hashlib.sha256(p).hexdigest() for p in parts)==env['CHECKSUM']
+          pkg=json.loads(b''.join(parts))
+          assert pkg['ref']==env['SOURCE']
+          public=pkg['public'].encode()
+          assert hashlib.sha256(public).hexdigest()=='6a8c787320f31b14385a63d03f6a042f1e4af309d9523a4c047cb31e2cafd5f5'
+          (Path(env['RUNNER_TEMP'])/'public-key').write_bytes(public)
+          for p,digest in pkg['manifest'].items():
+              assert p.startswith(('apps/android/grillad/','apps/android/grillad-navigation3/','packages/core-android/'))
+              assert '..' not in Path(p).parts and not p.endswith(('.sh','.jar','.apk','.aar','.so'))
+              b=zlib.decompress(base64.b64decode(pkg['files'][p])) if p in pkg['files'] else (Path('inventory/integration/FAMILLE-NAXA')/p).read_bytes()
+              assert hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest, p
+              out=Path('source')/p
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+          print('Sources vérifiées',len(pkg['manifest']))
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          cache-disabled: true
+      - name: Compiler les écrans et contrôles Android
+        working-directory: source
+        run: |
+          set -euo pipefail
+          export GRILLAD_API_URL=https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/grillad
+          export GRILLAD_PUBLIC_KEY="$(cat "$RUNNER_TEMP/public-key")"
+          gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process -p apps/android/grillad-navigation3 :grillad:assembleDebug :grillad:assembleDebugAndroidTest > "$RUNNER_TEMP/build.log" 2>&1 || { grep -E '^e: |^> Task .*FAILED|^FAILURE:|^Execution failed|^A problem occurred|FAILED$|^Could not|^> ' "$RUNNER_TEMP/build.log" | grep -viE 'sb_|eyJ|AIza|passw|token' | cut -c1-210 | tail -24; exit 1; }
+          sudo chmod 666 /dev/kvm
+          cat > ../smoke.sh <<'SH'
+          set -euo pipefail
+          cd source/apps/android/grillad/build/outputs/apk
+          adb install -t debug/grillad-debug.apk
+          adb install -t androidTest/debug/grillad-debug-androidTest.apk
+          mkdir -p "$RUNNER_TEMP/screens"
+          adb shell settings put global animator_duration_scale 1
+          adb shell settings put global transition_animation_scale 1
+          adb shell settings put global window_animation_scale 1
+          adb shell screenrecord --size 480x960 --bit-rate 450000 --time-limit 95 /sdcard/grillad.mp4 >/dev/null 2>&1 &
+          movie=$!
+          adb shell am instrument -w -e class cm.naxa.grillad.GrilladWorkspaceTest cm.naxa.grillad.test/androidx.test.runner.AndroidJUnitRunner | tee results
+          adb shell pkill -2 screenrecord || true
+          wait "$movie" || true
+          adb pull /sdcard/grillad.mp4 "$RUNNER_TEMP/screens/motion.mp4" || true
+          adb shell run-as cm.naxa.grillad ls cache | tr -d '\r' | grep -E '^view-[a-z]+-[0-9]+[.]jpg$' > views || true
+          while read -r f; do
+            adb exec-out run-as cm.naxa.grillad cat "cache/$f" > "$RUNNER_TEMP/screens/$f"
+          done < views
+          wc -l views
+          adb logcat -d -s System.out:I | grep -E 'GRILLAD_(VIEW|CLICK)' | tail -24 || true
+          if ! grep -E '^OK \([0-9]+ tests?\)' results; then
+            adb logcat -d -s AndroidRuntime:E | grep -E 'Exception|cm.naxa.grillad' | cut -c1-170 | tail -15 || true
+            touch "$RUNNER_TEMP/failed"
+          fi
+          SH
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          script: bash smoke.sh
+
+      - name: Captures chiffrées sur données fictives
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/screens"
+          7z a -tzip -mem=AES256 -mx=0 -p"$(cat "$RUNNER_TEMP/capture-key")" "$GITHUB_WORKSPACE/atelier.zip" * >/dev/null
+      - uses: actions/upload-artifact@v4
+        with:
+          name: atelier-visuel
+          path: atelier.zip
+          retention-days: 1
+          if-no-files-found: error
+      - name: Vérifier les résultats de la recette
+        run: test ! -f "$RUNNER_TEMP/failed"
