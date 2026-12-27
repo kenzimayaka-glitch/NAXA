@@ -6,19 +6,19 @@ B=emulator-5556
 pkg=cm.naxa.naxaservices
 for serial in "$A" "$B";do
  cat "$GITHUB_WORKSPACE/qa-phase/coherent/input.json" | adb -s "$serial" shell -T 'run-as cm.naxa.naxaservices sh -c "cat > files/check-input"'
- for testname in prepare restore;do
+ for testname in prepare restore cycles reopen;do
   adb -s "$serial" shell am force-stop "$pkg"
   f="$RUNNER_TEMP/doc-$serial-$testname.log"
   adb -s "$serial" shell am instrument -w -r -e class "$pkg.LocalDocumentTest#$testname" "$pkg.test/androidx.test.runner.AndroidJUnitRunner" > "$f"
   grep -E 'Error|Exception|LocalDocumentTest.kt:|DailyBriefingCard.kt:|OK \(' "$f" | head -10 || true
   grep -q 'OK (1 test)' "$f"
  done
- for name in site.csv personal.csv event.ics cancel.ics split.json refund.json;do
+ for name in site.csv personal.csv cycles.txt event.ics cancel.ics split.json refund.json;do
   adb -s "$serial" exec-out run-as "$pkg" cat "files/check-$name" > "$RUNNER_TEMP/$serial-$name"
   test -s "$RUNNER_TEMP/$serial-$name"
  done
 done
-for name in site.csv personal.csv event.ics cancel.ics split.json refund.json;do
+for name in site.csv personal.csv cycles.txt event.ics cancel.ics split.json refund.json;do
  cmp "$RUNNER_TEMP/$A-$name" "$RUNNER_TEMP/$B-$name"
  echo "DOCUMENT $name $(sha256sum "$RUNNER_TEMP/$A-$name" | cut -d' ' -f1)"
 done
@@ -31,4 +31,6 @@ ca19eb5524edb5572dc0672e1cd891b20ce65f2bb549a45d31b09f0d149ee244  emulator-5554-
 5a62c8d184c06bbebada4259473f2e51a3577baaf396bddcaa4ab4a1980ae46b  emulator-5554-refund.json
 GOLDEN
 )
+test "$(wc -l < "$RUNNER_TEMP/$A-cycles.txt")" = 910
+echo "PASS B4-05 two Android processes per device 13 profiles 3 modes 10 roles 910 route checks 371 authorized Room lifecycles 539 denied routes restart and duplicate refusal"
 echo "PASS DEVICE DOCUMENTS two fresh processes, two AVDs, ICS private event/revision, 30 fields x 6 languages, no finance for staff, canonical split and refund"

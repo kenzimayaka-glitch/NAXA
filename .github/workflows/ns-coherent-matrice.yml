@@ -2177,6 +2177,22 @@ jobs:
             // The same restricted site grant must constrain even a manager or promoter.
             const scopedRoles=['site_manager','workstation_manager','cashier','receptionist','hair_stylist','pressing_operator','stock_manager','accountant','network_manager','promoter'];
             const [remoteSibling]=await rest('ns_workstations',{org_id:scoped.org.id,site_id:otherSite.id,code:'REMOTE2',name:'Remote sibling',kind:'cashier'});
+            const day35=new Date(Date.now()-86400000).toISOString().slice(0,10);
+            const oid35=scoped.org.id, sid35=scoped.site.id;
+            const daily35=(jwt,site=sid35)=>json(base+'/rest/v1/rpc/ns_daily_briefing',{p_org:oid35,p_site:site,p_day:day35},jwt,anon);
+            const [customer35]=await rest('ns_customers',{org_id:oid35,site_id:sid35,display_name:'Synthetic case'});
+            const [service35]=await rest('ns_services',{org_id:oid35,site_id:sid35,code:'QA35',activity:'hair',name:'QA',price_xaf:500});
+            for(const [work,hour] of [[post,8],[sibling,11],[sibling,13]]){
+              const instant=Date.parse(day35+'T00:00:00Z')+hour*3600000;
+              await rest('ns_appointments',{org_id:oid35,site_id:sid35,workstation_id:work.id,customer_id:customer35.id,service_id:service35.id,
+                starts_at:new Date(instant).toISOString(),ends_at:new Date(instant+900000).toISOString(),status:'completed'});
+            }
+            for(const [site,amount] of [[sid35,3000],[otherSite.id,6000]]){
+              const [sale]=await rest('ns_sales',{org_id:oid35,site_id:site,sale_number:'QA35',subtotal_xaf:amount,total_xaf:amount,
+                status:'posted',created_by:scoped.member.id,created_at:day35+'T12:00:00Z'});
+              await rest('ns_payments',{org_id:oid35,site_id:site,sale_id:sale.id,payment_method:'other',amount_xaf:amount,
+                status:'confirmed',confirmed_by:scoped.member.id,confirmed_at:day35+'T12:01:00Z',idempotency_key:randomUUID()});
+            }
             let lastAuthorizedName;
             for(const role of scopedRoles){
               const manager=['site_manager','network_manager','promoter'].includes(role);
@@ -2214,6 +2230,49 @@ jobs:
               assert.equal(page.length,1,'limited page cannot replace exact count');
               if(narrow)assert.equal(page[0].id,post.id,'narrow counter must describe the assigned workstation');
               }
+              {
+                const jwt=signed.data.access_token, ownReport=await daily35(jwt);
+                assert.equal(ownReport.status,200,'daily scope '+role+' '+ownReport.data?.code);
+                const own=ownReport.data;
+                assert.ok((await daily35(jwt,otherSite.id)).status>=400);
+                assert.equal(own.scope,manager?'site':'personal');
+                if(manager)assert.equal(own.finance.revenue_xaf,3000);else assert.equal(own.finance,null);
+                if(role==='workstation_manager'){
+                  assert.equal(own.details.post_appointments,1);assert.equal(own.details.post_completed,1);
+                  assert.equal(own.appointments.scheduled_count,0);
+                }
+                if(role==='network_manager'||role==='workstation_manager'){
+                  const net=role==='network_manager';
+                  const grant=async()=>rest('ns_member_scopes',{org_id:oid35,member_id:member.id,scope_type:net?'site':'workstation',
+                    scope_id:net?otherSite.id:sibling.id,site_id:net?otherSite.id:sid35,workstation_id:net?null:sibling.id,can_read:true,can_manage:true,can_operate:true});
+                  const [extra]=await grant();
+                  const report=await daily35(jwt);
+                  assert.equal(report.status,200);
+                  const metrics=report.data.details;
+                  if(net){
+                    assert.equal(own.details.network_sites,1);assert.equal(own.details.network_revenue_xaf,3000);
+                    assert.equal(metrics.network_sites,2);assert.equal(metrics.network_revenue_xaf,9000);assert.equal(metrics.network_sales,2);
+                    const other=await daily35(jwt,otherSite.id);
+                    assert.equal(other.data.finance.revenue_xaf,6000);assert.equal(other.data.details.network_revenue_xaf,9000);
+                  }else{
+                    assert.equal(report.data.finance,null);assert.equal(metrics.post_appointments,3);assert.equal(metrics.post_completed,3);
+                  }
+                  const key={p_org:oid35,p_site:sid35,p_id:randomUUID()};
+                  const archive=await json(base+'/rest/v1/rpc/ns_archive_briefing',{...key,p_start:day35,p_end:day35},jwt,anon);
+                  assert.equal(archive.status,200,'archive '+role+' '+archive.data?.code);
+                  const read=()=>json(base+'/rest/v1/rpc/ns_read_briefing_archive',key,jwt,anon);
+                  assert.equal((await read()).status,200);
+                  await success(base+'/rest/v1/ns_member_scopes?id=eq.'+extra.id,{can_read:false,can_manage:false,can_operate:false},admin,admin,'PATCH');
+                  assert.ok((await read()).status>=400,'old archive forbidden');
+                  const trimmed=await daily35(jwt);
+                  assert.equal(trimmed.status,200);
+                  if(net){
+                    assert.equal(trimmed.data.details.network_revenue_xaf,3000);
+                    assert.ok((await daily35(jwt,otherSite.id)).status>=400);
+                  }else assert.equal(trimmed.data.details.post_appointments,1);
+                  pass('B3-07 '+role+' live consolidation, archive revoked under same JWT, reduced scope restored');
+                }
+              }
               const listSite=site_id=>act('list_workstations',{site_id},signed.data.access_token);
               const visible=await listSite(scoped.site.id);
               assert.equal(visible.status,200);
@@ -2243,6 +2302,28 @@ jobs:
               if(manager)lastAuthorizedName=name;
               assert.equal(persisted.get(post.id),lastAuthorizedName,'only a manager with the current site grant may rename the post');
               assert.equal(persisted.get(foreignPost.id),'Other site post','foreign-site write never persisted');
+              if(role==='promoter'){
+                const stamp=performance.now(),lag=[],totals=[0,0,0];
+                const probe=async i=>{
+                  const kind=i%3,start=performance.now();
+                  if(kind===0){
+                    const result=await daily35(signed.data.access_token);
+                    assert.equal(result.status,200);assert.equal(result.data.details.network_revenue_xaf,3000);
+                  }else if(kind===1){
+                    const touched=await patch(post.id);assert.equal(touched.status,200);assert.equal(touched.data[0].name,name);
+                  }else{
+                    const refused=await patch(foreignPost.id);
+                    assert.ok(refused.status===403||refused.status===200&&refused.data.length===0);
+                  }
+                  totals[kind]++;lag.push(performance.now()-start);
+                };
+                for(let i=0;i<360;i+=12)await Promise.all(Array.from({length:12},(_,j)=>probe(i+j)));
+                lag.sort((a,b)=>a-b);
+                const check35=await success(base+'/rest/v1/ns_workstations?select=name&id=eq.'+foreignPost.id,undefined,admin,admin,'GET');
+                assert.equal(check35[0].name,'Other site post');
+                assert.deepEqual(totals,[120,120,120]);
+                pass('B6-04 mixed 360/360 concurrency=12 read=120 write=120 denied=120 p95ms='+lag[341].toFixed(2)+' p99ms='+lag[356].toFixed(2)+' elapsedms='+(performance.now()-stamp).toFixed(0));
+              }
               await act('logout',{device},signed.data.access_token);
               const afterLogout=await listSite(scoped.site.id);
               assert.ok([401,403].includes(afterLogout.status));
@@ -2338,5 +2419,11 @@ jobs:
                       good = status in (200, 204) and 'POST' in methods and all(h in headers for h in ['authorization','apikey','content-type']) and (allowed == origin if request_origin == origin else allowed in (None, 'null'))
                       print(f'{name}: {"official" if request_origin == origin else "foreign"} status={status} allow={allowed} {"PASS" if good else "FAIL"}', flush=True)
                       failed |= not good
+          try:
+              urllib.request.urlopen(urllib.request.Request(base+'naxa-services-auth',method='GET'),timeout=20)
+              raise AssertionError("GET must be denied")
+          except urllib.error.HTTPError as exc:
+              assert exc.code == 405, exc.code
+              print("PASS Auth hosted GET 405")
           if failed: raise SystemExit(1)
           PY

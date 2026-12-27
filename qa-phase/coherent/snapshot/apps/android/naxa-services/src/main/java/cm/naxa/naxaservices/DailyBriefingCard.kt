@@ -130,7 +130,7 @@ internal fun nativeBriefingPeriod(rows:List<JSONObject>,end:LocalDate,days:Int):
  require(days in 1..366&&rows.size==days)
  rows.forEachIndexed{i,r->validateNativeBriefing(r,end.minusDays((days-1-i).toLong()).toString())}
  require(rows.all{it.getString("scope")==rows.first().getString("scope")})
- rows.forEach{nativeBriefingDetails(it)}
+ val details=rows.map(::nativeBriefingDetails)
  fun total(values:List<Long?>):Long? {
   if(values.any{it==null})return null
   return values.fold(0L){a,b->Math.addExact(a,b!!)}.also{require(it<=9007199254740991L)}
@@ -139,6 +139,25 @@ internal fun nativeBriefingPeriod(rows:List<JSONObject>,end:LocalDate,days:Int):
  val metrics=linkedMapOf<String,Long?>("appointments" to total(rows.map{briefingCount(it.getJSONObject("appointments").opt("scheduled_count"))}),"completed" to total(rows.map{briefingCount(it.getJSONObject("appointments").opt("completed_count"))}))
  if(site)for((key,field) in listOf("revenue" to "revenue_xaf","sales" to "confirmed_sales_count","uncosted" to "uncosted_sales_count"))metrics[key]=total(rows.map{it.optJSONObject("finance")?.let{f->briefingCount(f.opt(field))}})
  metrics["clocks"]=total(rows.map{it.optJSONObject("personal_clock_events")?.let{p->briefingCount(p.opt("event_count"))}})
+ // The server has already deduplicated the authorized sites and delegated posts
+ // for each day. Never add a local site to its network total or add own bookings
+ // to a delegated post total. An unknown day must not become zero.
+ fun aggregate(key:String) {
+  if(details.any{it[key]!=null})metrics[key]=total(details.map{it[key]})
+ }
+ aggregate("own_commissions_xaf")
+ if(site){
+  val counts=details.map{it["network_sites"]}
+  if(counts.any{it!=null}){
+   require(counts.distinct().size==1 && counts.first()!!>0L)
+   metrics["network_sites"]=counts.first()
+   aggregate("network_revenue_xaf")
+   aggregate("network_sales")
+  }
+ }else{
+  aggregate("post_appointments")
+  aggregate("post_completed")
+ }
  return metrics
 }
 internal fun nativeBriefingQuestion(question:String,labels:Map<String,String>,values:Map<String,Long?>):String?{
@@ -196,7 +215,8 @@ private fun NativeBriefingQuestion(labels:Map<String,String>,values:Map<String,L
 @Composable
 internal fun DailyBriefingCard(session:AuthSession,siteId:String){
  if(!BuildConfig.BRIEFING_ENABLED||siteId.isBlank()||session.requirePasswordChange)return
- key(session.account.organizationId,session.account.memberId,session.deviceId,siteId){
+ key(session.account.organizationId,session.account.memberId,session.deviceId,siteId,
+     session.account.roleCode,session.account.activeSiteIds.distinct().sorted(),session.accessToken){
   val context=LocalContext.current
   val latest by rememberUpdatedState(session)
   val scope=rememberCoroutineScope()
@@ -301,6 +321,7 @@ internal fun DailyBriefingCard(session:AuthSession,siteId:String){
    if(!foreground||busy||!briefingDateAllowed(date))return
    val end=date;val start=if(periodDays==366)end.withDayOfYear(1) else end.minusDays((periodDays-1).toLong());val days=(java.time.temporal.ChronoUnit.DAYS.between(start,end)+1).toInt();val generation=++requestGeneration
    loadJob?.cancel();stop();busy=true;error=false;notice=false
+   if(action=="load"||action=="open"){report=null;period=null;dailyCsv=null;archivedRange=null}
    loadJob=scope.launch{
     try{
      suspend fun rpc(name:String,body:JSONObject=JSONObject()):String=StaffRosterApi.call(latest,"rpc/"+name,body.put("p_org",latest.account.organizationId).put("p_site",siteId))
@@ -312,7 +333,7 @@ internal fun DailyBriefingCard(session:AuthSession,siteId:String){
       "open"->{val r=JSONObject(rpc("ns_read_briefing_archive",JSONObject().put("p_id",id)));require(r.getString("id")==id);val rows=r.getJSONArray("snapshot");val ending=LocalDate.parse(r.getString("period_end"));val values=(0 until rows.length()).map{rows.getJSONObject(it)};require(values.all{it.getString("scope")==r.getString("scope")});val result=nativeBriefingPeriod(values,ending,rows.length());if(current()){stop();report=null;archivedRange=ending.minusDays((values.size-1).toLong()) to ending;dailyCsv=nsDailyPeriodCsv(values,ending);period=result;notice=true}}
       "reminder"->{val result=JSONObject(rpc("ns_set_briefing_reminder",JSONObject().put("p_mode",reminderMode)));require(result.getString("mode")==reminderMode);if(current())notice=true}
      }
-    }catch(c:CancellationException){throw c}catch(_:Exception){if(foreground&&generation==requestGeneration){period=null;dailyCsv=null;archiveIds=emptyList();error=true}}finally{if(generation==requestGeneration)busy=false}
+    }catch(c:CancellationException){throw c}catch(_:Exception){if(foreground&&generation==requestGeneration){report=null;period=null;dailyCsv=null;archivedRange=null;archiveIds=emptyList();pendingCsv=null;error=true}}finally{if(generation==requestGeneration)busy=false}
    }
   }
   DisposableEffect(owner){
@@ -356,7 +377,7 @@ internal fun DailyBriefingCard(session:AuthSession,siteId:String){
     report?.let{Text(briefingText(it,language,detailed))}
     HorizontalDivider()
     Text(label("Bilan par période","Period report","Jaŋtol sahaa","Informe por período","Resoconto per periodo","期间报告"),style=MaterialTheme.typography.titleMedium)
-    Row{listOf(1,2,7,30,366).forEach{d->TextButton(onClick={stop();periodDays=d;period=null;dailyCsv=null},enabled=!busy&&foreground){Text((if(d==periodDays)"✓ " else "")+(if(d==366)label("Année","Year","Hitaande","Año","Anno","年") else d.toString()))}}}
+    Row{listOf(1,2,7,30,366).forEach{d->TextButton(onClick={stop();periodDays=d;report=null;period=null;dailyCsv=null;archivedRange=null},enabled=!busy&&foreground){Text((if(d==periodDays)"✓ " else "")+(if(d==366)label("Année","Year","Hitaande","Año","Anno","年") else d.toString()))}}}
     OutlinedButton(onClick={periodAction("load")},enabled=!busy&&foreground){Text(label("Calculer la période","Calculate period","Lim sahaa","Calcular período","Calcola periodo","计算期间"))}
     period?.let{metrics->
      val range=archivedRange?:((if(periodDays==366)date.withDayOfYear(1) else date.minusDays((periodDays-1).toLong())) to date)

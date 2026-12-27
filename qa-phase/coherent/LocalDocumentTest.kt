@@ -5,6 +5,9 @@ import org.json.JSONObject
 import org.junit.Test
 import java.io.File
 import java.time.Instant
+import androidx.room.Room
+import cm.naxa.naxaservices.data.*
+import kotlinx.coroutines.runBlocking
 import java.time.LocalDate
 
 class LocalDocumentTest {
@@ -70,5 +73,101 @@ class LocalDocumentTest {
   check(file("cancel.ics").readText().contains("SEQUENCE:4"))
   check(file("split.json").readText().contains("4000"))
   check(file("refund.json").readText().contains("1200"))
+ }
+ 
+ @Test fun cycles()=runBlocking<Unit>{
+  val context=InstrumentationRegistry.getInstrumentation().targetContext
+  val name="qa-profile-parity.db"
+  context.deleteDatabase(name)
+  val db=Room.databaseBuilder(context,NsServicesDatabase::class.java,name).build()
+  val repo=NaxaServicesLocalRepository(db)
+  val dao=db.naxaServicesDao()
+  val expected=JSONObject("""{"fields":{"coiffure":{"style":"coupe","technique":"Recette"},"couture":{"garment":"Vêtement recette","measurements":"Mesures recette"},"beaute":{"treatment":"soin_visage","protocol":"Recette"},"parfumerie":{"product":"Parfum recette","format":"30ml"},"reparation":{"device":"Appareil recette","fault":"Panne recette"},"menuiserie":{"piece":"Meuble recette","dimensions":"Mesures recette"},"garage":{"vehicle":"Véhicule recette","fault":"Panne recette"},"nettoyage":{"site":"Site recette","tasks":"Tâches recette"},"domicile":{"address":"Adresse recette","service":"Prestation recette"},"impression":{"format":"A6","quantity":"1"},"photo_evenementiel":{"event":"Événement recette","date":"2028-02-29","deliverables":"Livrables recette"},"autre":{"service":"Service recette","specifications":"Recette"},"pressing":{"garments":"Veste","care":"Nettoyage","promised_at":"2028-02-29"}},"stages":{"coiffure":["received","approved","in_progress","quality_check","ready","delivered","closed"],"beaute":["received","approved","in_progress","quality_check","ready","delivered","closed"],"couture":["received","measurement","fitting","ready","delivered","closed"],"parfumerie":["received","quote_pending","approved","in_progress","quality_check","ready","delivered","closed"],"reparation":["received","diagnostic","quote_pending","approved","in_progress","quality_check","ready","delivered","closed"],"garage":["received","diagnostic","quote_pending","approved","in_progress","quality_check","ready","delivered","closed"],"menuiserie":["received","diagnostic","quote_pending","approved","fabrication","quality_check","ready","delivered","closed"],"nettoyage":["received","approved","planning","on_site","in_progress","quality_check","ready","delivered","closed"],"domicile":["received","approved","planning","on_site","in_progress","quality_check","ready","delivered","closed"],"impression":["received","proof_ready","production","quality_check","ready","delivered","closed"],"photo_evenementiel":["received","planning","shooting","post_production","quality_check","ready","delivered","closed"],"autre":["received","approved","in_progress","quality_check","ready","delivered","closed"],"pressing":["received","in_progress","ready","picked_up"]}}""")
+  val roles=listOf("promoter","network_manager","site_manager","receptionist","workstation_manager","cashier","hair_stylist","pressing_operator","stock_manager","accountant")
+  val checks=StringBuilder()
+  val records=StringBuilder()
+  var denied=0
+  var permitted=0
+  try{
+   for(profile in expected.getJSONObject("stages").keys().asSequence().toList().sorted()){
+    val steps=expected.getJSONObject("stages").getJSONArray(profile)
+    val path=(0 until steps.length()).map{steps.getString(it)}
+    val fields=expected.getJSONObject("fields").getJSONObject(profile)
+    val values=fields.keys().asSequence().toList().associateWith{fields.getString(it)}
+    val flow=ActivityWorkflows.get(profile)
+    check(flow.profile==profile)
+    check(ActivityWorkflows.validate(profile,values).isEmpty()){profile+" invalid "+ActivityWorkflows.validate(profile,values)}
+    check(ActivityWorkflows.validate(profile,emptyMap()).isNotEmpty())
+    val laundry=profile=="pressing"
+    val route=if(laundry)AppRoute.PRESSING else AppRoute.WORK_ORDERS
+    for(mode in listOf("solo","single_site_multi_workstation","multi_site_network")){
+     val org="$profile-$mode"
+     val sites=if(mode=="multi_site_network")2 else 1
+     val posts=if(mode=="solo")1 else 2
+     for(siteIndex in 1..sites)for(postIndex in 1..posts){
+      val site="$org-$siteIndex"
+      val post=if(mode=="solo")null else "$site-$postIndex"
+      if(post!=null)dao.insertWorkstation(LocalWorkstation(post,org,site,post,post,"cashier",1,createdAtMillis=1L))
+      for(role in roles){
+       val allowed=role in listOf("promoter","network_manager","site_manager","receptionist")||laundry&&role=="pressing_operator"
+       check(canAccessConfiguredRoute(route,role,profile)==allowed){"route $profile $role"}
+       checks.append("$profile/$mode/$siteIndex/$postIndex/$role:").append(if(allowed)path.joinToString(",") else "DENIED").append("\n")
+       if(!allowed){denied++;continue}
+       permitted++
+       val id:String
+       if(laundry){
+        var row=repo.createPressingOrder(org,site,post,"Client","699000001","Veste",5000,0,System.currentTimeMillis()+86400000L,role)
+        id=row.id
+        check(row.status==path.first())
+        for(stage in path.drop(1)){
+         val stale=row
+         repo.advancePressingOrder(row,role,"Avancement")
+         row=checkNotNull(dao.findPressingOrder(id,org,site))
+         check(row.status==stage&&row.workstationId==post)
+         check(runCatching{repo.advancePressingOrder(stale,role,"Doublon")}.isFailure)
+        }
+        check(dao.findPressingOrder(id,org,"other")==null)
+       }else{
+        val kind=if(flow.recordType=="retail")"work_order" else flow.recordType
+        val meta=JSONObject().put("activity",profile).put("activity_profile",profile).put("fields",fields)
+          .put("journey",flow.journey).put("workflow_version",2).put("workflowVersion",2)
+        val created=repo.createManagementRecord(org,site,kind,"WORK-$permitted","Essai","Client",5000,0,null,"received",meta.toString(),role,post)
+        id=created.id
+        check(created.status==path.first())
+        for(stage in path.drop(1)){
+         val after=repo.transitionManagementRecord(org,site,id,stage,"Avancement",role)
+         check(after.status==stage&&after.workstationId==post)
+         check(runCatching{repo.transitionManagementRecord(org,site,id,stage,"Doublon",role)}.isFailure)
+        }
+        check(dao.findManagementRecord(org,"other",id)==null)
+       }
+       records.append(listOf(org,site,post?:"-",id,path.last()).joinToString("|")).append("\n")
+      }
+     }
+    }
+   }
+   check(permitted==371&&denied==539)
+   file("cycles.txt").writeText(checks.toString())
+   file("rows.txt").writeText(records.toString())
+  }finally{db.close()}
+ }
+ @Test fun reopen()=runBlocking<Unit>{
+  val context=InstrumentationRegistry.getInstrumentation().targetContext
+  val db=Room.databaseBuilder(context,NsServicesDatabase::class.java,"qa-profile-parity.db").build()
+  try{
+   val d=db.naxaServicesDao()
+   val rows=file("rows.txt").readLines()
+   check(rows.size==371)
+   for(line in rows){
+    val (org,site,post,id,last)=line.split("|")
+    if(last=="picked_up"){
+     val r=checkNotNull(d.findPressingOrder(id,org,site))
+     check(r.status==last&&(r.workstationId?:"-")==post&&r.totalXaf==5000L)
+    }else{
+     val r=checkNotNull(d.findManagementRecord(org,site,id))
+     check(r.status==last&&(r.workstationId?:"-")==post&&r.amountXaf==5000L)
+    }
+   }
+  }finally{db.close()}
  }
 }
