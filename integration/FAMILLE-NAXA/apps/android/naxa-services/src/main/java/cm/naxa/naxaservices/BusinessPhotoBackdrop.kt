@@ -46,11 +46,19 @@ internal fun BusinessPhotoBackdrop(activity:String?=null,login:Boolean=false,mod
     }
     Box(modifier.background(Color(0xFF221E1E)).testTag("business-photo-backdrop")) {
         photo?.let { Image(it,contentDescription=null,modifier=Modifier.fillMaxSize(),contentScale=ContentScale.Crop) }
-        Box(Modifier.fillMaxSize().background(Color(0x85000000)))
+        Box(Modifier.fillMaxSize().background(if (login) Color(0x18000000) else Color(0x50000000)))
     }
 }
 
 @Composable
 internal fun LoginBusinessBanner(locale:String){
-    BusinessPhotoBackdrop(login=true,modifier=Modifier.fillMaxWidth().height(154.dp))
+    val height = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * .245f).coerceIn(128f, 244f)
+    Box(Modifier.fillMaxWidth().heightIn(min = height.dp).clip(MaterialTheme.shapes.large)) {
+        BusinessPhotoBackdrop(login=true,modifier=Modifier.matchParentSize())
+        Box(Modifier.matchParentSize().background(Brush.verticalGradient(
+            listOf(Color.Transparent, Color(0xC5000000)))))
+        Text(androidx.compose.ui.res.stringResource(R.string.login_title),
+            color = Color.White, style = MaterialTheme.typography.headlineLarge,
+            fontWeight = FontWeight.ExtraBold, modifier = Modifier.align(Alignment.BottomStart).padding(20.dp))
+    }
 }

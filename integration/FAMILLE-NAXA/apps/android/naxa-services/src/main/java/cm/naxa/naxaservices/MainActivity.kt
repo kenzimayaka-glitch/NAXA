@@ -1,6 +1,17 @@
 package cm.naxa.naxaservices
 
 import android.os.Bundle
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import android.content.res.Configuration
 import org.json.JSONObject
 
@@ -117,7 +128,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.layout.width
+
 import androidx.compose.foundation.Image
 import cm.naxa.naxaservices.auth.AuthApi
 import cm.naxa.naxaservices.auth.AuthApiException
@@ -917,51 +928,72 @@ private fun LoginScreen(
     var identifier by rememberSaveable { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var rememberMe by rememberSaveable { mutableStateOf(false) }
-    var showPassword by rememberSaveable { mutableStateOf(false) }
+    var showPassword by remember { mutableStateOf(false) }
 
+    val focus = LocalFocusManager.current
+    val ready = !busy && identifier.isNotBlank() && password.isNotBlank()
+    fun submit() {
+        if (ready) {
+            focus.clearFocus()
+            onLogin(identifier, password, rememberMe)
+        }
+    }
     Box(Modifier.fillMaxSize().imePadding(), contentAlignment = Alignment.Center) {
     Column(
         Modifier.widthIn(max = 560.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 24.dp),
         verticalArrangement = Arrangement.Center
     ) {
-        NaxaServicesWordmark()
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End) {
-            TextButton(onClick=onToggleTheme, modifier=Modifier.testTag("login-theme-toggle")){Text(if(lightTheme) stringResource(R.string.dark_mode) else stringResource(R.string.light_mode))}
-            TextButton(onClick={onLocale("fr")},enabled=locale!="fr",modifier=Modifier.testTag("locale-fr")){Text("FR")}
-            TextButton(onClick={onLocale("en")},enabled=locale!="en",modifier=Modifier.testTag("locale-en")){Text("EN")}
-            TextButton(onClick={onLocale("ff-CM")},enabled=locale!="ff-CM",modifier=Modifier.testTag("locale-ff")){Text("FF")}
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically) {
+            NaxaServicesWordmark()
+            TextButton(onClick=onToggleTheme, modifier=Modifier.testTag("login-theme-toggle")) {
+                Text(if(lightTheme) stringResource(R.string.dark_mode) else stringResource(R.string.light_mode))
+            }
         }
-        Spacer(Modifier.height(12.dp))
-        LoginBusinessBanner(locale)
         Spacer(Modifier.height(18.dp))
-        Text(stringResource(R.string.login_title), style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+        LoginBusinessBanner(locale)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(localizedLabel("Accès","Access","Naatugol"), modifier=Modifier.weight(1f),
+                style=MaterialTheme.typography.titleLarge)
+            listOf("fr","en","ff-CM").forEach { language ->
+                val code = language.take(2)
+                TextButton(onClick = { onLocale(language) }, enabled=locale!=language,
+                    modifier=Modifier.width(48.dp).heightIn(min=48.dp).testTag("locale-"+code),
+                    contentPadding = PaddingValues(0.dp),
+                    colors=ButtonDefaults.textButtonColors(disabledContentColor=MaterialTheme.colorScheme.secondary)) {
+                    Text(code.uppercase(Locale.ROOT), fontWeight=if(locale==language) FontWeight.ExtraBold else FontWeight.Medium)
+                }
+            }
+        }
         Spacer(Modifier.height(8.dp))
-        Text(stringResource(R.string.login_subtitle), color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.height(26.dp))
         OutlinedTextField(
-            value = identifier, onValueChange = { identifier = it.uppercase() },
+            value = identifier, onValueChange = { identifier = it.uppercase(Locale.ROOT) },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
             modifier = Modifier.fillMaxWidth().testTag("login-identifier"), label = { Text(stringResource(R.string.login_identifier)) },
             placeholder = { Text("NS-000000") }, singleLine = true
         )
         Spacer(Modifier.height(12.dp))
         OutlinedTextField(
             value = password, onValueChange = { password = it },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { submit() }),
             modifier = Modifier.fillMaxWidth().testTag("login-password"), label = { Text(stringResource(R.string.password)) },
             visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
             trailingIcon = { TextButton(onClick = { showPassword = !showPassword }) { Text(if (showPassword) stringResource(R.string.hide) else stringResource(R.string.show)) } },
             singleLine = true
         )
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(checked = rememberMe, onCheckedChange = { rememberMe = it })
+        Row(Modifier.fillMaxWidth().heightIn(min=48.dp).toggleable(
+            value=rememberMe, role=Role.Checkbox, onValueChange={rememberMe=it}),
+            horizontalArrangement=Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(checked = rememberMe, onCheckedChange = null)
             Text(stringResource(R.string.remember_me), style = MaterialTheme.typography.bodyMedium)
         }
         if (!message.isNullOrBlank()) {
             Text(message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 8.dp))
         }
         Button(
-            onClick = { onLogin(identifier, password, rememberMe) },
-            enabled = !busy && identifier.isNotBlank() && password.isNotBlank(),
-            modifier = Modifier.fillMaxWidth().height(54.dp).testTag("login-submit")
+            onClick = { submit() }, enabled = ready, shape=MaterialTheme.shapes.medium,
+            modifier = Modifier.fillMaxWidth().heightIn(min=54.dp).testTag("login-submit")
         ) {
             if (busy) CircularProgressIndicator(Modifier.size(20.dp), color = MaterialTheme.colorScheme.onPrimary, strokeWidth = 2.dp)
             else Text(stringResource(R.string.sign_in))
@@ -1262,10 +1294,11 @@ internal fun ErpScreen(
     val layoutDirection = LocalLayoutDirection.current
     ModalNavigationDrawer(drawerState=drawer,gesturesEnabled=drawer.isOpen,drawerContent={
         ModalDrawerSheet(drawerState=drawer) {
-            Text(accountName,style=MaterialTheme.typography.titleLarge,modifier=Modifier.padding(20.dp))
-            Text(workspaceRole(roleCode,locale=="en"),modifier=Modifier.padding(horizontal=20.dp))
+            Text(accountName,style=MaterialTheme.typography.headlineSmall,modifier=Modifier.padding(start=20.dp,top=18.dp,end=20.dp))
+            Text(workspaceRole(roleCode,locale=="en"),color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.padding(horizontal=20.dp))
             val assigned=activeSession.account.activeSites.filter { it.id in activeSession.account.activeSiteIds }
             Text(assigned.joinToString(" · ") { it.name },modifier=Modifier.padding(20.dp),maxLines=2,overflow=TextOverflow.Ellipsis)
+            HorizontalDivider()
             LazyColumn {
                 items(visibleModuleSpecs(roleCode,activityProfile).filter { it.route in allowed }) { spec ->
                     NavigationDrawerItem(label={Text(stringResource(spec.title))},selected=route==spec.route,
@@ -1292,7 +1325,8 @@ internal fun ErpScreen(
                     }
                 },
                 title = { Column {
-                    Text("NAXA SERVICES", fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(activeSession.account.organizationName.ifBlank { "NAXA SERVICES" },
+                        style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(if(offlineLocal) localizedLabel("Hors connexion","Offline","Ala jokkol") else accountName, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 } },
                 actions = {
@@ -2982,6 +3016,11 @@ private fun DashboardContent(
     val siteLabels = session.account.activeSites.associate {
         it.id to (it.name + if (it.addressLabel.isBlank()) "" else " · " + it.addressLabel)
     }
+    val dateLabel = remember(dayStartMillis,locale) {
+        SimpleDateFormat("EEEE d MMMM", Locale.forLanguageTag(locale)).apply {
+            timeZone = java.util.TimeZone.getTimeZone("Africa/Douala")
+        }.format(Date(nowMillis))
+    }
     val greeting = if (locale == "ff-CM") {
         if (hour >= 18 || hour < 6) "Jam waali, $name" else "Jam weeti, $name"
     } else if (locale == "en") {
@@ -2997,17 +3036,27 @@ private fun DashboardContent(
     Box(modifier.fillMaxSize()) {
     LazyColumn(state=dashboardList,modifier=Modifier.fillMaxSize().padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(8.dp))
+            Text(dateLabel.replaceFirstChar { it.titlecase() }, color=MaterialTheme.colorScheme.onSurfaceVariant,
+                style=MaterialTheme.typography.labelLarge)
             Text(greeting,style=MaterialTheme.typography.headlineMedium,fontWeight=FontWeight.Bold)
         }
         item {
-            Box(Modifier.fillMaxWidth().height(210.dp).clipToBounds().clickable { onNavigate(destination) }) {
+            Box(Modifier.fillMaxWidth().heightIn(min=158.dp).clip(MaterialTheme.shapes.large).clickable { onNavigate(destination) }) {
                 BusinessPhotoBackdrop(activity=activityProfile,modifier=Modifier.matchParentSize().graphicsLayer {
                     val offset=if(motionAllowed && dashboardList.firstVisibleItemIndex==1) dashboardList.firstVisibleItemScrollOffset else 0
                     scaleX=1.08f; scaleY=1.08f; translationY=(offset*.12f).coerceAtMost(size.height*.035f)
                 })
-                Text(tabTitle(destination,locale=="en"),color=androidx.compose.ui.graphics.Color.White,
-                    style=MaterialTheme.typography.headlineMedium,modifier=Modifier.align(Alignment.BottomStart).padding(20.dp))
+                Column(Modifier.align(Alignment.BottomStart).fillMaxWidth()
+                    .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color.Transparent,Color(0xDF000000))))
+                    .padding(start=18.dp,top=50.dp,bottom=18.dp,end=18.dp)) {
+                    Text(tabTitle(destination,locale=="en"),color=Color.White,
+                        style=MaterialTheme.typography.headlineMedium)
+                    if (destination == AppRoute.AGENDA && siteId in siteIds) {
+                        Text((if(locale=="en") "Appointments today" else "Rendez-vous du jour")+" · "+appointmentsToday,
+                            color=Color.White,style=MaterialTheme.typography.titleMedium)
+                    }
+                }
             }
         }
         item {
@@ -3019,19 +3068,24 @@ private fun DashboardContent(
                         if(salesToday==null || expensesToday==null) {
                             LinearProgressIndicator(Modifier.fillMaxWidth())
                         } else {
-                            Text(if(locale=="en") "Recorded revenue" else "Chiffre d’affaires enregistré",style=MaterialTheme.typography.bodyMedium)
-                            Text(dashboardXaf(salesToday),style=MaterialTheme.typography.headlineLarge,fontWeight=FontWeight.Bold)
-                            DashboardMetricRow(if(locale=="en") "Expenses" else "Dépenses",dashboardXaf(expensesToday))
+                            if (salesToday >= 0L && expensesToday >= 0L && maxOf(salesToday,expensesToday)>0L) {
+                                SiteComparison(salesToday,expensesToday,locale=="en")
+                            } else {
+                                Text(if(locale=="en") "Recorded revenue" else "Chiffre d’affaires enregistré",style=MaterialTheme.typography.bodyMedium)
+                                Text(dashboardXaf(salesToday),style=MaterialTheme.typography.headlineLarge,fontWeight=FontWeight.Bold)
+                                DashboardMetricRow(if(locale=="en") "Expenses" else "Dépenses",dashboardXaf(expensesToday))
+                            }
                             DashboardMetricRow(if(locale=="en") "Balance before inventory and supplier costs" else "Solde avant stock et fournisseurs",dashboardXaf(salesToday-expensesToday))
                         }
                     }
                     if (canAccessConfiguredRoute(AppRoute.AGENDA,role,activityProfile)) {
-                        DashboardMetricRow(if (locale == "en") "Appointments today" else "Rendez-vous du jour", appointmentsToday.toString())
+                        if (destination != AppRoute.AGENDA) DashboardMetricRow(if (locale == "en") "Appointments today" else "Rendez-vous du jour", appointmentsToday.toString())
                     }
                     if (activityProfile=="pressing" && canAccessConfiguredRoute(AppRoute.PRESSING,role,activityProfile)) {
                         DashboardMetricRow(if (locale == "en") "Laundry tickets today" else "Tickets pressing du jour", pressingTicketsToday.toString())
                     }
                     if(canAccessConfiguredRoute(AppRoute.STOCK,role,activityProfile)) DashboardMetricRow(if (locale == "en") "Low-stock items" else "Articles sous seuil", lowStockCount.toString() + " / " + inventoryItems.size.toString())
+                    HorizontalDivider()
                     DashboardMetricRow(if (locale == "en") "Pending local operations" else "Opérations locales en attente", pendingOperations.toString())
                     DashboardMetricRow(if (locale == "en") "Peer changes to review" else "Changements reçus à examiner", remoteReviewCount.toString())
                     if (remoteChangesNeedingReview.isNotEmpty()) {
@@ -3165,8 +3219,8 @@ private fun dashboardXaf(amount: Long): String =
 @Composable
 private fun DashboardMetricRow(label: String, value: String) {
     Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        Modifier.fillMaxWidth().heightIn(min = 36.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(label, modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -3235,22 +3289,67 @@ private fun ModuleContent(modifier: Modifier, spec: ModuleSpec, onNavigate: (App
 @Composable
 private fun ModuleMenu(modifier: Modifier, roleCode: String, activityProfile: String?, onNavigate: (AppRoute) -> Unit, onLogout: () -> Unit,offlineLocal:Boolean) {
     val visibleModules = visibleModuleSpecs(roleCode, activityProfile).filter { !offlineLocal || it.route in offlineLocalRoutes }
-    LazyColumn(modifier.testTag("ns-module-menu").fillMaxSize().padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var query by rememberSaveable { mutableStateOf("") }
+    val results = visibleModules.filter { spec ->
+        matchesModule(query, context.getString(spec.title), context.getString(spec.description))
+    }
+    val groups = listOf(
+        localizedLabel("Au comptoir","Front desk","Golle") to setOf(AppRoute.AGENDA, AppRoute.CUSTOMERS,
+            AppRoute.PRESSING, AppRoute.WORK_ORDERS, AppRoute.SERVICES, AppRoute.CUSTOMER_PROMOTIONS),
+        localizedLabel("Comptes et stocks","Money and stock","Ceede") to setOf(AppRoute.CASH, AppRoute.BILLING,
+            AppRoute.PURCHASES, AppRoute.STOCK, AppRoute.CHARGES, AppRoute.TAXES),
+        localizedLabel("Équipe et résultats","Team and results","Gollotooɓe") to setOf(AppRoute.REPORTS,
+            AppRoute.AI_INSIGHTS, AppRoute.OBJECTIVES, AppRoute.NETWORK, AppRoute.TEAM, AppRoute.TEAM_PERFORMANCE),
+        localizedLabel("Organisation et accès","Organization and access","Fedde") to setOf(AppRoute.ORGANIZATION,
+            AppRoute.SITES, AppRoute.WORKSTATIONS, AppRoute.LOCAL_SITES, AppRoute.SECURITY, AppRoute.SUBSCRIPTIONS)
+    )
+    val other = localizedLabel("Compte et aide","Account and help","Ballal")
+    val sections = results.groupBy { spec -> groups.firstOrNull { spec.route in it.second }?.first ?: other }
+    val menuState = rememberLazyListState()
+    LazyColumn(modifier.testTag("ns-module-menu").fillMaxSize().padding(horizontal = 20.dp),
+        state=menuState, contentPadding=PaddingValues(vertical=12.dp)) {
+        item("search") {
+            Text(stringResource(R.string.all_modules), style = MaterialTheme.typography.headlineMedium)
             Spacer(Modifier.height(12.dp))
-            Text(stringResource(R.string.all_modules), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+            OutlinedTextField(value=query, onValueChange={ query=it }, singleLine=true,
+                modifier=Modifier.fillMaxWidth().testTag("ns-module-search"),
+                label={ Text(localizedLabel("Rechercher une activité","Find a task","Yiylo")) },
+                trailingIcon = if (query.isEmpty()) null else ({
+                    TextButton(onClick={query=""}) { Text(localizedLabel("Effacer","Clear","Momtu")) }
+                }))
         }
-        items(visibleModules) { spec ->
-            Column(Modifier.fillMaxWidth().testTag("ns-module-"+spec.route.name).clickable { onNavigate(spec.route) }) {
-                Column(Modifier.fillMaxWidth().padding(16.dp)) {
-                    Text(stringResource(spec.title), fontWeight = FontWeight.Bold)
-                    Text(stringResource(spec.description), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        if(results.isEmpty()) item("empty") {
+            Text(localizedLabel("Aucun résultat. Essaie un autre mot.","No results. Try another word.","Alaa ko yiytaa."),
+                modifier=Modifier.padding(vertical=22.dp))
+        }
+        for (section in groups.map { it.first } + other) {
+            val entries=sections[section] ?: continue
+            item("section-"+section) {
+                Text(section,style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier=Modifier.padding(top=24.dp,bottom=8.dp))
+                HorizontalDivider()
+            }
+            items(entries, key={ "module-"+it.route.name }) { spec ->
+                Column(Modifier.fillMaxWidth().testTag("ns-module-"+spec.route.name)
+                    .clickable { onNavigate(spec.route) }.heightIn(min=56.dp).padding(vertical=13.dp)) {
+                    Text(stringResource(spec.title),style=MaterialTheme.typography.titleMedium)
+                    Text(stringResource(spec.description), color=MaterialTheme.colorScheme.onSurfaceVariant,
+                        style=MaterialTheme.typography.bodyMedium)
                 }
+                HorizontalDivider()
             }
         }
-        item {
-            TextButton(onClick = onLogout) { Text(stringResource(R.string.sign_out)) }
-            Spacer(Modifier.height(16.dp))
+        item("exit") {
+            TextButton(onClick=onLogout) { Text(stringResource(R.string.sign_out)) }
         }
     }
+}
+
+internal fun matchesModule(query: String, title: String, description: String): Boolean {
+    if(query.isBlank()) return true
+    fun key(s: String) = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD)
+        .replace(Regex("\\p{M}+"), "").lowercase(Locale.ROOT)
+    val words = key("$title $description")
+    return key(query.trim()).split(Regex("\\s+")).all { it in words }
 }

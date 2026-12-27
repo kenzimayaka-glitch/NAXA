@@ -1,0 +1,11 @@
+import glob,base64,io,os
+from PIL import Image
+frames=sorted(glob.glob('/tmp/evidence/**/*.png',recursive=True))
+print('IMAGES',len(frames))
+for path in frames:
+    name=os.path.basename(path)
+    if not ('-fr-light-' in name or '-fr-light.' in name or 'login-fr' in name or 'DASHBOARD-fr-dark' in name):continue
+    im=Image.open(path).convert('RGB')
+    im.thumbnail((260,540))
+    o=io.BytesIO();im.save(o,'JPEG',quality=75)
+    print('SCREEN',name,base64.b64encode(o.getvalue()).decode())

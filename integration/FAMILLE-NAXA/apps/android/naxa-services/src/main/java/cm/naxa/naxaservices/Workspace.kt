@@ -61,7 +61,7 @@ internal fun tabTitle(route: AppRoute, en: Boolean): String {
 
 @Composable
 internal fun WorkspaceBar(tabs: List<AppRoute>, selected: AppRoute, en: Boolean, open: (AppRoute)->Unit) {
-    NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
+    NavigationBar(containerColor = MaterialTheme.colorScheme.background, tonalElevation = 0.dp) {
         tabs.forEach { tab ->
             val active = selected == tab
             val tint by animateColorAsState(if(active) MaterialTheme.colorScheme.secondary
@@ -70,19 +70,19 @@ internal fun WorkspaceBar(tabs: List<AppRoute>, selected: AppRoute, en: Boolean,
             NavigationBarItem(
                 modifier = Modifier.testTag(if(tab == MENU) "ns-nav-menu" else "ns-nav-"+tab.name),
                 selected = active, onClick = { open(tab) },
-                colors = NavigationBarItemDefaults.colors(indicatorColor = MaterialTheme.colorScheme.surface),
+                colors = NavigationBarItemDefaults.colors(indicatorColor = MaterialTheme.colorScheme.secondary.copy(alpha=.11f)),
                 label = {
                     Column(horizontalAlignment=androidx.compose.ui.Alignment.CenterHorizontally) {
                         val title=tabTitle(tab,en)
                         val measure=androidx.compose.ui.text.rememberTextMeasurer()
-                        val style=MaterialTheme.typography.labelMedium.copy(fontWeight=FontWeight.SemiBold)
+                        val style=MaterialTheme.typography.labelMedium.copy(fontWeight=if(active) FontWeight.ExtraBold else FontWeight.SemiBold)
                         BoxWithConstraints {
                             val natural=measure.measure(title,style,softWrap=false).size.width.coerceAtLeast(1)
                             val factor=(constraints.maxWidth.toFloat()/natural).coerceIn(.6f,1f)
                             Text(title,color=tint,style=style,fontSize=(style.fontSize.value*factor).sp,
                                 softWrap=false,maxLines=1)
                         }
-                        Canvas(Modifier.width(24.dp).height(4.dp)) {
+                        Canvas(Modifier.width(20.dp).height(4.dp)) {
                             val half=size.width*width/2
                             if(half>0f)drawLine(tint,Offset(center.x-half,center.y),Offset(center.x+half,center.y),2.dp.toPx())
                         }
