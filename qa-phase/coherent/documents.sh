@@ -22,4 +22,13 @@ for name in site.csv personal.csv event.ics cancel.ics split.json refund.json;do
  cmp "$RUNNER_TEMP/$A-$name" "$RUNNER_TEMP/$B-$name"
  echo "DOCUMENT $name $(sha256sum "$RUNNER_TEMP/$A-$name" | cut -d' ' -f1)"
 done
+(cd "$RUNNER_TEMP"; sha256sum -c <<'GOLDEN'
+b1efed2934e7c8611278501fb2c03d15dab3bd835fe3a41d92c0c07f0d0ceef3  emulator-5554-site.csv
+e82ef03408b79bdad610ae75d39e8b7d82450177d013a5fda57a5c1a37887c07  emulator-5554-personal.csv
+7aff7cbf75b3e6eb60c458e0899e624653162e4985587318bbe11499c98efeab  emulator-5554-event.ics
+75f365f2f8ec52f92c75b644cc5669847c9fa78c4a0e771635a64a4881080818  emulator-5554-cancel.ics
+ca19eb5524edb5572dc0672e1cd891b20ce65f2bb549a45d31b09f0d149ee244  emulator-5554-split.json
+5a62c8d184c06bbebada4259473f2e51a3577baaf396bddcaa4ab4a1980ae46b  emulator-5554-refund.json
+GOLDEN
+)
 echo "PASS DEVICE DOCUMENTS two fresh processes, two AVDs, ICS private event/revision, 30 fields x 6 languages, no finance for staff, canonical split and refund"

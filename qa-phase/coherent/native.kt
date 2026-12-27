@@ -51,8 +51,12 @@ class HostedBusinessNavigationUiTest {
    return labels.map{hasText(it)}.reduce{a,b->a or b}
   }
   fun exists(m:SemanticsMatcher)=compose.onAllNodes(m).fetchSemanticsNodes().isNotEmpty()
-  fun click(id:Int)=compose.onNode(text(id) and hasClickAction()).performClick()
-  fun field(id:Int,value:String)=compose.onNode(text(id) and hasSetTextAction()).performTextReplacement(value)
+  fun click(id:Int){
+   val node=compose.onNode(text(id) and hasClickAction())
+   if(id==R.string.local_pin_create||id==R.string.local_pin_unlock)node.performScrollTo().assertIsDisplayed().assertIsEnabled()
+   node.performClick()
+  }
+  fun field(id:Int,value:String)=compose.onNode(text(id) and hasSetTextAction()).performScrollTo().assertIsDisplayed().performTextReplacement(value)
   try {
    compose.waitUntil(30000){exists(hasTestTag("login-identifier"))}
    compose.onNodeWithTag("login-identifier").performScrollTo().performTextReplacement(creds.getString("login"))
@@ -69,6 +73,7 @@ class HostedBusinessNavigationUiTest {
      click(R.string.local_pin_create)
     }else click(R.string.local_pin_unlock)
     compose.waitUntil(30000){!exists(text(R.string.local_pin_entry))}
+    File(c.filesDir,"ns-local-progress.txt").appendText("PASS LOCAL PIN VISIBLE AND COMPLETED orient="+c.resources.configuration.orientation+"\n")
    }
    stage="dashboard"
    val onboarding=listOf("ACTIVITY_SETUP","LEGAL_ACCEPTANCE","DISCOVERY","CHANGE_PASSWORD")
