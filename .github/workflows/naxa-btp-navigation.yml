@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
-      CANDIDATE: 9437b2c2a801ff3f386e63b00ac5b6e9c4cac805
+      CANDIDATE: 04d360cf0180965a168ac6d2258f3a5fc4ad27fc
     steps:
       - uses: actions/checkout@v4
         with:
@@ -73,11 +73,11 @@ jobs:
           shared=sk.exchange(X25519PublicKey.from_public_bytes(packet[:32]))
           key=HKDF(algorithm=SHA256(),length=32,salt=hashlib.sha256(aad).digest(),info=b'BTP/v1').derive(shared)
           packed=AESGCM(key).decrypt(packet[32:44],packet[44:],aad)
-          assert hashlib.sha256(packed).hexdigest()=='10c958717f8135c840494d33e5b49baf18665c09d58eecc1960d9259524a7253'
+          assert hashlib.sha256(packed).hexdigest()=='26ceb9d256ccbb7860bb909e68b442018a2009b443f5c968ba9a50eceecd4e90'
           parts=json.loads(zlib.decompress(packed))
-          assert len(parts)==130
+          assert len(parts)==143
           for name,(sha,body) in parts.items():
-              assert name.startswith('app/') or name in ('gradle.properties','settings.gradle.kts')
+              assert name.startswith('qualification/server/') or name.startswith('app/') or name in ('gradle.properties','settings.gradle.kts')
               p=(dest/name).resolve()
               assert dest in p.parents
               data=body.encode()
@@ -90,6 +90,18 @@ jobs:
           (dest/name).parent.mkdir(exist_ok=True,parents=True)
           (dest/name).write_bytes(logo)
           print('Fichiers vérifiés',len(parts)+1)
+      - name: Préparer le laboratoire sur la boucle locale
+        run: |
+          cd "$RUNNER_TEMP/candidate/qualification/server"
+          bash auth.sh > "$RUNNER_TEMP/lab.log" 2>&1 &
+          pid=$!
+          for i in {1..80}; do
+            test -f "$RUNNER_TEMP/btpdb/bridge-ready" && break
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 1
+          done
+          grep -E '^(PASS [a-z0-9_ ]+|[a-z_]+\.sql:[0-9]+: ERROR:  [0-9A-Z]{5})$' "$RUNNER_TEMP/lab.log" || true
+          test -f "$RUNNER_TEMP/btpdb/bridge-ready"
       - name: Compiler le candidat Android
         run: |
           cd "$RUNNER_TEMP/candidate"
@@ -102,40 +114,11 @@ jobs:
       - uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
-          target: google_apis
-          profile: pixel_6
           arch: x86_64
-          disable-animations: false
+          disable-animations: true
           script: |
-            adb shell settings put global device_provisioned 1
-            adb shell settings put secure user_setup_complete 1
-            adb shell cmd overlay enable-exclusive --user 0 --category com.android.internal.systemui.navbar.gestural
-            adb shell settings put global animator_duration_scale 1
-            adb shell settings put global enable_back_animation 1
-            adb shell settings put global transition_animation_scale 1
-            adb shell settings put global window_animation_scale 1
-            adb shell wm dismiss-keyguard
-            adb shell input keyevent KEYCODE_HOME
-            adb shell settings put secure enabled_accessibility_services com.google.android.marvin.talkback/com.google.android.marvin.talkback.TalkBackService
-            adb shell settings put secure accessibility_enabled 1
-            sleep 12
-            adb shell input keyevent KEYCODE_BACK
-            sleep 1
-            adb shell input keyevent KEYCODE_BACK
-            adb shell input keyevent KEYCODE_HOME
-            sleep 3
-            adb shell settings put global animator_duration_scale 0
-            adb shell settings put global transition_animation_scale 0
-            adb shell settings put global window_animation_scale 0
-            adb shell settings get global animator_duration_scale
-            adb shell settings get secure touch_exploration_enabled
-            adb shell cmd overlay list | grep navbar
-            adb shell settings get secure navigation_mode
-            adb shell settings get global enable_back_animation
-            adb shell getprop persist.wm.debug.predictive_back
-            adb shell pm list packages | grep -i talkback || echo "TalkBack absent"
-            adb shell dumpsys activity service com.android.systemui/.SystemUIService | grep -E 'mIsBackGestureAllowed=|mIsGesturalModeEnabled=|mIsNavBarShownTransiently=|mIsAttached=|mEnablePredictiveBack=' | head -10 || true
-            cd "$RUNNER_TEMP/candidate" && gradle --no-daemon :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.btpReader=yes -Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.btp.TalkBackWindowTest > "$RUNNER_TEMP/test.log" 2>&1
+            adb reverse tcp:18765 tcp:18765
+            cd "$RUNNER_TEMP/candidate" && gradle --no-daemon :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.btpAuth=yes -Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.btp.AuthFlowTest,cm.naxa.btp.AgreementFlowTest,cm.naxa.btp.PlanningFlowTest,cm.naxa.btp.TerrainFlowTest,cm.naxa.btp.SessionScreenTest > "$RUNNER_TEMP/test.log" 2>&1
       - name: Vérifier les cas Terrain
         if: always()
         shell: python
@@ -147,13 +130,25 @@ jobs:
           for c in cases:
               for err in c:
                   if err.tag in ('failure','error'):
-                      print('Type',re.findall(r'[A-Za-z]+(?:Exception|Error)',err.get('message','')+' '+(err.text or ''))[:3])
-                      print('Diagnostic',re.findall(r'BTP_(?:NO_PROGRESS|NO_PREVIEW|NO_ROOT|OVERLAY|NO_ACTION|NOT_VISIBLE|OTHER_LABEL|EMPTY_WINDOW)',err.text or '')[:1])
-                      print('FAIL', re.findall(r'[A-Za-z]+(?:Test|Desk|Reading)\.kt:[0-9]+',err.text or '')[:8])
+                      print("Type",re.findall(r'[A-Za-z]+(?:Exception|Error)',err.get('message','')+' '+(err.text or ''))[:4])
+                      print('Diagnostic',re.findall(r'BTP_(?:PICKER_STILL_OPEN|PICKER_NOT_BACK|CSV_INVALID)',err.text or '')[:1])
+                      print('FAIL', re.findall(r'[A-Za-z]+(?:Test|Desk|Reading|Transport|Support|Panel)\.kt:[0-9]+',err.text or '')[:8])
               print(c.get('name') if c.get('name','').isidentifier() else 'Case', 'FAIL' if len(c) else 'PASS')
           print("Cas exécutés",len(cases))
           assert len(set((c.get('classname'), c.get('name')) for c in cases))==len(cases)
-          assert len(cases)==2 and all(not any(x.tag in ('skipped','failure','error') for x in c) for c in cases)
+          assert len(cases)==13 and all(not any(x.tag in ('skipped','failure','error') for x in c) for c in cases)
+      - name: Fermer le laboratoire
+        if: always()
+        run: |
+          grep -E '^INTERNAL [A-Za-z]+ [0-9]+$' "$RUNNER_TEMP/lab.log" | head -20 || true
+          db="$RUNNER_TEMP/btpdb"
+          if test -f "$db/bridge-ready"; then
+            pid=$(cat "$db/bridge-ready")
+            if [[ "$pid" =~ ^[0-9]+$ ]] && grep -aq 'auth.py' "/proc/$pid/cmdline"; then kill "$pid"; fi
+            sleep 2
+          fi
+          if test -f "$db/postmaster.pid"; then "$(pg_config --bindir)/pg_ctl" -D "$db" -m fast -w stop; fi
+          rm -rf "$RUNNER_TEMP/btpsocket" "$db" "$RUNNER_TEMP/lab.log"
       - name: Effacer les fichiers temporaires
         if: always()
         shell: python
