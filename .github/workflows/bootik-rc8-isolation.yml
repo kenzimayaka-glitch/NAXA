@@ -7,13 +7,26 @@ permissions:
   contents: read
 jobs:
   validation:
-    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.event_name == 'push' && github.ref == 'refs/heads/qa/six-20261226-v7-isole' && github.event.before == 'bf9b13b35725c82adc861216a53629d160f7d563' && github.run_attempt == 1
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.event_name == 'push' && github.ref == 'refs/heads/qa/six-20261226-v7-isole' && github.event.before == '0a242c6334e5975098d113ea19679fbb11ea5882' && github.run_attempt == 1
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 85
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_USER: postgres
+          POSTGRES_DB: postgres
+        ports: ["127.0.0.1:5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 5s
+          --health-timeout 4s
+          --health-retries 12
     env:
-      SOURCE: 894da62afbf6004732b5dfd48ba407f8dcb4afda
-      APP: rc8-android
-      CHECKSUM: 407ab8fa8031e48351c7fec3442cce0e8a16d462dae733d0b71ec44ed62b638a
+      SOURCE: 2370827348f99121685386e461dfced88b311460
+      APP: rc8-android-total
+      CHECKSUM: 8d9e9b10416016671b916938cb4a25957c99eb1cc6959970e1958440494146eb
     steps:
       - name: Préparer le canal éphémère du runner
         id: delivery
@@ -109,6 +122,31 @@ jobs:
           assert count>=54 and not any(int(r[k]) for r in rows for k in ['skipped','errors','failures'])
           print('Unit tests', count)
           PY
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Préparer la base jetable pour les quatre parcours B2B connectés
+        env:
+          PGPASSWORD: test
+          PGUSER: postgres
+          PGDATABASE: postgres
+          PGHOST: '127.0.0.1'
+          PGOPTIONS: '-c jit=off -c client_min_messages=warning'
+        run: |
+          set -euo pipefail
+          sql() { psql -XqAt -v ON_ERROR_STOP=1 "$@"; }
+          test "$(sql -c "select current_setting('server_version_num')::integer/10000")" = 17
+          sql -c "create role anon;create role authenticated;create role service_role nologin bypassrls;create schema auth;create table auth.users(id uuid primary key);"
+          node docs/bootik-n0/build-production-candidate.mjs > "$RUNNER_TEMP/candidate.sql"
+          sql -f "$RUNNER_TEMP/candidate.sql" -f docs/bootik-n0/isolation.sql -f docs/bootik-n0/operations.sql
+          sql -f docs/bootik-n0/hosted-preflight.sql | tee "$RUNNER_TEMP/preflight.txt"
+          awk -F '|' 'NF != 2 || $2 != "t" || seen[$1]++ {bad=1} END {exit (bad || NR != 13)}' "$RUNNER_TEMP/preflight.txt"
+          sql -c "create schema bootik_rpc_private; revoke all on schema bootik_rpc_private from public; grant usage on schema bootik_rpc_private to service_role,bootik_runtime,bootik_security_runtime;"
+          sql -f docs/bootik-n0/fixed-rpc-v7/delta.sql -f docs/bootik-n0/fixed-rpc-v7/acl.test.sql
+          node docs/bootik-n0/fixed-rpc-v7/assemble.mjs "$RUNNER_TEMP/bootik-fixed-rpc"
+          mkdir -p /tmp/bootik-apks
+          cp -r apps/android/bootik/build/outputs/apk/{debug,androidTest} /tmp/bootik-apks/
+          docker pull postgrest/postgrest:v16.7
       - name: Préparer les contrôles en mode avion
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -168,6 +206,17 @@ jobs:
             echo "::error::Prédiction du geste retour"
           else
             echo "Geste prédictif Android 35 OK"
+          fi
+          adb shell pm clear cm.naxa.bootik
+          export ANDROID_SERIAL="$(adb get-serialno | tr -d '\r')" PGOPTIONS='-c jit=off -c client_min_messages=warning'
+          test "$ANDROID_SERIAL" = emulator-5554 || [[ "$ANDROID_SERIAL" =~ ^emulator-[0-9]+$ ]]
+          if ! bash docs/bootik-n0/fixed-rpc-v7/connected-android-ci.sh > "$RUNNER_TEMP/b2b.log" 2>&1;then
+            grep -E '^not ok|FAIL|^fatal|Error|error:|Exception|ERROR|stack=|at cm.naxa|No such file|not found|refused|Unable' "$RUNNER_TEMP/b2b.log" |cut -c1-170 |tail -22 || true
+            echo "::error::Recette de livraison B2B isolée"
+            failures=$((failures+1))
+          else
+            grep -E '^ok |PASS|^# (tests|pass|fail|skip)|^✔|^ℹ' "$RUNNER_TEMP/b2b.log" |cut -c1-150 |tail -20 || true
+            echo "Recette des documents B2B connectés OK"
           fi
           echo "Échecs par groupe $failures"
           test "$failures" = 0
