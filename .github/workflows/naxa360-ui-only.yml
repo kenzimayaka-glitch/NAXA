@@ -1,5 +1,5 @@
 name: NAXA 360 Android UI
-run-name: NAXA 360 · e5fd18ce · API 35
+run-name: NAXA 360 · a47c8c0a · JVM
 on:
   push:
     branches: ['ci/naxa360-ui-20261227']
@@ -12,9 +12,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
-      SOURCE: 'e5fd18ce5cce2c95fab559dbcafef6e579b14e2f'
-      TREE: '6d5521b16e9887c65169647acc64e9a93f2f04d0'
-      PACKED: '24403a5cc923eed0490f13f3c8d97cf0067f3029cd4c9b326c890e96d94f15d4'
+      SOURCE: 'a47c8c0a56acd088bcda0a3c5382253f2ac0c9b7'
+      TREE: '2e0be2b19dde98795050324604d31ffb8c941e01'
+      PACKED: 'c49febd6078c77c21a6e81887b62f142c5dafda65d7449698be802f5d49bf815'
       GRADLE_OPTS: '-Dorg.gradle.jvmargs=-Xmx4096m'
       APP: apps/android/naxa360
     steps:
@@ -109,7 +109,7 @@ jobs:
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' > "$RUNNER_TEMP/jvm.log" 2>&1
           fi
           check_build() {
-            gradle --stacktrace --console=plain --max-workers=1 assembleDebug assembleDebugAndroidTest > "$RUNNER_TEMP/jvm.log" 2>&1
+            gradle --stacktrace --console=plain --max-workers=1 testDebugUnitTest --tests cm.naxa.naxa360.PolicyOfficeTest > "$RUNNER_TEMP/jvm.log" 2>&1
           }
           if ! check_build && grep -Eq 'repo.maven.apache.org.*status code 429' "$RUNNER_TEMP/jvm.log"; then
             mkdir -p "$HOME/.gradle/init.d"
@@ -125,106 +125,6 @@ jobs:
             check_build
           fi
           grep -q 'BUILD SUCCESSFUL' "$RUNNER_TEMP/jvm.log"
-          test -c /dev/kvm
-          sudo chgrp "$(id -gn)" /dev/kvm
-          sudo chmod g+rw /dev/kvm
-      - name: Prepare isolated loopback service
-        run: |
-          cat > "$RUNNER_TEMP/offline.py" <<'PY'
-          import os,pathlib,subprocess,time,re,json,hashlib,sys
-          tmp=pathlib.Path(os.environ["RUNNER_TEMP"])
-          root=pathlib.Path(os.environ["APP"])/"build"/"outputs"/"apk"
-          target="cm.naxa.naxa360.nativeqa"
-          runner=target+".test/androidx.test.runner.AndroidJUnitRunner"
-          cls="cm.naxa.naxa360.BookRestartTest"
-          proof={}
-          def check(condition,reason):
-              if not condition: raise RuntimeError(reason)
-          def adb(*args,timeout=30):
-              p=subprocess.run(["adb",*args],capture_output=True,text=True,timeout=timeout)
-              check(p.returncode==0,"ADB "+args[0]+" failed")
-              return p.stdout.replace("\r","").strip()
-          def pid():
-              s=adb("shell","pidof "+target+" || true")
-              return int(s) if s.isdigit() else None
-          def install(sub):
-              files=list((root/sub).glob("*.apk"))
-              check(len(files)==1,"APK count")
-              check("Success" in adb("install","-r","-t",str(files[0]),timeout=100),"Installation failed")
-          def offline():
-              for _ in range(25):
-                  airplane=adb("shell","settings get global airplane_mode_on")
-                  wifi=adb("shell","settings get global wifi_on")
-                  conn=adb("shell","dumpsys connectivity")
-                  routes=adb("shell","ip route list table all; ip -6 route list table all")
-                  active=re.search(r"Active default network:\s*([^\s]+)",conn,re.I)
-                  if airplane=="1" and wifi in ("0","3") and not re.search(r"(?m)^default\b.*\bdev\s+(wlan|rmnet|eth|ccmni|v4-)",routes) and (not active or active[1].lower() in ("none","null","-1")):
-                      return True
-                  time.sleep(.5)
-              raise RuntimeError("Could not verify offline state")
-          if sys.argv[1:]==["post"]:
-              offline()
-              (tmp/"post-offline.ok").write_text("yes")
-              raise SystemExit(0)
-          adb("shell","svc wifi disable")
-          adb("shell","svc data disable")
-          adb("shell","cmd connectivity airplane-mode enable")
-          offline()
-          (tmp/"before-offline.ok").write_text("yes")
-          PY
-          cat > "$RUNNER_TEMP/loopback.sh" <<'SH'
-          #!/usr/bin/env bash
-          set -Eeuo pipefail
-          umask 077
-          tmp="$RUNNER_TEMP"
-          port=tcp:17863
-          unit="naxa360-book-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          touch "$tmp/service.log"
-          cleanup(){
-            code=$?
-            trap - EXIT INT TERM
-            adb reverse --remove "$port" || true
-            sudo -n systemctl stop "$unit.service" || true
-            if sudo -n systemctl is-active --quiet "$unit.service"; then code=1; fi
-            if adb reverse --list | grep -Fq "$port"; then code=1; fi
-            if [ "$code" -eq 0 ]; then touch "$tmp/service-clean.ok"; fi
-            exit "$code"
-          }
-          trap cleanup EXIT
-          trap 'exit 130' INT
-          trap 'exit 143' TERM
-          python3 "$tmp/offline.py"
-          test -f "$APP/ci/book-server.py"
-          (
-            cd "$APP"
-            sudo -n systemd-run --quiet --unit="$unit" --collect --uid="$(id -u)" --gid="$(id -g)" \
-              --working-directory="$PWD" --property=PrivateTmp=yes --property=NoNewPrivileges=yes --property=RuntimeMaxSec=900 \
-              --property=IPAddressDeny=any --property=IPAddressAllow=127.0.0.1/32 --property=RestrictAddressFamilies=AF_INET \
-              --property="StandardOutput=append:$tmp/service.log" --property=StandardError=inherit \
-              --setenv=PYTHONDONTWRITEBYTECODE=1 --setenv=PYTHONUNBUFFERED=1 \
-              /usr/bin/python3 ci/book-server.py
-          )
-          for i in {1..35}; do
-            health=$(curl -s --noproxy '*' --connect-timeout 1 --max-time 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:17863/health || true)
-            if [ "$health" = 200 ]; then break; fi
-            sleep .5
-          done
-          test "$health" = 200
-          sudo -n systemctl is-active --quiet "$unit.service"
-          test "$(ss -H -ltn 'sport = :17863' | awk '{print $4}')" = '127.0.0.1:17863'
-          adb reverse "$port" "$port"
-          adb reverse --list | grep -Fq "$port $port"
-          touch "$tmp/service-ready.ok"
-          gradle -p apps/android/naxa360 --console=plain --max-workers=1 -Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.naxa360.BookReplayHeadTest,cm.naxa.naxa360.BookTransportTest#serverRejectsWrongScopeReadOnlyWriteAndChangedIdempotencyPayload connectedDebugAndroidTest > "$RUNNER_TEMP/android.log" 2>&1
-          python3 "$tmp/offline.py" post
-          SH
-      - name: Android instrumentation API 35
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 35
-          arch: x86_64
-          disable-animations: true
-          script: bash "$RUNNER_TEMP/loopback.sh" > "$RUNNER_TEMP/loopback.log" 2>&1
       - name: Seal failed build diagnostics for the one-use recipient
         if: failure()
         id: sealed
@@ -237,13 +137,15 @@ jobs:
           from cryptography.hazmat.primitives import hashes,serialization as s
           from cryptography.hazmat.primitives.ciphers.aead import AESGCM
           temp=pathlib.Path(os.environ['RUNNER_TEMP'])
-          logs={n:(temp/n).read_text(errors='replace') for n in ('jvm.log','android.log','loopback.log','service.log') if (temp/n).is_file()}
+          logs={n:(temp/n).read_text(errors='replace') for n in ('jvm.log','android.log') if (temp/n).is_file()}
           for i,p in enumerate((pathlib.Path(os.environ['APP'])/'build/outputs/androidTest-results/connected').rglob('TEST-*.xml')):
               logs['android-'+str(i)+'.xml']=p.read_text(errors='replace')
+          for i,p in enumerate((pathlib.Path(os.environ['APP'])/'build/test-results/testDebugUnitTest').rglob('TEST-*.xml')):
+              logs['jvm-'+str(i)+'.xml']=p.read_text(errors='replace')
           if not logs: raise SystemExit(0)
           raw=zlib.compress(json.dumps(logs).encode(),9)
           aad=('diagnostic/'+os.environ['GITHUB_RUN_ID']+'/'+os.environ['SOURCE']).encode()
-          receiver=X25519PublicKey.from_public_bytes(bytes.fromhex('229abc4466e24cb0958a43f7d946686c995e9f1931dcb29941b36c96a340b201'))
+          receiver=X25519PublicKey.from_public_bytes(bytes.fromhex('56865c21d72b74c1a7e40e6a7988731395cc2f7df3616dc36815a6b65efad306'))
           key=X25519PrivateKey.generate()
           derived=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=aad).derive(key.exchange(receiver))
           nonce=os.urandom(12)
@@ -263,7 +165,7 @@ jobs:
           python3 - <<'PY'
           import hashlib,os,pathlib,re,xml.etree.ElementTree as ET
           root=pathlib.Path(os.environ["APP"])/"build"
-          scopes={"jvm":[],"android":["BookReplayHeadTest","BookTransportTest"]}
+          scopes={"jvm":["PolicyOfficeTest"],"android":[]}
           ok=True
           tags=("Could not resolve","Could not find","Compilation error","status code 429","No connected devices","OutOfMemoryError","SDK location not found","requires Android Gradle plugin","Minimum supported Gradle version","incompatible version of Kotlin","compileSdk","resource linking failed","Manifest merger failed","Duplicate class","daemon disappeared","Failed to install","Could not determine the dependencies")
           messages=("Unresolved reference","Cannot infer type","Type mismatch","Argument type mismatch","No value passed","Too many arguments","None of the following","Overload resolution ambiguity","Cannot access","Syntax error","Expecting","Composable invocations","Redeclaration","Conflicting overloads","Cannot find a parameter","Cannot assign","Return type mismatch","Initializer type mismatch","is not abstract","does not have a companion object","must be exhaustive","is deprecated","opt-in","Inapplicable candidate","Cannot use")
@@ -297,26 +199,27 @@ jobs:
               passed=[t for t in tests if t not in failed and t.find("skipped") is None]
               print("Coverage",key,len(passed),"failed",len(failed),"skipped",len(tests)-len(failed)-len(passed))
               ok &= len(passed)==len(tests)
+              matched=0
               for cls in scopes[key]:
-                  n=sum(t.get("classname","").endswith("."+cls) for t in passed)
+                  name,_,method=cls.partition("#")
+                  n=sum(t.get("classname","").endswith("."+name) and (not method or t.get("name")==method) for t in passed)
+                  matched+=n
                   print("Class",cls,n)
                   ok &= n>0
+              ok &= matched==len(tests)==8
               for t in failed:
                   for node in t:
                       if node.tag not in ("failure","error"): continue
                       reason=next((m for m in ("AssertionError","AssertionFailedError","IllegalStateException","NullPointerException","TimeoutException","ComposeTimeoutException","IllegalArgumentException","NoSuchMethodError","ClassNotFoundException") if m in str(node.attrib)+str(node.text)),"Test failure")
                       print("Failure",reason,*re.findall(r'([A-Za-z0-9_]+Test\.kt:\d+)',node.text or '')[:2])
-          temp=pathlib.Path(os.environ["RUNNER_TEMP"])
-          checks=[(temp/(s+".ok")).exists() for s in ("before-offline","service-ready","post-offline","service-clean")]
-          print("Persistence","offline",checks[0],"health-200-and-reverse",checks[1],"offline-after",checks[2],"cleanup",checks[3])
-          ok &= all(checks) and len(passed)==3 and sum(t.get("name","")=="serverRejectsWrongScopeReadOnlyWriteAndChangedIdempotencyPayload" for t in passed)==1
           if not ok: raise SystemExit(1)
           PY
-      - name: Clear local diagnostic files
+      - name: Clear private diagnostics
         if: always()
         run: |
           cd "$RUNNER_TEMP"
-          rm -f service.log loopback.log jvm.log android.log offline.py loopback.sh diagnostic.sealed
-          if [[ -d "$GITHUB_WORKSPACE/$APP/build/outputs/androidTest-results" ]]; then
-            find "$GITHUB_WORKSPACE/$APP/build/outputs/androidTest-results" -type f -name 'TEST-*.xml' -delete
-          fi
+          rm -f jvm.log android.log offline.log offline.py diagnostic.sealed
+          for sub in test-results/testDebugUnitTest outputs/androidTest-results; do
+            location="$GITHUB_WORKSPACE/$APP/build/$sub"
+            if [[ -d "$location" ]]; then find "$location" -type f -name 'TEST-*.xml' -delete; fi
+          done
