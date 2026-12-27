@@ -3,6 +3,18 @@ const host='http://localhost:8200/'
 const password='Btp!Local-Test-7248'
 let step='BOOT'
 async function test(engine,size,dark,english,reduce) {
+ let server
+ const host=engine===webkit?'http://127.0.0.1:'+(size[0]+8300)+'/':'http://localhost:8200/'
+ if(engine===webkit){
+  const types={html:'text/html',png:'image/png',css:'text/css',svg:'image/svg+xml',webmanifest:'application/manifest+json',js:'application/javascript'}
+  server=require('http').createServer((req,res)=>{
+   const file=req.url==='/'?'index.html':req.url.slice(1)
+   if(!/^[a-z0-9.-]+$/.test(file)||!require('fs').existsSync('web/'+file)){res.writeHead(404);res.end();return}
+   res.writeHead(200,{'Content-Type':types[file.split('.').pop()],'Cache-Control':'no-store'})
+   res.end(require('fs').readFileSync('web/'+file))
+  })
+  await new Promise(ok=>server.listen(size[0]+8300,'127.0.0.1',ok))
+ }
  const browser=await engine.launch({headless:true})
  const context=await browser.newContext({viewport:{width:size[0],height:size[1]},locale:english?'en-US':'fr-FR',colorScheme:dark?'dark':'light',reducedMotion:reduce?'reduce':'no-preference'})
  const p=await context.newPage()
@@ -105,7 +117,7 @@ async function test(engine,size,dark,english,reduce) {
   }
   await tab('home')
   await check('POPULATED')
-  if(size[0]===412||size[0]===1366)await p.screenshot({path:'BTP-'+size[0]+'.png',fullPage:true,animations:'disabled'})
+  if(size[0]===412||size[0]===1366)await p.screenshot({path:'BTP-'+size[0]+'.png',fullPage:false,animations:'disabled'})
   await click('#theme')
   await check('THEME')
   step='SECURITY'
@@ -119,7 +131,12 @@ async function test(engine,size,dark,english,reduce) {
   assert(await l('#pass').isVisible())
   assert(!((await l('body').innerText()).includes('Atelier Lac QA')))
   step='OFFLINE'
-  await context.setOffline(true)
+  await p.waitForFunction(()=>navigator.serviceWorker.controller!=null)
+  if(server){
+   await new Promise(resolve=>{server.close(resolve);server.closeAllConnections()})
+   assert(await fetch(host).then(()=>false,()=>true))
+   console.log('BTP_SERVER_STOPPED',engine.name(),size[0])
+  }else await context.setOffline(true)
   await p.reload()
   await fill('#pass',password)
   await click('#enter')
@@ -135,7 +152,7 @@ async function test(engine,size,dark,english,reduce) {
  }catch(e){
   console.log('BTP_WEB_FAIL',engine.name(),size.join('x'),step,e.name,e.message.split('\n')[0].slice(0,110),errors)
   process.exitCode=1
- }finally{await browser.close()}
+ }finally{if(server?.listening)server.close();await browser.close()}
 }
 ;(async()=>{
  for(let x of [[chromium,[320,640],false,false,true],[chromium,[412,915],true,true,false],[chromium,[844,390],false,true,true],[chromium,[1366,768],true,false,false],[webkit,[390,844],true,false,true],[webkit,[1024,768],false,true,false]])await test(...x)
