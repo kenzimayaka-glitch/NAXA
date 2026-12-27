@@ -1720,19 +1720,26 @@ private fun PressingLocalContent(
                     ) { if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary) else Text(stringResource(R.string.create_pressing_ticket)) }
         }
     }
+    var lookup by remember(siteId) { mutableStateOf("") }
+    var readyOnly by rememberSaveable(siteId) { mutableStateOf(false) }
+    val shown = remember(orders,lookup,readyOnly) {
+        orders.filter { ticket ->
+            (!readyOnly || ticket.status=="ready") && matchesModule(lookup,ticket.ticketNumber,ticket.customerName)
+        }
+    }
     LazyColumn(modifier.fillMaxSize().padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
             Spacer(Modifier.height(12.dp))
             ModulePageTitle(
-                when (session.account.defaultLocale) { "en" -> "Laundry — tickets and pickup"; "ff-CM" -> "Lootugol — kayite e heɓtugol"; else -> "Pressing — tickets et retrait" },
-                when (session.account.defaultLocale) { "en" -> "Follow every ticket from drop-off to pickup."; "ff-CM" -> "Kayit kala e innol mum, nokkuure mum, ñalnde fodoonde e jaŋtol feere mum."; else -> "Chaque ticket possède une référence unique, un emplacement d'origine, une date promise et un historique des étapes." }
+                when (session.account.defaultLocale) { "en" -> "Laundry tickets"; "ff-CM" -> "Lootugol — kayite e heɓtugol"; else -> "Tickets pressing" },
+                when (session.account.defaultLocale) { "en" -> "Follow every ticket from drop-off to pickup."; "ff-CM" -> "Kayit kala e innol mum, nokkuure mum, ñalnde fodoonde e jaŋtol feere mum."; else -> "Du dépôt au retrait, retrouvez chaque commande par son ticket." }
             )
             AuthorizedSitePicker(
                 session.account.activeSiteIds,
                 siteId,
                 session.account.activeSites.associate { it.id to (it.name + if (it.addressLabel.isBlank()) "" else " · " + it.addressLabel) }
             ) { if(!busy) siteId = it }
-            LocalOnlyNotice(when (session.account.defaultLocale) { "en" -> "Track tickets until pickup. Automatic pickup alerts are unavailable."; "ff-CM" -> "Rewindo kayite maa haa heɓtugol. Tintine heɓtugol neldeteeɗe e hoore mum alaa jooni."; else -> "Suivez vos tickets jusqu’au retrait. L'envoi automatique des alertes de retrait est indisponible." })
+            LocalOnlyNotice(when (session.account.defaultLocale) { "en" -> "Automatic pickup alerts are unavailable."; "ff-CM" -> "Rewindo kayite maa haa heɓtugol. Tintine heɓtugol neldeteeɗe e hoore mum alaa jooni."; else -> "Les alertes de retrait ne sont pas envoyées automatiquement." })
         }
         item {
             Button(onClick={error=null;editor="ticket"},enabled=siteId.isNotBlank(),modifier=Modifier.fillMaxWidth().testTag("ns-new-ticket")) {
@@ -1741,10 +1748,17 @@ private fun PressingLocalContent(
             notice?.let { Text(it,color=MaterialTheme.colorScheme.secondary) }
         }
         item { Text(when (session.account.defaultLocale) { "en" -> "Tickets and pickups"; "ff-CM" -> "Kayite e heɓtugol"; else -> "Tickets et retraits" }, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
+        if (orders.isNotEmpty() || lookup.isNotEmpty() || readyOnly) item {
+            ServiceLookup(lookup, {lookup=it},localizedLabel("Ticket ou client","Ticket or customer","Kayit walla kiliyaan"),
+                readyOnly,{ readyOnly=it },localizedLabel("Prêts au retrait","Ready for pickup","Hebii"),shown.size)
+        }
+        if (orders.isNotEmpty() && shown.isEmpty()) item {
+            Text(localizedLabel("Aucun ticket pour cette recherche.","No tickets match.","Alaa ko yiytaa."))
+        }
         if (orders.isEmpty()) {
             item { Text(stringResource(R.string.no_local_pressing_tickets), color = MaterialTheme.colorScheme.onSurfaceVariant) }
         } else {
-            items(orders, key={ "press-"+it.id }) { order ->
+            items(shown, key={ "press-"+it.id }) { order ->
                 val events by remember(order.id, siteId) {
                     repository.dao.observePressingStatusEvents(order.id, session.account.organizationId, siteId)
                 }.collectAsState(initial = emptyList())
@@ -1984,6 +1998,14 @@ private fun AgendaLocalContent(
                     error?.let { Text(it,color=MaterialTheme.colorScheme.error) }
         }
     }
+    var lookup by remember(siteId) { mutableStateOf("") }
+    var activeOnly by rememberSaveable(siteId) { mutableStateOf(false) }
+    val shown = remember(appointments, lookup, activeOnly) {
+        appointments.filter { visit ->
+            (!activeOnly || visit.status in setOf("booked", "confirmed")) &&
+                matchesModule(lookup,visit.customerName,visit.serviceName)
+        }.sortedBy { it.startsAtMillis }
+    }
     LazyColumn(modifier.fillMaxSize().padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
             Spacer(Modifier.height(12.dp))
@@ -1994,7 +2016,7 @@ private fun AgendaLocalContent(
             AuthorizedSitePicker(session.account.activeSiteIds, siteId, session.account.activeSites.associate { it.id to (it.name + if (it.addressLabel.isBlank()) "" else " · " + it.addressLabel) }) {
                 if(!busy) siteId = it
             }
-            LocalOnlyNotice(when (session.account.defaultLocale) { "en" -> "Check availability at your location. External reminders are unavailable."; "ff-CM" -> "Ƴeewto sahaaaji golle maa. Tintine goɗɗe alaa jooni."; else -> "Vérifiez les disponibilités de votre établissement. Les rappels externes sont indisponibles." })
+            LocalOnlyNotice(when (session.account.defaultLocale) { "en" -> "External reminders are unavailable."; "ff-CM" -> "Ƴeewto sahaaaji golle maa. Tintine goɗɗe alaa jooni."; else -> "Les rappels externes sont indisponibles." })
         }
         item {
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -2008,14 +2030,21 @@ private fun AgendaLocalContent(
             message?.let { Text(it,color=MaterialTheme.colorScheme.secondary) }
         }
         item { Text(stringResource(R.string.appointments_local_list), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
+        if (appointments.isNotEmpty() || lookup.isNotEmpty() || activeOnly) item {
+            ServiceLookup(lookup,{lookup=it}, localizedLabel("Client ou prestation","Customer or service","Kiliyaan walla golle"),
+                activeOnly,{ activeOnly=it },localizedLabel("Réservés ou confirmés","Booked or confirmed","Sahaaaji"),shown.size)
+        }
+        if (appointments.isNotEmpty() && shown.isEmpty()) item {
+            Text(localizedLabel("Aucun rendez-vous pour cette recherche.","No appointments match.","Alaa ko yiytaa."))
+        }
         if (appointments.isEmpty()) item { Text(stringResource(R.string.no_local_appointments), color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        if(appointments.isNotEmpty()) stickyHeader {
+        if(shown.isNotEmpty()) stickyHeader {
             Surface(Modifier.fillMaxWidth()) {
                 Text(siteName+"  ·  "+(if(english) "Appointments" else "Rendez-vous"),
                     modifier=Modifier.padding(vertical=10.dp),style=MaterialTheme.typography.titleMedium)
             }
         }
-        items(appointments.sortedBy { it.startsAtMillis }, key={ "agenda-"+it.id }) { appointment ->
+        items(shown, key={ "agenda-"+it.id }) { appointment ->
             val events by remember(appointment.id, siteId) {
                 repository.dao.observeWorkflowEvents(session.account.organizationId, siteId, "appointment", appointment.id)
             }.collectAsState(initial = emptyList())
@@ -2023,12 +2052,20 @@ private fun AgendaLocalContent(
             var proposedStart by remember(appointment) {
                 mutableStateOf(AppointmentTime.format(appointment.startsAtMillis))
             }
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), shape = RoundedCornerShape(16.dp)) {
-                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(java.time.Instant.ofEpochMilli(appointment.startsAtMillis).atZone(java.time.ZoneId.of("Africa/Douala")).format(java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy   HH:mm")),
-                        color=MaterialTheme.colorScheme.secondary,style=MaterialTheme.typography.titleMedium)
-                    Text(appointment.customerName, fontWeight = FontWeight.Bold)
-                    Text(appointment.serviceName)
+            Box(Modifier.fillMaxWidth()) {
+                Column(Modifier.fillMaxWidth().padding(vertical=8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    HorizontalDivider()
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement=Arrangement.spacedBy(16.dp)) {
+                        val local = AppointmentTime.format(appointment.startsAtMillis)
+                        Column {
+                            Text(local.takeLast(5), style=MaterialTheme.typography.titleLarge, color=MaterialTheme.colorScheme.secondary)
+                            Text(local.take(10).split("-").reversed().joinToString("/"),style=MaterialTheme.typography.labelMedium)
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text(appointment.customerName, style=MaterialTheme.typography.titleMedium)
+                            Text(appointment.serviceName, color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
                     Text(stringResource(R.string.appointment_local_status, operationLabel(appointment.status)), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (appointment.status in setOf("booked", "confirmed")) {
                         OutlinedTextField(reason, { reason = it }, Modifier.fillMaxWidth(), label = { Text(when (session.account.defaultLocale) { "en" -> "Reason for change is required"; "ff-CM" -> "Daliilu waylugol ko waajib"; else -> "Motif de modification obligatoire" }) })
@@ -2209,9 +2246,8 @@ private fun CashLocalContent(
         item {
             Spacer(Modifier.height(12.dp))
             Text(stringResource(R.string.cash_local_title), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-            Text(stringResource(R.string.cash_local_desc), color = MaterialTheme.colorScheme.onSurfaceVariant)
             AuthorizedSitePicker(session.account.activeSiteIds, siteId, session.account.activeSites.associate { it.id to (it.name + if (it.addressLabel.isBlank()) "" else " · " + it.addressLabel) }) { if(!busy) siteId = it }
-            Text(stringResource(R.string.outbox_pending_count, pendingOutbox), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.secondary)
+            if (pendingOutbox > 0) LocalOnlyNotice(stringResource(R.string.outbox_pending_count, pendingOutbox))
         }
         if(openSession!=null) stickyHeader {
             Surface(Modifier.fillMaxWidth(),color=MaterialTheme.colorScheme.surface) {
@@ -2225,12 +2261,12 @@ private fun CashLocalContent(
         }
         if (openSession == null) {
             item {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), shape = RoundedCornerShape(18.dp)) {
-                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(stringResource(R.string.cash_open_session_title), fontWeight = FontWeight.Bold)
+                Box(Modifier.fillMaxWidth()) {
+                    Column(Modifier.fillMaxWidth().padding(vertical=8.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Text(stringResource(R.string.cash_open_session_title), style = MaterialTheme.typography.titleLarge)
                         OutlinedTextField(registerId, { registerId = it.trim() }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.cash_register_id)) }, singleLine = true)
                         OutlinedTextField(registerName, { editedRegisterName = it }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.cash_register_name)) }, singleLine = true)
-                        OutlinedTextField(openingFloat, { openingFloat = it.filter(Char::isDigit) }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.cash_opening_float)) }, singleLine = true)
+                        OutlinedTextField(openingFloat, { openingFloat = it.filter(Char::isDigit) }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.cash_opening_float)) }, keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number), singleLine = true)
                         Button(
                             onClick = {
                                 if (busy) return@Button
@@ -3352,4 +3388,23 @@ internal fun matchesModule(query: String, title: String, description: String): B
         .replace(Regex("\\p{M}+"), "").lowercase(Locale.ROOT)
     val words = key("$title $description")
     return key(query.trim()).split(Regex("\\s+")).all { it in words }
+}
+
+@Composable
+private fun ServiceLookup(
+    text:String, change:(String)->Unit, hint:String,
+    filtered:Boolean, filter:(Boolean)->Unit, caption:String, count:Int
+) {
+    Column(Modifier.fillMaxWidth()) {
+        OutlinedTextField(text, change, Modifier.fillMaxWidth().testTag("ns-lookup"), singleLine=true,
+            label={Text(hint)}, trailingIcon=if(text.isBlank()) null else ({
+                TextButton(onClick={ change("") }) { Text(localizedLabel("Effacer","Clear","Momtu")) }
+            }))
+        Row(Modifier.fillMaxWidth().heightIn(min=48.dp).toggleable(filtered,role=Role.Checkbox,onValueChange=filter),
+            verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+            Checkbox(checked=filtered,onCheckedChange=null)
+            Text(caption,Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium)
+            CountValue(count)
+        }
+    }
 }

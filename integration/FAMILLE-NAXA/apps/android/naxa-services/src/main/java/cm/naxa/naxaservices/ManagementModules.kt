@@ -1,5 +1,6 @@
 package cm.naxa.naxaservices
 
+import androidx.compose.foundation.selection.selectable
 import android.content.Context
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -245,16 +246,16 @@ fun SubscriptionsContent(modifier: Modifier, api: AuthApi, session: AuthSession)
     val fr = session.account.defaultLocale != "en"
     val org = session.account.organizationId
     var access by remember(org, session.account.memberId, session.deviceId) { mutableStateOf<JSONObject?>(null) }
-    var snapshot by remember(org, session.deviceId) { mutableStateOf<JSONObject?>(null) }
-    var intent by remember(org, session.deviceId) { mutableStateOf<JSONObject?>(null) }
+    var snapshot by remember(org, session.account.memberId, session.deviceId) { mutableStateOf<JSONObject?>(null) }
+    var intent by remember(org, session.account.memberId, session.deviceId) { mutableStateOf<JSONObject?>(null) }
     val requiresPremium = session.account.businessMode != "solo"
     var plan by remember(org, requiresPremium) { mutableStateOf(if (requiresPremium) "PREMIUM" else "ACCESS") }
     var months by remember(org) { mutableStateOf(1) }
     var channel by remember(org) { mutableStateOf("") }
-    var payer by remember(org, session.deviceId) { mutableStateOf("") }
-    var sms by remember(org, session.deviceId) { mutableStateOf("") }
-    var date by remember(org, session.deviceId) { mutableStateOf("") }
-    var notPaid by remember(org, session.deviceId) { mutableStateOf(false) }
+    var payer by remember(org, session.account.memberId, session.deviceId) { mutableStateOf("") }
+    var sms by remember(org, session.account.memberId, session.deviceId) { mutableStateOf("") }
+    var date by remember(org, session.account.memberId, session.deviceId) { mutableStateOf("") }
+    var notPaid by remember(org, session.account.memberId, session.deviceId) { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     fun arrayObjects(value: org.json.JSONArray?): List<JSONObject> =
@@ -268,13 +269,18 @@ fun SubscriptionsContent(modifier: Modifier, api: AuthApi, session: AuthSession)
         notPaid = false
         val result = api.subscriptionRequest(session.accessToken, JSONObject().put("action", "subscription_list"))
         snapshot = result
-        intent = arrayObjects(result.optJSONArray("intents")).firstOrNull { it.optString("status") in setOf("pending","submitted") }
+        val latest = arrayObjects(result.optJSONArray("intents")).firstOrNull { it.optString("status") in setOf("pending","submitted") }
+        if (latest?.optString("id") != intent?.optString("id")) {
+            sms = ""; payer = ""; date = ""
+        }
+        intent = latest
         val available = arrayObjects(result.optJSONArray("destinations")).map { it.optString("channel") }
-        if (channel !in available) channel = available.firstOrNull().orEmpty()
+        if (channel !in available) channel = ""
     }
     fun runAction(action: suspend () -> Unit) {
+        if (busy) return
+        busy = true
         scope.launch {
-            busy = true
             error = null
             runCatching { action() }.onFailure { error = it.message ?: when (session.account.defaultLocale) { "en" -> "Operation failed."; "ff-CM" -> "Golle ɗee waawataa."; else -> "Opération impossible." } }
             busy = false
@@ -282,6 +288,9 @@ fun SubscriptionsContent(modifier: Modifier, api: AuthApi, session: AuthSession)
     }
     val current = intent
     val destinations = arrayObjects(snapshot?.optJSONArray("destinations"))
+        .filter { it.optString("channel") in setOf("mtn_momo","orange_money") }
+        .distinctBy { it.optString("channel") }
+    val activeChannel = current != null && destinations.any { it.optString("channel")==current.optString("channel") }
     val ussd = current?.let {
         val code = it.optString("merchant_code")
         val amount = it.optLong("amount_xaf", 0L)
@@ -319,6 +328,7 @@ fun SubscriptionsContent(modifier: Modifier, api: AuthApi, session: AuthSession)
                     else -> when (session.account.defaultLocale) { "en" -> "Subscription suspended. Available records remain accessible."; "ff-CM" -> "Abonman dartinaama. A waawi yiyde humpito keɓeteeɗo."; else -> "Abonnement suspendu. Vos données disponibles restent consultables." }
                 })
             }
+            if (busy) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
             if (session.account.roleCode != "promoter") {
                 Text(when (session.account.defaultLocale) { "en" -> "Payment reserved for the promoter."; "ff-CM" -> "Jom golle tan waawi yoɓde."; else -> "Règlement réservé au Promoteur." })
             } else {
@@ -340,9 +350,17 @@ fun SubscriptionsContent(modifier: Modifier, api: AuthApi, session: AuthSession)
                     listOf(1,12).forEach { value ->
                         OutlinedButton(onClick = { months = value }, enabled = !busy) { Text((if (months == value) "✓ " else "") + if (value == 1) (when (session.account.defaultLocale) { "en" -> "Monthly"; "ff-CM" -> "Lewru"; else -> "Mensuel" }) else (when (session.account.defaultLocale) { "en" -> "Annual"; "ff-CM" -> "Hitaande"; else -> "Annuel" })) }
                     }
+                    androidx.compose.material3.HorizontalDivider()
+                    Text(localizedLabel("Moyen de paiement","Payment method","Feere njoɓdi"), style=MaterialTheme.typography.titleMedium)
                     destinations.forEach { d ->
                         val value = d.optString("channel")
-                        OutlinedButton(onClick = { channel = value }, enabled = !busy) { Text((if (channel == value) "✓ " else "") + if (value == "mtn_momo") "MTN MoMo" else "Orange Money") }
+                        Row(Modifier.fillMaxWidth().heightIn(min=52.dp).selectable(
+                            selected = channel==value, enabled = !busy, role=androidx.compose.ui.semantics.Role.RadioButton,
+                            onClick = { channel=value }).padding(horizontal=4.dp),
+                            verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                            androidx.compose.material3.RadioButton(selected=channel==value, onClick=null, enabled=!busy)
+                            Text(if(value=="mtn_momo") "MTN MoMo" else "Orange Money",style=MaterialTheme.typography.titleMedium)
+                        }
                     }
                     if (destinations.isEmpty()) Text(when (session.account.defaultLocale) { "en" -> "No NAXA payment destination is enabled."; "ff-CM" -> "Alaa nokkuure yoɓde NAXA. Hoto yoɓ konte goɗɗo."; else -> "Aucune destination NAXA activée. Ne payez pas sur un autre compte." })
                     Button(enabled = !busy && destinations.any { it.optString("channel") == channel }, onClick = {
@@ -356,11 +374,20 @@ fun SubscriptionsContent(modifier: Modifier, api: AuthApi, session: AuthSession)
         if (session.account.roleCode == "promoter" && current != null) item {
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val operator = when(current.optString("channel")) {
+                        "orange_money" -> "Orange Money"
+                        "mtn_momo" -> "MTN MoMo"
+                        else -> localizedLabel("Opérateur à vérifier","Check operator","Ƴeewto")
+                    }
+                    Text(operator,style=MaterialTheme.typography.titleMedium)
                     Text(xaf(current.optLong("amount_xaf")) + " · " + current.optString("plan_code"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     Text((when (session.account.defaultLocale) { "en" -> "Beneficiary: "; "ff-CM" -> "Heɓoowo : "; else -> "Bénéficiaire : " }) + current.optString("beneficiary") + " · " + current.optString("merchant_code"))
                     if (current.optString("status") == "pending") {
                         Text(when (session.account.defaultLocale) { "en" -> "Check the merchant and amount with the operator. Never share your PIN."; "ff-CM" -> "Ƴeewto heɓoowo e ceede e hokkooɗo njoɓdi. Hoto hokku PIN maa."; else -> "Vérifiez le bénéficiaire et le montant chez l'opérateur. Ne communiquez jamais votre PIN." })
-                        if (ussd.isNotEmpty()) {
+                        if (!activeChannel || ussd.isEmpty()) {
+                            Text(localizedLabel("Destination à vérifier. Ne lancez aucun paiement.","Check the destination before paying. Do not send money.","Hoto yoɓ."),color=MaterialTheme.colorScheme.error)
+                        }
+                        if (ussd.isNotEmpty() && activeChannel) {
                             Text(ussd)
                             OutlinedButton(enabled = !busy, onClick = {
                                 runCatching { context.startActivity(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel",ussd,null))) }.onFailure { error = it.message }
@@ -369,7 +396,7 @@ fun SubscriptionsContent(modifier: Modifier, api: AuthApi, session: AuthSession)
                         OutlinedTextField(payer, { payer = it.take(20) }, Modifier.fillMaxWidth(), label = { Text(when (session.account.defaultLocale) { "en" -> "Payer phone"; "ff-CM" -> "Tonngoode telefon yoɓooɗo"; else -> "Numéro du payeur" }) }, singleLine = true)
                         if (current.optString("channel") == "orange_money") OutlinedTextField(date, { date = it.take(16) }, Modifier.fillMaxWidth(), label = { Text(when (session.account.defaultLocale) { "en" -> "Cameroon time (YYYY-MM-DD HH:mm)"; "ff-CM" -> "Ñalnde e sahaa Kameruun (AAAA-MM-JJ HH:mm)"; else -> "Date et heure Cameroun (AAAA-MM-JJ HH:mm)" }) }, singleLine = true)
                         OutlinedTextField(sms, { sms = it.take(8000) }, Modifier.fillMaxWidth(), label = { Text(when (session.account.defaultLocale) { "en" -> "Debit SMS for this transaction"; "ff-CM" -> "SMS njoɓdi ɗee"; else -> "SMS de débit de cette transaction" }) })
-                        Button(enabled = !busy && payer.isNotBlank() && sms.isNotBlank() && (current.optString("channel") != "orange_money" || date.length == 16), onClick = {
+                        Button(enabled = !busy && !notPaid && payer.isNotBlank() && sms.isNotBlank() && (current.optString("channel") != "orange_money" || date.length == 16), onClick = {
                             runAction {
                                 val payload = JSONObject().put("action","subscription_declare").put("intent_id",current.optString("id")).put("sms",sms).put("payer_number",payer)
                                 if (current.optString("channel") == "orange_money") payload.put("occurred_at",java.time.OffsetDateTime.parse(date.replace(' ','T') + ":00+01:00").toString())

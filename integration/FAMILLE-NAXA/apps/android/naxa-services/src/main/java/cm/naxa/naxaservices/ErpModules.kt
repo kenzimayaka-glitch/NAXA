@@ -72,18 +72,25 @@ fun AuthorizedSitePicker(
     siteLabels: Map<String, String> = emptyMap(),
     onSelect: (String) -> Unit
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by remember(siteIds,selectedSiteId) { mutableStateOf(false) }
     if (siteIds.isEmpty()) {
         Text(localizedLabel("Aucun point de vente n’est affecté à ce compte.","No location assigned to this account.","Konte ngoo alaa nokkuure jaaygol."), color = MaterialTheme.colorScheme.error)
     } else {
-        val label=siteLabels[selectedSiteId]?.takeIf { it.isNotBlank() }
-            ?: localizedLabel("Site","Location","Nokkuure")+" "+(siteIds.indexOf(selectedSiteId)+1)
-        if(siteIds.size==1) {
+        val label=if (selectedSiteId !in siteIds) localizedLabel("Choisir le site","Choose location","Suɓo nokkuure")
+            else siteLabels[selectedSiteId]?.takeIf { it.isNotBlank() }
+                ?: localizedLabel("Site","Location","Nokkuure")+" "+(siteIds.indexOf(selectedSiteId)+1)
+        if(siteIds.size==1 && selectedSiteId in siteIds) {
             Text(label,style=MaterialTheme.typography.titleMedium,color=MaterialTheme.colorScheme.secondary,
                 modifier=Modifier.padding(vertical=8.dp))
         } else Box {
-            TextButton(onClick = { expanded = true }) {
-                Text(label+"  ·  "+localizedLabel("Changer de site","Change location","Waylu nokkuure"))
+            TextButton(onClick = { expanded = true }, modifier=Modifier.fillMaxWidth(),
+                contentPadding=androidx.compose.foundation.layout.PaddingValues(vertical=8.dp)) {
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp),
+                    verticalAlignment=Alignment.CenterVertically) {
+                    Text(label,Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
+                    Text(localizedLabel("Changer de site","Change location","Waylu nokkuure"),
+                        color=MaterialTheme.colorScheme.secondary, style=MaterialTheme.typography.labelLarge)
+                }
             }
             DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
                 siteIds.forEachIndexed { index, id ->
@@ -101,13 +108,17 @@ fun AuthorizedSitePicker(
 fun ModulePageTitle(title: String, description: String) {
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Text(title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-        Text(description, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+        if (description.isNotBlank()) Text(description, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
     }
 }
 
 @Composable
 fun LocalOnlyNotice(text: String = "En attente de confirmation.") {
-    Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+    Row(Modifier.fillMaxWidth().padding(vertical=4.dp),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+        val accent = pendingInk()
+        androidx.compose.foundation.Canvas(Modifier.padding(top=6.dp).size(7.dp)) { drawCircle(accent) }
+        Text(text, style=MaterialTheme.typography.bodyMedium, color=MaterialTheme.colorScheme.onSurfaceVariant)
+    }
 }
 
 @Composable

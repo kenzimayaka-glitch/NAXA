@@ -15,8 +15,8 @@ android {
         applicationId = "cm.naxa.naxaservices"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.2.2"
+        versionCode = 5
+        versionName = "0.3.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         val authUrl = (project.findProperty("NS_AUTH_FUNCTION_URL") as? String ?: "")
             .replace("\\", "\\\\").replace("\"", "\\\"")
