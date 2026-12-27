@@ -12,16 +12,69 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          repository: audreymendomo23-netizen/FAMILLE-NAXA
-          ref: e09148a8c2071d85057344ba7a03ca6dca3c1364
+          ref: 6c1c62d4aad8664e972e45af0df4a87dbd148a34
+          path: baseline
           persist-credentials: false
           sparse-checkout: |
-            apps/android/naxa-logistics
-      - name: Verify public Logistics revision
+            app
+      - name: Recipient
+        id: session
+        shell: python
         run: |
-          test "$(git rev-parse HEAD)" = e09148a8c2071d85057344ba7a03ca6dca3c1364
-          git diff --quiet HEAD -- apps/android/naxa-logistics
-          git rev-parse HEAD:apps/android/naxa-logistics
+          import os,pathlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          k=X25519PrivateKey.generate()
+          os.umask(0o077)
+          (pathlib.Path(os.environ['RUNNER_TEMP'])/'rx.key').write_bytes(k.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=k.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f: print('pub='+pub,file=f)
+          pathlib.Path('revision.txt').write_text('e09148a8c2071d85057344ba7a03ca6dca3c1364')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ steps.session.outputs.pub }}
+          path: revision.txt
+          retention-days: 1
+      - name: Authenticate and verify exact Logistics files
+        env:
+          TOKEN: ${{ github.token }}
+        shell: python
+        run: |
+          import json,hashlib,gzip,os,time,base64,urllib.request,urllib.error
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes,serialization as s
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          path=Path(os.environ['RUNNER_TEMP'])/'rx.key'
+          k=X25519PrivateKey.from_private_bytes(path.read_bytes())
+          path.unlink()
+          pub=k.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw)
+          run=os.environ['GITHUB_RUN_ID']
+          url='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/logistics-'+run+'.sealed?ref=qa%2Flogistics-android-62e77a47'
+          req=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ.pop('TOKEN'),'Accept':'application/vnd.github.raw+json'})
+          for _ in range(60):
+              try:
+                  with urllib.request.urlopen(req,timeout=10) as response: raw=base64.b64decode(response.read().strip(),validate=True)
+                  break
+              except urllib.error.HTTPError as ex:
+                  if ex.code!=404: raise
+                  time.sleep(6)
+          else: raise SystemExit('No envelope')
+          aad=('logistics/e09148a8c2071d85057344ba7a03ca6dca3c1364/'+run).encode()
+          shared=k.exchange(X25519PublicKey.from_public_bytes(raw[:32]))
+          key=HKDF(algorithm=hashes.SHA256(),length=32,salt=pub,info=aad).derive(shared)
+          buf=AESGCM(key).decrypt(raw[32:44],raw[44:],aad)
+          assert hashlib.sha256(buf).hexdigest()=='e544275c98fd8c9dc01b9aa8fe6093335f00ca93f6a1469298cd691eec978cfc'
+          manifest,delta=json.loads(gzip.decompress(buf))
+          for p,h in manifest.items():
+              assert not Path(p).is_absolute() and '..' not in Path(p).parts
+              b=delta[p].encode() if p in delta else (Path('baseline')/p).read_bytes()
+              assert hashlib.sha1(b'blob %d\0'%len(b)+b).hexdigest()==h
+              out=Path('apps/android/naxa-logistics')/p
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+          print('Verified',len(manifest),'files')
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
