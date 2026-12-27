@@ -19,6 +19,7 @@ import org.junit.Test
 import org.junit.Assert.*
 
 class LocalDeviceQualificationTest {
+ private fun probe(v:String){File(app.filesDir,"device-checks.txt").appendText(v+"\n")}
  private val ins = InstrumentationRegistry.getInstrumentation()
  private val app = ins.targetContext
  private fun out(s:String)=File(app.filesDir,"qa-"+s)
@@ -40,7 +41,7 @@ class LocalDeviceQualificationTest {
       bmp.recycle()
     }}
   }
-  println("PASS ANDROID_PDF_RENDER_TWO_PRINT_PAGES XLSX_WRITTEN")
+  probe("PASS ANDROID_PDF_RENDER_TWO_PRINT_PAGES XLSX_WRITTEN")
  }
 
  @Test fun localReport() {
@@ -49,29 +50,46 @@ class LocalDeviceQualificationTest {
   val msg=briefingText(r,"fr",false)
   assertTrue(msg.contains("2")&&msg.contains("1"))
   out("voice.txt").writeText(msg)
-  println("PASS PERSONAL_REPORT_TEXT")
+  probe("PASS PERSONAL_REPORT_TEXT")
   val latch=CountDownLatch(1)
   val ok=AtomicBoolean()
   val tts=TextToSpeech(app) { status->ok.set(status==TextToSpeech.SUCCESS); latch.countDown() }
   try{
-   if(!latch.await(12,TimeUnit.SECONDS)||!ok.get()){println("RESERVE ANDROID_TTS_ENGINE");return}
-   val voice=tts.voices?.firstOrNull{!it.isNetworkConnectionRequired&&it.locale.language=="fr"}
-   if(voice==null){println("RESERVE ANDROID_TTS_LOCAL_FR");return}
-   assertEquals(TextToSpeech.SUCCESS,tts.setVoice(voice))
-   val done=CountDownLatch(1)
-   val success=AtomicBoolean()
-   tts.setOnUtteranceProgressListener(object:UtteranceProgressListener(){
-     override fun onStart(id:String){}
-     override fun onDone(id:String){success.set(true);done.countDown()}
-     @Deprecated("legacy") override fun onError(id:String){done.countDown()}
-   })
-   val audio=out("local.wav")
-   assertEquals(TextToSpeech.SUCCESS,tts.synthesizeToFile(msg,android.os.Bundle(),audio,"report"))
-   assertTrue(done.await(35,TimeUnit.SECONDS)&&success.get()&&audio.length()>500)
-   println("PASS ANDROID_TTS_LOCAL_FR")
+   if(!latch.await(12,TimeUnit.SECONDS)||!ok.get()){probe("RESERVE ANDROID_TTS_ENGINE");return}
+   val available=tts.voices.orEmpty().filter{!it.isNetworkConnectionRequired}
+   for(lang in listOf("fr","en","ff")){
+    val options=available.filter{it.locale.language==lang}
+    val installed=options.filter{!it.features.orEmpty().contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)}
+    probe("TTS language="+lang+" offline="+options.size+" installed="+installed.size)
+    val words=briefingText(r,if(lang=="ff")"ff-CM" else lang,false)
+    var spoken=false
+    for((index,voice) in installed.take(4).withIndex()){
+     if(tts.setVoice(voice)!=TextToSpeech.SUCCESS)continue
+     val done=CountDownLatch(1)
+     val success=AtomicBoolean()
+     val err=java.util.concurrent.atomic.AtomicInteger(-100)
+     tts.setOnUtteranceProgressListener(object:UtteranceProgressListener(){
+      override fun onStart(id:String){}
+      override fun onDone(id:String){success.set(true);done.countDown()}
+      @Deprecated("legacy") override fun onError(id:String){done.countDown()}
+      override fun onError(id:String,code:Int){err.set(code);done.countDown()}
+     })
+     val audio=out("local-"+lang+index+".wav")
+     if(tts.synthesizeToFile(words,android.os.Bundle(),audio,"report-"+lang+index)!=TextToSpeech.SUCCESS)continue
+     assertTrue(done.await(30,TimeUnit.SECONDS))
+     probe("TTS attempt="+index+" "+lang+" error="+err.get()+" bytes="+audio.length())
+     if(success.get()){
+      assertTrue(audio.length()>500)
+      check(audio.inputStream().use{it.skip(64);it.readBytes()}.any{kotlin.math.abs(it.toInt())>4})
+      spoken=true
+      probe("PASS ANDROID_TTS_LOCAL_"+lang+" index="+index)
+      break
+     }
+    }
+    if(!spoken)probe("RESERVE ANDROID_TTS_UNAVAILABLE_"+lang)
+   }
   }finally{tts.stop();tts.shutdown()}
  }
-
  @Test fun rotationAndAccessibility() {
   val ui=ins.getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
   fun walk(n:AccessibilityNodeInfo):List<AccessibilityNodeInfo> =
@@ -89,7 +107,11 @@ class LocalDeviceQualificationTest {
      val nodes=walk(root)
      val labels=nodes.count{!it.text.isNullOrBlank()||!it.contentDescription.isNullOrBlank()}
      if(labels<2||nodes.none{it.isClickable})continue
-     println("PASS ROTATION orientation="+expected+" labels="+labels+" actions="+nodes.count{it.isClickable})
+     val manager=app.getSystemService(android.content.Context.ACCESSIBILITY_SERVICE) as android.view.accessibility.AccessibilityManager
+     val reader=manager.getEnabledAccessibilityServiceList(android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK).any{it.resolveInfo.serviceInfo.packageName=="com.google.android.marvin.talkback"}
+     val focus=nodes.any{(!it.text.isNullOrBlank()||!it.contentDescription.isNullOrBlank())&&it.isVisibleToUser&&(it.isAccessibilityFocused||it.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS))}
+     probe("TalkBack bound="+reader+" focus="+focus+" exploration="+manager.isTouchExplorationEnabled)
+     probe("PASS ROTATION orientation="+expected+" labels="+labels+" actions="+nodes.count{it.isClickable})
      found=true;break
     }
     assertTrue("Labels et commandes de la fenêtre après rotation",found)

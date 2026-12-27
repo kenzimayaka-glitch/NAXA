@@ -8,7 +8,7 @@ adb shell cmd connectivity airplane-mode enable
 adb shell svc wifi disable
 adb shell svc data disable
 adb shell pm list packages | grep -Ei 'talkback|accessibility|tts|printspooler' || true
-if adb shell pm list packages | grep -q 'com.google.android.marvin.talkback'; then
+if adb shell pm list packages | grep -Fqx 'package:com.google.android.marvin.talkback'; then
  adb shell settings put secure enabled_accessibility_services com.google.android.marvin.talkback/com.google.android.marvin.talkback.TalkBackService
  adb shell settings put secure accessibility_enabled 1
  sleep 4
@@ -39,4 +39,5 @@ for n in sample.pdf sample.xlsx voice.txt; do
  adb exec-out run-as "$pkg" cat "files/qa-$n" > "$RUNNER_TEMP/$n"
  test -s "$RUNNER_TEMP/$n"
 done
+adb shell run-as "$pkg" cat files/device-checks.txt
 exit "$status"

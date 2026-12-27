@@ -83,8 +83,10 @@ for identity in first second; do
   cat "$RUNNER_TEMP/ns-$identity.json" | adb shell -T 'run-as cm.naxa.naxaservices sh -c "umask 077; cat > files/ns-hosted-ui-input.json"'
   log="$RUNNER_TEMP/ns-ui-$identity.log"
   adb shell am instrument -w -r -e class "$pkg.HostedBusinessNavigationUiTest" -e nsHostedBusinessUi true "$pkg.test/androidx.test.runner.AndroidJUnitRunner" > "$log" 2>&1
+  adb shell run-as "$pkg" cat files/ns-local-progress.txt || true
   grep -E '(NS_NATIVE_|HostedBusinessNavigationUiTest.kt:|OK \()' "$log" | head -18 || true
   grep -Fq 'OK (1 test)' "$log"
+  test "$(adb shell run-as "$pkg" cat files/ns-local-progress.txt | grep -c NS_NATIVE_LOCAL_UI_NAVIGATION_PASS)" = 6
   echo "PASS native navigation $identity"
 done
 noattendance
