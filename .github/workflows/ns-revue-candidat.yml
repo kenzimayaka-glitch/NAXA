@@ -1,0 +1,153 @@
+name: Services - Registre et paiements isolés
+on:
+  push:
+    branches: ['qa/services-double-sim-20261227']
+    paths: ['.github/workflows/ns-revue-candidat.yml', 'qa-registre/**']
+permissions:
+  contents: read
+jobs:
+  postgres-rls-runtime:
+    name: NAXA SERVICES PostgreSQL 17 schema and runtime RLS tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: naxa_services_ci
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d naxa_services_ci"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: localhost
+      PGPORT: "5432"
+      PGDATABASE: naxa_services_ci
+      PGUSER: postgres
+      PGPASSWORD: postgres
+    steps:
+      - name: Lire le candidat public exact, sans identifiants
+        env:
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -eu
+          git init -q .
+          git sparse-checkout init --cone
+          git sparse-checkout set .github/scripts/naxa-services .github/workflows scripts/naxa-services supabase/drafts supabase/tests/drafts supabase/functions docs/naxa-services apps/android/naxa-services apps/android/naxa-services-beneficiary apps/web/naxa-services packages qa/naxa-services
+          git remote add origin https://github.com/audreymendomo23-netizen/FAMILLE-NAXA.git
+          git fetch --quiet --depth=1 --filter=blob:none origin 3c5c59801debfc3374ec1309d5c7a44e5e99b73e
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = 3c5c59801debfc3374ec1309d5c7a44e5e99b73e
+          echo "SOURCE $(git rev-parse HEAD)"
+      - name: Install PostgreSQL client
+        run: |
+          set -euo pipefail
+          # Prefer the client already on the runner. Do not update unrelated vendor repositories.
+          if ! command -v psql >/dev/null; then
+            sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- update
+            sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- install -y postgresql-client
+          fi
+          psql --version
+      - name: Bootstrap disposable Supabase Auth compatibility layer
+        run: psql -v ON_ERROR_STOP=1 -f supabase/tests/drafts/naxa_services_postgres_bootstrap.sql
+      - name: Apply candidate schemas to disposable PostgreSQL only
+        shell: bash
+        run: |
+          set -euo pipefail
+          for draft in \
+            supabase/drafts/naxa_services_v1.sql \
+            supabase/drafts/naxa_services_v2_activity_onboarding_management.sql \
+            supabase/drafts/naxa_services_v3_operations_rewards_sync.sql \
+            supabase/drafts/naxa_services_v4_supplier_accounting_forecast.sql \
+            supabase/drafts/naxa_services_referrals_v1.sql \
+            supabase/drafts/naxa_services_v5_customer_referrals_promotions.sql \
+            supabase/drafts/naxa_services_v6_notifications.sql \
+            supabase/drafts/naxa_services_v7_financial_controls.sql \
+            supabase/drafts/naxa_services_v8_subscription_payment.sql; do
+            echo "Applying disposable test copy of $draft"
+            # Reject any candidate that would commit when run directly.
+            test "$(tail -n 1 "$draft")" = "rollback;" || { echo "Unsafe candidate transaction: $draft" >&2; exit 1; }
+            # The repository candidate files remain ROLLBACK-by-default.
+            sed -E '$s/rollback;/commit/' "$draft" | psql -v ON_ERROR_STOP=1
+          done
+      - name: Paiements et non-régression des encaissements sur PostgreSQL éphémère
+        run: |
+          test "$PGDATABASE" = naxa_services_ci
+          psql -X -v ON_ERROR_STOP=1 -f supabase/tests/drafts/naxa_services_subscription_payment.sql
+          psql -X -At -c "select count(*) from public.ns_subscription_destinations" | grep -Fx 0
+      - name: Qualify advanced attendance authorization independently of Supabase CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$PGDATABASE" = naxa_services_ci
+          psql -v ON_ERROR_STOP=1 <<'SQL'
+          -- Metadata-only Storage shim on disposable PostgreSQL; never evidence of binary transfer.
+          create schema storage;
+          create table storage.buckets(id text primary key,name text not null,public boolean not null,file_size_limit bigint,allowed_mime_types text[]);
+          create table storage.objects(id uuid primary key default gen_random_uuid(),bucket_id text not null references storage.buckets(id),name text not null,owner_id text,metadata jsonb,created_at timestamptz default now(),updated_at timestamptz default now(),unique(bucket_id,name));
+          alter table storage.objects enable row level security;
+          grant usage on schema storage to authenticated,anon,service_role;
+          grant select,insert,update,delete on storage.objects to authenticated,anon,service_role;
+          SQL
+          { sed '/^rollback;$/,$d' supabase/tests/drafts/naxa_services_attendance_staging.sql; sed '1d;$d' supabase/drafts/naxa_services_v21_attendance_mandatory_gps.sql; cat supabase/tests/drafts/naxa_services_attendance_mandatory_gps.sql; sed '1d;$d' supabase/drafts/naxa_services_v33_attendance_scoped_policy.sql; cat supabase/tests/drafts/naxa_services_attendance_scoped_policy.sql; echo 'rollback;'; } | psql -v ON_ERROR_STOP=1
+          psql -v ON_ERROR_STOP=1 -Atc "select to_regclass('public.ns_attendance_scope_rules') is null and to_regclass('public.ns_attendance_evidence') is null" | grep -Fx t
+          psql -v ON_ERROR_STOP=1 -f supabase/tests/drafts/naxa_services_attendance_orphans.sql
+          psql -v ON_ERROR_STOP=1 -c 'drop schema storage cascade'
+      - name: Qualify optional commission configuration with rollback
+        run: |
+          { sed '$d' supabase/drafts/naxa_services_v24_commission_configuration.sql; cat supabase/tests/drafts/naxa_services_commission_configuration.sql; sed '1,/^begin;$/d;$d' supabase/drafts/naxa_services_v25_commission_settlement.sql; cat supabase/tests/drafts/naxa_services_commission_settlement.sql; sed '1,/^begin;$/d;$d' supabase/drafts/naxa_services_v26_transverse_operations.sql; cat supabase/tests/drafts/naxa_services_transverse_operations.sql; sed '1,/^begin;$/d;$d' supabase/drafts/naxa_services_v28_commission_multiline.sql; cat supabase/tests/drafts/naxa_services_commission_multiline.sql; sed '1,/^begin;$/d;$d' supabase/drafts/naxa_services_v29_commission_deferred.sql; cat supabase/tests/drafts/naxa_services_commission_deferred.sql; sed '1,/^begin;$/d;$d' supabase/drafts/naxa_services_v30_commission_events.sql; cat supabase/tests/drafts/naxa_services_commission_events.sql; echo 'rollback;'; } | psql -v ON_ERROR_STOP=1
+      - name: Execute tenant, site, device, payment and server-only RLS tests
+        run: psql -v ON_ERROR_STOP=1 -f supabase/tests/drafts/naxa_services_rls_runtime_test.sql
+      - name: Qualify strict activity field matrix without persistent schema change
+        run: |
+          { sed '$d' supabase/drafts/naxa_services_v20_activity_field_parity.sql; cat supabase/tests/drafts/naxa_services_activity_field_matrix.sql; echo 'rollback;'; } | psql -v ON_ERROR_STOP=1
+      - name: Verify strict management scope and unbound privileged RPC guards
+        run: |
+          psql -v ON_ERROR_STOP=1 -f supabase/tests/drafts/naxa_services_strict_site_management_scope.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/tests/drafts/naxa_services_unbound_session_guards.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/tests/drafts/naxa_services_push_only_notifications.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/tests/drafts/naxa_services_bound_push_tokens.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/tests/drafts/naxa_services_notification_device_deliveries.sql
+
+  register:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Lire le candidat public exact, sans identifiants
+        env:
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -eu
+          git init -q .
+          git sparse-checkout init --cone
+          git sparse-checkout set .github/scripts/naxa-services .github/workflows scripts/naxa-services supabase/drafts supabase/tests/drafts supabase/functions docs/naxa-services apps/android/naxa-services apps/android/naxa-services-beneficiary apps/web/naxa-services packages qa/naxa-services
+          git remote add origin https://github.com/audreymendomo23-netizen/FAMILLE-NAXA.git
+          git fetch --quiet --depth=1 --filter=blob:none origin 3c5c59801debfc3374ec1309d5c7a44e5e99b73e
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = 3c5c59801debfc3374ec1309d5c7a44e5e99b73e
+          echo "SOURCE $(git rev-parse HEAD)"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Inventaire du registre
+        run: |
+          ls -1 scripts/naxa-services
+          ls -1 docs/naxa-services/operations/bulk-v7
+          ls -1 .github/scripts/naxa-services
+          ls -1 docs/naxa-services/immersion | tail -55
+      - name: Contrôles en mémoire S01 à S04 et téléphone simulé
+        run: node --test --test-reporter=spec docs/naxa-services/operations/bulk-v7/*.test.mjs docs/naxa-services/operations/double-sim/telephone.test.mjs
+      - name: Périmètre et preuves
+        if: always()
+        run: |
+          node --test .github/scripts/naxa-services/qualification-status.test.mjs
+          node scripts/naxa-services/audit-execution-registry.mjs
+          node scripts/naxa-services/verify-global-qualification.mjs
+      - name: Préparation des paramètres sans secret
+        if: always()
+        run: node --test scripts/naxa-services/release-config.test.mjs scripts/naxa-services/firebase-android-config.test.mjs
