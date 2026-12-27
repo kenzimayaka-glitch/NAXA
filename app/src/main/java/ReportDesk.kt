@@ -10,13 +10,13 @@ import java.math.BigDecimal
 import java.time.*
 import java.time.format.DateTimeFormatter
 
-internal data class BookReport(
+internal data class ProjectLedgerSnapshot(
     val tasks: Int, val done:Int, val blocked:Int, val late:Int,
     val allocated:BigDecimal?, val deliveries:List<String>,
     val dailyTime: Long?, val supplyTime: Long?
 )
 
-internal fun projectReading(rows:SiteBookRows, id:String, today:LocalDate): BookReport {
+internal fun projectReading(rows:SiteBookRows, id:String, today:LocalDate): ProjectLedgerSnapshot {
     val tasks = bookSlice(rows,id,"daily")
     val supplies = bookSlice(rows,id,"supply")
     replayDaily(tasks)
@@ -32,7 +32,7 @@ internal fun projectReading(rows:SiteBookRows, id:String, today:LocalDate): Book
         "$lot · ${parent[2]} · $available / $held ${parent[3]}"
     }
     fun updated(module:String) = rows.lastOrNull { it[0]==id && it[1]==module }?.get(3)?.toLong()
-    return BookReport(due.size,last.values.count { it=="DONE" },last.values.count { it=="BLOCK" },
+    return ProjectLedgerSnapshot(due.size,last.values.count { it=="DONE" },last.values.count { it=="BLOCK" },
         due.count { (key, date) -> date < today && last[key]!="DONE" },
         inventory.costs.values.takeIf { it.isNotEmpty() }?.fold(BigDecimal.ZERO) { x,y -> x+y },
         entries, updated("daily"), updated("supply"))
