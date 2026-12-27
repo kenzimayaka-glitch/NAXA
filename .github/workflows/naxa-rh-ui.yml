@@ -11,8 +11,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 42
     env:
-      SOURCE: '3a558700425c9af6e31a9bc1155e53560328510b'
-      DIGEST: 'b0f21438ca82b8e7c2d62d140925a7c81929fe1b3397411c1718d8640b915035'
+      SOURCE: 'b637f053014d432dd54adab2d8e771e694e47a34'
+      DIGEST: 'a7acb01691c46f87a49da69cec4d6bd2198aa5463110cb54e1f799535a753016'
       APP: naxa-rh
     steps:
       - name: Clé éphémère de cette exécution
@@ -89,13 +89,77 @@ jobs:
           base="$PWD/candidate/apps/android/naxa-rh/qualification"
           mkdir -m700 "$RUNNER_TEMP/rh-acceptance"
           cd "$RUNNER_TEMP/rh-acceptance"
-          trap 'supabase stop --no-backup >/dev/null 2>&1 || true' EXIT
           supabase init >setup.log 2>&1
           supabase start -x studio,storage-api,imgproxy,edge-runtime,logflare,vector,realtime,postgres-meta,inbucket,supavisor >>setup.log 2>&1
           supabase status -o env >local.env 2>>setup.log
           source local.env
           [[ "$API_URL" == http://127.0.0.1:54321 ]]
-          pattern='^postgres(ql)?://postgres:([a-zA-Z0-9_.~-]+)@127[.]0[.]0[.]1:54322/postgres$'
+          pattern='^postgres(ql)?://postgres:([a-zA-Z0-9_.~-]+)@127[.]0[.]0[.]1:54322/postgres
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          cache-disabled: true
+      - name: Préparer le miroir Maven Central et l'émulateur
+        run: |
+          set -euo pipefail
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          cat > "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/central.gradle" <<'GRADLE'
+          gradle.settingsEvaluated { settings ->
+              [settings.pluginManagement.repositories,settings.dependencyResolutionManagement.repositories].each { rs ->
+                  rs.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url?.host == 'repo.maven.apache.org' && repo.url.path.replaceAll('/+$', '') == '/maven2') {
+                          repo.url = java.net.URI.create('https://maven-central.storage-download.googleapis.com/maven2/')
+                      }
+                  }
+              }
+          }
+          GRADLE
+      - name: Compiler les variantes de test sans signature commerciale
+        working-directory: candidate/apps/android/naxa-rh
+        run: |
+          set -eu
+          umask 077
+          if ! gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g --console=plain assembleDebug assembleDebugAndroidTest > "$RUNNER_TEMP/build.txt" 2>&1; then
+            python3 - <<'PY'
+          import re,pathlib,os
+          log=(pathlib.Path(os.environ['RUNNER_TEMP'])/'build.txt').read_text(errors='replace')
+          for line in log.splitlines():
+              if re.search(r'^e: |^FAILURE|^> |^Execution failed|requires version|requires Android|^ERROR:|^A problem occurred|Could not (find|resolve)|^Plugin \[',line.strip()):
+                  print(re.sub(r'https?://\S+','[url]',line.strip())[:190])
+          PY
+            exit 1
+          fi
+          echo 'APK de test et instrumentation compilés.'
+          sudo chmod 666 /dev/kvm
+      - name: Navigation sur Android 15
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          disk-size: 2048M
+          disable-animations: true
+          script: |
+            adb reverse tcp:54321 tcp:54321
+            cd candidate/apps/android/naxa-rh && gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.rh.TimesheetPanelTest,cm.naxa.rh.TimeReviewScreenTest > "$RUNNER_TEMP/rh-test.txt" 2>&1
+      - name: Vérifier les résultats Android
+        if: always()
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          cases=[case for f in Path("candidate/apps/android/naxa-rh/build/outputs/androidTest-results").rglob("*.xml") for case in ET.parse(f).iter("testcase")]
+          for case in cases:
+              print(case.get("classname"),case.get("name"),[x.tag for x in case])
+              for err in case:
+                  import re
+                  print(re.findall(r'(?:[A-Za-z]+Exception|AssertionError|[A-Za-z]+Test.kt:\d+)',err.text or '')[:8])
+          for required in ("TimesheetPanelTest","TimeReviewScreenTest",):
+              assert any(c.get("classname","").endswith(required) and not len(c) for c in cases)
+          assert all(not len(c) for c in cases)
+          PY
           [[ "$DB_URL" =~ $pattern ]]
           export API_URL ANON_KEY PGPASSWORD="${BASH_REMATCH[2]}"
           db=(psql -X -q -w -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 54322 -U postgres -d postgres)
@@ -111,4 +175,92 @@ jobs:
           done
           "${db[@]}" -c "NOTIFY pgrst, 'reload schema'" >/dev/null
           sleep 2
-          python3 "$base"/check20.py
+          RH20_FIXTURE="$base/../src/androidTest/assets/rh20-local.json" python3 "$base"/check20.py
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          cache-disabled: true
+      - name: Préparer le miroir Maven Central et l'émulateur
+        run: |
+          set -euo pipefail
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          cat > "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/central.gradle" <<'GRADLE'
+          gradle.settingsEvaluated { settings ->
+              [settings.pluginManagement.repositories,settings.dependencyResolutionManagement.repositories].each { rs ->
+                  rs.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url?.host == 'repo.maven.apache.org' && repo.url.path.replaceAll('/+$', '') == '/maven2') {
+                          repo.url = java.net.URI.create('https://maven-central.storage-download.googleapis.com/maven2/')
+                      }
+                  }
+              }
+          }
+          GRADLE
+      - name: Compiler les variantes de test sans signature commerciale
+        working-directory: candidate/apps/android/naxa-rh
+        run: |
+          set -eu
+          umask 077
+          if ! gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g --console=plain assembleDebug assembleDebugAndroidTest > "$RUNNER_TEMP/build.txt" 2>&1; then
+            python3 - <<'PY'
+          import re,pathlib,os
+          log=(pathlib.Path(os.environ['RUNNER_TEMP'])/'build.txt').read_text(errors='replace')
+          for line in log.splitlines():
+              if re.search(r'^e: |^FAILURE|^> |^Execution failed|requires version|requires Android|^ERROR:|^A problem occurred|Could not (find|resolve)|^Plugin \[',line.strip()):
+                  print(re.sub(r'https?://\S+','[url]',line.strip())[:190])
+          PY
+            exit 1
+          fi
+          echo 'APK de test et instrumentation compilés.'
+          sudo chmod 666 /dev/kvm
+          sudo chmod 666 /dev/kvm
+      - name: Navigation sur Android 15
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          disk-size: 2048M
+          disable-animations: true
+          script: |
+            cd candidate/apps/android/naxa-rh && gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.rh.TimesheetPanelTest,cm.naxa.rh.TimeReviewScreenTest > "$RUNNER_TEMP/rh-test.txt" 2>&1
+      - name: Vérifier les résultats Android
+        if: always()
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          cases=[case for f in Path("candidate/apps/android/naxa-rh/build/outputs/androidTest-results").rglob("*.xml") for case in ET.parse(f).iter("testcase")]
+          for case in cases:
+              print(case.get("classname"),case.get("name"),[x.tag for x in case])
+              for err in case:
+                  import re
+                  print(re.findall(r'(?:[A-Za-z]+Exception|AssertionError|[A-Za-z]+Test.kt:\d+)',err.text or '')[:8])
+          for required in ("TimesheetPanelTest","TimeReviewScreenTest",):
+              assert any(c.get("classname","").endswith(required) and not len(c) for c in cases)
+          assert all(not len(c) for c in cases)
+          PY
+      - name: Fermer les sessions locales de test
+        if: always()
+        run: |
+          set -eu
+          asset="$PWD/candidate/apps/android/naxa-rh/src/androidTest/assets/rh20-local.json"
+          cd "$RUNNER_TEMP/rh-acceptance"
+          trap 'supabase stop --no-backup >/dev/null 2>&1 || true' EXIT
+          if [[ -f "$asset" ]]; then
+            source local.env
+            [[ "$API_URL" == http://127.0.0.1:54321 ]]
+            export API_URL ANON_KEY
+            python3 - "$asset" <<'PY'
+          import sys,json,urllib.request,pathlib
+          asset=pathlib.Path(sys.argv[1])
+          f=json.loads(asset.read_text())
+          asset.unlink()
+          for token in f['tokens']:
+              req=urllib.request.Request("http://127.0.0.1:54321/auth/v1/logout",b'{}',headers={'apikey':f['key'],'Authorization':'Bearer '+token,'Content-Type':'application/json'})
+              with urllib.request.urlopen(req,timeout=10) as res:assert res.status==204
+          print('Closed local sessions',len(f['tokens']))
+          PY
+          fi
