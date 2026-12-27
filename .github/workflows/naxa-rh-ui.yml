@@ -11,8 +11,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 42
     env:
-      SOURCE: 'e3651cd42510481761e2c6cc2a9560912fa76f10'
-      DIGEST: '4392e559d9e663feb9bfd53c15ff678ff3d2d777cf0e2ee6d3a93693f6d6afc6'
+      SOURCE: '2d09f41e51c30e53dcec8533806d8db35686dbb3'
+      DIGEST: '3c42b30dc39d7015985a1675373ee88cb947076692b5f3a3d1e20c850ab5e431'
       APP: naxa-rh
     steps:
       - name: Clé éphémère de cette exécution
@@ -81,7 +81,7 @@ jobs:
           PY
       - uses: supabase/setup-cli@v1
         with:
-          version: 2.75.0
+          version: 3.8.0
       - name: RH isolated authenticated acceptance
         run: |
           set -euo pipefail
@@ -90,19 +90,6 @@ jobs:
           mkdir -m700 "$RUNNER_TEMP/rh-acceptance"
           cd "$RUNNER_TEMP/rh-acceptance"
           supabase init >setup.log 2>&1
-          python3 - <<'PY'
-          from pathlib import Path
-          import re
-          cfg=Path('supabase/config.toml')
-          data=cfg.read_text()
-          if '[auth.mfa.totp]' not in data:
-              data+='\n[auth.mfa.totp]\nenroll_enabled = true\nverify_enabled = true\n'
-          for k in ['enroll_enabled','verify_enabled']:
-              data,n=re.subn(r'(?ms)(^\[auth\.mfa\.totp\][^\[]*?^'+k+r'\s*=\s*)(true|false)',r'\g<1>true',data)
-              assert n==1
-          cfg.write_text(data)
-          print("Local TOTP configured")
-          PY
           supabase start -x studio,storage-api,imgproxy,edge-runtime,logflare,vector,realtime,postgres-meta,inbucket,supavisor >>setup.log 2>&1
           supabase status -o env >local.env 2>>setup.log
           source local.env
@@ -123,8 +110,125 @@ jobs:
           done
           "${db[@]}" -c "NOTIFY pgrst, 'reload schema'" >/dev/null
           sleep 2
-          RH20_FIXTURE="$base/../src/androidTest/assets/rh20-local.json" python3 "$base"/check20.py
-          RH20_FIXTURE="$base/../src/androidTest/assets/rh20-local.json" python3 "$base"/check59.py
+          export RH34_FIXTURE=1 RH_CUMULATIVE=1 RH20_FIXTURE="$base/../src/androidTest/assets/rh20-local.json"
+          for suite in 20 25 23 26 28 33 34 36 44 51 60; do
+            echo "Suite RH$suite"
+            python3 "$base/check$suite.py"
+          done
+
+
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          cache-disabled: true
+      - name: Préparer le miroir Maven Central et l'émulateur
+        run: |
+          set -euo pipefail
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          cat > "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/central.gradle" <<'GRADLE'
+          gradle.settingsEvaluated { settings ->
+              [settings.pluginManagement.repositories,settings.dependencyResolutionManagement.repositories].each { rs ->
+                  rs.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url?.host == 'repo.maven.apache.org' && repo.url.path.replaceAll('/+$', '') == '/maven2') {
+                          repo.url = java.net.URI.create('https://maven-central.storage-download.googleapis.com/maven2/')
+                      }
+                  }
+              }
+          }
+          GRADLE
+      - name: Compiler les variantes de test sans signature commerciale
+        working-directory: candidate/apps/android/naxa-rh
+        run: |
+          set -eu
+          umask 077
+          if ! gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g --console=plain assembleDebug assembleDebugAndroidTest testDebugUnitTest > "$RUNNER_TEMP/build.txt" 2>&1; then
+            python3 - <<'PY'
+          import re,pathlib,os
+          log=(pathlib.Path(os.environ['RUNNER_TEMP'])/'build.txt').read_text(errors='replace')
+          for line in log.splitlines():
+              if re.search(r'^e: |^FAILURE|^> |^Execution failed|requires version|requires Android|^ERROR:|^A problem occurred|Could not (find|resolve)|^Plugin \[',line.strip()):
+                  print(re.sub(r'https?://\S+','[url]',line.strip())[:190])
+          PY
+            exit 1
+          fi
+          python3 - <<'PY'
+          import glob,xml.etree.ElementTree as ET
+          cases=[c for path in glob.glob('build/test-results/testDebugUnitTest/TEST-*.xml') for c in ET.parse(path).iter('testcase')]
+          assert cases and not any(len(c) for c in cases)
+          print("Unit tests passed",len(cases))
+          PY
+          cat > "$RUNNER_TEMP/rh-cold.sh" <<'COLD'
+          set -euo pipefail
+          base="$GITHUB_WORKSPACE/candidate/apps/android/naxa-rh"
+          cd "$base"
+          adb install -r -t "$(find build/outputs/apk/debug -name '*.apk' -print -quit)" >/dev/null
+          adb install -r -t "$(find build/outputs/apk/androidTest/debug -name '*.apk' -print -quit)" >/dev/null
+          one(){
+            echo "Isolated instrumentation $1"
+            adb shell am instrument -w -e phase "$1" -e class "cm.naxa.rh.$2" cm.naxa.rh.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/rh-$1.txt" 2>&1
+            if ! grep -Fq 'OK (1 test)' "$RUNNER_TEMP/rh-$1.txt"; then
+              grep -oE '[a-zA-Z]+(Error|Exception)|[a-zA-Z]+[.]kt:[0-9]+' "$RUNNER_TEMP/rh-$1.txt" |head -12 || true
+              exit 1
+            fi
+            echo "PASS $1"
+          }
+          trap 'adb shell cmd connectivity airplane-mode disable >/dev/null' EXIT
+          adb shell cmd connectivity airplane-mode enable
+          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = '1'
+          one stage 'ColdQueueTest#stageOffline'
+          adb shell am force-stop cm.naxa.rh
+          test -z "$(adb shell pidof cm.naxa.rh || true)"
+          adb shell cmd connectivity airplane-mode disable
+          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = '0'
+          one resume 'ColdQueueTest#coldRestartAndLogout'
+          cd "$RUNNER_TEMP/rh-acceptance"
+          source local.env
+          [[ "$API_URL" == http://127.0.0.1:54321 ]]
+          pattern='^postgres(ql)?://postgres:([a-zA-Z0-9_.~-]+)@127[.]0[.]0[.]1:54322/postgres$'
+          [[ "$DB_URL" =~ $pattern ]]
+          export API_URL ANON_KEY PGPASSWORD="${BASH_REMATCH[2]}" RH34_FIXTURE=1 RH_CUMULATIVE=1 RH20_FIXTURE="$base/src/androidTest/assets/rh20-local.json"
+          python3 "$base/qualification/check39.py"
+          adb reverse tcp:54321 tcp:54321
+          one portal PortalTest
+          COLD
+          sudo chmod 666 /dev/kvm
+      - name: Navigation sur Android 15
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          disk-size: 2048M
+          disable-animations: true
+          script: |
+            adb reverse tcp:54321 tcp:54321
+            cd candidate/apps/android/naxa-rh && gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.rh.PointRegressionTest,cm.naxa.rh.OfflinePointTest,cm.naxa.rh.TimesheetPanelTest,cm.naxa.rh.SalaryCheckTest,cm.naxa.rh.DebtCheckTest,cm.naxa.rh.StatementTest,cm.naxa.rh.GoalsTest,cm.naxa.rh.AttributionTest,cm.naxa.rh.StudyTest,cm.naxa.rh.TimeReviewScreenTest,cm.naxa.rh.HrDirectoryScreenTest,cm.naxa.rh.RhNavigationTest,cm.naxa.rh.RhScopeTest,cm.naxa.rh.RhAccessTest,cm.naxa.rh.OpportunityTest,cm.naxa.rh.CasesTest,cm.naxa.rh.SocialTest,cm.naxa.rh.GuidanceTest,cm.naxa.rh.RhRecordsTest,cm.naxa.rh.RhInsightsTest,cm.naxa.rh.LanguageResourcesTest,cm.naxa.rh.WorkforcePanelTest,cm.naxa.rh.TimeIndicatorPanelTest > "$RUNNER_TEMP/rh-test.txt" 2>&1
+            bash "$RUNNER_TEMP/rh-cold.sh"
+      - name: Vérifier les résultats Android
+        if: always()
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          cases=[case for f in Path("candidate/apps/android/naxa-rh/build/outputs/androidTest-results").rglob("*.xml") for case in ET.parse(f).iter("testcase")]
+          for case in cases:
+              print(case.get("classname"),case.get("name"),[x.tag for x in case])
+              for err in case:
+                  import re
+                  raw=err.text or ''
+                  frames=re.findall(r'\b([A-Za-z0-9_]+\.kt:\d+)\)',raw)
+                  print('frames',frames[:22])
+                  print('category',[k for k in ['already used','infinity','Key','negative','disposed','measure','attached','constraints','focus','size','width','height','Layout','offset','scroll','bounds','Cannot save','not supported','Expected','collection','matching','Could not','ime','index','No compose'] if k in raw[:220]])
+                  print(re.findall(r'(?:[A-Za-z]+Exception|AssertionError|[A-Za-z]+Test.kt:\d+)',err.text or '')[:8])
+          for required in ("PointRegressionTest","OfflinePointTest","TimesheetPanelTest","SalaryCheckTest","DebtCheckTest","StatementTest","GoalsTest","AttributionTest","StudyTest","TimeReviewScreenTest","HrDirectoryScreenTest","RhNavigationTest","RhScopeTest","RhAccessTest","OpportunityTest","CasesTest","SocialTest","GuidanceTest","RhRecordsTest","RhInsightsTest","LanguageResourcesTest","WorkforcePanelTest","TimeIndicatorPanelTest",):
+              assert any(c.get("classname","").endswith(required) and not len(c) for c in cases)
+          assert all(not len(c) for c in cases)
+          print("Connected tests passed",len(cases))
+          PY
       - name: Fermer les sessions locales de test
         if: always()
         run: |
