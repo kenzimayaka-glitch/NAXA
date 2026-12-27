@@ -1,0 +1,210 @@
+name: Cotiz · Accès NAXA et KYC e7d7bad7
+on:
+  push:
+    branches: [qa/cotiz-android-177ca0f2]
+    paths: ['.github/workflows/cotiz-android-177ca0f2.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/qa/cotiz-android-177ca0f2' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 42
+    env:
+      SOURCE: e7d7bad7a2f323e88a19bb790e9a691c094a6e01
+      CHECKSUM: de69f7f19cb679f8aa6a3ccf4d63e7e352bf2930e12abfd813d85d09a800797e
+      APP: rc-cotiz
+      PACKAGE_SHA256: 793f15e9b9c831ecd9e15e3ea1c046b1f8d633cbf5bc2cc19685ca4722b21f04
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Recevoir uniquement les entrées de recette d’Audrey et vérifier leurs empreintes Git
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=qa%2Fcotiz-android-177ca0f2'
+          for i in range(90):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          data=b''.join(base64.b64decode(read("git/blobs/"+sha)['content']) for sha in ids)
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+          plain=AESGCM(aes).decrypt(data[32:44],data[44:],None)
+          assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
+          pkg=json.loads(zlib.decompress(plain))
+          assert pkg['ref']==os.environ["SOURCE"]
+          for p,(mode,digest,size) in pkg['manifest'].items():
+              assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
+              b=base64.b64decode(pkg['files'][p])
+              assert len(b)==size and hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest, p
+              out=Path(p)
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+              out.chmod(int(mode[-3:],8))
+          import re
+          assert re.fullmatch(r'https://[a-z0-9]+\.supabase\.co/functions/v1/cotiz-gateway',pkg['endpoint'])
+          (Path(os.environ["RUNNER_TEMP"])/"service").write_text(pkg['endpoint'])
+          print('Fichiers vérifiés',len(pkg['manifest']),'Audrey',pkg['ref'])
+          PY
+      - name: PostgreSQL éphémère et fournisseur synthétique hors ligne
+        run: |
+          set -euo pipefail
+          umask 077
+          cd docs/cotiz/deployment/2026-12-27
+          export POSTGRES_PASSWORD="$(openssl rand -hex 32)"
+          trap 'docker rm -f cotiz-phone-db >/dev/null 2>&1 || true' EXIT
+          docker run -d --network none --name cotiz-phone-db --env POSTGRES_PASSWORD postgres:17-bookworm >/dev/null
+          docker cp phone.sql cotiz-phone-db:/tmp/
+          docker cp visit.sql cotiz-phone-db:/tmp/
+          for i in {1..45}; do if docker exec cotiz-phone-db pg_isready -U postgres >/dev/null; then break; fi; sleep 1; done
+          docker exec -i -w /tmp cotiz-phone-db psql -X -q -U postgres -v ON_ERROR_STOP=1 <phone-test.sql >"$RUNNER_TEMP/phone-db" 2>&1 || { grep -oE 'ERROR:  (assertion failed|syntax error|permission denied|function [a-z_]+|column [a-z_]+)|[a-z.-]+sql:[0-9]+|line [0-9]+' "$RUNNER_TEMP/phone-db" || true; exit 1; }
+          docker exec -i -w /tmp cotiz-phone-db psql -X -q -U postgres -v ON_ERROR_STOP=1 <visit-test.sql >"$RUNNER_TEMP/phone-db" 2>&1 || { grep -oE 'ERROR:  (assertion failed|syntax error|permission denied|function [a-z_]+|column [a-z_]+)|[a-z.-]+sql:[0-9]+|line [0-9]+' "$RUNNER_TEMP/phone-db" || true; exit 1; }
+          echo VISIT_SQL_PASS
+          echo PHONE_SQL_PASS
+          docker run --rm --network none -v "$PWD:/app:ro" -w /app denoland/deno:2.5.6 test --allow-env phone_test.ts access_test.ts >"$RUNNER_TEMP/phone-deno" 2>&1 || { grep -oE 'TS[0-9]{4}|[a-z_]+\.ts:[0-9]+:[0-9]+|[A-Za-z]+Error|manifest unknown|permission denied' "$RUNNER_TEMP/phone-deno" || true; exit 1; }
+          echo PHONE_EDGE_PASS
+          echo ACCESS_EDGE_PASS
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+          cache-disabled: true
+      - name: Compilation instrumentée isolée Cotiz
+        run: |
+          set -eu
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 600 /dev/kvm
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;35.0.0" >/dev/null
+          cp docs/cotiz/b2/qualification-draw-https/*VisualTest.kt apps/android/cotiz/src/androidTest/java/cm/naxa/cotiz/
+          cp docs/cotiz/b2/qualification-product/*Test.kt apps/android/cotiz/src/androidTest/java/cm/naxa/cotiz/
+          sed -i 's/for suite in Product/for suite in CotizStepUpTest KycAvailabilityTest CotizAssistedPhoneTest SessionPhoneProofTest PhoneProofTest Product/' docs/cotiz/b2/qualification-product/run.sh
+          bash docs/cotiz/b2/qualification-product/prepare.sh
+          build_cotiz() {
+            gradle -PcotizPinMin=6 -PcotizPinAttempts=5 -PcotizPinLockMs=900000 -PcotizB1Endpoint=https://127.0.0.1:18443/ -p apps/android/cotiz/isolated --max-workers=2 --console=plain --stacktrace :cotiz:testDebugUnitTest :cotiz:assembleDebug :cotiz:assembleDebugAndroidTest > "$RUNNER_TEMP/gradle.txt" 2>&1 &&
+            gradle -PcotizPinMin=6 -PcotizPinAttempts=5 -PcotizPinLockMs=900000 -PcotizB1Endpoint="$(cat "$RUNNER_TEMP/service")" -PcotizB3Enabled=true -p apps/android/cotiz/isolated --max-workers=2 --console=plain :cotiz:assembleRelease >> "$RUNNER_TEMP/gradle.txt" 2>&1
+          }
+          if ! build_cotiz; then
+            if grep -Eq 'Could not GET|Could not HEAD|429 Too Many Requests|timed out|Bad Gateway|Connection reset' "$RUNNER_TEMP/gradle.txt"; then
+              echo "Reprise du téléchargement des dépendances"
+              sleep 15
+              if build_cotiz; then exit 0; fi
+            fi
+            python3 - <<'PY'
+          import re,os,pathlib
+          data=(pathlib.Path(os.environ['RUNNER_TEMP'])/'gradle.txt').read_text(errors='ignore')
+          for signal in ['Could not resolve','Could not find','requires Android Gradle plugin','requires libraries','Could not GET','requires Java','Inconsistent JVM-target','Could not determine','Daemon disappeared','Could not compile','A problem occurred','Build file','Script compilation','Unsupported class','timed out','Compilation error','Error resolving plugin','Could not initialize','not found in any','requires version','Duplicate class','Kotlin version','Minimum supported Gradle','namespace','SDK location','must be set','AAR metadata']:
+              if signal.lower() in data.lower(): print(signal)
+          for signal in ['429','502','Could not HEAD','was not found','Could not download','No matching variant','e: file:', 'out of memory','exception','deprecated','not a valid directory','Could not create','Could not get','unable to find','Unable to resolve','Build failed with an exception','unknown property','add an explicit dependency']:
+              if signal.lower() in data.lower(): print(signal)
+          print('tasks',len(re.findall('> Task', data)))
+          for error in ['Method too large','too many','64K','exceeds','limit','65535','Code size','Cannot fit','more than','instruction','registers','defined multiple times','DexArchiveBuilderException','NullPointerException','UnsupportedOperationException','IllegalArgumentException','IllegalStateException','StackOverflowError','OutOfMemoryError','CompilationFailedException','not allowed','D8:','duplicate','already present','no space left','desugar','desugaring','too large','UTF-8','class file','Invoke-custom','invokedynamic','bootstrap method','lambda expression','companion object','was expected','different JVM','API level','cannot be converted','com.android.tools.r8','unrecognized','abstract method','expected to be','requires min sdk','Cannot inline','64 KB','bytecode','invalid opcode','java.lang.AssertionError','java.lang.VerifyError','Cannot invoke','unexpected','Unsupported','malformed','Transformation failed','ArrayIndexOutOfBounds','Dex file','META-INF','inaccessible','nest host','too long','DexIndexOverflowException','not supported','cannot be processed','Program type already','wrong name','not present','was not found','Cannot create']:
+              if error.lower() in data.lower(): print("diagnosis",error)
+          for line in data.splitlines():
+              if 'D8:' in line:
+                  marker=re.search(r'Method name [\x27\x22]([A-Za-z0-9_$<>:.\\-]+)[\x27\x22] in class',line)
+                  if marker: print("D8 symbol",marker.group(1)[:180])
+                  safe=re.sub(r'(/[^ :]+|[0-9a-f]{20,}|https?://[^ ]+|".*?"|\'.*?\')','-',line)
+                  print('D8 detail',safe.split('D8:')[-1][:220])
+              if 'D8:' in line or 'ERROR:' in line or 'Caused by:' in line or 'Error while dexing' in line:
+                  for item in re.findall(r'(?:[a-zA-Z0-9_]+Kt(?:\$[a-zA-Z_0-9]+)*|[A-Za-z0-9]+Exception|[a-zA-Z0-9_]+\.class|[0-9]{3,7} bytes)',line):
+                      print('compiler',item[:120])
+              if line.startswith('e:') or ' error:' in line:
+                  for msg in ['metadata','Kotlin version','unsupported','does not exist','No value passed','not enough information','Conflicting overloads','Expecting','Unresolved reference','cannot find symbol','access','incompatible','Cannot infer','not allowed','Composable','Cannot access','experimental','This material API','type mismatch','Argument type','No parameter','Room','abstract','visibility','override','class file','Cannot figure out','Cannot find','Unable to','KAPT','annotation processor','version','cannot be invoked','missing','too high','not supported']:
+                      if msg.lower() in line.lower(): print('category',msg)
+                  details=re.findall(r"Unresolved reference[ :.]+['\x22]?([A-Za-z0-9_]{1,54})",line)
+                  for kind in details: print('symbol',kind)
+                  java=re.search(r'/([A-Za-z0-9_-]+\.java):(\d+)',line)
+                  if java: print('stub',*java.groups())
+              where=re.search(r'/([a-zA-Z0-9_.-]+\.kts):?(?: line: )?(\d+)',line)
+              if where: print('script',*where.groups())
+              artifact=re.search(r'(?:Could not resolve |Could not find |Could not download )((?:com\.android|org\.jetbrains|androidx|org\.gradle)[a-zA-Z0-9._:-]+)',line)
+              if artifact: print('dependency',artifact.group(1)[:100])
+              m=re.search(r'/([a-zA-Z0-9_]+\.kt):(\d+):(\d+)',line)
+              if m: print(*m.groups(),next((v for v in ['Unresolved reference','Cannot infer','Type mismatch','Syntax error','Overload resolution'] if v in line),'compiler error'))
+              elif line.startswith('> Task ') and 'FAILED' in line:print(line.split()[2][:100])
+          PY
+            exit 1
+          fi
+      - name: Contrôler le manifeste Release
+        run: |
+          set -eu
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          apk=apps/android/cotiz/build/outputs/apk/release/cotiz-release-unsigned.apk
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging"
+          grep -F "package: name='cm.naxa.cotiz' versionCode='4' versionName='0.1.3'" "$RUNNER_TEMP/badging" >/dev/null
+          if grep -qE 'application-debuggable|application-testOnly' "$RUNNER_TEMP/badging"; then exit 1; fi
+          "$tools/aapt" dump xmltree "$apk" AndroidManifest.xml > "$RUNNER_TEMP/manifest"
+          for item in InboxSyncService POST_NOTIFICATIONS RECEIVE_BOOT_COMPLETED BIND_JOB_SERVICE; do grep -q "$item" "$RUNNER_TEMP/manifest"; done
+          if grep -qE 'InboxLabJob|networkSecurityConfig' "$RUNNER_TEMP/manifest"; then exit 1; fi
+          if unzip -Z1 "$apk" | grep 'cotiz_lab' >/dev/null; then exit 1; fi
+          if "$tools/apksigner" verify "$apk" >/dev/null 2>&1; then exit 1; fi
+          echo RELEASE_SERVICE_VERIFIED_UNSIGNED
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+          cases=[c for f in Path("apps/android/cotiz/build/test-results").rglob("TEST-*.xml") for c in ET.parse(f).iter("testcase")]
+          assert cases and all(not list(c) for c in cases)
+          print("JVM",len(cases))
+          PY
+      - name: Parcours de production et reprise de processus
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disable-animations: false
+          script: bash docs/cotiz/b2/qualification-product/run.sh > "$RUNNER_TEMP/product.log" 2>&1
+      - name: Résultats agrégés
+        if: always()
+        run: |
+          log="$RUNNER_TEMP/product.log"
+          test -f "$log"
+          grep -E '^(HOME_CONSENT_PASS|PROCESS_GONE_JOB_RETAINED|RESTART_NOTIFICATION_PASS|REVOKED_JOB_AND_ALERT_REMOVED|TALKBACK_BOUND|matrix [a-zA-Z#]+|OK \([0-9]+ tests?\)|[a-zA-Z]+Test.kt:[0-9]+|[A-Za-z]+(Exception|Error)|server-line [0-9]+)$' "$log" || true
+          grep -oE 'session.py", line [0-9]+|[A-Za-z]+Error:|[A-Za-z]+Exception:' "$log" | tail -12 || true
+          grep '^sessionLines' "$log" | tr -cd '[:digit:] ,\n' || true
+          grep '^sessionTypes' "$log" | grep -oE '[a-zA-Z]+(Exception|Error)' || true
+          grep -q '^REVOKED_JOB_AND_ALERT_REMOVED' "$log"
+          test "$(grep -c '^OK (' "$log")" = 17
