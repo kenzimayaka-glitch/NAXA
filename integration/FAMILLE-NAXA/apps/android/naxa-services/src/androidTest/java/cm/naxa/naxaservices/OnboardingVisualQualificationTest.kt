@@ -118,7 +118,7 @@ class OnboardingVisualQualificationTest {
                 app.onNodeWithText(title).performScrollTo().assertIsDisplayed()
                 capture("discovery-${index + 1}", v)
                 action(if (index == 3) v.text("Commencer", "Start") else v.text("Suivant", "Next"))
-                    .performScrollTo().assertIsDisplayed().assertIsEnabled().performClick()
+                    .assertIsDisplayed().assertIsEnabled().performClick()
             }
             app.runOnIdle { assertEquals(1, completed) }
         }

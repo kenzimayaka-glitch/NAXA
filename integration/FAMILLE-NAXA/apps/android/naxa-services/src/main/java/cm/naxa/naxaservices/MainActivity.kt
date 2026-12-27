@@ -1319,7 +1319,7 @@ internal fun ErpScreen(
         }
     }) {
     Scaffold(
-        modifier = Modifier.nestedScroll(headerReveal),
+        modifier = if(route==AppRoute.DASHBOARD) Modifier.nestedScroll(headerReveal) else Modifier,
         topBar = {
             TopAppBar(
                 modifier = Modifier.onSizeChanged { headerReveal.setHeight(it.height.toFloat()) },
@@ -1381,11 +1381,11 @@ internal fun ErpScreen(
         },
         containerColor = MaterialTheme.colorScheme.background
     ) { scaffoldPadding ->
-        // At rest the first item clears the toolbar. A vertical scroll reveals the full
-        // viewport, behind the native status bar and the pinned, inset toolbar.
+        // Only the photographic home view extends under the toolbar. Interactive
+        // lists must keep the first visible control out of the pinned header.
         val padding = PaddingValues(
             start = scaffoldPadding.calculateStartPadding(layoutDirection),
-            top = (scaffoldPadding.calculateTopPadding() - with(density) { headerReveal.offsetPx.toDp() }).coerceAtLeast(0.dp),
+            top = if(route==AppRoute.DASHBOARD) (scaffoldPadding.calculateTopPadding() - with(density) { headerReveal.offsetPx.toDp() }).coerceAtLeast(0.dp) else scaffoldPadding.calculateTopPadding(),
             end = scaffoldPadding.calculateEndPadding(layoutDirection),
             bottom = scaffoldPadding.calculateBottomPadding()
         )
@@ -3370,7 +3370,9 @@ private fun ModuleMenu(modifier: Modifier, roleCode: String, activityProfile: St
         item("search") {
             Text(stringResource(R.string.all_modules), style = MaterialTheme.typography.headlineMedium)
             Spacer(Modifier.height(12.dp))
+            val focus=LocalFocusManager.current
             OutlinedTextField(value=query, onValueChange={ query=it }, singleLine=true,
+                keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),keyboardActions=KeyboardActions(onSearch={focus.clearFocus()}),
                 modifier=Modifier.fillMaxWidth().testTag("ns-module-search"),
                 label={ Text(localizedLabel("Rechercher une activité","Find a task","Yiylo")) },
                 trailingIcon = if (query.isEmpty()) null else ({
@@ -3417,12 +3419,15 @@ private fun ServiceLookup(
     text:String, change:(String)->Unit, hint:String,
     filtered:Boolean, filter:(Boolean)->Unit, caption:String, count:Int
 ) {
+    val focus=LocalFocusManager.current
     Column(Modifier.fillMaxWidth()) {
         OutlinedTextField(text, change, Modifier.fillMaxWidth().testTag("ns-lookup"), singleLine=true,
+            keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),
+            keyboardActions=KeyboardActions(onSearch={ focus.clearFocus() }),
             label={Text(hint)}, trailingIcon=if(text.isBlank()) null else ({
                 TextButton(onClick={ change("") }) { Text(localizedLabel("Effacer","Clear","Momtu")) }
             }))
-        Row(Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("ns-lookup-filter").toggleable(filtered,role=Role.Checkbox,onValueChange=filter),
+        Row(Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("ns-lookup-filter").toggleable(filtered,role=Role.Checkbox,onValueChange={ value -> focus.clearFocus(); filter(value) }),
             verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(12.dp)) {
             Checkbox(checked=filtered,onCheckedChange=null)
             Text(caption,Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium)

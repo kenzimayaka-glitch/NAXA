@@ -139,6 +139,8 @@ class WorkspaceJourneyTest {
                 screen.onNodeWithTag("ns-ticket").assertExists()
                 ticketList.performScrollToNode(hasTestTag("ns-lookup"))
                 lookup.performTextClearance()
+                lookup.performImeAction()
+                screen.waitForIdle()
                 onlyReady.performScrollTo().performClick().assertIsOn()
                 screen.onNodeWithTag("ns-ticket").assertDoesNotExist()
                 ticketList.performScrollToNode(hasText("Aucun ticket pour cette recherche."))

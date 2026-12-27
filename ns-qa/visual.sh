@@ -8,9 +8,11 @@ assert suites
 PY
 cd integration/FAMILLE-NAXA
 P=cm.naxa.naxaservices
+adb shell cmd connectivity airplane-mode enable
 adb shell svc wifi disable
 adb shell svc data disable
-adb shell cmd connectivity airplane-mode enable || true
+adb shell settings put global wifi_scan_always_enabled 0
+adb shell settings put global wifi_wakeup_enabled 0
 adb shell settings put system font_scale 1.0
 adb shell settings put global window_animation_scale 0
 adb shell settings put global transition_animation_scale 0
@@ -27,9 +29,12 @@ checkgroup(){
   adb shell cmd connectivity airplane-mode enable
   adb shell svc wifi disable
   adb shell svc data disable
+  sleep 2
   for i in $(seq 1 12); do
     current=$(adb shell dumpsys connectivity | grep -im1 "Active default network:" || true)
     case "$current" in *none*|*null*|"") break;; esac
+    adb shell svc wifi disable
+    adb shell svc data disable
     sleep 1
   done
   echo "$current"
