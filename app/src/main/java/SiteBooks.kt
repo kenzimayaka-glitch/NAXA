@@ -15,7 +15,7 @@ internal typealias SiteBookRows = List<List<String>>
 internal fun bookSlice(all: SiteBookRows, project: String, section: String): SiteBookRows {
     require(project.isNotBlank())
     return all.mapIndexedNotNull { i, line ->
-        require(line.size >= 5 && line[0].isNotBlank() && line[1] in setOf("daily","tender","change","handover"))
+        require(line.size >= 5 && line[0].isNotBlank() && line[1] in setOf("crew","supply","trade","permit","daily","tender","change","handover"))
         require(line[2] == (i+1).toString() && line[3].toLong() > 0)
         if (line[0] == project && line[1] == section) line.drop(4) else null
     }
@@ -32,6 +32,10 @@ internal fun SiteBooks(
         "daily" to tr("Équipe et journal du jour","Crew and daily log"),
         "tender" to tr("Comparatif des offres","Bid comparison"),
         "change" to tr("Impacts et réclamations","Impacts and claims"),
+        "crew" to tr("Affectations et pointages","Assignments and time sheets"),
+        "supply" to tr("Livraisons et écarts","Deliveries and discrepancies"),
+        "trade" to tr("Sous-traitance et retenues","Subcontracts and retention"),
+        "permit" to tr("Permis et pièces du marché","Permits and contract records"),
         "handover" to tr("Réception et garanties","Handover and warranties")
     )
     var page by remember(project) { mutableStateOf("") }
@@ -117,6 +121,10 @@ internal fun SiteBooks(
                     "daily" -> DailyDesk(english, events, write)
                     "tender" -> QuoteDesk(english, events, write)
                     "change" -> ChangeDesk(english, events, write)
+                    "crew" -> CrewDesk(english, events, write)
+                    "supply" -> SupplyDesk(english, events, write)
+                    "trade" -> ContractDesk(english, events, write)
+                    "permit" -> PermitDesk(english, events, write)
                     "handover" -> HandoverDesk(english, events, write)
                 }
             }

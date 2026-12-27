@@ -64,10 +64,18 @@ class ChangeDeskTest {
             assertEquals(listOf(estimate), rows.value)
             english.value = true
         }
-        compose.onNodeWithText("Forecast · v1 · 1250 XAF").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("A · 2028-02-28 → 2028-02-29").performScrollTo().assertIsDisplayed()
+        compose.waitForIdle()
+        fun display(text: String) {
+            val match = compose.onNodeWithText(text)
+            match.assertExists()
+            match.performScrollTo()
+            compose.waitForIdle()
+            match.assertIsDisplayed()
+        }
+        display("Forecast · v1 · 1250 XAF")
+        display("A · 2028-02-28 → 2028-02-29")
         node("review").performClick()
-        compose.onNodeWithText("This version is already saved.").performScrollTo().assertIsDisplayed()
+        display("This version is already saved.")
         compose.runOnIdle { assertEquals(1, rows.value.size) }
     }
 }

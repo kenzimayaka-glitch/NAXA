@@ -191,7 +191,8 @@ private fun ChangeEvidence(english: Boolean, onDigest: (String) -> Unit) {
 @Composable
 fun ChangeDesk(english: Boolean, history: List<List<String>>, append: (List<String>) -> Unit) {
     fun tr(fr: String, en: String) = if (english) en else fr
-    var ref by remember { mutableStateOf("") }
+    val focus = androidx.compose.ui.platform.LocalFocusManager.current
+    var ref by remember { mutableStateOf(history.lastOrNull()?.getOrNull(1).orEmpty()) }
     var mode by remember { mutableStateOf(ChangeKind.COST) }
     var menu by remember { mutableStateOf(false) }
     var drafts by remember(ref) { mutableStateOf(mapOf<ChangeKind, List<String>>()) }
@@ -290,6 +291,7 @@ fun ChangeDesk(english: Boolean, history: List<List<String>>, append: (List<Stri
         val pending = review
         if (pending == null) {
             Button(onClick = {
+                focus.clearFocus()
                 issue = changeIssue(history, candidate)
                 if (issue == null) review = candidate
             }, modifier = Modifier.testTag("change-review")) {
