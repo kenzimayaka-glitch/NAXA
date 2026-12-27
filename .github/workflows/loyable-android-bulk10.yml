@@ -5,6 +5,7 @@ on:
     paths: ['.github/workflows/loyable-android-bulk10.yml']
 permissions:
   contents: read
+  actions: read
 jobs:
   journeys:
     if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && github.event_name == 'push'
@@ -12,7 +13,7 @@ jobs:
     timeout-minutes: 40
     env:
       APP: loyable-bulk10
-      SOURCE: 1afa43ac3bae5643b7719f360e1d5c3b8abe3f65
+      SOURCE: 1f20e1a9026e978ca04bad2627b79517c3c034af
     steps:
       - name: Préparer le canal éphémère du runner
         id: delivery
@@ -66,7 +67,7 @@ jobs:
                   if e.code not in (404,502,503):raise
                   time.sleep(8)
           else: raise SystemExit('Entrée absente')
-          checks=["39707fc94f78b7eab88a7a2f8cf2db0897044850813b8a7890d74615fbcb1bb8","53abc1a0b5a3e1be3bc7366b830bd227c4d2d104fe77c902cb79be24f202496b","cb8a9fe9afaef5ee7ebabb48b55a7a071828d89ade573cb033060965a09595ec","ac79832b813190c2d3cc282ba1e536ef506d9b35ff68df20e4174c3ad53e1dae","70a9eba360b09297176ff708c3b23e15677c8ea27e6238d359ca9c9e5796f5cc","412452198e88d59f8d44ece29c86a9ad18be9bc5a83d9ac8c6c0992fe48340ed","99e9759971e6d7dc4f7fb2efd725aefe856e9cb7c3ae8aeecefbb2bd9faacb9c","7505500c38217e1e0e583f64c2150e4270123765fd9b7dd97a46d6d748a5d2e6","9fc2b12b9fc4e03149272980608125e58def66743b02ec2e9a30d264df07bca1"]
+          checks=["39707fc94f78b7eab88a7a2f8cf2db0897044850813b8a7890d74615fbcb1bb8","53abc1a0b5a3e1be3bc7366b830bd227c4d2d104fe77c902cb79be24f202496b","cb8a9fe9afaef5ee7ebabb48b55a7a071828d89ade573cb033060965a09595ec","ac79832b813190c2d3cc282ba1e536ef506d9b35ff68df20e4174c3ad53e1dae","70a9eba360b09297176ff708c3b23e15677c8ea27e6238d359ca9c9e5796f5cc","9c107dd89c3abd09e42b380bd4e9a8c033c978005c272cb4e8f52eea98e579ce","99e9759971e6d7dc4f7fb2efd725aefe856e9cb7c3ae8aeecefbb2bd9faacb9c","810d1ebae85d0b8eaf39b77212dee6f49aab6dea07fbbbbab8fa149b60b07edf","2d5e9dba42ac5daadd7dae6ac74b3666f6b12ddfb47a07c5fcb7a32eb3b2a4d2"]
           assert len(ids)==len(checks)
           f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
           key=X25519PrivateKey.from_private_bytes(f.read_bytes())
@@ -118,6 +119,38 @@ jobs:
           gradle --no-daemon -p apps/android/loyable-navigation3 :loyable:testDebugUnitTest :loyable:assembleRelease :loyable:assembleDebug :loyable:assembleDebugAndroidTest
           python3 docs/loyable/qualification/rc4/check.py
           "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging apps/android/loyable/build/outputs/apk/release/loyable-release-unsigned.apk | grep -F "package: name='cm.naxa.loyable' versionCode='4'"
+      - name: Sceller le binaire pour le seul banc de signature
+        id: seal
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          export RECIPIENT=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '.artifacts[].name | select(startswith("recipient-loyable-verify-"))')
+          python3 - <<'PY'
+          import os,hashlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes,serialization
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          rec=os.environ['RECIPIENT']
+          if not rec:exit(0)
+          k=X25519PrivateKey.generate()
+          secret=k.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex(rec.split('-')[-1])))
+          aad=os.environ['SOURCE'].encode()
+          key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=aad).derive(secret)
+          iv=os.urandom(12)
+          b=Path("source/apps/android/loyable/build/outputs/apk/release/loyable-release-unsigned.apk").read_bytes()
+          Path("sealed.bin").write_bytes(k.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)+iv+AESGCM(key).encrypt(iv,b,aad))
+          with open(os.environ['GITHUB_OUTPUT'],'a') as out:print('digest='+hashlib.sha256(b).hexdigest(),file=out)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: steps.seal.outputs.digest != ''
+        with:
+          name: sealed-rc4-${{ steps.seal.outputs.digest }}
+          path: sealed.bin
+          compression-level: 0
+          retention-days: 1
       - name: Signature temporaire hors production
         run: |
           set -eu
@@ -141,3 +174,196 @@ jobs:
           profile: pixel_6
           disable-animations: false
           script: cd source && bash docs/loyable/qualification/rc4/device.sh
+  certificate:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 32
+    permissions:
+      actions: read
+      contents: read
+    env:
+      APP: loyable-verify
+      SOURCE: 1f20e1a9026e978ca04bad2627b79517c3c034af
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Attendre la compilation contrôlée du même lancement
+        id: compiled
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          for i in $(seq 1 100); do
+            name=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '.artifacts[].name | select(startswith("sealed-rc4-"))')
+            if [[ "$name" =~ ^sealed-rc4-[a-f0-9]{64}$ ]]; then echo "name=$name" >> "$GITHUB_OUTPUT"; exit 0; fi
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '.jobs[] | select(.name=="journeys" and .conclusion=="failure") | .name' | grep -q journeys; then exit 1; fi
+            sleep 10
+          done
+          exit 1
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ steps.compiled.outputs.name }}
+      - name: Vérifier l’identité du candidat avant signature
+        env:
+          EXPECTED: ${{ steps.compiled.outputs.name }}
+        run: |
+          set -eu
+          python3 - <<'PY'
+          import os,hashlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          f=Path(os.environ['RUNNER_TEMP'])/'one-use.key'
+          k=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          payload=Path('sealed.bin').read_bytes()
+          secret=k.exchange(X25519PublicKey.from_public_bytes(payload[:32]))
+          aad=os.environ['SOURCE'].encode()
+          key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=aad).derive(secret)
+          candidate=AESGCM(key).decrypt(payload[32:44],payload[44:],aad)
+          assert 'sealed-rc4-'+hashlib.sha256(candidate).hexdigest()==os.environ['EXPECTED']
+          Path('candidate.apk').write_bytes(candidate)
+          PY
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging candidate.apk > meta
+          grep -F "package: name='cm.naxa.loyable' versionCode='4' versionName='0.1.3'" meta
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 candidate.apk
+      - name: Signer le fichier contrôlé avec le coffre dédié
+        env:
+          STORE: ${{ secrets.LOYABLE_SIGNING_KEYSTORE_B64 || secrets.LOYABLE_ANDROID_KEYSTORE_BASE64 || secrets.LOYABLE_KEYSTORE_BASE64 || secrets.LOYABLE_RELEASE_KEYSTORE_BASE64 || secrets.LOYABLE_KEYSTORE_B64 || secrets.LOYABLE_SIGNING_KEYSTORE_BASE64 || '' }}
+          SECRET: ${{ secrets.LOYABLE_SIGNING_STORE_PASSWORD || secrets.LOYABLE_ANDROID_KEYSTORE_PASSWORD || secrets.LOYABLE_STORE_PASS || secrets.LOYABLE_STORE_PASSWORD || secrets.LOYABLE_RELEASE_STORE_PASSWORD || secrets.LOYABLE_KEYSTORE_PASSWORD || '' }}
+          KEYNAME: ${{ secrets.LOYABLE_SIGNING_KEY_ALIAS || vars.LOYABLE_SIGNING_KEY_ALIAS || secrets.LOYABLE_KEY_ALIAS || vars.LOYABLE_KEY_ALIAS || secrets.LOYABLE_RELEASE_KEY_ALIAS || vars.LOYABLE_RELEASE_KEY_ALIAS || '' }}
+          ENTRY: ${{ secrets.LOYABLE_SIGNING_KEY_PASSWORD || secrets.LOYABLE_KEY_PASS || secrets.LOYABLE_KEY_PASSWORD || secrets.LOYABLE_RELEASE_KEY_PASSWORD || '' }}
+          REFERENCE: ${{ vars.LOYABLE_SIGNING_CERT_SHA256 || 'ee4ae58ceed87fdd9576f037f2bd3b2deadc0135051a2258000c31b77b86f493' }}
+        run: |
+          set -euo pipefail
+          umask 077
+          d=$(mktemp -d /dev/shm/key.XXXXXX)
+          trap 'rm -rf -- "$d"' EXIT
+          printf '%s' "$STORE" | tr -d '[:space:]' | base64 -d > "$d/official.p12"
+          unset STORE
+          expected=$(printf '%s' "$REFERENCE" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')
+          test "$expected" = "ee4ae58ceed87fdd9576f037f2bd3b2deadc0135051a2258000c31b77b86f493"
+          test "${#expected}" = 64
+          if [[ -z "$KEYNAME" ]]; then
+            keytool -J-Duser.language=en -J-Duser.country=US -list -rfc -keystore "$d/official.p12" -storetype PKCS12 -storepass:env SECRET > "$d/list"
+            test "$(grep -c '^Alias name: ' "$d/list")" = 1
+            KEYNAME=$(sed -n 's/^Alias name: //p' "$d/list")
+          fi
+          keytool -exportcert -keystore "$d/official.p12" -storetype PKCS12 -storepass:env SECRET -alias "$KEYNAME" > "$d/cert"
+          test "$(sha256sum "$d/cert" | cut -d' ' -f1)" = "$expected"
+          openssl x509 -inform DER -in "$d/cert" -checkend 0 -noout
+          export ENTRY="${ENTRY:-$SECRET}"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks "$d/official.p12" --ks-type PKCS12 --ks-key-alias "$KEYNAME" --ks-pass env:SECRET --key-pass env:ENTRY --out signed.apk candidate.apk
+      - name: Attester le certificat et les signatures du fichier final
+        env:
+          REFERENCE: ${{ vars.LOYABLE_SIGNING_CERT_SHA256 || 'ee4ae58ceed87fdd9576f037f2bd3b2deadc0135051a2258000c31b77b86f493' }}
+        run: |
+          set -euo pipefail
+          expected=$(printf '%s' "$REFERENCE" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')
+          test "$expected" = "ee4ae58ceed87fdd9576f037f2bd3b2deadc0135051a2258000c31b77b86f493"
+          test "${#expected}" = 64
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs signed.apk > proof
+          grep 'Verified using v2 scheme .*true' proof
+          grep 'Verified using v3 scheme .*true' proof
+          grep -Fx "Signer #1 certificate SHA-256 digest: $expected" proof
+          test "$(grep -c '^Signer #[0-9]\+ certificate SHA-256 digest:' proof)" = 1
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 signed.apk
+          sha256sum signed.apk
+      - name: Accélération Android
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Contrôler le lancement et les filtres hors connexion
+        run: |
+          cat > start.sh <<'SH'
+          set -euo pipefail
+          pkg=cm.naxa.loyable
+          adb root
+          adb wait-for-device
+          test "$(adb shell id -u | tr -d '\r')" = 0
+          check() {
+            adb shell am force-stop "$pkg"
+            entry=$(adb shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "$pkg" | tail -1 | tr -d '\r')
+            case "$entry" in "$pkg/"*) ;; *) exit 3;; esac
+            adb shell am start -W -n "$entry" > startstats
+            grep -F 'Status: ok' startstats
+            grep -E '^(LaunchState|TotalTime|WaitTime):' startstats || true
+            sleep 10
+            adb shell dumpsys gfxinfo "$pkg" | grep -E '^(Total frames rendered|Janky frames:|[0-9]+th percentile)' | head -9 || true
+            adb shell pidof "$pkg"
+            adb shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity|ResumedActivity:' | grep -F "$pkg/"
+            for n in 1 2 3; do
+              if adb shell uiautomator dump /sdcard/qa.xml >/dev/null && adb exec-out cat /sdcard/qa.xml > qa.xml && grep -Fq "$pkg" qa.xml; then
+                echo "UI $pkg OK"
+                return
+              fi
+              sleep 2
+            done
+            exit 4
+          }
+          first() {
+            adb shell dumpsys package "$pkg" | tr -d '\r' | awk -F= '/firstInstallTime=/{if(!s){print $2;s=1}}'
+          }
+          version() {
+            adb shell dumpsys package "$pkg" | grep "versionCode=$1 "
+          }
+          adb shell svc wifi disable
+          adb shell svc data disable
+          adb shell 'if ip link show eth0 >/dev/null 2>&1; then ip link set eth0 down; fi'
+          adb shell 'sleep 2; if ip route get 192.0.2.1 >/dev/null 2>&1; then exit 1; fi'
+          adb install signed.apk
+          version 4
+          check
+          echo INSTALL_OK_CLEAN
+          check
+          echo OFFLINE_COLD_START_OK
+          # Vérification des filtres du manifeste, appareil isolé et paquet explicite.
+          intent() {
+            adb shell cmd package resolve-activity --brief -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d "$1" -p "$pkg" | tr -d '\r'
+          }
+          for path in locataire parrainage; do
+            url="https://loyable.naxa.cm/$path"
+            intent "$url" | grep -F "$pkg/"
+            adb shell am start -W -S -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d "$url" -p "$pkg" | grep -F 'Status: ok'
+            sleep 3
+            adb shell dumpsys gfxinfo "$pkg" | grep -E '^(Total frames rendered|Janky frames:|[0-9]+th percentile)' | head -9 || true
+            adb shell pidof "$pkg"
+            echo "APP_LINK_FILTER_OK $path"
+          done
+          for url in https://fixture.invalid/locataire https://loyable.naxa.cm/tiers http://loyable.naxa.cm/parrainage https://loyable.naxa.cm/locataire/autre; do
+            result=$(intent "$url")
+            test -n "$result"
+            if grep -Fq "$pkg/" <<< "$result"; then exit 5; fi
+          done
+          if adb logcat -b crash -d -v raw | grep -F "Process: $pkg"; then exit 1; fi
+          echo APP_LINK_FILTER_DENY_4
+          SH
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          script: bash start.sh
