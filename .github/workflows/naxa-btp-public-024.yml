@@ -1,0 +1,93 @@
+name: NAXA BTP · Navigation du binaire public 0.24
+on:
+  push:
+    branches: [qa/naxa-btp-navigation-466fd987]
+    paths: ['.github/workflows/naxa-btp-public-024.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Vérifier le téléchargement public
+        run: |
+          curl --retry 4 -fsSL 'https://github.com/kenzimayaka-glitch/NAXA/releases/download/naxa-btp-0.24-24/NAXA-BTP-0.24.apk' -o NAXA-BTP-0.24.apk
+          echo '1bd90ff3b0972e43517a09f1f939edcbcdd01bd8d7632fc67ccb2a8c336304f1  NAXA-BTP-0.24.apk' | sha256sum -c -
+      - uses: actions/upload-artifact@v7
+        with:
+          archive: false
+          path: NAXA-BTP-0.24.apk
+          retention-days: 1
+      - name: Préparer les contrôles
+        run: |
+          sudo chmod 666 /dev/kvm
+          cat > verify.py <<'PY'
+          import subprocess as sp,re,time,xml.etree.ElementTree as ET
+          def adb(*cmd):
+           return sp.check_output(['adb',*map(str,cmd)],timeout=40).decode().strip()
+          def sh(*cmd):return adb('shell',*cmd)
+          pkg='cm.naxa.btp'
+          def screen():
+           for _ in range(4):
+            try:
+             sh('uiautomator','dump','/sdcard/btp.xml')
+             return ET.fromstring(adb('exec-out','cat','/sdcard/btp.xml'))
+            except Exception:time.sleep(1)
+           raise RuntimeError("ACCESS_TREE")
+          def items(t):
+           return [(n.get('text','') or n.get('content-desc',''),n) for n in t.iter("node")]
+          def locate(t,label):
+           m=[n for s,n in items(t) if s==label]
+           assert m,("MISSING",label,len(items(t)))
+           return max(m,key=lambda n:int(re.findall(r'\d+',n.get("bounds"))[1]))
+          def click(n):
+           a,b,c,d=map(int,re.findall(r'\d+',n.get('bounds')))
+           sh("input","tap",(a+c)//2,(b+d)//2)
+           time.sleep(1.2)
+          def launch():
+           sh("am","force-stop",pkg)
+           sh("am","start","-W","-n",pkg+"/.MainActivity")
+           time.sleep(3)
+           return screen()
+          def check(t,label):
+           assert any(label in x for x,_ in items(t)),("ABSENT",label,len(items(t)))
+          def exercise(scale,night):
+           sh("settings","put","system","font_scale",scale)
+           sh("cmd","uimode","night",night)
+           t=launch()
+           tabs=['Home','Sites','Field','Resources','Account']
+           for i,label in enumerate(tabs):
+            locate(t,label)
+            if i:
+             click(locate(t,label))
+             t=screen()
+            check(t,['Offline trial','No drafts','New draft','No records yet','Version 0.24'][i])
+            print("BTP_ROOT",night,scale,label,"PASS",flush=True)
+           click(locate(t,'Home'))
+           t=screen()
+           check(t,'Sign in to site')
+           click(locate(t,'Sign in to site'))
+           t=screen()
+           check(t,'Password')
+           assert not any(n.get('enabled')=='true' and s=='Sign in' for s,n in items(t))
+           sh('input','keyevent','BACK')
+           time.sleep(1)
+           check(screen(),'Offline trial')
+           print("BTP_LOGIN_DISMISS",night,scale,"PASS",flush=True)
+          sh('cmd','connectivity','airplane-mode','enable')
+          sh('svc','wifi','disable')
+          sh('svc','data','disable')
+          assert adb("install","--no-streaming","NAXA-BTP-0.24.apk").endswith('Success')
+          exercise(1,'no')
+          exercise(1.5,'yes')
+          print("BTP_SIGNED_NAV_OK")
+          PY
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          profile: pixel_6
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: python3 verify.py
