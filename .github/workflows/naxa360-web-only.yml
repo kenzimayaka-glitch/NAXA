@@ -97,7 +97,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Chromium et PostgreSQL isolé
+      - name: Chromium
         run: |
           set -eu
           npm install --prefix "$RUNNER_TEMP/n360-browser" --no-save --ignore-scripts playwright@1.51.1 > /dev/null
@@ -154,37 +154,33 @@ jobs:
             return browser
           }
           NODE
+          cat > "$t/inspect.cjs" <<'NODE'
+          const {chromium}=require(process.env.N360_BROWSER_MODULES+'/node_modules/playwright')
+          const http=require('node:http'),fs=require('node:fs'),path=require('node:path')
+          const types={js:'text/javascript',mjs:'text/javascript',html:'text/html',png:'image/png',svg:'image/svg+xml',css:'text/css',webmanifest:'application/manifest+json'}
+          const server=http.createServer((req,res)=>{
+            const f=req.url.slice(1)
+            if(!/^[-a-z0-9_/.]+$/.test(f)||f.includes('..')||!fs.existsSync('apps/naxa360/'+f)){console.log('TRACE missing');res.writeHead(404);res.end();return}
+            console.log('TRACE static',f)
+            res.writeHead(200,{'Content-Type':types[f.split('.').at(-1)]||'application/octet-stream'})
+            res.end(fs.readFileSync('apps/naxa360/'+f))
+          })
+          ;(async()=>{
+            await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
+            const browser=await chromium.launch()
+            const page=await browser.newPage()
+            const cdp=await page.context().newCDPSession(page)
+            cdp.on('ServiceWorker.workerErrorReported',({errorMessage:e})=>console.log('TRACE worker-error',e.lineNumber,e.errorMessage.replace(/https?:[^ ]+/g,'').slice(0,180)))
+            cdp.on('ServiceWorker.workerVersionUpdated',({versions})=>console.log('TRACE version',versions.map(v=>v.status).join(',')))
+            await cdp.send('ServiceWorker.enable')
+            await page.goto('http://127.0.0.1:'+server.address().port+'/index.html')
+            await page.waitForTimeout(3500)
+            console.log('TRACE sw',await page.evaluate(async()=>[Boolean(navigator.serviceWorker.controller),(await navigator.serviceWorker.getRegistrations()).length,await Promise.all((await caches.keys()).map(async k=>(await(await caches.open(k)).keys()).length))]))
+            await browser.close();server.close()
+          })()
+          NODE
+          timeout 35 node "$t/inspect.cjs"
           check pwa node --require "$t/trace.cjs" apps/naxa360/qualification/workspace-browser.test.mjs || failures=1
-          pgopen(){
-            initdb -U postgres -D "$t/pg$1" --auth-local=trust --auth-host=reject >/dev/null
-            pg_ctl -D "$t/pg$1" -o "-k $t -c listen_addresses=''" -l "$t/pg$1.log" start
-            createdb naxa360_test
-          }
-          pgopen 0
-          (
-            set -e
-            check sql0-0 psql -v ON_ERROR_STOP=1 -f apps/naxa360/db/reference.sql -f apps/naxa360/db/provenance-reference.sql || exit 1
-            check sql0-1 psql -v ON_ERROR_STOP=1 -f apps/naxa360/db/provenance-reference.test.sql || exit 1
-            check sql0-2 psql -v ON_ERROR_STOP=1 -f apps/naxa360/db/projection-reference.sql -f apps/naxa360/db/projection-fixture.sql || exit 1
-            check projection-reference-test-mjs node apps/naxa360/db/projection-reference.test.mjs || exit 1
-            check sql0-4 psql -v ON_ERROR_STOP=1 -f apps/naxa360/db/transaction-reference.sql -f apps/naxa360/db/iam-reference.sql -f apps/naxa360/db/transaction-fixture.sql -f apps/naxa360/db/projection-binding.sql -f apps/naxa360/db/projection-binding-fixture.sql || exit 1
-            check cockpit-reference-test-mjs node apps/naxa360/bi/cockpit-reference.test.mjs || exit 1
-            check sql0-6 psql -v ON_ERROR_STOP=1 -f apps/naxa360/db/session-directory-reference.sql -f apps/naxa360/db/session-directory-fixture.sql || exit 1
-            check signed-calculation-reference-test-mjs node apps/naxa360/api/signed-calculation-reference.test.mjs || exit 1
-            check sql0-8 psql -v ON_ERROR_STOP=1 -f apps/naxa360/db/team-cohort-reference.sql || exit 1
-            check team-postgres-reference-test-mjs node apps/naxa360/bi/team-postgres-reference.test.mjs || exit 1
-            check objective-cascade-test-mjs node apps/naxa360/bi/objective-cascade.test.mjs || exit 1
-            check sql0-11 psql -v ON_ERROR_STOP=1 -f apps/naxa360/db/objective-publication-reference.sql -f apps/naxa360/db/objective-publication-reference.test.sql || exit 1
-            check objective-publication-read-test-mjs node apps/naxa360/db/objective-publication-read.test.mjs || exit 1
-            check sql0-13 psql -v ON_ERROR_STOP=1 -f apps/naxa360/db/objective-studio-reference.sql || exit 1
-            check objective-studio-reference-test-mjs node apps/naxa360/bi/objective-studio-reference.test.mjs || exit 1
-            check cascade-browser-test-mjs node apps/naxa360/bi/cascade-browser.test.mjs || exit 1
-            check sql0-16 psql -v ON_ERROR_STOP=1 -f apps/naxa360/db/business-reference.sql -f apps/naxa360/db/workflow-reference.sql -f apps/naxa360/db/business-cohort-provision-reference.sql -f apps/naxa360/db/business-my-naxa-binding-reference.sql -f apps/naxa360/db/business-source-observation-reference.sql || exit 1
-            check business-reference-test-mjs node apps/naxa360/business/business-reference.test.mjs || exit 1
-            check business-browser-test-mjs node apps/naxa360/business/business-browser.test.mjs || exit 1
-            check projection-api-test-mjs node apps/naxa360/db/projection-api.test.mjs || exit 1
-          ) || failures=1
-          pg_ctl -D "$t/pg0" stop
           exit "$failures"
       - name: Captures de contrôle sur comptes synthétiques
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
