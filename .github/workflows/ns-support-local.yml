@@ -1,0 +1,107 @@
+name: Services - Passerelle de support locale
+on:
+  push:
+    branches: ['qa/services-double-sim-20261227']
+    paths: ['.github/workflows/ns-support-local.yml', 'qa-support/**']
+permissions:
+  contents: read
+jobs:
+  bridge:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: naxa_bridge_ci
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d naxa_bridge_ci"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: "5432"
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGDATABASE: naxa_bridge_ci
+    defaults:
+      run:
+        working-directory: integration/FAMILLE-NAXA
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            qa-registre
+            qa-support
+            integration/FAMILLE-NAXA/docs/naxa-security/contracts
+            integration/FAMILLE-NAXA/supabase/migrations
+            integration/FAMILLE-NAXA/.github/scripts/naxa-services
+            integration/FAMILLE-NAXA/.github/workflows
+            integration/FAMILLE-NAXA/docs/naxa-services/operations
+            integration/FAMILLE-NAXA/apps/android/naxa-services
+            integration/FAMILLE-NAXA/apps/android/naxa-services-beneficiary
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-customer-promotions
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-notifications
+            integration/FAMILLE-NAXA/apps/web/naxa-services
+            integration/FAMILLE-NAXA/scripts/naxa-services
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-referrals
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-meeting-media
+            integration/FAMILLE-NAXA/supabase/functions/_shared
+            integration/FAMILLE-NAXA/infra/backup
+            integration/FAMILLE-NAXA/supabase/drafts
+            integration/FAMILLE-NAXA/supabase/tests/drafts
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-auth
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-accounting
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-attendance-cleanup
+            integration/FAMILLE-NAXA/packages
+      - name: Contrôler le contenu du candidat avant exécution
+        id: integrity
+        run: |
+          cp -a "$GITHUB_WORKSPACE/qa-registre/." .
+          cp -a "$GITHUB_WORKSPACE/qa-support/." .
+          python - <<'PY'
+          import pathlib, json, hashlib
+          manifest = json.load(open("source.json"))
+          for p, expected in manifest["blobs"].items():
+              b = pathlib.Path(p).read_bytes()
+              assert hashlib.sha1(b"blob %d\0"%len(b)+b).hexdigest() == expected, p
+          print("SOURCE", manifest["commit"],len(manifest["blobs"]), "blobs vérifiés")
+          PY
+      - name: Verify exact donor and isolated database
+        run: |
+          test "$(git hash-object docs/naxa-security/contracts/backend-candidate.sql)" = 3f437d637cd6efdf9c5f30917a12f580e71e8599
+          test "$(git hash-object docs/naxa-security/contracts/media-issue-candidate.sql)" = 16c1872b296238fceb7a735c7a7854c2685f8a89
+          test "$(git hash-object docs/naxa-security/contracts/media-manage-candidate.sql)" = 09affeb8080de1d4abeec70b826eb2595dbc53b7
+          test "$PGHOST" = 127.0.0.1
+          test "$PGDATABASE" = naxa_bridge_ci
+          if ! command -v psql >/dev/null; then
+            sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- update
+            sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- install -y postgresql-client
+          fi
+      - name: Apply existing contracts in disposable PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql -v ON_ERROR_STOP=1 -f supabase/tests/drafts/naxa_services_postgres_bootstrap.sql
+          for draft in supabase/drafts/naxa_services_v1.sql supabase/drafts/naxa_services_v2_activity_onboarding_management.sql supabase/drafts/naxa_services_v3_operations_rewards_sync.sql supabase/drafts/naxa_services_v4_supplier_accounting_forecast.sql; do
+            test "$(tail -n 1 "$draft")" = "rollback;"
+            sed -E '$s/rollback;/commit/' "$draft" | psql -v ON_ERROR_STOP=1
+          done
+          psql -v ON_ERROR_STOP=1 -f supabase/drafts/0001_famille_core_proposed.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/0002_famille_core_rls.sql
+          for name in backend operations attendance module-requests module-review service-execution integration-boundary field-operations gateway-ingest trust-services safety-source media-issue diagnostic-correlation livecare case-report erp-execution visitor-pass audit-timeline activity-notifications extended-report audit-page audit-access audit-export audit-retention business-catalog control-environment media-manage; do
+            psql -v ON_ERROR_STOP=1 -f "docs/naxa-security/contracts/$name-candidate.sql"
+          done
+      - name: Verify bridge and permissions using synthetic fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          draft=docs/naxa-services/NAXA_SERVICES_SUPPORT_SECURITY_BRIDGE_CANDIDATE.sql
+          test "$(tail -n 1 "$draft")" = "rollback;"
+          sed -E '$s/rollback;/commit/' "$draft" | psql -v ON_ERROR_STOP=1
+          psql -v ON_ERROR_STOP=1 -f docs/naxa-services/NAXA_SERVICES_SUPPORT_SECURITY_BRIDGE_TEST.sql
