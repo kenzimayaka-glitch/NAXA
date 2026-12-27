@@ -1,5 +1,5 @@
 name: NAXA 360 Android UI
-run-name: NAXA 360 · bc2d954d · API 35
+run-name: NAXA 360 · 1ee9687b · API 35
 on:
   push:
     branches: ['ci/naxa360-ui-20261227']
@@ -12,9 +12,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
-      SOURCE: 'bc2d954d9c45bda57c7c1d6b5644d0f5b9d851d5'
-      TREE: 'c5a64522e651f559d13965ebbe2839140cc87b34'
-      PACKED: '8bb611a83190985f2acbba0dc9f77e22a539af676330fbdf17cd0431213e90e1'
+      SOURCE: '1ee9687b50867d9484b5c358257e7c3729d68728'
+      TREE: '2e97c16773e3f92a9944f2783238efc3ddfaf0e3'
+      PACKED: '7ce32631149df5d12536e1cd00fc51d33d95b5c5c81cddbbd36b494ef7baa9e9'
       GRADLE_OPTS: '-Dorg.gradle.jvmargs=-Xmx4096m'
       APP: apps/android/naxa360
     steps:
@@ -109,7 +109,7 @@ jobs:
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' > "$RUNNER_TEMP/jvm.log" 2>&1
           fi
           check_build() {
-            gradle --continue --stacktrace --console=plain --max-workers=1 assembleDebug assembleDebugAndroidTest > "$RUNNER_TEMP/jvm.log" 2>&1
+            gradle --continue --stacktrace --console=plain --max-workers=1 testDebugUnitTest --tests cm.naxa.naxa360.OrgOfficeTest --tests cm.naxa.naxa360.PolicyOfficeTest assembleDebug assembleDebugAndroidTest > "$RUNNER_TEMP/jvm.log" 2>&1
           }
           if ! check_build && grep -Eq 'repo.maven.apache.org.*status code 429' "$RUNNER_TEMP/jvm.log"; then
             mkdir -p "$HOME/.gradle/init.d"
@@ -191,7 +191,7 @@ jobs:
             sudo -n systemctl stop "$unit.service" || true
             if sudo -n systemctl is-active --quiet "$unit.service"; then code=1; fi
             if adb reverse --list | grep -Fq "$port"; then code=1; fi
-            if [ "$code" -eq 0 ]; then touch "$tmp/service-clean.ok"; fi
+            if ! sudo -n systemctl is-active --quiet "$unit.service" && ! adb reverse --list | grep -Fq "$port"; then touch "$tmp/service-clean.ok"; fi
             exit "$code"
           }
           trap cleanup EXIT
@@ -219,14 +219,10 @@ jobs:
           adb reverse "$port" "$port"
           adb reverse --list | grep -Fq "$port $port"
           touch "$tmp/service-ready.ok"
-          code=0
-          gradle -p apps/android/naxa360 --console=plain --max-workers=1 -Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.naxa360.PersonalVisitsReportTest,cm.naxa.naxa360.GoalComparisonTest,cm.naxa.naxa360.PersonalShellMatrixTest,cm.naxa.naxa360.FeedSchemaTest,cm.naxa.naxa360.FieldDeviceTest,cm.naxa.naxa360.PolicyImportPanelTest,cm.naxa.naxa360.NfrLabTest connectedDebugAndroidTest > "$RUNNER_TEMP/android.log" 2>&1 || code=$?
-          (
-            cd "$APP"
-            adb logcat -d -b main -v raw -s NAXA360NFR:I '*:S' | python3 ci/nfr_metrics.py > "$tmp/nfr.txt"
-          ) || code=1
+          rc=0
+          gradle -p apps/android/naxa360 --console=plain --max-workers=1 -Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.naxa360.RuleLedgerDeviceTest,cm.naxa.naxa360.OrgJourneyTest,cm.naxa.naxa360.CrmJourneyTest,cm.naxa.naxa360.PerfDeskDeviceTest,cm.naxa.naxa360.AutoJournalDeviceTest,cm.naxa.naxa360.PolicyImportPanelTest connectedDebugAndroidTest > "$RUNNER_TEMP/android.log" 2>&1 || rc=$?
           python3 "$tmp/offline.py" post
-          exit "$code"
+          exit "$rc"
           SH
       - name: Android instrumentation API 35
         uses: reactivecircus/android-emulator-runner@v2
@@ -237,47 +233,13 @@ jobs:
           script: bash "$RUNNER_TEMP/loopback.sh" > "$RUNNER_TEMP/loopback.log" 2>&1
       - name: Enforce JVM and assembly result after instrumentation
         run: test ! -f "$RUNNER_TEMP/gradle-failed"
-      - name: Seal failed build diagnostics for the one-use recipient
-        if: failure()
-        id: sealed
-        run: |
-          umask 077
-          python3 - <<'PY'
-          import os,pathlib,zlib,hashlib,json
-          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
-          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-          from cryptography.hazmat.primitives import hashes,serialization as s
-          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-          temp=pathlib.Path(os.environ['RUNNER_TEMP'])
-          logs={n:(temp/n).read_text(errors='replace') for n in ('jvm.log','android.log','loopback.log','service.log') if (temp/n).is_file()}
-          for i,p in enumerate((pathlib.Path(os.environ['APP'])/'build/outputs/androidTest-results/connected').rglob('TEST-*.xml')):
-              logs['android-'+str(i)+'.xml']=p.read_text(errors='replace')
-          for i,p in enumerate((pathlib.Path(os.environ['APP'])/'build/test-results/testDebugUnitTest').rglob('TEST-*.xml')):
-              logs['jvm-'+str(i)+'.xml']=p.read_text(errors='replace')
-          if not logs: raise SystemExit(0)
-          raw=zlib.compress(json.dumps(logs).encode(),9)
-          aad=('diagnostic/'+os.environ['GITHUB_RUN_ID']+'/'+os.environ['SOURCE']).encode()
-          receiver=X25519PublicKey.from_public_bytes(bytes.fromhex('47a23bcff48501d2a85fc87cfe0c38c22a67222f0659b846bc80aeb0ff4b0a31'))
-          key=X25519PrivateKey.generate()
-          derived=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=aad).derive(key.exchange(receiver))
-          nonce=os.urandom(12)
-          sealed=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw)+nonce+AESGCM(derived).encrypt(nonce,raw,aad)
-          (temp/'diagnostic.sealed').write_bytes(sealed)
-          with open(os.environ['GITHUB_OUTPUT'],'a') as out: print('ready=true',file=out)
-          PY
-      - uses: actions/upload-artifact@v4
-        if: failure() && steps.sealed.outputs.ready == 'true'
-        with:
-          name: naxa360-diagnostic-${{ github.run_id }}
-          path: ${{ runner.temp }}/diagnostic.sealed
-          retention-days: 1
       - name: Verify selected coverage and report sanitized diagnostics
         if: always()
         run: |
           python3 - <<'PY'
           import hashlib,os,pathlib,re,xml.etree.ElementTree as ET
           root=pathlib.Path(os.environ["APP"])/"build"
-          scopes={"jvm":[],"android":["PersonalVisitsReportTest","GoalComparisonTest","PersonalShellMatrixTest","FeedSchemaTest","FieldDeviceTest","PolicyImportPanelTest","NfrLabTest"]}
+          scopes={"jvm":["OrgOfficeTest","PolicyOfficeTest"],"android":["RuleLedgerDeviceTest","OrgJourneyTest","CrmJourneyTest","PerfDeskDeviceTest","AutoJournalDeviceTest","PolicyImportPanelTest"]}
           ok=True
           tags=("Could not resolve","Could not find","Compilation error","status code 429","No connected devices","OutOfMemoryError","SDK location not found","requires Android Gradle plugin","Minimum supported Gradle version","incompatible version of Kotlin","compileSdk","resource linking failed","Manifest merger failed","Duplicate class","daemon disappeared","Failed to install","Could not determine the dependencies")
           messages=("Unresolved reference","Cannot infer type","Type mismatch","Argument type mismatch","No value passed","Too many arguments","None of the following","Overload resolution ambiguity","Cannot access","Syntax error","Expecting","Composable invocations","Redeclaration","Conflicting overloads","Cannot find a parameter","Cannot assign","Return type mismatch","Initializer type mismatch","is not abstract","does not have a companion object","must be exhaustive","is deprecated","opt-in","Inapplicable candidate","Cannot use")
@@ -310,7 +272,7 @@ jobs:
               failed=[t for t in tests if t.find("error") is not None or t.find("failure") is not None]
               passed=[t for t in tests if t not in failed and t.find("skipped") is None]
               print("Coverage",key,len(passed),"failed",len(failed),"skipped",len(tests)-len(failed)-len(passed))
-              ok &= len(passed)==len(tests)==(35 if key=='jvm' else 14)
+              ok &= len(passed)==len(tests)==(15 if key=='jvm' else 22)
               matched=0
               for cls in scopes[key]:
                   name,_,method=cls.partition("#")
@@ -327,15 +289,43 @@ jobs:
           temp=pathlib.Path(os.environ["RUNNER_TEMP"])
           checks=[(temp/(s+".ok")).exists() for s in ("before-offline","service-ready","post-offline","service-clean")]
           print("Persistence","offline",checks[0],"health-200-and-reverse",checks[1],"offline-after",checks[2],"cleanup",checks[3])
-          ok &= all(checks) and len(passed)==14
-          row=(temp/"nfr.txt").read_text().strip() if (temp/"nfr.txt").is_file() else ""
-          metrics=re.fullmatch(r"NFR01 v=1 warmup=5 count=40 http_json_us=([0-9]{1,12}) projection_us=([0-9]{1,12}) read_us=([0-9]{1,12}) draw_us=([0-9]{1,12}) dashboard_us=([0-9]{1,12}) restore_us=([0-9]{1,12})",row)
-          if metrics:
-              for label,value in zip(("http_json_us","projection_us","read_us","draw_us","dashboard_us","restore_us"),metrics.groups()):
-                  print("NFR01",label,int(value))
-          else: ok=False
+          ok &= all(checks)
           if not ok: raise SystemExit(1)
           PY
+      - name: Seal failed build diagnostics for the one-use recipient
+        if: failure()
+        id: sealed
+        run: |
+          umask 077
+          python3 - <<'PY'
+          import os,pathlib,zlib,hashlib,json
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes,serialization as s
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          temp=pathlib.Path(os.environ['RUNNER_TEMP'])
+          logs={n:(temp/n).read_text(errors='replace') for n in ('jvm.log','android.log','loopback.log','service.log') if (temp/n).is_file()}
+          for i,p in enumerate((pathlib.Path(os.environ['APP'])/'build/outputs/androidTest-results/connected').rglob('TEST-*.xml')):
+              logs['android-'+str(i)+'.xml']=p.read_text(errors='replace')
+          for i,p in enumerate((pathlib.Path(os.environ['APP'])/'build/test-results/testDebugUnitTest').rglob('TEST-*.xml')):
+              logs['jvm-'+str(i)+'.xml']=p.read_text(errors='replace')
+          if not logs: raise SystemExit(0)
+          raw=zlib.compress(json.dumps(logs).encode(),9)
+          aad=('diagnostic/'+os.environ['GITHUB_RUN_ID']+'/'+os.environ['SOURCE']).encode()
+          receiver=X25519PublicKey.from_public_bytes(bytes.fromhex('f5cf2ffd94c3c634e9de323eb6d1039ad7f4b7b6d5d286936b20becebd8eec6c'))
+          key=X25519PrivateKey.generate()
+          derived=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=aad).derive(key.exchange(receiver))
+          nonce=os.urandom(12)
+          sealed=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw)+nonce+AESGCM(derived).encrypt(nonce,raw,aad)
+          (temp/'diagnostic.sealed').write_bytes(sealed)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as out: print('ready=true',file=out)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: failure() && steps.sealed.outputs.ready == 'true'
+        with:
+          name: naxa360-diagnostic-${{ github.run_id }}
+          path: ${{ runner.temp }}/diagnostic.sealed
+          retention-days: 1
       - name: Clear local diagnostic files
         if: always()
         run: |
