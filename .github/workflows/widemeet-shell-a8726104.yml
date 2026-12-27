@@ -1,4 +1,4 @@
-name: WideMeet · Focus TalkBack et synthèse vocale Android 35
+name: WideMeet · Admission native et flux vidéo sur deux émulateurs
 on:
   push:
     branches: ['qa/widemeet-native-shell-a8726104']
@@ -43,7 +43,7 @@ jobs:
           keyfile=pathlib.Path(os.environ['RUNNER_TEMP'])/'receiver.pem'
           private=serialization.load_pem_private_key(keyfile.read_bytes(),password=None)
           keyfile.unlink()
-          key=HKDF(hashes.SHA256(),32,None,b'wm-qa-v1').derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('6f455ef22705fb6fa399a9fc93f3b39286cbeaff81a32065341d053f31d41e70'))))
+          key=HKDF(hashes.SHA256(),32,None,b'wm-qa-v1').derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('9df3dea7e5c8e36ce2879797bf1aa94345d6a4702e0ef689cbe208e46c6f2e46'))))
           req=urllib.request.Request('https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/wm-qa-a8726104.capsule?ref=qa%2Fwidemeet-native-shell-a8726104',headers={'Authorization':'Bearer '+os.environ.pop('GH_TOKEN'),'Accept':'application/vnd.github.raw+json'})
           for attempt in range(48):
               try:
@@ -55,7 +55,7 @@ jobs:
                   time.sleep(10)
           else: raise SystemExit('No capsule')
           data=AESGCM(key).decrypt(blob[:12],blob[12:],b'wm-qa-v1')
-          assert hashlib.sha256(data).hexdigest()=='6cdd963e8080037365eeca9600836d05951fc0b2dd1175d354ad8cea0a730996'
+          assert hashlib.sha256(data).hexdigest()=='5264aef51dd7d824f2dd4e364bf67c46d062c104fc176b56b6f5e07837e1f8e3'
           state=json.loads(zlib.decompress(data))
           dest=pathlib.Path(os.environ['RUNNER_TEMP'])/'wm-only'
           for path,h in state['manifest'].items():
@@ -66,12 +66,27 @@ jobs:
               target.write_bytes(content)
           print('Verified files',len(state['manifest']))
           PY
-      - name: Assembler le composant de distribution isolé
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Préparer les deux terminaux sans service distant
         working-directory: ${{ runner.temp }}/wm-only
         run: |
+          set -eu
+          umask 077
+          echo WM_DEPENDENCIES
+          npm install --ignore-scripts --no-fund --no-audit livekit-server-sdk@2.20.1 ws@8.18.3 >/dev/null 2>&1
+          echo WM_LOCAL_SUITE
+          node --test --test-reporter=tap scripts/widemeet/private-relay.test.mjs > "$RUNNER_TEMP/spec" 2>&1 || { grep -E '^# (pass|fail)' "$RUNNER_TEMP/spec"; exit 1; }
+          grep -E '^# (pass|fail)' "$RUNNER_TEMP/spec"
+          node scripts/widemeet/host/lab/relay.mjs prepare
+          base=apps/android/widemeet/src
+          mkdir -p "$base/main" "$base/androidTest/java/cm/naxa/widemeet"
+          cp scripts/widemeet/host/lab/WideMeetRelayPeerTest.kt "$base/androidTest/java/cm/naxa/widemeet/"
+          echo '<manifest xmlns:android="http://schemas.android.com/apk/res/android"><uses-permission android:name="android.permission.INTERNET"/><uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/><uses-permission android:name="android.permission.CAMERA"/><uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/><application/></manifest>' > "$base/main/AndroidManifest.xml"
           cat > settings.gradle <<'END'
           pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
-          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral(); maven { url 'https://jitpack.io'; content { includeGroup 'com.github.davidliu' } } } }
           rootProject.name='WMLab'
           include ':widemeet'
           project(':widemeet').projectDir=file('apps/android/widemeet')
@@ -81,10 +96,8 @@ jobs:
           plugins {
             id 'com.android.application' version '8.13.2'
             id 'org.jetbrains.kotlin.android' version '2.2.21'
-            id 'org.jetbrains.kotlin.plugin.compose' version '2.2.21'
           }
           android {
-            buildFeatures { compose true }
             namespace 'cm.naxa.widemeet'
             compileSdk 36
             defaultConfig {
@@ -99,46 +112,107 @@ jobs:
             kotlinOptions { jvmTarget = '17' }
           }
           dependencies {
-            implementation platform('androidx.compose:compose-bom:2025.12.00')
-            implementation 'androidx.activity:activity-compose:1.12.1'
-            implementation 'androidx.compose.ui:ui'
-            implementation 'androidx.compose.material3:material3'
+            implementation 'io.livekit:livekit-android:2.11.0'
+            implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1'
+            androidTestImplementation 'androidx.test.ext:junit:1.2.1'
+            androidTestImplementation 'androidx.test:runner:1.6.2'
           }
           END
-          gradle --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g :widemeet:assembleDebug > "$RUNNER_TEMP/compile" 2>&1 || {
-            grep -E '^e: |^Execution failed|^> ' "$RUNNER_TEMP/compile" | cut -c1-190 | head -15
-            exit 1
-          }
-
-          cat > "$RUNNER_TEMP/tb.sh" <<'WM'
+          mkdir -p "$base/debug/res/raw" "$base/debug/res/xml" "$base/androidTest/assets"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -keyout "$RUNNER_TEMP/lab.key" -out "$base/debug/res/raw/wm_lab.pem" -subj "/CN=10.0.2.2" -addext "subjectAltName=IP:10.0.2.2" > /dev/null 2>&1
+          echo '<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:networkSecurityConfig="@xml/wm_lab"/></manifest>' > "$base/debug/AndroidManifest.xml"
+          echo '<network-security-config><domain-config cleartextTrafficPermitted="false"><domain>10.0.2.2</domain><trust-anchors><certificates src="@raw/wm_lab"/></trust-anchors></domain-config></network-security-config>' > "$base/debug/res/xml/wm_lab.xml"
+          cat > "$RUNNER_TEMP/wm-dual.sh" <<'WMLAB'
           set -eu
-          pkg=com.google.android.marvin.talkback
-          uid=$(adb shell pm list packages -U "$pkg" | grep "^package:$pkg " | sed -E 's/.*uid:([0-9]+).*/\1/' | tr -d '\r')
-          test -n "$uid"
-          adb shell settings put secure tts_default_synth com.google.android.tts
-          adb shell settings put secure accessibility_enabled 1
-          adb shell settings put secure enabled_accessibility_services "$pkg/com.google.android.marvin.talkback.TalkBackService:cm.naxa.widemeet/.lab.FocusReader"
-          sleep 14
-          adb shell dumpsys accessibility | grep -i talkback | grep -oE '[a-zA-Z.]+TalkBackService' | head -3 || true
-          adb shell pidof "$pkg" >/dev/null && echo WM_TALKBACK_RUNNING
-          adb shell input keyevent KEYCODE_HOME
-          sleep 2
-          adb logcat -c
-          adb shell am start -W -n cm.naxa.widemeet/.Lab >/dev/null
-          for i in $(seq 1 34);do
-            if adb logcat -d -s WideMeetLab:I | grep -q 'WM_PROOF_TAB_FOCUS_0';then break;fi
-            if test "$i" = 7;then adb shell am start -n cm.naxa.widemeet/.Lab >/dev/null;fi
+          umask 077
+          first="$(adb devices | awk '/^emulator-[0-9]+[[:space:]]+device/{print $1;exit}')"
+          test -n "$first"
+          second=emulator-5562
+          test "$first" != "$second"
+          dir="$RUNNER_TEMP"
+          trap 'adb -s "$second" emu kill >/dev/null 2>&1 || true; rm -f "$dir"/wm-peer-{a,b,boot}.log "$dir/wm-moderation.json"' EXIT
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n wmpeer -k 'system-images;android-35;default;x86_64' --force > /dev/null
+          "$ANDROID_HOME/emulator/emulator" -avd wmpeer -port 5562 -no-window -no-snapshot -no-audio -gpu swiftshader_indirect -no-boot-anim -memory 1800 -cores 2 > "$dir/wm-peer-boot.log" 2>&1 &
+          timeout 280 adb -s "$second" wait-for-device
+          for i in $(seq 1 150); do
+            if adb -s "$second" shell getprop sys.boot_completed | grep -q 1;then break;fi
             sleep 2
           done
-          sleep 4
-          adb shell pidof "$pkg" >/dev/null
-          adb logcat -d -s WideMeetLab:I | grep -oE 'WM_PROOF_[A-Z0-9_]+' || true
-          adb logcat -d -b events | grep -iE 'tts_speak|tts_v2_speak' | awk -v id="$uid" 'index($0,","id","){if ($0 ~ /success/)s++;else f++} END{print "WM_TTS_OK_"s+0"_FAIL_"f+0}'
-          adb logcat -d -b events | grep -oiE 'tts_[a-z0-9_]+' | sort | uniq -c | head -10 || true
-          adb logcat -d | grep -Ei 'TalkBackService|TextToSpeech|TtsEngine|GoogleTTS' | grep -oEi 'unable to [a-z]+|failed|error|connected|success|missing|initialized|not installed' | sort | uniq -c | head -20 || true
-          adb logcat -d -s WideMeetLab:I | grep -q WM_PROOF_TAB_FOCUS_0
-          adb shell settings delete secure enabled_accessibility_services >/dev/null
-          WM
+          adb -s "$second" shell getprop sys.boot_completed | grep -q 1
+          echo WM_DUAL_BOOT
+          adb -s "$second" shell input keyevent 82
+          adb -s "$second" install -r apps/android/widemeet/build/outputs/apk/debug/widemeet-debug.apk >/dev/null
+          adb -s "$second" install -r apps/android/widemeet/build/outputs/apk/androidTest/debug/widemeet-debug-androidTest.apk >/dev/null
+          node scripts/widemeet/host/lab/relay.mjs > "$dir/relay.log" 2>&1 &
+          for i in $(seq 1 40);do if test -s "$dir/wm-b.json";then break;fi; sleep 0.4;done
+          grep -E '^WM_[A-Z_]+$' "$dir/relay.log" || { grep -oE '[A-Za-z]+Error|relay.mjs:[0-9]+' "$dir/relay.log";exit 1; }
+          adb -s "$first" shell pm grant cm.naxa.widemeet android.permission.CAMERA
+          adb -s "$first" shell -T run-as cm.naxa.widemeet sh -c "'mkdir -p files && cat > files/wm-lab.json'" < "$dir/wm-a.json"
+          adb -s "$second" shell -T run-as cm.naxa.widemeet sh -c "'mkdir -p files && cat > files/wm-lab.json'" < "$dir/wm-b.json"
+          run_peer() {
+            adb -s "$1" logcat -c
+            timeout 290 adb -s "$1" shell am instrument -w -e wm_lab local -e wm_role "$2" -e class cm.naxa.widemeet.WideMeetRelayPeerTest cm.naxa.widemeet.test/androidx.test.runner.AndroidJUnitRunner > "$dir/wm-peer-$2.log"
+          }
+          run_peer "$first" a &
+          pa=$!
+          run_peer "$second" b &
+          pb=$!
+          extract() { adb -s "$1" logcat -d -s WideMeetLab:I | grep -oE 'WM_DUAL_[A-Z_]+' || true; }
+          for i in $(seq 1 90); do
+            if extract "$first" | grep -q WM_DUAL_READY && extract "$second" | grep -q WM_DUAL_READY;then
+              touch "$dir/wm-withdraw"
+              break
+            fi
+            if ! kill -0 "$pa" || ! kill -0 "$pb";then break;fi
+            sleep 2
+          done
+          wait "$pa" || true
+          wait "$pb" || true
+          extract "$first" | sed 's/WM_DUAL_/WM_DUAL_A_/'
+          extract "$second" | sed 's/WM_DUAL_/WM_DUAL_B_/'
+          grep -hoE '(WideMeetRelayPeerTest.kt:[0-9]+|[A-Za-z]+Exception|[A-Za-z]+Error|OK .1 test.)' "$dir"/wm-peer-{a,b}.log | head -20 || true
+          for side in a b; do grep -qF 'OK (1 test)' "$dir/wm-peer-$side.log"; done
+          extract "$second" | grep -q WM_DUAL_REMOVED
+          extract "$first" | grep -q WM_DUAL_PEER_LEFT
+          sleep 3
+          grep '^WM_REVOKED_AND_REJOIN_DENIED$' "$dir/relay.log"
+          extract "$second" | grep -q WM_DUAL_REMOTE_FRAMES
+          echo WM_DUAL_COMPLETE
+          WMLAB
+          cat > "$RUNNER_TEMP/wm-proxy.py" <<'PY'
+          import asyncio,ssl,sys
+          async def copy(reader,writer):
+              try:
+                  while buf:=await reader.read(65536):
+                      writer.write(buf)
+                      await writer.drain()
+              finally: writer.close()
+          async def handle(r,w):
+              ir,iw=await asyncio.open_connection('127.0.0.1',7881)
+              await asyncio.gather(copy(r,iw),copy(ir,w),return_exceptions=True)
+          async def main():
+              ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+              ctx.load_cert_chain(sys.argv[1],sys.argv[2])
+              async with await asyncio.start_server(handle,'127.0.0.1',7443,ssl=ctx) as server:
+                  await server.serve_forever()
+          asyncio.run(main())
+          PY
+      - name: Assembler le banc Android isolé
+        working-directory: ${{ runner.temp }}/wm-only
+        run: |
+          gradle --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g :widemeet:assembleDebug :widemeet:assembleDebugAndroidTest > "$RUNNER_TEMP/compile" 2>&1 || {
+            grep -E '^e: |^Execution failed|^ *>|Could not find ' "$RUNNER_TEMP/compile" | cut -c1-190 | head -15
+            exit 1
+          }
+      - name: Serveur LiveKit éphémère sur la boucle locale
+        working-directory: ${{ runner.temp }}/wm-only
+        run: |
+          set -eu
+          docker run --rm --detach --name wm-test-local --log-driver none -p 127.0.0.1:7880:7880 -p 127.0.0.1:7883:7883 -p 127.0.0.1:7882:7882/udp -v "$RUNNER_TEMP/lab.yaml:/etc/wm.yaml:ro" livekit/livekit-server:v1.8.4 --config /etc/wm.yaml > /dev/null
+          python3 -m py_compile "$RUNNER_TEMP/wm-proxy.py"
+          python3 "$RUNNER_TEMP/wm-proxy.py" apps/android/widemeet/src/debug/res/raw/wm_lab.pem "$RUNNER_TEMP/lab.key" > /dev/null 2>&1 &
+          echo $! > "$RUNNER_TEMP/wm-proxy.pid"
+          curl -fsS --retry 10 --retry-connrefused http://127.0.0.1:7880/ -o /dev/null
       - name: Enable hardware acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
@@ -150,13 +224,20 @@ jobs:
           api-level: 35
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-front emulated -camera-back emulated
           arch: x86_64
-          target: google_apis_playstore
+          target: default
           profile: pixel_6
+          disk-size: 3072M
           emulator-boot-timeout: 420
-          disable-animations: false
+          disable-animations: true
           working-directory: ${{ runner.temp }}/wm-only
           script: |
             adb shell input keyevent KEYCODE_WAKEUP
             adb shell wm dismiss-keyguard
             adb install -r apps/android/widemeet/build/outputs/apk/debug/widemeet-debug.apk
-            bash "$RUNNER_TEMP/tb.sh"
+            adb install -r apps/android/widemeet/build/outputs/apk/androidTest/debug/widemeet-debug-androidTest.apk
+            bash "$RUNNER_TEMP/wm-dual.sh"
+      - name: Fermer le laboratoire
+        if: always()
+        run: |
+          docker stop wm-test-local >/dev/null 2>&1 || true
+          rm -rf "$RUNNER_TEMP/wm-only"
