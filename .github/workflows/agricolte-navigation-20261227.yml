@@ -12,8 +12,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 42
     env:
-      SOURCE: 3e09eff7f4a59f1a72236361b7c6dba9ecb61e4f
-      CHECKSUM: 593f4dbbf078ed902aad62a2a8e08315e4784974a8c3da883c78cc960535d3a7
+      SOURCE: acdebf9d7c0412d0d17d107fabebe94e75c47bef
+      CHECKSUM: fb7593e61a08f70f73b6b64e50327dee206d915e33bd6fae510cb2d3c14b71f6
       APP: agricolte-navigation
     steps:
       - name: Préparer le canal éphémère du runner
@@ -138,15 +138,10 @@ jobs:
                       for name in ['main','ci/agricolte-navigation-20261227']:
                           print('AGRI_EXACT',name,int(any(r.get('name')==name and r.get('type','branch')=='branch' for r in rules)))
           PY
-      - name: Mesurer une variante de test isolée et non débogable
+      - name: Contrôler les droits, les calculs et les parcours métier
         run: |
           set -eu
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' 'platform-tools' >/dev/null
-          app=apps/android/kultiva
-          mkdir -p "$app/src/debug"
-          test ! -e "$app/src/debug/AndroidManifest.xml"
-          printf '%s\n' '<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:testOnly="true"/></manifest>' > "$app/src/debug/AndroidManifest.xml"
-          printf '\nandroid { buildTypes.getByName("debug").isDebuggable = false }\n' >> "$app/build.gradle.kts"
           gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx6g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" -p apps/android/kultiva --stacktrace assembleDebug assembleDebugAndroidTest assembleRelease >"$RUNNER_TEMP/build.log" 2>&1 || {
             grep -Ei '(^e: |D8:|Caused by:|.class|too (large|many|long)|exceeds|limit of |cannot fit)' "$RUNNER_TEMP/build.log" | grep -Eo '[[:alnum:]_$-]+\.class|[[:alnum:]]+\.kt:[0-9]+:[0-9]+|[Tt]oo (large|many|long)|[Ff]ile name too long|[Mm]ethod too large|[Mm]ethod code|[Rr]egister|[Pp]arameter|[Ll]imit of [0-9]+|[Cc]ompilation failed|[Ss]tack [Mm]ap|[Dd]uplicate class|[Cc]annot fit|[Jj]ava heap space|[Mm]aximum|[Nn]o space left|[Ii]nvalid [[:alnum:]]+|[Uu]nresolved reference' | cut -c1-130 | sort | uniq -c | head -40 || true
             grep -Eo '[[:alnum:]]+\.kt:[0-9]+:[0-9]+' "$RUNNER_TEMP/build.log" | head -30 || true
@@ -193,61 +188,47 @@ jobs:
           adb install -r -t "$(find apps/android/kultiva/build/outputs/apk/debug -name '*.apk' -print -quit)"
           adb install -r -t "$(find apps/android/kultiva/build/outputs/apk/androidTest/debug -name '*.apk' -print -quit)"
           pkg=cm.naxa.kultiva
-          adb shell settings put global animator_duration_scale 1
-          adb shell settings put global transition_animation_scale 1
-          adb shell settings put global window_animation_scale 1
-          adb shell cmd uimode night no
-          sleep 8
           fail=0
-          for pass in initial optimized reduced; do
+          check_ui(){
+            local log="$RUNNER_TEMP/$1"
             adb shell am force-stop "$pkg"
-            if [[ "$pass" == optimized ]]; then
-              adb shell cmd package compile -f -m speed "$pkg" > "$RUNNER_TEMP/compile"
-              grep -q Success "$RUNNER_TEMP/compile"
-            fi
-            if [[ "$pass" == reduced ]]; then
-              adb shell settings put global animator_duration_scale 0
-              adb shell settings put global transition_animation_scale 0
-              adb shell settings put global window_animation_scale 0
-            fi
-            adb shell am start -W -n "$pkg/.MainActivity" > "$RUNNER_TEMP/open"
-            awk -v pass="$pass" '/^TotalTime:/ {print "AGRI_START_MS",pass,$2+0}' "$RUNNER_TEMP/open"
-            sleep 4
-            adb shell am force-stop "$pkg"
-            adb logcat -c
-            log="$RUNNER_TEMP/$pass"
-            adb shell am instrument -w -e agricolteIsolated true -e agricolteTiming true -e class cm.naxa.kultiva.FieldTimingTest cm.naxa.kultiva.test/androidx.test.runner.AndroidJUnitRunner > "$log"
-            adb logcat -d -v raw -s AgricolteTiming:I | tr -d '\r' | awk -v pass="$pass" 'NF==12 && /^[0-9 -]+$/ {print "AGRI_PROFILE",pass,$0}' > "$log.counts"
-            cat "$log.counts"
-            grep -F "OK (1 test)" "$log" || {
-              grep -Eo '[a-zA-Z]+Test\.kt:[0-9]+|[a-zA-Z]+Exception|[a-zA-Z]+Error|Tests run: [0-9]+|Failures: [0-9]+|Process crashed|UnavailableAction|MissingFrames|DestinationUnavailable|INSTRUMENTATION_FAILED' "$log" | head -25 || true
+            adb shell am instrument -w -e agricolteIsolated true -e agricolteAppearance "$1" -e class "$2" cm.naxa.kultiva.test/androidx.test.runner.AndroidJUnitRunner > "$log"
+            grep -F "OK ($3)" "$log" || {
+              grep -Eo '[a-zA-Z]+Test\.kt:[0-9]+|[a-zA-Z]+Exception|[a-zA-Z]+Error|Tests run: [0-9]+|Failures: [0-9]+|Process crashed|No node|No matching|Expected exactly|INSTRUMENTATION_FAILED|[Ss]elected state|Failed to assert|No compose hierarchies' "$log" | head -36 || true
               fail=1
             }
-            test "$(wc -l < "$log.counts")" = 3 || fail=1
-          done
+          }
+          adb shell settings put global animator_duration_scale 0
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell cmd uimode night no
+          adb shell settings put system font_scale 1.0
+          adb shell wm size 1440x1120
+          adb shell wm density 240
+          sleep 6
+          check_ui save cm.naxa.kultiva.AppearanceDeviceTest '2 tests'
           adb shell am force-stop "$pkg"
-          adb shell settings put global animator_duration_scale 1
-          adb shell settings put global transition_animation_scale 1
-          adb shell settings put global window_animation_scale 1
-          for phase in interrupt save restore; do
-            adb shell am force-stop "$pkg"
-            log="$RUNNER_TEMP/prefs-$phase"
-            method=deviceColorsAndLanguageSurviveRestart
-            if [[ "$phase" == interrupt ]]; then method=interruptedTabChangesNeverLoseTheLastSelection; fi
-            adb shell am instrument -w -e agricolteIsolated true -e agricoltePreferences "$phase" -e class "cm.naxa.kultiva.PresentationSettingsTest#$method" cm.naxa.kultiva.test/androidx.test.runner.AndroidJUnitRunner > "$log"
-            grep -F "OK (1 test)" "$log" || {
-              grep -Eo '[a-zA-Z]+Test\.kt:[0-9]+|[a-zA-Z]+Exception|[a-zA-Z]+Error|Tests run: [0-9]+|Failures: [0-9]+|Process crashed|No node|No matching|Expected exactly|INSTRUMENTATION_FAILED' "$log" | head -24 || true
-              fail=1
-            }
-          done
+          adb shell wm size 640x1480
+          adb shell wm density 320
+          adb shell settings put system font_scale 2.0
+          sleep 6
+          check_ui restore 'cm.naxa.kultiva.AppearanceDeviceTest#selectionIsLiveAndRestoredAfterProcessStop' '1 test'
+          adb shell cmd uimode night yes
+          sleep 4
+          check_ui site_roles 'cm.naxa.kultiva.SiteAccessDeviceTest#everyRoleInBothLanguagesExposesOnlyAuthorizedStreams' '1 test'
+          check_ui site_pages 'cm.naxa.kultiva.SiteAccessDeviceTest#largeSiteDirectoryPagingAndFilteringNeverCarryConsent' '1 test'
+          check_ui site_denied 'cm.naxa.kultiva.SiteAccessDeviceTest#inconsistentRoleReceiptsNeverShowAStreamOrIdentifier' '1 test'
+          adb shell settings put system font_scale 1.0
+          sleep 4
+          check_ui site_neighbors 'cm.naxa.kultiva.SiteAccessDeviceTest#switchSiteAndClearReceiptBeforeNextAccount,cm.naxa.kultiva.SiteAccessDeviceTest#newConsentAndAnExplicitPageRatherThanALedgerTotal,cm.naxa.kultiva.SiteAccessDeviceTest#deniedStreamDiscardsSiteAndDoesNotReadNotebook' '3 tests'
           exit "$fail"
           CHECK
-      - name: Comparer les actions au dessin minimal et à la réduction des animations
+      - name: Éprouver les cinq rôles, la pagination et la restauration du thème
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
           arch: x86_64
           target: google_apis
-          disable-animations: false
+          disable-animations: true
           profile: pixel_5
           script: bash "$RUNNER_TEMP/access.sh"
