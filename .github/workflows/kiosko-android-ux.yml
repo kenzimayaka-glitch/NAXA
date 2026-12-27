@@ -1,0 +1,172 @@
+name: Kiosko Android · enrôlement initial
+on:
+  push:
+    branches: ['ci/kiosko-android-ux-20261227']
+    paths: ['.github/workflows/kiosko-android-ux.yml']
+permissions:
+  contents: read
+concurrency:
+  group: kiosko-android-ux-20261227
+  cancel-in-progress: false
+env:
+  SOURCE: d02119b7a71a08b45ce45f7c74b1172473ab796a
+  CHECKSUM: '["ea5ea7d65b165d7a9422e262ed2f64581c7005b16c1dcf195815cb9c719801fd","09b1cd358e570fc5025a796a49e2ffa5e2c1f11ef5658af6e409e861e2c6b6c0","56ea0157d1b78c7caa8d1bfb0789b8a615860dddb3f82619b4c447b64ea5c10f","cfe39b401cb9bb57bece6562e23f2bcc75c9f3923c7151ba27c9409d5bc9cfcc","48ee3570e728ae7236b72aaaa6a547af30888ec11eb91b7bbbcb1f1ee028451c","f4ed974ff391ca73e8eefcf2fccc8acd3a1f9f3c213d54e1233e736ff756c388","60a7d3f0d9a15a7c27604966222c1847e9c0a9eda9158ae252a9e676eba6674d","3954a02e80c087287d00cc6a9b092b8e2bbffbed2b72def47eaaa785aea3c0d6","f7350412e78d78160bdcc4d24c3deb046da89b01cb4c3785a74385d1c5cb3d35","4927c16e20fc7f7c81d8875613301108824793522b223f1e6314c0222f77365c","b61ff8cf042be3c9040d6a66952f85545c8113a07c6f6b132d88a72a80d68cc8","f59eea8ca89e96e35cc852d0be23effd57cc0a8117adddd2f71b101e96c79690","d15f8c4ccb710098f485857b7af715f973328419c3b195bb38aed63727b9d5b7","4b3caaef6b2181f0f6c7db20ac01b62caf95859775d2fa89ca7eb762dfbe3c64","36922bdbdf790753da7b8c7ac6d957dbd3356f6df5f50eefbf02adef0164dea4","7a19945683682118f6c4df1c1fe128f37759daebad038b8dce3f916f63405f45","c9983e443974d09c36e598342683bcdb875c41956e9f7a23823b0738b251ad04","50c09e0340a003d32a7cce564825cb38e85d975337fdde79f80df2925c697f56","4ec373bdc3436ba5f8efd994ee4ef21292a2ce3d5152e982d9fb5ad7c1e64d23"]'
+jobs:
+  android:
+    name: Kiosko · JVM et Android 15
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Prepare single-use CI recipient
+        id: recipient
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          import os,pathlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          key=X25519PrivateKey.generate()
+          pathlib.Path(os.environ["RUNNER_TEMP"],"kiosko-key").write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          public=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          pathlib.Path('recipient.txt').write_text(public)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f:print("pub="+public,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ github.job }}-${{ steps.recipient.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Verify the KIOSKO inputs from Audrey, including every Git blob
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,pathlib,urllib.request,urllib.parse,base64,json,hashlib,time,zlib,re
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes,serialization as s
+          run=os.environ['GITHUB_RUN_ID']
+          path='https://api.github.com/repos/'+os.environ['GITHUB_REPOSITORY']+'/contents/kiosko-'+run+'.sealed?ref='+urllib.parse.quote(os.environ['GITHUB_REF_NAME'],safe='')
+          for _ in range(130):
+              try:
+                  req=urllib.request.Request(path,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github.raw+json','Cache-Control':'no-cache'})
+                  with urllib.request.urlopen(req,timeout=15) as response: blob=json.load(response)
+                  if 'content' in blob: blob=json.loads(base64.b64decode(blob['content']))
+                  if blob.get('run')==run: break
+              except (OSError,ValueError): pass
+              time.sleep(6)
+          else: raise SystemExit('Encrypted input not received')
+          f=pathlib.Path(os.environ['RUNNER_TEMP'],'kiosko-key')
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          context=('kiosko-audrey/'+run+'/'+os.environ['SOURCE']).encode()
+          def opened(item,n):
+              sender,wrapped,data=item
+              secret=key.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex(sender)))
+              aad=context+b'/'+str(n).encode()
+              wrapping=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=aad).derive(secret)
+              def dec(k,b):
+                  raw=base64.b64decode(b,validate=True)
+                  return AESGCM(k).decrypt(raw[:12],raw[12:],aad)
+              return dec(dec(wrapping,wrapped),data)
+          sums=json.loads(os.environ['CHECKSUM'])
+          assert len(sums)==len(blob['parts'])
+          raw=bytearray()
+          for i,(item,h) in enumerate(zip(blob['parts'],sums)):
+              block=opened(item,i)
+              assert hashlib.sha256(block).hexdigest()==h
+              raw.extend(zlib.decompress(block))
+          rows=json.loads(raw)
+          assert len(rows)==len(set(x[0] for x in rows))
+          pkg={'ref':os.environ['SOURCE'],'files':{p:(h,m,b) for p,h,m,b in rows}}
+          for p,(digest,mode,content) in pkg['files'].items():
+              path=pathlib.Path(p)
+              assert not path.is_absolute() and ".." not in path.parts and mode in ['100644','100755']
+              b=base64.b64decode(content,validate=True)
+              assert hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest
+              path.parent.mkdir(parents=True,exist_ok=True)
+              path.write_bytes(b)
+              path.chmod(int(mode[-3:],8))
+          print("Verified",len(pkg["files"]),"files from Audrey",pkg["ref"])
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Build isolated KIOSKO and run JVM suites
+        run: |
+          set -euo pipefail
+          gradle -p apps/android/kiosko/standalone --no-daemon --max-workers=2 :kiosko:assembleDebug :kiosko:testDebugUnitTest :kiosko:assembleDebugAndroidTest > "$RUNNER_TEMP/build.log" 2>&1 || { grep -Eo "[a-zA-Z0-9]+Test > [a-zA-Z0-9_]+ FAILED|[A-Za-z0-9_]+\.kt:[0-9]+:[0-9]+" "$RUNNER_TEMP/build.log" | head -20 || true; exit 1; }
+          python3 - <<'PYJ'
+          import pathlib,xml.etree.ElementTree as ET
+          root=pathlib.Path("apps/android/kiosko/build/test-results/testDebugUnitTest")
+          cases=[c for p in root.rglob("*.xml") for c in ET.parse(p).iter("testcase")]
+          assert len(cases)>=175 and all(not any(c.find(k) is not None for k in ("failure","error","skipped")) for c in cases)
+          print("Executed JVM tests",len(cases))
+          PYJ
+      - name: Enable KVM for ephemeral emulator
+        run: |
+          set -euo pipefail
+          id
+          ls -l /dev/kvm
+          test -c /dev/kvm
+          # Dedicated ephemeral runner: grant access to this runner user only.
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 0600 /dev/kvm
+          ls -l /dev/kvm
+          test -r /dev/kvm
+          test -w /dev/kvm
+      - name: Install Android SDK and boot test device
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?SDK absent}}"
+          manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          "$manager" --sdk_root="$sdk" "platforms;android-35" "build-tools;35.0.0" "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64"
+          "$sdk/emulator/emulator" -accel-check
+          export ANDROID_USER_HOME="$RUNNER_TEMP/kiosko-android-user"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'ANDROID_USER_HOME=%s\nANDROID_AVD_HOME=%s\n' "$ANDROID_USER_HOME" "$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          printf 'no\n' | "$sdk/cmdline-tools/latest/bin/avdmanager" create avd -n kiosko_ci -k "system-images;android-35;google_apis;x86_64" -p "$ANDROID_AVD_HOME/kiosko_ci.avd" --force
+          test -s "$ANDROID_AVD_HOME/kiosko_ci.ini"
+          test -s "$ANDROID_AVD_HOME/kiosko_ci.avd/config.ini"
+          "$sdk/emulator/emulator" -list-avds | grep -Fx kiosko_ci
+          adb="$sdk/platform-tools/adb"
+          "$adb" start-server
+          "$sdk/emulator/emulator" -avd kiosko_ci -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/kiosko-emulator.log" 2>&1 &
+          pid=$!
+          trap 'rc=$?; if [ "$rc" != 0 ]; then cat "$RUNNER_TEMP/kiosko-emulator.log" || true; "$adb" devices -l || true; fi' EXIT
+          ready=0
+          for i in $(seq 1 180); do
+            kill -0 "$pid" || { echo "Emulator exited before boot"; exit 1; }
+            if [ "$(timeout 5 "$adb" -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" = 1 ]; then ready=1; break; fi
+            sleep 2
+          done
+          test "$ready" = 1
+          "$adb" devices -l
+          "$adb" shell input keyevent 82
+      - name: Kiosko · activation, accès et navigation
+        run: |
+          gradle -p apps/android/kiosko/standalone --no-daemon --max-workers=2 -Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.kiosko.EntryAndCaptureComposeTest,cm.naxa.kiosko.NavigationVisualTest :kiosko:connectedDebugAndroidTest > "$RUNNER_TEMP/instrumentation.log" 2>&1 || { grep -Eo "[A-Za-z0-9_]+Test[^ ]* FAILED" "$RUNNER_TEMP/instrumentation.log" | head -25 || true; exit 1; }
+      - name: Verify selected Android tests
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import pathlib, xml.etree.ElementTree as ET
+          root=pathlib.Path("apps/android/kiosko/build/outputs/androidTest-results")
+          cases=[x for p in root.rglob("*.xml") for x in ET.parse(p).iter("testcase")]
+          expected={'EntryAndCaptureComposeTest':2,'NavigationVisualTest':4}
+          for name,n in expected.items():
+              actual=[c for c in cases if c.get("classname","").split(".")[-1]==name]
+              assert len(actual)>=n,(name,len(actual),n)
+          assert all(not any(x.find(tag) is not None for tag in ("failure","error","skipped")) for x in cases)
+          print("Executed instrumented tests",len(cases))
+          PY
