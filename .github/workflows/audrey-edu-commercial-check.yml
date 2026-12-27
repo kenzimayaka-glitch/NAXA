@@ -1,0 +1,172 @@
+name: NAXA Edu · Registre et vérification de la PWA en ligne
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/audrey-edu-commercial-check.yml']
+permissions:
+  contents: read
+env:
+  SOURCE: "8a36d683f0303ea03beb3ac7b8d957fcf62853bd"
+  LANE: ea
+  PACK: "2c936a40bde8ef921245824901f9cadba38419bbe184841be008250e041d3777"
+jobs:
+  verify:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main'
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: campus237_cases_ci
+        ports:
+          - '127.0.0.1:5432:5432'
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      PGDATABASE: campus237_cases_ci
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    steps:
+      - name: Préparer une réception à usage unique
+        id: delivery
+        run: |
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          k=X25519PrivateKey.generate()
+          (Path(os.environ['RUNNER_TEMP'])/'recipient.key').write_bytes(k.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=k.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:print('pub='+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: delivery-ea-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Contrôler les empreintes des sources Audrey
+        id: verified
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, os, urllib.request, urllib.error, time, base64, json, zlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from pathlib import Path
+          env=os.environ
+          lane=env['LANE']
+          context=(':'.join([env['GITHUB_RUN_ID'],lane,env['SOURCE'],env['PACK']])).encode()
+          prefix='# receipt '+env['GITHUB_RUN_ID']+' '+lane+' '
+          url='https://api.github.com/repos/'+env['GITHUB_REPOSITORY']+'/contents/.github/workflows/audrey-edu-commercial-check.yml?ref=main'
+          request=urllib.request.Request(url,headers={'Authorization':'Bearer '+env['GH_TOKEN'],'Accept':'application/vnd.github.raw+json','Cache-Control':'no-cache'})
+          for attempt in range(120):
+              try:
+                  with urllib.request.urlopen(request,timeout=20) as response: text=response.read().decode()
+                  record=''.join(s[len(prefix):] for s in text.splitlines() if s.startswith(prefix))
+                  if record:break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,429,500,502,503,504):raise
+              except (TimeoutError,urllib.error.URLError):pass
+              time.sleep(6)
+          else:raise SystemExit('Reception Audrey timeout')
+          data=base64.b64decode(record,validate=True)
+          secret=Path(env['RUNNER_TEMP'])/'recipient.key'
+          private=X25519PrivateKey.from_private_bytes(secret.read_bytes())
+          secret.unlink()
+          shared=private.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=context).derive(shared)
+          raw=AESGCM(key).decrypt(data[32:44],data[44:],context)
+          if hashlib.sha256(raw).hexdigest()!=env['PACK']:raise SystemExit('Unexpected input')
+          payload=json.loads(zlib.decompress(raw))
+          if payload['source']!=env['SOURCE']:raise SystemExit('Wrong source')
+          for name,(sha,body) in payload['files'].items():
+              path=Path(name)
+              assert not path.is_absolute() and '..' not in path.parts and path.parts[0] in ['apps','packages','supabase','tests']
+              data=body.encode()
+              assert hashlib.sha1(b'blob '+str(len(data)).encode()+b'\0'+data).hexdigest()==sha
+              path.parent.mkdir(exist_ok=True,parents=True)
+              path.write_bytes(data)
+          print('EDU_AUDREY',env['SOURCE'],len(payload['files']))
+          PY
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Compiler le portail et ses ressources hors ligne
+        run: |
+          npm install --no-fund --no-audit --ignore-scripts react@18.3.1 react-dom@18.3.1 vite@5.4.21 @vitejs/plugin-react@4.3.4 playwright@1.56.1
+          mkdir -p node_modules/@famille
+          ln -s "$PWD/packages/design-system" node_modules/@famille/design-system
+          cd apps/web/campus237
+          ../../../node_modules/.bin/vite build
+          test -s dist/sw.js && ! grep -q '__EDU_' dist/sw.js
+      - name: Vérifier tuteurs, mutations, tarifs et fins de droit sur PostgreSQL isolé
+        id: gates
+        continue-on-error: true
+        run: |
+          npm install --ignore-scripts --no-audit --no-fund pg@8.16.3
+          mkdir -p node_modules/@famille
+          test -L node_modules/@famille/design-system || ln -s "$PWD/packages/design-system" node_modules/@famille/design-system
+          node apps/web/campus237/test/edu-release-gates.pg.mjs
+      - name: Recette navigateur, coupure réseau et cache public
+        run: |
+          python3 -m http.server 4173 --bind 127.0.0.1 --directory apps/web/campus237/dist >/tmp/edu-http.log 2>&1 &
+          trap 'kill "$!" || true' EXIT
+          export CHROME_PATH="$(command -v google-chrome)"
+          node tests/edu-responsive.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: edu-public-layouts
+          path: proof/*.png
+          retention-days: 30
+      - name: Contrôler la version publique, le guide et les deux caches indépendants
+        run: |
+          set -eu
+          export CHROME_PATH="$(command -v google-chrome)"
+          work="$PWD/apps/web/campus237"
+          cp -R "$work/cloudflare" "$RUNNER_TEMP/worker"
+          root="$RUNNER_TEMP/worker"
+          cp -R "$work/production" "$root/public"
+          node --check "$root/worker.mjs"
+          (cd "$work"; ../../../node_modules/.bin/vite build --mode guide --outDir "$root/public/app")
+          if grep -qE 'workspace=|/api/campus|/api/duo|open-connected-workspace' "$root/public/app/assets/"*.js; then echo 'Private route in guide'; exit 1; fi
+          python3 -m http.server 8112 --bind 127.0.0.1 --directory "$root/public" >/tmp/edu-guide.log 2>&1 &
+          trap 'kill "$!" || true' EXIT
+          sed 's/launch({headless: true})/launch({headless:true,executablePath:process.env.CHROME_PATH})/' "$work/test/guide-offline.mjs" > tests/old-guide.mjs
+          node tests/old-guide.mjs
+          node tests/edu-public.mjs
+
+      - name: Comparer la version hébergée et vérifier la double installation publique
+        if: always()
+        run: |
+          export CHROME_PATH="$(command -v google-chrome)"
+          node tests/edu-public.mjs https://naxa-edu.naxa-home.workers.dev
+          node --input-type=module <<'JS'
+          import {chromium} from 'playwright'
+          import fs from 'node:fs'
+          import assert from 'node:assert/strict'
+          const root=process.env.RUNNER_TEMP+'/worker/public/'
+          const origin='https://naxa-edu.naxa-home.workers.dev/'
+          const b=await chromium.launch({executablePath:process.env.CHROME_PATH,args:['--no-sandbox']})
+          const page=await b.newPage()
+          let n=0
+          for(const f of fs.readdirSync(root,{recursive:true})){
+            if(!fs.statSync(root+f).isFile())continue
+            const res=await page.request.get(origin+f)
+            const ok=(await res.body()).equals(fs.readFileSync(root+f))
+            console.log('EDU_FILE',f,res.status(),ok)
+            assert.ok(ok)
+            n++
+          }
+          console.log('EDU_PUBLIC_FILES',n)
+          await b.close()
+          JS
+      - if: steps.gates.outcome != 'success'
+        run: exit 1
