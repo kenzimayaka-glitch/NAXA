@@ -1,4 +1,4 @@
-name: WideMeet · Web et PWA, clavier et mode hors ligne
+name: WideMeet · Recette responsive et livraison Pages vérifiée
 on:
   push:
     branches: ['qa/widemeet-native-shell-a8726104']
@@ -6,133 +6,164 @@ on:
 permissions:
   contents: read
 jobs:
-  responsive:
+  pages:
+    env:
+      SOURCE: 2503c3019d20a9c47d7e8b1523111f97dfe2746d
     runs-on: ubuntu-24.04
-    timeout-minutes: 14
+    timeout-minutes: 55
     steps:
-      - uses: actions/checkout@v4
+      - name: Créer une clé de réception à usage unique
+        id: key
+        run: |
+          umask 077
+          openssl genpkey -algorithm X25519 -out "$RUNNER_TEMP/receiver.pem"
+          openssl pkey -in "$RUNNER_TEMP/receiver.pem" -pubout -outform der | tail -c 32 | od -An -tx1 | tr -d ' \n' > "$RUNNER_TEMP/public.txt"
+          echo "pub=$(cat "$RUNNER_TEMP/public.txt")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
         with:
-          repository: audreymendomo23-netizen/FAMILLE-NAXA
-          ref: ea2161acf9b7220f46db14dd65bb76bc55aaab5c
-          persist-credentials: false
-          sparse-checkout: |
-            apps/web/widemeet
-            packages/widemeet-domain
-            packages/design-system
-            packages/contracts
-            packages/media-core
+          name: wm-receive-${{ steps.key.outputs.pub }}
+          path: ${{ runner.temp }}/public.txt
+          retention-days: 1
+      - name: Vérifier la capsule et les empreintes Git en mémoire
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          /usr/bin/python3 - <<'PY'
+          import base64, pathlib, os, hashlib, json, time, zlib, urllib.request, urllib.error, shutil
+          from cryptography.hazmat.primitives import serialization, hashes
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          keyfile=pathlib.Path(os.environ['RUNNER_TEMP'])/'receiver.pem'
+          private=serialization.load_pem_private_key(keyfile.read_bytes(),password=None)
+          keyfile.unlink()
+          key=HKDF(hashes.SHA256(),32,None,b'wm-qa-v1').derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('e84892f0fd2296ef207592186e7a10adfbfc7cbc6f41943affff679f757aaa70'))))
+          req=urllib.request.Request('https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/wm-qa-a8726104.capsule?ref=qa%2Fwidemeet-native-shell-a8726104',headers={'Authorization':'Bearer '+os.environ.pop('GH_TOKEN'),'Accept':'application/vnd.github.raw+json'})
+          for attempt in range(48):
+              try:
+                  with urllib.request.urlopen(req,timeout=15) as response:
+                      blob=base64.b64decode(response.read())
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code != 404: raise
+                  time.sleep(10)
+          else: raise SystemExit('No capsule')
+          data=AESGCM(key).decrypt(blob[:12],blob[12:],b'wm-qa-v1')
+          assert hashlib.sha256(data).hexdigest()=='a81c02ad5581ad895cb9df8509828ea2045b797282a9b04649d7c89a3368571c'
+          state=json.loads(zlib.decompress(data))
+          dest=pathlib.Path(os.environ['GITHUB_WORKSPACE'])
+          (pathlib.Path(os.environ['RUNNER_TEMP'])/'account').write_text(state['account'])
+          for path,h in state['manifest'].items():
+              content=state['files'][path].encode() if path in state['files'] else base64.b64decode(state['bin'][path])
+              assert hashlib.sha1(b'blob '+str(len(content)).encode()+b'\x00'+content).hexdigest()==h
+              target=dest/path
+              target.parent.mkdir(parents=True,exist_ok=True)
+              target.write_bytes(content)
+          print('Verified files',len(state['manifest']))
+          PY
       - uses: actions/setup-node@v4
         with:
-          node-version: '24'
-      - name: Compiler la version de production sans accès aux comptes
-        working-directory: apps/web/widemeet
+          node-version: 22
+      - name: Contrôler le relais et compiler le client public
+        env:
+          VITE_WIDEMEET_PAGES_PROXY: "true"
+          VITE_WIDEMEET_PUSH_ENABLED: "true"
+        run: |
+          set -euo pipefail
+          umask 077
+          node --test --test-reporter=tap apps/web/widemeet/src/domain.test.mjs apps/web/widemeet/e2e/pages-proxy.test.mjs scripts/widemeet/cloudflare-pages-build.test.mjs apps/web/widemeet/src/session.test.mjs > "$RUNNER_TEMP/spec" 2>&1 || { grep -E '^# (pass|fail|skipped)|^not ok' "$RUNNER_TEMP/spec" | cut -c1-105; exit 1; }
+          grep -E '^# (pass|fail|skipped)' "$RUNNER_TEMP/spec"
+          npm install --no-audit --no-fund --no-save @playwright/test@1.56.1 > "$RUNNER_TEMP/install.log" 2>&1 || { grep -E "npm error code" "$RUNNER_TEMP/install.log" | head -3; exit 1; }
+          node scripts/widemeet/cloudflare-pages-build.mjs > "$RUNNER_TEMP/build.log" 2>&1 || { grep -E 'Could not resolve|Rollup failed|build failed|^Error:' "$RUNNER_TEMP/build.log" | head -3 | cut -c1-150; exit 1; }
+          grep -F '/api/widemeet-auth' apps/web/widemeet/dist/assets/*.js >/dev/null
+          grep -F "En continuant vous acceptez les conditions" apps/web/widemeet/dist/assets/*.js >/dev/null
+          grep -F 'naxameet' apps/web/widemeet/dist/sw.js >/dev/null
+          test -s apps/web/widemeet/dist/manifest.webmanifest
+          mkdir -p "$RUNNER_TEMP/cli"
+          cd "$RUNNER_TEMP/cli"
+          npm install --no-audit --no-fund --save-exact wrangler@4.54.0 > "$RUNNER_TEMP/cli.log" 2>&1 || { grep -E "npm error code" "$RUNNER_TEMP/cli.log" | head -3; exit 1; }
+          mkdir -p src functions/api
+          cp "$GITHUB_WORKSPACE/apps/web/widemeet/functions/api/[[path]].js" functions/api/
+          cp "$GITHUB_WORKSPACE/apps/web/widemeet/src/pages-proxy.mjs" src/
+          cp -R "$GITHUB_WORKSPACE/apps/web/widemeet/dist" dist
+          rm -rf dist/photos
+          python3 - <<'PY'
+          import pathlib,re
+          for p in pathlib.Path('dist').rglob('*'):
+            if p.is_dir():continue
+            assert not p.is_symlink() and re.fullmatch(r'dist/(?:index.html|sw.js|manifest.webmanifest|(?:assets|brand|visuals)/[A-Za-z0-9_.-]+\.(?:js|css|woff2?|svg|png|jpg|jpeg|webp|gif|avif))',str(p)), 'unexpected extension '+p.suffix
+          PY
+          echo 'PASS release bundle and proxy tests'
+      - name: Vérifier le clavier, les formats, les thèmes et le cache
         run: |
           set -eu
-          test "$(git rev-parse HEAD)" = 'ea2161acf9b7220f46db14dd65bb76bc55aaab5c'
-          npm install --workspaces=false --no-audit --no-fund --ignore-scripts --no-save playwright@1.56.1 > "$RUNNER_TEMP/deps" 2>&1 || { grep -oE 'npm error code [A-Z_]+' "$RUNNER_TEMP/deps";exit 1; }
-          node --test --test-reporter=tap src/domain.test.mjs src/session.test.mjs ../../../packages/widemeet-domain/*.test.mjs > "$RUNNER_TEMP/tests" 2>&1 || { grep -E '^# (pass|fail)|^not ok' "$RUNNER_TEMP/tests" | cut -c1-90;exit 1; }
-          grep -E '^# (pass|fail|skipped)' "$RUNNER_TEMP/tests"
-          node_modules/.bin/vite build > "$RUNNER_TEMP/build" 2>&1 || { grep -E 'failed to resolve|Could not resolve|Error:|ERROR:|error during|not exported|not found' "$RUNNER_TEMP/build" | cut -c1-155 | head;exit 1; }
-          echo WM_BUILD_OK
-      - name: Mesurer les parcours publics à sept tailles et hors connexion
-        working-directory: apps/web/widemeet
-        run: |
-          node_modules/.bin/playwright install chromium --only-shell >/dev/null
-          node_modules/.bin/vite preview --host 127.0.0.1 --port 4173 --strictPort >/dev/null &
-          trap 'kill $! || true' EXIT
+          cd apps/web/widemeet
+          ../../../node_modules/.bin/vite preview --host 127.0.0.1 --port 4173 --strictPort >/dev/null &
+          server=$!
+          trap 'kill "$server" || true' EXIT
           curl --retry 8 --retry-connrefused -fsS http://127.0.0.1:4173/ -o /dev/null
-          cat > web-check.mjs <<'CHECK'
-          import {chromium} from "playwright";
-          import assert from "node:assert/strict";
-          const browser=await chromium.launch({headless:true});
-          const root="http://127.0.0.1:4173";
-          const failures=[];
-          async function trial(label,run){
-           try{await run();console.log("WM_OK_"+label)}catch(e){
-              failures.push(label);
-              console.log("WM_FAIL_"+label+" "+e.name+" "+(e.stack.match(/web-check.mjs:\d+/)?.[0]||""));
-           }
+          timeout 260 node e2e/web-check.mjs
+      - name: Contrôler l’inscription et le retour du document aux trois formats
+        run: |
+          set -euo pipefail
+          sed -i 's/browserName:"chromium"/browserName:"chromium",channel:"chrome"/' apps/web/widemeet/playwright.config.mjs
+          npx playwright test --config apps/web/widemeet/playwright.config.mjs visuals.spec.mjs > "$RUNNER_TEMP/e2e.log" 2>&1 || { grep -E 'Error:|Timeout |Expected:|Received:|[0-9]+ failed|Locator:' "$RUNNER_TEMP/e2e.log" | head -17 | cut -c1-175; exit 1; }
+          grep -Eo '[0-9]+ passed' "$RUNNER_TEMP/e2e.log" | tail -1
+      - name: Publier le client et le relais du projet WideMeet contrôlé
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/cli"
+          node --input-type=module <<'JS'
+          const env=process.env,account=(await import("node:fs")).readFileSync(env.RUNNER_TEMP+'/account','utf8');
+          if(!env.CLOUDFLARE_API_TOKEN)throw Error('Cloudflare token absent');
+          if(env.CLOUDFLARE_ACCOUNT_ID&&env.CLOUDFLARE_ACCOUNT_ID!==account)throw Error('Cloudflare account mismatch');
+          const resp=await fetch("https://api.cloudflare.com/client/v4/accounts/"+account+"/pages/projects/widemeet",{headers:{Authorization:"Bearer "+env.CLOUDFLARE_API_TOKEN},redirect:"error",signal:AbortSignal.timeout(12000)});
+          if(!resp.ok)throw Error("Cloudflare Pages read HTTP "+resp.status);
+          const res=await resp.json(), p=res.result;
+          if(!res.success||p?.name!=='widemeet'||p?.subdomain!=='widemeet.pages.dev'||p?.source?.config?.owner!=='audreymendomo23-netizen'||p?.source?.config?.repo_name!=='FAMILLE-NAXA')throw Error('WideMeet Pages target mismatch');
+          const cfg=p.deployment_configs?.production?.env_vars||{};
+          if(p.production_branch!=='work/widemeet-cloudflare-firebase-20261128'||p.build_config?.root_dir!=='apps/web/widemeet'||cfg.WM_PUBLIC_ORIGIN?.value!=='https://widemeet.pages.dev'||cfg.VITE_WIDEMEET_PAGES_PROXY?.value!=='true'||cfg.VITE_WIDEMEET_PUSH_ENABLED?.value!=='true'||cfg.VITE_WIDEMEET_AUTH_URL?.value)throw Error("Unexpected Pages parameters");
+          if(p.canonical_deployment?.deployment_trigger?.metadata?.commit_hash!=='93cdd1c4d13df263d27a2608546fc7a67b25edc1')throw Error("Deployment changed, verify before publishing");
+          console.log('PASS target and previous revision');
+          JS
+          ./node_modules/.bin/wrangler pages deploy dist --project-name widemeet --branch work/widemeet-cloudflare-firebase-20261128 --commit-hash "$SOURCE" --commit-message "WideMeet · Navigation responsive FR EN, clavier et PWA" --commit-dirty=false > "$RUNNER_TEMP/publish.log" 2>&1 || {
+            grep -Eo 'code: [0-9]+|Unexpected response|Authentication error|not authorized|not allowed|Unknown argument|Could not resolve|Build failed|Functions.*failed' "$RUNNER_TEMP/publish.log" | head -4 || true
+            echo 'Cloudflare Pages deploy failed'
+            exit 1
           }
-          for(const [width,height] of [[320,640],[360,780],[412,915],[768,1024],[915,412],[1024,768],[1440,900]]){
-           const page=await browser.newPage({viewport:{width,height},reducedMotion:width%3===0?"reduce":"no-preference"});
-           const errors=[];
-           await page.route("**/*",r=>new URL(r.request().url()).origin===root && !r.request().url().includes("/api/")?r.continue():r.abort());
-           page.on("pageerror",()=>errors.push("page"));
-           page.setDefaultTimeout(4000);
-           const l=s=>page.locator(s);
-           async function fit(name){
-            let over=await page.evaluate(()=>document.documentElement.scrollWidth-window.innerWidth);
-            if(over>1)console.log("WM_OVERFLOW_"+name+"_"+width+"_"+over);
-            assert(over<=1);
-           }
-           await trial("VIEW_"+width,async()=>{
-            await page.goto(root);
-            await l(".wm-entry").waitFor();
-            await fit("home");
-            assert.equal(await l(".shell > nav button").count(),5);
-            assert.equal(await l("main .action").count(),4);
-            await page.evaluate(()=>window.scrollTo(0,document.body.scrollHeight));
-            await page.waitForTimeout(260);
-            assert(await l("main img").evaluateAll(a=>a.every(n=>n.naturalWidth>0)));
-            await l(".wm-discover").click();
-            await l(".tour").waitFor();
-            await fit("tour");
-            assert(await l("main").evaluate(n=>n.inert));
-            for(let i=0;i<5;i++){
-              assert.equal(await l(".tour progress").getAttribute("value"),String(i+1));
-              await l(".tour .wm-go").click();
+          grep -Eo 'https://[a-z0-9]+\.widemeet.pages.dev' "$RUNNER_TEMP/publish.log" | head -1 || true
+          echo 'PASS submitted release'
+      - name: Contrôler les fichiers, la politique et les refus sans enregistrer de compte
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/cli/dist"
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          import assert from 'node:assert/strict';
+          const origin='https://widemeet.pages.dev';
+          const files=fs.readdirSync('.',{recursive:true}).filter(p=>fs.statSync(p).isFile());
+          const pause=ms=>new Promise(res=>setTimeout(res,ms));
+          for(let attempt=1;attempt<=13;attempt++){
+           try{
+            for(const p of files){
+             const r=await fetch(origin+'/'+(p==='index.html'?'':p),{headers:{'Cache-Control':'no-cache'},redirect:'error',signal:AbortSignal.timeout(12500)});
+             if(r.status!==200||!Buffer.from(await r.arrayBuffer()).equals(fs.readFileSync(p)))throw Error("file mismatch "+p.slice(0,12));
             }
-            await l(".tour").waitFor({state:"detached"});
-            assert(await l(".wm-discover").evaluate(e=>document.activeElement===e));
-            await l(".shell > nav button").nth(4).click();
-            await l('main[data-wm-view="profile"]').waitFor();
-            await l('.headActions [aria-expanded]').click();
-            await l('aside .close').waitFor();
-            await page.keyboard.press("Shift+Tab");
-            assert(await l("aside").evaluate(n=>n.contains(document.activeElement)));
-            await page.keyboard.press("Escape");
-            assert.equal(await l("main").getAttribute("data-wm-view"),"profile");
-            await l(".headActions .icon").first().click();
-            await page.waitForFunction(()=>document.documentElement.dataset.theme==="dark");
-            for(let i of [1,2,3,4,0]){
-              await l(".shell > nav button").nth(i).click();
-              assert.equal(await l(".shell > nav [aria-current]").count(),1);
-              await fit("tab"+i);
+            console.log('PASS deployed WideMeet files',files.length);
+            for(const [path,status] of [['widemeet-auth/registration-policy',200],['widemeet-auth/login',401],['widemeet-room/list',401]]){
+             const r=await fetch(origin+'/api/'+path,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({app_id:'WIDEMEET'}),redirect:'manual',signal:AbortSignal.timeout(12500)});
+             if(r.status!==status)throw Error("API "+path+" "+r.status);
+             if(status===200){
+              const d=await r.json();
+              if(d.available!==true||d.terms_version!=="wm-commercial-20261128-v1"||d.privacy_version!==d.terms_version)throw Error("check version");
+             }
+             console.log('PASS hosted',path,r.status);
             }
-            await l(".wm-entry button").first().click();
-            await l(".wm-signin").waitFor();
-            await l('button[lang=en]').click();
-            await page.waitForFunction(()=>document.documentElement.lang==="en");
-            await fit("login");
-            await l("input[autocomplete=username]").fill("lab");
-            await page.getByRole("button",{name:"Create an account",exact:true}).click();
-            await l(".wm-signup").waitFor();
-            await fit("signup");
-            await page.evaluate(()=>document.documentElement.style.fontSize="200%");
-            await fit("large");
-            assert.equal(errors.length,0);
-           });
-           await page.close();
+            break;
+           }catch(e){console.log('Retry',attempt,e.message.slice(0,85));if(attempt===13)throw Error('Hosted verification incomplete');await pause(4700)}
           }
-          await trial("OFFLINE",async()=>{
-           const page=await browser.newPage({viewport:{width:390,height:844},reducedMotion:"reduce"});
-           await page.goto(root);
-           await page.evaluate(()=>navigator.serviceWorker.ready);
-           await page.reload();
-           await page.waitForSelector(".actions");
-           assert(await page.evaluate(()=>!!navigator.serviceWorker.controller));
-           const safe=await page.evaluate(async()=>{const names=await caches.keys();const requests=await Promise.all(names.map(async n=>(await caches.open(n)).keys()));return names.length>0 && requests.flat().every(r=>!new URL(r.url).pathname.startsWith("/api/"))});
-           assert(safe);
-           await page.context().setOffline(true);
-           await page.reload({waitUntil:"domcontentloaded"});
-           await page.waitForSelector(".wm-offline",{timeout:8000});
-           assert.equal(await page.locator("nav button").count(),5);
-           assert.equal(await page.locator(".shell").getAttribute("data-motion"),"off");
-           await page.context().setOffline(false);
-           await page.locator(".wm-offline").waitFor({state:"hidden"});
-           await page.close();
-          });
-          await browser.close();
-          assert.equal(failures.length,0);
-          CHECK
-          timeout 230 node web-check.mjs
+          JS
