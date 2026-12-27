@@ -1,0 +1,129 @@
+name: NAXA 360 PostgreSQL isolated
+run-name: NAXA 360 · PostgreSQL · 81da0bc5
+on:
+  push:
+    branches: ['ci/naxa360-pg-81da0bc5']
+    paths: ['.github/workflows/naxa360-pg-81da0bc5.yml']
+permissions:
+  contents: read
+jobs:
+  checks:
+    if: github.repository == 'kenzimayaka-glitch/NAXA'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      SOURCE: '81da0bc56367be7b3834864a01518f7571368225'
+      PACKED: '0ef67096c88ee441aba903ef00bdb1e2791c91c402d13bce4b2f45f0e3998c19'
+    steps:
+      - name: Create one-use receiver
+        id: key
+        run: |
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          import pathlib,os
+          temp=pathlib.Path(os.environ["RUNNER_TEMP"])
+          key=X25519PrivateKey.generate()
+          (temp/"receiver.key").write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          (temp/"receiver.pub").write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: receiver-naxa360-${{ steps.key.outputs.pub }}
+          path: ${{ runner.temp }}/receiver.pub
+          retention-days: 1
+      - name: Authenticate encrypted capsule
+        run: |
+          python3 - <<'PY'
+          import base64,hashlib,json,os,pathlib,time,urllib.request,urllib.error,zlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          keyfile=pathlib.Path(os.environ["RUNNER_TEMP"])/"receiver.key"
+          try:
+              receiver=X25519PrivateKey.from_private_bytes(keyfile.read_bytes())
+          finally:
+              keyfile.unlink(missing_ok=True)
+          run=os.environ['GITHUB_RUN_ID']
+          aad=('naxa360/'+run+'/'+os.environ['SOURCE']+'/'+os.environ['PACKED']).encode()
+          url='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/.github/naxa360-pg/'+run+'.sealed?ref=ci%2Fnaxa360-pg-81da0bc5'
+          raw='https://raw.githubusercontent.com/kenzimayaka-glitch/NAXA/refs/heads/ci/naxa360-pg-81da0bc5/.github/naxa360-pg/'+run+'.sealed'
+          for attempt in range(70):
+              kind='api' if attempt%2==0 else 'raw'
+              target=(url+'&poll=' if kind=='api' else raw+'?poll=')+str(attempt)
+              req=urllib.request.Request(target,headers={'Cache-Control':'no-cache','Accept':'application/vnd.github.raw+json' if kind=='api' else '*/*'})
+              try:
+                  with urllib.request.urlopen(req,timeout=12) as f:
+                      print('Receipt',kind,'HTTP',f.status,flush=True)
+                      data=base64.b64decode(f.read().strip(),validate=True)
+                  break
+              except urllib.error.HTTPError as e:
+                  print('Receipt',kind,'HTTP',e.code,flush=True)
+              except (TimeoutError,urllib.error.URLError):
+                  print('Receipt',kind,'unreachable',flush=True)
+              time.sleep(7)
+          else: raise SystemExit('Timed out waiting for encrypted input')
+          try:
+              secret=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=aad).derive(receiver.exchange(X25519PublicKey.from_public_bytes(data[:32])))
+              packed=AESGCM(secret).decrypt(data[32:44],data[44:],aad)
+          finally:
+              del receiver
+              if 'secret' in globals(): del secret
+          if hashlib.sha256(packed).hexdigest()!=os.environ['PACKED']: raise SystemExit('Payload mismatch')
+          with os.fdopen(os.open(pathlib.Path(os.environ["RUNNER_TEMP"])/'verified.pack',os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600),'wb') as f: f.write(packed)
+          PY
+      - name: Run ephemeral PostgreSQL without TCP
+        id: verify
+        run: |
+          umask 077
+          python3 - <<'PY'
+          import os,re,zlib,subprocess as sp,json,pathlib,tempfile,hashlib
+          temp=pathlib.Path(os.environ["RUNNER_TEMP"])
+          pack=temp/'verified.pack'
+          try:
+              payload=pack.read_bytes()
+              assert hashlib.sha256(payload).hexdigest()==os.environ['PACKED']
+              rows=json.loads(zlib.decompress(payload))
+              assert len(rows)==4
+          finally:
+              pack.unlink(missing_ok=True)
+          report=temp/'totals.txt'
+          def mark(state):
+              report.write_text(state+'\n'+os.environ['PACKED']+'\n')
+              with open(os.environ['GITHUB_OUTPUT'],'a') as out: print('status='+state,file=out)
+          mark('setup')
+          bin=pathlib.Path(sp.check_output(['pg_config','--bindir'],text=True).strip())
+          version=sp.check_output([bin/'postgres','-V'],text=True).split()[2]
+          assert re.fullmatch(r'[0-9.]+',version)
+          with tempfile.TemporaryDirectory(dir='/tmp') as d:
+              db=d+'/data'
+              sp.run([bin/'initdb','-D',db,'-A','trust','-E','UTF8','--locale=C'],capture_output=True,check=True)
+              ctl=[bin/'pg_ctl','-D',db,'-w']
+              sp.run(ctl+['-l',d+'/server.log','-o',"-c listen_addresses='' -k "+d,'start'],capture_output=True,check=True)
+              try:
+                  for i,row in enumerate(rows):
+                      result=sp.run([bin/'psql','-XqAt','-v','ON_ERROR_STOP=1','-v','VERBOSITY=verbose','-h',d,'-d','postgres','-f','-'],input=row,text=True,capture_output=True,timeout=80)
+                      done=re.findall(r'^pass_([0-9]+)$',result.stdout,re.M)
+                      if result.returncode:
+                          match=re.search(r':([0-9]+):\s+ERROR:\s+([0-9A-Z]{5}):',result.stderr)
+                          mark('stage%d-passed%d-'%(i,len(done))+('-'.join(match.groups()) if match else 'unknown'))
+                          raise SystemExit('Isolated checks failed')
+                  assert done==[str(i) for i in range(1,46)]
+              finally:
+                  sp.run(ctl+['-m','immediate','stop'],capture_output=True,check=True)
+          mark('pg'+version+'-45-of-45')
+          PY
+      - name: Publish aggregate status only
+        if: always() && steps.verify.outputs.status != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: naxa360-pg-${{ steps.verify.outputs.status }}
+          path: ${{ runner.temp }}/totals.txt
+          retention-days: 1
+      - name: Clear temporary inputs
+        if: always()
+        run: rm -f "$RUNNER_TEMP/receiver.key" "$RUNNER_TEMP/receiver.pub" "$RUNNER_TEMP/verified.pack" "$RUNNER_TEMP/totals.txt"
