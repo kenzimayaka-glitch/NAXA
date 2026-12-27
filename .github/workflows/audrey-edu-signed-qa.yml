@@ -1,0 +1,150 @@
+name: Audrey · Edu · Contrôle du binaire signé
+run-name: "Edu 0.4.0 (8) · Android 15 · quatre langues hors connexion"
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/audrey-edu-signed-qa.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main'
+    environment:
+      name: production
+      deployment: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Contrôler les empreintes de naxa-edu
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TRANSPORT_KEY: ${{ secrets.ANDROID_TRANSPORT_KEY_B64 }}
+          TRANSPORT_CERT: ${{ secrets.ANDROID_TRANSPORT_CERT_B64 }}
+          PINS: ${{ secrets.ANDROID_RELEASE_PINS_B64 }}
+          APP: naxa-edu
+          BASELINE: "52089611934"
+          OLD_DIGEST: "sha256:a03e569621e1fe1c534d25d688540f4beb54d5ae2d0042682168509e6b8712aa"
+          OLD_ARTIFACT: "17968042668"
+        run: |
+          import base64,hashlib,io,json,os,pathlib,re,subprocess,zipfile
+          os.umask(0o077)
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'upgrade'
+          root.mkdir(mode=0o700,exist_ok=True)
+          os.chdir(root)
+          def request(path):
+              return subprocess.run(['gh','api','repos/kenzimayaka-glitch/NAXA/actions/'+path],capture_output=True,timeout=120,check=True).stdout
+          app=os.environ['APP']
+          pin=json.loads(base64.b64decode(os.environ.pop('PINS'),validate=True))[app]
+          for name,var in [('cert','TRANSPORT_CERT'),('key','TRANSPORT_KEY')]:
+              pathlib.Path(name).write_bytes(base64.b64decode(os.environ.pop(var),validate=True))
+          sdk=pathlib.Path(os.environ['ANDROID_HOME'])/'build-tools'
+          tools=max([p for p in sdk.iterdir() if re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+',p.name) and (p/'apksigner').is_file()],key=lambda p:tuple(map(int,p.name.split('.'))))
+          try:
+              for version,run in [(8,os.environ['BASELINE'])]:
+                  name='protected-'+app+'-'+run
+                  items=[x for x in json.loads(request('runs/'+run+'/artifacts?per_page=100'))['artifacts'] if x['name']==name and not x['expired']]
+                  assert len(items)==1 and items[0]['size_in_bytes']<400000000,'Transfert manquant'
+                  item=items[0]
+                  if version==8:
+                      assert os.environ['OLD_ARTIFACT']==str(item['id']) and os.environ['OLD_DIGEST']==item['digest']
+                  data=request('artifacts/'+str(item['id'])+'/zip')
+                  assert item['digest']=='sha256:'+hashlib.sha256(data).hexdigest()
+                  with zipfile.ZipFile(io.BytesIO(data)) as z:
+                      assert z.namelist()==['release.cms'] and z.infolist()[0].file_size<400000000
+                      apk='v%d.apk'%version
+                      subprocess.run(['openssl','cms','-decrypt','-binary','-inform','DER','-out',apk,'-inkey','key','-recip','cert'],input=z.read('release.cms'),capture_output=True,check=True,timeout=120)
+                  proof=subprocess.run([tools/'apksigner','verify','--print-certs-pem',apk],capture_output=True,check=True).stdout
+                  assert proof.count(b'-----BEGIN CERTIFICATE-----')==1,'Signataire absent ou ambigu'
+                  der=subprocess.run(['openssl','x509','-outform','DER'],input=proof,capture_output=True,check=True).stdout
+                  if hashlib.sha256(der).hexdigest()!=pin['cert256'] or hashlib.sha1(der).hexdigest()!=pin['cert1']:
+                      raise SystemExit('Certificat officiel différent pour la version '+str(version))
+                  print('OFFICIAL_DER',version)
+                  info=subprocess.run([tools/'aapt','dump','badging',apk],capture_output=True,check=True).stdout.decode()
+                  assert ("package: name='%s' versionCode='%d'"%(pin['package'],version)) in info and 'application-debuggable' not in info
+                  assert pin['package'] in ['cm.naxa.tv','cm.naxa.campus237']
+                  print('VERSION',version,'SIGNED_SHA256',hashlib.sha256(pathlib.Path(apk).read_bytes()).hexdigest())
+              assert hashlib.sha256(pathlib.Path('v8.apk').read_bytes()).hexdigest()=='dbdf9513a73c5bec7f8483d4589d4edfcf44820bd9bded248d94b18e99e68e01'
+          finally:
+              pathlib.Path('key').unlink(missing_ok=True)
+              pathlib.Path('cert').unlink(missing_ok=True)
+      - name: Préparer Android 35
+        run: |
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 600 /dev/kvm
+          cat > "$RUNNER_TEMP/signed-edu.py" <<'PY'
+          import os, re, time, subprocess, xml.etree.ElementTree as ET
+          pkg='cm.naxa.campus237'
+          labels={"fr":{"tour_title":"Visiter une école fictive","tour_publish":"Publier la note","tour_amend":"Corriger la note","tour_remove":"Retirer la note","tour_removed":"Note retirée","edu_school":"Mon école","edu_auth_password":"Mot de passe","edu_auth_submit":"Se connecter"},"en":{"tour_title":"Explore a sample school","tour_publish":"Publish the grade","tour_amend":"Correct the grade","tour_remove":"Withdraw the grade","tour_removed":"Grade withdrawn","edu_school":"My school","edu_auth_password":"Password","edu_auth_submit":"Sign in"},"ar":{"tour_title":"استكشف مدرسة افتراضية","tour_publish":"نشر العلامة","tour_amend":"تصحيح العلامة","tour_remove":"سحب العلامة","tour_removed":"سُحبت العلامة","edu_school":"مدرستي","edu_auth_password":"كلمة المرور","edu_auth_submit":"تسجيل الدخول"},"ff":{"tour_title":"Yiꞌ janngirde misaal","tour_publish":"Saak keɓe","tour_amend":"Feewnu keɓe","tour_remove":"Ittu keɓe","tour_removed":"Keɓe ittaama","edu_school":"Janngirde am","edu_auth_password":"Finnde","edu_auth_submit":"Seŋo"}}
+          def adb(*args):
+              return subprocess.check_output(['adb',*map(str,args)],timeout=35,stderr=subprocess.STDOUT).decode(errors='replace')
+          def sh(*args):
+              return adb('shell',*args)
+          def get():
+              time.sleep(.45)
+              for _ in range(3):
+                  xml=adb('exec-out','uiautomator','dump','/dev/tty')
+                  if '<?xml' in xml and '</hierarchy>' in xml:
+                      return list(ET.fromstring(xml[xml.index('<?xml'):xml.index('</hierarchy>')+12]).iter('node'))
+              raise AssertionError('No UI tree')
+          def find(label,tap=False,scroll=False):
+              term=words.get(label,label)
+              for i in range(6 if scroll else 3):
+                  nodes=get()
+                  for n in nodes:
+                      if n.get('package')!=pkg: continue
+                      if not any(term in n.get(k,'') for k in ('text','content-desc')): continue
+                      x,y,u,v=map(int,re.findall(r'\d+',n.get('bounds')))
+                      if v-y<9 or u<=x: continue
+                      if tap: sh('input','tap',(x+u)//2,(y+v)//2)
+                      print(lang,'TAP' if tap else 'OK',label,flush=True)
+                      return
+                  if scroll and i>0: sh('input','swipe',w//2,int(h*.75),w//2,int(h*.50),450)
+              print('Visible labels',[(a,k) for a,d in labels.items() for k,vv in d.items() if any(vv in n.get('text','') for n in nodes)])
+              raise AssertionError(lang+' missing '+label)
+          sh('svc','wifi','disable')
+          sh('svc','data','disable')
+          assert 'Success' in adb('install',os.path.join(os.environ['RUNNER_TEMP'],'upgrade/v8.apk'))
+          w,h=map(int,re.findall(r'(\d+)x(\d+)',sh('wm','size'))[-1])
+          failures=[]
+          for lang,words in labels.items():
+              try:
+                  sh('am','force-stop',pkg)
+                  sh('cmd','uimode','night','yes' if lang in ('ar','en') else 'no')
+                  sh('cmd','locale','set-app-locales',pkg,'--user','0','--locales',lang)
+                  sh('am','start','-W','-n',pkg+'/.MainActivity')
+                  find('edu_school')
+                  find('tour_title',True,True)
+                  find('tour_publish',True,True)
+                  find('12 / 20')
+                  find('tour_amend',True,True)
+                  find('15 / 20')
+                  find('tour_remove',True,True)
+                  find('tour_removed')
+                  sh('input','keyevent','BACK')
+                  find('edu_school',True)
+                  find('edu_auth_password',False,True)
+                  find('edu_auth_submit',False,True)
+                  sh('input','keyevent','BACK')
+                  find('tour_title',False,True)
+                  print('PASS EDU',lang,flush=True)
+              except Exception as exc:
+                  print('FAIL EDU',lang,str(exc)[:110],flush=True)
+                  failures.append(lang)
+          assert not failures,failures
+          PY
+      - name: Tester la visite et la connexion sans réseau
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: default
+          profile: pixel_6
+          disk-size: 4096M
+          emulator-boot-timeout: 420
+          disable-animations: true
+          script: python3 "$RUNNER_TEMP/signed-edu.py"
+      - name: Retirer le binaire du runner
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/upgrade" "$RUNNER_TEMP/signed-edu.py"
