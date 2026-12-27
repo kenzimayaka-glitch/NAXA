@@ -1,46 +1,105 @@
-name: My NAXA · Contrôle public de version Web et PWA
+name: My NAXA · Web responsive et PWA
 on:
   push:
     branches: ['qualification/my-naxa-android-20261227']
     paths: ['.github/workflows/my-naxa-web-responsive.yml']
-permissions: {}
+permissions:
+  contents: read
 jobs:
-  verify:
+  web:
     if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/qualification/my-naxa-android-20261227' && github.run_attempt == '1'
     runs-on: ubuntu-24.04
-    timeout-minutes: 9
+    timeout-minutes: 25
     steps:
-      - name: Lire uniquement la version et les ressources publiques sans session
+      - name: Créer une clé de réception à usage unique
+        id: key
         run: |
-          python3 - <<'PY'
-          import json,hashlib,urllib.request as r,time,re
-          base='https://naxa-control.pages.dev/'
-          expected='62fcfc8708efb4ce7d7626fd96850a620c997976'
-          def get(path):
-              req=r.Request(base+path,headers={'Cache-Control':'no-cache'})
-              with r.urlopen(req,timeout=15) as res:
-                  assert res.url.startswith(base) and res.status==200
-                  return res.read(3_000_000)
-          last=None
-          for i in range(20):
+          umask 077
+          openssl genpkey -algorithm X25519 -out "$RUNNER_TEMP/receiver.pem"
+          openssl pkey -in "$RUNNER_TEMP/receiver.pem" -pubout -outform der | tail -c 32 | od -An -tx1 | tr -d ' \n' > "$RUNNER_TEMP/public.txt"
+          echo "pub=$(cat "$RUNNER_TEMP/public.txt")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mn-web-${{ steps.key.outputs.pub }}
+          path: ${{ runner.temp }}/public.txt
+          retention-days: 1
+      - name: Vérifier la capsule et les empreintes Git en mémoire
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          /usr/bin/python3 - <<'PY'
+          import base64, pathlib, os, hashlib, json, time, zlib, urllib.request, urllib.error, shutil
+          from cryptography.hazmat.primitives import serialization, hashes
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          keyfile=pathlib.Path(os.environ['RUNNER_TEMP'])/'receiver.pem'
+          private=serialization.load_pem_private_key(keyfile.read_bytes(),password=None)
+          keyfile.unlink()
+          run=os.environ["GITHUB_RUN_ID"]
+          req=urllib.request.Request('https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/my-naxa-web-'+run+'.sealed?ref=qualification%2Fmy-naxa-android-20261227',headers={'Authorization':'Bearer '+os.environ.pop('GH_TOKEN'),'Accept':'application/vnd.github.raw+json'})
+          for attempt in range(90):
               try:
-                  profile=json.loads(get('control-release.json?v='+expected[:10]+'-'+str(i)))
-                  last=profile.get('commit')
-                  if last==expected:break
-              except Exception:pass
-              time.sleep(17)
-          else:
-              if re.fullmatch('[0-9a-f]{40}',str(last)):print('MN_LAST_'+last)
-              raise SystemExit('Version non confirmée')
-          assert profile['password_only'] and profile['staff_default'] and not profile['scoped_staff_preview']
-          print('MN_PRODUCTION_'+last)
-          assert hashlib.sha256(get('sw.js')).hexdigest()=='cbe32caa2bee1a031dfb0756586425f4d2f038cb2ff9baeb86cde3f9f021f561'
-          html=get('').decode()
-          css=re.findall(r'href="/(assets/[a-zA-Z0-9._-]+\.css)"',html)
-          js=re.findall(r'src="/(assets/[a-zA-Z0-9._-]+\.js)"',html)
-          assert css and js
-          assert b'.module-trigger' in get(css[0])
-          assert b'module-list' in get(js[0])
-          assert json.loads(get('manifest.webmanifest'))['display']=='standalone'
-          print('MN_WEB_SW_CSS_JS_MANIFEST_OK')
+                  with urllib.request.urlopen(req,timeout=18) as r: parts=r.read().decode().strip().split('.')
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(10)
+          else: raise SystemExit('No capsule')
+          def receive(i,part):
+              wire=base64.b64decode(part,validate=True)
+              ctx=('mn-web-36201dc7-'+run+'-'+str(i)).encode()
+              key=HKDF(hashes.SHA256(),32,None,ctx).derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('bbb01f69d46375916956cb9b01aa47245fdb4c33c8ec42b2a5a3f78a79b8ce33'))))
+              return AESGCM(key).decrypt(wire[:12],wire[12:],ctx)
+          digests=["efcd77cf6c8d0b7b5b0be229776b9365c81d45f1fc9c56eebf8db9ce6aac2c2c","eda271f969bbf8977e79c29fc24bde29fc1dabc40fc4271caa3220183873e54f","be7b27cd68ba5931fc302f127fc43b6b3c26a7064cc8d0299fb2fd9011cbb062","55e48607b063338a51452192c07ee7bbcc3b8bb9fe902cdfbd92c8800c0edd94","b2c8e4458ce53962851a93215def35b9f66d21ae142912afdd28231588a371b3","d797fec1a0e07a66920d0492e85bf6041bde8694224d50ca7b6d7018f4844e94","e79ae0fec23c811646793dc8f10bfd8042b642cb89df59e82c196bc3ebbdd7d8","1b40eb27a80ac83af6a607707a94be7f3b053060b38f60d1d17eb2c652d62b73","76f32675a82a7cf44ab2e7ed58f40e807af0bd3b82a756e3ce463c6dd9734b74","2fc8c54a88e1d846ca9d2ac3703309856547bb51dd71934d128ab8ad80aa4518","fbb0d6287b7383ddb00733c5fc2cf1661be7e5e486df4fe55902ab0f0ba6573d","1e4852adfa42de45c8993f1250c35e197e0048e92d9eff167c17c785c072955d","5c1b6116fe4980c4401ada83ae3b479a6c91dc405d87196535c30fc3911fa697","02264fbac0dc36502362a0d90628f4977745247e9cbad8632eb736a28f71d758","24c040eab90d5fe4c0bf712ef2416a05f31654a0e8139fdaa89249e7630625fb","abff59a600d1222751332d7860dc9a0e68fcb9995d18a3164f54770e2658baa6"]
+          assert len(parts)==len(digests)
+          for i,part in enumerate(parts):
+              data=receive(i,part)
+              assert hashlib.sha256(data).hexdigest()==digests[i]
+              for path,blob,val in json.loads(zlib.decompress(data)):
+                  target=pathlib.Path(path)
+                  assert not target.is_absolute() and '..' not in target.parts and not target.exists()
+                  raw=base64.b64decode(val)
+                  assert hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()==blob
+                  target.parent.mkdir(parents=True,exist_ok=True)
+                  target.write_bytes(raw)
+          for path,(pieces,binary,blob) in json.loads(pathlib.Path('parts.json').read_bytes()).items():
+              target=pathlib.Path(path)
+              assert not target.is_absolute() and '..' not in target.parts and not target.exists()
+              raw=b''.join(pathlib.Path(p).read_bytes() for p in pieces)
+              if binary:raw=base64.b64decode(raw)
+              def git(b):return hashlib.sha1(b'blob '+str(len(b)).encode()+b'\0'+b).hexdigest()
+              if git(raw)!=blob and git(raw+b'\n')==blob:raw+=b'\n'
+              assert git(raw)==blob
+              target.parent.mkdir(parents=True,exist_ok=True)
+              target.write_bytes(raw)
+          print('MN_WEB_RECEIVED')
           PY
+      - name: Dépendances et contrats existants
+        working-directory: naxa-control
+        run: |
+          set -eu
+          npm install --ignore-scripts --no-audit --no-fund --no-save playwright@1.56.1 > "$RUNNER_TEMP/npm" 2>&1
+          node --test src/*.test.mjs > "$RUNNER_TEMP/tests" 2>&1 || { grep -E '^not ok [0-9]+' "$RUNNER_TEMP/tests" | cut -d' ' -f3 ; exit 1; }
+          echo "MN_WEB_TESTS_$(grep '^# pass ' "$RUNNER_TEMP/tests" | cut -d' ' -f3)"
+      - name: Compiler le profil de distribution avec référence fictive
+        working-directory: naxa-control
+        env:
+          CF_PAGES: '1'
+          CF_PAGES_BRANCH: work/naxa-control-20261203
+          CF_PAGES_URL: https://naxa-control.pages.dev
+          VITE_CONTROL_RELEASE_MODE: admin-initial
+          VITE_CONTROL_CLIENT_PROVISION: 'true'
+          VITE_ADMIN_PUBLIC_KEY: sb_publishable_synthetic
+        run: |
+          export VITE_ADMIN_SUPABASE_URL=$(node -e 'process.stdout.write(require("fs").readFileSync("src/release-profile.mjs","utf8").match(/SUPABASE_URL!==.([^\x27]+)/)[1])')
+          node build-release.mjs > "$RUNNER_TEMP/build" 2>&1 || { grep -oE 'Could not resolve |ERR_[A-Z_]+|Transform failed|[A-Z_]{8,}' "$RUNNER_TEMP/build" | head -4 ; exit 1; }
+      - name: Chromium · rôles synthétiques, langues, zoom, focus et réseau coupé
+        working-directory: naxa-control
+        run: |
+          node qa.mjs > "$RUNNER_TEMP/report" 2>&1 || { grep -E '^MN_[a-zA-Z0-9_-]+$' "$RUNNER_TEMP/report"; exit 1; }
+          grep -E '^MN_[a-zA-Z0-9_-]+$' "$RUNNER_TEMP/report"
+      - name: Effacer les sources de qualification
+        if: always()
+        run: rm -rf naxa-control admin-console pieces parts.json "$RUNNER_TEMP/receiver.pem" "$RUNNER_TEMP/report" "$RUNNER_TEMP/build" "$RUNNER_TEMP/tests" "$RUNNER_TEMP/npm"
