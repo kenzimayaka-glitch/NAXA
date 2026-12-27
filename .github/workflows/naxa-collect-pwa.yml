@@ -1,0 +1,102 @@
+name: Collect Web et PWA
+on:
+  push:
+    branches: ['ci/naxa-collect-p026-9bd6e289']
+    paths: ['.github/workflows/naxa-collect-pwa.yml']
+permissions:
+  contents: read
+jobs:
+  web:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa-collect-p026-9bd6e289'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 657ba118a6b98a085bb47dcd1940ae8ea878021c
+          persist-credentials: false
+          sparse-checkout: app/src/main/res/drawable-nodpi
+          path: original
+      - name: Session
+        id: session
+        run: |
+          python3 - <<'PY'
+          import os,pathlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          key=X25519PrivateKey.generate()
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'collect.key'
+          p.write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          with open(os.environ['GITHUB_OUTPUT'],'a') as out: print('pub='+pub,file=out)
+          pathlib.Path('session.txt').write_text(pub)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: collect-key-${{ steps.session.outputs.pub }}
+          path: session.txt
+          retention-days: 1
+      - name: Verify Collect
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,hashlib,time,base64,urllib.request,urllib.error,json,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          rid=os.environ['GITHUB_RUN_ID']
+          req=urllib.request.Request("https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/collect-"+rid+".enc?ref=ci%2Fnaxa-collect-p026-9bd6e289",headers={"Authorization":"Bearer "+os.environ['GH_TOKEN'],"Cache-Control":"no-cache"})
+          key=Path(os.environ['RUNNER_TEMP'])/'collect.key'
+          priv=X25519PrivateKey.from_private_bytes(key.read_bytes())
+          key.unlink()
+          for i in range(90):
+              try:
+                  with urllib.request.urlopen(req,timeout=12) as f: data=base64.b64decode(base64.b64decode(json.load(f)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code!=404: raise
+              time.sleep(4)
+          else: raise SystemExit("Timeout")
+          shared=priv.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'collect').derive(shared)
+          buf=AESGCM(aes).decrypt(data[32:44],data[44:],rid.encode())
+          assert hashlib.sha256(buf).hexdigest()=='561ad6bfdf9b8debcd5d5093fec9a634cbcbc803b1f173f7fbc477cb0a25f224'
+          root=Path('apps/web/naxa-collect')
+          for k,v in json.loads(zlib.decompress(buf)).items():
+              assert not Path(k).is_absolute() and not set(Path(k).parts)&{'..','.git'}
+              p=root/k
+              p.parent.mkdir(parents=True,exist_ok=True)
+              p.write_bytes(v.encode())
+          png='app/src/main/res/drawable-nodpi/brand.png'
+          (root/png).parent.mkdir(parents=True,exist_ok=True)
+          (root/'brand.png').write_bytes((Path('original')/png).read_bytes())
+          PY
+          cd apps/web/naxa-collect
+          git init -q
+          git add -f .
+          test "$(git write-tree)" = "268fea38564489f20511f9f739a71344e6fd138c"
+          echo "Verified 8478d2f8816771b4081c83aaa6b2b0948230a8de 268fea38564489f20511f9f739a71344e6fd138c"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Static build
+        working-directory: apps/web/naxa-collect
+        run: |
+          set -eu
+          google-chrome --version
+          npm install --no-save --ignore-scripts --no-audit --no-fund --workspaces=false > "$RUNNER_TEMP/install" 2>&1
+          node build.mjs > "$RUNNER_TEMP/build" 2>&1 || {
+            grep -Eo 'build.mjs:[0-9]+|[A-Za-z]+Error' "$RUNNER_TEMP/build" | tail -8 || true
+            exit 1
+          }
+      - name: Browser and offline
+        working-directory: apps/web/naxa-collect
+        run: |
+          set -eu
+          node check.mjs > "$RUNNER_TEMP/check" 2>&1 && passed=1 || passed=0
+          grep -E '^Collect browser (passed [0-9]+ [0-9]+|failed [a-z]+-[0-9] [a-zA-Z]+( check.mjs:[0-9]+| undefined)?)$' "$RUNNER_TEMP/check" || true
+          test "$passed" = 1
+          test "$(grep -c '^Collect browser passed' "$RUNNER_TEMP/check")" = 4
