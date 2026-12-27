@@ -1,4 +1,4 @@
-name: Collect P026
+name: Collect Android UI
 on:
   push:
     branches: ['ci/naxa-collect-p026-9bd6e289']
@@ -63,7 +63,7 @@ jobs:
           shared=priv.exchange(X25519PublicKey.from_public_bytes(data[:32]))
           aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'collect').derive(shared)
           buf=AESGCM(aes).decrypt(data[32:44],data[44:],rid.encode())
-          assert hashlib.sha256(buf).hexdigest()=='d4bf3a6d5cf0a791a09e300d2ddf174063b0b5e43bb6902b902f67ccddd46394'
+          assert hashlib.sha256(buf).hexdigest()=='76e199c3836e752ad006f491b6b0795d2fded8718fb237bf0e410e1dd1bb4fd2'
           root=Path('apps/android/naxa-collect')
           for k,v in json.loads(zlib.decompress(buf)).items():
               assert not Path(k).is_absolute() and not set(Path(k).parts)&{'..','.git'}
@@ -77,8 +77,8 @@ jobs:
           cd apps/android/naxa-collect
           git init -q
           git add -f .
-          test "$(git write-tree)" = "6a44804a89784c462c447ba631235dcb70416ed4"
-          echo "Verified ebe5f0b53ee658b202435aa2644fc78b2f14a01f 6a44804a89784c462c447ba631235dcb70416ed4"
+          test "$(git write-tree)" = "76a8c435f8492adaf75808661cde09ce36bb1183"
+          echo "Verified 617f1d66a8bd4396352ebc39bba28801dbe69551 76a8c435f8492adaf75808661cde09ce36bb1183"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -87,17 +87,43 @@ jobs:
         with:
           gradle-version: '8.14.3'
           cache-disabled: true
-      - name: Savings tests
+      - name: Compile Android
         working-directory: apps/android/naxa-collect
         run: |
-          gradle --no-daemon --quiet :app:testDebugUnitTest --tests '*.SavingKitTest' >"$RUNNER_TEMP/collect-tests.log" 2>&1 || {
-            grep -Eo '([[:digit:]]+ tests completed, [[:digit:]]+ failed|[[:alnum:]_]+\.kt:[0-9]+:[0-9]+)' "$RUNNER_TEMP/collect-tests.log" || true
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          cat > "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/audrey-central.gradle" <<'GRADLE'
+          // QA-only fallback for a confirmed HTTP 429: same Maven Central artifacts, official alternate host.
+          gradle.settingsEvaluated { settings ->
+              def replaceCentral = { repositories ->
+                  repositories.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url?.host == 'repo.maven.apache.org' && repo.url.path.replaceAll('/+$', '') == '/maven2') {
+                          repo.url = java.net.URI.create('https://repo1.maven.org/maven2/')
+                      }
+                  }
+              }
+              replaceCentral(settings.pluginManagement.repositories)
+              replaceCentral(settings.dependencyResolutionManagement.repositories)
+          }
+          GRADLE
+          gradle --quiet :app:assembleDebug :app:assembleDebugAndroidTest >"$RUNNER_TEMP/compile.log" 2>&1 || {
+            grep -Eo '([[:alnum:]_]+\.kt:[0-9]+:[0-9]+|[[:alnum:]]+Exception|Could not resolve|Compilation error|Unresolved reference|No value passed|Type mismatch)' "$RUNNER_TEMP/compile.log" | head -60 || true
             exit 1
           }
-          python3 - <<'PY'
-          import glob,xml.etree.ElementTree as ET
-          tests=[t for f in glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml") for t in ET.parse(f).iter("testcase")]
-          assert any(t.get("name")=="disputeAndBalanceDifferenceRequireSeparateEvidence" for t in tests)
-          assert all(not list(t) for t in tests)
-          print(len(tests),"savings tests passed")
-          PY
+      - name: KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Navigation and terms
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          disable-animations: true
+          working-directory: apps/android/naxa-collect
+          script: |
+            adb install -r app/build/outputs/apk/debug/app-debug.apk
+            adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+            adb shell am instrument -w -e class cm.naxa.collect.CollectNavigationTest,cm.naxa.collect.TermsDeviceTest cm.naxa.collect.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/results"
+            grep -Eo 'OK \([0-9]+ tests?\)|[[:alnum:]]+Exception|[[:alnum:]]+Error|[[:alnum:]_]+\.kt:[0-9]+' "$RUNNER_TEMP/results" || true
+            grep -q 'OK (2 tests)' "$RUNNER_TEMP/results"
