@@ -178,8 +178,15 @@ jobs:
               }
           }
           JAVA
+          cat > "$target/java/cm/naxa/campus237/test/Wake.java" <<'JAVA'
+          package cm.naxa.campus237.test;
+          public class Wake extends android.app.Activity {
+              protected void onCreate(android.os.Bundle b){super.onCreate(b);finish();}
+          }
+          JAVA
           cat > "$target/AndroidManifest.xml" <<'XML'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android"><application>
+          <activity android:name="cm.naxa.campus237.test.Wake" android:exported="true"/>
           <service android:name="cm.naxa.campus237.test.LabSpeech" android:label="Test TTS" android:exported="true">
           <intent-filter><action android:name="android.intent.action.TTS_SERVICE"/></intent-filter>
           <meta-data android:name="android.speech.tts" android:resource="@xml/edu_tts"/>
@@ -205,6 +212,19 @@ jobs:
           gradle --no-daemon -p "$RUNNER_TEMP/empty" wrapper --gradle-version 8.13
           sed -i 's/abiFilters "armeabi-v7a", "arm64-v8a"/abiFilters "x86_64"/' shared.gradle
           grep 'abiFilters "x86_64"' shared.gradle
+          python3 - <<'PY'
+          from pathlib import Path
+          manifest = Path("talkback/src/main/AndroidManifest.xml")
+          xml = manifest.read_text()
+          if "android.intent.action.TTS_SERVICE" not in xml:
+              query = '<intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>'
+              manifest.write_text(xml.replace('<queries>', '<queries>'+query, 1) if '<queries>' in xml else xml.replace('</manifest>', '<queries>'+query+'</queries></manifest>', 1))
+          src = Path("utils/src/main/java/com/google/android/accessibility/utils/output/SpeechControllerImpl.java")
+          code = src.read_text()
+          pos = '    failoverTts.speak('
+          assert code.count(pos) == 1
+          src.write_text(code.replace(pos, '    { '+"String phrase=String.valueOf(text).toLowerCase(java.util.Locale.ROOT);\n        String match=\"other\";\n        if(phrase.contains(\"mon école\") || phrase.contains(\"visiter une école fictive\")) match=\"fr\";\n        if(phrase.contains(\"my school\") || phrase.contains(\"explore a sample school\")) match=\"en\";\n        if(phrase.contains(\"مدرستي\") || phrase.contains(\"استكشف مدرسة افتراضية\")) match=\"ar\";\n        if(phrase.contains(\"janngirde am\") || phrase.contains(\"yiꞌ janngirde misaal\")) match=\"ff\";\n        Log.i(\"EduReaderCheck\",\"announcement=\"+match);\n        "+' }\n'+pos))
+          PY
           echo "sdk.dir=$ANDROID_HOME" > local.properties
           "$RUNNER_TEMP/empty/gradlew" --no-daemon --max-workers=2 assemblePhoneDebug
       - name: Préparer la sonde vocale de recette sans conservation du texte
@@ -219,6 +239,8 @@ jobs:
           file=$(find reader/build/outputs/apk -name '*.apk' -print -quit)
           test -s "$file"
           adb install -t "$file"
+          adb shell am start -W -n cm.naxa.campus237.test/.Wake
+          adb shell cmd package query-services -a android.intent.action.TTS_SERVICE || true
           adb shell settings put secure tts_default_synth cm.naxa.campus237.test
           adb shell settings put secure enabled_accessibility_services com.android.talkback/com.google.android.marvin.talkback.TalkBackService
           adb shell settings put secure accessibility_enabled 1
@@ -241,12 +263,13 @@ jobs:
                   sleep 0.7
                   adb shell input swipe 250 750 900 750 170
                   sleep 0.8
-                  if adb logcat -d -s EduSyntheticTTS:I | grep -q "announcement=$locale"; then break; fi
+                  if adb logcat -d -s EduSyntheticTTS:I | grep "announcement=$locale" >/dev/null; then break; fi
               done
-              adb logcat -d -s EduSyntheticTTS:I | tail -5
+              adb logcat -d -s EduSyntheticTTS:I EduReaderCheck:I | tail -10
+              if adb logcat -d -s EduReaderCheck:I | grep "announcement=$locale" >/dev/null; then echo "EDU_TALKBACK_QUEUE $locale MATCH"; else echo "EDU_TALKBACK_QUEUE $locale MISSING"; fi
               adb shell dumpsys activity activities | grep -i 'mResumedActivity' | tail -1 || true
               adb logcat -d | grep -iE 'LabSpeech|TextToSpeech:|FATAL EXCEPTION' | tail -6 || true
-              if adb logcat -d -s EduSyntheticTTS:I | grep -q "announcement=$locale"; then
+              if adb logcat -d -s EduSyntheticTTS:I | grep "announcement=$locale" >/dev/null; then
                   echo "EDU_TALKBACK_TTS $locale MATCH"
               else
                   echo "EDU_TALKBACK_TTS $locale MISSING"
