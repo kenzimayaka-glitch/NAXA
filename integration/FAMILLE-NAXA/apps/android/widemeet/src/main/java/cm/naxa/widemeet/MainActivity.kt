@@ -152,7 +152,7 @@ class MainActivity:ComponentActivity(){
   TextButton(onClick={toggle()},colors=if(signIn)ButtonDefaults.textButtonColors(containerColor=colors.surface,contentColor=colors.onSurface)else ButtonDefaults.textButtonColors(),modifier=Modifier.testTag("wm-theme").semantics{contentDescription=tr(if(dark)"Mode clair" else "Mode nuit",if(dark)"Light mode" else "Dark mode")}){Text(if(dark)"☀" else "☾",fontSize=22.sp)}
   if(!signIn)TextButton(onClick={menu=true},modifier=Modifier.testTag("wm-menu").semantics{contentDescription=tr("Options","Options")}){Text("☰",fontSize=22.sp)}
  }
- },bottomBar={if(!signIn)NavigationBar{labels.forEachIndexed{i,l->NavigationBarItem(modifier=Modifier.testTag("wm-tab-$i"),selected=tab==i&&detail.isEmpty(),onClick={tab=i;detail=""},icon={Box(Modifier.size(32.dp),contentAlignment=Alignment.Center){if(i==2)ChatTabIcon(dark,tab==i&&detail.isEmpty()) else Text(symbols[i],fontSize=22.sp)}},label={Text(l,fontSize=11.sp)},colors=NavigationBarItemDefaults.colors(indicatorColor=Color.Transparent,selectedIconColor=if(dark)Color(0xFF70D891) else Green,selectedTextColor=colors.onSurface))}}}){padding->
+ },bottomBar={if(!signIn)WideMeetTabs(labels,tab,dark){i->tab=i;detail=""}}){padding->
  Box(Modifier.fillMaxSize().padding(padding)){
  val contentScroll=key(signIn){rememberScrollState()}
  Column(Modifier.fillMaxSize().verticalScroll(contentScroll).padding(16.dp),verticalArrangement=if(signIn)Arrangement.spacedBy(14.dp,Alignment.CenterVertically)else Arrangement.spacedBy(14.dp)){
