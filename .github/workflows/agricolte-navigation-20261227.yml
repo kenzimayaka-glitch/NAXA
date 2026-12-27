@@ -11,8 +11,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 42
     env:
-      SOURCE: f2cbaddaea6c563992bbac828493735e9d4f88e4
-      CHECKSUM: 6669ed285ee15484da87f5b7f3e651070b57239adcb42776c50bda1edf4d1033
+      SOURCE: db42bfd697a9bae26ae82e4d42f299cd89252946
+      CHECKSUM: 13be1ae7dc553974a5f8079af0850754b6aa2dd661d54fa07c6f2a6ee3651a77
       APP: agricolte-navigation
     steps:
       - name: Préparer le canal éphémère du runner
@@ -106,7 +106,7 @@ jobs:
           test "$(git hash-object "$f")" = 5ca2044f7333f1e6600f23caf6c9f4741ce77d9e
       - name: Incorporer la photographie historique et contrôler son empreinte
         run: bash apps/android/kultiva/prepare-hero.sh
-      - name: Compiler la sauvegarde et préparer les contrôles de reprise
+      - name: Compiler les écrans et les contrôles d’accessibilité
         run: |
           set -eu
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' 'platform-tools' >/dev/null
@@ -118,48 +118,46 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-          cat > "$RUNNER_TEMP/isolated-restore.sh" <<'RESTORE'
+          cat > "$RUNNER_TEMP/access.sh" <<'CHECK'
           set -eu
-          umask 077
-          pkg=cm.naxa.kultiva
           test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          adb shell cmd connectivity airplane-mode enable
           adb shell svc wifi disable
           adb shell svc data disable
-          adb shell pm list packages | grep -i talkback || echo TalkBackAbsent
-          device=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
-          echo "API $device"
           adb install -r -t "$(find apps/android/kultiva/build/outputs/apk/debug -name '*.apk' -print -quit)"
           adb install -r -t "$(find apps/android/kultiva/build/outputs/apk/androidTest/debug -name '*.apk' -print -quit)"
-          invoke(){
-            log="$RUNNER_TEMP/erase-$device-$1.log"
-            adb shell am instrument -w -e fixturePhase "$1" -e class "$2" cm.naxa.kultiva.test/androidx.test.runner.AndroidJUnitRunner > "$log"
-            grep -F "OK ($3)" "$log" || { grep -Eo '[a-zA-Z]+Test\.kt:[0-9]+|[a-zA-Z]+Exception|[a-zA-Z]+Error|Tests run: [0-9]+|Failures: [0-9]+|Process crashed|INSTRUMENTATION_FAILED' "$log" | head -20; exit 1; }
+          check_ui(){
+            log="$RUNNER_TEMP/$1.log"
+            adb shell am instrument -w -e agricolteIsolated true -e talkback "$2" -e class "$3" cm.naxa.kultiva.test/androidx.test.runner.AndroidJUnitRunner > "$log"
+            grep -F "OK ($4)" "$log" || {
+              grep -Eo '[a-zA-Z]+Test\.kt:[0-9]+|[a-zA-Z]+Exception|[a-zA-Z]+Error|Tests run: [0-9]+|Failures: [0-9]+|Process crashed|TalkBack[A-Za-z]+|LabelContrast|PictogramContrast|INSTRUMENTATION_FAILED|Failed to assert|Expected exactly' "$log" | head -30
+              return 1
+            }
           }
-          invoke backup cm.naxa.kultiva.PortableNotebookTest,cm.naxa.kultiva.BackupChoiceTest,cm.naxa.kultiva.RoomFarmRepositoryTest '5 tests'
-          invoke prepare 'cm.naxa.kultiva.DeviceErasureTest#preparePrivateFixture' '1 test'
-          copy="$RUNNER_TEMP/isolated-notebook-$device.bin"
-          trap 'rm -f "$copy"' EXIT
-          adb exec-out run-as "$pkg" cat files/fixture-backup > "$copy"
-          test -s "$copy"
-          adb shell pm clear "$pkg" | grep Success
-          adb shell run-as "$pkg" mkdir -p files
-          adb exec-in run-as "$pkg" tee files/import-notebook < "$copy" >/dev/null
-          invoke restore 'cm.naxa.kultiva.DeviceErasureTest#checkEmptyAndRestore' '1 test'
-          RESTORE
-      - name: Restauration et effacement API 36
+          adb shell cmd uimode night no
+          check_ui contrast false cm.naxa.kultiva.DeepScreenTest '2 tests'
+          service=$(adb shell cmd package query-services --brief -a android.accessibilityservice.AccessibilityService | tr -d '\r' | grep -Eo 'com.google.android.marvin.talkback/[.a-zA-Z0-9]+TalkBackService' | head -1)
+          test -n "$service" || service=com.google.android.marvin.talkback/com.google.android.marvin.talkback.TalkBackService
+          adb shell settings put secure enabled_accessibility_services "$service"
+          adb shell settings put secure accessibility_enabled 1
+          sleep 6
+          adb shell dumpsys accessibility | grep -iq talkback
+          adb shell input keyevent KEYCODE_HOME
+          sleep 2
+          check_ui spoken true cm.naxa.kultiva.DestinationCoverageTest '2 tests'
+          adb shell settings put secure accessibility_enabled 0
+          adb shell settings delete secure enabled_accessibility_services
+          adb shell wm size 1920x1200
+          adb shell wm density 200
+          adb shell cmd uimode night yes
+          adb shell cmd uimode night | grep -i yes
+          check_ui large false cm.naxa.kultiva.DestinationCoverageTest,cm.naxa.kultiva.DeepScreenTest,cm.naxa.kultiva.LibraryInteractionTest '5 tests'
+          CHECK
+      - name: Navigation bilingue, contraste et focus Android 15
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 36
+          api-level: 35
           arch: x86_64
           target: google_apis
           disable-animations: true
-          script: bash "$RUNNER_TEMP/isolated-restore.sh"
-      - name: Restauration et effacement API 24
-        if: ${{ !cancelled() && hashFiles('apps/android/kultiva/build/outputs/apk/debug/*.apk') != '' }}
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 24
-          arch: x86_64
-          target: google_apis
-          disable-animations: true
-          script: bash "$RUNNER_TEMP/isolated-restore.sh"
+          script: bash "$RUNNER_TEMP/access.sh"
