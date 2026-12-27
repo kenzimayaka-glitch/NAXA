@@ -26,10 +26,14 @@ pkg=cm.naxa.naxaservices
 A=emulator-5554
 B=emulator-5556
 adb -s "$A" get-state
-"$ANDROID_HOME/emulator/emulator" -avd test -port 5556 -read-only -cores 2 -memory 2048 -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none >"$RUNNER_TEMP/other.log" 2>&1 &
+# Use a separate empty data image for the second terminal. Never copy first-user app data.
+avdtool=$(find "$ANDROID_HOME/cmdline-tools" -name avdmanager -type f | head -1)
+test -x "$avdtool"
+"$avdtool" create avd --name nsSecond --package 'system-images;android-35;google_apis;x86_64' --device pixel_5 --force <<<no
+"$ANDROID_HOME/emulator/emulator" -avd nsSecond -port 5556 -read-only -cores 2 -memory 2048 -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none >"$RUNNER_TEMP/other.log" 2>&1 &
 other=$!
 for i in $(seq 1 120);do
- if ! kill -0 "$other";then tail -10 "$RUNNER_TEMP/other.log";exit 1;fi
+ if ! kill -0 "$other";then tail -20 "$RUNNER_TEMP/other.log";exit 1;fi
  if [[ "$(adb -s "$B" shell getprop sys.boot_completed 2>/dev/null|tr -d '\r')" == 1 ]];then break;fi
  sleep 2
 done
@@ -50,7 +54,7 @@ init_device "$B" second
 signal(){ adb -s "$1" shell run-as "$pkg" touch "files/go-$2"; }
 confirm(){
  for i in $(seq 1 70);do
-  if adb -s "$1" shell run-as "$pkg" test -s "files/done-$2";then echo "DUET $1 $2";return;fi
+  if adb -s "$1" shell run-as "$pkg" cat "files/done-$2" 2>/dev/null | grep -q ok;then echo "DUET $1 $2";return;fi
   if grep -qE 'FAILURES|INSTRUMENTATION_FAILED|shortMsg=|INSTRUMENTATION_STATUS_CODE: -' "$RUNNER_TEMP/duet-$1.log";then echo "error $1 $2";return 1;fi
   sleep 1
  done
