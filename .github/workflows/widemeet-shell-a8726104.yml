@@ -51,7 +51,7 @@ jobs:
           keyfile=pathlib.Path(os.environ['RUNNER_TEMP'])/'receiver.pem'
           private=serialization.load_pem_private_key(keyfile.read_bytes(),password=None)
           keyfile.unlink()
-          key=HKDF(hashes.SHA256(),32,None,b'wm-qa-v1').derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('cce50e851f241868f7f99c04ea1ae4435a4c084edff07e1652b9d2f883265447'))))
+          key=HKDF(hashes.SHA256(),32,None,b'wm-qa-v1').derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('3aa1ae687ea492a9b918fe8261271658190fca2ec7052771225e908b2d80e625'))))
           req=urllib.request.Request('https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/wm-qa-a8726104.capsule?ref=qa%2Fwidemeet-native-shell-a8726104',headers={'Authorization':'Bearer '+os.environ.pop('GH_TOKEN'),'Accept':'application/vnd.github.raw+json'})
           for attempt in range(48):
               try:
@@ -63,7 +63,7 @@ jobs:
                   time.sleep(10)
           else: raise SystemExit('No capsule')
           data=AESGCM(key).decrypt(blob[:12],blob[12:],b'wm-qa-v1')
-          assert hashlib.sha256(data).hexdigest()=='544c50f7bab50bdbc830a49e1b6cea29ff2f46bec83129633f19c6cebd91c02b'
+          assert hashlib.sha256(data).hexdigest()=='af4e0b0a696ab145ee9b93536c46cb5c69b0bcbc36a0ee45b814084cc81b96b0'
           state=json.loads(zlib.decompress(data))
           dest=pathlib.Path(os.environ['RUNNER_TEMP'])/'wm-only'
           for path,h in state['manifest'].items():
@@ -105,14 +105,77 @@ jobs:
           package cm.naxa.widemeet.lab
           import android.accessibilityservice.AccessibilityService
           import android.view.accessibility.AccessibilityEvent
+          import android.view.accessibility.AccessibilityNodeInfo
+          import android.os.Handler
+          import android.os.Looper
+          import android.util.Log
           class FocusReader:AccessibilityService() {
-              override fun onServiceConnected() { android.util.Log.i("WideMeetLab","WM_PROOF_READER_CONNECTED") }
-              override fun onAccessibilityEvent(event:AccessibilityEvent?) {
-                  if(event?.packageName?.toString()=="cm.naxa.widemeet" &&
-                      event.eventType==AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED)
-                      { android.util.Log.i("WideMeetLab","WM_PROOF_SERVICE_FOCUS"); android.util.Log.i("WideMeetLab","WM_PROOF_FOCUS_EVENT") }
+              private val handler=Handler(Looper.getMainLooper())
+              private val labels=listOf("Home","Calendar","Chat","Archives","Profile")
+              private val order=listOf(1,2,3,4,0)
+              private var pos=0
+              private var seen=false
+              private var target:AccessibilityNodeInfo?=null
+              private var stage=0
+              private fun mark(s:String){Log.i("WideMeetLab","WM_PROOF_"+s)}
+              override fun onServiceConnected() {
+                  if(android.os.Build.HARDWARE !in setOf("goldfish","ranchu")) return
+                  mark("READER_CONNECTED")
+                  poll()
               }
               override fun onInterrupt() {}
+              override fun onDestroy(){handler.removeCallbacksAndMessages(null);super.onDestroy()}
+              override fun onAccessibilityEvent(event:AccessibilityEvent?) {
+                  if(event?.eventType!=AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED || pos>=order.size)return
+                  val node=event.source ?: return
+                  if(target==node || contains(node,labels[order[pos]])){
+                      seen=true
+                      mark("FOCUS_EVENT")
+                  }
+              }
+              private fun contains(n:AccessibilityNodeInfo?,s:String):Boolean {
+                  if(n==null)return false
+                  if(n.text?.toString()==s || n.contentDescription?.toString()==s)return true
+                  return (0 until n.childCount).any{contains(n.getChild(it),s)}
+              }
+              private fun find(n:AccessibilityNodeInfo?,s:String):AccessibilityNodeInfo? {
+                  if(n==null)return null
+                  if ((n.isClickable || n.isSelected) && contains(n,s))return n
+                  for(i in 0 until n.childCount)find(n.getChild(i),s)?.let{return it}
+                  return null
+              }
+              private fun poll(){
+                  if(pos>=order.size)return
+                  handler.postDelayed({poll()},350)
+                  val root=rootInActiveWindow ?: return
+                  if(root.packageName?.toString()!="cm.naxa.widemeet")return
+                  val id=order[pos]
+                  val name=labels[id]
+                  if(stage==0) {
+                      if(!labels.all{contains(root,it)})return
+                      val item=find(root,name) ?:return
+                      target=item
+                      seen=false
+                      if(item.isAccessibilityFocused)item.performAction(AccessibilityNodeInfo.ACTION_CLEAR_ACCESSIBILITY_FOCUS)
+                      if(item.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)){
+                          stage=1
+                          mark("REQUEST_"+id)
+                      }
+                  } else if(stage==1) {
+                      val item=target ?: return
+                      if(!seen || !item.refresh() || !item.isAccessibilityFocused)return
+                      if(item.performAction(AccessibilityNodeInfo.ACTION_CLICK)){
+                          stage=2
+                          mark("CLICK_"+id)
+                      }
+                  } else {
+                      val item=find(root,name) ?: return
+                      if(!item.isSelected)return
+                      mark("TAB_FOCUS_"+id)
+                      stage=0
+                      pos++
+                  }
+              }
           }
           WM
           mkdir -p "$base/debug/res/raw" "$base/debug/res/xml" "$base/androidTest/assets"
@@ -300,7 +363,7 @@ jobs:
             adb shell settings put secure enabled_accessibility_services cm.naxa.widemeet.test/cm.naxa.widemeet.lab.FocusReader
             adb shell settings put secure accessibility_enabled 1
             sleep 4
-            adb shell am instrument -w -e wm_lab local -e class cm.naxa.widemeet.WideMeetDeviceTest cm.naxa.widemeet.test/androidx.test.runner.AndroidJUnitRunner >> /tmp/wm-routing-tests
+            adb shell am instrument -w -e wm_lab local -e wm_reader focus -e class cm.naxa.widemeet.WideMeetDeviceTest cm.naxa.widemeet.test/androidx.test.runner.AndroidJUnitRunner >> /tmp/wm-routing-tests
             adb shell settings delete secure enabled_accessibility_services
             adb shell settings put secure accessibility_enabled 0
             adb logcat -d -s WideMeetLab:I | grep -oE 'WM_(PROOF|OVERFLOW)_[A-Z_0-9]+' >> /tmp/wm-proof || true
@@ -312,7 +375,8 @@ jobs:
             cat /tmp/wm-proof
             grep -qF 'OK (2 tests)' /tmp/wm-routing-tests
             grep -qFx WM_PROOF_READER_CONNECTED /tmp/wm-proof
-            grep -qFx WM_PROOF_FOCUS_EVENT /tmp/wm-proof
+            grep -qFx WM_PROOF_TAB_FOCUS_0 /tmp/wm-proof
+            test "$(grep -cFx WM_PROOF_FOCUS_EVENT /tmp/wm-proof)" -ge 5
             grep -qFx WM_PROOF_ACCESSIBILITY_FOCUS /tmp/wm-proof
             grep -qFx WM_PROOF_PRIVATE_NOTICE /tmp/wm-proof
       - name: Vérifier la disponibilité du banc vocal
