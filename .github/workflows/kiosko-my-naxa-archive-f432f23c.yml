@@ -1,0 +1,102 @@
+name: Kiosko · Conservation privée de la console signée
+on:
+  push:
+    branches: ['qa/kiosko-mn-f432f23c']
+    paths: ['.github/workflows/kiosko-my-naxa-archive-f432f23c.yml']
+permissions:
+  contents: read
+jobs:
+  preserve:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    steps:
+      - name: Préparer le transfert privé
+        run: |
+          set -eu
+          if ! command -v azcopy >/dev/null; then
+            sudo apt-get update -qq >/dev/null
+            sudo apt-get install -y -qq azcopy >/dev/null
+          fi
+          azcopy --version
+      - name: Créer une clé de réception à usage unique
+        id: key
+        run: |
+          umask 077
+          openssl genpkey -algorithm X25519 -out "$RUNNER_TEMP/receiver.pem"
+          openssl pkey -in "$RUNNER_TEMP/receiver.pem" -pubout -outform der | tail -c 32 | od -An -tx1 | tr -d ' \n' > "$RUNNER_TEMP/public.txt"
+          echo "pub=$(cat "$RUNNER_TEMP/public.txt")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mn-build-${{ steps.key.outputs.pub }}
+          path: ${{ runner.temp }}/public.txt
+          retention-days: 1
+      - name: Vérifier la capsule et les empreintes Git en mémoire
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          /usr/bin/python3 - <<'PY'
+          import base64, pathlib, os, hashlib, json, time, zlib, urllib.request, urllib.error, shutil
+          from cryptography.hazmat.primitives import serialization, hashes
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          keyfile=pathlib.Path(os.environ['RUNNER_TEMP'])/'receiver.pem'
+          private=serialization.load_pem_private_key(keyfile.read_bytes(),password=None)
+          keyfile.unlink()
+          run=os.environ["GITHUB_RUN_ID"]
+          req=urllib.request.Request('https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/my-naxa-build-'+run+'.sealed?ref=qa%2Fkiosko-mn-f432f23c',headers={'Authorization':'Bearer '+os.environ.pop('GH_TOKEN'),'Accept':'application/vnd.github.raw+json'})
+          for attempt in range(90):
+              try:
+                  with urllib.request.urlopen(req,timeout=18) as r: parts=r.read().decode().strip().split('.')
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(10)
+          else: raise SystemExit('No capsule')
+          def receive(i,part):
+              wire=base64.b64decode(part,validate=True)
+              ctx=('mn-build-f432f23c-'+run+'-'+str(i)).encode()
+              key=HKDF(hashes.SHA256(),32,None,ctx).derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('b77d84f784d87c6aabcc7dc9e241c6130cc4a17fc112fe699d3fad2ceece027a'))))
+              return AESGCM(key).decrypt(wire[:12],wire[12:],ctx)
+          digests=["f01795e9952751a892b43fc7757d136e70311de29b3fdcf04332eb234ed0e69a","3442adec7c5aca50c6517509ad8e0a044cf569bb2bb26e2015c1f9e9dc7bc2d9","9a24999b0b9b782d438c99fa4a7ac5b8e921c4cb9927482edad7b86f8f0acd69","ca28ff528f7f1a4383a6f1cfb65eb46796dfb51183394f44c5d4e63936161d00"]
+          import sys, tempfile, urllib.parse
+          class StopRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args):return None
+          phase='envelope'
+          with tempfile.TemporaryDirectory(dir=os.environ['RUNNER_TEMP']) as td:
+              d=pathlib.Path(td)
+              try:
+                  assert len(parts)==len(digests)==4
+                  for i,n in enumerate(['library_upload.py','library_file_transfer.py','library_hosted_apps.py','transfer.json']):
+                      buf=zlib.decompress(receive(i,parts[i]))
+                      assert hashlib.sha256(buf).hexdigest()==digests[i]
+                      (d/n).write_bytes(buf)
+                  print('PRIVATE_RECEIVED',flush=True)
+                  sys.path.insert(0,td)
+                  from library_upload import SignedUrlUploader,PreparedUpload,UploadRequest
+                  uri,payload=json.loads((d/'transfer.json').read_bytes())
+                  (d/'transfer.json').unlink()
+                  name='My-NAXA-0.2.1-3-f432f23c.apk'
+                  assert payload['file_name']==name and payload['file_size_bytes']==8341195
+                  dest=urllib.parse.urlparse(payload['upload_url'])
+                  assert dest.scheme=='https' and dest.hostname.endswith('.oaiusercontent.com')
+                  origin=urllib.parse.urlparse(uri)
+                  assert origin.scheme=='https' and origin.path=='/storage/v1/object/sign/my-naxa-distribution/'+name
+                  phase='retrieval'
+                  with urllib.request.build_opener(StopRedirect()).open(uri,timeout=60) as r:
+                      assert r.status==200
+                      data=r.read(8341196)
+                  assert len(data)==8341195 and hashlib.sha256(data).hexdigest()=='a19948d1ab9745cea632b26352d021db43d6cce12bdf0832575ab719b2f09508'
+                  print('OFFICIAL_SHA256_OK',flush=True)
+                  local=d/name
+                  local.write_bytes(data)
+                  phase='preparation'
+                  req=UploadRequest.parse({'local_path':str(local),'purpose':'create_library_file','library_artifact_type':'other'},0)
+                  item=PreparedUpload.parse(req,payload)
+                  phase='upload'
+                  assert SignedUrlUploader().upload((item,),d)=={0}
+                  print('ARCHIVE_BYTES_OK',flush=True)
+              except Exception as e:
+                  sys.exit('Transfer failure '+phase+' '+type(e).__name__+' '+str(getattr(e,'code',0)))
+          PY
