@@ -6,11 +6,11 @@ on:
 permissions:
   contents: read
 env:
-  SOURCE: 9005209b5439470b4f6a97a43efd9285eb826b49
-  CHECKSUM: 1b3cfa59c21599f56d15aae2634d86f2701154754d834840fbbe4e229dfc8c5c
+  SOURCE: f252b44144f81572e93fe6483f7ff34819b8862f
+  CHECKSUM: 14307f339b80262e1e34f93f2c482ab192b048ce9c3427225f60a6d18b79a548
 jobs:
   postgres:
-    name: KIOSKO · Adaptateur serveur et réponses perdues
+    name: KIOSKO · Demande titulaire · GoTrue et PostgREST locaux
     runs-on: ubuntu-24.04
     timeout-minutes: 19
     services:
@@ -88,7 +88,7 @@ jobs:
               path.chmod(int(mode[-3:],8))
           print("Verified",len(pkg["files"]),"files from Audrey",pkg["ref"])
           PY
-      - name: Verify only Kiosko sandbox adapter on disposable PostgreSQL 17
+      - name: Test the isolated Kiosko owner request with local GoTrue and PostgREST
         env:
           PGUSER: postgres
           PGPASSWORD: local-ci-only
@@ -100,23 +100,25 @@ jobs:
           umask 077
           logfile="$(mktemp)"
           trap 'rm -f "$logfile"' EXIT
-          failure() {
-            python3 - "$logfile" <<'PY'
+          result=0
+          node --experimental-global-webcrypto supabase/local-tests/kiosko_owner_request_v1.mjs >"$logfile" 2>&1 || result=$?
+          python3 - "$logfile" <<'PY'
           import sys,re
           log=open(sys.argv[1],errors='replace').read()
-          lines=re.findall(r'kiosko_[a-z0-9_]+\.(?:sql|mjs):\d+|line \d+|SQLSTATE [A-Z0-9]{5}',log)
-          print("Failed, locations:",lines[-6:])
-          for key in ['fixture setup','database request failed','retry_same_request','denied','AssertionError','SyntaxError','invalid','PASS adapter closed inputs','PASS adapter lost response reserve','PASS adapter lost response auth','PASS adapter lost response finish']:
-              if key in log: print("Check:",key)
+          for line in log.splitlines():
+              if re.fullmatch(r'HTTP (reserve|auth|finish) [1-5][0-9]{2}',line) or line in (
+                  'PASS V15 contract and ACL','PASS isolated services','PASS staff login',
+                  'PASS input, consent and stale session','PASS lost response reserve',
+                  'PASS lost response auth','PASS lost response finish',
+                  'PASS one dedicated identity, one owner, registered, no secret, code or payment'):
+                  print(line)
+          for key in ['fixture setup','database request failed','AssertionError','SyntaxError','gotrue start','gotrue health','postgrest start','postgrest health','auth read model','staff creation','staff login','connect ECONNREFUSED','ReferenceError','TypeError','ERR_MODULE_NOT_FOUND']:
+              if key in log and not key=='staff login': print("Check:",key)
+          print('Locations',re.findall(r'kiosko_owner_request_v1.mjs:\d+',log)[-6:])
           PY
-            exit 1
-          }
-          node supabase/local-tests/kiosko_owner_adapter.mjs >"$logfile" 2>&1 || failure
-          grep -Fxq 'PASS adapter closed inputs' "$logfile" || failure
-          for stage in reserve auth finish; do
-            grep -Fxq "PASS adapter lost response $stage" "$logfile" || failure
+          for database in owner_auth kiosko_ci; do
+            psql -Xq -v ON_ERROR_STOP=1 -d postgres -c "drop database if exists $database with (force)" >/dev/null 2>&1
           done
-          grep -Fxq 'PASS adapter replay, conflicting payload and revoked actor, redacted replies, no code or payment' "$logfile" || failure
-          echo 'PASS isolated Kiosko adapter: consent, strict input, lost reserve/Auth/finish replies, idempotence, changed request, revoked administrator, no secret, no code, no payment'
-          psql -Xq -v ON_ERROR_STOP=1 -d postgres -c 'drop database kiosko_ci' >/dev/null 2>&1
-          echo 'PASS disposable database removed'
+          echo 'PASS disposable databases removed'
+          test "$result" -eq 0
+          grep -Fxq 'PASS one dedicated identity, one owner, registered, no secret, code or payment' "$logfile"
