@@ -7,8 +7,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.geometry.CornerRadius
@@ -25,7 +23,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -40,13 +37,11 @@ import kotlinx.coroutines.launch
 import android.os.SystemClock
 import cm.naxa.widemeet.auth.*
 
-private val Green=Color(0xFF017F42);private val Yellow=Color(0xFFFCC102)
+private val Green=Color(0xFF78C800);private val Yellow=Color(0xFFFFE52B)
 private val White=Color(0xFFFFFFFF);private val Black=Color(0xFF121714)
-private val Blue=Color(0xFF29B9FF);private val Orange=Color(0xFFFF9A24)
-private val Red=Color(0xFFE43636);private val Deep=Color(0xFF013F22)
+private val Deep=Color(0xFF07552C)
 private val tabs=listOf("Accueil","Agenda","Chat","Archives","Profil")
 private val tabsEn=listOf("Home","Calendar","Chat","Archives","Profile")
-private val symbols=listOf("⌂","▦","◉","▤","○")
 private fun searchKey(value: String): String =
     java.text.Normalizer.normalize(value.trim(), java.text.Normalizer.Form.NFD)
         .replace(Regex("\\p{M}+"), "").lowercase(java.util.Locale.ROOT)
@@ -92,6 +87,16 @@ class MainActivity:ComponentActivity(){
  var tab by rememberSaveable{mutableIntStateOf(0)}
  var requestedMeeting by remember(session?.memberId,session?.activeWorkspaceId,session?.deviceId){mutableStateOf<String?>(null)}
  var detail by rememberSaveable{mutableStateOf("")}
+ val tabHistory=remember(session?.memberId,session?.activeWorkspaceId,session?.deviceId){mutableMapOf<Int,String>()}
+ val savedScroll=remember(session?.memberId,session?.activeWorkspaceId,session?.deviceId){
+  mutableMapOf<Pair<Int,String>,androidx.compose.foundation.ScrollState>()
+ }
+ fun selectTab(destination:Int){
+  if(tab==destination){tabHistory.remove(tab);detail="";return}
+  tabHistory[tab]=detail
+  tab=destination
+  detail=tabHistory.remove(destination).orEmpty()
+ }
  var menu by rememberSaveable{mutableStateOf(false)}
  var tour by rememberSaveable{mutableIntStateOf(-1)}
  // A tap carries only a notice ID. Resolve its current meeting under the authenticated lease.
@@ -126,21 +131,18 @@ class MainActivity:ComponentActivity(){
    else->tab=0
   }
  }
- var pulse by remember{mutableIntStateOf(0)}
- val alpha=remember{Animatable(0f)}
- val startup=remember{Animatable(0f)}
+
  val systemMotion=Settings.Global.getFloat(context.contentResolver,Settings.Global.ANIMATOR_DURATION_SCALE,1f)>0f
  val animate=motion&&systemMotion
  LaunchedEffect(dark,english,motion){prefs.edit().putBoolean("dark",dark).putBoolean("english",english).putBoolean("motion",motion).apply()}
- LaunchedEffect(animate){if(animate){startup.snapTo(.6f);startup.animateTo(0f,tween(1200))}else startup.snapTo(0f)}
- LaunchedEffect(pulse,animate){if(pulse>0&&animate){alpha.snapTo(.5f);alpha.animateTo(0f,tween(1700))}else alpha.snapTo(0f)}
+
  fun changeWorkspace(id:String){val s=session?:return;if(switching||renewing||id==s.activeWorkspaceId)return;switching=true;switchDialog=false;switchError=false;coroutineScope.launch{try{session=gateway.switchWorkspace(s,id);detail="";tab=0}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){session=null;detail="";tab=0;switchError=true}finally{switching=false}}}
  fun logout(){if(switching||renewing)return;val s=session?:return;session=null;logoutError=false;coroutineScope.launch{try{gateway.logout(s)}catch(e:Exception){logoutError=true}}}
- fun toggle(){if(!dark&&animate)pulse++ else pulse=0;dark=!dark}
+ fun toggle(){dark=!dark}
  fun tr(fr:String,en:String)=if(english)en else fr
  val labels=if(english)tabsEn else tabs
  val menuLabels=if(english)menuEn else menuFr
- val colors=if(dark)darkColorScheme(primary=Green,onPrimary=Black,secondary=Yellow,onSecondary=Black,background=Color(0xFF101611),surface=Color(0xFF1A241C),onSurface=White,onBackground=White,error=Color(0xFFFF7777)) else lightColorScheme(primary=Deep,onPrimary=White,secondary=Yellow,onSecondary=Black,background=Color(0xFFFCFCFD),surface=White,onSurface=Black,onBackground=Black,error=Color(0xFFC02626))
+ val colors=if(dark)darkColorScheme(primary=Green,onPrimary=Black,secondary=Yellow,onSecondary=Black,background=Color(0xFF101611),surface=Color(0xFF1A241C),onSurface=White,onBackground=White,error=Color(0xFFFF7777)) else lightColorScheme(primary=Deep,onPrimary=White,secondary=Yellow,onSecondary=Black,background=Color(0xFFFFFFFF),surface=White,onSurface=Black,onBackground=Black,error=Color(0xFFC02626))
  val unavailable=tr("Cet espace sera disponible à la connexion de votre compte.","This area will be available when your account is connected.")
  MaterialTheme(colorScheme=colors){
  Box(Modifier.fillMaxSize()){
@@ -152,9 +154,11 @@ class MainActivity:ComponentActivity(){
   TextButton(onClick={toggle()},colors=if(signIn)ButtonDefaults.textButtonColors(containerColor=colors.surface,contentColor=colors.onSurface)else ButtonDefaults.textButtonColors(),modifier=Modifier.testTag("wm-theme").semantics{contentDescription=tr(if(dark)"Mode clair" else "Mode nuit",if(dark)"Light mode" else "Dark mode")}){Text(if(dark)"☀" else "☾",fontSize=22.sp)}
   if(!signIn)TextButton(onClick={menu=true},modifier=Modifier.testTag("wm-menu").semantics{contentDescription=tr("Options","Options")}){Text("☰",fontSize=22.sp)}
  }
- },bottomBar={if(!signIn)WideMeetTabs(labels,tab,dark){i->tab=i;detail=""}}){padding->
+ },bottomBar={if(!signIn)WideMeetTabs(labels,tab,dark){i->selectTab(i)}}){padding->
  Box(Modifier.fillMaxSize().padding(padding)){
- val contentScroll=key(signIn){rememberScrollState()}
+ val contentScroll=if(session!=null && !signIn && !locked) {
+  savedScroll.getOrPut(tab to detail){androidx.compose.foundation.ScrollState(0)}
+ }else key(signIn){rememberScrollState()}
  Column(Modifier.fillMaxSize().verticalScroll(contentScroll).padding(16.dp),verticalArrangement=if(signIn)Arrangement.spacedBy(14.dp,Alignment.CenterVertically)else Arrangement.spacedBy(14.dp)){
  if(switchError)Text(tr("Changement d’espace non confirmé. Reconnectez-vous.","Workspace switch unconfirmed. Sign in again."),color=MaterialTheme.colorScheme.error)
  if(logoutError)Text(tr("Déconnexion locale effectuée ; révocation distante non confirmée.","Local sign-out completed; remote revocation unconfirmed."),color=MaterialTheme.colorScheme.error)
@@ -180,7 +184,7 @@ class MainActivity:ComponentActivity(){
  if(detail in listOf(menuFr[11],menuFr[12],menuFr[13],menuEn[11],menuEn[12],menuEn[13])){Button(onClick={toggle()}){Text(if(dark)tr("Mode clair","Light mode")else tr("Mode nuit","Dark mode"))};Button(onClick={english=!english;detail=""},modifier=Modifier.testTag("wm-language")){Text(if(english)"Français"else "English")};Row(verticalAlignment=Alignment.CenterVertically){Switch(checked=motion,onCheckedChange={motion=it},modifier=Modifier.testTag("wm-motion"));Text("Animations")}}else {val photo=when(detail){tr("Nouvelle réunion","New meeting")->"meeting";tr("Programmer","Schedule")->"schedule";tr("Rejoindre","Join")->"join";tr("Mes rapports","My reports")->"report";else->null};if(photo!=null)WideMeetPhoto(photo,animate,180.dp);Text(unavailable)}
  }
  tab==0 -> {
- if(current!=null&&session!=null){val s=session!!;key(s.memberId,s.deviceId,s.activeWorkspaceId,"v2-home"){IdentityPanel(english,gateway,s,"dashboard")};Text(current.name,style=MaterialTheme.typography.bodySmall);Button(onClick={detail=tr("Nouvelle réunion","New meeting")},modifier=Modifier.fillMaxWidth().heightIn(min=88.dp),colors=ButtonDefaults.buttonColors(containerColor=Green,contentColor=White)){Text(tr("Nouvelle réunion","New meeting"),style=MaterialTheme.typography.titleLarge)};Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)){OutlinedButton(onClick={detail=tr("Rejoindre","Join")},modifier=Modifier.weight(1f)){Text(tr("Rejoindre","Join"))};OutlinedButton(onClick={detail=tr("Programmer","Schedule")},modifier=Modifier.weight(1f)){Text(tr("Programmer","Schedule"))}};TextButton(onClick={detail=tr("Mes rapports","My reports")}){Text(tr("Mes rapports","My reports"))};if(current.kind=="enterprise")TextButton(onClick={detail=tr("Actualités","News")}){Text(tr("Actualités","News"))};if(current.kind=="enterprise")TextButton(onClick={detail=menuLabels[0]}){Text(tr("Annuaire professionnel","Professional directory"))};if(s.workspaces.size>1)TextButton(enabled=!switching,onClick={switchDialog=true}){Text(tr("Changer d’espace","Switch workspace"))}}else{
+ if(current!=null&&session!=null){val s=session!!;key(s.memberId,s.deviceId,s.activeWorkspaceId,"v2-home"){IdentityPanel(english,gateway,s,"dashboard")};Text(current.name,style=MaterialTheme.typography.bodySmall);Button(onClick={detail=tr("Nouvelle réunion","New meeting")},modifier=Modifier.fillMaxWidth().heightIn(min=88.dp),colors=ButtonDefaults.buttonColors(containerColor=Green,contentColor=Black)){Text(tr("Nouvelle réunion","New meeting"),style=MaterialTheme.typography.titleLarge)};Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)){OutlinedButton(onClick={detail=tr("Rejoindre","Join")},modifier=Modifier.weight(1f)){Text(tr("Rejoindre","Join"))};OutlinedButton(onClick={detail=tr("Programmer","Schedule")},modifier=Modifier.weight(1f)){Text(tr("Programmer","Schedule"))}};TextButton(onClick={detail=tr("Mes rapports","My reports")}){Text(tr("Mes rapports","My reports"))};if(current.kind=="enterprise")TextButton(onClick={detail=tr("Actualités","News")}){Text(tr("Actualités","News"))};if(current.kind=="enterprise")TextButton(onClick={detail=menuLabels[0]}){Text(tr("Annuaire professionnel","Professional directory"))};if(s.workspaces.size>1)TextButton(enabled=!switching,onClick={switchDialog=true}){Text(tr("Changer d’espace","Switch workspace"))}}else{
  Card(colors=CardDefaults.cardColors(containerColor=Deep,contentColor=White),modifier=Modifier.fillMaxWidth()){
  Column(Modifier.padding(24.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
  Text(tr("Vos réunions, sans frontières.","Your meetings, without borders."),style=MaterialTheme.typography.headlineMedium)
@@ -190,7 +194,7 @@ class MainActivity:ComponentActivity(){
  Button(onClick={tour=0},modifier=Modifier.testTag("wm-tour"),colors=ButtonDefaults.buttonColors(containerColor=Yellow,contentColor=Black)){Text(tr("Découvrez WideMeet","Discover WideMeet"))}
  }}
  val actions=listOf(tr("Nouvelle réunion","New meeting"),tr("Programmer","Schedule"),tr("Rejoindre","Join"),tr("Mes rapports","My reports"))
- val marks=listOf("＋","▦","↗","▤");val accents=listOf(Green,Yellow,Blue,Orange)
+ val marks=listOf("＋","▦","↗","▤");val accents=listOf(Green,Yellow,Yellow,Green)
  for(row in 0..1){Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)){for(col in 0..1){val i=row*2+col
  Card(onClick={detail=actions[i]},modifier=Modifier.weight(1f).heightIn(min=110.dp)){
  Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){Surface(color=accents[i],shape=MaterialTheme.shapes.medium){Text(marks[i],color=Black,fontSize=23.sp,modifier=Modifier.padding(8.dp))};Text(actions[i],style=MaterialTheme.typography.titleMedium);WideMeetPhoto(listOf("meeting","schedule","join","report")[i],animate,88.dp)}
@@ -203,7 +207,7 @@ class MainActivity:ComponentActivity(){
  else -> {Text(labels[tab],style=MaterialTheme.typography.headlineMedium);Card(Modifier.fillMaxWidth()){Column(Modifier.padding(18.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){WideMeetPhoto(listOf("home","schedule","join","archive","signin")[tab],animate,170.dp);Text(unavailable);if(tab==4){TextButton(onClick={detail=menuLabels[13]}){Text(menuLabels[13])};TextButton(onClick={detail=menuLabels[9]}){Text(menuLabels[9])}}}}}
  }
  }
- if(!signIn&&(alpha.value>0f||startup.value>0f))Box(Modifier.matchParentSize().background(Brush.radialGradient(listOf(Yellow.copy(alpha=maxOf(alpha.value,startup.value)),Color.Transparent),center=Offset(0f,0f),radius=700f)))
+
  }
  }
  }

@@ -54,4 +54,17 @@ class PublicSystemBackNavigationTest {
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("wm-login").fetchSemanticsNodes().size == 1 }
         compose.onNodeWithTag("wm-login").performScrollTo().assertIsDisplayed()
     }
+    @Test fun helpReturnsWithItsOwnTabAndReselectPopsIt() {
+        compose.onNodeWithTag("wm-tab-1").performClick()
+        compose.onNodeWithTag("wm-menu").performClick()
+        compose.onNodeWithTag("wm-menu-item-10").performScrollTo().performClick()
+        compose.onNodeWithTag("wm-help-route-back").assertIsDisplayed()
+        compose.onNodeWithTag("wm-tab-2").performClick()
+        compose.onNodeWithTag("wm-help-route-back").assertDoesNotExist()
+        compose.onNodeWithTag("wm-tab-1").performClick()
+        compose.onNodeWithTag("wm-help-route-back").assertIsDisplayed()
+        compose.onNodeWithTag("wm-tab-1").performClick()
+        compose.onNodeWithTag("wm-help-route-back").assertDoesNotExist()
+        compose.onNodeWithTag("wm-tab-1").assertIsSelected()
+    }
 }
