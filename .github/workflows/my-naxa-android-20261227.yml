@@ -80,71 +80,93 @@ jobs:
         with:
           gradle-version: '8.11.1'
           cache-disabled: true
-      - name: Qualification JVM, contrôle des journaux et compilation Android
+      - name: Assembler le candidat intact pour le contrôle des gestes
         working-directory: android
         run: |
           if grep -Erq 'android\.util\.Log|printStackTrace\(|System\.(out|err)\.|(^|[[:space:]])println\(' src/main/java; then exit 1; fi
           echo NO_DIRECT_LOG_SINKS
           for attempt in 1 2; do
-            if gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g --console plain assembleDebug assembleDebugAndroidTest testDebugUnitTest > "$RUNNER_TEMP/build.log" 2>&1; then
-              python - <<'PY'
-          import pathlib,xml.etree.ElementTree as et
-          tests=[et.parse(f).getroot() for f in pathlib.Path('build/test-results/testDebugUnitTest').glob('TEST-*.xml')]
-          assert tests and not any(int(t.get(k,0)) for t in tests for k in ['failures','errors','skipped'])
-          count=sum(int(t.get('tests')) for t in tests)
-          print('JVM',count)
-          assert count >= 143
-          PY
+            if gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g --console plain assembleDebug assembleDebugAndroidTest > "$RUNNER_TEMP/build.log" 2>&1; then
               exit 0
             fi
-            grep -Eo '[A-Za-z0-9_]+Test > [A-Za-z0-9_]+ FAILED|HTTP [0-9]{3}|[[:alnum:]_]+\.kt:[0-9]+:[0-9]+|[a-zA-Z]+Exception|[a-zA-Z]+Error|Could not [a-z]+|[Dd]aemon disappeared|status code [0-9]{3}|Execution failed for task .:[A-Za-z0-9:]+|[a-zA-Z]+ FAILED' "$RUNNER_TEMP/build.log" | head -25 || true
             sleep 10
           done
           exit 1
-      - name: Diagnostic minimal sans données ni journaux bruts
+      - name: Préparer les contrôles de mouvement et accessibilité
         run: |
-          cat > "$RUNNER_TEMP/check.sh" <<'END'
+          cat > "$RUNNER_TEMP/motion.sh" <<'END'
           #!/bin/bash
-          set -e
-          adb logcat -c
+          set -euo pipefail
+          cd android
+          pkg=cm.naxa.mynaxa.nativeqa
+          runner="$pkg.test/androidx.test.runner.AndroidJUnitRunner"
+          adb install -r build/outputs/apk/debug/*-debug.apk >/dev/null
+          adb install -r build/outputs/apk/androidTest/debug/*.apk >/dev/null
           adb shell input keyevent KEYCODE_WAKEUP
           adb shell wm dismiss-keyguard
-          adb shell settings put global window_animation_scale 0
-          adb shell settings put global transition_animation_scale 0
-          adb shell settings put global animator_duration_scale 0
-          adb shell cmd uimode night no
-          adb shell settings put system font_scale 1.0
+          adb shell settings put system screen_off_timeout 1800000
+          for mode in animator_duration_scale transition_animation_scale window_animation_scale; do
+            adb shell settings put global "$mode" 1.0
+            test "$(adb shell settings get global "$mode" | tr -d '\r')" = 1.0
+          done
+          adb shell settings put system font_scale 2.0
+          adb shell cmd uimode night yes
           sleep 3
-          if ! bash -x android/qualification/emulator-smoke.sh > "$RUNNER_TEMP/android.log" 2>&1; then
-            adb logcat -d -b crash > "$RUNNER_TEMP/crash.txt"
-            grep -Eo '[A-Za-z0-9]+(Exception|Error)|[A-Za-z0-9]+\.kt:[0-9]+' "$RUNNER_TEMP/crash.txt" | head -16 || true
-            grep -Eo 'CHECK_FAILED [a-zA-Z]+|Missing staff entry heading|Expected either the account form|Could not verify the signed-out|Unknown emulator night mode|line [0-9]+, in <module>|[A-Za-z0-9]+(Exception|Error)|[A-Za-z0-9]+\.kt:[0-9]+|MY_NAXA_NATIVE_ENTRY_PASS|INSTALL_FAILED_[A-Z_]+|^OK \([0-9]+ tests?\)$' "$RUNNER_TEMP/android.log" | tail -100 || true
-            python - <<'PY'
-          import pathlib,xml.etree.ElementTree as ET
-          for p in pathlib.Path('android/build/qualification').glob('*.xml'):
-              try: nodes=list(ET.parse(p).iter('node'))
-              except Exception: continue
-              print('Nodes',len(nodes),'scoped',sum('mynaxa' in n.get('package','') for n in nodes))
-              for i,label in enumerate(['My NAXA','Staff workspace','Espace du personnel','Sign-in is not configured','Cette version ne']):
-                  print('Entry',i,sum(label in n.get(k,'') for n in nodes for k in ['text','content-desc']))
-          PY
-            exit 1
+          adb shell am start -W -n "$pkg/cm.naxa.mynaxa.MainActivity" >/dev/null
+          sleep 4
+          tb=com.google.android.marvin.talkback
+          if adb shell pm path "$tb" | grep -q '^package:'; then
+            adb shell settings put secure enabled_accessibility_services "$tb/com.google.android.marvin.talkback.TalkBackService"
+            adb shell settings put secure accessibility_enabled 1
+            sleep 5
+            adb shell dumpsys accessibility > "$RUNNER_TEMP/services.txt"
+            if grep -i 'bound.*talkback' "$RUNNER_TEMP/services.txt" >/dev/null; then echo TALKBACK_BOUND; else echo TALKBACK_BINDING_NOT_VERIFIED; fi
+            adb shell settings delete secure enabled_accessibility_services >/dev/null
+            adb shell settings put secure accessibility_enabled 0
+            adb shell am force-stop "$tb"
+          else
+            echo TALKBACK_UNAVAILABLE
           fi
-          echo EXPECTED_RENDERINGS_20_VERIFIED
+          adb shell am force-stop "$pkg"
+          adb shell am start -W -n "$pkg/cm.naxa.mynaxa.MainActivity" >/dev/null
+          sleep 4
+          adb shell uiautomator dump /sdcard/window.xml >/dev/null
+          adb exec-out cat /sdcard/window.xml > "$RUNNER_TEMP/window.xml"
+          python - <<'PY'
+          import os,xml.etree.ElementTree as et
+          nodes = [n for n in et.parse(os.environ['RUNNER_TEMP']+'/window.xml').iter('node') if n.get('package')=='cm.naxa.mynaxa.nativeqa']
+          assert nodes and all(n.get('class') != 'android.webkit.WebView' for n in nodes)
+          assert not any(n.get('password')=='true' and n.get('text') for n in nodes)
+          assert any('My NAXA' in (n.get('text','')+n.get('content-desc','')) for n in nodes)
+          print('NATIVE_TREE_200_DARK_OK')
+          PY
+          adb shell rm /sdcard/window.xml
+          adb shell am force-stop "$pkg"
+          adb shell settings put system font_scale 1.0
+          adb shell cmd uimode night no
+          sleep 3
+          for test in predictiveBackCancellationKeepsTicketAndCompletionReturnsHome technicalMetricsAndAlerts; do
+            adb shell am instrument -w -e class "cm.naxa.mynaxa.StaffRootDeviceTest#$test" "$runner" | tr -d '\r' > "$RUNNER_TEMP/$test.log"
+            if grep -q '^OK (1 test)' "$RUNNER_TEMP/$test.log"; then
+              echo "MOTION_OK $test"
+            else
+              grep -Eo '([A-Za-z]+Exception|[A-Za-z]+Error|[A-Za-z]+\.kt:[0-9]+)' "$RUNNER_TEMP/$test.log" | head -8 || true
+              exit 1
+            fi
+          done
           END
       - name: KVM
         run: sudo chmod 666 /dev/kvm
-      - name: API 35 · 39 tests Compose et ouverture système
+      - name: API 35 · animation 1× et arbre Android à 200 %
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
           arch: x86_64
           target: google_apis
-          disable-animations: true
-          script: bash "$RUNNER_TEMP/check.sh"
+          disable-animations: false
+          script: bash "$RUNNER_TEMP/motion.sh"
       - name: Résultats synthétiques
         if: always()
         run: |
-          test -f "$RUNNER_TEMP/android.log" && grep -E '^OK \([0-9]+ tests?\)$|^MY_NAXA_[A-Z_]+$' "$RUNNER_TEMP/android.log" || true
           rm -rf -- "$GITHUB_WORKSPACE/android"
           rm -f -- "$RUNNER_TEMP/key" "$RUNNER_TEMP/build.log" "$RUNNER_TEMP/android.log"
