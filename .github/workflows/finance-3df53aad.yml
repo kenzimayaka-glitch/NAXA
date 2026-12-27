@@ -1,0 +1,159 @@
+name: Finance 3df53aad QA
+on:
+  push:
+    branches: [ci/naxa-finance-3df53aad]
+    paths: ['.github/workflows/finance-3df53aad.yml']
+permissions:
+  contents: read
+jobs:
+  finance:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa-finance-3df53aad' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      SOURCE: 3df53aadbccdeedefaa81f2fe0e33e3e740c9322
+      DIGEST: 9ca0420454e8659fdbfcddfd5d910fcf6eef4e8f3818a076d74ebc90663646b9
+      TESTS: 'cm.naxa.finance.AccountTest#queueSeparatesReceivedAndUnconfirmedVersions,cm.naxa.finance.BusinessDeviceTest,cm.naxa.finance.FinanceAppearanceDeviceTest,cm.naxa.finance.OperationsDeviceTest,cm.naxa.finance.OpsKitDeviceTest,cm.naxa.finance.RecoveryTest,cm.naxa.finance.StatementDeviceTest,cm.naxa.finance.TermsDeviceTest'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: b7bdfe55ed82aad7d5a1c9738dc272732bb1a39d
+          persist-credentials: false
+          sparse-checkout: |
+            app
+      - name: Session
+        id: session
+        shell: python
+        run: |
+          from pathlib import Path
+          import os
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          key=X25519PrivateKey.generate()
+          os.umask(0o077)
+          (Path(os.environ['RUNNER_TEMP'])/'recipient.key').write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('public.txt').write_text(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f: print('pub='+pub,file=f)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: finance-recipient-${{ steps.session.outputs.pub }}
+          path: public.txt
+          retention-days: 1
+      - name: Receive and verify
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import os,sys,io,stat,urllib.request,time,base64,hashlib,zipfile
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey,X25519PrivateKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          sys.tracebacklimit=0
+          path=Path(os.environ['RUNNER_TEMP'])/'recipient.key'
+          key=X25519PrivateKey.from_private_bytes(path.read_bytes())
+          path.unlink()
+          url='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/finance-capsule.txt?ref=ci%2Fnaxa-finance-3df53aad'
+          end=time.monotonic()+720
+          while time.monotonic()<end:
+              req=urllib.request.Request(url+'&t='+str(time.time_ns()),headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Cache-Control':'no-cache','Accept':'application/vnd.github.raw+json'})
+              try:
+                  with urllib.request.urlopen(req,timeout=12) as r: data=base64.b64decode(r.read(8000000).strip(),validate=True)
+                  break
+              except (OSError,ValueError):
+                  time.sleep(9)
+          else: sys.exit('No input received')
+          try:
+              shared=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+              label=b'finance-3df53aad'
+              aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=label).derive(shared)
+              buf=AESGCM(aes).decrypt(data[32:44],data[44:],label)
+              assert hashlib.sha256(buf).hexdigest()==os.environ['DIGEST']
+              root=Path('apps/android/naxa-finance')
+              root.mkdir(parents=True)
+              for name in ['app','settings.gradle.kts','gradle.properties']:
+                  Path(name).rename(root/name)
+              assert not any(p.is_symlink() for p in root.rglob('*'))
+              with zipfile.ZipFile(io.BytesIO(buf)) as z:
+                  assert len(z.namelist())==len(set(z.namelist()))==69
+                  assert sum(f.file_size for f in z.infolist())<50000000
+                  for f in z.infolist():
+                      p=Path(f.filename)
+                      assert p.is_relative_to(root) and '..' not in p.parts and not stat.S_ISLNK(f.external_attr>>16)
+                      assert p.resolve().is_relative_to(root.resolve()) and not f.is_dir()
+                      p.parent.mkdir(parents=True,exist_ok=True)
+                      p.write_bytes(z.read(f))
+          except Exception: sys.exit('Input rejected')
+          print('Verified',os.environ['SOURCE'],os.environ['DIGEST'])
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+          add-job-summary: never
+          add-job-summary-as-pr-comment: never
+          dependency-graph: disabled
+      - name: Utiliser le miroir de Maven Central après deux limitations HTTP 429
+        run: |
+          set -eu
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          cat > "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/ci-central.gradle" <<'GRADLE'
+          gradle.settingsEvaluated { settings ->
+              [settings.pluginManagement.repositories,settings.dependencyResolutionManagement.repositories].each { rs ->
+                  rs.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url?.host == 'repo.maven.apache.org' && repo.url.path.replaceAll('/+$', '') == '/maven2') {
+                          repo.url = java.net.URI.create('https://maven-central.storage-download.googleapis.com/maven2/')
+                      }
+                  }
+              }
+          }
+          GRADLE
+      - name: JVM and debug
+        run: |
+          set -eu
+          cat > "$RUNNER_TEMP/finance.sh" <<'EOF'
+          #!/bin/bash
+          set -eu
+          cd "$GITHUB_WORKSPACE/apps/android/naxa-finance"
+          LOG="$RUNNER_TEMP/finance-build.log"
+          trap 'rm -f "$LOG"' EXIT
+          if ! gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4096m -Pkotlin.compiler.execution.strategy=in-process "$@" > "$LOG" 2>&1; then
+            python - "$LOG" <<'PY'
+          import sys,re
+          log=open(sys.argv[1],errors='replace').read()
+          for mark in ['Compilation error','Could not resolve','Could not find','OutOfMemoryError','429 Too Many Requests','No tests found','FAILED','SDK location not found','daemon disappeared','INSTALL_FAILED','AssertionFailedError','DeviceException']:
+              if mark in log: print(mark)
+          for a,b,c in re.findall(r'/([A-Za-z0-9_]{1,48}\.kts?):(\d+):(\d+)',log)[:15]:
+              print(a,b,c)
+          PY
+            exit 1
+          fi
+          EOF
+          bash "$RUNNER_TEMP/finance.sh" testDebugUnitTest assembleDebug assembleDebugAndroidTest
+          sudo chmod 666 /dev/kvm
+      - name: Android 15
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          disable-animations: true
+          script: bash "$RUNNER_TEMP/finance.sh" connectedDebugAndroidTest "-Pandroid.testInstrumentationRunnerArguments.class=$TESTS"
+      - name: Counts
+        if: always()
+        shell: python
+        run: |
+          import pathlib,xml.etree.ElementTree as ET
+          root=pathlib.Path('apps/android/naxa-finance/app/build')
+          ok=True
+          for label,path in [('JVM','test-results/testDebugUnitTest'),('Android','outputs/androidTest-results/connected')]:
+              cases=[c for f in (root/path).rglob('TEST-*.xml') for c in ET.parse(f).iter('testcase')]
+              bad=sum(any(c.find(k) is not None for k in ('failure','error','skipped')) for c in cases)
+              ui=[c for c in cases if c.get('classname','').endswith('.FinanceAppearanceDeviceTest')]
+              print(label,len(cases),'failed or skipped',bad,'appearance',len(ui))
+              ok=ok and bool(cases) and not bad and (label!='Android' or len(ui)==2)
+          if not ok: raise SystemExit(1)
