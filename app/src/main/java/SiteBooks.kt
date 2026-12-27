@@ -15,7 +15,7 @@ internal typealias SiteBookRows = List<List<String>>
 internal fun bookSlice(all: SiteBookRows, project: String, section: String): SiteBookRows {
     require(project.isNotBlank())
     return all.mapIndexedNotNull { i, line ->
-        require(line.size >= 5 && line[0].isNotBlank() && line[1] in setOf("crew","supply","trade","permit","daily","tender","change","handover"))
+        require(line.size >= 5 && line[0].isNotBlank() && line[1] in setOf("crew","supply","trade","permit","review","statement","safety","identity","daily","tender","change","handover"))
         require(line[2] == (i+1).toString() && line[3].toLong() > 0)
         if (line[0] == project && line[1] == section) line.drop(4) else null
     }
@@ -29,6 +29,7 @@ internal fun SiteBooks(
 ) {
     fun tr(fr: String, en: String) = if (english) en else fr
     val pages = linkedMapOf(
+        "report" to tr("Synthèse du dossier","Project summary"),
         "daily" to tr("Équipe et journal du jour","Crew and daily log"),
         "tender" to tr("Comparatif des offres","Bid comparison"),
         "change" to tr("Impacts et réclamations","Impacts and claims"),
@@ -36,6 +37,10 @@ internal fun SiteBooks(
         "supply" to tr("Livraisons et écarts","Deliveries and discrepancies"),
         "trade" to tr("Sous-traitance et retenues","Subcontracts and retention"),
         "permit" to tr("Permis et pièces du marché","Permits and contract records"),
+        "review" to tr("Revue des devis et métrés","Estimate and measurement review"),
+        "statement" to tr("Rapprochement des relevés","Statement reconciliation"),
+        "safety" to tr("Registre HSE personnel","Personal safety records"),
+        "identity" to tr("Entreprise et site","Company and site"),
         "handover" to tr("Réception et garanties","Handover and warranties")
     )
     var page by remember(project) { mutableStateOf("") }
@@ -67,8 +72,17 @@ internal fun SiteBooks(
             "Stored on this device only. Erased on sign-out. No official approval."),
             style = MaterialTheme.typography.bodyMedium)
         if (page == "index") {
-            pages.forEach { (key, label) ->
+            val groups = listOf(
+                tr("Terrain","Field") to listOf("report","daily","crew","safety"),
+                tr("Achats et marchés","Purchases and contracts") to listOf("tender","supply","trade","statement"),
+                tr("Documents et suivi","Documents and follow-up") to listOf("identity","permit","review","change","handover")
+            )
+            groups.forEach { (title, entries) ->
+                Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
+                entries.forEach { key ->
+                val label = pages.getValue(key)
                 OutlinedButton(onClick = { page = key }, modifier = Modifier.fillMaxWidth().testTag("book-$key")) { Text(label) }
+                }
             }
         } else key(project, page) {
             val current = page
@@ -118,6 +132,7 @@ internal fun SiteBooks(
                     }
                 }
                 when (current) {
+                    "report" -> ReportDesk(english, before, project)
                     "daily" -> DailyDesk(english, events, write)
                     "tender" -> QuoteDesk(english, events, write)
                     "change" -> ChangeDesk(english, events, write)
@@ -125,6 +140,10 @@ internal fun SiteBooks(
                     "supply" -> SupplyDesk(english, events, write)
                     "trade" -> ContractDesk(english, events, write)
                     "permit" -> PermitDesk(english, events, write)
+                    "review" -> ReviewDesk(english, events, write)
+                    "statement" -> StatementDesk(english, events, write)
+                    "safety" -> SafetyDesk(english, events, write)
+                    "identity" -> IdentityDesk(english, events, write)
                     "handover" -> HandoverDesk(english, events, write)
                 }
             }
