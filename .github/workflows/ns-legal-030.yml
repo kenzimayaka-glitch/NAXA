@@ -1,0 +1,70 @@
+name: Services Android consent
+on:
+  push:
+    branches: [qa/services-030-restauration-20261227]
+    paths: ['qa-ns-consent/**', '.github/workflows/ns-legal-030.yml']
+permissions:
+  contents: read
+jobs:
+  legal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 27
+    env:
+      NS_CI_DIRECT_KSP: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            qa-ns-consent
+            qa-phase/coherent
+            integration/FAMILLE-NAXA/apps/android/naxa-services
+            integration/FAMILLE-NAXA/packages/core-android
+            integration/FAMILLE-NAXA/assets/naxa-services
+            integration/FAMILLE-NAXA/qa/naxa-services
+            integration/FAMILLE-NAXA/scripts/naxa-services
+            qa-races
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          gradle-version: '8.13'
+          cache-read-only: true
+      - name: Confirm signed baseline and seven exact source changes
+        working-directory: integration/FAMILLE-NAXA
+        run: |
+          set -euo pipefail
+          cp -a "$GITHUB_WORKSPACE/qa-races/." .
+          cp -a "$GITHUB_WORKSPACE/qa-phase/coherent/snapshot/." .
+          cp "$GITHUB_WORKSPACE/qa-phase/coherent/manifests/qa-races.json" entrees.json
+          python - <<'PY'
+          from pathlib import Path
+          import hashlib, json
+          source=json.load(open("entrees.json"))
+          for p,(mode,h,size) in source["manifest"].items():
+            f=Path(p)
+            assert f.is_file() and not f.is_symlink() and str(oct(f.stat().st_mode))[2:]==mode,p
+            b=f.read_bytes()
+            assert len(b)==size and hashlib.sha1(b"blob %d\0"%len(b)+b).hexdigest()==h,p
+          print("SOURCE",source["ref"],len(source["manifest"]),"blobs et modes vérifiés")
+          PY
+          python3 "$GITHUB_WORKSPACE/qa-ns-consent/apply.py"
+          bash qa/naxa-services/build.sh -PNS_ENABLE_COMMISSION_RECONCILIATION=true -PNS_ENABLE_BILLING_V23=false -PNS_ENABLE_MEETINGS=false -PNS_ENABLE_ATTENDANCE=true --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process :naxa-services:testDebugUnitTest :naxa-services:assembleDebug :naxa-services:assembleDebugAndroidTest :naxa-services:compileReleaseKotlin
+          python3 - <<'PY'
+          import glob,xml.etree.ElementTree as ET
+          suites=[ET.parse(p).getroot() for p in glob.glob('apps/android/naxa-services/build/test-results/testDebugUnitTest/TEST-*.xml')]
+          n=sum(int(s.get('tests')) for s in suites)
+          assert n>=86 and not any(int(s.get(k,'0')) for s in suites for k in ['skipped','failures','errors']),n
+          print('PASS unit tests',n)
+          PY
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_5
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          disable-animations: true
+          script: bash qa-ns-consent/check.sh
