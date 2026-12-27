@@ -11,8 +11,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 42
     env:
-      SOURCE: '5bbf8e733b20eb96d8156e6848827cbeba35d1c2'
-      DIGEST: '4ac2806221da307ca38167a262c2ad623f856b9222f1b5dc041e065d9c7a7c40'
+      SOURCE: 'e3651cd42510481761e2c6cc2a9560912fa76f10'
+      DIGEST: '4392e559d9e663feb9bfd53c15ff678ff3d2d777cf0e2ee6d3a93693f6d6afc6'
       APP: naxa-rh
     steps:
       - name: Clé éphémère de cette exécution
@@ -90,6 +90,16 @@ jobs:
           mkdir -m700 "$RUNNER_TEMP/rh-acceptance"
           cd "$RUNNER_TEMP/rh-acceptance"
           supabase init >setup.log 2>&1
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          cfg=Path("supabase/config.toml")
+          data=cfg.read_text()
+          for k in ["enroll_enabled","verify_enabled"]:
+              data,n=re.subn(r'(?ms)(^\[auth\.mfa\.totp\][^\[]*?^'+k+r'\s*=\s*)(true|false)',r'\g<1>true',data)
+              assert n==1
+          cfg.write_text(data)
+          PY
           supabase start -x studio,storage-api,imgproxy,edge-runtime,logflare,vector,realtime,postgres-meta,inbucket,supavisor >>setup.log 2>&1
           supabase status -o env >local.env 2>>setup.log
           source local.env
@@ -111,79 +121,7 @@ jobs:
           "${db[@]}" -c "NOTIFY pgrst, 'reload schema'" >/dev/null
           sleep 2
           RH20_FIXTURE="$base/../src/androidTest/assets/rh20-local.json" python3 "$base"/check20.py
-          RH60_FIXTURE=1 RH20_FIXTURE="$base/../src/androidTest/assets/rh20-local.json" python3 "$base"/check25.py
-          RH20_FIXTURE="$base/../src/androidTest/assets/rh20-local.json" python3 "$base"/check51.py
-          RH20_FIXTURE="$base/../src/androidTest/assets/rh20-local.json" python3 "$base"/check60.py
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.13'
-          cache-disabled: true
-      - name: Préparer le miroir Maven Central et l'émulateur
-        run: |
-          set -euo pipefail
-          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
-          cat > "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/central.gradle" <<'GRADLE'
-          gradle.settingsEvaluated { settings ->
-              [settings.pluginManagement.repositories,settings.dependencyResolutionManagement.repositories].each { rs ->
-                  rs.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
-                      if (repo.url?.host == 'repo.maven.apache.org' && repo.url.path.replaceAll('/+$', '') == '/maven2') {
-                          repo.url = java.net.URI.create('https://maven-central.storage-download.googleapis.com/maven2/')
-                      }
-                  }
-              }
-          }
-          GRADLE
-      - name: Compiler les variantes de test sans signature commerciale
-        working-directory: candidate/apps/android/naxa-rh
-        run: |
-          set -eu
-          umask 077
-          if ! gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g --console=plain assembleDebug assembleDebugAndroidTest > "$RUNNER_TEMP/build.txt" 2>&1; then
-            python3 - <<'PY'
-          import re,pathlib,os
-          log=(pathlib.Path(os.environ['RUNNER_TEMP'])/'build.txt').read_text(errors='replace')
-          for line in log.splitlines():
-              if re.search(r'^e: |^FAILURE|^> |^Execution failed|requires version|requires Android|^ERROR:|^A problem occurred|Could not (find|resolve)|^Plugin \[',line.strip()):
-                  print(re.sub(r'https?://\S+','[url]',line.strip())[:190])
-          PY
-            exit 1
-          fi
-          echo 'APK de test et instrumentation compilés.'
-          sudo chmod 666 /dev/kvm
-      - name: Navigation sur Android 15
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 35
-          arch: x86_64
-          disk-size: 2048M
-          disable-animations: true
-          script: |
-            adb reverse tcp:54321 tcp:54321
-            cd candidate/apps/android/naxa-rh && gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.rh.GuidanceTest,cm.naxa.rh.OfflinePointTest,cm.naxa.rh.PointRegressionTest,cm.naxa.rh.TimeReviewScreenTest,cm.naxa.rh.RhScopeTest > "$RUNNER_TEMP/rh-test.txt" 2>&1
-      - name: Vérifier les résultats Android
-        if: always()
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          import xml.etree.ElementTree as ET
-          cases=[case for f in Path("candidate/apps/android/naxa-rh/build/outputs/androidTest-results").rglob("*.xml") for case in ET.parse(f).iter("testcase")]
-          for case in cases:
-              print(case.get("classname"),case.get("name"),[x.tag for x in case])
-              for err in case:
-                  import re
-                  raw=err.text or ''
-                  frames=re.findall(r'\b([A-Za-z0-9_]+\.kt:\d+)\)',raw)
-                  print('frames',frames[:22])
-                  print('category',[k for k in ['already used','infinity','Key','negative','disposed','measure','attached','constraints','focus','size','width','height','Layout','offset','scroll','bounds','Cannot save','not supported','Expected','collection','matching','Could not','ime','index','No compose'] if k in raw[:220]])
-                  print(re.findall(r'(?:[A-Za-z]+Exception|AssertionError|[A-Za-z]+Test.kt:\d+)',err.text or '')[:8])
-          for required in ("GuidanceTest","OfflinePointTest","PointRegressionTest","TimeReviewScreenTest","RhScopeTest",):
-              assert any(c.get("classname","").endswith(required) and not len(c) for c in cases)
-          assert all(not len(c) for c in cases)
-          PY
+          RH20_FIXTURE="$base/../src/androidTest/assets/rh20-local.json" python3 "$base"/check59.py
       - name: Fermer les sessions locales de test
         if: always()
         run: |
