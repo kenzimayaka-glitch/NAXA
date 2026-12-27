@@ -25,6 +25,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Minimal operational projections, excluding customer contact details and finances. */
+data class ChargeCycleBalance(
+    @androidx.room.Embedded val charge: LocalRecurringCharge,
+    val paidInCycle: Long
+)
+
 data class ScopedPressingTicket(val id:String,val ticketNumber:String,val status:String,val promisedAtMillis:Long)
 data class ScopedAppointment(val id:String,val serviceName:String,val startsAtMillis:Long,val endsAtMillis:Long,val status:String)
 
@@ -1149,6 +1154,32 @@ interface NaxaServicesDao {
     @Query("SELECT * FROM local_recurring_charges WHERE orgId = :orgId AND siteId = :siteId ORDER BY nextDueAtMillis ASC")
     fun observeRecurringCharges(orgId: String, siteId: String): Flow<List<LocalRecurringCharge>>
 
+    // The history has a display limit. An open cycle must include all of its payments.
+    @Query("""
+        SELECT c.*, COALESCE((
+            SELECT SUM(p.amountXaf) FROM local_charge_payments AS p
+            WHERE p.chargeId = c.id AND p.orgId = c.orgId AND p.siteId = c.siteId
+                AND p.referenceDueAtMillis = c.nextDueAtMillis
+        ), 0) AS paidInCycle FROM local_recurring_charges AS c
+        WHERE c.orgId = :orgId AND c.siteId = :siteId ORDER BY c.nextDueAtMillis, c.id
+    """)
+    fun observeChargeCycles(orgId: String, siteId: String): Flow<List<ChargeCycleBalance>>
+
+    @Query("""
+        UPDATE local_recurring_charges SET lastReminderAtMillis = :atMillis
+        WHERE id = :id AND orgId = :orgId AND siteId = :siteId AND active = 1
+          AND nextDueAtMillis = :dueAt AND updatedAtMillis = :updatedAt
+          AND amountXaf = :amount AND reminderDays = :leadDays
+          AND (lastReminderAtMillis IS NULL OR lastReminderAtMillis < :today)
+          AND nextDueAtMillis - reminderDays * 86400000 <= :atMillis
+          AND amountXaf > (SELECT COALESCE(SUM(amountXaf), 0) FROM local_charge_payments
+              WHERE chargeId = :id AND orgId = :orgId AND siteId = :siteId AND referenceDueAtMillis = :dueAt)
+    """)
+    suspend fun claimChargeReminder(
+        id: String, orgId: String, siteId: String, dueAt: Long, updatedAt: Long, amount: Long,
+        leadDays: Int, today: Long, atMillis: Long
+    ): Int
+
     @Query("SELECT * FROM local_recurring_charges WHERE orgId = :orgId AND active = 1")
     suspend fun findActiveRecurringCharges(orgId: String): List<LocalRecurringCharge>
 
@@ -2121,13 +2152,21 @@ class NaxaServicesLocalRepository(private val database: NsServicesDatabase,priva
         }
     }
 
-    suspend fun saveRecurringCharge(orgId: String, siteId: String, id: String?, name: String, category: String, amountXaf: Long, recurrence: String, nextDueAtMillis: Long, reminderDays: Int, actorMemberId: String): LocalRecurringCharge = database.withTransaction {
+    suspend fun saveRecurringCharge(orgId: String, siteId: String, id: String?, name: String, category: String, amountXaf: Long, recurrence: String, nextDueAtMillis: Long, reminderDays: Int, actorMemberId: String,
+        expectedDueAtMillis: Long? = null, expectedUpdatedAtMillis: Long? = null
+    ): LocalRecurringCharge = database.withTransaction {
         require(orgId.isNotBlank() && siteId.isNotBlank() && actorMemberId.isNotBlank())
         require(name.isNotBlank() && name.length <= 120 && category.isNotBlank())
         require(amountXaf > 0L && recurrence in setOf("monthly", "quarterly", "annual", "one_time"))
         require(reminderDays in 0..30 && nextDueAtMillis > 0L)
         val now = System.currentTimeMillis()
-        val old = id?.let { dao.findRecurringCharge(it, orgId, siteId) }
+        val old = id?.let { requireNotNull(dao.findRecurringCharge(it, orgId, siteId)) { "CHARGE_SCOPE_CHANGED" } }
+        if (old != null) {
+            require(old.active && (expectedDueAtMillis == null || old.nextDueAtMillis == expectedDueAtMillis) &&
+                (expectedUpdatedAtMillis == null || old.updatedAtMillis == expectedUpdatedAtMillis)) { "CHARGE_CHANGED" }
+            val paid = dao.sumChargePaymentsForCycle(old.id, old.nextDueAtMillis)
+            require(paid == 0L || (nextDueAtMillis == old.nextDueAtMillis && paid < amountXaf)) { "CHARGE_PARTIALLY_PAID" }
+        }
         val charge = if (old == null) {
             LocalRecurringCharge(UUID.randomUUID().toString(), orgId, siteId, name.trim(), category.trim(), amountXaf,
                 recurrence, nextDueAtMillis, reminderDays, true, actorMemberId, now, now)
@@ -2155,12 +2194,18 @@ class NaxaServicesLocalRepository(private val database: NsServicesDatabase,priva
         charge
     }
 
-    suspend fun recordRecurringChargePayment(orgId: String, siteId: String, chargeId: String, amountXaf: Long, actorMemberId: String): LocalChargePayment = database.withTransaction {
+    suspend fun recordRecurringChargePayment(orgId: String, siteId: String, chargeId: String, amountXaf: Long, actorMemberId: String,
+        expectedDueAtMillis: Long? = null, expectedPaidXaf: Long? = null, expectedAmountXaf: Long? = null
+    ): LocalChargePayment = database.withTransaction {
         require(amountXaf > 0L && actorMemberId.isNotBlank())
         val charge = dao.findRecurringCharge(chargeId, orgId, siteId) ?: throw IllegalArgumentException("Charge introuvable.")
         require(charge.active) { "Cette charge est désactivée." }
         val cycleDue = charge.nextDueAtMillis
         val alreadyPaid = dao.sumChargePaymentsForCycle(charge.id, cycleDue)
+        // Repeat taps and a stale screen must not consume another instalment or the next cycle.
+        require((expectedDueAtMillis == null || expectedDueAtMillis == cycleDue) &&
+            (expectedPaidXaf == null || expectedPaidXaf == alreadyPaid) &&
+            (expectedAmountXaf == null || expectedAmountXaf == charge.amountXaf)) { "CHARGE_CHANGED" }
         require(amountXaf <= charge.amountXaf - alreadyPaid) { "Le règlement dépasse le solde de cette échéance." }
         val now = System.currentTimeMillis()
         val payment = LocalChargePayment(UUID.randomUUID().toString(), orgId, siteId, charge.id, cycleDue, now, amountXaf, actorMemberId)
@@ -2198,8 +2243,27 @@ class NaxaServicesLocalRepository(private val database: NsServicesDatabase,priva
         payment
     }
 
+    // Never write an old charge snapshot back after a payment or deactivation.
+    // Roll back the reminder marker if posting the local notification fails.
+    suspend fun dispatchChargeReminder(
+        charge: LocalRecurringCharge, atMillis: Long, post: () -> Unit
+    ): Boolean = database.withTransaction {
+        val today = Calendar.getInstance().apply {
+            timeInMillis = atMillis
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val claimed = dao.claimChargeReminder(charge.id, charge.orgId, charge.siteId, charge.nextDueAtMillis,
+            charge.updatedAtMillis, charge.amountXaf, charge.reminderDays, today, atMillis)
+        if (claimed != 1) return@withTransaction false
+        post()
+        true
+    }
+
     suspend fun markChargeReminderSent(charge: LocalRecurringCharge, atMillis: Long) {
-        dao.updateRecurringCharge(charge.copy(lastReminderAtMillis = atMillis, updatedAtMillis = atMillis))
+        dispatchChargeReminder(charge, atMillis) {}
     }
 
     suspend fun deactivateRecurringCharge(orgId: String, siteId: String, chargeId: String, actorMemberId: String): Boolean = database.withTransaction {
@@ -2487,6 +2551,7 @@ class NaxaServicesLocalRepository(private val database: NsServicesDatabase,priva
         val now = System.currentTimeMillis()
         require(orgId.isNotBlank() && siteId.isNotBlank() && actorMemberId.isNotBlank()) { "Organisation, point de vente ou opérateur manquant." }
         require(customerName.isNotBlank() && serviceName.isNotBlank()) { "Client et prestation obligatoires." }
+        require(assignedMemberId.isNotBlank() && assignedMemberId == assignedMemberId.trim()) { "Prestataire invalide." }
         require(startsAtMillis > 0 && endsAtMillis > startsAtMillis) { "Créneau invalide." }
         require(depositXaf >= 0) { "Acompte invalide." }
         val normalizedWorkstation = workstationId?.takeIf(String::isNotBlank)
@@ -3423,7 +3488,8 @@ class NaxaServicesLocalRepository(private val database: NsServicesDatabase,priva
         appointmentId: String,
         nextStatus: String,
         reason: String,
-        actorMemberId: String
+        actorMemberId: String,
+        expected: LocalAppointment? = null
     ): LocalAppointment = database.withTransaction {
         require(orgId.isNotBlank() && siteId.isNotBlank() && actorMemberId.isNotBlank()) {
             "Organisation, site et opérateur obligatoires."
@@ -3431,6 +3497,7 @@ class NaxaServicesLocalRepository(private val database: NsServicesDatabase,priva
         require(reason.trim().length >= 3 && reason.length <= 500) { "Un motif de trois caractères minimum est obligatoire." }
         val current = dao.findAppointment(orgId, siteId, appointmentId)
             ?: throw IllegalArgumentException("Rendez-vous introuvable sur ce point de vente.")
+        require(expected == null || expected == current) { "Le rendez-vous a changé. Vérifiez son état avant de réessayer." }
         val allowed = when (current.status) {
             "booked" -> setOf("confirmed", "cancelled", "no_show")
             "confirmed" -> setOf("cancelled", "no_show", "completed")
@@ -3471,13 +3538,18 @@ class NaxaServicesLocalRepository(private val database: NsServicesDatabase,priva
         newStartAtMillis: Long,
         newEndAtMillis: Long,
         reason: String,
-        actorMemberId: String
+        actorMemberId: String,
+        expected: LocalAppointment? = null
     ): LocalAppointment = database.withTransaction {
         require(newStartAtMillis > 0L && newEndAtMillis > newStartAtMillis) { "Nouveau créneau invalide." }
-        require(reason.trim().length >= 3 && actorMemberId.isNotBlank()) { "Motif et opérateur obligatoires." }
+        require(reason.trim().length >= 3 && reason.length <= 500 && actorMemberId.isNotBlank()) { "Motif et opérateur obligatoires." }
         val current = dao.findAppointment(orgId, siteId, appointmentId)
             ?: throw IllegalArgumentException("Rendez-vous introuvable.")
+        require(expected == null || expected == current) { "Le rendez-vous a changé. Vérifiez son état avant de réessayer." }
         require(current.status in setOf("booked", "confirmed")) { "Ce rendez-vous ne peut plus être déplacé." }
+        require(current.startsAtMillis != newStartAtMillis || current.endsAtMillis != newEndAtMillis) {
+            "Le nouveau créneau est identique au créneau actuel."
+        }
         val conflicts = dao.countAppointmentConflictsExcludingId(
             orgId, siteId, appointmentId, current.workstationId, current.assignedMemberId,
             newStartAtMillis, newEndAtMillis
@@ -3642,6 +3714,8 @@ class NaxaServicesLocalRepository(private val database: NsServicesDatabase,priva
                 "L'emplacement sélectionné n'existe pas dans ce point de vente."
             }
         }
+        require(actorMemberId == actorMemberId.trim()) { "Prestataire invalide." }
+        require(startsAtMillis <= Long.MAX_VALUE - durationMinutes * 60_000L) { "Créneau invalide." }
         val endsAtMillis = startsAtMillis + durationMinutes * 60_000L
         val conflicts = dao.countAppointmentConflicts(
             orgId, siteId, normalizedWorkstation, actorMemberId, startsAtMillis, endsAtMillis

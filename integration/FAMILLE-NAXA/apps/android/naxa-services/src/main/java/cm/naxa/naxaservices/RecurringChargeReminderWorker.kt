@@ -13,7 +13,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
-import java.util.Calendar
+import cm.naxa.naxaservices.data.NaxaServicesLocalRepository
 import cm.naxa.naxaservices.data.SecureLocalDatabase
 import cm.naxa.naxaservices.auth.SessionVault
 import kotlinx.coroutines.CancellationException
@@ -39,32 +39,22 @@ class RecurringChargeReminderWorker(
         catch (_: Exception) { return Result.retry() }
 
         return try {
-            ensureChannel()
+            val prefs = NaxaServicesPreferences(applicationContext)
+            val locale = prefs.memberLocale(binding.memberId) ?: prefs.locale()
+            val (channelName, text) = when (locale) {
+                "en" -> "Expenses and due dates" to "A payment is due soon or overdue."
+                "ff-CM" -> "Njoɓdi e ñalɗi yoɓde" to "Tintine rewindoɗe"
+                else -> "Échéances et charges" to "Une échéance nécessite votre attention."
+            }
+            ensureChannel(channelName)
             val now = System.currentTimeMillis()
-            val startOfToday = Calendar.getInstance().apply {
-                timeInMillis = now
-                set(Calendar.HOUR_OF_DAY, 0)
-                set(Calendar.MINUTE, 0)
-                set(Calendar.SECOND, 0)
-                set(Calendar.MILLISECOND, 0)
-            }.timeInMillis
-            val charges = database.naxaServicesDao().findActiveRecurringCharges(orgId)
+            val repository = NaxaServicesLocalRepository(database)
+            val charges = repository.dao.findActiveRecurringCharges(orgId)
             charges.forEach { charge ->
                 if (!vault.matchesOrganization(binding, orgId)) return Result.success()
-                val paid = database.naxaServicesDao().sumChargePaymentsForCycle(charge.id, charge.nextDueAtMillis)
-                val balance = (charge.amountXaf - paid).coerceAtLeast(0L)
-                val reminderStartsAt = charge.nextDueAtMillis - charge.reminderDays * DAY_MILLIS
-                val alreadyNotifiedToday = (charge.lastReminderAtMillis ?: 0L) >= startOfToday
-                if (balance > 0L && now >= reminderStartsAt && !alreadyNotifiedToday) {
-                    val dueDate = java.text.SimpleDateFormat("dd/MM/yyyy", java.util.Locale.getDefault())
-                        .format(java.util.Date(charge.nextDueAtMillis))
-                    val days = ((charge.nextDueAtMillis - now) / DAY_MILLIS).toInt()
-                    val timing = when {
-                        charge.nextDueAtMillis < startOfToday -> "En retard"
-                        days <= 0 -> "À payer aujourd'hui"
-                        days == 1 -> "Échéance demain"
-                        else -> "Échéance dans " + days + " jours"
-                    }
+                if (now < charge.nextDueAtMillis - charge.reminderDays * DAY_MILLIS ||
+                    !vault.permitsChargeReminder(binding, orgId, charge.siteId)) return@forEach
+                repository.dispatchChargeReminder(charge, now) {
                     val open = PendingIntent.getActivity(
                         applicationContext,
                         charge.id.hashCode(),
@@ -74,16 +64,14 @@ class RecurringChargeReminderWorker(
                     val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
                         .setSmallIcon(android.R.drawable.ic_dialog_info)
                         .setContentTitle("NAXA SERVICES")
-                        .setContentText("Une échéance nécessite votre attention.")
+                        .setContentText(text)
                         .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                         .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                         .setAutoCancel(true)
                         .setContentIntent(open)
                         .build()
+                    check(vault.permitsChargeReminder(binding, orgId, charge.siteId)) { "REMINDER_SCOPE_CHANGED" }
                     NotificationManagerCompat.from(applicationContext).notify(charge.id.hashCode(), notification)
-                    database.naxaServicesDao().updateRecurringCharge(
-                        charge.copy(lastReminderAtMillis = now, updatedAtMillis = now)
-                    )
                 }
             }
             Result.success()
@@ -95,11 +83,11 @@ class RecurringChargeReminderWorker(
         }
     }
 
-    private fun ensureChannel() {
+    private fun ensureChannel(channelName: String) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             manager.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "Échéances et charges", NotificationManager.IMPORTANCE_DEFAULT)
+                NotificationChannel(CHANNEL_ID, channelName, NotificationManager.IMPORTANCE_DEFAULT)
             )
         }
     }

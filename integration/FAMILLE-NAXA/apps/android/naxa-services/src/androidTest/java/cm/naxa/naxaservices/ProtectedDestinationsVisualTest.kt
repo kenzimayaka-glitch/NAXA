@@ -73,7 +73,45 @@ class ProtectedDestinationsVisualTest {
 
     private data class Scenario(val proof: RouteProof, val lang: String, val dark: Boolean)
 
-    @Test fun captureSeventeenConfiguredDestinationsWithSyntheticSession() {
+    @Test fun visualDeltaWithLocalSites() {
+        val delta = listOf(AppRoute.DASHBOARD, AppRoute.AGENDA, AppRoute.PRESSING, AppRoute.WORK_ORDERS,
+            AppRoute.CASH, AppRoute.SERVICES, AppRoute.CUSTOMERS, AppRoute.STOCK, AppRoute.REPORTS,
+            AppRoute.MENU, AppRoute.APPEARANCE, AppRoute.PURCHASES, AppRoute.OBJECTIVES,
+            AppRoute.LOCAL_ACCOUNT, AppRoute.LOCAL_SITES)
+        check(delta.size == 15 && routes.none { it.route in delta })
+        capture(delta.map {
+            RouteProof(it, provenance = when(it) {
+                AppRoute.WORK_ORDERS -> "garage_in_memory"
+                AppRoute.LOCAL_ACCOUNT, AppRoute.LOCAL_SITES -> "offline_two_sites"
+                else -> "pressing_in_memory"
+            })
+        }, true)
+    }
+
+    @Test fun roleEntryAndRefusal() {
+        val pairs = listOf(
+            Triple("promoter", AppRoute.CHARGES, AppRoute.WORK_ORDERS),
+            Triple("network_manager", AppRoute.NETWORK, AppRoute.CHARGES),
+            Triple("site_manager", AppRoute.TEAM, AppRoute.ORGANIZATION),
+            Triple("cashier", AppRoute.CASH, AppRoute.TEAM),
+            Triple("receptionist", AppRoute.AGENDA, AppRoute.BILLING),
+            Triple("hair_stylist", AppRoute.SERVICES, AppRoute.TAXES),
+            Triple("pressing_operator", AppRoute.PRESSING, AppRoute.REPORTS),
+            Triple("stock_manager", AppRoute.PURCHASES, AppRoute.CASH),
+            Triple("accountant", AppRoute.TAXES, AppRoute.STOCK),
+            Triple("workstation_manager", AppRoute.HELP, AppRoute.SUBSCRIPTIONS)
+        )
+        for ((role, allowed, denied) in pairs) {
+            val profile = if (role == "hair_stylist") "coiffure" else "pressing"
+            check(canAccessConfiguredRoute(allowed, role, profile)) { role }
+            check(!canAccessConfiguredRoute(denied, role, profile)) { role }
+            check(!canAccessConfiguredRoute(AppRoute.CUSTOMER_PROMOTIONS, role, profile) || role == "promoter")
+        }
+    }
+
+    @Test fun captureSeventeenConfiguredDestinationsWithSyntheticSession() = capture(routes, false)
+
+    private fun capture(routes: List<RouteProof>, delta: Boolean) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val args = InstrumentationRegistry.getArguments()
         assumeTrue(args.getString("nsProtectedVisualCapture") == "true")
@@ -87,7 +125,7 @@ class ProtectedDestinationsVisualTest {
         val activity = screen.activity
         val connectivity = activity.getSystemService(ConnectivityManager::class.java)
         check(connectivity?.activeNetwork == null) { "Protected visual fixture requires an emulator without active network." }
-        check(routes.map { it.route }.toSet().size == 17)
+        check(routes.map { it.route }.toSet().size == (if (delta) 15 else 17))
 
         val org = "fixture-protected-" + UUID.randomUUID()
         val sites = listOf(
@@ -128,7 +166,7 @@ class ProtectedDestinationsVisualTest {
                             }
                         }
                         val context = remember(config) { workspaceContext(activity, config) }
-                        val member = account.copy(defaultLocale = current.lang)
+                        val member = account.copy(defaultLocale = current.lang, activityProfile = if (current.proof.route == AppRoute.WORK_ORDERS) "garage" else "pressing")
                         val density = LocalDensity.current.density
                         CompositionLocalProvider(
                             LocalConfiguration provides config,
@@ -138,7 +176,7 @@ class ProtectedDestinationsVisualTest {
                             NaxaServicesTheme(light = !current.dark) {
                                 Box(Modifier.safeDrawingPadding()) {
                                     ErpScreen(
-                                        false, current.proof.route, api, session.copy(account = member), repository,
+                                        current.proof.route in setOf(AppRoute.LOCAL_ACCOUNT, AppRoute.LOCAL_SITES), current.proof.route, api, session.copy(account = member), repository,
                                         member.displayName, member.roleCode, !current.dark,
                                         {}, {}, {}, null, {}, prefs, current.lang, {}, {}, member.activityProfile,
                                         {}, false, 0, {}, {}
@@ -154,9 +192,17 @@ class ProtectedDestinationsVisualTest {
                 val image = "protected-${proof.route.name}-$lang-$theme-$scaleLabel.png"
                 val prefix = "${proof.route.name},$lang,$theme,$scaleLabel,promoter,${proof.provenance},${proof.translationOpen && lang == "en"}"
                 try {
-                    check(canAccessConfiguredRoute(proof.route, account.roleCode, account.activityProfile))
+                    check(canAccessConfiguredRoute(proof.route, account.roleCode, if (proof.route == AppRoute.WORK_ORDERS) "garage" else account.activityProfile))
                     screen.runOnUiThread { state.value = Scenario(proof, lang, dark) }
                     screen.waitForIdle()
+                    if (delta) {
+                        screen.onNodeWithText("Access denied").assertDoesNotExist()
+                        screen.onNodeWithText("Accès non autorisé").assertDoesNotExist()
+                        val labels = screen.onAllNodes(hasTextExactly("NAXA SERVICES")).fetchSemanticsNodes()
+                        check(labels.isNotEmpty())
+                        val texts = screen.onAllNodes(SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsProperties.Text), useUnmergedTree = true)
+                        check(texts.fetchSemanticsNodes().size >= 3)
+                    } else {
                     val label = if (proof.titleId != 0) {
                         val config = Configuration(activity.resources.configuration).apply { setLocale(Locale.forLanguageTag(lang)) }
                         activity.createConfigurationContext(config).getString(proof.titleId)
@@ -168,6 +214,7 @@ class ProtectedDestinationsVisualTest {
                         screen.onNodeWithText(label)
                     }
                     title.assertIsDisplayed()
+                    }
                     screen.onNodeWithTag("ns-header-drawer").assertIsDisplayed()
                     screen.onNodeWithTag("ns-header-actions").assertIsDisplayed()
                     captureUnobscured(automation, activity, image)
@@ -178,7 +225,7 @@ class ProtectedDestinationsVisualTest {
                 }
                 saveManifest()
             }
-            check(rows.size == 69)
+            check(rows.size == 1 + scenarios.size)
             check(failed.isEmpty()) { failed.joinToString("\n") }
         } finally {
             serviceInfo.flags = oldFlags

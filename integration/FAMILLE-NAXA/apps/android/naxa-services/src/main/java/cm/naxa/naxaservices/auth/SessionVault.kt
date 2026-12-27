@@ -33,6 +33,12 @@ class SessionVault(private val context: Context) {
         val generation=if(previous?.memberId==session.account.memberId&&previous.deviceId==session.deviceId&&previous.organizationId==session.account.organizationId)previous.generation else UUID.randomUUID().toString()
         val editor=preferences.edit()
         if(previous?.generation!=generation || loadAccessToken()!=session.accessToken || loadRefreshToken()!=session.refreshToken)editor.remove("offline_snapshot")
+        // A refresh that removes the promoter role or a site also revokes its reminders.
+        if (session.account.roleCode == "promoter" && !session.requirePasswordChange) {
+            val scope = JSONObject().put("generation", generation).put("member", session.account.memberId)
+                .put("org", session.account.organizationId).put("sites", JSONArray(session.account.activeSiteIds))
+            editor.putString("charge_reminders", encrypt(scope.toString()))
+        } else editor.remove("charge_reminders")
         editor
             .putString("access", encrypt(session.accessToken))
             .putString("refresh", encrypt(session.refreshToken))
@@ -55,6 +61,17 @@ class SessionVault(private val context: Context) {
 
     internal fun matchesOrganization(expected:RememberedBinding,orgId:String):Boolean = synchronized(vaultLock){
         orgId.isNotBlank() && binding()==expected && expected.organizationId==orgId
+    }
+
+    internal fun permitsChargeReminder(expected: RememberedBinding, org: String, site: String): Boolean = synchronized(vaultLock) {
+        if (site.isBlank() || !matchesOrganization(expected, org)) return@synchronized false
+        val raw = preferences.getString("charge_reminders", null)?.let(::decrypt) ?: return@synchronized false
+        runCatching {
+            val scope = JSONObject(raw)
+            val sites = scope.getJSONArray("sites")
+            scope.getString("generation") == expected.generation && scope.getString("org") == org &&
+                scope.getString("member") == expected.memberId && (0 until sites.length()).any { sites.getString(it) == site }
+        }.getOrDefault(false)
     }
 
     // One network refresh at a time across foreground, startup and WorkManager.

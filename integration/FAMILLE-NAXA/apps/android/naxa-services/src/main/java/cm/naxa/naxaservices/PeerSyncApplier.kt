@@ -366,9 +366,33 @@ internal object NaxaServicesPeerSyncApplier {
                 val paymentId=result.sText("payment_id",p.sText("payment_id",p.sText("idempotency_key")))
                 val pid=p.sText("purchase_id");val key=p.sText("idempotency_key");val amount=p.sLong("amount_xaf")
                 if(paymentId.isBlank()||pid.isBlank()||key.isBlank()||amount<=0L)return false
+                val method=p.sText("payment_method")
+                val cash=p.sOptional("cash_session_id")
+                val reference=p.sText("payment_reference").trim()
+                if (method !in setOf("cash","bank","mobile_money","other") ||
+                    (method=="cash") != (cash!=null) || p.sText("org_id",org)!=org ||
+                    p.sText("site_id",site)!=site) return false
                 val purchase=dao.findPurchaseDocument(pid,org,site)?:return false
+                // A second transport event may describe the same business payment.
+                // A local first write already contains its expense and paid balance.
+                dao.findSupplierPaymentByKey(org,key)?.let { prior ->
+                    return prior.siteId==site && prior.purchaseId==pid && prior.supplierId==purchase.supplierId &&
+                        prior.cashSessionId==cash && prior.amountXaf==amount && prior.paymentMethod==method &&
+                        prior.paymentReference.trim()==reference && (prior.id==paymentId || prior.id==key)
+                }
+                // A late first delivery cannot alter an already reconciled till.
+                // Exact replays were accepted above without writing anything.
+                if(cash!=null && dao.findCashSession(cash,org,site)?.status!="open")return false
+                if(amount>purchase.receivedTotalXaf-purchase.paidTotalXaf)return false
                 val paid=purchase.paidTotalXaf+amount
-                dao.upsertRemoteSupplierPayment(LocalSupplierPayment(paymentId,org,site,pid,purchase.supplierId,p.sOptional("cash_session_id"),amount,p.sText("payment_method"),p.sText("payment_reference"),key,actor,p.sMillis("paid_at",now)))
+                val paidAt=p.sMillis("paid_at",now)
+                dao.insertSupplierPayment(LocalSupplierPayment(paymentId,org,site,pid,purchase.supplierId,cash,amount,method,reference,key,actor,paidAt))
+                // persistRemoteSyncPage commits these projections and its cursor together.
+                // No expense.created event is emitted for a cash supplier payment.
+                if(cash!=null)dao.insertExpense(LocalExpense(
+                    "supplier-payment:"+paymentId,org,site,cash,"supplier_payment",
+                    "Règlement fournisseur "+purchase.reference,amount,actor,paidAt
+                ))
                 dao.upsertRemotePurchaseDocument(purchase.copy(paidTotalXaf=paid,status=if(purchase.receivedBaseXaf>=purchase.subtotalXaf-1&&paid>=purchase.receivedTotalXaf)"closed" else purchase.status,updatedAtMillis=now))
                 return true
             }

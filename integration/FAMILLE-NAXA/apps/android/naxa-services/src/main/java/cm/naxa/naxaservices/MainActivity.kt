@@ -1218,14 +1218,7 @@ internal fun ErpScreen(
     fun switchTab(target: AppRoute) {
         val targetIndex=tabs.indexOf(target)
         if(targetIndex<0) return
-        if(index==targetIndex) {
-            // The menu button is also the way back from its own nested screens.
-            if(target==AppRoute.MENU && route!=AppRoute.MENU) {
-                replaceStack(listOf(AppRoute.MENU))
-                onNavigate(AppRoute.MENU)
-            }
-            return
-        }
+        if(index==targetIndex) return
         index=targetIndex
         onNavigate(stack().last())
     }
@@ -1851,7 +1844,7 @@ private fun AgendaLocalContent(
     var customer by rememberSaveable { mutableStateOf("") }
     var service by rememberSaveable { mutableStateOf("") }
     var duration by rememberSaveable { mutableStateOf("30") }
-    var start by rememberSaveable { mutableStateOf(SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(System.currentTimeMillis() + 60L * 60L * 1000L))) }
+    var start by rememberSaveable { mutableStateOf(AppointmentTime.format(System.currentTimeMillis() + 60L * 60L * 1000L)) }
     var deposit by rememberSaveable { mutableStateOf("0") }
     var waitlistCustomer by rememberSaveable { mutableStateOf("") }
     var waitlistService by rememberSaveable { mutableStateOf("") }
@@ -1895,8 +1888,7 @@ private fun AgendaLocalContent(
                             scope.launch {
                                 error = null
                                 runCatching {
-                                    val dateParser = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).apply { isLenient = false }
-                                    val startAt = dateParser.parse(start)?.time
+                                    val startAt = AppointmentTime.parse(start)
                                         ?: throw IllegalArgumentException(when (session.account.defaultLocale) { "en" -> "Invalid date/time. Expected YYYY-MM-DD HH:MM."; "ff-CM" -> "Ñalnde/sahaa feewaani. Huutoro AAAA-MM-JJ HH:MM."; else -> "Date/heure invalide. Format attendu : AAAA-MM-JJ HH:MM." })
                                     val durationMinutes = duration.toLongOrNull() ?: throw IllegalArgumentException(when (session.account.defaultLocale) { "en" -> "Invalid duration."; "ff-CM" -> "Sahaa feewaani."; else -> "Durée invalide." })
                                     require(durationMinutes in 5..600) { when (session.account.defaultLocale) { "en" -> "Duration must be between 5 and 600 minutes."; "ff-CM" -> "Sahaa foti wonde minit 5 haa 600."; else -> "La durée doit être comprise entre 5 et 600 minutes." } }
@@ -1993,9 +1985,9 @@ private fun AgendaLocalContent(
             val events by remember(appointment.id, siteId) {
                 repository.dao.observeWorkflowEvents(session.account.organizationId, siteId, "appointment", appointment.id)
             }.collectAsState(initial = emptyList())
-            var reason by rememberSaveable(appointment.id) { mutableStateOf("") }
-            var proposedStart by rememberSaveable(appointment.id) {
-                mutableStateOf(SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(appointment.startsAtMillis)))
+            var reason by remember(appointment) { mutableStateOf("") }
+            var proposedStart by remember(appointment) {
+                mutableStateOf(AppointmentTime.format(appointment.startsAtMillis))
             }
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), shape = RoundedCornerShape(16.dp)) {
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2012,7 +2004,7 @@ private fun AgendaLocalContent(
                                 onClick = {
                                     scope.launch {
                                         runCatching {
-                                            repository.transitionAppointmentStatus(session.account.organizationId, siteId, appointment.id, nextStatus, reason, session.account.memberId)
+                                            repository.transitionAppointmentStatus(session.account.organizationId, siteId, appointment.id, nextStatus, reason, session.account.memberId, expected = appointment)
                                         }.onSuccess { reason = ""; message = when (session.account.defaultLocale) { "en" -> "Appointment updated and audited."; "ff-CM" -> "Sahaa hesɗitinaama e danndaama."; else -> "Rendez-vous mis à jour et historisé." } }
                                             .onFailure { error = it.message ?: "Appointment update failed." }
                                     }
@@ -2026,12 +2018,12 @@ private fun AgendaLocalContent(
                             onClick = {
                                 scope.launch {
                                     runCatching {
-                                        val parsed = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).apply { isLenient = false }.parse(proposedStart)?.time
+                                        val parsed = AppointmentTime.parse(proposedStart)
                                             ?: throw IllegalArgumentException("Invalid date/time")
                                         repository.rescheduleAppointment(
                                             session.account.organizationId, siteId, appointment.id,
                                             parsed, parsed + (appointment.endsAtMillis - appointment.startsAtMillis),
-                                            reason, session.account.memberId
+                                            reason, session.account.memberId, expected = appointment
                                         )
                                     }.onSuccess { reason = ""; message = when (session.account.defaultLocale) { "en" -> "Appointment rescheduled after conflict check."; "ff-CM" -> "Sahaa waylaama, ƴeewtaama."; else -> "Créneau déplacé ; contrôle de conflit effectué." } }
                                         .onFailure { error = it.message ?: "Reschedule failed." }
@@ -2051,7 +2043,7 @@ private fun AgendaLocalContent(
         items(waitlist) { row ->
             var waitReason by rememberSaveable(row.id) { mutableStateOf("") }
             var waitStart by rememberSaveable(row.id) {
-                mutableStateOf(SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(System.currentTimeMillis() + 60L * 60L * 1000L)))
+                mutableStateOf(AppointmentTime.format(System.currentTimeMillis() + 60L * 60L * 1000L))
             }
             var waitDuration by rememberSaveable(row.id) { mutableStateOf("30") }
             var waitDeposit by rememberSaveable(row.id) { mutableStateOf("0") }
@@ -2068,7 +2060,7 @@ private fun AgendaLocalContent(
                             onClick = {
                                 scope.launch {
                                     runCatching {
-                                        val parsed = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).apply { isLenient = false }.parse(waitStart)?.time
+                                        val parsed = AppointmentTime.parse(waitStart)
                                             ?: throw IllegalArgumentException(when (session.account.defaultLocale) { "en" -> "Invalid date."; "ff-CM" -> "Ñalnde feewaani."; else -> "Date invalide." })
                                         repository.convertWaitlistToAppointment(
                                             session.account.organizationId, siteId, row.id,

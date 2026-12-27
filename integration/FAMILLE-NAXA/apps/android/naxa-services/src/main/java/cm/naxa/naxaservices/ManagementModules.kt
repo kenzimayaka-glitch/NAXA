@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -63,6 +64,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -90,10 +94,35 @@ import kotlin.math.roundToLong
 
 private fun xaf(v: Long): String = "%,d F".format(v).replace(',', ' ')
 
+/** Keep the two opposite cash directions explicit, even at enlarged text sizes. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun BillingTypePicker(type: String, onSelect: (String) -> Unit) {
+    val english = LocalConfiguration.current.locales[0].language == "en"
+    val items = listOf("quote", "invoice", "credit_note", "customer_receivable", "refund_due")
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        items.forEach { item ->
+            val active = type == item
+            // A fixed Row used to leave only one character of width to the refund button.
+            val width = if (item == "customer_receivable" || item == "refund_due") Modifier.fillMaxWidth() else Modifier
+            OutlinedButton(
+                onClick = { onSelect(item) },
+                modifier = width.heightIn(min = 48.dp).testTag("billing-type-$item").semantics { selected = active }
+            ) {
+                Text((if (active) "✓ " else "") + labelRecord(item, english))
+            }
+        }
+    }
+}
+
 @Composable
 fun BillingContent(modifier: Modifier, repository: NaxaServicesLocalRepository, session: AuthSession) {
     val scope = rememberCoroutineScope()
-    val english = session.account.defaultLocale == "en"
+    val english = LocalConfiguration.current.locales[0].language == "en"
     val context = LocalContext.current
     val siteIds = session.account.activeSiteIds
     var siteId by rememberSaveable { mutableStateOf(siteIds.firstOrNull().orEmpty()) }
@@ -133,18 +162,7 @@ fun BillingContent(modifier: Modifier, repository: NaxaServicesLocalRepository, 
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), shape = RoundedCornerShape(20.dp)) {
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                     Text(localizedLabel("Nouvelle pièce commerciale","New business document","Kayit jaaygol kesol"), fontWeight = FontWeight.Bold)
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf("quote", "invoice", "credit_note").forEach { item ->
-                                OutlinedButton(onClick = { type = item }) { Text(if (type == item) "✓ " + labelRecord(item, english) else labelRecord(item, english)) }
-                            }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf("customer_receivable", "refund_due").forEach { item ->
-                                OutlinedButton(onClick = { type = item }) { Text(if (type == item) "✓ " + labelRecord(item, english) else labelRecord(item, english)) }
-                            }
-                        }
-                    }
+                    BillingTypePicker(type) { type = it }
                     OutlinedTextField(customer, { customer = it }, Modifier.fillMaxWidth(), label = { Text(localizedLabel("Client / tiers","Customer / third party","Soottotooɗo / goɗɗo")) }, singleLine = true)
                     OutlinedTextField(title, { title = it }, Modifier.fillMaxWidth(), label = { Text(localizedLabel("Détail de la prestation ou du remboursement","Service or refund details","Humpito golle walla ruttugol ceede")) }, singleLine = true)
                     OutlinedTextField(total, { total = it.filter(Char::isDigit) }, Modifier.fillMaxWidth(), label = { Text(localizedLabel("Montant total (FCFA)","Total amount (XAF)","Ceede fof (FCFA)")) }, singleLine = true)
@@ -2137,11 +2155,33 @@ fun RecurringChargesContent(
     repository: NaxaServicesLocalRepository,
     session: AuthSession
 ) {
+    val account = session.account
+    val sites = account.activeSiteIds
+    var selected by rememberSaveable(account.organizationId, account.memberId) {
+        mutableStateOf(sites.firstOrNull().orEmpty())
+    }
+    val siteId = selected.takeIf { it in sites } ?: sites.firstOrNull().orEmpty()
+    androidx.compose.runtime.key(account.organizationId, account.memberId, siteId) {
+        ScopedRecurringCharges(modifier, repository, session, siteId) { if (it in sites) selected = it }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ScopedRecurringCharges(
+    modifier: Modifier,
+    repository: NaxaServicesLocalRepository,
+    session: AuthSession,
+    siteId: String,
+    selectSite: (String) -> Unit
+) {
     val scope = rememberCoroutineScope()
-    val siteIds = session.account.activeSiteIds
-    var siteId by rememberSaveable { mutableStateOf(siteIds.firstOrNull().orEmpty()) }
     val orgId = session.account.organizationId
-    val charges by remember(siteId) { repository.dao.observeRecurringCharges(orgId, siteId) }.collectAsState(initial = emptyList())
+    val siteIds = session.account.activeSiteIds
+    val cycles by remember(orgId, siteId) { repository.dao.observeChargeCycles(orgId, siteId) }
+        .collectAsState(initial = emptyList())
+    val charges = cycles.map { it.charge }
+    val cyclePayments = cycles.associate { it.charge.id to it.paidInCycle }
     val payments by remember(siteId) { repository.dao.observeChargePayments(orgId, siteId) }.collectAsState(initial = emptyList())
     var editingId by rememberSaveable { mutableStateOf<String?>(null) }
     var name by rememberSaveable { mutableStateOf("") }
@@ -2151,7 +2191,23 @@ fun RecurringChargesContent(
     var recurrence by rememberSaveable { mutableStateOf("monthly") }
     var dueInDays by rememberSaveable { mutableStateOf("7") }
     var reminderDays by rememberSaveable { mutableStateOf("3") }
-    var paymentAmount by rememberSaveable { mutableStateOf("") }
+    var editingDue by rememberSaveable { mutableStateOf<Long?>(null) }
+    var editingUpdated by rememberSaveable { mutableStateOf<Long?>(null) }
+    var initialOffset by rememberSaveable { mutableStateOf<Long?>(null) }
+    fun edit(charge: LocalRecurringCharge) {
+        editingId = charge.id
+        editingDue = charge.nextDueAtMillis
+        editingUpdated = charge.updatedAtMillis
+        name = charge.name
+        category = charge.category
+        amount = charge.amountXaf.toString()
+        recurrence = charge.recurrence
+        val remaining = (charge.nextDueAtMillis - System.currentTimeMillis()).coerceAtLeast(0L)
+        val days = remaining / 86_400_000L + if (remaining % 86_400_000L == 0L) 0L else 1L
+        initialOffset = days
+        dueInDays = days.toString()
+        reminderDays = charge.reminderDays.toString()
+    }
     var message by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -2162,6 +2218,7 @@ fun RecurringChargesContent(
     val savedCharge = localizedLabel("Charge enregistrée et échéance programmée.", "Expense saved and due date scheduled.", "Njoɓdi danndaama, ñalnde suɓaama.")
     val saveFailed = localizedLabel("La charge n’a pas été enregistrée.", "The expense wasn’t saved.", "Njoɓdi danndaaka.")
     val paidCharge = localizedLabel("Échéance réglée. La prochaine échéance a été avancée.", "Payment recorded. The next due date was updated.", "Njoɓdi danndaama, ñalnde aroore waylaama.")
+    val paidOnce = localizedLabel("Échéance réglée.", "Payment recorded.", "Njoɓdi danndaama.")
     val partialSaved = localizedLabel("Paiement partiel ajouté à l’historique.", "Partial payment added to the history.", "Yoɓde seeɗa ɓeydaama e jaŋtol.")
     val invalidPartial = localizedLabel("Le paiement partiel doit être positif et inférieur au solde.", "The partial payment must be greater than zero and less than the balance.", "Yoɓde seeɗa foti ɓurude 0 tee famɗude ceede heddiiɗe.")
     val paymentFailed = localizedLabel("Le paiement n’a pas été enregistré.", "The payment wasn’t recorded.", "Yoɓde danndaaka.")
@@ -2188,7 +2245,7 @@ fun RecurringChargesContent(
     }.timeInMillis
     var monthSales by remember { mutableStateOf(0L) }
     var monthFixedCharges by remember { mutableStateOf(0L) }
-    LaunchedEffect(orgId, siteIds, monthStart, monthEnd) {
+    LaunchedEffect(orgId, siteIds, monthStart, monthEnd, payments, cycles) {
         monthSales = siteIds.sumOf { id ->
             repository.dao.observeSalesTotal(orgId, id, monthStart, monthEnd).first()
         }
@@ -2204,7 +2261,7 @@ fun RecurringChargesContent(
         item {
             Spacer(Modifier.height(12.dp))
             ModulePageTitle(localizedLabel("Charges, échéances et trésorerie", "Expenses, due dates and cash flow", "Njoɓdi, ñalɗi yoɓde e ceede"), localizedLabel("Suis les charges récurrentes, les règlements et les prochaines échéances.", "Track recurring expenses, payments and upcoming due dates.", "Rewindo njoɓdi, yoɓde e ñalɗi arooɗi."))
-            AuthorizedSitePicker(siteIds, siteId, session.account.activeSites.associate { it.id to it.name }) { siteId = it }
+            AuthorizedSitePicker(siteIds, siteId, session.account.activeSites.associate { it.id to it.name }) { if (!busy) selectSite(it) }
             LocalOnlyNotice(localizedLabel("Consulte les rappels ici. Pas d’envoi par SMS ou WhatsApp.", "Check reminders here. No SMS or WhatsApp messages are sent.", "Ƴeewto tintine ɗoo. SMS walla WhatsApp neldotaako."))
             if (android.os.Build.VERSION.SDK_INT >= 33 &&
                 ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
@@ -2241,7 +2298,8 @@ fun RecurringChargesContent(
                             }
                         }
                     }
-                    OutlinedTextField(dueInDays, { dueInDays = it.filter(Char::isDigit).take(4) }, Modifier.fillMaxWidth(), label = { Text(localizedLabel("Prochaine échéance dans (jours)","Next due date in (days)","Ñalnde yoɓde aroore caggal (balɗe)")) }, singleLine = true)
+                    OutlinedTextField(dueInDays, { dueInDays = it.filter(Char::isDigit).take(4) }, Modifier.fillMaxWidth(),
+                        enabled = (cyclePayments[editingId.orEmpty()] ?: 0L) == 0L, label = { Text(localizedLabel("Prochaine échéance dans (jours)","Next due date in (days)","Ñalnde yoɓde aroore caggal (balɗe)")) }, singleLine = true)
                     OutlinedTextField(reminderDays, { reminderDays = it.filter(Char::isDigit).take(2) }, Modifier.fillMaxWidth(), label = { Text(localizedLabel("Rappel avant échéance (jours)","Reminder before due date (days)","Tintinol hade ñalnde yoɓde (balɗe)")) }, singleLine = true)
                     Button(
                         onClick = {
@@ -2255,7 +2313,11 @@ fun RecurringChargesContent(
                                 runCatching {
                                     repository.saveRecurringCharge(
                                         orgId, siteId, editingId, name, category, value, recurrence,
-                                        System.currentTimeMillis() + offset * 86_400_000L, lead, session.account.memberId
+                                        if (editingId != null && offset == initialOffset) requireNotNull(editingDue)
+                                        else System.currentTimeMillis() + offset * 86_400_000L,
+                                        lead, session.account.memberId,
+                                        expectedDueAtMillis = editingDue.takeIf { editingId != null },
+                                        expectedUpdatedAtMillis = editingUpdated.takeIf { editingId != null }
                                     )
                                 }.onSuccess {
                                     editingId = null; name = ""; amount = ""; category = "Loyer"; dueInDays = "30"; reminderDays = "3"
@@ -2275,8 +2337,9 @@ fun RecurringChargesContent(
         }
         item { Text(localizedLabel("Rappels à surveiller","Upcoming reminders","Tintine rewindoɗe"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
         if (due.isEmpty()) item { Text(localizedLabel("Aucune échéance dans la fenêtre de rappel configurée.","No due dates within the selected reminder period.","Alaa ñalnde yoɓde e sahaa tintinol suɓaaɗo."), color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        items(due) { charge ->
-            val paid = payments.filter { it.chargeId == charge.id && it.referenceDueAtMillis == charge.nextDueAtMillis }.sumOf { it.amountXaf }
+        items(due, key = { "due:" + it.id + ":" + it.nextDueAtMillis }) { charge ->
+            var paymentAmount by rememberSaveable { mutableStateOf("") }
+            val paid = cyclePayments.getValue(charge.id)
             val balance = (charge.amountXaf - paid).coerceAtLeast(0L)
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), shape = RoundedCornerShape(16.dp)) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -2290,8 +2353,8 @@ fun RecurringChargesContent(
                             OutlinedButton(
                                 onClick = {
                                     scope.launch {
-                                        runCatching { repository.recordRecurringChargePayment(orgId, siteId, charge.id, balance, session.account.memberId) }
-                                            .onSuccess { paymentAmount = ""; message = paidCharge }
+                                        runCatching { repository.recordRecurringChargePayment(orgId, siteId, charge.id, balance, session.account.memberId, charge.nextDueAtMillis, paid, charge.amountXaf) }
+                                            .onSuccess { paymentAmount = ""; message = if (charge.recurrence == "one_time") paidOnce else paidCharge }
                                             .onFailure { error = paymentFailed }
                                     }
                                 }
@@ -2301,7 +2364,7 @@ fun RecurringChargesContent(
                                     val value = paymentAmount.toLongOrNull() ?: 0L
                                     if (value <= 0L || value >= balance) error = invalidPartial
                                     else scope.launch {
-                                        runCatching { repository.recordRecurringChargePayment(orgId, siteId, charge.id, value, session.account.memberId) }
+                                        runCatching { repository.recordRecurringChargePayment(orgId, siteId, charge.id, value, session.account.memberId, charge.nextDueAtMillis, paid, charge.amountXaf) }
                                             .onSuccess { paymentAmount = ""; message = partialSaved }
                                             .onFailure { error = paymentFailed }
                                     }
@@ -2310,10 +2373,7 @@ fun RecurringChargesContent(
                         }
                     }
                     TextButton(onClick = {
-                        editingId = charge.id; name = charge.name; category = charge.category; amount = charge.amountXaf.toString()
-                        recurrence = charge.recurrence
-                        dueInDays = (((charge.nextDueAtMillis - System.currentTimeMillis()) / 86_400_000L).coerceAtLeast(0L)).toString()
-                        reminderDays = charge.reminderDays.toString()
+                        edit(charge)
                     }) { Text(localizedLabel("Modifier cette charge","Edit this expense","Waylu njoɓdi ɗii")) }
                 }
             }
@@ -2321,7 +2381,7 @@ fun RecurringChargesContent(
         item { Text(localizedLabel("Autres échéances programmées","Other scheduled due dates","Ñalɗi yoɓde goɗɗi"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
         if (otherScheduled.isEmpty()) item { Text(localizedLabel("Aucune autre charge active à venir.","No other upcoming active expenses.","Alaa njoɓdi goɗɗi arooɗi."), color = MaterialTheme.colorScheme.onSurfaceVariant) }
         items(otherScheduled) { charge ->
-            val paid = payments.filter { it.chargeId == charge.id && it.referenceDueAtMillis == charge.nextDueAtMillis }.sumOf { it.amountXaf }
+            val paid = cyclePayments.getValue(charge.id)
             val balance = (charge.amountXaf - paid).coerceAtLeast(0L)
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), shape = RoundedCornerShape(16.dp)) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -2331,10 +2391,7 @@ fun RecurringChargesContent(
                     Text(localizedLabel("Solde sur l'échéance actuelle : ","Remaining amount for current due date: ","Ceede heddiiɗe e ñalnde yoɓde ndee : ") + xaf(balance))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         TextButton(onClick = {
-                            editingId = charge.id; name = charge.name; category = charge.category; amount = charge.amountXaf.toString()
-                            recurrence = charge.recurrence
-                            dueInDays = (((charge.nextDueAtMillis - System.currentTimeMillis()) / 86_400_000L).coerceAtLeast(0L)).toString()
-                            reminderDays = charge.reminderDays.toString()
+                            edit(charge)
                         }) { Text(localizedLabel("Modifier","Edit","Waylu")) }
                         TextButton(onClick = {
                             scope.launch {

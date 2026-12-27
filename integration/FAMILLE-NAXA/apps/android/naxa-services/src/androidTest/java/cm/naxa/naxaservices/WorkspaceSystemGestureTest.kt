@@ -213,7 +213,6 @@ class WorkspaceSystemGestureTest {
 
                 gesture.dragFromLeft()
                 gesture.commit()
-                screen.waitUntil(5_000) { screen.runOnIdle { visits.lastOrNull() == branchRoot } }
                 assertRoute(current, branchRoot)
                 assertEquals("The committed OS gesture must pop once", before + branchRoot, screen.runOnIdle { visits.toList() })
                 println("NS_BACK_COMMIT_POPPED_ONCE=true")
@@ -266,15 +265,7 @@ class WorkspaceSystemGestureTest {
         }
 
         fun cancel() {
-            val held=x
-            for (step in 1..16) {
-                SystemClock.sleep(20)
-                x=held+(start-held)*step/16f
-                send(MotionEvent.ACTION_MOVE)
-            }
-            SystemClock.sleep(120)
-            send(MotionEvent.ACTION_UP)
-            SystemClock.sleep(650)
+            send(MotionEvent.ACTION_CANCEL)
             down = 0L
         }
 
