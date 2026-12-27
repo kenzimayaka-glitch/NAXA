@@ -1,0 +1,106 @@
+name: BootiK · Android 35 en isolation
+on:
+  push:
+    branches: [qa/six-20261226-v7-isole]
+    paths: ['.github/workflows/bootik-rc8-isolation.yml']
+permissions:
+  contents: read
+jobs:
+  validation:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.event_name == 'push' && github.ref == 'refs/heads/qa/six-20261226-v7-isole' && github.event.before == '4acbe451759e3b5e6b88d168b3f31c5dca0e029c' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      SOURCE: 19332945f2ac1ad3ac6fb7e97f416ee4021b8eac
+    steps:
+      - name: Lire uniquement les modules Android BootiK et core-android
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init -q "$RUNNER_TEMP/source"
+          git -C "$RUNNER_TEMP/source" remote add origin https://github.com/audreymendomo23-netizen/FAMILLE-NAXA.git
+          git -C "$RUNNER_TEMP/source" fetch -q --no-tags --filter=blob:none --depth=1 origin "$SOURCE"
+          test "$(git -C "$RUNNER_TEMP/source" rev-parse FETCH_HEAD)" = "$SOURCE"
+          git -C "$RUNNER_TEMP/source" archive "$SOURCE" -- apps/android/bootik packages/core-android ':(exclude)**/build/**' ':(exclude)**/.gradle/**' | tar -x
+          test -f apps/android/bootik/qualification/settings.gradle.kts
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+      - run: sdkmanager 'platforms;android-35' 'platforms;android-36' 'build-tools;35.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          cache-disabled: true
+      - name: Compiler en configuration fictive sans compte ni clé réelle
+        run: |
+          set -eu
+          export BOOTIK_PUSH_URL=https://isolatedbootik.supabase.co/functions/v1/bootik-order-push
+          export BOOTIK_FIREBASE_PROJECT=bootik-819ae BOOTIK_FIREBASE_SENDER=446470673837 BOOTIK_FIREBASE_APP_ID=1:446470673837:android:cab909507baf9a054cbd24
+          export BOOTIK_FIREBASE_API_KEY="AIza$(printf '%034d' 0)"
+          export BOOTIK_PUSH_PUBLIC_JWT="$(node -e 'const b=x=>Buffer.from(JSON.stringify(x)).toString("base64url");process.stdout.write(b({alg:"HS256"})+"."+b({iss:"supabase",ref:"isolatedbootik",role:"anon",exp:Math.floor(Date.now()/1000)+86400})+".fixture")')"
+          gradle -p apps/android/bootik/qualification --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process -PbootikB2bDocumentPreview=true -PbootikApiUrl=https://isolatedbootik.supabase.co/functions/v1/bootik-gateway -PbootikFirebasePilot=false -PbootikFirebaseOrders=true :bootik:testDebugUnitTest :bootik:assembleDebug :bootik:assembleDebugAndroidTest > "$RUNNER_TEMP/build.log" 2>&1 || { tail -100 "$RUNNER_TEMP/build.log"; exit 1; }
+          tail -6 "$RUNNER_TEMP/build.log"
+          python3 - <<'PY'
+          import glob,xml.etree.ElementTree as X
+          rows=[X.parse(f).getroot().attrib for f in glob.glob('apps/android/bootik/build/test-results/testDebugUnitTest/TEST-*.xml')]
+          count=sum(int(r['tests']) for r in rows)
+          assert count>=19 and not any(int(r[k]) for r in rows for k in ['skipped','errors','failures'])
+          print('Unit tests', count)
+          PY
+      - name: Préparer les contrôles en mode avion
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          cat > "$RUNNER_TEMP/isolated.sh" <<'QA'
+          set -euo pipefail
+          adb shell cmd connectivity airplane-mode enable
+          adb shell svc wifi disable
+          adb shell svc data disable
+          adb shell settings put system screen_off_timeout 3600000
+          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
+          adb install -r apps/android/bootik/build/outputs/apk/debug/bootik-debug.apk
+          adb install -r -t apps/android/bootik/build/outputs/apk/androidTest/debug/bootik-debug-androidTest.apk
+          failures=0
+          function instrument {
+            local name="$1" log="$RUNNER_TEMP/$1.log"
+            shift
+            echo "::group::$name"
+            if ! timeout 600 adb shell am instrument -w -r "$@" cm.naxa.bootik.test/androidx.test.runner.AndroidJUnitRunner > "$log" || ! grep -Eq '^OK \([1-9][0-9]* tests?\)' "$log" || grep -Eq 'INSTRUMENTATION_STATUS_CODE: -|FAILURES!!!|INSTRUMENTATION_FAILED' "$log"; then
+              grep -E 'class=|test=|stack=|Exception|Error|at cm.naxa|Failure|Tests run|^OK ' "$log" | cut -c1-200 | tail -80 || true
+              failures=$((failures+1))
+              echo "::error::$name"
+            else
+              grep '^OK ' "$log"
+            fi
+            echo "::endgroup::"
+          }
+          for allowed in false true; do
+            if [ "$allowed" = true ];then adb shell pm grant cm.naxa.bootik android.permission.POST_NOTIFICATIONS;else adb shell pm revoke cm.naxa.bootik android.permission.POST_NOTIFICATIONS;fi
+            instrument "Notification-$allowed" -e notificationAllowed "$allowed" -e class cm.naxa.bootik.BootikOrderNoticeV8Test
+          done
+          adb shell pm revoke cm.naxa.bootik android.permission.POST_NOTIFICATIONS
+          instrument prepare -e class 'cm.naxa.bootik.BootikOrderRestartTest#prepare'
+          adb shell am force-stop cm.naxa.bootik
+          test -z "$(adb shell pidof cm.naxa.bootik || true)"
+          instrument reopen -e class 'cm.naxa.bootik.BootikOrderRestartTest#reopen'
+          for file in apps/android/bootik/src/androidTest/java/cm/naxa/bootik/*Test.kt; do
+            suite=$(basename "$file" .kt)
+            case "$suite" in BootikB2bConnectedScreenTest|BootikOrderNoticeV8Test|BootikOrderRestartTest|BootikSystemFlowTest|BootikPredictiveBackInstrumentedTest) continue;; esac
+            adb shell pm clear cm.naxa.bootik > /dev/null
+            instrument "$suite" -e class "cm.naxa.bootik.$suite"
+          done
+          echo "Échecs par groupe $failures"
+          test "$failures" = 0
+          QA
+      - name: Vérifier les parcours natifs et la conservation après redémarrage
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          profile: pixel_6
+          target: google_apis
+          disable-animations: false
+          script: bash "$RUNNER_TEMP/isolated.sh"
