@@ -1,0 +1,148 @@
+name: Logistics qualification 34d8a996
+on:
+  push:
+    branches: ['qa/logistics-android-62e77a47']
+    paths: ['.github/workflows/logistics-android-62e77a47.yml']
+permissions:
+  contents: read
+jobs:
+  logistics:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 6c1c62d4aad8664e972e45af0df4a87dbd148a34
+          path: baseline
+          persist-credentials: false
+          sparse-checkout: |
+            app
+      - name: Recipient
+        id: session
+        shell: python
+        run: |
+          import os,pathlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          k=X25519PrivateKey.generate()
+          os.umask(0o077)
+          (pathlib.Path(os.environ['RUNNER_TEMP'])/'rx.key').write_bytes(k.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=k.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f: print('pub='+pub,file=f)
+          pathlib.Path('revision.txt').write_text('34d8a996db7a1723231de46ebdd10821cdcb1afb')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ steps.session.outputs.pub }}
+          path: revision.txt
+          retention-days: 1
+      - name: Authenticate and verify exact Logistics files
+        env:
+          TOKEN: ${{ github.token }}
+        shell: python
+        run: |
+          import json,hashlib,gzip,os,time,base64,urllib.request,urllib.error
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes,serialization as s
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          path=Path(os.environ['RUNNER_TEMP'])/'rx.key'
+          k=X25519PrivateKey.from_private_bytes(path.read_bytes())
+          path.unlink()
+          pub=k.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw)
+          run=os.environ['GITHUB_RUN_ID']
+          url='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/logistics-'+run+'.sealed?ref=qa%2Flogistics-android-62e77a47'
+          req=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ.pop('TOKEN'),'Accept':'application/vnd.github.raw+json'})
+          for _ in range(60):
+              try:
+                  with urllib.request.urlopen(req,timeout=10) as response: raw=base64.b64decode(response.read().strip(),validate=True)
+                  break
+              except urllib.error.HTTPError as ex:
+                  if ex.code!=404: raise
+                  time.sleep(6)
+          else: raise SystemExit('No envelope')
+          aad=('logistics/34d8a996db7a1723231de46ebdd10821cdcb1afb/'+run).encode()
+          shared=k.exchange(X25519PublicKey.from_public_bytes(raw[:32]))
+          key=HKDF(algorithm=hashes.SHA256(),length=32,salt=pub,info=aad).derive(shared)
+          buf=AESGCM(key).decrypt(raw[32:44],raw[44:],aad)
+          assert hashlib.sha256(buf).hexdigest()=='2f1f6ebfd917f9e686e329bebfd9dbf2d1dfe19d5bb6043502075a650bb503f8'
+          manifest,delta=json.loads(gzip.decompress(buf))
+          for p,h in manifest.items():
+              assert not Path(p).is_absolute() and '..' not in Path(p).parts
+              b=delta[p].encode() if p in delta else (Path('baseline')/p).read_bytes()
+              assert hashlib.sha1(b'blob %d\0'%len(b)+b).hexdigest()==h
+              out=Path('apps/android/naxa-logistics')/p
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+          print('Verified',len(manifest),'files')
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+          add-job-summary: never
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 3.8.0
+      - name: Isolated local database
+        working-directory: apps/android/naxa-logistics
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          trap 'echo "LAB_STAGE_FAILED $stage"; for marker in "rate limit" "timed out" "unhealthy" "denied" "reset by peer" "no space" "HTTP Error" "pull access" "TLS handshake" "timeout" "manifest unknown" "connection refused" "unexpected EOF" "could not resolve" "bad gateway" "unavailable"; do if grep -qi "$marker" "$RUNNER_TEMP/lab.log"; then echo "LAB_HINT $marker"; fi; done' ERR
+          stage=init
+          supabase init > "$RUNNER_TEMP/lab.log" 2>&1
+          mkdir -p supabase/migrations
+          for file in database/00{1_drafts,2_links,3_session,4_book}.sql; do
+            n=$(basename "$file")
+            cp "$file" "supabase/migrations/20261225${n:0:3}000_${n:4}"
+          done
+          stage=start
+          for attempt in 1 2 3; do
+            if supabase start -x studio,storage-api,imgproxy,edge-runtime,logflare,vector,realtime,postgres-meta,inbucket,supavisor >> "$RUNNER_TEMP/lab.log" 2>&1; then break; fi
+            if test "$attempt" = 3; then false; fi
+            supabase stop --no-backup >> "$RUNNER_TEMP/lab.log" 2>&1 || true
+            sleep 15
+          done
+          stage=status
+          supabase status -o env > "$RUNNER_TEMP/local.env" 2>> "$RUNNER_TEMP/lab.log"
+          set -a
+          source "$RUNNER_TEMP/local.env"
+          set +a
+          test "$API_URL" = http://127.0.0.1:54321
+          python3 -c "from urllib.parse import urlparse; import os; d=urlparse(os.environ['DB_URL']); assert d.hostname=='127.0.0.1' and d.port==54322 and d.scheme in ('postgres','postgresql')"
+          stage=seed
+          python3 tests/seed.py >> "$RUNNER_TEMP/lab.log" 2>&1
+          trap - ERR
+          python3 -I tests/isolated/ScopedDeliveryTest.py > "$RUNNER_TEMP/scope.log" 2>&1 || true
+          grep -E '^LOGISTICS_SCOPED_DELIVERY_SQL_(OK|FAILED [[:alnum:]_-]+)$' "$RUNNER_TEMP/scope.log" || true
+          python3 -I tests/isolated/ReportTripTest.py > "$RUNNER_TEMP/report.log" 2>&1 || true
+          grep -E '^LOGISTICS_REPORT_TRIP_(OK|FAILED [[:alnum:]_-]+)$' "$RUNNER_TEMP/report.log" || true
+          python3 -I tests/isolated/OfflineGateTest.py > "$RUNNER_TEMP/gate.log" 2>&1 || true
+          grep -E '^LOGISTICS_OFFLINE_GATE_(OK|FAILED [[:alnum:]_-]+)$' "$RUNNER_TEMP/gate.log" || true
+          python3 -I tests/isolated/FleetSlotTest.py > "$RUNNER_TEMP/fleet.log" 2>&1 || true
+          grep -E '^LOGISTICS_FLEET_SLOT_(OK|FAILED [[:alnum:]_-]+)$' "$RUNNER_TEMP/fleet.log" || true
+          python3 -I tests/isolated/ChannelInstall.py > "$RUNNER_TEMP/channel.log" 2>&1 || true
+          grep -E '^CHANNEL_(READY|INSTALL_FAILED [[:alnum:]_-]+)$' "$RUNNER_TEMP/channel.log" || true
+          grep -qx CHANNEL_READY "$RUNNER_TEMP/channel.log"
+          sleep 3
+      - name: Check isolated SQL result
+        if: always()
+        run: grep -qx LOGISTICS_SCOPED_DELIVERY_SQL_OK "$RUNNER_TEMP/scope.log"
+      - name: Check isolated report
+        if: always()
+        run: grep -qx LOGISTICS_REPORT_TRIP_OK "$RUNNER_TEMP/report.log"
+      - name: Check isolated gate
+        if: always()
+        run: grep -qx LOGISTICS_OFFLINE_GATE_OK "$RUNNER_TEMP/gate.log"
+      - name: Check isolated fleet
+        if: always()
+        run: grep -qx LOGISTICS_FLEET_SLOT_OK "$RUNNER_TEMP/fleet.log"
+      - name: Dispose of synthetic database
+        if: always()
+        working-directory: apps/android/naxa-logistics
+        run: supabase stop --no-backup > "$RUNNER_TEMP/stop.log" 2>&1 || true
