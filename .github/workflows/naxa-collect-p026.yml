@@ -63,7 +63,7 @@ jobs:
           shared=priv.exchange(X25519PublicKey.from_public_bytes(data[:32]))
           aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'collect').derive(shared)
           buf=AESGCM(aes).decrypt(data[32:44],data[44:],rid.encode())
-          assert hashlib.sha256(buf).hexdigest()=='2758c3e40e5a09efe5ba0bc7a840ef5e2608af8c6f73090652922848e8710810'
+          assert hashlib.sha256(buf).hexdigest()=='6e2dbd86634eef1bdb71f6db890a52fa935e45478b907589cab956cfdfea9a37'
           root=Path('apps/android/naxa-collect')
           for k,v in json.loads(zlib.decompress(buf)).items():
               assert not Path(k).is_absolute() and not set(Path(k).parts)&{'..','.git'}
@@ -77,8 +77,8 @@ jobs:
           cd apps/android/naxa-collect
           git init -q
           git add -f .
-          test "$(git write-tree)" = "8729e147af562ac696523ac67417968e031d1ba5"
-          echo "Verified 964615784d7c491be13fed0dbdd01ba395010a8c 8729e147af562ac696523ac67417968e031d1ba5"
+          test "$(git write-tree)" = "29d49ca68f9b463065a6de31bc0bbc74399bdaba"
+          echo "Verified a1b2a91a9dfa766549179fd78a6008eaa774d84c 29d49ca68f9b463065a6de31bc0bbc74399bdaba"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -87,6 +87,51 @@ jobs:
         with:
           gradle-version: '8.14.3'
           cache-disabled: true
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 3.8.0
+      - name: Prepare isolated database
+        working-directory: apps/android/naxa-collect
+        run: |
+          set -eu
+          umask 077
+          work="$RUNNER_TEMP/collect-local"
+          mkdir -p "$work"
+          app=naxa-collect
+          python3 -c 'import requests' || python3 -m pip install --quiet requests
+          (cd "$work" && supabase init >/dev/null 2>&1)
+          if [[ -d database ]]; then
+            mkdir -p "$work/supabase/migrations"
+            migrations=(database/00{1_drafts,2_links,3_session,4_book}.sql)
+            case "$app" in
+              naxa-finance|naxa-collect) migrations+=(database/005_review.sql database/006_review_context.sql database/007_collect_institution.sql database/008_collect_session.sql) ;;
+            esac
+            for file in "${migrations[@]}"; do
+              n=$(basename "$file")
+              cp "$file" "$work/supabase/migrations/20261225${n:0:3}000_${n:4}"
+            done
+          fi
+          mkdir -p "$work/supabase/templates"
+          printf '%s\n' '<p>CollectOTP-{{ .Token }}</p>' > "$work/supabase/templates/recovery.html"
+          printf '\n[auth.email.template.recovery]\nsubject = "Collect lab"\ncontent_path = "./supabase/templates/recovery.html"\n' >> "$work/supabase/config.toml"
+          (cd "$work" && supabase start -x studio,storage-api,imgproxy,edge-runtime,logflare,vector,realtime,postgres-meta,supavisor >supabase.log 2>&1 && supabase status -o env >local.env 2>>supabase.log) || {
+            exit 1
+          }
+          set -a
+          source "$work/local.env"
+          set +a
+          [[ "$API_URL" == http://127.0.0.1:54321 ]]
+          python3 - <<'PY'
+          from urllib.parse import urlparse
+          import os
+          db=urlparse(os.environ["DB_URL"])
+          if db.hostname!="127.0.0.1" or db.port!=54322 or db.scheme not in {"postgres","postgresql"}:
+              raise SystemExit("non-local database refused")
+          PY
+            [[ ! -e app/src/debug/assets/runner.json && ! -e app/src/androidTest/assets/fixture.json ]]
+            touch "$work/generated"
+          python3 tests/seed.py > "$work/fixture-log" 2>&1
+          python3 tests/institution_fixture.py >> "$work/fixture-log" 2>&1
       - name: Compile Android
         working-directory: apps/android/naxa-collect
         run: |
@@ -105,16 +150,22 @@ jobs:
               replaceCentral(settings.dependencyResolutionManagement.repositories)
           }
           GRADLE
-          gradle --quiet :app:assembleDebug :app:assembleDebugAndroidTest >"$RUNNER_TEMP/compile.log" 2>&1 || {
+          gradle --quiet :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest --tests cm.naxa.collect.RecoveryPolicyTest >"$RUNNER_TEMP/compile.log" 2>&1 || {
             grep -Eo '([[:alnum:]_]+\.kt:[0-9]+:[0-9]+|[[:alnum:]]+Exception|Could not resolve|Compilation error|Unresolved reference|No value passed|Type mismatch)' "$RUNNER_TEMP/compile.log" | head -60 || true
             exit 1
           }
+          python3 - <<'PY'
+          import glob,xml.etree.ElementTree as ET
+          tests=[t for f in glob.glob('app/build/test-results/testDebugUnitTest/TEST-*.xml') for t in ET.parse(f).iter('testcase')]
+          assert len(tests)==7 and all(t.find('skipped') is None and t.find('failure') is None for t in tests)
+          print(len(tests),'tests passed')
+          PY
       - name: KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Bilingual queue
+      - name: Collect access and recovery
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
@@ -122,8 +173,17 @@ jobs:
           disable-animations: true
           working-directory: apps/android/naxa-collect
           script: |
+            adb reverse tcp:54321 tcp:54321
+            adb reverse tcp:54324 tcp:54324
             adb install -r app/build/outputs/apk/debug/app-debug.apk
             adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-            adb shell am instrument -w -e class cm.naxa.collect.RecoveryTest#queueFromHome cm.naxa.collect.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/results"
-            grep -Eo 'OK \([0-9]+ tests?\)|[[:alnum:]]+Exception|[[:alnum:]]+Error|[[:alnum:]_]+\.kt:[0-9]+' "$RUNNER_TEMP/results" || true
-            grep -q 'OK (1 test)' "$RUNNER_TEMP/results"
+            adb shell am instrument -w -e class cm.naxa.collect.NetworkTest,cm.naxa.collect.RetirementTest,cm.naxa.collect.IdentityTest,cm.naxa.collect.RecoveryTest cm.naxa.collect.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/results"
+            grep -Eo 'collect_recovery_ms=[0-9]+|OK \([0-9]+ tests?\)|[[:alnum:]]+Exception|[[:alnum:]]+Error|[[:alnum:]_]+\.kt:[0-9]+' "$RUNNER_TEMP/results" || true
+            grep -q 'OK (4 tests)' "$RUNNER_TEMP/results"
+      - name: Close local database
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/collect-local/supabase/config.toml" ]; then
+            cd "$RUNNER_TEMP/collect-local"
+            supabase stop --no-backup >/dev/null 2>&1
+          fi
