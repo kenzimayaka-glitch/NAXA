@@ -61,10 +61,10 @@ class RecurringChargesVisualQualificationTest {
         for (lang in listOf("fr", "en")) for (light in listOf(true, false)) {
             val suffix = lang + if (light) "-light" else "-dark"
             show(lang, light)
-            val profile = if (lang == "fr") "Profil" else "Profile"
+            screen.onNodeWithText(if (lang == "fr") "Profil" else "Profile").assertIsDisplayed()
             val open = if (lang == "fr") "Charges et échéances de paiement" else "Expenses and payment due dates"
             val title = if (lang == "fr") "Charges, échéances et trésorerie" else "Expenses, due dates and cash flow"
-            screen.onNode(hasScrollAction() and hasAnyDescendant(hasText(profile))).performScrollToNode(hasText(open))
+            screen.onNodeWithTag("ns-profile-list").assertIsDisplayed().performScrollToNode(hasText(open))
             screen.onNodeWithText(open).assertIsDisplayed().performClick()
             val list = screen.onNodeWithTag("ns-charges-list")
             list.assertIsDisplayed()

@@ -53,7 +53,7 @@ class RecurringChargesNavigationTest {
     @Test fun promoterOpensChargesFromTheProfile() {
         show("promoter", AppRoute.PROFILE, offline = false)
         val action = hasText("Charges et échéances de paiement")
-        screen.onNode(hasScrollAction() and hasAnyDescendant(hasText("Profil")))
+        screen.onNodeWithTag("ns-profile-list").assertIsDisplayed()
             .performScrollToNode(action)
         screen.onNode(action).assertIsDisplayed().performClick()
         screen.onNodeWithText("Charges, échéances et trésorerie").assertIsDisplayed()
@@ -62,7 +62,7 @@ class RecurringChargesNavigationTest {
     @Test fun promoterBackFromChargesReturnsToProfileWithoutOpeningAnotherDestination() {
         show("promoter", AppRoute.PROFILE, offline = false)
         val action = hasText("Charges et échéances de paiement")
-        screen.onNode(hasScrollAction() and hasAnyDescendant(hasText("Profil")))
+        screen.onNodeWithTag("ns-profile-list").assertIsDisplayed()
             .performScrollToNode(action)
         screen.onNode(action).assertIsDisplayed().performClick()
         screen.onNodeWithText("Charges, échéances et trésorerie").assertIsDisplayed()
@@ -72,7 +72,7 @@ class RecurringChargesNavigationTest {
             .let { android.os.ParcelFileDescriptor.AutoCloseInputStream(it).use { stream -> stream.readBytes() } }
         screen.waitUntil(10_000) { screen.onAllNodes(action).fetchSemanticsNodes().size == 1 }
         screen.onNodeWithText("Charges, échéances et trésorerie").assertDoesNotExist()
-        screen.onNode(hasScrollAction() and hasAnyDescendant(hasText("Profil")))
+        screen.onNodeWithTag("ns-profile-list").assertIsDisplayed()
             .performScrollToNode(action)
         screen.onNode(action).assertIsDisplayed()
         saveNavigationFrame("profile-return")

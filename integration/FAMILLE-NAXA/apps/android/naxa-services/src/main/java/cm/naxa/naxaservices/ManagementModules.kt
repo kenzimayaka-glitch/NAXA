@@ -1210,42 +1210,43 @@ internal fun ProfileContent(
     var siteId by rememberSaveable { mutableStateOf(siteIds.firstOrNull().orEmpty()) }
     val history by remember(siteId) { repository.dao.observeManagementRecords(session.account.organizationId, siteId) }.collectAsState(initial = emptyList())
     val activity = NaxaActivityCatalog.find(activityProfile)
-    LazyColumn(modifier.fillMaxSize().padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    val english = session.account.defaultLocale == "en"
+    LazyColumn(modifier.testTag("ns-profile-list").fillMaxSize().padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Spacer(Modifier.height(12.dp))
             Text(localizedLabel("Profil","Profile","Humpito am"), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), shape = RoundedCornerShape(22.dp)) {
-                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Box(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(vertical=12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     PrivateProfilePhoto(session)
                     Text(session.account.displayName, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Text(session.account.roleCode + " · " + session.account.organizationName)
-                    Text(localizedLabel("Identifiant membre : ","Member ID: ","Innol gollotooɗo : ") + session.account.memberId, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(localizedLabel("Activité : ","Activity: ","Golle : ") + (activity?.titleFr ?: "Non définie"))
+                    Text(workspaceRole(session.account.roleCode,english) + " · " + session.account.organizationName)
+                    Text(localizedLabel("Identifiant membre · ","Member ID · ","Innol gollotooɗo · ") + session.account.memberId, style=MaterialTheme.typography.bodySmall, color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(localizedLabel("Activité : ","Activity: ","Golle : ") + (if(english) activity?.titleEn ?: "Not set" else activity?.titleFr ?: "Non définie"))
                     Text(localizedLabel("Langue : ","Language: ","Ɗemngal : ") + session.account.defaultLocale.uppercase())
                     Text(localizedLabel("Modèle : ","Model: ","No golle ɗowtirtee : ") + when(session.account.businessMode) {
-                        "solo" -> "PME autonome"
-                        "single_site_multi_workstation" -> "Plusieurs emplacements dans un établissement"
-                        "multi_site_network" -> "Promoteur multi-sites"
-                        else -> session.account.businessMode
+                        "solo" -> if(english) "Independent business" else "PME autonome"
+                        "single_site_multi_workstation" -> if(english) "One location, several workstations" else "Plusieurs postes sur un site"
+                        "multi_site_network" -> if(english) "Multiple locations" else "Plusieurs sites"
+                        else -> if(english) "Not set" else "Non défini"
                     })
-                    Text(session.account.activeSites.size.toString() + " point(s) de vente accessible(s)")
+                    Text((if(english) "Accessible locations · " else "Sites accessibles · ") + siteIds.distinct().size)
                 }
             }
         }
         item {
             Text(localizedLabel("Préférences et sécurité","Preferences and security","Cuɓe e kisal"), fontWeight = FontWeight.Bold)
-            OutlinedButton(onClick = { onNavigate(AppRoute.APPEARANCE) }, modifier = Modifier.fillMaxWidth()) { Text(localizedLabel("Langue, thème et mode nuit","Language, theme and night mode","Ɗemngal, jayngol e jemma")) }
-            OutlinedButton(onClick = { onNavigate(AppRoute.SECURITY) }, modifier = Modifier.fillMaxWidth()) { Text(localizedLabel("Comptes, appareils et accès","Accounts, devices and access","Konte, kaɓirɗe e naatugol")) }
-            OutlinedButton(onClick = { onNavigate(AppRoute.NOTIFICATIONS) }, modifier = Modifier.fillMaxWidth()) { Text(localizedLabel("Centre de notifications","Notification centre","Nokkuure tintine")) }
+            ProfileLink(localizedLabel("Langue, thème et mode nuit","Language, theme and night mode","Ɗemngal, jayngol e jemma"), { onNavigate(AppRoute.APPEARANCE) })
+            ProfileLink(localizedLabel("Comptes, appareils et accès","Accounts, devices and access","Konte, kaɓirɗe e naatugol"), { onNavigate(AppRoute.SECURITY) })
+            ProfileLink(localizedLabel("Centre de notifications","Notification centre","Nokkuure tintine"), { onNavigate(AppRoute.NOTIFICATIONS) })
             LocalAccessPinSettingsCard(session.account.memberId)
             if (session.account.roleCode == "promoter") {
-                OutlinedButton(onClick = { showReferralScreen = true }, modifier = Modifier.fillMaxWidth()) { Text(localizedLabel("Parrainage PME et suivi de mes gains","Business referrals and reward tracking","Recommandation golle e rewindo njariñ am")) }
-                OutlinedButton(onClick = { onNavigate(AppRoute.CUSTOMER_PROMOTIONS) }, modifier = Modifier.fillMaxWidth()) { Text(localizedLabel("Parrainage client et roue promotionnelle","Customer referrals and promotional wheel","Recommandation soottotooɓe e roue")) }
-                OutlinedButton(onClick = { showLoyaltyScreen = true }, modifier = Modifier.fillMaxWidth()) { Text(localizedLabel("Programme de fidélité","Loyalty program","Laawol hoolaare")) }
-                OutlinedButton(onClick = { onNavigate(AppRoute.CHARGES) }, modifier = Modifier.fillMaxWidth()) { Text(localizedLabel("Charges et échéances de paiement","Expenses and payment due dates","Njoɓdi e ñalɗi yoɓde")) }
+                ProfileLink(localizedLabel("Parrainage PME et suivi de mes gains","Business referrals and reward tracking","Recommandation golle e rewindo njariñ am"), { showReferralScreen = true })
+                ProfileLink(localizedLabel("Parrainage client et roue promotionnelle","Customer referrals and promotional wheel","Recommandation soottotooɓe e roue"), { onNavigate(AppRoute.CUSTOMER_PROMOTIONS) })
+                ProfileLink(localizedLabel("Programme de fidélité","Loyalty program","Laawol hoolaare"), { showLoyaltyScreen = true })
+                ProfileLink(localizedLabel("Charges et échéances de paiement","Expenses and payment due dates","Njoɓdi e ñalɗi yoɓde"), { onNavigate(AppRoute.CHARGES) })
             }
-            OutlinedButton(onClick = { onNavigate(AppRoute.HELP) }, modifier = Modifier.fillMaxWidth()) { Text(localizedLabel("FAQ et assistance","FAQ and support","Naamne e ballal")) }
-            OutlinedButton(onClick = { onNavigate(AppRoute.SUBSCRIPTIONS) }, modifier = Modifier.fillMaxWidth()) { Text(localizedLabel("Abonnement et paiement","Subscription and payment","Abonman e njoɓdi")) }
+            ProfileLink(localizedLabel("FAQ et assistance","FAQ and support","Naamne e ballal"), { onNavigate(AppRoute.HELP) })
+            ProfileLink(localizedLabel("Abonnement et paiement","Subscription and payment","Abonman e njoɓdi"), { onNavigate(AppRoute.SUBSCRIPTIONS) })
         }
         item {
             Text(localizedLabel("Historique","History","Jaŋtol"), fontWeight = FontWeight.Bold)
@@ -1256,7 +1257,15 @@ internal fun ProfileContent(
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                 Column(Modifier.padding(12.dp)) {
                     Text(item.title, fontWeight = FontWeight.SemiBold)
-                    Text(item.recordType + " · " + item.status + " · " + xaf(item.amountXaf), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    val recordStatus = when(item.status) {
+                        "paid" -> if(english) "Paid" else "Soldé"
+                        "open" -> if(english) "Outstanding" else "À régler"
+                        "partial" -> if(english) "Partly paid" else "Partiellement réglé"
+                        "draft" -> if(english) "Draft" else "Brouillon"
+                        else -> operationLabel(item.status)
+                    }
+                    Text(labelRecord(item.recordType, english) + " · " + recordStatus + " · " + xaf(item.amountXaf),
+                        color=MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
@@ -1264,6 +1273,15 @@ internal fun ProfileContent(
             Button(onClick = onLogout, modifier = Modifier.fillMaxWidth()) { Text(localizedLabel("Se déconnecter","Sign out","Yaltu")) }
             Spacer(Modifier.height(20.dp))
         }
+    }
+}
+
+@Composable
+private fun ProfileLink(label: String, open: () -> Unit) {
+    androidx.compose.material3.HorizontalDivider()
+    androidx.compose.material3.TextButton(onClick=open, modifier=Modifier.fillMaxWidth().heightIn(min=52.dp),
+        contentPadding=androidx.compose.foundation.layout.PaddingValues(vertical=10.dp)) {
+        Text(label, Modifier.fillMaxWidth(),style=MaterialTheme.typography.titleMedium)
     }
 }
 
@@ -1322,6 +1340,14 @@ private fun labelRecord(type: String, english: Boolean = false): String = if (en
         "credit_note" -> "Credit note"
         "customer_receivable" -> "Customer receivable"
         "refund_due" -> "Refund owed"
+        "work_order" -> "Work order"
+        "repair_order" -> "Repair order"
+        "service_order" -> "Service order"
+        "cash_receipt" -> "Receipt"
+        "purchase" -> "Purchase"
+        "subscription_request" -> "Subscription request"
+        "tax_estimate" -> "Tax estimate"
+        "business_goal" -> "Target"
         else -> labelRecord(type)
     }
 } else when(type) {

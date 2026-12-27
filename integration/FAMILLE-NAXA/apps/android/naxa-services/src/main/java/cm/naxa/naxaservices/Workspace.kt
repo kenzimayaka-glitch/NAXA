@@ -143,7 +143,7 @@ internal fun goalFraction(actual: Long, target: Long): Float? =
     if(target<=0) null else (actual.toDouble()/target).coerceIn(0.0,1.0).toFloat()
 
 @Composable
-private fun completionColor() = if(MaterialTheme.colorScheme.background.luminance()<0.5f)
+internal fun completionColor() = if(MaterialTheme.colorScheme.background.luminance()<0.5f)
     Color(0xFF79DCA6) else ServiceInk.forest
 
 @Composable

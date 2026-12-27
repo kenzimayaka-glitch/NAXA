@@ -24,8 +24,21 @@ checkgroup(){
   shift
   echo "RUNNING $label"
   adb shell am force-stop "$P"
-  adb shell am instrument -w "$@" "$P.test/androidx.test.runner.AndroidJUnitRunner" | tee "/tmp/$label.log"
-  grep -Eq 'OK \([1-9][0-9]* tests?\)' "/tmp/$label.log" || fails=1
+  adb shell cmd connectivity airplane-mode enable
+  adb shell svc wifi disable
+  adb shell svc data disable
+  for i in $(seq 1 12); do
+    current=$(adb shell dumpsys connectivity | grep -im1 "Active default network:" || true)
+    case "$current" in *none*|*null*|"") break;; esac
+    sleep 1
+  done
+  echo "$current"
+  adb shell am instrument -w -r "$@" "$P.test/androidx.test.runner.AndroidJUnitRunner" | tee "/tmp/$label.log"
+  tr -d '\r' < "/tmp/$label.log" > "/tmp/$label.txt"
+  passed=$(grep -c '^INSTRUMENTATION_STATUS_CODE: 0$' "/tmp/$label.txt" || true)
+  skipped=$(grep -Ec '^INSTRUMENTATION_STATUS_CODE: -(3|4)$' "/tmp/$label.txt" || true)
+  echo "RESULTS $label passed=$passed skipped=$skipped"
+  if [ "$passed" -eq 0 ] || grep -Eq '^INSTRUMENTATION_STATUS_CODE: -(1|2)$' "/tmp/$label.txt" || ! grep -q '^INSTRUMENTATION_CODE: -1$' "/tmp/$label.txt"; then fails=1; fi
 }
 checkgroup login -e nsPublicVisualCapture true -e class "$P.PublicAccessVisualQualificationTest"
 checkgroup work -e nsCapture true -e class "$P.WorkspaceUiTest,$P.WorkspaceJourneyTest,$P.LoginScreenUiInstrumentedTest"

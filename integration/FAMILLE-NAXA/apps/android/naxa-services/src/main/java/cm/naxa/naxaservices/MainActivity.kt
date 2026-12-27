@@ -1573,7 +1573,7 @@ private fun PressingLocalContent(
     var depositPaymentMethod by rememberSaveable { mutableStateOf("") }
     var depositCashSessionId by rememberSaveable { mutableStateOf("") }
     var promisedPickup by rememberSaveable {
-        mutableStateOf(SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(System.currentTimeMillis() + 24L * 60L * 60L * 1000L)))
+        mutableStateOf(AppointmentTime.format(System.currentTimeMillis() + 86_400_000L))
     }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -1589,7 +1589,7 @@ private fun PressingLocalContent(
         repository.dao.observeCashSessions(session.account.organizationId, siteId)
     }.collectAsState(initial = emptyList())
     val openCashSessions = cashSessions.filter { it.status == "open" }
-    val depositXafValue = deposit.toLongOrNull() ?: 0L
+    val depositXafValue = cashAmount(deposit) ?: 0L
     val depositPaymentReady = depositXafValue == 0L ||
         (depositPaymentMethod in setOf("cash", "mobile_money", "other") &&
             (depositPaymentMethod != "cash" ||
@@ -1610,8 +1610,11 @@ private fun PressingLocalContent(
                     OutlinedTextField(customer, { customer = it }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.customer_name)) }, singleLine = true)
                     OutlinedTextField(phone, { phone = it }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.customer_phone)) }, singleLine = true)
                     OutlinedTextField(garments, { garments = it }, Modifier.fillMaxWidth(), label = { Text(when (session.account.defaultLocale) { "en" -> "Garments (type, color, brand, condition/stains and requested treatment)"; "ff-CM" -> "Comci (fannu, noone, marque, ngonka/tache e lootugol ɗaɓɓitaangol)"; else -> "Pièces (type, couleur, marque, état/taches et traitement demandé)" }) }, minLines = 3)
-                    OutlinedTextField(total, { total = it.filter(Char::isDigit) }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.total_amount_xaf)) }, singleLine = true)
-                    OutlinedTextField(deposit, { deposit = it.filter(Char::isDigit) }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.deposit_amount_xaf)) }, singleLine = true)
+                    CashAmountField(total,{ total=it },stringResource(R.string.total_amount_xaf),allowZero=false,enabled=!busy)
+                    CashAmountField(deposit,{ deposit=it },stringResource(R.string.deposit_amount_xaf),allowZero=true,enabled=!busy)
+                    if (depositXafValue > (cashAmount(total) ?: Long.MAX_VALUE)) {
+                        Text(localizedLabel("L’acompte dépasse le total.","The deposit exceeds the total.","Ceede adiiɗe ɓurii."),color=MaterialTheme.colorScheme.error)
+                    }
                     if (depositXafValue > 0) {
                         Text(when (session.account.defaultLocale) { "en" -> "Deposit collection method"; "ff-CM" -> "Heɓugol ceede adiiɗe"; else -> "Encaissement de l'acompte" }, fontWeight = FontWeight.SemiBold)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1677,7 +1680,7 @@ private fun PressingLocalContent(
                         promisedPickup,
                         { promisedPickup = it },
                         Modifier.fillMaxWidth(),
-                        label = { Text(when (session.account.defaultLocale) { "en" -> "Promised pickup (YYYY-MM-DD HH:MM)"; "ff-CM" -> "Heɓtugol fodoonde (AAAA-MM-JJ HH:MM)"; else -> "Retrait promis (AAAA-MM-JJ HH:MM)" }) },
+                        label = { Text(when (session.account.defaultLocale) { "en" -> "Pickup in Cameroon (YYYY-MM-DD HH:MM)"; "ff-CM" -> "Heɓtugol fodoonde (AAAA-MM-JJ HH:MM)"; else -> "Retrait au Cameroun (AAAA-MM-JJ HH:MM)" }) },
                         singleLine = true
                     )
                     if (!error.isNullOrBlank()) Text(error!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
@@ -1688,9 +1691,7 @@ private fun PressingLocalContent(
                             scope.launch {
                                 error = null
                                 runCatching {
-                                    val promisedAt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
-                                        .apply { isLenient = false }
-                                        .parse(promisedPickup)?.time
+                                    val promisedAt = AppointmentTime.parse(promisedPickup)
                                         ?: throw IllegalArgumentException(when (session.account.defaultLocale) { "en" -> "Invalid promised pickup date."; "ff-CM" -> "Ñalnde heɓtugol feewaani."; else -> "Date de retrait invalide." })
                                     require(promisedAt > System.currentTimeMillis()) {
                                         when (session.account.defaultLocale) { "en" -> "Promised pickup must be in the future."; "ff-CM" -> "Ñalnde heɓtugol foti arde caggal hannde."; else -> "Le retrait promis doit être dans le futur." }
@@ -1703,7 +1704,7 @@ private fun PressingLocalContent(
                                         customerPhone = phone,
                                         itemsSummary = garments,
                                         totalXaf = total.toLong(),
-                                        depositXaf = deposit.toLongOrNull() ?: 0L,
+                                        depositXaf = requireNotNull(cashAmount(deposit)),
                                         promisedAtMillis = promisedAt,
                                         actorMemberId = session.account.memberId,
                                         depositPaymentMethod = depositPaymentMethod.takeIf { depositXafValue > 0 },
@@ -1726,7 +1727,7 @@ private fun PressingLocalContent(
                             }
                         },
                         enabled = !busy && siteId.isNotBlank() && customer.isNotBlank() && garments.isNotBlank() &&
-                            (total.toLongOrNull() ?: 0L) > 0 && depositPaymentReady,
+                            (cashAmount(total) ?: 0L) > 0 && cashAmount(deposit) != null && depositXafValue <= (cashAmount(total) ?: 0L) && depositPaymentReady,
                         modifier = Modifier.fillMaxWidth()
                     ) { if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary) else Text(stringResource(R.string.create_pressing_ticket)) }
         }
@@ -1808,7 +1809,7 @@ private fun PressingOrderCard(
     onAdvance: () -> Unit
 ) {
     val status = ticketLabel(order.status)
-    val promised = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date(order.promisedAtMillis))
+    val promised = AppointmentTime.format(order.promisedAtMillis).let { it.take(10).split("-").reversed().joinToString("/") + " · " + it.takeLast(5) }
     val nextLabel = when (order.status) {
         "received" -> when (locale) { "en" -> "Start processing"; "ff-CM" -> "Fuɗɗo golle"; else -> "Lancer le traitement" }
         "in_progress" -> when (locale) { "en" -> "Mark laundry ready"; "ff-CM" -> "Maanto comci ko hebii"; else -> "Marquer le linge prêt" }
@@ -1820,7 +1821,7 @@ private fun PressingOrderCard(
         Column(Modifier.fillMaxWidth().padding(vertical=16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(order.ticketNumber, modifier=Modifier.weight(1f), fontWeight = FontWeight.Bold)
-                Text(status, color = MaterialTheme.colorScheme.secondary, style = MaterialTheme.typography.labelMedium)
+                Text(status, color = if(order.status in setOf("ready","picked_up")) completionColor() else MaterialTheme.colorScheme.secondary, style = MaterialTheme.typography.labelMedium)
             }
             TicketProgress(order.status)
             Text(order.customerName, style = MaterialTheme.typography.titleMedium)
@@ -1936,8 +1937,8 @@ private fun AgendaLocalContent(
                         ) { Text((if (service == item.name) "✓ " else "") + item.name + " · " + item.durationMinutes + " min · " + item.priceXaf + " F") }
                     }
                     OutlinedTextField(start, { start = it }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.appointment_start_local)) }, singleLine = true)
-                    OutlinedTextField(duration, { duration = it.filter(Char::isDigit) }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.appointment_duration_minutes)) }, singleLine = true)
-                    OutlinedTextField(deposit, { deposit = it.filter(Char::isDigit) }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.deposit_amount_xaf)) }, singleLine = true)
+                    OutlinedTextField(duration, { duration = it }, Modifier.fillMaxWidth(), keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number), label = { Text(stringResource(R.string.appointment_duration_minutes)) }, singleLine = true)
+                    CashAmountField(deposit,{ deposit=it },stringResource(R.string.deposit_amount_xaf),allowZero=true,enabled=!busy)
                     if (!error.isNullOrBlank()) Text(error!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                     Button(
                         onClick = {
@@ -1959,7 +1960,7 @@ private fun AgendaLocalContent(
                                         assignedMemberId = session.account.memberId,
                                         startsAtMillis = startAt,
                                         endsAtMillis = startAt + durationMinutes * 60_000L,
-                                        depositXaf = deposit.toLongOrNull() ?: 0L,
+                                        depositXaf = requireNotNull(cashAmount(deposit)),
                                         actorMemberId = session.account.memberId
                                     )
                                 }.onSuccess {
@@ -1970,7 +1971,7 @@ private fun AgendaLocalContent(
                                 busy = false
                             }
                         },
-                        enabled = !busy && siteId.isNotBlank() && customer.isNotBlank() && service.isNotBlank(),
+                        enabled = !busy && siteId in session.account.activeSiteIds && customer.isNotBlank() && service.isNotBlank() && cashAmount(deposit)!=null,
                         modifier = Modifier.fillMaxWidth()
                     ) { if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary) else Text(stringResource(R.string.create_appointment)) }
         }
@@ -2039,7 +2040,7 @@ private fun AgendaLocalContent(
             }
             message?.let { Text(it,color=MaterialTheme.colorScheme.secondary) }
         }
-        item { Text(stringResource(R.string.appointments_local_list), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
+        if (appointments.isEmpty()) item { Text(stringResource(R.string.appointments_local_list), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
         if (appointments.isNotEmpty() || lookup.isNotEmpty() || activeOnly) item {
             ServiceLookup(lookup,{lookup=it}, localizedLabel("Client ou prestation","Customer or service","Kiliyaan walla golle"),
                 activeOnly,{ activeOnly=it },localizedLabel("Réservés ou confirmés","Booked or confirmed","Sahaaaji"),shown.size)
