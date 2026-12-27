@@ -1,0 +1,200 @@
+name: BootiK · Serveur isolé · PostgreSQL 17
+on:
+  push:
+    branches: [qa/six-20261226-v7-isole]
+    paths: ['.github/workflows/bootik-rc8-isolation.yml']
+permissions:
+  contents: read
+jobs:
+  validation:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.event_name == 'push' && github.ref == 'refs/heads/qa/six-20261226-v7-isole' && github.event.before == 'd695d5b1860e7006174400859c3a33ac7d7a1148' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 85
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_USER: supabase_admin
+          POSTGRES_DB: postgres
+        ports: ["127.0.0.1:5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U supabase_admin -d postgres"
+          --health-interval 5s
+          --health-timeout 4s
+          --health-retries 12
+    env:
+      SOURCE: 7553236b88a96c5688f034e8b7131d61b3e6532e
+      APP: rc8-android-server30
+      CHECKSUM: 0340b841c666bdfdbf53871deb54d5b598910e8b499c46c6df987c6803c38bd3
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Contrôler les empreintes de chaque entrée privée avant compilation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          print('SHA CI',os.environ['GITHUB_SHA'])
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=qa%2Fsix-20261226-v7-isole'
+          for i in range(140):
+              try:
+                  info=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          data=base64.b64decode(info['envelope'])
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+          wrapped=AESGCM(aes).decrypt(data[32:44],data[44:],os.environ['GITHUB_RUN_ID'].encode())
+          blob=b''.join(base64.b64decode(read("git/blobs/"+sha)['content']) for sha in info['parts'])
+          plain=AESGCM(wrapped).decrypt(blob[:12],blob[12:],b'bootik-ci-v1')
+          assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
+          pkg=json.loads(zlib.decompress(plain))
+          assert pkg['ref']==os.environ["SOURCE"]
+          for p,(mode,digest,size) in pkg['manifest'].items():
+              assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
+              b=base64.b64decode(pkg['files'][p])
+              assert len(b)==size and hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest, p
+              out=Path(p)
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+              out.chmod(int(mode[-3:],8))
+          print('Fichiers vérifiés',len(pkg['manifest']),'Audrey',pkg['ref'])
+          PY
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: PostgreSQL 17 isolé et permissions des interfaces
+        env:
+          PGPASSWORD: test
+          PGUSER: postgres
+          PGDATABASE: postgres
+          PGHOST: '127.0.0.1'
+          PGOPTIONS: '-c jit=off -c client_min_messages=warning'
+        run: |
+          set -euo pipefail
+          test -e docs/bootik-n0/production-isolation.sql
+          sql() { psql -XqAt -v ON_ERROR_STOP=1 "$@"; }
+          test "$(sql -U supabase_admin -c "select current_setting('server_version_num')::integer/10000")" = 17
+          sql -U supabase_admin -c "create role postgres superuser login password 'test';alter database postgres owner to postgres;"
+          sql -c "create role anon;create role authenticated;create role service_role nologin bypassrls;create schema auth;create table auth.users(id uuid primary key);"
+          node docs/bootik-n0/build-production-candidate.mjs > "$RUNNER_TEMP/candidate.sql"
+          sql -f "$RUNNER_TEMP/candidate.sql" -f docs/bootik-n0/isolation.sql -f docs/bootik-n0/operations.sql
+          sql -f docs/bootik-n0/hosted-preflight.sql | tee "$RUNNER_TEMP/preflight.txt"
+          awk -F '|' 'NF != 2 || $2 != "t" || seen[$1]++ {bad=1} END {exit (bad || NR != 13)}' "$RUNNER_TEMP/preflight.txt"
+          sql -c "create schema bootik_rpc_private; revoke all on schema bootik_rpc_private from public; grant usage on schema bootik_rpc_private to service_role,bootik_runtime,bootik_security_runtime;"
+          sql -f docs/bootik-n0/fixed-rpc-v7/delta.sql -f docs/bootik-n0/fixed-rpc-v7/acl.test.sql
+          sd=docs/bootik-n0
+          sql -f "$sd/edge-throttle.sql" -f "$sd/fixed-rpc-v7/v6-baseline.fixture.sql" -f "$sd/b2b-delivery-documents.candidate.sql"
+          cd "$sd/bulk-v11"
+          others() {
+            sql -c "select md5(string_agg(x,'|' order by x)) from (
+              select p::text x from pg_proc p join pg_namespace s on p.pronamespace=s.oid where s.nspname not like 'bootik%' and p.proname not like 'bootik_rpc_bk_r%'
+              union all select (s.nspname,c.relname,c.relkind,c.relacl,c.relowner,c.relrowsecurity)::text from pg_class c join pg_namespace s on c.relnamespace=s.oid where s.nspname not like 'bootik%' and s.nspname not like 'pg_%') t"
+          }
+          sql -c "create schema sibling; create table sibling.control(id int primary key);insert into sibling.control values(123)"
+          before=$(others)
+          sql -c "grant service_role to postgres with inherit false,set true;"
+          sql -U supabase_admin -c "grant bootik_runtime to postgres with admin true, inherit false, set false granted by supabase_admin;alter role postgres nosuperuser bypassrls;"
+          node assemble.mjs > "$RUNNER_TEMP/baseline.sql"
+          sql -1 -f "$RUNNER_TEMP/baseline.sql"
+          cd ../bulk-v12
+          node assemble.mjs > "$RUNNER_TEMP/release.sql"
+          sha256sum "$RUNNER_TEMP/release.sql"
+          sql -1 -f "$RUNNER_TEMP/release.sql"
+          sql -f rpc.test.sql
+          sql -f rollback.sql
+          sql -1 -f "$RUNNER_TEMP/release.sql"
+          test "$(sql -c "select pg_has_role('postgres','bootik_runtime','SET')")" = f
+          sql -U supabase_admin -c "alter role postgres superuser"
+          echo BOOTIK_ROLLBACK_AND_REINSTALL_PASS
+          failed=0
+          for mod in float fleet showcase;do
+            echo "::group::$mod"
+            if ! sql -f "$mod.test.sql"; then failed=1
+            elif [[ -f "$mod.concurrent.sh" ]] && ! timeout 150 bash "$mod.concurrent.sh"; then failed=1
+            else echo "BOOTIK_MODULE_${mod}_PASS";fi
+            echo "::endgroup::"
+          done
+          sql -f rpc.test.sql
+          test "$before" = "$(others)"
+          test "$(sql -c 'select id from sibling.control')" = 123
+          echo BOOTIK_SIBLING_UNCHANGED
+          test "$failed" = 0
+          cd ../../..
+          node --test docs/bootik-n0/fixed-rpc-v7/fixed-rpc.test.mjs supabase/functions/bootik-gateway/edge-handler.test.mjs
+          (cd apps/server/bootik; npm ci --omit=dev --ignore-scripts --no-audit --no-fund --workspaces=false)
+          export PGHOST=127.0.0.1 PGUSER=postgres PGPORT=5432 PGDATABASE=postgres PGPASSWORD=test
+          export BOOTIK_TEST_ADMIN_URL="postgresql://postgres:test@$PGHOST:$PGPORT/postgres"
+          export BOOTIK_DATABASE_URL="postgresql://bootik_runtime:bootik-test-only@$PGHOST:$PGPORT/postgres"
+          export BOOTIK_SECURITY_DATABASE_URL="postgresql://bootik_security_runtime:bootik-security-test-only@$PGHOST:$PGPORT/postgres"
+          export BOOTIK_PROVISION_DATABASE_URL="postgresql://bootik_provision_runtime:bootik-provision-test-only@$PGHOST:$PGPORT/postgres"
+          export BOOTIK_TEST_PAYMENT_URL="postgresql://bootik_payment_runtime:bootik-payment-test-only@$PGHOST:$PGPORT/postgres"
+          export BOOTIK_TEST_REFUND_URL="postgresql://bootik_refund_runtime:bootik-refund-test-only@$PGHOST:$PGPORT/postgres"
+          node docs/bootik-n0/fixed-rpc-v7/assemble.mjs "$RUNNER_TEMP/bootik-fixed-rpc"
+          command -v pdfinfo >/dev/null || (sudo apt-get -qq update && sudo apt-get -qq install -y poppler-utils)
+          export BOOTIK_EXTENSIONS=1 BOOTIK_V12=1
+          sed -n '14,22p' docs/bootik-n0/fixed-rpc-v7/connected-android-ci.sh > "$RUNNER_TEMP/http-only.sh"
+          sed -i 's/adb reverse --remove tcp:18443/true/g' "$RUNNER_TEMP/http-only.sh"
+          export BOOTIK_B2B_KEY="$RUNNER_TEMP/bootik-b2b.key" BOOTIK_B2B_CERT="$RUNNER_TEMP/bootik-b2b.crt"
+          bash -eu "$RUNNER_TEMP/http-only.sh"
+          for account in runtime security_runtime provision_runtime payment_runtime refund_runtime; do
+            suffix=${account%runtime}
+            sql -c "alter role bootik_$account login password 'bootik-${suffix//_/-}test-only'"
+          done
+          node --test --test-reporter=tap apps/server/bootik/service.test.mjs
+          echo BOOTIK_SERVICES_PASS
+
+          for mod in float fleet showcase; do
+            sed 's/^rollback;$/commit;/' "docs/bootik-n0/bulk-v12/$mod.test.sql" | sql
+          done
+          for t in bk_fleet_events bk_float_events bk_showcases bk_inventory_balances; do
+            test "$(sql -c "select count(*) from bootik.$t")" -gt 0
+          done
+          if sql -f docs/bootik-n0/bulk-v12/rollback.sql 2>"$RUNNER_TEMP/protection";then exit 1;fi
+          grep BOOTIK_LIVE_DATA "$RUNNER_TEMP/protection"
+          export BOOTIK_TEST_RESTORE=synthetic-local
+          export PG_CLUSTER=$(docker ps --filter ancestor=postgres:17 -q | head -1)
+          test -n "$PG_CLUSTER"
+          for binary in pg_restore pg_dump createdb psql;do
+            mkdir -p "$RUNNER_TEMP/pg17"
+            printf '%s\n' '#!/bin/bash' 'exec docker exec -i -e PGHOST -e PGPORT -e PGUSER -e PGPASSWORD -e PGDATABASE "$PG_CLUSTER" "$(basename "$0")" "$@"' > "$RUNNER_TEMP/pg17/$binary"
+            chmod +x "$RUNNER_TEMP/pg17/$binary"
+          done
+          export PATH="$RUNNER_TEMP/pg17:$PATH"
+          bash docs/bootik-n0/bulk-v10/rehearsal-backup.sh
