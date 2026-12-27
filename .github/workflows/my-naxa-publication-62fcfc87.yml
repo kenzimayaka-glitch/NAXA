@@ -11,15 +11,63 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
-      - name: État de la configuration de publication et version publique
+      - name: Vérifier la provenance Cloudflare My NAXA et le profil public
         env:
-          CONFIGURED: ${{ (secrets.NAXA_CONTROL_CLOUDFLARE_ACCOUNT_ID != '' || secrets.CLOUDFLARE_ACCOUNT_ID != '') && (secrets.NAXA_CONTROL_CLOUDFLARE_API_TOKEN != '' || secrets.CLOUDFLARE_API_TOKEN != '') }}
+          CF_ACCOUNT: ${{ secrets.NAXA_CONTROL_CLOUDFLARE_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
+          CF_TOKEN: ${{ secrets.NAXA_CONTROL_CLOUDFLARE_API_TOKEN || secrets.CLOUDFLARE_API_TOKEN }}
         run: |
-          python3 - <<'PY'
-          import urllib.request,json,os,re
-          print("MN_CONFIGURED_"+os.environ["CONFIGURED"])
-          with urllib.request.urlopen('https://naxa-control.pages.dev/control-release.json',timeout=20) as r:
-              c=json.load(r).get("commit")
-          if re.fullmatch('[0-9a-f]{40}',str(c)):print('MN_SERVED_'+c)
-          else:raise SystemExit('Version non vérifiable')
+          python - <<'PY'
+          import os,json,urllib.request,urllib.error,re
+          account=os.environ["CF_ACCOUNT"]
+          token=os.environ["CF_TOKEN"]
+          if not re.fullmatch(r"[a-fA-F0-9]{32}",account):
+              raise SystemExit("MY_NAXA_CF_ACCOUNT_MISSING_OR_INVALID: configure NAXA_CONTROL_CLOUDFLARE_ACCOUNT_ID")
+          if not token:
+              raise SystemExit("MY_NAXA_CF_TOKEN_MISSING: configure authorized dedicated or account-wide Pages token")
+          base="https://api.cloudflare.com/client/v4/accounts/"+account+"/pages/projects/naxa-control"
+          req=urllib.request.Request(base,headers={"Authorization":"Bearer "+token,"Accept":"application/json"})
+          try:
+              with urllib.request.urlopen(req,timeout=25) as r:
+                  response=json.load(r)
+          except urllib.error.HTTPError as e:
+              # Report only status and numeric provider codes; never echo response, headers or credentials.
+              codes=[]
+              try:
+                  body=json.load(e)
+                  codes=[v["code"] for v in body.get("errors",[]) if isinstance(v.get("code"),int)]
+              except (ValueError,TypeError,AttributeError):
+                  pass
+              print("MY_NAXA_CF_PROJECT_READ_DENIED",e.code,"provider_codes",codes)
+              if e.code in (401,403):
+                  raise SystemExit("Verify dedicated token authorization, account scope and Pages access; no deployment performed")
+              raise SystemExit("Cloudflare project read failed; no deployment performed")
+          if response.get("success") is not True or not isinstance(response.get("result"),dict):
+              raise SystemExit("MY_NAXA_CF_PROJECT_RESPONSE_INVALID")
+          p=response["result"]
+          source=(p.get("source") or {}).get("config") or {}
+          assert p["name"]=="naxa-control" and p["production_branch"]=="work/naxa-control-20261203"
+          assert str(source.get("owner","")).lower()=="audreymendomo23-netizen" and str(source.get("repo_name","")).lower()=="famille-naxa"
+          build=p.get("build_config") or {}
+          root=str(build.get("root_dir") or "").strip("/")
+          dest=str(build.get("destination_dir") or "").strip("/")
+          assert (root,dest) in [("","apps/web/naxa-control/dist"),("apps/web/naxa-control","dist")],"Unexpected build paths"
+          previous=(p.get("canonical_deployment") or {}).get("id")
+          assert previous
+          d=p.get('canonical_deployment') or {}
+          sha=d.get('deployment_trigger',{}).get('metadata',{}).get('commit_hash')
+          if re.fullmatch('[0-9a-f]{40}',str(sha)):print('MN_CANONICAL_'+sha)
+          print('MN_AUTO_'+str(source.get('production_deployments_enabled')))
+          print('MN_STAGE_'+str(d.get('latest_stage',{}).get('status')))
+          print('MN_CONFIG_'+str(all((p['deployment_configs']['production'].get('env_vars') or {}).get(k,{}).get('type')=='plain_text' for k in ['VITE_ADMIN_SUPABASE_URL','VITE_ADMIN_PUBLIC_KEY','VITE_CONTROL_RELEASE_MODE','VITE_CONTROL_CLIENT_PROVISION'])))
+          PY
+      - name: Vérifier le manifeste sur Chromium sans compte
+        if: always()
+        run: |
+          timeout 35s google-chrome --headless --no-sandbox --disable-gpu --disable-background-networking --dump-dom https://naxa-control.pages.dev/control-release.json > "$RUNNER_TEMP/check" 2>/dev/null
+          python - <<'PY'
+          import pathlib,os,re
+          s=(pathlib.Path(os.environ["RUNNER_TEMP"])/'check').read_text()
+          c=re.search(r'"commit":"([0-9a-f]{40})"',s)
+          if c:print("MN_SERVED_"+c[1])
+          else:raise SystemExit('Version non confirmée')
           PY
