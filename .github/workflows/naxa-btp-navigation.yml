@@ -1,4 +1,4 @@
-name: NAXA BTP registres intégrés BTP
+name: NAXA BTP · Contrats et rendu Android 31f89f97
 on:
   push:
     branches: [qa/naxa-btp-navigation-466fd987]
@@ -8,9 +8,9 @@ permissions:
 jobs:
   terrain:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 40
     env:
-      CANDIDATE: 5de5aae0a4cc764360cb964cb37e3c04075e54c1
+      CANDIDATE: 31f89f975c393018a8326409379cf33a008b2306
     steps:
       - uses: actions/checkout@v4
         with:
@@ -73,9 +73,9 @@ jobs:
           shared=sk.exchange(X25519PublicKey.from_public_bytes(packet[:32]))
           key=HKDF(algorithm=SHA256(),length=32,salt=hashlib.sha256(aad).digest(),info=b'BTP/v1').derive(shared)
           packed=AESGCM(key).decrypt(packet[32:44],packet[44:],aad)
-          assert hashlib.sha256(packed).hexdigest()=='7847958e5696f7db40554c154e84b7a18c8805fb316435e09d2a0467315b489a'
+          assert hashlib.sha256(packed).hexdigest()=='00f78d8e7ac3b7baa630ceedd179ca28bb4301d0e577f962d1f26dabca7537f6'
           parts=json.loads(zlib.decompress(packed))
-          assert len(parts)==174
+          assert len(parts)==111
           for name,(sha,body) in parts.items():
               assert name.startswith('qualification/server/') or name.startswith('app/') or name in ('gradle.properties','settings.gradle.kts')
               p=(dest/name).resolve()
@@ -105,10 +105,13 @@ jobs:
       - name: Compiler le candidat Android
         run: |
           cd "$RUNNER_TEMP/candidate"
-          gradle --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest > "$RUNNER_TEMP/build.log" 2>&1 || {
+          gradle --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest :app:compileReleaseKotlin > "$RUNNER_TEMP/build.log" 2>&1 || {
             grep -oE '[A-Za-z0-9_]+\.kt(s)?:[0-9]+:[0-9]+' "$RUNNER_TEMP/build.log" | head -40 || true
             exit 1
           }
+      - name: Préparer le témoin de mise à jour sur émulateur
+        run: |
+          bash "$RUNNER_TEMP/candidate/qualification/server/upgrade.sh" build > "$RUNNER_TEMP/fixture-build.log" 2>&1
       - name: KVM
         run: sudo chmod 666 /dev/kvm
       - uses: reactivecircus/android-emulator-runner@v2
@@ -119,28 +122,29 @@ jobs:
           arch: x86_64
           disable-animations: true
           script: |
-            adb shell settings put global device_provisioned 1
-            adb shell settings put secure user_setup_complete 1
-            adb shell cmd overlay enable-exclusive --user 0 --category com.android.internal.systemui.navbar.gestural
-            adb shell settings put global animator_duration_scale 1
-            adb shell settings put global enable_back_animation 1
-            adb shell settings put global transition_animation_scale 1
-            adb shell settings put global window_animation_scale 1
-            adb shell wm dismiss-keyguard
-            adb shell input keyevent KEYCODE_HOME
-            adb shell settings put secure enabled_accessibility_services com.google.android.marvin.talkback/com.google.android.marvin.talkback.TalkBackService
-            adb shell settings put secure accessibility_enabled 1
-            sleep 12
-            adb shell input keyevent KEYCODE_BACK
-            sleep 1
-            adb shell input keyevent KEYCODE_BACK
-            adb shell input keyevent KEYCODE_HOME
-            sleep 3
-            adb shell settings put global animator_duration_scale 0
-            adb shell settings put global transition_animation_scale 0
-            adb shell settings put global window_animation_scale 0
             adb reverse tcp:18765 tcp:18765
-            cd "$RUNNER_TEMP/candidate" && gradle --no-daemon :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.btpAuth=yes -Pandroid.testInstrumentationRunnerArguments.btpReader=yes -Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.btp.ConnectedFormsTest#writerFrenchLight4 > "$RUNNER_TEMP/test.log" 2>&1
+            cd "$RUNNER_TEMP/candidate" && gradle --no-daemon :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.btpAuth=yes -Pandroid.testInstrumentationRunnerArguments.btpVisual=yes -Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.btp.CrewServiceTest#p055P111ExportOnlyApprovedMinutesUsingCurrentMapping,cm.naxa.btp.ConnectedSummaryTest,cm.naxa.btp.ConnectedFormsTest > "$RUNNER_TEMP/test.log" 2>&1 || echo "Instrumentation à vérifier dans les résultats XML"
+            bash "$RUNNER_TEMP/candidate/qualification/server/offer.sh" test > "$RUNNER_TEMP/update.log" 2>&1
+      - name: Confirmer la mise à jour interne
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP/offers"
+          for method in stageVerifiedArchive installedArchiveMatchesChoice; do
+            if grep -Fq 'OK (1 test)' "$method.log"; then echo "$method PASS"; else
+              grep -oE '[A-Za-z]+(Exception|Error)|(ConnectedReaderTest|UpdateProofTest|UpdateCheck)\.kt:[0-9]+' "$method.log" | head -12 || true
+              echo "$method FAIL"
+              exit 1
+            fi
+          done
+      - name: Contrôler le reçu et la lecture sous mandat
+        if: always()
+        run: |
+          log="$RUNNER_TEMP/contract.log"
+          bash "$RUNNER_TEMP/candidate/qualification/server/receiver.sh" > "$log" 2>&1 || {
+            grep -oE '[a-zA-Z0-9_]+\.sql:[0-9]+: (ERROR|FATAL)' "$log" || true
+            exit 1
+          }
+          grep -x BTP_RH_RECEIVER_OK "$log"
       - name: Vérifier les cas Terrain
         if: always()
         shell: python
@@ -158,11 +162,12 @@ jobs:
               print(c.get('name') if c.get('name','').isidentifier() else 'Case', 'FAIL' if len(c) else 'PASS')
           print("Cas exécutés",len(cases))
           assert len(set((c.get('classname'), c.get('name')) for c in cases))==len(cases)
-          assert len(cases)==1 and all(not any(x.tag in ('skipped','failure','error') for x in c) for c in cases)
+          assert len(cases)==28 and all(not any(x.tag in ('skipped','failure','error') for x in c) for c in cases)
       - name: Fermer le laboratoire
         if: always()
         run: |
           grep -E '^INTERNAL [A-Za-z]+ [0-9]+$' "$RUNNER_TEMP/lab.log" | head -20 || true
+          rm -rf "$RUNNER_TEMP/offers"
           db="$RUNNER_TEMP/btpdb"
           if test -f "$db/bridge-ready"; then
             pid=$(cat "$db/bridge-ready")
@@ -177,5 +182,5 @@ jobs:
         run: |
           import os, pathlib, shutil
           root=pathlib.Path(os.environ['RUNNER_TEMP'])
-          for name in ('receive.key','test.log','build.log','recipient.txt'): (root/name).unlink(missing_ok=True)
+          for name in ('receive.key','contract.log','test.log','update.log','fixture-build.log','fixture.gradle','build.log','recipient.txt'): (root/name).unlink(missing_ok=True)
           if (root/'candidate').is_dir(): shutil.rmtree(root/'candidate')
