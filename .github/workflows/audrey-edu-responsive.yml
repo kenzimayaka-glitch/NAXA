@@ -6,11 +6,15 @@ on:
 permissions:
   contents: read
 env:
-  SOURCE: "0e04a96df1d1f9657bfcf788879c778be1eb9329"
+  SOURCE: "6094cb6b61de6de9777a8fbab5776af247f855c7"
   LANE: ea
-  PACK: "a96c30fc9b5d75b77f1be66c8d4b78ea82a44e8154bda3e7920955575ee83c6b"
+  PACK: "6c8d492fbced2976674f431af697144acbff098ee734aac9a3ec02a0adf52d84"
 jobs:
   verify:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main'
+    environment:
+      name: production
+      deployment: false
     runs-on: ubuntu-24.04
     timeout-minutes: 16
     steps:
@@ -104,3 +108,69 @@ jobs:
           name: edu-public-layouts
           path: proof/*.png
           retention-days: 30
+      - name: Contrôler la version publique, le guide et les deux caches indépendants
+        run: |
+          set -eu
+          export CHROME_PATH="$(command -v google-chrome)"
+          work="$PWD/apps/web/campus237"
+          cp -R "$work/cloudflare" "$RUNNER_TEMP/worker"
+          root="$RUNNER_TEMP/worker"
+          cp -R "$work/production" "$root/public"
+          node --check "$root/worker.mjs"
+          (cd "$work"; ../../../node_modules/.bin/vite build --mode guide --outDir "$root/public/app")
+          ! grep -RE 'workspace=|/api/campus|/api/duo|open-connected-workspace' "$root/public/app/assets/"*.js
+          python3 -m http.server 8112 --bind 127.0.0.1 --directory "$root/public" >/tmp/edu-guide.log 2>&1 &
+          trap 'kill "$!" || true' EXIT
+          sed 's/launch({headless: true})/launch({headless:true,executablePath:process.env.CHROME_PATH})/' "$work/test/guide-offline.mjs" > tests/old-guide.mjs
+          node tests/old-guide.mjs
+          node tests/edu-public.mjs
+          cd "$RUNNER_TEMP"
+          mkdir cf-cli
+          cd cf-cli
+          npm install --no-fund --no-audit --no-save wrangler@4.177.0
+      - name: Déployer uniquement sur naxa-edu si la version connue est active
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN || secrets.CF_API_TOKEN || secrets.CLOUDFLARE_WORKERS_API_TOKEN || secrets.CF_WORKERS_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || secrets.CF_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID || vars.CF_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: false
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP/worker"
+          python3 - <<'PY'
+          import os,urllib.request,json,pathlib
+          def read(p):
+              url='https://api.cloudflare.com/client/v4/accounts/'+os.environ['CLOUDFLARE_ACCOUNT_ID']+'/workers/'+p
+              q=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ['CLOUDFLARE_API_TOKEN']})
+              with urllib.request.urlopen(q,timeout=20) as r:return json.load(r)['result']
+          cfg=json.load(open('wrangler.jsonc'))
+          assert cfg['name']=='naxa-edu' and cfg['main']=='worker.mjs' and cfg['assets']['directory']=='./public'
+          for p in pathlib.Path('public').rglob('*'):
+              assert not p.is_symlink()
+              if p.is_dir():continue
+              assert p.suffix in ['.js','.css','.png','.webmanifest','.html','.svg'] and p.stat().st_size<500000
+          assert read('subdomain')['subdomain']=='naxa-home'
+          deployments=read('scripts/naxa-edu/deployments')['deployments']
+          versions=max(deployments,key=lambda x:x['created_on'])['versions']
+          print('EDU_ACTIVE',[(v['version_id'],v['percentage']) for v in versions])
+          assert any(v['version_id']=='9c181eb2-0da3-4bff-b01c-399bd8a25dfb' and v['percentage']==100 for v in versions), 'Version changed'
+          PY
+          ../cf-cli/node_modules/.bin/wrangler deploy --config wrangler.jsonc --keep-vars
+      - name: Relire les fichiers déployés, installer la PWA et vérifier le retour au guide
+        run: |
+          export CHROME_PATH="$(command -v google-chrome)"
+          python3 - <<'PY'
+          import hashlib,os,pathlib,time,urllib.request
+          root=pathlib.Path(os.environ["RUNNER_TEMP"])/'worker/public'
+          urls={str(p.relative_to(root)):p.read_bytes() for p in root.rglob('*') if p.is_file()}
+          for attempt in range(15):
+              try:
+                  for path,expected in urls.items():
+                      with urllib.request.urlopen('https://naxa-edu.naxa-home.workers.dev/'+path,timeout=10) as r:
+                          assert r.read()==expected,path
+                  print('EDU_PUBLIC_FILES',len(urls))
+                  break
+              except Exception:
+                  if attempt==14:raise
+                  time.sleep(6)
+          PY
+          node tests/edu-public.mjs https://naxa-edu.naxa-home.workers.dev
