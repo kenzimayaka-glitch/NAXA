@@ -1,4 +1,4 @@
-name: Logistics qualification et reçus be9b4188
+name: Logistics qualification et reçus 28e1e53c
 on:
   push:
     branches: ['qa/logistics-android-62e77a47']
@@ -29,7 +29,7 @@ jobs:
           (pathlib.Path(os.environ['RUNNER_TEMP'])/'rx.key').write_bytes(k.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
           pub=k.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
           with open(os.environ['GITHUB_OUTPUT'],'a') as f: print('pub='+pub,file=f)
-          pathlib.Path('revision.txt').write_text('be9b4188750172fb469c8c01a8fb1cdb68339e30')
+          pathlib.Path('revision.txt').write_text('28e1e53c32b111e6b88e93b4be14717d53ef20ac')
       - uses: actions/upload-artifact@v4
         with:
           name: recipient-${{ steps.session.outputs.pub }}
@@ -61,11 +61,11 @@ jobs:
                   if ex.code!=404: raise
                   time.sleep(6)
           else: raise SystemExit('No envelope')
-          aad=('logistics/be9b4188750172fb469c8c01a8fb1cdb68339e30/'+run).encode()
+          aad=('logistics/28e1e53c32b111e6b88e93b4be14717d53ef20ac/'+run).encode()
           shared=k.exchange(X25519PublicKey.from_public_bytes(raw[:32]))
           key=HKDF(algorithm=hashes.SHA256(),length=32,salt=pub,info=aad).derive(shared)
           buf=AESGCM(key).decrypt(raw[32:44],raw[44:],aad)
-          assert hashlib.sha256(buf).hexdigest()=='6a31d798d51124ee87dc7fb86cd651c358ea3de8c9f548c8b76e314348b271e5'
+          assert hashlib.sha256(buf).hexdigest()=='12a04042e346cbf80511a5d9d994814e21daebaff1d52b7eceefe4ce4886606f'
           manifest,delta=json.loads(gzip.decompress(buf))
           for p,h in manifest.items():
               assert not Path(p).is_absolute() and '..' not in Path(p).parts
@@ -183,6 +183,68 @@ jobs:
         shell: bash
         run: |
           mkdir -m 700 "$RUNNER_TEMP/review"
+          cat > "$RUNNER_TEMP/network.py" <<'PY'
+          import asyncio
+          active=set()
+          blocked=False
+          lost=0
+          epoch=0
+          timer=None
+          def resume():
+              global blocked
+              blocked=False
+          async def control(r,w):
+              global blocked,lost,epoch,timer
+              try:
+                  state=await asyncio.wait_for(r.readline(),3)
+                  if state==b"offline\n":
+                      epoch+=1
+                      blocked=True
+                      lost=0
+                      for writer in list(active): writer.transport.abort()
+                      if timer:timer.cancel()
+                      timer=asyncio.get_running_loop().call_later(65,resume)
+                  elif state==b"online\n":
+                      if timer:timer.cancel()
+                      resume()
+                  else:return
+                  w.write((str(lost)+"\n").encode())
+                  await w.drain()
+              finally:w.close()
+          async def pipe(source,destination):
+              while data:=await source.read(65536):
+                  destination.write(data)
+                  await destination.drain()
+          async def forward(reader,writer):
+              global lost
+              if blocked:
+                  lost+=1
+                  writer.transport.abort()
+                  return
+              generation=epoch
+              active.add(writer)
+              upstream=None
+              work=[]
+              try:
+                  src,upstream=await asyncio.open_connection("127.0.0.1",54321)
+                  if generation!=epoch or blocked:return
+                  active.add(upstream)
+                  work=[asyncio.create_task(pipe(reader,upstream)),asyncio.create_task(pipe(src,writer))]
+                  await asyncio.wait(work,return_when=asyncio.FIRST_COMPLETED)
+              finally:
+                  for task in work:task.cancel()
+                  await asyncio.gather(*work,return_exceptions=True)
+                  for w in (writer,upstream):
+                      if w is not None:
+                          active.discard(w)
+                          w.close()
+          async def main():
+              a=await asyncio.start_server(forward,"127.0.0.1",54340)
+              b=await asyncio.start_server(control,"127.0.0.1",54341,limit=16)
+              async with a,b:await asyncio.gather(a.serve_forever(),b.serve_forever())
+          asyncio.run(main())
+          PY
+          nohup python3 -I "$RUNNER_TEMP/network.py" </dev/null >/dev/null 2>&1 &
           cat > "$RUNNER_TEMP/receiver.py" <<'PY'
           from http.server import HTTPServer,BaseHTTPRequestHandler
           from pathlib import Path
@@ -216,7 +278,8 @@ jobs:
           working-directory: apps/android/naxa-logistics
           disk-size: 2048M
           script: |
-            adb reverse tcp:54321 tcp:54321
+            adb reverse tcp:54321 tcp:54340
+            adb reverse tcp:54341 tcp:54341
             adb reverse tcp:54339 tcp:54339
             gradle -PlogisticsLabTests=true --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4096m -Pkotlin.compiler.execution.strategy=in-process connectedLabAndroidTest > "$RUNNER_TEMP/device.log" 2>&1
       - name: Seal synthetic UI checks
@@ -238,7 +301,7 @@ jobs:
                   z.write(f,f.name)
           pub=bytes.fromhex("4e3923e1f5b5e3812884c67b8a7a454b9fa994fe8126b9f81ab83a0cca8cf91b")
           k=X25519PrivateKey.generate()
-          aad=('logistics-review-v1/'+os.environ["GITHUB_RUN_ID"]+'/be9b4188750172fb469c8c01a8fb1cdb68339e30').encode()
+          aad=('logistics-review-v1/'+os.environ["GITHUB_RUN_ID"]+'/28e1e53c32b111e6b88e93b4be14717d53ef20ac').encode()
           key=HKDF(algorithm=hashes.SHA256(),length=32,salt=pub,info=aad).derive(k.exchange(X25519PublicKey.from_public_bytes(pub)))
           nonce=os.urandom(12)
           raw=k.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)+nonce+AESGCM(key).encrypt(nonce,buf.getvalue(),aad)
@@ -274,7 +337,7 @@ jobs:
                   location=re.findall(r'\b\w+\.kt:\d+',info)[:17]
                   if re.fullmatch(r'[a-zA-Z0-9_.]+',name):print(tag,name,location,issue.get('type',''),[x for x in ['timeout','not displayed','No node','not found','idle','45,000','45000','No compose','not enabled','Cannot perform'] if x in str(issue.text)])
           print('Android',len(cases),'failed or skipped',failed)
-          assert len(cases)==135 and failed==0
+          assert len(cases)==136 and failed==0
           PY
       - name: Check isolated SQL result
         if: always()
