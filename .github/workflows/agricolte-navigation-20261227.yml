@@ -12,8 +12,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 42
     env:
-      SOURCE: cadf568321dad30777e0f6033ac7a3c92910563c
-      CHECKSUM: c446eaea2006b40923294d19222197aa78a18ed33da0243e3eb0cb1b9f92cafe
+      SOURCE: 600079e88b34c6b4b8e3a50a5c003dd5ec88faf4
+      CHECKSUM: a46e0e11712ea1da752792ac639917e237b00aabd4900b4a921a960ad71b6f76
       APP: agricolte-navigation
     steps:
       - name: Préparer le canal éphémère du runner
@@ -108,9 +108,35 @@ jobs:
                   if spec is None:print('AGRI_SCOPE unavailable')
                   else:
                       rules=spec.get('branch_policies',[])
+                      import fnmatch
+                      print('AGRI_SCOPE',len(rules),spec.get('total_count'),int(any(fnmatch.fnmatchcase('ci/agricolte-navigation-20261227',r['name']) for r in rules if r.get('type','branch')=='branch')))
                       for name in ['main','ci/agricolte-navigation-20261227']:
                           print('AGRI_EXACT',name,int(any(r.get('name')==name and r.get('type','branch')=='branch' for r in rules)))
           PY
+      - name: Vérifier les habilitations Agricolte sur PostgreSQL 17 jetable sans réseau
+        run: |
+          set -euo pipefail
+          umask 077
+          log="$RUNNER_TEMP/sql-check"
+          cpbase="$RUNNER_TEMP/roles"
+          mkdir -p "$cpbase"
+          chmod 755 "$cpbase"
+          for path in docs/apps/kultiva/hosted-migrations/20261225161630_agricolte_sites_observations_finance_v1.sql apps/kultiva/backend-candidate/fixture-auth.sql apps/kultiva/backend-candidate/my-site-contexts.sql apps/kultiva/backend-candidate/my-site-contexts-test.sql; do
+            install -Dm644 "$path" "$cpbase/$path"
+          done
+          find "$cpbase" -type d -exec chmod 755 {} +
+          pg=$(docker run --network none --rm -d --mount "type=bind,src=$cpbase,dst=/check,readonly" -e POSTGRES_DB=suite_ci -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17 2>"$log")
+          trap 'docker rm -f "$pg" >/dev/null 2>&1 || true' EXIT
+          for n in {1..75}; do
+            if docker exec --user postgres "$pg" pg_isready -h 127.0.0.1 -d suite_ci >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          docker exec --user postgres "$pg" psql -qX -v ON_ERROR_STOP=1 -d suite_ci -f /check/apps/kultiva/backend-candidate/my-site-contexts-test.sql >"$log" 2>&1 || {
+            grep -Eo '[a-z-]+\.sql:[0-9]+:|ERROR:  (relation|role|permission|syntax|column|function|type)' "$log" | tail -5
+            exit 1
+          }
+          grep -q '^PASS AGRICOLTE contexts' "$log"
+          echo "AGRI_SITE tests-passed"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -140,7 +166,7 @@ jobs:
         run: |
           set -eu
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' 'platform-tools' >/dev/null
-          gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx6g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" -p apps/android/kultiva testDebugUnitTest --tests 'cm.naxa.kultiva.MarketEntryTest' --continue --stacktrace assembleDebug assembleDebugAndroidTest >"$RUNNER_TEMP/build.log" 2>&1 || {
+          gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx6g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" -p apps/android/kultiva testDebugUnitTest --tests 'cm.naxa.kultiva.GuideFiltersTest' --tests 'cm.naxa.kultiva.HostedSessionTest' --tests 'cm.naxa.kultiva.HostedSiteContextsTest' --continue --stacktrace assembleDebug assembleDebugAndroidTest >"$RUNNER_TEMP/build.log" 2>&1 || {
             grep -Ei '(^e: |D8:|Caused by:|.class|too (large|many|long)|exceeds|limit of |cannot fit)' "$RUNNER_TEMP/build.log" | grep -Eo '[[:alnum:]_$-]+\.class|[[:alnum:]]+\.kt:[0-9]+:[0-9]+|[Tt]oo (large|many|long)|[Ff]ile name too long|[Mm]ethod too large|[Mm]ethod code|[Rr]egister|[Pp]arameter|[Ll]imit of [0-9]+|[Cc]ompilation failed|[Ss]tack [Mm]ap|[Dd]uplicate class|[Cc]annot fit|[Jj]ava heap space|[Mm]aximum|[Nn]o space left|[Ii]nvalid [[:alnum:]]+|[Uu]nresolved reference' | cut -c1-130 | sort | uniq -c | head -40 || true
             grep -Eo '[[:alnum:]]+\.kt:[0-9]+:[0-9]+' "$RUNNER_TEMP/build.log" | head -30 || true
             grep -Eo 'Could not (resolve|download|find|GET|HEAD)|[a-zA-Z]+Exception|[a-zA-Z]+Error|timed out|[Uu]nresolved reference|Failed to install|[Dd]aemon disappeared|status code [0-9]+|not found|> Task :[a-zA-Z]+ FAILED|Could not determine|No space left|out of memory|Unable to resolve|[Cc]onnection reset' "$RUNNER_TEMP/build.log" | sort | uniq -c | head -30 || true
@@ -195,11 +221,14 @@ jobs:
           adb shell cmd uimode night no
           sleep 3
           fail=0
-          check_ui readiness false cm.naxa.kultiva.FieldReadinessTest '1 test' || fail=1
-          check_ui entry false cm.naxa.kultiva.FarmEntryGuideAndroidTest '4 tests' || fail=1
-          check_ui market false cm.naxa.kultiva.MarketEntryDeviceTest '3 tests' || fail=1
-          check_ui large false cm.naxa.kultiva.LargeTextNavigationTest '6 tests' || fail=1
-          check_ui readonly false cm.naxa.kultiva.DeepDraftTest#allManagementDestinationsExplainReadOnlyAccessInBothLanguages '1 test' || fail=1
+          check_ui sites false cm.naxa.kultiva.NativeMembershipDeviceTest,cm.naxa.kultiva.SiteAccessDeviceTest '6 tests' || fail=1
+          check_ui cycles false cm.naxa.kultiva.StudioCyclePickerAndroidTest '3 tests' || fail=1
+          check_ui loss false cm.naxa.kultiva.InputLossGestureDeviceTest '4 tests' || fail=1
+          check_ui studio false cm.naxa.kultiva.StudioLanguageAndroidTest,cm.naxa.kultiva.FarmMarketLanguageDeviceTest '8 tests' || fail=1
+          check_ui guides false cm.naxa.kultiva.GuideInteractionAndroidTest,cm.naxa.kultiva.GuideSectorTest '5 tests' || fail=1
+          check_ui provenance false cm.naxa.kultiva.AgricolteProvenanceTest#bilingualGuidesKeepTheirSources '1 test' || fail=1
+          check_ui refused false cm.naxa.kultiva.DeepNoticeTest,cm.naxa.kultiva.DeepDraftTest '8 tests' || fail=1
+          check_ui menu false cm.naxa.kultiva.FieldMenuDesignTest '2 tests' || fail=1
           pkg=cm.naxa.kultiva
           adb shell am force-stop "$pkg"
           adb shell am start -W -n "$pkg/.MainActivity" > "$RUNNER_TEMP/open"
@@ -219,6 +248,8 @@ jobs:
             test -f "$RUNNER_TEMP/frames-$variant" || continue
             awk -v mode="$variant" '/^Total frames rendered:/ {print "AGRI_TOTAL",mode,$4+0} /^Janky frames:/ {print "AGRI_JANK",mode,$3+0} /^95th percentile:/ {print "AGRI_P95",mode,$3+0}' "$RUNNER_TEMP/frames-$variant"
           done
+          adb shell wm size reset
+          adb shell wm density reset
           adb shell cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.gestural
           sleep 3
           adb shell settings put global animator_duration_scale 1
@@ -226,12 +257,15 @@ jobs:
           adb shell settings put global window_animation_scale 1
           adb shell screenrecord --time-limit 23 --size 540x1080 --bit-rate 900000 /sdcard/gesture.mp4 >"$RUNNER_TEMP/capture" 2>&1 &
           capture=$!
+          adb shell settings get secure navigation_mode | awk '/^[0-9]+$/ {print "AGRI_MODE",$1}'
+          adb shell wm size | awk '/Physical size/ {print "AGRI_SIZE",$3}'
           check_ui gesture false cm.naxa.kultiva.SystemGestureTest '1 test' || fail=1
           wait "$capture"
           adb pull /sdcard/gesture.mp4 "$RUNNER_TEMP/gesture.mp4" >/dev/null
           adb shell rm /sdcard/gesture.mp4
           echo AGRI_VIDEO "$(sha256sum "$RUNNER_TEMP/gesture.mp4" | cut -c1-64)"
-          exit "$fail"
+          echo "$fail" > "$RUNNER_TEMP/status"
+          exit 0
           CHECK
       - name: Entrées de ferme et marché, retours Android et fluidité des 55 surfaces
         uses: reactivecircus/android-emulator-runner@v2
@@ -240,7 +274,13 @@ jobs:
           arch: x86_64
           target: google_apis
           disable-animations: true
+          profile: pixel_5
           script: bash "$RUNNER_TEMP/access.sh"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agricolte-verdict
+          path: ${{ runner.temp }}/status
+          retention-days: 1
       - name: Assembler les vues synthétiques chiffrées
         env:
           RECIPIENT: 75194f46618df6dbacb6355b9b7057b3c129afc49a25dbde930ad0d9cf43c82e
@@ -274,15 +314,15 @@ jobs:
               (dst/label).write_bytes(base64.b64encode(sealed))
           import subprocess,imageio_ffmpeg as ff
           video=root/'gesture.mp4'
-          subprocess.run([ff.get_ffmpeg_exe(),'-loglevel','error','-i',str(video),'-vf','fps=4,scale=205:410',str(root/'s%03d.jpg')],check=True)
+          subprocess.run([ff.get_ffmpeg_exe(),'-loglevel','error','-i',str(video),'-vf','fps=12,scale=205:410',str(root/'s%03d.jpg')],check=True)
           frames=sorted(root.glob('s???.jpg'))
           print('AGRI_FRAMES',len(frames))
-          assert len(frames)>=60
-          for start in range(0,60,15):
+          assert len(frames)>=210
+          for start in range(0,210,15):
               page=Image.new('RGB',(5*208,3*431),'#30353a')
               for i,frame in enumerate(frames[start:start+15]):
                   page.paste(Image.open(frame),((i%5)*208,(i//5)*431+19))
-                  ImageDraw.Draw(page).text(((i%5)*208,(i//5)*431),str((start+i)/4)+'s',fill='white')
+                  ImageDraw.Draw(page).text(((i%5)*208,(i//5)*431),('%.2f'%((start+i)/12))+'s',fill='white')
               publish(page,'dark-fr-%02d'%start)
           def seal_video():
               payload=video.read_bytes()
@@ -302,6 +342,14 @@ jobs:
           path: ${{ runner.temp }}/sealed/*
           retention-days: 1
           if-no-files-found: error
+  verification:
+    needs: navigation
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: agricolte-verdict
+      - run: grep -Fx 0 status
   preview:
     needs: navigation
     if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/agricolte-navigation-20261227'
@@ -325,7 +373,7 @@ jobs:
           from pathlib import Path
           for theme in ('dark',):
               for lang in ('fr',):
-                  for i in range(0,60,15):
+                  for i in range(0,210,15):
                       name='%s-%s-%02d'%(theme,lang,i)
                       data=(Path('sealed')/name).read_bytes()
                       assert 64<len(data)<990000 and base64.b64decode(data,validate=True)
