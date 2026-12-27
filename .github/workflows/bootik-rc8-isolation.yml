@@ -1,4 +1,4 @@
-name: BootiK · Serveur isolé · PostgreSQL 17
+name: BootiK · Android 35 en isolation
 on:
   push:
     branches: [qa/six-20261226-v7-isole]
@@ -7,26 +7,13 @@ permissions:
   contents: read
 jobs:
   validation:
-    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.event_name == 'push' && github.ref == 'refs/heads/qa/six-20261226-v7-isole' && github.event.before == '2c799040a8a7f2d400047ea257d902b94af54952' && github.run_attempt == 1
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.event_name == 'push' && github.ref == 'refs/heads/qa/six-20261226-v7-isole' && github.event.before == '49c07b3f33da388853e9b7b567bc85efd33081c8' && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 85
-    services:
-      postgres:
-        image: postgres:17
-        env:
-          POSTGRES_PASSWORD: test
-          POSTGRES_USER: supabase_admin
-          POSTGRES_DB: postgres
-        ports: ["127.0.0.1:5432:5432"]
-        options: >-
-          --health-cmd "pg_isready -U supabase_admin -d postgres"
-          --health-interval 5s
-          --health-timeout 4s
-          --health-retries 12
     env:
-      SOURCE: 8835fe1f199f6b7cdbefaa0d74ac349a64ba90c7
-      APP: rc8-android-server41
-      CHECKSUM: 161f569542fac7e60db8a394bcabc73de29586d769e95fc4981f93c5fdce5592
+      SOURCE: 33ee64c0c0b71f0c14b43e02db47b4d6fc5f199e
+      APP: rc8-android-total41
+      CHECKSUM: 4854dd3c023f83e3f51897d687791d65a5aa1152549648bb191e8fcf2b06ae0c
     steps:
       - name: Préparer le canal éphémère du runner
         id: delivery
@@ -96,61 +83,84 @@ jobs:
               out.chmod(int(mode[-3:],8))
           print('Fichiers vérifiés',len(pkg['manifest']),'Audrey',pkg['ref'])
           PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+      - run: sdkmanager 'platforms;android-35' 'platforms;android-36' 'build-tools;35.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          cache-disabled: true
+      - name: Compiler en configuration fictive sans compte ni clé réelle
+        run: |
+          set -eu
+          export BOOTIK_PUSH_URL=https://isolatedbootik.supabase.co/functions/v1/bootik-order-push
+          export BOOTIK_FIREBASE_PROJECT=bootik-819ae BOOTIK_FIREBASE_SENDER=446470673837 BOOTIK_FIREBASE_APP_ID=1:446470673837:android:cab909507baf9a054cbd24
+          export BOOTIK_FIREBASE_API_KEY="AIza$(printf '%034d' 0)"
+          export BOOTIK_PUSH_PUBLIC_JWT="$(node -e 'const b=x=>Buffer.from(JSON.stringify(x)).toString("base64url");process.stdout.write(b({alg:"HS256"})+"."+b({iss:"supabase",ref:"isolatedbootik",role:"anon",exp:Math.floor(Date.now()/1000)+86400})+".fixture")')"
+          gradle -p apps/android/bootik/qualification --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process -PbootikB2bDocumentPreview=true -PbootikApiUrl=https://isolatedbootik.supabase.co/functions/v1/bootik-gateway -PbootikFirebasePilot=false -PbootikFirebaseOrders=true :bootik:testDebugUnitTest :bootik:assembleDebug :bootik:assembleDebugAndroidTest > "$RUNNER_TEMP/build.log" 2>&1 || { tail -100 "$RUNNER_TEMP/build.log"; exit 1; }
+          tail -6 "$RUNNER_TEMP/build.log"
+          python3 - <<'PY'
+          import glob,xml.etree.ElementTree as X
+          rows=[X.parse(f).getroot().attrib for f in glob.glob('apps/android/bootik/build/test-results/testDebugUnitTest/TEST-*.xml')]
+          count=sum(int(r['tests']) for r in rows)
+          assert count>=69 and not any(int(r[k]) for r in rows for k in ['skipped','errors','failures'])
+          print('Unit tests', count)
+          PY
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
-      - name: PostgreSQL 17 isolé et permissions des interfaces
-        env:
-          PGPASSWORD: test
-          PGUSER: postgres
-          PGDATABASE: postgres
-          PGHOST: '127.0.0.1'
-          PGOPTIONS: '-c jit=off -c client_min_messages=warning'
+          node-version: '24'
+      - name: Préparer les contrôles en mode avion
         run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          cat > "$RUNNER_TEMP/isolated.sh" <<'QA'
           set -euo pipefail
-          test -e docs/bootik-n0/production-isolation.sql
-          sql() { psql -XqAt -v ON_ERROR_STOP=1 "$@"; }
-          test "$(sql -U supabase_admin -c "select current_setting('server_version_num')::integer/10000")" = 17
-          sql -U supabase_admin -c "create role postgres superuser login password 'test';alter database postgres owner to postgres;"
-          sql -c "create role anon;create role authenticated;create role service_role nologin bypassrls;create schema auth;create table auth.users(id uuid primary key);"
-          node docs/bootik-n0/build-production-candidate.mjs > "$RUNNER_TEMP/candidate.sql"
-          sql -f "$RUNNER_TEMP/candidate.sql" -f docs/bootik-n0/isolation.sql -f docs/bootik-n0/operations.sql
-          sql -f docs/bootik-n0/hosted-preflight.sql | tee "$RUNNER_TEMP/preflight.txt"
-          awk -F '|' 'NF != 2 || $2 != "t" || seen[$1]++ {bad=1} END {exit (bad || NR != 13)}' "$RUNNER_TEMP/preflight.txt"
-          sql -c "create schema bootik_rpc_private; revoke all on schema bootik_rpc_private from public; grant usage on schema bootik_rpc_private to service_role,bootik_runtime,bootik_security_runtime;"
-          sql -f docs/bootik-n0/fixed-rpc-v7/delta.sql -f docs/bootik-n0/fixed-rpc-v7/acl.test.sql
-          sd=docs/bootik-n0
-          sql -f "$sd/edge-throttle.sql" -f "$sd/fixed-rpc-v7/v6-baseline.fixture.sql" -f "$sd/b2b-delivery-documents.candidate.sql"
-          cd "$sd/bulk-v11"
-          others() {
-            sql -c "select md5(string_agg(x,'|' order by x)) from (
-              select p::text x from pg_proc p join pg_namespace s on p.pronamespace=s.oid where s.nspname not like 'bootik%' and p.proname not like 'bootik_rpc_bk_r%'
-              union all select (s.nspname,c.relname,c.relkind,c.relacl,c.relowner,c.relrowsecurity)::text from pg_class c join pg_namespace s on c.relnamespace=s.oid where s.nspname not like 'bootik%' and s.nspname not like 'pg_%') t"
+          adb shell cmd connectivity airplane-mode enable
+          adb shell svc wifi disable
+          adb shell svc data disable
+          adb shell settings put system screen_off_timeout 3600000
+          adb shell settings put secure show_ime_with_hard_keyboard 0
+          adb shell svc power stayon true
+          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
+          adb install -r apps/android/bootik/build/outputs/apk/debug/bootik-debug.apk
+          adb install -r -t apps/android/bootik/build/outputs/apk/androidTest/debug/bootik-debug-androidTest.apk
+          failures=0
+          function instrument {
+            local name="$1" log="$RUNNER_TEMP/$1.log"
+            shift
+            echo "::group::$name"
+            if ! timeout 1000 adb shell am instrument -w -r "$@" cm.naxa.bootik.test/androidx.test.runner.AndroidJUnitRunner > "$log" || ! grep -Eq '^OK \([1-9][0-9]* tests?\)' "$log" || grep -Eq 'INSTRUMENTATION_STATUS_CODE: -|FAILURES!!!|INSTRUMENTATION_FAILED' "$log"; then
+              grep -E 'class=|test=|stack=|Exception|Error|at cm.naxa|Failure|Tests run|java.lang.Assertion|Expected exactly|not displayed|timed out|^OK |Expected |Found |INSTRUMENTATION_FAILED|shortMsg=|reason|Assertion' "$log" | cut -c1-200 | tail -80 || true
+              failures=$((failures+1))
+              echo "::error::$name"
+            else
+              grep '^OK ' "$log"
+            fi
+            echo "::endgroup::"
           }
-          sql -c "create schema sibling; create table sibling.control(id int primary key);insert into sibling.control values(123)"
-          before=$(others)
-          sql -c "grant service_role to postgres with inherit false,set true;"
-          sql -U supabase_admin -c "grant bootik_runtime to postgres with admin true, inherit false, set false granted by supabase_admin;alter role postgres nosuperuser bypassrls;"
-          node assemble.mjs > "$RUNNER_TEMP/baseline.sql"
-          sql -1 -f "$RUNNER_TEMP/baseline.sql"
-          cd ../bulk-v12
-          node assemble.mjs > "$RUNNER_TEMP/release.sql"
-          sha256sum "$RUNNER_TEMP/release.sql"
-          sql -1 -f "$RUNNER_TEMP/release.sql"
-          sql -U supabase_admin -c "alter role postgres superuser"
-          cd ../bulk-v13
-          sql -f ../order-push.candidate.sql -f ../receipts-20261226/push-install.sql
-          sql -f fixture.sql
-          sed -E '/^(begin|commit);$/d' enroll.sql archive.sql schedule.sql > "$RUNNER_TEMP/bootik13.sql"
-          sha256sum "$RUNNER_TEMP/bootik13.sql" activate.sql
-          sql -1 -f "$RUNNER_TEMP/bootik13.sql"
-          sql -1 -f activate.sql
-          sql -f enroll.test.sql
-          sed 's/^rollback;$/commit;/' ../bulk-v12/fleet.test.sql | sql
-          sql -f archive.test.sql
-          sql -f ../isolation.sql
-          test "$(sql -c 'select id from sibling.control')" = 123
-          echo BOOTIK_SIBLING_PASS
-          cp ../../../supabase/functions/bootik-order-push/fcm-contract.mjs .
-          node --test --test-reporter=tap archive-handler.test.mjs maintenance.test.mjs
-          echo BOOTIK_13_SERVER_PASS
+          for allowed in false true; do
+            if [ "$allowed" = true ];then adb shell pm grant cm.naxa.bootik android.permission.POST_NOTIFICATIONS;else adb shell pm revoke cm.naxa.bootik android.permission.POST_NOTIFICATIONS;fi
+            instrument "Notification-$allowed" -e notificationAllowed "$allowed" -e class cm.naxa.bootik.BootikOrderNoticeV8Test
+          done
+          adb shell pm revoke cm.naxa.bootik android.permission.POST_NOTIFICATIONS
+          adb shell pm clear cm.naxa.bootik > /dev/null
+          instrument BootikOrderEnrollmentTest -e class cm.naxa.bootik.BootikOrderEnrollmentTest
+          adb shell pm clear cm.naxa.bootik > /dev/null
+          instrument BootikAccountPanelsTest -e class cm.naxa.bootik.BootikAccountPanelsTest
+          echo "Échecs par groupe $failures"
+          test "$failures" = 0
+          QA
+      - name: Vérifier les parcours natifs et la conservation après redémarrage
+        id: devices
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          profile: pixel_6
+          target: google_apis
+          disable-animations: false
+          script: bash "$RUNNER_TEMP/isolated.sh"
