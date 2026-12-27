@@ -83,8 +83,16 @@ class HostedBusinessNavigationUiTest {
     compose.waitUntil(10000){!exists(hasTestTag("ns-module-menu"))}
     compose.waitUntil(15000){compose.onAllNodesWithTag("ns-route-"+key,useUnmergedTree=true).fetchSemanticsNodes().isNotEmpty()}
     File(c.filesDir,"ns-local-progress.txt").appendText("NS_NATIVE_LOCAL_UI_NAVIGATION_PASS_"+key+"\n")
-    compose.onNodeWithTag("ns-nav-menu").performClick()
-    compose.waitUntil(10000){exists(hasTestTag("ns-module-menu"))}
+    stage="return_"+key
+    compose.waitForIdle()
+    // A child of the selected Menu tab must be popped. A different tab switches back to Menu.
+    if(exists(hasTestTag("ns-nav-menu") and isSelected())){
+     InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+    }else{
+     compose.onNodeWithTag("ns-nav-menu").performClick()
+    }
+    compose.waitUntil(20000){exists(hasTestTag("ns-module-menu"))}
+    compose.onNodeWithTag("ns-nav-menu").assertIsSelected()
    }
    stage="logout"
    compose.onNodeWithTag("ns-module-menu").performScrollToKey("exit")
