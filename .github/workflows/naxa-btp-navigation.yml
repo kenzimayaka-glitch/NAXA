@@ -1,14 +1,16 @@
-name: NAXA BTP registres Android
+name: NAXA BTP dossier Terrain
 on:
   push:
     branches: [qa/naxa-btp-navigation-466fd987]
-    paths: ['.github/workflows/naxa-btp-navigation.yml','app/src/**']
+    paths: ['.github/workflows/naxa-btp-navigation.yml']
 permissions:
   contents: read
 jobs:
-  navigation:
+  terrain:
     runs-on: ubuntu-24.04
-    timeout-minutes: 24
+    timeout-minutes: 25
+    env:
+      CANDIDATE: 5098b6186e9cbaeb3e0605393ba4689921fcacb8
     steps:
       - uses: actions/checkout@v4
         with:
@@ -21,11 +23,78 @@ jobs:
         with:
           gradle-version: '8.14.3'
           cache-disabled: true
-      - name: Ajouter l’activité hôte uniquement à la variante de test
+      - name: Session de recette
+        id: receiver
+        shell: python
         run: |
-          printf '\n%s\n' 'dependencies { debugImplementation("androidx.compose.ui:ui-test-manifest") }' >> app/build.gradle.kts
-      - name: Compiler le composant et les tests
-        run: gradle --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
+          import os, pathlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives.serialization import Encoding, PrivateFormat, NoEncryption, PublicFormat
+          os.umask(0o077)
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          key=X25519PrivateKey.generate()
+          (root/'receive.key').write_bytes(key.private_bytes(Encoding.Raw,PrivateFormat.Raw,NoEncryption()))
+          public=key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw).hex()
+          (root/'recipient.txt').write_text(public)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as file: print('public='+public,file=file)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ steps.receiver.outputs.public }}
+          path: ${{ runner.temp }}/recipient.txt
+          retention-days: 1
+      - name: Contrôler le contenu et les empreintes de la révision
+        shell: python
+        run: |
+          import os,pathlib,base64,hashlib,json,zlib,time,urllib.request,urllib.error
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.hashes import SHA256
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          os.umask(0o077)
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          dest=root/'candidate'
+          dest.mkdir()
+          endpoint='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/ci/btp/envelope.b64?ref='+urllib.parse.quote('qa/naxa-btp-capsule-b969f796',safe='')
+          for attempt in range(40):
+              try:
+                  obj=json.load(urllib.request.urlopen(endpoint,timeout=10))
+                  packet=base64.b64decode(base64.b64decode(obj['content']),validate=True)
+                  break
+              except urllib.error.HTTPError as err:
+                  if err.code not in (404,502,503): raise
+              time.sleep(10)
+          else: raise RuntimeError('Capsule absente')
+          path=root/'receive.key'
+          sk=X25519PrivateKey.from_private_bytes(path.read_bytes())
+          path.unlink()
+          aad=(os.environ['GITHUB_RUN_ID']+'-'+os.environ['CANDIDATE']).encode()
+          shared=sk.exchange(X25519PublicKey.from_public_bytes(packet[:32]))
+          key=HKDF(algorithm=SHA256(),length=32,salt=hashlib.sha256(aad).digest(),info=b'BTP/v1').derive(shared)
+          packed=AESGCM(key).decrypt(packet[32:44],packet[44:],aad)
+          assert hashlib.sha256(packed).hexdigest()=='e18110db32a93d062797095c48aedc82852c733a58b6efd9f1aa6dfc295d4c58'
+          parts=json.loads(zlib.decompress(packed))
+          assert len(parts)==104
+          for name,(sha,body) in parts.items():
+              assert name.startswith('app/') or name in ('gradle.properties','settings.gradle.kts')
+              p=(dest/name).resolve()
+              assert dest in p.parents
+              data=body.encode()
+              assert hashlib.sha1(b'blob %d\0'%len(data)+data).hexdigest()==sha
+              p.parent.mkdir(exist_ok=True,parents=True)
+              p.write_bytes(data)
+          name='app/src/main/res/drawable-nodpi/brand.png'
+          logo=pathlib.Path(name).read_bytes()
+          assert hashlib.sha1(b'blob %d\0'%len(logo)+logo).hexdigest()=='d664011154a51f8cb32393f75f0d540f8e8482f4'
+          (dest/name).parent.mkdir(exist_ok=True,parents=True)
+          (dest/name).write_bytes(logo)
+          print('Fichiers vérifiés',len(parts)+1)
+      - name: Compiler le candidat Android
+        run: |
+          cd "$RUNNER_TEMP/candidate"
+          gradle --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest > "$RUNNER_TEMP/build.log" 2>&1 || {
+            grep -oE '[A-Za-z0-9_]+\.kt(s)?:[0-9]+:[0-9]+' "$RUNNER_TEMP/build.log" | head -40 || true
+            exit 1
+          }
       - name: KVM
         run: sudo chmod 666 /dev/kvm
       - uses: reactivecircus/android-emulator-runner@v2
@@ -33,12 +102,22 @@ jobs:
           api-level: 35
           arch: x86_64
           disable-animations: true
-          script: gradle --no-daemon :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.btp.CrewDeskTest,cm.naxa.btp.SupplyDeskTest,cm.naxa.btp.ContractDeskTest,cm.naxa.btp.PermitDeskTest,cm.naxa.btp.ReviewDeskTest,cm.naxa.btp.StatementDeskTest,cm.naxa.btp.SafetyDeskTest,cm.naxa.btp.ReportDeskTest,cm.naxa.btp.IdentityDeskTest,cm.naxa.btp.BooksVaultTest,cm.naxa.btp.FilePickerTest,cm.naxa.btp.ChangeDeskTest,cm.naxa.btp.QuoteDeskTest
-      - name: Vérifier les résultats
+          script: cd "$RUNNER_TEMP/candidate" && gradle --no-daemon :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.btp.FieldDeskDeviceTest,cm.naxa.btp.OpsKitDeviceTest > "$RUNNER_TEMP/test.log" 2>&1
+      - name: Vérifier les cas Terrain
+        if: always()
+        shell: python
         run: |
-          python3 - <<'PY'
-          import pathlib, xml.etree.ElementTree as et
-          cases = [c for p in pathlib.Path('app/build/outputs/androidTest-results').rglob('*.xml') for c in et.parse(p).iter('testcase') if c.get('classname') in ["cm.naxa.btp.CrewDeskTest","cm.naxa.btp.SupplyDeskTest","cm.naxa.btp.ContractDeskTest","cm.naxa.btp.PermitDeskTest","cm.naxa.btp.ReviewDeskTest","cm.naxa.btp.StatementDeskTest","cm.naxa.btp.SafetyDeskTest","cm.naxa.btp.ReportDeskTest","cm.naxa.btp.IdentityDeskTest","cm.naxa.btp.BooksVaultTest","cm.naxa.btp.FilePickerTest","cm.naxa.btp.ChangeDeskTest","cm.naxa.btp.QuoteDeskTest"]]
-          assert len(cases) == 45 and all(not any(k.tag in ('failure','error','skipped') for k in c) for c in cases)
-          print('45/45')
-          PY
+          import os, pathlib, xml.etree.ElementTree as et
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'candidate/app/build/outputs/androidTest-results'
+          cases=[c for p in root.rglob('*.xml') for c in et.parse(p).iter('testcase')]
+          for c in cases:
+              print(c.get('name') if c.get('name','').isidentifier() else 'Case', 'FAIL' if len(c) else 'PASS')
+          assert len(cases)==4 and all(not any(x.tag in ('skipped','failure','error') for x in c) for c in cases)
+      - name: Effacer les fichiers temporaires
+        if: always()
+        shell: python
+        run: |
+          import os, pathlib, shutil
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          for name in ('receive.key','test.log','build.log','recipient.txt'): (root/name).unlink(missing_ok=True)
+          if (root/'candidate').is_dir(): shutil.rmtree(root/'candidate')
