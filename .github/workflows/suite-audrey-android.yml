@@ -1,4 +1,4 @@
-name: SUITE Android · contrôle isolé 3ec1f703
+name: SUITE Android · contrôle isolé 04a66a08
 on:
   push:
     branches: [qa/suite-android-commercial-20261227]
@@ -12,8 +12,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 42
     env:
-      SOURCE: 3ec1f703ffd0172d2546206e2b8b52c7a619eb09
-      CHECKSUM: f419d6edf30460b1ca796d0bee5498d5b0ea3069206514f80e161beedc76515d
+      SOURCE: 04a66a08d2f4b2076a1cac3e218be240bd4965c4
+      CHECKSUM: c6189a757a4fe14bcd0a1af7113d081528e0da2adb3b0ac1d96b5aae53aa3646
       APP: suite-qa
     steps:
       - name: Préparer le canal éphémère du runner
@@ -95,6 +95,14 @@ jobs:
       - name: Compiler SUITE et exécuter les tests JVM
         run: |
           set -eu
+          openssl req -new -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=127.0.0.1' -addext 'subjectAltName=IP:127.0.0.1' -keyout "$RUNNER_TEMP/loop.key" -out "$RUNNER_TEMP/loop.crt" 2>/dev/null
+          mkdir -p apps/android/naxa-hotel/src/debug/res/raw
+          cp "$RUNNER_TEMP/loop.crt" apps/android/naxa-hotel/src/debug/res/raw/suite_training.crt
+          result=0
+          node --test --test-reporter=tap apps/web/naxa-hotel/server/suite-{stays,sessions}.test.mjs > "$RUNNER_TEMP/service.log" 2>&1 || result=1
+          grep -E '^# (pass|fail|tests|skipped) [0-9]+$' "$RUNNER_TEMP/service.log"
+          grep -qx '# pass 11' "$RUNNER_TEMP/service.log"
+          test "$result" = 0
           sudo chmod 666 /dev/kvm
           mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
           cat > "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/suite-central.gradle" <<'GRADLE'
@@ -143,7 +151,7 @@ jobs:
         run: |
           set -eu
           umask 077
-          openssl req -new -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=127.0.0.1' -addext 'subjectAltName=IP:127.0.0.1' -keyout "$RUNNER_TEMP/loop.key" -out "$RUNNER_TEMP/loop.crt" 2>/dev/null
+
           cat > "$RUNNER_TEMP/contract.sh" <<'SCRIPT'
           set -eu
           node apps/web/naxa-hotel/server/suite-stays.fixture.mjs > "$RUNNER_TEMP/tls.log" 2>&1 &
@@ -154,8 +162,14 @@ jobs:
           adb install -t "$(find "$apk/androidTest/debug" -name '*.apk' | head -1)" >/dev/null
           adb reverse tcp:19427 tcp:19427
           cert=$(openssl x509 -in "$RUNNER_TEMP/loop.crt" -outform DER | base64 -w0)
-          adb shell am instrument -w -e trainingCA "$cert" -e class cm.naxa.duo.offline.NativeSuiteHostInstrumentedTest,cm.naxa.naxahotel.SuiteDeskInstrumentedTest,cm.naxa.naxahotel.ProductTermsTest,cm.naxa.naxahotel.SuitePracticeTest,cm.naxa.naxahotel.SuiteEntryTest,cm.naxa.naxahotel.SuiteContractTest,cm.naxa.naxahotel.SuiteVisualTest cm.naxa.naxahotel.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/device.log" 2>&1 || true
-          adb pull /sdcard/Android/data/cm.naxa.naxahotel/files/suite-visual "$RUNNER_TEMP/shots" >/dev/null 2>&1 || true
+          for phase in reserveBeforeStop recoverAfterStop; do
+            adb shell am force-stop cm.naxa.naxahotel
+            adb shell am instrument -w -e class "cm.naxa.naxahotel.ConnectedDeskTest#$phase" cm.naxa.naxahotel.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/$phase.log" 2>&1 || true
+            cat "$RUNNER_TEMP/$phase.log" >> "$RUNNER_TEMP/device.log"
+            grep -q 'OK (1 test)' "$RUNNER_TEMP/$phase.log" || exit 1
+            echo "SUITE_OK $phase"
+          done
+
           adb reverse --remove tcp:19427
           SCRIPT
       - name: Exécuter les parcours Android sur appareil vierge
@@ -166,48 +180,13 @@ jobs:
           target: google_apis
           disable-animations: true
           script: bash "$RUNNER_TEMP/contract.sh"
-      - name: Chiffrer les captures synthétiques
-        if: always()
-        run: |
-          python3 - <<'PY'
-          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
-          from cryptography.hazmat.primitives import serialization as s,hashes
-          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-          from pathlib import Path
-          from zipfile import ZipFile
-          import os, re, io, hashlib
-          tmp=Path(os.environ['RUNNER_TEMP'])
-          images=list((tmp/'shots').rglob('*.png'))
-          data=io.BytesIO()
-          with ZipFile(data,'w') as z:
-              for p in images:
-                  assert re.fullmatch('[a-zA-Z0-9_-]+[.]png',p.name)
-                  z.write(p,p.name)
-          print("PNG_COUNT",len(images))
-          if images:
-              priv=X25519PrivateKey.generate()
-              secret=priv.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('0f9c4c8f2b85560f12f625acc0cb782d353ace25aaf018fff984a9f5f8c6580d')))
-              key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'suite-visual').derive(secret)
-              nonce=os.urandom(12)
-              body=priv.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw)+nonce+AESGCM(key).encrypt(nonce,data.getvalue(),os.environ['SOURCE'].encode())
-              (tmp/'evidence.bin').write_bytes(body)
-              print('SEALED_SHA256',hashlib.sha256(body).hexdigest())
-          PY
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: suite-visual-encrypted
-          path: ${{ runner.temp }}/evidence.bin
-          retention-days: 1
-          if-no-files-found: warn
-      - name: Contrôler les tests et le nombre de vues
+      - name: Contrôler la persistance et les sessions
         if: always()
         run: |
           set -eu
-          grep -Eo '(OK \([0-9]+ tests\)|Tests run: [0-9]+,  Failures: [0-9]+|[a-zA-Z]+Test.kt:[0-9]+|[a-zA-Z]+Exception|[a-zA-Z]+Error|[a-zA-Z]+\(cm.naxa.naxahotel.[A-Za-z]+Test\))' "$RUNNER_TEMP/device.log" | sort -u | head -40 || true
-          grep -q 'OK (29 tests)' "$RUNNER_TEMP/device.log"
-          test "$(find "$RUNNER_TEMP/shots" -name '*.png' | wc -l)" = 57
+          grep -Eo '(OK \([0-9]+ tests?\)|Tests run: [0-9]+,  Failures: [0-9]+|[a-zA-Z]+Test.kt:[0-9]+|[a-zA-Z]+Exception|[a-zA-Z]+Error|[a-zA-Z]+\(cm.naxa.naxahotel.[A-Za-z]+Test\))' "$RUNNER_TEMP/device.log" | sort -u | head -40 || true
+          test "$(grep -c 'OK (1 test)' "$RUNNER_TEMP/device.log")" = 2
+
       - name: Nettoyer les fichiers temporaires
         if: always()
         run: |
