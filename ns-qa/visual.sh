@@ -22,20 +22,32 @@ fails=0
 checkgroup(){
   label=$1
   shift
+  echo "RUNNING $label"
   adb shell am force-stop "$P"
   adb shell am instrument -w "$@" "$P.test/androidx.test.runner.AndroidJUnitRunner" | tee "/tmp/$label.log"
   grep -Eq 'OK \([1-9][0-9]* tests?\)' "/tmp/$label.log" || fails=1
-  adb exec-out run-as "$P" tar -cf - files 2>/dev/null | tar -xf - -C /tmp/evidence --wildcards '*.png' '*.csv' 2>/dev/null || true
 }
 checkgroup login -e nsPublicVisualCapture true -e class "$P.PublicAccessVisualQualificationTest"
 checkgroup work -e nsCapture true -e class "$P.WorkspaceUiTest,$P.WorkspaceJourneyTest,$P.LoginScreenUiInstrumentedTest"
+checkgroup operations -e class "$P.AppointmentBulk3InstrumentedTest,$P.AttendanceProofJournalInstrumentedTest,$P.BriefingPayloadInstrumentedTest,$P.CashBulk5InstrumentedTest,$P.CommissionReconciliationInstrumentedTest,$P.CommissionSettingsUiInstrumentedTest,$P.InventoryBulk4InstrumentedTest,$P.LocalAccessPinManagerInstrumentedTest,$P.OutboxMigrationAndOrderingInstrumentedTest,$P.PasswordRotationUiInstrumentedTest,$P.PushTokenRegistryInstrumentedTest,$P.RecurringChargesNavigationTest"
+checkgroup header -e nsHeaderScale 1.0 -e class "$P.NativeHeaderVisualTest"
 checkgroup protected -e nsProtectedVisualCapture true -e nsProtectedScale 1.0 -e class "$P.ProtectedDestinationsVisualTest"
 checkgroup onboard -e nsOnboardingVisualCapture true -e class "$P.OnboardingVisualQualificationTest"
 checkgroup charges -e nsChargesFontScale 1.0 -e nsChargesVisualCapture true -e class "$P.RecurringChargesVisualQualificationTest"
 checkgroup nav -e nsWorkspaceNavigationProof true -e nsWorkspaceFontScale 1.0 -e class "$P.WorkspaceNavigationAccessibilityTest"
 adb shell settings put system font_scale 1.5
 sleep 2
+checkgroup headerlarge -e nsHeaderScale 1.5 -e class "$P.NativeHeaderVisualTest"
 checkgroup navlarge -e nsWorkspaceNavigationProof true -e nsWorkspaceFontScale 1.5 -e class "$P.WorkspaceNavigationAccessibilityTest"
 checkgroup chargeslarge -e nsChargesFontScale 1.5 -e nsChargesVisualCapture true -e class "$P.RecurringChargesVisualQualificationTest"
+adb shell settings put system font_scale 1.0
+adb shell settings put global window_animation_scale 1
+adb shell settings put global transition_animation_scale 1
+adb shell settings put global animator_duration_scale 1
+adb shell cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.gestural
+sleep 3
+checkgroup gesture -e nsWorkspaceSystemGestureProof true -e nsWorkspaceFontScale 1.0 -e class "$P.WorkspaceSystemGestureTest"
+adb exec-out run-as "$P" tar -cf - files 2>/dev/null | tar -xf - -C /tmp/evidence --wildcards '*.png' '*.csv' '*-proof.txt' 2>/dev/null || true
+find /tmp/evidence -name '*-proof.txt' -exec cat {} \;
 python "$GITHUB_WORKSPACE/ns-qa/frames.py"
 exit "$fails"

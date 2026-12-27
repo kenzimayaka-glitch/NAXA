@@ -1013,7 +1013,7 @@ private fun RecoveryScreen(
     onBack: () -> Unit
 ) {
     var identifier by rememberSaveable { mutableStateOf("") }
-    var note by rememberSaveable { mutableStateOf("") }
+    var note by remember { mutableStateOf("") }
     val focus = androidx.compose.ui.platform.LocalFocusManager.current
     Column(
         Modifier.fillMaxSize().imePadding().padding(24.dp),
@@ -1032,7 +1032,7 @@ private fun RecoveryScreen(
             OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.recovery_note)) }, minLines = 3)
             if (!message.isNullOrBlank()) Text(message, color = MaterialTheme.colorScheme.secondary, modifier = Modifier.padding(vertical = 10.dp))
             Spacer(Modifier.height(16.dp))
-            Button(onClick = { onSubmit(identifier, note) }, enabled = !busy && identifier.isNotBlank(), modifier = Modifier.fillMaxWidth().height(52.dp)) {
+            Button(onClick = { focus.clearFocus(); onSubmit(identifier, note) }, enabled = !busy && identifier.isNotBlank(), modifier = Modifier.fillMaxWidth().heightIn(min=52.dp)) {
                 if (busy) CircularProgressIndicator(Modifier.size(18.dp), color = MaterialTheme.colorScheme.onPrimary, strokeWidth = 2.dp)
                 else Text(stringResource(R.string.send_recovery))
             }
@@ -2011,7 +2011,7 @@ private fun AgendaLocalContent(
             Spacer(Modifier.height(12.dp))
             ModulePageTitle(
                 when (session.account.defaultLocale) { "en" -> "Calendar and appointments"; "ff-CM" -> "Doggol sahaaaji"; else -> "Agenda et rendez-vous" },
-                when (session.account.defaultLocale) { "en" -> "Slots by site, workstation and provider; appointments, deposits, cancellations and waitlist."; "ff-CM" -> "Sahaaaji nokkuure jaaygol, nokkuure golle e gollotooɗo; ceede adiiɗe, haaytugol e doggol fadotooɓe."; else -> "Créneaux par point de vente, emplacement et prestataire ; rendez-vous, acomptes, annulations et liste d'attente." }
+                when (session.account.defaultLocale) { "en" -> "Times are shown in Cameroon time."; "ff-CM" -> "Sahaaaji nokkuure jaaygol, nokkuure golle e gollotooɗo; ceede adiiɗe, haaytugol e doggol fadotooɓe."; else -> "Les horaires sont indiqués à l’heure du Cameroun." }
             )
             AuthorizedSitePicker(session.account.activeSiteIds, siteId, session.account.activeSites.associate { it.id to (it.name + if (it.addressLabel.isBlank()) "" else " · " + it.addressLabel) }) {
                 if(!busy) siteId = it
@@ -3033,22 +3033,28 @@ private fun DashboardContent(
     val expensesToday = key(siteId,dayStartMillis) { remember(siteId, dayStartMillis, nowMillis) {
         localRepository.dao.observeExpensesTotal(session.account.organizationId, siteId, dayStartMillis, nowMillis)
     }.collectAsState(initial = null).value }
-    val appointmentsToday by remember(siteId, dayStartMillis, nowMillis) {
-        localRepository.dao.observeAppointmentCount(session.account.organizationId, siteId, dayStartMillis, nowMillis)
-    }.collectAsState(initial = 0)
-    val pressingTicketsToday by remember(siteId, dayStartMillis, nowMillis) {
-        localRepository.dao.observePressingCount(session.account.organizationId, siteId, dayStartMillis, nowMillis)
-    }.collectAsState(initial = 0)
-    val inventoryItems by remember(siteId) {
-        localRepository.dao.observeInventoryItems(session.account.organizationId, siteId)
-    }.collectAsState(initial = emptyList())
+    val appointmentsToday = key(siteId, dayStartMillis) {
+        remember(siteId,dayStartMillis) {
+            localRepository.dao.observeAppointmentCount(session.account.organizationId,siteId,
+                dayStartMillis, AppointmentTime.endOfDayInclusive(dayStartMillis))
+        }.collectAsState(initial = null).value
+    }
+    val pressingTicketsToday = key(siteId,dayStartMillis) {
+        remember(siteId,dayStartMillis,nowMillis) {
+            localRepository.dao.observePressingCount(session.account.organizationId,siteId,dayStartMillis,nowMillis)
+        }.collectAsState(initial = null).value
+    }
+    val inventoryItems = key(siteId) {
+        remember(siteId) { localRepository.dao.observeInventoryItems(session.account.organizationId, siteId) }
+            .collectAsState(initial = null).value
+    }
     val pendingOperations by localRepository.dao.observePendingOutboxCount(session.account.organizationId)
         .collectAsState(initial = 0)
     val remoteReviewCount by localRepository.dao.observeRemoteReviewCount(session.account.organizationId)
         .collectAsState(initial = 0)
     val remoteChangesNeedingReview by localRepository.dao.observeRemoteChangesNeedingReview(session.account.organizationId)
         .collectAsState(initial = emptyList())
-    val lowStockCount = inventoryItems.count { it.quantity <= it.reorderLevel }
+    val lowStockCount = inventoryItems?.count { it.quantity <= it.reorderLevel }
     val siteLabels = session.account.activeSites.associate {
         it.id to (it.name + if (it.addressLabel.isBlank()) "" else " · " + it.addressLabel)
     }
@@ -3060,7 +3066,7 @@ private fun DashboardContent(
     val greeting = if (locale == "ff-CM") {
         if (hour >= 18 || hour < 6) "Jam waali, $name" else "Jam weeti, $name"
     } else if (locale == "en") {
-        if (hour >= 18 || hour < 6) "Good evening, $name" else "Good morning, $name"
+        when(hour) { in 6..11 -> "Good morning, $name"; in 12..17 -> "Good afternoon, $name"; else -> "Good evening, $name" }
     } else {
         if (hour >= 18 || hour < 6) "Bonsoir, $name" else "Bonjour, $name"
     }
@@ -3088,7 +3094,7 @@ private fun DashboardContent(
                     .padding(start=18.dp,top=50.dp,bottom=18.dp,end=18.dp)) {
                     Text(tabTitle(destination,locale=="en"),color=Color.White,
                         style=MaterialTheme.typography.headlineMedium)
-                    if (destination == AppRoute.AGENDA && siteId in siteIds) {
+                    if (destination == AppRoute.AGENDA && siteId in siteIds && appointmentsToday != null) {
                         Text((if(locale=="en") "Appointments today" else "Rendez-vous du jour")+" · "+appointmentsToday,
                             color=Color.White,style=MaterialTheme.typography.titleMedium)
                     }
@@ -3115,12 +3121,12 @@ private fun DashboardContent(
                         }
                     }
                     if (canAccessConfiguredRoute(AppRoute.AGENDA,role,activityProfile)) {
-                        if (destination != AppRoute.AGENDA) DashboardMetricRow(if (locale == "en") "Appointments today" else "Rendez-vous du jour", appointmentsToday.toString())
+                        if (destination != AppRoute.AGENDA && appointmentsToday != null && siteId in siteIds) DashboardMetricRow(if (locale == "en") "Appointments today" else "Rendez-vous du jour", appointmentsToday.toString())
                     }
-                    if (activityProfile=="pressing" && canAccessConfiguredRoute(AppRoute.PRESSING,role,activityProfile)) {
+                    if (siteId in siteIds && pressingTicketsToday != null && activityProfile=="pressing" && canAccessConfiguredRoute(AppRoute.PRESSING,role,activityProfile)) {
                         DashboardMetricRow(if (locale == "en") "Laundry tickets today" else "Tickets pressing du jour", pressingTicketsToday.toString())
                     }
-                    if(canAccessConfiguredRoute(AppRoute.STOCK,role,activityProfile)) DashboardMetricRow(if (locale == "en") "Low-stock items" else "Articles sous seuil", lowStockCount.toString() + " / " + inventoryItems.size.toString())
+                    if(siteId in siteIds && inventoryItems != null && canAccessConfiguredRoute(AppRoute.STOCK,role,activityProfile)) DashboardMetricRow(if (locale == "en") "Low-stock items" else "Articles sous seuil", lowStockCount.toString() + " / " + inventoryItems.size.toString())
                     HorizontalDivider()
                     DashboardMetricRow(if (locale == "en") "Pending local operations" else "Opérations locales en attente", pendingOperations.toString())
                     DashboardMetricRow(if (locale == "en") "Peer changes to review" else "Changements reçus à examiner", remoteReviewCount.toString())
@@ -3254,6 +3260,13 @@ private fun dashboardXaf(amount: Long): String =
 
 @Composable
 private fun DashboardMetricRow(label: String, value: String) {
+    if (value.length > 13 || androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.25f) {
+        Column(Modifier.fillMaxWidth().padding(vertical=4.dp)) {
+            Text(label, color=MaterialTheme.colorScheme.onSurfaceVariant, style=MaterialTheme.typography.bodyMedium)
+            Text(value, style=MaterialTheme.typography.titleMedium)
+        }
+        return
+    }
     Row(
         Modifier.fillMaxWidth().heightIn(min = 36.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -3356,7 +3369,7 @@ private fun ModuleMenu(modifier: Modifier, roleCode: String, activityProfile: St
                 }))
         }
         if(results.isEmpty()) item("empty") {
-            Text(localizedLabel("Aucun résultat. Essaie un autre mot.","No results. Try another word.","Alaa ko yiytaa."),
+            Text(localizedLabel("Aucun résultat. Essayez un autre mot.","No results. Try another word.","Alaa ko yiytaa."),
                 modifier=Modifier.padding(vertical=22.dp))
         }
         for (section in groups.map { it.first } + other) {
@@ -3400,7 +3413,7 @@ private fun ServiceLookup(
             label={Text(hint)}, trailingIcon=if(text.isBlank()) null else ({
                 TextButton(onClick={ change("") }) { Text(localizedLabel("Effacer","Clear","Momtu")) }
             }))
-        Row(Modifier.fillMaxWidth().heightIn(min=48.dp).toggleable(filtered,role=Role.Checkbox,onValueChange=filter),
+        Row(Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("ns-lookup-filter").toggleable(filtered,role=Role.Checkbox,onValueChange=filter),
             verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(12.dp)) {
             Checkbox(checked=filtered,onCheckedChange=null)
             Text(caption,Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium)

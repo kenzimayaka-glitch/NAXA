@@ -13,4 +13,12 @@ class ServiceSearchTest {
         assertTrue(matchesModule("  ","Agenda",""))
         assertFalse(matchesModule("stock","Agenda","Planning"))
     }
+    @Test fun countFutureSlotsUntilCameroonMidnight() {
+        val noon = requireNotNull(AppointmentTime.parse("2028-02-29 12:00"))
+        val end = AppointmentTime.endOfDayInclusive(noon)
+        assertEquals("2028-02-29 23:59", AppointmentTime.format(end))
+        assertEquals("2028-03-01 00:00", AppointmentTime.format(end + 1L))
+        assertTrue(requireNotNull(AppointmentTime.parse("2028-02-29 18:30")) in noon..end)
+        assertNull(AppointmentTime.parse("2027-02-29 12:00"))
+    }
 }

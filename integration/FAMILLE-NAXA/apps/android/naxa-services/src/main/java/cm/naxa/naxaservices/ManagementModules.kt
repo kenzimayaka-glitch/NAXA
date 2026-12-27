@@ -265,6 +265,7 @@ fun SubscriptionsContent(modifier: Modifier, api: AuthApi, session: AuthSession)
         access = api.subscriptionAccess(session.accessToken)
     }
     suspend fun load() {
+        snapshot = null
         access = null
         notPaid = false
         val result = api.subscriptionRequest(session.accessToken, JSONObject().put("action", "subscription_list"))
@@ -282,8 +283,19 @@ fun SubscriptionsContent(modifier: Modifier, api: AuthApi, session: AuthSession)
         busy = true
         scope.launch {
             error = null
-            runCatching { action() }.onFailure { error = it.message ?: when (session.account.defaultLocale) { "en" -> "Operation failed."; "ff-CM" -> "Golle ɗee waawataa."; else -> "Opération impossible." } }
-            busy = false
+            try {
+                action()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                error = when(session.account.defaultLocale) {
+                    "en" -> "Could not confirm the operation. Refresh the request before retrying."
+                    "ff-CM" -> "Golle ɗee waawataa. Hesɗitin."
+                    else -> "Opération non confirmée. Actualisez la demande avant de réessayer."
+                }
+            } finally {
+                busy = false
+            }
         }
     }
     val current = intent
@@ -365,13 +377,14 @@ fun SubscriptionsContent(modifier: Modifier, api: AuthApi, session: AuthSession)
                     if (destinations.isEmpty()) Text(when (session.account.defaultLocale) { "en" -> "No NAXA payment destination is enabled."; "ff-CM" -> "Alaa nokkuure yoɓde NAXA. Hoto yoɓ konte goɗɗo."; else -> "Aucune destination NAXA activée. Ne payez pas sur un autre compte." })
                     Button(enabled = !busy && destinations.any { it.optString("channel") == channel }, onClick = {
                         runAction {
+                            sms = ""; payer = ""; date = ""; notPaid = false
                             intent = api.subscriptionRequest(session.accessToken, JSONObject().put("action","subscription_create").put("plan_code",plan).put("months",months).put("channel",channel))
                         }
                     }) { Text(when (session.account.defaultLocale) { "en" -> "Get amount and destination"; "ff-CM" -> "Yiy ceede e nokkuure yoɓde"; else -> "Obtenir le montant et la destination" }) }
                 }
             }
         }
-        if (session.account.roleCode == "promoter" && current != null) item {
+        if (session.account.roleCode == "promoter" && snapshot != null && current != null) item {
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     val operator = when(current.optString("channel")) {
@@ -390,13 +403,13 @@ fun SubscriptionsContent(modifier: Modifier, api: AuthApi, session: AuthSession)
                         if (ussd.isNotEmpty() && activeChannel) {
                             Text(ussd)
                             OutlinedButton(enabled = !busy, onClick = {
-                                runCatching { context.startActivity(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel",ussd,null))) }.onFailure { error = it.message }
+                                runCatching { context.startActivity(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel",ussd,null))) }.onFailure { error = if(fr) "Application Téléphone indisponible." else "Phone app unavailable." }
                             }) { Text(when (session.account.defaultLocale) { "en" -> "Open dialer"; "ff-CM" -> "Uddit telefon"; else -> "Ouvrir le composeur" }) }
                         }
-                        OutlinedTextField(payer, { payer = it.take(20) }, Modifier.fillMaxWidth(), label = { Text(when (session.account.defaultLocale) { "en" -> "Payer phone"; "ff-CM" -> "Tonngoode telefon yoɓooɗo"; else -> "Numéro du payeur" }) }, singleLine = true)
+                        OutlinedTextField(payer, { payer = it.take(20) }, Modifier.fillMaxWidth(), keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(keyboardType=androidx.compose.ui.text.input.KeyboardType.Phone), label = { Text(when (session.account.defaultLocale) { "en" -> "Payer phone"; "ff-CM" -> "Tonngoode telefon yoɓooɗo"; else -> "Numéro du payeur" }) }, singleLine = true)
                         if (current.optString("channel") == "orange_money") OutlinedTextField(date, { date = it.take(16) }, Modifier.fillMaxWidth(), label = { Text(when (session.account.defaultLocale) { "en" -> "Cameroon time (YYYY-MM-DD HH:mm)"; "ff-CM" -> "Ñalnde e sahaa Kameruun (AAAA-MM-JJ HH:mm)"; else -> "Date et heure Cameroun (AAAA-MM-JJ HH:mm)" }) }, singleLine = true)
                         OutlinedTextField(sms, { sms = it.take(8000) }, Modifier.fillMaxWidth(), label = { Text(when (session.account.defaultLocale) { "en" -> "Debit SMS for this transaction"; "ff-CM" -> "SMS njoɓdi ɗee"; else -> "SMS de débit de cette transaction" }) })
-                        Button(enabled = !busy && !notPaid && payer.isNotBlank() && sms.isNotBlank() && (current.optString("channel") != "orange_money" || date.length == 16), onClick = {
+                        Button(enabled = !busy && !notPaid && payer.isNotBlank() && sms.isNotBlank() && (current.optString("channel") != "orange_money" || AppointmentTime.parse(date) != null), onClick = {
                             runAction {
                                 val payload = JSONObject().put("action","subscription_declare").put("intent_id",current.optString("id")).put("sms",sms).put("payer_number",payer)
                                 if (current.optString("channel") == "orange_money") payload.put("occurred_at",java.time.OffsetDateTime.parse(date.replace(' ','T') + ":00+01:00").toString())

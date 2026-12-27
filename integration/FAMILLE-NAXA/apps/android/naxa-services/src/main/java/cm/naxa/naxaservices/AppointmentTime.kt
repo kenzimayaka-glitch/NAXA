@@ -14,6 +14,10 @@ internal object AppointmentTime {
     private val format = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm", Locale.ROOT)
         .withResolverStyle(ResolverStyle.STRICT)
 
+    // The Room query uses inclusive BETWEEN. Cut off immediately before the next local day.
+    fun endOfDayInclusive(millis: Long): Long = Instant.ofEpochMilli(millis).atZone(zone)
+        .toLocalDate().plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli() - 1L
+
     fun format(millis: Long): String = Instant.ofEpochMilli(millis).atZone(zone).format(format)
 
     fun parse(value: String): Long? = try {

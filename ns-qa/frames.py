@@ -5,8 +5,10 @@ print('IMAGES',len(frames))
 print('SAMPLE', [os.path.basename(x) for x in frames[:10]])
 for path in frames:
     name=os.path.basename(path)
-    if not (name.startswith('workspace-') or '-fr-light-' in name or '-fr-light.' in name or 'login-fr' in name or 'DASHBOARD-fr-dark' in name):continue
+    if not (name.startswith(('workspace-','header-', 'back-')) or '-fr-light-' in name or '-fr-light.' in name or 'login-fr' in name or 'DASHBOARD-fr-dark' in name):continue
     im=Image.open(path).convert('RGB')
-    im.thumbnail((260,540))
+    im.thumbnail((220,470))
     o=io.BytesIO();im.save(o,'JPEG',quality=75)
     print('SCREEN',name,base64.b64encode(o.getvalue()).decode())
+
+assert frames, 'Missing Android captures'
