@@ -32,10 +32,28 @@ jobs:
         with:
           gradle-version: '8.13'
           cache-disabled: true
+      - name: Contrôler les classes du journal et de la planification
+        run: |
+          test "$(git hash-object 'packages/core-android/src/main/java/cm/naxa/core/notifications/BriefingWorker.kt')" = '776bd05a4ef567c264d1679f8c1fdb54459a6533'
+          test "$(git hash-object 'packages/core-android/src/main/java/cm/naxa/core/notifications/NotificationChannels.kt')" = 'db3bf1d6592d3b91b28014a85a4319d844519f1f'
+          test "$(git hash-object 'packages/core-android/src/main/java/cm/naxa/core/notifications/BriefingScheduler.kt')" = '65cde676b1dcd5817e4019ed44c91a565e7c9e4e'
+          test "$(git hash-object 'apps/android/naxa-services/build.gradle.kts')" = '9f968026782a4de9ea2d53304fd182b9ea7ebf90'
+          test "$(git hash-object 'apps/android/naxa-services/src/androidTest/java/cm/naxa/naxaservices/AttendanceRebootQualificationTest.kt')" = '01fa2a5b0eec85a5fd14aa3113143337c1cefd0d'
+          test "$(git hash-object 'apps/android/naxa-services/src/androidTest/java/cm/naxa/naxaservices/auth/B1OfflineVaultQualificationTest.kt')" = '87d3ff9b0c33ac1dd845dcce98faf338c4ab709d'
+          test "$(git hash-object 'scripts/naxa-services/reboot-journal-recipe.sh')" = '3e1e97237d85736111405dc3ee1af4abff9145fc'
       - name: Compilation et tests du module
         run: |
-          bash qa/naxa-services/build.sh --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process :naxa-services:assembleDebug :naxa-services:assembleDebugAndroidTest
+          bash qa/naxa-services/build.sh -PNS_ENABLE_COMMISSION_RECONCILIATION=true -PNS_ENABLE_BILLING_V23=true -PNS_ENABLE_ATTENDANCE=true --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process :naxa-services:testDebugUnitTest :naxa-services:assembleDebug :naxa-services:assembleDebugAndroidTest :naxa-services:compileReleaseKotlin
       - run: sudo chown "$(id -u)" /dev/kvm
+      - name: Contrôler le bilan unitaire
+        run: |
+          python - <<'PY'
+          import glob,xml.etree.ElementTree as ET
+          suites = [ET.parse(p).getroot() for p in glob.glob("apps/android/naxa-services/build/test-results/testDebugUnitTest/TEST-*.xml")]
+          counts=[sum(int(s.get(k,0)) for s in suites) for k in ('tests','failures','errors','skipped')]
+          print('UNIT TOTAL',counts)
+          assert counts==[85,0,0,0]
+          PY
       - name: Utiliser les APK de la compilation autonome précédente
         run: |
           set -euo pipefail
@@ -49,4 +67,31 @@ jobs:
           arch: x86_64
           target: google_apis
           disable-animations: true
-          script: cd "$GITHUB_WORKSPACE/integration/FAMILLE-NAXA" && bash "$RUNNER_TEMP/verify-reboot.sh"
+          script: |
+            cd "$GITHUB_WORKSPACE/integration/FAMILLE-NAXA" && bash "$RUNNER_TEMP/verify-reboot.sh"
+            cd "$GITHUB_WORKSPACE/integration/FAMILLE-NAXA" && bash qa/naxa-services/build.sh -PNS_ENABLE_COMMISSION_RECONCILIATION=true -PNS_ENABLE_BILLING_V23=true -PNS_ENABLE_ATTENDANCE=true --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process -Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.naxaservices.CommissionSettingsUiInstrumentedTest :naxa-services:connectedDebugAndroidTest
+      - name: Verify exact B4-03 native commission instrumented outcomes
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          root = Path("apps/android/naxa-services/build/outputs/androidTest-results/connected")
+          expected = {
+              "promoterCanConfigureAllScopesAndRetireWithoutDefaultRate",
+              "nonPromoterCannotReachSettingsOrTransport",
+          }
+          observed = {name: [] for name in expected}
+          for file in sorted(root.rglob("*.xml")):
+              for case in ET.parse(file).getroot().iter("testcase"):
+                  if case.get("classname") != "cm.naxa.naxaservices.CommissionSettingsUiInstrumentedTest":
+                      continue
+                  name = case.get("name")
+                  if name in observed:
+                      observed[name].append(not any(case.find(tag) is not None for tag in ("failure", "error", "skipped")))
+          for name, outcomes in sorted(observed.items()):
+              if outcomes != [True]:
+                  raise SystemExit(f"B4-03 native evidence missing, duplicate, skipped or failed: {name}")
+              print(f"PASS B4-03 native Compose exact test: {name}")
+          print("B4-03 native transport double only; not hosted or canonical RPC evidence.")
+          PY
