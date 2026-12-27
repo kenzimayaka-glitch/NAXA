@@ -1,0 +1,113 @@
+name: Services 030 isolated restore
+on:
+  push:
+    branches: [qa/services-030-restauration-20261227]
+    paths: ['qa-ns-restore/**', '.github/workflows/ns-restore-030.yml']
+permissions:
+  contents: read
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            qa-ns-restore
+            qa-phase/coherent
+            qa-registre
+            qa-session
+            qa-controles
+            qa-web-exact
+            integration/FAMILLE-NAXA/.github/scripts/naxa-services
+            integration/FAMILLE-NAXA/.github/workflows
+            integration/FAMILLE-NAXA/docs/naxa-services/operations
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-customer-promotions
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-notifications
+            integration/FAMILLE-NAXA/scripts/naxa-services
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-referrals
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-meeting-media
+            integration/FAMILLE-NAXA/supabase/functions/_shared
+            integration/FAMILLE-NAXA/infra/backup
+            integration/FAMILLE-NAXA/supabase/drafts
+            integration/FAMILLE-NAXA/supabase/tests/drafts
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-auth
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-accounting
+            integration/FAMILLE-NAXA/supabase/functions/naxa-services-attendance-cleanup
+      - uses: supabase/setup-cli@afb1b15109756ea5cf9d8985a359d9095235ca2b
+        with:
+          version: 2.122.1
+      - name: Restore synthetic authorized subset to disposable Supabase
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ns-replay"
+          cd "$RUNNER_TEMP/ns-replay"
+          supabase --version
+          supabase init
+          # Email catcher is not part of the Services authentication path. Keep it
+          # enabled, but allocate a fresh loopback host port instead of 54324.
+          python3 - <<'PY'
+          import pathlib, re, socket, tomllib
+          p = pathlib.Path("supabase/config.toml")
+          raw = p.read_text()
+          parsed = tomllib.loads(raw)
+          sections = [name for name in ("local_smtp", "inbucket", "mailpit") if name in parsed]
+          if len(sections) != 1 or "port" not in parsed[sections[0]]:
+              raise SystemExit("Unexpected local mail configuration")
+          with socket.socket() as sock:
+              sock.bind(("127.0.0.1", 0))
+              port = sock.getsockname()[1]
+          section = sections[0]
+          pattern = r"(?ms)(^\[" + re.escape(section) + r"\]\s*\n(?:(?!^\[).)*?^port\s*=\s*)\d+"
+          updated, count = re.subn(pattern, lambda m: m.group(1) + str(port), raw, count=1)
+          if count != 1 or tomllib.loads(updated)[section]["port"] != port:
+              raise SystemExit("Local mail port replacement failed")
+          p.write_text(updated)
+          print("Isolated mail catcher port configured:", port)
+          PY
+          umask 077
+          supabase start > "$RUNNER_TEMP/ns-start.out"
+          trap 'supabase stop --no-backup >/dev/null' EXIT
+          supabase status -o env > "$RUNNER_TEMP/ns-local.env"
+          set -a
+          source "$RUNNER_TEMP/ns-local.env"
+          set +a
+          [[ "$API_URL" == http://127.0.0.1:54321 ]]
+          [[ "$DB_URL" == *@127.0.0.1:54322/postgres ]]
+          mkdir "$RUNNER_TEMP/restore"
+          (
+          cd "$RUNNER_TEMP/restore"
+          for path in integration/FAMILLE-NAXA qa-registre qa-session qa-controles qa-web-exact qa-phase/coherent/snapshot; do
+            cp -a "$GITHUB_WORKSPACE/$path/." .
+          done
+          python3 - <<'PY'
+          import os,pathlib,json,hashlib
+          m=json.load(open(os.environ['GITHUB_WORKSPACE']+'/qa-phase/coherent/manifests/qa-web-exact.json'))
+          assert m['commit']=='f2c9c097180904ccd0f15b4187015f3f298fabc4'
+          for p,h in m['blobs'].items():
+              if p.startswith(('supabase/drafts/','docs/naxa-services/hosted-migrations/')):
+                  b=pathlib.Path(p).read_bytes()
+                  assert hashlib.sha1(b"blob %d\0"%len(b)+b).hexdigest()==h,p
+          print('Source SQL',m['commit'])
+          PY
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -c "create extension if not exists pgcrypto with schema extensions"
+          for file in naxa_services_v1.sql naxa_services_v2_activity_onboarding_management.sql naxa_services_v3_operations_rewards_sync.sql naxa_services_v4_supplier_accounting_forecast.sql naxa_services_referrals_v1.sql naxa_services_v5_customer_referrals_promotions.sql naxa_services_v6_notifications.sql naxa_services_v7_financial_controls.sql naxa_services_v8_subscription_payment.sql; do
+            test "$(tail -n 1 "supabase/drafts/$file")" = "rollback;" || exit 1
+            sed -E '$s/rollback;/commit/' "supabase/drafts/$file" | psql "$DB_URL" -v ON_ERROR_STOP=1 >/dev/null
+            echo "Applied local draft: $file"
+          done
+          for file in 20261126080317_naxa_services_strict_site_management_scope.sql 20261126133458_naxa_services_push_only_notification_claim.sql 20261126133841_naxa_services_bound_push_tokens.sql 20261126140054_naxa_services_notification_device_deliveries.sql 20261126140440_naxa_services_private_profile_photo_access.sql; do
+            psql "$DB_URL" -v ON_ERROR_STOP=1 -f "docs/naxa-services/hosted-migrations/$file" >/dev/null
+            echo "Applied local archive: $file"
+          done
+          psql "$DB_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          insert into storage.buckets(id,name,public,file_size_limit,allowed_mime_types)
+          values('ns-profile-photos','ns-profile-photos',false,2097152,array['image/jpeg','image/png','image/webp']);
+          notify pgrst, 'reload schema';
+          SQL
+          sleep 3
+          node "$GITHUB_WORKSPACE/qa-ns-restore/restore.mjs"
+          )
+          psql "$DB_URL" -Atc "select count(*) from storage.objects where bucket_id='ns-profile-photos'" | grep -Fx 2
