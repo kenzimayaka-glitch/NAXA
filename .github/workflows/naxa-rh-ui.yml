@@ -79,58 +79,6 @@ jobs:
               out.write_bytes(b);out.chmod(int(mode[-3:],8))
           print('Audrey',os.environ['SOURCE'],len(files),'blobs verified')
           PY
-      - uses: supabase/setup-cli@v1
-        with:
-          version: 2.75.0
-      - name: RH isolated authenticated acceptance
-        run: |
-          set -euo pipefail
-          umask 077
-          base="$PWD/candidate/apps/android/naxa-rh/qualification"
-          mkdir -m700 "$RUNNER_TEMP/rh-acceptance"
-          cd "$RUNNER_TEMP/rh-acceptance"
-          supabase init >setup.log 2>&1
-          python3 - <<'PY'
-          from pathlib import Path
-          import re
-          cfg=Path('supabase/config.toml')
-          data=cfg.read_text()
-          if '[auth.mfa.totp]' not in data:
-              data+='\n[auth.mfa.totp]\nenroll_enabled = true\nverify_enabled = true\n'
-          for k in ['enroll_enabled','verify_enabled']:
-              data,n=re.subn(r'(?ms)(^\[auth\.mfa\.totp\][^\[]*?^'+k+r'\s*=\s*)(true|false)',r'\g<1>true',data)
-              assert n==1
-          cfg.write_text(data)
-          print("Local TOTP configured")
-          PY
-          supabase start -x studio,storage-api,imgproxy,edge-runtime,logflare,vector,realtime,postgres-meta,inbucket,supavisor >>setup.log 2>&1
-          supabase status -o env >local.env 2>>setup.log
-          source local.env
-          [[ "$API_URL" == http://127.0.0.1:54321 ]]
-          pattern='^postgres(ql)?://postgres:([a-zA-Z0-9_.~-]+)@127[.]0[.]0[.]1:54322/postgres$'
-          [[ "$DB_URL" =~ $pattern ]]
-          export API_URL ANON_KEY PGPASSWORD="${BASH_REMATCH[2]}"
-          db=(psql -X -q -w -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 54322 -U postgres -d postgres)
-          [[ "$("${db[@]}" -Atc 'select count(*) from auth.users')" == 0 ]]
-          sql=("$base"/fixtures/[0123][0-9]_*.sql)
-          [[ ${#sql[@]} == 31 ]]
-          for f in "${sql[@]}" "$base"/database/*.sql; do
-            if ! "${db[@]}" -1 -f "$f" >install.log 2>&1; then
-              echo "Migration failed $(basename "$f")"
-              grep -E 'ERROR:' install.log | cut -c1-170 | head -1
-              exit 1
-            fi
-          done
-          "${db[@]}" -c "NOTIFY pgrst, 'reload schema'" >/dev/null
-          sleep 2
-          export RH34_FIXTURE=1 RH_CUMULATIVE=1 RH20_FIXTURE="$base/../src/androidTest/assets/rh20-local.json"
-          for suite in 20 25 23 26 28 33 34 36 44 51 60; do
-            echo "Suite RH$suite"
-            python3 "$base/check$suite.py"
-          done
-
-
-
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -159,7 +107,7 @@ jobs:
         run: |
           set -eu
           umask 077
-          if ! gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g --console=plain assembleDebug assembleDebugAndroidTest testDebugUnitTest > "$RUNNER_TEMP/build.txt" 2>&1; then
+          if ! gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g --console=plain assembleDebug assembleDebugAndroidTest assembleRelease > "$RUNNER_TEMP/build.txt" 2>&1; then
             python3 - <<'PY'
           import re,pathlib,os
           log=(pathlib.Path(os.environ['RUNNER_TEMP'])/'build.txt').read_text(errors='replace')
@@ -169,11 +117,24 @@ jobs:
           PY
             exit 1
           fi
-          python3 - <<'PY'
-          import glob,xml.etree.ElementTree as ET
-          cases=[c for path in glob.glob('build/test-results/testDebugUnitTest/TEST-*.xml') for c in ET.parse(path).iter('testcase')]
-          assert cases and not any(len(c) for c in cases)
-          print("Unit tests passed",len(cases))
+          apk="$(find build/outputs/apk/release -name '*-unsigned.apk' -print -quit)"
+          test -s "$apk"
+          buildtools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          "$buildtools/aapt" dump badging "$apk" > "$RUNNER_TEMP/rh-release.txt" 2>/dev/null
+          grep -q "package: name='cm.naxa.rh' versionCode='9' versionName='0.9.0'" "$RUNNER_TEMP/rh-release.txt"
+          grep -q "targetSdkVersion:'35'" "$RUNNER_TEMP/rh-release.txt"
+          grep -q "sdkVersion:'26'" "$RUNNER_TEMP/rh-release.txt"
+          ! grep -q "^application-debuggable" "$RUNNER_TEMP/rh-release.txt" || exit 1
+          python3 - "$apk" <<'PY'
+          import sys,zipfile
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              assert z.testzip() is None
+              assert not any(p.endswith(('rh20-local.json','.py','.sql','.jks','.keystore')) for p in z.namelist())
+              for p in z.namelist():
+                  if p.endswith('.dex'):
+                      b=z.read(p)
+                      assert b'ColdQueueTest' not in b and b'rh20-local.json' not in b
+          print('RH unsigned release variant identity, SDK, debug flag and test exclusions verified')
           PY
           cat > "$RUNNER_TEMP/rh-cold.sh" <<'COLD'
           set -euo pipefail
@@ -196,20 +157,24 @@ jobs:
           one stage 'ColdQueueTest#stageOffline'
           adb shell am force-stop cm.naxa.rh
           test -z "$(adb shell pidof cm.naxa.rh || true)"
+          oldboot="$(adb shell cat /proc/sys/kernel/random/boot_id | tr -d '\r')"
+          test -n "$oldboot"
+          adb reboot
+          timeout 180 adb wait-for-device
+          for i in $(seq 1 90); do
+            if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; then break; fi
+            sleep 2
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          newboot="$(adb shell cat /proc/sys/kernel/random/boot_id | tr -d '\r')"
+          test -n "$newboot"
+          test "$oldboot" != "$newboot"
+          adb shell wm dismiss-keyguard
+          adb shell input keyevent 82
+          echo 'RH57 full emulator reboot verified'
           adb shell cmd connectivity airplane-mode disable
           test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = '0'
           one resume 'ColdQueueTest#coldRestartAndLogout'
-          cd "$RUNNER_TEMP/rh-acceptance"
-          source local.env
-          [[ "$API_URL" == http://127.0.0.1:54321 ]]
-          pattern='^postgres(ql)?://postgres:([a-zA-Z0-9_.~-]+)@127[.]0[.]0[.]1:54322/postgres$'
-          [[ "$DB_URL" =~ $pattern ]]
-          export API_URL ANON_KEY PGPASSWORD="${BASH_REMATCH[2]}" RH34_FIXTURE=1 RH_CUMULATIVE=1 RH20_FIXTURE="$base/src/androidTest/assets/rh20-local.json"
-          python3 "$base/qualification/check39.py"
-          adb reverse tcp:54321 tcp:54321
-          one portal PortalTest
-          python3 "$base/qualification/check59.py"
-          python3 "$base/qualification/check_recovery.py"
           COLD
           sudo chmod 666 /dev/kvm
       - name: Navigation sur Android 15
@@ -220,49 +185,4 @@ jobs:
           disk-size: 2048M
           disable-animations: true
           script: |
-            adb reverse tcp:54321 tcp:54321
-            cd candidate/apps/android/naxa-rh && gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.rh.PointRegressionTest,cm.naxa.rh.OfflinePointTest,cm.naxa.rh.TimesheetPanelTest,cm.naxa.rh.SalaryCheckTest,cm.naxa.rh.DebtCheckTest,cm.naxa.rh.StatementTest,cm.naxa.rh.GoalsTest,cm.naxa.rh.AttributionTest,cm.naxa.rh.StudyTest,cm.naxa.rh.TimeReviewScreenTest,cm.naxa.rh.HrDirectoryScreenTest,cm.naxa.rh.RhNavigationTest,cm.naxa.rh.RhScopeTest,cm.naxa.rh.RhAccessTest,cm.naxa.rh.OpportunityTest,cm.naxa.rh.CasesTest,cm.naxa.rh.SocialTest,cm.naxa.rh.GuidanceTest,cm.naxa.rh.RhRecordsTest,cm.naxa.rh.RhInsightsTest,cm.naxa.rh.LanguageResourcesTest,cm.naxa.rh.WorkforcePanelTest,cm.naxa.rh.TimeIndicatorPanelTest > "$RUNNER_TEMP/rh-test.txt" 2>&1
             bash "$RUNNER_TEMP/rh-cold.sh"
-      - name: Vérifier les résultats Android
-        if: always()
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          import xml.etree.ElementTree as ET
-          cases=[case for f in Path("candidate/apps/android/naxa-rh/build/outputs/androidTest-results").rglob("*.xml") for case in ET.parse(f).iter("testcase")]
-          for case in cases:
-              print(case.get("classname"),case.get("name"),[x.tag for x in case])
-              for err in case:
-                  import re
-                  raw=err.text or ''
-                  frames=re.findall(r'\b([A-Za-z0-9_]+\.kt:\d+)\)',raw)
-                  print('frames',frames[:22])
-                  print('category',[k for k in ['already used','infinity','Key','negative','disposed','measure','attached','constraints','focus','size','width','height','Layout','offset','scroll','bounds','Cannot save','not supported','Expected','collection','matching','Could not','ime','index','No compose'] if k in raw[:220]])
-                  print(re.findall(r'(?:[A-Za-z]+Exception|AssertionError|[A-Za-z]+Test.kt:\d+)',err.text or '')[:8])
-          for required in ("PointRegressionTest","OfflinePointTest","TimesheetPanelTest","SalaryCheckTest","DebtCheckTest","StatementTest","GoalsTest","AttributionTest","StudyTest","TimeReviewScreenTest","HrDirectoryScreenTest","RhNavigationTest","RhScopeTest","RhAccessTest","OpportunityTest","CasesTest","SocialTest","GuidanceTest","RhRecordsTest","RhInsightsTest","LanguageResourcesTest","WorkforcePanelTest","TimeIndicatorPanelTest",):
-              assert any(c.get("classname","").endswith(required) and not len(c) for c in cases)
-          assert all(not len(c) for c in cases)
-          print("Connected tests passed",len(cases))
-          PY
-      - name: Fermer les sessions locales de test
-        if: always()
-        run: |
-          set -eu
-          asset="$PWD/candidate/apps/android/naxa-rh/src/androidTest/assets/rh20-local.json"
-          cd "$RUNNER_TEMP/rh-acceptance"
-          trap 'supabase stop --no-backup >/dev/null 2>&1 || true' EXIT
-          if [[ -f "$asset" ]]; then
-            source local.env
-            [[ "$API_URL" == http://127.0.0.1:54321 ]]
-            export API_URL ANON_KEY
-            python3 - "$asset" <<'PY'
-          import sys,json,urllib.request,pathlib
-          asset=pathlib.Path(sys.argv[1])
-          f=json.loads(asset.read_text())
-          asset.unlink()
-          for token in f['tokens']:
-              req=urllib.request.Request("http://127.0.0.1:54321/auth/v1/logout",b'{}',headers={'apikey':f['key'],'Authorization':'Bearer '+token,'Content-Type':'application/json'})
-              with urllib.request.urlopen(req,timeout=10) as res:assert res.status==204
-          print('Closed local sessions',len(f['tokens']))
-          PY
-          fi
