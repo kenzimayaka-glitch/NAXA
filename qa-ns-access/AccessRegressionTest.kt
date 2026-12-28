@@ -90,6 +90,22 @@ class AccessRegressionTest {
         Assert.assertTrue(uri.getQueryParameter("text")!!.contains("NAXA Services"))
     }
  }
+ @Test fun readerIdentityAndIntent(){
+    Assert.assertTrue(talkBackComponent("com.google.android.marvin.talkback","com.google.android.marvin.talkback.TalkBackService"))
+    Assert.assertFalse(talkBackComponent("other","x.TalkBackService"))
+    Assert.assertFalse(talkBackComponent("com.google.android.marvin.talkback","x.OtherService"))
+    val intent=talkBackSettings()
+    Assert.assertEquals(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS,intent.action)
+    Assert.assertNull(intent.extras)
+    Assert.assertNull(intent.data)
+ }
+ @Test fun recoveryReader(){
+    screen.setContent { NaxaServicesTheme(light=false){ RecoveryScreen(false,null,false,{_,_->},{}) } }
+    screen.onNodeWithTag("services-accessibility").performScrollTo().performClick()
+    screen.onNodeWithTag("reader-status").assertIsDisplayed()
+    screen.onNodeWithTag("reader-close").performScrollTo().performClick()
+    screen.onNodeWithTag("reader-status").assertDoesNotExist()
+ }
  @Test fun dayFrench()=render("fr",true,1f,"Besoin d’un compte ?")
  @Test fun nightEnglish()=render("en",false,1f,"Need an account?")
  @Test fun dayArabic()=render("ar",true,1f,"هل تحتاج إلى حساب؟")
@@ -123,6 +139,11 @@ class AccessRegressionTest {
         val output=java.io.File(System.getenv("RUNNER_TEMP"),"access-"+tag+"-"+light+".png")
         output.outputStream().use { check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it)) }
     }
+    val access=screen.onNodeWithTag("services-accessibility").performScrollTo().assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+    access.performClick()
+    screen.onNodeWithTag("reader-status").performScrollTo().assertIsDisplayed().assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion))
+    screen.onNodeWithTag("reader-settings").performScrollTo().assertIsDisplayed().assertHasClickAction().assertHeightIsAtLeast(48.dp)
+    screen.onNodeWithTag("reader-close").performScrollTo().performClick()
     screen.onNodeWithTag("access-account").performScrollTo().assertIsDisplayed()
     val recover=screen.onNodeWithTag("access-recover").performScrollTo().assertIsDisplayed()
     val a=screen.onNodeWithTag("access-stay").fetchSemanticsNode().boundsInRoot
