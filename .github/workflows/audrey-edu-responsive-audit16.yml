@@ -1,0 +1,86 @@
+name: NAXA Edu · Contrôle public de lecture et de navigation
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/audrey-edu-responsive-audit16.yml']
+permissions:
+  contents: read
+jobs:
+  production:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Contrôler les destinations publiques sur écran étroit, tablette et ordinateur
+        run: |
+          set -euo pipefail
+          npm install --no-fund --no-audit --ignore-scripts playwright@1.56.1
+          export CHROME_PATH="$(command -v google-chrome)"
+          node --input-type=module <<'JS'
+          import {chromium} from "playwright";
+          import assert from "node:assert/strict";
+          const origin="https://naxa-edu.naxa-home.workers.dev";
+          const browser=await chromium.launch({executablePath:process.env.CHROME_PATH});
+          try {
+            const ctx=await browser.newContext({locale:"fr",viewport:{width:360,height:800},reducedMotion:"reduce"});
+            const p=await ctx.newPage(),errors=[];
+            p.on("pageerror",()=>errors.push("js"));
+            p.setDefaultTimeout(12000);
+            await p.goto(origin+"/app/");
+            await p.waitForFunction(()=>navigator.serviceWorker.controller?.scriptURL.endsWith("/app/sw.js"));
+            const assets=await p.evaluate(()=>[...document.querySelectorAll("script[src],link[rel=stylesheet]")].map(x=>new URL(x.src||x.href).pathname));
+            console.log("EDU_PUBLIC_ASSETS",assets);
+            assert.deepEqual(assets.sort(),["/app/assets/index-C8pOtIp3.js","/app/assets/index-CoAB3jtn.css"]);
+            const check=async (lang,width,id,size)=>{
+              const overflow=await p.evaluate(()=>{
+                const fail=[...document.querySelectorAll(".edu :is(button,a,select,input)")].filter(el=>{
+                  const r=el.getBoundingClientRect();
+                  return r.width && (r.width<47.99 || r.height<47.99 || r.left<-.5 || r.right>innerWidth+.5);
+                }).map(el=>el.tagName+"."+el.className);
+                if(document.documentElement.scrollWidth>innerWidth)fail.push("scroll");
+                return fail;
+              });
+              if(overflow.length)errors.push([lang,width,id,size,overflow]);
+            };
+            const tab=async id=>{
+              await p.locator("nav [data-tab="+id+"]").focus();
+              await p.keyboard.press("Enter");
+              await p.locator('[data-view="'+id+'"]:visible').waitFor();
+            };
+            for(const mode of ["online","offline"]){
+              if(mode==="offline"){
+                await ctx.setOffline(true);await p.reload();
+                await p.locator(".offline").waitFor();
+              }
+              for(const lang of ["fr","en","ar","ff"]){
+                await p.locator(".eduTop button").last().click();
+                await p.locator("dialog select").selectOption(lang);
+                await p.keyboard.press("Escape");
+                assert.equal(await p.locator("html").getAttribute("dir"),lang==="ar"?"rtl":"ltr");
+                for(const width of [320,390,768,1366]){
+                  await p.setViewportSize({width,height:width>800?850:760});
+                  for(const id of ["home","school","practice","books","prices"]){
+                    await tab(id);
+                    for(const size of [100,200]){
+                      await p.evaluate(size=>document.documentElement.style.fontSize=size+"%",size);
+                      await check(lang,width,id,size);
+                    }
+                    await p.evaluate(()=>document.documentElement.style.removeProperty("font-size"));
+                  }
+                }
+                console.log("EDU_WEB_NAV",mode,lang,40);
+              }
+            }
+            const urls=await p.evaluate(async()=>{const keys=await caches.keys();return (await Promise.all(keys.map(async k=>(await (await caches.open(k)).keys()).map(r=>new URL(r.url).pathname)))).flat()});
+            assert.equal(urls.length,8);assert.ok(urls.every(x=>x.startsWith("/app/")&&!x.includes("/api/")));
+            await ctx.setOffline(false);
+            await p.reload();await p.locator("nav [data-tab=home]").waitFor();
+            await p.locator(".offline").waitFor({state:"hidden"});
+            console.log("EDU_WEB_ERRORS",errors.length,JSON.stringify(errors.slice(0,5)));
+            assert.equal(errors.length,0);
+            console.log("EDU_WEB_OK 320 layouts, keyboard activation, 8 cached public resources and recovery");
+          }finally{await browser.close()}
+          JS
