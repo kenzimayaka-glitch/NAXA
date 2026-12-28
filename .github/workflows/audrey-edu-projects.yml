@@ -1,4 +1,4 @@
-name: NAXA Edu · Ateliers · appel privé et signalement différé
+name: NAXA Edu · Ateliers · relais TLS isolé et retrait des droits
 on:
   push:
     branches: [main]
@@ -6,9 +6,9 @@ on:
 permissions:
   contents: read
 env:
-  SOURCE: "57931493119d769417a3dc00f2e28177b2d0c6c6"
+  SOURCE: "829a5269f251621e193d9fdadd838064b56beccf"
   LANE: ea
-  PACK: "6bdc1fbfbc3f0f3762b9e5d043b054726643b2acee163a0ab98c4635f5144a3f"
+  PACK: "6c80dee23a3c2261035bd2b87025e684638512f6298d1123fa3c4580ba059628"
 jobs:
   verify:
     if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main'
@@ -105,5 +105,35 @@ jobs:
           node --test test/{parent-access,licence-pricing,teacher-session,family-calendar,school-transfer,school-portal-http,school-case}.test.mjs
       - name: Rapprocher les quatre vues privées après coupure du navigateur
         run: |
+          set -euo pipefail
+          umask 077
+          lab="$RUNNER_TEMP/private-rtc"
+          mkdir -p "$lab"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libnss3-tools
+          sudo systemctl mask coturn.service
+          sudo apt-get install -y --no-install-recommends coturn
+          cd "$lab"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Ephemeral local school CA' -keyout ca.key -out ca.pem 2>/dev/null
+          openssl req -new -newkey rsa:2048 -nodes -subj '/CN=127.0.0.1' -out server.csr -keyout server.key 2>/dev/null
+          printf '%s\n' 'subjectAltName=IP:127.0.0.1' 'extendedKeyUsage=serverAuth' 'basicConstraints=CA:FALSE' > ext
+          openssl x509 -req -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial -out server.pem -days 1 -extfile ext 2>/dev/null
+          rm ca.key
+          export HOME="$lab/home"
+          for profile in "$HOME/.pki/nssdb" "$HOME/.local/share/pki/nssdb"; do
+             mkdir -p "$profile"
+             certutil -N -d sql:"$profile" --empty-password
+             certutil -A -n Lab -d sql:"$profile" -t 'C,,' -i ca.pem
+          done
+          export TURN_USER="$(openssl rand -hex 12)" TURN_PASSWORD="$(openssl rand -hex 24)" EDU_TEST_TURN=tls
+          echo "::add-mask::$TURN_PASSWORD"
+          printf '%s\n' "listening-ip=127.0.0.1" "relay-ip=127.0.0.1" "allow-loopback-peers" "no-multicast-peers" "no-cli" "no-tcp" "no-udp" "no-dtls" "realm=lab.invalid" "lt-cred-mech" "user=$TURN_USER:$TURN_PASSWORD" "denied-peer-ip=0.0.0.0-255.255.255.255" "allowed-peer-ip=127.0.0.1" "cert=$lab/server.pem" "pkey=$lab/server.key" "pidfile=$lab/pid" "no-tlsv1" "no-tlsv1_1" > turn.conf
+          turnserver -c "$lab/turn.conf" > "$lab/log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" || true; rm -rf "$lab"' EXIT
+          sleep 3
+          kill -0 "$pid"
+          openssl s_client -connect 127.0.0.1:5349 -verify_ip 127.0.0.1 -verify_return_error -CAfile ca.pem -brief < /dev/null
+          cd "$GITHUB_WORKSPACE"
           export CHROME_PATH="$(command -v google-chrome)"
           node apps/web/campus237/test/workshop-followup.pg.mjs
