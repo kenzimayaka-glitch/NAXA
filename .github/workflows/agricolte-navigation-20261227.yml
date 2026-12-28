@@ -12,8 +12,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 42
     env:
-      SOURCE: a82fe8be27d2f116f0020dd9faf39eba6468b65f
-      CHECKSUM: dfee024260e920205aa64212b22045823a64719a106d6029ff8a313be44f7512
+      SOURCE: 14b08628a3b552cbebe905bc7d54496da1038f1b
+      CHECKSUM: dd89baaf9a1f7e8916e1d478d060b040fc374d8d0cb692bc918a698b9bf40e96
       APP: agricolte-navigation
     steps:
       - name: Préparer le canal éphémère du runner
@@ -71,8 +71,8 @@ jobs:
           assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
           pkg=json.loads(zlib.decompress(plain))
           assert pkg['ref']==os.environ["SOURCE"]
-          assert len(pkg['manifest'])==323 and set(pkg['manifest'])==set(pkg['files'])
-          assert {p for p in pkg['manifest'] if not p.startswith("apps/android/kultiva/")}=={"docs/apps/kultiva/distribution-024/prepare.py","docs/apps/kultiva/distribution-024/manifest.json"}
+          assert len(pkg['manifest'])==322 and set(pkg['manifest'])==set(pkg['files'])
+          assert all(p.startswith("apps/android/kultiva/") or p=="docs/apps/kultiva/recette-android/AccessKeyboardTest.kt" for p in pkg['manifest'])
           for p,(mode,digest,size) in pkg['manifest'].items():
               assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
               b=base64.b64decode(pkg['files'][p])
@@ -83,47 +83,110 @@ jobs:
               out.chmod(int(mode[-3:],8))
           print('Fichiers vérifiés',len(pkg['manifest']),'Audrey',pkg['ref'])
           PY
-      - name: Reconstituer le lot en lecture seule et contrôler les enveloppes avec des données fictives
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          cache-disabled: true
+      - uses: actions/checkout@v4
+        with:
+          ref: 395f7ad447a8d973cca560ce228de47a947160ab
+          sparse-checkout: integration/FAMILLE-NAXA/apps/web/kultiva/scientific-data
+          persist-credentials: false
+          path: asset
+      - name: Exiger exactement le corpus historique sans activer de conseils
         run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import sys,os
-          from pathlib import Path
-          sys.path.insert(0,"docs/apps/kultiva/distribution-024")
-          import prepare as p
-          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
-          from cryptography.exceptions import InvalidTag
-          from hashlib import sha256
-          def digest(d):return sha256(d).hexdigest()
-          def rejects(exc,fn):
-              try:fn()
-              except exc:return
-              raise AssertionError("Expected rejection")
-          good=p.sources_from_reader(lambda name:Path(name).read_bytes())
-          assert len(good)==781032
-          print("AGRI_SOURCE",len(good),digest(good))
-          rejects(ValueError,lambda:p.sources_from_reader(lambda name:Path(name).read_bytes()+b"x"))
-          print("AGRI_INPUT_CHANGE_REJECTED")
-          tiny=b"isolated test data"
-          private=X25519PrivateKey.generate()
-          data=p.capsule(tiny,p.public_key(private).hex())
-          aes=p.derive(private.exchange(X25519PublicKey.from_public_bytes(data[:32])),b"github-actions-audrey-ci")
-          assert AESGCM(aes).decrypt(data[32:44],data[44:],None)==tiny
-          print("AGRI_RECEIVE_OK")
-          run='123'
-          label=b'agricolte-024:123'
-          sender=X25519PrivateKey.generate()
-          key=p.derive(sender.exchange(private.public_key()),label)
-          nonce=os.urandom(12)
-          msg=p.public_key(sender)+nonce+AESGCM(key).encrypt(nonce,tiny,label)
-          def read(x=msg,k=private,n=run,s=digest(tiny)):
-              return p.read_delivery(x,n,k,digest(x),s)
-          assert read()==tiny
-          rejects(InvalidTag,lambda:read(k=X25519PrivateKey.generate()))
-          rejects(InvalidTag,lambda:read(n='456'))
-          rejects(InvalidTag,lambda:read(x=msg[:-1]+bytes([msg[-1]^1])))
-          rejects(ValueError,lambda:read(s=digest(b'wrong')))
-          rejects(ValueError,lambda:p.archives(p.__file__,p.__file__))
-          print("AGRI_SYNTHETIC_DELIVERY_OK NEGATIVE_CASES 5")
-          PY
+          set -eu
+          f=apps/web/kultiva/scientific-data/evidence.json
+          mkdir -p "$(dirname "$f")"
+          cp "asset/integration/FAMILLE-NAXA/$f" "$f"
+          test "$(git hash-object "$f")" = 5ca2044f7333f1e6600f23caf6c9f4741ce77d9e
+      - name: Incorporer la photographie historique et contrôler son empreinte
+        run: |
+          bash apps/android/kultiva/prepare-hero.sh
+          bash apps/android/kultiva/prepare-fonts.sh
+      - name: Assembler exclusivement les entrées du contrôle du clavier
+        id: build
+        run: |
+          set -eu
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' 'platform-tools' >/dev/null
+          app=apps/android/kultiva
+          mkdir -p "$app/src/debug"
+          test ! -e "$app/src/debug/AndroidManifest.xml"
+          printf '%s\n' '<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:testOnly="true"/></manifest>' > "$app/src/debug/AndroidManifest.xml"
+          printf '\nandroid { buildTypes.getByName("debug").isDebuggable = false }\n' >> "$app/build.gradle.kts"
+          cp docs/apps/kultiva/recette-android/AccessKeyboardTest.kt "$app/src/androidTest/java/cm/naxa/kultiva/AccessKeyboardTest.kt"
+          build_ok=0
+          for backoff in 0 110 260; do
+            sleep "$backoff"
+            if gradle --no-daemon -Dorg.gradle.internal.repository.max.retries=2 -Dorg.gradle.internal.repository.initial.backoff=3000 --max-workers=2 -Dorg.gradle.jvmargs="-Xmx6g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" -p apps/android/kultiva --stacktrace assembleDebug assembleDebugAndroidTest >"$RUNNER_TEMP/build.log" 2>&1; then
+              build_ok=1
+              break
+            fi
+            grep -Eq 'status code 429|status code 50[234]|timed out|Connection reset' "$RUNNER_TEMP/build.log" || break
+            grep -Eo 'https://[[:alnum:].-]+/' "$RUNNER_TEMP/build.log" | grep -E '^https://(repo.maven.apache.org|plugins.gradle.org|dl.google.com|repo1.maven.org|services.gradle.org)/$' | sort | uniq -c | head -8 || true
+            echo AGRI_BUILD_THROTTLED
+          done
+          test "$build_ok" = 1 || {
+            grep -Ei '(^e: |D8:|Caused by:|.class|too (large|many|long)|exceeds|limit of |cannot fit)' "$RUNNER_TEMP/build.log" | grep -Eo '[[:alnum:]_$-]+\.class|[[:alnum:]]+\.kt:[0-9]+:[0-9]+|[Tt]oo (large|many|long)|[Ff]ile name too long|[Mm]ethod too large|[Mm]ethod code|[Rr]egister|[Pp]arameter|[Ll]imit of [0-9]+|[Cc]ompilation failed|[Ss]tack [Mm]ap|[Dd]uplicate class|[Cc]annot fit|[Jj]ava heap space|[Mm]aximum|[Nn]o space left|[Ii]nvalid [[:alnum:]]+|[Uu]nresolved reference' | cut -c1-130 | sort | uniq -c | head -40 || true
+            grep -Eo '[[:alnum:]]+\.kt:[0-9]+:[0-9]+' "$RUNNER_TEMP/build.log" | head -30 || true
+            grep -Eo 'Could not (resolve|download|find|GET|HEAD)|[a-zA-Z]+Exception|[a-zA-Z]+Error|timed out|[Uu]nresolved reference|Failed to install|[Dd]aemon disappeared|status code [0-9]+|not found|> Task :[a-zA-Z]+ FAILED|Could not determine|No space left|out of memory|Unable to resolve|[Cc]onnection reset' "$RUNNER_TEMP/build.log" | sort | uniq -c | head -30 || true
+            grep -Eo '[[:alnum:]]+Test > [[:alnum:]_]+ FAILED|[[:alnum:]]+Test\.kt:[0-9]+|[0-9]+ tests completed, [0-9]+ failed' "$RUNNER_TEMP/build.log" | head -30 || true
+            exit 1
+          }
+          cat > "$RUNNER_TEMP/ime.sh" <<'CHECK'
+          set -eu
+          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          level=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
+          test "$level" = "$1"
+          adb shell settings put global airplane_mode_on 1
+          adb shell am broadcast -a android.intent.action.AIRPLANE_MODE --ez state true >/dev/null
+          adb shell svc wifi disable
+          adb shell svc data disable
+          adb shell settings put secure show_ime_with_hard_keyboard 1
+          adb shell settings put system font_scale 1.0
+          adb shell input keyevent 224
+          adb shell wm dismiss-keyguard
+          adb shell cmd statusbar collapse
+          adb shell wm size 720x1440
+          adb shell wm density 320
+          adb shell settings put global animator_duration_scale 0
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          sleep 5
+          adb install -r -t "$(find apps/android/kultiva/build/outputs/apk/debug -name '*.apk' -print -quit)"
+          adb install -r -t "$(find apps/android/kultiva/build/outputs/apk/androidTest/debug -name '*.apk' -print -quit)"
+          echo "AGRI_API $level"
+          adb logcat -c
+          file="$RUNNER_TEMP/ime-$level"
+          adb shell am instrument -w -e agricolteIsolated true -e class cm.naxa.kultiva.AccessKeyboardTest cm.naxa.kultiva.test/androidx.test.runner.AndroidJUnitRunner > "$file" || true
+          adb logcat -d -s AgricolteIme:I -v raw | tr -d '\r' | grep -E '^IME_[A-Z0-9_ ]+$' || true
+          grep -Eo 'AccessKeyboardTest.kt:[0-9]+|[A-Za-z]+Exception|[A-Za-z]+Error|Tests run: [0-9]+|Failures: [0-9]+|Process crashed|BlankKeyboard|KeyboardOverlap|ImeMissing|ImeStuck|Expected|Timed out|No node|No matching|Failed to assert|INSTRUMENTATION_FAILED|No compose hierarchies' "$file" | head -70 || true
+          grep -F "OK (6 tests)" "$file"
+          CHECK
+      - name: Contrôler le clavier système et Retour sur API 26
+        if: success()
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 26
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          profile: pixel_5
+          script: bash "$RUNNER_TEMP/ime.sh" 26
+      - name: Contrôler le clavier système et Retour sur API 35
+        if: always() && !cancelled() && steps.build.outcome == 'success'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          profile: pixel_5
+          script: bash "$RUNNER_TEMP/ime.sh" 35
