@@ -1,32 +1,228 @@
-name: Edu · Compatibilité du moteur natif de classe
+name: Edu · Salle native privée 22
 on:
   push:
     branches: ['work/edu-22-lab']
     paths: ['.github/workflows/edu-22-pair.yml']
-permissions: {}
+permissions:
+  contents: read
 jobs:
-  compatibility:
+  auth:
     if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/work/edu-22-lab'
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 38
+    env:
+      SOURCE: "fded8317fe7ca6109cae3f1fd72a80ca6975230b"
+      LANE: ea
+      PGDATABASE: campus237_cases_ci
+      PACK: "ed6ca81ffa31f339e8cda1f837e5b0a068e752275e8f9d0fd62ce297cad189a7"
     steps:
-      - name: Inspecter les interfaces publiques du SDK WideMeet sans appeler le service
+      - name: Préparer une réception à usage unique
+        id: delivery
+        run: |
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          k=X25519PrivateKey.generate()
+          (Path(os.environ['RUNNER_TEMP'])/'recipient.key').write_bytes(k.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=k.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:print('pub='+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: delivery-ea-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Vérifier la révision et chaque fichier source Audrey
+        id: verified
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, os, urllib.request, urllib.error, time, base64, json, zlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from pathlib import Path
+          env=os.environ
+          lane=env['LANE']
+          context=(':'.join([env['GITHUB_RUN_ID'],lane,env['SOURCE'],env['PACK']])).encode()
+          prefix='# receipt '+env['GITHUB_RUN_ID']+' '+lane+' '
+          url='https://api.github.com/repos/'+env['GITHUB_REPOSITORY']+'/contents/.github/workflows/edu-22-pair.yml?ref=work%2Fedu-22-lab'
+          request=urllib.request.Request(url,headers={'Authorization':'Bearer '+env['GH_TOKEN'],'Accept':'application/vnd.github.raw+json','Cache-Control':'no-cache'})
+          for attempt in range(120):
+              try:
+                  with urllib.request.urlopen(request,timeout=20) as response: text=response.read().decode()
+                  record=''.join(s[len(prefix):] for s in text.splitlines() if s.startswith(prefix))
+                  if record:break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,429,500,502,503,504):raise
+              except (TimeoutError,urllib.error.URLError):pass
+              time.sleep(6)
+          else:raise SystemExit('Reception Audrey timeout')
+          data=base64.b64decode(record,validate=True)
+          secret=Path(env['RUNNER_TEMP'])/'recipient.key'
+          private=X25519PrivateKey.from_private_bytes(secret.read_bytes())
+          secret.unlink()
+          shared=private.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=context).derive(shared)
+          raw=AESGCM(key).decrypt(data[32:44],data[44:],context)
+          if hashlib.sha256(raw).hexdigest()!=env['PACK']:raise SystemExit('Unexpected input')
+          payload=json.loads(zlib.decompress(raw))
+          if payload['source']!=env['SOURCE'] or not payload['entries']:raise SystemExit('Wrong source')
+          cache=Path('objects')
+          if lane.startswith('e'):cache=cache/'integration'/'FAMILLE-NAXA'
+          output=Path('audrey')
+          output.mkdir()
+          for name,(digest,base,body) in payload['entries'].items():
+              for path in (name,base):
+                  if path and (Path(path).is_absolute() or '..' in Path(path).parts or '.git' in Path(path).parts):raise SystemExit('Path denied')
+              if base:
+                  if len(digest)!=40 or not all(c in '0123456789abcdef' for c in digest):raise SystemExit('invalid object')
+                  endpoint='https://api.github.com/repos/'+env['GITHUB_REPOSITORY']+'/git/blobs/'+digest
+                  for retry in range(4):
+                      try:
+                          with urllib.request.urlopen(urllib.request.Request(endpoint,headers={'Authorization':'Bearer '+env['GH_TOKEN'],'Accept':'application/vnd.github+json'}),timeout=40) as resp:
+                              obj=json.load(resp)
+                          if obj['sha']!=digest or obj['encoding']!='base64':raise SystemExit('Blob mismatch')
+                          content=base64.b64decode(obj['content'])
+                          break
+                      except urllib.error.HTTPError as err:
+                          if retry==3 or err.code not in [429,500,502,503,504]:raise
+                          time.sleep(5)
+              else:content=body.encode()
+              git=hashlib.sha1(b'blob '+str(len(content)).encode()+b'\0'+content).hexdigest()
+              if digest!=git:raise SystemExit('Mismatch for '+name)
+              dest=output/name
+              dest.parent.mkdir(parents=True,exist_ok=True)
+              dest.write_bytes(content)
+          assert len(payload['entries'])==302
+          print("EDU_INTEGRITY",env['SOURCE'],env['PACK'],len(payload['entries']))
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-disabled: true
+          gradle-version: "8.7"
+      - name: Configurer le miroir Maven Central de Google pour ce runner
         run: |
           set -euo pipefail
-          base=https://maven-central.storage-download.googleapis.com/maven2/io/livekit/livekit-android
-          for v in 2.11.0 2.18.1 2.22.0 2.23.1; do
-            curl -fsSL "$base/$v/livekit-android-$v.pom" -o pom || continue
-            echo "VERSION $v"
-            grep -B1 -A1 -E 'webrtc|audioswitch|kotlin-stdlib|com.github|<artifactId>androidx' pom
-          done
-          curl -fsSL "$base/maven-metadata.xml" |tail -16
-          curl -fsSL "$base/2.11.0/livekit-android-2.11.0-sources.jar" >src.zip
-          unzip -q src.zip -d src
-          cd src/io/livekit/android
-          grep -A8 'fun create(' LiveKit.kt
-          grep -E 'import .*Renderer|fun initVideo|remoteParticipants:|fun release\(' room/Room.kt
-          grep -E 'trackPublications|val identity|class Identity|Track.Source|fun getTrack' room/participant/Participant.kt | head -15
-          grep -E 'import .*webrtc|fun .*Stats|val .*Stats' room/track/Track.kt | head -25
-          grep -E 'fun (add|remove)|VideoSink' room/track/RemoteVideoTrack.kt |head -12
-          grep -E 'class Texture|fun init|fun release' renderer/TextureViewRenderer.kt
-          grep -E 'import .*VideoSink|import .*VideoFrame' room/track/VideoTrack.kt
+          base=https://maven-central.storage-download.googleapis.com/maven2/
+          curl -fsSL --max-time 20 --retry 2 "${base}org/jetbrains/kotlin/kotlin-reflect/1.9.22/kotlin-reflect-1.9.22.pom" -o /dev/null
+          init="${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          mkdir -p "$init"
+          cat >"$init/naxa-central.gradle" <<'GROOVY'
+          settingsEvaluated { s ->
+              [s.pluginManagement.repositories,s.dependencyResolutionManagement.repositories].each { repos ->
+                  repos.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url.host in ['repo.maven.apache.org','repo1.maven.org']) {
+                          repo.url = java.net.URI.create("https://maven-central.storage-download.googleapis.com/maven2/")
+                      }
+                  }
+              }
+          }
+          GROOVY
+      - name: Compiler la variante de recette sans identité de production
+        id: compilation
+        working-directory: audrey
+        env:
+          NAXA_EDU_PORTAL_URL: https://edu.invalid
+          NAXA_EDU_SUPABASE_URL: https://edu.invalid
+          NAXA_EDU_PUBLISHABLE_KEY: sb_publishable_syntheticfixture
+        run: |
+          set -euo pipefail
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 600 /dev/kvm
+          gradle --no-daemon --configure-on-demand --max-workers=2 :campus237:assembleDebug :campus237:assembleDebugAndroidTest
+          find apps/android/campus237/build/intermediates/merged_manifests -name AndroidManifest.xml | head -1 | xargs grep -oE 'android.permission.[A-Z_]+' | sort -u
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Laboratoire privé PostgreSQL et SFU
+        working-directory: audrey
+        run: |
+          set -euo pipefail
+          umask 077
+          npm install --no-audit --no-fund --ignore-scripts pg@8.16.3 livekit-server-sdk@2.9.5
+          export PGPASSWORD=$(openssl rand -hex 24)
+          export EDU_KEY=$(openssl rand -hex 12)
+          export EDU_SECRET=$(openssl rand -hex 32)
+          docker run -d --name edu-pg -p 127.0.0.1:15432:5432 -e POSTGRES_PASSWORD="$PGPASSWORD" -e POSTGRES_DB="$PGDATABASE" postgres:16-alpine
+          cfg="$RUNNER_TEMP/edu.yaml"
+          cat >"$cfg" <<EOF
+          port: 7880
+          rtc:
+            node_ip: 10.0.2.2
+            use_external_ip: false
+            tcp_port: 7881
+            udp_port: 7882
+          keys:
+            $EDU_KEY: $EDU_SECRET
+          EOF
+          docker run -d --name edu-sfu -p 127.0.0.1:7880:7880 -p 127.0.0.1:7881:7881 -p 127.0.0.1:7882:7882/udp -v "$cfg:/edu.yaml:ro" livekit/livekit-server@sha256:621fd87bd64a0c83e1f2418ee0323eb920d00acdd73e5f79b303c64f6cc532af --config /edu.yaml
+          for i in {1..35}; do curl -fsS http://127.0.0.1:7880/ >/dev/null 2>&1 && docker exec edu-pg pg_isready -U postgres && break; sleep 1; done
+          curl -fsS http://127.0.0.1:7880/ >/dev/null
+          node apps/web/campus237/test/native-classroom-lab.mjs >"$RUNNER_TEMP/lab" 2>&1 &
+          echo "$!" >"$RUNNER_TEMP/server.pid"
+          for i in {1..20}; do grep -q EDU_LAB_READY "$RUNNER_TEMP/lab" && break; sleep 1; done
+          grep -q EDU_LAB_READY "$RUNNER_TEMP/lab"
+          cat >"$RUNNER_TEMP/auth.sh" <<'SH'
+          set -euo pipefail
+          api=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
+          test "$api" = "$1"
+          adb install -t audrey/apps/android/campus237/build/outputs/apk/debug/*.apk
+          adb install -t audrey/apps/android/campus237/build/outputs/apk/androidTest/debug/*.apk
+          adb reverse tcp:7880 tcp:7880
+          adb reverse tcp:18724 tcp:18724
+          adb shell pm grant cm.naxa.campus237 android.permission.CAMERA
+          adb shell pm grant cm.naxa.campus237 android.permission.RECORD_AUDIO
+          adb shell am instrument -w -e class cm.naxa.campus237.NativeClassTest cm.naxa.campus237.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/report-$api"
+          grep -E '^(OK |Tests run:|[0-9]+\)|[[:space:]]*at cm.naxa.campus237.|FAILURES|java.lang.[A-Za-z]+(Error|Exception):|INSTRUMENTATION_|Process crashed)' "$RUNNER_TEMP/report-$api" | cut -c1-165 || true
+          grep -q '^OK (2 tests)' "$RUNNER_TEMP/report-$api"
+          echo "EDU_MEDIA API $api 2/2"
+          SH
+      - name: Admission, médias et révocation API 26
+        if: ${{ !cancelled() && success() }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 26
+          arch: x86
+          target: default
+          profile: pixel
+          avd-name: eduAuth26
+          disk-size: 4096M
+          emulator-boot-timeout: 420
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-front emulated -camera-back none
+          disable-animations: false
+          script: bash "$RUNNER_TEMP/auth.sh" 26
+      - name: Admission, médias et révocation API 35
+        if: ${{ !cancelled() && success() }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: default
+          profile: pixel_6
+          avd-name: eduAuth35
+          disk-size: 4096M
+          emulator-boot-timeout: 420
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-front emulated -camera-back none
+          disable-animations: false
+          script: bash "$RUNNER_TEMP/auth.sh" 35
+      - name: Fermer les salles et le laboratoire
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/lab" ]; then
+            grep -E '^(EDU_|Error|TypeError|SyntaxError|AssertionError|ReferenceError|    at file:|error:)' "$RUNNER_TEMP/lab" | cut -c1-158 | head -50 || true
+          fi
+          if [ -f "$RUNNER_TEMP/server.pid" ]; then kill "$(cat "$RUNNER_TEMP/server.pid")" || true; fi
+          docker rm -f edu-sfu edu-pg >/dev/null 2>&1 || true
+          rm -f "$RUNNER_TEMP/edu.yaml" "$RUNNER_TEMP/lab" "$RUNNER_TEMP/recipient.key"
+          rm -rf -- "$GITHUB_WORKSPACE/audrey"
