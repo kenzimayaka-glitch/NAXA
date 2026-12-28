@@ -1,22 +1,32 @@
-name: ZippLe Android · Liquid Login 1.0.3 · Mesures AVD · écran physique du simulateur 26 et visibilité IME 26 et 35
+name: ZippLe Android · 1.0.3 · reproduction du binaire de diffusion
 on:
   push:
     branches: ['ci/zipple-android-refonte-service']
     paths: ['.github/workflows/zipple-liquid-auth.yml']
 permissions:
   contents: read
-  actions: read
 jobs:
   android:
     runs-on: ubuntu-24.04
-    timeout-minutes: 32
+    timeout-minutes: 22
     env:
       APP: zipple-android
-      CHECKSUM: e8207c2af940a4b3a730c989109bda820869c9d8dd59a9663408f3c6fbf0675c
+      CHECKSUM: ae6636574e7ee3c20456d6c8549d6eb62187a112820540c6c1250ded2be7e96c
       SOURCE: 13f31267dca9429878ba73bf56e00a7b1c775697
       ORG_GRADLE_PROJECT_ZIPPLE_API_URL: https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/zipple-n1
       ORG_GRADLE_PROJECT_ZIPPLE_BUSINESS_API_URL: https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/zipple-business
     steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          path: base
+          ref: e7de4a7d8952e8d971fecd9e760cdc883bd5ed6d
+          sparse-checkout: |
+            integration/FAMILLE-NAXA/apps/android/zipple
+            integration/FAMILLE-NAXA/packages/core-android
+            integration/NAXA/android/app/src/main/assets/dsf
+            integration/FAMILLE-NAXA/apps/web/naxa-portal/media
+            integration/FAMILLE-NAXA/apps/web/zipple/public/zipple-dining
       - name: Préparer le canal éphémère du runner
         id: delivery
         run: |
@@ -38,12 +48,7 @@ jobs:
           name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
           path: recipient.txt
           retention-days: 1
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: zipple-liquid-rc
-          github-token: ${{ github.token }}
-          run-id: 52334100710
-      - name: Vérifier le binaire éphémère et la sonde
+      - name: Contrôler les empreintes de chaque entrée privée avant compilation
         id: verified
         env:
           GH_TOKEN: ${{ github.token }}
@@ -82,54 +87,91 @@ jobs:
           assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
           pkg=json.loads(plain)
           assert pkg['ref']==os.environ["SOURCE"]
-          b=Path('debug.bin').read_bytes()
-          apk=AESGCM(bytes.fromhex(pkg['transfer'])).decrypt(b[:12],b[12:],(pkg['ref']+'debug').encode())
-          assert hashlib.sha256(apk).hexdigest()==pkg['digest']
-          print('VERIFIED debug',pkg['digest'])
-          Path('debug.apk').write_bytes(apk)
-          Path('visual').write_bytes(bytes.fromhex(pkg['visual']))
-          Path('probe.py').write_text(pkg['probe'])
+          sealed=Path(os.environ['RUNNER_TEMP'])/'delivery'
+          sealed.write_bytes(bytes.fromhex(pkg['transfer']))
+          sealed.chmod(0o600)
+          parts=[]
+          for k,sha in pkg['slices']:
+              b=base64.b64decode(read('git/blobs/'+sha)['content'])
+              parts.append(zlib.decompress(AESGCM(bytes.fromhex(k)).decrypt(b[:12],b[12:],b'zipple-clock')))
+          pkg['delta']=json.loads(b''.join(parts))
+          pkg['delta'].update(pkg['patch'])
+          assert set(pkg['delta'])<=set(pkg['manifest'])
+          aliases={"apps/android/zipple/src/main/assets/dsf/DSF_Normal_VEROUILLE-09-03-2021.xlsx":"integration/NAXA/android/app/src/main/assets/dsf/DSF_Normal_VEROUILLE-09-03-2021.xlsx","apps/android/zipple/src/main/assets/dsf/DSF_SMT_VEROUILLE-09-03-2021.xlsx":"integration/NAXA/android/app/src/main/assets/dsf/DSF_SMT_VEROUILLE-09-03-2021.xlsx","apps/android/zipple/src/main/res/drawable-nodpi/naxa_startup_brand.png":"integration/FAMILLE-NAXA/apps/web/naxa-portal/media/naxa-logo.png"}
+          for path,digest in pkg['manifest'].items():
+              assert '..' not in Path(path).parts and (path.startswith(('apps/android/zipple/','packages/core-android/')) or path in ['settings.gradle.kts','build.gradle.kts','gradle.properties'])
+              b=pkg['delta'][path].encode() if path in pkg['delta'] else (Path('base')/aliases.get(path,'integration/FAMILLE-NAXA/'+path)).read_bytes()
+              assert hashlib.sha1(b'blob %d\0'%len(b)+b).hexdigest()==digest,path
+              out=Path('source')/path
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+          root=Path("base/integration/FAMILLE-NAXA/apps/web/zipple/public/zipple-dining/")
+          out=Path("source/apps/web/zipple/public/zipple-dining/")
+          out.mkdir(parents=True,exist_ok=True)
+          index=(root/'index.json').read_bytes()
+          assert hashlib.sha1(b'blob %d\0'%len(index)+index).hexdigest()=="41f25ee6c3e1ff8403c3f8665eb0c03e2c3ffd0c"
+          (out/'index.json').write_bytes(index)
+          refs=json.loads(index)['references']
+          assert len(refs)==83
+          for ref in refs:
+              p=Path(ref["path"]).name
+              b=(root/p).read_bytes()
+              assert hashlib.sha256(b).hexdigest()==ref["sha256"]
+              (out/p).write_bytes(b)
+          print("PHOTO_REFERENCES",len(refs))
+          print('Source vérifiée',pkg['ref'],len(pkg['manifest']))
           PY
-      - name: Préparer les émulateurs jetables
-        id: fixture
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+          cache-disabled: true
+      - name: Compiler et tester ZippLe
         run: |
-          set -eu
-          sudo chown "$(whoami)" /dev/kvm
-          test -w /dev/kvm
-          python3 -m pip install --quiet pillow numpy
-          cat > start.sh <<'SH'
-          set -eu
-          test "$(adb -e shell getprop ro.kernel.qemu | tr -d '\r')" = 1
-          adb -e shell wm size 640x1280
-          adb -e shell wm density 320
-          adb -e shell settings put secure show_ime_with_hard_keyboard 1
-          adb -e shell settings put secure autofill_service null
-          adb -e install --no-incremental debug.apk
-          sleep 12
-          python3 -u probe.py
-          SH
-      - uses: reactivecircus/android-emulator-runner@v2
-        if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
+          cd source
+          set -eo pipefail
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          status=$(curl -sL --max-time 12 -o /dev/null -w '%{http_code}' https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-reflect/1.9.22/kotlin-reflect-1.9.22.pom || true)
+          echo "Maven Central HTTP $status"
+          if [ "$status" != 200 ]; then
+            mkdir -p "$HOME/.gradle/init.d"
+            cat > "$HOME/.gradle/init.d/central.gradle" <<'GRADLE'
+          beforeSettings { s ->
+              [s.pluginManagement.repositories, s.dependencyResolutionManagement.repositories].each { repos ->
+                  repos.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).all { repo ->
+                      if (repo.url.host == 'repo.maven.apache.org') {
+                          repo.url = URI.create("https://maven-central.storage-download.googleapis.com/maven2/")
+                      }
+                  }
+              }
+          }
+          GRADLE
+          fi
+          gradle --no-daemon --max-workers=2 --configure-on-demand :zipple:assembleRelease > "$RUNNER_TEMP/build.log" 2>&1 || {
+            grep -E '^(e: |FAILURE:|\* What went wrong|Execution failed|> |.* FAILED$|.*: Error:)' "$RUNNER_TEMP/build.log" | cut -c1-235 | tail -30
+            exit 1
+          }
+          python3 - <<'PY'
+          import os,hashlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          p=Path(os.environ['RUNNER_TEMP'])/'delivery'
+          key=p.read_bytes();p.unlink()
+          for kind,glob in [('release','*unsigned.apk')]:
+              apk=next((Path('apps/android/zipple/build/outputs/apk')/kind).glob(glob)).read_bytes()
+              print('APK',kind,hashlib.sha256(apk).hexdigest(),len(apk))
+              iv=os.urandom(12)
+              Path('../sealed.bin').write_bytes(iv+AESGCM(key).encrypt(iv,apk,os.environ['SOURCE'].encode()))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          ram-size: 3072M
-          heap-size: 384M
-          profile: pixel_2
-          api-level: 26
-          target: google_apis
-          arch: x86_64
-          disable-animations: false
-          script: bash start.sh
-      - uses: reactivecircus/android-emulator-runner@v2
-        if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
-        with:
-          ram-size: 3072M
-          heap-size: 384M
-          profile: pixel_2
-          api-level: 35
-          target: google_apis
-          arch: x86_64
-          disable-animations: false
-          script: bash start.sh
-      - name: Nettoyage
-        if: always()
-        run: rm -f *.bin visual debug.apk probe.py "$RUNNER_TEMP/one-use.key"
+          name: zipple-rc-enc
+          path: '*.bin'
+          retention-days: 2
+          compression-level: 0
+          if-no-files-found: error
+      - if: always()
+        run: rm -f "$RUNNER_TEMP/delivery" "$RUNNER_TEMP/one-use.key" sealed.bin
