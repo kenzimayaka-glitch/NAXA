@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
-      SOURCE: f55b5e240b230b7936271be833c929195cf5cc09
+      SOURCE: e8c612bea7d5ddc6d4af86c6c7fa9f2c2ed312ae
     steps:
       - name: Créer une clé de réception à usage unique
         id: key
@@ -38,7 +38,7 @@ jobs:
           keyfile=pathlib.Path(os.environ['RUNNER_TEMP'])/'receiver.pem'
           private=serialization.load_pem_private_key(keyfile.read_bytes(),password=None)
           keyfile.unlink()
-          key=HKDF(hashes.SHA256(),32,None,b'wm-delta').derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('994f40437afbcfb4acae16e451328459f96e4baeaad426219ae14fcac5dc2a16'))))
+          key=HKDF(hashes.SHA256(),32,None,b'wm-delta').derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('bca6e0ba92e3cc06be452a5ae716d26aceaa1ed6c17a192a2daaff85f682d704'))))
           req=urllib.request.Request('https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/wm-delta.capsule?ref=qa%2Fwidemeet-delta-19895421',headers={'Authorization':'Bearer '+os.environ.pop('GH_TOKEN'),'Accept':'application/vnd.github.raw+json'})
           for attempt in range(42):
               try:
@@ -50,7 +50,7 @@ jobs:
                   time.sleep(10)
           else:raise SystemExit('No capsule')
           manifest=data['manifest']
-          assert hashlib.sha256(manifest.encode()).hexdigest()=='24f9e26fe5b4cff07d45801f7bf6c71c4486ba13c75901724f32c6b8d15c4dd3'
+          assert hashlib.sha256(manifest.encode()).hexdigest()=='69633cb031b65b03a7d7e9769312fff68b32c8f3eb23a5e7b4178e3ebb1f2e21'
           files={}
           for i,part in enumerate(data['parts']):
               blob=base64.b64decode(part)
@@ -68,67 +68,12 @@ jobs:
               out.write_bytes(raw)
           print('Verified files',len(files))
           PY
-      - name: Private synthetic captions and midstream consent
+      - name: Isolated PostgreSQL offer term and replay
         run: |
           set -eu
-          sudo apt-get update -qq >/dev/null
-          sudo apt-get install -y -qq espeak-ng ffmpeg >/dev/null
-          python3 -m venv "$RUNNER_TEMP/asr"
-          export PY="$RUNNER_TEMP/asr/bin/python"
-          "$PY" -m pip install -q -r scripts/widemeet/asr-requirements.txt
-          export MODEL="$RUNNER_TEMP/model"
-          mkdir "$MODEL"
-          for file in config.json model.bin tokenizer.json vocabulary.txt; do
-            curl --retry 2 -fsSL "https://huggingface.co/Systran/faster-whisper-tiny/resolve/d90ca5fe260221311c53c58e660288d3deb8d356/$file" -o "$MODEL/$file"
-          done
-          espeak-ng -v fr -s 125 -w "$RUNNER_TEMP/in.wav" 'Bonjour. Nous parlons du projet. La réunion commence maintenant. Merci de votre participation à cette réunion.'
-          ffmpeg -v error -i "$RUNNER_TEMP/in.wav" -c:a libopus "$RUNNER_TEMP/in.ogg"
-          node scripts/widemeet/captions-delta.mjs
-      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
-        if: ${{ !cancelled() && steps.receive.outcome == 'success' }}
-        with:
-          java-version: '17'
-          distribution: temurin
-      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
-        if: ${{ !cancelled() && steps.receive.outcome == 'success' }}
-        with:
-          gradle-version: '8.14.3'
-          cache-disabled: true
-      - name: Compile isolated debug and targeted tests
-        id: build
-        if: ${{ !cancelled() && steps.receive.outcome == 'success' }}
-        working-directory: apps/android/widemeet/standalone
-        run: |
-          timeout 10m gradle --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process -PWM_PUSH_ENABLED=true -PWM_NOTICES_ENABLED=true :widemeet:assembleDebug :widemeet:assembleDebugAndroidTest > "$RUNNER_TEMP/g" 2>&1 || {
-            grep -E '(^e: .*kt:|Could not (find|resolve|download) |^[*] What went wrong|^Execution failed|^Plugin .id|^FAILURE|^> )' "$RUNNER_TEMP/g" | head -24 | cut -c1-230 || true
+          command -v pg_virtualenv
+          pg_virtualenv bash -ec 'psql -X -q -v ON_ERROR_STOP=1 -f docs/widemeet/checks/offer_term.sql' > "$RUNNER_TEMP/pg" 2>&1 || {
+            grep -E 'ERROR:|FATAL:' "$RUNNER_TEMP/pg" | head -4 | cut -c1-125
             exit 1
           }
-          sudo chmod 666 /dev/kvm
-      - name: Virtual API 35 only
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 35
-          arch: x86_64
-          target: default
-          profile: pixel_6
-          disk-size: 3072M
-          disable-animations: false
-          emulator-boot-timeout: 420
-          working-directory: apps/android/widemeet/standalone
-          script: |
-            timeout 7m gradle --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process -PWM_PUSH_ENABLED=true -PWM_NOTICES_ENABLED=true -Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.widemeet.WideMeetDeltaTest,cm.naxa.widemeet.PublicSystemBackNavigationTest :widemeet:connectedDebugAndroidTest > "$RUNNER_TEMP/tests" 2>&1
-      - name: Verify test results
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: |
-          python3 - <<'PY'
-          import xml.etree.ElementTree as ET,glob
-          records=[]
-          for f in glob.glob('apps/android/widemeet/build/outputs/androidTest-results/**/*.xml',recursive=True):
-              for t in ET.parse(f).iter('testcase'):
-                  records.append(t)
-                  print(t.get('name'),[c.tag for c in t])
-                  for e in t.findall('failure'):
-                      print(e.get('type'),[x.strip()[:190] for x in (e.text or '').splitlines() if x.strip().startswith('at cm.naxa.widemeet.')][:2])
-          assert len(records)==9 and all(not any(c.tag in ('failure','error','skipped') for c in t) for t in records)
-          PY
+          echo 'WM old term reproduced, six scenarios verified and rolled back'
