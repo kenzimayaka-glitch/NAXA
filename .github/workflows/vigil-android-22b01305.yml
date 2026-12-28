@@ -1,4 +1,4 @@
-name: Vigil Android · Reproduire les écarts horaires · 2dd92987
+name: Vigil Android · Horloges sans appareil · 0d58e25e
 on:
   push:
     branches: [ci/vigil-android-22b01305]
@@ -12,8 +12,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     env:
-      SOURCE: 2dd929875c88ee37be0a6cb01c0c4c41d1646988
-      CHECKSUM: 9775a76954213b78a40408b922968c7c65b9aae2ad30c1ef66ac71986c0beac5
+      SOURCE: 0d58e25e3e7b7387b99321766355c3919f2efa9a
+      CHECKSUM: 8f2f9c2f011284ca5edf39792c8cd8bded80a67c637e660a25eaa7fa71a23c0e
       APP: vigil-android
       OUTPUT: apps/android/naxa-security/build/outputs/apk
       VARIANT: Release
@@ -82,53 +82,62 @@ jobs:
               out.parent.mkdir(parents=True,exist_ok=True)
               out.write_bytes(b)
               out.chmod(int(mode[-3:],8))
+          props=pkg['props']
+          assert set(props)=={'securityPublishableKey','securityMediaOrigin'}
           import re
-          d=Path("apps/android/naxa-security/src/main/java/cm/naxa/naxasecurity")
-          def src(name):return (d/(name+".kt")).read_text()
-          a=src('SecurityNativeApi')
-          media=src('SecurityNativeMedia')
-          pin=src('SecurityLocalAccessPin')
-          qr=src('SecurityNativePresenceQr')
-          assert "System.currentTimeMillis()+seconds*1000" in a
-          assert "expiry>now&&expiry-now<=300000" in a and "val now=System.currentTimeMillis()" in a
-          assert "System.currentTimeMillis()<p.expiresAt" in media
-          assert "expires>System.currentTimeMillis()" in qr
-          assert "System.currentTimeMillis()-observed in 0L..120000L" in a
-          assert "retryAt > nowMillis" in pin and "nowMillis + duration" in pin and "30_000L" in pin
-          assert "now < lockedUntil" in Path('packages/core-android/src/main/java/cm/naxa/core/security/LocalAppLock.kt').read_text()
-          assert not any("LocalAppLock" in p.read_text() for p in d.glob("*.kt"))
-          print("OK 112 Git entries and original predicates, shared PIN manager not called by Vigil")
-          def expr(source,term):
-              assert source.count(term)>0
-              return source[source.index(term):source.index(term)+len(term)]
-          policy="""public class Replay {
-          static boolean usable(long expires,long now){return EXPR_SESSION;}
-          static boolean grant(long expiry,long now){return EXPR_GRANT;}
-          static boolean view(long expiry,long now){return EXPR_VIEW;}
-          static boolean qr(long expires,long now){return EXPR_QR;}
-          static boolean locked(long retryAt,long nowMillis){return EXPR_LOCK;}
-          static boolean gps(long observed,long now){return now-observed>=0 && now-observed<=120000L;}
-          public static void main(String[] args){
-            long server=1800000000000L;
-            for(long shift:new long[]{-84000,84000}){
-              long now=server+shift;
-              assert usable(now+90000,now+89999);
-              assert !usable(now+90000,now+90000);
-              assert grant(server+30000,now)==(shift<0);
-              assert view(server-1000,now)==(shift<0);
-              assert qr(server+30000,now)==(shift<0);
-              assert gps(server-37000,now)==false;
-              assert gps(server-130000,now)==(shift<0);
-              System.out.println("OK offset "+shift+" active30s "+grant(server+30000,now)+" expiredView "+view(server-1000,now)+" gps130s "+gps(server-130000,now));
-            }
-            assert !locked(server+30000,server+1000+84000);
-            assert locked(server+30000,server+30000-84000);
-            assert usable(server+90000,server+91000-84000);
-            assert !usable(server+90000,server+6000+84000);
-            System.out.println("OK reproduced PIN early unlock and extended wait; session early and late expiry after clock jump");
-          }}"""
-          terms={"SESSION":expr(a,'expires>now'),"GRANT":expr(a,"expiry>now&&expiry-now<=300000"),"VIEW":expr(media,"System.currentTimeMillis()<p.expiresAt"),"QR":expr(qr,"expires>System.currentTimeMillis()"),"LOCK":expr(pin,"retryAt > nowMillis")}
-          for k,s in terms.items():policy=policy.replace("EXPR_"+k,s.replace("System.currentTimeMillis()","now").replace("p.expiresAt","expiry"))
-          Path('Replay.java').write_text(policy)
+          assert re.fullmatch(r"https://[a-z0-9]+\.supabase\.co",props['securityMediaOrigin'])
+          assert re.fullmatch('sb_publishable_[a-zA-Z0-9_-]+',props['securityPublishableKey'])
+          target=Path(os.environ['RUNNER_TEMP'])/'vigil-props'
+          target.write_text(json.dumps(props))
+          target.chmod(0o600)
+          print('Sources vérifiées',len(pkg['manifest']))
           PY
-          java -ea Replay.java
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Compiler et contrôler les tests unitaires
+        run: |
+          set -eu
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;35.0.0' >/dev/null
+          cat > "$RUNNER_TEMP/central.gradle" <<'EOF'
+          settingsEvaluated { s ->
+              [s.pluginManagement.repositories, s.dependencyResolutionManagement.repositories].each { repos ->
+                  def mirror=repos.maven { url=uri('https://maven-central.storage-download.googleapis.com/maven2/') }
+                  repos.remove(mirror)
+                  repos.add(1,mirror)
+              }
+          }
+          EOF
+          export ORG_GRADLE_PROJECT_securityPublishableKey="$(jq -r '.securityPublishableKey' "$RUNNER_TEMP/vigil-props")"
+          export ORG_GRADLE_PROJECT_securityMediaOrigin="$(jq -r '.securityMediaOrigin' "$RUNNER_TEMP/vigil-props")"
+          rm -f "$RUNNER_TEMP/vigil-props"
+          gradle -I "$RUNNER_TEMP/central.gradle" -p apps/android/naxa-security/standalone --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx5g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" :naxa-security:compileReleaseKotlin :naxa-security:compileDebugAndroidTestKotlin :naxa-security:testDebugUnitTest --tests cm.naxa.naxasecurity.VigilServerClockTest --tests cm.naxa.naxasecurity.VigilPinClockTest --tests cm.naxa.naxasecurity.VigilGpsClockTest --tests cm.naxa.naxasecurity.SecurityNativeContractTest --tests cm.naxa.naxasecurity.SecurityRoutesTest --tests cm.naxa.naxasecurity.VigilJourneyTest --tests cm.naxa.naxasecurity.SecurityNativeFieldTest --tests cm.naxa.naxasecurity.SecurityPatrolReadbackTest >"$RUNNER_TEMP/build.log" 2>&1 || {
+            grep -E '^e: .*\.kt[s]?:[0-9]+|^Execution failed|^> Task.*FAILED|^\S+ > .* FAILED|^Task .*not found|^\* What went wrong|^> Could not resolve' "$RUNNER_TEMP/build.log" | cut -c1-182 | tail -22 || true
+            exit 1
+          }
+      - name: Vérifier les suites horaires et les seuls contrats associés
+        if: always()
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          import re
+          root=Path('apps/android/naxa-security/build/test-results/testDebugUnitTest')
+          required=set(["VigilServerClockTest","VigilPinClockTest","VigilGpsClockTest","SecurityNativeContractTest","SecurityRoutesTest","VigilJourneyTest","SecurityNativeFieldTest","SecurityPatrolReadbackTest"])
+          cases=[c for f in root.rglob('TEST-*.xml') for c in ET.parse(f).iter('testcase')]
+          for c in cases:
+              for e in c:
+                  if e.tag in ('failure','error','skipped'):
+                      print('diagnostics',c.get('name'),e.tag,re.findall(r'\w+\.kt:\d+',str(e.text))[:3])
+          names=[c.get('classname').split('.')[-1] for c in cases]
+          for n in sorted(required):print('OK COUNT',n,names.count(n))
+          assert set(names)==required
+          assert names.count('VigilServerClockTest')>=6 and names.count('VigilPinClockTest')>=7 and names.count('VigilGpsClockTest')>=4
+          assert all(c.find('error') is None and c.find('failure') is None and c.find('skipped') is None for c in cases)
+          print('OK JVM',len(names))
+          PY
