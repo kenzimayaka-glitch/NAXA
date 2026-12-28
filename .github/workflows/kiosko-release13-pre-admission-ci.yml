@@ -1,0 +1,102 @@
+name: Kiosko 0095 pre-admission fail closed
+on:
+  push:
+    branches: [qa/kiosko-release13-pre-admission-ci-20261228]
+    paths: ['.github/workflows/kiosko-release13-pre-admission-ci.yml']
+permissions:
+  contents: read
+jobs:
+  panel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Ephemeral recipient
+        id: key
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/panel"
+          python - <<'PY'
+          import os,pathlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives.serialization import Encoding,PrivateFormat,PublicFormat,NoEncryption
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'panel'
+          k=X25519PrivateKey.generate()
+          (p/'recipient').write_bytes(k.private_bytes(Encoding.Raw,PrivateFormat.Raw,NoEncryption()))
+          pub=k.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw).hex()
+          (p/'public').write_text(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:f.write('pub='+pub+'\n')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: panel-recipient-${{ steps.key.outputs.pub }}
+          path: ${{ runner.temp }}/panel/public
+          retention-days: 1
+      - name: Receive sealed source and verify exact blobs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          p="$RUNNER_TEMP/panel"
+          for n in $(seq 1 90); do
+            if gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/qa/kiosko-release13-pre-admission.sealed?ref=qa/kiosko-release13-pre-admission-ci-20261228" > "$p/sealed" 2>/dev/null; then break; fi
+            sleep 5
+          done
+          python - <<'PY'
+          import os,base64,json,pathlib,hashlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'panel'
+          packet=json.loads(base64.b64decode((p/'sealed').read_bytes(),validate=True))
+          shared=X25519PrivateKey.from_private_bytes((p/'recipient').read_bytes()).exchange(X25519PublicKey.from_public_bytes(bytes.fromhex(packet['sender'])))
+          key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'kiosko-release13-pre-admission-9c7376b').derive(shared)
+          data=json.loads(AESGCM(key).decrypt(bytes.fromhex(packet['nonce']),base64.b64decode(packet['cipher']),b'kiosko-release13-pre-admission-9c7376b'))
+          expected=[{"path":"supabase/local-tests/kiosko_personal_login_fixture.sql","sha":"e48e4ae984e9a732922ac66af580be20c91f45d2"},{"path":"supabase/local-tests/kiosko_auth_cumulative_fixture.sql","sha":"4d687f816ebb3d5315b43e375da63200c4230b06"},{"path":"supabase/local-tests/kiosko_release13_pre_admission_fixture.sql","sha":"bb94639d60e27fd94d5e759431371670db3950a5"},{"path":"supabase/local-tests/kiosko_release13_pre_admission.sql","sha":"50e773741dd8db25185d73b4e8ac87101d6b5fdb"},{"path":"supabase/functions/kiosko-android-verifier/release-gate-http.test.mjs","sha":"0c116a030b8b675e0c93815c380a8b791d5bad86"},{"path":"supabase/drafts/kiosko/0095_release_0112_gate_candidate.sql","sha":"0850a8fd927fb30a999580653014d33a79c05c4d"},{"path":"supabase/functions/kiosko-android-verifier/release-gate.mjs","sha":"0eda558980424e3562d355423b9cb9d5d37659da"},{"path":"supabase/functions/kiosko-android-verifier/release-gate.test.mjs","sha":"553beae2dc3f72546b343d9891e55b272fab5758"},{"path":"supabase/functions/kiosko-android-verifier/handler.mjs","sha":"76d87f02b63613a2e3f3879eba6607ac0060e1dc"},{"path":"supabase/functions/kiosko-android-verifier/attestation.mjs","sha":"7b3cc2a4c7d9a24b3ba194e7816980773697533a"},{"path":"supabase/functions/kiosko-android-verifier/trust.mjs","sha":"357acd6f85b47b30f0cae308fb0dc444011ccb9f"},{"path":"supabase/functions/kiosko-identity-v2/native-issuer.mjs","sha":"0e90422357d08b7fbddbb6acbf7daef5e6c5c2eb"},{"path":"supabase/functions/kiosko-identity-v2/http-handler.mjs","sha":"ac4b7b6830f84e1da4474f69879ac36bd510635c"}]
+          assert data['manifest']==expected
+          for e in expected:
+           b=base64.b64decode(data['files'][e['path']]); assert hashlib.sha1(b'blob '+str(len(b)).encode()+b'\0'+b).hexdigest()==e['sha']
+           out=p/'source'/e['path'];out.parent.mkdir(parents=True,exist_ok=True);out.write_bytes(b)
+          (p/'recipient').unlink();(p/'sealed').unlink()
+          print('Verified exact Git blobs:',len(expected))
+          PY
+      - name: PostgreSQL 17 absent, invalid and historical digest refused atomically
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/panel/source"
+          docker run --rm -d --name kiosko95 -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17
+          trap 'docker stop kiosko95 >/dev/null || true' EXIT
+          for i in $(seq 1 45); do docker exec kiosko95 pg_isready -U postgres && break; sleep 1; done
+          for f in supabase/local-tests/kiosko_personal_login_fixture.sql supabase/local-tests/kiosko_auth_cumulative_fixture.sql supabase/local-tests/kiosko_release13_pre_admission_fixture.sql; do
+            docker exec -i kiosko95 psql -X -q -v ON_ERROR_STOP=1 -U postgres < "$f"
+          done
+          snap() {
+            docker exec kiosko95 psql -X -qAt -v ON_ERROR_STOP=1 -U postgres -c "select md5(jsonb_build_object('native',pg_get_functiondef('kiosko_private.native_session_v1(text,jsonb)'::regprocedure),'wrapper',pg_get_functiondef('public.kiosko_native_session_v1(text,jsonb)'::regprocedure),'acls',(select jsonb_agg(proacl::text order by oid) from pg_proc where oid in ('kiosko_private.native_session_v1(text,jsonb)'::regprocedure,'public.kiosko_native_session_v1(text,jsonb)'::regprocedure)),'releases',(select jsonb_agg(to_jsonb(r) order by version_code) from kiosko_private.android_releases r),'channel',(select to_jsonb(c) from kiosko_private.android_channel c where channel='stable'))::text)"
+          }
+          before="$(snap)"
+          for opt in '' '-c kiosko.release13.sha256=invalid' '-c kiosko.release13.sha256=40def4e7c38472ee16ff1352f58733ff766af8dca6ae038dc5fd4105f05a6f7c'; do
+            if docker exec -e "PGOPTIONS=$opt" -i kiosko95 psql -X -q -v ON_ERROR_STOP=1 -U postgres < supabase/drafts/kiosko/0095_release_0112_gate_candidate.sql > "$RUNNER_TEMP/panel/reject" 2>&1; then
+              echo 'unexpected success'; exit 1
+            fi
+            grep -q official_release13_digest_required "$RUNNER_TEMP/panel/reject"
+            test "$(snap)" = "$before"
+          done
+          echo "PASS missing, invalid and reused historical digest refused with identical function/ACL/release/channel snapshot"
+          docker exec -i kiosko95 psql -X -q -v ON_ERROR_STOP=1 -U postgres < supabase/local-tests/kiosko_release13_pre_admission.sql
+      - name: Node pure release gate
+        run: |
+          cd "$RUNNER_TEMP/panel/source"
+          node --test supabase/functions/kiosko-android-verifier/release-gate.test.mjs
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: Deno actual verifier/native HTTP pre-admission
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/panel/source"
+          deno check supabase/functions/kiosko-android-verifier/handler.mjs supabase/functions/kiosko-identity-v2/native-issuer.mjs supabase/functions/kiosko-identity-v2/http-handler.mjs
+          deno test supabase/functions/kiosko-android-verifier/release-gate-http.test.mjs
+      - name: Remove isolated material
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/panel"
