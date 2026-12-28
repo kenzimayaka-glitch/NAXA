@@ -12,3 +12,7 @@ begin
  insert into public.ns_accounts values(r,login,u,'active',true);
  return jsonb_build_object('login_id',login,'status','onboarding_required','created',true);
 end $$;
+
+create schema naxa_control_private;
+create table naxa_control_private.client_login_aliases(app_code text,public_login text);
+create function naxa_control_private.resolve_client_login_alias(text,text) returns text language sql as $$select null::text$$;

@@ -3,6 +3,23 @@ function servicesActivationCode(){
  do{ crypto.getRandomValues(a); }while(a[0]>=4294000000);
  return String(a[0]%1000000).padStart(6,'0');
 }
+function personalAlias(raw:unknown){
+ if(typeof raw!=='string'||raw.length>128||/[\p{Cc}\p{Cf}]/u.test(raw))return null;
+ const v=raw.normalize('NFKC').trim().toUpperCase();
+ if(v.length<3||v.length>48||!/[A-Z]/.test(v)||!/^[A-Z0-9]+(?:[-._][A-Z0-9]+)*$/.test(v)||
+ /^(ADMIN|ROOT|SUPPORT|KIOSKO|NAXA|MYNAXA|SYSTEM|NULL|ANONYMOUS|ANON|SERVICE|AUTHENTICATED|POSTGRES|PUBLIC|DEFAULT|NS|NX|NSEC|NH|GR|LY|BK|ZP|CT|WM|JB|CP|MN|N360|KS)([-._]|$)/.test(v))return null;
+ return v;
+}
+async function personalStep(p_step:string,p_alias:string,p_native:string|null=null,p_lease:string|null=null){
+ return await rest("rpc/ns_personal_login_step",{method:"POST",headers:serviceHeaders(),body:JSON.stringify({p_step,p_alias,p_native,p_lease})}) as {native?:string;lease?:string;ok?:boolean};
+}
+async function nativeLogin(value:unknown){
+ const v=typeof value==="string"?value.trim().toUpperCase():"";
+ if(/^NS-[A-Z0-9]{4,12}$/.test(v)&&await accountByLoginId(v))return v;
+ const name=/^NS-[A-Z]+(?:-[A-Z0-9]+)*$/.test(v)&&v.length<=55?v:personalAlias(value);
+ if(!name)return "";
+ return (await personalStep('resolve',name)).native||"";
+}
 async function servicesCodeDigest(key:string,request:string,code:string){
  const utf=new TextEncoder();
  const k=await crypto.subtle.importKey('raw',utf.encode(key),{name:'HMAC',hash:'SHA-256'},false,['sign']);
@@ -26,17 +43,23 @@ async function activatePromoter(body:Record<string,unknown>,request:Request) {
  const scope=await activationStep('scope',identifier);
  if(!scope?.ok||!scope.request_id){await recordAttempt(id,addr,false);return denied;}
  const digest=await servicesCodeDigest(SERVICE_ROLE_KEY,scope.request_id,code);
+ const alias=body.personal_login?personalAlias(body.personal_login):"";
+ if(alias===null)return denied;
+ const lease=alias?(await personalStep("reserve",alias,identifier)).lease:null;
+ if(alias&&!lease)return denied;
  const claim=await activationStep('claim',identifier,digest);
- if(!claim?.ok||!claim.user_id||!claim.claim){await recordAttempt(id,addr,false);return denied;}
+ if(!claim?.ok||!claim.user_id||!claim.claim){if(alias&&lease)await personalStep("cancel",alias,identifier,lease);await recordAttempt(id,addr,false);return denied;}
  const updated=await fetch(SUPABASE_URL+"/auth/v1/admin/users/"+encodeURIComponent(claim.user_id),{
   method:"PUT",headers:serviceHeaders(),redirect:"error",body:JSON.stringify({password:personal})
  });
  if(!updated.ok||(await updated.json()).id!==claim.user_id)throw Error('ACTIVATION_REVIEW');
+ if(alias&&lease&&!(await personalStep("finish",alias,identifier,lease)).ok)throw Error("ALIAS_REVIEW");
  const done=await activationStep('finish',identifier,null,claim.claim);
  if(!done?.ok)throw Error('ACTIVATION_REVIEW');
  await recordAttempt(id,addr,true);
  return {status:200,body:{activated:true}};
 }
+
 import {execFileSync} from 'node:child_process'
 import {randomUUID as uuid,randomBytes,createHash} from 'node:crypto'
 const check=(v)=>{if(!v)throw Error("fixture assertion")}
@@ -47,6 +70,10 @@ const sha256=x=>createHash('sha256').update(x).digest("hex")
 const SUPABASE_URL='https://fixture.invalid'
 const serviceHeaders=()=>({})
 const rest=async(path,opt)=>{
+ if(path==="rpc/ns_personal_login_step"){
+  const b=JSON.parse(opt.body)
+  return JSON.parse(sql("set role service_role;select public.ns_personal_login_step("+[b.p_step,b.p_alias,b.p_native,b.p_lease].map(a=>a==null?'null':"'"+a+"'").join(',')+");"))
+ }
  check(path==='rpc/ns_control_promoter_activation')
  const b=JSON.parse(opt.body)
  return call('activation',b.p_step,b.p_login,b.p_digest,b.p_claim)
@@ -91,3 +118,13 @@ check(sql("select count(*) from ns_control_private.activation where digest is no
 check(sql("select count(*) from ns_control_private.activation_audit where event='activated';")==='2')
 check(sql("select has_function_privilege('anon','public.ns_control_promoter_activation(text,text,text,uuid)','execute') or has_function_privilege('authenticated','public.ns_control_promoter_activation(text,text,text,uuid)','execute');")==='f')
 console.log('PASS five isolated accounts, password policy, throttling, request binding, replay, lock, expiry, revoke, double submit, audit, privileges')
+
+const accountByLoginId=async v=>sql("select count(*) from ns_control_private.promoter_requests where login_id='"+v+"';")==='1'
+const g=await issue(),h=await issue()
+check(!personalAlias('ROOT')&&!personalAlias('ns-abc')&&!personalAlias('A_')&&!personalAlias('a'.repeat(49))&&!personalAlias('ab..cd'))
+check(await run({...g,personal_login:' Ａmina.test '}))
+check(await nativeLogin('amina.TEST')===g.identifier&&await nativeLogin(g.identifier)===g.identifier)
+check(!await run({...h,personal_login:'amina.test'}))
+check(await run({...h,personal_login:'other_alias'}))
+check(await nativeLogin('other_alias')===h.identifier)
+console.log("PASS personal alias NFKC, canonical login, collision, retry and reserved names")

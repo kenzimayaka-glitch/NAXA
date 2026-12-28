@@ -82,3 +82,46 @@ create function public.ns_control_promoter_activation(p_step text,p_login text,p
 returns jsonb language sql set search_path=pg_catalog as $$ select ns_control_private.activation_step(p_step,p_login,p_digest,p_claim) $$;
 revoke all on function ns_control_private.finish_code(uuid,uuid,uuid,uuid,text),ns_control_private.activation_step(text,text,text,uuid),public.ns_control_promoter_finish_code(uuid,uuid,uuid,uuid,text),public.ns_control_promoter_activation(text,text,text,uuid) from public,anon,authenticated;
 grant execute on function ns_control_private.finish_code(uuid,uuid,uuid,uuid,text),ns_control_private.activation_step(text,text,text,uuid),public.ns_control_promoter_finish_code(uuid,uuid,uuid,uuid,text),public.ns_control_promoter_activation(text,text,text,uuid) to service_role;
+create table ns_control_private.personal_logins(
+ alias text primary key check (length(alias) between 3 and 48 and alias ~ '^[A-Z0-9]+([-._][A-Z0-9]+)*$' and alias ~ '[A-Z]' and alias !~ '^(NS|NAXA|ROOT|ADMIN|SYSTEM|SUPPORT)([-._]|$)'),
+ account_id uuid unique not null references public.ns_accounts(id),
+ native_login text not null,
+ lease uuid, until_at timestamptz, active_since timestamptz
+);
+alter table ns_control_private.personal_logins enable row level security;
+revoke all on ns_control_private.personal_logins from public,authenticated,anon,service_role;
+create function ns_control_private.personal_login_step(p_step text,p_alias text,p_native text,p_lease uuid)
+returns jsonb language plpgsql security definer set search_path=pg_catalog as $$
+declare a public.ns_accounts%rowtype; r ns_control_private.personal_logins%rowtype; n text;
+begin
+ if p_step='resolve' then
+   select m.native_login into n from ns_control_private.personal_logins m join public.ns_accounts x on x.id=m.account_id and x.login_id=m.native_login
+    where m.alias=p_alias and m.active_since is not null;
+   if n is null and left(p_alias,3)='NS-' then
+      n:=naxa_control_private.resolve_client_login_alias('naxa_services',p_alias);
+   end if;
+   return jsonb_build_object('native',n);
+ end if;
+ perform pg_advisory_xact_lock(hashtextextended('control-public-login:naxa_services',0));
+ select * into a from public.ns_accounts where login_id=p_native and status='active' for update;
+ if not found then return '{}'::jsonb; end if;
+ if p_step='reserve' and a.password_change_required then
+   delete from ns_control_private.personal_logins where active_since is null and until_at<=clock_timestamp();
+   if exists(select from public.ns_accounts where login_id=p_alias) or exists(select from naxa_control_private.client_login_aliases where app_code='naxa_services' and public_login=p_alias) then return '{}'::jsonb;end if;
+   insert into ns_control_private.personal_logins(alias,account_id,native_login,lease,until_at)
+     values(p_alias,a.id,p_native,gen_random_uuid(),clock_timestamp()+interval '5 minutes') on conflict do nothing returning * into r;
+   if not found then return '{}'::jsonb;end if;
+   return jsonb_build_object('lease',r.lease);
+ elsif p_step='finish' then
+   update ns_control_private.personal_logins set active_since=clock_timestamp(),lease=null,until_at=null
+     where alias=p_alias and account_id=a.id and lease=p_lease and until_at>clock_timestamp();
+   return jsonb_build_object('ok',found);
+ elsif p_step='cancel' then
+   delete from ns_control_private.personal_logins where alias=p_alias and account_id=a.id and lease=p_lease and active_since is null;
+ end if;
+ return '{}'::jsonb;
+end $$;
+create function public.ns_personal_login_step(p_step text,p_alias text,p_native text default null,p_lease uuid default null)
+returns jsonb language sql set search_path=pg_catalog as $$select ns_control_private.personal_login_step(p_step,p_alias,p_native,p_lease)$$;
+revoke all on function ns_control_private.personal_login_step(text,text,text,uuid),public.ns_personal_login_step(text,text,text,uuid) from public,anon,authenticated;
+grant execute on function ns_control_private.personal_login_step(text,text,text,uuid),public.ns_personal_login_step(text,text,text,uuid) to service_role;
