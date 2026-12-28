@@ -3,26 +3,90 @@ on:
   push:
     branches: [qa/cotiz-clock-538173eb]
     paths: ['.github/workflows/cotiz-clock-538173eb.yml']
-permissions: {}
+permissions:
+  contents: read
 jobs:
   temps:
     if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/qa/cotiz-clock-538173eb'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
-      REF: 538173ebdeb4acaa652e6024d2863c9308048693
+      APP: clock-ctz
+      SOURCE: 538173ebdeb4acaa652e6024d2863c9308048693
+      CHECKSUM: f0af0d90c868abc1f10e5982ea75da6c54d81a11bd943fea22e0f1663c91800e
     steps:
-      - name: Sources publiques Cotiz à révision fixe
+      - name: Préparer le canal éphémère du runner
+        id: delivery
         run: |
-          set -euo pipefail
-          git init -q .
-          git remote add origin https://github.com/audreymendomo23-netizen/FAMILLE-NAXA.git
-          git sparse-checkout init --cone
-          git sparse-checkout set apps/android/cotiz packages/core-android
-          git fetch -q --depth=1 --filter=blob:none origin "$REF"
-          git checkout -q --detach FETCH_HEAD
-          test "$(git rev-parse HEAD)" = "$REF"
-          echo "SOURCE $REF"
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Recevoir uniquement les entrées de recette d’Audrey et vérifier leurs empreintes Git
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=qa%2Fcotiz-clock-538173eb'
+          for i in range(90):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          assert len(ids)==11
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          chunks=[]
+          for i,sha in enumerate(ids):
+              data=base64.b64decode(read("git/blobs/"+sha)['content'])
+              secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+              aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'ctz-clock').derive(secret)
+              aad=(os.environ['SOURCE']+':'+str(i)).encode()
+              chunks.append(zlib.decompress(AESGCM(aes).decrypt(data[32:44],data[44:],aad)))
+          fingerprint=''.join(hashlib.sha256(c).hexdigest() for c in chunks)
+          assert hashlib.sha256(fingerprint.encode()).hexdigest()==os.environ['CHECKSUM']
+          pkg=json.loads(b''.join(chunks))
+          for p,item in pkg.items():
+              assert not Path(p).is_absolute() and '..' not in Path(p).parts
+              assert p.startswith(('apps/android/cotiz/', 'packages/core-android/'))
+              b=base64.b64decode(item['b'],validate=True)
+              assert hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==item['sha']
+              out=Path(p)
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+          print('INPUTS_VERIFIED',len(pkg),os.environ['SOURCE'])
+          PY
+      - name: Contrôles statiques de temps et révocation
+        run: |
+          set -eu
           cd apps/android/cotiz/src/main/java/cm/naxa/cotiz
           if grep -Eq 'currentTimeMillis|Instant[.:]+now|Calendar.getInstance' LocalSecurity.kt ClockPolicy.kt CotizResponseTime.kt CotizApi.kt CotizAssistedPhone.kt PhoneProof.kt SessionPhoneProof.kt CotizStepUp.kt CotizRecovery.kt NativeKycEditor.kt InboxSync.kt MainActivity.kt CotizNetwork.kt CotizMeeting.kt InvitationLinks.kt ExtraPages.kt; then exit 1; fi
           grep -q 'c.instanceFollowRedirects=false' CotizApi.kt
@@ -44,7 +108,10 @@ jobs:
         run: |
           set -euo pipefail
           cd apps/android/cotiz/isolated
-          gradle --no-daemon --console=plain -q -PcotizPinMin=6 -PcotizPinAttempts=5 -PcotizPinLockMs=900000 :cotiz:testDebugUnitTest --tests cm.naxa.cotiz.CotizClockTest
+          gradle --no-daemon --console=plain -q -PcotizPinMin=6 -PcotizPinAttempts=5 -PcotizPinLockMs=900000 :cotiz:testDebugUnitTest --tests cm.naxa.cotiz.CotizClockTest > "$RUNNER_TEMP/ctz-report" 2>&1 || {
+            grep -Eo '([a-zA-Z0-9_]+\.kt[s]?:[0-9]+:[0-9]+|[A-Za-z]+Exception|Execution failed for task .[^ ]+|Could not resolve [^ ]+|[0-9]+ tests completed, [0-9]+ failed|OutOfMemoryError|Compilation error|[A-Za-z]+ failure|[A-Za-z]+ error|^[*] What went wrong:|^> [^[:cntrl:]]{1,96})' "$RUNNER_TEMP/ctz-report" | head -25 || true
+            exit 1
+          }
           python3 - <<'PY'
           import xml.etree.ElementTree as ET
           r=ET.parse('../build/test-results/testDebugUnitTest/TEST-cm.naxa.cotiz.CotizClockTest.xml').getroot()
@@ -54,4 +121,12 @@ jobs:
       - name: Compilation Release sans signature
         run: |
           cd apps/android/cotiz/isolated
-          gradle --no-daemon --console=plain -q -PcotizPinMin=6 -PcotizPinAttempts=5 -PcotizPinLockMs=900000 :cotiz:compileReleaseKotlin
+          gradle --no-daemon --console=plain -q -PcotizPinMin=6 -PcotizPinAttempts=5 -PcotizPinLockMs=900000 :cotiz:compileReleaseKotlin > "$RUNNER_TEMP/ctz-report" 2>&1 || {
+            grep -Eo '([a-zA-Z0-9_]+\.kt[s]?:[0-9]+:[0-9]+|[A-Za-z]+Exception|Execution failed for task .[^ ]+|Could not resolve [^ ]+|[0-9]+ tests completed, [0-9]+ failed|OutOfMemoryError|Compilation error|[A-Za-z]+ failure|[A-Za-z]+ error|^[*] What went wrong:|^> [^[:cntrl:]]{1,96})' "$RUNNER_TEMP/ctz-report" | head -25 || true
+            exit 1
+          }
+      - name: Nettoyer les entrées de recette
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/one-use.key" "$RUNNER_TEMP/ctz-report" recipient.txt
+          rm -rf apps/android/cotiz packages/core-android
