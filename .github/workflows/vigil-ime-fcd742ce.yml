@@ -1,0 +1,266 @@
+name: Vigil IME A · fcd742ce
+on:
+  push:
+    branches: [ci/vigil-android-22b01305]
+    paths: ['.github/workflows/vigil-ime-fcd742ce.yml']
+permissions:
+  contents: read
+jobs:
+  keyboard:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/vigil-android-22b01305'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [26, 35]
+    env:
+      SOURCE: fcd742cec25613d5119c603690f39285354446ae
+      BASE: 4d1fad1a4d30090f59e5a601029a77964365fe8c
+      API: ${{ matrix.api }}
+    steps:
+      - name: Vérifier les 132 entrées publiques du candidat
+        run: |
+          set -eu
+          git init -q
+          git remote add origin https://github.com/audreymendomo23-netizen/FAMILLE-NAXA.git
+          git -c protocol.version=2 fetch --no-tags --filter=blob:none --depth=1 origin "$BASE" "$SOURCE"
+          git sparse-checkout init --no-cone
+          git sparse-checkout set --no-cone '/apps/android/naxa-security/' '/packages/core-android/'
+          git checkout --detach -q "$SOURCE"
+          git show "$BASE:docs/naxa-security/release-preflight/VIGIL_fcd742ce.json" >"$RUNNER_TEMP/kit.json"
+          test "$(git hash-object "$RUNNER_TEMP/kit.json")" = "60d1e13cf45b674a23924f3e26d96a903229cf89"
+          python3 - <<'PY'
+          import json,os,hashlib,pathlib
+          kit=json.load(open(os.environ["RUNNER_TEMP"]+"/kit.json"))
+          entries=kit["sourceInputs"]["files"]
+          assert kit["source"]==os.environ["SOURCE"] and len(entries)==132
+          for p,m,d,n in entries:
+              v=pathlib.Path(p).read_bytes()
+              assert len(v)==n and hashlib.sha1(('blob %d\0'%n).encode()+v).hexdigest()==d
+          print('INPUT_OK',len(entries))
+          PY
+          cat >apps/android/naxa-security/src/androidTest/java/cm/naxa/naxasecurity/VigilImeBackTest.kt <<'KT'
+          package cm.naxa.naxasecurity
+          
+          import android.content.ClipData
+          import android.content.ClipboardManager
+          import android.content.Intent
+          import android.graphics.Rect
+          import android.os.Build
+          import android.os.SystemClock
+          import android.view.KeyEvent
+          import android.view.WindowManager
+          import androidx.compose.ui.input.key.Key
+          import androidx.compose.ui.semantics.SemanticsProperties
+          import androidx.compose.ui.test.*
+          import androidx.compose.ui.test.junit4.createEmptyComposeRule
+          import androidx.core.view.ViewCompat
+          import androidx.core.view.WindowInsetsCompat
+          import androidx.test.core.app.ActivityScenario
+          import androidx.test.ext.junit.runners.AndroidJUnit4
+          import androidx.test.platform.app.InstrumentationRegistry
+          import org.junit.Rule
+          import org.junit.Test
+          import org.junit.runner.RunWith
+          
+          @RunWith(AndroidJUnit4::class)
+          class VigilImeBackTest {
+              @get:Rule val ui = createEmptyComposeRule()
+              private val inst = InstrumentationRegistry.getInstrumentation()
+              private val context = inst.targetContext
+              private lateinit var activity: MainActivity
+              private val clipboard get() = context.getSystemService(ClipboardManager::class.java)!!
+              private fun trace(value: String) { android.util.Log.i("VigilIme",value) }
+              private fun keyboardHeight(): Int {
+                  var value = -1
+                  inst.runOnMainSync {
+                      val view = activity.window.decorView
+                      val insets = ViewCompat.getRootWindowInsets(view)
+                      val rect = Rect()
+                      view.getWindowVisibleDisplayFrame(rect)
+                      val h = view.resources.displayMetrics.heightPixels
+                      value = maxOf(insets?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0, h - rect.bottom)
+                  }
+                  return value
+              }
+              private fun awaitIme(open: Boolean) {
+                  val stop = SystemClock.uptimeMillis() + 9000
+                  val threshold = (90 * context.resources.displayMetrics.density).toInt()
+                  while ((keyboardHeight() > threshold) != open && SystemClock.uptimeMillis() < stop) SystemClock.sleep(80)
+                  SystemClock.sleep(450)
+                  check((keyboardHeight() > threshold) == open) { "ime-state" }
+              }
+              // Only inspect contrast inside the live keyboard. No persisted pixel, field value or screenshot.
+              private fun keyboardBands(h: Int): Int {
+                  val image = inst.uiAutomation.takeScreenshot() ?: return -1
+                  try {
+                      val top = image.height - h
+                      val bottom = image.height - (56 * context.resources.displayMetrics.density).toInt()
+                      if (top < 0 || bottom - top < 96) return -2
+                      var bands = 0
+                      for (j in 1..3) {
+                          var active = 0
+                          for (i in 0..7) {
+                              var lo = 255
+                              var hi = 0
+                              for (y in (top+j*(bottom-top)/4) until (top+(j+1)*(bottom-top)/4) step 3) {
+                                  for (x in (i*image.width/8) until ((i+1)*image.width/8) step 3) {
+                                      val c = image.getPixel(x,y)
+                                      val l = (((c shr 16) and 255) + ((c shr 8) and 255) + (c and 255))/3
+                                      lo = minOf(lo,l)
+                                      hi = maxOf(hi,l)
+                                  }
+                              }
+                              if (hi-lo >= 55) active++
+                          }
+                          if (active >= 4) bands++
+                      }
+                      return bands
+                  } finally { image.recycle() }
+              }
+              private fun runCase(theme: String, id: String, index: Int) {
+                  val labels = if (id == "B1.03") listOf("login-email","login-password") else listOf("tx-email","tx-ref","tx-password")
+                  val tag = labels[index]
+                  val case = theme + "_" + id + "_" + index
+                  var phase = "launch"
+                  fun step(name: String) { phase = name; trace("STEP "+case+" "+name) }
+                  try {
+                      val item = securityScreens.single { it.id == id }
+                      val name = item.title + " · " + id
+                      step("open")
+                      ui.onNodeWithTag("vigil-catalogue").performScrollToNode(hasText(name))
+                      ui.onNodeWithText(name).performClick()
+                      ui.waitUntil(10000) { ui.onAllNodesWithTag("vigil-detail").fetchSemanticsNodes().isNotEmpty() }
+                      val field = ui.onNodeWithTag(tag)
+                      step("scroll")
+                      ui.onNodeWithTag("vigil-detail").performScrollToNode(hasTestTag(tag))
+                      field.performScrollTo().assertIsDisplayed()
+                      step("focus")
+                      field.performTouchInput { click() }
+                      field.assertIsFocused()
+                      awaitIme(true)
+                      step("input")
+                      field.performTextInput("v")
+                      fun value() = field.fetchSemanticsNode().config[SemanticsProperties.InputText].text
+                      check(value() == "v") { "typed" }
+                      inst.runOnMainSync { clipboard.setPrimaryClip(ClipData.newPlainText("lab","31")) }
+                      step("paste")
+                      field.performKeyInput { keyDown(Key.CtrlLeft); pressKey(Key.V); keyUp(Key.CtrlLeft) }
+                      ui.waitForIdle()
+                      check(value()=="v31") { "paste-content" }
+                      field.assertIsFocused()
+                      awaitIme(true)
+                      step("render")
+                      val height = keyboardHeight()
+                      val bands = keyboardBands(height)
+                      val bounds = field.fetchSemanticsNode().boundsInWindow
+                      val top = activity.window.decorView.height - height
+                      trace("RENDER "+case+" h="+height+" top="+top+" field="+bounds.top.toInt()+"-"+bounds.bottom.toInt()+" bands="+bands)
+                      step("first")
+                      inst.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                      awaitIme(false)
+                      ui.waitForIdle()
+                      check(!activity.isFinishing && !activity.isDestroyed)
+                      ui.onNodeWithTag("vigil-detail").assertExists()
+                      check(value()=="v31") { "retention" }
+                      step("second")
+                      inst.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                      ui.waitUntil(10000) { ui.onAllNodesWithTag("vigil-catalogue").fetchSemanticsNodes().isNotEmpty() }
+                      ui.onNodeWithTag("vigil-tab-4").assertIsSelected()
+                      check(!activity.isFinishing && !activity.isDestroyed)
+                      trace("BACK_OK "+case)
+                      step("geometry")
+                      check(bounds.height > 0 && bounds.bottom <= top + 2) { "ime-overlap" }
+                      check(bands >= 2) { "ime-contrast" }
+                      trace("PASS "+case)
+                  } catch (e: Throwable) {
+                      trace("FAIL "+case+" "+phase+" "+e.javaClass.simpleName)
+                      throw e
+                  }
+              }
+              private fun exercise(theme: String, id: String) {
+                  check(BuildConfig.DEBUG)
+                  val prefs = context.getSharedPreferences("vigil-display",0)
+                  val before = prefs.getString("appearance",null)
+                  check(prefs.edit().putString("appearance",theme).commit())
+                  VigilReadFixture.loopback = true
+                  try {
+                      val launch = Intent(context,MainActivity::class.java)
+                          .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                      ActivityScenario.launch<MainActivity>(launch).use { scenario ->
+                          scenario.onActivity {
+                              activity=it
+                              check(it.window.attributes.softInputMode and WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST == WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+                          }
+                          ui.onNodeWithTag("vigil-tab-4").performClick()
+                          for (i in 0 until if (id=="B1.03") 2 else 3) runCase(theme,id,i)
+                      }
+                  } finally {
+                      inst.runOnMainSync { clipboard.setPrimaryClip(ClipData.newPlainText("lab","")) }
+                      VigilReadFixture.loopback=false
+                      prefs.edit().putString("appearance",before).commit()
+                  }
+              }
+              @Test fun loginLight() = exercise("LIGHT","B1.03")
+              @Test fun loginDark() = exercise("DARK","B1.03")
+              @Test fun inviteLight() = exercise("LIGHT","B1.04")
+              @Test fun inviteDark() = exercise("DARK","B1.04")
+              @Test fun recoveryLight() = exercise("LIGHT","B1.05")
+              @Test fun recoveryDark() = exercise("DARK","B1.05")
+          }
+          KT
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Compiler uniquement les APK Debug et le banc de test
+        run: |
+          set -eu
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 600 /dev/kvm
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;35.0.0' 'platform-tools' >/dev/null
+          cat > "$RUNNER_TEMP/central.gradle" <<'EOF'
+          settingsEvaluated { s ->
+              [s.pluginManagement.repositories, s.dependencyResolutionManagement.repositories].each { repos ->
+                  def mirror=repos.maven { url=uri('https://maven-central.storage-download.googleapis.com/maven2/') }
+                  repos.remove(mirror)
+                  repos.add(1,mirror)
+              }
+          }
+          EOF
+          gradle -I "$RUNNER_TEMP/central.gradle" -p apps/android/naxa-security/standalone --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx5g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" :naxa-security:assembleDebug :naxa-security:assembleDebugAndroidTest >"$RUNNER_TEMP/build.log" 2>&1 || {
+            grep -E '^e: .*\.kt[s]?:[0-9]+|^Execution failed|^> Task.*FAILED|^> Could not resolve|^FAILURE:|^> .*not found' "$RUNNER_TEMP/build.log" | cut -c1-190 | head -15 || true
+            exit 1
+          }
+          cat > "$RUNNER_TEMP/run-ime" <<'EOF'
+          set -eu
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "$API"
+          adb get-serialno | grep -E '^emulator-[0-9]+'
+          adb shell settings put secure show_ime_with_hard_keyboard 1
+          adb shell settings get secure default_input_method
+          adb shell wm size 1080x1920
+          adb shell wm density 480
+          adb install -t apps/android/naxa-security/build/outputs/apk/debug/*.apk
+          adb install -t apps/android/naxa-security/build/outputs/apk/androidTest/debug/*.apk
+          adb logcat -c
+          adb shell am instrument -w -r -e class cm.naxa.naxasecurity.VigilImeBackTest cm.naxa.naxasecurity.test/androidx.test.runner.AndroidJUnitRunner >"$RUNNER_TEMP/check.log" 2>&1
+          adb logcat -d -v raw -s VigilIme:I > "$RUNNER_TEMP/measures"
+          grep -E '^(FAIL|RENDER|PASS|BACK_OK) ' "$RUNNER_TEMP/measures" || true
+          grep -E '^OK \(|^Tests run:|^INSTRUMENTATION_STATUS: (class|test)=|^INSTRUMENTATION_FAILED|^INSTRUMENTATION_RESULT: shortMsg=|VigilImeBackTest.kt:[0-9]+|^INSTRUMENTATION_STATUS: stack=[a-zA-Z.]+(Exception|Error)' "$RUNNER_TEMP/check.log" | cut -c1-152 | tail -35 || true
+          test "$(grep -c '^PASS ' "$RUNNER_TEMP/measures")" = 16
+          grep -q '^OK (6 tests)' "$RUNNER_TEMP/check.log"
+          EOF
+      - name: IME et retour système sur émulateur isolé
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          arch: ${{ matrix.api == 26 && 'x86' || 'x86_64' }}
+          target: google_apis
+          profile: pixel_2
+          disable-animations: false
+          script: bash "$RUNNER_TEMP/run-ime"
