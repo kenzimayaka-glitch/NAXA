@@ -109,17 +109,23 @@ class AccessRegressionTest {
     screen.onNodeWithTag("reader-status").assertDoesNotExist()
  }
  @Test fun activationPath(){
-    val generated=java.security.SecureRandom().nextInt(1000000).toString().padStart(6,'0')
+    val generated=java.security.SecureRandom().nextInt(100000).toString().padStart(6,'0')
+    val api=AuthApi(org.robolectric.RuntimeEnvironment.getApplication())
     var calls=0
     screen.setContent {
         NaxaServicesTheme(light=true){
             LoginScreen(false,null,"fr",{_,_,_->error("unexpected login")},{},{},true,{}) {id,code,personal,alias->
+                val payload=api.servicesActivationPayload(id,code,personal,alias)
+                check(payload.length()==6 && payload.getString("app_code")=="naxa-services")
+                check(payload.getString("action")=="activate_promoter" && payload.getString("identifier")==id)
+                check(payload.get("activation_code") is String && payload.getString("activation_code")==generated && generated.first()=='0')
+                check(payload.getString("personal_login")==alias && payload.getString("new_password")==personal)
                 calls++
-                check(alias=="amina.douala" && id=="NS-TEST01" && code==generated && personal=="Sample8x")
+                check(alias=="amina.douala" && id=="NS-ABCDEF012345" && code==generated && personal=="Sample8x")
             }
         }
     }
-    screen.onNodeWithTag("login-identifier").performTextInput("ns-test01")
+    screen.onNodeWithTag("login-identifier").performTextInput("ns-abcdef012345")
     screen.onNodeWithTag("activation-open").performScrollTo().performClick()
     screen.onNodeWithTag("login-password").assertDoesNotExist()
     screen.onNodeWithTag("personal-login").performScrollTo().performTextInput("amina.douala")
@@ -235,7 +241,9 @@ class AccessRegressionTest {
  @Test fun siteArrival()=dashboardArrival(true)
  private fun dashboardArrival(hasSite:Boolean){
     val ctx=org.robolectric.RuntimeEnvironment.getApplication()
-    val db=androidx.room.Room.inMemoryDatabaseBuilder(ctx,NsServicesDatabase::class.java).build()
+    val queries=java.util.concurrent.Executors.newSingleThreadExecutor()
+    val db=androidx.room.Room.inMemoryDatabaseBuilder(ctx,NsServicesDatabase::class.java)
+        .setQueryExecutor(queries).setTransactionExecutor(queries).build()
     val site=AuthSite("site-fixture","A","Atelier","","")
     val account=AuthAccount("member-fixture","Atelier test","promoter","org-fixture","Atelier test",
         "single_site_multi_workstation","fr",if(hasSite)listOf(site.id) else emptyList(),if(hasSite)listOf(site) else emptyList(),"pressing",
@@ -273,7 +281,9 @@ class AccessRegressionTest {
     }
     screen.waitForIdle()
     screen.onNodeWithTag("services-brand").assertDoesNotExist()
-    db.close()
+    queries.submit { db.close() }.get(15,java.util.concurrent.TimeUnit.SECONDS)
+    queries.shutdown()
+    check(queries.awaitTermination(15,java.util.concurrent.TimeUnit.SECONDS))
  }
  @Config(sdk=[26],qualifiers="fr-rFR-w360dp-h740dp")
  @Test fun coldArabicOnFrenchDevice(){
@@ -295,10 +305,12 @@ class AccessRegressionTest {
     val refusal=IllegalArgumentException().uiFailure(lang,UiFailure.LOGIN)
     Assert.assertTrue(refusal.startsWith("تعذّر"))
 
-    val db=androidx.room.Room.inMemoryDatabaseBuilder(ctx,NsServicesDatabase::class.java).build()
+    val queries=java.util.concurrent.Executors.newSingleThreadExecutor()
+    val db=androidx.room.Room.inMemoryDatabaseBuilder(ctx,NsServicesDatabase::class.java)
+        .setQueryExecutor(queries).setTransactionExecutor(queries).build()
     val site=AuthSite("site-fixture","A","Atelier","","")
     val account=AuthAccount("member-fixture","Atelier test","promoter","org-fixture","Atelier test",
-        "single_site_multi_workstation","fr",if(false)listOf(site.id) else emptyList(),if(false)listOf(site) else emptyList(),"pressing",
+        "single_site_multi_workstation","fr",emptyList(),emptyList(),"pressing",
         setOf("terms:"+TERMS_VERSION,"privacy:"+PRIVACY_VERSION))
     val session=AuthSession("","",3600,false,account,"device-fixture")
     val repo=NaxaServicesLocalRepository(db,LocalQueueOwner(account.organizationId,account.memberId,session.deviceId))
@@ -347,7 +359,9 @@ class AccessRegressionTest {
     }
     screen.waitForIdle()
     screen.onNodeWithTag("services-brand").assertDoesNotExist()
-    db.close()
+    queries.submit { db.close() }.get(15,java.util.concurrent.TimeUnit.SECONDS)
+    queries.shutdown()
+    check(queries.awaitTermination(15,java.util.concurrent.TimeUnit.SECONDS))
  }
  @Test fun dayFrench()=render("fr",true,1f,"Besoin d’un compte ?")
  @Test fun nightEnglish()=render("en",false,1f,"Need an account?")
