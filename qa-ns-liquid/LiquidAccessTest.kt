@@ -94,5 +94,14 @@ class LiquidAccessTest {
     node("login-password").assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
     node("login-submit").performScrollTo().performClick()
     screen.runOnIdle { Assert.assertTrue(submitted) }
+    node("access-recover").performScrollTo().performClick()
+    screen.mainClock.advanceTimeBy(700)
+    node("recovery-back-to-login").assertIsDisplayed().performTouchInput {
+        advanceEventTime(800)
+        click()
+    }
+    screen.mainClock.advanceTimeBy(700)
+    node("login-password").assertIsDisplayed()
+    screen.runOnIdle { Assert.assertFalse(recovery) }
  }
 }
