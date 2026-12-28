@@ -63,7 +63,7 @@ jobs:
           shared=priv.exchange(X25519PublicKey.from_public_bytes(data[:32]))
           aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'collect').derive(shared)
           buf=AESGCM(aes).decrypt(data[32:44],data[44:],rid.encode())
-          assert hashlib.sha256(buf).hexdigest()=='23fcaabb9e400e9596d1f581abee9955494f862e8992c97dd39467bc6294ee60'
+          assert hashlib.sha256(buf).hexdigest()=='ef75c4bbc050fec02eac8fe70bfbfce74cf79b8f52785cbf00233bdeaf8402c6'
           root=Path('apps/android/naxa-collect')
           for k,v in json.loads(zlib.decompress(buf)).items():
               assert not Path(k).is_absolute() and not set(Path(k).parts)&{'..','.git'}
@@ -74,7 +74,7 @@ jobs:
           (root/png).parent.mkdir(parents=True,exist_ok=True)
           (root/png).write_bytes((Path('original')/png).read_bytes())
           PY
-          mv apps/android/naxa-collect/review-script.txt "$RUNNER_TEMP/release.sh"
+          mv apps/android/naxa-collect/visual-proof.txt "$RUNNER_TEMP/CollectReviewDeviceTest.kt"
           cd apps/android/naxa-collect
           git init -q
           git add -f .
@@ -91,105 +91,75 @@ jobs:
       - name: Compile Android
         working-directory: apps/android/naxa-collect
         run: |
-          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
-          cat > "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/audrey-central.gradle" <<'GRADLE'
-          // QA-only fallback for a confirmed HTTP 429: same Maven Central artifacts, official alternate host.
-          gradle.settingsEvaluated { settings ->
-              def replaceCentral = { repositories ->
-                  repositories.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
-                      if (repo.url?.host == 'repo.maven.apache.org' && repo.url.path.replaceAll('/+$', '') == '/maven2') {
-                          repo.url = java.net.URI.create(System.getenv('COLLECT_CENTRAL'))
-                      }
-                  }
-              }
-              replaceCentral(settings.pluginManagement.repositories)
-              replaceCentral(settings.dependencyResolutionManagement.repositories)
-          }
-          GRADLE
-          bash -n "$RUNNER_TEMP/release.sh"
-          test "$(git hash-object "$RUNNER_TEMP/release.sh")" = "43d1cb686a407a8da8fa74b30b716f0dc86664de"
-          export NAXA_MOBILE_PUBLIC="$RUNNER_TEMP/fixture-profile.json"
-          python3 - <<'PY'
-          import json,pathlib,os,uuid
-          # Synthetic build metadata. No access to a hosted service or an account.
-          sample={'project':'0'*20,'publishable':'sb_publishable_'+'0'*32,'bootstrap':str(uuid.uuid4())}
-          pathlib.Path(os.environ["NAXA_MOBILE_PUBLIC"]).write_text(json.dumps(sample))
-          with open("gradle.properties","a") as f:
-              for key,field in (('PROJECT','project'),('PUBLISHABLE_KEY','publishable'),('SITE','bootstrap')):
-                  print(chr(10)+"NAXA_COLLECT_ORG_"+key+"="+sample[field],file=f)
-          PY
+          set -eu
+          test "$(git hash-object "$RUNNER_TEMP/CollectReviewDeviceTest.kt")" = "fd53308aba2988971f906a67676ed0ddf2c411fb"
+          cp "$RUNNER_TEMP/CollectReviewDeviceTest.kt" app/src/androidTest/java/
+          echo "TestBlob fd53308aba2988971f906a67676ed0ddf2c411fb"
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]
           ok=false
-          for origin in repo1.maven.org repo.maven.apache.org maven-central.storage-download.googleapis.com; do
-            export COLLECT_CENTRAL="https://$origin/maven2/"
-            echo "Collect build · Maven Central via $origin"
-            if gradle --quiet --max-workers=1 -Dorg.gradle.jvmargs="-Xmx6g -Xss4m" -Pkotlin.compiler.execution.strategy=in-process -PcollectReceiptTest=true :app:testDebugUnitTest --tests cm.naxa.collect.DepositReviewTraceTest :app:assembleRelease :app:processReleaseMainManifest >"$RUNNER_TEMP/compile.log" 2>&1; then ok=true; break; fi
-            grep -Eiq '429|Too Many Requests|Could not resolve|Failed to fetch maven artifact' "$RUNNER_TEMP/compile.log" || break
-            echo "Temporary dependency resolution failure"
-            grep -Eo 'status code [0-9]{3}|HTTP [0-9]{3}|Connection reset|timed out|Remote host terminated|PKIX path building failed|UnknownHostException' "$RUNNER_TEMP/compile.log" | sort -u | head -8 || true
-            sleep 10
+          for i in 1 2; do
+            if gradle --quiet --max-workers=1 -Dorg.gradle.jvmargs="-Xmx6g -Xss4m" -Pkotlin.compiler.execution.strategy=in-process :app:assembleDebug :app:assembleDebugAndroidTest >"$RUNNER_TEMP/compile.log" 2>&1; then ok=true; break; fi
           done
-          python3 - <<'PY'
-          import glob,re,xml.etree.ElementTree as ET
-          for f in glob.glob('app/build/test-results/testDebugUnitTest/TEST-*.Deposit*Test.xml'):
-              root=ET.parse(f).getroot()
-              name=root.get('name').split('.')[-1]
-              if name not in ['DepositEvidenceTest','DepositReviewTraceTest']: continue
-              print('diagnostic',name,root.get('tests'),root.get('failures'),root.get('errors'),root.get('skipped'))
-              for node in root.iter('failure'):
-                  content=node.text or ''
-                  for marker in re.findall(r'Guard [PS][0-9]{3}|(?:layout|bounds) purpose-[a-z0-9-]+[0-9 .truefals-]+|Deposit[A-Za-z]*[.]kt:[0-9]+|[A-Za-z0-9]+(?:Exception|Error)|Could not find|not found|Failed to fetch|timed out|HTTP [0-9]{3}|response code: [0-9]{3}|UnknownHost|AndroidManifest[.]xml|NoSuchMethod|NoClassDefFound|robolectric[.]dependency',content)[:15]:
-                      print('diagnostic',marker)
-          PY
-          if [[ "$ok" != true ]]; then
-          python3 - "$RUNNER_TEMP/compile.log" <<'PY'
-          import sys,re
-          msg=open(sys.argv[1],errors='ignore').read()
-          for key in ['repo.maven.apache.org','repo1.maven.org','dl.google.com','HTTP 429','429 Too Many Requests','OutOfMemoryError','StackOverflowError','Java heap space','too large','defined multiple times','already present','Duplicate class','Program type','Cannot fit','No space left','while dexing','Unsupported class','Could not resolve','Daemon disappeared','Compilation error','Internal error','Method too big','AssertionError','NullPointerException','Unresolved reference','Type mismatch','too many','already defined','Duplicate method','Duplicate field']:
-              if key.lower() in msg.lower(): print('diagnostic',key)
-          for line in msg.splitlines():
-              if any(x in line for x in ['Error','ERROR','dexing','dexer','Caused by','origin:','Exception:','Failed to transform','too large','too big','Could not','Duplicate']):
-                  for match in re.findall(r'[a-zA-Z0-9_$-]+[.](?:class|jar)|[a-zA-Z0-9]+(?:Error|Exception)|com[.]android[.]tools[.]r8[.][A-Za-z0-9.]+',line)[:3]:
-                      print('diagnostic',match[:95])
-          PY
-            grep -Eo '([[:alnum:]_]+\.kt:[0-9]+:[0-9]+|[[:alnum:]]+Exception|Could not resolve|Compilation error|Unresolved reference|No value passed|Type mismatch)' "$RUNNER_TEMP/compile.log" | head -60 || true
-            grep -Eho '([A-Za-z]+Test.kt:[0-9]+)' app/build/test-results/testDebugUnitTest/*.xml | head -15 || true
+          if ! $ok; then
+            grep -Eo '[A-Za-z0-9]+\.kt:[0-9]+:[0-9]+|[A-Za-z]+Exception|Compilation error|Unresolved reference|Type mismatch' "$RUNNER_TEMP/compile.log" | tail -20 || true
             exit 1
           fi
-          python3 - <<'PY'
-          import glob,xml.etree.ElementTree as ET
-          from pathlib import Path
-          manifests=list(Path('app/build/intermediates').glob('merged_manifest/release/processReleaseMainManifest/AndroidManifest.xml'))
-          assert len(manifests)==1
-          manifest=ET.parse(manifests[0]).getroot()
-          attr='{http://schemas.android.com/apk/res/android}'
-          assert manifest.get('package')=='cm.naxa.collect'
-          app=manifest.find('application')
-          assert app.get(attr+'allowBackup')=='false' and app.get(attr+'usesCleartextTraffic')=='false'
-          assert app.get(attr+'debuggable','false')=='false'
-          assert not app.get(attr+'networkSecurityConfig')
-          assert any(p.get(attr+'name')=='android.permission.INTERNET' for p in manifest.findall('uses-permission'))
-          assert not any(p.get(attr+'name','').endswith(('ACCESS_FINE_LOCATION','ACCESS_COARSE_LOCATION','ACCESS_BACKGROUND_LOCATION')) for p in manifest.findall('uses-permission'))
-          print('Collect release manifest checked')
-          for case in ['DepositReviewTraceTest']:
-              root=ET.parse(glob.glob('app/build/test-results/testDebugUnitTest/TEST-*.'+case+'.xml')[0]).getroot()
-              assert int(root.get('tests'))==(5 if case=='DepositEvidenceTest' else 1) and all(int(root.get(k))==0 for k in ['failures','errors','skipped'])
-              print(case,'passed',root.get('tests'))
-          PY
-
-          python3 tests/check_distribution.py app/build/outputs/apk/release/app-release-unsigned.apk --expect-unsigned
-          python3 - <<'PY'
-          import os,subprocess,pathlib,sys,re
-          # Check only the unmodified local APK inspection block. The official network and signing jobs are outside this test.
-          s=(pathlib.Path(os.environ["RUNNER_TEMP"])/'release.sh').read_text()
-          marker="python3 - \"$app\" <<'PY'"+chr(10)
-          assert s.count(marker)==1
-          block=s.split(marker)[1].split(chr(10)+"PY"+chr(10))[0]
-          result=subprocess.run([sys.executable,"-","naxa-collect"],input=block,text=True,capture_output=True)
-          if result.returncode:
-              for line in re.findall(r'line [0-9]+|[a-zA-Z]+(?:Error|Exception)',result.stderr):print("diagnostic",line)
-              raise SystemExit("Local APK checks failed")
-          msg=re.search(r'UNSIGNED_RELEASE_OK cm\.naxa\.collect 25 26 36 [0-9]+ [0-9a-f]{64}',result.stdout)
-          assert msg
-          print('diagnostic synthetic profile offline')
-          print(msg[0])
-          PY
+          sha256sum app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+      - name: KVM
+        run: |
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]
+          sudo chmod 666 /dev/kvm
+      - name: Collect API 35
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          avd-name: collect35
+          arch: x86_64
+          target: default
+          emulator-port: 5554
+          disable-animations: true
+          working-directory: apps/android/naxa-collect
+          script: |
+            test "$RUNNER_ENVIRONMENT" = github-hosted
+            test "$(adb -s emulator-5554 shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+            test "$(adb -s emulator-5554 shell getprop ro.build.version.sdk | tr -d '\r')" = 35
+            adb -s emulator-5554 shell settings put system font_scale 1.30
+            adb -s emulator-5554 shell cmd uimode night yes
+            sleep 3
+            adb -s emulator-5554 shell settings get system font_scale
+            adb -s emulator-5554 shell cmd uimode night
+            adb -s emulator-5554 shell settings get global animator_duration_scale
+            adb -s emulator-5554 install -r app/build/outputs/apk/debug/app-debug.apk
+            adb -s emulator-5554 install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+            adb -s emulator-5554 shell am instrument -w -e class cm.naxa.collect.CollectReviewDeviceTest cm.naxa.collect.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/review-35.txt"
+            grep -Eo 'Review25 (start [0-9]+ [0-3] P[0-9]+|pass [0-9]+ [0-3] P[0-9]+ [0-9]+ [0-9]+ [0-9a-f]{64}|complete [0-9]+)|[A-Za-z]+(Error|Exception)|[A-Za-z0-9]+\.kt:[0-9]+' "$RUNNER_TEMP/review-35.txt" | tail -85
+            grep -q 'OK (1 test)' "$RUNNER_TEMP/review-35.txt"
+            test "$(grep -c 'Review25 pass 35 ' "$RUNNER_TEMP/review-35.txt")" = 24
+            grep -q 'Review25 complete 35' "$RUNNER_TEMP/review-35.txt"
+      - name: Collect API 26
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 26
+          avd-name: collect26
+          arch: x86
+          target: default
+          emulator-port: 5554
+          disable-animations: true
+          working-directory: apps/android/naxa-collect
+          script: |
+            test "$RUNNER_ENVIRONMENT" = github-hosted
+            test "$(adb -s emulator-5554 shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+            test "$(adb -s emulator-5554 shell getprop ro.build.version.sdk | tr -d '\r')" = 26
+            adb -s emulator-5554 shell settings put system font_scale 1.30
+            adb -s emulator-5554 shell cmd uimode night yes
+            sleep 3
+            adb -s emulator-5554 shell settings get system font_scale
+            adb -s emulator-5554 shell cmd uimode night
+            adb -s emulator-5554 shell settings get global animator_duration_scale
+            adb -s emulator-5554 install -r app/build/outputs/apk/debug/app-debug.apk
+            adb -s emulator-5554 install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+            adb -s emulator-5554 shell am instrument -w -e class cm.naxa.collect.CollectReviewDeviceTest cm.naxa.collect.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/review-26.txt"
+            grep -Eo 'Review25 (start [0-9]+ [0-3] P[0-9]+|pass [0-9]+ [0-3] P[0-9]+ [0-9]+ [0-9]+ [0-9a-f]{64}|complete [0-9]+)|[A-Za-z]+(Error|Exception)|[A-Za-z0-9]+\.kt:[0-9]+' "$RUNNER_TEMP/review-26.txt" | tail -85
+            grep -q 'OK (1 test)' "$RUNNER_TEMP/review-26.txt"
+            test "$(grep -c 'Review25 pass 26 ' "$RUNNER_TEMP/review-26.txt")" = 24
+            grep -q 'Review25 complete 26' "$RUNNER_TEMP/review-26.txt"
