@@ -1,5 +1,7 @@
 # NAXA Edu · Préparation de la signature du code 21
 
+[Complément de continuité et résultats de l’intégration](INTEGRATION_21.md)
+
 Le fichier [edu21.patch.in](edu21.patch.in) est une proposition inactive sur la branche de recette. Il ne modifie aucun workflow de main. Seul le pilote central peut coordonner son application à `.github/workflows/audrey-edu-android-ui.yml` après fermeture des réserves et vérification du créneau.
 
 - Source Audrey [13ec9144](https://github.com/audreymendomo23-netizen/FAMILLE-NAXA/commit/13ec9144a696578cd4d253c07367ea4c1dfe96c0), version cible 0.7.1 (21), paquet cm.naxa.campus237. Les 273 empreintes de la [liste source](source-blobs.json) ont été relues. La liste inclut les tests. Ne pas inclure de paramètres client, de clés ou de données scolaires dans le dépôt.
