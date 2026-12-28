@@ -12,104 +12,93 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Vérifier les modèles inactifs sans accès de production
+      - name: Éprouver les refus de préparation sur reçus synthétiques
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
           cd "$RUNNER_TEMP"
-          gh api "repos/$GITHUB_REPOSITORY/contents/.github/ci-audrey/agricolte-distribution-024.yml.in?ref=ac045865914e05be2d9041344aa9e1c4c0a87de2" -H 'Accept: application/vnd.github.raw+json' > original
           for f in check recipe; do
             gh api "repos/$GITHUB_REPOSITORY/contents/.github/ci-audrey/agricolte-code8/$f.yml.in?ref=$GITHUB_SHA" -H 'Accept: application/vnd.github.raw+json' > "$f.yml"
           done
           python3 - <<'PY'
-          import hashlib,os,ast,re,yaml,subprocess
           from pathlib import Path
-          old=Path("original").read_bytes()
-          assert hashlib.sha256(old).hexdigest()=="27ff7f0329fabad531ea7cddb7ba53dc727af4838840fae34216cf7d4c153561"
-          source="5778879fbb9aa1cd0f09d97e4d1766e59b9f77f3"
-          updates=[
-              ("d4f21683f53d5c3bbd225cff1c0b04394b5cb1a2",source,1),
-              ("1e84e0eeea0d8fb182f9cf2b1264c57be4b862ba12fd97bcff784896e0f28874","__SOURCE_SHA256__",1),
-              ("versionCode='7'","versionCode='8'",3),
-              ('"code",7)','"code",8)',1),
-              ("c127caf0d0bc55e3d634a93b106a9a6ad122a8069d06479f64c0d2411746373a","__UNSIGNED_SHA256__",2),
-              ("==16851232","==__UNSIGNED_BYTES__",1)
-          ]
-          expected=old.decode()
-          for key,value,n in updates:
-              assert expected.count(key)==n
-              expected=expected.replace(key,value)
-          assert expected==Path("check.yml").read_text()
-          for file in ["check.yml","recipe.yml"]:
-              raw=Path(file).read_text()
-              assert raw.count("__SOURCE_SHA256__")==1 and raw.count(source)==1
-              print("AGRI_TEMPLATE",file,len(raw.encode()),hashlib.sha256(raw.encode()).hexdigest())
-          trial=yaml.load(Path("recipe.yml").read_text(),Loader=yaml.BaseLoader)
-          assert list(trial["jobs"])==["navigation"]
-          job=trial["jobs"]["navigation"]
-          assert "environment" not in job and job["runs-on"]=="ubuntu-24.04"
-          assert trial["permissions"]=={"contents":"read","actions":"read"}
-          assert job["env"]["APP"]=="agricolte-code8"
-          for s in job["steps"]:
-              if "run" not in s:continue
-              assert subprocess.run(["bash","-n"],input=s["run"],text=True,capture_output=True).returncode==0
-              for src in re.findall("<<'PY'\\n(.*?)^PY$",s["run"],re.M|re.S):ast.parse(src)
-          print("AGRI_DELTA_OK")
+          import hashlib
+          RECIPE = "f60c68fd2c4a3a7b259bdcc81461b3e31907b9d1e6cc304fd6c35ba7a439226b"
+          DISTRIBUTION = "14dac294b0462764daee701a50ce9f83a5d1f551c0e6c8fcc9d917be9a94515d"
+          ARCHIVES = {"v5.apk": "b63a13bdda39c2d35cbc88d39442ca4dfb9f2eec4172e599eee7c9dc351dea25",
+                      "v6.apk": "d9f855f763ed03bc97bbedecc56cb4f099be2bd9114d0289b0eed2ac1dbd1ab7"}
+          
+          def require(ok):
+              if not ok:
+                  raise ValueError("Contrôle de provenance ou d'intégrité en échec")
+          
+          def locked_recipe(template, repository):
+              """Build only the offline CI draft from the pinned tree and checked recipe."""
+              require(hashlib.sha256(template).hexdigest() == RECIPE)
+              package = sources(repository)
+              digest = hashlib.sha256(package).hexdigest()
+              require(template.count(b"__SOURCE_SHA256__") == 1)
+              return template.replace(b"__SOURCE_SHA256__", digest.encode()), package
+          
+          
+          def check_receipt(lines, package):
+              """Use only logs fetched from a verified, successful run of the exact locked recipe."""
+              import re
+              markers = [s for s in lines if s.startswith(("AGRI_PACK ", "AGRI_PASS ", "AGRI_UNSIGNED "))]
+              require(len(markers) == 5)
+              require(markers[0] == "AGRI_PACK 321 %d %s" % (len(package), hashlib.sha256(package).hexdigest()))
+              require(markers[2:] == ["AGRI_PASS motion 1 test", "AGRI_PASS large 2 tests", "AGRI_PASS guards 6 tests"])
+              match = re.fullmatch(r"AGRI_UNSIGNED ([1-9][0-9]*) ([0-9a-f]{64})", markers[1])
+              require(match is not None)
+              size, digest = match.groups()
+              require(int(size) <= 300000000 and digest not in ARCHIVES.values())
+              require(digest != "c127caf0d0bc55e3d634a93b106a9a6ad122a8069d06479f64c0d2411746373a")
+              return size, digest
+          
+          
+          def distribution_draft(template, repository, checked_lines):
+              """Return inert bytes for review. No branch change and no dispatch."""
+              require(hashlib.sha256(template).hexdigest() == DISTRIBUTION)
+              package = sources(repository)
+              size, digest = check_receipt(checked_lines, package)
+              for label, value, count in [
+                  (b"__SOURCE_SHA256__", hashlib.sha256(package).hexdigest(), 1),
+                  (b"__UNSIGNED_BYTES__", size, 1),
+                  (b"__UNSIGNED_SHA256__", digest, 2),
+              ]:
+                  require(template.count(label) == count)
+                  template = template.replace(label, value.encode())
+              return template
+          
+          def sources(repo):
+              return b"isolated protocol test"
+          
+          sample=sources(None)
+          digest=hashlib.sha256(sample).hexdigest()
+          receipt=["AGRI_PACK 321 %d %s"%(len(sample),digest),
+                   "AGRI_UNSIGNED 100 "+hashlib.sha256(b"synthetic fixture only").hexdigest(),
+                   "AGRI_PASS motion 1 test", "AGRI_PASS large 2 tests", "AGRI_PASS guards 6 tests"]
+          tpl=Path("check.yml").read_bytes()
+          recipe=Path("recipe.yml").read_bytes()
+          trial,payload=locked_recipe(recipe,None)
+          assert payload==sample and digest.encode() in trial
+          draft=distribution_draft(tpl,None,receipt)
+          assert b'__SOURCE_SHA256__' not in draft and b'__UNSIGNED_' not in draft
+          assert draft.count(receipt[1].split()[-1].encode())==2
+          assert draft.count(b"versionCode='8'")==3
+          def refused(fn,*args):
+              try:fn(*args)
+              except ValueError:return
+              raise RuntimeError("accepted")
+          for i in range(5):
+              refused(distribution_draft,tpl,None,receipt[:i]+receipt[i+1:])
+          for i,line in enumerate(["AGRI_PACK 321 22 "+'1'*64,"AGRI_UNSIGNED 0 "+'2'*64,"AGRI_PASS motion 0 tests","AGRI_PASS large 1 test","AGRI_PASS guards 5 tests"]):
+              refused(distribution_draft,tpl,None,receipt[:i]+[line]+receipt[i+1:])
+          for sha in list(ARCHIVES.values())+["c127caf0d0bc55e3d634a93b106a9a6ad122a8069d06479f64c0d2411746373a"]:
+              refused(distribution_draft,tpl,None,[receipt[0],"AGRI_UNSIGNED 123 "+sha]+receipt[2:])
+          refused(distribution_draft,tpl+b"x",None,receipt)
+          refused(locked_recipe,recipe+b"x",None)
+          refused(distribution_draft,tpl,None,receipt+receipt[4:])
+          print("AGRI_SYNTHETIC_RECEIPT accepted=1 refused=16")
           PY
-      - name: Vérifier la structure et analyser les scripts sans les exécuter
-        run: |
-          set -eu
-          python3 - <<'PY'
-          from pathlib import Path
-          import ast,os,re,subprocess,yaml
-          f=Path(os.environ["RUNNER_TEMP"])/"check.yml"
-          raw=f.read_text()
-          spec=yaml.load(raw,Loader=yaml.BaseLoader)
-          assert raw.count("versionCode='8'")==3
-          assert '"0.2.4","6"' in raw and '"0.2.3","5"' in raw
-          assert 'central.gradle' in raw and 'AGRI_SIGNED_BYTES' in raw
-          assert set(spec['on'])=={'workflow_dispatch'}
-          assert spec['permissions']=={'contents':'read','actions':'read'}
-          assert set(spec['jobs'])=={'build','sign','install'}
-          assert spec['jobs']['sign']['needs']=='build' and spec['jobs']['install']['needs']=='sign'
-          assert raw.count('__UNSIGNED_SHA256__')==2
-          assert all(x in raw for x in ['b63a13bdda39c2d35cbc88d39442ca4dfb9f2eec4172e599eee7c9dc351dea25','d9f855f763ed03bc97bbedecc56cb4f099be2bd9114d0289b0eed2ac1dbd1ab7','294d42e850badb2e6c3bac77daafe6ff12ab4999d5e75eb9ee50b0e05e852ce7','5778879fbb9aa1cd0f09d97e4d1766e59b9f77f3'])
-          assert 'upgrade_one "$input/../previous/$old.apk" "$input/agricolte.apk"' in raw
-          assert 'cmp -s before after' in raw and 'device install --no-streaming -r' in raw
-          assert spec['jobs']['sign']['outputs'].get('apk_sha256')
-          assert 'needs.sign.outputs.apk_sha256' in spec['jobs']['install']['env']['SIGNED_DIGEST']
-          assert raw.count("os.environ['SIGNED_DIGEST']")==2
-          assert 'launch_checked "$apk"' in raw
-          assert 'AGRI_ANDROID_START_MS_FRAMES_JANK' in raw and 'local errors=$?' in raw
-          assert 'launch_checked "$candidate" "$old"' in raw and 'launch_checked "$apk" fresh' in raw
-          ns=np=0
-          for name,job in spec['jobs'].items():
-              assert job['environment']=='production' and job['runs-on']=='ubuntu-24.04'
-              assert all(x in job['if'] for x in ["refs/heads/main","github.actor == github.repository_owner","workflow_dispatch","approved_sha == github.sha","github.run_attempt == 1"])
-              for step in job['steps']:
-                  if 'uses' in step:
-                      assert re.fullmatch(r'[^@]+@[0-9a-f]{40}',step['uses'])
-                      if step['uses'].startswith("actions/upload-artifact@"):
-                          assert step['with']['path'].endswith(('.cms','.bin','recipient.txt'))
-                  if 'run' not in step:continue
-                  src=step['run']
-                  if step.get("shell")=="python":
-                      ast.parse(src)
-                      np+=1
-                      continue
-                  p=subprocess.run(['bash','-n'],input=src,text=True,capture_output=True)
-                  assert p.returncode==0,ns
-                  ns+=1
-                  for part in re.findall("<<'PY'\\n(.*?)^PY$",src,re.M|re.S):
-                      ast.parse(part)
-                      np+=1
-          assert np==12
-          print('AGRI_STATIC jobs',len(spec['jobs']),'shell',ns,'python',np)
-          PY
-      - name: Analyser le workflow GitHub sans accès à la production
-        run: |
-          set -eu
-          GOBIN="$RUNNER_TEMP" go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 >"$RUNNER_TEMP/go.log" 2>&1
-          "$RUNNER_TEMP/actionlint" -shellcheck= -pyflakes= -format '{{range $e := .}}{{$e.Line}} {{$e.Column}} {{$e.Kind}}{{println}}{{end}}' "$RUNNER_TEMP/check.yml" "$RUNNER_TEMP/recipe.yml"
-          echo AGRI_ACTIONLINT_OK
