@@ -1,20 +1,32 @@
-name: ZippLe Android · Contrôles hors appareil du kit privé
+name: ZippLe Android · Connexion et affichage 1.0.2
 on:
   push:
     branches: ['ci/zipple-android-refonte-service']
     paths: ['.github/workflows/zipple-android-refonte.yml']
 permissions:
   contents: read
-  actions: read
 jobs:
   android:
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 22
     env:
       APP: zipple-android
-      CHECKSUM: 8a6774bd7c687065d92197c05dcb7db8875846264ad2b21115f5b26957c5f4a6
-      SOURCE: 0ce98275bde5cb993448971a787ca297408c50c8
+      CHECKSUM: 0de828a35edbbaff497629957fc16e5bb6408f374ac119105e0e4589feaefec8
+      SOURCE: 0a7acfba4a097d54fba7d4a1bc01c730e21cd091
+      ORG_GRADLE_PROJECT_ZIPPLE_API_URL: https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/zipple-n1
+      ORG_GRADLE_PROJECT_ZIPPLE_BUSINESS_API_URL: https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/zipple-business
     steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          path: base
+          ref: e7de4a7d8952e8d971fecd9e760cdc883bd5ed6d
+          sparse-checkout: |
+            integration/FAMILLE-NAXA/apps/android/zipple
+            integration/FAMILLE-NAXA/packages/core-android
+            integration/NAXA/android/app/src/main/assets/dsf
+            integration/FAMILLE-NAXA/apps/web/naxa-portal/media
+            integration/FAMILLE-NAXA/apps/web/zipple/public/zipple-dining
       - name: Préparer le canal éphémère du runner
         id: delivery
         run: |
@@ -36,7 +48,7 @@ jobs:
           name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
           path: recipient.txt
           retention-days: 1
-      - name: Contrôler les empreintes de chaque entrée privée avant livraison
+      - name: Contrôler les empreintes de chaque entrée privée avant compilation
         id: verified
         env:
           GH_TOKEN: ${{ github.token }}
@@ -75,76 +87,108 @@ jobs:
           assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
           pkg=json.loads(plain)
           assert pkg['ref']==os.environ["SOURCE"]
-          assert pkg["apk"]=="683a392c2600ba8ba5dca44445fff5fcf747dd7e7cf5d0b6f57cbc0e64df27d0"
-          assert read("actions/runs/52253526052")["head_sha"]=="315e78c488b6ef22f2fa60656e9e9617d372552d"
-          assert read("actions/runs/52253526052")["conclusion"]=="success"
-          j=Path(os.environ["RUNNER_TEMP"])/"transfer"
-          j.write_text(json.dumps(pkg))
-          j.chmod(0o600)
+          sealed=Path(os.environ['RUNNER_TEMP'])/'delivery'
+          sealed.write_bytes(bytes.fromhex(pkg['transfer']))
+          sealed.chmod(0o600)
+          parts=[]
+          for k,sha in pkg['slices']:
+              b=base64.b64decode(read('git/blobs/'+sha)['content'])
+              parts.append(zlib.decompress(AESGCM(bytes.fromhex(k)).decrypt(b[:12],b[12:],b'zipple-clock')))
+          pkg['delta']=json.loads(b''.join(parts))
+          assert set(pkg['delta'])<=set(pkg['manifest'])
+          aliases={"apps/android/zipple/src/main/assets/dsf/DSF_Normal_VEROUILLE-09-03-2021.xlsx":"integration/NAXA/android/app/src/main/assets/dsf/DSF_Normal_VEROUILLE-09-03-2021.xlsx","apps/android/zipple/src/main/assets/dsf/DSF_SMT_VEROUILLE-09-03-2021.xlsx":"integration/NAXA/android/app/src/main/assets/dsf/DSF_SMT_VEROUILLE-09-03-2021.xlsx","apps/android/zipple/src/main/res/drawable-nodpi/naxa_startup_brand.png":"integration/FAMILLE-NAXA/apps/web/naxa-portal/media/naxa-logo.png"}
+          for path,digest in pkg['manifest'].items():
+              assert '..' not in Path(path).parts and (path.startswith(('apps/android/zipple/','packages/core-android/')) or path in ['settings.gradle.kts','build.gradle.kts','gradle.properties'])
+              b=pkg['delta'][path].encode() if path in pkg['delta'] else (Path('base')/aliases.get(path,'integration/FAMILLE-NAXA/'+path)).read_bytes()
+              assert hashlib.sha1(b'blob %d\0'%len(b)+b).hexdigest()==digest,path
+              out=Path('source')/path
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+          root=Path("base/integration/FAMILLE-NAXA/apps/web/zipple/public/zipple-dining/")
+          out=Path("source/apps/web/zipple/public/zipple-dining/")
+          out.mkdir(parents=True,exist_ok=True)
+          index=(root/'index.json').read_bytes()
+          assert hashlib.sha1(b'blob %d\0'%len(index)+index).hexdigest()=="41f25ee6c3e1ff8403c3f8665eb0c03e2c3ffd0c"
+          (out/'index.json').write_bytes(index)
+          refs=json.loads(index)['references']
+          assert len(refs)==83
+          for ref in refs:
+              p=Path(ref["path"]).name
+              b=(root/p).read_bytes()
+              assert hashlib.sha256(b).hexdigest()==ref["sha256"]
+              (out/p).write_bytes(b)
+          print("PHOTO_REFERENCES",len(refs))
+          print('Source vérifiée',pkg['ref'],len(pkg['manifest']))
           PY
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/setup-java@v4
         with:
-          name: ZippLe-Android-1.0.1-7-prive
-          github-token: ${{ github.token }}
-          run-id: 52253526052
-      - name: Vérifier la syntaxe et les contrôles de fichier seuls sous Linux
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+          cache-disabled: true
+      - name: Compiler et tester ZippLe
         run: |
-          set -eu
-          umask 077
+          cd source
+          set -eo pipefail
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          status=$(curl -sL --max-time 12 -o /dev/null -w '%{http_code}' https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-reflect/1.9.22/kotlin-reflect-1.9.22.pom || true)
+          echo "Maven Central HTTP $status"
+          if [ "$status" != 200 ]; then
+            mkdir -p "$HOME/.gradle/init.d"
+            cat > "$HOME/.gradle/init.d/central.gradle" <<'GRADLE'
+          beforeSettings { s ->
+              [s.pluginManagement.repositories, s.dependencyResolutionManagement.repositories].each { repos ->
+                  repos.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).all { repo ->
+                      if (repo.url.host == 'repo.maven.apache.org') {
+                          repo.url = URI.create("https://maven-central.storage-download.googleapis.com/maven2/")
+                      }
+                  }
+              }
+          }
+          GRADLE
+          fi
+          gradle --no-daemon --max-workers=2 --configure-on-demand --continue :zipple:testDebugUnitTest :zipple:compileDebugAndroidTestKotlin :zipple:assembleRelease :zipple:lintDebug > "$RUNNER_TEMP/build.log" 2>&1 || {
+            grep -E '^(e: |FAILURE:|\* What went wrong|Execution failed|> |.* FAILED$|.*: Error:)' "$RUNNER_TEMP/build.log" | cut -c1-235 | tail -30
+            exit 1
+          }
           python3 - <<'PY'
-          import json,hashlib,pathlib,os,subprocess,urllib.parse,urllib.request,urllib.error,sys
-          folder=pathlib.Path(os.environ["RUNNER_TEMP"])
-          transfer=folder/"transfer"
-          pkg=json.loads(transfer.read_text())
-          transfer.unlink()
-          dest=dict(file_size_bytes=63258038)
-          apk=folder/"ZippLe-1.0.1-7.apk"
-          try:
-              r=subprocess.run(["7z","x","-so","-p"+pkg["password"],"ZippLe-prive.zip"],capture_output=True)
-              assert r.returncode==0 and len(r.stdout)==dest["file_size_bytes"]
-              assert hashlib.sha256(r.stdout).hexdigest()==pkg["apk"]
-              apk.write_bytes(r.stdout)
-              tools=pathlib.Path(os.environ["ANDROID_HOME"])/"build-tools"/"35.0.0"
-              verified=subprocess.run([tools/"apksigner","verify","--verbose","--print-certs",apk],capture_output=True,text=True)
-              assert verified.returncode==0 and "aed43a5434a73007e326cd20376e3dd1c93627902365e29f91c7802693e25c48" in verified.stdout
-              assert all(any(line.startswith("Verified using v"+i+" scheme") and line.endswith("true") for line in verified.stdout.splitlines()) for i in ["2","3"])
-              assert subprocess.run([tools/"zipalign","-c","-P","16","4",apk],capture_output=True).returncode==0
-              print("VERIFIED",len(r.stdout),pkg["apk"],"v2 v3 16K",flush=True)
-              import tempfile
-              with tempfile.TemporaryDirectory() as d:
-                  root=pathlib.Path(d)
-                  script=pkg["kit"]
-                  assert hashlib.sha256(script.encode()).hexdigest()=="8d5b78f427da0ba192db05a68f478a6748b98126fa6946907d5c23e235172f2f"
-                  (root/"parse-only.ps1").write_text(script)
-                  funcs=script[:script.index("function Get-ZipTarget {")]
-                  assert all(word not in funcs.lower() for word in ("$adb","adb.exe","http","invoke-","get-ziptarget","start-process"))
-                  (root/"payload").mkdir()
-                  for i in range(121):
-                      (root/"payload"/("part%03d.bin"%i)).write_bytes(r.stdout[i*524288:(i+1)*524288])
-                  (root/"check.ps1").write_text(funcs+r"""
-          $tk=$null
-          $err=$null
-          $null=[System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'parse-only.ps1'),[ref]$tk,[ref]$err)
-          Require-Zip ($err.Count -eq 0)
-          Write-Output 'PASS PowerShell parser'
-          $file=Join-Path $PSScriptRoot 'out.apk'
-          Join-ZipPayload $PSScriptRoot $file
-          Test-ZipApk $file '7'
-          Write-Output 'PASS 121 pieces 63258038 bytes digest official v2 leaf'
-          $fail=$false
-          try { Test-ZipApk $file '6' } catch { $fail=$true }
-          Require-Zip $fail
-          $st=[IO.File]::OpenWrite($file)
-          try { $st.WriteByte(0) } finally { $st.Dispose() }
-          $fail=$false
-          try { Test-ZipApk $file '7' } catch { $fail=$true }
-          Require-Zip $fail
-          Write-Output 'PASS wrong code and altered byte refused'
-          """)
-                  subprocess.run(["pwsh","-NoProfile","-NonInteractive","-File",root/"check.ps1"],check=True)
-          finally:
-              apk.unlink(missing_ok=True)
+          from pathlib import Path
+          import xml.etree.ElementTree as E, hashlib
+          root=Path('apps/android/zipple/build')
+          suites=[E.parse(s).getroot() for s in (root/'test-results/testDebugUnitTest').glob('*.xml')]
+          cases=[case for s in suites for case in s.findall('testcase')]
+          specific=[t.attrib['name'] for t in cases if t.attrib['classname'].endswith('.ZippleSessionClockTest')]
+          extra=[t.attrib['name'] for t in cases if t.attrib['classname'].endswith('.ZippleLoginPresentationTest')]
+          assert len(extra)==3
+          for t in extra:print('PASS',t)
+          assert len(specific)>=10 and len(cases)>=45 and all(len(t)==0 for t in cases)
+          print('CLOCK',len(specific),'TOTAL',len(cases),'FAILURES 0')
+          for t in specific:print('PASS',t)
+          apk=next((root/'outputs/apk/release').glob('*unsigned.apk'))
+          print('UNSIGNED',hashlib.sha256(apk.read_bytes()).hexdigest(),apk.stat().st_size)
+          print('PASS lintDebug compileDebugAndroidTestKotlin assembleRelease')
           PY
-      - name: Nettoyer le runner
-        if: always()
-        run: rm -f ZippLe-prive.zip "$RUNNER_TEMP/transfer" "$RUNNER_TEMP/one-use.key" "$RUNNER_TEMP/ZippLe-1.0.1-7.apk"
+          python3 - <<'PY'
+          import os,hashlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          apk=next(Path('apps/android/zipple/build/outputs/apk/release').glob('*unsigned.apk')).read_bytes()
+          assert len(apk)>60000000
+          p=Path(os.environ['RUNNER_TEMP'])/'delivery'
+          key=p.read_bytes()
+          p.unlink()
+          iv=os.urandom(12)
+          Path('../sealed.bin').write_bytes(iv+AESGCM(key).encrypt(iv,apk,os.environ['SOURCE'].encode()))
+          print('PASS release 8 sealed')
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: zipple-rc-enc
+          path: sealed.bin
+          retention-days: 2
+          compression-level: 0
+          if-no-files-found: error
+      - if: always()
+        run: rm -f "$RUNNER_TEMP/delivery" "$RUNNER_TEMP/one-use.key" sealed.bin
