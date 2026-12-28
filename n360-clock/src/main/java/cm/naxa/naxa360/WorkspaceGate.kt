@@ -16,6 +16,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 // The directory is separate from the indicator receipt. Losing the directory
 // disables its destinations, without ever upgrading an indicator-only user.
 internal class WorkspaceSource(private val access:OrganizationAccess,private val session:ReadSession) {
+    val clock get()=session.clock
     fun current()=session.authorizedFor(access)
     private fun scope()=JSONObject().put("actor",access.actor).put("organization",access.organization)
             .put("site",access.site).put("subject",access.subject).put("edition",ORG_EDITION)
@@ -58,7 +59,7 @@ internal class WorkspaceSource(private val access:OrganizationAccess,private val
         require(scope.keys().asSequence().all { response.get(it)==scope.get(it) })
         if(response.get("enabled")==false)return null
         require(response.get("enabled")==true && validSite(response.getString("id")))
-        require(response.getLong("until")>System.currentTimeMillis())
+        require(response.getLong("until")>clock.millis())
         return response
     }
     fun expires(data:JSONObject)=Instant.ofEpochMilli(minOf(data.getLong("until"),access.expires))
@@ -72,7 +73,7 @@ private class OfficeBinding(val source:WorkspaceSource,val data:JSONObject,conte
     private val actor=data.getString("actor")
     private val role=OrgRole.valueOf(data.getString("role"))
     private val rights=OrgRight.entries.filter {role in it.roles}.toSet()
-    private val clock=Clock.systemUTC()
+    private val clock=source.clock
     val epoch=data.getLong("version").also {require(it>0L)}
     val mandate=OrgMandate(scope,actor,role,source.expires(data),rights)
     fun live()=open.get() && source.current() && clock.instant()<mandate.until
@@ -98,7 +99,7 @@ private class OfficeBinding(val source:WorkspaceSource,val data:JSONObject,conte
             if(live() && withdrawal.scope==scope && withdrawal.customer==actor)acknowledgement else null
         })
     init {
-        bindWorkspaceJournal(context,office,mandate,epoch,data.getString("id"),::live)
+        bindWorkspaceJournal(context,office,mandate,epoch,data.getString("id"),::live,clock)
         refreshPortal()
     }
     fun refreshPortal() {
@@ -186,8 +187,8 @@ private class OfficeBinding(val source:WorkspaceSource,val data:JSONObject,conte
             Text(journeyText("Fin de validité","Valid until","صالح حتى")+" · "+
                 mandate.until.atZone(ZoneId.systemDefault()).toLocalDateTime().withNano(0))
         }
-    })+workspaceField(context,mandate,epoch,data.getString("id"),::live,data)+atlas()+
-        workspaceInsights(context,mandate,epoch,data,::live)+workspaceCrm(mandate,epoch,data,::live)+
+    })+workspaceField(context,mandate,epoch,data.getString("id"),::live,data,clock)+atlas()+
+        workspaceInsights(context,mandate,epoch,data,::live,clock)+workspaceCrm(mandate,epoch,data,::live,clock)+
         workspaceSupport(mandate,data,::live) {request->
             check(live())
             source.support(data,request).also { check(live()) }

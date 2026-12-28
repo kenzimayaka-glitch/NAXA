@@ -31,6 +31,9 @@ private inline fun <reified T:Enum<T>> JSONObject.crmSet(name:String):Set<T> {
 // Only OfficeBinding's authenticated directory snapshot can supply these modules.
 // The local mandate is opaque. The session owner invalidates it on directory change.
 internal fun workspaceCrm(m:OrgMandate,epoch:Long,data:JSONObject,live:()->Boolean):List<WorkspaceLink> =
+    workspaceCrm(m,epoch,data,live,java.time.Clock.systemUTC())
+
+internal fun workspaceCrm(m:OrgMandate,epoch:Long,data:JSONObject,live:()->Boolean,clock:java.time.Clock):List<WorkspaceLink> =
     runCatching {
         val contract=when(m.role) {
             OrgRole.SELLER -> { require(m.permits(OrgRight.ROUTE)); true }
@@ -57,7 +60,7 @@ internal fun workspaceCrm(m:OrgMandate,epoch:Long,data:JSONObject,live:()->Boole
         val until=Instant.ofEpochMilli(module.crmNumber("until"))
         require(captured>Instant.EPOCH && until<=Instant.ofEpochMilli(data.crmNumber("until")))
         fun current():Boolean = runCatching {
-            val now=Instant.now()
+            val now=clock.instant()
             live() && !now.isBefore(captured) && now<until && now<m.until
         }.getOrDefault(false)
         require(current())

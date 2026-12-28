@@ -27,7 +27,7 @@ internal class BookExchange(private val owner:PersonalConnection,private val boo
         return targets.isNotEmpty()
     }
     private fun checkAccess() {
-        if(!access.bookSync || book.vaultId!=scope.id || session.remaining()<=0 || access.expiry<=System.currentTimeMillis())
+        if(!access.bookSync || book.vaultId!=scope.id || session.remaining()<=0 || access.expiry<=session.clock.millis())
             throw NoBookAccess()
     }
     private suspend fun rpc(input:JSONObject):Pair<Long,JSONObject> {

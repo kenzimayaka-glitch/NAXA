@@ -48,6 +48,7 @@ internal class ManagedDeviceIssuer(private val context: Context) : DeviceIssuer 
                 val input = JSONObject().put("app",application).put("requestId",nonce).put("edition",edition)
                     .toString().toByteArray(Charsets.UTF_8)
                 connection.setFixedLengthStreamingMode(input.size)
+                val started=android.os.SystemClock.elapsedRealtime()
                 connection.outputStream.use { it.write(input) }
                 require(connection.responseCode == 200 &&
                     connection.contentType?.substringBefore(';')?.trim().equals("application/json", true))
@@ -61,12 +62,13 @@ internal class ManagedDeviceIssuer(private val context: Context) : DeviceIssuer 
                         output.write(buffer,0,n)
                     }
                 }
-                parseIssuedProof(JSONObject(output.toString("UTF-8")),application,nonce,edition,factory)
+                parseIssuedProof(JSONObject(output.toString("UTF-8")),application,nonce,edition,factory,
+                    ServerTime.read(connection,origin+"/v1/activation/device",started))
             } finally { connection.disconnect() }
         }
 }
 
-internal fun parseIssuedProof(body:JSONObject, app:String, nonce:String, edition:String, tls:SSLSocketFactory):DeviceProof {
+internal fun parseIssuedProof(body:JSONObject, app:String, nonce:String, edition:String, tls:SSLSocketFactory,time:ServerTime?=null):DeviceProof {
     require(body.length()==7 && body.get("app")==app && body.get("requestId")==nonce && body.get("edition")==edition)
     val bearer=body.get("bearer") as String
     require(bearer.matches(Regex("[A-Za-z0-9_-]{43}")))
@@ -74,7 +76,7 @@ internal fun parseIssuedProof(body:JSONObject, app:String, nonce:String, edition
     val actor=body.get("actor") as String
     val device=body.get("device") as String
     require(actor.matches(id) && device.matches(id))
-    return DeviceProof(bearer,actor,device,body.get("expires") as Long,tls)
+    return DeviceProof(bearer,actor,device,body.get("expires") as Long,tls,time)
 }
 
 private class ManagedKey(

@@ -37,7 +37,7 @@ internal fun orgOrigin():String {
 
 internal class OrganizationAccess private constructor(
     val token:String,val expires:Long,val actor:String,val organization:String,val site:String,val subject:String,
-    private val stamp:String,private val types:List<CockpitReadState.Type>
+    private val stamp:String,private val types:List<CockpitReadState.Type>, val time:ServerTime?
 ) {
     private val issued = types.map { type ->
         CockpitPreviewRead.Request(organization,type,subject,mapOf("unitId" to site),stamp)
@@ -82,7 +82,7 @@ internal class OrganizationAccess private constructor(
             CockpitReadState.project(request.type,200,result).status == CockpitReadState.Status.VALIDATED_PREVIEW
     }
     companion object {
-        fun from(body:JSONObject,actor:String,wanted:String,token:String,tokenExpiry:Long,now:Long):OrganizationAccess {
+        fun from(body:JSONObject,actor:String,wanted:String,token:String,tokenExpiry:Long,now:Long,time:ServerTime?=null):OrganizationAccess {
             require(body.keys().asSequence().toSet() == setOf("actor","organization","site","subject",
                 "role","edition","acceptedAt","expiresAt","indicators","asOf"))
             require(validBearer(token))
@@ -95,7 +95,8 @@ internal class OrganizationAccess private constructor(
                 subject.matches(Regex("[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")))
             val accepted=Instant.parse(body.get("acceptedAt") as String).toEpochMilli()
             val expires=body.get("expiresAt") as Long
-            require(accepted>0 && accepted<=now+60000L && expires>now && expires>accepted &&
+            time?.checkIssued(accepted)
+            require(accepted>0 && accepted<=now && expires>now && expires>accepted &&
                 expires-accepted<=900000L && tokenExpiry>maxOf(now,accepted))
             val indicators=body.getJSONArray("indicators")
             require(indicators.length() in 1..4)
@@ -110,14 +111,14 @@ internal class OrganizationAccess private constructor(
                 }
             }
             require(types.distinct().size==types.size)
-            return OrganizationAccess(token,minOf(expires,tokenExpiry),actor,org,site,subject,stamp,types)
+            return OrganizationAccess(token,minOf(expires,tokenExpiry),actor,org,site,subject,stamp,types,time)
         }
     }
 }
 
 internal fun endOrganizationSession(token:String) {
     runCatching {
-        ReadSession(orgOrigin(),token,System.currentTimeMillis()+15000L,hosted=true)
+        ReadSession(orgOrigin(),token,15000L,hosted=true,transportOnly=true)
             .post("/auth/v1/logout?scope=local",JSONObject())
     }
 }
@@ -140,26 +141,29 @@ private suspend fun organizationSignIn(app:SessionApplication,email:String,passw
     var tokenToRevoke:String?=null
     try {
         val access=withContext<Any>(Dispatchers.IO){
-            val login=ReadSession(orgOrigin(),BuildConfig.ORG_PUBLIC,System.currentTimeMillis()+20000L,hosted=true)
-            val (status,result)=login.post(PASSWORD_PATH,JSONObject().put("email",email.trim()).put("password",password))
+            val login=ReadSession(orgOrigin(),BuildConfig.ORG_PUBLIC,20000L,hosted=true,transportOnly=true)
+            lateinit var identityTime:ServerTime
+            lateinit var receiptTime:ServerTime
+            val observe:(ServerTime)->Unit = { receiptTime=it }
+            val (status,result)=login.post(PASSWORD_PATH,JSONObject().put("email",email.trim()).put("password",password)) { identityTime=it }
             require(status==200 && result!=null)
             val token=result.get("access_token") as String
             tokenToRevoke=token
-            val (actor,expiry)=verifiedIdentity(result,System.currentTimeMillis())
-            val session=ReadSession(orgOrigin(),token,expiry,hosted=true)
+            val (actor,expiry)=verifiedIdentity(result,identityTime.millis())
+            val session=ReadSession(orgOrigin(),token,expiry,hosted=true,time=identityTime)
             val args=JSONObject().put("actor",actor).put("app",BuildConfig.APPLICATION_ID).put("edition",ORG_EDITION)
             if(personal){
                 args.put("edition",PERSONAL_EDITION).put("personal",true).put("accepted",true)
                 val body=JSONObject().put("p",args)
-                val start=session.post("/rest/v1/rpc/naxa360_personal_start_sync",body)
-                val (code,reply)=if(start.first==404) session.post("/rest/v1/rpc/naxa360_personal_start",body) else start
+                val start=session.post("/rest/v1/rpc/naxa360_personal_start_sync",body,observe)
+                val (code,reply)=if(start.first==404) session.post("/rest/v1/rpc/naxa360_personal_start",body,observe) else start
                 require(code==200 && reply!=null)
-                return@withContext PersonalAccess.from(reply,actor,token,expiry,System.currentTimeMillis())
+                return@withContext PersonalAccess.from(reply,actor,token,expiry,receiptTime.millis(),receiptTime)
             }
             if(site.isNotEmpty())args.put("site",site)
-            val (code,reply)=session.post("/rest/v1/rpc/naxa360_start",JSONObject().put("p",args))
+            val (code,reply)=session.post("/rest/v1/rpc/naxa360_start",JSONObject().put("p",args),observe)
             require(code==200 && reply!=null)
-            OrganizationAccess.from(reply,actor,site,token,expiry,System.currentTimeMillis())
+            OrganizationAccess.from(reply,actor,site,token,expiry,receiptTime.millis(),receiptTime)
         }
         currentCoroutineContext().ensureActive()
         when(access){

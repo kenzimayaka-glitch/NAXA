@@ -30,13 +30,14 @@ internal object OfflineResume {
         val hash=verifier(passphrase,salt)
         val data=ByteArrayOutputStream()
         DataOutputStream(data).use { out ->
+            val started=SystemClock.elapsedRealtime()
             val ttl=remaining().coerceAtMost(900000L)
             check(ttl>0)
             out.writeUTF(origin)
             out.writeUTF(scope.id)
             out.writeInt(boot(context))
             out.writeLong(System.currentTimeMillis()+ttl)
-            out.writeLong(SystemClock.elapsedRealtime()+ttl)
+            out.writeLong(started+ttl)
             out.write(salt)
             out.write(hash)
         }
@@ -53,15 +54,15 @@ internal object OfflineResume {
         return DataInputStream(BookVault.unseal(LABEL,raw).inputStream()).use { input ->
             check(input.readUTF()==origin)
             val id=input.readUTF()
-            check(input.readInt()==boot(context))
+            val issuedBoot=input.readInt()
+            check(issuedBoot==boot(context))
             val wall=input.readLong()
             val uptime=input.readLong()
             val salt=ByteArray(24).also { input.readFully(it) }
             val hash=ByteArray(32).also { input.readFully(it) }
             check(input.read()==-1 && MessageDigest.isEqual(hash,verifier(passphrase,salt)))
             val valid = {
-                wall-System.currentTimeMillis() in 1L..900000L &&
-                    uptime-SystemClock.elapsedRealtime() in 1L..900000L &&
+                validOfflineLease(issuedBoot,boot(context),wall,uptime,System.currentTimeMillis(),SystemClock.elapsedRealtime()) &&
                     runCatching { ticket.readFully().contentEquals(raw) }.getOrDefault(false)
             }
             Handle(BookVault.load(context,id,false,valid),valid)

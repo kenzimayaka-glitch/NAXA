@@ -21,15 +21,21 @@ internal fun validBearer(value: String) =
 internal class ReadSession(val endpoint: String, private val bearer: String, private val expiresAt: Long,
     private val tls: javax.net.ssl.SSLSocketFactory? = null,
     private val hosted: Boolean = false,
-                           private val receipt: OrganizationAccess? = null) {
-    private val deadline = android.os.SystemClock.elapsedRealtime() +
-        (expiresAt - System.currentTimeMillis()).coerceIn(0L, 86_400_000L)
+    private val receipt: OrganizationAccess? = null,
+    private val time: ServerTime? = null,
+    private val transportOnly: Boolean = false,
+    private val elapsed: () -> Long = { android.os.SystemClock.elapsedRealtime() }) {
+    val clock: java.time.Clock = time ?: java.time.Clock.systemUTC()
+    private val opened = elapsed()
+    private val budget = if (transportOnly) expiresAt else (expiresAt - clock.millis()).coerceIn(0L,86_400_000L)
     init {
         val uri = URI(endpoint)
         require((uri.scheme == "https" && !uri.host.isNullOrBlank() && uri.rawUserInfo == null &&
             uri.rawPath.isNullOrEmpty() && uri.rawQuery == null && uri.rawFragment == null) ||
             (isInstrumentedEndpoint(endpoint)))
         if(hosted) require((isInstrumentedEndpoint(endpoint) || (orgConfigured() && endpoint==orgOrigin())) && tls==null)
+        if (transportOnly) require(hosted && time==null && expiresAt in 1L..20000L && receipt==null)
+        else require(time!=null || isInstrumentedEndpoint(endpoint) || BuildConfig.DEBUG)
         require(validBearer(bearer))
         require(remaining() > 0)
     }
@@ -37,11 +43,18 @@ internal class ReadSession(val endpoint: String, private val bearer: String, pri
     fun revoke() { revoked = true }
     internal fun authorizedFor(access: OrganizationAccess) =
         hosted && receipt === access && remaining() > 0L && expiresAt == access.expires && bearer == access.token
-    fun remaining(): Long = if (revoked) 0L else minOf(
-        deadline - android.os.SystemClock.elapsedRealtime(), expiresAt - System.currentTimeMillis()
-    ).coerceAtLeast(0L)
+    fun remaining(): Long {
+        if (revoked) return 0L
+        val age = elapsed() - opened
+        val left = if (age !in 0L until budget) 0L else if (transportOnly) budget-age else
+            runCatching { minOf(budget-age, expiresAt-clock.millis()) }.getOrDefault(0L)
+        if (left<=0) revoke()
+        return if (revoked) 0L else left
+    }
 
-    fun post(path: String, payload: JSONObject): Pair<Int, JSONObject?> {
+    fun post(path: String, payload: JSONObject, sampled: ((ServerTime)->Unit)? = null): Pair<Int, JSONObject?> {
+        if (transportOnly) require((path==PASSWORD_PATH && sampled!=null && bearer==BuildConfig.ORG_PUBLIC) ||
+            path=="/auth/v1/logout?scope=local")
         if (remaining() == 0L) return 401 to null
         val connection = URI(endpoint + path).toURL().openConnection() as HttpURLConnection
         try {
@@ -59,6 +72,7 @@ internal class ReadSession(val endpoint: String, private val bearer: String, pri
             if(!hosted || path!=PASSWORD_PATH)connection.setRequestProperty("Authorization", "Bearer " + bearer)
             val bytes = payload.toString().toByteArray(Charsets.UTF_8)
             connection.setFixedLengthStreamingMode(bytes.size)
+            val started = elapsed()
             connection.outputStream.use { it.write(bytes) }
             val status = connection.responseCode
             if (status != 200) return status to null
@@ -75,7 +89,10 @@ internal class ReadSession(val endpoint: String, private val bearer: String, pri
                 }
             }
             if (remaining() == 0L) return 401 to null
-            return status to JSONObject(body.toString("UTF-8"))
+            val json = JSONObject(body.toString("UTF-8"))
+            if (sampled != null) sampled(ServerTime.read(connection, endpoint+path, started, time, elapsed))
+            if (remaining()==0L) return 401 to null
+            return status to json
         } finally {
             connection.disconnect()
         }
@@ -123,7 +140,7 @@ internal class SessionApplication : Application(), CockpitHost {
         check((isInstrumentedEndpoint(origin) || (orgConfigured() && origin==orgOrigin())) && current==null && issuer==null && pending==id)
         pending=null
         OfflineResume.clear(this)
-        val session=ReadSession(origin,access.token,access.expires,hosted=true,receipt=access)
+        val session=ReadSession(origin,access.token,access.expires,hosted=true,receipt=access,time=access.time)
         bind(session,access.organization,access.requests(),access)
         orgAccess=if(isInstrumentedEndpoint(origin))null else access
     }
@@ -132,7 +149,7 @@ internal class SessionApplication : Application(), CockpitHost {
     @Synchronized internal fun completePersonalLogin(id:String,access:PersonalAccess){
         check(orgConfigured() && current==null && issuer==null && pending==id)
         OfflineResume.clear(this)
-        val session=ReadSession(orgOrigin(),access.token,access.expiry,hosted=true)
+        val session=ReadSession(orgOrigin(),access.token,access.expiry,hosted=true,time=access.time)
         pending=null
         current=session
         personal=PersonalConnection(access,session)
@@ -143,6 +160,9 @@ internal class SessionApplication : Application(), CockpitHost {
     }
     @Synchronized internal fun closePersonal(request:PersonalConnection){
         if(personal===request)disconnect()
+    }
+    @Synchronized fun expireOnResume() {
+        if (current?.remaining()==0L) disconnect()
     }
     @Synchronized fun disconnect() {
         if(personal!=null) OfflineResume.clear(this)
@@ -167,12 +187,12 @@ internal class SessionApplication : Application(), CockpitHost {
     }
 
     @Synchronized fun connect(bearer: String, expiresAt: Long, tenant: String, indicators: List<CockpitPreviewRead.Request>,
-        origin: String = BuildConfig.API_ORIGIN, tls: javax.net.ssl.SSLSocketFactory? = null) {
+        origin: String = BuildConfig.API_ORIGIN, tls: javax.net.ssl.SSLSocketFactory? = null, time: ServerTime? = null) {
         disconnect()
         check(activating || (isInstrumentedEndpoint(origin)))
         require(origin == BuildConfig.API_ORIGIN || (isInstrumentedEndpoint(origin)))
         if (!BuildConfig.DEBUG) require(tls != null)
-        bind(ReadSession(origin, bearer, expiresAt, tls),tenant,indicators,null)
+        bind(ReadSession(origin, bearer, expiresAt, tls, time=time),tenant,indicators,null)
     }
 
     private fun bind(session:ReadSession,tenant:String,indicators:List<CockpitPreviewRead.Request>,access:OrganizationAccess?) {

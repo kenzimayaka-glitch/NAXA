@@ -14,7 +14,7 @@ import org.json.JSONObject
 
 // The enrolled device provider obtains a single-use credential from the
 // identity service. No intent, user-pasted token, endpoint or role is accepted.
-internal class DeviceProof(val bearer:String,val actor:String,val device:String,val expires:Long,val tls:javax.net.ssl.SSLSocketFactory? = null)
+internal class DeviceProof(val bearer:String,val actor:String,val device:String,val expires:Long,val tls:javax.net.ssl.SSLSocketFactory? = null,val time:ServerTime? = null)
 internal fun interface DeviceIssuer {
     suspend fun issue(origin:String, application:String, nonce:String, edition:String):DeviceProof
 }
@@ -23,11 +23,13 @@ internal suspend fun activate(app:SessionApplication, issuer:DeviceIssuer) {
     val nonce = app.beginActivation(issuer)
     val origin = BuildConfig.API_ORIGIN
     val proof = issuer.issue(origin, BuildConfig.APPLICATION_ID, nonce, TERMS_EDITION)
-    require(proof.expires in (System.currentTimeMillis()+1)..(System.currentTimeMillis()+120000))
+    val issued = requireNotNull(proof.time)
+    issued.checkWindow(proof.expires,120000L)
+    lateinit var receipt:ServerTime
     val request = JSONObject().put("requestId",nonce).put("app",BuildConfig.APPLICATION_ID)
         .put("edition",TERMS_EDITION).put("deviceId",proof.device)
     val (status, reply) = withContext(Dispatchers.IO) {
-        ReadSession(origin, proof.bearer, proof.expires, proof.tls).post("/v1/activation/continue",request)
+        ReadSession(origin, proof.bearer, proof.expires, proof.tls, time=issued).post("/v1/activation/continue",request) { receipt=it }
     }
     require(status == 200)
     val body = requireNotNull(reply)
@@ -41,20 +43,21 @@ internal suspend fun activate(app:SessionApplication, issuer:DeviceIssuer) {
     val site = field("site")
     val access = body.get("access") as String
     val expires = body.get("expiresAt") as Long
-    val now = System.currentTimeMillis()
+    receipt.checkWindow(expires,86400000L)
     val accepted = java.time.Instant.parse(body.get("acceptedAt") as String).toEpochMilli()
-    require(accepted in 1L..now && expires in (now+1)..(now+86400000L) && access != proof.bearer)
+    receipt.checkIssued(accepted)
+    require(access != proof.bearer)
     currentCoroutineContext().ensureActive()
     val subject = field("subject")
     val asOf = body.get("asOf") as String
-    require(java.time.Instant.parse(asOf).toEpochMilli() <= now)
+    receipt.checkIssued(java.time.Instant.parse(asOf).toEpochMilli())
     val list = body.getJSONArray("indicators")
     require(list.length() in 1..4)
     val scope = mapOf("unitId" to site)
     val requests = List(list.length()) {
         CockpitPreviewRead.Request(org,CockpitReadState.Type.valueOf(list.get(it) as String),subject,scope,asOf)
     }
-    app.completeActivation(nonce) { app.connect(access, expires, org, requests, tls = proof.tls) }
+    app.completeActivation(nonce) { app.connect(access, expires, org, requests, tls = proof.tls, time=receipt) }
 }
 
 @Composable

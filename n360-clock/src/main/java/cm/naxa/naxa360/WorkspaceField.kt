@@ -36,10 +36,9 @@ internal fun workspaceField(context:Context,mandate:OrgMandate,epoch:Long,mandat
     workspaceField(context,mandate,epoch,mandateId,live,null)
 
 internal fun workspaceField(context:Context,mandate:OrgMandate,epoch:Long,mandateId:String,
-    live:()->Boolean,data:JSONObject?):List<WorkspaceLink> = runCatching {
+    live:()->Boolean,data:JSONObject?,clock:Clock=Clock.systemUTC()):List<WorkspaceLink> = runCatching {
     val scope=mandate.scope
     require(listOf(scope.organization,scope.site,mandate.actor,mandateId).all(::validSite) && epoch>0)
-    val clock=Clock.systemUTC()
     fun current()=runCatching { live() && clock.instant()<mandate.until }.getOrDefault(false)
     require(current())
     if(data!=null) {

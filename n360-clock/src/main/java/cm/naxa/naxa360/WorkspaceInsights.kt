@@ -25,8 +25,8 @@ private fun JSONObject.rows(name:String,max:Int):List<JSONObject> {
     require(array.length() in 1..max)
     return List(array.length()) { array.getJSONObject(it) }
 }
-private fun fresh(at:Instant,age:Duration):Boolean {
-    val elapsed=Duration.between(at,Instant.now())
+private fun fresh(at:Instant,age:Duration,clock:java.time.Clock):Boolean {
+    val elapsed=Duration.between(at,clock.instant())
     return !elapsed.isNegative && elapsed<=age
 }
 
@@ -66,7 +66,10 @@ private class LocalAllowance(context:Context,identity:String,private val maximum
 // Projection from the authenticated, scoped WorkspaceSource response only.
 // No posted transactions, generated observations or actions outside the app.
 internal fun workspaceInsights(context:Context,m:OrgMandate,epoch:Long,data:JSONObject,
-    live:()->Boolean):List<WorkspaceLink> {
+    live:()->Boolean):List<WorkspaceLink> =
+    workspaceInsights(context,m,epoch,data,live,java.time.Clock.systemUTC())
+
+internal fun workspaceInsights(context:Context,m:OrgMandate,epoch:Long,data:JSONObject,live:()->Boolean,clock:java.time.Clock):List<WorkspaceLink> {
     val modules=data.optJSONObject("modules") ?: return emptyList()
     return try {
         val id=data.get("id") as String
@@ -79,7 +82,7 @@ internal fun workspaceInsights(context:Context,m:OrgMandate,epoch:Long,data:JSON
         val portfolio=data.get("subject") as String
         require(portfolio.matches(Regex("[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")))
         val scope=PerfPartition(m.scope.organization,m.scope.site,portfolio)
-        fun current()=runCatching { live() && Instant.now()<expires }.getOrDefault(false)
+        fun current()=runCatching { live() && clock.instant()<expires }.getOrDefault(false)
         check(current())
         when(m.role) {
             OrgRole.FINANCE -> {
@@ -97,9 +100,9 @@ internal fun workspaceInsights(context:Context,m:OrgMandate,epoch:Long,data:JSON
                         currency,row.whole("minor"),if(row.isNull("refundOf"))null else row.code("refundOf"))
                 }
                 val batch=FeedBatch(scope,source,captured,items)
-                fun allowed()=current() && fresh(captured,maxAge)
+                fun allowed()=current() && fresh(captured,maxAge,clock)
                 val grant=FeedGrant(scope,portfolio,source,epoch,expires,canPost=false)
-                val feed=ScopedFeed({ token -> grant.takeIf { token==id && allowed() } },Instant::now)
+                val feed=ScopedFeed({ token -> grant.takeIf { token==id && allowed() } },clock::instant)
                 fun read()=feed.read(id,scope,source,currency,maxAge) { batch }
                 read() // Detect conflicting keys, over-refunds and overflow before exposing the link.
                 listOf(WorkspaceLink(m,WorkspacePage.LEDGER,{ it===m && allowed() }) {
@@ -125,13 +128,13 @@ internal fun workspaceInsights(context:Context,m:OrgMandate,epoch:Long,data:JSON
                     kind to (fact to row.whole("threshold",0))
                 }
                 require(facts.size==rows.size)
-                fun allowed()=current() && facts.values.all { fresh(it.first.at,age) }
+                fun allowed()=current() && facts.values.all { fresh(it.first.at,age,clock) }
                 check(allowed())
                 val identity=listOf(ORG_EDITION,scope.tenant,scope.site,m.actor,id,epoch.toString()).joinToString("|")
                 val budget=LocalAllowance(context,identity,limit)
                 val grant=InsightGrant(scope,m.actor,facts.keys,facts.values.map { it.first.source }.toSet(),
                     expires,limit,age)
-                val desk=InsightDesk({ token -> grant.takeIf { token==id && allowed() } },Instant::now)
+                val desk=InsightDesk({ token -> grant.takeIf { token==id && allowed() } },clock::instant)
                 listOf(WorkspaceLink(m,WorkspacePage.INSIGHTS,{ it===m && allowed() }) {
                     WhileAuthorized(::allowed) {
                         InsightJourneyPanel(desk,id,source={ kind ->

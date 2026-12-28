@@ -91,15 +91,16 @@ internal data class PersonalDay(val day:LocalDate,val today:LocalDate,val rows:L
     }
 }
 
-internal class PersonalAccess private constructor(val actor:String,val site:String,val token:String,val expiry:Long,val today:LocalDate,val bookSync:Boolean){
+internal class PersonalAccess private constructor(val actor:String,val site:String,val token:String,val expiry:Long,val today:LocalDate,val bookSync:Boolean,val time:ServerTime?){
     companion object{
-        fun from(body:JSONObject,actor:String,token:String,expires:Long,now:Long):PersonalAccess{
+        fun from(body:JSONObject,actor:String,token:String,expires:Long,now:Long,time:ServerTime?=null):PersonalAccess{
             check(body.get("actor")==actor && validSite(actor) && body.get("edition")==PERSONAL_EDITION &&
                 body.get("role")=="personal-owner" && validSite(body.getString("site")))
             val accepted=OffsetDateTime.parse(body.getString("acceptedAt")).toInstant().toEpochMilli()
             val until=body.getLong("expiresAt")
-            check(accepted>0 && accepted<=now+60000L && until>accepted && until>now && until<=accepted+900001L && expires>now)
-            return PersonalAccess(actor,body.getString("site"),token,minOf(expires,until),calendarDay(body.getString("today")),body.opt("bookSync")==true)
+            time?.checkIssued(accepted)
+            check(accepted>0 && accepted<=now && until>accepted && until>now && until<=accepted+900001L && expires>now)
+            return PersonalAccess(actor,body.getString("site"),token,minOf(expires,until),calendarDay(body.getString("today")),body.opt("bookSync")==true,time)
         }
     }
 }

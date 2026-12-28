@@ -106,7 +106,7 @@ internal class ConnectorClient private constructor(
         fun issue(
             owner:ReadSession,root:String,scope:OrgScope,kind:ConnectorKind,
             active:()->Boolean,openSession:(String,Long)->ReadSession,
-            clock:()->Instant=Instant::now
+            clock:()->Instant=owner.clock::instant
         ):ConnectorClient {
             require(root.matches(Regex("(/[A-Za-z0-9_-]+)+")))
             check(active() && owner.remaining()>0L)

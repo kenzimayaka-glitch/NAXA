@@ -14,11 +14,15 @@ private const val MAX_COUNT=100000
 // Synchronous restore before the host exposes the new office. The directory
 // remains the only source of identity, role, leads and invoice assignments.
 internal fun bindWorkspaceJournal(context:Context,office:OrgOffice,mandate:OrgMandate,epoch:Long,
-    mandateId:String,live:()->Boolean) {
+    mandateId:String,live:()->Boolean) =
+    bindWorkspaceJournal(context,office,mandate,epoch,mandateId,live,java.time.Clock.systemUTC())
+
+internal fun bindWorkspaceJournal(context:Context,office:OrgOffice,mandate:OrgMandate,epoch:Long,
+    mandateId:String,live:()->Boolean,clock:java.time.Clock) {
     if(!mandate.permits(OrgRight.ROUTE) && !mandate.permits(OrgRight.PORTAL))return
     val scope=mandate.scope
     require(epoch>0 && listOf(scope.organization,scope.site,mandate.actor,mandateId).all(::validSite))
-    fun allowed()=live() && Instant.now()<mandate.until
+    fun allowed()=live() && clock.instant()<mandate.until
     check(allowed() && office.live(mandate))
     val identity=listOf(ORG_EDITION,scope.organization,scope.site,mandate.actor,
         mandate.role.name,mandateId,epoch.toString()).joinToString("|")

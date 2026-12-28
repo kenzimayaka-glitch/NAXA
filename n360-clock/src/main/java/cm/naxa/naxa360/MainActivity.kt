@@ -123,7 +123,7 @@ class MainActivity : ComponentActivity() {
     // A stopped activity can miss frames. Require a fresh read on every
     // start, even when Compose never observed the intervening stop.
     private val foreground = mutableStateOf<Any?>(null)
-    override fun onStart() { super.onStart(); foreground.value = Any() }
+    override fun onStart() { super.onStart(); (application as? SessionApplication)?.expireOnResume(); foreground.value = Any() }
     override fun onStop() { foreground.value = null; super.onStop() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
