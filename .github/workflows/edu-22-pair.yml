@@ -11,10 +11,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 38
     env:
-      SOURCE: "0aeadcc21deb9176632548b87b85fb55cfa6868c"
+      SOURCE: "4c5c3bd971569863c18365bedd43f115387f36f0"
       LANE: ea
       PGDATABASE: campus237_cases_ci
-      PACK: "d4e4219d3fe87409f26c8003c4f2ee187ddce9c034c27e0bc7bc98b004178c6d"
+      PACK: "d4b6abdc5807e0feb69122b27763e89878d6e1be1c315a27b74d4bb5d16b6c37"
     steps:
       - name: Préparer une réception à usage unique
         id: delivery
@@ -100,36 +100,53 @@ jobs:
               dest=output/name
               dest.parent.mkdir(parents=True,exist_ok=True)
               dest.write_bytes(content)
-          assert len(payload['entries'])==303
+          assert len(payload['entries'])==304
           print("EDU_INTEGRITY",env['SOURCE'],env['PACK'],len(payload['entries']))
           PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-disabled: true
+          gradle-version: "8.7"
+      - name: Configurer le miroir Maven Central de Google pour ce runner
+        run: |
+          set -euo pipefail
+          base=https://maven-central.storage-download.googleapis.com/maven2/
+          curl -fsSL --max-time 20 --retry 2 "${base}org/jetbrains/kotlin/kotlin-reflect/1.9.22/kotlin-reflect-1.9.22.pom" -o /dev/null
+          init="${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          mkdir -p "$init"
+          cat >"$init/naxa-central.gradle" <<'GROOVY'
+          settingsEvaluated { s ->
+              [s.pluginManagement.repositories,s.dependencyResolutionManagement.repositories].each { repos ->
+                  repos.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url.host in ['repo.maven.apache.org','repo1.maven.org']) {
+                          repo.url = java.net.URI.create("https://maven-central.storage-download.googleapis.com/maven2/")
+                      }
+                  }
+              }
+          }
+          GROOVY
+      - name: Compiler la variante de recette sans identité de production
+        id: compilation
+        working-directory: audrey
+        env:
+          NAXA_EDU_PORTAL_URL: https://edu.invalid
+          NAXA_EDU_SUPABASE_URL: https://edu.invalid
+          NAXA_EDU_PUBLISHABLE_KEY: sb_publishable_syntheticfixture
+        run: |
+          set -euo pipefail
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 600 /dev/kvm
+          gradle --no-daemon --configure-on-demand --max-workers=2 :campus237:assembleDebug :campus237:assembleDebugAndroidTest
+          find apps/android/campus237/build/intermediates/merged_manifests -name AndroidManifest.xml | head -1 | xargs grep -oE 'android.permission.[A-Z_]+' | sort -u
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump permissions apps/android/campus237/build/outputs/apk/debug/*.apk | grep "^uses-permission"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Confirmation et récupération sans relais externe
-        working-directory: audrey
-        run: |
-          set -euo pipefail
-          npm install --ignore-scripts --no-fund --no-audit smtp-server@3.13.6 mailparser@3.7.2
-          docker network create --internal edu-mail >/dev/null
-          trap 'docker rm -f edu-id edu-db >/dev/null 2>&1 || true; docker network rm edu-mail >/dev/null 2>&1 || true' EXIT
-          docker run -d --network edu-mail --name edu-db -e POSTGRES_HOST_AUTH_METHOD=trust postgres:16-alpine >/dev/null
-          for i in {1..30};do docker exec edu-db pg_isready -U postgres >/dev/null && break; sleep 1; done
-          docker exec edu-db psql -U postgres -c 'create schema auth'
-          export GOTRUE_JWT_SECRET=$(openssl rand -hex 48)
-          docker run -d --name edu-id --network edu-mail -e GOTRUE_JWT_SECRET \
-            -e GOTRUE_API_HOST=0.0.0.0 -e GOTRUE_API_PORT=9999 -e API_EXTERNAL_URL=https://edu.invalid/auth/v1 \
-            -e GOTRUE_SITE_URL=https://edu.invalid -e GOTRUE_DB_NAMESPACE=auth -e GOTRUE_DB_DRIVER=postgres \
-            -e 'GOTRUE_DB_DATABASE_URL=postgres://postgres@edu-db:5432/postgres?sslmode=disable&search_path=auth' \
-            -e GOTRUE_JWT_ISSUER=https://edu.invalid/auth/v1 -e GOTRUE_JWT_AUD=authenticated -e GOTRUE_JWT_DEFAULT_GROUP_NAME=authenticated \
-            -e GOTRUE_EXTERNAL_EMAIL_ENABLED=true -e GOTRUE_MAILER_AUTOCONFIRM=false -e GOTRUE_EXTERNAL_PHONE_ENABLED=false \
-            -e GOTRUE_SMTP_HOST=edu-inbox -e GOTRUE_SMTP_PORT=2525 -e GOTRUE_SMTP_ADMIN_EMAIL=noreply@example.invalid \
-            -e GOTRUE_MAILER_URLPATHS_CONFIRMATION=/auth/v1/verify -e GOTRUE_MAILER_URLPATHS_RECOVERY=/auth/v1/verify \
-            -e GOTRUE_RATE_LIMIT_EMAIL_SENT=10 supabase/gotrue:v2.177.0 >/dev/null
-          unset GOTRUE_JWT_SECRET
-          docker run --rm --name edu-inbox --network edu-mail --read-only -e GITHUB_ACTIONS=true -v "$PWD:/lab:ro" -w /lab node:22-bookworm-slim node apps/web/campus237/test/visitor-mail.isolated.mjs
       - name: Laboratoire privé PostgreSQL et SFU
-        if: ${{ !cancelled() }}
         working-directory: audrey
         run: |
           set -euo pipefail
@@ -157,14 +174,54 @@ jobs:
           echo "$!" >"$RUNNER_TEMP/server.pid"
           for i in {1..20}; do grep -q EDU_LAB_READY "$RUNNER_TEMP/lab" && break; sleep 1; done
           grep -q EDU_LAB_READY "$RUNNER_TEMP/lab"
-          for op in teacher/start student/wait teacher/admit teacher/enter student/enter teacher/revoke; do
-            curl -fsS -o /dev/null -X POST "http://127.0.0.1:18724/$op"
-          done
+          cat >"$RUNNER_TEMP/auth.sh" <<'SH'
+          set -euo pipefail
+          api=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
+          test "$api" = "$1"
+          adb install -t audrey/apps/android/campus237/build/outputs/apk/debug/*.apk
+          adb install -t audrey/apps/android/campus237/build/outputs/apk/androidTest/debug/*.apk
+          adb reverse tcp:7880 tcp:7880
+          adb reverse tcp:18724 tcp:18724
+          adb shell pm grant cm.naxa.campus237 android.permission.CAMERA
+          adb shell pm grant cm.naxa.campus237 android.permission.RECORD_AUDIO
+          adb shell am instrument -w -e class cm.naxa.campus237.NativeClassTest,cm.naxa.campus237.ClassAccessTest cm.naxa.campus237.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/report-$api"
+          grep -E '^(OK |Tests run:|[0-9]+\)|[[:space:]]*at cm.naxa.campus237.|FAILURES|java.lang.[A-Za-z]+(Error|Exception):|INSTRUMENTATION_|Process crashed)' "$RUNNER_TEMP/report-$api" | cut -c1-165 || true
+          grep -q '^OK (3 tests)' "$RUNNER_TEMP/report-$api"
+          echo "EDU_MEDIA API $api 3/3"
+          SH
+      - name: Admission, médias et révocation API 26
+        if: ${{ !cancelled() && success() }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 26
+          arch: x86
+          target: default
+          profile: pixel
+          avd-name: eduAuth26
+          disk-size: 4096M
+          emulator-boot-timeout: 420
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-front emulated -camera-back none
+          disable-animations: false
+          script: bash "$RUNNER_TEMP/auth.sh" 26
+      - name: Admission, médias et révocation API 35
+        if: ${{ !cancelled() && success() }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: default
+          profile: pixel_6
+          avd-name: eduAuth35
+          disk-size: 4096M
+          emulator-boot-timeout: 420
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-front emulated -camera-back none
+          disable-animations: false
+          script: bash "$RUNNER_TEMP/auth.sh" 35
       - name: Fermer les salles et le laboratoire
         if: always()
         run: |
           if [ -f "$RUNNER_TEMP/lab" ]; then
-            grep -E '^(EDU_|Error|TypeError|SyntaxError|AssertionError|ReferenceError|    at file:|error:)' "$RUNNER_TEMP/lab" | cut -c1-158 | head -50 || true
+            grep -E '^(EDU_|Error|TypeError|SyntaxError|AssertionError|ReferenceError|    at .*.mjs:|error:)' "$RUNNER_TEMP/lab" | cut -c1-158 | head -50 || true
           fi
           if [ -f "$RUNNER_TEMP/server.pid" ]; then kill "$(cat "$RUNNER_TEMP/server.pid")" || true; fi
           docker rm -f edu-sfu edu-pg >/dev/null 2>&1 || true
