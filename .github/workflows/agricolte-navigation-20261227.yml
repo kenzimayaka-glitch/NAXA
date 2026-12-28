@@ -10,11 +10,11 @@ jobs:
   navigation:
     if: github.repository == 'kenzimayaka-glitch/NAXA'
     runs-on: ubuntu-24.04
-    timeout-minutes: 42
+    timeout-minutes: 55
     env:
       SOURCE: 5778879fbb9aa1cd0f09d97e4d1766e59b9f77f3
-      CHECKSUM: f5048ae26e1431314782711d28f6bb48ee58ae2943d7d2d79f244f6b6ac14193
-      APP: agricolte-probe8
+      CHECKSUM: 50d4b4b6b60dd1a9cb1a691e67b26535e84f52efe0fce86731cd53e361fce017
+      APP: agricolte-delta8
     steps:
       - name: Préparer le canal éphémère du runner
         id: delivery
@@ -71,8 +71,8 @@ jobs:
           assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
           pkg=json.loads(zlib.decompress(plain))
           assert pkg['ref']==os.environ["SOURCE"]
-          probe="docs/apps/kultiva/recette-android/Code8OfflineProbe.kt"
-          assert len(pkg["manifest"])==322 and pkg["manifest"][probe][1]=="3c62a8a8d17d5d9204b89c1e94b21cd978d150b4"
+          probe="docs/apps/kultiva/recette-android/Code8DeltaProbe.kt"
+          assert len(pkg["manifest"])==322 and pkg["manifest"][probe][1]=="f1bcf9d524cc36207e5789f5d96d0fbc10975322"
           assert all(x.startswith("apps/android/kultiva/") or x==probe for x in pkg["manifest"])
           core=json.loads(zlib.decompress(plain))
           for k in ["manifest","files"]:del core[k][probe]
@@ -116,7 +116,8 @@ jobs:
         run: |
           bash apps/android/kultiva/prepare-hero.sh
           bash apps/android/kultiva/prepare-fonts.sh
-      - name: Assembler seulement la variante de mesure et sa sonde isolée
+      - id: build
+        name: Assembler seulement la variante de mesure et sa sonde isolée
         run: |
           set -eu
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' 'platform-tools' >/dev/null
@@ -125,7 +126,36 @@ jobs:
           test ! -e "$app/src/debug/AndroidManifest.xml"
           printf '%s\n' '<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:testOnly="true"/></manifest>' > "$app/src/debug/AndroidManifest.xml"
           printf '\nandroid { buildTypes.getByName("debug").isDebuggable = false }\n' >> "$app/build.gradle.kts"
-          cp docs/apps/kultiva/recette-android/Code8OfflineProbe.kt "$app/src/androidTest/java/cm/naxa/kultiva/Code8OfflineProbe.kt"
+          cp docs/apps/kultiva/recette-android/Code8DeltaProbe.kt "$app/src/androidTest/java/cm/naxa/kultiva/Code8DeltaProbe.kt"
+          python3 - <<'PATCH'
+          from pathlib import Path
+          f=next(Path('apps/android/kultiva/src/androidTest').rglob('LargeTextNavigationTest.kt'))
+          s=f.read_text()
+          def sub(a,b):
+              global s
+              assert s.count(a)==1
+              s=s.replace(a,b)
+          sub('@androidx.test.filters.SdkSuppress(minSdkVersion=31)\nclass FieldTimingTest','@androidx.test.filters.SdkSuppress(minSdkVersion=26)\nclass FieldTimingTest')
+          sub('val listener=android.view.Window.OnFrameMetricsAvailableListener','''val hz=scene.windowManager.defaultDisplay.refreshRate
+                  check(hz>0)
+                  val vsync=(1_000_000_000.0/hz).toLong()
+                  val phase=java.util.concurrent.atomic.AtomicInteger()
+                  val perAction=java.util.Collections.synchronizedList(mutableListOf<LongArray>())
+                  val listener=android.view.Window.OnFrameMetricsAvailableListener''')
+          sub('val deadline=metrics.getMetric(android.view.FrameMetrics.DEADLINE)','val deadline=if(android.os.Build.VERSION.SDK_INT>=31)metrics.getMetric(android.view.FrameMetrics.DEADLINE) else vsync')
+          sub('gpu.add(metrics.getMetric(android.view.FrameMetrics.GPU_DURATION))','''gpu.add(if(android.os.Build.VERSION.SDK_INT>=31) metrics.getMetric(android.view.FrameMetrics.GPU_DURATION) else -1L)
+                          perAction.add(longArrayOf(phase.get().toLong(),duration,deadline,draws.last(),gpu.last(),metrics.getMetric(android.view.FrameMetrics.SYNC_DURATION),metrics.getMetric(android.view.FrameMetrics.COMMAND_ISSUE_DURATION),metrics.getMetric(android.view.FrameMetrics.UNKNOWN_DELAY_DURATION)))''')
+          sub('fun move(action:String,expected:String){','fun move(action:String,expected:String){ phase.incrementAndGet()')
+          sub('waits.clear();costs.clear();','phase.set(0);perAction.clear();waits.clear();costs.clear();')
+          sub('android.util.Log.i("AgricolteTiming",record.joinToString(" "))','''android.util.Log.i("AgricolteTiming",record.joinToString(" "))
+                          check(perAction.size==costs.size)
+                          for((k,v) in perAction.groupBy{it[0]}){
+                              val row=listOf(index,k,v.size,v.count{it[1]>it[2]},v.count{it[1]>700_000_000L},vsync/1000)+
+                                  (1..7).map{j->p95(v.map{it[j]})}
+                              android.util.Log.i("AgriFrame",row.joinToString(" "))
+                          }''')
+          f.write_text(s)
+          PATCH
           cat > "$RUNNER_TEMP/central.gradle" <<'GRADLE'
           settingsEvaluated { settings ->
               [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories].each { repos ->
@@ -140,7 +170,7 @@ jobs:
           }
           GRADLE
           build_ok=0
-          for backoff in 0; do
+          for backoff in 0 35; do
             sleep "$backoff"
             if timeout -k 20s 15m gradle -I "$RUNNER_TEMP/central.gradle" --no-daemon -Dorg.gradle.internal.repository.max.retries=2 -Dorg.gradle.internal.repository.initial.backoff=3000 --max-workers=2 -Dorg.gradle.jvmargs="-Xmx6g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" -p apps/android/kultiva --stacktrace assembleDebug assembleDebugAndroidTest >"$RUNNER_TEMP/build.log" 2>&1; then
               build_ok=1
@@ -175,7 +205,16 @@ jobs:
           dir="$RUNNER_TEMP/results"
           mkdir -p "$dir"
           sleep 10
-          device shell cmd connectivity airplane-mode enable
+          api=$(line getprop ro.build.version.sdk)
+          echo AGRI_API "$api"
+          test "$api" = 26 || test "$api" = 35
+          if test "$api" = 26; then
+            device shell settings put global airplane_mode_on 1
+            device shell am broadcast -a android.intent.action.AIRPLANE_MODE --ez state true >/dev/null
+            device shell svc data disable
+          else
+            device shell cmd connectivity airplane-mode enable
+          fi
           device shell svc wifi disable
           test "$(line settings get global airplane_mode_on)" = 1
           start=$(monotonic)
@@ -200,7 +239,7 @@ jobs:
           probe(){
             local test="$1" label="$2"
             device shell am force-stop "$pkg"
-            device shell am instrument -w -e agricolteIsolated true -e agricolteTiming true -e class "cm.naxa.kultiva.$test" cm.naxa.kultiva.test/androidx.test.runner.AndroidJUnitRunner > "$label"
+            device shell am instrument -w -e checkpoint "$phase" -e agricolteIsolated true -e agricolteTiming true -e class "cm.naxa.kultiva.$test" cm.naxa.kultiva.test/androidx.test.runner.AndroidJUnitRunner > "$label"
             if grep -Fq 'OK (1 test)' "$label"; then
               echo "AGRI_PASS $label"
               return 0
@@ -212,41 +251,54 @@ jobs:
           device logcat -c
           test "$(line settings get global airplane_mode_on)" = 1
           device logcat -c
-          if ! probe 'Code8OfflineProbe#writeUntilCapacity' full; then
-            device logcat -d -v raw -s SQLiteLog:E | grep -Eo 'SQLITE_FULL|database or disk is full|cannot rollback' | head -6 || true
-            exit 1
-          fi
-          before=$(line settings get global boot_count)
-          [[ "$before" =~ ^[0-9]+$ ]]
-          test "$(line getprop ro.kernel.qemu)" = 1
-          restart=$(monotonic)
-          device reboot
-          sleep 8
-          timeout 150s adb -s "$serial" wait-for-device
-          for i in {1..90}; do
-            if test "$(line getprop sys.boot_completed)" = 1; then break; fi
-            sleep 2
+          phase=0
+          probe Code8DeltaProbe#timeBounds clock || fail=1
+          for phase in 0 1 2 3 4 5; do
+            probe Code8DeltaProbe#checkpoint "checkpoint$phase" || { fail=1; break; }
           done
-          test "$(line getprop sys.boot_completed)" = 1
-          test "$(line getprop ro.kernel.qemu)" = 1
-          after=$(line settings get global boot_count)
-          [[ "$after" =~ ^[0-9]+$ && "$after" -gt "$before" ]]
-          echo AGRI_REBOOT_MS $(($(monotonic)-restart))
+          echo AGRI_STRESS_MS $(($(monotonic)-start))
+          for mode in initial speed; do
+            if test "$mode" = speed; then
+              device shell cmd package compile -m speed -f "$pkg" | grep -q Success
+            fi
+            device logcat -c
+            echo AGRI_MODE "$mode"
+            if probe FieldTimingTest profile; then
+              device logcat -d -v raw -s AgricolteTiming:I | tr -d '\r' | awk 'NF==12 && /^[0-9 -]+$/ {print "AGRI_PROFILE",$0}' > frames
+              cat frames
+              test "$(wc -l < frames)" = 3 || fail=1
+              device logcat -d -v raw -s AgriFrame:I | tr -d '\r' | awk 'NF==13 && /^[0-9 -]+$/ {print "AGRI_FRAME",$0}' > detail
+              cat detail
+              python3 - <<'METRICS'
+          rows=[list(map(int,l.split()[1:])) for l in open("frames")]
+          d=[list(map(int,l.split()[1:])) for l in open("detail")]
+          assert len(rows)==3
+          for i,n,j,lost,na,*rest in rows:
+              v=[x for x in d if x[0]==i]
+              assert sum(x[2] for x in v)==n and sum(x[3] for x in v)==j
+              print("AGRI_GATE", i,"missed",j,"frozen",sum(x[4] for x in v),"lost",lost,"na",na,"PASS" if j==0 and lost==na==0 else "OPEN")
+          METRICS
+            else fail=1; fi
+          done
           test "$(line settings get global airplane_mode_on)" = 1
-          device shell input keyevent KEYCODE_WAKEUP
-          device shell wm dismiss-keyguard
-          device shell input keyevent KEYCODE_HOME
-          sleep 10
-          probe 'Code8OfflineProbe#recoverAfterBoot' restored
-          test "$(line settings get global airplane_mode_on)" = 1
-          echo AGRI_OBSERVED_MS $(($(monotonic)-start))
           exit "$fail"
           CHECK
-      - name: Éprouver la saturation SQLite et la reprise après redémarrage
+      - name: Mesurer les actions et les reprises sur API 35
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
           arch: x86_64
+          target: google_apis
+          disable-animations: false
+          profile: pixel_5
+          script: bash "$RUNNER_TEMP/access.sh"
+      - name: Mesurer les actions et les reprises sur API 26
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 26
+          arch: x86
           target: google_apis
           disable-animations: false
           profile: pixel_5
