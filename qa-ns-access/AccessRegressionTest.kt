@@ -257,10 +257,20 @@ class AccessRegressionTest {
     var route by mutableStateOf(AppRoute.DISCOVERY)
     var calls=0
     screen.setContent {
+        val base=androidx.compose.ui.platform.LocalContext.current
+        val cfg=remember { android.content.res.Configuration(base.resources.configuration).apply {
+            setLocale(java.util.Locale.FRENCH)
+            setLayoutDirection(java.util.Locale.FRENCH)
+        }}
+        val localized=remember { workspaceContext(base,cfg) }
+        CompositionLocalProvider(androidx.compose.ui.platform.LocalContext provides localized,
+            androidx.compose.ui.platform.LocalConfiguration provides cfg,
+            androidx.compose.ui.platform.LocalLayoutDirection provides LayoutDirection.Ltr) {
         NaxaServicesTheme(true){
             root=androidx.compose.ui.platform.LocalView.current
             if(!mounted) Spacer(Modifier.fillMaxSize()) else if(route==AppRoute.DISCOVERY) DiscoveryExit("fr","isolated",save={calls++}){route=AppRoute.DASHBOARD}
             else ErpScreen(true,route,api,session,repo,account.displayName,account.roleCode,true,{},{route=it},{},null,{},prefs,"fr",{},{},account.activityProfile,{},false,0,{},{})
+        }
         }
     }
     if(hasSite){
@@ -269,6 +279,8 @@ class AccessRegressionTest {
     }else screen.onNodeWithText("Passer").performClick()
     screen.onNodeWithTag("services-brand").assertIsDisplayed().assertContentDescriptionEquals("NAXA Services")
     screen.onNodeWithTag("ns-header-drawer").assertIsDisplayed()
+    screen.onNodeWithText("Activité du jour").assertExists()
+    screen.onNodeWithTag("ns-nav-DASHBOARD").assertTextContains("Accueil")
     if(!hasSite)screen.onNodeWithText("Aucun site actif").assertIsDisplayed()
     screen.runOnIdle { Assert.assertEquals(AppRoute.DASHBOARD,route);Assert.assertEquals(1,calls) }
     screen.runOnIdle {
@@ -285,7 +297,7 @@ class AccessRegressionTest {
     queries.shutdown()
     check(queries.awaitTermination(15,java.util.concurrent.TimeUnit.SECONDS))
  }
- @Config(sdk=[26],qualifiers="fr-rFR-w360dp-h740dp")
+ @Config(sdk=[26,35],qualifiers="fr-rFR-w360dp-h740dp")
  @Test fun coldArabicOnFrenchDevice(){
     val ctx=org.robolectric.RuntimeEnvironment.getApplication()
     Assert.assertEquals("fr",ctx.resources.configuration.locales[0].language)
@@ -324,7 +336,9 @@ class AccessRegressionTest {
     var notice by mutableStateOf<String?>(null)
     var submitted=""
     screen.setContent {
-        CompositionLocalProvider(androidx.compose.ui.platform.LocalContext provides local,
+        val base=androidx.compose.ui.platform.LocalContext.current
+        val localized=remember(base,cfg){workspaceContext(base,cfg)}
+        CompositionLocalProvider(androidx.compose.ui.platform.LocalContext provides localized,
             androidx.compose.ui.platform.LocalConfiguration provides cfg,
             androidx.compose.ui.platform.LocalLayoutDirection provides LayoutDirection.Rtl){
             NaxaServicesTheme(true){
