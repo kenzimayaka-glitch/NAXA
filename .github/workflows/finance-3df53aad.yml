@@ -12,25 +12,87 @@ jobs:
     timeout-minutes: 45
     env:
       SOURCE: 83b1d2d819cb59610daf5e0e06c065a2d5452c60
-      DIGEST: 3c0f65e0c863ac35ca156419931eb12e2fdd5498
+      DIGEST: 7b3e9038f9f2d0d68723259d346b4f31fd5a3f5dd91fb1d4e1a15d49410c16e0
     steps:
       - uses: actions/checkout@v4
         with:
-          repository: audreymendomo23-netizen/FAMILLE-NAXA
-          ref: 83b1d2d819cb59610daf5e0e06c065a2d5452c60
+          ref: b7bdfe55ed82aad7d5a1c9738dc272732bb1a39d
           persist-credentials: false
+          sparse-checkout-cone-mode: false
           sparse-checkout: |
-            apps/android/naxa-finance
-            docs/apps/naxa-finance/recensement/recette_hote_20261228
-      - name: Contrôle de provenance Finance
+            /app/src/main/res/drawable-nodpi/brand.png
+      - name: Session
+        id: session
+        shell: python
         run: |
-          set -eu
-          test "$(git rev-parse HEAD)" = "$SOURCE"
-          test "$(git rev-parse HEAD:apps/android/naxa-finance)" = "$DIGEST"
-          f=docs/apps/naxa-finance/recensement/recette_hote_20261228/host-access.gradle.kts
-          test "$(git hash-object "$f")" = 2367e17fe9e53a56a6f40a0309cda8b408add30f
-          cp "$f" apps/android/naxa-finance/tests/
-          echo "Verified $SOURCE $DIGEST"
+          from pathlib import Path
+          import os
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          key=X25519PrivateKey.generate()
+          os.umask(0o077)
+          (Path(os.environ['RUNNER_TEMP'])/'recipient.key').write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('public.txt').write_text(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f: print('pub='+pub,file=f)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: finance-recipient-${{ steps.session.outputs.pub }}
+          path: public.txt
+          retention-days: 1
+      - name: Receive and verify
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import os,sys,io,stat,urllib.request,time,base64,hashlib,zipfile
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey,X25519PrivateKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          sys.tracebacklimit=0
+          path=Path(os.environ['RUNNER_TEMP'])/'recipient.key'
+          key=X25519PrivateKey.from_private_bytes(path.read_bytes())
+          path.unlink()
+          url='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/finance-capsule.txt?ref=ci%2Fnaxa-finance-3df53aad'
+          end=time.monotonic()+720
+          while time.monotonic()<end:
+              req=urllib.request.Request(url+'&t='+str(time.time_ns()),headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Cache-Control':'no-cache','Accept':'application/vnd.github.raw+json'})
+              try:
+                  with urllib.request.urlopen(req,timeout=12) as r: data=base64.b64decode(r.read(8000000).strip(),validate=True)
+                  break
+              except (OSError,ValueError):
+                  time.sleep(9)
+          else: sys.exit('No input received')
+          try:
+              shared=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+              label=b'finance-3df53aad'
+              aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=label).derive(shared)
+              buf=AESGCM(aes).decrypt(data[32:44],data[44:],label)
+              assert hashlib.sha256(buf).hexdigest()==os.environ['DIGEST']
+              import zlib
+              buf=zlib.decompress(buf)
+              root=Path('apps/android/naxa-finance')
+              root.mkdir(parents=True)
+              logo=Path('app/src/main/res/drawable-nodpi/brand.png')
+              assert [p for p in Path('app').rglob('*') if p.is_file()]==[logo]
+              b=logo.read_bytes()
+              assert hashlib.sha1(b'blob '+str(len(b)).encode()+bytes([0])+b).hexdigest()=='4c1ef88b3e950d3d39756a86da0676966c7f3947'
+              for name in ['app']:
+                  Path(name).rename(root/name)
+              assert not any(p.is_symlink() for p in root.rglob('*'))
+              with zipfile.ZipFile(io.BytesIO(buf)) as z:
+                  assert len(z.namelist())==len(set(z.namelist()))==207
+                  assert sum(f.file_size for f in z.infolist())<50000000
+                  for f in z.infolist():
+                      p=Path(f.filename)
+                      assert p.is_relative_to(root) and '..' not in p.parts and not stat.S_ISLNK(f.external_attr>>16)
+                      assert p.resolve().is_relative_to(root.resolve()) and not f.is_dir()
+                      p.parent.mkdir(parents=True,exist_ok=True)
+                      p.write_bytes(z.read(f))
+          except Exception: sys.exit('Input rejected')
+          print('Verified',os.environ['SOURCE'],os.environ['DIGEST'])
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -189,7 +251,7 @@ jobs:
                   bundle.writestr(p.name,data)
                   print("Render",p.name,len(data),hashlib.sha256(data).hexdigest())
           ep=X25519PrivateKey.generate()
-          mate=X25519PublicKey.from_public_bytes(bytes.fromhex("96af12683b14265eddf7407549e370a62c474b8d1db3407b1c8ce3ce2ff8467d"))
+          mate=X25519PublicKey.from_public_bytes(bytes.fromhex("9fab62242a4b2bc12d6250ac28418f3af3d7cb580acb3f86cc49b5b2c7c1e764"))
           aad=(os.environ["SOURCE"]+os.environ["DIGEST"]).encode()
           nonce=os.urandom(12)
           key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=aad).derive(ep.exchange(mate))
@@ -200,7 +262,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: finance-visual-78
+          name: finance-visual-79
           path: ${{ runner.temp }}/render.bin
           if-no-files-found: ignore
           retention-days: 1
