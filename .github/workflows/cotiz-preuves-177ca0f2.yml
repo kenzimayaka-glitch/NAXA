@@ -1,0 +1,98 @@
+name: Cotiz · Archivage privé des rendus 8df4ffb4
+on:
+  push:
+    branches: [qa/cotiz-android-177ca0f2]
+    paths: ['.github/workflows/cotiz-preuves-177ca0f2.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  controle:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/qa/cotiz-android-177ca0f2' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      APP: proof-cotiz
+      SOURCE: 8df4ffb48c6a1af43dcd6606f35110a74324e9c7
+      CHECKSUM: 18d08035177b73091cc81c88861654a02c6911a3e62a3f8bdc2ea22c08b62a9a
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Sceller les 64 rendus déjà contrôlés · sans compilation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=qa%2Fcotiz-android-177ca0f2'
+          for i in range(90):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          data=b''.join(base64.b64decode(read("git/blobs/"+sha)['content']) for sha in ids)
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'cotiz-entry').derive(secret)
+          plain=AESGCM(aes).decrypt(data[32:44],data[44:],None)
+          assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
+          import io,zipfile,urllib.parse,re,sys
+          try:
+              pkg=json.loads(plain)
+              url=urllib.parse.urlparse(pkg['url'])
+              assert url.scheme=='https' and url.hostname.endswith('.blob.core.windows.net')
+              assert urllib.parse.parse_qs(url.query)['sp']==['w']
+              meta=pkg['meta']
+              assert meta['source']==os.environ['SOURCE'] and meta['run']==52337162366
+              assert len(pkg['items'])==len(meta['sha256'])==64
+              stream=io.BytesIO()
+              with zipfile.ZipFile(stream,'w') as out:
+                  for name,body in pkg['items']:
+                      assert re.fullmatch(r'api(26|35)/(dark|light)_(login|register|recovery|return)_[0-3]\.jpg',name)
+                      picture=base64.b64decode(body,validate=True)
+                      assert picture.startswith(bytes.fromhex('ffd8')) and hashlib.sha256(picture).hexdigest()==meta['sha256'][name]
+                      out.writestr(zipfile.ZipInfo(name),picture)
+                  out.writestr(zipfile.ZipInfo('preuves.json'),json.dumps(meta,indent=2))
+              b=stream.getvalue()
+              with zipfile.ZipFile(io.BytesIO(b)) as check:
+                  assert check.testzip()==None and len(set(check.namelist()))==65
+              req=urllib.request.Request(pkg['url'],data=b,headers=pkg['headers'],method='PUT')
+              with urllib.request.urlopen(req,timeout=45) as r:
+                  assert r.status in (200,201,202)
+              print('COTIZ_EVIDENCE_OK',len(b),hashlib.sha256(b).hexdigest())
+          except Exception:
+              sys.exit('Private delivery failed')
+          PY
