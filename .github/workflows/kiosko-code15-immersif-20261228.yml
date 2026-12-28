@@ -1,0 +1,340 @@
+name: Kiosko code15 · interface et qualification / upgrade code14
+on:
+  push:
+    branches: ['ci/kiosko-code15-immersif-20261228']
+    paths: ['.github/workflows/kiosko-code15-immersif-20261228.yml']
+permissions:
+  contents: read
+  actions: read
+env:
+  CANDIDATE: ec8cc6bf321a9ac7be7380ef3f0e361972097486
+  KIOSKO_PUBLISHABLE_KEY: sb_publishable_fixture
+  KIOSKO_FIREBASE_API_KEY: AIzaSyntheticFixtureOnlyNotAnApiKey12345
+jobs:
+  qa:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 48
+    steps:
+      - name: Clé éphémère de réception
+        id: key
+        run: |
+          umask 077
+          openssl genpkey -algorithm X25519 -out "$RUNNER_TEMP/receiver.pem"
+          openssl pkey -in "$RUNNER_TEMP/receiver.pem" -pubout -outform der | tail -c 32 | od -An -tx1 | tr -d ' \n' > "$RUNNER_TEMP/receiver-public.txt"
+          echo "pub=$(cat "$RUNNER_TEMP/receiver-public.txt")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: kiosko-code15-${{ steps.key.outputs.pub }}
+          path: ${{ runner.temp }}/receiver-public.txt
+          retention-days: 1
+      - name: Transfert chiffré à usage unique et contrôle des 584 objets (295 candidat + 289 code14 historique) Git
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          /usr/bin/python3 - <<'PY'
+          import base64,hashlib,io,json,os,pathlib,tarfile,time,urllib.request,urllib.error,re
+          from cryptography.hazmat.primitives import serialization,hashes
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'receiver.pem'
+          private=serialization.load_pem_private_key(p.read_bytes(),password=None)
+          p.unlink()
+          run=os.environ['GITHUB_RUN_ID']; token=os.environ.pop('GH_TOKEN')
+          hdr={'Authorization':'Bearer '+token,'Accept':'application/vnd.github.raw+json'}
+          def receive(i):
+              u='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/kiosko-code15-'+run+'-'+str(i)+'.sealed?ref=ci%2Fkiosko-code15-immersif-20261228'
+              for j in range(100):
+                  try:
+                      with urllib.request.urlopen(urllib.request.Request(u,headers=hdr),timeout=18) as r:return r.read().strip()
+                  except urllib.error.HTTPError as e:
+                      if e.code not in (404,502,503):raise
+                      time.sleep(6)
+              raise SystemExit('Capsule unavailable')
+          wire=base64.b64decode(b''.join(receive(i) for i in range(12)),validate=True)
+          ctx=('kiosko-code15-v1:'+run+':'+os.environ['CANDIDATE']).encode()
+          key=HKDF(hashes.SHA256(),32,None,ctx).derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('9f21c596870940fcb870512d1b4d3e9b25864135f8d28b06d716fe6a14735819'))))
+          raw=AESGCM(key).decrypt(wire[:12],wire[12:],ctx)
+          assert hashlib.sha256(raw).hexdigest()=='b38c5b9e8f3eb575a092c68c1af489de6bd80493364a55733b30506b0bedb251'
+          with tarfile.open(fileobj=io.BytesIO(raw),mode='r:gz') as t:
+              members=t.getmembers(); assert len(members)==585 and all(m.isfile() for m in members)
+              manifest=json.load(t.extractfile('manifest-cumulative.json'));assert len(manifest)==584
+              assert {m.name for m in members}==set(manifest)|{'manifest-cumulative.json'}
+              for m in members:
+                  path=pathlib.Path(m.name)
+                  assert not path.is_absolute() and '..' not in path.parts and not path.exists()
+                  b=t.extractfile(m).read()
+                  if m.name!='manifest-cumulative.json':
+                      git,sha,size=manifest[m.name]
+                      assert len(b)==size and hashlib.sha256(b).hexdigest()==sha
+                      assert hashlib.sha1(b'blob '+str(len(b)).encode()+b'\0'+b).hexdigest()==git
+                  path.parent.mkdir(exist_ok=True,parents=True);path.write_bytes(b)
+                  path.chmod(m.mode)
+          print('KIOSKO_SOURCE_CUMULATIVE_OK',os.environ['CANDIDATE'])
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Compiler JVM et Debug Android préférences
+        run: |
+          set -euo pipefail
+          set +x
+          gradle -p apps/android/kiosko/standalone --no-daemon --max-workers=2 --stacktrace -PkioskoFirebasePush=true -PkioskoGoogleDrive=true :kiosko:testDebugUnitTest :kiosko:assembleDebug :kiosko:assembleDebugAndroidTest > "$RUNNER_TEMP/kiosko-code15-build.log" 2>&1 || {
+            python3 - <<'PY'
+          import os,re,pathlib
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'kiosko-code15-build.log'
+          pat=re.compile(r'(?:ERROR: D8|Error while dexing|ERROR: .*\.class|Caused by:|CompilationError|CompilationFailedException|DexArchiveBuilderException|OutOfMemory|Java heap space|Unsupported|Invoke-customs|Duplicate class|Already added|Method code too large|Cannot fit requested classes|Too many method references|\.kt:\d+:\d+|\.java:\d+:|Task :[a-zA-Z0-9:]+ FAILED|Unreviewed KIOSKO module|POM digest changed|POM review incomplete|BSD-3-Clause notice missing|Resolved .*graph differs|What went wrong|Execution failed for task|\.class:|R8:)',re.I)
+          rows=[]
+          for line in p.read_text(errors='replace').splitlines():
+            if pat.search(line) and not 'at org.gradle.' in line and not 'at com.android.tools.r8.' in line:
+              line=re.sub(r'AIza[A-Za-z0-9_-]{20,80}|sb_publishable_[A-Za-z0-9_-]+','[fixture]',line)
+              line=re.sub(r'(?i)(bearer |private[_ ]key[=:] *)[^ ]+','[redacted]',line)
+              rows.append(' '.join(re.findall(r'[A-Za-z0-9]+\.kt:\d+:\d+|[A-Za-z]+Exception|[A-Za-z]+Error|Unresolved reference [A-Za-z0-9_.]+|Type mismatch|Cannot infer type|Execution failed for task [^ ]+',line)))
+          print('\n'.join(rows[:90]))
+          import glob,xml.etree.ElementTree as E
+          for file in glob.glob('apps/android/kiosko/build/test-results/testDebugUnitTest/*.xml'):
+            for test in E.parse(file).iter('testcase'):
+              for condition in ('failure','error','skipped'):
+                err=test.find(condition)
+                if err is None: continue
+                typ=err.get('type','')
+                msg=re.sub(r'AIza[A-Za-z0-9_-]{20,80}|sb_publishable_[A-Za-z0-9_-]+','[fixture]',err.get('message',''))[:250]
+                print('FAILED_TEST',test.get('classname'),test.get('name'),condition,typ)
+                for line in (err.text or '').splitlines():
+                  if re.search(r'\bat cm\.naxa\.kiosko\.[A-Za-z0-9_$]+',line):print(line[:300])
+          PY
+            exit 1
+          }
+          python3 - <<'PY'
+          import glob,xml.etree.ElementTree as E
+          tests=[t for p in glob.glob('apps/android/kiosko/build/test-results/testDebugUnitTest/*.xml') for t in E.parse(p).findall('testcase')]
+          assert len(tests)>=255 and not any(any(t.find(k) is not None for k in ['failure','skipped','error']) for t in tests)
+          print('PASS JVM exact appearance candidate',len(tests))
+          PY
+      - name: Compiler uniquement ancien APK debug exact code14 pour preuve de migration
+        run: |
+          set -euo pipefail
+          gradle -p old14/apps/android/kiosko/standalone --no-daemon --max-workers=2 -PkioskoFirebasePush=true -PkioskoGoogleDrive=true :kiosko:assembleDebug > "$RUNNER_TEMP/kiosko-old14-build.log" 2>&1 || { echo "OLD14_BUILD_FAILED"; exit 1; }
+      - name: Préparer API 35 sur machine éphémère
+        run: |
+          set -euo pipefail
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 0600 /dev/kvm
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?SDK absent}}"
+          manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          "$manager" --sdk_root="$sdk" "platforms;android-35" "build-tools;35.0.0" "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64"
+          "$sdk/emulator/emulator" -accel-check
+          export ANDROID_USER_HOME="$RUNNER_TEMP/kiosko-android-user"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'ANDROID_USER_HOME=%s\nANDROID_AVD_HOME=%s\n' "$ANDROID_USER_HOME" "$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          printf 'no\n' | "$sdk/cmdline-tools/latest/bin/avdmanager" create avd -n kiosko_ci35 -k "system-images;android-35;google_apis;x86_64" -p "$ANDROID_AVD_HOME/kiosko_ci35.avd" --force
+          adb="$sdk/platform-tools/adb"
+          "$adb" start-server
+          "$sdk/emulator/emulator" -avd kiosko_ci35 -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/kiosko-emulator.log" 2>&1 &
+          pid=$!
+          ready=0
+          for i in $(seq 1 180); do
+            kill -0 "$pid" || { echo "Emulator exited"; exit 1; }
+            if [ "$(timeout 5 "$adb" -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" = 1 ]; then ready=1; break; fi
+            sleep 2
+          done
+          test "$ready" = 1
+          "$adb" shell input keyevent 82
+      - name: Recettes API 35 du choix d’organisation, connexion et activation
+        run: |
+          set -euo pipefail
+          export PATH="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?SDK absent}}/platform-tools:$PATH"
+          adb -s emulator-5554 wait-for-device
+          adb shell wm size 720x1280
+          adb shell wm density 320
+          adb shell cmd uimode night no
+          adb shell settings put system screen_off_timeout 1800000
+          adb shell wm dismiss-keyguard
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell svc wifi disable || true
+          adb shell svc data disable || true
+          new=$(find apps/android/kiosko/build/outputs/apk/debug -name '*.apk' -print -quit)
+          newtest=$(find apps/android/kiosko/build/outputs/apk/androidTest/debug -name '*.apk' -print -quit)
+          adb install -t "$new"
+          adb install -t "$newtest"
+          adb shell dumpsys package cm.naxa.kiosko | grep -E 'versionCode=15 '
+          # Run each class in a fresh synthetic app-data scope, avoiding
+          # cross-class remembered session/appearance fixture interactions.
+          mkdir -p "$RUNNER_TEMP/captures/35"
+          adb shell settings put global animator_duration_scale 1
+          adb shell am start -W -S -n cm.naxa.kiosko/.MainActivity | grep -E 'Status:|TotalTime:|WaitTime:'
+          sleep 4
+          adb shell dumpsys gfxinfo cm.naxa.kiosko | grep -E 'Total frames rendered|Janky frames|[0-9]+th percentile' | head -10 || true
+          adb shell pidof cm.naxa.kiosko >/dev/null
+          for spec in KioskoAppearanceComposeTest:4 KioskoSystemBarsTest:1 EntryAndCaptureComposeTest:13 KioskoOfferComposeTest:5 Crm360SearchComposeTest:1 SiteTabsComposeTest:1 ArabicWorkModeComposeTest:2 CameraVideoComposeTest:2 Crm360Test:2 KioskoDsfOwnerComposeTest:2 KioskoHostBackTest:1 M16IndicatorPanelTest:1 M16WebAdvisorComposeTest:2 OpeningModeComposeTest:2 TreasuryRecoveryComposeTest:4 NavigationVisualTest:4 PilotOwnerParityTest:8 PilotReceiptParityTest:4 CatalogVisualTest:2 FulfilmentReferenceTest:6; do
+            cls="${spec%:*}"; count="${spec#*:}"
+            adb shell am force-stop cm.naxa.kiosko || true
+            adb shell pm clear cm.naxa.kiosko | grep -F Success
+            adb shell cmd uimode night no
+            timeout 500 adb shell am instrument -w -r -e class "cm.naxa.kiosko.$cls" cm.naxa.kiosko.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/instr-$cls.txt" 2>&1 || true
+            python3 - "$cls" "$count" <<'PY' || echo "$cls" >> "$RUNNER_TEMP/failures"
+          import os,pathlib,re,sys
+          cls,count=sys.argv[1],int(sys.argv[2])
+          s=(pathlib.Path(os.environ['RUNNER_TEMP'])/('instr-'+cls+'.txt')).read_text(errors='replace')
+          matches=re.findall(r'OK \((\d+) tests?\)',s)
+          if not matches or int(matches[-1])!=count or re.search(r'FAILURES!!!|INSTRUMENTATION_FAILED|INSTRUMENTATION_STATUS_CODE: -[12]\b',s):
+              print('FAIL 35',cls,sorted(set(re.findall(r'[A-Za-z0-9_]+\.kt:\d+|[A-Za-z.]+Exception|[A-Za-z]+Error|test=[a-zA-Z0-9_]+',s)))[:32])
+              raise SystemExit(1)
+          assert re.search(r'^INSTRUMENTATION_STATUS: class=cm\.naxa\.kiosko\.'+cls+r'\s*$',s,re.M),cls
+          print('PASS 35',cls,count)
+          PY
+            for img in kiosko-auth-logo-light kiosko-auth-logo-dark kiosko-auth-reference;do
+              if adb shell run-as cm.naxa.kiosko test -f "files/$img.png";then
+                adb exec-out run-as cm.naxa.kiosko cat "files/$img.png" > "$RUNNER_TEMP/captures/35/$img.png"
+              fi
+            done
+            if adb shell run-as cm.naxa.kiosko test -d files/references;then
+              adb exec-out run-as cm.naxa.kiosko tar -cf - files/references | tar -C "$RUNNER_TEMP/captures/35" -xf -
+            fi
+          done
+      - name: Upgrade debug réel 14 vers 15, Keystore et files chiffrées
+        run: |
+          set -euo pipefail
+          export PATH="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?SDK absent}}/platform-tools:$PATH"
+          old=$(find old14/apps/android/kiosko/build/outputs/apk/debug -name '*.apk' -print -quit)
+          new=$(find apps/android/kiosko/build/outputs/apk/debug -name '*.apk' -print -quit)
+          newtest=$(find apps/android/kiosko/build/outputs/apk/androidTest/debug -name '*.apk' -print -quit)
+          adb uninstall cm.naxa.kiosko.test || true
+          adb uninstall cm.naxa.kiosko
+          adb install -t "$old"
+          adb install -t "$newtest"
+          adb shell dumpsys package cm.naxa.kiosko | grep -E 'versionCode=14 '
+          adb shell am instrument -w -r -e class 'cm.naxa.kiosko.KioskoUpgradePreservationTest' -e upgradePhase seed cm.naxa.kiosko.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/kiosko-upgrade-seed.log" 2>&1
+          grep -E '^OK \(1 test\)' "$RUNNER_TEMP/kiosko-upgrade-seed.log" || { grep -Eo '[A-Za-z]+Error|[A-Za-z]+Exception|[A-Za-z]+.kt:[0-9]+' "$RUNNER_TEMP/kiosko-upgrade-seed.log" | head -30; exit 1; }
+          adb install -r -t "$new"
+          adb shell dumpsys package cm.naxa.kiosko | grep -E 'versionCode=15 '
+          adb shell am instrument -w -r -e class 'cm.naxa.kiosko.KioskoUpgradePreservationTest' -e upgradePhase verify cm.naxa.kiosko.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/kiosko-upgrade-verify.log" 2>&1
+          grep -E '^OK \(1 test\)' "$RUNNER_TEMP/kiosko-upgrade-verify.log" || { grep -Eo '[A-Za-z]+Error|[A-Za-z]+Exception|[A-Za-z]+.kt:[0-9]+' "$RUNNER_TEMP/kiosko-upgrade-verify.log" | head -30; exit 1; }
+          echo 'PASS upgrade exact debug 14 -> 15, Room and non-exportable key, no session fabricated'
+          adb emu kill || true
+          sleep 6
+      - name: Préparer API 26 sur machine éphémère
+        run: |
+          set -euo pipefail
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 0600 /dev/kvm
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?SDK absent}}"
+          manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          "$manager" --sdk_root="$sdk" "platforms;android-35" "build-tools;35.0.0" "platform-tools" "emulator" "system-images;android-26;google_apis;x86"
+          "$sdk/emulator/emulator" -accel-check
+          export ANDROID_USER_HOME="$RUNNER_TEMP/kiosko-android-user"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'ANDROID_USER_HOME=%s\nANDROID_AVD_HOME=%s\n' "$ANDROID_USER_HOME" "$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          printf 'no\n' | "$sdk/cmdline-tools/latest/bin/avdmanager" create avd -n kiosko_ci26 -k "system-images;android-26;google_apis;x86" -p "$ANDROID_AVD_HOME/kiosko_ci26.avd" --force
+          adb="$sdk/platform-tools/adb"
+          "$adb" start-server
+          "$sdk/emulator/emulator" -avd kiosko_ci26 -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/kiosko-emulator.log" 2>&1 &
+          pid=$!
+          ready=0
+          for i in $(seq 1 180); do
+            kill -0 "$pid" || { echo "Emulator exited"; exit 1; }
+            if [ "$(timeout 5 "$adb" -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" = 1 ]; then ready=1; break; fi
+            sleep 2
+          done
+          test "$ready" = 1
+          "$adb" shell input keyevent 82
+      - name: Recettes API 26 du choix d’organisation, connexion et activation
+        run: |
+          set -euo pipefail
+          export PATH="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?SDK absent}}/platform-tools:$PATH"
+          adb -s emulator-5554 wait-for-device
+          adb shell wm size 720x1280
+          adb shell wm density 320
+          adb shell cmd uimode night no
+          adb shell settings put system screen_off_timeout 1800000
+          adb shell wm dismiss-keyguard
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell svc wifi disable || true
+          adb shell svc data disable || true
+          new=$(find apps/android/kiosko/build/outputs/apk/debug -name '*.apk' -print -quit)
+          newtest=$(find apps/android/kiosko/build/outputs/apk/androidTest/debug -name '*.apk' -print -quit)
+          adb install -t "$new"
+          adb install -t "$newtest"
+          adb shell dumpsys package cm.naxa.kiosko | grep -E 'versionCode=15 '
+          # Run each class in a fresh synthetic app-data scope, avoiding
+          # cross-class remembered session/appearance fixture interactions.
+          mkdir -p "$RUNNER_TEMP/captures/26"
+          adb shell settings put global animator_duration_scale 1
+          adb shell am start -W -S -n cm.naxa.kiosko/.MainActivity | grep -E 'Status:|TotalTime:|WaitTime:'
+          sleep 4
+          adb shell dumpsys gfxinfo cm.naxa.kiosko | grep -E 'Total frames rendered|Janky frames|[0-9]+th percentile' | head -10 || true
+          adb shell pidof cm.naxa.kiosko >/dev/null
+          for spec in KioskoAppearanceComposeTest:4 KioskoSystemBarsTest:1 EntryAndCaptureComposeTest:13 KioskoOfferComposeTest:5 Crm360SearchComposeTest:1 SiteTabsComposeTest:1 ArabicWorkModeComposeTest:2 KioskoHostBackTest:1; do
+            cls="${spec%:*}"; count="${spec#*:}"
+            adb shell am force-stop cm.naxa.kiosko || true
+            adb shell pm clear cm.naxa.kiosko | grep -F Success
+            adb shell cmd uimode night no
+            timeout 500 adb shell am instrument -w -r -e class "cm.naxa.kiosko.$cls" cm.naxa.kiosko.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/instr-$cls.txt" 2>&1 || true
+            python3 - "$cls" "$count" <<'PY' || echo "$cls" >> "$RUNNER_TEMP/failures"
+          import os,pathlib,re,sys
+          cls,count=sys.argv[1],int(sys.argv[2])
+          s=(pathlib.Path(os.environ['RUNNER_TEMP'])/('instr-'+cls+'.txt')).read_text(errors='replace')
+          matches=re.findall(r'OK \((\d+) tests?\)',s)
+          if not matches or int(matches[-1])!=count or re.search(r'FAILURES!!!|INSTRUMENTATION_FAILED|INSTRUMENTATION_STATUS_CODE: -[12]\b',s):
+              print('FAIL 26',cls,sorted(set(re.findall(r'[A-Za-z0-9_]+\.kt:\d+|[A-Za-z.]+Exception|[A-Za-z]+Error|test=[a-zA-Z0-9_]+',s)))[:32])
+              raise SystemExit(1)
+          assert re.search(r'^INSTRUMENTATION_STATUS: class=cm\.naxa\.kiosko\.'+cls+r'\s*$',s,re.M),cls
+          print('PASS 26',cls,count)
+          PY
+            for img in kiosko-auth-logo-light kiosko-auth-logo-dark kiosko-auth-reference;do
+              if adb shell run-as cm.naxa.kiosko test -f "files/$img.png";then
+                adb exec-out run-as cm.naxa.kiosko cat "files/$img.png" > "$RUNNER_TEMP/captures/26/$img.png"
+              fi
+            done
+            if adb shell run-as cm.naxa.kiosko test -d files/references;then
+              adb exec-out run-as cm.naxa.kiosko tar -cf - files/references | tar -C "$RUNNER_TEMP/captures/26" -xf -
+            fi
+          done
+          adb emu kill || true
+          sleep 6
+          test ! -s "$RUNNER_TEMP/failures"
+      - name: Archiver les captures des activités isolées
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP"
+          python3 - <<'PY'
+          import json,pathlib,os,io,zipfile,hashlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from cryptography.hazmat.primitives import hashes,serialization as s
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          b=io.BytesIO()
+          with zipfile.ZipFile(b,'w') as z:
+              for p in pathlib.Path('captures').rglob('*.png'):
+                  if p.read_bytes()[:4]==b'\x89PNG':z.write(p)
+          key=X25519PrivateKey.generate()
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw)
+          label=('ks15-'+os.environ['GITHUB_RUN_ID']).encode()
+          shared=key.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('8bcf8284a81df9baa15f298ff14836c234d43d38caadc7a6cb47f297d904ad3c')))
+          aes=HKDF(hashes.SHA256(),32,None,label).derive(shared)
+          iv=os.urandom(12)
+          pathlib.Path('ux.sealed').write_bytes(pub+iv+AESGCM(aes).encrypt(iv,b.getvalue(),label))
+          print('SYNTHETIC ZIP',len(z.namelist()),hashlib.sha256(b.getvalue()).hexdigest())
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: kiosko15-ux
+          path: ${{ runner.temp }}/ux.sealed
+          retention-days: 1
+      - name: Supprimer les sorties privées du banc
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/fcm-api-key" "$RUNNER_TEMP/kiosko-code15-build.log" "$RUNNER_TEMP/kiosko-old14-build.log" "$RUNNER_TEMP/kiosko-upgrade-seed.log" "$RUNNER_TEMP/kiosko-upgrade-verify.log" /tmp/kiosko-attestation.json
+          find apps/android/kiosko/build/outputs/apk old14/apps/android/kiosko/build/outputs/apk -name '*.apk' -delete 2>/dev/null || true
+
