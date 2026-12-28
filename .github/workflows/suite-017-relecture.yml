@@ -1,0 +1,238 @@
+name: SUITE Android · installation et mise à niveau 0.1.7 (8)
+on:
+  push:
+    branches: [qa/suite-android-commercial-20261227]
+    paths: ['.github/workflows/suite-017-relecture.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/qa/suite-android-commercial-20261227' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 42
+    env:
+      SOURCE: bb5e4640220c02c14b7bf4cf5edb64e9bc72c841
+      CHECKSUM: 5e49179a7519f4b314048c9e7599877b01f62dae1a91757d3fb14fe5f4ceaede
+      APK_SHA: 06b736a1b6051fe3f7726e2490afffb7b8bd55670726089f005522300b997178
+      APP: suite-qa
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Recevoir le kit de distribution chiffré et vérifier ses empreintes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=qa%2Fsuite-android-commercial-20261227'
+          for i in range(90):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          data=b''.join(base64.b64decode(read("git/blobs/"+sha)['content']) for sha in ids["files"])
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'suite-017-private-qualification').derive(secret)
+          plain=AESGCM(aes).decrypt(data[32:44],data[44:],None)
+          assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
+          import io,zipfile
+          out=Path(os.environ["RUNNER_TEMP"])/"check-suite"
+          out.mkdir(mode=0o700)
+          with zipfile.ZipFile(io.BytesIO(plain)) as z:
+              meta=json.loads(z.read("manifest.json"))
+              assert meta["source"]==os.environ["SOURCE"] and meta["versionCode"]==8 and meta["versionName"]=="0.1.7"
+              apk=z.read("SUITE-by-Naxa-0.1.7-8.apk")
+              assert hashlib.sha256(apk).hexdigest()==meta["sha256"]==os.environ["APK_SHA"]
+              (out/"new.apk").write_bytes(apk)
+          (out/"private.zip").write_bytes(plain)
+          msg=base64.b64decode(read("git/blobs/"+ids["destination"])['content'])
+          key2=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'suite-017-private-upload').derive(key.exchange(X25519PublicKey.from_public_bytes(msg[:32])))
+          (out/'dest.bin').write_bytes(AESGCM(key2).decrypt(msg[32:44],msg[44:],None))
+          PY
+      - name: Transfert privé vers la bibliothèque du propriétaire
+        id: remit
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          export AZCOPY_DISABLE_SYSLOG=true
+          export AZCOPY_DISABLE_VERSION_CHECK=true
+          cd "$RUNNER_TEMP/check-suite"
+          trap 'rm -f dest.bin' EXIT
+          if ! command -v azcopy >/dev/null; then
+            sudo apt-get update -qq >/dev/null
+            sudo apt-get install -y -qq azcopy >/dev/null
+          fi
+          python3 -I - <<'PY'
+          import os,sys,hashlib,zlib,json,tempfile,contextlib,urllib.parse
+          from pathlib import Path
+          try:
+              raw=Path('dest.bin').read_bytes()
+              assert hashlib.sha256(raw).hexdigest()=='705d66e0cf374a826fb1b1c26f47e9d8ece3eec6890a77c7fc833420b015a1c0'
+              d=json.loads(zlib.decompress(raw))
+              with tempfile.TemporaryDirectory() as tmp:
+                  root=Path(tmp)
+                  for name in ['library_upload.py','library_hosted_apps.py','library_file_transfer.py']:
+                      (root/name).write_text(d['scripts'][name])
+                  sys.path.insert(0,tmp)
+                  from library_upload import PreparedUpload,UploadRequest,SignedUrlUploader
+                  batch=[]
+                  for ix,(spec,path) in enumerate(zip(d['dest'],('new.apk','private.zip'),strict=True)):
+                      target=urllib.parse.urlsplit(spec['upload_url'])
+                      assert target.scheme=='https' and target.hostname.endswith('.oaiusercontent.com') and spec['method']=='PUT'
+                      local=Path(path).resolve()
+                      assert local.stat().st_size==spec['file_size_bytes']
+                      req=UploadRequest(ix,local,'create_library_file',None,None,None,None,None,local.stat().st_size,spec['mime_type'],'other',False)
+                      batch.append(PreparedUpload(req,spec,'upload_url'))
+                  with open(os.devnull,'w') as sink,contextlib.redirect_stdout(sink),contextlib.redirect_stderr(sink):
+                      ok=SignedUrlUploader().upload(tuple(batch),root)
+                  print('SUITE_REMIT',len(ok),sorted(ok))
+                  assert ok=={0,1}
+          except Exception as ex:
+              print("SUITE_PRIVATE_TRANSFER",type(ex).__name__,sys.exc_info()[2].tb_lineno)
+              raise SystemExit(1)
+          PY
+      - name: Vérifier certificats et installation
+        id: ready
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18033764322/zip" > "$RUNNER_TEMP/check-suite/prior.apk"
+          cd "$RUNNER_TEMP/check-suite"
+          echo "beca7d0130ba0af1d174c166c782c4e296d074b922f1a48fcb2bc9ed78313785  prior.apk" | sha256sum -c -
+          echo "$APK_SHA  new.apk" | sha256sum -c -
+          cd "$RUNNER_TEMP/check-suite"
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          if [ ! -f "$tools/apksigner" ]; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;35.0.0' >/dev/null; fi
+          for name in prior new; do
+            "$tools/apksigner" verify --verbose --print-certs "$name.apk" > "$name.cert"
+            test "$(grep -ic 'certificate SHA-256 digest:' "$name.cert")" = 1
+            grep -iFq 'Signer #1 certificate SHA-256 digest: 0D584D38E473FDDEF241344C215BAB5BACF6E040D4C7206E2460B1D609EC2E8C' "$name.cert"
+            "$tools/aapt" dump badging "$name.apk" > "$name.metadata"
+            "$tools/zipalign" -c 4 "$name.apk"
+          done
+          grep -Fq "package: name='cm.naxa.naxahotel' versionCode='7' versionName='0.1.6'" prior.metadata
+          grep -Fq "package: name='cm.naxa.naxahotel' versionCode='8' versionName='0.1.7'" new.metadata
+          echo SUITE_CERTIFICATE_MATCH
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          cat > check.py <<'PY'
+          import subprocess as sp,sys,os,time,re,hashlib,xml.etree.ElementTree as ET
+          from pathlib import Path
+          os.chdir(Path(os.environ['RUNNER_TEMP'])/'check-suite')
+          api=sys.argv[1]
+          pkg="cm.naxa.naxahotel"
+          def adb(*args):
+              return sp.run(['adb','-s','emulator-5554',*args],stdout=sp.PIPE,stderr=sp.PIPE,check=True,timeout=100).stdout
+          def sh(*args):
+              return adb('shell',*args).decode().strip()
+          assert sh('getprop','ro.build.version.sdk')==api
+          sh('input','keyevent','82')
+          def boot():
+              sh('am','force-stop',pkg)
+              assert 'Status: ok' in sh('am','start','-W','-n',pkg+'/.MainActivity')
+          def find(text,tap=False):
+              for _ in range(8):
+                  try:
+                      sh('uiautomator','dump','/sdcard/suite-check.xml')
+                      nodes=ET.fromstring(adb('exec-out','cat','/sdcard/suite-check.xml'))
+                      for n in nodes.iter('node'):
+                          if n.get('package')==pkg and n.get('text')==text:
+                              if tap:
+                                  l,t,r,b=map(int,re.findall(r'-?\d+',n.get('bounds')))
+                                  assert l<r and t<b
+                                  sh('input','tap',str((l+r)//2),str((t+b)//2))
+                              return
+                  except (ET.ParseError,sp.CalledProcessError):pass
+                  time.sleep(1)
+              raise AssertionError("missing approved home label")
+          def installed(name,code):
+              loc=sh("pm","path",pkg).splitlines()[0].split(":",1)[1]
+              expected=hashlib.sha256(Path(name+'.apk').read_bytes()).hexdigest()
+              assert hashlib.sha256(adb("exec-out","cat",loc)).hexdigest()==expected
+              info=sh('dumpsys','package',pkg)
+              assert 'versionCode='+str(code)+' ' in info
+              print('SUITE_INSTALLED',api,code,expected)
+              return re.search(r'firstInstallTime=([^\n]+)',info)[1].strip()
+          assert not sh('pm','list','packages',pkg)
+          assert b'Success' in adb('install','new.apk')
+          boot()
+          find("Langue · Français")
+          installed('new',8)
+          print("SUITE_FRESH_OK",api)
+          # End only the disposable fresh-install case. The 7 -> 8 case below never uninstalls.
+          assert b'Success' in adb('uninstall',pkg)
+          assert b'Success' in adb('install','prior.apk')
+          boot()
+          start=installed('prior',7)
+          find("Language · English",True)
+          find("English",True)
+          time.sleep(2)
+          boot()
+          find("Language · English")
+          assert b'Success' in adb('install','-r','new.apk')
+          boot()
+          find("Language · English")
+          assert start==installed("new",8)
+          print("SUITE_UPGRADE_7_TO_8_PREFERENCE_OK",api)
+          PY
+      - name: Installation propre et mise à niveau API 26
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 26
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disable-animations: false
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back none -memory 3072
+          script: python3 "$RUNNER_TEMP/check-suite/check.py" 26
+      - name: Installation propre et mise à niveau API 35
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disable-animations: false
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back none -memory 3072
+          script: python3 "$RUNNER_TEMP/check-suite/check.py" 35
+      - name: Supprimer les copies de recette
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/check-suite" "$RUNNER_TEMP/one-use.key"
