@@ -10,9 +10,9 @@ import subprocess
 import sys
 import zlib
 
-SOURCE = "b1578db72f421fe44e7f8fb3fd7ad84cac14b4f2"
-MANIFEST = "c27988c9867638211f3a6d733093856b3a4e0c2a"
-EXPECTED = "754e0156c81b0acdde53c36072080beb15f56b4c8ce03325238c520b864668ca"
+SOURCE = "9c113bb14ec4da5bac32604ca3b0a276e73e40ae"
+MANIFEST = "5a70130d7d2f1439250511ec203915ff4704ce22"
+EXPECTED = "22203956f2923452ee124afdba0205d7f8687ba63bd5fac60973724d7ffe7efb"
 
 
 def blob(data):
@@ -23,7 +23,7 @@ def checked_inputs(manifest, read):
     if blob(manifest) != MANIFEST:
         raise ValueError("Unexpected manifest")
     refs = json.loads(manifest)
-    if len(refs) != 286:
+    if len(refs) != 293:
         raise ValueError("Unexpected file count")
     rows = {}
     for name, expected in refs.items():
@@ -31,7 +31,7 @@ def checked_inputs(manifest, read):
         data = read(name, binary)
         if blob(data) != expected:
             raise ValueError("Audrey blob mismatch " + name)
-        # The two immutable binary objects are fetched and checked by Jobly.
+        # The immutable binary objects are fetched and checked by Jobly.
         rows[name] = [expected, name if binary else "", "" if binary else data.decode("utf8")]
     raw = json.dumps({"source": SOURCE, "entries": rows}, ensure_ascii=False,
                      sort_keys=True, separators=(",", ":")).encode()
