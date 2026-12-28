@@ -1,4 +1,4 @@
-name: Vigil · Qualification ee4a9e1b · a303aa
+name: Vigil · Qualification 66f07d21 · 7cfd4b
 on:
   push:
     branches: [ci/vigil-android-22b01305]
@@ -12,8 +12,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     env:
-      SOURCE: ee4a9e1b749b238a2d9b0d18f27997350fb6c21b
-      CHECKSUM: a303aa987a4b7b2d04278142d3950e90880b80368d79ef8993d02d8db54c45f6
+      SOURCE: 66f07d215f66b350f3d1b6688c3c3a8094bc66a6
+      CHECKSUM: 7cfd4bbd8214dd731e5c18c59dc228f8106fd5a421909416d2eef4768d1a6353
       APP: vigil-android
     steps:
       - name: Préparer le canal éphémère du runner
@@ -79,17 +79,66 @@ jobs:
               out.parent.mkdir(parents=True,exist_ok=True)
               out.write_bytes(b)
               out.chmod(int(mode[-3:],8))
+          props=pkg['props']
+          assert set(props)=={'securityPublishableKey','securityMediaOrigin'}
+          import re
+          assert re.fullmatch(r"https://[a-z0-9]+\.supabase\.co",props['securityMediaOrigin'])
+          assert re.fullmatch('sb_publishable_[a-zA-Z0-9_-]+',props['securityPublishableKey'])
+          target=Path(os.environ['RUNNER_TEMP'])/'vigil-props'
+          target.write_text(json.dumps(props))
+          target.chmod(0o600)
           print('SOURCE_OK',len(pkg['manifest']))
           PY
-      - name: PostgreSQL éphémère sans accès distant
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Construire la référence non signée de Vigil
         run: |
           set -eu
-          umask 077
-          trap 'rm -f "$RUNNER_TEMP/pg.out" "$RUNNER_TEMP/pg.err"' EXIT
-          cd docs/naxa-security/contracts
-          command -v pg_virtualenv
-          pg_virtualenv -t psql -X -q -v ON_ERROR_STOP=1 -v VERBOSITY=sqlstate -f vigil-android-receipts-qa.sql >"$RUNNER_TEMP/pg.out" 2>"$RUNNER_TEMP/pg.err" || {
-            grep -Eo '^psql:[a-z0-9_-]+.sql:[0-9]+: (ERROR|FATAL): +[A-Z0-9]{5}' "$RUNNER_TEMP/pg.err" | head -4 || true
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 600 /dev/kvm
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;35.0.0' 'platform-tools' >/dev/null
+          cat > "$RUNNER_TEMP/central.gradle" <<'EOF'
+          settingsEvaluated { s ->
+              [s.pluginManagement.repositories, s.dependencyResolutionManagement.repositories].each { repos ->
+                  def mirror=repos.maven { url=uri('https://maven-central.storage-download.googleapis.com/maven2/') }
+                  repos.remove(mirror)
+                  repos.add(1,mirror)
+              }
+          }
+          allprojects { tasks.withType(Test).configureEach { systemProperty "robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2"; maxHeapSize="3g" } }
+          EOF
+          (
+          export ORG_GRADLE_PROJECT_securityPublishableKey="$(jq -r '.securityPublishableKey' "$RUNNER_TEMP/vigil-props")"
+          export ORG_GRADLE_PROJECT_securityMediaOrigin="$(jq -r '.securityMediaOrigin' "$RUNNER_TEMP/vigil-props")"
+          gradle -I "$RUNNER_TEMP/central.gradle" -p apps/android/naxa-security/standalone --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx5g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" :naxa-security:assembleRelease >"$RUNNER_TEMP/release.log" 2>&1 || {
+            grep -E '^e: .*\.kt[s]?:[0-9]+' "$RUNNER_TEMP/release.log" | cut -c1-165 | tail -18 || true
             exit 1
           }
-          grep -Fx 'CHECK PG FIRE SAFETY READBACK REPLAY OTHER_SITE REVIEW REVOCATION OK' "$RUNNER_TEMP/pg.out"
+          )
+      - name: Contrôler le paquet Release non signé en privé
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          import hashlib
+          packages=list(Path('apps/android/naxa-security/build/outputs/apk/release').glob('*unsigned.apk'))
+          assert len(packages)==1
+          with ZipFile(packages[0]) as apk:
+              dex=[apk.read(n) for n in apk.namelist() if n.startswith('classes') and n.endswith('.dex')]
+              import os,json
+              conf=Path(os.environ['RUNNER_TEMP'])/'vigil-props'
+              assert all(any(val.encode() in d for d in dex) for val in json.loads(conf.read_text()).values())
+              assert any(b'/functions/v1/vigil-media' in d for d in dex)
+              conf.unlink()
+              print('Configuration HTTPS et accès public embarqués')
+              assert dex and not any('vigil_network_test' in n for n in apk.namelist())
+              assert all(not any(t in d for d in dex) for t in (b'sec_vigil_transaction',b'127.0.0.1:18763',b'vigil_lab_retry',b'VigilDebugCommandsKt',b'vigil-android-test.invalid'))
+              assert all(any(t in d for d in dex) for t in (b'sec_case_action',b'sec_support_action',b'vigil_case_receipts',b'vigil_patrol_receipts',b'sec_fire_acknowledgments',b'sec_ack_fire',b'sec_site_members',b'access-talkback'))
+          print('CHECK UNSIGNED SHA256',packages[0].stat().st_size,hashlib.sha256(packages[0].read_bytes()).hexdigest())
+          PY
