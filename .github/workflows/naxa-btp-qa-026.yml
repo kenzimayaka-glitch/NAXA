@@ -1,4 +1,4 @@
-name: NAXA BTP · Retours des registres aae50a60
+name: NAXA BTP · Laboratoire Auth
 on:
   push:
     branches: [qa/naxa-btp-navigation-466fd987]
@@ -10,158 +10,115 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 70
     env:
-      CANDIDATE: aae50a601ad4b7466c94eee92a5035cbf3073daf
+      CANDIDATE: 1bffb25d2431e3f702905e444afb9a737f30ac9d
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.14.3'
-          cache-disabled: true
-      - name: Session de recette
-        id: receiver
-        shell: python
+      - name: Auth et courrier de laboratoire
         run: |
-          import os, pathlib
-          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
-          from cryptography.hazmat.primitives.serialization import Encoding, PrivateFormat, NoEncryption, PublicFormat
-          os.umask(0o077)
-          root=pathlib.Path(os.environ['RUNNER_TEMP'])
-          key=X25519PrivateKey.generate()
-          (root/'receive.key').write_bytes(key.private_bytes(Encoding.Raw,PrivateFormat.Raw,NoEncryption()))
-          public=key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw).hex()
-          (root/'recipient.txt').write_text(public)
-          with open(os.environ['GITHUB_OUTPUT'],'a') as file: print('public='+public,file=file)
-      - uses: actions/upload-artifact@v4
-        with:
-          name: recipient-${{ steps.receiver.outputs.public }}
-          path: ${{ runner.temp }}/recipient.txt
-          retention-days: 1
-      - name: Contrôler le contenu et les empreintes de la révision
-        env:
-          READ_TOKEN: ${{ github.token }}
-        shell: python
-        run: |
-          import os,pathlib,base64,hashlib,json,zlib,time,urllib.request,urllib.error
-          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
-          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-          from cryptography.hazmat.primitives.hashes import SHA256
-          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-          os.umask(0o077)
-          root=pathlib.Path(os.environ['RUNNER_TEMP'])
-          dest=root/'candidate'
-          dest.mkdir()
-          endpoint='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/ci/btp/envelope.b64?ref='+urllib.parse.quote('qa/naxa-btp-capsule-b969f796',safe='')
-          for attempt in range(40):
-              try:
-                  obj=json.load(urllib.request.urlopen(urllib.request.Request(endpoint,headers={'Authorization':'Bearer '+os.environ['READ_TOKEN'],'Cache-Control':'no-cache'}),timeout=10))
-                  packet=base64.b64decode(base64.b64decode(obj['content']),validate=True)
-                  break
-              except urllib.error.HTTPError as err:
-                  if err.code not in (404,502,503): raise
-              time.sleep(10)
-          else: raise RuntimeError('Capsule absente')
-          path=root/'receive.key'
-          sk=X25519PrivateKey.from_private_bytes(path.read_bytes())
-          path.unlink()
-          aad=(os.environ['GITHUB_RUN_ID']+'-'+os.environ['CANDIDATE']).encode()
-          shared=sk.exchange(X25519PublicKey.from_public_bytes(packet[:32]))
-          key=HKDF(algorithm=SHA256(),length=32,salt=hashlib.sha256(aad).digest(),info=b'BTP/v1').derive(shared)
-          packed=AESGCM(key).decrypt(packet[32:44],packet[44:],aad)
-          assert hashlib.sha256(packed).hexdigest()=='5ee20067fb9dd10ac029c311204b21623534a8a3a1b8f2f4df34474c5856d8a8'
-          parts=json.loads(zlib.decompress(packed))
-          assert len(parts)==103
-          for name,(sha,body) in parts.items():
-              assert name.startswith('rh/') or name.startswith('qualification/server/') or name.startswith('app/') or name in ('gradle.properties','settings.gradle.kts')
-              p=(dest/name).resolve()
-              assert dest in p.parents
-              data=body.encode()
-              if name=='qualification/server/mobile-profile':
-                  assert sha=='profile'
-                  p.parent.mkdir(exist_ok=True,parents=True)
-                  p.write_bytes(data)
-                  continue
-              assert hashlib.sha1(b'blob %d\0'%len(data)+data).hexdigest()==sha
-              p.parent.mkdir(exist_ok=True,parents=True)
-              p.write_bytes(data)
-          name='app/src/main/res/drawable-nodpi/brand.png'
-          logo=pathlib.Path(name).read_bytes()
-          assert hashlib.sha1(b'blob %d\0'%len(logo)+logo).hexdigest()=='d664011154a51f8cb32393f75f0d540f8e8482f4'
-          (dest/name).parent.mkdir(exist_ok=True,parents=True)
-          (dest/name).write_bytes(logo)
-          if (dest/'rh').is_dir(): (dest/'rh').rename(root/'rh')
-          with (dest/'gradle.properties').open('ab') as props:
-              props.write(bytes([10])+(dest/'qualification/server/mobile-profile').read_bytes())
-          (dest/'qualification/server/mobile-profile').unlink()
-          print('Fichiers vérifiés',len(parts)+1)
-      - name: Compiler le candidat Android
-        run: |
-          cd "$RUNNER_TEMP/candidate"
-          mkdir -p app/src/debug/assets
-          printf '%s' '{"key":"isolated","site":"00000000-0000-4000-8000-000000000024"}' > app/src/debug/assets/runner.json
-          gradle --no-daemon --max-workers=2 --stacktrace :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest --tests cm.naxa.btp.Clock026Test :app:assembleRelease > "$RUNNER_TEMP/build.log" 2>&1 || {
-            grep -oE "(:app:[a-zA-Z0-9]+ FAILED|[a-zA-Z]+Exception|[A-Za-z]+Test > [a-zA-Z]+ FAILED)" "$RUNNER_TEMP/build.log" | head -8 || true
-            grep -oE '[A-Za-z0-9_]+\.kt(s)?:[0-9]+:[0-9]+' "$RUNNER_TEMP/build.log" | head -40 || true
-            grep -oE 'Unresolved reference|Experimental[^ ]*|needs opt-in|needs to be marked|Cannot infer|Type mismatch|Argument type mismatch|This API is experimental|None of the following|Overload resolution ambiguity|No value passed' "$RUNNER_TEMP/build.log" | head -24 || true
-            grep -oE "(:app:[a-zA-Z0-9_]+|[A-Za-z]+Error|[A-Za-z]+Exception|[a-zA-Z0-9_]+\.xml:[0-9]+|daemon disappeared|BUILD FAILED|Could not resolve|Could not GET|Could not find|Read timed out|Connection reset|Too Many Requests|No space left|unable to create|not found|Plugin .id|Could not download|Unsupported class|connection refused|401 Unauthorized|403 Forbidden|5[0-9]{2} (Bad|Service|Internal)|incompatible with attribute|resource linking failed)" "$RUNNER_TEMP/build.log" | tail -40 | sed "s/^/BTP_DIAG /" || true
-            exit 1
-          }
-      - name: Contrôler le profil de distribution et les tests
-        shell: python
-        run: |
-          import re,pathlib,xml.etree.ElementTree as et,os
-          root=pathlib.Path(os.environ["RUNNER_TEMP"])/"candidate/app/build"
-          cases=[c for f in (root/"test-results/testDebugUnitTest").glob("*.xml") for c in et.parse(f).iter("testcase")]
-          assert len(cases)>0 and all(len(c)==0 for c in cases)
-          print("BTP_PROFILE_TESTS_OK",len(cases))
-          config=next((root/"generated/source/buildConfig/release").rglob("BuildConfig.java")).read_text()
-          assert 'ORG_SITE = "account"' in config and 'ORG_PUBLIC = "sb_publishable_' in config and 'VERSION_NAME = "0.26"' in config and 'VERSION_CODE = 26;' in config
-          print("BTP_RELEASE_PROFILE_OK")
-      - name: KVM
-        run: sudo chmod 666 /dev/kvm
-      - uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 35
-          target: google_apis
-          profile: pixel_6
-          arch: x86_64
-          disable-animations: true
-          script: |
-            adb shell cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.gestural
-            adb shell settings get secure navigation_mode | grep -q 2
-            adb install -t "$RUNNER_TEMP/candidate/app/build/outputs/apk/debug/app-debug.apk"
-            adb install -t "$RUNNER_TEMP/candidate/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
-            timeout -k 15s 6m adb shell am instrument -w -e timeout_msec 75000 -e class cm.naxa.btp.DistributionSurface026Test#fieldFrLight,cm.naxa.btp.DistributionSurface026Test#fieldFrDark,cm.naxa.btp.DistributionSurface026Test#fieldEnLight,cm.naxa.btp.DistributionSurface026Test#fieldEnDark cm.naxa.btp.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/field.log" 2>&1 || adb shell am force-stop cm.naxa.btp
-            timeout -k 15s 6m adb shell am instrument -w -e timeout_msec 75000 -e class cm.naxa.btp.DistributionSurface026Test#supplyFrLight,cm.naxa.btp.DistributionSurface026Test#supplyFrDark,cm.naxa.btp.DistributionSurface026Test#supplyEnLight,cm.naxa.btp.DistributionSurface026Test#supplyEnDark cm.naxa.btp.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/supply.log" 2>&1 || adb shell am force-stop cm.naxa.btp
-      - name: Contrôles Android et serveur
+          set -eu
+          umask 077
+          cd "$RUNNER_TEMP"
+          mkdir lab
+          cd lab
+          docker network create --internal btp-lab >/dev/null
+          for image in postgres:16-alpine axllent/mailpit:v1.26.2 supabase/gotrue:v2.177.0 nginx:alpine; do
+            docker pull -q "$image" >/dev/null || exit 1
+            docker image inspect --format '{{index .RepoDigests 0}}' "$image" | sed 's/^/BTP_IMAGE /'
+          done
+          python3 - <<'PY'
+          import secrets,pathlib
+          db=secrets.token_hex(24)
+          pathlib.Path("postgres.env").write_text("POSTGRES_PASSWORD="+db+"\n")
+          pathlib.Path("auth.env").write_text("GOTRUE_DB_DATABASE_URL=postgres://postgres:"+db+"@db:5432/postgres?sslmode=disable\nGOTRUE_JWT_SECRET="+secrets.token_hex(40)+"\n")
+          PY
+          cat >>auth.env <<'ENV'
+          GOTRUE_API_HOST=0.0.0.0
+          GOTRUE_API_PORT=9999
+          API_EXTERNAL_URL=http://127.0.0.1:54321/auth/v1
+          GOTRUE_DB_DRIVER=postgres
+          GOTRUE_SITE_URL=http://127.0.0.1:54321
+          GOTRUE_JWT_AUD=authenticated
+          GOTRUE_JWT_DEFAULT_GROUP_NAME=authenticated
+          GOTRUE_SMTP_HOST=mail
+          GOTRUE_SMTP_PORT=1025
+          GOTRUE_SMTP_ADMIN_EMAIL=lab@example.invalid
+          GOTRUE_SMTP_SENDER_NAME=Lab
+          GOTRUE_SMTP_MAX_FREQUENCY=1s
+          GOTRUE_RATE_LIMIT_EMAIL_SENT=100
+          GOTRUE_MAILER_AUTOCONFIRM=true
+          GOTRUE_EXTERNAL_EMAIL_ENABLED=true
+          GOTRUE_MAILER_OTP_LENGTH=6
+          GOTRUE_MAILER_URLPATHS_RECOVERY=/verify
+          GOTRUE_MAILER_TEMPLATES_RECOVERY=http://templates/recovery.html
+          ENV
+          echo '<a href="{{ .ConfirmationURL }}">Recovery</a><p>{{ .Token }}</p>' >recovery.html
+          chmod 644 recovery.html
+          docker run -d --name db --network btp-lab --env-file postgres.env postgres:16-alpine >/dev/null
+          docker run -d --name mail --network btp-lab axllent/mailpit:v1.26.2 >/dev/null
+          docker run -d --name templates --network btp-lab -v "$PWD/recovery.html:/usr/share/nginx/html/recovery.html:ro" nginx:alpine >/dev/null
+          for i in {1..35}; do docker exec db pg_isready -h 127.0.0.1 -U postgres >/dev/null && break; sleep 1; done
+          docker exec db psql -U postgres -v ON_ERROR_STOP=1 -qc 'create schema auth; alter role postgres set search_path = auth,public;'
+          docker run -d --name auth --network btp-lab --env-file auth.env supabase/gotrue:v2.177.0 >/dev/null
+          rm -f *.env
+          export AUTH_IP=$(docker inspect -f '{{range.NetworkSettings.Networks}}{{.IPAddress}}{{end}}' auth)
+          export MAIL_IP=$(docker inspect -f '{{range.NetworkSettings.Networks}}{{.IPAddress}}{{end}}' mail)
+          cat >bridge.py <<'PY'
+          import http.server,os,threading,http.client
+          class Gateway(http.server.BaseHTTPRequestHandler):
+              def log_message(self,*a):pass
+              def handle_lab(self):
+                  service=self.server.server_port==54321
+                  if not self.path.startswith('/auth/v1/' if service else '/api/v1/'):return self.send_error(404)
+                  path=self.path[8:] if service else self.path
+                  endpoint=http.client.HTTPConnection(os.environ['AUTH_IP'] if service else os.environ['MAIL_IP'],9999 if service else 8025,timeout=8)
+                  try:
+                      headers={k:v for k,v in self.headers.items() if k.lower() in ('authorization','content-type','accept')}
+                      endpoint.request(self.command,path,self.rfile.read(int(self.headers.get('Content-Length','0'))),headers)
+                      res=endpoint.getresponse()
+                      body=res.read()
+                      self.send_response(res.status)
+                      self.send_header('Content-Type',res.getheader('Content-Type','application/json'))
+                      self.send_header('Content-Length',str(len(body)))
+                      self.end_headers()
+                      self.wfile.write(body)
+                  except Exception:self.send_error(502)
+                  finally:endpoint.close()
+              do_GET=do_PUT=do_POST=handle_lab
+          for port in (54321,8025):
+              s=http.server.ThreadingHTTPServer(('127.0.0.1',port),Gateway)
+              threading.Thread(target=s.serve_forever,daemon=True).start()
+          threading.Event().wait()
+          PY
+          python3 bridge.py </dev/null >/dev/null 2>&1 &
+          echo $! >gateway.pid
+          for i in {1..24}; do curl --max-time 3 -fs http://127.0.0.1:54321/auth/v1/health >/dev/null && break; sleep 1; done
+          python3 - <<'PY'
+          import json,secrets,time,re,urllib.request as u,urllib.parse as p,sys
+          def call(path,data=None):
+              req=u.Request('http://127.0.0.1:'+('8025/api/v1/' if path.startswith('message') else '54321/auth/v1/')+path,data=json.dumps(data).encode() if data else None,headers={'Content-Type':'application/json'})
+              try:return json.load(u.urlopen(req,timeout=10))
+              except Exception as e: print("BTP_PROBE",path.split('/')[0],getattr(e,"code",0));sys.exit(1)
+          email="probe@example.invalid"
+          assert call("signup",dict(email=email,password=secrets.token_hex(24))).get('access_token')
+          time.sleep(2)
+          call("recover",dict(email=email))
+          for i in range(15):
+              msgs=call('messages')['messages']
+              if msgs:break
+              time.sleep(1)
+          assert len(msgs)==1
+          body=call('message/'+msgs[0]['ID'])['HTML']
+          path=p.urlparse(re.search('href="([^"]+)"',body).group(1)).path
+          print('BTP_LINK',path if path in ['/verify','/auth/v1/verify','/auth/v1/auth/v1/verify'] else 'other',bool(re.search('<p>[0-9]{6}</p>',body)))
+          assert path=='/auth/v1/verify' and re.search('<p>[0-9]{6}</p>',body)
+          print("BTP_AUTH_READY")
+          PY
+      - name: Détruire le laboratoire
         if: always()
-        shell: python
         run: |
-          import os, pathlib, re
-          root=pathlib.Path(os.environ['RUNNER_TEMP'])
-          passed=True
-          for name,count in [('field',4),('supply',4)]:
-              f=root/(name+'.log')
-              log=f.read_text() if f.exists() else ''
-              print('BTP_CASES',name,re.findall(r'OK \([0-9]+ tests?\)|Tests run: [0-9]+,  Failures: [0-9]+',log))
-              print('BTP_COUNTS',name,[(t,len(d)) for t,d in re.findall(r'cm\.naxa\.btp\.(\w+Test): ([.EF]+)',log)],'crash' if 'crash' in log.lower() else '-')
-              for case in re.split(r'(?m)^\d+\) ',log)[1:]:
-                  print('BTP_FAILED',name,re.findall(r'^\w+\(cm\.naxa\.btp\.\w+Test\)|[a-zA-Z0-9]+(?:Test|Missions|Desk|Catalog|Session|Page|Panel|Vault)\.kt:\d+|[A-Za-z]+(?:Error|Exception)|HTTP [0-9]{3}|[A-Za-z]+Failure|Case P[0-9]{3}|Wrong result background|Missing result ink|Result overflows|Failed to assert|Failed to inject|No node found|Expected exactly|could not find|Cannot find|Failed to perform|expected:<[0-9]+> but was:<[0-9]+>|No compose hierarchies|No Compose hierarchies|not displayed|[A-Za-z0-9]+\.kt:\d+',case)[:25])
-              passed &= 'OK ('+str(count)+(' test)' if count==1 else ' tests)') in log
-              f.unlink(missing_ok=True)
-          if (root/'bridge.log').exists(): print('BTP_PG',re.findall(r"'[0-9A-Z]{5}'|'[0-9]{1,4}'",(root/'bridge.log').read_text())[:10])
-          assert passed
-      - name: Effacer les fichiers temporaires
-        if: always()
-        shell: python
-        run: |
-          import os, pathlib, shutil
-          root=pathlib.Path(os.environ['RUNNER_TEMP'])
-          for name in ('receive.key','p111.log','rh.log','reg.log','contract.log','test.log','update.log','fixture-build.log','fixture.gradle','build.log','recipient.txt'): (root/name).unlink(missing_ok=True)
-          if (root/'rh').is_dir(): shutil.rmtree(root/'rh')
-          if (root/'candidate').is_dir(): shutil.rmtree(root/'candidate')
+          cd "$RUNNER_TEMP/lab"
+          if [ -f gateway.pid ]; then kill "$(cat gateway.pid)" || true; fi
+          docker logs auth 2>&1 | grep -oE 'level=fatal|failed to connect|failed to run migrations|connection refused|missing required|invalid configuration|template error|unsupported protocol|failed to send|permission denied|error sending' | sort -u | sed 's/^/BTP_AUTH /' || true
+          docker rm -fv auth db mail templates >/dev/null 2>&1 || true
+          docker network rm btp-lab >/dev/null
+          cd ..
+          rm -rf lab
