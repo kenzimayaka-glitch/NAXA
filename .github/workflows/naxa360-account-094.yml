@@ -1,4 +1,4 @@
-name: NAXA 360 · contrat privé My NAXA · 41
+name: NAXA 360 · SQL et Edge isolés v2
 on:
   push:
     branches: [ci/naxa360-field-094]
@@ -6,23 +6,69 @@ on:
 permissions:
   contents: read
 jobs:
-  lab:
+  emulator:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa360-field-094' && github.run_attempt == 1
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 32
+    env:
+      EXPECTED: '5bf3f8f98e2406b30488a415e125ebeb2cb06a0c7142615a168b278526ea13a0'
     steps:
-      - name: Verify frozen laboratory files
+      - name: Create one-use receiver
+        id: key
         run: |
-          set -euo pipefail
-          cd "$RUNNER_TEMP"
-          mkdir isolated
-          cd isolated
+          umask 077
           python3 - <<'PY'
-          import hashlib, pathlib, urllib.request
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          import pathlib,os
+          temp=pathlib.Path(os.environ["RUNNER_TEMP"])
+          key=X25519PrivateKey.generate()
+          (temp/"receiver.key").write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          (temp/"receiver.pub").write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: receiver-naxa360-${{ steps.key.outputs.pub }}
+          path: ${{ runner.temp }}/receiver.pub
+          retention-days: 1
+      - name: Receive private tests
+        run: |
+          set -eu
+          umask 077
+          cd "$RUNNER_TEMP"
+          python3 - <<'PY'
+          import hashlib,os,pathlib,time,urllib.request,urllib.error
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          path=pathlib.Path('receiver.key')
+          key=X25519PrivateKey.from_private_bytes(path.read_bytes())
+          path.unlink()
+          run=os.environ['GITHUB_RUN_ID']
+          aad=('n360-ime/'+run+'/'+os.environ['GITHUB_SHA']+'/'+os.environ['EXPECTED']).encode()
+          url='https://raw.githubusercontent.com/kenzimayaka-glitch/NAXA/refs/heads/ci/naxa360-ui-20261227/.github/naxa360/'+run+'.sealed'
+          for i in range(65):
+              try:
+                  with urllib.request.urlopen(url+'?try='+str(i),timeout=18) as r:
+                      data=r.read()
+                  break
+              except OSError:
+                  time.sleep(6)
+          else:raise SystemExit("no sealed delivery")
+          shared=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          secret=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=aad).derive(shared)
+          bundle=AESGCM(secret).decrypt(data[32:44],data[44:],aad)
+          import json
+          root=pathlib.Path('isolated')
+          root.mkdir()
+          files=json.loads(bundle)
           for name,sha in [["my_link.contract.sql","28c2dc62d840121e0e39fb5a7f32848cc410453f"],["my_link.test.sql","5691cdd3ddfd751d68297552878612e5510f1da1"],["NAXA360_ACCESS.md","4ba4c9492aff16fff280f5eba3a1366b16626dee"],["naxa360-access.mjs","ed879591e99a75481c889c79b2203f363fc41011"],["naxa360-access.test.mjs","6cd566cbf545d06657cd3de71ab49e4595bdd89e"]]:
-              path='https://raw.githubusercontent.com/audreymendomo23-netizen/FAMILLE-NAXA/2376e65504cc8dc9ded324d04acb7eddb9e3de49/docs/naxa360/qualification/'+name
-              b=urllib.request.urlopen(path,timeout=30).read()
+              b=files[name].encode()
               assert hashlib.sha1(b'blob '+str(len(b)).encode()+bytes([0])+b).hexdigest()==sha
-              pathlib.Path(name).write_bytes(b)
+              (root/name).write_bytes(b)
           PY
       - name: Link RPC on empty database only
         run: |
