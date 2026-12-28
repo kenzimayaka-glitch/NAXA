@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
-      SOURCE: 9e11c6d3c721622f60e52bcea69de5f0df90a3f1
+      SOURCE: f55b5e240b230b7936271be833c929195cf5cc09
     steps:
       - name: Créer une clé de réception à usage unique
         id: key
@@ -38,7 +38,7 @@ jobs:
           keyfile=pathlib.Path(os.environ['RUNNER_TEMP'])/'receiver.pem'
           private=serialization.load_pem_private_key(keyfile.read_bytes(),password=None)
           keyfile.unlink()
-          key=HKDF(hashes.SHA256(),32,None,b'wm-delta').derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('fc982493adcc7c318ea84cbd485cb74ccec85fd5341dc7284bebe547bb16ca04'))))
+          key=HKDF(hashes.SHA256(),32,None,b'wm-delta').derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('994f40437afbcfb4acae16e451328459f96e4baeaad426219ae14fcac5dc2a16'))))
           req=urllib.request.Request('https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/wm-delta.capsule?ref=qa%2Fwidemeet-delta-19895421',headers={'Authorization':'Bearer '+os.environ.pop('GH_TOKEN'),'Accept':'application/vnd.github.raw+json'})
           for attempt in range(42):
               try:
@@ -50,7 +50,7 @@ jobs:
                   time.sleep(10)
           else:raise SystemExit('No capsule')
           manifest=data['manifest']
-          assert hashlib.sha256(manifest.encode()).hexdigest()=='9276a683b1ab9865b33a5536ad60973cd3cd264befa385eaa3e68e9f16eae8be'
+          assert hashlib.sha256(manifest.encode()).hexdigest()=='24f9e26fe5b4cff07d45801f7bf6c71c4486ba13c75901724f32c6b8d15c4dd3'
           files={}
           for i,part in enumerate(data['parts']):
               blob=base64.b64decode(part)
@@ -68,16 +68,7 @@ jobs:
               out.write_bytes(raw)
           print('Verified files',len(files))
           PY
-      - name: Hosted gateway logic with memory fixtures only
-        run: |
-          node --version
-          node --experimental-strip-types --input-type=module < scripts/widemeet/gateway-delta-check.mjs > "$RUNNER_TEMP/gate" 2>&1 || {
-            grep -E '^(WM |WM11 |AssertionError|[0-9]+ !== [0-9]+|Error |TypeError|SyntaxError|    at file:)' "$RUNNER_TEMP/gate" | head -12 | cut -c1-135
-            exit 1
-          }
-          grep -E '^WM( |11 )' "$RUNNER_TEMP/gate"
-      - name: Private synthetic speech, translation and revocation
-        if: ${{ !cancelled() && steps.receive.outcome == 'success' }}
+      - name: Private synthetic captions and midstream consent
         run: |
           set -eu
           sudo apt-get update -qq >/dev/null
@@ -92,49 +83,7 @@ jobs:
           done
           espeak-ng -v fr -s 125 -w "$RUNNER_TEMP/in.wav" 'Bonjour. Nous parlons du projet. La réunion commence maintenant. Merci de votre participation à cette réunion.'
           ffmpeg -v error -i "$RUNNER_TEMP/in.wav" -c:a libopus "$RUNNER_TEMP/in.ogg"
-          node --input-type=module <<'JS'
-          import {createWideMeetTranscription,runLocalAsr} from './packages/media-core/widemeet-transcription.mjs';
-          import {createServer} from 'node:http';
-          import {readFileSync,statSync} from 'node:fs';
-          import {randomUUID,randomBytes,createHash} from 'node:crypto';
-          import {execFileSync} from 'node:child_process';
-          import assert from 'node:assert/strict';
-          const home=process.env.RUNNER_TEMP, python=process.env.PY,modelDir=process.env.MODEL, path=home+'/in.ogg';
-          const bytes=readFileSync(path),serviceKey=randomBytes(32).toString('hex');
-          const room_id=randomUUID(),recording_id=randomUUID(),storage_key=room_id+'/'+recording_id+'.ogg';
-          let revoke=false,completed=0,failed=0,lease;
-          const server=createServer(async(req,res)=>{
-            const send=x=>res.end(JSON.stringify(x));
-            if(req.headers.authorization!=='Bearer '+serviceKey){res.writeHead(403);return send({})}
-            if(req.url==='/storage/v1/bucket/wm-recordings')return send({public:false});
-            if(req.url==='/storage/v1/object/authenticated/wm-recordings/'+storage_key)return res.end(bytes);
-            if(req.url!=='/rest/v1/rpc/wm_transcription_worker'){res.writeHead(404);return send({})}
-            let body='';for await(const b of req)body+=b;
-            const {p_action,p_recording,p_result,p_lease}=JSON.parse(body);
-            if(p_action==='claim'){lease=p_lease;return send({room_id,recording_id,storage_key,lease,bytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')})}
-            assert.ok(lease===p_lease&&p_recording===recording_id);
-            if(p_action==='fail'){failed++;return send({})}
-            assert.ok(p_action==='finish'&&p_result.language==='fr'&&p_result.segments.some(s=>/réunion|projet/i.test(s.text)));
-            if(revoke)return send({status:'failed'});
-            completed++;return send({status:'complete'});
-          });
-          await new Promise(r=>server.listen(0,'127.0.0.1',r));
-          try{
-            const make=supabaseUrl=>createWideMeetTranscription({supabaseUrl,serviceKey,python,modelDir});
-            assert.throws(()=>make('http://fixture.invalid'));
-            const worker=make('http://127.0.0.1:'+server.address().port);
-            assert.equal((await worker.runOne()).completed,true);
-            console.log('WM real FR inference, loopback storage and RPC fixture PASS');
-            revoke=true;assert.equal((await worker.runOne()).reason,'source-revoked');
-            assert.ok(completed===1&&failed===1);console.log('WM refused revoked result PASS');
-            const result=await runLocalAsr({home,path,modelDir,python,translate:true});
-            const phrase=result.segments.map(x=>x.text).join(' ');
-            assert.ok(/meeting|project/i.test(phrase));
-            execFileSync('espeak-ng',['-v','en','-w',home+'/out.wav',phrase]);
-            assert.ok(statSync(home+'/out.wav').size>44100);
-            console.log('WM real FR to EN and synthetic output WAV PASS');
-          }finally{server.close()}
-          JS
+          node scripts/widemeet/captions-delta.mjs
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
         if: ${{ !cancelled() && steps.receive.outcome == 'success' }}
         with:
@@ -151,7 +100,7 @@ jobs:
         working-directory: apps/android/widemeet/standalone
         run: |
           timeout 10m gradle --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process -PWM_PUSH_ENABLED=true -PWM_NOTICES_ENABLED=true :widemeet:assembleDebug :widemeet:assembleDebugAndroidTest > "$RUNNER_TEMP/g" 2>&1 || {
-            grep -E '(^e: .*kt:|Could not (find|resolve|download) |^[*] What went wrong|^Execution failed|^Plugin .id|^FAILURE|^> )' "$RUNNER_TEMP/g" | tail -20 | cut -c1-230 || true
+            grep -E '(^e: .*kt:|Could not (find|resolve|download) |^[*] What went wrong|^Execution failed|^Plugin .id|^FAILURE|^> )' "$RUNNER_TEMP/g" | head -24 | cut -c1-230 || true
             exit 1
           }
           sudo chmod 666 /dev/kvm
@@ -181,5 +130,5 @@ jobs:
                   print(t.get('name'),[c.tag for c in t])
                   for e in t.findall('failure'):
                       print(e.get('type'),[x.strip()[:190] for x in (e.text or '').splitlines() if x.strip().startswith('at cm.naxa.widemeet.')][:2])
-          assert len(records)==6 and all(not any(c.tag in ('failure','error','skipped') for c in t) for t in records)
+          assert len(records)==9 and all(not any(c.tag in ('failure','error','skipped') for c in t) for t in records)
           PY
