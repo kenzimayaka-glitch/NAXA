@@ -300,6 +300,8 @@ class AccessRegressionTest {
     Assert.assertEquals("معرّف NAXA Services",local.getString(R.string.login_identifier))
     Assert.assertTrue(notificationNotice(lang).startsWith("لديك"))
     Assert.assertTrue(localizedXaf(1234L,lang).contains("فرنك"))
+    Assert.assertTrue(paymentEvidence("confirmed","mobile_money",false,true).contains("دون تحقّق"))
+    Assert.assertTrue(paymentEvidence("pending","mobile_money",false,true).contains("لا يؤكد"))
     Assert.assertTrue(java.text.SimpleDateFormat("MMMM",cfg.locales[0]).format(java.util.Date(0L)).any{it in 'ء'..'ي'})
     Assert.assertEquals("my.alias","my.\u2066alias\u2069".cleanLogin())
     val refusal=IllegalArgumentException().uiFailure(lang,UiFailure.LOGIN)
