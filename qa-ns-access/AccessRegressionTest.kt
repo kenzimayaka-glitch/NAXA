@@ -67,10 +67,14 @@ class AccessRegressionTest {
     for(tag in listOf("current","new","confirm")){
         val field=screen.onNodeWithTag("ns-password-"+tag)
         field.performScrollTo().assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
+        field.performTextInput("Demo8")
+        fun rendered()=field.fetchSemanticsNode().config[SemanticsProperties.EditableText].text
+        Assert.assertEquals("•••••",rendered())
         val button=screen.onNode(hasAnyAncestor(hasTestTag("ns-password-"+tag)) and hasClickAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.ContentDescription),useUnmergedTree=true)
         button.performClick()
-        field.assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.Password))
+        Assert.assertEquals("Demo8",rendered())
         button.performClick()
+        Assert.assertEquals("•••••",rendered())
         field.assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
     }
  }
