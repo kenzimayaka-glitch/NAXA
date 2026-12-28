@@ -17,7 +17,7 @@ import org.robolectric.annotation.Config
 
 @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk=[26,35],application=android.app.Application::class,qualifiers="w360dp-h740dp")
+@Config(sdk=[26,35],application=android.app.Application::class,qualifiers="fr-rFR-w360dp-h740dp")
 class LiquidAccessTest {
  @get:Rule val screen=createComposeRule()
  @Test fun stationaryShell() {
@@ -39,6 +39,13 @@ class LiquidAccessTest {
     node("services-accessibility").assertIsDisplayed()
     node("access-language").assertIsDisplayed()
     node("services-brand").assertIsDisplayed()
+    node("access-language").performClick()
+    node("locale-fr").assertIsSelected()
+    node("locale-ar").assertHasClickAction()
+    node("locale-ff").assertHasClickAction()
+    node("locale-en").assertHasClickAction()
+    node("locale-fr").performClick()
+    screen.waitForIdle()
     val header=node("access-header").fetchSemanticsNode().boundsInRoot
     val panel=node("access-panel").fetchSemanticsNode().boundsInRoot
     screen.mainClock.advanceTimeBy(800)
@@ -60,7 +67,10 @@ class LiquidAccessTest {
         }
     }
     fun morph(tag:String,name:String){
-        node(tag).assertIsDisplayed().performClick()
+        val button=node(tag).assertIsDisplayed()
+        if(name=="1") button.performClick()
+        else button.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        screen.runOnIdle { Assert.assertEquals("recovery route "+name,name=="1",recovery) }
         screen.mainClock.advanceTimeBy(96)
         capture(name+"a")
         node("access-wave").assertExists()
@@ -78,9 +88,11 @@ class LiquidAccessTest {
     morph("activation-open","3")
     node("activation-code").assertExists()
     screen.mainClock.autoAdvance=true
-    screen.onNodeWithText(view.context.getString(R.string.back_to_login)).performScrollTo().performClick()
+    node("activation-back").performScrollTo().performClick()
+    screen.mainClock.advanceTimeBy(700)
+    screen.waitForIdle()
     node("login-password").assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
-    node("login-submit").performClick()
+    node("login-submit").performScrollTo().performClick()
     screen.runOnIdle { Assert.assertTrue(submitted) }
  }
 }
