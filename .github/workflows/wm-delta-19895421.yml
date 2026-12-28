@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
-      SOURCE: da07c7afdfea4aea820d60c82f28927b8e347c55
+      SOURCE: 3a49c34b619e2dde185a575552b42cb6be12d294
     steps:
       - name: Créer une clé de réception à usage unique
         id: key
@@ -38,7 +38,7 @@ jobs:
           keyfile=pathlib.Path(os.environ['RUNNER_TEMP'])/'receiver.pem'
           private=serialization.load_pem_private_key(keyfile.read_bytes(),password=None)
           keyfile.unlink()
-          key=HKDF(hashes.SHA256(),32,None,b'wm-delta').derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('b96194133af80c936da48304a41a14ee16ad6fd28b782871fa95966393f29e52'))))
+          key=HKDF(hashes.SHA256(),32,None,b'wm-delta').derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('452c262f9b29cbe4add8fb53ba562ae28a4aae4bf47e63e7a621bd692b287d69'))))
           req=urllib.request.Request('https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/wm-delta.capsule?ref=qa%2Fwidemeet-delta-19895421',headers={'Authorization':'Bearer '+os.environ.pop('GH_TOKEN'),'Accept':'application/vnd.github.raw+json'})
           for attempt in range(42):
               try:
@@ -50,7 +50,7 @@ jobs:
                   time.sleep(10)
           else:raise SystemExit('No capsule')
           manifest=data['manifest']
-          assert hashlib.sha256(manifest.encode()).hexdigest()=='62f6b0a88ec721c854a95ba27343d073b5a61f201a84e8ca63645a98e750b5fa'
+          assert hashlib.sha256(manifest.encode()).hexdigest()=='48911967aef62d0dc6e3dc9d29c8da42fd11f61d44304b5fe19b78b7fd097321'
           files={}
           for i,part in enumerate(data['parts']):
               blob=base64.b64decode(part)
@@ -68,51 +68,11 @@ jobs:
               out.write_bytes(raw)
           print('Verified files',len(files))
           PY
-      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
-        if: ${{ !cancelled() && steps.receive.outcome == 'success' }}
-        with:
-          java-version: '17'
-          distribution: temurin
-      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
-        if: ${{ !cancelled() && steps.receive.outcome == 'success' }}
-        with:
-          gradle-version: '8.14.3'
-          cache-disabled: true
-      - name: Compile isolated debug and targeted tests
-        id: build
-        if: ${{ !cancelled() && steps.receive.outcome == 'success' }}
-        working-directory: apps/android/widemeet/standalone
+      - name: Validate isolated settlement and mobile history
         run: |
-          timeout 10m gradle --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process -PWM_MEDIA_ENABLED=true -PWM_PUSH_ENABLED=true -PWM_NOTICES_ENABLED=true :widemeet:assembleDebug :widemeet:assembleDebugAndroidTest > "$RUNNER_TEMP/g" 2>&1 || {
-            grep -E '(^e: .*kt:|Could not (find|resolve|download) |^[*] What went wrong|^Execution failed|^Plugin .id|^FAILURE|^> )' "$RUNNER_TEMP/g" | head -24 | cut -c1-230 || true
+          set -eu
+          pg_virtualenv bash -ec 'node --experimental-strip-types scripts/widemeet/billing-path.mjs receipts' >"$RUNNER_TEMP/billing" 2>&1 || {
+            grep -Eo '^(AssertionError|TypeError|Error|[0-9]+ !== [0-9]+|SyntaxError|ReferenceError)|billing-path.mjs:[0-9]+|ERROR:  [a-zA-Z ]+' "$RUNNER_TEMP/billing" | head -12 || true
             exit 1
           }
-          sudo chmod 666 /dev/kvm
-      - name: Virtual API 35 only
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 35
-          arch: x86_64
-          target: default
-          profile: pixel_6
-          disk-size: 3072M
-          disable-animations: false
-          emulator-boot-timeout: 420
-          working-directory: apps/android/widemeet/standalone
-          script: |
-            timeout 7m gradle --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process -PWM_MEDIA_ENABLED=true -PWM_PUSH_ENABLED=true -PWM_NOTICES_ENABLED=true -Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.widemeet.WideMeetCommerceTest :widemeet:connectedDebugAndroidTest > "$RUNNER_TEMP/tests" 2>&1
-      - name: Verify test results
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: |
-          python3 - <<'PY'
-          import xml.etree.ElementTree as ET,glob
-          records=[]
-          for f in glob.glob('apps/android/widemeet/build/outputs/androidTest-results/**/*.xml',recursive=True):
-              for t in ET.parse(f).iter('testcase'):
-                  records.append(t)
-                  print(t.get('name'),[c.tag for c in t])
-                  for e in t.findall('failure'):
-                      print((e.text or '').split(':')[0][:58],[x.strip()[:190] for x in (e.text or '').splitlines() if x.strip().startswith('at cm.naxa.widemeet.')][:2])
-          assert len(records)==4 and all(not any(c.tag in ('failure','error','skipped') for c in t) for t in records)
-          PY
+          grep '^WM_RECEIPTS_ISOLATED' "$RUNNER_TEMP/billing"
