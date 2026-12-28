@@ -11,15 +11,191 @@ jobs:
     if: github.repository == 'kenzimayaka-glitch/NAXA'
     runs-on: ubuntu-24.04
     timeout-minutes: 55
+    env:
+      SOURCE: 5778879fbb9aa1cd0f09d97e4d1766e59b9f77f3
+      CHECKSUM: f5048ae26e1431314782711d28f6bb48ee58ae2943d7d2d79f244f6b6ac14193
+      APP: agricolte-delta8
     steps:
-      - id: build
-        name: Préciser le routage de l’émulateur vide sans application
+      - name: Préparer le canal éphémère du runner
+        id: delivery
         run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Recevoir uniquement les entrées de recette d’Audrey et vérifier leurs empreintes Git
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=ci%2Fagricolte-navigation-20261227'
+          for i in range(90):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          data=b''.join(base64.b64decode(read("git/blobs/"+sha)['content']) for sha in ids)
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+          plain=AESGCM(aes).decrypt(data[32:44],data[44:],None)
+          assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
+          pkg=json.loads(zlib.decompress(plain))
+          assert pkg['ref']==os.environ["SOURCE"]
+          probe="docs/apps/kultiva/recette-android/profile_code8.py"
+          stress="docs/apps/kultiva/recette-android/Code8DeltaProbe.kt"
+          assert pkg["manifest"][stress][1]=="f1bcf9d524cc36207e5789f5d96d0fbc10975322"
+          assert len(pkg["manifest"])==323 and pkg["manifest"][probe][1]=="3c62a8a8d17d5d9204b89c1e94b21cd978d150b4"
+          assert all(x.startswith("apps/android/kultiva/") or x in (probe,stress) for x in pkg["manifest"])
+          core=json.loads(zlib.decompress(plain))
+          for k in ["manifest","files"]:del core[k][probe],core[k][stress]
+          assert hashlib.sha256(zlib.compress(json.dumps(core,separators=(",",":")).encode(),9)).hexdigest()=="c5bc57d76de4a23c815ca9b2075f0284c269d863f30eb6e4fecbf15c7e6cfbe6"
+          print("AGRI_CORE verified_321")
+          for p,(mode,digest,size) in pkg['manifest'].items():
+              assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
+              b=base64.b64decode(pkg['files'][p])
+              assert len(b)==size and hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest, p
+              out=Path(p)
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+              out.chmod(int(mode[-3:],8))
+          print('AGRI_PACK',len(pkg['manifest']),len(plain),hashlib.sha256(plain).hexdigest())
+          PY
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          gradle-version: '8.13'
+          cache-disabled: true
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 395f7ad447a8d973cca560ce228de47a947160ab
+          sparse-checkout: integration/FAMILLE-NAXA/apps/web/kultiva/scientific-data
+          persist-credentials: false
+          path: asset
+      - name: Exiger exactement le corpus historique sans activer de conseils
+        run: |
+          set -eu
+          f=apps/web/kultiva/scientific-data/evidence.json
+          mkdir -p "$(dirname "$f")"
+          cp "asset/integration/FAMILLE-NAXA/$f" "$f"
+          test "$(git hash-object "$f")" = 5ca2044f7333f1e6600f23caf6c9f4741ce77d9e
+      - name: Incorporer la photographie historique et contrôler son empreinte
+        run: |
+          bash apps/android/kultiva/prepare-hero.sh
+          bash apps/android/kultiva/prepare-fonts.sh
+      - id: build
+        name: Assembler seulement la variante de mesure et sa sonde isolée
+        run: |
+          set -eu
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' 'platform-tools' >/dev/null
+          app=apps/android/kultiva
+          mkdir -p "$app/src/debug"
+          test ! -e "$app/src/debug/AndroidManifest.xml"
+          printf '%s\n' '<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:testOnly="true"/></manifest>' > "$app/src/debug/AndroidManifest.xml"
+          printf '\nandroid { buildTypes.getByName("debug").isDebuggable = false }\n' >> "$app/build.gradle.kts"
+          cp docs/apps/kultiva/recette-android/Code8DeltaProbe.kt "$app/src/androidTest/java/cm/naxa/kultiva/Code8DeltaProbe.kt"
+          python3 docs/apps/kultiva/recette-android/profile_code8.py
+          python3 - <<'PATCH'
+          from pathlib import Path
+          f=next(Path('apps/android/kultiva/src/androidTest').rglob('LargeTextNavigationTest.kt'))
+          s=f.read_text()
+          def sub(a,b):
+              global s
+              assert s.count(a)==1
+              s=s.replace(a,b)
+          sub('@androidx.test.filters.SdkSuppress(minSdkVersion=31)\nclass FieldTimingTest','@androidx.test.filters.SdkSuppress(minSdkVersion=26)\nclass FieldTimingTest')
+          sub('val listener=android.view.Window.OnFrameMetricsAvailableListener','''val hz=scene.windowManager.defaultDisplay.refreshRate
+                  check(hz>0)
+                  val vsync=(1_000_000_000.0/hz).toLong()
+                  val phase=java.util.concurrent.atomic.AtomicInteger()
+                  val perAction=java.util.Collections.synchronizedList(mutableListOf<LongArray>())
+                  val listener=android.view.Window.OnFrameMetricsAvailableListener''')
+          sub('val deadline=metrics.getMetric(android.view.FrameMetrics.DEADLINE)','val deadline=if(android.os.Build.VERSION.SDK_INT>=31)metrics.getMetric(android.view.FrameMetrics.DEADLINE) else vsync')
+          sub('gpu.add(metrics.getMetric(android.view.FrameMetrics.GPU_DURATION))','''gpu.add(if(android.os.Build.VERSION.SDK_INT>=31) metrics.getMetric(android.view.FrameMetrics.GPU_DURATION) else -1L)
+                          perAction.add(longArrayOf(phase.get().toLong(),duration,deadline,draws.last(),gpu.last(),metrics.getMetric(android.view.FrameMetrics.SYNC_DURATION),metrics.getMetric(android.view.FrameMetrics.COMMAND_ISSUE_DURATION),metrics.getMetric(android.view.FrameMetrics.UNKNOWN_DELAY_DURATION)))''')
+          sub('fun move(action:String,expected:String){','fun move(action:String,expected:String){ phase.incrementAndGet()')
+          sub('waits.clear();costs.clear();','phase.set(0);perAction.clear();waits.clear();costs.clear();')
+          sub('android.util.Log.i("AgricolteTiming",record.joinToString(" "))','''android.util.Log.i("AgricolteTiming",record.joinToString(" "))
+                          check(perAction.size==costs.size)
+                          for((k,v) in perAction.groupBy{it[0]}){
+                              val row=listOf(index,k,v.size,v.count{it[1]>it[2]},v.count{it[1]>700_000_000L},vsync/1000)+
+                                  (1..7).map{j->p95(v.map{it[j]})} + (waits.getOrNull(k.toInt()-1)?.div(1000L) ?: -1L)
+                              android.util.Log.i("AgriFrame",row.joinToString(" "))
+                          }''')
+          f.write_text(s)
+          PATCH
+          cat > "$RUNNER_TEMP/central.gradle" <<'GRADLE'
+          settingsEvaluated { settings ->
+              [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories].each { repos ->
+                  def central = repos.findByName('MavenRepo')
+                  def portal = repos.findByName('Gradle Central Plugin Repository')
+                  if (central != null) repos.remove(central)
+                  if (portal != null) repos.remove(portal)
+                  repos.maven { url = uri('https://maven-central.storage-download.googleapis.com/maven2/') }
+                  if (central != null) repos.mavenCentral()
+                  if (portal != null) repos.gradlePluginPortal()
+              }
+          }
+          GRADLE
+          build_ok=0
+          for backoff in 0 35; do
+            sleep "$backoff"
+            if timeout -k 20s 15m gradle -I "$RUNNER_TEMP/central.gradle" --no-daemon -Dorg.gradle.internal.repository.max.retries=2 -Dorg.gradle.internal.repository.initial.backoff=3000 --max-workers=2 -Dorg.gradle.jvmargs="-Xmx6g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" -p apps/android/kultiva --stacktrace assembleDebug assembleDebugAndroidTest >"$RUNNER_TEMP/build.log" 2>&1; then
+              build_ok=1
+              break
+            fi
+            grep -Eq 'status code 429|status code 50[234]|timed out|Connection reset' "$RUNNER_TEMP/build.log" || break
+            grep -Eo 'https://[[:alnum:].-]+/' "$RUNNER_TEMP/build.log" | grep -E '^https://(repo.maven.apache.org|plugins.gradle.org|dl.google.com|repo1.maven.org|services.gradle.org)/$' | sort | uniq -c | head -8 || true
+            echo AGRI_BUILD_THROTTLED
+          done
+          test "$build_ok" = 1 || {
+            grep -Ei '(^e: |D8:|Caused by:|.class|too (large|many|long)|exceeds|limit of |cannot fit)' "$RUNNER_TEMP/build.log" | grep -Eo '[[:alnum:]_$-]+\.class|[[:alnum:]]+\.kt:[0-9]+:[0-9]+|[Tt]oo (large|many|long)|[Ff]ile name too long|[Mm]ethod too large|[Mm]ethod code|[Rr]egister|[Pp]arameter|[Ll]imit of [0-9]+|[Cc]ompilation failed|[Ss]tack [Mm]ap|[Dd]uplicate class|[Cc]annot fit|[Jj]ava heap space|[Mm]aximum|[Nn]o space left|[Ii]nvalid [[:alnum:]]+|[Uu]nresolved reference' | cut -c1-130 | sort | uniq -c | head -40 || true
+            grep -Eo '[[:alnum:]]+\.kt:[0-9]+:[0-9]+' "$RUNNER_TEMP/build.log" | head -30 || true
+            grep -Eo 'Could not (resolve|download|find|GET|HEAD)|[a-zA-Z]+Exception|[a-zA-Z]+Error|timed out|[Uu]nresolved reference|Failed to install|[Dd]aemon disappeared|status code [0-9]+|not found|> Task :[a-zA-Z]+ FAILED|Could not determine|No space left|out of memory|Unable to resolve|[Cc]onnection reset' "$RUNNER_TEMP/build.log" | sort | uniq -c | head -30 || true
+            grep -Eo '[[:alnum:]]+Test > [[:alnum:]_]+ FAILED|[[:alnum:]]+Test\.kt:[0-9]+|[0-9]+ tests completed, [0-9]+ failed' "$RUNNER_TEMP/build.log" | head -30 || true
+            exit 1
+          }
           test -c /dev/kvm
           if ! test -w /dev/kvm; then
             sudo chgrp "$(id -g)" /dev/kvm
             sudo chmod g+rw /dev/kvm
           fi
+          test -w /dev/kvm
           cat > "$RUNNER_TEMP/access.sh" <<'CHECK'
           set -eu
           trap 'echo "AGRI_ERROR_LINE $LINENO"' ERR
@@ -36,15 +212,6 @@ jobs:
           api=$(line getprop ro.build.version.sdk)
           echo AGRI_API "$api"
           test "$api" = 26 || test "$api" = 35
-          info(){
-            echo AGRI_STAGE "$1"
-            device shell ip route show default | tr -d '\r' | awk '{print "AGRI_CLASS",($1=="default"?"default":($1=="Error:"?"error":"other"))}'
-            for fam in -4 -6; do
-              device shell ip "$fam" route show table all | tr -d '\r' | awk -v fam="$fam" '$1=="default"{for(i=1;i<NF;i++)if($i=="dev" && $(i+1)~/^[A-Za-z0-9]+$/)print "AGRI_DEFAULT",fam,$(i+1)}'
-            done
-            device shell dumpsys connectivity | tr -d '\r' | awk '/Active default network:/{print "AGRI_NET",($NF=="none"?"none":"active")} /state: CONNECTED/{n++} END{print "AGRI_CONNECTED",n+0}'
-          }
-          info clean
           if test "$api" = 26; then
             device shell settings put global airplane_mode_on 1
             echo AGRI_SET_AIRPLANE
@@ -71,18 +238,96 @@ jobs:
             sleep 6
             test "$(line settings get global airplane_mode_on)" = 1
             test "$(line settings get global wifi_on)" = 0
-            info boot
             device emu gsm data off >/dev/null
             sleep 8
-            info radio
+            offline() {
+              test "$(line settings get global airplane_mode_on)" = 1 || return 1
+              test "$(line settings get global wifi_on)" = 0 || return 1
+              line dumpsys connectivity | awk '/Active default network:/{active++;if($NF!="none")bad++} /state: CONNECTED/{bad++} END{exit(active!=1||bad>0)}' || return 1
+              for fam in -4 -6; do
+                routes=$(line ip "$fam" route show table main)
+                printf '%s\n' "$routes" | awk '$1=="default"||$1=="Error:"||$1=="RTNETLINK"{bad++} END{exit(bad>0)}' || return 1
+              done
+              echo AGRI_NO_DEFAULT_NETWORK
+            }
+            offline
             echo AGRI_OFFLINE_BOOT_OK
           else
             device shell cmd connectivity airplane-mode enable
           fi
           if test "$api" = 35; then device shell svc wifi disable; fi
           test "$(line settings get global airplane_mode_on)" = 1
+          start=$(monotonic)
+          apk=$(find apps/android/kultiva/build/outputs/apk/debug -name '*.apk' -print -quit)
+          testapk=$(find apps/android/kultiva/build/outputs/apk/androidTest/debug -name '*.apk' -print -quit)
+          device install --no-streaming -t "$apk" > "$dir/install"
+          grep -q '^Success' "$dir/install"
+          device install --no-streaming -t "$testapk" > "$dir/instrument"
+          grep -q '^Success' "$dir/instrument"
+          device shell wm size 720x1520
+          device shell wm density 320
+          if test "$api" -ge 29; then device shell cmd uimode night no; fi
+          device shell settings put global animator_duration_scale 1
+          device shell settings put global transition_animation_scale 1
+          device shell input keyevent KEYCODE_WAKEUP
+          device shell input keyevent 82
+          device shell input keyevent KEYCODE_HOME
+          sleep 5
+          apk=$(realpath "$apk")
+          cd "$dir"
+          fail=0
+          probe(){
+            local test="$1" label="$2"
+            offline || return 1
+            device shell am force-stop "$pkg"
+            device shell am instrument -w -e checkpoint "${phase:-0}" -e variant "$variant" -e agricolteIsolated true -e agricolteTiming true -e class "cm.naxa.kultiva.$test" cm.naxa.kultiva.test/androidx.test.runner.AndroidJUnitRunner > "$label"
+            if grep -Fq 'OK (1 test)' "$label"; then
+              echo "AGRI_PASS $label"
+              return 0
+            fi
+            echo "AGRI_FAIL $label"
+            grep -Eo '[a-zA-Z0-9]+\.kt:[0-9]+|[a-zA-Z]+Exception|[a-zA-Z]+Error|Tests run: [0-9]+|Failures: [0-9]+|Process crashed|UnavailableAction|MissingFrames|DestinationUnavailable|SQLITE_FULL|cannot rollback|No space left|INSTRUMENTATION_FAILED|Failed to install' "$label" | sort | uniq -c | head -24 || true
+            return 1
+          }
+          device logcat -c
+          test "$(line settings get global airplane_mode_on)" = 1
+          device logcat -c
+          if test "$api" = 26; then
+            variant=A
+            phase=0
+            probe Code8DeltaProbe#timeBounds clock || fail=1
+            for phase in 0 1 2 3 4 5; do
+              probe Code8DeltaProbe#checkpoint "checkpoint$phase" || { fail=1; break; }
+            done
+            echo AGRI_STRESS_MS $(($(monotonic)-start))
+          fi
+          device shell cmd package compile -m speed -f "$pkg" | grep -q Success
+          for mode in A1 B1 B2 A2; do
+            variant=${mode:0:1}
+            device logcat -c
+            echo AGRI_MODE "$mode"
+            if probe FieldTimingTest profile; then
+              device logcat -d -v raw -s AgricolteTiming:I | tr -d '\r' | awk 'NF==12 && /^[0-9 -]+$/ {print "AGRI_PROFILE",$0}' > frames
+              cat frames
+              test "$(wc -l < frames)" = 3 || fail=1
+              device logcat -d -v raw -s AgriFrame:I | tr -d '\r' | awk 'NF==14 && /^[0-9 -]+$/ {print "AGRI_FRAME",$0}' > detail
+              cat detail
+              python3 - <<'METRICS'
+          rows=[list(map(int,l.split()[1:])) for l in open("frames")]
+          d=[list(map(int,l.split()[1:])) for l in open("detail")]
+          assert len(rows)==3
+          for i,n,j,lost,na,*rest in rows:
+              v=[x for x in d if x[0]==i]
+              assert sum(x[2] for x in v)==n and sum(x[3] for x in v)==j
+              print("AGRI_GATE", i,"missed",j,"frozen",sum(x[4] for x in v),"lost",lost,"na",na,"PASS" if j==0 and lost==na==0 else "OPEN")
+          METRICS
+            else fail=1; fi
+          done
+          test "$(line settings get global airplane_mode_on)" = 1
+          offline
+          exit "$fail"
           CHECK
-      - name: Vérifier les interfaces hors ligne sur API 26
+      - name: Comparer le rendu A B B A sur API 26
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         uses: reactivecircus/android-emulator-runner@v2
         with:
