@@ -244,11 +244,14 @@ class AccessRegressionTest {
     val repo=NaxaServicesLocalRepository(db,LocalQueueOwner(account.organizationId,account.memberId,session.deviceId))
     val prefs=NaxaServicesPreferences(ctx)
     val api=AuthApi(ctx)
+    var mounted by mutableStateOf(true)
+    lateinit var root:android.view.View
     var route by mutableStateOf(AppRoute.DISCOVERY)
     var calls=0
     screen.setContent {
         NaxaServicesTheme(true){
-            if(route==AppRoute.DISCOVERY) DiscoveryExit("fr","isolated",save={calls++}){route=AppRoute.DASHBOARD}
+            root=androidx.compose.ui.platform.LocalView.current
+            if(!mounted) Spacer(Modifier.fillMaxSize()) else if(route==AppRoute.DISCOVERY) DiscoveryExit("fr","isolated",save={calls++}){route=AppRoute.DASHBOARD}
             else ErpScreen(true,route,api,session,repo,account.displayName,account.roleCode,true,{},{route=it},{},null,{},prefs,"fr",{},{},account.activityProfile,{},false,0,{},{})
         }
     }
@@ -260,6 +263,16 @@ class AccessRegressionTest {
     screen.onNodeWithTag("ns-header-drawer").assertIsDisplayed()
     if(!hasSite)screen.onNodeWithText("Aucun site actif").assertIsDisplayed()
     screen.runOnIdle { Assert.assertEquals(AppRoute.DASHBOARD,route);Assert.assertEquals(1,calls) }
+    screen.runOnIdle {
+        val frame=android.graphics.Bitmap.createBitmap(root.width,root.height,android.graphics.Bitmap.Config.ARGB_8888)
+        root.draw(android.graphics.Canvas(frame))
+        java.io.File(System.getenv("RUNNER_TEMP"),"access-home-"+hasSite+"-"+android.os.Build.VERSION.SDK_INT+".png").outputStream().use {
+            check(frame.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it))
+        }
+        mounted=false
+    }
+    screen.waitForIdle()
+    screen.onNodeWithTag("services-brand").assertDoesNotExist()
     db.close()
  }
  @Test fun dayFrench()=render("fr",true,1f,"Besoin d’un compte ?")
