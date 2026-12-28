@@ -106,6 +106,52 @@ class AccessRegressionTest {
     screen.onNodeWithTag("reader-close").performScrollTo().performClick()
     screen.onNodeWithTag("reader-status").assertDoesNotExist()
  }
+ @Test fun activationPath(){
+    val generated=java.security.SecureRandom().nextInt(1000000).toString().padStart(6,'0')
+    var calls=0
+    screen.setContent {
+        NaxaServicesTheme(light=true){
+            LoginScreen(false,null,"fr",{_,_,_->error("unexpected login")},{},{},true,{}) {id,code,personal->
+                calls++
+                check(id=="NS-TEST01" && code==generated && personal=="Sample8x")
+            }
+        }
+    }
+    screen.onNodeWithTag("login-identifier").performTextInput("ns-test01")
+    screen.onNodeWithTag("activation-open").performScrollTo().performClick()
+    screen.onNodeWithTag("login-password").assertDoesNotExist()
+    screen.onNodeWithTag("activation-code").performScrollTo().assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password)).performTextInput(generated)
+    screen.onNodeWithTag("activation-personal").performScrollTo().performTextInput("Sample8x")
+    screen.onNodeWithTag("activation-submit").performScrollTo().performClick()
+    screen.runOnIdle { Assert.assertEquals(0,calls) }
+    screen.onNodeWithTag("activation-confirm").performScrollTo().performTextInput("Sample8x")
+    screen.onNodeWithTag("activation-submit").performScrollTo().performClick()
+    screen.runOnIdle { Assert.assertEquals(1,calls) }
+    screen.onNodeWithTag("activation-code").assertDoesNotExist()
+    screen.onNodeWithTag("login-password").assertExists()
+ }
+ @Test fun readerChart(){
+    val points=listOf(PerformancePoint("2026-12-01",17L,0L,17L,null),PerformancePoint("2026-12-02",29L,0L,29L,null))
+    screen.setContent { NaxaServicesTheme(light=false){ Column { RevenueTrend(points,false,false) } } }
+    val period=screen.onNodeWithTag("revenue-period")
+    fun navigate(){
+        val actions=period.fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsActions.CustomActions]
+        screen.runOnIdle { Assert.assertTrue(actions.single().action()) }
+    }
+    period.assertTextContains("29 FCFA",substring=true)
+    navigate()
+    period.assertTextContains("17 FCFA",substring=true)
+    navigate()
+    period.assertTextContains("29 FCFA",substring=true)
+ }
+ @Test fun launcherBrand(){
+    val ctx=org.robolectric.RuntimeEnvironment.getApplication()
+    Assert.assertEquals(R.drawable.services_launcher,ctx.applicationInfo.icon)
+    val icon=android.graphics.BitmapFactory.decodeResource(ctx.resources,R.drawable.services_launcher)
+    Assert.assertEquals(icon.width,icon.height)
+    Assert.assertTrue(icon.width>0)
+    Assert.assertNotEquals(R.drawable.services_brand,R.drawable.services_launcher)
+ }
  @Test fun dayFrench()=render("fr",true,1f,"Besoin d’un compte ?")
  @Test fun nightEnglish()=render("en",false,1f,"Need an account?")
  @Test fun dayArabic()=render("ar",true,1f,"هل تحتاج إلى حساب؟")
