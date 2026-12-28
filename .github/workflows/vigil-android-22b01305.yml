@@ -1,0 +1,134 @@
+name: Vigil Android · Reproduire les écarts horaires · 2dd92987
+on:
+  push:
+    branches: [ci/vigil-android-22b01305]
+    paths: ['.github/workflows/vigil-android-22b01305.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/vigil-android-22b01305' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      SOURCE: 2dd929875c88ee37be0a6cb01c0c4c41d1646988
+      CHECKSUM: 9775a76954213b78a40408b922968c7c65b9aae2ad30c1ef66ac71986c0beac5
+      APP: vigil-android
+      OUTPUT: apps/android/naxa-security/build/outputs/apk
+      VARIANT: Release
+      PACKAGE_SHA256: 810cdf4543d5561bb37b0968c227818fda3d102c14c1f31c2181dcbea71e0596
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Recevoir uniquement les entrées de recette d’Audrey et vérifier leurs empreintes Git
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=ci%2Fvigil-android-22b01305'
+          for i in range(120):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          data=base64.b64decode(ids['sealed'],validate=True)
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+          plain=AESGCM(aes).decrypt(data[32:44],data[44:],None)
+          assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
+          pkg=json.loads(zlib.decompress(plain))
+          assert pkg['ref']==os.environ["SOURCE"]
+          for p,(mode,digest,size) in pkg['manifest'].items():
+              assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
+              b=base64.b64decode(pkg['files'][p])
+              assert len(b)==size and hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest, p
+              out=Path(p)
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+              out.chmod(int(mode[-3:],8))
+          import re
+          d=Path("apps/android/naxa-security/src/main/java/cm/naxa/naxasecurity")
+          def src(name):return (d/(name+".kt")).read_text()
+          a=src('SecurityNativeApi')
+          media=src('SecurityNativeMedia')
+          pin=src('SecurityLocalAccessPin')
+          qr=src('SecurityNativePresenceQr')
+          assert "System.currentTimeMillis()+seconds*1000" in a
+          assert "expiry>now&&expiry-now<=300000" in a and "val now=System.currentTimeMillis()" in a
+          assert "System.currentTimeMillis()<p.expiresAt" in media
+          assert "expires>System.currentTimeMillis()" in qr
+          assert "System.currentTimeMillis()-observed in 0L..120000L" in a
+          assert "retryAt > nowMillis" in pin and "nowMillis + duration" in pin and "30_000L" in pin
+          assert "now < lockedUntil" in Path('packages/core-android/src/main/java/cm/naxa/core/security/LocalAppLock.kt').read_text()
+          assert not any("LocalAppLock" in p.read_text() for p in d.glob("*.kt"))
+          print("OK 112 Git entries and original predicates, shared PIN manager not called by Vigil")
+          def expr(source,term):
+              assert source.count(term)>0
+              return source[source.index(term):source.index(term)+len(term)]
+          policy="""public class Replay {
+          static boolean usable(long expires,long now){return EXPR_SESSION;}
+          static boolean grant(long expiry,long now){return EXPR_GRANT;}
+          static boolean view(long expiry,long now){return EXPR_VIEW;}
+          static boolean qr(long expires,long now){return EXPR_QR;}
+          static boolean locked(long retryAt,long nowMillis){return EXPR_LOCK;}
+          static boolean gps(long observed,long now){return now-observed>=0 && now-observed<=120000L;}
+          public static void main(String[] args){
+            long server=1800000000000L;
+            for(long shift:new long[]{-84000,84000}){
+              long now=server+shift;
+              assert usable(now+90000,now+89999);
+              assert !usable(now+90000,now+90000);
+              assert grant(server+30000,now)==(shift<0);
+              assert view(server-1000,now)==(shift<0);
+              assert qr(server+30000,now)==(shift<0);
+              assert gps(server-37000,now)==false;
+              assert gps(server-130000,now)==(shift<0);
+              System.out.println("OK offset "+shift+" active30s "+grant(server+30000,now)+" expiredView "+view(server-1000,now)+" gps130s "+gps(server-130000,now));
+            }
+            assert !locked(server+30000,server+1000+84000);
+            assert locked(server+30000,server+30000-84000);
+            assert usable(server+90000,server+91000-84000);
+            assert !usable(server+90000,server+6000+84000);
+            System.out.println("OK reproduced PIN early unlock and extended wait; session early and late expiry after clock jump");
+          }}"""
+          terms={"SESSION":expr(a,'expires>now'),"GRANT":expr(a,"expiry>now&&expiry-now<=300000"),"VIEW":expr(media,"System.currentTimeMillis()<p.expiresAt"),"QR":expr(qr,"expires>System.currentTimeMillis()"),"LOCK":expr(pin,"retryAt > nowMillis")}
+          for k,s in terms.items():policy=policy.replace("EXPR_"+k,s.replace("System.currentTimeMillis()","now").replace("p.expiresAt","expiry"))
+          Path('Replay.java').write_text(policy)
+          PY
+          java -ea Replay.java
