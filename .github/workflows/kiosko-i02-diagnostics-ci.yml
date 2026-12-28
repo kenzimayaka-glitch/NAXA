@@ -1,0 +1,101 @@
+name: Kiosko I02 bounded diagnostics targeted compile
+on:
+  push:
+    branches: [qa/kiosko-i02-diagnostics-ci-20261228]
+    paths: ['.github/workflows/kiosko-i02-diagnostics-ci.yml']
+permissions:
+  contents: read
+jobs:
+  diagnostic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Ephemeral recipient
+        id: key
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/diag"
+          python - <<'PY'
+          import os,pathlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives.serialization import Encoding,PrivateFormat,PublicFormat,NoEncryption
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'diag'
+          k=X25519PrivateKey.generate()
+          (p/'recipient').write_bytes(k.private_bytes(Encoding.Raw,PrivateFormat.Raw,NoEncryption()))
+          pub=k.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw).hex()
+          (p/'public').write_text(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:f.write('pub='+pub+'\n')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: diagnostic-recipient-${{ steps.key.outputs.pub }}
+          path: ${{ runner.temp }}/diag/public
+          retention-days: 1
+      - name: Receive exact encrypted source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          p="$RUNNER_TEMP/diag"
+          for n in $(seq 1 90); do
+            if gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/qa/kiosko-i02-diagnostics.sealed?ref=qa/kiosko-i02-diagnostics-ci-20261228" > "$p/sealed" 2>/dev/null; then break; fi
+            sleep 5
+          done
+          python - <<'PY'
+          import os,base64,json,pathlib,hashlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'diag'
+          packet=json.loads(base64.b64decode((p/'sealed').read_bytes(),validate=True))
+          shared=X25519PrivateKey.from_private_bytes((p/'recipient').read_bytes()).exchange(X25519PublicKey.from_public_bytes(bytes.fromhex(packet['sender'])))
+          key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'kiosko-i02-diag-0985a7c').derive(shared)
+          data=json.loads(AESGCM(key).decrypt(bytes.fromhex(packet['nonce']),base64.b64decode(packet['cipher']),b'kiosko-i02-diag-0985a7c'))
+          expected=[{"path":"apps/android/kiosko/src/main/java/cm/naxa/kiosko/DirectInstallationIntegrity.kt","sha":"c239e06e42f565803fb3b20faa07ab134265d4c0"},{"path":"apps/android/kiosko/src/main/java/cm/naxa/kiosko/InstallationDiagnostics.kt","sha":"d8d70395b488262c3e0bc65c6e2ccbfa7384ac15"},{"path":"apps/android/kiosko/src/main/java/cm/naxa/kiosko/AccessForm.kt","sha":"309c6639e1376b713e2c7129417a9862276da43b"},{"path":"apps/android/kiosko/src/test/java/cm/naxa/kiosko/InstallationDiagnosticsTest.kt","sha":"f3d502168da895068f2cb58d31e7ed02655668d7"},{"path":"apps/android/kiosko/src/main/java/cm/naxa/kiosko/KioskoAccess.kt","sha":"8eebe9e3718e15f38bc618bebcef6cfda37e9ec9"},{"path":"apps/android/kiosko/src/main/java/cm/naxa/kiosko/InstalledRelease.kt","sha":"c8023f416076080bb4134d1a5a8f1f567c455cdb"}]
+          assert data['manifest']==expected
+          for e in expected:
+           b=base64.b64decode(data['files'][e['path']]); assert hashlib.sha1(b'blob '+str(len(b)).encode()+b'\0'+b).hexdigest()==e['sha']
+           out=p/'source'/e['path'];out.parent.mkdir(parents=True,exist_ok=True);out.write_bytes(b)
+          (p/'recipient').unlink();(p/'sealed').unlink()
+          print('Verified exact Git blobs:',len(expected))
+          PY
+      - name: Compile actual Keystore implementation and run four JVM paths
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/diag/source"
+          which kotlinc
+          kotlinc -version
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/platforms/android-35/android.jar"
+          if [ ! -f "$SDK" ]; then sdkmanager 'platforms;android-35'; fi
+          test -f "$SDK"
+          KH="$(dirname "$(dirname "$(readlink -f "$(which kotlinc)")")")"
+          COR="$KH/lib/kotlinx-coroutines-core-jvm.jar"
+          test -f "$COR"
+          curl -fsSL https://repo.maven.apache.org/maven2/junit/junit/4.13.2/junit-4.13.2.jar -o "$RUNNER_TEMP/diag/junit.jar"
+          curl -fsSL https://repo.maven.apache.org/maven2/org/hamcrest/hamcrest-core/1.3/hamcrest-core-1.3.jar -o "$RUNNER_TEMP/diag/hamcrest.jar"
+          M=apps/android/kiosko/src/main/java/cm/naxa/kiosko
+          T=apps/android/kiosko/src/test/java/cm/naxa/kiosko
+          python - <<'PY'
+          from pathlib import Path
+          p=Path('apps/android/kiosko/src/main/java/cm/naxa/kiosko')
+          source=(p/'KioskoAccess.kt').read_text()
+          start=source.index('internal class InstallationReviewRequired')
+          end=source.index('internal class KioskoAccess private constructor')
+          Path('NativeContract.kt').write_text('package cm.naxa.kiosko\nimport org.json.JSONObject\n'+source[start:end])
+          assert 'e.diagnosticCode' in (p/'AccessForm.kt').read_text()
+          assert 'e.stage.code' in (p/'AccessForm.kt').read_text()
+          direct=(p/'DirectInstallationIntegrity.kt').read_text()
+          assert 'setAttestationChallenge(request.bytes())' in direct
+          assert 'info.isInsideSecureHardware' in direct
+          assert 'expires <= now + 90_000L' in direct
+          assert 'SECURITY_LEVEL_STRONGBOX' in direct
+          PY
+          CP="$SDK:$COR:$RUNNER_TEMP/diag/junit.jar:$RUNNER_TEMP/diag/hamcrest.jar"
+          kotlinc -jvm-target 17 -cp "$CP" "$M/InstallationDiagnostics.kt" "$M/DirectInstallationIntegrity.kt" "$M/InstalledRelease.kt" NativeContract.kt "$T/InstallationDiagnosticsTest.kt" -d "$RUNNER_TEMP/diag/diagnostics.jar"
+          kotlin -classpath "$CP:$RUNNER_TEMP/diag/diagnostics.jar" org.junit.runner.JUnitCore cm.naxa.kiosko.InstallationDiagnosticsTest
+          echo 'PASS exact Android Keystore source compiled against SDK35, mapping and fail-closed JVM tests; no APK/signature'
+      - name: Remove isolated material
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/diag"
