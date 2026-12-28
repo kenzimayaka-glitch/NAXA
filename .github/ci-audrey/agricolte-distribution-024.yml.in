@@ -220,6 +220,8 @@ jobs:
     environment: production
     runs-on: ubuntu-24.04
     needs: build
+    outputs:
+      apk_sha256: ${{ steps.official.outputs.apk_sha256 }}
     name: Signature / agricolte
     timeout-minutes: 25
     steps:
@@ -287,6 +289,8 @@ jobs:
               import hashlib
               if hashlib.sha256(pathlib.Path("in.apk").read_bytes()).hexdigest()!="f05699b0018c0eaf813e72a7b23730f27a37995e98f3509ea040dd78806076e7":sys.exit("Mauvais candidat")
               if pin['package']!="cm.naxa.kultiva" or pin['cert256']!="294d42e850badb2e6c3bac77daafe6ff12ab4999d5e75eb9ee50b0e05e852ce7":sys.exit("Identité inattendue")
+              helptext=call('apksigner','verify','--help')
+              if b'--print-certs-pem' not in helptext.stdout+helptext.stderr:sys.exit('PEM verification unavailable')
               details=call('aapt','dump','badging','in.apk')
               package=re.search(rb"(?m)^package: name='([a-zA-Z0-9_.]+)'",details.stdout)
               if details.returncode or not package or package[1].decode()!=pin['package'] or b'application-debuggable' in details.stdout or b'application-testOnly' in details.stdout: sys.exit('Paquet refusé')
@@ -300,6 +304,7 @@ jobs:
               print('RELEASE_PACKAGE_OK')
           except Exception: sys.exit('Contrôle du paquet impossible')
       - name: Signer et comparer les deux empreintes officielles
+        id: official
         shell: python
         env:
           KS64: ${{ secrets.AGRICOLTE_ANDROID_KEYSTORE_BASE64 }}
@@ -343,17 +348,9 @@ jobs:
                   if hashlib.sha1(cert.stdout).hexdigest()!=pin['cert1'] or hashlib.sha256(cert.stdout).hexdigest()!=pin['cert256']:sys.exit('CERT_REF_MISMATCH')
                   print('SIGNER_DER_OK')
               else:
-                  # Older SDKs expose plain certificate digests only. Verify the binding to the vetted DER.
-                  def digests(alg):
-                      fields=[]
-                      for line in out.splitlines():
-                          clean=line.lower().replace('-','').replace(' ','')
-                          prefix='signer#1certificate'+alg+'digest:'
-                          if clean.startswith(prefix):fields.append(clean[len(prefix):].replace(':',''))
-                      return fields
-                  if digests('sha256')!=[pin['cert256']]:sys.exit('SIGNER_ERROR_SHA256')
-                  if digests('sha1') and digests('sha1')!=[pin['cert1']]:sys.exit('SIGNER_ERROR_SHA1')
-                  print('SIGNER_DER_MATCHED_BY_SHA256')
+                  sys.exit('Signer certificate unavailable')
+              digest=hashlib.sha256(pathlib.Path('signed.apk').read_bytes()).hexdigest()
+              with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("apk_sha256="+digest,file=f)
               print('APK_VERIFIED SHA1_OK SHA256_OK',hashlib.sha256(pathlib.Path('signed.apk').read_bytes()).hexdigest())
               result=subprocess.run(['openssl','cms','-encrypt','-binary','-aes-256-gcm','-in','signed.apk','-outform','DER','-out','release.cms','cert'],capture_output=True,timeout=120)
               if result.returncode:sys.exit('Sortie chiffrée non disponible')
@@ -449,6 +446,7 @@ jobs:
               for app in os.environ['GROUP'].split(','):
                   apk=target/(app+'.apk')
                   run(['openssl','cms','-decrypt','-binary','-inform','DER','-in',root/(app+'.cms'),'-inkey','/proc/self/fd/'+str(fd),'-recip',root/'cert','-out',apk])
+                  if hashlib.sha256(apk.read_bytes()).hexdigest()!=os.environ['SIGNED_DIGEST']:raise SystemExit("Paquet modifié depuis signature")
                   badging=run([tools/'aapt','dump','badging',apk])
                   package=re.search(rb"(?m)^package: name='([a-zA-Z0-9_.]+)'",badging)
                   if not package or package[1].decode()!=pins[app]['package'] or b'application-debuggable' in badging or b'application-testOnly' in badging:raise SystemExit('Package invalide')
@@ -655,6 +653,9 @@ jobs:
                 fi
               fi
             fi
+            if [[ $code == OK ]]; then
+              launch_checked "$apk"
+            fi
             if [[ $code != INSTALL ]]; then
               if ! device uninstall "$pkg" >removed || ! grep -q '^Success' removed; then code=UNINSTALL; fi
             else
@@ -761,6 +762,8 @@ jobs:
           home=Path(os.environ['RUNNER_TEMP'])
           apk=home/'verified'/'agricolte.apk'
           raw=apk.read_bytes()
+          if hashlib.sha256(raw).hexdigest()!=os.environ['SIGNED_DIGEST']:
+              raise SystemExit("Paquet modifié depuis installation")
           priv=X25519PrivateKey.generate()
           pub=priv.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)
           peer=X25519PublicKey.from_public_bytes(bytes.fromhex(os.environ["PUBLIC_KEY"]))
