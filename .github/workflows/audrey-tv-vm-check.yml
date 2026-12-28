@@ -1,0 +1,135 @@
+name: NAXA TV · API26TV · contrôle du banc Android éphémère
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/audrey-tv-vm-check.yml']
+permissions: {}
+jobs:
+  console:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [26,28]
+    steps:
+      - name: Préparer uniquement la machine virtuelle hébergée
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test -c /dev/kvm
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 600 /dev/kvm
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mtools
+          python3 -m pip install -q pexpect
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$PATH"
+          sdkmanager --list > "$RUNNER_TEMP/catalog"
+          image=$(awk '/system-images;android-${{ matrix.api }};default;x86_64 /{print $1;exit}' "$RUNNER_TEMP/catalog")
+          if [ -z "$image" ]; then image="system-images;android-${{ matrix.api }};default;x86"; fi
+          echo "Android 8 $image"
+          sdkmanager "$image" emulator > "$RUNNER_TEMP/sdk-report"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/banc"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          echo no | avdmanager create avd -n tv23 -p "$ANDROID_AVD_HOME/tv23.avd" -k "$image" -d pixel_6 --force
+          cat >> "$ANDROID_AVD_HOME/tv23.avd/config.ini" <<'CFG'
+          hw.ramSize=3072
+          hw.keyboard=yes
+          hw.sdCard=yes
+          disk.dataPartition.size=4G
+          hw.camera.back=none
+          hw.camera.front=none
+          CFG
+          mksdcard 512M "$RUNNER_TEMP/tvcard.img"
+          echo 'NAXA_TEST' > "$RUNNER_TEMP/check.txt"
+          mcopy -i "$RUNNER_TEMP/tvcard.img" "$RUNNER_TEMP/check.txt" ::check.txt
+          echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
+      - name: Vérifier le banc Android 8 sans téléphone et sans outils de pont
+        shell: python
+        run: |
+          import os, pexpect, time, re, sys, shlex
+          from pathlib import Path
+          assert os.environ["RUNNER_ENVIRONMENT"]=="github-hosted"
+          temp=Path(os.environ["RUNNER_TEMP"])
+          # Standalone emulator runtime. Only the emulator binaries and virtual
+          # system images are present. Platform tools are not included.
+          import shutil,subprocess
+          runtime=temp/'virtual-sdk'
+          runtime.mkdir()
+          (runtime/"platform-tools").mkdir()
+          (runtime/"platforms").mkdir()
+          sdk=Path(os.environ["ANDROID_HOME"])
+          shutil.copytree(sdk/"emulator", runtime/"emulator", symlinks=True,copy_function=shutil.copy2)
+          (runtime/'system-images').symlink_to(sdk/'system-images',target_is_directory=True)
+          os.environ['ANDROID_HOME']=os.environ['ANDROID_SDK_ROOT']=str(runtime)
+          os.environ['PATH']=str(runtime/'emulator')+':/usr/bin:/bin'
+          assert shutil.which('adb') is None and not any((runtime/'platform-tools').iterdir())
+          def check_host():
+              assert subprocess.run(['pgrep','-x','adb'],stdout=subprocess.DEVNULL).returncode==1
+          check_host()
+          emu=pexpect.spawn(str(Path(os.environ["ANDROID_HOME"])/'emulator/emulator'),['-avd','tv23','-no-window','-gpu','swiftshader_indirect','-no-audio','-no-boot-anim','-no-snapshot','-sdcard',str(temp/'tvcard.img'),'-shell','-no-metrics'],timeout=360,encoding='utf-8',codec_errors='replace',echo=False,dimensions=(50,255))
+          def call(cmd,timeout=180):
+              tag="END"+str(time.monotonic_ns())
+              emu.sendline(": | ( "+cmd+"; echo "+tag+"=$? ) 2>&1 | cat")
+              emu.expect(tag+r"=([0-9]+)",timeout=timeout)
+              out=emu.before.replace("\r","").strip()
+              if emu.match.group(1)!="0":
+                  print(out[-850:])
+                  raise RuntimeError("Android command did not succeed")
+              return out
+          def shell(*args): return call(shlex.join(list(map(str,args))))
+          def boot():
+              for attempt in range(20):
+                  emu.sendline("echo NAXATV_$((117+379))")
+                  try:
+                      emu.expect("NAXATV_496",timeout=4)
+                      break
+                  except pexpect.TIMEOUT:
+                      if attempt==19:
+                          print(emu.before[-1100:])
+                          raise
+              call('while [ "$(getprop sys.boot_completed)" != "1" ]; do sleep 1; done; echo ANDROID_READY')
+              check_host()
+              print('ANDROID_VERSION',shell('getprop','ro.build.version.sdk'))
+              assert '${{ matrix.api }}' in shell('getprop','ro.build.version.sdk')
+              time.sleep(6)
+              # The initial serial console can predate the Android runtime mounts.
+              # Open a fresh interactive console after boot for the framework tools.
+              # Android 8 uses its system runtime directly.
+              time.sleep(2)
+              print("FRAMEWORK",call("am help | head -4")[-300:])
+              shell('svc','wifi','disable')
+              shell('svc','data','disable')
+              shell('input','keyevent','82')
+              vol=call('ls /storage')
+              print('VOLUME',vol[-150:])
+              mount=re.search(r'([A-Fa-f0-9]{4}-[A-Fa-f0-9]{4})',vol)
+              if not mount:
+                  print(call("ls /storage; sm list-volumes all")[-450:])
+              assert mount
+              path='/storage/'+mount.group(1)
+              assert 'NAXA_TEST' in shell('cat',path+'/check.txt')
+              shell('cp',path+'/check.txt','/data/local/tmp/check.txt')
+              assert 'package:android' in call('pm list packages android')
+              print('VIRTUAL_CARD_OK')
+              check_host()
+              return path
+          try:
+              boot()
+              r=call("am instrument -w cm.naxa.tv.test/androidx.test.runner.AndroidJUnitRunner || echo NO_APK")
+              print("ANDROID_INSTRUMENTATION",r[-550:])
+              assert 'INSTRUMENTATION_FAILED' in r or 'Unable to find instrumentation' in r
+              print(shell('uiautomator','dump','/sdcard/test.xml')[-250:])
+              assert 'hierarchy' in shell("cat","/sdcard/test.xml")
+          finally:
+              import signal
+              if emu.isalive():
+                  emu.kill(signal.SIGTERM)
+                  for attempt in range(100):
+                      if not emu.isalive(): break
+                      time.sleep(0.2)
+              if emu.isalive(): emu.kill(signal.SIGKILL)
+              if emu.isalive(): emu.wait()
+              check_host()
+          
