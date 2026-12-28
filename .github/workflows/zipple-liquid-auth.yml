@@ -1,4 +1,4 @@
-name: ZippLe Android · 1.0.4 · candidat de distribution
+name: ZippLe Android · 1.0.4 · profils et accès API 26 et 35
 on:
   push:
     branches: ['ci/zipple-android-refonte-service']
@@ -8,13 +8,13 @@ permissions:
 jobs:
   android:
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 36
     env:
       APP: zipple-android
-      CHECKSUM: d4eb742769f28d71072bcd41c09cae6f8de05ce877a8d053a513feb28ee0ddc5
-      SOURCE: 7605445efea5611c7aa29925e6e37b3a1edfb1f9
-      ORG_GRADLE_PROJECT_ZIPPLE_API_URL: https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/zipple-n1
-      ORG_GRADLE_PROJECT_ZIPPLE_BUSINESS_API_URL: https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/zipple-business
+      CHECKSUM: b074d876342119d51484448b07feed88e552779d06f52fcd3af5f1d56784751b
+      SOURCE: 387aa24bf3cb91041472b4ae09d37e2e07b8d808
+      ORG_GRADLE_PROJECT_ZIPPLE_API_URL: https://127.0.0.1:4443/gateway
+      ORG_GRADLE_PROJECT_ZIPPLE_BUSINESS_API_URL: ""
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -135,6 +135,7 @@ jobs:
           gradle-version: '8.7'
           cache-disabled: true
       - name: Compiler et tester ZippLe
+        id: compile
         run: |
           cd source
           set -eo pipefail
@@ -155,87 +156,86 @@ jobs:
           }
           GRADLE
           fi
-          gradle --no-daemon --max-workers=2 --configure-on-demand :zipple:assembleRelease :zipple:assembleDebug > "$RUNNER_TEMP/build.log" 2>&1 || {
+          # Trust a single ephemeral loopback certificate in this disposable debug variant only.
+          debug=apps/android/zipple/src/debug
+          mkdir -p "$debug/res/raw" "$debug/res/xml"
+          openssl req -new -x509 -nodes -newkey rsa:2048 -days 1 -subj /CN=127.0.0.1 -addext "subjectAltName=IP:127.0.0.1" -keyout "$RUNNER_TEMP/local.pem" -out "$debug/res/raw/test_ca.pem" 2>/dev/null
+          echo '<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:networkSecurityConfig="@xml/loopback_test"/></manifest>' > "$debug/AndroidManifest.xml"
+          echo '<network-security-config><domain-config><domain>127.0.0.1</domain><trust-anchors><certificates src="@raw/test_ca"/></trust-anchors></domain-config></network-security-config>' > "$debug/res/xml/loopback_test.xml"
+          gradle --no-daemon --max-workers=2 --configure-on-demand :zipple:assembleDebug :zipple:assembleDebugAndroidTest > "$RUNNER_TEMP/build.log" 2>&1 || {
             grep -E '^(e: |FAILURE:|\* What went wrong|Execution failed|> |.* FAILED$|.*: Error:)' "$RUNNER_TEMP/build.log" | cut -c1-235 | tail -30
             exit 1
           }
-          python3 - <<'PY'
-          import os,hashlib
-          from pathlib import Path
-          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-          p=Path(os.environ['RUNNER_TEMP'])/'delivery'
-          key=p.read_bytes();p.unlink()
-          for kind,glob in [('release','*unsigned.apk')]:
-              apk=next((Path('apps/android/zipple/build/outputs/apk')/kind).glob(glob)).read_bytes()
-              print('APK',kind,hashlib.sha256(apk).hexdigest(),len(apk))
-              import zipfile,io
-              with zipfile.ZipFile(io.BytesIO(apk)) as z:
-                  assert not any("test_ca" in x or "loopback_test" in x for x in z.namelist())
-                  assert any(hashlib.sha256(z.read(x)).hexdigest()=='bec5e9b34c9c9e51fc687a5308647624bc5086199ce3871ce085f91331874c14' for x in z.namelist() if x.endswith('.png'))
-                  for digest in ('2693609021e516cc4103d791c4ebbde26ce3eb26853da69ff992226834faadb9','5938b8c3b45c675c8bc26733534eeaa11cc69da3fe6fd627d812878859aee861'):
-                      assert any(hashlib.sha256(z.read(x)).hexdigest()==digest for x in z.namelist() if x.startswith('res/') and x.endswith('.webp'))
-                  print('PASS two venue images')
-                  print('PASS logo transparent identique au code 9')
-              iv=os.urandom(12)
-              Path('../sealed.bin').write_bytes(iv+AESGCM(key).encrypt(iv,apk,os.environ['SOURCE'].encode()))
-          PY
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: zipple-rc-enc
-          path: '*.bin'
-          retention-days: 2
-          compression-level: 0
-          if-no-files-found: error
-      - name: Contrôler les deux accueils sans compte
-        run: |
+          cd ..
           sudo chown "$(whoami)" /dev/kvm
-          cat > views.py <<'PY'
-          import subprocess,re,hashlib,pathlib,time,xml.etree.ElementTree as ET
-          pkg='cm.naxa.zipple'
-          def adb(*args):
-              return subprocess.check_output(['adb','-e',*args],timeout=90,text=True).strip()
-          def sh(*args):return adb('shell',*args)
-          sdk=sh('getprop','ro.build.version.sdk')
-          assert sdk in ('26','35')
-          def launch():
-              sh('am','force-stop',pkg)
-              sh('am','start','-W','-n',pkg+'/.MainActivity')
-              time.sleep(2)
-          def find(pattern,tap=False):
-              for _ in range(5):
-                  xml=adb('exec-out','uiautomator','dump','/dev/tty')
-                  if '<hierarchy' not in xml:time.sleep(1);continue
-                  root=ET.fromstring(xml[xml.index('<hierarchy'):xml.rindex('</hierarchy>')+12])
-                  for n in root.iter('node'):
-                      if n.get('package')!=pkg:continue
-                      if any(re.search(pattern,n.get(attr,'') or '') for attr in ('text','content-desc')):
-                          x,y,r,b=map(int,re.findall(r'\d+',n.get('bounds')))
-                          if r<=x or b<=y:continue
-                          if tap:
-                              sh('input','tap',str((x+r)//2),str((y+b)//2));time.sleep(.8)
-                          return
-              raise AssertionError(pattern)
-          def screen(label):
-              assert 'cm.naxa.zipple/.MainActivity' in sh('dumpsys','activity','activities')
-              data=subprocess.check_output(['adb','-e','exec-out','screencap','-p'])
-              assert data.startswith(bytes.fromhex('89504e47'))
-              import base64,shutil
-              if shutil.which('convert'):
-                  thumb=subprocess.check_output(['convert','png:-','-resize','360x','-quality','85','jpg:-'],input=data)
-                  encoded=base64.b64encode(thumb).decode()
-                  for idx in range(0,len(encoded),6000):
-                      print('PROFILEVIEW_'+label+' '+encoded[idx:idx+6000])
-              pathlib.Path(label+'.png').write_bytes(data)
-          launch()
-          find("Restaurant-Bar")
-          find("De la cuisine à la table")
-          screen("restaurant")
-          find("^Snack-Bar$",True)
-          find("Du grill au comptoir")
-          screen("snack")
-          print("PASS two local profile views API",sdk)
+          cat > fixture.py <<'PY'
+          import json,os,time,ssl,secrets,http.server,pathlib
+          class Fixture(http.server.BaseHTTPRequestHandler):
+              refresh=None
+              attempts=0
+              def log_message(self,*a):pass
+              def do_POST(self):
+                  f=type(self)
+                  path=self.path.split('/')[-1]
+                  data=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                  assert data['app_id']=='ZIPPLE'
+                  if path=='login':
+                      assert data['identifier']=='synthetic' and len(data['password'])==36
+                      assert data['remember_device']==(f.attempts==0)
+                      f.attempts+=1
+                  elif path=='refresh':
+                      assert f.refresh and data.get('refresh_token')==f.refresh
+                  elif path=='recovery':
+                      assert data['identifier']=='synthetic'
+                  elif path=='logout':
+                      f.refresh=None
+                  else:raise ValueError('unexpected action')
+                  result={}
+                  if path in ('login','refresh'):
+                      result=dict(app_id='ZIPPLE',member_id='fixture',organization_id='tenant',organization_name='Sample',role='staff',sites=[dict(id='unit',name='Demo'),dict(id='unit2',name='Demo 2')],expires_at=int(time.time()*1000)+600000,access_token=secrets.token_hex(32))
+                      if path=='refresh' or data.get('remember_device'):
+                          f.refresh=secrets.token_hex(32)
+                          result['refresh_token']=f.refresh
+                  print('FIXTURE',path,flush=True)
+                  blob=json.dumps(result).encode()
+                  self.send_response(200);self.send_header('Content-Length',str(len(blob)));self.send_header('Content-Type','application/json');self.end_headers();self.wfile.write(blob)
+          server=http.server.HTTPServer(('127.0.0.1',4443),Fixture)
+          ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+          ctx.load_cert_chain('source/apps/android/zipple/src/debug/res/raw/test_ca.pem',os.environ['RUNNER_TEMP']+'/local.pem')
+          server.socket=ctx.wrap_socket(server.socket,server_side=True)
+          server.serve_forever()
           PY
-          echo 'set -e; sleep 12; adb -e install source/apps/android/zipple/build/outputs/apk/debug/*.apk; python3 -u views.py' > views.sh
+          cat > launch.sh <<'SH'
+          set -euo pipefail
+          sleep 10
+          python3 -u fixture.py > calls.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" || true; grep "^FIXTURE " calls.log || true' EXIT
+          adb -e reverse tcp:4443 tcp:4443
+          out=source/apps/android/zipple/build/outputs/apk
+          adb -e install "$out"/debug/*.apk
+          adb -e install "$out"/androidTest/debug/*.apk
+          sdk=$(adb -e shell getprop ro.build.version.sdk | tr -d '\r')
+          check(){
+              adb -e shell am instrument -w -r -e class "cm.naxa.zipple.ZippleConventionsTest#$1" cm.naxa.zipple.test/androidx.test.runner.AndroidJUnitRunner > result.txt
+              if ! grep -Fq 'OK (1 test)' result.txt; then
+                grep -E '(^INSTRUMENTATION_RESULT:|^INSTRUMENTATION_STATUS: (stack|shortMsg)|^[A-Za-z0-9_.]+(Error|Exception)|ZippleConventionsTest.kt|^Caused by:|^FAILURES)' result.txt | cut -c1-200 | head -22
+                return 1
+              fi
+              echo PASS "$sdk" "$1"
+          }
+          check conventions
+          test "$(grep -c '^FIXTURE login' calls.log)" -eq 2
+          for path in recovery refresh logout; do test "$(grep -c "^FIXTURE $path" calls.log)" -eq 1; done
+          # Isolated AVD only. 320 by 540 dp challenge, then a 2x font scale.
+          density=$(adb -e shell wm density | tr -d '\r' | awk '/density:/ {d=$NF}END{print d}')
+          adb -e shell wm size "$((320*density/160))x$((540*density/160))"
+          adb -e shell settings put system font_scale 2.0
+          sleep 3
+          check largeText
+          adb -e shell wm size reset
+          adb -e shell settings put system font_scale 1.0
+          SH
       - uses: reactivecircus/android-emulator-runner@v2
         with:
           ram-size: 3072M
@@ -245,12 +245,17 @@ jobs:
           target: google_apis
           arch: x86_64
           disable-animations: true
-          script: bash views.sh
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+          script: bash launch.sh
+      - if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
+        uses: reactivecircus/android-emulator-runner@v2
         with:
-          name: zipple-accueils-10
-          path: '*.png'
-          retention-days: 3
-          if-no-files-found: error
+          ram-size: 3072M
+          heap-size: 384M
+          profile: pixel_2
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: bash launch.sh
       - if: always()
-        run: rm -f "$RUNNER_TEMP/delivery" "$RUNNER_TEMP/one-use.key" sealed.bin
+        run: rm -f "$RUNNER_TEMP/delivery" "$RUNNER_TEMP/local.pem" "$RUNNER_TEMP/one-use.key" result.txt
