@@ -1,4 +1,4 @@
-name: Vigil Android · Parole, vidéo et kit E · 4860e2fa
+name: Vigil Android · Accessibilité du catalogue F · 4860e2fa
 on:
   push:
     branches: [ci/vigil-android-22b01305]
@@ -13,7 +13,7 @@ jobs:
     timeout-minutes: 55
     env:
       SOURCE: 4860e2fad71e8beee112f91a4d8fa34ba2b255cb
-      CHECKSUM: 77f3293bcf9782e630c1f61190f3f60f916421466ac2bd99236015ff658122c1
+      CHECKSUM: 3790c88613844ac70dfbca0fd7c9df91b241a845d777083ae924c003b5041adb
       APP: vigil-android
       OUTPUT: apps/android/naxa-security/build/outputs/apk
       VARIANT: Release
@@ -82,68 +82,57 @@ jobs:
               out.parent.mkdir(parents=True,exist_ok=True)
               out.write_bytes(b)
               out.chmod(int(mode[-3:],8))
-          d=Path(os.environ['RUNNER_TEMP'])
-          for name,key in [('verify.py','kit'),('receipt.json','receipt'),('lab.mjs','media')]:
-              (d/name).write_text(pkg[key])
-          (d/'edge.ts').write_bytes(Path('tools/vigil/vigil-media/index.ts').read_bytes())
-          print('Sources vérifiées',len(pkg['manifest']))
+          target=Path("apps/android/naxa-security/src/testDebug/java/cm/naxa/naxasecurity/VigilMatrixTest.kt")
+          assert not target.exists()
+          target.write_text(pkg["matrix"])
+          print("Sources vérifiées",len(pkg['manifest']))
+          print("OK MATRIX",hashlib.sha256(target.read_bytes()).hexdigest())
           PY
-      - name: Tester les refus et le verrou du kit hors ligne
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Compiler et contrôler les tests unitaires
         run: |
           set -eu
-          cd "$RUNNER_TEMP"
-          sha256sum verify.py receipt.json lab.mjs
-          python3 verify.py --self-test
-          if python3 verify.py >result 2>&1; then exit 1; fi
-          grep -x 'REFUSED NO_SIGNED_DELIVERY' result
-      - name: Valider les contrats dans PostgreSQL jetable sans réseau
-        run: |
-          set -eu
-          base="$RUNNER_TEMP/vigil-pg"
-          mkdir -m 700 "$base"
-          export PGHOST="$base" PGDATABASE=vigil_fixture PGUSER="$(id -un)"
-          bin="$(pg_config --bindir)"
-          "$bin/initdb" --auth-local=trust --auth-host=reject --no-locale -E UTF8 -D "$base/data" >/dev/null
-          "$bin/pg_ctl" -D "$base/data" -l "$base/log" -o "-k $base -c listen_addresses=''" start >/dev/null
-          "$bin/createdb" vigil_fixture
-          echo "PGHOST=$PGHOST" >> "$GITHUB_ENV"
-          echo "PGDATABASE=$PGDATABASE" >> "$GITHUB_ENV"
-          echo "PGUSER=$PGUSER" >> "$GITHUB_ENV"
-          cd docs/naxa-security/contracts
-          for input in db-fixture.sql backend-candidate.sql operations-candidate.sql attendance-candidate.sql module-requests-candidate.sql module-review-candidate.sql service-execution-candidate.sql integration-boundary-candidate.sql field-operations-candidate.sql gateway-ingest-candidate.sql trust-services-candidate.sql safety-source-candidate.sql media-issue-candidate.sql diagnostic-correlation-candidate.sql livecare-candidate.sql case-report-candidate.sql erp-execution-candidate.sql visitor-pass-candidate.sql audit-timeline-candidate.sql activity-notifications-candidate.sql extended-report-candidate.sql audit-page-candidate.sql audit-access-candidate.sql audit-export-candidate.sql audit-retention-candidate.sql business-catalog-candidate.sql control-environment-candidate.sql  media-manage-candidate.sql  alarm-candidate.sql  evidence-share-candidate.sql billing-status-candidate.sql asset-tracker-candidate.sql presence-report-candidate.sql device-provision-candidate.sql ; do
-            if ! psql -XqAt -v ON_ERROR_STOP=1 -f "$input" >"$base/out" 2>"$base/errors"; then
-              echo "SQL_FAIL $input"
-              grep -Eo 'sql:[0-9]+: ERROR:|SQLSTATE [0-9A-Z]+|relation "[A-Za-z0-9._]+" does not exist|function [a-z_.]+\([^)]*\) does not exist' "$base/errors" | head -6 || true
-              exit 1
-            fi
-            case "$input" in *assertions*) echo "SQL_OK $input";; esac
-          done
-          psql -XqAt -v ON_ERROR_STOP=1 -f erp-execution-assertions.sql >"$base/out" 2>"$base/errors" || {
-            grep -Eo 'sql:[0-9]+: ERROR:' "$base/errors" | head -3 || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;35.0.0' >/dev/null
+          cat > "$RUNNER_TEMP/central.gradle" <<'EOF'
+          settingsEvaluated { s ->
+              [s.pluginManagement.repositories, s.dependencyResolutionManagement.repositories].each { repos ->
+                  def mirror=repos.maven { url=uri('https://maven-central.storage-download.googleapis.com/maven2/') }
+                  repos.remove(mirror)
+                  repos.add(1,mirror)
+              }
+          }
+          allprojects { tasks.withType(Test).configureEach { systemProperty "robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2"; maxHeapSize="3g" } }
+          EOF
+          gradle -I "$RUNNER_TEMP/central.gradle" -p apps/android/naxa-security/standalone --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx5g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" :naxa-security:testDebugUnitTest --tests cm.naxa.naxasecurity.VigilMatrixTest >"$RUNNER_TEMP/build.log" 2>&1 || {
+            grep -E '^e: .*\.kt[s]?:[0-9]+|^Execution failed|^> Task.*FAILED|^\S+ > .* FAILED|^Task .*not found|^\* What went wrong|^> Could not resolve' "$RUNNER_TEMP/build.log" | cut -c1-182 | head -28 || true
             exit 1
           }
-          echo 'SQL_OK erp-execution-assertions.sql'
-      - name: Parole et mire locales avec révocation et traces
-        run: |
-          set -eu
-          if ! command -v espeak >/dev/null || ! command -v ffmpeg >/dev/null; then
-            sudo apt-get -qq update >/dev/null
-            sudo apt-get install --no-install-recommends -y -qq espeak ffmpeg >/dev/null
-          fi
-          espeak -v fr -w "$RUNNER_TEMP/voice.wav" "Essai de lecture. Accès au site de formation."
-          ffmpeg -v error -i "$RUNNER_TEMP/voice.wav" -c:a aac "$RUNNER_TEMP/lab.m4a"
-          ffmpeg -v error -f lavfi -i testsrc2=size=160x120:rate=10 -t 1 -c:v libx264 -pix_fmt yuv420p "$RUNNER_TEMP/lab.mp4"
-          for name in lab.mp4 lab.m4a; do ffmpeg -v error -xerror -i "$RUNNER_TEMP/$name" -f null -; done
-          node "$RUNNER_TEMP/lab.mjs" > "$RUNNER_TEMP/lab.log" 2>&1 || {
-             grep -Eo 'lab.mjs:[0-9]+|PG [0-9]+ [A-Z0-9]+|[A-Za-z]+Error:|[0-9]+ !== [0-9]+|^MEDIA_OK .*' "$RUNNER_TEMP/lab.log" | head -20 || true
-             exit 1
-          }
-          grep '^MEDIA_OK ' "$RUNNER_TEMP/lab.log"
-      - name: Supprimer le laboratoire
+      - name: Contrôler les résultats par classe
         if: always()
         run: |
-          if test -f "$RUNNER_TEMP/vigil-pg/data/postmaster.pid"; then
-            "$(pg_config --bindir)/pg_ctl" -D "$RUNNER_TEMP/vigil-pg/data" stop >/dev/null
-          fi
-          rm -rf "$RUNNER_TEMP/vigil-pg"
-          rm -f "$RUNNER_TEMP/vigil-props"
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          import re
+          root=Path('apps/android/naxa-security/build/test-results/testDebugUnitTest')
+          target={"VigilMatrixTest":2}
+          required=set(target)
+          cases=[c for f in root.rglob('TEST-*.xml') for c in ET.parse(f).iter('testcase')]
+          for c in cases:
+              for e in c:
+                  if e.tag in ('failure','error','skipped'):
+                      print('diagnostics',c.get('name'),e.tag,e.get('type'),re.findall(r'[A-Za-z0-9.]+(?:Exception|Error)',str(e.text))[:5],re.findall(r'\w+\.kt:\d+',str(e.text))[:3])
+          names=[c.get('classname').split('.')[-1] for c in cases]
+          for n in sorted(required):print('OK COUNT',n,names.count(n))
+          assert set(names)==required
+          assert len(names)==2 and all(names.count(k)==v for k,v in target.items())
+          assert all(c.find('error') is None and c.find('failure') is None and c.find('skipped') is None for c in cases)
+          print('OK JVM',len(names))
+          PY
