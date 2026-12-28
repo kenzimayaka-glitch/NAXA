@@ -333,6 +333,9 @@ class AccessRegressionTest {
     screen.onNodeWithTag("services-brand").assertIsDisplayed().assertContentDescriptionEquals("NAXA Services")
     screen.onNodeWithText("لا يوجد موقع نشط").assertIsDisplayed().assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion))
     screen.onNodeWithTag("ns-header-drawer").assertIsDisplayed()
+    screen.onNodeWithTag("ns-nav-DASHBOARD").assertTextContains("الرئيسية")
+    screen.onNodeWithTag("ns-nav-AGENDA").assertTextContains("المواعيد")
+    screen.onNodeWithText("Agenda").assertDoesNotExist()
     Assert.assertEquals("fr",ctx.resources.configuration.locales[0].language)
     screen.runOnIdle {
         val frame=android.graphics.Bitmap.createBitmap(root.width,root.height,android.graphics.Bitmap.Config.ARGB_8888)
