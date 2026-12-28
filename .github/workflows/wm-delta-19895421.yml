@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
-      SOURCE: bd16b856dd81f9b03e9dff6eb1f4923a86b4d0a0
+      SOURCE: 9eb99124305d81d6fb035a220402e12eda2a1fae
     steps:
       - name: Créer une clé de réception à usage unique
         id: key
@@ -38,7 +38,7 @@ jobs:
           keyfile=pathlib.Path(os.environ['RUNNER_TEMP'])/'receiver.pem'
           private=serialization.load_pem_private_key(keyfile.read_bytes(),password=None)
           keyfile.unlink()
-          key=HKDF(hashes.SHA256(),32,None,b'wm-delta').derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('84ffe5ef2f5446c56a925555f8854e8a16676a159b62cd5e5f8bcf9d6fa64226'))))
+          key=HKDF(hashes.SHA256(),32,None,b'wm-delta').derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('d1877289bda12c8253914aa3d7a892ca86e44fc34da254baba15499b636b5777'))))
           req=urllib.request.Request('https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/wm-delta.capsule?ref=qa%2Fwidemeet-delta-19895421',headers={'Authorization':'Bearer '+os.environ.pop('GH_TOKEN'),'Accept':'application/vnd.github.raw+json'})
           for attempt in range(42):
               try:
@@ -50,7 +50,7 @@ jobs:
                   time.sleep(10)
           else:raise SystemExit('No capsule')
           manifest=data['manifest']
-          assert hashlib.sha256(manifest.encode()).hexdigest()=='2ae8f3ee63782882a60cd65d8acd97dadfaf23e0f0b1da03106645a1d09cf6f5'
+          assert hashlib.sha256(manifest.encode()).hexdigest()=='b0fa0e155146be99a7d91c25d431c5a5321f286f4f72ed5b3c7555c6cdd58795'
           files={}
           for i,part in enumerate(data['parts']):
               blob=base64.b64decode(part)
@@ -68,60 +68,54 @@ jobs:
               out.write_bytes(raw)
           print('Verified files',len(files))
           PY
-      - name: Delivered and corrected lease clocks on synthetic fixtures
+      - name: Two synthetic WideMeet identities on a disposable SFU
         run: |
-          set -eu
-          command -v kotlinc
-          grep -Fq 's.expiresAt-System.currentTimeMillis()<=60000' legacy/MainActivity.kt
-          grep -Fq 'grant.getLong("expires_at") > System.currentTimeMillis()' legacy/DirectMediaSession.kt
-          grep -Fq 'getLong("server_now"),System.currentTimeMillis(),SystemClock.elapsedRealtime()' legacy/AuthGateway.kt
-          cat > legacy/Compare.kt <<'KT'
-          package cm.naxa.widemeet.auth
-          fun main(){
-              val base=1798416000000L
-              fun id(i:Int)="00000000-0000-4000-8000-00000000000$i"
-              for (skew in listOf(-84000L,0L,84000L)) {
-                  val wall=base+skew
-                  val s=Session("WIDEMEET","s".repeat(64),id(1),id(2),base+1800000L,base,wall,9000L,false,id(3),listOf(Workspace(id(3),"individual","Lab","owner",true)))
-                  check(validLease(s,wall,9000L))
-                  // Mirror the two checks after confirming these expressions in the delivered sources.
-                  val first=(0L..1800000L step 1000L).firstOrNull{
-                      validLease(s,wall+it,9000L+it) && s.expiresAt-(wall+it)<=60000L
-                  }
-                  val fresh=base+60000L>wall
-                  val expired=base-1000L>wall
-                  check(first==when(skew){-84000L->null;0L->1740000L;else->1656000L})
-                  check(fresh==(skew<=0L) && expired==(skew<0L))
-                  println("WM delivered shift_ms=$skew first_refresh_ms=$first fresh60=$fresh expired1=$expired")
-              }
+          set -euo pipefail
+          umask 077
+          d="$RUNNER_TEMP"
+          trap 'docker rm -f wm-lab >/dev/null 2>&1 || true; rm -f "$d"/speech-*' EXIT
+          npm install --ignore-scripts --no-audit --no-fund ws@8.18.3 livekit-server-sdk@2.13.3 > "$d/install" 2>&1 || { echo dependency-failed; exit 1; }
+          node scripts/widemeet/host/lab/voice.mjs prepare
+          docker run --name wm-lab -d --network host -v "$d/speech-lab.yaml:/etc/livekit.yaml:ro" livekit/livekit-server:v1.8.4 --config /etc/livekit.yaml >/dev/null
+          sleep 2
+          if ! docker exec wm-lab /livekit-server --version >/dev/null 2>&1; then docker inspect -f '{{.State.Running}}' wm-lab | grep -q true || { echo sfu-start-failed; docker logs wm-lab 2>&1 | grep -oE 'field [a-z_]+ not found' || true; exit 1; }; fi
+          sudo apt-get update -qq >/dev/null
+          sudo apt-get install -y -qq espeak-ng ffmpeg >/dev/null
+          python3 -m venv "$d/asr"
+          export PY="$d/asr/bin/python" MODEL="$d/model"
+          "$PY" -m pip install -q -r scripts/widemeet/asr-requirements.txt livekit==1.0.17
+          mkdir "$MODEL"
+          for file in config.json model.bin tokenizer.json vocabulary.txt; do
+            curl --retry 2 -fsSL "https://huggingface.co/Systran/faster-whisper-tiny/resolve/d90ca5fe260221311c53c58e660288d3deb8d356/$file" -o "$MODEL/$file"
+          done
+          espeak-ng -v fr -s 125 -w "$d/speech-source.wav" 'Bonjour. Nous parlons du projet. La réunion commence maintenant. Merci de votre participation à cette réunion.'
+          ffmpeg -v error -i "$d/speech-source.wav" -ar 48000 -ac 1 -f s16le "$d/speech-fixture.pcm"
+          function report_stage() {
+            grep -hE '^WM_VOICE_[A-Z0-9_ ]+$' "$d"/speech-*.log || true
+            grep -hEo '^(AssertionError|TypeError|RangeError|Error|TimeoutError|ConnectError|AttributeError|ModuleNotFoundError|ValueError|RuntimeError)|voice\.(mjs|py)[:,] *(line )?[0-9]+' "$d"/speech-*.log || true
+            grep -hoE 'line [0-9]+, in (main|receive)$' "$d"/speech-*.log || true
           }
-          KT
-          kotlinc legacy/SessionPolicy.kt legacy/Compare.kt -include-runtime -d "$RUNNER_TEMP/compare.jar" 2>"$RUNNER_TEMP/compile-legacy"
-          java -jar "$RUNNER_TEMP/compare.jar"
-          cd apps/android/widemeet/src/main/java/cm/naxa/widemeet/
-          grep -Fq 'refreshDue(s,System.currentTimeMillis(),SystemClock.elapsedRealtime())' MainActivity.kt
-          test "$(grep -l 'session.currentGrant' DirectMediaSession.kt NativeMediaPanel.kt SupportMediaPanel.kt | wc -l)" = 3
-          test "$(grep -c 'val mono=SystemClock.elapsedRealtime();val wall=System.currentTimeMillis()' auth/AuthGateway.kt)" = 3
-          ! grep -q 'Instant.now()' DirectMediaSession.kt DirectCallPanel.kt
-          cat > "$RUNNER_TEMP/Corrected.kt" <<'KT'
-          package cm.naxa.widemeet.auth
-          fun main(){
-              val base=1798416000000L
-              fun id(i:Int)="00000000-0000-4000-8000-00000000000$i"
-              for (skew in listOf(-84000L,0L,84000L)) {
-                  val wall=base+skew
-                  val s=Session("WIDEMEET","s".repeat(64),id(1),id(2),base+1800000L,base,wall,9000L,false,id(3),listOf(Workspace(id(3),"individual","Lab","owner",true)))
-                  check(validLease(s,wall,9000L))
-                  val first=(0L..1800000L step 1000L).firstOrNull{
-                      refreshDue(s,wall+it,9000L+it)
-                  }
-                  val fresh=grantCurrent(s,base+60000L,wall,9000L)
-                  val expired=grantCurrent(s,base-1000L,wall,9000L)
-                  check(first==1740000L && fresh && !expired)
-                  println("WM candidate shift_ms=$skew first_refresh_ms=$first fresh60=$fresh expired1=$expired")
-              }
-          }
-          KT
-          kotlinc auth/SessionPolicy.kt "$RUNNER_TEMP/Corrected.kt" "$GITHUB_WORKSPACE/scripts/widemeet/SessionPolicyCheck.kt" -include-runtime -d "$RUNNER_TEMP/fixed.jar" 2>"$RUNNER_TEMP/compile-fixed"
-          java -cp "$RUNNER_TEMP/fixed.jar" cm.naxa.widemeet.auth.CorrectedKt
-          java -cp "$RUNNER_TEMP/fixed.jar" cm.naxa.widemeet.auth.SessionPolicyCheckKt
+          timeout 115s node --experimental-strip-types scripts/widemeet/host/lab/voice.mjs >"$d/speech-node.log" 2>&1 &
+          server=$!
+          for i in $(seq 1 20); do if test -f "$d/speech-users"; then break; fi; sleep 1; done
+          test -f "$d/speech-users" || { report_stage; exit 1; }
+          timeout 80s "$PY" scripts/widemeet/host/lab/voice.py >"$d/speech-rtc.log" 2>&1 || { report_stage; exit 1; }
+          wait "$server" || { report_stage; exit 1; }
+          report_stage
+          node --input-type=module <<'JS'
+          import {runLocalAsr} from './packages/media-core/widemeet-transcription.mjs';
+          import {statSync} from 'node:fs';
+          import {execFileSync} from 'node:child_process';
+          import assert from 'node:assert/strict';
+          const home=process.env.RUNNER_TEMP;
+          const cfg={home,python:process.env.PY,modelDir:process.env.MODEL,path:home+'/speech-peer.wav'};
+          const start=performance.now();
+          const fr=await runLocalAsr(cfg);
+          assert.ok(fr.language==='fr'&&fr.segments.some(x=>/projet|réunion/i.test(x.text)));
+          const en=await runLocalAsr({...cfg,translate:true});
+          const result=en.segments.map(x=>x.text).join(' ');
+          assert.ok(/meeting|project/i.test(result));
+          execFileSync('espeak-ng',['-v','en','-w',home+'/speech-out.wav',result]);
+          assert.ok(statSync(home+'/speech-out.wav').size>44100);
+          console.log('WM_PEER_ASR_TRANSLATION_SYNTHESIS_OK processing_ms='+Math.round(performance.now()-start));
+          JS
