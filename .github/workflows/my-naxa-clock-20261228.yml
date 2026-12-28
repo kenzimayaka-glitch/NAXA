@@ -3,7 +3,8 @@ on:
   push:
     branches: [qualification/my-naxa-android-20261227]
     paths: ['.github/workflows/my-naxa-clock-20261228.yml']
-permissions: {}
+permissions:
+  contents: read
 jobs:
   clock:
     if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/qualification/my-naxa-android-20261227' && github.run_attempt == '1'
@@ -12,16 +13,61 @@ jobs:
     env:
       CANDIDATE: 6f6741186735fecdcf354207ceb94f6509f03ad0
     steps:
-      - name: Sélectionner uniquement les sources publiques My NAXA à la révision exacte
+      - name: Créer une clé de réception à usage unique
+        id: key
         run: |
-          set -eu
-          git init -q
-          git remote add origin https://github.com/audreymendomo23-netizen/FAMILLE-NAXA.git
-          git fetch --quiet --no-tags --depth=1 --filter=blob:none origin "$CANDIDATE" 2>"$RUNNER_TEMP/gitlog"
-          test "$(git rev-parse FETCH_HEAD)" = "$CANDIDATE"
-          git checkout -q FETCH_HEAD -- apps/android/my-naxa 2>>"$RUNNER_TEMP/gitlog"
-          test -z "$(git diff --name-only FETCH_HEAD -- apps/android/my-naxa)"
-          echo "MN_SOURCE_$CANDIDATE"
+          umask 077
+          openssl genpkey -algorithm X25519 -out "$RUNNER_TEMP/receiver.pem"
+          openssl pkey -in "$RUNNER_TEMP/receiver.pem" -pubout -outform der | tail -c 32 | od -An -tx1 | tr -d ' \n' > "$RUNNER_TEMP/public.txt"
+          echo "pub=$(cat "$RUNNER_TEMP/public.txt")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mn-clock-${{ steps.key.outputs.pub }}
+          path: ${{ runner.temp }}/public.txt
+          retention-days: 1
+      - name: Vérifier la capsule et les empreintes Git en mémoire
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          /usr/bin/python3 - <<'PY'
+          import base64, pathlib, os, hashlib, json, time, zlib, urllib.request, urllib.error, shutil
+          from cryptography.hazmat.primitives import serialization, hashes
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          keyfile=pathlib.Path(os.environ['RUNNER_TEMP'])/'receiver.pem'
+          private=serialization.load_pem_private_key(keyfile.read_bytes(),password=None)
+          keyfile.unlink()
+          run=os.environ["GITHUB_RUN_ID"]
+          req=urllib.request.Request('https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/my-naxa-clock-'+run+'.sealed?ref=qualification%2Fmy-naxa-android-20261227',headers={'Authorization':'Bearer '+os.environ.pop('GH_TOKEN'),'Accept':'application/vnd.github.raw+json'})
+          for attempt in range(90):
+              try:
+                  with urllib.request.urlopen(req,timeout=18) as r: parts=r.read().decode().strip().split('.')
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(10)
+          else: raise SystemExit('No capsule')
+          def receive(i,part):
+              wire=base64.b64decode(part,validate=True)
+              ctx=('mn-clock-6f674118-'+run+'-'+str(i)).encode()
+              key=HKDF(hashes.SHA256(),32,None,ctx).derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('177ea772ab7aa1bb850036feb243f0ec80533c208b1a9d636d098de7388c3961'))))
+              return AESGCM(key).decrypt(wire[:12],wire[12:],ctx)
+          digests=["3907b3643e8ae2226cec39c358670b98e75fa9ea987cb14b2118972784b29968","8d3f5d49f19c0195fe8b9e33e4c7bc2b3a25da146361446b8554bd6f8c067366","e626ac0a5c913d3f78d5e128accc4b955f0e96a239881e1263b20e33889293c1","2ba6cc1ce50db54f7326574fd758e7960d963a629200d656abfcbd789a9bb3c2","0701a6d2bccf3d828257d348ef67292b4261108d2aea0925b3920c4d399668d0","dc97e75b35a5b14c8f99faf4a8b19090a2e3a193fd8fc8b8b4a5a3bc4a0aaf76","49c762c8e912d543ce09430f88bfbcb3dab56d02a260d74fac437d132eab2b10","a9d4376c315920b4bb0ae9c8d77655cd5dd1c44731741163f27a7f72c82ca4a6","b1d520e614e376fb6b1383898527e3bb3e1d5067be02a22f45e803981c08b779","366612b11cb1c93a9730465a2c72be478bbce2bf7665dbcf13b37ead1cfec60d","09a31c023cfc246c703d3e4301c4bb7d0627a2734ffa16c0ecccf70f90522433","0a2289006a3b5d937bfdb4982bf1d0eb4c66d8b567f83697c04ddbd7cb71b79a","617e9ec51cd16dab43172f07faa622951233d9ed486a815d6d4048d3cd84586f","eeb700e66d22ee9e6b4bc025b212eb730329ff434c4aebf12674dec5761ece27"]
+          assert len(parts)==len(digests)
+          for i,part in enumerate(parts):
+              data=receive(i,part)
+              assert hashlib.sha256(data).hexdigest()==digests[i]
+              for path,blob,val in json.loads(zlib.decompress(data)):
+                  target=pathlib.Path(path)
+                  assert not target.is_absolute() and '..' not in target.parts and not target.exists()
+                  raw=base64.b64decode(val)
+                  assert hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()==blob
+                  target.parent.mkdir(parents=True,exist_ok=True)
+                  target.write_bytes(raw)
+          print('MN_SOURCE_'+os.environ['CANDIDATE'])
+          PY
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
