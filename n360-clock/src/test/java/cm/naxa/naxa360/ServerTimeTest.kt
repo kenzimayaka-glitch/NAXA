@@ -114,7 +114,7 @@ class ServerTimeTest {
 
     @Test fun isolatedTlsPostBindsDateToExactSuccessfulResponse() {
         val dir=java.nio.file.Files.createTempDirectory("n360-time").toFile()
-        val local=com.sun.net.httpserver.HttpsServer.create(java.net.InetSocketAddress("127.0.0.1",0),0)
+        var listener:java.net.ServerSocket?=null
         try {
             // Disposable loopback identity. No application or system keystore.
             val store=java.io.File(dir,"loop.p12")
@@ -133,21 +133,46 @@ class ServerTimeTest {
             tm.init(ks)
             val server=javax.net.ssl.SSLContext.getInstance("TLS")
             server.init(km.keyManagers,null,null)
-            local.httpsConfigurator=com.sun.net.httpserver.HttpsConfigurator(server)
-            local.createContext("/") { exchange ->
-                exchange.requestBody.use { it.readBytes() }
-                exchange.responseHeaders.add("Content-Type","application/json")
-                val path=exchange.requestURI.path
-                if(path=="/cached") exchange.responseHeaders.add("Age","20")
-                if(path=="/redirect") exchange.responseHeaders.add("Location","/ok")
-                val status=when(path) { "/denied"->401; "/redirect"->302; else->200 }
-                exchange.sendResponseHeaders(status,2)
-                exchange.responseBody.use { it.write("{}".toByteArray()) }
+            val local=server.serverSocketFactory.createServerSocket(0,4,java.net.InetAddress.getByName("127.0.0.1"))
+            listener=local
+            local.soTimeout=10000
+            val responseDate=java.time.format.DateTimeFormatter
+                .ofPattern("EEE, dd MMM uuuu HH:mm:ss 'GMT'",java.util.Locale.US)
+                .withZone(java.time.ZoneOffset.UTC)
+            val worker=java.util.concurrent.FutureTask<Unit> {
+                for (path in listOf("/denied","/redirect","/cached","/missing","/ok")) {
+                    local.accept().use { socket ->
+                        socket.soTimeout=8000
+                        val reader=socket.getInputStream().bufferedReader(Charsets.US_ASCII)
+                        check(reader.readLine()=="POST $path HTTP/1.1")
+                        var contentLength=0
+                        while(true) {
+                            val line=checkNotNull(reader.readLine())
+                            if(line.isEmpty()) break
+                            if(line.startsWith("Content-Length:",true)) contentLength=line.substringAfter(':').trim().toInt()
+                        }
+                        check(contentLength==2 && reader.read()==123 && reader.read()==125)
+                        val status=when(path) {
+                            "/denied" -> "401 Unauthorized"
+                            "/redirect" -> "302 Found"
+                            else -> "200 OK"
+                        }
+                        val extra=when(path) {
+                            "/redirect" -> "Location: /ok\r\n"
+                            "/cached" -> "Age: 20\r\n"
+                            else -> ""
+                        }
+                        val time=if(path=="/missing") "" else "Date: "+responseDate.format(Instant.now())+"\r\n"
+                        val reply="HTTP/1.1 $status\r\n$time$extra"+"Content-Type: application/json\r\n"+
+                            "Connection: close\r\nContent-Length: 2\r\n\r\n{}"
+                        socket.getOutputStream().apply { write(reply.toByteArray(Charsets.US_ASCII)); flush() }
+                    }
+                }
             }
-            local.start()
+            Thread(worker,"local-https").apply { isDaemon=true; start() }
             val client=javax.net.ssl.SSLContext.getInstance("TLS")
             client.init(null,tm.trustManagers,null)
-            val origin="https://127.0.0.1:"+local.address.port
+            val origin="https://127.0.0.1:"+local.localPort
             fun elapsed()=System.nanoTime()/1000000L
             val channel=ReadSession(origin,"fixture",System.currentTimeMillis()+60000,client.socketFactory,elapsed=::elapsed)
             var anchor:ServerTime?=null
@@ -155,11 +180,13 @@ class ServerTimeTest {
             assertEquals(401,request("/denied").first)
             assertEquals(302,request("/redirect").first)
             refused { request("/cached") }
+            refused { request("/missing") }
             assertNull(anchor)
             assertEquals(200,request("/ok").first)
             assertTrue(requireNotNull(anchor).millis()>=System.currentTimeMillis()-100L)
+            worker.get(10,java.util.concurrent.TimeUnit.SECONDS)
         } finally {
-            local.stop(0)
+            listener?.close()
             dir.deleteRecursively()
         }
     }
