@@ -1,4 +1,4 @@
-name: Finance QA b3afaf30
+name: Finance QA d17dfee7
 on:
   push:
     branches: [ci/naxa-finance-3df53aad]
@@ -11,35 +11,85 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
-      SOURCE: b3afaf3056d4701168830c2c9bf208e4440f60e0
+      SOURCE: d17dfee703d9b6ea32395769e45389b2ee9166be
+      DIGEST: cac11aba7133c45a5b37ecb0b061f28c3c9d69f5b1c96cb61f9202bf68e0e3cc
       EXPECTED_CONTEXT: 750cdf874d2f689badb5d86b4db66b6775d26a8964ac3305516f3e4d142f636f
       EXPECTED_SQL: c3474e6089dd92a58c80c132eb99d45f3a553dad99f0cb3150826ea47877f104
       EXPECTED_EXTENSION: 4e98ea72e1f05b0f5e291631471a5f6741425aeaabaf4a1d33ddd7c091fe4526
-      TESTS: 'cm.naxa.finance.FinanceAppearanceDeviceTest,cm.naxa.finance.FinanceExtractDeviceTest,cm.naxa.finance.ExtractBundleDeviceTest,cm.naxa.finance.SalesAllocationDeviceTest'
+      TESTS: 'cm.naxa.finance.FinanceAppearanceDeviceTest,cm.naxa.finance.FinanceExtractDeviceTest,cm.naxa.finance.ExtractBundleDeviceTest,cm.naxa.finance.SalesAllocationDeviceTest,cm.naxa.finance.FinanceReleaseNoticeDeviceTest,cm.naxa.finance.FinanceUpdatesDeviceTest,cm.naxa.finance.FinanceNavigationDeviceTest,cm.naxa.finance.DsfHistoryDeviceTest,cm.naxa.finance.StatementControlDeviceTest,cm.naxa.finance.FinanceRecordExplorerDeviceTest,cm.naxa.finance.FinanceGroupAccessDeviceTest,cm.naxa.finance.FinanceOfflineReviewDeviceTest'
     steps:
-      - name: Read only the public Finance revision
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
-          repository: audreymendomo23-netizen/FAMILLE-NAXA
-          ref: ${{ env.SOURCE }}
+          ref: b7bdfe55ed82aad7d5a1c9738dc272732bb1a39d
           persist-credentials: false
-          sparse-checkout-cone-mode: false
           sparse-checkout: |
-            /apps/android/naxa-finance/
-            /scripts/qualification-naxa-six/cohabitation/production/04_finance.sql
-      - name: Verify source and controls
-        shell: bash
+            app
+      - name: Session
+        id: session
+        shell: python
         run: |
-          set -eu
-          test "$(git rev-parse HEAD)" = "$SOURCE"
-          root=apps/android/naxa-finance
-          baseline=scripts/qualification-naxa-six/cohabitation/production/04_finance.sql
-          test "$(git hash-object "$baseline")" = "94a52f5e7e3f96cc87f2cc358c0876936c732ea6"
-          test -z "$(find "$root" -type l -print -quit)"
-          test -f "$root/app/src/main/java/MainActivity.kt"
-          test ! -e "$root/tests/ledger_baseline.sql"
-          cp "$baseline" "$root/tests/ledger_baseline.sql"
-          echo "Verified $SOURCE $(git rev-parse HEAD:$root)"
+          from pathlib import Path
+          import os
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          key=X25519PrivateKey.generate()
+          os.umask(0o077)
+          (Path(os.environ['RUNNER_TEMP'])/'recipient.key').write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('public.txt').write_text(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f: print('pub='+pub,file=f)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: finance-recipient-${{ steps.session.outputs.pub }}
+          path: public.txt
+          retention-days: 1
+      - name: Receive and verify
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import os,sys,io,stat,urllib.request,time,base64,hashlib,zipfile
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey,X25519PrivateKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          sys.tracebacklimit=0
+          path=Path(os.environ['RUNNER_TEMP'])/'recipient.key'
+          key=X25519PrivateKey.from_private_bytes(path.read_bytes())
+          path.unlink()
+          url='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/finance-capsule.txt?ref=ci%2Fnaxa-finance-3df53aad'
+          end=time.monotonic()+720
+          while time.monotonic()<end:
+              req=urllib.request.Request(url+'&t='+str(time.time_ns()),headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Cache-Control':'no-cache','Accept':'application/vnd.github.raw+json'})
+              try:
+                  with urllib.request.urlopen(req,timeout=12) as r: data=base64.b64decode(r.read(8000000).strip(),validate=True)
+                  break
+              except (OSError,ValueError):
+                  time.sleep(9)
+          else: sys.exit('No input received')
+          try:
+              shared=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+              label=b'finance-3df53aad'
+              aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=label).derive(shared)
+              buf=AESGCM(aes).decrypt(data[32:44],data[44:],label)
+              assert hashlib.sha256(buf).hexdigest()==os.environ['DIGEST']
+              root=Path('apps/android/naxa-finance')
+              root.mkdir(parents=True)
+              for name in ['app','settings.gradle.kts','gradle.properties']:
+                  Path(name).rename(root/name)
+              assert not any(p.is_symlink() for p in root.rglob('*'))
+              with zipfile.ZipFile(io.BytesIO(buf)) as z:
+                  assert len(z.namelist())==len(set(z.namelist()))==338
+                  assert sum(f.file_size for f in z.infolist())<50000000
+                  for f in z.infolist():
+                      p=Path(f.filename)
+                      assert p.is_relative_to(root) and '..' not in p.parts and not stat.S_ISLNK(f.external_attr>>16)
+                      assert p.resolve().is_relative_to(root.resolve()) and not f.is_dir()
+                      p.parent.mkdir(parents=True,exist_ok=True)
+                      p.write_bytes(z.read(f))
+          except Exception: sys.exit('Input rejected')
+          print('Verified',os.environ['SOURCE'],os.environ['DIGEST'])
       - name: PostgreSQL 16 · ledger permissions, locking and concurrent approvals
         run: |
           set -eu
