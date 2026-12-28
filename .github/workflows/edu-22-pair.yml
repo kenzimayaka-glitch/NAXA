@@ -1,4 +1,4 @@
-name: Edu · Deux lecteurs 22 · accès aux photos
+name: Edu · Deux lecteurs 22 · profils et authentification
 on:
   push:
     branches: ['work/edu-22-lab']
@@ -10,19 +10,11 @@ jobs:
     if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/work/edu-22-lab'
     runs-on: ubuntu-24.04
     timeout-minutes: 38
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_DB: campus237_cases_ci
-          POSTGRES_HOST_AUTH_METHOD: trust
-        ports: ['127.0.0.1:5432:5432']
-        options: --health-cmd pg_isready --health-interval 5s --health-timeout 4s --health-retries 10
     env:
-      SOURCE: "28a50012de577517e61e6d8c0d3f2d727599f8b1"
+      SOURCE: "0b8029286597b986e4e0c987340f3d8fcdab0d39"
       LANE: ea
       PGDATABASE: campus237_cases_ci
-      PACK: "beb8384eb339438076cc9b20b1104452b39ee09400abfbfcfa4e91e6fb8150ef"
+      PACK: "55d7b62141c07fa8f7bd1b419a5e1a38a6650f5502a0602fb5920b0fb38e3028"
     steps:
       - name: Préparer une réception à usage unique
         id: delivery
@@ -108,18 +100,111 @@ jobs:
               dest=output/name
               dest.parent.mkdir(parents=True,exist_ok=True)
               dest.write_bytes(content)
-          assert len(payload['entries'])==287
+          assert len(payload['entries'])==292
           print("EDU_INTEGRITY",env['SOURCE'],env['PACK'],len(payload['entries']))
           PY
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-java@v4
         with:
-          node-version: '22.17.0'
-      - name: Préparer PostgreSQL isolé
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-disabled: true
+          gradle-version: "8.7"
+      - name: Configurer le miroir Maven Central de Google pour ce runner
         run: |
-          npm install --ignore-scripts --no-fund --no-audit pg@8.16.3
-      - name: Vérifier la liste et les photos avec deux écoles isolées
+          set -euo pipefail
+          base=https://maven-central.storage-download.googleapis.com/maven2/
+          curl -fsSL --max-time 20 --retry 2 "${base}org/jetbrains/kotlin/kotlin-reflect/1.9.22/kotlin-reflect-1.9.22.pom" -o /dev/null
+          init="${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          mkdir -p "$init"
+          cat >"$init/naxa-central.gradle" <<'GROOVY'
+          settingsEvaluated { s ->
+              [s.pluginManagement.repositories,s.dependencyResolutionManagement.repositories].each { repos ->
+                  repos.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url.host in ['repo.maven.apache.org','repo1.maven.org']) {
+                          repo.url = java.net.URI.create("https://maven-central.storage-download.googleapis.com/maven2/")
+                      }
+                  }
+              }
+          }
+          GROOVY
+      - name: Compiler la variante de recette sans identité de production
+        id: compilation
         working-directory: audrey
-        run: node apps/web/campus237/test/edu-book-access.mjs
+        env:
+          NAXA_EDU_PORTAL_URL: https://edu.invalid
+          NAXA_EDU_SUPABASE_URL: https://edu.invalid
+          NAXA_EDU_PUBLISHABLE_KEY: sb_publishable_syntheticfixture
+        run: |
+          set -euo pipefail
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 600 /dev/kvm
+          gradle --no-daemon --configure-on-demand --max-workers=2 :campus237:assembleDebug :campus237:assembleDebugAndroidTest
+          cat >"$RUNNER_TEMP/auth.sh" <<'SH'
+          set -euo pipefail
+          api=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
+          test "$api" = "$1"
+          out="proof/$api"
+          mkdir -p "$out"
+          adb install -t audrey/apps/android/campus237/build/outputs/apk/debug/*.apk
+          adb install -t audrey/apps/android/campus237/build/outputs/apk/androidTest/debug/*.apk
+          adb shell settings put secure show_ime_with_hard_keyboard 1
+          suite=cm.naxa.campus237.CampusAuthLiquidTest
+          adb shell am instrument -w -e class "$suite#fixedShell,$suite#profilesAndRegistration,$suite#noElevationAndRecovery,$suite#helpKeepsFormAndDenial,$suite#savedAppearanceAndAccessibleMenu" cm.naxa.campus237.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/report-$api"
+          grep -E '^(OK |Tests run:|[0-9]+\)|[[:space:]]*at cm.naxa.campus237.CampusAuthLiquidTest|FAILURES|java.lang.[A-Za-z]+(Error|Exception):)' "$RUNNER_TEMP/report-$api" | cut -c1-165 || true
+          for shot in before during after reverse visitor morph register; do
+            adb exec-out run-as cm.naxa.campus237 cat "files/proof/$shot.png" > "$out/$shot.png" || true
+          done
+          grep -qF 'OK (5 tests)' "$RUNNER_TEMP/report-$api"
+          adb shell settings put global animator_duration_scale 0
+          trap 'adb shell settings put global animator_duration_scale 1' EXIT
+          adb shell am instrument -w -e class "$suite#withoutAnimations" cm.naxa.campus237.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/reduced-$api"
+          grep -qF 'OK (1 test)' "$RUNNER_TEMP/reduced-$api"
+          echo "EDU_MOTION_DISABLED API $api"
+          python3 - "$out" <<'PY'
+          import hashlib,pathlib,sys
+          for f in pathlib.Path(sys.argv[1]).glob('*.png'):
+              b=f.read_bytes()
+              assert b[:4]==b'\x89PNG'
+              print('EDU_CAPTURE',f,hashlib.sha256(b).hexdigest())
+          PY
+          echo "EDU_AUTH API $api 6/6"
+          SH
+      - name: Panneau, retour, langue et clavier API 26
+        if: ${{ !cancelled() && steps.compilation.outcome == 'success' }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 26
+          arch: x86
+          target: default
+          profile: pixel
+          avd-name: eduAuth26
+          disk-size: 4096M
+          emulator-boot-timeout: 420
+          disable-animations: false
+          script: bash "$RUNNER_TEMP/auth.sh" 26
+      - name: Panneau, retour, langue et clavier API 35
+        if: ${{ !cancelled() && steps.compilation.outcome == 'success' }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: default
+          profile: pixel_6
+          avd-name: eduAuth35
+          disk-size: 4096M
+          emulator-boot-timeout: 420
+          disable-animations: false
+          script: bash "$RUNNER_TEMP/auth.sh" 35
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: edu22-auth-synthetic
+          path: proof/
+          if-no-files-found: ignore
+          retention-days: 5
+
       - name: Effacer la clé temporaire et les fichiers de travail
         if: always()
         run: rm -f -- "$RUNNER_TEMP/recipient.key" && rm -rf -- "$GITHUB_WORKSPACE/audrey"
