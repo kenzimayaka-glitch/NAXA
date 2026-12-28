@@ -1,4 +1,4 @@
-name: WideMeet · Recette responsive et livraison Pages vérifiée
+name: WideMeet · APK de distribution en session isolée
 on:
   push:
     branches: ['qa/widemeet-native-shell-a8726104']
@@ -6,9 +6,9 @@ on:
 permissions:
   contents: read
 jobs:
-  pages:
+  android:
     env:
-      SOURCE: 89b9192e8d247f86f94414f44aa9feca010ce203
+      SOURCE: 9d8d3924747a65c47bea6ada76456ddf83087ea2
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     steps:
@@ -37,7 +37,7 @@ jobs:
           keyfile=pathlib.Path(os.environ['RUNNER_TEMP'])/'receiver.pem'
           private=serialization.load_pem_private_key(keyfile.read_bytes(),password=None)
           keyfile.unlink()
-          key=HKDF(hashes.SHA256(),32,None,b'wm-qa-v1').derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('06d4dec83f58a6bb445506fa531bc5318be349055419e087253be7c4d539015d'))))
+          key=HKDF(hashes.SHA256(),32,None,b'wm-qa-v1').derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('40c6887fd35cde0c734a014b5eee1f7e69c3011a0ddd61c0fc02da3576397d66'))))
           req=urllib.request.Request('https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/wm-qa-a8726104.capsule?ref=qa%2Fwidemeet-native-shell-a8726104',headers={'Authorization':'Bearer '+os.environ.pop('GH_TOKEN'),'Accept':'application/vnd.github.raw+json'})
           for attempt in range(48):
               try:
@@ -49,10 +49,10 @@ jobs:
                   time.sleep(10)
           else: raise SystemExit('No capsule')
           data=AESGCM(key).decrypt(blob[:12],blob[12:],b'wm-qa-v1')
-          assert hashlib.sha256(data).hexdigest()=='84910e90947a7b2c5946425e11b536d79a03a8e5c3e0f89f5db15c3c197f47a5'
+          assert hashlib.sha256(data).hexdigest()=='68bf22e09b5f109f37e47ad0ac501bc061a7ab71d7dc2e8386f042a95999ddbd'
           state=json.loads(zlib.decompress(data))
-          dest=pathlib.Path(os.environ['GITHUB_WORKSPACE'])
-          (pathlib.Path(os.environ['RUNNER_TEMP'])/'account').write_text(state['account'])
+          dest=pathlib.Path(os.environ['RUNNER_TEMP'])
+          os.umask(0o077)
           for path,h in state['manifest'].items():
               content=state['files'][path].encode() if path in state['files'] else base64.b64decode(state['bin'][path])
               assert hashlib.sha1(b'blob '+str(len(content)).encode()+b'\x00'+content).hexdigest()==h
@@ -61,109 +61,33 @@ jobs:
               target.write_bytes(content)
           print('Verified files',len(state['manifest']))
           PY
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: Contrôler le relais et compiler le client public
-        env:
-          VITE_WIDEMEET_PAGES_PROXY: "true"
-          VITE_WIDEMEET_PUSH_ENABLED: "true"
-        run: |
-          set -euo pipefail
-          umask 077
-          node --test --test-reporter=tap apps/web/widemeet/src/domain.test.mjs apps/web/widemeet/e2e/pages-proxy.test.mjs scripts/widemeet/cloudflare-pages-build.test.mjs apps/web/widemeet/src/session.test.mjs > "$RUNNER_TEMP/spec" 2>&1 || { grep -E '^# (pass|fail|skipped)|^not ok' "$RUNNER_TEMP/spec" | cut -c1-105; exit 1; }
-          grep -E '^# (pass|fail|skipped)' "$RUNNER_TEMP/spec"
-          npm install --no-audit --no-fund --no-save @playwright/test@1.56.1 > "$RUNNER_TEMP/install.log" 2>&1 || { grep -E "npm error code" "$RUNNER_TEMP/install.log" | head -3; exit 1; }
-          node scripts/widemeet/cloudflare-pages-build.mjs > "$RUNNER_TEMP/build.log" 2>&1 || { grep -E 'Could not resolve|Rollup failed|build failed|^Error:' "$RUNNER_TEMP/build.log" | head -3 | cut -c1-150; exit 1; }
-          grep -F '/api/widemeet-auth' apps/web/widemeet/dist/assets/*.js >/dev/null
-          grep -F "En continuant vous acceptez les conditions" apps/web/widemeet/dist/assets/*.js >/dev/null
-          grep -F 'naxameet' apps/web/widemeet/dist/sw.js >/dev/null
-          test -s apps/web/widemeet/dist/manifest.webmanifest
-          mkdir -p "$RUNNER_TEMP/cli"
-          cd "$RUNNER_TEMP/cli"
-          npm install --no-audit --no-fund --save-exact wrangler@4.54.0 > "$RUNNER_TEMP/cli.log" 2>&1 || { grep -E "npm error code" "$RUNNER_TEMP/cli.log" | head -3; exit 1; }
-          mkdir -p src functions/api
-          cp "$GITHUB_WORKSPACE/apps/web/widemeet/functions/api/[[path]].js" functions/api/
-          cp "$GITHUB_WORKSPACE/apps/web/widemeet/src/pages-proxy.mjs" src/
-          cp -R "$GITHUB_WORKSPACE/apps/web/widemeet/dist" dist
-          rm -rf dist/photos
-          python3 - <<'PY'
-          import pathlib,re
-          for p in pathlib.Path('dist').rglob('*'):
-            if p.is_dir():continue
-            assert not p.is_symlink() and re.fullmatch(r'dist/(?:index.html|sw.js|manifest.webmanifest|(?:assets|brand|visuals)/[A-Za-z0-9_.-]+\.(?:js|css|woff2?|svg|png|jpg|jpeg|webp|gif|avif))',str(p)), 'unexpected extension '+p.suffix
-          PY
-          echo 'PASS release bundle and proxy tests'
-      - name: Vérifier le clavier, les formats, les thèmes et le cache
+      - name: Authentifier la distribution signée
         run: |
           set -eu
-          cd apps/web/widemeet
-          ../../../node_modules/.bin/vite preview --host 127.0.0.1 --port 4173 --strictPort >/dev/null &
-          server=$!
-          trap 'kill "$server" || true' EXIT
-          curl --retry 8 --retry-connrefused -fsS http://127.0.0.1:4173/ -o /dev/null
-          timeout 260 node e2e/web-check.mjs
-      - name: Contrôler l’inscription et le retour du document aux trois formats
+          curl --retry 3 -fsSL 'https://github.com/kenzimayaka-glitch/NAXA/releases/download/widemeet-android-0.1.2-3-9c1cff64e49c/WideMeet-0.1.2-3-9c1cff64e49c.apk' -o "$RUNNER_TEMP/wm.apk"
+          echo "9c1cff64e49cdf4ec03751530839eb858076f847f5886178a514b24cf64cde7e  $RUNNER_TEMP/wm.apk" | sha256sum -c -
+          bt="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          "$bt/apksigner" verify --print-certs "$RUNNER_TEMP/wm.apk" > "$RUNNER_TEMP/cert"
+          grep -Ei 'certificate SHA-256 digest: cbdb4125a4d212c9395358eb0254c3692a7fac415b1e261bd5198d62072bd90c$' "$RUNNER_TEMP/cert"
+          "$bt/aapt" dump badging "$RUNNER_TEMP/wm.apk" > "$RUNNER_TEMP/meta"
+          grep -F "package: name='cm.naxa.widemeet' versionCode='3' versionName='0.1.2'" "$RUNNER_TEMP/meta"
+          echo WM_DISTRIBUTION_OK
+          sudo chmod 666 /dev/kvm
+      - name: Exercer les parcours sur Android 35 sans données réelles
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: default
+          arch: x86_64
+          profile: pixel_6
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-front emulated -camera-back emulated
+          disable-animations: false
+          script: |
+            adb shell wm dismiss-keyguard
+            adb shell settings put system screen_off_timeout 2147483647
+            adb install "$RUNNER_TEMP/wm.apk"
+            timeout 580 python3 -u "$RUNNER_TEMP/check.py"
+      - name: Effacer les données temporaires du banc
+        if: always()
         run: |
-          set -euo pipefail
-          sed -i 's/browserName:"chromium"/browserName:"chromium",channel:"chrome"/' apps/web/widemeet/playwright.config.mjs
-          npx playwright test --config apps/web/widemeet/playwright.config.mjs visuals.spec.mjs > "$RUNNER_TEMP/e2e.log" 2>&1 || { grep -E 'Error:|Timeout |Expected:|Received:|[0-9]+ failed|Locator:' "$RUNNER_TEMP/e2e.log" | head -17 | cut -c1-175; exit 1; }
-          grep -Eo '[0-9]+ passed' "$RUNNER_TEMP/e2e.log" | tail -1
-      - name: Publier le client et le relais du projet WideMeet contrôlé
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
-          WRANGLER_SEND_METRICS: "false"
-        run: |
-          set -euo pipefail
-          cd "$RUNNER_TEMP/cli"
-          node --input-type=module <<'JS'
-          const env=process.env,account=(await import("node:fs")).readFileSync(env.RUNNER_TEMP+'/account','utf8');
-          if(!env.CLOUDFLARE_API_TOKEN)throw Error('Cloudflare token absent');
-          if(env.CLOUDFLARE_ACCOUNT_ID&&env.CLOUDFLARE_ACCOUNT_ID!==account)throw Error('Cloudflare account mismatch');
-          const resp=await fetch("https://api.cloudflare.com/client/v4/accounts/"+account+"/pages/projects/widemeet",{headers:{Authorization:"Bearer "+env.CLOUDFLARE_API_TOKEN},redirect:"error",signal:AbortSignal.timeout(12000)});
-          if(!resp.ok)throw Error("Cloudflare Pages read HTTP "+resp.status);
-          const res=await resp.json(), p=res.result;
-          if(!res.success||p?.name!=='widemeet'||p?.subdomain!=='widemeet.pages.dev'||p?.source?.config?.owner!=='audreymendomo23-netizen'||p?.source?.config?.repo_name!=='FAMILLE-NAXA')throw Error('WideMeet Pages target mismatch');
-          const cfg=p.deployment_configs?.production?.env_vars||{};
-          if(p.production_branch!=='work/widemeet-cloudflare-firebase-20261128'||p.build_config?.root_dir!=='apps/web/widemeet'||cfg.WM_PUBLIC_ORIGIN?.value!=='https://widemeet.pages.dev'||cfg.VITE_WIDEMEET_PAGES_PROXY?.value!=='true'||cfg.VITE_WIDEMEET_PUSH_ENABLED?.value!=='true'||cfg.VITE_WIDEMEET_AUTH_URL?.value)throw Error("Unexpected Pages parameters");
-          if(p.canonical_deployment?.deployment_trigger?.metadata?.commit_hash!=='93cdd1c4d13df263d27a2608546fc7a67b25edc1')throw Error("Deployment changed, verify before publishing");
-          console.log('PASS target and previous revision');
-          JS
-          ./node_modules/.bin/wrangler pages deploy dist --project-name widemeet --branch work/widemeet-cloudflare-firebase-20261128 --commit-hash "$SOURCE" --commit-message "WideMeet · Navigation responsive FR EN, clavier et PWA" --commit-dirty=false > "$RUNNER_TEMP/publish.log" 2>&1 || {
-            grep -Eo 'code: [0-9]+|Unexpected response|Authentication error|not authorized|not allowed|Unknown argument|Could not resolve|Build failed|Functions.*failed' "$RUNNER_TEMP/publish.log" | head -4 || true
-            echo 'Cloudflare Pages deploy failed'
-            exit 1
-          }
-          grep -Eo 'https://[a-z0-9]+\.widemeet.pages.dev' "$RUNNER_TEMP/publish.log" | head -1 || true
-          echo 'PASS submitted release'
-      - name: Contrôler les fichiers, la politique et les refus sans enregistrer de compte
-        run: |
-          set -euo pipefail
-          cd "$RUNNER_TEMP/cli/dist"
-          node --input-type=module <<'JS'
-          import fs from 'node:fs';
-          import assert from 'node:assert/strict';
-          const origin='https://widemeet.pages.dev';
-          const files=fs.readdirSync('.',{recursive:true}).filter(p=>fs.statSync(p).isFile());
-          const pause=ms=>new Promise(res=>setTimeout(res,ms));
-          for(let attempt=1;attempt<=13;attempt++){
-           try{
-            for(const p of files){
-             const r=await fetch(origin+'/'+(p==='index.html'?'':p),{headers:{'Cache-Control':'no-cache'},redirect:'error',signal:AbortSignal.timeout(12500)});
-             if(r.status!==200||!Buffer.from(await r.arrayBuffer()).equals(fs.readFileSync(p)))throw Error("file mismatch "+p.slice(0,12));
-            }
-            console.log('PASS deployed WideMeet files',files.length);
-            for(const [path,status] of [['widemeet-auth/registration-policy',200],['widemeet-auth/login',401],['widemeet-room/list',401]]){
-             const r=await fetch(origin+'/api/'+path,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({app_id:'WIDEMEET'}),redirect:'manual',signal:AbortSignal.timeout(12500)});
-             if(r.status!==status)throw Error("API "+path+" "+r.status);
-             if(status===200){
-              const d=await r.json();
-              if(d.available!==true||d.terms_version!=="wm-commercial-20261128-v1"||d.privacy_version!==d.terms_version)throw Error("check version");
-             }
-             console.log('PASS hosted',path,r.status);
-            }
-            break;
-           }catch(e){console.log('Retry',attempt,e.message.slice(0,85));if(attempt===13)throw Error('Hosted verification incomplete');await pause(4700)}
-          }
-          JS
+          rm -f "$RUNNER_TEMP/fixture.json" "$RUNNER_TEMP/check.py" "$RUNNER_TEMP/wm.apk" "$RUNNER_TEMP/receiver.pem"
