@@ -1,0 +1,125 @@
+name: NAXA BTP · P107 offre 0.27
+on:
+  push:
+    branches: [qa/naxa-btp-navigation-466fd987]
+    paths: ['.github/workflows/naxa-btp-offer-027.yml']
+permissions: {}
+jobs:
+  validation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Offre 27 avec identités de laboratoire
+        shell: python
+        run: |
+          def verify_offer(apk, offer, der):
+              import base64, hashlib, subprocess, time, re
+              def must(valid):
+                  if not valid:
+                      raise ValueError('Invalid BTP update offer')
+              must(0<len(offer)<=2048 and all(33<=c<=126 for c in offer))
+              f=offer.split(b'|')
+              must(len(f)==8 and f[:4]==[b'NAXA-BTP-UPDATE-1',b'cm.naxa.btp',b'27',b'0.27'])
+              must(f[4]==hashlib.sha256(apk.read_bytes()).hexdigest().encode())
+              must(all(re.fullmatch(rb'[0-9]{10}',s) for s in f[5:7]))
+              begin,end=map(int,f[5:7])
+              must(begin<=time.time()<end and 0<end-begin<=2592000)
+              sig=base64.b64decode(f[7],validate=True)
+              must(base64.b64encode(sig)==f[7])
+              from cryptography import x509
+              from cryptography.hazmat.primitives import hashes
+              from cryptography.hazmat.primitives.asymmetric import padding,rsa,ec
+              pub=x509.load_der_x509_certificate(der).public_key()
+              body=b'|'.join(f[:7])
+              if isinstance(pub,rsa.RSAPublicKey):
+                  pub.verify(sig,body,padding.PKCS1v15(),hashes.SHA256())
+              elif isinstance(pub,ec.EllipticCurvePublicKey):
+                  pub.verify(sig,body,ec.ECDSA(hashes.SHA256()))
+              else:
+                  raise ValueError()
+          import pathlib, tempfile, subprocess, secrets, os, time, hashlib
+          from cryptography.exceptions import InvalidSignature
+          os.umask(0o077)
+          with tempfile.TemporaryDirectory() as temp:
+              os.chdir(temp)
+              pathlib.Path("BtpOffer.java").write_text('''
+          import java.nio.file.*;
+          import java.security.*;
+          import java.time.Instant;
+          import java.util.*;
+          import static java.nio.charset.StandardCharsets.US_ASCII;
+
+          class BtpOffer {
+              public static void main(String[] args) throws Exception {
+                  var apk = Path.of("signed.apk");
+                  var der = Files.readAllBytes(Path.of("verified.der"));
+                  var digest = MessageDigest.getInstance("SHA-256");
+                  var hash = HexFormat.of().formatHex(digest.digest(Files.readAllBytes(apk)));
+                  char[] password = System.getenv("KS_PASS").toCharArray();
+                  var store = KeyStore.getInstance("PKCS12");
+                  try (var in = Files.newInputStream(Path.of("identity.p12"))) {
+                      store.load(in, password);
+                  }
+                  if (store.size() != 1) throw new GeneralSecurityException();
+                  String alias = store.aliases().nextElement();
+                  var cert = store.getCertificate(alias);
+                  if (!Arrays.equals(der, cert.getEncoded())) throw new GeneralSecurityException();
+                  String algorithm = switch (cert.getPublicKey().getAlgorithm()) {
+                      case "RSA" -> "SHA256withRSA";
+                      case "EC" -> "SHA256withECDSA";
+                      default -> throw new GeneralSecurityException();
+                  };
+                  long issued = Instant.now().getEpochSecond() - 60;
+                  String body = "NAXA-BTP-UPDATE-1|cm.naxa.btp|27|0.27|" + hash + "|" + issued + "|" + (issued + 2592000);
+                  Signature signer = Signature.getInstance(algorithm);
+                  signer.initSign((PrivateKey)store.getKey(alias, password));
+                  Arrays.fill(password, (char)0);
+                  signer.update(body.getBytes(US_ASCII));
+                  byte[] signature = signer.sign();
+                  signer.initVerify(cert);
+                  signer.update(body.getBytes(US_ASCII));
+                  if (!signer.verify(signature)) throw new SignatureException();
+                  String record = body + "|" + Base64.getEncoder().encodeToString(signature);
+                  if (record.length() > 2048) throw new IllegalArgumentException();
+                  Files.writeString(Path.of("offer.txt"), record, US_ASCII, StandardOpenOption.CREATE_NEW);
+              }
+          }
+          ''')
+              def call(cmd,ok=True):
+                  p=subprocess.run(cmd.split(),capture_output=True,timeout=45)
+                  assert (p.returncode==0)==ok
+                  return p.stdout
+              call("javac --release 17 BtpOffer.java")
+              apk=pathlib.Path("signed.apk")
+              for alg in ("RSA","EC"):
+                  os.environ["KS_PASS"]=secrets.token_hex(28)
+                  call("keytool -genkeypair -keystore identity.p12 -alias lab -keyalg "+alg+" -storetype PKCS12 -storepass:env KS_PASS -dname CN=TEST-ONLY -validity 1 -noprompt")
+                  der=call("keytool -exportcert -keystore identity.p12 -alias lab -storepass:env KS_PASS")
+                  cert=pathlib.Path("verified.der")
+                  cert.write_bytes(b"invalid")
+                  apk.write_bytes(secrets.token_bytes(1024))
+                  call("java BtpOffer",False)
+                  cert.write_bytes(der)
+                  call("java BtpOffer")
+                  file=pathlib.Path("offer.txt")
+                  value=file.read_bytes()
+                  verify_offer(apk,value,der)
+                  bad=[]
+                  for i,s in enumerate([b'BAD',b'cm.naxa.other',b'28',b'0.28',b'0'*64,b'9999999999',b'1000000000',b'QUJD']):
+                      fields=value.split(b'|')
+                      fields[i]=s
+                      bad.append(b'|'.join(fields))
+                  fields=value.split(b'|')
+                  fields[5]=str(int(fields[5])+1).encode()
+                  bad += [b'|'.join(fields),value+bytes([10]),value+b'|']
+                  for altered in bad:
+                      try: verify_offer(apk,altered,der)
+                      except (InvalidSignature,ValueError): continue
+                      raise AssertionError()
+                  apk.write_bytes(secrets.token_bytes(1024))
+                  try: verify_offer(apk,value,der)
+                  except ValueError: pass
+                  else: raise AssertionError()
+                  file.unlink()
+                  pathlib.Path("identity.p12").unlink()
+                  print("BTP_OFFER_027_OK",alg,"valid=1 rejected=13")
