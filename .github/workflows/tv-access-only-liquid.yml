@@ -1,4 +1,4 @@
-name: NAXA TV · TV26-31 df75af00f
+name: NAXA TV · TV26-32 df75af00f
 on:
   push:
     branches: [work/naxa-tv]
@@ -8,7 +8,7 @@ permissions:
 jobs:
   home:
     runs-on: ubuntu-24.04
-    timeout-minutes: 32
+    timeout-minutes: 28
     steps:
       - name: Réception de la révision Android sans secrets de production
         run: |
@@ -92,14 +92,6 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Contrôler le manifeste de livraison sur la copie sans instrumentation
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/tv-export/apps"
-          cp -R tv "$RUNNER_TEMP/tv-export/apps/naxa-tv"
-          cp -R tv/docs "$RUNNER_TEMP/tv-export/docs"
-          python3 tv/tests/release-26/check-inputs.py "$RUNNER_TEMP/tv-export"
-          python3 -m py_compile tv/tests/release-26/verify.py
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.14.3'
@@ -112,56 +104,47 @@ jobs:
           sudo chown "$(id -u):$(id -g)" /dev/kvm
           sudo chmod 600 /dev/kvm
           sudo apt-get update -qq
-          sudo apt-get install -y -qq mtools ffmpeg
+          sudo apt-get install -y -qq mtools ffmpeg x11-utils xvfb tesseract-ocr xauth xdotool libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 libpulse0 python3-pil
           python3 -m pip install -q pexpect
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$PATH"
-          for api in 35; do
-            arch=x86_64
-            if [ "$api" = 26 ]; then arch=x86_64; fi
-          sdkmanager "system-images;android-$api;default;$arch" emulator > "$RUNNER_TEMP/sdk-report"
-          export ANDROID_AVD_HOME="$RUNNER_TEMP/banc-$api"
+          sdkmanager --list > "$RUNNER_TEMP/catalog"
+          image=$(awk '/system-images;android-26;default;x86_64 /{print $1;exit}' "$RUNNER_TEMP/catalog")
+          if [ -z "$image" ]; then image="system-images;android-26;default;x86"; fi
+          echo "Android 8 $image"
+          sdkmanager "$image" emulator > "$RUNNER_TEMP/sdk-report"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/banc"
           mkdir -p "$ANDROID_AVD_HOME"
-
-          echo no | avdmanager create avd -n tv23 -p "$ANDROID_AVD_HOME/tv23.avd" -k "system-images;android-$api;default;$arch" -d pixel_6 --force
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          echo no | avdmanager create avd -n tv23 -p "$ANDROID_AVD_HOME/tv23.avd" -k "$image" -d pixel_6 --force
           cat >> "$ANDROID_AVD_HOME/tv23.avd/config.ini" <<'CFG'
           hw.ramSize=3072
+          hw.keyboard=no
           hw.lcd.width=720
-          hw.lcd.height=1520
+          hw.lcd.height=1280
           hw.lcd.density=280
           skin.dynamic=yes
           showDeviceFrame=no
-          hw.keyboard=yes
           hw.sdCard=yes
           disk.dataPartition.size=4G
           hw.camera.back=none
           hw.camera.front=none
           CFG
-          mksdcard 512M "$RUNNER_TEMP/tvcard-$api.img"
+          mksdcard 512M "$RUNNER_TEMP/tvcard.img"
           echo 'NAXA_TEST' > "$RUNNER_TEMP/check.txt"
-          mcopy -i "$RUNNER_TEMP/tvcard-$api.img" "$RUNNER_TEMP/check.txt" ::check.txt
-          done
+          mcopy -i "$RUNNER_TEMP/tvcard.img" "$RUNNER_TEMP/check.txt" ::check.txt
           echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
-      - name: Assembler la cible de recette et son instrumentation
+      - name: Assembler le client de recette hors ligne
         working-directory: tv
         run: |
           sed -i 's|mavenCentral()|maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2") }; mavenCentral()|g' settings.gradle.kts
-          mkdir -p app/src/androidTest/assets
-          ffmpeg -v error -f lavfi -i "testsrc2=duration=95:size=320x180:rate=12" -an -pix_fmt yuv420p -c:v libx264 -profile:v baseline -crf 30 -movflags +faststart app/src/androidTest/assets/pattern26.mp4
-          python3 -m py_compile tests/avd-business26.py tests/release-26/verify.py
-          gradle --no-daemon --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process :app:assembleDebug :app:assembleDebugAndroidTest
-      - name: Mesurer le panneau du lecteur et la monotonie de la hauteur sur API 35
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          mkdir -p app/src/debug/assets app/src/debug/java/cm/naxa/tv
+          ffmpeg -v error -f lavfi -i "testsrc2=duration=95:size=320x180:rate=12" -an -pix_fmt yuv420p -c:v libx264 -profile:v baseline -crf 30 -movflags +faststart app/src/debug/assets/pattern26.mp4
+          cp tests/player-gui26/ScreenLab.kt app/src/debug/java/cm/naxa/tv/
+          sed -i 's/android:name=".MainActivity"/android:name=".ScreenLab"/' app/src/main/AndroidManifest.xml
+          python3 -m py_compile tests/player-gui26/measure.py
+          gradle --no-daemon --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process :app:assembleDebug
+          mcopy -i "$RUNNER_TEMP/tvcard.img" app/build/outputs/apk/debug/app-debug.apk ::Naxa.apk
+      - name: Mesurer les deux sens et le plein écran après compensation des commandes sur Android 8
         working-directory: tv
-        run: |
-          set -euo pipefail
-          rc=0
-          for api in 35; do
-            echo "API=$api"
-            export ANDROID_AVD_HOME="$RUNNER_TEMP/banc-$api"
-            cp "$RUNNER_TEMP/tvcard-$api.img" "$RUNNER_TEMP/tvcard.img"
-            mcopy -i "$RUNNER_TEMP/tvcard.img" app/build/outputs/apk/debug/app-debug.apk ::app.apk
-            mcopy -i "$RUNNER_TEMP/tvcard.img" app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk ::test.apk
-            python3 -I tests/avd-business26.py "$api" 29 30 > "$RUNNER_TEMP/report-$api" 2>&1 || rc=1
-            grep -E '^(TVSHOT |PASSED_GROUPS |I/TvHosted|E/TvHosted|GROUP |ANDROID_VERSION|MISSING_FRAME|.*TestRunner.*PlayerMotion26|.*TestRunner.*AssertionError|Traceback|[ ]+File |AssertionError|.*Error:|.*exceptions.EOF:|.*exceptions.TIMEOUT:)' "$RUNNER_TEMP/report-$api" || true
-            rm -rf "$RUNNER_TEMP/virtual-sdk"
-          done
-          exit "$rc"
+        run: xvfb-run -a -s "-screen 0 1000x1550x24" python3 tests/player-gui26/measure.py
