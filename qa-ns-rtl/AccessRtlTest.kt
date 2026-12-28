@@ -52,7 +52,7 @@ class AccessRtlTest {
     }
     fun node(tag:String)=screen.onNodeWithTag(tag)
     node("services-accessibility").assertIsDisplayed().assertWidthIsAtLeast(48.dp)
-    node("login-theme-toggle").assertIsDisplayed()
+    node("login-theme-toggle").assertIsDisplayed().assertWidthIsAtLeast(48.dp)
     node("access-language").assertIsDisplayed().performClick()
     node("locale-ar").assertIsSelected().performClick()
     node("access-account").performScrollTo().assertTextContains("هل تحتاج إلى حساب؟")
@@ -79,6 +79,19 @@ class AccessRtlTest {
     screen.onNodeWithTag("login-password").assertExists()
  }
 
+ @Test fun stillAnimatesByDefault(){
+    var mode by mutableStateOf(0)
+    screen.setContent { NaxaServicesTheme(light=true) { LiquidAccess(mode){ androidx.compose.material3.Text("panel-"+it) } } }
+    screen.waitForIdle()
+    screen.mainClock.autoAdvance=false
+    screen.runOnIdle { mode=1 }
+    screen.mainClock.advanceTimeBy(96)
+    screen.onNodeWithTag("access-wave").assertExists()
+    screen.mainClock.advanceTimeBy(480)
+    screen.onNodeWithTag("access-wave").assertDoesNotExist()
+    screen.onNodeWithText("panel-1").assertExists()
+    screen.mainClock.autoAdvance=true
+ }
  @Test fun exploration()=instant(true)
  @Test fun animationsOff()=instant(false)
  private fun instant(exploring:Boolean){
@@ -96,10 +109,13 @@ class AccessRtlTest {
                 LoginScreen(false,null,"fr",{_,_,_->},{recovery=true},{},false,{},recovering=recovery,onRecoveryBack={recovery=false})
             }
         }
-        screen.mainClock.autoAdvance=false
+        screen.waitForIdle()
+    screen.mainClock.autoAdvance=false
         for(tag in listOf("access-recover","recovery-back-to-login","activation-open")){
             screen.onNodeWithTag(tag).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+            screen.runOnIdle { check(recovery==(tag=="access-recover")) }
             screen.mainClock.advanceTimeBy(80)
+            screen.waitForIdle()
             screen.onNodeWithTag("access-wave").assertDoesNotExist()
             screen.onNodeWithTag(when(tag){"access-recover"->"recovery-back-to-login";"activation-open"->"activation-code";else->"login-password"}).assertExists()
         }
