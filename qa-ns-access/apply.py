@@ -9,12 +9,14 @@ for path,old,new,many in delta['edits']:
     p.write_text(s.replace(old,new))
 for path,content in delta['added'].items():
     p=pathlib.Path(path)
-    assert not p.exists()
+    assert not p.exists() and path in delta['expect'] and not p.is_absolute() and '..' not in p.parts
+    p.parent.mkdir(parents=True,exist_ok=True)
     p.write_text(content)
 import base64
 for path,data in delta['binary'].items():
     p=pathlib.Path(path)
-    assert not p.exists() and path in delta['expect'] and p.parent==pathlib.Path("apps/android/naxa-services/src/main/res/drawable")
+    assert not p.exists() and path in delta['expect'] and path in ["apps/android/naxa-services/src/main/res/drawable/services_brand.png","apps/android/naxa-services/src/main/res/drawable/services_launcher.png","apps/android/naxa-services/src/main/res/mipmap-mdpi/ic_services.png","apps/android/naxa-services/src/main/res/mipmap-hdpi/ic_services.png","apps/android/naxa-services/src/main/res/mipmap-xhdpi/ic_services.png","apps/android/naxa-services/src/main/res/mipmap-xxhdpi/ic_services.png","apps/android/naxa-services/src/main/res/mipmap-xxxhdpi/ic_services.png"]
+    p.parent.mkdir(parents=True,exist_ok=True)
     p.write_bytes(base64.b64decode(data,validate=True))
 for path,h in delta['expect'].items():
     b=pathlib.Path(path).read_bytes()

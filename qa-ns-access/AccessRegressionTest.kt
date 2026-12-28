@@ -153,9 +153,24 @@ class AccessRegressionTest {
     navigate()
     period.assertTextContains("29 FCFA",substring=true)
  }
+ @Config(sdk=[26,35])
  @Test fun launcherBrand(){
     val ctx=org.robolectric.RuntimeEnvironment.getApplication()
-    Assert.assertEquals(R.drawable.services_launcher,ctx.applicationInfo.icon)
+    Assert.assertEquals(R.mipmap.ic_services,ctx.applicationInfo.icon)
+    val launcher=requireNotNull(ctx.packageManager.getLaunchIntentForPackage(ctx.packageName))
+    val activity=ctx.packageManager.getActivityInfo(requireNotNull(launcher.component),0)
+    Assert.assertEquals(R.mipmap.ic_services,activity.iconResource)
+    val drawable=ctx.resources.getDrawable(R.mipmap.ic_services,ctx.theme) as android.graphics.drawable.AdaptiveIconDrawable
+    Assert.assertNotNull(drawable.background)
+    Assert.assertNotNull(drawable.foreground)
+    if(android.os.Build.VERSION.SDK_INT>=33)Assert.assertNotNull(drawable.monochrome)
+    val mark=android.graphics.Bitmap.createBitmap(216,216,android.graphics.Bitmap.Config.ARGB_8888)
+    val fg=drawable.foreground
+    fg.setBounds(0,0,216,216)
+    fg.draw(android.graphics.Canvas(mark))
+    Assert.assertEquals(android.graphics.Color.rgb(221,58,51),mark.getPixel(108,108))
+    Assert.assertEquals(0,android.graphics.Color.alpha(mark.getPixel(10,10)))
+    Assert.assertNotEquals(R.drawable.services_brand,R.mipmap.ic_services)
     val icon=android.graphics.BitmapFactory.decodeResource(ctx.resources,R.drawable.services_launcher)
     Assert.assertEquals(icon.width,icon.height)
     Assert.assertTrue(icon.width>0)
