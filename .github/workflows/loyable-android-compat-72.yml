@@ -1,0 +1,462 @@
+name: Audrey · loyable-bulk10 · Loyable · compat-72
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/loyable-android-compat-72.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  api26:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      API: '26'
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: Loyable-0.1.4-5-Android.apk
+          github-token: ${{ github.token }}
+          run-id: 52241517971
+          skip-decompress: true
+          digest-mismatch: error
+      - name: Contrôler le fichier téléchargé
+        run: |
+          set -eu
+          if [ ! -f Loyable-0.1.4-5-Android.apk ] && [ -f Loyable-0.1.4-5-Android.apk.zip ]; then mv Loyable-0.1.4-5-Android.apk.zip Loyable-0.1.4-5-Android.apk; fi
+          echo '0276ea214883a88f242a0e3ce81f1fbd3c218e6037dd76be56e3c17ea0df5615  Loyable-0.1.4-5-Android.apk' | sha256sum -c
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs Loyable-0.1.4-5-Android.apk | grep -Fx 'Signer #1 certificate SHA-256 digest: ee4ae58ceed87fdd9576f037f2bd3b2deadc0135051a2258000c31b77b86f493'
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          cat > compat.sh <<'SCRIPT'
+          set -euo pipefail
+          set -x
+          sleep 8
+          pkg=cm.naxa.loyable
+          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "$API"
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell input keyevent 82
+          adb shell settings put system screen_off_timeout 1800000
+          adb shell settings put secure show_ime_with_hard_keyboard 0
+          adb shell settings put system font_scale 2
+          adb shell settings put global animator_duration_scale 0
+          adb shell settings get global animator_duration_scale | tr -d '\r' | grep -Ex '0([.]0+)?'
+          adb shell settings get system font_scale | tr -d '\r' | grep -Ex '2([.]0+)?'
+          adb install Loyable-0.1.4-5-Android.apk
+          base=$(adb shell pm path "$pkg" | tr -d '\r' | sed -n 's/^package://p')
+          test -n "$base"
+          adb pull "$base" installed.apk
+          cmp installed.apk Loyable-0.1.4-5-Android.apk
+          sha256sum installed.apk
+          adb shell dumpsys package "$pkg" | grep "versionCode=5 "
+          adb shell am start -W -n "$pkg/.MainActivity" > cold
+          grep -F 'Status: ok' cold
+          sleep 10
+          adb logcat -b crash -d -v raw | grep -F "Process: $pkg" && exit 1
+          adb shell pidof "$pkg"
+          cat > theme.py <<'THEME'
+          import subprocess as sp, time, re, sys, xml.etree.ElementTree as ET
+          def adb(*args):
+              return sp.check_output(['adb',*map(str,args)],timeout=45).decode().strip()
+          def read():
+              for _ in range(8):
+                  try:
+                      adb("shell","uiautomator dump /sdcard/theme.xml")
+                      root=ET.fromstring(adb("exec-out","cat","/sdcard/theme.xml"))
+                      for n in root.iter('node'):
+                          desc=n.attrib.get('content-desc','')
+                          if n.attrib.get('package')=='cm.naxa.loyable' and ('lumière' in desc or 'light' in desc):
+                              x,y,u,v=map(int,re.findall('[0-9]+',n.attrib['bounds']))
+                              return desc,(x+u)//2,(y+v)//2
+                  except (ET.ParseError,sp.CalledProcessError):
+                      pass
+                  time.sleep(1)
+              raise RuntimeError('theme control missing')
+          label,x,y=read()
+          if sys.argv[1]=='set':
+              adb('shell','input','tap',x,y)
+              time.sleep(3)
+              new=read()[0]
+              assert label!=new
+              open('preference','w').write(new)
+              print('THEME_CHOICE_WRITTEN')
+          else:
+              assert label==open('preference').read()
+              print('THEME_CHOICE_PRESERVED')
+          
+          THEME
+          python3 theme.py set
+          adb shell dumpsys window windows | grep mCurrentFocus || true
+          python3 - <<'SCREEN'
+          import subprocess as sp,time,re,xml.etree.ElementTree as ET
+          def cli(*args): return sp.check_output(['adb',*map(str,args)],timeout=45).decode().strip()
+          def snapshot():
+              cli('shell','uiautomator dump /sdcard/release-ui.xml')
+              root=ET.fromstring(cli('exec-out','cat','/sdcard/release-ui.xml'))
+              return [n.attrib for n in root.iter('node') if n.attrib.get('package')=='cm.naxa.loyable']
+          w,h=map(int,re.search(r'(\d+)x(\d+)',cli('shell','wm size')).groups())
+          print('VIEWPORT',w,h,flush=True)
+          import unicodedata
+          def label(n):
+              return " ".join(unicodedata.normalize('NFKD',n.get('text','')+' '+n.get('content-desc','')).encode('ascii','ignore').decode().lower().split())
+          for i in range(24):
+              try: nodes=snapshot()
+              except Exception as e:
+                  print('UI_ERROR',type(e).__name__,flush=True)
+                  time.sleep(2);continue
+              print('LOGIN',i,[(label(n)[:48],n.get('bounds')) for n in nodes if label(n) and n.get('password')!='true'][-5:],flush=True)
+              if not nodes:
+                  print('NO_FOCUS',cli('shell','dumpsys window windows | grep mCurrentFocus || true'),flush=True)
+                  raise RuntimeError('Unexpected foreground window')
+              link=next((n for n in nodes if 'verifier les mises a jour' in label(n) or 'check for updates' in label(n)),None)
+              if link:
+                  x,y,u,v=map(int,re.findall(r'\d+',link['bounds']))
+                  if min(v,h-140)-y>14 and u>x:
+                      cli('shell','input','tap',(x+u)//2,(y+min(v,h-140))//2)
+                      break
+              if i<5:
+                  cli('shell','input','swipe',w//3,h*2//5,w//3,h//12,220)
+              else:
+                  cli('shell','input','keyevent','KEYCODE_TAB')
+              time.sleep(1)
+          else: raise RuntimeError('No update link accessible on login')
+          for i in range(14):
+              time.sleep(2)
+              try: nodes=snapshot()
+              except Exception: continue
+              content=' '.join(n.get('text','') for n in nodes)
+              print('VERIFY',i,'version visible', '0.1.4' in content,flush=True)
+              if '0.1.4' in content:
+                  print('SOFTWARE_VERSION_VISIBLE')
+                  break
+          else: raise RuntimeError('No authoritative catalogue answer')
+          
+          SCREEN
+          adb shell input keyevent KEYCODE_BACK
+          sleep 3
+          adb shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity|ResumedActivity:|mFocusedActivity' | grep -F "$pkg/.MainActivity"
+          if adb logcat -b crash -d -v raw | grep -F "Process: $pkg"; then exit 1; fi
+          echo "COMPAT_SIGNED_OK api=$API"
+          SCRIPT
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 26
+          arch: x86_64
+          target: google_apis
+          profile: pixel_2
+          disable-animations: true
+          script: bash compat.sh
+  api31:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      API: '31'
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: Loyable-0.1.4-5-Android.apk
+          github-token: ${{ github.token }}
+          run-id: 52241517971
+          skip-decompress: true
+          digest-mismatch: error
+      - name: Contrôler le fichier téléchargé
+        run: |
+          set -eu
+          if [ ! -f Loyable-0.1.4-5-Android.apk ] && [ -f Loyable-0.1.4-5-Android.apk.zip ]; then mv Loyable-0.1.4-5-Android.apk.zip Loyable-0.1.4-5-Android.apk; fi
+          echo '0276ea214883a88f242a0e3ce81f1fbd3c218e6037dd76be56e3c17ea0df5615  Loyable-0.1.4-5-Android.apk' | sha256sum -c
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs Loyable-0.1.4-5-Android.apk | grep -Fx 'Signer #1 certificate SHA-256 digest: ee4ae58ceed87fdd9576f037f2bd3b2deadc0135051a2258000c31b77b86f493'
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          cat > compat.sh <<'SCRIPT'
+          set -euo pipefail
+          pkg=cm.naxa.loyable
+          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "$API"
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
+          adb shell svc wifi disable
+          adb shell svc data disable
+          adb shell settings put system screen_off_timeout 1800000
+          adb shell settings put system font_scale 2
+          adb shell settings get system font_scale | tr -d '\r' | grep -Ex '2([.]0+)?'
+          adb shell settings put global animator_duration_scale 0
+          test "$(adb shell settings get global animator_duration_scale | tr -d '\r')" = 0
+          adb install Loyable-0.1.4-5-Android.apk
+          base=$(adb shell pm path "$pkg" | tr -d '\r' | sed -n 's/^package://p')
+          test -n "$base"
+          adb pull "$base" installed.apk
+          cmp installed.apk Loyable-0.1.4-5-Android.apk
+          sha256sum installed.apk
+          adb shell dumpsys package "$pkg" | grep "versionCode=5 "
+          adb shell am start -W -n "$pkg/.MainActivity" > cold
+          grep -F 'Status: ok' cold
+          sleep 10
+          adb shell pidof "$pkg"
+          cat > theme.py <<'THEME'
+          import subprocess as sp, time, re, sys, xml.etree.ElementTree as ET
+          def adb(*args):
+              return sp.check_output(['adb',*map(str,args)],timeout=45).decode().strip()
+          def read():
+              for _ in range(8):
+                  try:
+                      adb("shell","uiautomator dump /sdcard/theme.xml")
+                      root=ET.fromstring(adb("exec-out","cat","/sdcard/theme.xml"))
+                      for n in root.iter('node'):
+                          desc=n.attrib.get('content-desc','')
+                          if n.attrib.get('package')=='cm.naxa.loyable' and ('lumière' in desc or 'light' in desc):
+                              x,y,u,v=map(int,re.findall('[0-9]+',n.attrib['bounds']))
+                              return desc,(x+u)//2,(y+v)//2
+                  except (ET.ParseError,sp.CalledProcessError):
+                      pass
+                  time.sleep(1)
+              raise RuntimeError('theme control missing')
+          label,x,y=read()
+          if sys.argv[1]=='set':
+              adb('shell','input','tap',x,y)
+              time.sleep(3)
+              new=read()[0]
+              assert label!=new
+              open('preference','w').write(new)
+              print('THEME_CHOICE_WRITTEN')
+          else:
+              assert label==open('preference').read()
+              print('THEME_CHOICE_PRESERVED')
+          
+          THEME
+          python3 theme.py set
+          python3 - <<'SCREEN'
+          import subprocess as sp,time,re,xml.etree.ElementTree as ET
+          def cli(*args): return sp.check_output(['adb',*map(str,args)],timeout=45).decode().strip()
+          def snapshot():
+              cli('shell','uiautomator dump /sdcard/release-ui.xml')
+              root=ET.fromstring(cli('exec-out','cat','/sdcard/release-ui.xml'))
+              return [n.attrib for n in root.iter('node') if n.attrib.get('package')=='cm.naxa.loyable']
+          w,h=map(int,re.search(r'(\d+)x(\d+)',cli('shell','wm size')).groups())
+          for i in range(12):
+              try: nodes=snapshot()
+              except Exception:
+                  time.sleep(2);continue
+              link=next((n for n in nodes if 'Vérifier les mises à jour' in n.get('text','')),None)
+              if link:
+                  x,y,u,v=map(int,re.findall(r'\d+',link['bounds']))
+                  if v-y>8 and u>x and v<=h:
+                      cli('shell','input','tap',(x+u)//2,(y+v)//2)
+                      break
+              cli('shell','input','swipe',w//2,h*3//4,w//2,h//4,550)
+              time.sleep(1)
+          else: raise RuntimeError('No update link accessible on login')
+          for i in range(14):
+              time.sleep(2)
+              try: nodes=snapshot()
+              except Exception: continue
+              content=' '.join(n.get('text','') for n in nodes)
+              if '0.1.4' in content:
+                  print('SOFTWARE_VERSION_VISIBLE')
+                  break
+          else: raise RuntimeError('No authoritative catalogue answer')
+          
+          SCREEN
+          adb shell input keyevent KEYCODE_BACK
+          sleep 3
+          adb shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity|ResumedActivity:' | grep -F "$pkg/.MainActivity"
+          if adb logcat -b crash -d -v raw | grep -F "Process: $pkg"; then exit 1; fi
+          echo "COMPAT_SIGNED_OK api=$API"
+          SCRIPT
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 31
+          arch: x86_64
+          target: google_apis
+          profile: Nexus 10
+          disable-animations: true
+          script: bash compat.sh
+  api35:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      API: '35'
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: Loyable-0.1.4-5-Android.apk
+          github-token: ${{ github.token }}
+          run-id: 52241517971
+          skip-decompress: true
+          digest-mismatch: error
+      - name: Contrôler le fichier téléchargé
+        run: |
+          set -eu
+          if [ ! -f Loyable-0.1.4-5-Android.apk ] && [ -f Loyable-0.1.4-5-Android.apk.zip ]; then mv Loyable-0.1.4-5-Android.apk.zip Loyable-0.1.4-5-Android.apk; fi
+          echo '0276ea214883a88f242a0e3ce81f1fbd3c218e6037dd76be56e3c17ea0df5615  Loyable-0.1.4-5-Android.apk' | sha256sum -c
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs Loyable-0.1.4-5-Android.apk | grep -Fx 'Signer #1 certificate SHA-256 digest: ee4ae58ceed87fdd9576f037f2bd3b2deadc0135051a2258000c31b77b86f493'
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          cp Loyable-0.1.4-5-Android.apk test.apk
+          mkdir -p docs/loyable/qualification/rc4
+          cat > docs/loyable/qualification/rc4/mesurer.py <<'PY'
+          import subprocess as sp,xml.etree.ElementTree as ET,time,re
+          def adb(*args):return sp.check_output(['adb',*map(str,args)],timeout=60).decode().strip()
+          def sh(*args):return adb('shell',*args)
+          pkg='cm.naxa.loyable'
+          assert sh('getprop ro.kernel.qemu')=='1'
+          assert sh('getprop ro.build.version.sdk')=='35'
+          sh('cmd connectivity airplane-mode enable');sh('svc wifi disable');sh('svc data disable')
+          assert sh('cmd connectivity airplane-mode')=='enabled'
+          sh('settings put system font_scale 1.6')
+          assert sh('settings get system font_scale')=='1.6'
+          assert 'Success' in adb('install','-r','test.apk')
+          def control():
+           for attempt in range(5):
+            try:
+             sh('rm -f /sdcard/qa.xml')
+             sh('uiautomator dump '+('--compressed ' if attempt%2 else '')+'/sdcard/qa.xml')
+             root=ET.fromstring(adb('exec-out','cat','/sdcard/qa.xml'))
+            except (ET.ParseError,sp.CalledProcessError):
+             time.sleep(2)
+             continue
+            for node in root.iter('node'):
+             a=node.attrib
+             label=a.get('content-desc','')
+             if a.get('package')==pkg and ('lumière' in label or 'light' in label):
+              x,y,u,v=map(int,re.findall('[0-9]+',a['bounds']))
+              return label,(x+u)//2,(y+v)//2
+            nodes=list(root.iter('node'))
+            print('HIERARCHY',attempt,'total',len(nodes),'app',sum(n.get('package')==pkg for n in nodes),'system',sum(n.get('package')=='com.android.systemui' for n in nodes),'focus',any('mCurrentFocus' in row and pkg+'/' in row for row in sh('dumpsys window windows').splitlines()),flush=True)
+            time.sleep(2)
+            packages=sorted({n.get('package','') for n in nodes if n.get('package','') in [pkg,'android','com.android.systemui','com.google.android.launcher','com.android.launcher3']})
+            print('THEME_WINDOW',packages,sh('dumpsys power | grep -m1 mWakefulness=').strip(),flush=True)
+           # Never infer that a toggle works when the Android hierarchy cannot expose it.
+           print('THEME_DIAGNOSTIC process',bool(sh('pidof '+pkg+' || true')),flush=True)
+           print('THEME_DIAGNOSTIC resumed',any(pkg+'/' in row and 'ResumedActivity' in row for row in sh('dumpsys activity activities').splitlines()),flush=True)
+           print('THEME_DIAGNOSTIC crash',('Process: '+pkg) in sh('logcat -b crash -d -v raw'),flush=True)
+           if 'root' in locals():
+            nodes=[n for n in root.iter('node') if n.attrib.get('package')==pkg]
+            print('THEME_DIAGNOSTIC nodes',len(nodes),'buttons',sum(n.attrib.get('clickable')=='true' for n in nodes),'switches',sum('Switch' in n.attrib.get('class','') for n in nodes),flush=True)
+           raise RuntimeError('No theme control')
+          def frame_times(label):
+           info=sh('dumpsys gfxinfo '+pkg+' framestats')
+           def value(key):
+            m=re.search('^'+key+': ([0-9]+)',info,re.M)
+            return int(m[1]) if m else -1
+           fields=['Total frames rendered','Janky frames','50th percentile','95th percentile','99th percentile']
+           raw=[value(k) for k in fields]
+           print('GFX',label,*raw,'pass' if 0<raw[3]<100 else 'out',flush=True)
+           rows=[]
+           for block in info.split('---PROFILEDATA---'):
+            lines=block.strip().splitlines()
+            if len(lines)<2 or not lines[0].startswith('Flags,'):continue
+            columns=lines[0].strip(', ').split(',')
+            for line in lines[1:]:
+             try:
+              frame=dict(zip(columns,map(int,line.strip(', ').split(','))))
+              if frame['FrameCompleted']<=frame['IntendedVsync'] or frame['FrameCompleted']>1<<61:continue
+              rows.append(frame)
+             except (ValueError,KeyError):continue
+           def duration(f):return (f['FrameCompleted']-f['IntendedVsync'])/1e6
+           if rows:
+            worst=max(rows,key=duration)
+            stages=['IntendedVsync','Vsync','HandleInputStart','AnimationStart','PerformTraversalsStart','DrawStart','SyncQueued','SyncStart','IssueDrawCommandsStart','SwapBuffers','FrameCompleted']
+            print('STAGES',label,'ms','flags',worst['Flags'],'max',round(duration(worst),2),*(str(round((worst[b]-worst[a])/1e6,2)) if a in worst and b in worst else '-' for a,b in zip(stages,stages[1:])),flush=True)
+            for channel,subset in [('after-first',rows[1:]),('unflagged',[f for f in rows if f['Flags']==0])]:
+             if subset:
+              ordered=sorted(duration(f) for f in subset)
+              print('SUBSAMPLE',label,channel,len(subset),round(ordered[(len(subset)*95+99)//100-1],2),flush=True)
+            ordered=sorted(duration(f) for f in rows)
+            print('SAMPLE',label,len(rows),'over700ms',sum(t>700 for t in ordered),'p95ms',round(ordered[(len(rows)*95+99)//100-1],2),flush=True)
+           assert raw[0]>0 and raw[3]>0
+          def reset():sh('dumpsys gfxinfo '+pkg+' reset')
+          def cold(label):
+           result=sh('am start -W -S -n '+pkg+'/.MainActivity')
+           assert 'Status: ok' in result and 'LaunchState: COLD' in result
+           print('START',label,int(re.search(r'TotalTime: (\d+)',result)[1]),flush=True)
+           time.sleep(6)
+           frame_times(label)
+          def interactions(name,mode):
+           label,x,y=control()
+           sh('settings put global animator_duration_scale '+str(mode))
+           assert float(sh('settings get global animator_duration_scale'))==mode
+           time.sleep(1)
+           reset()
+           for i in range(4):
+            sh('input tap',x,y)
+            time.sleep(3)
+            new,x,y=control()
+            assert new!=label
+            label=new
+           frame_times(name+'-theme-'+str(mode))
+           reset()
+           for _ in range(4):
+            sh('input swipe 530 1530 530 400 500')
+            time.sleep(.6)
+            sh('input swipe 530 400 530 1530 500')
+            time.sleep(.6)
+           frame_times(name+'-scroll-'+str(mode))
+           assert control()[0]==label
+          assert sh('getprop ro.build.version.sdk')=='35'
+          assert sh('getprop ro.kernel.qemu')=='1'
+          sh('settings put global animator_duration_scale 1')
+          sh('settings put system screen_off_timeout 1800000')
+          cold('clean')
+          cold('repeat-1')
+          cold('repeat-2')
+          interactions('stock',1)
+          interactions('stock',0)
+          sh('am force-stop '+pkg)
+          sh('settings put global animator_duration_scale 1')
+          assert 'Success' in sh('cmd package compile -m speed -f '+pkg)
+          cold('aot-1')
+          cold('aot-2')
+          interactions('aot',1)
+          print('RELEASE_PERF_MEASURED',flush=True)
+          
+          PY
+          cat > stock.sh <<'STOCK'
+          set -euo pipefail
+          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
+          adb shell settings put system screen_off_timeout 1800000
+          adb shell dumpsys power | grep -m 1 'mWakefulness=' || true
+          adb shell getprop sys.boot_completed | tr -d '\r' | grep -Fx 1
+          
+          echo "STOCK binary $(sha256sum test.apk)"
+          adb shell dumpsys SurfaceFlinger | grep -m 1 "GLES:" | sed "s/^/STOCK /" || true
+          python3 docs/loyable/qualification/rc4/mesurer.py | tee "$RUNNER_TEMP/frames.txt"
+          awk '/^GFX / {n++; if ($NF != "pass") bad++} END {print n,"séries,",bad+0,"hors budget"; exit (n!=11 || bad>0)}' "$RUNNER_TEMP/frames.txt"
+          
+          STOCK
+          cat > compat.sh <<'SCRIPT'
+          set -euo pipefail
+          adb shell wm dismiss-keyguard
+          adb shell input keyevent KEYCODE_HOME
+          sleep 25
+          echo "HOST $(nproc) CPUs"
+          adb shell dumpsys window windows | grep -m 1 mCurrentFocus || true
+          status=0
+          bash stock.sh || status=1
+          if [ "$status" != 0 ]; then
+            adb shell dumpsys window windows | grep -m 1 mCurrentFocus || true
+            adb shell dumpsys activity lastanr | grep -E 'ANR in |Reason:|No ANR' | head -4 || true
+            adb shell dumpsys gfxinfo cm.naxa.loyable | grep -E '^Pipeline=' || true
+          fi
+          base=$(adb shell pm path cm.naxa.loyable | tr -d '\r' | sed -n 's/^package://p')
+          adb pull "$base" installed.apk
+          cmp installed.apk test.apk
+          sha256sum installed.apk
+          exit "$status"
+          SCRIPT
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disable-animations: false
+          script: bash compat.sh
