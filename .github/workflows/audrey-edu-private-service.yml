@@ -6,9 +6,9 @@ on:
 permissions:
   contents: read
 env:
-  SOURCE: "90de43bcd1b8aafa08a918abe825e1f5fc8ea5e9"
+  SOURCE: "9c3baedc38d4e7c545f2940220fc810f8fbe8ad6"
   LANE: ea
-  PACK: "18ea57ece887e68d6e3f54b042c6b8f1b4f6469d0e840289e42edcb9b1cc19e7"
+  PACK: "8a8aa5d183989e0da9faaa256a31d17c877ee088140b5bcb149834687e11ed32"
 jobs:
   verify:
     runs-on: ubuntu-24.04
@@ -79,43 +79,19 @@ jobs:
               assert hashlib.sha1(b'blob '+str(len(data)).encode()+b'\0'+data).hexdigest()==sha
               path.parent.mkdir(exist_ok=True,parents=True)
               path.write_bytes(data)
-          Path(os.environ['RUNNER_TEMP'],'edu-origin').write_text(payload['origin'])
-          Path(os.environ['RUNNER_TEMP'],'edu-pub').write_text(payload['publishable'])
           print('EDU_AUDREY',env['SOURCE'],len(payload['files']))
           PY
-      - name: Vérifier la disponibilité et le refus sans session
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Migrer une base locale sans établissement connecté et vérifier les habilitations
         run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          import os, re, json, urllib.request, urllib.error
-          base=Path(os.environ['RUNNER_TEMP'],'edu-origin').read_text()
-          assert re.fullmatch('https://[a-z0-9]{20}[.]supabase[.]co',base)
-          class DenyRedirect(urllib.request.HTTPRedirectHandler):
-              def redirect_request(self,*a):return None
-          op=urllib.request.build_opener(DenyRedirect)
-          key=Path(os.environ['RUNNER_TEMP'],'edu-pub').read_text()
-          assert key.startswith('sb_publishable_')
-          settings=urllib.request.Request(base+'/auth/v1/settings',headers={'apikey':key})
-          with op.open(settings,timeout=15) as resp: providers=json.load(resp)['external']
-          print('EDU_PROVIDERS email',providers.get('email'),'phone',providers.get('phone'))
-          assert providers.get('email') is True
-          def req(path,data=None):
-              url=base+'/functions/v1/naxa-edu/'+path
-              try:
-                  resp=op.open(urllib.request.Request(url,data,headers={'Content-Type':'application/json'}),timeout=20)
-              except urllib.error.HTTPError as e: resp=e
-              body=resp.read(1024)
-              print('EDU_PROBE',path,resp.status,'private' if 'no-store' in resp.headers.get('cache-control','') else 'cache?')
-              assert 'no-store' in resp.headers.get('cache-control','')
-              return resp.status,json.loads(body)
-          code,body=req('health')
-          print('EDU_HEALTH',body.get('schoolService','unavailable'),body.get('contract'))
-          portal,denial=req('api/campus237/portal',b'{}')
-          login,invalid=req('login',b'{}')
-          assert code==200 and body.get('contract')==3 and body.get('schoolService') in ['configured','awaiting_enrolment']
-          for action in ('read','transition','rate','receipts'):
-              status,payload=req('api/campus237/portal',json.dumps({'action':action}).encode())
-              assert status==401 and payload=={'status':'unavailable'}
-              print('EDU_ACCESS_DENIED',action,status)
-          assert portal==401 and login==400 and denial==invalid=={'status':'unavailable'}
-          PY
+          set -euo pipefail
+          sudo systemctl start postgresql
+          sudo -u postgres createdb edu_ci_v3
+          psql_local(){ sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d edu_ci_v3; }
+          sed -e '/^\\ir .*edu_portal_v3.sql/r supabase/migrations/20261227142200_edu_portal_v3.sql' -e '/^\\ir .*edu_rules_v3.sql/r supabase/migrations/20261227143500_edu_rules_v3.sql' -e '/^\\ir /d' supabase/functions/naxa-edu/lab.sql | psql_local
+          psql_local < supabase/migrations/20261227160700_edu_parent_opinion.sql
+          psql_local < supabase/migrations/20261228063500_edu_workshop_followup.sql
+          node supabase/functions/naxa-edu/lab.test.mjs
+          node supabase/functions/naxa-edu/linked.test.mjs
