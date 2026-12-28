@@ -1,0 +1,160 @@
+name: Cotiz · mise à niveau signée 7 vers 8
+on:
+  push:
+    branches: [qa/cotiz-android-177ca0f2]
+    paths: ['.github/workflows/cotiz-upgrade-8.yml']
+permissions:
+  contents: read
+jobs:
+  temps:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/qa/cotiz-android-177ca0f2'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      APP: upgrade-ctz
+      SOURCE: 35832ff81dfac09a36eb8f7c2c5266aaf85b0095
+      CHECKSUM: 0029da5edc93a98ffa6699bc933063a316251a7433dcbaa21f33cc4be7f07744
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Vérifier les deux APK archivés et les certificats
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=qa%2Fcotiz-android-177ca0f2'
+          for i in range(90):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          assert len(ids)==2
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          import subprocess as sp, re
+          tools=Path(os.environ['ANDROID_HOME'])/'build-tools'/'35.0.0'
+          for code,expected,parts in zip((7,8),('8e06db0c8f94d77447f71e3617b50150c0c3f2ea123d6a3ef164da07b36b6b25',os.environ['CHECKSUM']),ids):
+              pieces=[]
+              for i,sha in enumerate(parts):
+                  for attempt in range(4):
+                      try:
+                          data=base64.b64decode(read("git/blobs/"+sha)['content'])
+                          break
+                      except Exception:
+                          if attempt==3:raise
+                          time.sleep(4)
+                  secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+                  aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'ctz-upgrade').derive(secret)
+                  aad=(expected+':'+str(i)).encode()
+                  pieces.append(AESGCM(aes).decrypt(data[32:44],data[44:],aad))
+              body=b''.join(pieces)
+              assert hashlib.sha256(body).hexdigest()==expected
+              path=str(code)+'.apk'
+              Path(path).write_bytes(body)
+              signed=sp.run([tools/'apksigner','verify','--verbose','--print-certs',path],capture_output=True,check=True,text=True)
+              assert re.findall('certificate SHA-256 digest: ([a-f0-9]{64})',signed.stdout)==['0e1865f3d17fa93d3126b1a383278aa9a96feb9870e9c6f97e89f2bc36b583a9']
+              badging=sp.run([tools/'aapt','dump','badging',path],capture_output=True,text=True,check=True).stdout
+              assert "package: name='cm.naxa.cotiz' versionCode='"+str(code)+"'" in badging
+              assert 'application-debuggable' not in badging and 'application-testOnly' not in badging
+              print('DEFAULT_SCHEMES',code,re.findall(r'Verified using (v[123]) scheme [^\n]+: (true|false)',signed.stdout))
+              for scheme,api in [(1,'23'),(2,'26'),(3,'35')]:
+                  selected=sp.run([tools/'apksigner','verify','--min-sdk-version',api,'--max-sdk-version',api,'--verbose','--print-certs',path],capture_output=True,text=True)
+                  print('SIGNATURE_CHECK',code,scheme,selected.returncode,re.findall(r'Verified using (v[123]) scheme [^\n]+: (true|false)',selected.stdout))
+                  assert selected.returncode==0
+                  assert re.search('Verified using v'+str(scheme)+r' scheme [^\n]+: true',selected.stdout)
+                  assert re.findall('certificate SHA-256 digest: ([a-f0-9]{64})',selected.stdout)==['0e1865f3d17fa93d3126b1a383278aa9a96feb9870e9c6f97e89f2bc36b583a9']
+              assert "sdkVersion:'26'" in badging and "targetSdkVersion:'35'" in badging
+              assert "versionName='0.1."+str(code-1)+"'" in badging
+              assert "launchable-activity: name='cm.naxa.cotiz.MainActivity'" in badging
+              assert set(re.findall("uses-permission: name='([^']+)'",badging))==set(["android.permission.INTERNET","android.permission.USE_BIOMETRIC","android.permission.ACCESS_NETWORK_STATE","android.permission.READ_SMS","android.permission.POST_NOTIFICATIONS","android.permission.RECEIVE_BOOT_COMPLETED","android.permission.USE_FINGERPRINT","android.permission.WAKE_LOCK","android.permission.FOREGROUND_SERVICE","cm.naxa.cotiz.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"])
+              assert set(re.findall("'([^']+)'",next(l for l in badging.splitlines() if l.startswith('native-code:'))))==set(["arm64-v8a","armeabi-v7a","x86","x86_64"])
+              print('CERTIFICATE_PACKAGE_OK',code,expected)
+              print('V1_V2_V3_SDK_PERMISSIONS_ABI_OK',code)
+          PY
+      - name: Isoler l’émulateur jetable
+        run: |
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 600 /dev/kvm
+          cat > upgrade.sh <<'SH'
+          set -euo pipefail
+          app=cm.naxa.cotiz
+          emu() { adb -s emulator-5554 "$@"; }
+          test "$(emu shell getprop ro.kernel.qemu | tr -d '\r')" = 1 || test "$(emu shell getprop ro.boot.qemu | tr -d '\r')" = 1
+          test "$(emu shell getprop ro.build.version.sdk | tr -d '\r')" = "$1"
+          emu install 7.apk | grep -q '^Success'
+          verify() {
+            emu shell dumpsys package "$app" > status
+            grep -q "versionCode=$1 " status
+            grep -E 'firstInstallTime=|userId=' status | sed 's/^[ ]*//' > "id$1"
+            grep -q 'firstInstallTime=' "id$1"
+            emu shell am start -W -n "$app/.MainActivity" | grep -q '^Status: ok'
+            sleep 4
+            emu shell pidof "$app" >/dev/null
+          }
+          verify 7
+          echo SIGNED_7_READY
+          emu install -r 8.apk | grep -q '^Success'
+          verify 8
+          echo SIGNED_8_STARTED
+          cmp -s id7 id8
+          remote=$(emu shell pm path "$app" | tr -d '\r' | sed 's/^package://')
+          case "$remote" in /data/app/*cm.naxa.cotiz-*/base.apk) ;; *) exit 1;; esac
+          emu pull "$remote" installed.apk >/dev/null 2>&1
+          cmp -s installed.apk 8.apk
+          echo SIGNED_UPGRADE_7_TO_8_PASS API$1
+          SH
+      - name: Mettre à jour sans désinstaller sur API 26
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 26
+          arch: x86_64
+          target: google_apis
+          profile: pixel_2
+          avd-name: cotiz26
+          disable-animations: false
+          script: bash upgrade.sh 26
+      - name: Mettre à jour sans désinstaller sur API 35
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_2
+          avd-name: cotiz35
+          disable-animations: false
+          script: bash upgrade.sh 35
+      - if: always()
+        run: rm -f 7.apk 8.apk installed.apk status id7 id8 recipient.txt "$RUNNER_TEMP/one-use.key"
