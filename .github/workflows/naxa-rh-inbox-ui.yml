@@ -1,0 +1,137 @@
+name: NAXA RH · Vues et messages du planning
+on:
+  push:
+    branches: [ci/naxa-rh-ui-20261227]
+    paths: ['.github/workflows/naxa-rh-inbox-ui.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa-rh-ui-20261227'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 42
+    env:
+      SOURCE: '8ef0836cbc43c724af6ed2ce5630c4b269d8f7f6'
+      DIGEST: 'e773452ac950a320947bab75d83a9d83ae888ae97e6e845b7957033967bb061d,f8837dfe749708399c59706736f0f0770b203db2d72476891139531bb3c5de65,e218a1288a48726da0ad95e74356d15d7132ca2c6acc0d5e243fd4df690bde4f,763afc6fae01aa0157082cf3b5d3254e3072698106223bd881c86266ca94f0d2,4f6a550457f54620fa2d3b4b2f5f204ce1438fe6addc48cebca497d2026860c9,8119e761d580ea490c068b8f7e03bb081238bec57f3e13e62b31b3db9aacaba8,46d635c2a744b7eeba5ba19ffda61ae35dbdb1a80b469518512671fc99045639,65fbf37e1de6b3f93073d669073dd1b804b5da823741b92d9b8ee5312d3c09d7,896ee84803fd09a4f0825aef16dfa33a00ef551cd83c1a232b24a00198196fad,94d3b6fb3530bdf09e5e3d56bda691fcde743cda508872224757801e77158733,5a535415c7ec06c834812aa990c9d1d681910d8a9710fb7c4b8b639139058b7e,1e8fb5c48b930e0b02cafc9ff764d08b82657bab7f578fb848dd3a5e2e750fb2'
+      APP: naxa-rh
+    steps:
+      - name: Clé éphémère de cette exécution
+        id: recipient
+        run: |
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          key=X25519PrivateKey.generate()
+          (Path(os.environ['RUNNER_TEMP'])/'rh-recipient.key').write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as out: print('pub='+pub,file=out)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rh-ui-recipient-${{ steps.recipient.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Récupérer le candidat Audrey chiffré et vérifier chaque blob
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          import base64,hashlib,json,os,time,urllib.request,urllib.error,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey,X25519PrivateKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          run=os.environ['GITHUB_RUN_ID']
+          aad=('naxa-rh-ui:'+run).encode()
+          url='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/ci-rh-ui-'+run+'.sealed?ref=ci%2Fnaxa-rh-ui-20261227'
+          req=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Cache-Control':'no-cache'})
+          for i in range(100):
+              try:
+                  with urllib.request.urlopen(req,timeout=20) as f:
+                      frames=json.loads(base64.b64decode(json.load(f)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503,504): raise
+              except (TimeoutError,urllib.error.URLError): pass
+              time.sleep(7)
+          else: raise SystemExit('Aucune entrée chiffrée')
+          path=Path(os.environ['RUNNER_TEMP'])/'rh-recipient.key'
+          key=X25519PrivateKey.from_private_bytes(path.read_bytes())
+          path.unlink()
+          files={}
+          hashes0=os.environ['DIGEST'].split(',')
+          assert len(hashes0)==len(frames)
+          for index,frame in enumerate(frames):
+              data=base64.b64decode(frame,validate=True)
+              shared=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+              aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'gh-ci-naxa-rh-ui').derive(shared)
+              buf=AESGCM(aes).decrypt(data[32:44],data[44:],aad+str(index).encode())
+              assert hashlib.sha256(buf).hexdigest()==hashes0[index]
+              part=json.loads(zlib.decompress(buf))
+              assert not files.keys() & part.keys()
+              files.update(part)
+          assert len(files)==107
+          for p,(mode,h,content) in files.items():
+              assert '..' not in Path(p).parts and '.git' not in Path(p).parts and mode in ('100644','100755')
+              assert p.startswith('apps/android/naxa-rh/')
+              b=base64.b64decode(content,validate=True)
+              assert hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==h
+              out=Path('candidate',p);out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b);out.chmod(int(mode[-3:],8))
+          print('Audrey',os.environ['SOURCE'],len(files),'blobs verified')
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          cache-disabled: true
+      - name: Préparer le miroir Maven Central
+        run: |
+          set -euo pipefail
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          cat > "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/central.gradle" <<'GRADLE'
+          gradle.settingsEvaluated { settings ->
+              [settings.pluginManagement.repositories,settings.dependencyResolutionManagement.repositories].each { rs ->
+                  rs.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url?.host == 'repo.maven.apache.org' && repo.url.path.replaceAll('/+$', '') == '/maven2') {
+                          repo.url = java.net.URI.create('https://maven-central.storage-download.googleapis.com/maven2/')
+                      }
+                  }
+              }
+          }
+          GRADLE
+      - name: Compose en JVM isolée
+        working-directory: candidate/apps/android/naxa-rh
+        run: |
+          set -eu
+          umask 077
+          cp qualification/layout/InboxLayoutTest.kt src/test/java/cm/naxa/rh/
+          cat qualification/layout/test.gradle.kts >>build.gradle.kts
+          result=0
+          gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g --console=plain testDebugUnitTest --tests cm.naxa.rh.InboxLayoutTest > "$RUNNER_TEMP/build.txt" 2>&1 || result=$?
+          python3 - <<'PY'
+          import pathlib,os,re,xml.etree.ElementTree as ET
+          cases=[c for f in pathlib.Path('build/test-results/testDebugUnitTest').glob('TEST-*.xml') for c in ET.parse(f).iter('testcase')]
+          for c in cases:
+              print('RH case',c.get('name'),[x.tag for x in c])
+              for x in c:
+                  print('failure type',x.get('type'),re.findall(r'[a-zA-Z]+[.]kt:[0-9]+',x.text or '')[:8])
+                  print('reason',[k for k in ['bounds','layout','scroll','selected','matching','fetch','displayed','resolve','timeout','class','shadow','download','manifest','Activity','expected','node','text'] if k in (x.text or '')[:500].lower()])
+          if not cases:
+              lines=(pathlib.Path(os.environ['RUNNER_TEMP'])/'build.txt').read_text().splitlines()
+              for line in lines:
+                  if re.search(r'^e: |^FAILURE|^Execution failed|^ERROR:|^A problem occurred|Could not (find|resolve)|^Plugin ',line.strip()): print(re.sub(r'https?://\S+','[url]',line.strip())[:180])
+          assert len(cases)==4 and all(not len(c) for c in cases)
+          print("RH layout cases passed",len(cases))
+          PY
+          exit "$result"
