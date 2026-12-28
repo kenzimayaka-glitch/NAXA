@@ -1,0 +1,71 @@
+name: My NAXA · Horloge Android JVM
+on:
+  push:
+    branches: [qualification/my-naxa-android-20261227]
+    paths: ['.github/workflows/my-naxa-clock-20261228.yml']
+permissions: {}
+jobs:
+  clock:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/qualification/my-naxa-android-20261227' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    env:
+      CANDIDATE: 6f6741186735fecdcf354207ceb94f6509f03ad0
+    steps:
+      - name: Sélectionner uniquement les sources publiques My NAXA à la révision exacte
+        run: |
+          set -eu
+          git init -q
+          git remote add origin https://github.com/audreymendomo23-netizen/FAMILLE-NAXA.git
+          git fetch --quiet --no-tags --depth=1 --filter=blob:none origin "$CANDIDATE" 2>"$RUNNER_TEMP/gitlog"
+          test "$(git rev-parse FETCH_HEAD)" = "$CANDIDATE"
+          git checkout -q FETCH_HEAD -- apps/android/my-naxa 2>>"$RUNNER_TEMP/gitlog"
+          test -z "$(git diff --name-only FETCH_HEAD -- apps/android/my-naxa)"
+          echo "MN_SOURCE_$CANDIDATE"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+          cache-disabled: true
+      - name: Compiler les transports et exécuter les tests temporels et de révocation
+        working-directory: apps/android/my-naxa
+        run: |
+          set -eu
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          log="$RUNNER_TEMP/compilation"
+          if ! gradle --no-daemon --no-build-cache --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g testDebugUnitTest --tests '*ServerTimeTest' --tests '*StaffApiTest' --tests '*NativeSessionTest' --tests '*StaffPasswordTest' --tests '*StaffIdentityContinuityTest' --tests '*RevocationDuringReadTest' --tests '*AccessBucketsTest' --tests '*StaffSalesPolicyTest' --tests '*StaffSubscriptionRevenueTest' --tests '*StaffSupportHandoffTest' compileDebugAndroidTestKotlin compileReleaseKotlin >"$log" 2>&1; then
+            python3 - <<'PY'
+          import re,os,pathlib
+          for l in (pathlib.Path(os.environ['RUNNER_TEMP'])/'compilation').read_text().splitlines():
+              hit=re.search(r'(\w+\.kt:\d+:\d+)|([A-Za-z0-9]+Test > [a-zA-Z0-9_]+ FAILED)|(:[a-zA-Z]+ FAILED)|(Could not resolve)|(SDK location not found)',l)
+              if hit:print('MN_ERROR_'+hit[0].replace(' ','_'))
+          PY
+            exit 1
+          fi
+      - name: Contrôler les résultats agrégés sans journaux applicatifs
+        if: always()
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as et
+          tests=bad=skipped=clock=0
+          for p in Path("apps/android/my-naxa/build/test-results/testDebugUnitTest").glob('TEST-*.xml'):
+              x=et.parse(p).getroot()
+              n=int(x.attrib['tests'])
+              tests+=n
+              bad+=int(x.attrib['errors'])+int(x.attrib['failures'])
+              skipped+=int(x.attrib['skipped'])
+              if p.name.endswith('ServerTimeTest.xml'):clock=n
+              for case in x.iter('testcase'):
+                  if case.find('failure') is not None:
+                      failure=case.find('failure')
+                      print('MN_FAIL_'+case.attrib['name'].split('[')[0]+'_'+failure.attrib['type'].split('.')[-1])
+          print(f'MN_TESTS_{tests}_CLOCK_{clock}_FAILED_{bad}_SKIPPED_{skipped}')
+          assert clock>=8 and bad==0 and skipped==0
+          PY
+      - name: Nettoyer le répertoire éphémère
+        if: always()
+        run: rm -rf apps .git "$RUNNER_TEMP/compilation" "$RUNNER_TEMP/gitlog"
