@@ -152,6 +152,39 @@ class AccessRegressionTest {
     Assert.assertTrue(icon.width>0)
     Assert.assertNotEquals(R.drawable.services_brand,R.drawable.services_launcher)
  }
+ @Config(sdk=[26,35],qualifiers="w320dp-h560dp")
+ @Test fun compactInputConnection(){
+    lateinit var view:android.view.View
+    var small by mutableStateOf(true)
+    var light by mutableStateOf(false)
+    var posted=""
+    val input="Xy7!"+java.util.UUID.randomUUID().toString().replace("-","")+"w".repeat(16)
+    screen.setContent {
+        view=androidx.compose.ui.platform.LocalView.current
+        NaxaServicesTheme(light=light){
+            Box(Modifier.width(320.dp).height(if(small) 268.dp else 560.dp)){
+                LoginScreen(false,null,"fr",{_,pw,_->posted=pw},{},{},light,{})
+            }
+        }
+    }
+    screen.onNodeWithTag("login-identifier").performScrollTo().performTextInput("NS-TEST01")
+    val field=screen.onNodeWithTag("login-password").performScrollTo().performClick()
+    screen.waitForIdle()
+    screen.runOnIdle {
+        val info=android.view.inputmethod.EditorInfo()
+        val ic=checkNotNull(view.onCreateInputConnection(info))
+        check(info.inputType and android.text.InputType.TYPE_MASK_VARIATION==android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        check(ic.commitText(input,1))
+    }
+    screen.waitForIdle()
+    field.assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
+    screen.runOnIdle { light=true; small=false }
+    screen.onNodeWithTag("login-submit").performScrollTo().performClick()
+    screen.runOnIdle { check(posted==input) }
+    val ctx=org.robolectric.RuntimeEnvironment.getApplication()
+    val ai=ctx.packageManager.getActivityInfo(android.content.ComponentName(ctx,MainActivity::class.java),0)
+    Assert.assertEquals(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,ai.softInputMode and android.view.WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST)
+ }
  @Test fun dayFrench()=render("fr",true,1f,"Besoin d’un compte ?")
  @Test fun nightEnglish()=render("en",false,1f,"Need an account?")
  @Test fun dayArabic()=render("ar",true,1f,"هل تحتاج إلى حساب؟")
