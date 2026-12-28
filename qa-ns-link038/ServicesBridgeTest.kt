@@ -35,8 +35,7 @@ class ServicesBridgeTest {
  private val site get()=cfg.getString("site")
  private val program get()=cfg.getString("program")
  private val index get()=if(android.os.Build.VERSION.SDK_INT==26)0 else 3
- private val grant get()=cardGrants(JSONObject().put("connected_card_programs",org.json.JSONArray().put(
-    JSONObject().put("site",site).put("program",program).put("code","points"))))
+ private val grant get()=cardGrants(cfg)
  private fun session(key:String):AuthSession {
     val account=AuthAccount(cfg.getString("actor"),"Test","promoter",cfg.getString("org"),"Test","team","fr",listOf(site),listOf(AuthSite(site,"S","Centre","","")),"pressing",cardGrants=grant)
     return AuthSession(cfg.getString(key),"",3600,false,account)
@@ -110,23 +109,54 @@ class ServicesBridgeTest {
     check(trusted.poster()==url)
     check(cardFrame(posterBitmap(url))==null)
  }
+ @Test fun webPngToAndroidOrder()=runBlocking {
+    val client=Client()
+    val card=client.join()
+    val view=client.web("refresh")
+    val bytes=java.util.Base64.getDecoder().decode(view.getString("qr").substringAfter("base64,"))
+    val png=javax.imageio.ImageIO.read(bytes.inputStream())
+    val pixels=png.getRGB(0,0,png.width,png.height,null,0,png.width)
+    val bitmap=android.graphics.Bitmap.createBitmap(pixels,png.width,png.height,android.graphics.Bitmap.Config.ARGB_8888)
+    val scanned=checkNotNull(cardFrame(bitmap))
+    check(scanned==card)
+    val a=CardBridge(session("a"),site,program,Client()::post)
+    val b=CardBridge(session("b"),site,program,Client()::post)
+    val order="order:"+cfg.getJSONArray("orders").getString(if(index==0)0 else 1)
+    check(a.read(scanned).getLong("cumulative")==0L)
+    check(a.earn(scanned,order).getLong("available")==1L)
+    check(client.web("refresh").getLong("cumulative")==1L)
+    check(client.web("leave").getBoolean("closed"))
+    check(runCatching{b.redeem(card,1)}.exceptionOrNull()?.message?.endsWith("410")==true)
+ }
  @Test fun contractServicesActivation()=runBlocking {
     val api=AuthApi(org.robolectric.RuntimeEnvironment.getApplication())
-    val code=(java.security.SecureRandom().nextInt(900000)+100000).toString()
-    val password=UUID.randomUUID().toString()+"Aa!"
-    val alias="atelier"+UUID.randomUUID().toString().take(6)
-    var accepted=false
-    val receiver:suspend (JSONObject)->JSONObject={req->
-        check(req.getString("app_code")=="naxa-services" && req.getString("action")=="activate_promoter")
-        check(req.getString("identifier")=="NS-12345678" && req.getString("personal_login")==alias)
-        check(req.getString("new_password")==password && req.length()==6)
-        val ok=!accepted&&req.getString("activation_code")==code
-        if(ok)accepted=true
-        JSONObject().put("activated",ok)
+    suspend fun send(path:String,body:JSONObject)=withContext(Dispatchers.IO) {
+        check(origin.matches(Regex("http://127[.]0[.]0[.]1:[0-9]+")))
+        val c=URL(origin+"/fixture/"+path).openConnection() as HttpURLConnection
+        try{
+            c.requestMethod="POST";c.doOutput=true;c.instanceFollowRedirects=false
+            c.readTimeout=5000;c.connectTimeout=5000
+            c.setRequestProperty("Content-Type","application/json")
+            c.outputStream.use{it.write(body.toString().toByteArray())}
+            val status=c.responseCode
+            check(status==200||status==400)
+            val stream=if(status==200)c.inputStream else c.errorStream
+            JSONObject(stream.bufferedReader().use{it.readText()})
+        }finally{c.disconnect()}
     }
-    suspend fun attempt(v:String)=api.activateVia(" ns-12345678 ",v,password,"\u200E"+alias,receiver)
+    val receipt=send("issue",JSONObject())
+    val identifier=receipt.getString("login_id")
+    val code=receipt.getString("activation_code")
+    check(identifier.matches(Regex("NS-[A-F0-9]{12}"))&&code.matches(Regex("[0-9]{6}")))
+    val password=UUID.randomUUID().toString()+"Aa1!"
+    val alias="atelier"+UUID.randomUUID().toString().take(6)
+    suspend fun attempt(v:String,name:String=alias)=api.activateVia(" "+identifier.lowercase(Locale.ROOT)+" ",v,password,"\u200E"+name){
+        check(it.getString("identifier")==identifier && it.getString("personal_login")==name && it.length()==6)
+        send("activation",it)
+    }
+    check(runCatching{attempt(code,"service.reserved")}.exceptionOrNull() is AuthApiException)
     check(runCatching{attempt("000000")}.exceptionOrNull() is AuthApiException)
-    attempt(code);check(accepted)
+    attempt(code)
     check(runCatching{attempt(code)}.exceptionOrNull() is AuthApiException)
  }
  @Test fun connectedCompose(){
@@ -158,10 +188,17 @@ class ServicesBridgeTest {
     screen.onNodeWithText(read).performScrollTo().assertHeightIsAtLeast(48.dp).performClick()
     waitFor(credit)
     screen.onNodeWithText(credit).performScrollTo().assertHasClickAction().performClick()
-    screen.onNodeWithText(confirm).performClick()
+    val cancel=if(ar)"إلغاء" else "Annuler"
+    waitFor(cancel)
+    screen.onNodeWithText(cancel).assertIsDisplayed().performClick()
+    check(runBlocking{client.web("refresh").getLong("cumulative")}==0L)
+    screen.onNodeWithText(credit).performScrollTo().assertIsDisplayed().performClick()
+    waitFor(confirm)
+    screen.onNodeWithText(confirm).assertIsDisplayed().performClick()
     waitFor(use)
     screen.onNodeWithText(use).performScrollTo().assertHeightIsAtLeast(48.dp).performClick()
-    screen.onNodeWithText(confirm).performClick()
+    waitFor(confirm)
+    screen.onNodeWithText(confirm).assertIsDisplayed().performClick()
     waitFor(if(ar)"المستخدم 1 · للمراجعة 0" else "Utilisés 1 · À régulariser 0")
     check(runBlocking{client.web("refresh").getLong("available")}==0L)
  }
