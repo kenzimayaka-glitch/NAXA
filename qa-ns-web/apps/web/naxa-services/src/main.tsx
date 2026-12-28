@@ -1,9 +1,9 @@
-import termsfr from "../../../assets/naxa-services/legal/TERMS_OF_USE_2026-11-v1.md?raw";
-import privacyfr from "../../../assets/naxa-services/legal/PRIVACY_POLICY_2026-11-v1.md?raw";
-import termsen from "../../../assets/naxa-services/legal/TERMS_OF_USE_2026-11-v1_EN.md?raw";
-import privacyen from "../../../assets/naxa-services/legal/PRIVACY_POLICY_2026-11-v1_EN.md?raw";
-import termsar from "../../../assets/naxa-services/legal/TERMS_OF_USE_2026-11-v1_AR.md?raw";
-import privacyar from "../../../assets/naxa-services/legal/PRIVACY_POLICY_2026-11-v1_AR.md?raw";
+import termsfr from "../../../../assets/naxa-services/legal/TERMS_OF_USE_2026-11-v1.md?raw";
+import privacyfr from "../../../../assets/naxa-services/legal/PRIVACY_POLICY_2026-11-v1.md?raw";
+import termsen from "../../../../assets/naxa-services/legal/TERMS_OF_USE_2026-11-v1_EN.md?raw";
+import privacyen from "../../../../assets/naxa-services/legal/PRIVACY_POLICY_2026-11-v1_EN.md?raw";
+import termsar from "../../../../assets/naxa-services/legal/TERMS_OF_USE_2026-11-v1_AR.md?raw";
+import privacyar from "../../../../assets/naxa-services/legal/PRIVACY_POLICY_2026-11-v1_AR.md?raw";
 const legalText={fr:{terms:termsfr,privacy:privacyfr},en:{terms:termsen,privacy:privacyen},ar:{terms:termsar,privacy:privacyar}};
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { SubscriptionPage } from "./erp/subscription";
