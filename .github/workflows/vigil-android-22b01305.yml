@@ -1,0 +1,206 @@
+name: Vigil Android · Qualification isolée · 2dd92987
+on:
+  push:
+    branches: [ci/vigil-android-22b01305]
+    paths: ['.github/workflows/vigil-android-22b01305.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/vigil-android-22b01305' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      SOURCE: 2dd929875c88ee37be0a6cb01c0c4c41d1646988
+      CHECKSUM: 9775a76954213b78a40408b922968c7c65b9aae2ad30c1ef66ac71986c0beac5
+      APP: vigil-android
+      OUTPUT: apps/android/naxa-security/build/outputs/apk
+      VARIANT: Release
+      PACKAGE_SHA256: 810cdf4543d5561bb37b0968c227818fda3d102c14c1f31c2181dcbea71e0596
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Recevoir uniquement les entrées de recette d’Audrey et vérifier leurs empreintes Git
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=ci%2Fvigil-android-22b01305'
+          for i in range(120):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          data=base64.b64decode(ids['sealed'],validate=True)
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+          plain=AESGCM(aes).decrypt(data[32:44],data[44:],None)
+          assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
+          pkg=json.loads(zlib.decompress(plain))
+          assert pkg['ref']==os.environ["SOURCE"]
+          for p,(mode,digest,size) in pkg['manifest'].items():
+              assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
+              b=base64.b64decode(pkg['files'][p])
+              assert len(b)==size and hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest, p
+              out=Path(p)
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+              out.chmod(int(mode[-3:],8))
+          props=pkg['props']
+          assert set(props)=={'securityPublishableKey','securityMediaOrigin'}
+          import re
+          assert re.fullmatch(r"https://[a-z0-9]+\.supabase\.co",props['securityMediaOrigin'])
+          assert re.fullmatch('sb_publishable_[a-zA-Z0-9_-]+',props['securityPublishableKey'])
+          target=Path(os.environ['RUNNER_TEMP'])/'vigil-props'
+          target.write_text(json.dumps(props))
+          target.chmod(0o600)
+          print('Sources vérifiées',len(pkg['manifest']))
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Compiler et contrôler les tests unitaires
+        run: |
+          set -eu
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 600 /dev/kvm
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;35.0.0' 'platform-tools' >/dev/null
+          cat > "$RUNNER_TEMP/central.gradle" <<'EOF'
+          settingsEvaluated { s ->
+              [s.pluginManagement.repositories, s.dependencyResolutionManagement.repositories].each { repos ->
+                  def mirror=repos.maven { url=uri('https://maven-central.storage-download.googleapis.com/maven2/') }
+                  repos.remove(mirror)
+                  repos.add(1,mirror)
+              }
+          }
+          EOF
+          (
+          export ORG_GRADLE_PROJECT_securityPublishableKey="$(jq -r '.securityPublishableKey' "$RUNNER_TEMP/vigil-props")"
+          export ORG_GRADLE_PROJECT_securityMediaOrigin="$(jq -r '.securityMediaOrigin' "$RUNNER_TEMP/vigil-props")"
+          gradle -I "$RUNNER_TEMP/central.gradle" -p apps/android/naxa-security/standalone --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx5g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" :naxa-security:assembleRelease >"$RUNNER_TEMP/release.log" 2>&1 || {
+            grep -E '^e: .*\.kt[s]?:[0-9]+' "$RUNNER_TEMP/release.log" | cut -c1-165 | tail -18 || true
+            exit 1
+          }
+          )
+          gradle -I "$RUNNER_TEMP/central.gradle" --stacktrace -p apps/android/naxa-security/standalone --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx5g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" :naxa-security:testDebugUnitTest :naxa-security:assembleDebug :naxa-security:assembleDebugAndroidTest >"$RUNNER_TEMP/build.log" 2>&1 || {
+            grep -v '^> Task' "$RUNNER_TEMP/build.log" | grep -E '^Caused by: |^e: .*\.kt[s]?:[0-9]+|^Execution failed for task|^FAILURE:|^ *> |^error:|^.*requires Android Gradle|^.*Could not resolve |^.*Could not find androidx' | cut -c1-288 | tail -40 || true
+            exit 1
+          }
+      - name: Contrôler le paquet Release non signé en privé
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          import hashlib
+          packages=list(Path('apps/android/naxa-security/build/outputs/apk/release').glob('*unsigned.apk'))
+          assert len(packages)==1
+          with ZipFile(packages[0]) as apk:
+              dex=[apk.read(n) for n in apk.namelist() if n.startswith('classes') and n.endswith('.dex')]
+              import os,json
+              conf=Path(os.environ['RUNNER_TEMP'])/'vigil-props'
+              assert all(any(val.encode() in d for d in dex) for val in json.loads(conf.read_text()).values())
+              assert any(b'/functions/v1/vigil-media' in d for d in dex)
+              conf.unlink()
+              print('Configuration HTTPS et accès public embarqués')
+              assert dex and not any('vigil_network_test' in n for n in apk.namelist())
+              assert all(not any(t in d for d in dex) for t in (b'sec_vigil_transaction',b'127.0.0.1:18763',b'vigil_lab_retry',b'VigilDebugCommandsKt',b'vigil-android-test.invalid'))
+              assert all(any(t in d for d in dex) for t in (b'sec_case_action',b'sec_support_action',b'vigil_case_receipts',b'vigil_patrol_receipts'))
+          print('Release unsigned isolation passed',hashlib.sha256(packages[0].read_bytes()).hexdigest())
+          PY
+      - name: Démarrer le laboratoire local
+        run: |
+          python3 apps/android/naxa-security/qualification/vigil_http.py serve >"$RUNNER_TEMP/lab.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/vigil.pid"
+          sleep 1
+          kill -0 "$(cat "$RUNNER_TEMP/vigil.pid")"
+      - name: Contrats, rondes, incidents, catalogue et matériel virtuel
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: |
+            adb shell cmd uimode night yes
+            adb shell settings put system font_scale 2.0
+            adb shell settings get system font_scale | grep -x 2.0
+            adb shell cmd uimode night | grep -i yes
+            adb shell settings put secure enabled_accessibility_services com.google.android.marvin.talkback/com.google.android.marvin.talkback.TalkBackService
+            adb shell settings put secure accessibility_enabled 1
+            sleep 8
+            adb shell settings get secure accessibility_enabled | grep -x 1
+            adb shell dumpsys accessibility | grep -Ei 'bound services|services:|talkback|touchExplorationEnabled' | cut -c1-150 | head -14
+            adb shell input keyevent KEYCODE_HOME
+            adb reverse tcp:18763 tcp:18763
+            gradle -I "$RUNNER_TEMP/central.gradle" -p apps/android/naxa-security/standalone --no-daemon --max-workers=2 :naxa-security:connectedDebugAndroidTest > "$RUNNER_TEMP/device.log" 2>&1
+            adb shell dumpsys accessibility | grep -Ei 'bound services|services:|talkback|touchExplorationEnabled' | cut -c1-150 | head -14
+            adb shell settings get secure accessibility_enabled | grep -x 1
+      - name: Relire SQLite après arrêt
+        if: always()
+        run: |
+          test -f "$RUNNER_TEMP/vigil.pid"
+          kill "$(cat "$RUNNER_TEMP/vigil.pid")"
+          sleep 1
+          python3 apps/android/naxa-security/qualification/vigil_http.py verify
+      - name: Vérifier les résultats sans publier les captures
+        if: always()
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          root=Path('apps/android/naxa-security/build')
+          for folder,minimum in [('test-results/testDebugUnitTest',46),('outputs/androidTest-results/connected',52)]:
+              cases=[c for f in (root/folder).rglob('TEST-*.xml') for c in ET.parse(f).iter('testcase')]
+              print(folder,len(cases))
+              for c in cases:
+                  for err in c:
+                      if err.tag in ('failure','error','skipped'):
+                          import re
+                          kinds=re.findall(r'(?:SECURITY_HTTP_\d+|[a-zA-Z]+(?:Exception|Error)|B[1-6]\.\d\d|\w+\.kt:\d+)',str(err.get('message',''))+' '+str(err.text))
+                          print('diagnostics',kinds[:15])
+                          print(c.get('name'),err.tag,err.get('type'),re.findall(r'(?:B\d\.\d\d|\w+\.kt:\d+)',str(err.text))[:12])
+              assert len(cases)>=minimum and all(c.find('failure') is None and c.find('error') is None and c.find('skipped') is None for c in cases)
+          for cls in ['RosterHoursInstrumentedTest','SecurityIncidentNotesTimelineTest','VigilHttpContractTest','VigilRoleAccessibilityTest','VigilNotificationTest','VigilLanguageNavigationTest']:
+              assert any(c.get('classname','').endswith('.'+cls) for c in cases)
+          PY
