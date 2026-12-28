@@ -12,8 +12,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 42
     env:
-      SOURCE: 4cce9ca8f99d216937f0d6e61e5d6af274a65039
-      CHECKSUM: c095c80b2653a27f2fcfc9bd54f7cb2b772ce9215f7fb444862d990b406c2670
+      SOURCE: a839401691fcd3c518fbe9553482c2208f0ccd11
+      CHECKSUM: de25f026a358caebb5ba24b65b9c96947e95c99ffb4b137196b9350c5c166667
       APP: agricolte-navigation
     steps:
       - name: Préparer le canal éphémère du runner
@@ -71,8 +71,7 @@ jobs:
           assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
           pkg=json.loads(zlib.decompress(plain))
           assert pkg['ref']==os.environ["SOURCE"]
-          assert len(pkg['manifest'])==322 and set(pkg['manifest'])==set(pkg['files'])
-          assert all(p.startswith("apps/android/kultiva/") or p=="docs/apps/kultiva/recette-android/AccessKeyboardTest.kt" for p in pkg['manifest'])
+          assert len(pkg["manifest"])==322 and all(x.startswith("apps/android/kultiva/") or x=="docs/apps/kultiva/recette-android/FinalExchangeTest.kt" for x in pkg["manifest"])
           for p,(mode,digest,size) in pkg['manifest'].items():
               assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
               b=base64.b64decode(pkg['files'][p])
@@ -111,21 +110,56 @@ jobs:
         run: |
           bash apps/android/kultiva/prepare-hero.sh
           bash apps/android/kultiva/prepare-fonts.sh
-      - name: Assembler exclusivement les entrées du contrôle du clavier
-        id: build
+      - name: Contrôler les règles de distribution sans lire de secret
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import subprocess,json
+          def read(path):
+              proc=subprocess.run(['gh','api','repos/kenzimayaka-glitch/NAXA/'+path],capture_output=True)
+              if proc.returncode!=0:return None
+              return json.loads(proc.stdout)
+          env=read('environments/production')
+          branch=read('branches/ci%2Fagricolte-navigation-20261227')
+          print('AGRI_BRANCH', 'unknown' if branch is None else 'protected' if branch.get('protected') else 'unprotected')
+          if env is None:
+              print('AGRI_ENV unavailable')
+          else:
+              p=env.get('deployment_branch_policy') or {}
+              review=any(x.get('type')=='required_reviewers' for x in env.get('protection_rules',[]))
+              print('AGRI_ENV', 'manual' if review else 'no_required_review', 'protected_only' if p.get('protected_branches') else 'custom' if p.get('custom_branch_policies') else 'unrestricted')
+              if p.get('custom_branch_policies'):
+                  spec=read('environments/production/deployment-branch-policies?per_page=100')
+                  if spec is None:print('AGRI_SCOPE unavailable')
+                  else:
+                      rules=spec.get('branch_policies',[])
+                      import fnmatch
+                      print('AGRI_SCOPE',len(rules),spec.get('total_count'),int(any(fnmatch.fnmatchcase('ci/agricolte-navigation-20261227',r['name']) for r in rules if r.get('type','branch')=='branch')))
+                      for name in ['main','ci/agricolte-navigation-20261227']:
+                          print('AGRI_EXACT',name,int(any(r.get('name')==name and r.get('type','branch')=='branch' for r in rules)))
+          files=read('contents/.github/workflows?ref=main')
+          if isinstance(files,list):
+              hits=[v['name'] for v in files if any(k in v['name'].lower() for k in ['agricolte','kultiva','sign','signature','distribution'])]
+              print('AGRI_EXISTING',len(hits),*hits)
+          inventory=read("actions/runners?per_page=100")
+          if inventory is None: print("AGRI_INVENTORY unavailable")
+          else: print("AGRI_ISOLATED",sum(any(label["name"]=="agricolte-endurance" for label in r["labels"]) and r["status"]=="online" and not r["busy"] for r in inventory["runners"]))
+          PY
+      - name: Contrôler les droits, les calculs et les parcours métier
         run: |
           set -eu
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' 'platform-tools' >/dev/null
           app=apps/android/kultiva
           mkdir -p "$app/src/debug"
           test ! -e "$app/src/debug/AndroidManifest.xml"
-          printf '%s\n' '<manifest xmlns:android="http://schemas.android.com/apk/res/android"><uses-permission xmlns:tools="http://schemas.android.com/tools" android:name="android.permission.INTERNET" tools:node="remove"/><application android:testOnly="true"/></manifest>' > "$app/src/debug/AndroidManifest.xml"
+          printf '%s\n' '<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:testOnly="true"/></manifest>' > "$app/src/debug/AndroidManifest.xml"
           printf '\nandroid { buildTypes.getByName("debug").isDebuggable = false }\n' >> "$app/build.gradle.kts"
-          cp docs/apps/kultiva/recette-android/AccessKeyboardTest.kt "$app/src/androidTest/java/cm/naxa/kultiva/AccessKeyboardTest.kt"
+          cp docs/apps/kultiva/recette-android/FinalExchangeTest.kt "$app/src/androidTest/java/cm/naxa/kultiva/FinalExchangeTest.kt"
           build_ok=0
           for backoff in 0 110 260; do
             sleep "$backoff"
-            if gradle --no-daemon -Dorg.gradle.internal.repository.max.retries=2 -Dorg.gradle.internal.repository.initial.backoff=3000 --max-workers=2 -Dorg.gradle.jvmargs="-Xmx6g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" -p apps/android/kultiva --stacktrace assembleDebug assembleDebugAndroidTest >"$RUNNER_TEMP/build.log" 2>&1; then
+            if gradle --no-daemon -Dorg.gradle.internal.repository.max.retries=2 -Dorg.gradle.internal.repository.initial.backoff=3000 --max-workers=2 -Dorg.gradle.jvmargs="-Xmx6g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" -p apps/android/kultiva --stacktrace assembleDebug assembleDebugAndroidTest assembleRelease >"$RUNNER_TEMP/build.log" 2>&1; then
               build_ok=1
               break
             fi
@@ -140,80 +174,66 @@ jobs:
             grep -Eo '[[:alnum:]]+Test > [[:alnum:]_]+ FAILED|[[:alnum:]]+Test\.kt:[0-9]+|[0-9]+ tests completed, [0-9]+ failed' "$RUNNER_TEMP/build.log" | head -30 || true
             exit 1
           }
+          python3 - <<'PY'
+          import hashlib,os,subprocess,zipfile
+          from pathlib import Path
+          out=Path('apps/android/kultiva/build/outputs/apk/release')
+          apks=list(out.glob('*.apk'))
+          assert len(apks)==1 and apks[0].name.endswith('-unsigned.apk')
+          apk=apks[0]
+          tools=Path(os.environ['ANDROID_HOME'])/'build-tools'/'36.0.0'
+          def run(*args):
+              return subprocess.run(args,capture_output=True,timeout=120)
+          badge=run(tools/'aapt','dump','badging',apk)
+          assert not badge.returncode
+          assert all(x in badge.stdout for x in [b"package: name='cm.naxa.kultiva'",b"versionCode='6'",b"versionName='0.2.4'",b"sdkVersion:'24'",b"targetSdkVersion:'36'"])
+          assert b'application-testOnly' not in badge.stdout and b'application-debuggable' not in badge.stdout
+          assert run(tools/'apksigner','verify',apk).returncode != 0
+          assert run(tools/'zipalign','-c','-P','16','4',apk).returncode == 0
+          with zipfile.ZipFile(apk) as archive:
+              assert archive.testzip() is None
+              assert len(archive.namelist())==len(set(archive.namelist()))
+              assert not any(n.lower().endswith(('.p12','.jks','.keystore','.env','.pem','.kt','.sql')) for n in archive.namelist())
+              for font,expected in [('inter','29160a80ff49ddcab2c97711247e08b1fab27a484a329ce8b813d820dc559031'),('plus-jakarta-sans','89b3fb38aa0d275d7a731d0d817a4f1622b316b4d7fbdedcf02ee9099ff68bc8')]:
+                  assert hashlib.sha256(archive.read('assets/field-fonts/'+font+'.ttf')).hexdigest()==expected
+                  assert len(archive.read('assets/field-fonts/'+font+'-OFL.txt'))>1000
+              assert len(archive.read('assets/agricolte_hero.jpg'))>1024
+          print('AGRI_UNSIGNED',apk.stat().st_size,hashlib.sha256(apk.read_bytes()).hexdigest())
+          apk.unlink()
+          PY
           test -c /dev/kvm
           if ! test -w /dev/kvm; then
             sudo chgrp "$(id -g)" /dev/kvm
             sudo chmod g+rw /dev/kvm
           fi
           test -w /dev/kvm
-          cat > "$RUNNER_TEMP/ime.sh" <<'CHECK'
+          cat > "$RUNNER_TEMP/access.sh" <<'CHECK'
           set -eu
-          trap 'echo AGRI_STEP "$LINENO"' ERR
           test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
-          level=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
-          test "$level" = "$1"
-          if test "$level" = 26; then
-            adb shell settings put global airplane_mode_on 1 || test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
-          else
-            adb shell cmd connectivity airplane-mode enable
-          fi
-          if test "$level" != 26; then
-            adb shell svc wifi disable
-            adb shell svc data disable
-          fi
-          androidCommand(){
-            rc=0
-            adb shell "$@" || rc=$?
-            test "$rc" = 0 || { test "$level" = 26 && test "$rc" = 137; }
-          }
-          androidCommand settings put secure show_ime_with_hard_keyboard 1
-          androidCommand settings put system font_scale 1.0
-          androidCommand input keyevent 224
-          if test "$level" != 26; then adb shell wm dismiss-keyguard; fi
-          androidCommand input keyevent KEYCODE_HOME
-          androidCommand wm size 720x1440
-          androidCommand wm density 320
-          androidCommand settings put global animator_duration_scale 0
-          androidCommand settings put global window_animation_scale 0
-          androidCommand settings put global transition_animation_scale 0
-          sleep 5
-          test "$(adb shell settings get secure show_ime_with_hard_keyboard | tr -d '\r')" = 1
+          adb shell cmd connectivity airplane-mode enable
+          adb shell svc wifi disable
+          adb shell svc data disable
           adb install -r -t "$(find apps/android/kultiva/build/outputs/apk/debug -name '*.apk' -print -quit)"
           adb install -r -t "$(find apps/android/kultiva/build/outputs/apk/androidTest/debug -name '*.apk' -print -quit)"
-          adb shell dumpsys package cm.naxa.kultiva > "$RUNNER_TEMP/package"
-          grep -q 'cm.naxa.kultiva' "$RUNNER_TEMP/package"
-          if grep -q android.permission.INTERNET "$RUNNER_TEMP/package"; then exit 1; fi
-          echo "AGRI_API $level"
-          if test "$level" = 26; then
-            sleep 12
-            adb shell ime list -a -s | tr -d '\r' > "$RUNNER_TEMP/keyboards"
-            latin=$(grep -i 'LatinIME' "$RUNNER_TEMP/keyboards" | head -1)
-            if test -n "$latin"; then
-              androidCommand ime enable "$latin" >/dev/null
-              androidCommand ime set "$latin" >/dev/null
-              echo AGRI_LATIN_IME
-            fi
-            androidCommand input keyevent 224
-            androidCommand input keyevent 82
-            androidCommand input keyevent KEYCODE_HOME
-            sleep 3
-            test "$(adb shell settings get secure default_input_method | tr -d '\r')" != null
-          fi
-          # A fresh emulator has no earlier app traces. Leave system logs intact.
-          file="$RUNNER_TEMP/ime-$level"
-          adb shell am instrument -w -e agricolteIsolated true -e class cm.naxa.kultiva.AccessKeyboardTest cm.naxa.kultiva.test/androidx.test.runner.AndroidJUnitRunner > "$file" || true
-          adb logcat -d -s AgricolteIme:I -v raw | tr -d '\r' | grep -E '^IME_[A-Z0-9_ ]+$' || true
-          grep -Eo 'AccessKeyboardTest.kt:[0-9]+|[A-Za-z]+Exception|[A-Za-z]+Error|Tests run: [0-9]+|Failures: [0-9]+|Process crashed|ControlBlank|ProtectionMissing|BlankKeyboard|KeyboardOverlap|ImeMissing|ImeStuck|Expected|Timed out|No node|No matching|Failed to assert|INSTRUMENTATION_FAILED|No compose hierarchies' "$file" | head -70 || true
-          grep -F "OK (6 tests)" "$file"
+          pkg=cm.naxa.kultiva
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
+          adb shell input keyevent KEYCODE_HOME
+          adb shell wm size 640x1480
+          adb shell wm density 320
+          adb shell settings put system font_scale 2.0
+          sleep 5
+          file="$RUNNER_TEMP/results"
+          adb shell am instrument -w -e class cm.naxa.kultiva.FinalExchangeTest cm.naxa.kultiva.test/androidx.test.runner.AndroidJUnitRunner > "$file" || true
+          grep -Eo 'FinalExchangeTest.kt:[0-9]+|[A-Za-z]+Exception|[A-Za-z]+Error|Tests run: [0-9]+|Failures: [0-9]+|Process crashed|Expected|Timed out|No node|No matching|Failed to assert|Actual|width|height|INSTRUMENTATION_FAILED|No compose hierarchies|lostReplyReconcilesOnceAfterRoomReopen|revokeBeforeFinalRead[A-Za-z]+|forkChoice[A-Za-z]+' "$file" | head -60 || true
+          grep -F "OK (5 tests)" "$file"
           CHECK
-      - name: Contrôler le clavier système et Retour sur API 26
-        if: success()
+      - name: Recette isolée du carnet et des dossiers à 320 dp et 200 %
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 26
+          api-level: 35
           arch: x86_64
           target: google_apis
           disable-animations: true
-          emulator-boot-timeout: 250
           profile: pixel_5
-          script: bash "$RUNNER_TEMP/ime.sh" 26
+          script: bash "$RUNNER_TEMP/access.sh"
