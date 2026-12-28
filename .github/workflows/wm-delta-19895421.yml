@@ -1,0 +1,77 @@
+name: WideMeet targeted laboratory
+on:
+  push:
+    branches: ['qa/widemeet-delta-19895421']
+    paths: ['.github/workflows/wm-delta-19895421.yml']
+permissions:
+  contents: read
+jobs:
+  services:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: audreymendomo23-netizen/FAMILLE-NAXA
+          ref: 198954217b13c416102083ef6f0250b65832026e
+          persist-credentials: false
+          sparse-checkout: |
+            docs/widemeet/hosted-edge
+            packages/widemeet-domain
+            packages/media-core
+            scripts/widemeet
+            apps/android/widemeet
+            packages/core-android
+      - name: Inventory of public WideMeet modules only
+        run: |
+          git ls-tree -r --name-only HEAD | grep -Ei '(widemeet|media-core).*(voice|transcri|speech|livekit|egress|synthes|translat|recording|billing|IdentityPanel|WideMeetPhoto)' | grep -E '\.(mjs|kt|ts|py)$' | head -90 || true
+          grep -E 'core-android|widemeet' settings.gradle.kts
+      - name: Isolated native Edge contracts
+        run: |
+          set -eu
+          node --version
+          node --experimental-strip-types --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import {randomBytes} from 'node:crypto';
+          let fn,role,ent,session=true,unexpected=0,reads=0,admission=null,admissions=0;
+          const env={SUPABASE_URL:'https://fixture.invalid',SUPABASE_SERVICE_ROLE_KEY:'fixture',SUPABASE_ANON_KEY:'fixture',WM_AUTH_QUALIFIED:'true',WM_BILLING_TEST:'true',WM_ROOM_QUALIFIED:'true',WM_WORKSPACE_CENTERS_QUALIFIED:'true',WM_DIRECT_CALL_SIGNAL_QUALIFIED:'true'};
+          globalThis.Deno={env:{get:k=>env[k]},serve:f=>fn=f};
+          globalThis.fetch=async (u,o)=>{
+           const path=String(u).split('/rest/v1/')[1];
+           if(path==='rpc/wm_direct_media_admission'){admissions++;return Response.json(admission)}
+           if(path==='rpc/wm_session_context')return Response.json(session?[{workspace_id:'isolated'}]:[]);
+           if(path==='rpc/wm_identity_action'&&JSON.parse(o.body).p_action==='profile')return Response.json({role,workspace_kind:role==='owner'?'individual':'enterprise'});
+           if(path==='wm_room_entitlements?select=plan,enabled,valid_until&workspace_id=eq.isolated&limit=1'){reads++;return Response.json(ent?[ent]:[])}
+           unexpected++;throw Error('unexpected request');
+          };
+          const post=(route,data)=>fn(new Request('https://fixture.invalid/'+route,{method:'POST',headers:{Authorization:'Bearer '+randomBytes(32).toString('hex')},body:JSON.stringify({app_id:'WIDEMEET',...data})}));
+          await import('./docs/widemeet/hosted-edge/v29/widemeet-room/index.ts');
+          const call_id=crypto.randomUUID();
+          const call=async status=>{
+           const r=await post('direct-media-grant',{call_id});
+           assert.equal(r.status,status);assert.equal(r.headers.get('cache-control'),'no-store');
+           const b=await r.json(); if(status!==200){assert.deepEqual(Object.keys(b),['error']); return}
+           const claims=JSON.parse(Buffer.from(b.token.split('.')[1],'base64url'));
+           assert.equal(b.url,'wss://fixture.invalid');assert.equal(claims.video.room,admission.room);assert.equal(claims.sub,admission.identity);
+           assert.deepEqual(claims.video.canPublishSources,admission.kind==='audio'?['microphone']:['camera','microphone']);
+           assert.equal(claims.video.roomAdmin,false);assert.equal(claims.video.roomRecord,false);assert.ok(b.expires_at<=admission.endMs);
+          };
+          await call(503);env.WM_MEDIA_QUALIFIED='true';await call(503);assert.equal(admissions,0);
+          env.WM_DIRECT_CALL_MEDIA_QUALIFIED='true';await call(403);assert.equal(admissions,1);
+          admission={room:'wm-direct-'+call_id,identity:crypto.randomUUID(),peer:crypto.randomUUID(),kind:'audio',endMs:Date.now()+30000};
+          await call(503);
+          Object.assign(env,{WM_LIVEKIT_URL:'ws://fixture.invalid',WM_LIVEKIT_API_KEY:'synthetic',WM_LIVEKIT_API_SECRET:randomBytes(32).toString('hex')});
+          await call(409);env.WM_LIVEKIT_URL='wss://fixture.invalid';await call(200);
+          admission.kind='video';await call(200);admission.endMs=Date.now()-1;await call(403);
+          assert.equal(unexpected,0);console.log('WM media gate: 8 synthetic requests PASS');
+          await import('./docs/widemeet/hosted-edge/v30/widemeet-auth/index.ts');
+          const run=(action='billing')=>post('identity',{action,data:{}});
+          for(role of ['manager','staff'])assert.equal((await run()).status,403);
+          assert.equal(reads,0);
+          for(role of ['promoteur','owner']){
+           ent=null;const r=await run();assert.equal(r.status,200);assert.equal(r.headers.get('cache-control'),'no-store');assert.deepEqual(await r.json(),{kind:role==='owner'?'individual':'enterprise',plan:null,valid_until:null,payment_available:false,intent_available:false});
+           for(const op of ['billing-create','billing-list','billing-cancel'])assert.equal((await run(op)).status,503);
+          }
+          role='promoteur';for(const [enabled,offset,valid] of [[false,86400000,false],[true,-86400000,false],[true,86400000,true]]){ent={enabled,plan:'premium',valid_until:new Date(Date.now()+offset).toISOString()};const r=await run();assert.equal(r.status,200);const b=await r.json();assert.equal(b.plan,valid?'premium':null);assert.equal(b.valid_until,valid?ent.valid_until:null)}
+          session=false;assert.equal((await run()).status,403);assert.equal(unexpected,0);assert.equal(reads,5);console.log('WM11 gateway contract PASS, 14 requests in memory');
+          JS
