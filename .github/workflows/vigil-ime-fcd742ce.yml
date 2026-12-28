@@ -1,4 +1,4 @@
-name: Vigil IME C · fcd742ce
+name: Vigil IME D · fcd742ce
 on:
   push:
     branches: [ci/vigil-android-22b01305]
@@ -135,6 +135,20 @@ jobs:
                   check((keyboardHeight() > threshold) == open) { "ime-state" }
               }
               // Only inspect contrast inside the live keyboard. No persisted pixel, field value or screenshot.
+              private fun tapIme(h: Int) {
+                  val metrics = activity.resources.displayMetrics
+                  val point = android.graphics.Point()
+                  activity.windowManager.defaultDisplay.getRealSize(point)
+                  val x = point.x * 0.35f
+                  val y = point.y - h + (h - metrics.density*48f)*0.43f
+                  val t = SystemClock.uptimeMillis()
+                  for (action in listOf(android.view.MotionEvent.ACTION_DOWN,android.view.MotionEvent.ACTION_UP)) {
+                      val ev = android.view.MotionEvent.obtain(t, SystemClock.uptimeMillis(), action, x, y, 0)
+                      ev.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+                      try { check(inst.uiAutomation.injectInputEvent(ev,true)) } finally { ev.recycle() }
+                      SystemClock.sleep(65)
+                  }
+              }
               private fun keyboardBands(h: Int): Int {
                   val raw = inst.uiAutomation.takeScreenshot() ?: return -1
                   val image = try { raw.copy(android.graphics.Bitmap.Config.ARGB_8888,false) } finally { raw.recycle() }
@@ -142,6 +156,7 @@ jobs:
                       val top = image.height - h
                       val bottom = image.height - (56 * context.resources.displayMetrics.density).toInt()
                       if (top < 0 || bottom - top < 96) return -2
+                      var maximum = 0
                       var bands = 0
                       for (j in 1..3) {
                           var active = 0
@@ -156,11 +171,12 @@ jobs:
                                       hi = maxOf(hi,l)
                                   }
                               }
+                              maximum=maxOf(maximum,hi)
                               if (hi-lo >= 55) active++
                           }
                           if (active >= 4) bands++
                       }
-                      return bands
+                      return if (maximum < 4) -3 else bands
                   } finally { image.recycle() }
               }
               private fun runCase(theme: String, id: String, index: Int) {
@@ -190,24 +206,34 @@ jobs:
                       check(value() == "v") { "typed" }
                       inst.runOnMainSync { clipboard.setPrimaryClip(ClipData.newPlainText("lab","31")) }
                       step("paste")
-                      field.performKeyInput { keyDown(Key.CtrlLeft); pressKey(Key.V); keyUp(Key.CtrlLeft) }
+                      SystemClock.sleep(350)
+                      field.assertIsFocused().performKeyInput { keyDown(Key.CtrlLeft); pressKey(Key.V); keyUp(Key.CtrlLeft) }
                       ui.waitForIdle()
+                      ui.waitUntil(5000) { value()=="v31" }
                       check(value()=="v31") { "paste-content" }
                       field.assertIsFocused()
                       awaitIme(true)
                       step("render")
                       val height = keyboardHeight()
+                      val secure = activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0
+                      step("key")
+                      tapIme(height)
+                      ui.waitUntil(5500) { value().length == 4 }
+                      val retained = value()
+                      check(retained.startsWith("v31") && retained.last().isLetter())
+                      field.assertIsFocused()
+                      awaitIme(true)
                       val bands = keyboardBands(height)
                       val bounds = field.fetchSemanticsNode().boundsInWindow
                       val top = activity.window.decorView.height - height
-                      trace("RENDER "+case+" h="+height+" top="+top+" field="+bounds.top.toInt()+"-"+bounds.bottom.toInt()+" bands="+bands)
+                      trace("RENDER "+case+" h="+height+" top="+top+" field="+bounds.top.toInt()+"-"+bounds.bottom.toInt()+" bands="+bands+" secure="+secure)
                       step("first")
                       inst.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
                       awaitIme(false)
                       ui.waitForIdle()
                       check(!activity.isFinishing && !activity.isDestroyed)
                       ui.onNodeWithTag("vigil-detail").assertExists()
-                      check(value()=="v31") { "retention" }
+                      check(value()==retained) { "retention" }
                       step("second")
                       inst.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
                       ui.waitUntil(10000) { ui.onAllNodesWithTag("vigil-catalogue").fetchSemanticsNodes().isNotEmpty() }
@@ -215,9 +241,10 @@ jobs:
                       check(!activity.isFinishing && !activity.isDestroyed)
                       trace("BACK_OK "+case)
                       step("geometry")
-                      val valid = bounds.height > 0 && bounds.bottom <= top + 2 && bands >= 2
+                      val valid = bounds.height > 0 && bounds.bottom <= top + 2 && secure
+                      if (bands < 2) trace("PIXELS_UNPROVEN "+case+" reason="+bands)
                       visuals.add(valid)
-                      trace((if (valid) "PASS " else "FAIL ")+case+" visibility")
+                      trace((if (valid) "PASS " else "FAIL ")+case+" back_layout_and_key")
                   } catch (e: Throwable) {
                       trace("FAIL "+case+" "+phase+" "+e.javaClass.simpleName)
                       throw e
@@ -238,8 +265,16 @@ jobs:
                               check(it.window.attributes.softInputMode and WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST == WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
                           }
                           ui.onNodeWithTag("vigil-tab-4").performClick()
+                          val search=ui.onNodeWithTag("vigil-search")
+                          search.performTouchInput { click() }
+                          awaitIme(true)
+                          val refBands=keyboardBands(keyboardHeight())
+                          trace("CONTROL "+theme+" "+id+" bands="+refBands)
+                          inst.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                          awaitIme(false)
+                          visuals.add(refBands >= 2)
                           for (i in 0 until if (id=="B1.03") 2 else 3) runCase(theme,id,i)
-                          check(visuals.all { it }) { "ime-contrast-or-overlap" }
+                          check(visuals.all { it }) { "ime-overlap-or-unprotected" }
                       }
                   } finally {
                       inst.runOnMainSync { clipboard.setPrimaryClip(ClipData.newPlainText("lab","")) }
@@ -294,10 +329,10 @@ jobs:
           adb shell wm density 480
           adb install -t apps/android/naxa-security/build/outputs/apk/debug/*.apk
           adb install -t apps/android/naxa-security/build/outputs/apk/androidTest/debug/*.apk
-          adb logcat -c
+          adb logcat -G 8M >/dev/null 2>&1 || true
           adb shell am instrument -w -r -e class cm.naxa.naxasecurity.VigilImeBackTest cm.naxa.naxasecurity.test/androidx.test.runner.AndroidJUnitRunner >"$RUNNER_TEMP/check.log" 2>&1
           adb logcat -d -v raw -s VigilIme:I > "$RUNNER_TEMP/measures"
-          grep -E '^(FAIL|RENDER|PASS|BACK_OK) ' "$RUNNER_TEMP/measures" || true
+          grep -E '^(FAIL|RENDER|PASS|BACK_OK|PIXELS_UNPROVEN|CONTROL) ' "$RUNNER_TEMP/measures" || true
           grep -E '^OK \(|^Tests run:|^INSTRUMENTATION_STATUS: (class|test)=|^INSTRUMENTATION_FAILED|^INSTRUMENTATION_RESULT: shortMsg=|VigilImeBackTest.kt:[0-9]+|^INSTRUMENTATION_STATUS: stack=[a-zA-Z.]+(Exception|Error)' "$RUNNER_TEMP/check.log" | cut -c1-152 | tail -35 || true
           test "$(grep -c '^PASS ' "$RUNNER_TEMP/measures")" = 16
           grep -q '^OK (6 tests)' "$RUNNER_TEMP/check.log"
