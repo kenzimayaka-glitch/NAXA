@@ -13,7 +13,7 @@ jobs:
     timeout-minutes: 55
     env:
       SOURCE: 5778879fbb9aa1cd0f09d97e4d1766e59b9f77f3
-      CHECKSUM: 50d4b4b6b60dd1a9cb1a691e67b26535e84f52efe0fce86731cd53e361fce017
+      CHECKSUM: d7089f5932cf99cff67f55d716df8c5c145cd49a3553148a16b3fe492424464c
       APP: agricolte-delta8
     steps:
       - name: Préparer le canal éphémère du runner
@@ -71,11 +71,13 @@ jobs:
           assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
           pkg=json.loads(zlib.decompress(plain))
           assert pkg['ref']==os.environ["SOURCE"]
-          probe="docs/apps/kultiva/recette-android/Code8DeltaProbe.kt"
-          assert len(pkg["manifest"])==322 and pkg["manifest"][probe][1]=="f1bcf9d524cc36207e5789f5d96d0fbc10975322"
-          assert all(x.startswith("apps/android/kultiva/") or x==probe for x in pkg["manifest"])
+          probe="docs/apps/kultiva/recette-android/profile_code8.py"
+          stress="docs/apps/kultiva/recette-android/Code8DeltaProbe.kt"
+          assert pkg["manifest"][stress][1]=="f1bcf9d524cc36207e5789f5d96d0fbc10975322"
+          assert len(pkg["manifest"])==323 and pkg["manifest"][probe][1]=="3c68d10ee78f115458f2d306270fc0275b5a5c61"
+          assert all(x.startswith("apps/android/kultiva/") or x in (probe,stress) for x in pkg["manifest"])
           core=json.loads(zlib.decompress(plain))
-          for k in ["manifest","files"]:del core[k][probe]
+          for k in ["manifest","files"]:del core[k][probe],core[k][stress]
           assert hashlib.sha256(zlib.compress(json.dumps(core,separators=(",",":")).encode(),9)).hexdigest()=="c5bc57d76de4a23c815ca9b2075f0284c269d863f30eb6e4fecbf15c7e6cfbe6"
           print("AGRI_CORE verified_321")
           for p,(mode,digest,size) in pkg['manifest'].items():
@@ -127,6 +129,7 @@ jobs:
           printf '%s\n' '<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:testOnly="true"/></manifest>' > "$app/src/debug/AndroidManifest.xml"
           printf '\nandroid { buildTypes.getByName("debug").isDebuggable = false }\n' >> "$app/build.gradle.kts"
           cp docs/apps/kultiva/recette-android/Code8DeltaProbe.kt "$app/src/androidTest/java/cm/naxa/kultiva/Code8DeltaProbe.kt"
+          python3 docs/apps/kultiva/recette-android/profile_code8.py
           python3 - <<'PATCH'
           from pathlib import Path
           f=next(Path('apps/android/kultiva/src/androidTest').rglob('LargeTextNavigationTest.kt'))
@@ -151,7 +154,7 @@ jobs:
                           check(perAction.size==costs.size)
                           for((k,v) in perAction.groupBy{it[0]}){
                               val row=listOf(index,k,v.size,v.count{it[1]>it[2]},v.count{it[1]>700_000_000L},vsync/1000)+
-                                  (1..7).map{j->p95(v.map{it[j]})}
+                                  (1..7).map{j->p95(v.map{it[j]})} + (waits.getOrNull(k.toInt()-1)?.div(1000L) ?: -1L)
                               android.util.Log.i("AgriFrame",row.joinToString(" "))
                           }''')
           f.write_text(s)
@@ -195,6 +198,7 @@ jobs:
           test -w /dev/kvm
           cat > "$RUNNER_TEMP/access.sh" <<'CHECK'
           set -eu
+          trap 'echo "AGRI_ERROR_LINE $LINENO"' ERR
           serial=$(adb get-serialno)
           [[ "$serial" =~ ^emulator-[0-9]+$ ]]
           device() { adb -s "$serial" "$@"; }
@@ -210,12 +214,15 @@ jobs:
           test "$api" = 26 || test "$api" = 35
           if test "$api" = 26; then
             device shell settings put global airplane_mode_on 1
-            device shell svc wifi disable
-            device shell svc data disable
+            echo AGRI_SET_AIRPLANE
+            device shell settings put global wifi_on 0
+            device shell settings put global mobile_data 0
+            echo AGRI_SET_RADIOS
             test "$(line settings get global airplane_mode_on)" = 1
             before=$(line settings get global boot_count)
             test "$(line getprop ro.kernel.qemu)" = 1
-            device reboot
+            echo AGRI_RESTART
+            device reboot || echo AGRI_ADB_RECONNECT
             sleep 10
             timeout 160s adb -s "$serial" wait-for-device
             for i in {1..90}; do
@@ -227,7 +234,7 @@ jobs:
             after=$(line settings get global boot_count)
             [[ "$after" =~ ^[0-9]+$ && "$after" -gt "$before" ]]
             device shell input keyevent KEYCODE_WAKEUP
-            device shell wm dismiss-keyguard
+            device shell input keyevent 82
             sleep 6
             test "$(line settings get global airplane_mode_on)" = 1
             test "$(line settings get global wifi_on)" = 0
@@ -236,7 +243,7 @@ jobs:
           else
             device shell cmd connectivity airplane-mode enable
           fi
-          device shell svc wifi disable
+          if test "$api" = 35; then device shell svc wifi disable; fi
           test "$(line settings get global airplane_mode_on)" = 1
           start=$(monotonic)
           apk=$(find apps/android/kultiva/build/outputs/apk/debug -name '*.apk' -print -quit)
@@ -251,7 +258,7 @@ jobs:
           device shell settings put global animator_duration_scale 1
           device shell settings put global transition_animation_scale 1
           device shell input keyevent KEYCODE_WAKEUP
-          device shell wm dismiss-keyguard
+          device shell input keyevent 82
           device shell input keyevent KEYCODE_HOME
           sleep 5
           apk=$(realpath "$apk")
@@ -260,7 +267,7 @@ jobs:
           probe(){
             local test="$1" label="$2"
             device shell am force-stop "$pkg"
-            device shell am instrument -w -e checkpoint "$phase" -e agricolteIsolated true -e agricolteTiming true -e class "cm.naxa.kultiva.$test" cm.naxa.kultiva.test/androidx.test.runner.AndroidJUnitRunner > "$label"
+            device shell am instrument -w -e checkpoint "${phase:-0}" -e variant "$variant" -e agricolteIsolated true -e agricolteTiming true -e class "cm.naxa.kultiva.$test" cm.naxa.kultiva.test/androidx.test.runner.AndroidJUnitRunner > "$label"
             if grep -Fq 'OK (1 test)' "$label"; then
               echo "AGRI_PASS $label"
               return 0
@@ -272,23 +279,25 @@ jobs:
           device logcat -c
           test "$(line settings get global airplane_mode_on)" = 1
           device logcat -c
-          phase=0
-          probe Code8DeltaProbe#timeBounds clock || fail=1
-          for phase in 0 1 2 3 4 5; do
-            probe Code8DeltaProbe#checkpoint "checkpoint$phase" || { fail=1; break; }
-          done
-          echo AGRI_STRESS_MS $(($(monotonic)-start))
-          for mode in initial speed; do
-            if test "$mode" = speed; then
-              device shell cmd package compile -m speed -f "$pkg" | grep -q Success
-            fi
+          if test "$api" = 26; then
+            variant=A
+            phase=0
+            probe Code8DeltaProbe#timeBounds clock || fail=1
+            for phase in 0 1 2 3 4 5; do
+              probe Code8DeltaProbe#checkpoint "checkpoint$phase" || { fail=1; break; }
+            done
+            echo AGRI_STRESS_MS $(($(monotonic)-start))
+          fi
+          device shell cmd package compile -m speed -f "$pkg" | grep -q Success
+          for mode in A1 B1 B2 A2; do
+            variant=${mode:0:1}
             device logcat -c
             echo AGRI_MODE "$mode"
             if probe FieldTimingTest profile; then
               device logcat -d -v raw -s AgricolteTiming:I | tr -d '\r' | awk 'NF==12 && /^[0-9 -]+$/ {print "AGRI_PROFILE",$0}' > frames
               cat frames
               test "$(wc -l < frames)" = 3 || fail=1
-              device logcat -d -v raw -s AgriFrame:I | tr -d '\r' | awk 'NF==13 && /^[0-9 -]+$/ {print "AGRI_FRAME",$0}' > detail
+              device logcat -d -v raw -s AgriFrame:I | tr -d '\r' | awk 'NF==14 && /^[0-9 -]+$/ {print "AGRI_FRAME",$0}' > detail
               cat detail
               python3 - <<'METRICS'
           rows=[list(map(int,l.split()[1:])) for l in open("frames")]
@@ -304,7 +313,17 @@ jobs:
           test "$(line settings get global airplane_mode_on)" = 1
           exit "$fail"
           CHECK
-      - name: Mesurer les actions et les reprises sur API 26
+      - name: Comparer le rendu A B B A sur API 35
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: false
+          profile: pixel_5
+          script: bash "$RUNNER_TEMP/access.sh"
+      - name: Comparer le rendu A B B A sur API 26
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         uses: reactivecircus/android-emulator-runner@v2
         with:
