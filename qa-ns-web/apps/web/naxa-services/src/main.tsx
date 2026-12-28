@@ -459,7 +459,7 @@ function App() {
         device: webDevicePayload(),
       }, anonKey);
       const nextSession = parseWebSession(data);
-      for(const document_type of ["terms","privacy"]){
+      if(!nextSession.requirePasswordChange)for(const document_type of ["terms","privacy"]){
         const document_version="2026-11-v1";
         if(data.account?.accepted_legal_documents?.includes(document_type+":"+document_version))continue;
         const proof=await authRequest({action:"accept_legal_document",document_type,document_version,locale:locale==="en"?"en":"fr"},nextSession.accessToken);
@@ -666,6 +666,13 @@ function App() {
       const updated = parseWebSession(data);
       if(!current()||scopeOf(updated)!==scopeOf(activeSession)||updated.requirePasswordChange)throw new Error("WEB_SESSION_CHANGED");
       sessionFence.current={generation:sessionFence.current.generation+1,scope:scopeOf(updated)};
+      for(const document_type of ["terms","privacy"]){
+        const document_version="2026-11-v1";
+        if(data.account?.accepted_legal_documents?.includes(document_type+":"+document_version))continue;
+        const proof=await authRequest({action:"accept_legal_document",document_type,document_version,locale:locale==="en"?"en":"fr"},updated.accessToken);
+        if(!proof.saved||proof.document_type!==document_type||proof.document_version!==document_version)throw Error("Enregistrement impossible");
+      }
+      if(!current())throw Error("WEB_SESSION_CHANGED");
       setAuthSession(updated);
       const changed=captureSession(updated);
       void hydrateWebRecords(updated).catch(()=>undefined);
@@ -1360,6 +1367,16 @@ function App() {
               <label>{t("Identifiant NAXA Services")}<input value={identifier} onChange={(e) => setIdentifier(e.target.value.toUpperCase())} placeholder="NS-000000" autoComplete="username" required /></label>
               {!showRecovery && <label>{t("Mot de passe")}<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required /></label>}
               {showRecovery && <label>{t("Note au responsable (facultatif)")}<textarea rows={3} value={recoveryNote} onChange={(e) => setRecoveryNote(e.target.value)} placeholder={t("Expliquez brièvement votre demande")} /></label>}
+              {!showRecovery&&<div className="access-legal">
+        <p>{t("En continuant, vous acceptez les Conditions générales d’utilisation et reconnaissez avoir pris connaissance de la Politique de confidentialité.")}</p>
+        {(["terms","privacy"] as const).map(kind=><details key={kind}>
+          <summary style={{minHeight:48}}>{kind==="terms"?t("Conditions générales d’utilisation"):t("Politique de confidentialité")} · 2026-11-v1</summary>
+          {(["fr","en","ar"] as const).map(lang=><details key={lang} lang={lang} dir={lang==="ar"?"rtl":"ltr"}>
+            <summary style={{minHeight:48}}>{lang==="fr"?"Français":lang==="ar"?"العربية":"English"}</summary>
+            <div style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{legalText[lang][kind]}</div>
+          </details>)}
+        </details>)}
+      </div>}
               {authMessage && <div className="notice" role="status">{t(customerMessage(authMessage))}</div>}
               <button className="btn primary" disabled={busy}>{busy ? t("Traitement…") : showRecovery ? t("Envoyer la demande") : t("Se connecter")}</button>
             </form>}
