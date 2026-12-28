@@ -1,0 +1,159 @@
+name: NAXA RH · Matrice Android FR EN
+on:
+  push:
+    branches: [ci/naxa-rh-ui-20261227]
+    paths: ['.github/workflows/naxa-rh-review-matrix.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa-rh-ui-20261227'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 42
+    env:
+      SOURCE: '8cc08f431bcdd896cbfeccc263d5513e01c905fb'
+      DIGEST: 'd4ec5ff6ba11d6ef09615bb86cc29b11558dd68fd0e7d29e17ed2593ead5a18e,c3b1f830ab3ac4bbc6c31f5a58dbf14164298410e628c92c8a3148c33a9d39f6,77d25483d54787c11ce49499fd18e4b58a8cc4ca038960d7e7d30ec76b212010,e0cb02dd1745d47ce4504453efce9fa3ffb00c2e5aaebed72e9e9b8e28600af2,b60a997ea727ab2e8754bb23e4199e51b458a717fd4ee72b07b1b94fec9e2625,ca30e639363ce9868f5d7eee884b0bd6410b821a7ca72e856ea0c17e159d2cfe,39187ff34828af14c52415de35ec6506472deee7f9aafc226a1f98033b13ecd2,20bc56e8e418e0d8c1cfe86e0f5ce92ebddf825f33eee9314240dd9572351ac2,7cabef2b22dbf75a67dc8641b3a5b06af36b80e0c3e39d901a94887652632b96,157ecec9c08b37e1c1b48e56d9cc2c50733e1a5d595df369001ee71ddb3252e8,d0d36628de0ea1d328c5f6d641786be4c12185ab054a37be28a9793addf39513'
+      APP: naxa-rh
+    steps:
+      - name: Clé éphémère de cette exécution
+        id: recipient
+        run: |
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          key=X25519PrivateKey.generate()
+          (Path(os.environ['RUNNER_TEMP'])/'rh-recipient.key').write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as out: print('pub='+pub,file=out)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rh-ui-recipient-${{ steps.recipient.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Récupérer le candidat Audrey chiffré et vérifier chaque blob
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          import base64,hashlib,json,os,time,urllib.request,urllib.error,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey,X25519PrivateKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          run=os.environ['GITHUB_RUN_ID']
+          aad=('naxa-rh-ui:'+run).encode()
+          url='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/ci-rh-ui-'+run+'.sealed?ref=ci%2Fnaxa-rh-ui-20261227'
+          req=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Cache-Control':'no-cache'})
+          for i in range(100):
+              try:
+                  with urllib.request.urlopen(req,timeout=20) as f:
+                      frames=json.loads(base64.b64decode(json.load(f)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503,504): raise
+              except (TimeoutError,urllib.error.URLError): pass
+              time.sleep(7)
+          else: raise SystemExit('Aucune entrée chiffrée')
+          path=Path(os.environ['RUNNER_TEMP'])/'rh-recipient.key'
+          key=X25519PrivateKey.from_private_bytes(path.read_bytes())
+          path.unlink()
+          files={}
+          hashes0=os.environ['DIGEST'].split(',')
+          assert len(hashes0)==len(frames)
+          for index,frame in enumerate(frames):
+              data=base64.b64decode(frame,validate=True)
+              shared=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+              aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'gh-ci-naxa-rh-ui').derive(shared)
+              buf=AESGCM(aes).decrypt(data[32:44],data[44:],aad+str(index).encode())
+              assert hashlib.sha256(buf).hexdigest()==hashes0[index]
+              part=json.loads(zlib.decompress(buf))
+              assert not files.keys() & part.keys()
+              files.update(part)
+          assert len(files)==77
+          for p,(mode,h,content) in files.items():
+              assert '..' not in Path(p).parts and '.git' not in Path(p).parts and mode in ('100644','100755')
+              assert p.startswith('apps/android/naxa-rh/')
+              b=base64.b64decode(content,validate=True)
+              assert hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==h
+              out=Path('candidate',p);out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b);out.chmod(int(mode[-3:],8))
+          print('Audrey',os.environ['SOURCE'],len(files),'blobs verified')
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          cache-disabled: true
+      - name: Préparer le miroir Maven Central et l'émulateur
+        run: |
+          set -euo pipefail
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          cat > "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/central.gradle" <<'GRADLE'
+          gradle.settingsEvaluated { settings ->
+              [settings.pluginManagement.repositories,settings.dependencyResolutionManagement.repositories].each { rs ->
+                  rs.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url?.host == 'repo.maven.apache.org' && repo.url.path.replaceAll('/+$', '') == '/maven2') {
+                          repo.url = java.net.URI.create('https://maven-central.storage-download.googleapis.com/maven2/')
+                      }
+                  }
+              }
+          }
+          GRADLE
+      - name: Compiler les variantes de test sans signature commerciale
+        working-directory: candidate/apps/android/naxa-rh
+        run: |
+          set -eu
+          umask 077
+          if ! gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g --console=plain assembleDebug assembleDebugAndroidTest > "$RUNNER_TEMP/build.txt" 2>&1; then
+            python3 - <<'PY'
+          import re,pathlib,os
+          log=(pathlib.Path(os.environ['RUNNER_TEMP'])/'build.txt').read_text(errors='replace')
+          for line in log.splitlines():
+              if re.search(r'^e: |^FAILURE|^> |^Execution failed|requires version|requires Android|^ERROR:|^A problem occurred|Could not (find|resolve)|^Plugin \[',line.strip()):
+                  print(re.sub(r'https?://\S+','[url]',line.strip())[:190])
+          PY
+            exit 1
+          fi
+          sudo chmod 666 /dev/kvm
+      - name: Navigation sur Android 15
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          disk-size: 2048M
+          disable-animations: true
+          script: |
+            cd candidate/apps/android/naxa-rh && gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.rh.ReviewStateTest > "$RUNNER_TEMP/rh-test.txt" 2>&1
+      - name: Vérifier les résultats Android
+        if: always()
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          cases=[case for f in Path("candidate/apps/android/naxa-rh/build/outputs/androidTest-results").rglob("*.xml") for case in ET.parse(f).iter("testcase")]
+          for case in cases:
+              print(case.get("classname"),case.get("name"),[x.tag for x in case])
+              for err in case:
+                  import re
+                  raw=err.text or ''
+                  frames=re.findall(r'\b([A-Za-z0-9_]+\.kt:\d+)\)',raw)
+                  print('frames',frames[:22])
+                  print('category',[k for k in ['already used','infinity','Key','negative','disposed','measure','attached','constraints','focus','size','width','height','Layout','offset','scroll','bounds','Cannot save','not supported','Expected','collection','matching','Could not','ime','index','No compose'] if k in raw[:220]])
+                  print(re.findall(r'(?:[A-Za-z]+Exception|AssertionError|[A-Za-z]+Test.kt:\d+)',err.text or '')[:8])
+          assert len(cases)==8
+          for required in ['ReviewStateTest']:
+              assert any(c.get("classname","").endswith(required) and not len(c) for c in cases)
+          assert all(not len(c) for c in cases)
+          print("Connected tests passed",len(cases))
+          PY
