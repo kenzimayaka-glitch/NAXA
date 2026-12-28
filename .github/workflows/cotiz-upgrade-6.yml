@@ -1,0 +1,135 @@
+name: Cotiz · mise à niveau signée 4 vers 6
+on:
+  push:
+    branches: [qa/cotiz-clock-538173eb]
+    paths: ['.github/workflows/cotiz-upgrade-6.yml']
+permissions:
+  contents: read
+jobs:
+  temps:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/qa/cotiz-clock-538173eb'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      APP: upgrade-ctz
+      SOURCE: 84ab13ebbba1d4b6685491f24245f824d43bb881
+      CHECKSUM: 02384e7a36ac450bcdcf534f2f3a411ed183848caa5846bf90800fa1021dd41f
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Vérifier les deux APK archivés et les certificats
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=qa%2Fcotiz-clock-538173eb'
+          for i in range(90):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          assert len(ids)==2
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          import subprocess as sp, re
+          tools=Path(os.environ['ANDROID_HOME'])/'build-tools'/'35.0.0'
+          for code,expected,parts in zip((4,6),('210014ac60cd03f7aef7a2242e66e418a5f3e72095b7e12f1c6a1eedcba0f31c',os.environ['CHECKSUM']),ids):
+              pieces=[]
+              for i,sha in enumerate(parts):
+                  for attempt in range(4):
+                      try:
+                          data=base64.b64decode(read("git/blobs/"+sha)['content'])
+                          break
+                      except Exception:
+                          if attempt==3:raise
+                          time.sleep(4)
+                  secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+                  aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'ctz-upgrade').derive(secret)
+                  aad=(expected+':'+str(i)).encode()
+                  pieces.append(AESGCM(aes).decrypt(data[32:44],data[44:],aad))
+              body=b''.join(pieces)
+              assert hashlib.sha256(body).hexdigest()==expected
+              path=str(code)+'.apk'
+              Path(path).write_bytes(body)
+              signed=sp.run([tools/'apksigner','verify','--print-certs',path],capture_output=True,check=True,text=True)
+              assert re.findall('certificate SHA-256 digest: ([a-f0-9]{64})',signed.stdout)==['0e1865f3d17fa93d3126b1a383278aa9a96feb9870e9c6f97e89f2bc36b583a9']
+              badging=sp.run([tools/'aapt','dump','badging',path],capture_output=True,text=True,check=True).stdout
+              assert "package: name='cm.naxa.cotiz' versionCode='"+str(code)+"'" in badging
+              assert 'application-debuggable' not in badging and 'application-testOnly' not in badging
+              print('CERTIFICATE_PACKAGE_OK',code,expected)
+          PY
+      - name: Isoler l’émulateur jetable
+        run: |
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 600 /dev/kvm
+          cat > upgrade.sh <<'SH'
+          set -euo pipefail
+          app=cm.naxa.cotiz
+          emu() { adb -s emulator-5554 "$@"; }
+          test "$(emu shell getprop ro.kernel.qemu | tr -d '\r')" = 1 || test "$(emu shell getprop ro.boot.qemu | tr -d '\r')" = 1
+          test "$(emu shell getprop ro.build.version.sdk | tr -d '\r')" = 35
+          emu install 4.apk | grep -q '^Success'
+          verify() {
+            emu shell dumpsys package "$app" > status
+            grep -q "versionCode=$1 " status
+            grep -E 'firstInstallTime=|userId=' status | sed 's/^[ ]*//' > "id$1"
+            grep -q 'firstInstallTime=' "id$1"
+            emu shell am start -W -n "$app/.MainActivity" | grep -q '^Status: ok'
+            sleep 4
+            emu shell pidof "$app" >/dev/null
+          }
+          verify 4
+          echo SIGNED_4_READY
+          emu install -r 6.apk | grep -q '^Success'
+          verify 6
+          echo SIGNED_6_STARTED
+          cmp -s id4 id6
+          remote=$(emu shell pm path "$app" | tr -d '\r' | sed 's/^package://')
+          case "$remote" in /data/app/*cm.naxa.cotiz-*/base.apk) ;; *) exit 1;; esac
+          emu pull "$remote" installed.apk >/dev/null 2>&1
+          cmp -s installed.apk 6.apk
+          echo SIGNED_UPGRADE_4_TO_6_PASS
+          SH
+      - name: Mettre à jour sans désinstaller sur Android 15
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          script: bash upgrade.sh
+      - if: always()
+        run: rm -f 4.apk 6.apk installed.apk status id4 id6 recipient.txt "$RUNNER_TEMP/one-use.key"
