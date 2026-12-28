@@ -1,0 +1,462 @@
+name: My NAXA · Signature officielle Android 0.3.1-5
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/audrey-famille-my-naxa-0905a499.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    permissions:
+      contents: read
+      actions: read
+
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main' && github.event_name == 'push'
+    environment: production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+          cache-disabled: true
+      - name: Créer une clé de réception à usage unique
+        id: key
+        run: |
+          umask 077
+          openssl genpkey -algorithm X25519 -out "$RUNNER_TEMP/receiver.pem"
+          openssl pkey -in "$RUNNER_TEMP/receiver.pem" -pubout -outform der | tail -c 32 | od -An -tx1 | tr -d ' \n' > "$RUNNER_TEMP/public.txt"
+          echo "pub=$(cat "$RUNNER_TEMP/public.txt")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mn-build-${{ steps.key.outputs.pub }}
+          path: ${{ runner.temp }}/public.txt
+          retention-days: 1
+      - name: Vérifier la capsule et les empreintes Git en mémoire
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          /usr/bin/python3 - <<'PY'
+          import base64, pathlib, os, hashlib, json, time, zlib, urllib.request, urllib.error, shutil
+          from cryptography.hazmat.primitives import serialization, hashes
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          keyfile=pathlib.Path(os.environ['RUNNER_TEMP'])/'receiver.pem'
+          private=serialization.load_pem_private_key(keyfile.read_bytes(),password=None)
+          keyfile.unlink()
+          run=os.environ["GITHUB_RUN_ID"]
+          req=urllib.request.Request('https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/my-naxa-build-'+run+'.sealed?ref=qualification%2Fmy-naxa-android-20261227',headers={'Authorization':'Bearer '+os.environ.pop('GH_TOKEN'),'Accept':'application/vnd.github.raw+json'})
+          for attempt in range(90):
+              try:
+                  with urllib.request.urlopen(req,timeout=18) as r: parts=r.read().decode().strip().split('.')
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(10)
+          else: raise SystemExit('No capsule')
+          def receive(i,part):
+              wire=base64.b64decode(part,validate=True)
+              ctx=('mn-build-0905a499-'+run+'-'+str(i)).encode()
+              key=HKDF(hashes.SHA256(),32,None,ctx).derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('95d2ed7b7f56ccabc4e2bb72137536e3ff3fc8bf734a16eeb69e878ea97dee4e'))))
+              return AESGCM(key).decrypt(wire[:12],wire[12:],ctx)
+          digests=["24eb0a329967a6a436bd5fc477c70795db7e5bf3bac6e31656dc5f1e7edb9c6f","5644ae7d5bd47fecca58281810d8ce07ac53ade7f5d63addfba3c6a19ca42f80","768beca0e10d14def5de61e1c9e8a308950a1cc8543f83f41c22c09dbaa7af66","14d061796a4fab024d8329137fa8d5c1639ffd002d16007a952046b322dcb8b5","54bbeeab46a7c29c138c209b689541d198a5d8477f7cdd1538fac2c5ec4d8fdc","742af994eff5c875bd664b32ddcee67823f983a8fac17d7e11f18a6b5098821e","059cc8c6d01a80adbf84a9d71fb58297f5632915dc5d4cc1880614846050dd80","83351b80280e8d191f289a65e3594ef4593ca49036b40dee4f78bd75406bd8c3","9718a472adf45e24b7b3214d4fbd8b8d07bcf5625f3b45153f1999f05dfdb86f","3fd6b4caf50fc5b97bd9a8b4227e35c47a609bf0b298755120869d42b205ba17","5eb86f34d0c49a6ceee2c45accc8743220ac9484d225045f22883e0822fda5d0","f5ecdc0d63d000eb97b91ff54c5fa52625be9a8d80e59568cc9c1cbdcb9f51c9","8c9298d113672e1ed7d7150802638ce41f98a4c1d61cf471e01b1a5fe5487ba8","1b43da9224f8a2392f12c882df99f201f2a805d5ad18c528b6ca36dcf5184bfa"]
+          assert len(parts)==len(digests)
+          for i,part in enumerate(parts):
+              data=receive(i,part)
+              assert hashlib.sha256(data).hexdigest()==digests[i]
+              for path,blob,val in json.loads(zlib.decompress(data)):
+                  target=pathlib.Path(path)
+                  assert not target.is_absolute() and '..' not in target.parts and not target.exists()
+                  raw=base64.b64decode(val)
+                  assert hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()==blob
+                  target.parent.mkdir(parents=True,exist_ok=True)
+                  target.write_bytes(raw)
+          origin,client=json.loads(pathlib.Path('settings').read_bytes())
+          pathlib.Path('settings').unlink()
+          with open(os.environ['RUNNER_TEMP']+'/mn.env','x') as env:
+              assert all(x.isprintable() and not any(y.isspace() for y in x) for x in (client,origin))
+              for name,x in [('MY_NAXA_PUBLISHABLE_KEY',client),('ORG_GRADLE_PROJECT_MY_NAXA_AUTH_ORIGIN',origin),('MN_APPROVED_ORIGIN_SHA256',hashlib.sha256(origin.encode()).hexdigest()),('MN_APPROVED_PUBLISHABLE_SHA256',hashlib.sha256(client.encode()).hexdigest())]:
+                  import shlex
+                  env.write('export '+name+'='+shlex.quote(x)+'\n')
+          print("MN_CAPSULE_OK")
+          PY
+      - name: Contrôler les 104 fichiers et la configuration
+        run: |
+          source "$RUNNER_TEMP/mn.env"
+          python3 guard.py sources android
+          python3 guard.py config
+      - name: Exécuter la suite JVM et compiler les tests Android
+        run: |
+          set -euo pipefail
+          umask 077
+          gradle --no-daemon -p android --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g testDebugUnitTest compileDebugAndroidTestKotlin > "$RUNNER_TEMP/unit.log" 2>&1 || {
+            grep -oE '[a-zA-Z0-9]+\.kt:[0-9]+:[0-9]+|Unresolved reference|Type mismatch|Execution failed for task .[:A-Za-z0-9]+' "$RUNNER_TEMP/unit.log" | tail -20 || :
+            grep -oE '[a-zA-Z0-9_.]+ > [a-zA-Z0-9_]+ FAILED' "$RUNNER_TEMP/unit.log" | head -20 || true
+            exit 1
+          }
+          python3 - <<'PY'
+          import glob,xml.etree.ElementTree as ET
+          cases=[x for p in glob.glob('android/build/test-results/testDebugUnitTest/TEST-*.xml') for x in ET.parse(p).iter('testcase')]
+          clock=sum(x.get('classname','').endswith('.ServerTimeTest') for x in cases)
+          assert len(cases)>=165 and clock>=10 and not any(x.find(k) is not None for x in cases for k in ('skipped','error','failure'))
+          print("MN_JVM_OK",len(cases),"CLOCK",clock)
+          PY
+      - name: Compiler la version 0.3.1 et exclure les données de recette
+        run: |
+          umask 077
+          set -euo pipefail
+          source "$RUNNER_TEMP/mn.env"
+          rm "$RUNNER_TEMP/mn.env"
+          gradle --no-daemon -p android --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g assembleRelease > "$RUNNER_TEMP/gradle.out" 2>&1 || { echo MN_GRADLE_FAILED; exit 1; }
+          export ANDROID_BUILD_TOOLS=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | grep -E '/[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          files=(android/build/outputs/apk/release/*-unsigned.apk)
+          test "${#files[@]}" = 1
+          mkdir "$RUNNER_TEMP/input"
+          mv "${files[0]}" "$RUNNER_TEMP/input/unsigned.apk"
+          python3 guard.py unsigned "$RUNNER_TEMP/input/unsigned.apk"
+      - name: Encrypt the verified unsigned APK for the signing runner
+        shell: bash
+        env:
+          TRANSFER: ${{ secrets.ANDROID_TRANSPORT_CERT_B64 }}
+        run: |
+          set -euo pipefail
+          set +x
+          umask 077
+          tmp="$(mktemp -d "$RUNNER_TEMP/cms.XXXXXXXX")"
+          trap 'rm -rf -- "$tmp"; rm -f -- "$RUNNER_TEMP/input/unsigned.apk"' EXIT
+          {
+            test -n "$TRANSFER"
+            printf %s "$TRANSFER" | base64 -d >"$tmp/cert"
+            unset TRANSFER
+            openssl x509 -in "$tmp/cert" -noout -checkend 0
+            openssl cms -encrypt -binary -aes-256-gcm -in "$RUNNER_TEMP/input/unsigned.apk" -outform DER -out "$RUNNER_TEMP/input/unsigned.cms" "$tmp/cert"
+            test -s "$RUNNER_TEMP/input/unsigned.cms"
+          } >/dev/null 2>&1
+      - name: Transfer only the encrypted CMS envelope
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: input-my-naxa-${{ github.run_id }}
+          path: ${{ runner.temp }}/input/unsigned.cms
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+          overwrite: true
+
+  sign:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main' && github.event_name == 'push'
+    environment: production
+    runs-on: ubuntu-24.04
+    needs: build
+    name: Signature / my-naxa
+    timeout-minutes: 25
+    steps:
+      - name: Contrôler la provenance et l’intégrité du transfert
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP: my-naxa
+          RUN: ${{ github.run_id }}
+          EXPECTED: ${{ github.sha }}
+        run: |
+          import os,sys,json,hashlib,zipfile,io,subprocess,pathlib
+          base='repos/kenzimayaka-glitch/NAXA/actions/'
+          def request(path):
+              for i in range(3):
+                  proc=subprocess.run(['gh','api',base+path],capture_output=True,timeout=90)
+                  if proc.returncode==0:return proc.stdout
+              sys.exit('Lecture GitHub refusée')
+          try:
+              os.umask(0o077)
+              run=os.environ['RUN']
+              src='runs/'+run
+              ref=json.loads(request(src))
+              if not (str(ref['id'])==run and ref['head_sha']==os.environ['EXPECTED'] and ref['head_branch']=='main'
+                      and ref['path']=='.github/workflows/audrey-famille-my-naxa-0905a499.yml' and ref['event'] in ['push','workflow_dispatch']
+                      and ref['head_repository']['full_name']=='kenzimayaka-glitch/NAXA'):
+                  sys.exit('Origine de compilation non approuvée')
+              name='input-'+os.environ['APP']+'-'+run
+              items=[i for i in json.loads(request(src+'/artifacts?per_page=100'))['artifacts'] if i['name']==name and not i['expired']]
+              if len(items)!=1:sys.exit('Transfert absent ou ambigu')
+              item=items[0]
+              if item['size_in_bytes']>400000000:sys.exit('Archive hors limites')
+              data=request('artifacts/'+str(item['id'])+'/zip')
+              if 'sha256:'+hashlib.sha256(data).hexdigest()!=item.get('digest'):sys.exit('Empreinte du transfert non validée')
+              with zipfile.ZipFile(io.BytesIO(data)) as z:
+                  if z.namelist()!=['unsigned.cms'] or z.infolist()[0].file_size>400000000:sys.exit('Format du transfert refusé')
+                  root=pathlib.Path(os.environ['RUNNER_TEMP'])/'sealed'
+                  root.mkdir(mode=0o700)
+                  (root/'in.cms').write_bytes(z.read('unsigned.cms'))
+              print('ORIGIN_AND_DIGEST_OK')
+          except Exception: sys.exit('Récupération contrôlée impossible')
+      - name: Vérifier le paquet Release sur une machine sans code source
+        env:
+          TRANSPORT_KEY: ${{ secrets.ANDROID_TRANSPORT_KEY_B64 }}
+          TRANSPORT_CERT: ${{ secrets.ANDROID_TRANSPORT_CERT_B64 }}
+          PINS: ${{ secrets.ANDROID_RELEASE_PINS_B64 }}
+          APP: my-naxa
+        shell: python
+        run: |
+          import os,sys,subprocess,pathlib,base64,json,re,zipfile
+          try:
+              os.umask(0o077)
+              root=pathlib.Path(os.environ['RUNNER_TEMP'])/'sealed'
+              os.chdir(root)
+              pin=json.loads(base64.b64decode(os.environ.pop('PINS'),validate=True))[os.environ['APP']]
+              for name,var in [('cert','TRANSPORT_CERT'),('transport','TRANSPORT_KEY')]:
+                  pathlib.Path(name).write_bytes(base64.b64decode(os.environ.pop(var),validate=True))
+              proc=subprocess.run(['openssl','cms','-decrypt','-binary','-inform','DER','-in','in.cms','-out','in.apk','-inkey','transport','-recip','cert'],capture_output=True)
+              pathlib.Path('transport').unlink()
+              if proc.returncode:sys.exit('Enveloppe non authentifiée')
+              sdk=pathlib.Path(os.environ['ANDROID_HOME'])/'build-tools'
+              tools=max([p for p in sdk.iterdir() if re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+',p.name) and (p/'apksigner').is_file()],key=lambda p:tuple(map(int,p.name.split('.'))))
+              def call(*args):
+                  return subprocess.run([tools/args[0],*args[1:]],capture_output=True,timeout=60)
+              details=call('aapt','dump','badging','in.apk')
+              package=re.search(rb"(?m)^package: name='([a-zA-Z0-9_.]+)'",details.stdout)
+              if b"package: name='cm.naxa.mynaxa.nativeqa' versionCode='5' versionName='0.3.1'" not in details.stdout or details.returncode or not package or package[1].decode()!=pin['package'] or b'application-debuggable' in details.stdout or b'application-testOnly' in details.stdout: sys.exit('Paquet refusé')
+              with zipfile.ZipFile('in.apk') as z:
+                  if any(re.search(r'(?i)(?:^META-INF/[^/]+\.(?:SF|RSA|DSA|EC)$|\.(?:jks|keystore|p12|pfx|pem|key)$|(?:^|/)(?:\.env|google-services\.json|service-account\.json|key\.properties)$)',n) for n in z.namelist()):sys.exit('Contenu refusé')
+              unsigned=call('apksigner','verify','in.apk')
+              if unsigned.returncode!=1 or b'DOES NOT VERIFY' not in unsigned.stderr+unsigned.stdout:sys.exit('Signature préexistante ou indéterminée')
+              if call('zipalign','-c','4','in.apk').returncode:sys.exit('Alignement refusé')
+              pathlib.Path('tools').write_text(str(tools))
+              print('RELEASE_PACKAGE_OK')
+          except Exception: sys.exit('Contrôle du paquet impossible')
+      - name: Signer et comparer les deux empreintes officielles
+        shell: python
+        env:
+          KS64: ${{ secrets.MY_NAXA_ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.MY_NAXA_ANDROID_KEYSTORE_PASSWORD }}
+          PINS: ${{ secrets.ANDROID_RELEASE_PINS_B64 }}
+          APP: my-naxa
+        run: |
+          import os,sys,pathlib,subprocess,base64,json,re
+          os.umask(0o077)
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'sealed'
+          os.chdir(root)
+          try:
+              pin=json.loads(base64.b64decode(os.environ.pop('PINS'),validate=True))[os.environ['APP']]
+              if not os.environ.get('KS_PASS') or not os.environ.get('KS64'):sys.exit('Identité absente')
+              path=pathlib.Path('identity.p12')
+              path.write_bytes(base64.b64decode(os.environ.pop('KS64'),validate=True))
+              tools=pathlib.Path(pathlib.Path('tools').read_text())
+              import hashlib
+              public=subprocess.run(['openssl','pkcs12','-clcerts','-nokeys','-in',str(path),'-passin','env:KS_PASS'],capture_output=True,timeout=25)
+              if public.returncode or public.stdout.count(b'-----BEGIN CERTIFICATE-----')!=1:sys.exit('KEYSTORE_UNREADABLE')
+              issuer=subprocess.run(['openssl','x509','-outform','DER'],input=public.stdout,capture_output=True,timeout=25)
+              if issuer.returncode or hashlib.sha1(issuer.stdout).hexdigest()!=pin['cert1'] or hashlib.sha256(issuer.stdout).hexdigest()!=pin['cert256']:sys.exit('KEY_MISMATCH')
+              print('CERT_REF_VERIFIED')
+              args=[tools/'apksigner','sign','--ks',str(path),'--ks-type','PKCS12','--ks-pass','env:KS_PASS','--key-pass','env:ENTRY_PASS']
+              env={k:os.environ[k] for k in ('PATH','JAVA_HOME','HOME','LANG') if k in os.environ}
+              env['KS_PASS']=os.environ.pop('KS_PASS')
+              env['ENTRY_PASS']=env['KS_PASS']
+              args.extend(['--out','signed.apk','in.apk'])
+              signed=subprocess.run(args,capture_output=True,timeout=100,env=env,stdin=subprocess.DEVNULL)
+              path.unlink()
+              env.clear()
+              if signed.returncode:sys.exit('Signature impossible')
+              verification=subprocess.run([tools/'apksigner','verify','--verbose','--print-certs','signed.apk'],capture_output=True,timeout=90)
+              out=verification.stdout.decode('utf-8',errors='replace')
+              if verification.returncode or not re.search(r'(?m)^Verified using v[23](?:\.1)? scheme.*: true\s*$',out):sys.exit('Signature Android non validée')
+              if not re.search(r'(?m)^Number of signers: 1\s*$',out):sys.exit('Nombre de signataires incorrect')
+              proof=subprocess.run([tools/'apksigner','verify','--print-certs-pem','signed.apk'],capture_output=True,timeout=90)
+              if proof.returncode==0 and proof.stdout.count(b'-----BEGIN CERTIFICATE-----')==1:
+                  cert=subprocess.run(['openssl','x509','-outform','DER'],input=proof.stdout,capture_output=True,timeout=25)
+                  if cert.returncode or cert.stdout!=issuer.stdout:sys.exit('SIGNER_BAD')
+                  if hashlib.sha1(cert.stdout).hexdigest()!=pin['cert1'] or hashlib.sha256(cert.stdout).hexdigest()!=pin['cert256']:sys.exit('CERT_REF_MISMATCH')
+                  print('SIGNER_DER_OK')
+              else:
+                  # Older SDKs expose plain certificate digests only. Verify the binding to the vetted DER.
+                  def digests(alg):
+                      fields=[]
+                      for line in out.splitlines():
+                          clean=line.lower().replace('-','').replace(' ','')
+                          prefix='signer#1certificate'+alg+'digest:'
+                          if clean.startswith(prefix):fields.append(clean[len(prefix):].replace(':',''))
+                      return fields
+                  if digests('sha256')!=[pin['cert256']]:sys.exit('SIGNER_ERROR_SHA256')
+                  if digests('sha1') and digests('sha1')!=[pin['cert1']]:sys.exit('SIGNER_ERROR_SHA1')
+                  print('SIGNER_DER_MATCHED_BY_SHA256')
+              print('APK_VERIFIED SHA1_OK SHA256_OK',hashlib.sha256(pathlib.Path('signed.apk').read_bytes()).hexdigest())
+              result=subprocess.run(['openssl','cms','-encrypt','-binary','-aes-256-gcm','-in','signed.apk','-outform','DER','-out','release.cms','cert'],capture_output=True,timeout=120)
+              if result.returncode:sys.exit('Sortie chiffrée non disponible')
+          except Exception:sys.exit('Signature ou validation impossible')
+          finally:
+              for name in ['identity.p12','signed.apk','signed.apk.idsig','in.apk','transport']:
+                  pathlib.Path(name).unlink(missing_ok=True)
+      - name: Transmettre exclusivement l’APK signé sous enveloppe chiffrée
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: protected-my-naxa-${{ github.run_id }}
+          path: ${{ runner.temp }}/sealed/release.cms
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+      - name: Nettoyer le répertoire temporaire
+        if: always()
+        shell: bash
+        run: rm -rf -- "$RUNNER_TEMP/sealed"
+
+  install:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main' && github.event_name == 'push'
+    environment: production
+    runs-on: ubuntu-24.04
+    needs: sign
+    name: Vérification et remise privée / my-naxa
+    timeout-minutes: 35
+    steps:
+      - name: Vérifier la provenance des paquets chiffrés
+        shell: python
+        env:
+          SIGN_JOB: ${{ needs.sign.result }}
+          GH_TOKEN: ${{ github.token }}
+          GROUP: my-naxa
+        run: |
+          import hashlib,os,sys,subprocess,json,io,zipfile,pathlib
+          os.umask(0o077)
+          images={'my-naxa':(os.environ['GITHUB_RUN_ID'],os.environ['GITHUB_SHA'])}
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'parcels'
+          root.mkdir(mode=0o700)
+          def api(path):
+              for _ in range(3):
+                  p=subprocess.run(['gh','api','repos/kenzimayaka-glitch/NAXA/actions/'+path],capture_output=True,timeout=85)
+                  if p.returncode==0:return p.stdout
+              raise SystemExit('Transfert GitHub impossible')
+          try:
+              for name in os.environ['GROUP'].split(','):
+                  run,sha=images[name]
+                  path='runs/'+run
+                  meta=json.loads(api(path))
+                  if meta['head_sha']!=sha or meta['head_branch']!='main' or meta['path']!='.github/workflows/audrey-famille-my-naxa-0905a499.yml' or meta['event']!='push' or os.environ.get('SIGN_JOB')!='success' or meta['head_repository']['full_name']!='kenzimayaka-glitch/NAXA':raise SystemExit('Origine refusée')
+                  hits=[x for x in json.loads(api(path+'/artifacts?per_page=100'))['artifacts'] if not x['expired'] and x['name']=='protected-'+name+'-'+run]
+                  if len(hits)!=1 or hits[0]['size_in_bytes']>300000000:raise SystemExit('Paquet absent ou périmé')
+                  data=api('artifacts/'+str(hits[0]['id'])+'/zip')
+                  if 'sha256:'+hashlib.sha256(data).hexdigest()!=hits[0]['digest']:raise SystemExit('Intégrité non établie')
+                  with zipfile.ZipFile(io.BytesIO(data)) as z:
+                      if z.namelist()!=['release.cms'] or z.infolist()[0].file_size>300000000:raise SystemExit('Archive inattendue')
+                      (root/(name+'.cms')).write_bytes(z.read('release.cms'))
+                  print('ARCHIVE_OK',name)
+          except Exception:raise SystemExit('Contrôle de provenance non concluant')
+      - name: Contrôler les signatures sans accéder aux clés de signature
+        shell: python
+        env:
+          GROUP: my-naxa
+          TRANSFER: ${{ secrets.ANDROID_TRANSPORT_KEY_B64 }}
+          CERT: ${{ secrets.ANDROID_TRANSPORT_CERT_B64 }}
+          REFERENCE: ${{ secrets.ANDROID_RELEASE_PINS_B64 }}
+        run: |
+          import hashlib,os,sys,subprocess as sp,pathlib,base64,json,re
+          os.umask(0o077)
+          home=pathlib.Path(os.environ["RUNNER_TEMP"])
+          root=home/'parcels'
+          target=home/'verified'
+          target.mkdir(mode=0o700)
+          def run(args, data=None):
+              p=sp.run(args,input=data,capture_output=True,timeout=100,pass_fds=(fd,) if '-decrypt' in args else ())
+              if p.returncode:raise SystemExit('Contrôle Android refusé')
+              return p.stdout
+          try:
+              pins=json.loads(base64.b64decode(os.environ.pop('REFERENCE'),validate=True))
+              cert=base64.b64decode(os.environ.pop('CERT'),validate=True)
+              key=base64.b64decode(os.environ.pop('TRANSFER'),validate=True)
+              (root/'cert').write_bytes(cert)
+              fd=os.memfd_create("cms-input")
+              os.write(fd,key)
+              del key
+              run(['openssl','x509','-in',root/'cert','-checkend','0','-noout'])
+              sdk=pathlib.Path(os.environ['ANDROID_HOME'])/'build-tools'
+              tools=max([d for d in sdk.iterdir() if re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+',d.name) and (d/'apksigner').is_file()],key=lambda d:tuple(map(int,d.name.split('.'))))
+              for app in os.environ['GROUP'].split(','):
+                  apk=target/(app+'.apk')
+                  run(['openssl','cms','-decrypt','-binary','-inform','DER','-in',root/(app+'.cms'),'-inkey','/proc/self/fd/'+str(fd),'-recip',root/'cert','-out',apk])
+                  badging=run([tools/'aapt','dump','badging',apk])
+                  package=re.search(rb"(?m)^package: name='([a-zA-Z0-9_.]+)'",badging)
+                  if not package or package[1].decode()!=pins[app]['package'] or b'application-debuggable' in badging or b'application-testOnly' in badging:raise SystemExit('Package invalide')
+                  pem=run([tools/'apksigner','verify','--print-certs-pem',apk])
+                  if pem.count(b'-----BEGIN CERTIFICATE-----')!=1:raise SystemExit('Certificat non unique')
+                  der=run(['openssl','x509','-outform','DER'],pem)
+                  run(['openssl','x509','-inform','DER','-checkend','2592000','-noout'],der)
+                  if hashlib.sha1(der).hexdigest()!=pins[app]['cert1'] or hashlib.sha256(der).hexdigest()!=pins[app]['cert256']:raise SystemExit('Signataire différent')
+                  if hashlib.sha256(der).hexdigest()!='efab8f4986bb36824b4f45679ef995bdf01aa7c618e0c0ba4e960213de9206d6':raise SystemExit('CERT_REF_MISMATCH')
+                  if b"package: name='cm.naxa.mynaxa.nativeqa' versionCode='5' versionName='0.3.1'" not in badging or b"sdkVersion:'26'" not in badging or b"targetSdkVersion:'35'" not in badging:raise SystemExit('Identité incorrecte')
+                  proof=run([tools/'apksigner','verify','--verbose','--print-certs',apk])
+                  if not re.search(rb'Verified using v2 [^\n]+: true',proof):raise SystemExit('Signature v2 requise')
+                  run([tools/'zipalign','-c','-P','16','4',apk])
+                  print('MN_V2_OK API26 TARGET35 VERSION_5')
+                  print('SIGNER_OK',app,hashlib.sha256(der).hexdigest(),'APK_FINAL',hashlib.sha256(apk.read_bytes()).hexdigest())
+          except Exception:raise SystemExit('Contrôle des paquets impossible')
+          finally:
+              if 'fd' in globals():os.close(fd)
+              (root/'cert').unlink(missing_ok=True)
+      - name: Créer une clé de réception à usage unique
+        id: key
+        run: |
+          umask 077
+          openssl genpkey -algorithm X25519 -out "$RUNNER_TEMP/receiver.pem"
+          openssl pkey -in "$RUNNER_TEMP/receiver.pem" -pubout -outform der | tail -c 32 | od -An -tx1 | tr -d ' \n' > "$RUNNER_TEMP/public.txt"
+          echo "pub=$(cat "$RUNNER_TEMP/public.txt")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mn-deliver-${{ steps.key.outputs.pub }}
+          path: ${{ runner.temp }}/public.txt
+          retention-days: 1
+      - name: Vérifier la capsule et les empreintes Git en mémoire
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          /usr/bin/python3 - <<'PY'
+          import base64, pathlib, os, hashlib, json, time, zlib, urllib.request, urllib.error, shutil
+          from cryptography.hazmat.primitives import serialization, hashes
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          keyfile=pathlib.Path(os.environ['RUNNER_TEMP'])/'receiver.pem'
+          private=serialization.load_pem_private_key(keyfile.read_bytes(),password=None)
+          keyfile.unlink()
+          run=os.environ["GITHUB_RUN_ID"]
+          req=urllib.request.Request('https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/my-naxa-deliver-'+run+'.sealed?ref=qualification%2Fmy-naxa-android-20261227',headers={'Authorization':'Bearer '+os.environ.pop('GH_TOKEN'),'Accept':'application/vnd.github.raw+json'})
+          for attempt in range(90):
+              try:
+                  with urllib.request.urlopen(req,timeout=18) as r: parts=r.read().decode().strip().split('.')
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(10)
+          else: raise SystemExit('No capsule')
+          def receive(i,part):
+              wire=base64.b64decode(part,validate=True)
+              ctx=('mn-deliver-0905a499-'+run+'-'+str(i)).encode()
+              key=HKDF(hashes.SHA256(),32,None,ctx).derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('95d2ed7b7f56ccabc4e2bb72137536e3ff3fc8bf734a16eeb69e878ea97dee4e'))))
+              return AESGCM(key).decrypt(wire[:12],wire[12:],ctx)
+          import sys
+          try:
+              assert len(parts)==1
+              uri=receive(0,parts[0]).decode()
+              assert uri.startswith('https://idupfjbkwjcavyisxteo.supabase.co/storage/v1/object/upload/sign/my-naxa-distribution/My-NAXA-0.3.1-5-0905a499.apk?token=')
+              apk=(pathlib.Path(os.environ['RUNNER_TEMP'])/'verified/my-naxa.apk').read_bytes()
+              import zipfile, io
+              with zipfile.ZipFile(io.BytesIO(apk)) as z:
+                code=[z.read(n) for n in z.namelist() if n.endswith('.dex')]
+                assert all(any(m in d for d in code) for m in (b'/functions/v1/kiosko-owner-v1',b'naxa_control_kiosko',b'naxa_control_kyc_manual'))
+              print("MN_SIGNED_KIOSKO_OK")
+              class NoRedirect(urllib.request.HTTPRedirectHandler):
+                  def redirect_request(self,*args):return None
+              q=urllib.request.Request(uri,data=apk,method='PUT',headers={'Content-Type':'application/vnd.android.package-archive','x-upsert':'false','Cache-Control':'private, no-store'})
+              with urllib.request.build_opener(NoRedirect()).open(q,timeout=100) as resp:
+                  assert resp.status in (200,201)
+              print('MN_DELIVERY_OK',hashlib.sha256(apk).hexdigest(),len(apk))
+          except Exception as e:
+              sys.exit('MN_DELIVERY_FAIL '+str(getattr(e,'code',0)))
+          PY
+      - name: Effacer les copies temporaires
+        if: always()
+        shell: bash
+        run: rm -rf -- "$RUNNER_TEMP/parcels" "$RUNNER_TEMP/verified"
