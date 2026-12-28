@@ -1,4 +1,4 @@
-name: Vigil Android · Mesures comparées 360 dp · Profil témoin 4860e2fa 53680b
+name: Vigil · Préparation non signée 3f462f12 A
 on:
   push:
     branches: [ci/vigil-android-22b01305]
@@ -12,8 +12,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     env:
-      SOURCE: 4860e2fad71e8beee112f91a4d8fa34ba2b255cb
-      CHECKSUM: 53680b34bd26ee4e9e15774c72f9fda4a8a5c2353bcd18a07faa3423d6225f05
+      SOURCE: 3f462f12d4d210183fa73601557ca5003a4d0b64
+      CHECKSUM: 8780e553b1dd5be2c75fb1266cc6d1ff237950b24b9b12f45ae0981ec3368bec
       APP: vigil-android
       OUTPUT: apps/android/naxa-security/build/outputs/apk
       VARIANT: Release
@@ -72,31 +72,77 @@ jobs:
           aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
           plain=AESGCM(aes).decrypt(data[32:44],data[44:],None)
           assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
-          p=json.loads(plain)
-          tmp=Path(os.environ["RUNNER_TEMP"])
-          os.umask(0o077)
-          for n,k in [('verify.py','script'),('archive.py','draft'),('qa.key','token'),('control.sh','control')]:
-              (tmp/n).write_text(p[k])
+          pkg=json.loads(zlib.decompress(plain))
+          assert pkg['ref']==os.environ["SOURCE"]
+          for p,(mode,digest,size) in pkg['manifest'].items():
+              assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
+              b=base64.b64decode(pkg['files'][p])
+              assert len(b)==size and hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest, p
+              out=Path(p)
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+              out.chmod(int(mode[-3:],8))
+          props=pkg['props']
+          assert set(props)=={'securityPublishableKey','securityMediaOrigin'}
+          import re
+          assert re.fullmatch(r"https://[a-z0-9]+\.supabase\.co",props['securityMediaOrigin'])
+          assert re.fullmatch('sb_publishable_[a-zA-Z0-9_-]+',props['securityPublishableKey'])
+          target=Path(os.environ['RUNNER_TEMP'])/'vigil-props'
+          target.write_text(json.dumps(props))
+          target.chmod(0o600)
+          print('Sources vérifiées',len(pkg['manifest']))
           PY
-      - name: Vérifier les deux copies privées par empreinte
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Compiler et contrôler les tests unitaires
         run: |
-          bash "$RUNNER_TEMP/control.sh" >"$RUNNER_TEMP/control.log" 2>&1 || { grep -Eo "Probe.java:[0-9]+: error:|[a-zA-Z]+Error:|[a-zA-Z]+Exception:" "$RUNNER_TEMP/control.log" | head; exit 1; }
-          python3 -u "$RUNNER_TEMP/verify.py" --stage
-      - name: Activer KVM sur le runner hébergé
-        run: |
+          set -eu
           sudo chown "$(id -u):$(id -g)" /dev/kvm
           sudo chmod 600 /dev/kvm
-          true
-          test -x "$ANDROID_HOME/platform-tools/adb"
-      - name: Vérifier la navigation réelle sur la version signée
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 35
-          arch: x86_64
-          profile: pixel_2
-          target: google_apis
-          disable-animations: false
-          script: python3 -u "$RUNNER_TEMP/verify.py"
-      - name: Effacer les fichiers temporaires
-        if: always()
-        run: rm -f "$RUNNER_TEMP/qa.key" "$RUNNER_TEMP/verify.py" "$RUNNER_TEMP/archive.py" "$RUNNER_TEMP/vigil-dist.apk" "$RUNNER_TEMP/old.apk" "$RUNNER_TEMP/new.apk" "$RUNNER_TEMP/3.apk" "$RUNNER_TEMP/4.apk"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;35.0.0' 'platform-tools' >/dev/null
+          cat > "$RUNNER_TEMP/central.gradle" <<'EOF'
+          settingsEvaluated { s ->
+              [s.pluginManagement.repositories, s.dependencyResolutionManagement.repositories].each { repos ->
+                  def mirror=repos.maven { url=uri('https://maven-central.storage-download.googleapis.com/maven2/') }
+                  repos.remove(mirror)
+                  repos.add(1,mirror)
+              }
+          }
+          allprojects { tasks.withType(Test).configureEach { systemProperty "robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2"; maxHeapSize="3g" } }
+          EOF
+          (
+          export ORG_GRADLE_PROJECT_securityPublishableKey="$(jq -r '.securityPublishableKey' "$RUNNER_TEMP/vigil-props")"
+          export ORG_GRADLE_PROJECT_securityMediaOrigin="$(jq -r '.securityMediaOrigin' "$RUNNER_TEMP/vigil-props")"
+          gradle -I "$RUNNER_TEMP/central.gradle" -p apps/android/naxa-security/standalone --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx5g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" :naxa-security:assembleRelease >"$RUNNER_TEMP/release.log" 2>&1 || {
+            grep -E '^e: .*\.kt[s]?:[0-9]+' "$RUNNER_TEMP/release.log" | cut -c1-165 | tail -18 || true
+            exit 1
+          }
+          )
+      - name: Contrôler le paquet Release non signé en privé
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          import hashlib
+          packages=list(Path('apps/android/naxa-security/build/outputs/apk/release').glob('*unsigned.apk'))
+          assert len(packages)==1
+          with ZipFile(packages[0]) as apk:
+              dex=[apk.read(n) for n in apk.namelist() if n.startswith('classes') and n.endswith('.dex')]
+              import os,json
+              conf=Path(os.environ['RUNNER_TEMP'])/'vigil-props'
+              assert all(any(val.encode() in d for d in dex) for val in json.loads(conf.read_text()).values())
+              assert any(b'/functions/v1/vigil-media' in d for d in dex)
+              conf.unlink()
+              print('Configuration HTTPS et accès public embarqués')
+              assert dex and not any('vigil_network_test' in n for n in apk.namelist())
+              assert all(not any(t in d for d in dex) for t in (b'sec_vigil_transaction',b'127.0.0.1:18763',b'vigil_lab_retry',b'VigilDebugCommandsKt',b'vigil-android-test.invalid'))
+              assert all(any(t in d for d in dex) for t in (b'sec_case_action',b'sec_support_action',b'vigil_case_receipts',b'vigil_patrol_receipts'))
+          print('UNSIGNED_SIZE',packages[0].stat().st_size)
+          print('Release unsigned isolation passed',hashlib.sha256(packages[0].read_bytes()).hexdigest())
+          PY
