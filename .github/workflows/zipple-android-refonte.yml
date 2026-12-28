@@ -1,4 +1,4 @@
-name: ZippLe · Contrôles connectés
+name: ZippLe Android · Signature protégée 1.0.1
 on:
   push:
     branches: ['ci/zipple-android-refonte-service']
@@ -8,12 +8,13 @@ permissions:
   actions: read
 jobs:
   android:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/zipple-android-refonte-service' && github.run_attempt == 1
     runs-on: ubuntu-24.04
-    timeout-minutes: 22
+    timeout-minutes: 48
     env:
       APP: zipple-android
-      CHECKSUM: c4cb23b1be88d81a25a0a1725ccb002ad9eddb2c9f01a7b815fc09106304e8cc
-      SOURCE: 714ba7dbb9f96265ed99881acdadc01dcf031c5c
+      CHECKSUM: 570c802f8ea96d38d6dafe7a9e0033facd8e345f347b5c3d84140eaf74290d90
+      SOURCE: 0ce98275bde5cb993448971a787ca297408c50c8
     steps:
       - name: Préparer le canal éphémère du runner
         id: delivery
@@ -36,7 +37,7 @@ jobs:
           name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
           path: recipient.txt
           retention-days: 1
-      - name: Contrôler les empreintes de chaque entrée privée avant livraison
+      - name: Contrôler les empreintes de chaque entrée privée avant compilation
         id: verified
         env:
           GH_TOKEN: ${{ github.token }}
@@ -75,61 +76,128 @@ jobs:
           assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
           pkg=json.loads(plain)
           assert pkg['ref']==os.environ["SOURCE"]
-          for name,data in pkg['src'].items():
-              assert not Path(name).is_absolute() and '..' not in Path(name).parts
-              p=Path('source')/name
-              p.parent.mkdir(parents=True,exist_ok=True)
-              p.write_text(data)
-          print('Source vérifiée',pkg['ref'])
+          assert pkg["apk"]=="d4445c9bcf648fbe5780956f06f4ac1dec2aaa1650c7859319f5b82fd94b7a08"
+          assert read("actions/runs/52252471883")["head_sha"]=="bb0bd154cb9b417d37e1d64c086579ca305b0be3"
+          assert read("actions/runs/52252471883")["conclusion"]=="success"
+          assert read("actions/runs/52093249379")["head_sha"]=="f447c4f428b8fce26a0eae7bcc740436fbf24116"
+          assert read("actions/runs/52093249379")["conclusion"]=="success"
+          assert read('actions/runs/52099554873')['head_sha']=='47fe58f6dc732bacbe1633434b113d54d7743de8'
+          assert read('actions/runs/52099554873')['conclusion']=='success'
+          assert read('actions/runs/52099641109')['conclusion']=='success'
+          j=Path(os.environ["RUNNER_TEMP"])/"transfer"
+          j.write_text(json.dumps(pkg))
+          j.chmod(0o600)
           PY
-      - uses: actions/setup-node@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          node-version: 22
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.7'
-          cache-disabled: true
-      - name: Vérifier le contrat public sans authentification ni données
+          name: zipple-rc-enc
+          github-token: ${{ github.token }}
+          run-id: 52252471883
+      - name: Vérifier le binaire et son identité
         run: |
+          set -euo pipefail
           python3 - <<'PY'
-          import subprocess,json,email.utils,time,datetime
-          endpoint='https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/zipple-n1/login'
-          code=subprocess.check_output(['curl','--silent','--show-error','--max-time','30','-w','%{http_code}','-D','headers','-o','reject','-H','Content-Type: application/json','--data','{"app_id":"ZIPPLE","identifier":"","password":""}',endpoint]).decode()
-          print("STATUS login-validation",code)
-          assert code=='400' and json.load(open('reject'))=={"error":"INVALID"}
-          dates=[l.strip()[6:] for l in open('headers') if l.lower().startswith('date: ')]
-          assert len(dates)==1 and dates[0].endswith(" GMT")
-          when=email.utils.parsedate_to_datetime(dates[0])
-          assert abs(when.timestamp()-time.time())<30
-          print("PASS hosted validation single HTTPS Date and empty request denied")
+          import os,json,pathlib
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          p=pathlib.Path(os.environ["RUNNER_TEMP"])/"transfer"
+          pkg=json.loads(p.read_text())
+          blob=pathlib.Path('sealed.bin').read_bytes()
+          data=AESGCM(bytes.fromhex(pkg["transfer"])).decrypt(blob[:12],blob[12:],os.environ["SOURCE"].encode())
+          pathlib.Path("candidate.apk").write_bytes(data)
           PY
-      - name: Exécuter le client natif et le worker sur une pile connectée jetable
-        if: success() || failure()
+          echo "d4445c9bcf648fbe5780956f06f4ac1dec2aaa1650c7859319f5b82fd94b7a08  candidate.apk" | sha256sum -c -
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging candidate.apk > meta
+          grep "^package: name='cm.naxa.zipple' versionCode='7' versionName='1.0.1'" meta
+          grep "^targetSdkVersion:'35'" meta
+          grep "^application-label:'ZippLe'" meta
+          grep "^application:" meta
+          ! grep -Eq '^application-(debuggable|testOnly)' meta || exit 1
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump xmltree candidate.apk AndroidManifest.xml > manifest
+          python3 - <<'PY'
+          import re,zipfile
+          data=open('manifest').read()
+          for name in ('debuggable','testOnly','allowBackup','usesCleartextTraffic'):
+              assert not any(('android:'+name+'(') in row and '0xffffffff' in row for row in data.splitlines()),name
+          for name in ('allowBackup','usesCleartextTraffic','dataExtractionRules','roundIcon','icon'):
+              assert ('android:'+name+'(') in data,name
+          with zipfile.ZipFile("candidate.apk") as z:
+              assert z.testzip() is None
+              print("ABIS", sorted({s.split('/')[1] for s in z.namelist() if s.startswith("lib/")}))
+              print("MANIFEST_OK")
+          PY
+          grep "^sdkVersion:'26'" meta
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 candidate.apk
+      - name: Signer le fichier contrôlé avec le coffre dédié
+        env:
+          STORE: ${{ secrets.ZIPPLE_SIGNING_KEYSTORE_B64 || secrets.ZIPPLE_ANDROID_KEYSTORE_BASE64 || secrets.ZIPPLE_KEYSTORE_BASE64 || secrets.ZIPPLE_RELEASE_KEYSTORE_BASE64 || secrets.ZIPPLE_KEYSTORE_B64 || secrets.ZIPPLE_SIGNING_KEYSTORE_BASE64 || '' }}
+          SECRET: ${{ secrets.ZIPPLE_SIGNING_STORE_PASSWORD || secrets.ZIPPLE_ANDROID_KEYSTORE_PASSWORD || secrets.ZIPPLE_STORE_PASS || secrets.ZIPPLE_STORE_PASSWORD || secrets.ZIPPLE_RELEASE_STORE_PASSWORD || secrets.ZIPPLE_KEYSTORE_PASSWORD || '' }}
+          KEYNAME: ${{ secrets.ZIPPLE_SIGNING_KEY_ALIAS || vars.ZIPPLE_SIGNING_KEY_ALIAS || secrets.ZIPPLE_KEY_ALIAS || vars.ZIPPLE_KEY_ALIAS || secrets.ZIPPLE_RELEASE_KEY_ALIAS || vars.ZIPPLE_RELEASE_KEY_ALIAS || '' }}
+          ENTRY: ${{ secrets.ZIPPLE_SIGNING_KEY_PASSWORD || secrets.ZIPPLE_KEY_PASS || secrets.ZIPPLE_KEY_PASSWORD || secrets.ZIPPLE_RELEASE_KEY_PASSWORD || '' }}
+          REFERENCE: ${{ vars.ZIPPLE_SIGNING_CERT_SHA256 }}
         run: |
-          set -eu
+          set -euo pipefail
           umask 077
-          cd source
-          export JAVA_HOME="$JAVA_HOME_17_X64"
-          echo 'rootProject.name="clock"' > settings.gradle.kts
-          echo 'PHASE prepare'
-          gradle --no-daemon --max-workers=2 installDist > /tmp/gradle-log 2>&1 &
-          build=$!
-          npm install --no-audit --no-fund pg@8.16.3 supabase@2.39.2 > /tmp/npm-log 2>&1 || { grep -E 'ETARGET|No matching version' /tmp/npm-log; exit 1; }
-          cli=node_modules/.bin/supabase
-          "$cli" init > /tmp/init-log 2>&1
-          trap 'if [ -n "${probe_pid:-}" ]; then kill "$probe_pid" || true; fi; "$cli" stop --no-backup >/dev/null 2>&1 || true; rm -f test.key test.crt local.p12 fixture /tmp/zipple-local-env /tmp/start-log' EXIT
-          echo 'PHASE local-stack'
-          "$cli" start -x studio,imgproxy,inbucket,logflare,vector,supavisor,edge-runtime > /tmp/start-log 2>&1 || { grep -Ei 'failed|error|unhealthy|address already in use' /tmp/start-log | sed -E 's/(https?:|postgres:|eyJ).*//g' | cut -c1-95 | tail -5; exit 1; }
-          "$cli" status -o env > /tmp/zipple-local-env 2>/dev/null
-          wait "$build" || { grep -E '^e: |^> |^Execution failed' /tmp/gradle-log | cut -c1-110 | tail; exit 1; }
-          export TRUST=$(openssl rand -hex 18)
-          openssl req -newkey rsa:2048 -x509 -sha256 -nodes -days 1 -keyout test.key -out test.crt -subj '/CN=127.0.0.1' -addext 'subjectAltName=IP:127.0.0.1' >/dev/null 2>&1
-          "$JAVA_HOME/bin/keytool" -importcert -alias loopback -file test.crt -keystore local.p12 -storetype PKCS12 -storepass:env TRUST -noprompt >/dev/null 2>&1
-          echo 'PHASE positive'
-          NODE_EXTRA_CA_CERTS=$PWD/test.crt node --env-file=/tmp/zipple-local-env probe.mjs > /tmp/probe-log 2>&1 &
-          probe_pid=$!
-          for i in {1..35}; do if [ -e ready ] || ! kill -0 "$probe_pid" 2>/dev/null; then break; fi; sleep 1; done
-          grep -E '^PASS |^FAIL isolated' /tmp/probe-log || true
-          test -e ready
-          build/install/clock/bin/clock > /tmp/kotlin-log 2>&1 || { grep -E '^PASS |Exception in thread|Caused by: |Probe.kt:' /tmp/kotlin-log | cut -d: -f1 | cut -c1-115; exit 1; }
-          grep '^PASS ' /tmp/kotlin-log
+          d=$(mktemp -d /dev/shm/key.XXXXXX)
+          trap 'rm -rf -- "$d"' EXIT
+          printf '%s' "$STORE" | tr -d '[:space:]' | base64 -d > "$d/official.p12"
+          unset STORE
+          expected=$(printf '%s' "$REFERENCE" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')
+          :
+          test "$expected" = "aed43a5434a73007e326cd20376e3dd1c93627902365e29f91c7802693e25c48"
+          if [[ -z "$KEYNAME" ]]; then
+            keytool -J-Duser.language=en -J-Duser.country=US -list -rfc -keystore "$d/official.p12" -storetype PKCS12 -storepass:env SECRET > "$d/list"
+            test "$(grep -c '^Alias name: ' "$d/list")" = 1
+            KEYNAME=$(sed -n 's/^Alias name: //p' "$d/list")
+          fi
+          keytool -exportcert -keystore "$d/official.p12" -storetype PKCS12 -storepass:env SECRET -alias "$KEYNAME" > "$d/cert"
+          test "$(sha256sum "$d/cert" | cut -d' ' -f1)" = "$expected"
+          openssl x509 -inform DER -in "$d/cert" -checkend 0 -noout
+          export ENTRY="${ENTRY:-$SECRET}"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks "$d/official.p12" --ks-type PKCS12 --ks-key-alias "$KEYNAME" --ks-pass env:SECRET --key-pass env:ENTRY --out signed.apk candidate.apk
+      - name: Attester le certificat et les signatures du fichier final
+        env:
+          REFERENCE: ${{ vars.ZIPPLE_SIGNING_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          expected=$(printf '%s' "$REFERENCE" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')
+          :
+          test "$expected" = "aed43a5434a73007e326cd20376e3dd1c93627902365e29f91c7802693e25c48"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs signed.apk > proof
+          grep 'Verified using v2 scheme .*true' proof
+          grep 'Verified using v3 scheme .*true' proof
+          grep -Fx "Signer #1 certificate SHA-256 digest: $expected" proof
+          test "$(grep -c '^Signer #[0-9]\+ certificate SHA-256 digest:' proof)" = 1
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 signed.apk
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging signed.apk > final-meta
+          grep "^package: name='cm.naxa.zipple' versionCode='7' versionName='1.0.1'" final-meta
+          grep "^sdkVersion:'26'" final-meta
+          grep "^targetSdkVersion:'35'" final-meta
+          grep "^application-label:'ZippLe'" final-meta
+          sha256sum signed.apk
+      - name: Protéger le candidat signé pour les contrôles en environnement isolé
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json,os,subprocess,pathlib,hashlib
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'transfer'
+          password=json.loads(p.read_text())['password']
+          p.unlink()
+          print('::add-mask::'+password,flush=True)
+          f=pathlib.Path("ZippLe-1.0.1-7.apk")
+          pathlib.Path("signed.apk").rename(f)
+          assert not pathlib.Path('ZippLe-prive.zip').exists()
+          cmd=['7z','a','-tzip','-mem=AES256','-mx=0','-p'+password,'ZippLe-prive.zip',f.name]
+          if subprocess.run(cmd,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode:raise SystemExit('Packaging failed')
+          check=subprocess.run(['7z','x','-so','-p'+password,'ZippLe-prive.zip',f.name],capture_output=True)
+          assert not check.returncode and hashlib.sha256(check.stdout).digest()==hashlib.sha256(f.read_bytes()).digest()
+          print('ARCHIVE_OK',f.stat().st_size,hashlib.sha256(f.read_bytes()).hexdigest())
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ZippLe-Android-1.0.1-7-prive
+          path: ZippLe-prive.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - if: always()
+        run: rm -f candidate.apk signed.apk ZippLe-1.0.1-7.apk ZippLe-prive.zip "$RUNNER_TEMP/transfer" "$RUNNER_TEMP/one-use.key"
