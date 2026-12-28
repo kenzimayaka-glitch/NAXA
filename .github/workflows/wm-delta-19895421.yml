@@ -6,72 +6,180 @@ on:
 permissions:
   contents: read
 jobs:
-  services:
+  delta:
     runs-on: ubuntu-24.04
-    timeout-minutes: 7
+    timeout-minutes: 40
+    env:
+      SOURCE: 9e11c6d3c721622f60e52bcea69de5f0df90a3f1
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          repository: audreymendomo23-netizen/FAMILLE-NAXA
-          ref: 198954217b13c416102083ef6f0250b65832026e
-          persist-credentials: false
-          sparse-checkout: |
-            docs/widemeet/hosted-edge
-            packages/widemeet-domain
-            packages/media-core
-            scripts/widemeet
-            apps/android/widemeet
-            packages/core-android
-      - name: Inventory of public WideMeet modules only
+      - name: Créer une clé de réception à usage unique
+        id: key
         run: |
-          git ls-tree -r --name-only HEAD | grep -Ei '(widemeet|media-core).*(voice|transcri|speech|livekit|egress|synthes|translat|recording|billing|IdentityPanel|WideMeetPhoto)' | grep -E '\.(mjs|kt|ts|py)$' | head -90 || true
-          grep -E 'core-android|widemeet' settings.gradle.kts
-      - name: Isolated native Edge contracts
+          umask 077
+          openssl genpkey -algorithm X25519 -out "$RUNNER_TEMP/receiver.pem"
+          openssl pkey -in "$RUNNER_TEMP/receiver.pem" -pubout -outform der | tail -c 32 | od -An -tx1 | tr -d ' \n' > "$RUNNER_TEMP/public.txt"
+          echo "pub=$(cat "$RUNNER_TEMP/public.txt")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wm-receive-${{ steps.key.outputs.pub }}
+          path: ${{ runner.temp }}/public.txt
+          retention-days: 1
+      - id: receive
+        name: Vérifier la capsule et les empreintes Git en mémoire
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          /usr/bin/python3 - <<'PY'
+          import base64, pathlib, os, hashlib, json, time, zlib, urllib.request, urllib.error, shutil
+          from cryptography.hazmat.primitives import serialization, hashes
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          keyfile=pathlib.Path(os.environ['RUNNER_TEMP'])/'receiver.pem'
+          private=serialization.load_pem_private_key(keyfile.read_bytes(),password=None)
+          keyfile.unlink()
+          key=HKDF(hashes.SHA256(),32,None,b'wm-delta').derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('fc982493adcc7c318ea84cbd485cb74ccec85fd5341dc7284bebe547bb16ca04'))))
+          req=urllib.request.Request('https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/wm-delta.capsule?ref=qa%2Fwidemeet-delta-19895421',headers={'Authorization':'Bearer '+os.environ.pop('GH_TOKEN'),'Accept':'application/vnd.github.raw+json'})
+          for attempt in range(42):
+              try:
+                  with urllib.request.urlopen(req,timeout=15) as response:
+                      data=json.loads(response.read())
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code!=404:raise
+                  time.sleep(10)
+          else:raise SystemExit('No capsule')
+          manifest=data['manifest']
+          assert hashlib.sha256(manifest.encode()).hexdigest()=='9276a683b1ab9865b33a5536ad60973cd3cd264befa385eaa3e68e9f16eae8be'
+          files={}
+          for i,part in enumerate(data['parts']):
+              blob=base64.b64decode(part)
+              payload=AESGCM(key).decrypt(blob[:12],blob[12:],str(i).encode())
+              files.update(json.loads(zlib.decompress(payload)))
+          expected=json.loads(manifest)
+          assert files.keys()==expected.keys()
+          os.umask(0o077)
+          for path,h in expected.items():
+              raw=base64.b64decode(files[path])
+              assert hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\x00'+raw).hexdigest()==h
+              out=pathlib.Path(path)
+              assert not out.is_absolute() and '..' not in out.parts
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(raw)
+          print('Verified files',len(files))
+          PY
+      - name: Hosted gateway logic with memory fixtures only
+        run: |
+          node --version
+          node --experimental-strip-types --input-type=module < scripts/widemeet/gateway-delta-check.mjs > "$RUNNER_TEMP/gate" 2>&1 || {
+            grep -E '^(WM |WM11 |AssertionError|[0-9]+ !== [0-9]+|Error |TypeError|SyntaxError|    at file:)' "$RUNNER_TEMP/gate" | head -12 | cut -c1-135
+            exit 1
+          }
+          grep -E '^WM( |11 )' "$RUNNER_TEMP/gate"
+      - name: Private synthetic speech, translation and revocation
+        if: ${{ !cancelled() && steps.receive.outcome == 'success' }}
         run: |
           set -eu
-          node --version
-          node --experimental-strip-types --input-type=module <<'JS'
+          sudo apt-get update -qq >/dev/null
+          sudo apt-get install -y -qq espeak-ng ffmpeg >/dev/null
+          python3 -m venv "$RUNNER_TEMP/asr"
+          export PY="$RUNNER_TEMP/asr/bin/python"
+          "$PY" -m pip install -q -r scripts/widemeet/asr-requirements.txt
+          export MODEL="$RUNNER_TEMP/model"
+          mkdir "$MODEL"
+          for file in config.json model.bin tokenizer.json vocabulary.txt; do
+            curl --retry 2 -fsSL "https://huggingface.co/Systran/faster-whisper-tiny/resolve/d90ca5fe260221311c53c58e660288d3deb8d356/$file" -o "$MODEL/$file"
+          done
+          espeak-ng -v fr -s 125 -w "$RUNNER_TEMP/in.wav" 'Bonjour. Nous parlons du projet. La réunion commence maintenant. Merci de votre participation à cette réunion.'
+          ffmpeg -v error -i "$RUNNER_TEMP/in.wav" -c:a libopus "$RUNNER_TEMP/in.ogg"
+          node --input-type=module <<'JS'
+          import {createWideMeetTranscription,runLocalAsr} from './packages/media-core/widemeet-transcription.mjs';
+          import {createServer} from 'node:http';
+          import {readFileSync,statSync} from 'node:fs';
+          import {randomUUID,randomBytes,createHash} from 'node:crypto';
+          import {execFileSync} from 'node:child_process';
           import assert from 'node:assert/strict';
-          import {randomBytes} from 'node:crypto';
-          let fn,role,ent,session=true,unexpected=0,reads=0,admission=null,admissions=0;
-          const env={SUPABASE_URL:'https://fixture.invalid',SUPABASE_SERVICE_ROLE_KEY:'fixture',SUPABASE_ANON_KEY:'fixture',WM_AUTH_QUALIFIED:'true',WM_BILLING_TEST:'true',WM_ROOM_QUALIFIED:'true',WM_WORKSPACE_CENTERS_QUALIFIED:'true',WM_DIRECT_CALL_SIGNAL_QUALIFIED:'true'};
-          globalThis.Deno={env:{get:k=>env[k]},serve:f=>fn=f};
-          globalThis.fetch=async (u,o)=>{
-           const path=String(u).split('/rest/v1/')[1];
-           if(path==='rpc/wm_direct_media_admission'){admissions++;return Response.json(admission)}
-           if(path==='rpc/wm_session_context')return Response.json(session?[{workspace_id:'isolated'}]:[]);
-           if(path==='rpc/wm_identity_action'&&JSON.parse(o.body).p_action==='profile')return Response.json({role,workspace_kind:role==='owner'?'individual':'enterprise'});
-           if(path==='wm_room_entitlements?select=plan,enabled,valid_until&workspace_id=eq.isolated&limit=1'){reads++;return Response.json(ent?[ent]:[])}
-           unexpected++;throw Error('unexpected request');
-          };
-          const post=(route,data)=>fn(new Request('https://fixture.invalid/'+route,{method:'POST',headers:{Authorization:'Bearer '+randomBytes(32).toString('hex')},body:JSON.stringify({app_id:'WIDEMEET',...data})}));
-          await import('./docs/widemeet/hosted-edge/v29/widemeet-room/index.ts');
-          const call_id=crypto.randomUUID();
-          const call=async status=>{
-           const r=await post('direct-media-grant',{call_id});
-           assert.equal(r.status,status);assert.equal(r.headers.get('cache-control'),'no-store');
-           const b=await r.json(); if(status!==200){assert.deepEqual(Object.keys(b),['error']); return}
-           const claims=JSON.parse(Buffer.from(b.token.split('.')[1],'base64url'));
-           assert.equal(b.url,'wss://fixture.invalid');assert.equal(claims.video.room,admission.room);assert.equal(claims.sub,admission.identity);
-           assert.deepEqual(claims.video.canPublishSources,admission.kind==='audio'?['microphone']:['camera','microphone']);
-           assert.equal(claims.video.roomAdmin,false);assert.equal(claims.video.roomRecord,false);assert.ok(b.expires_at<=admission.endMs);
-          };
-          await call(503);env.WM_MEDIA_QUALIFIED='true';await call(503);assert.equal(admissions,0);
-          env.WM_DIRECT_CALL_MEDIA_QUALIFIED='true';await call(403);assert.equal(admissions,1);
-          admission={room:'wm-direct-'+call_id,identity:crypto.randomUUID(),peer:crypto.randomUUID(),kind:'audio',endMs:Date.now()+30000};
-          await call(503);
-          Object.assign(env,{WM_LIVEKIT_URL:'ws://fixture.invalid',WM_LIVEKIT_API_KEY:'synthetic',WM_LIVEKIT_API_SECRET:randomBytes(32).toString('hex')});
-          await call(409);env.WM_LIVEKIT_URL='wss://fixture.invalid';await call(200);
-          admission.kind='video';await call(200);admission.endMs=Date.now()-1;await call(403);
-          assert.equal(unexpected,0);console.log('WM media gate: 8 synthetic requests PASS');
-          await import('./docs/widemeet/hosted-edge/v30/widemeet-auth/index.ts');
-          const run=(action='billing')=>post('identity',{action,data:{}});
-          for(role of ['manager','staff'])assert.equal((await run()).status,403);
-          assert.equal(reads,0);
-          for(role of ['promoteur','owner']){
-           ent=null;const r=await run();assert.equal(r.status,200);assert.equal(r.headers.get('cache-control'),'no-store');assert.deepEqual(await r.json(),{kind:role==='owner'?'individual':'enterprise',plan:null,valid_until:null,payment_available:false,intent_available:false});
-           for(const op of ['billing-create','billing-list','billing-cancel'])assert.equal((await run(op)).status,503);
-          }
-          role='promoteur';for(const [enabled,offset,valid] of [[false,86400000,false],[true,-86400000,false],[true,86400000,true]]){ent={enabled,plan:'premium',valid_until:new Date(Date.now()+offset).toISOString()};const r=await run();assert.equal(r.status,200);const b=await r.json();assert.equal(b.plan,valid?'premium':null);assert.equal(b.valid_until,valid?ent.valid_until:null)}
-          session=false;assert.equal((await run()).status,403);assert.equal(unexpected,0);assert.equal(reads,5);console.log('WM11 gateway contract PASS, 14 requests in memory');
+          const home=process.env.RUNNER_TEMP, python=process.env.PY,modelDir=process.env.MODEL, path=home+'/in.ogg';
+          const bytes=readFileSync(path),serviceKey=randomBytes(32).toString('hex');
+          const room_id=randomUUID(),recording_id=randomUUID(),storage_key=room_id+'/'+recording_id+'.ogg';
+          let revoke=false,completed=0,failed=0,lease;
+          const server=createServer(async(req,res)=>{
+            const send=x=>res.end(JSON.stringify(x));
+            if(req.headers.authorization!=='Bearer '+serviceKey){res.writeHead(403);return send({})}
+            if(req.url==='/storage/v1/bucket/wm-recordings')return send({public:false});
+            if(req.url==='/storage/v1/object/authenticated/wm-recordings/'+storage_key)return res.end(bytes);
+            if(req.url!=='/rest/v1/rpc/wm_transcription_worker'){res.writeHead(404);return send({})}
+            let body='';for await(const b of req)body+=b;
+            const {p_action,p_recording,p_result,p_lease}=JSON.parse(body);
+            if(p_action==='claim'){lease=p_lease;return send({room_id,recording_id,storage_key,lease,bytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')})}
+            assert.ok(lease===p_lease&&p_recording===recording_id);
+            if(p_action==='fail'){failed++;return send({})}
+            assert.ok(p_action==='finish'&&p_result.language==='fr'&&p_result.segments.some(s=>/réunion|projet/i.test(s.text)));
+            if(revoke)return send({status:'failed'});
+            completed++;return send({status:'complete'});
+          });
+          await new Promise(r=>server.listen(0,'127.0.0.1',r));
+          try{
+            const make=supabaseUrl=>createWideMeetTranscription({supabaseUrl,serviceKey,python,modelDir});
+            assert.throws(()=>make('http://fixture.invalid'));
+            const worker=make('http://127.0.0.1:'+server.address().port);
+            assert.equal((await worker.runOne()).completed,true);
+            console.log('WM real FR inference, loopback storage and RPC fixture PASS');
+            revoke=true;assert.equal((await worker.runOne()).reason,'source-revoked');
+            assert.ok(completed===1&&failed===1);console.log('WM refused revoked result PASS');
+            const result=await runLocalAsr({home,path,modelDir,python,translate:true});
+            const phrase=result.segments.map(x=>x.text).join(' ');
+            assert.ok(/meeting|project/i.test(phrase));
+            execFileSync('espeak-ng',['-v','en','-w',home+'/out.wav',phrase]);
+            assert.ok(statSync(home+'/out.wav').size>44100);
+            console.log('WM real FR to EN and synthetic output WAV PASS');
+          }finally{server.close()}
           JS
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        if: ${{ !cancelled() && steps.receive.outcome == 'success' }}
+        with:
+          java-version: '17'
+          distribution: temurin
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        if: ${{ !cancelled() && steps.receive.outcome == 'success' }}
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Compile isolated debug and targeted tests
+        id: build
+        if: ${{ !cancelled() && steps.receive.outcome == 'success' }}
+        working-directory: apps/android/widemeet/standalone
+        run: |
+          timeout 10m gradle --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process -PWM_PUSH_ENABLED=true -PWM_NOTICES_ENABLED=true :widemeet:assembleDebug :widemeet:assembleDebugAndroidTest > "$RUNNER_TEMP/g" 2>&1 || {
+            grep -E '(^e: .*kt:|Could not (find|resolve|download) |^[*] What went wrong|^Execution failed|^Plugin .id|^FAILURE|^> )' "$RUNNER_TEMP/g" | tail -20 | cut -c1-230 || true
+            exit 1
+          }
+          sudo chmod 666 /dev/kvm
+      - name: Virtual API 35 only
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: default
+          profile: pixel_6
+          disk-size: 3072M
+          disable-animations: false
+          emulator-boot-timeout: 420
+          working-directory: apps/android/widemeet/standalone
+          script: |
+            timeout 7m gradle --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process -PWM_PUSH_ENABLED=true -PWM_NOTICES_ENABLED=true -Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.widemeet.WideMeetDeltaTest,cm.naxa.widemeet.PublicSystemBackNavigationTest :widemeet:connectedDebugAndroidTest > "$RUNNER_TEMP/tests" 2>&1
+      - name: Verify test results
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET,glob
+          records=[]
+          for f in glob.glob('apps/android/widemeet/build/outputs/androidTest-results/**/*.xml',recursive=True):
+              for t in ET.parse(f).iter('testcase'):
+                  records.append(t)
+                  print(t.get('name'),[c.tag for c in t])
+                  for e in t.findall('failure'):
+                      print(e.get('type'),[x.strip()[:190] for x in (e.text or '').splitlines() if x.strip().startswith('at cm.naxa.widemeet.')][:2])
+          assert len(records)==6 and all(not any(c.tag in ('failure','error','skipped') for c in t) for t in records)
+          PY
