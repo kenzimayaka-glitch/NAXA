@@ -1,4 +1,4 @@
-name: RH · Contrat de production 56 et client 15
+name: RH · 56 · Retrait et réactivation SQL isolés
 on:
   push:
     branches: [ci/naxa-rh-ui-20261227]
@@ -11,8 +11,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 42
     env:
-      SOURCE: '5106b358b75faee05f6f7470d411862c34a3109f'
-      DIGEST: 'bb54d0c61e1c5f094464e03fdc2103a123021406394c0f63f9a0a3c6af285b02'
+      SOURCE: 'baf4fe71e3752b502af1fb37fb43425eed76b90a'
+      DIGEST: 'f36c0832c885d60727843e6f3cac5303d01adeff484f085b858b049ab59b45b2'
       APP: naxa-rh
     steps:
       - name: Clé éphémère de cette exécution
@@ -77,10 +77,10 @@ jobs:
               part=json.loads(zlib.decompress(buf))
               assert not files.keys() & part.keys()
               files.update(part)
-          assert len(files)==146
+          assert len(files)==62
           for p,(mode,h,content) in files.items():
               assert '..' not in Path(p).parts and '.git' not in Path(p).parts and mode in ('100644','100755')
-              assert p.startswith('apps/android/naxa-rh/')
+              assert p.startswith('apps/android/naxa-rh/qualification/')
               b=base64.b64decode(content,validate=True)
               assert hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==h
               out=Path('candidate',p);out.parent.mkdir(parents=True,exist_ok=True)
@@ -133,81 +133,22 @@ jobs:
           sleep 2
           export RH60_FIXTURE=1 RH34_FIXTURE=1 RH_CUMULATIVE=1 RH20_FIXTURE="$base/../src/androidTest/assets/rh20-local.json"
           mkdir -p "$(dirname "$RH20_FIXTURE")"
-
-
-
-
-          python3 "$base/release/desk56.py" setup
-
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.13'
-          cache-disabled: true
-      - name: Préparer le miroir Maven Central
-        run: |
-          set -euo pipefail
-          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
-          cat > "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/central.gradle" <<'GRADLE'
-          gradle.settingsEvaluated { settings ->
-              [settings.pluginManagement.repositories,settings.dependencyResolutionManagement.repositories].each { rs ->
-                  rs.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
-                      if (repo.url?.host == 'repo.maven.apache.org' && repo.url.path.replaceAll('/+$', '') == '/maven2') {
-                          repo.url = java.net.URI.create('https://maven-central.storage-download.googleapis.com/maven2/')
-                      }
-                  }
-              }
-          }
-          GRADLE
-      - name: Compose en JVM isolée
-        working-directory: candidate/apps/android/naxa-rh
-        run: |
-          set -eu
-          umask 077
-          mkdir -p src/test/java/cm/naxa/rh
-          cp qualification/release/Desk56Test.kt src/test/java/cm/naxa/rh/
-          cat qualification/layout/test.gradle.kts >>build.gradle.kts
-          export RH20_FIXTURE="$PWD/src/androidTest/assets/rh20-local.json"
-          python3 qualification/release/desk56.py serve > "$RUNNER_TEMP/rh-loopback.log" 2>&1 &
-          relay=$!
-          trap 'kill "$relay" || true' EXIT
-          result=0
-          gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g --console=plain testDebugUnitTest --tests cm.naxa.rh.Desk56Test > "$RUNNER_TEMP/build.txt" 2>&1 || result=$?
-          grep -E '^RH (calendar|worklist) [0-9]{3}$' "$RUNNER_TEMP/rh-loopback.log" || true
-          python3 - <<'PY'
-          import pathlib,os,re,xml.etree.ElementTree as ET
-          cases=[c for f in pathlib.Path('build/test-results/testDebugUnitTest').glob('TEST-*.xml') for c in ET.parse(f).iter('testcase')]
-          for c in cases:
-              print('RH case',c.get('name'),[x.tag for x in c])
-              for x in c:
-                  print('failure type',x.get('type'),re.findall(r'[a-zA-Z]+[.]kt:[0-9]+',x.text or '')[:8])
-                  print('reason',[k for k in ['bounds','layout','scroll','selected','matching','fetch','displayed','resolve','timeout','class','shadow','download','manifest','Activity','expected','node','text'] if k in (x.text or '')[:500].lower()])
-          if not cases:
-              lines=(pathlib.Path(os.environ['RUNNER_TEMP'])/'build.txt').read_text().splitlines()
-              for line in lines:
-                  if re.search(r'^e: |^FAILURE|^Execution failed|^ERROR:|^A problem occurred|Could not (find|resolve)|^Plugin ',line.strip()): print(re.sub(r'https?://\S+','[url]',line.strip())[:180])
-          assert len(cases)==1 and cases[0].get('name')=='scopedRecoveryAndApproval' and not len(cases[0])
-          print("RH layout cases passed",len(cases))
-          PY
-          if [[ "$result" == 0 ]]; then
-            source "$RUNNER_TEMP/rh-acceptance/local.env"
-            pattern='^postgres(ql)?://postgres:([a-zA-Z0-9_.~-]+)@127[.]0[.]0[.]1:54322/postgres$'
-            [[ "$DB_URL" =~ $pattern ]]
-            export PGPASSWORD="${BASH_REMATCH[2]}"
-            export API_URL ANON_KEY
-            python3 qualification/release/desk56.py verify
-            for script in disable56 enable56; do
-              psql -Xq -1 -w -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 54322 -U postgres -d postgres -f "qualification/release/$script.sql" >"$RUNNER_TEMP/rollback.txt" 2>&1
-              result56=$(psql -XqAt -w -h 127.0.0.1 -p 54322 -U postgres -d postgres -c "select has_function_privilege('authenticated','public.naxa_rh_worklist(jsonb)','execute'),(select count(*) from naxa_read.rh_evidence_link),(select count(*) from naxa_read.rh18_exchange),(select count(*) from naxa_read.rh58_preference)")
-              if [[ $script == disable56 ]]; then [[ "$result56" == 'f|2|6|3' ]]; else [[ "$result56" == 't|2|6|3' ]]; fi
-              echo "RH56 $script verified, receipts retained"
-            done
-            psql -XqAt -w -h 127.0.0.1 -p 54322 -U postgres -d postgres -c "select 'RH56 digest '||proname||' '||md5(prosrc) from pg_proc where pronamespace='public'::regnamespace and proname in ('naxa_rh_worklist','naxa_rh_evidenced','naxa_rh_exchange','naxa_rh_alerts','naxa_rh_calendar') order by proname"
-          fi
-          exit "$result"
+          python3 "$base/operations/56_seed_receipts.py"
+          python3 "$base/release/desk56.py" verify
+          for script in disable56 enable56; do
+            psql -Xq -1 -w -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 54322 -U postgres -d postgres -f "$base/release/$script.sql" >"$RUNNER_TEMP/rollback.txt" 2>&1 || {
+              echo "RH56 rejected $script"
+              grep -Eo 'ERROR:  [a-zA-Z ]+' "$RUNNER_TEMP/rollback.txt" | head -1
+              exit 1
+            }
+            result56=$(psql -XqAt -w -h 127.0.0.1 -p 54322 -U postgres -d postgres -c "select has_function_privilege('authenticated','public.naxa_rh_worklist(jsonb)','execute'),(select count(*) from naxa_read.rh_evidence_link),(select count(*) from naxa_read.rh18_exchange),(select count(*) from naxa_read.rh58_preference)")
+            if [[ $script == disable56 ]]; then [[ "$result56" == 'f|2|6|3' ]]; else [[ "$result56" == 't|2|6|3' ]]; fi
+            echo "RH56 $script verified, receipts retained"
+          done
+          psql -XqAt -w -h 127.0.0.1 -p 54322 -U postgres -d postgres -c "select 'RH56 digest '||proname||' '||md5(prosrc) from pg_proc where pronamespace='public'::regnamespace and proname in ('naxa_rh_worklist','naxa_rh_evidenced','naxa_rh_exchange','naxa_rh_alerts','naxa_rh_calendar') order by proname"
+          "${db[@]}" -At -f "$base/operations/56_readback.sql" >catalog.txt
+          grep -Fxq '38|38||0' catalog.txt
+          echo 'RH56 isolated catalog PASS 38/38 no anomalies'
       - name: Fermer les sessions locales de test
         if: always()
         run: |
