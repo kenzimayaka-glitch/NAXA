@@ -111,15 +111,16 @@ class AccessRegressionTest {
     var calls=0
     screen.setContent {
         NaxaServicesTheme(light=true){
-            LoginScreen(false,null,"fr",{_,_,_->error("unexpected login")},{},{},true,{}) {id,code,personal->
+            LoginScreen(false,null,"fr",{_,_,_->error("unexpected login")},{},{},true,{}) {id,code,personal,alias->
                 calls++
-                check(id=="NS-TEST01" && code==generated && personal=="Sample8x")
+                check(alias=="amina.douala" && id=="NS-TEST01" && code==generated && personal=="Sample8x")
             }
         }
     }
     screen.onNodeWithTag("login-identifier").performTextInput("ns-test01")
     screen.onNodeWithTag("activation-open").performScrollTo().performClick()
     screen.onNodeWithTag("login-password").assertDoesNotExist()
+    screen.onNodeWithTag("personal-login").performScrollTo().performTextInput("amina.douala")
     screen.onNodeWithTag("activation-code").performScrollTo().assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password)).performTextInput(generated)
     screen.onNodeWithTag("activation-personal").performScrollTo().performTextInput("Sample8x")
     screen.onNodeWithTag("activation-submit").performScrollTo().performClick()
@@ -184,6 +185,14 @@ class AccessRegressionTest {
     val ctx=org.robolectric.RuntimeEnvironment.getApplication()
     val ai=ctx.packageManager.getActivityInfo(android.content.ComponentName(ctx,MainActivity::class.java),0)
     Assert.assertEquals(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,ai.softInputMode and android.view.WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST)
+ }
+ @Test fun optionalPinGate(){
+    Assert.assertTrue(onlineWithoutPin(false,false,false,101L,100L))
+    Assert.assertFalse(onlineWithoutPin(true,false,false,101L,100L))
+    Assert.assertFalse(onlineWithoutPin(false,true,false,101L,100L))
+    Assert.assertFalse(onlineWithoutPin(false,false,true,101L,100L))
+    Assert.assertFalse(onlineWithoutPin(false,false,false,100L,100L))
+    Assert.assertFalse(onlineWithoutPin(false,false,false,0L,100L))
  }
  @Test fun dayFrench()=render("fr",true,1f,"Besoin d’un compte ?")
  @Test fun nightEnglish()=render("en",false,1f,"Need an account?")
