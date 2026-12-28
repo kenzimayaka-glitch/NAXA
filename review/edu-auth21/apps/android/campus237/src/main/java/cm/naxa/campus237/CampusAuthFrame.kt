@@ -6,7 +6,7 @@ import android.provider.Settings
 import android.view.accessibility.AccessibilityManager
 import android.animation.ValueAnimator
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -44,15 +44,15 @@ internal enum class AccessPage { Login, Help, Profiles, Recovery }
         } else {
             reverse=(page==AccessPage.Login) xor rtl
             progress.snapTo(0f)
-            progress.animateTo(.5f,tween(185,easing=FastOutSlowInEasing))
+            progress.animateTo(.5f,tween(185,easing=CubicBezierEasing(.4f,0f,.6f,1f)))
             shown=page
-            progress.animateTo(1f,tween(245,easing=FastOutSlowInEasing))
+            progress.animateTo(1f,tween(245,easing=CubicBezierEasing(.4f,0f,.6f,1f)))
         }
     }
     Box(modifier.clip(RoundedCornerShape(topStart=32.dp,topEnd=32.dp))
         .background(MaterialTheme.colorScheme.surface).testTag("auth-panel")){
         // Never keep a revoked profile or editable secret alive during a transition.
-        val current=if(page==AccessPage.Profiles || shown==AccessPage.Profiles || page==AccessPage.Recovery)page else shown
+        val current=if(page==AccessPage.Profiles || shown==AccessPage.Profiles || page==AccessPage.Recovery || shown==AccessPage.Recovery)page else shown
         content(current)
         Canvas(Modifier.matchParentSize()) {
             val f=progress.value
@@ -62,8 +62,8 @@ internal enum class AccessPage { Login, Help, Profiles, Recovery }
                 val edge=if(f<=.5f)f*2f else 2f*(1f-f)
                 val right=reverse xor (f>.5f)
                 fun x(a:Float)=if(right) w*(1f-a) else w*a
-                val t=edge*1.76f-.38f
-                val crest=.26f*kotlin.math.sin(edge*Math.PI).toFloat()
+                val t=edge*1.44f-.22f
+                val crest=.34f*kotlin.math.sin(edge*Math.PI).toFloat()
                 val curve=Path().apply{
                     moveTo(x(-.4f),0f);lineTo(x(t),0f)
                     cubicTo(x(t-crest),h*.34f,x(t+crest*1.5f),h*.51f,x(t+.26f*crest),h)
@@ -102,7 +102,7 @@ internal enum class AccessPage { Login, Help, Profiles, Recovery }
         LocalLayoutDirection provides if(code=="ar") LayoutDirection.Rtl else LayoutDirection.Ltr) {
         CampusTheme(dark) {
             CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface){
-                Box(Modifier.fillMaxSize().testTag("auth-frame")){
+                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).testTag("auth-frame")){
                     Image(painterResource(R.drawable.edu_auth_photo),null,Modifier.matchParentSize().testTag("auth-photo"),
                         alignment=Alignment.TopCenter,contentScale=ContentScale.Crop)
                     Box(Modifier.fillMaxWidth().height(112.dp).background(Brush.verticalGradient(

@@ -1,5 +1,8 @@
 package cm.naxa.campus237
 
+import org.json.JSONObject
+import org.json.JSONArray
+import kotlinx.coroutines.runBlocking
 import android.graphics.Bitmap
 import android.os.Build
 import androidx.activity.compose.setContent
@@ -46,7 +49,7 @@ class CampusAuthLiquidTest {
         try {
             val a=save("before")
             tag("auth-forgot").performClick()
-            ui.mainClock.advanceTimeBy(144)
+            ui.mainClock.advanceTimeBy(112)
             assertEquals(initial,bounds())
             val b=save("during")
             ui.mainClock.advanceTimeBy(650)
@@ -59,13 +62,15 @@ class CampusAuthLiquidTest {
             }
             assertFalse(a.sameAs(b));assertFalse(c.sameAs(b))
             var blue=0
+            var clear=0
             for(y in top until b.height step 6)for(x in 0 until b.width step 6){
                 val pixel=b.getPixel(x,y)
-                if(android.graphics.Color.blue(pixel)-android.graphics.Color.red(pixel)>60)blue++
+                if(android.graphics.Color.blue(pixel)-android.graphics.Color.red(pixel)>60)blue++ else if(android.graphics.Color.red(pixel)>220)clear++
             }
             assertTrue("liquid coverage "+blue,blue>250)
+            assertTrue("Panel partially revealed "+clear,clear>b.width*(b.height-top)/260)
             tag("auth-return").performClick()
-            ui.mainClock.advanceTimeBy(154)
+            ui.mainClock.advanceTimeBy(112)
             save("reverse")
             assertEquals(initial,bounds())
             ui.mainClock.advanceTimeBy(700)
@@ -126,5 +131,58 @@ class CampusAuthLiquidTest {
         assertEquals(9,field.fetchSemanticsNode().config[key].length)
         field.performTextClearance()
         tag("school-login").assertIsNotEnabled()
+    }
+
+    @Test fun revokedRecoveryAndReducedMotion(){
+        val actor=java.util.UUID.randomUUID().toString()
+        val install=java.util.UUID.randomUUID().toString()
+        val transport=SchoolTransport { request,_,body->
+            val result=JSONObject()
+            when(request){
+                SchoolRequest.LOGIN->result.put("user",JSONObject().put("id",actor).put("must_change_password",false))
+                    .put("grant",JSONObject().put("id",actor).put("status","active"))
+                    .put("device",JSONObject().put("device_id",install))
+                    .put("session",JSONObject().put("access_token","a".repeat(32))
+                        .put("expires_at",System.currentTimeMillis()/1000+600)
+                        .put("user",JSONObject().put("id",actor)))
+                SchoolRequest.LOGOUT->result
+                SchoolRequest.PORTAL->{
+                    result.put("actor",actor).put("device",install).put("appId","campus237")
+                        .put("expiresAt",System.currentTimeMillis()+45000)
+                    if(body.getString("action")=="open")result.put("choices",JSONArray().put(JSONObject().put("id","one").put("heading","A")))
+                    else result.put("id","one").put("epoch","now").put("school","one").put("role","parent")
+                        .put("child","sample").put("heading","A").put("canRecover",true)
+                        .put("grants",JSONArray(campusRoutes.getValue("parent"))).put("records",JSONArray())
+                }
+            }
+        }
+        val client=CampusSchoolClient("fixture",transport)
+        ui.runOnIdle {
+            ui.activity.setContent { CampusTheme { CampusSchoolEntry(CampusPortalSession.campusPortal,client){} } }
+            runBlocking{client.login("+237000000000","fixture")}
+        }
+        tag("edu-recover").performClick()
+        tag("edu-reset-code").assertExists()
+        val logo=tag("auth-logo").getUnclippedBoundsInRoot()
+        tag("reset-eye-code").performScrollTo().performClick()
+        assertTrue(tag("edu-reset-password").fetchSemanticsNode().config.contains(SemanticsProperties.Password))
+        ui.runOnIdle {client.clear(true)}
+        tag("edu-reset-code").assertDoesNotExist()
+        tag("school-phone").assertExists()
+        assertEquals(logo,tag("auth-logo").getUnclippedBoundsInRoot())
+        assertNull(CampusPortalSession.campusPortal.value)
+    }
+    @Test fun withoutAnimations(){
+        open()
+        assertFalse(android.animation.ValueAnimator.areAnimatorsEnabled())
+        ui.mainClock.autoAdvance=false
+        try {
+            tag("auth-forgot").performClick()
+            ui.mainClock.advanceTimeBy(64)
+            tag("auth-hint").assertIsDisplayed()
+            tag("auth-return").performClick()
+            ui.mainClock.advanceTimeBy(64)
+            tag("school-phone").assertExists()
+        } finally {ui.mainClock.autoAdvance=true}
     }
 }

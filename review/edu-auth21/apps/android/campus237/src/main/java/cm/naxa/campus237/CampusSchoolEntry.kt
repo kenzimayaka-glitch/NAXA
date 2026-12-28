@@ -100,19 +100,9 @@ internal fun CampusSchoolEntry(
     LaunchedEffect(target,snapshot) {
         if(snapshot!=null && target!=null && !target.allowed(snapshot))endScan()
     }
-    if(snapshot!=null) {
-        var recovering by remember(client,snapshot.scope,snapshot.canRecover){mutableStateOf(false)}
-        if(recovering && snapshot.canRecover) {
-            LaunchedEffect(snapshot) {
-                kotlinx.coroutines.delay((snapshot.expiresAt-snapshot.schoolNow()).coerceIn(1L,45000L))
-                if(host.value===snapshot && snapshot.schoolNow()>=snapshot.expiresAt)client.clear(true)
-            }
-            AuthFrame(AccessPage.Recovery) {
-                RecoveryForm(state.loading,{recovering=false}) { code,next ->
-                    actions.launch { client.recover(snapshot,code,next) }
-                }
-            }
-        } else Box(Modifier.fillMaxSize().safeDrawingPadding()) {
+    var recovering by remember(client,snapshot?.scope,snapshot?.canRecover){mutableStateOf(false)}
+    if(snapshot!=null && !(recovering && snapshot.canRecover)) {
+        Box(Modifier.fillMaxSize().safeDrawingPadding()) {
         if(target!=null && target.allowed(snapshot)) {
             ScanDesk(target,images,choose={
                 images=emptyList()
@@ -153,11 +143,22 @@ internal fun CampusSchoolEntry(
     val keyboard=LocalFocusManager.current
     BackHandler { if(help)help=false else { endScan();close() } }
     val page=when {
+        snapshot!=null->AccessPage.Recovery
         state.choices.isNotEmpty()->AccessPage.Profiles
         help->AccessPage.Help
         else->AccessPage.Login
     }
     AuthFrame(page) { displayed ->
+        if(snapshot!=null) {
+            LaunchedEffect(snapshot) {
+                kotlinx.coroutines.delay((snapshot.expiresAt-snapshot.schoolNow()).coerceIn(1L,45000L))
+                if(host.value===snapshot && snapshot.schoolNow()>=snapshot.expiresAt)client.clear(true)
+            }
+            RecoveryForm(state.loading,{recovering=false}) { code,next ->
+                actions.launch { client.recover(snapshot,code,next) }
+            }
+            return@AuthFrame
+        }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=22.dp,vertical=12.dp),
         verticalArrangement=Arrangement.spacedBy(6.dp)) {
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
@@ -242,6 +243,8 @@ internal fun CampusSchoolEntry(
                 }
                 SchoolTerms()
                 Button(enabled=canSubmit,
+                    colors=ButtonDefaults.buttonColors(disabledContainerColor=MaterialTheme.colorScheme.surfaceVariant,
+                        disabledContentColor=MaterialTheme.colorScheme.onSurfaceVariant),
                     modifier=Modifier.fillMaxWidth().heightIn(min=52.dp).testTag("school-login"),
                     onClick={submit()}) { Text(stringResource(R.string.edu_auth_submit)) }
                 TextButton(enabled=!state.loading,onClick={keyboard.clearFocus();visible=false;help=true},
@@ -332,6 +335,8 @@ internal fun validRecovery(code:String,password:String)=code.matches(Regex("[0-9
         if(confirm.isNotEmpty() && password!=confirm) Text(stringResource(R.string.edu_reset_mismatch),color=MaterialTheme.colorScheme.error)
         if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
         Button(modifier=Modifier.fillMaxWidth().testTag("edu-reset-submit"),
+            colors=ButtonDefaults.buttonColors(disabledContainerColor=MaterialTheme.colorScheme.surfaceVariant,
+                disabledContentColor=MaterialTheme.colorScheme.onSurfaceVariant),
             enabled=!busy && password==confirm && validRecovery(code,password),
             onClick={val token=code; val next=password; erase(); submit(token,next)}){ Text(stringResource(R.string.edu_reset_apply)) }
         TextButton(onClick={leave()},enabled=!busy){Text(stringResource(R.string.edu_auth_close))}
