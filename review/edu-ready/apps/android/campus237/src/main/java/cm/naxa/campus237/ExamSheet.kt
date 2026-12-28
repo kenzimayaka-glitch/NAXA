@@ -51,7 +51,8 @@ internal fun renderExamSheet(context:Context,lines:List<String>,page:Int):ExamSh
         ParcelFileDescriptor.open(file,ParcelFileDescriptor.MODE_READ_WRITE).use { fd->
             // Unlink while empty. The descriptor is the only way to access the bytes.
             check(file.delete())
-            PdfDocument().use { doc->
+            val doc=PdfDocument()
+            try {
                 for((index,group) in groups.withIndex()) {
                     val sheet=doc.startPage(PdfDocument.PageInfo.Builder(595,842,index+1).create())
                     try {
@@ -73,7 +74,7 @@ internal fun renderExamSheet(context:Context,lines:List<String>,page:Int):ExamSh
                 ParcelFileDescriptor.AutoCloseOutputStream(ParcelFileDescriptor.dup(fd.fileDescriptor)).use {
                     doc.writeTo(it)
                 }
-            }
+            } finally { doc.close() }
             PdfRenderer(ParcelFileDescriptor.dup(fd.fileDescriptor)).use { pdf->
                 check(pdf.pageCount==groups.size)
                 val image=Bitmap.createBitmap(1190,1684,Bitmap.Config.ARGB_8888)
