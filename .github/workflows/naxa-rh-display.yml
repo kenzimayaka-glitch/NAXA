@@ -11,14 +11,66 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 32
     steps:
-      - name: Vérifier la pièce jointe de distribution
+      - name: Clé éphémère de cette exécution
+        id: recipient
+        run: |
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          key=X25519PrivateKey.generate()
+          (Path(os.environ['RUNNER_TEMP'])/'rh-recipient.key').write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as out: print('pub='+pub,file=out)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rh-ui-recipient-${{ steps.recipient.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Récupérer les fragments chiffrés de la copie privée
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -euo pipefail
+          set -eu
           umask 077
-          gh api -H "Accept: application/octet-stream" repos/kenzimayaka-glitch/NAXA/releases/assets/953624234 >"$RUNNER_TEMP/rh.apk"
-          echo "cf6fd403d1e2369fb5045169eb8b588f022adf99903e71e2a7c88d9864c5efa7  $RUNNER_TEMP/rh.apk" | sha256sum -c
+          python3 - <<'PY'
+          import base64,hashlib,json,os,time,urllib.request,urllib.error,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey,X25519PrivateKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          run=os.environ['GITHUB_RUN_ID']
+          path=Path(os.environ['RUNNER_TEMP'])/'rh-recipient.key'
+          key=X25519PrivateKey.from_private_bytes(path.read_bytes())
+          path.unlink()
+          def fetch(name):
+              url='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/rhui-'+run+'/'+name+'?ref=ci%2Fnaxa-rh-ui-20261227'
+              req=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Cache-Control':'no-cache'})
+              for i in range(100):
+                  try:
+                      with urllib.request.urlopen(req,timeout=25) as f:
+                          return base64.b64decode(json.load(f)['content'])
+                  except urllib.error.HTTPError as e:
+                      if e.code not in (404,502,503,504): raise
+                  except (TimeoutError,urllib.error.URLError): pass
+                  time.sleep(6)
+              raise SystemExit('Timeout')
+          assert fetch('ready.txt')==b'18'
+          out=bytearray()
+          for i in range(18):
+              data=base64.b64decode(fetch(str(i)+'.sealed'))
+              shared=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+              aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'rh-display').derive(shared)
+              out.extend(AESGCM(aes).decrypt(data[32:44],data[44:],(run+':'+str(i)).encode()))
+          assert hashlib.sha256(out).hexdigest()=='cf6fd403d1e2369fb5045169eb8b588f022adf99903e71e2a7c88d9864c5efa7'
+          (path.parent/'rh.apk').write_bytes(out)
+          print('RH_UI archive verified',len(out))
+          PY
       - name: Contrôles en réseau isolé
         run: |
           set -euo pipefail
