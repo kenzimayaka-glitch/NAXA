@@ -275,6 +275,77 @@ class AccessRegressionTest {
     screen.onNodeWithTag("services-brand").assertDoesNotExist()
     db.close()
  }
+ @Config(sdk=[26],qualifiers="fr-rFR-w360dp-h740dp")
+ @Test fun coldArabicOnFrenchDevice(){
+    val ctx=org.robolectric.RuntimeEnvironment.getApplication()
+    Assert.assertEquals("fr",ctx.resources.configuration.locales[0].language)
+    NaxaServicesPreferences(ctx).saveAccessLanguage("ar")
+    val local=ctx.servicesContext()
+    val prefs=NaxaServicesPreferences(local)
+    val lang=prefs.displayLanguage("fr")
+    val cfg=local.resources.configuration
+    Assert.assertEquals("ar",lang)
+    Assert.assertEquals("ar",cfg.locales[0].language)
+    Assert.assertEquals(android.view.View.LAYOUT_DIRECTION_RTL,cfg.layoutDirection)
+    Assert.assertEquals("معرّف NAXA Services",local.getString(R.string.login_identifier))
+    Assert.assertTrue(notificationNotice(lang).startsWith("لديك"))
+    Assert.assertTrue(localizedXaf(1234L,lang).contains("فرنك"))
+    Assert.assertTrue(java.text.SimpleDateFormat("MMMM",cfg.locales[0]).format(java.util.Date(0L)).any{it in 'ء'..'ي'})
+    Assert.assertEquals("my.alias","my.\u2066alias\u2069".cleanLogin())
+    val refusal=IllegalArgumentException().uiFailure(lang,UiFailure.LOGIN)
+    Assert.assertTrue(refusal.startsWith("تعذّر"))
+
+    val db=androidx.room.Room.inMemoryDatabaseBuilder(ctx,NsServicesDatabase::class.java).build()
+    val site=AuthSite("site-fixture","A","Atelier","","")
+    val account=AuthAccount("member-fixture","Atelier test","promoter","org-fixture","Atelier test",
+        "single_site_multi_workstation","fr",if(false)listOf(site.id) else emptyList(),if(false)listOf(site) else emptyList(),"pressing",
+        setOf("terms:"+TERMS_VERSION,"privacy:"+PRIVACY_VERSION))
+    val session=AuthSession("","",3600,false,account,"device-fixture")
+    val repo=NaxaServicesLocalRepository(db,LocalQueueOwner(account.organizationId,account.memberId,session.deviceId))
+    val api=AuthApi(ctx)
+    var mounted by mutableStateOf(true)
+    lateinit var root:android.view.View
+
+    var home by mutableStateOf(false)
+    var notice by mutableStateOf<String?>(null)
+    var submitted=""
+    screen.setContent {
+        CompositionLocalProvider(androidx.compose.ui.platform.LocalContext provides local,
+            androidx.compose.ui.platform.LocalConfiguration provides cfg,
+            androidx.compose.ui.platform.LocalLayoutDirection provides LayoutDirection.Rtl){
+            NaxaServicesTheme(true){
+                root=androidx.compose.ui.platform.LocalView.current
+                if(!mounted) Spacer(Modifier.fillMaxSize())
+                else if(!home) LoginScreen(false,notice,lang,{id,_,_->submitted=id;notice=refusal},{},{},true,{})
+                else ErpScreen(true,AppRoute.DASHBOARD,api,session.copy(account=account.copy(defaultLocale=lang)),repo,account.displayName,account.roleCode,true,{},{},{},null,{},prefs,lang,{},{},account.activityProfile,{},false,0,{},{})
+            }
+        }
+    }
+    screen.onNodeWithTag("locale-ar").assertIsSelected()
+    screen.onNodeWithTag("services-accessibility").performScrollTo().performClick()
+    screen.onNodeWithTag("reader-status").assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion))
+    screen.onNodeWithTag("reader-close").performScrollTo().performClick()
+    screen.onNodeWithTag("login-identifier").performScrollTo().performTextInput("ns-\u200fabc123")
+    screen.onNodeWithTag("login-password").performScrollTo().performTextInput("fixture1")
+    screen.onNodeWithTag("login-submit").performScrollTo().performClick()
+    screen.onNodeWithText(refusal).performScrollTo().assertIsDisplayed()
+    screen.runOnIdle { Assert.assertEquals("NS-ABC123",submitted);home=true }
+    screen.onNodeWithTag("services-brand").assertIsDisplayed().assertContentDescriptionEquals("NAXA Services")
+    screen.onNodeWithText("لا يوجد موقع نشط").assertIsDisplayed().assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion))
+    screen.onNodeWithTag("ns-header-drawer").assertIsDisplayed()
+    Assert.assertEquals("fr",ctx.resources.configuration.locales[0].language)
+    screen.runOnIdle {
+        val frame=android.graphics.Bitmap.createBitmap(root.width,root.height,android.graphics.Bitmap.Config.ARGB_8888)
+        root.draw(android.graphics.Canvas(frame))
+        java.io.File(System.getenv("RUNNER_TEMP"),"access-home-ar"+"-"+android.os.Build.VERSION.SDK_INT+".png").outputStream().use {
+            check(frame.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it))
+        }
+        mounted=false
+    }
+    screen.waitForIdle()
+    screen.onNodeWithTag("services-brand").assertDoesNotExist()
+    db.close()
+ }
  @Test fun dayFrench()=render("fr",true,1f,"Besoin d’un compte ?")
  @Test fun nightEnglish()=render("en",false,1f,"Need an account?")
  @Test fun dayArabic()=render("ar",true,1f,"هل تحتاج إلى حساب؟")
