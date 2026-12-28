@@ -1,4 +1,4 @@
-name: NAXA BTP · Habilitations isolées 3b2b4d96
+name: NAXA BTP · États des fiches 3b2b4d96
 on:
   push:
     branches: [qa/naxa-btp-navigation-466fd987]
@@ -73,9 +73,9 @@ jobs:
           shared=sk.exchange(X25519PublicKey.from_public_bytes(packet[:32]))
           key=HKDF(algorithm=SHA256(),length=32,salt=hashlib.sha256(aad).digest(),info=b'BTP/v1').derive(shared)
           packed=AESGCM(key).decrypt(packet[32:44],packet[44:],aad)
-          assert hashlib.sha256(packed).hexdigest()=='37f51a5df43b2afb6b796c29cf5b1a4a06cd687fda9c4c50365578a501d2a87b'
+          assert hashlib.sha256(packed).hexdigest()=='02ac0f800951687618f3adec09ba5e6d4b918c53d2ee716771a7eb83ca6041b4'
           parts=json.loads(zlib.decompress(packed))
-          assert len(parts)==6
+          assert len(parts)==85
           for name,(sha,body) in parts.items():
               assert name.startswith('rh/') or name.startswith('qualification/server/') or name.startswith('app/') or name in ('gradle.properties','settings.gradle.kts')
               p=(dest/name).resolve()
@@ -89,39 +89,61 @@ jobs:
               assert hashlib.sha1(b'blob %d\0'%len(data)+data).hexdigest()==sha
               p.parent.mkdir(exist_ok=True,parents=True)
               p.write_bytes(data)
-          print('BTP_SQL_RECEIVED',len(parts))
-      - name: Schéma isolé et transport local
+          name='app/src/main/res/drawable-nodpi/brand.png'
+          logo=pathlib.Path(name).read_bytes()
+          assert hashlib.sha1(b'blob %d\0'%len(logo)+logo).hexdigest()=='d664011154a51f8cb32393f75f0d540f8e8482f4'
+          (dest/name).parent.mkdir(exist_ok=True,parents=True)
+          (dest/name).write_bytes(logo)
+          if (dest/'rh').is_dir(): (dest/'rh').rename(root/'rh')
+          print('Fichiers vérifiés',len(parts)+1)
+      - name: Compiler le candidat Android
         run: |
-          set -eu
-          cd "$RUNNER_TEMP/candidate/qualification/server"
-          umask 077
-          export PATH="$(pg_config --bindir):$PATH"
-          export PGDATA="$RUNNER_TEMP/btpdb"
-          export PGHOST="$RUNNER_TEMP/btpsocket"
-          export PGUSER=postgres
-          mkdir -m 700 "$PGHOST"
-          initdb -U postgres --auth-local=trust --auth-host=reject -D "$PGDATA" >/dev/null
-          printf "listen_addresses = ''\nunix_socket_directories = '%s'\n" "$PGHOST" >> "$PGDATA/postgresql.conf"
-          pg_ctl -D "$PGDATA" -l "$PGDATA/postgres.log" -w start >/dev/null
-          createdb btp_qa
-          export PGDATABASE=btp_qa
-          
-          psql -X -v ON_ERROR_STOP=1 -v VERBOSITY=sqlstate -1 -f qa025.sql -f definitions.sql -f dossier025.sql -f mandate026.sql -f fixture026.sql > "$RUNNER_TEMP/sql.log" 2>&1 || { grep -oE '[a-z0-9]+\.sql:[0-9]+:|[0-9A-Z]{5}$' "$RUNNER_TEMP/sql.log" || true; exit 1; }
-          log="$RUNNER_TEMP/roles.log"
-          psql -X -v ON_ERROR_STOP=1 -v VERBOSITY=default -f roles027.sql > "$log" 2>&1 || {
-            grep -oE 'roles027.sql:[0-9]+:|line [0-9]+|BTP_ROLES027_CASE_OK P[0-9]{3}|[a-z_]+027\(|syntax error|does not exist|permission denied|ambiguous|mismatch|invalid input syntax|expected denial|wrong denial|unexpected success|column reference|unrecognized|not allowed|access denied|operator does not exist|not unique|insufficient_privilege|workpaper_conflict|duplicate key|deadlock' "$log" | tail -18 | sed 's/^/BTP_SQL /'
+          cd "$RUNNER_TEMP/candidate"
+          mkdir -p app/src/debug/assets
+          printf '%s' '{"key":"isolated","site":"00000000-0000-4000-8000-000000000024"}' > app/src/debug/assets/runner.json
+          gradle --no-daemon --max-workers=2 --stacktrace :app:assembleDebug :app:assembleDebugAndroidTest > "$RUNNER_TEMP/build.log" 2>&1 || {
+            grep -oE "(:app:[a-zA-Z0-9]+ FAILED|[a-zA-Z]+Exception|[A-Za-z]+Test > [a-zA-Z]+ FAILED)" "$RUNNER_TEMP/build.log" | head -8 || true
+            grep -oE '[A-Za-z0-9_]+\.kt(s)?:[0-9]+:[0-9]+' "$RUNNER_TEMP/build.log" | head -40 || true
+            grep -oE 'Unresolved reference|Experimental[^ ]*|needs opt-in|needs to be marked|Cannot infer|Type mismatch|Argument type mismatch|This API is experimental|None of the following|Overload resolution ambiguity|No value passed' "$RUNNER_TEMP/build.log" | head -24 || true
+            grep -oE "(:app:[a-zA-Z0-9_]+|[A-Za-z]+Error|[A-Za-z]+Exception|[a-zA-Z0-9_]+\.xml:[0-9]+|daemon disappeared|BUILD FAILED|Could not resolve|Could not GET|Could not find|Read timed out|Connection reset|Too Many Requests|No space left|unable to create|not found|Plugin .id|Could not download|Unsupported class|connection refused|401 Unauthorized|403 Forbidden|5[0-9]{2} (Bad|Service|Internal)|incompatible with attribute|resource linking failed)" "$RUNNER_TEMP/build.log" | tail -40 | sed "s/^/BTP_DIAG /" || true
             exit 1
           }
-          test "$(grep -c BTP_ROLES027_CASE_OK "$log")" -eq 59
-          grep -oE 'BTP_ROLES027_MATRIX_OK [a-z_=0-9 ]+' "$log"
-          grep -o BTP_ROLES027_ROLLBACK_OK "$log"
-          rm -f "$log"
-      - name: Fermer le laboratoire
+      - name: KVM
+        run: sudo chmod 666 /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          profile: pixel_6
+          arch: x86_64
+          disable-animations: true
+          script: |
+            adb shell cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.gestural
+            adb shell settings get secure navigation_mode | grep -q 2
+            adb install -t "$RUNNER_TEMP/candidate/app/build/outputs/apk/debug/app-debug.apk"
+            adb install -t "$RUNNER_TEMP/candidate/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
+            timeout -k 10s 12m adb shell am instrument -w -e timeout_msec 705000 -e class cm.naxa.btp.CaseStateMatrixTest#guestIncompleteDraftCannotBeChecked cm.naxa.btp.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/guestIncomp.log" 2>&1 || adb shell am force-stop cm.naxa.btp
+            timeout -k 10s 12m adb shell am instrument -w -e timeout_msec 705000 -e class cm.naxa.btp.CaseStateMatrixTest#accountArchiveIsReadOnlyAndRetainsReason cm.naxa.btp.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/accountArch.log" 2>&1 || adb shell am force-stop cm.naxa.btp
+            timeout -k 10s 12m adb shell am instrument -w -e timeout_msec 705000 -e class cm.naxa.btp.CaseStateMatrixTest#accountEditsSuspendDisclosureAndRejectIncompleteCorrection cm.naxa.btp.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/accountEdit.log" 2>&1 || adb shell am force-stop cm.naxa.btp
+            timeout -k 10s 12m adb shell am instrument -w -e timeout_msec 705000 -e class cm.naxa.btp.CaseStateMatrixTest#deniedLookupNeverRevealsAnotherSitesFiles cm.naxa.btp.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/deniedLooku.log" 2>&1 || adb shell am force-stop cm.naxa.btp
+      - name: Contrôles Android et serveur
         if: always()
+        shell: python
         run: |
-          if [ -f "$RUNNER_TEMP/rpc.pid" ]; then kill "$(cat "$RUNNER_TEMP/rpc.pid")" || true; fi
-          if [ -d "$RUNNER_TEMP/btpdb" ]; then "$(pg_config --bindir)/pg_ctl" -D "$RUNNER_TEMP/btpdb" -m fast stop && rm -rf "$RUNNER_TEMP/btpdb"; fi
-          rm -f "$RUNNER_TEMP/reader.log" "$RUNNER_TEMP/bridge.log" "$RUNNER_TEMP/sql.log"
+          import os, pathlib, re
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          passed=True
+          for name,count in [('guestIncomp',1),('accountArch',1),('accountEdit',1),('deniedLooku',1)]:
+              f=root/(name+'.log')
+              log=f.read_text() if f.exists() else ''
+              print('BTP_CASES',name,re.findall(r'OK \([0-9]+ tests?\)|Tests run: [0-9]+,  Failures: [0-9]+',log))
+              print('BTP_COUNTS',name,[(t,len(d)) for t,d in re.findall(r'cm\.naxa\.btp\.(\w+Test): ([.EF]+)',log)],'crash' if 'crash' in log.lower() else '-')
+              for case in re.split(r'(?m)^\d+\) ',log)[1:]:
+                  print('BTP_FAILED',name,re.findall(r'^\w+\(cm\.naxa\.btp\.\w+Test\)|[a-zA-Z0-9]+(?:Test|Missions|Desk|Catalog|Session|Page|Panel|Vault)\.kt:\d+|[A-Za-z]+(?:Error|Exception)|HTTP [0-9]{3}|[A-Za-z]+Failure|Case P[0-9]{3}|P[0-9]{3}|[a-zA-Z]+027Test.kt:[0-9]+|local setup|register and establish two live sessions|request from Android|read matching local message|block mismatched confirmation and refuse incorrect proof|apply received proof through Android|recovery grant no longer renewable|consumed proof rejected at verify|old password refused and new password verified|register separate accounts|retrieve owner proof|disallow mismatched owner and close only the recovery session|check both original credentials and separate account session|Wrong result background|Missing result ink|Result overflows|Failed to assert|Failed to inject|No node found|Expected exactly|could not find|Cannot find|Failed to perform|expected:<[0-9]+> but was:<[0-9]+>|No compose hierarchies|No Compose hierarchies|not displayed|[A-Za-z0-9]+\.kt:\d+',case)[:25])
+              passed &= 'IGNORED' not in log and 'AssumptionViolated' not in log and 'OK ('+str(count)+(' test)' if count==1 else ' tests)') in log
+              f.unlink(missing_ok=True)
+          if (root/'bridge.log').exists(): print('BTP_PG',re.findall(r"'[0-9A-Z]{5}'|'[0-9]{1,4}'",(root/'bridge.log').read_text())[:10])
+          assert passed
       - name: Effacer les fichiers temporaires
         if: always()
         shell: python
