@@ -7,7 +7,7 @@ permissions:
   contents: read
   actions: read
 env:
-  CANDIDATE: 518380f47d218ddecf82e77fbf6b3f94a0b2907e
+  CANDIDATE: 7367f78db0fae60f3824db2e6a105eabcadbb0ca
   KIOSKO_PUBLISHABLE_KEY: sb_publishable_fixture
 jobs:
   qa:
@@ -52,9 +52,9 @@ jobs:
               raise SystemExit('Capsule unavailable')
           wire=base64.b64decode(b''.join(receive(i) for i in range(5)),validate=True)
           ctx=('kiosko-drive-v1:'+run+':'+os.environ['CANDIDATE']).encode()
-          key=HKDF(hashes.SHA256(),32,None,ctx).derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('9d6cca8c7defccc9ff01bb094b4c4c83b866a011580ffeb7d26ebccccb6acf52'))))
+          key=HKDF(hashes.SHA256(),32,None,ctx).derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('209725d1985bbe18f7ae0ba0608dce6be7d158f5fe768607692db0b279e1182b'))))
           raw=AESGCM(key).decrypt(wire[:12],wire[12:],ctx)
-          assert hashlib.sha256(raw).hexdigest()=='08896b11571fe7af0973c7668010e068351dd328285eb4559edcea359be08d18'
+          assert hashlib.sha256(raw).hexdigest()=='bbc97cac7de633adce73b5468e5132d1c3263c049b941588769f023b64553404'
           with tarfile.open(fileobj=io.BytesIO(raw),mode='r:gz') as t:
               members=t.getmembers(); assert len(members)==218 and all(m.isfile() for m in members)
               manifest=json.load(t.extractfile('manifest-qa.json'));assert len(manifest)==217
@@ -78,47 +78,19 @@ jobs:
         with:
           gradle-version: '8.14.3'
           cache-disabled: true
-      - name: Inventaire POM Drive avec Firebase combiné, sans compilation ni déploiement
+      - name: Compilation Google Drive + FCM et recettes transport exactes (sans APK de distribution)
         env:
           KIOSKO_FIREBASE_API_KEY: AIzaSyntheticFixtureOnlyNotAnApiKey12345
         run: |
-          cat > "$RUNNER_TEMP/inventory.gradle" <<'GRADLE'
-          import java.security.MessageDigest
-          import org.gradle.api.artifacts.component.ModuleComponentIdentifier
-          import org.gradle.maven.MavenModule
-          import org.gradle.maven.MavenPomArtifact
-          import org.gradle.api.artifacts.result.ResolvedArtifactResult
-          allprojects { p ->
-            if (p.name=='kiosko') p.afterEvaluate {
-              p.tasks.register('inventoryDriveReview') {
-                doLast {
-                  def reviewed=(p.file("apache-reviewed.tsv").readLines()+p.file("fcm-reviewed.tsv").readLines()).findAll{it.trim()}.collect{it.split("\t")[0]} as Set
-                  def ids=p.configurations.getByName("releaseRuntimeClasspath").incoming.artifactView {componentFilter {it instanceof ModuleComponentIdentifier}}.artifacts.artifacts.collect{it.id.componentIdentifier}.unique()
-                  def missing=ids.findAll{!reviewed.contains("${it.group}:${it.module}:${it.version}")}
-                  def result=p.dependencies.createArtifactResolutionQuery().forComponents(missing).withArtifacts(MavenModule,MavenPomArtifact).execute()
-                  result.resolvedComponents.each {row->
-                    def id=row.id
-                    def pom=row.getArtifacts(MavenPomArtifact).find{it instanceof ResolvedArtifactResult}.file
-                    def text=pom.getText('UTF-8')
-                    def licenses=(text =~ /(?s)<licenses>.*?<\/licenses>/).findAll().join('').replaceAll(/\s+/,' ')
-                    def hash=MessageDigest.getInstance('SHA-256').digest(pom.bytes).encodeHex().toString()
-                    println "DRIVE_REVIEW|${id.group}:${id.module}:${id.version}|${hash}|${licenses}"
-                  }
-                  println "DRIVE_REVIEW_COUNT|${missing.size()}"
-                }
-              }
-            }
-          }
-          GRADLE
-          gradle -p apps/android/kiosko/standalone --no-daemon --max-workers=2 -I "$RUNNER_TEMP/inventory.gradle" -PkioskoGoogleDrive=true -PkioskoFirebasePush=true :kiosko:inventoryDriveReview > "$RUNNER_TEMP/inventory.log" 2>&1 || { grep -E 'FAILURE|What went wrong|Exception|Could not|Error' "$RUNNER_TEMP/inventory.log" | tail -25; exit 1; }
-          grep '^DRIVE_REVIEW' "$RUNNER_TEMP/inventory.log"
-      - name: Tests transport Drive simulé et récupération Android existante
-        run: |
-          gradle -p apps/android/kiosko/standalone --no-daemon --max-workers=2 :kiosko:testDebugUnitTest --tests cm.naxa.kiosko.KioskoDriveTransportTest > "$RUNNER_TEMP/drive.log" 2>&1 || { grep -E '(^e: |Task .* FAILED|Test > .* FAILED|Exception)' "$RUNNER_TEMP/drive.log" | tail -35 || true; exit 1; }
+          set -eu
+          gradle -p apps/android/kiosko/standalone --no-daemon --max-workers=2 -PkioskoGoogleDrive=true -PkioskoFirebasePush=true :kiosko:testDebugUnitTest --tests cm.naxa.kiosko.KioskoDriveTransportTest --tests cm.naxa.kiosko.NativeRecoveryPolicyTest --tests cm.naxa.kiosko.OnlineCashRecoveryTest > "$RUNNER_TEMP/drive.log" 2>&1 || { grep -E '(^e: |Task .* FAILED|Test > .* FAILED|Exception|Unreviewed|review incomplete|graph differs|POM)' "$RUNNER_TEMP/drive.log" | tail -45 || true; exit 1; }
+          grep 'KIOSKO runtime artifacts' "$RUNNER_TEMP/drive.log"
           python3 - <<'PY'
           import glob,xml.etree.ElementTree as E
           tests=[t for p in glob.glob('apps/android/kiosko/build/test-results/testDebugUnitTest/*.xml') for t in E.parse(p).findall('testcase')]
           assert len(tests)>=5 and not any(any(t.find(k) is not None for k in ['failure','skipped','error']) for t in tests)
-          print('PASS Drive isolated',len(tests))
+          drive=[t for t in tests if t.get('classname')=='cm.naxa.kiosko.KioskoDriveTransportTest']
+          assert len(drive)==5
+          print('PASS Drive combined',len(tests),'transport',len(drive))
           PY
-          echo 'PASS: no OAuth credentials, Drive user data, production APK or billing'
+          echo 'PASS: reviewed full Drive + FCM graph, Google SDK compile, no OAuth credentials, real Drive data, production APK or billing'
