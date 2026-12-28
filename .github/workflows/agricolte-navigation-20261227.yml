@@ -90,15 +90,69 @@ jobs:
           sparse-checkout: .github/ci-audrey/agricolte-code8
           persist-credentials: false
           path: model
-      - name: Vérifier la préparation sans APK, clé, ni accès à la production
+      - name: Analyser le projet des deux API sans activation ni démarrage d’AVD
         run: |
           set -eu
-          test -c /dev/kvm
           base=model/.github/ci-audrey/agricolte-code8/distribution.yml.in
           test "$(git hash-object "$base")" = 3941dfbe87604cd76f2974be84166d3e8161a2e0
-          d=docs/apps/kultiva
-          python3 -m py_compile "$d"/recette-android/*.py "$d"/distribution-024/code8/*.py 2>"$RUNNER_TEMP/check.log" || exit 1
-          python3 -u "$d/recette-android/check_admission.py" "$base" 2>"$RUNNER_TEMP/test.log" || {
-            grep -Eo '(check_admission|soak_receipt|prepare_dual_api).py", line [0-9]+|[a-zA-Z]+Error|TimeoutExpired' "$RUNNER_TEMP/test.log" | tail -10 || true
-            exit 1
-          }
+          python3 docs/apps/kultiva/distribution-024/code8/prepare_dual_api.py "$base" "$RUNNER_TEMP/agricolte-api26-35.yml.in"
+          cp "$RUNNER_TEMP/agricolte-api26-35.yml.in" "$RUNNER_TEMP/check.yml"
+          echo "2fb7ac794561a564264c2f4780ab648d208abf167dbe4510b62780cd588d2827  $RUNNER_TEMP/check.yml" | sha256sum -c --status
+          python3 - <<'PY'
+          from pathlib import Path
+          import ast,os,re,subprocess,yaml
+          f=Path(os.environ["RUNNER_TEMP"])/"check.yml"
+          raw=f.read_text()
+          assert 'CHECKSUM: c5bc57d76de4a23c815ca9b2075f0284c269d863f30eb6e4fecbf15c7e6cfbe6' in raw and '==16851228' in raw
+          assert not re.search(r"__[A-Z0-9_]{3,}__",raw)
+          spec=yaml.load(raw,Loader=yaml.BaseLoader)
+          assert raw.count("versionCode='8'")==3
+          assert '"0.2.4","6"' in raw and '"0.2.3","5"' in raw
+          assert 'central.gradle' in raw and 'AGRI_SIGNED_BYTES' in raw
+          assert set(spec['on'])=={'workflow_dispatch'}
+          assert spec['permissions']=={'contents':'read','actions':'read'}
+          assert set(spec['jobs'])=={'build','sign','install'}
+          assert spec['jobs']['sign']['needs']=='build' and spec['jobs']['install']['needs']=='sign'
+          assert raw.count('8efa90d0f62f94410a9114291c6756937efdf89dd008bc13907c70a002134328')==2
+          assert all(x in raw for x in ['b63a13bdda39c2d35cbc88d39442ca4dfb9f2eec4172e599eee7c9dc351dea25','d9f855f763ed03bc97bbedecc56cb4f099be2bd9114d0289b0eed2ac1dbd1ab7','294d42e850badb2e6c3bac77daafe6ff12ab4999d5e75eb9ee50b0e05e852ce7','5778879fbb9aa1cd0f09d97e4d1766e59b9f77f3'])
+          assert 'upgrade_one "$input/../previous/$old.apk" "$input/agricolte.apk"' in raw
+          assert 'cmp -s before after' in raw and 'device install --no-streaming -r' in raw
+          assert spec['jobs']['sign']['outputs'].get('apk_sha256')
+          assert 'needs.sign.outputs.apk_sha256' in spec['jobs']['install']['env']['SIGNED_DIGEST']
+          assert raw.count("os.environ['SIGNED_DIGEST']")==2
+          assert 'launch_checked "$apk"' in raw
+          assert 'AGRI_ANDROID_START_MS_FRAMES_JANK' in raw and 'local errors=$?' in raw
+          assert 'launch_checked "$candidate" "$old"' in raw and 'launch_checked "$apk" fresh' in raw
+          ns=np=0
+          for name,job in spec['jobs'].items():
+              assert job['environment']=='production' and job['runs-on']=='ubuntu-24.04'
+              assert all(x in job['if'] for x in ["refs/heads/main","github.actor == github.repository_owner","workflow_dispatch","approved_sha == github.sha","github.run_attempt == 1"])
+              for step in job['steps']:
+                  if 'uses' in step:
+                      assert re.fullmatch(r'[^@]+@[0-9a-f]{40}',step['uses'])
+                      if step['uses'].startswith("actions/upload-artifact@"):
+                          assert step['with']['path'].endswith(('.cms','.bin','recipient.txt'))
+                  if 'run' not in step:continue
+                  src=step['run']
+                  if step.get("shell")=="python":
+                      ast.parse(src)
+                      np+=1
+                      continue
+                  p=subprocess.run(['bash','-n'],input=src,text=True,capture_output=True)
+                  assert p.returncode==0,ns
+                  ns+=1
+                  for part in re.findall("<<'PY'\\n(.*?)^PY$",src,re.M|re.S):
+                      ast.parse(part)
+                      np+=1
+          assert np==12 and ns==14
+          assert raw.count('cmp -s before after')==2 and raw.count('device install --no-streaming -r')==2
+          for n in [26,35]:
+              assert raw.count('AGRI_UPGRADE_TARGET '+str(n))==1
+          print('AGRI_STATIC jobs',len(spec['jobs']),'shell',ns,'python',np)
+          PY
+      - name: Analyser le workflow GitHub sans accès à la production
+        run: |
+          set -eu
+          GOBIN="$RUNNER_TEMP" go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 >"$RUNNER_TEMP/go.log" 2>&1
+          "$RUNNER_TEMP/actionlint" -shellcheck= -pyflakes= -format '{{range $e := .}}{{$e.Line}} {{$e.Column}} {{$e.Kind}}{{println}}{{end}}' "$RUNNER_TEMP/check.yml"
+          echo AGRI_ACTIONLINT_OK
