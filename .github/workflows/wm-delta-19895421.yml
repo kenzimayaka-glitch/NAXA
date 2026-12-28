@@ -1,4 +1,4 @@
-name: WideMeet IME
+name: WideMeet WSS recovery
 on:
   push:
     branches: ['qa/widemeet-delta-19895421']
@@ -8,9 +8,9 @@ permissions:
 jobs:
   delta:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 16
     env:
-      SOURCE: c801d7c6696514b74a177ba08e528f90ed4a0c7f
+      SOURCE: c32531c64533818b6ec205c397971aa5aec0aed2
     steps:
       - name: Créer une clé de réception à usage unique
         id: key
@@ -38,7 +38,7 @@ jobs:
           keyfile=pathlib.Path(os.environ['RUNNER_TEMP'])/'receiver.pem'
           private=serialization.load_pem_private_key(keyfile.read_bytes(),password=None)
           keyfile.unlink()
-          key=HKDF(hashes.SHA256(),32,None,b'wm-delta').derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('436595e1480e7b994eefb791ed71e1120b994335574ea0b9339e17169e1f5104'))))
+          key=HKDF(hashes.SHA256(),32,None,b'wm-delta').derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('62fc76ecbf5c0914db8109ca8145b45389cf5143d46fb7b1a97f386c8b23864c'))))
           req=urllib.request.Request('https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/wm-delta.capsule?ref=qa%2Fwidemeet-delta-19895421',headers={'Authorization':'Bearer '+os.environ.pop('GH_TOKEN'),'Accept':'application/vnd.github.raw+json'})
           for attempt in range(42):
               try:
@@ -50,7 +50,7 @@ jobs:
                   time.sleep(10)
           else:raise SystemExit('No capsule')
           manifest=data['manifest']
-          assert hashlib.sha256(manifest.encode()).hexdigest()=='5ed44b495a349e58ef2e33afd0d5cd97d56e446d35d6853162db84d739c361c2'
+          assert hashlib.sha256(manifest.encode()).hexdigest()=='db900c672e130b76139ffa57cd6b515417e0236cc01cfdb0e4063a536e7bc4e3'
           files={}
           for i,part in enumerate(data['parts']):
               blob=base64.b64decode(part)
@@ -68,54 +68,17 @@ jobs:
               out.write_bytes(raw)
           print('Verified files',len(files))
           PY
-      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
-        if: success()
-        with:
-          java-version: '17'
-          distribution: temurin
-      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
-        if: success()
-        with:
-          gradle-version: '8.14.3'
-          cache-disabled: true
-      - name: Compile isolated debug and targeted tests
-        id: build
-        if: success()
-        working-directory: apps/android/widemeet/standalone
+      - name: WSS, LiveKit, PostgreSQL, récupération
         run: |
-          timeout 10m gradle --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process -PWM_RECOVERY_ENABLED=true -PWM_AUTH_FUNCTION_URL=https://127.0.0.1:1/functions/v1/widemeet-auth :widemeet:assembleDebug :widemeet:assembleDebugAndroidTest > "$RUNNER_TEMP/g" 2>&1 || {
-            grep -E '(^e: .*kt:|Could not (find|resolve|download) |^[*] What went wrong|^Execution failed|^Plugin .id|^FAILURE|^> )' "$RUNNER_TEMP/g" | head -24 | cut -c1-230 || true
-            exit 1
-          }
-          sudo chmod 666 /dev/kvm
-      - name: Double retour API 35
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 35
-          arch: x86_64
-          target: default
-          profile: pixel_2
-          disk-size: 3072M
-          disable-animations: false
-          emulator-boot-timeout: 420
-          working-directory: apps/android/widemeet/standalone
-          script: |
-            rm -rf ../build/outputs/androidTest-results
-            timeout 10m gradle --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process -PWM_RECOVERY_ENABLED=true -PWM_AUTH_FUNCTION_URL=https://127.0.0.1:1/functions/v1/widemeet-auth -Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.widemeet.WideMeetImeTest#idDark :widemeet:connectedDebugAndroidTest > "$RUNNER_TEMP/tests" 2>&1
-      - name: Résultats API 35
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: |
-          python3 - <<'PY'
-          import xml.etree.ElementTree as ET,glob
-          records=[]
-          for f in glob.glob('apps/android/widemeet/build/outputs/androidTest-results/**/*.xml',recursive=True):
-              for t in ET.parse(f).iter('testcase'):
-                  records.append(t)
-                  print(t.get('name'),[c.tag for c in t])
-                  for e in t.findall('failure'):
-                      import re
-                      m=re.search(r'WM_IME route=[a-z]+ dark=(?:true|false) stage=[a-z]+ mode=[0-9]+ height=-?[0-9]+ insets=[0-9]+ frame=[0-9]+ overlap=[0-9]+ key=\w+ paste=\w+ focus=\w+ first=\w+ kept=\w+ second=\w+ type=\w+',e.text or '')
-                      print(m[0] if m else 'no IME trace')
-          assert sorted(t.get('name') for t in records)==sorted(["idDark"]) and all(not any(c.tag in ('failure','error','skipped') for c in t) for t in records)
-          PY
+          set -euo pipefail
+          umask 077
+          node -v
+          set +e
+          bash scripts/widemeet/host/lab/recover-call.sh >"$RUNNER_TEMP/result.log" 2>&1
+          status=$?
+          set -e
+          grep -E '^WM_[A-Z_]+( |$)' "$RUNNER_TEMP/result.log" || true
+          rm -f "$RUNNER_TEMP/result.log"
+          exit "$status"
+      - if: always()
+        run: rm -rf docs scripts packages supabase node_modules "$RUNNER_TEMP/receiver.pem"
