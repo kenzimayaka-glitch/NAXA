@@ -194,6 +194,39 @@ class AccessRegressionTest {
     Assert.assertFalse(onlineWithoutPin(false,false,false,100L,100L))
     Assert.assertFalse(onlineWithoutPin(false,false,false,0L,100L))
  }
+ @Test fun jsonNullIsNoActivity(){
+    val j=org.json.JSONObject().put("activity_profile",org.json.JSONObject.NULL)
+    Assert.assertNull(cm.naxa.naxaservices.auth.serverActivity(j))
+    Assert.assertNull(cm.naxa.naxaservices.auth.serverActivity(j.put("activity_profile","null")))
+    Assert.assertEquals("impression",cm.naxa.naxaservices.auth.serverActivity(j.put("activity_profile","impression")))
+ }
+ @Config(sdk=[26,35])
+ @Test fun exitDiscovery(){
+    var done by mutableStateOf(false)
+    var attempts=0
+    screen.setContent {
+        NaxaServicesTheme(light=true){
+            if(!done)DiscoveryExit("fr","test",save={if(++attempts==1)throw java.io.IOException()}){done=true}
+            else androidx.compose.material3.Text("Arrivée")
+        }
+    }
+    screen.onNodeWithText("Passer").performClick()
+    screen.onNodeWithTag("discovery-error").assertIsDisplayed()
+    repeat(3){screen.onNodeWithText("Suivant").performClick();screen.waitForIdle()}
+    screen.onNodeWithText("Commencer").performClick()
+    screen.onNodeWithText("Arrivée").assertIsDisplayed()
+    screen.runOnIdle{Assert.assertEquals(2,attempts)}
+ }
+ @Test fun documentReturn(){
+    screen.setContent{NaxaServicesTheme(light=false){LoginScreen(false,null,"ar",{_,_,_->},{},{},false,{})}}
+    screen.onNodeWithTag("login-identifier").performTextInput("ns-test")
+    for(i in 0..1){
+        screen.onNodeWithTag("access-doc-"+i).performScrollTo().performClick()
+        screen.onNodeWithTag("access-document").assertTextContains("سجل الإصدارات",substring=true)
+        screen.onNodeWithTag("access-doc-close").performClick()
+        screen.onNodeWithTag("login-identifier").assertTextContains("NS-TEST")
+    }
+ }
  @Test fun dayFrench()=render("fr",true,1f,"Besoin d’un compte ?")
  @Test fun nightEnglish()=render("en",false,1f,"Need an account?")
  @Test fun dayArabic()=render("ar",true,1f,"هل تحتاج إلى حساب؟")
