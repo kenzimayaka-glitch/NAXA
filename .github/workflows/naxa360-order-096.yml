@@ -1,0 +1,137 @@
+name: NAXA 360 · 0.9.6 · ordre My NAXA et choix du site
+on:
+  push:
+    branches: [ci/naxa360-field-094]
+    paths: ['.github/workflows/naxa360-order-096.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa360-field-094' && github.event_name == 'push' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      SOURCE: '3f2a34f4bfc9110c475f2b8ff985ec033bcf162b'
+      TREE: '298bc2a1a50823ac2abd2c5cfe579310e4ee8e70'
+      PACKED: '57292fd02928e5b15d8fbd4230abdea8ed647eff0a4b6f370ea8842236015e23'
+      GRADLE_OPTS: '-Dorg.gradle.jvmargs=-Xmx4096m'
+      APP: apps/android/naxa360
+    steps:
+      - name: Create one-use receiver
+        id: key
+        run: |
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          import pathlib,os
+          temp=pathlib.Path(os.environ["RUNNER_TEMP"])
+          key=X25519PrivateKey.generate()
+          (temp/"receiver.key").write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          (temp/"receiver.pub").write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: receiver-naxa360-${{ steps.key.outputs.pub }}
+          path: ${{ runner.temp }}/receiver.pub
+          retention-days: 1
+      - name: Authenticate and unpack NAXA 360 only
+        id: source360
+        run: |
+          python3 - <<'PY'
+          import base64,hashlib,json,os,pathlib,time,urllib.request,urllib.error,zlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          keyfile=pathlib.Path(os.environ["RUNNER_TEMP"])/"receiver.key"
+          try:
+              receiver=X25519PrivateKey.from_private_bytes(keyfile.read_bytes())
+          finally:
+              keyfile.unlink(missing_ok=True)
+          run=os.environ['GITHUB_RUN_ID']
+          aad=('naxa360/'+run+'/'+os.environ['SOURCE']+'/'+os.environ['PACKED']).encode()
+          url='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/.github/naxa360/'+run+'.sealed?ref=ci%2Fnaxa360-field-094'
+          raw='https://raw.githubusercontent.com/kenzimayaka-glitch/NAXA/refs/heads/ci/naxa360-field-094/.github/naxa360/'+run+'.sealed'
+          for attempt in range(42):
+              kind='api' if attempt%2==0 else 'raw'
+              target=(url+'&poll=' if kind=='api' else raw+'?poll=')+str(attempt)
+              req=urllib.request.Request(target,headers={'Cache-Control':'no-cache','Accept':'application/vnd.github.raw+json' if kind=='api' else '*/*'})
+              try:
+                  with urllib.request.urlopen(req,timeout=12) as f:
+                      print('Receipt',kind,'HTTP',f.status,flush=True)
+                      data=f.read()
+                  break
+              except urllib.error.HTTPError as e:
+                  print('Receipt',kind,'HTTP',e.code,flush=True)
+              except (TimeoutError,urllib.error.URLError):
+                  print('Receipt',kind,'unreachable',flush=True)
+              time.sleep(7)
+          else: raise SystemExit('Timed out waiting for encrypted input')
+          try:
+              secret=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=aad).derive(receiver.exchange(X25519PublicKey.from_public_bytes(data[:32])))
+              packed=AESGCM(secret).decrypt(data[32:44],data[44:],aad)
+          finally:
+              del receiver
+              if 'secret' in globals(): del secret
+          if hashlib.sha256(packed).hexdigest()!=os.environ['PACKED']: raise SystemExit('Payload mismatch')
+          rows,profile,files=json.loads(zlib.decompress(packed))
+          assert not rows and not profile
+          root=pathlib.Path(os.environ['GITHUB_WORKSPACE'])
+          for name,raw in files.items():
+              target=root/name
+              assert root in target.resolve().parents and not target.exists()
+              target.parent.mkdir(exist_ok=True,parents=True)
+              target.write_bytes(raw.encode())
+          PY
+      - name: Compiler le contrat Kotlin du code 15
+        run: |
+          set -eu
+          curl -fsSL --retry 2 https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar -o json.jar
+          mkdir classes
+          javac -d classes lab/*.java > "$RUNNER_TEMP/javac.log" 2>&1
+          kotlinc lab/Bridge.kt lab/ServerTime.kt -cp json.jar:classes -include-runtime -d bridge.jar > "$RUNNER_TEMP/kt.log" 2>&1 || { grep -Eo 'Bridge.kt:[0-9]+:[0-9]+|command not found' "$RUNNER_TEMP/kt.log" | head; exit 1; }
+          echo MN_BRIDGE_COMPILED
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.18.0'
+      - uses: supabase/setup-cli@v2
+        with:
+          version: 2.122.1
+      - name: Contrats STAFF 360 et clients synthétiques
+        run: |
+          set -eu
+          umask 077
+          t="$RUNNER_TEMP"
+          mkdir "$t/mn"
+          (
+            set -e
+            cd "$t/mn"
+            supabase init
+            for i in 1 2; do
+              if supabase start -x studio,imgproxy,edge-runtime,logflare,vector,realtime,storage-api,postgres-meta,supavisor; then break; fi
+            done
+            supabase status -o env > local.env
+            set -a; source local.env; set +a
+            test "$API_URL" = http://127.0.0.1:54321
+            cd "$GITHUB_WORKSPACE"
+            python3 lab/setup.py > "$t/setup.sql"
+            psql -Xq -v ON_ERROR_STOP=1 -v VERBOSITY=verbose "$DB_URL" -f "$t/setup.sql"
+            sleep 3
+            node lab/proof.mjs
+            grep -qx MN_360_DONE_OK events
+          ) > "$t/e2e.log" 2>&1 &
+          dbpid=$!
+          rc=0
+          npm install --ignore-scripts --no-save --no-package-lock --no-audit --no-fund pg@8.16.3 > "$t/install.log" 2>&1 || rc=1
+          wait "$dbpid" || rc=1
+          if test -f events; then grep -E '^MN_[0-9A-Z_]+$' events; fi
+          grep -Eo '[-a-zA-Z_0-9]+[.](sql|py|mjs|kt):[0-9]+|ERROR: +[0-9A-Z]{5}|[A-Za-z]+(Error|Exception)' "$t/e2e.log" | tail -12 | sed 's/^/MN_DB /' || true
+          exit "$rc"
+      - if: always()
+        run: |
+          (cd "$RUNNER_TEMP/mn" && supabase stop --no-backup > stop.log 2>&1) || true
+          rm -rf "$RUNNER_TEMP/mn" "$RUNNER_TEMP/"{e2e,web,install,kotlin}.log "$RUNNER_TEMP/setup.sql" docs lab classes node_modules events supabase bridge.jar json.jar "$RUNNER_TEMP/kt.log"
