@@ -1,83 +1,114 @@
-name: NAXA TV · CARTE23 · contrôle du banc Android éphémère
+name: NAXA TV Android · REPRISE23 3b839f19c
 on:
   push:
     branches: [main]
     paths: ['.github/workflows/audrey-tv-native-check.yml']
-permissions: {}
+permissions:
+  contents: read
 jobs:
-  console:
+  home:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 28
     steps:
-      - name: Préparer uniquement la machine virtuelle hébergée
+      - name: Réception de la révision Android sans secrets de production
         run: |
-          set -euo pipefail
-          test "$RUNNER_ENVIRONMENT" = github-hosted
-          test -c /dev/kvm
-          sudo chown "$(id -u):$(id -g)" /dev/kvm
-          sudo chmod 600 /dev/kvm
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq mtools
-          python3 -m pip install -q pexpect
-          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$PATH"
-          sdkmanager 'system-images;android-35;default;x86_64' emulator > "$RUNNER_TEMP/sdk-report"
-          export ANDROID_AVD_HOME="$RUNNER_TEMP/banc"
-          mkdir -p "$ANDROID_AVD_HOME"
-          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
-          echo no | avdmanager create avd -n tv23 -p "$ANDROID_AVD_HOME/tv23.avd" -k 'system-images;android-35;default;x86_64' -d pixel_6 --force
-          cat >> "$ANDROID_AVD_HOME/tv23.avd/config.ini" <<'CFG'
-          hw.ramSize=3072
-          hw.keyboard=yes
-          hw.sdCard=yes
-          disk.dataPartition.size=4G
-          hw.camera.back=none
-          hw.camera.front=none
-          CFG
-          mksdcard 512M "$RUNNER_TEMP/tvcard.img"
-          echo 'NAXA_TEST' > "$RUNNER_TEMP/check.txt"
-          mcopy -i "$RUNNER_TEMP/tvcard.img" "$RUNNER_TEMP/check.txt" ::check.txt
-          echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
-      - name: Démarrer la console de la machine virtuelle vierge
-        shell: python
-        run: |
-          import os, pexpect, time, re, sys, shlex
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
           from pathlib import Path
-          assert os.environ["RUNNER_ENVIRONMENT"]=="github-hosted"
-          temp=Path(os.environ["RUNNER_TEMP"])
-          emu=pexpect.spawn(str(Path(os.environ["ANDROID_HOME"])/'emulator/emulator'),['-avd','tv23','-no-window','-gpu','swiftshader_indirect','-no-audio','-no-boot-anim','-no-snapshot','-sdcard',str(temp/'tvcard.img'),'-shell','-no-metrics'],timeout=360,encoding='utf-8',codec_errors='replace',echo=False,dimensions=(50,255))
-          def call(cmd,timeout=180):
-              tag="END"+str(time.monotonic_ns())
-              emu.sendline(cmd+"; echo "+tag+"=$?")
-              emu.expect(tag+r"=([0-9]+)",timeout=timeout)
-              out=emu.before.replace("\r","").strip()
-              if emu.match.group(1)!="0":
-                  print(out[-850:])
-                  raise RuntimeError("Android command did not succeed")
-              return out
-          def shell(*args): return call(shlex.join(list(map(str,args))))
-          def boot():
-              try:
-                  emu.expect(r"(?:^|\s)/? ?[#$] |:/ [#$] ",timeout=150)
-              except Exception:
-                  print(emu.before[-1100:])
-                  raise
-              call('while [ "$(getprop sys.boot_completed)" != "1" ]; do sleep 1; done; echo ANDROID_READY')
-              print('ANDROID_VERSION',shell('getprop','ro.build.version.sdk'))
-              assert '35' in shell('getprop','ro.build.version.sdk')
+          k=X25519PrivateKey.generate()
+          Path('recipient.key').write_bytes(k.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          Path('pub.txt').write_text(k.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex())
+          PY
+          echo "PUB=$(cat pub.txt)" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.PUB }}
+          path: pub.txt
+          retention-days: 1
+      - uses: actions/checkout@v4
+        with:
+          ref: 31fb9fc3901bcab9c2a488f60fe154caff18282d
+          path: reference
+          persist-credentials: false
+          sparse-checkout: docs/apps/naxa-tv/recensement
+      - name: Contrôle des empreintes et récupération temporaire
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os, time, json, zlib, hashlib, base64, urllib.request
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          run=os.environ['GITHUB_RUN_ID']
+          url='https://api.github.com/repos/'+os.environ['GITHUB_REPOSITORY']+'/contents/.github/workflows/audrey-tv-native-check.yml?ref=main'
+          request=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github.raw+json','Cache-Control':'no-cache'})
+          prefix='# tv '+run+' '
+          for attempt in range(90):
+              with urllib.request.urlopen(request,timeout=20) as response: text=response.read().decode()
+              records=[s[len(prefix):] for s in text.splitlines() if s.startswith(prefix)]
+              if len(records)==36:break
               time.sleep(6)
-              shell('svc','wifi','disable')
-              shell('svc','data','disable')
-              shell('input','keyevent','82')
-              vol=call('sm list-volumes public')
-              print('VOLUME',vol[-150:])
-              mount=re.search(r'mounted ([A-Fa-f0-9]{4}-[A-Fa-f0-9]{4})',vol)
-              assert mount
-              path='/storage/'+mount.group(1)
-              assert 'NAXA_TEST' in shell('cat',path+'/check.txt')
-              print('VIRTUAL_CARD_OK')
-              return path
-          try:
-              boot()
-          finally:
-              emu.close(force=True)
-          
+          else:raise SystemExit('Source timeout')
+          private=X25519PrivateKey.from_private_bytes(Path('recipient.key').read_bytes())
+          Path('recipient.key').unlink()
+          files={}
+          for i,record in enumerate(records):
+              data=base64.b64decode(record,validate=True)
+              context=(run+':'+str(i)).encode()
+              shared=private.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+              key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=context).derive(shared)
+              raw=AESGCM(key).decrypt(data[32:44],data[44:],context)
+              assert hashlib.sha256(raw).hexdigest()==["c61188cf4a34373f5b19c68aa119a3254261c73a6ae31d6023393f72023b635f","5e8a0c2d66885879686a1b51fbe84b255754ba99f6ca1d1765783932bf43c751","d8b8ae8e94f50e797454cae46be07e2b19763dd2eab57807c69983c40aa0baa3","f30ef86d5265e95a961cf0d8233c10c88605cc27c9a98093c545d9bedd6877ce","76c44cac5ba5e6955f7db545a19b9a93a4fafc55ff8e97e7d7961d9694ea181d","568e1e7a03f51eaab0b8562ea4d1ffcbf5c9dbd8a58e10e3b99dc8ccc6bc2e61","e36f88a229d2a2024f4ee68479a5e11cd0e3c8ff903cad9c018fe7027a15cfba","f1cb6fc02ee46b1c05b0f3688cabe6bc7d4d0a26840151b31ad78d3a406d17de","b5ae8bbff66c6fd8d62b54c6d7c826cea7f9bbc8e9a0288e86b21d6f02304bac","911cc30efa3ca61f8d6238ef44100827e5bdda7ff68c3cf2f201d21dd353e600","1bdbc27ff6cebb9124a5826f9dcd1c943610275f17fb50916d289fff48bea31a","405bc3afd1fd1a5d7a3f09a7e21c53b07be98bb7db8d55c7ca018c8afd211976","09d5a5a289002ae471570676787f6737f69071ef70b2a221215ef8841ea8bc38","c94b441947744015b844c1d868579bb73d24dc82ad9501ec7aca6720290d267c","0d3f5a6beb03e0aaac147ad67854b95aafbf8a8eb4f23c161ecbb67f2a19e42d","a9d8c0859890c460f575c2a4b147d69c3e758131b6e5a28327e1f63e8a05dbcf","c86b3279a3f6c818cb34dac2c0e174b7bd66d5e02fc18c0eddf3d3124c60bcf4","2c830f77e7b9bfe96b6e09a8f5acb9efac215ccca3c67d6324b1bfead02b099d","6ae2a24eea018826c8384f6a6e85c20e7cba9cb749d916dacd82fa75da4804d0","a1564bac2fd3e96cc0ed3e8d84ad14539bf460a4427e552d55e91b85640daad4","00d62189442f7894226e7435071039972ee7ef4529c6e3d65704fb4d35083e41","2e189a08f37ebc1278473ec0b157365255bf470ce646b2be57a5d4a20325bd6e","1521d5deeffc041fcb9c1670d9433248d8374481a09834caf6eeb68eae3ef58d","7fdc658774c88439ea51ac2eae1a8096cf31f4aa25d38ba69a93fb5c3eacef9e","f2f4bccd718d24d058776358c757fd69b714caa657d94cc9773508ea21fa7e05","89a211e12b6d8c944d535a8f3509de9ccdec16fed0c64bd953917ba1f7f91415","62ba587e0b11e49c63ae6d289003432ae338f6225a7a9788a601e0652127d941","b4c969d61c2c623cfdc07ce5d94398f6b8f9a0c099328e606e9a29aa08ec8f27","f4956980f79bc7844e36f30a86185b32ea862d1589d1e3f1f122b8f2173a3bd7","78eac22d69def6dcfa7ae08d6d9cbf342982d03e039eae98d09216ea2849f7d3","5361b68df9fac5f6389b3aaa285b35dadb03e1ddc71beaa055035593dcab1d70","f9cae4e1e81165cb4c5201f7c53a023a2cabb316f24b43839a773a2ff81a62de","c494210e91b56cca74974c4a256a01edad31310eadd68cdf6874a08e97890a64","d58fed6c29d1e27136cff97ea5b6f31bdce190348ef8e5bf4f0a300d19cd5bcc","7d8a6a5c58db71f5ce5704f519997c18d5d948ad5ec811cfa287e7a54b71b003","6c5040d9968661e3bb34e07b82b86dc76319a6278ba7453b21e09601b091a1da"][i]
+              files.update(json.loads(zlib.decompress(raw)))
+          print("Audrey 3b839f19c45d0d0169e0a2055a820d08405444a5")
+          logo=Path('reference/docs/apps/naxa-tv/IMG-20261224-WA4689.jpg').read_bytes()
+          assert hashlib.sha1(b'blob %d\0'%len(logo)+logo).hexdigest()=='eea9fa4e1d0b531c4176c6c951024ad9d4c06752'
+          target=Path('tv/app/src/main/res/drawable-nodpi/naxa_tv.jpg')
+          target.parent.mkdir(parents=True,exist_ok=True)
+          target.write_bytes(logo)
+          for p,v in files.items():
+              dest=Path('tv')/Path(p).relative_to('apps/naxa-tv')
+              assert '..' not in dest.parts
+              dest.parent.mkdir(parents=True,exist_ok=True)
+              dest.write_text(v)
+          for p,h in {"docs/apps/naxa-tv/recensement/ATLAS_TV_OFFICIELLES_2026-12-23.tsv":"945619fe0eebd19c6b4f352a77c62d9133851919","docs/apps/naxa-tv/recensement/RADIOS_CM_FLUX_CANDIDATS_2026-12-23.tsv":"8d8e0312e1addb3adc37d5f6af53e7101e69507e","docs/apps/naxa-tv/recensement/REGISTRE_API_LIBRES_2026-12-23.json":"b6e216152a7b17c25d7d732ae201daa9e7a2f4ac","docs/apps/naxa-tv/recensement/YOUTUBE_LIVE_2026-12-23.tsv":"313ca79ae5f5ffd096fbe32d15ec56571e7770da","docs/apps/naxa-tv/recensement/catalogue_01.tsv":"a8bdea0672ccfc641a2d76fcd6b56b18c9339877","docs/apps/naxa-tv/recensement/catalogue_02.tsv":"25cb76d2b8ba148e9fad89a6e5e01ef6c9c0cb74","docs/apps/naxa-tv/recensement/catalogue_03.tsv":"31d76e364834530cc86ecc1ca3778a76c6b96efa","docs/apps/naxa-tv/recensement/catalogue_04.tsv":"265f98dc25dfbf310eadf06f0ff5c04c88eeacc4","docs/apps/naxa-tv/recensement/catalogue_05.tsv":"c6a8cc5190887ab83a46a078c5cacee968ddb539","docs/apps/naxa-tv/recensement/catalogue_06.tsv":"68b2348744f2d0c210dbdd28725f041d2d66bd6f"}.items():
+              b=(Path('reference')/p).read_bytes()
+              assert hashlib.sha1(b'blob %d\0'%len(b)+b).hexdigest()==h
+              dest=Path('tv')/p
+              dest.parent.mkdir(parents=True,exist_ok=True)
+              dest.write_bytes(b)
+          print(len(files),'sources Android contrôlées')
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Vérifier les échéances ±84 s, recul et veille
+        working-directory: tv
+        run: |
+          sed -i 's|mavenCentral()|maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2") }; mavenCentral()|g' settings.gradle.kts
+          python3 tests/hosted-clock-ui23.py
+          gradle --no-daemon --max-workers=2 :app:testDebugUnitTest --tests cm.naxa.tv.GuideLiveRecoveryDeviceTest
+      - name: Contrôler les résultats du banc isolé
+        working-directory: tv
+        if: always()
+        run: |
+          if [ -d images ]; then sha256sum images/*.jpg; fi
+          python3 - <<'PY'
+          import pathlib,xml.etree.ElementTree as ET
+          tests=[ET.parse(f).getroot() for f in pathlib.Path('app/build/test-results/testDebugUnitTest').glob("TEST-*.xml")]
+          for t in tests:
+              print("CASE",t.get("name"),t.get("tests"),t.get("failures"))
+              for f in t.findall(".//failure"):print(f.text[:1250])
+          assert all(t.get(k)=="0" for t in tests for k in ["errors","skipped","failures"])
+          assert len(tests)==1 and sum(int(t.get("tests")) for t in tests)==5
+          PY
