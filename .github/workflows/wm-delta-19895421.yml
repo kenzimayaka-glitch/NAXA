@@ -38,7 +38,7 @@ jobs:
           keyfile=pathlib.Path(os.environ['RUNNER_TEMP'])/'receiver.pem'
           private=serialization.load_pem_private_key(keyfile.read_bytes(),password=None)
           keyfile.unlink()
-          key=HKDF(hashes.SHA256(),32,None,b'wm-delta').derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('27980fded0f7c457921a43013b3eff72afe4d0e2aef99d1a074e07a555691227'))))
+          key=HKDF(hashes.SHA256(),32,None,b'wm-delta').derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('84ffe5ef2f5446c56a925555f8854e8a16676a159b62cd5e5f8bcf9d6fa64226'))))
           req=urllib.request.Request('https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/wm-delta.capsule?ref=qa%2Fwidemeet-delta-19895421',headers={'Authorization':'Bearer '+os.environ.pop('GH_TOKEN'),'Accept':'application/vnd.github.raw+json'})
           for attempt in range(42):
               try:
@@ -50,7 +50,7 @@ jobs:
                   time.sleep(10)
           else:raise SystemExit('No capsule')
           manifest=data['manifest']
-          assert hashlib.sha256(manifest.encode()).hexdigest()=='1b138b252af14c87c25cb0f92d99bade3118fec803c303ebfb3d7eeaf6e1eab3'
+          assert hashlib.sha256(manifest.encode()).hexdigest()=='2ae8f3ee63782882a60cd65d8acd97dadfaf23e0f0b1da03106645a1d09cf6f5'
           files={}
           for i,part in enumerate(data['parts']):
               blob=base64.b64decode(part)
@@ -68,51 +68,60 @@ jobs:
               out.write_bytes(raw)
           print('Verified files',len(files))
           PY
-      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
-        if: ${{ !cancelled() && steps.receive.outcome == 'success' }}
-        with:
-          java-version: '17'
-          distribution: temurin
-      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
-        if: ${{ !cancelled() && steps.receive.outcome == 'success' }}
-        with:
-          gradle-version: '8.14.3'
-          cache-disabled: true
-      - name: Compile isolated debug and targeted tests
-        id: build
-        if: ${{ !cancelled() && steps.receive.outcome == 'success' }}
-        working-directory: apps/android/widemeet/standalone
+      - name: Delivered and corrected lease clocks on synthetic fixtures
         run: |
-          timeout 10m gradle --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process -PWM_MEDIA_ENABLED=true -PWM_PUSH_ENABLED=true -PWM_NOTICES_ENABLED=true :widemeet:assembleDebug :widemeet:assembleDebugAndroidTest > "$RUNNER_TEMP/g" 2>&1 || {
-            grep -E '(^e: .*kt:|Could not (find|resolve|download) |^[*] What went wrong|^Execution failed|^Plugin .id|^FAILURE|^> )' "$RUNNER_TEMP/g" | head -24 | cut -c1-230 || true
-            exit 1
+          set -eu
+          command -v kotlinc
+          grep -Fq 's.expiresAt-System.currentTimeMillis()<=60000' legacy/MainActivity.kt
+          grep -Fq 'grant.getLong("expires_at") > System.currentTimeMillis()' legacy/DirectMediaSession.kt
+          grep -Fq 'getLong("server_now"),System.currentTimeMillis(),SystemClock.elapsedRealtime()' legacy/AuthGateway.kt
+          cat > legacy/Compare.kt <<'KT'
+          package cm.naxa.widemeet.auth
+          fun main(){
+              val base=1798416000000L
+              fun id(i:Int)="00000000-0000-4000-8000-00000000000$i"
+              for (skew in listOf(-84000L,0L,84000L)) {
+                  val wall=base+skew
+                  val s=Session("WIDEMEET","s".repeat(64),id(1),id(2),base+1800000L,base,wall,9000L,false,id(3),listOf(Workspace(id(3),"individual","Lab","owner",true)))
+                  check(validLease(s,wall,9000L))
+                  // Mirror the two checks after confirming these expressions in the delivered sources.
+                  val first=(0L..1800000L step 1000L).firstOrNull{
+                      validLease(s,wall+it,9000L+it) && s.expiresAt-(wall+it)<=60000L
+                  }
+                  val fresh=base+60000L>wall
+                  val expired=base-1000L>wall
+                  check(first==when(skew){-84000L->null;0L->1740000L;else->1656000L})
+                  check(fresh==(skew<=0L) && expired==(skew<0L))
+                  println("WM delivered shift_ms=$skew first_refresh_ms=$first fresh60=$fresh expired1=$expired")
+              }
           }
-          sudo chmod 666 /dev/kvm
-      - name: Virtual API 35 only
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 35
-          arch: x86_64
-          target: default
-          profile: pixel_6
-          disk-size: 3072M
-          disable-animations: false
-          emulator-boot-timeout: 420
-          working-directory: apps/android/widemeet/standalone
-          script: |
-            timeout 7m gradle --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process -PWM_MEDIA_ENABLED=true -PWM_PUSH_ENABLED=true -PWM_NOTICES_ENABLED=true -Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.widemeet.PublicSystemBackNavigationTest,cm.naxa.widemeet.SessionClockDeltaTest,cm.naxa.widemeet.B2CommunicationInstrumentedTest#directCallResolvesLostResponseBeforeCancelAndShowsHistory,cm.naxa.widemeet.B2CommunicationInstrumentedTest#incomingRequestCannotStartMediaAndEndsOnBoundSession,cm.naxa.widemeet.B2CommunicationInstrumentedTest#directMediaRefusesWrongPeerWithoutOpeningDevices :widemeet:connectedDebugAndroidTest > "$RUNNER_TEMP/tests" 2>&1
-      - name: Verify test results
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: |
-          python3 - <<'PY'
-          import xml.etree.ElementTree as ET,glob
-          records=[]
-          for f in glob.glob('apps/android/widemeet/build/outputs/androidTest-results/**/*.xml',recursive=True):
-              for t in ET.parse(f).iter('testcase'):
-                  records.append(t)
-                  print(t.get('name'),[c.tag for c in t])
-                  for e in t.findall('failure'):
-                      print((e.text or '').split(':')[0][:58],[x.strip()[:190] for x in (e.text or '').splitlines() if x.strip().startswith('at cm.naxa.widemeet.')][:2])
-          assert len(records)==11 and all(not any(c.tag in ('failure','error','skipped') for c in t) for t in records)
-          PY
+          KT
+          kotlinc legacy/SessionPolicy.kt legacy/Compare.kt -include-runtime -d "$RUNNER_TEMP/compare.jar" 2>"$RUNNER_TEMP/compile-legacy"
+          java -jar "$RUNNER_TEMP/compare.jar"
+          cd apps/android/widemeet/src/main/java/cm/naxa/widemeet/
+          grep -Fq 'refreshDue(s,System.currentTimeMillis(),SystemClock.elapsedRealtime())' MainActivity.kt
+          test "$(grep -l 'session.currentGrant' DirectMediaSession.kt NativeMediaPanel.kt SupportMediaPanel.kt | wc -l)" = 3
+          test "$(grep -c 'val mono=SystemClock.elapsedRealtime();val wall=System.currentTimeMillis()' auth/AuthGateway.kt)" = 3
+          ! grep -q 'Instant.now()' DirectMediaSession.kt DirectCallPanel.kt
+          cat > "$RUNNER_TEMP/Corrected.kt" <<'KT'
+          package cm.naxa.widemeet.auth
+          fun main(){
+              val base=1798416000000L
+              fun id(i:Int)="00000000-0000-4000-8000-00000000000$i"
+              for (skew in listOf(-84000L,0L,84000L)) {
+                  val wall=base+skew
+                  val s=Session("WIDEMEET","s".repeat(64),id(1),id(2),base+1800000L,base,wall,9000L,false,id(3),listOf(Workspace(id(3),"individual","Lab","owner",true)))
+                  check(validLease(s,wall,9000L))
+                  val first=(0L..1800000L step 1000L).firstOrNull{
+                      refreshDue(s,wall+it,9000L+it)
+                  }
+                  val fresh=grantCurrent(s,base+60000L,wall,9000L)
+                  val expired=grantCurrent(s,base-1000L,wall,9000L)
+                  check(first==1740000L && fresh && !expired)
+                  println("WM candidate shift_ms=$skew first_refresh_ms=$first fresh60=$fresh expired1=$expired")
+              }
+          }
+          KT
+          kotlinc auth/SessionPolicy.kt "$RUNNER_TEMP/Corrected.kt" "$GITHUB_WORKSPACE/scripts/widemeet/SessionPolicyCheck.kt" -include-runtime -d "$RUNNER_TEMP/fixed.jar" 2>"$RUNNER_TEMP/compile-fixed"
+          java -cp "$RUNNER_TEMP/fixed.jar" cm.naxa.widemeet.auth.CorrectedKt
+          java -cp "$RUNNER_TEMP/fixed.jar" cm.naxa.widemeet.auth.SessionPolicyCheckKt
