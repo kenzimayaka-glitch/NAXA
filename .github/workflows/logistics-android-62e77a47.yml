@@ -1,4 +1,4 @@
-name: Logistics compatibilité b014b57e
+name: Logistics reçu large 35 0260db82
 on:
   push:
     branches: ['qa/logistics-android-62e77a47']
@@ -29,7 +29,7 @@ jobs:
           (pathlib.Path(os.environ['RUNNER_TEMP'])/'rx.key').write_bytes(k.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
           pub=k.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
           with open(os.environ['GITHUB_OUTPUT'],'a') as f: print('pub='+pub,file=f)
-          pathlib.Path('revision.txt').write_text('b014b57e2da35e865cde51d0b3c7e590c44b0fdb')
+          pathlib.Path('revision.txt').write_text('0260db824504d3dc2a54fdf4e0e3324984b55599')
       - uses: actions/upload-artifact@v4
         with:
           name: recipient-${{ steps.session.outputs.pub }}
@@ -63,12 +63,12 @@ jobs:
                   if ex.code!=404: raise
                   time.sleep(6)
           else: raise SystemExit('No envelope')
-          aad=('logistics/b014b57e2da35e865cde51d0b3c7e590c44b0fdb/'+run).encode()
+          aad=('logistics/0260db824504d3dc2a54fdf4e0e3324984b55599/'+run).encode()
           shared=k.exchange(X25519PublicKey.from_public_bytes(raw[:32]))
           key=HKDF(algorithm=hashes.SHA256(),length=32,salt=pub,info=aad).derive(shared)
           buf=AESGCM(key).decrypt(raw[32:44],raw[44:],aad)
-          assert hashlib.sha256(buf).hexdigest()=='f0c74c2bdb886e42fff852e6952025ee1a57ec3ceed348960a7de270fd042455'
-          manifest,delta,snap,scenario=json.loads(gzip.decompress(buf))
+          assert hashlib.sha256(buf).hexdigest()=='ff6d3be65141c8635d44bbaf3f38f09ad4c9099e2e45ceb8d331bfef1c888ce3'
+          manifest,delta=json.loads(gzip.decompress(buf))
           for p,h in manifest.items():
               assert not Path(p).is_absolute() and '..' not in Path(p).parts
               b=base64.b64decode(delta[p],validate=True) if p.endswith(".jpg") else delta[p].encode() if p in delta else (Path('baseline')/p).read_bytes()
@@ -77,29 +77,15 @@ jobs:
               out.parent.mkdir(parents=True,exist_ok=True)
               out.write_bytes(b)
           print('Verified',len(manifest),'files')
-          defs={k:(h,d) for k,h,d in snap}
-          expected={"logistics_pass":"450cb9beda18ae82ecb7431dada08b05e9075b6d88ae6be28cdd209d0bba5ae3","logistics_record":"380b1c783a4d2747ddaad24dea2c2691b8e79fa8a279088bb1eec2775da34bb2","logistics_seats":"906eb4a2bd98335023bae6af05c0442ed515fe47b68c5ebe9f23e1b736fd565a"}
-          assert set(defs)==set(expected)
-          statements=[]
-          for name,h in expected.items():
-              sig,definition=defs[name]
-              assert sig==h==hashlib.sha256(definition.encode()).hexdigest()
-              statements.append(definition+';')
-          local=Path(os.environ['RUNNER_TEMP'])/'compat.sql'
-          with local.open('x') as output:
-              output.write("""begin;
-          alter table private.logistics_hold drop constraint logistics_hold_pkey;
-          alter table private.logistics_hold add column hold_id uuid primary key default gen_random_uuid(),
-            add column release_reason text check(release_reason in ('expired','cancelled')),
-            add constraint hold_pair check((released_at is null)=(release_reason is null));
-          create unique index logistics_active_seat on private.logistics_hold(site,vehicle,departure,seat) where released_at is null;
-          create function private.naxa_six_actor() returns uuid language sql stable set search_path='' as $$ select auth.uid() $$;
-          """)
-              output.write('\n'.join(statements))
-              output.write("\nnotify pgrst,'reload schema';commit;\n")
-          print("VERIFIED_DEPENDENCIES",len(snap))
-          (Path(os.environ['RUNNER_TEMP'])/'verification.py').write_text(scenario)
-          print('VERIFIED_SCENARIO',hashlib.sha256(scenario.encode()).hexdigest())
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+          add-job-summary: never
       - uses: supabase/setup-cli@v1
         with:
           version: 3.8.0
@@ -149,12 +135,163 @@ jobs:
           grep -E '^CHANNEL_(READY|INSTALL_FAILED [[:alnum:]_-]+)$' "$RUNNER_TEMP/channel.log" || true
           grep -qx CHANNEL_READY "$RUNNER_TEMP/channel.log"
           sleep 3
-          test "$API_URL" = http://127.0.0.1:54321
-          trap 'rm -f "$RUNNER_TEMP/compat.sql" "$RUNNER_TEMP/verification.py"' EXIT
-          psql "$DB_URL" -X -q -v ON_ERROR_STOP=1 -f "$RUNNER_TEMP/compat.sql" > "$RUNNER_TEMP/compat.log" 2>&1
-          rm -f "$RUNNER_TEMP/compat.sql"
-          sleep 2
-          python3 -I "$RUNNER_TEMP/verification.py"
+      - name: Targeted Android compilation
+        working-directory: apps/android/naxa-logistics
+        run: |
+          set -eu
+          export GRADLE_OPTS="-Dorg.gradle.internal.http.connectionTimeout=30000 -Dorg.gradle.internal.http.socketTimeout=60000"
+          cp tests/isolated/ManifestRestartDeviceTest.kt app/src/androidTest/java/
+          export LOGISTICS_LAB_TRANSPORT_PUBLIC="$(cat "$RUNNER_TEMP/carrier.pub")"
+          test "${#LOGISTICS_LAB_TRANSPORT_PUBLIC}" -eq 124
+          gradle -PlogisticsLabTests=true --max-workers=1 -Dorg.gradle.jvmargs=-Xmx6144m -Pkotlin.compiler.execution.strategy=in-process -PNAXA_LOGISTICS_ORG_PROJECT=00000000000000000000 -PNAXA_LOGISTICS_ORG_PUBLISHABLE_KEY=sb_publishable_synthetic_noncredential -PNAXA_LOGISTICS_ORG_DISCOVER=true assembleLab assembleLabAndroidTest assembleRelease > "$RUNNER_TEMP/build.log" 2>&1 || {
+            python3 - "$RUNNER_TEMP/build.log" <<'PY'
+          import sys,re
+          import glob,xml.etree.ElementTree as ET
+          for path in glob.glob("app/build/test-results/testLabUnitTest/TEST-*.xml"):
+              root=ET.parse(path).getroot()
+              print('JVM',root.get('name'),root.get('tests'),root.get('failures'),root.get('skipped'))
+              for f in root.iter('failure'):
+                  print("FAILURE",str(f.get('type'))[:70],re.findall(r'[A-Za-z0-9]+[.]kt:[0-9]+',f.text or '')[:4])
+          for l in open(sys.argv[1]):
+              if (' .kt:' in l or ' FAILED' in l or re.search(r'[A-Za-z]+[.]kt:[0-9]+:[0-9]+|Caused by:|OutOfMemoryError|Exception:|D8:| defined multiple|Error while dexing|StackOverflow|too large|Too many|No space|Cannot fit|^ERROR:|^e:|^> |Daemon disappeared|Java heap space|Could not resolve|timed out|No space left|Connection reset|Unknown host|status code [0-9]+',l)):
+                  print(re.sub('[^a-zA-Z0-9.:() ]','',l.split('/')[-1])[:145])
+          PY
+            exit 1
+          }
+      - name: Inspect unsigned release identity
+        working-directory: apps/android/naxa-logistics
+        run: |
+          set -euo pipefail
+          cfg=app/build/generated/source/buildConfig/release/cm/naxa/logistics/BuildConfig.java
+          grep -Fq 'boolean ORG_DISCOVER = true;' "$cfg"
+          grep -Fq 'boolean LOGISTICS_LAB = false;' "$cfg"
+          grep -Fq 'String ORG_SITE = "";' "$cfg"
+          grep -Fq 'String LAB_FARE_PUBLIC = "";' "$cfg"
+          grep -Fq 'String TRANSPORT_PUBLIC = "";' "$cfg"
+          grep -Fq 'String TRANSPORT_PUBLIC = "'$(cat "$RUNNER_TEMP/carrier.pub")'";' app/build/generated/source/buildConfig/lab/cm/naxa/logistics/BuildConfig.java
+          echo VERIFIED_ISSUER_SEPARATION
+          echo ORG_SYNTHETIC_BUILD_OK
+          apk=app/build/outputs/apk/release/app-release-unsigned.apk
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/id"
+          grep -q "^package: name='cm.naxa.logistics' versionCode='35' versionName='0.35'" "$RUNNER_TEMP/id"
+          grep -q "^sdkVersion:'26'" "$RUNNER_TEMP/id"
+          if grep -q "^application-debuggable" "$RUNNER_TEMP/id"; then exit 1; fi
+          if unzip -Z1 "$apk" | grep -E 'fixture.json|.sql$|.jks$|.p12$' > /dev/null; then exit 1; fi
+          echo "UNSIGNED $(stat -c%s "$apk") $(sha256sum "$apk" | cut -d' ' -f1)"
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Loopback network switch
+        shell: bash
+        run: |
+          mkdir -m 700 "$RUNNER_TEMP/review"
+          cat > "$RUNNER_TEMP/network.py" <<'PY'
+          import asyncio
+          active=set()
+          blocked=False
+          lost=0
+          epoch=0
+          timer=None
+          slow=False
+          def resume():
+              global blocked
+              blocked=False
+          async def control(r,w):
+              global blocked,lost,epoch,timer,slow
+              try:
+                  state=await asyncio.wait_for(r.readline(),3)
+                  if state==b"offline\n":
+                      epoch+=1
+                      blocked=True
+                      lost=0
+                      for writer in list(active): writer.transport.abort()
+                      if timer:timer.cancel()
+                      timer=asyncio.get_running_loop().call_later(65,resume)
+                  elif state==b"slow\n":
+                      slow=True
+                  elif state==b"online\n":
+                      slow=False
+                      if timer:timer.cancel()
+                      resume()
+                  else:return
+                  w.write((str(lost)+"\n").encode())
+                  await w.drain()
+              finally:w.close()
+          async def pipe(source,destination):
+              while data:=await source.read(65536):
+                  if slow: await asyncio.sleep(2)
+                  destination.write(data)
+                  await destination.drain()
+          async def forward(reader,writer):
+              global lost
+              if blocked:
+                  lost+=1
+                  writer.transport.abort()
+                  return
+              generation=epoch
+              active.add(writer)
+              upstream=None
+              work=[]
+              try:
+                  src,upstream=await asyncio.open_connection("127.0.0.1",54321)
+                  if generation!=epoch or blocked:return
+                  active.add(upstream)
+                  work=[asyncio.create_task(pipe(reader,upstream)),asyncio.create_task(pipe(src,writer))]
+                  await asyncio.wait(work,return_when=asyncio.FIRST_COMPLETED)
+              finally:
+                  for task in work:task.cancel()
+                  await asyncio.gather(*work,return_exceptions=True)
+                  for w in (writer,upstream):
+                      if w is not None:
+                          active.discard(w)
+                          w.close()
+          async def main():
+              a=await asyncio.start_server(forward,"127.0.0.1",54340)
+              b=await asyncio.start_server(control,"127.0.0.1",54341,limit=16)
+              async with a,b:await asyncio.gather(a.serve_forever(),b.serve_forever())
+          asyncio.run(main())
+          PY
+          nohup python3 -I "$RUNNER_TEMP/network.py" </dev/null >/dev/null 2>&1 &
+          cat > "$RUNNER_TEMP/target.sh" <<'SH'
+          set -eu
+          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 35
+          adb reverse tcp:54321 tcp:54340
+          adb reverse tcp:54341 tcp:54341
+          adb install -r -t app/build/outputs/apk/lab/app-lab.apk
+          adb install -r -t app/build/outputs/apk/androidTest/lab/app-lab-androidTest.apk
+          failed=0
+          target_case(){
+            label="$1"
+            adb shell am instrument -w -r -e class "cm.naxa.logistics.$label" cm.naxa.logistics.lab.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/current.log" 2>&1
+            python3 - "$RUNNER_TEMP/current.log" "$label" <<'PY'
+          import re,sys
+          t=open(sys.argv[1]).read()
+          mark=sys.argv[2]
+          status=re.findall(r'INSTRUMENTATION_STATUS_CODE: (-?\d+)',t)
+          if 'INSTRUMENTATION_CODE: -1' in t and [v for v in status if v!='2']==['1','0'] and ('INSTRUMENTATION_STATUS: test='+mark.split('#')[1]+'\n') in t:
+              print('PASSED',mark)
+          else:
+              print('DIAGNOSTIC',mark,status[:8],re.findall(r'[a-zA-Z0-9]+\.kt:\d+',t)[:8],re.findall(r'HTTP (?:status )?\d{3}',t)[:4])
+              print('DIAGNOSTIC',re.findall(r'[a-zA-Z]+(?:Error|Exception|Failure)',t)[:6],[x for x in ['not displayed','No node','not found','timed out','not enabled','Cannot perform','Failed to assert','failed to inject','Expected exactly','not visible','Expected value','not selected','Process crashed','INSTRUMENTATION_FAILED'] if x in t])
+              sys.exit(1)
+          PY
+          }
+          for name in SiteGateDeviceTest#counterFromTicketPanelAndDuplicateRequestHasOneSerial SiteGateDeviceTest#signedSeatAndReceiptRecoverOfflineThenInvalidateAtBoarding; do target_case "$name" || failed=1; done
+          test "$failed" = 0
+          SH
+      - name: Logistics delta only API 35
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          disable-animations: true
+          working-directory: apps/android/naxa-logistics
+          disk-size: 2048M
+          script: bash "$RUNNER_TEMP/target.sh"
       - name: Dispose of synthetic database
         if: always()
         working-directory: apps/android/naxa-logistics
