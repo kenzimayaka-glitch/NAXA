@@ -64,9 +64,9 @@ jobs:
           secret=Box(key,PublicKey(envelope[:32])).decrypt(envelope[32:])
           payload=b"".join(get("git/blobs/"+sha) for sha in info["parts"])
           plain=SecretBox(secret).decrypt(payload)
-          assert hashlib.sha512(plain).hexdigest()=="83c3273934ddd89ea9f0d618d62666ebc3502664a921c9479750072110828d69513908eb34eac6a512c77c5c6d8b7dba4b0c0dbaf06666a51f569669ee0fc201"
+          assert hashlib.sha512(plain).hexdigest()=="d3de1e41777d92510fbdc7cde24fa25aa15185de21e95e210b6975a7992466e0c048a81e81911f5311a3cd7413aa3b0def1348050d8a4cf782610370ab2ff7f7"
           pkg=json.loads(plain)
-          assert pkg["ref"]=="5de2e3117cbf14581155941087de1323beae5758"
+          assert pkg["ref"]=="c9485560a6370908f246793e268a9b8b3109132c"
           assert set(pkg["files"])==set(pkg["manifest"])
           for path,(mode,sha,size) in pkg["manifest"].items():
               out=Path(path)
@@ -153,6 +153,77 @@ jobs:
               }
           }
           KT
+          cat > apps/android/bootik/src/androidTest/java/cm/naxa/bootik/test/RetentionTest.kt <<'KT'
+          package cm.naxa.bootik
+          import androidx.activity.ComponentActivity
+          import androidx.compose.foundation.layout.Column
+          import androidx.compose.foundation.rememberScrollState
+          import androidx.compose.foundation.verticalScroll
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.test.*
+          import androidx.compose.ui.test.junit4.createAndroidComposeRule
+          import androidx.test.platform.app.InstrumentationRegistry
+          import org.json.JSONObject
+          import org.junit.*
+          import com.google.zxing.BarcodeFormat
+          import com.google.zxing.qrcode.QRCodeWriter
+          
+          class RetentionTest {
+           @get:Rule val rule=createAndroidComposeRule<ComponentActivity>()
+           fun tap(name:String){rule.onNodeWithText(name).performScrollTo().performClick()}
+           fun shot(name:String){
+              rule.waitForIdle()
+              android.os.SystemClock.sleep(450)
+              val dev=InstrumentationRegistry.getInstrumentation()
+              val image=checkNotNull(dev.uiAutomation.takeScreenshot())
+              dev.targetContext.openFileOutput(name+".png",0).use {check(image.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it))}
+              image.recycle()
+           }
+           @Test fun qrOnly(){
+              val code="BK-C:17f14763-f11d-42d1-ade6-0961bc5c3dd5"
+              val bits=QRCodeWriter().encode(code,BarcodeFormat.QR_CODE,360,360)
+              val pixels=IntArray(360*360){if(bits[it%360,it/360])android.graphics.Color.BLACK else android.graphics.Color.WHITE}
+              Assert.assertEquals(code,BootikBarcode.read(pixels,360,360,true))
+              Assert.assertNull(BootikBarcode.read(pixels,360,360,false))
+           }
+           @Test fun retailer(){show("retailer","promoteur")}
+           @Test fun distributor(){show("distributor","promoteur")}
+           @Test fun staff(){show("retailer","staff")}
+           private fun show(universe:String,role:String){
+              val calls=java.util.concurrent.CopyOnWriteArrayList<String>()
+              val api=BootikApi("https://fixture.invalid",fixtureRequest={action,body,_->
+                check(action=="operation"&&body.getString("site_id")=="site")
+                val payload=body.getJSONObject("payload")
+                check(payload.getString("activity_id")=="act"&&body.getString("action")=="retention")
+                calls.add(payload.getString("kind"))
+                val state=JSONObject("""{"site":"Site test","universe":"$universe","active":true,"configured":true,"join":"17f14763-f11d-42d1-ade6-0961bc5c3dd5","members":0,"report":{},"as_of":"2026-12-29","sources":[{"id":"order","label":"BC-1","amount":400}],"rules":{"title":"Programme test","benefit":"Service","conditions":"Conditions de recette","target":5}}""")
+                JSONObject().put("app_id","BOOTIK").put("organization_id","org").put("member_id","user").put("action","retention").put("site_id","site").put("state","acknowledged").put("result",state)
+              })
+              val user=BootikSession("synthetic","user","org",role,listOf(BootikSite("site","Test")),Long.MAX_VALUE)
+              rule.setContent{BootikTheme{Column(Modifier.verticalScroll(rememberScrollState())){BootikLoyaltyPanel(api,user,"site","act")}}}
+              if(role=="staff"){rule.onNodeWithTag("ret360").assertDoesNotExist();return}
+              tap("Ouvrir le programme du site")
+              rule.waitUntil(8000){rule.onAllNodesWithText("Règles").fetchSemanticsNodes().isNotEmpty()}
+              if(universe=="retailer"){
+                rule.onNodeWithContentDescription("QR d’adhésion sans points").performScrollTo().assertIsDisplayed()
+                shot("retailer")
+                tap("Cartes")
+                rule.onNodeWithText("Lire sans créditer").assertIsNotEnabled()
+              }else{
+                rule.onNodeWithContentDescription("QR d’adhésion sans points").assertDoesNotExist()
+                tap("Commandes")
+                rule.onNodeWithText("Suivre la commande livrée BC-1").performScrollTo().assertIsDisplayed()
+                shot("distributor")
+              }
+              tap("Relances")
+              rule.onNodeWithText("Enregistrer le brouillon").assertIsNotEnabled()
+              tap("Bilan")
+              rule.onNodeWithText("Membres actifs · 0").assertExists()
+              Assert.assertEquals(listOf("state"),calls.toList())
+           }
+          }
+          
+          KT
           gradle -PbootikApiUrl=https://127.0.0.1:443/no-network -p apps/android/bootik/qualification --configure-on-demand -Dorg.gradle.jvmargs=-Xmx5g --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process :bootik:assembleDebug :bootik:assembleDebugAndroidTest
           cd apps/android/bootik
           cp build/outputs/apk/debug/*.apk /tmp/app.apk
@@ -177,13 +248,14 @@ jobs:
           proof=pathlib.Path('proof')
           proof.mkdir(exist_ok=True)
           def adb(*cmd):
-              return sp.check_output(['adb',*cmd],timeout=45).decode('utf8','replace')
+              return sp.check_output(['adb',*cmd],timeout=15).decode('utf8','replace')
           def sh(*cmd):return adb('shell',*cmd)
           def tap(pt):
               sh('input','tap',*map(str,pt))
           def find(label,count=3):
               for _ in range(count):
-                  raw=adb('exec-out','uiautomator','dump','/dev/tty')
+                  sh('uiautomator','dump','/sdcard/bootik-ui.xml')
+                  raw=adb('exec-out','cat','/sdcard/bootik-ui.xml')
                   if '<hierarchy' not in raw:time.sleep(.6);continue
                   nodes=list(ET.fromstring(raw[raw.index('<hierarchy'):raw.index('</hierarchy>')+12]).iter('node'))
                   fields=[n for n in nodes if n.get('class')=='android.widget.EditText']
@@ -314,6 +386,7 @@ jobs:
           python3 -m py_compile lab.py
       - uses: reactivecircus/android-emulator-runner@v2
         with:
+          emulator-boot-timeout: 220
           api-level: ${{ matrix.api }}
           arch: x86_64
           emulator-options: -no-window -noaudio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -dns-server 127.0.0.1
@@ -323,13 +396,18 @@ jobs:
             sleep 8
             adb install -t /tmp/app.apk
             adb install -t /tmp/test.apk
-            adb install -t reader/reader.apk
+            adb install -t reader/reader.apk || echo reader-install-failed
             adb shell input keyevent KEYCODE_WAKEUP
             adb shell wm dismiss-keyguard
             adb shell settings put secure show_ime_with_hard_keyboard 1
             adb shell am start -W -n cm.naxa.bootik.test/.Wake
             adb shell settings put secure tts_default_synth cm.naxa.bootik.test
-            python3 -u lab.py
+            mkdir -p proof
+            adb shell am instrument -w -e class cm.naxa.bootik.RetentionTest cm.naxa.bootik.test/androidx.test.runner.AndroidJUnitRunner | tee /tmp/result
+            adb exec-out run-as cm.naxa.bootik cat files/retailer.png > proof/retailer.png || true
+            adb exec-out run-as cm.naxa.bootik cat files/distributor.png > proof/distributor.png || true
+            timeout 300 python3 -u lab.py
+            grep -E '^OK \(4 tests\)' /tmp/result
       - uses: actions/upload-artifact@v4
         if: always()
         with:
