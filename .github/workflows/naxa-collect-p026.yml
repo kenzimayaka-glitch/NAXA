@@ -63,7 +63,7 @@ jobs:
           shared=priv.exchange(X25519PublicKey.from_public_bytes(data[:32]))
           aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'collect').derive(shared)
           buf=AESGCM(aes).decrypt(data[32:44],data[44:],rid.encode())
-          assert hashlib.sha256(buf).hexdigest()=='137658f901a6b5233b41d035730302ca438cd9b8d719e37a9d0d69675215136c'
+          assert hashlib.sha256(buf).hexdigest()=='5b4afbf0dbde898cbc2ff02559ff73300cf4d6e065ad1bb505041b31cd3d6d32'
           root=Path('apps/android/naxa-collect')
           for k,v in json.loads(zlib.decompress(buf)).items():
               assert not Path(k).is_absolute() and not set(Path(k).parts)&{'..','.git'}
@@ -77,8 +77,8 @@ jobs:
           cd apps/android/naxa-collect
           git init -q
           git add -f .
-          test "$(git write-tree)" = "7096b90da645ff7b32b696cda837f830716bf6ba"
-          echo "Verified d454e95f21e1fbceaa238e251f8b96f392b2c531 7096b90da645ff7b32b696cda837f830716bf6ba"
+          test "$(git write-tree)" = "3b89001293de5ef69d4212584718096776e8e556"
+          echo "Verified 67393de3e0b8013c80056b83a9b03bc34d42aa57 3b89001293de5ef69d4212584718096776e8e556"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -87,6 +87,90 @@ jobs:
         with:
           gradle-version: '8.14.3'
           cache-disabled: true
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 3.8.0
+      - name: Prepare isolated database
+        working-directory: apps/android/naxa-collect
+        run: |
+          set -eu
+          umask 077
+          work="$RUNNER_TEMP/collect-local"
+          mkdir -p "$work"
+          app=naxa-collect
+          python3 -c 'import requests' || python3 -m pip install --quiet requests
+          mkdir -p "$work/supabase"
+          cat > "$work/supabase/config.toml" <<'TOML'
+          project_id = "collect-access-lab"
+          [api]
+          enabled = true
+          port = 54321
+          [db]
+          port = 54322
+          major_version = 17
+          [auth]
+          enabled = true
+          enable_signup = true
+          [auth.email]
+          otp_expiry = 60
+          enable_signup = true
+          enable_confirmations = false
+          [auth.mfa.totp]
+          enroll_enabled = true
+          verify_enabled = true
+          TOML
+          if [[ -d database ]]; then
+            mkdir -p "$work/supabase/migrations"
+            migrations=(database/00{1_drafts,2_links,3_session,4_book}.sql)
+            case "$app" in
+              naxa-finance|naxa-collect) migrations+=(database/005_review.sql database/006_review_context.sql database/007_collect_institution.sql database/008_collect_session.sql database/009_collect_candidates.sql database/010_collect_care.sql database/011_collect_factor.sql database/012_collect_rounds.sql database/013_collect_restricted.sql database/014_collect_separation.sql database/015_collect_network.sql database/016_collect_evidence.sql database/017_collect_mandate.sql database/018_collect_handoff.sql database/019_collect_savings.sql database/020_collect_representative.sql database/021_collect_credit.sql database/022_collect_payment.sql database/023_collect_followup.sql database/024_collect_booklet.sql database/025_collect_service.sql database/026_collect_exchange.sql database/027_collect_rehearsal.sql database/028_collect_directory.sql database/029_collect_round_window.sql database/030_collect_period_review.sql database/031_collect_period_export.sql database/032_collect_conflict.sql database/033_collect_audit_originals.sql database/034_collect_route_files.sql database/035_collect_allocation_trace.sql database/036_collect_closure.sql database/037_collect_reading.sql database/038_collect_application.sql database/039_collect_contract.sql) ;;
+            esac
+            for file in "${migrations[@]}"; do
+              n=$(basename "$file")
+              cp "$file" "$work/supabase/migrations/20261225${n:0:3}000_${n:4}"
+            done
+          fi
+          mkdir -p "$work/supabase/templates"
+          printf '%s\n' '<p>CollectOTP-{{ .Token }}</p>' > "$work/supabase/templates/recovery.html"
+          printf '\n[auth.email.template.recovery]\nsubject = "Collect lab"\ncontent_path = "./supabase/templates/recovery.html"\n' >> "$work/supabase/config.toml"
+          lab_ready=false
+          for pause in 0 30 90; do
+            sleep "$pause"
+            if (cd "$work" && supabase start -x studio,storage-api,imgproxy,edge-runtime,logflare,vector,realtime,postgres-meta,supavisor >supabase.log 2>&1 && supabase status -o env >local.env 2>>supabase.log); then lab_ready=true; break; fi
+            grep -Eo 'failed to start|failed to pull|TLS handshake timeout|Too Many Requests|SQLSTATE [A-Z0-9]{5}|i/o timeout|dial tcp|no such host|manifest unknown|status code [45][0-9]{2}|denied|rate limit|unexpected EOF|network is unreachable|connection reset by peer|unavailable|[45][0-9]{2} (Bad Gateway|Server Error|Service Unavailable)' "$work/supabase.log" | tail -12 || true
+            if grep -qE 'SQLSTATE|permission denied|pull access denied' "$work/supabase.log"; then break; fi
+            (cd "$work" && supabase stop --no-backup >/dev/null 2>&1) || true
+          done
+          "$lab_ready" || {
+            grep -Eo 'SQLSTATE [A-Z0-9]{5}|[0-9]{14}_([a-z_]+).sql|syntax error|unhealthy|timed out|429 Too Many Requests|[45][0-9]{2} (Bad Gateway|Server Error|Service Unavailable)|failed to start|connection refused|context deadline exceeded|exited|health check|pull access denied|permission denied|no space left|ERROR|FATAL|stopped|wait timeout|unexpected EOF' "$work/supabase.log" | tail -16 || true
+            exit 1
+          }
+          set -a
+          source "$work/local.env"
+          set +a
+          [[ "$API_URL" == http://127.0.0.1:54321 ]]
+          python3 - <<'PY'
+          from urllib.parse import urlparse
+          import os
+          db=urlparse(os.environ["DB_URL"])
+          if db.hostname!="127.0.0.1" or db.port!=54322 or db.scheme not in {"postgres","postgresql"}:
+              raise SystemExit("non-local database refused")
+          PY
+            [[ ! -e app/src/debug/assets/runner.json && ! -e app/src/androidTest/assets/fixture.json ]]
+            touch "$work/generated"
+          python3 tests/seed.py > "$work/fixture-log" 2>&1 || {
+            grep -Eo 'line [0-9]+|[A-Za-z]+Error|[45][0-9][0-9] (Client|Server)' "$work/fixture-log" | tail -10 || true
+            exit 1
+          }
+          python3 tests/institution_fixture.py >> "$work/fixture-log" 2>&1 || {
+            grep -Eo 'line [0-9]+|[A-Za-z]+Error|[45][0-9][0-9] (Client|Server)' "$work/fixture-log" | tail -10 || true
+            exit 1
+          }
+          python3 tests/factor_fixture.py >> "$work/fixture-log" 2>&1 || {
+            grep -Eo 'line [0-9]+|[A-Za-z]+Error|[45][0-9][0-9] (Client|Server)' "$work/fixture-log" | tail -10 || true
+            exit 1
+          }
+          python3 tests/contract_fixture.py seed
       - name: Compile Android
         working-directory: apps/android/naxa-collect
         run: |
@@ -109,7 +193,7 @@ jobs:
           for origin in repo1.maven.org repo.maven.apache.org maven-central.storage-download.googleapis.com; do
             export COLLECT_CENTRAL="https://$origin/maven2/"
             echo "Collect build · Maven Central via $origin"
-            if gradle --quiet --max-workers=1 -Dorg.gradle.jvmargs="-Xmx6g -Xss4m" -Pkotlin.compiler.execution.strategy=in-process :app:assembleRelease :app:compileReleaseKotlin :app:processReleaseMainManifest >"$RUNNER_TEMP/compile.log" 2>&1; then ok=true; break; fi
+            if gradle --quiet --max-workers=1 -Dorg.gradle.jvmargs="-Xmx6g -Xss4m" -Pkotlin.compiler.execution.strategy=in-process :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease :app:compileReleaseKotlin :app:processReleaseMainManifest >"$RUNNER_TEMP/compile.log" 2>&1; then ok=true; break; fi
             grep -Eiq '429|Too Many Requests|Could not resolve' "$RUNNER_TEMP/compile.log" || break
             echo "Temporary dependency resolution failure"
             grep -Eo 'status code [0-9]{3}|HTTP [0-9]{3}|Connection reset|timed out|Remote host terminated|PKIX path building failed|UnknownHostException' "$RUNNER_TEMP/compile.log" | sort -u | head -8 || true
@@ -166,3 +250,37 @@ jobs:
           print("Collect organisation configured" if all(configured) else "Collect organisation absent")
           PY
           rm -f "$apk"
+      - name: KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Collect access and recovery
+        id: collect_device
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          disable-animations: true
+          working-directory: apps/android/naxa-collect
+          script: |
+            adb reverse tcp:54321 tcp:54321
+            adb reverse tcp:54324 tcp:54324
+            adb install -r app/build/outputs/apk/debug/app-debug.apk
+            adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+            python3 tests/run_access.py ContractReadingTest
+
+      - name: Verify retention
+        working-directory: apps/android/naxa-collect
+        run: |
+          set -a
+          source "$RUNNER_TEMP/collect-local/local.env"
+          set +a
+          python3 tests/contract_fixture.py verify
+      - name: Close local database
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/collect-local/supabase/config.toml" ]; then
+            cd "$RUNNER_TEMP/collect-local"
+            supabase stop --no-backup >/dev/null 2>&1
+          fi
