@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
-      SOURCE: 1e413b6b9fb4b465ac7f997ad974d9bf1afa27b7
+      SOURCE: da07c7afdfea4aea820d60c82f28927b8e347c55
     steps:
       - name: Créer une clé de réception à usage unique
         id: key
@@ -38,7 +38,7 @@ jobs:
           keyfile=pathlib.Path(os.environ['RUNNER_TEMP'])/'receiver.pem'
           private=serialization.load_pem_private_key(keyfile.read_bytes(),password=None)
           keyfile.unlink()
-          key=HKDF(hashes.SHA256(),32,None,b'wm-delta').derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('1cb22acec8562e19d07635618243a1e32785cab0f53dd479c8c72a0886e7d332'))))
+          key=HKDF(hashes.SHA256(),32,None,b'wm-delta').derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('b96194133af80c936da48304a41a14ee16ad6fd28b782871fa95966393f29e52'))))
           req=urllib.request.Request('https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/wm-delta.capsule?ref=qa%2Fwidemeet-delta-19895421',headers={'Authorization':'Bearer '+os.environ.pop('GH_TOKEN'),'Accept':'application/vnd.github.raw+json'})
           for attempt in range(42):
               try:
@@ -50,7 +50,7 @@ jobs:
                   time.sleep(10)
           else:raise SystemExit('No capsule')
           manifest=data['manifest']
-          assert hashlib.sha256(manifest.encode()).hexdigest()=='cf606d23b7f817dee6b3935a126bc383f42bb61918f547bdea13013ca545e16e'
+          assert hashlib.sha256(manifest.encode()).hexdigest()=='62f6b0a88ec721c854a95ba27343d073b5a61f201a84e8ca63645a98e750b5fa'
           files={}
           for i,part in enumerate(data['parts']):
               blob=base64.b64decode(part)
@@ -68,63 +68,51 @@ jobs:
               out.write_bytes(raw)
           print('Verified files',len(files))
           PY
-      - name: WideMeet billing flow in disposable PostgreSQL
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        if: ${{ !cancelled() && steps.receive.outcome == 'success' }}
+        with:
+          java-version: '17'
+          distribution: temurin
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        if: ${{ !cancelled() && steps.receive.outcome == 'success' }}
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Compile isolated debug and targeted tests
+        id: build
+        if: ${{ !cancelled() && steps.receive.outcome == 'success' }}
+        working-directory: apps/android/widemeet/standalone
         run: |
-          set -eu
-          pg_virtualenv bash -ec 'node --experimental-strip-types scripts/widemeet/billing-path.mjs' >"$RUNNER_TEMP/billing" 2>&1 || {
-            grep -Eo '^(AssertionError|TypeError|Error|[0-9]+ !== [0-9]+|SyntaxError|ReferenceError)|billing-path.mjs:[0-9]+|ERROR:  [a-zA-Z ]+' "$RUNNER_TEMP/billing" | head -12 || true
+          timeout 10m gradle --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process -PWM_MEDIA_ENABLED=true -PWM_PUSH_ENABLED=true -PWM_NOTICES_ENABLED=true :widemeet:assembleDebug :widemeet:assembleDebugAndroidTest > "$RUNNER_TEMP/g" 2>&1 || {
+            grep -E '(^e: .*kt:|Could not (find|resolve|download) |^[*] What went wrong|^Execution failed|^Plugin .id|^FAILURE|^> )' "$RUNNER_TEMP/g" | head -24 | cut -c1-230 || true
             exit 1
           }
-          grep '^WM_BILLING_REPLAY' "$RUNNER_TEMP/billing"
-      - name: Two synthetic WideMeet identities on a disposable SFU
-        if: ${{ !cancelled() && steps.receive.outcome == 'success' }}
+          sudo chmod 666 /dev/kvm
+      - name: Virtual API 35 only
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: default
+          profile: pixel_6
+          disk-size: 3072M
+          disable-animations: false
+          emulator-boot-timeout: 420
+          working-directory: apps/android/widemeet/standalone
+          script: |
+            timeout 7m gradle --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process -PWM_MEDIA_ENABLED=true -PWM_PUSH_ENABLED=true -PWM_NOTICES_ENABLED=true -Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.widemeet.WideMeetCommerceTest :widemeet:connectedDebugAndroidTest > "$RUNNER_TEMP/tests" 2>&1
+      - name: Verify test results
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
-          set -euo pipefail
-          umask 077
-          d="$RUNNER_TEMP"
-          trap 'docker rm -f wm-lab >/dev/null 2>&1 || true; rm -f "$d"/speech-*' EXIT
-          npm install --ignore-scripts --no-audit --no-fund ws@8.18.3 livekit-server-sdk@2.13.3 > "$d/install" 2>&1 || { echo dependency-failed; exit 1; }
-          node scripts/widemeet/host/lab/voice.mjs prepare
-          docker run --name wm-lab -d --network host -v "$d/speech-lab.yaml:/etc/livekit.yaml:ro" livekit/livekit-server:v1.8.4 --config /etc/livekit.yaml >/dev/null
-          sleep 2
-          if ! docker exec wm-lab /livekit-server --version >/dev/null 2>&1; then docker inspect -f '{{.State.Running}}' wm-lab | grep -q true || { echo sfu-start-failed; docker logs wm-lab 2>&1 | grep -oE 'field [a-z_]+ not found' || true; exit 1; }; fi
-          sudo apt-get update -qq >/dev/null
-          sudo apt-get install -y -qq espeak-ng ffmpeg >/dev/null
-          python3 -m venv "$d/asr"
-          export PY="$d/asr/bin/python" MODEL="$d/model"
-          "$PY" -m pip install -q -r scripts/widemeet/asr-requirements.txt livekit==1.0.17
-          mkdir "$MODEL"
-          for file in config.json model.bin tokenizer.json vocabulary.txt; do
-            curl --retry 2 -fsSL "https://huggingface.co/Systran/faster-whisper-tiny/resolve/d90ca5fe260221311c53c58e660288d3deb8d356/$file" -o "$MODEL/$file"
-          done
-          espeak-ng -v fr -s 125 -w "$d/speech-source.wav" 'Bonjour. Nous parlons du projet. La réunion commence maintenant. Merci de votre participation à cette réunion.'
-          ffmpeg -v error -i "$d/speech-source.wav" -ar 48000 -ac 1 -f s16le "$d/speech-fixture.pcm"
-          function report_stage() {
-            grep -hE '^WM_VOICE_[A-Z0-9_ ]+$' "$d"/speech-*.log || true
-            grep -hEo '^(AssertionError|TypeError|RangeError|Error|TimeoutError|ConnectError|AttributeError|ModuleNotFoundError|ValueError|RuntimeError)|voice\.(mjs|py)[:,] *(line )?[0-9]+' "$d"/speech-*.log || true
-            grep -hoE 'line [0-9]+, in (main|receive)$' "$d"/speech-*.log || true
-          }
-          timeout 115s node --experimental-strip-types scripts/widemeet/host/lab/voice.mjs >"$d/speech-node.log" 2>&1 &
-          server=$!
-          for i in $(seq 1 20); do if test -f "$d/speech-users"; then break; fi; sleep 1; done
-          test -f "$d/speech-users" || { report_stage; exit 1; }
-          timeout 80s "$PY" scripts/widemeet/host/lab/voice.py >"$d/speech-rtc.log" 2>&1 || { report_stage; exit 1; }
-          wait "$server" || { report_stage; exit 1; }
-          report_stage
-          node --input-type=module <<'JS'
-          import {runLocalAsr} from './packages/media-core/widemeet-transcription.mjs';
-          import {statSync} from 'node:fs';
-          import {execFileSync} from 'node:child_process';
-          import assert from 'node:assert/strict';
-          const home=process.env.RUNNER_TEMP;
-          const cfg={home,python:process.env.PY,modelDir:process.env.MODEL,path:home+'/speech-peer.wav'};
-          const start=performance.now();
-          const fr=await runLocalAsr(cfg);
-          assert.ok(fr.language==='fr'&&fr.segments.some(x=>/projet|réunion/i.test(x.text)));
-          const en=await runLocalAsr({...cfg,translate:true});
-          const result=en.segments.map(x=>x.text).join(' ');
-          assert.ok(/meeting|project/i.test(result));
-          execFileSync('espeak-ng',['-v','en','-w',home+'/speech-out.wav',result]);
-          assert.ok(statSync(home+'/speech-out.wav').size>44100);
-          console.log('WM_PEER_ASR_TRANSLATION_SYNTHESIS_OK processing_ms='+Math.round(performance.now()-start));
-          JS
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET,glob
+          records=[]
+          for f in glob.glob('apps/android/widemeet/build/outputs/androidTest-results/**/*.xml',recursive=True):
+              for t in ET.parse(f).iter('testcase'):
+                  records.append(t)
+                  print(t.get('name'),[c.tag for c in t])
+                  for e in t.findall('failure'):
+                      print((e.text or '').split(':')[0][:58],[x.strip()[:190] for x in (e.text or '').splitlines() if x.strip().startswith('at cm.naxa.widemeet.')][:2])
+          assert len(records)==4 and all(not any(c.tag in ('failure','error','skipped') for c in t) for t in records)
+          PY
