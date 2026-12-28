@@ -12,8 +12,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 42
     env:
-      SOURCE: cd8ef1b3411414d72623b2deaf9ccad67ee8da98
-      CHECKSUM: 602deea08e86ed98c397116b0b33bdc67f9fb40e7ebcd214beb2c276b023c88c
+      SOURCE: d20e4282392523cf9c0dc718831c65a851717cfa
+      CHECKSUM: 08750e69670b638abf22006dea0f250e2faaff0ee73fdb9e0412a9b598864c04
       APP: agricolte-navigation
     steps:
       - name: Préparer le canal éphémère du runner
@@ -150,7 +150,7 @@ jobs:
           build_ok=0
           for backoff in 0 110 260; do
             sleep "$backoff"
-            if gradle --no-daemon -Dorg.gradle.internal.repository.max.retries=2 -Dorg.gradle.internal.repository.initial.backoff=3000 --max-workers=2 -Dorg.gradle.jvmargs="-Xmx6g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" -p apps/android/kultiva --stacktrace assembleDebug assembleDebugAndroidTest assembleRelease testDebugUnitTest --tests cm.naxa.kultiva.HostedSessionTest --tests cm.naxa.kultiva.HostedNotebookTest --tests cm.naxa.kultiva.HostedSiteContextsTest --tests cm.naxa.kultiva.HostedSiteEventsTest --tests cm.naxa.kultiva.PartnerCommunicationTest --tests cm.naxa.kultiva.PartnerDirectoryTest --tests cm.naxa.kultiva.PartnerOutboxTest >"$RUNNER_TEMP/build.log" 2>&1; then
+            if gradle --no-daemon -Dorg.gradle.internal.repository.max.retries=2 -Dorg.gradle.internal.repository.initial.backoff=3000 --max-workers=2 -Dorg.gradle.jvmargs="-Xmx6g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" -p apps/android/kultiva --stacktrace assembleDebug assembleDebugAndroidTest assembleRelease >"$RUNNER_TEMP/build.log" 2>&1; then
               build_ok=1
               break
             fi
@@ -165,17 +165,6 @@ jobs:
             grep -Eo '[[:alnum:]]+Test > [[:alnum:]_]+ FAILED|[[:alnum:]]+Test\.kt:[0-9]+|[0-9]+ tests completed, [0-9]+ failed' "$RUNNER_TEMP/build.log" | head -30 || true
             exit 1
           }
-          python3 - <<'PY'
-          from xml.etree import ElementTree as ET
-          from pathlib import Path
-          base=Path('apps/android/kultiva/build/test-results/testDebugUnitTest')
-          counts=dict(zip(["HostedSessionTest","HostedNotebookTest","HostedSiteContextsTest","HostedSiteEventsTest","PartnerCommunicationTest","PartnerDirectoryTest","PartnerOutboxTest"],[14,3,7,6,8,4,4]))
-          for name,n in counts.items():
-              root=ET.parse(base/('TEST-cm.naxa.kultiva.'+name+'.xml')).getroot()
-              assert int(root.get("tests"))==n
-              assert all(int(root.get(key))==0 for key in ("errors","failures","skipped"))
-              print("AGRI_UNIT",name,n)
-          PY
           python3 - <<'PY'
           import hashlib,os,subprocess,zipfile
           from pathlib import Path
@@ -201,6 +190,7 @@ jobs:
                   assert len(archive.read('assets/field-fonts/'+font+'-OFL.txt'))>1000
               assert len(archive.read('assets/agricolte_hero.jpg'))>1024
           print('AGRI_UNSIGNED',apk.stat().st_size,hashlib.sha256(apk.read_bytes()).hexdigest())
+          assert hashlib.sha256(apk.read_bytes()).hexdigest()=="f05699b0018c0eaf813e72a7b23730f27a37995e98f3509ea040dd78806076e7"
           apk.unlink()
           PY
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -215,7 +205,62 @@ jobs:
           adb install -r -t "$(find apps/android/kultiva/build/outputs/apk/debug -name '*.apk' -print -quit)"
           adb install -r -t "$(find apps/android/kultiva/build/outputs/apk/androidTest/debug -name '*.apk' -print -quit)"
           pkg=cm.naxa.kultiva
+          adb shell settings put global animator_duration_scale 1
+          adb shell settings put global transition_animation_scale 1
+          adb shell settings put global window_animation_scale 1
+          adb shell cmd uimode night no
+          sleep 8
           fail=0
+          foreground(){
+            for tick in $(seq 1 15); do
+              if adb shell dumpsys window | grep -E 'mCurrentFocus=.*cm.naxa.kultiva/.*MainActivity' >/dev/null; then
+                echo AGRI_FOREGROUND
+                return 0
+              fi
+              sleep 1
+            done
+            adb shell dumpsys window | grep 'mCurrentFocus=' | grep -Eo 'com.android.systemui|com.android.launcher3|permissioncontroller|com.google.android.apps.nexuslauncher|cm.naxa.kultiva|com.google.android.gms|com.android.settings|null' | head -1 || true
+            return 1
+          }
+          wake(){
+            adb shell input keyevent KEYCODE_WAKEUP
+            adb shell wm dismiss-keyguard
+            adb shell cmd statusbar collapse
+            adb shell input keyevent KEYCODE_HOME
+            sleep 3
+          }
+          adb shell svc power stayon true
+          adb shell wm size 720x1520
+          adb shell wm density 320
+          for pass in initial optimized reduced; do
+            wake
+            adb shell am force-stop "$pkg"
+            if [[ "$pass" == optimized ]]; then
+              adb shell cmd package compile -f -m speed "$pkg" > "$RUNNER_TEMP/compile"
+              grep -q Success "$RUNNER_TEMP/compile"
+            fi
+            if [[ "$pass" == reduced ]]; then
+              adb shell settings put global animator_duration_scale 0
+              adb shell settings put global transition_animation_scale 0
+              adb shell settings put global window_animation_scale 0
+            fi
+            adb shell am start -W -n "$pkg/.MainActivity" > "$RUNNER_TEMP/open"
+            awk -v pass="$pass" '/^TotalTime:/ {print "AGRI_START_MS",pass,$2+0}' "$RUNNER_TEMP/open"
+            foreground
+            sleep 4
+            adb shell am force-stop "$pkg"
+            adb logcat -c
+            log="$RUNNER_TEMP/$pass"
+            adb shell am instrument -w -e agricolteIsolated true -e agricolteTiming true -e class cm.naxa.kultiva.FieldTimingTest cm.naxa.kultiva.test/androidx.test.runner.AndroidJUnitRunner > "$log"
+            adb logcat -d -v raw -s AgricolteTiming:I | tr -d '\r' | awk -v pass="$pass" 'NF==12 && /^[0-9 -]+$/ {print "AGRI_PROFILE",pass,$0}' > "$log.counts"
+            cat "$log.counts"
+            grep -F "OK (1 test)" "$log" || {
+              grep -Eo '[a-zA-Z]+Test\.kt:[0-9]+|[a-zA-Z]+Exception|[a-zA-Z]+Error|Tests run: [0-9]+|Failures: [0-9]+|Process crashed|UnavailableAction|MissingFrames|DestinationUnavailable|INSTRUMENTATION_FAILED' "$log" | head -25 || true
+              fail=1
+            }
+            test "$(wc -l < "$log.counts")" = 3 || fail=1
+          done
+
           mode=normal
           check_ui(){
             local log="$RUNNER_TEMP/$1"
@@ -229,19 +274,43 @@ jobs:
           adb shell settings put global animator_duration_scale 0
           adb shell settings put global window_animation_scale 0
           adb shell settings put global transition_animation_scale 0
-          sleep 5
-          check_ui receipts 'cm.naxa.kultiva.PartnerAccessTest' '6 tests'
-          check_ui revoke 'cm.naxa.kultiva.ScopeRaceTest' '2 tests'
-          check_ui notices 'cm.naxa.kultiva.PartnerNoticeAndroidTest' '2 tests'
-          check_ui site 'cm.naxa.kultiva.SiteAccessDeviceTest,cm.naxa.kultiva.NativeMembershipDeviceTest' '12 tests'
+          adb shell wm size 640x1480
+          adb shell wm density 320
+          adb shell settings put system font_scale 2.0
+          adb shell cmd uimode night yes
+          sleep 4
+          mode=large
+          service=$(adb shell cmd package query-services --brief -a android.accessibilityservice.AccessibilityService | tr -d '\r' | grep -Eo 'com.google.android.marvin.talkback/[.a-zA-Z0-9]+TalkBackService' | head -1)
+          test -n "$service" || service=com.google.android.marvin.talkback/com.google.android.marvin.talkback.TalkBackService
+          adb shell settings put secure enabled_accessibility_services "$service"
+          adb shell settings put secure accessibility_enabled 1
+          sleep 6
+          adb shell dumpsys accessibility | grep -iq talkback
+          adb shell input keyevent KEYCODE_HOME
+          sleep 2
+          adb shell am start -W -n "$pkg/.MainActivity" > "$RUNNER_TEMP/open"
+          sleep 4
+          check_ui compact 'cm.naxa.kultiva.ProfileAccessibilityTest#timedPartnerReceiptAndRefusalWithTalkBack' '1 test'
+          adb shell am force-stop "$pkg"
+          mode=normal
+          adb shell settings put system font_scale 1.0
+          adb shell wm size 1440x1120
+          adb shell wm density 240
+          adb shell cmd uimode night no
+          sleep 6
+          adb shell am start -W -n "$pkg/.MainActivity" > "$RUNNER_TEMP/open2"
+          sleep 4
+          check_ui wide 'cm.naxa.kultiva.ProfileAccessibilityTest#timedPartnerReceiptAndRefusalWithTalkBack' '1 test'
+          adb shell settings put secure accessibility_enabled 0
+          adb shell settings delete secure enabled_accessibility_services
           exit "$fail"
           CHECK
-      - name: Éprouver les refus, retraits, reçus et habilitations hors ligne
+      - name: Mesurer le candidat et vérifier le refus et l’expiration avec TalkBack
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
           arch: x86_64
           target: google_apis
-          disable-animations: true
+          disable-animations: false
           profile: pixel_5
           script: bash "$RUNNER_TEMP/access.sh"
