@@ -1,4 +1,4 @@
-name: NAXA TV · TV26-12 37a89dfb5
+name: NAXA TV · TV26-13 37a89dfb5
 on:
   push:
     branches: [work/naxa-tv]
@@ -63,7 +63,7 @@ jobs:
               shared=private.exchange(X25519PublicKey.from_public_bytes(data[:32]))
               key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=context).derive(shared)
               raw=AESGCM(key).decrypt(data[32:44],data[44:],context)
-              assert hashlib.sha256(raw).hexdigest()==["d88228505317f233866f5d88e8f6936147a012d0af49b75fd28242337cd64b9a"][i]
+              assert hashlib.sha256(raw).hexdigest()==["51e482da2ec258a644327096edde598c7733fcd365d54345a6ef49a504f356a2"][i]
               files.update(json.loads(zlib.decompress(raw)))
           print("Audrey 37a89dfb55f58c582b58ec732234c66d5523e058")
           logo=Path('reference/docs/apps/naxa-tv/IMG-20261224-WA4689.jpg').read_bytes()
@@ -114,9 +114,8 @@ jobs:
           export ANDROID_AVD_HOME="$RUNNER_TEMP/banc-$api"
           mkdir -p "$ANDROID_AVD_HOME"
 
-          for side in 1 2; do
-          echo no | avdmanager create avd -n tv23$side -p "$ANDROID_AVD_HOME/tv23$side.avd" -k "system-images;android-$api;default;$arch" -d pixel_6 --force
-          cat >> "$ANDROID_AVD_HOME/tv23$side.avd/config.ini" <<'CFG'
+          echo no | avdmanager create avd -n tv23 -p "$ANDROID_AVD_HOME/tv23.avd" -k "system-images;android-$api;default;$arch" -d pixel_6 --force
+          cat >> "$ANDROID_AVD_HOME/tv23.avd/config.ini" <<'CFG'
           hw.ramSize=3072
           hw.lcd.width=720
           hw.lcd.height=1520
@@ -129,25 +128,44 @@ jobs:
           hw.camera.back=none
           hw.camera.front=none
           CFG
-          mksdcard 512M "$RUNNER_TEMP/tvcard$side.img"
+          mksdcard 512M "$RUNNER_TEMP/tvcard-$api.img"
           echo 'NAXA_TEST' > "$RUNNER_TEMP/check.txt"
-          mcopy -i "$RUNNER_TEMP/tvcard$side.img" "$RUNNER_TEMP/check.txt" ::check.txt
-          done
+          mcopy -i "$RUNNER_TEMP/tvcard-$api.img" "$RUNNER_TEMP/check.txt" ::check.txt
           done
           echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
+      - uses: actions/checkout@v4
+        with:
+          repository: google/talkback
+          ref: 229212fdf5842191d0a93fc95d9ca1423b346866
+          path: talkback
+          persist-credentials: false
+      - name: Compiler TalkBack pour téléphone
+        working-directory: talkback
+        run: |
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          gradle --no-daemon --max-workers=2 :assemblePhoneDebug
+          mkdir -p "$RUNNER_TEMP/talkback"
+          cp build/outputs/apk/phone/debug/*.apk "$RUNNER_TEMP/talkback/talkback.apk"
+          sha256sum "$RUNNER_TEMP/talkback/talkback.apk"
       - name: Assembler la cible de recette et son instrumentation
         working-directory: tv
         run: |
           sed -i 's|mavenCentral()|maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2") }; mavenCentral()|g' settings.gradle.kts
-          python3 -m py_compile tests/avd-seat23.py tests/dual-loss23.py
-          gradle --no-daemon --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process :app:assembleDebug :app:assembleDebugAndroidTest
-      - name: Vérifier la nouvelle confidentialité des mains sur deux émulateurs
+          bash tests/talkback/enable-support26.sh
+          gradle --no-daemon --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process :app:assembleDebug
+      - name: Contrôler les quatre annonces de suivi du support sur API 35
         working-directory: tv
         run: |
           set -euo pipefail
-          export ANDROID_AVD_HOME="$RUNNER_TEMP/banc-35"
-          for side in 1 2; do
-            mcopy -i "$RUNNER_TEMP/tvcard$side.img" app/build/outputs/apk/debug/app-debug.apk ::app.apk
-            mcopy -i "$RUNNER_TEMP/tvcard$side.img" app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk ::test.apk
+          rc=0
+          for api in 35; do
+            echo "API=$api"
+            export ANDROID_AVD_HOME="$RUNNER_TEMP/banc-$api"
+            cp "$RUNNER_TEMP/tvcard-$api.img" "$RUNNER_TEMP/tvcard.img"
+            mcopy -i "$RUNNER_TEMP/tvcard.img" app/build/outputs/apk/debug/app-debug.apk ::app.apk
+            mcopy -i "$RUNNER_TEMP/tvcard.img" "$RUNNER_TEMP/talkback/talkback.apk" ::talkback.apk
+            python3 -I tests/talkback/probe-support26.py "$api" > "$RUNNER_TEMP/report-$api" 2>&1 || rc=1
+            grep -E '^(TV_|TVSHOT |PASSED_GROUPS |I/TvHosted|E/TvHosted|GROUP |ANDROID_VERSION|MISSING_FRAME|Traceback|[ ]+File |AssertionError|.*Error:|.*exceptions.EOF:|.*exceptions.TIMEOUT:)' "$RUNNER_TEMP/report-$api" || true
+            rm -rf "$RUNNER_TEMP/virtual-sdk"
           done
-          bash tests/dual-loss23.sh
+          exit "$rc"
