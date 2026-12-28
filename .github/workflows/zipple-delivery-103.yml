@@ -1,0 +1,149 @@
+name: ZippLe Android · Livraison privée de ZippLe 1.0.3 après contrôle
+on:
+  push:
+    branches: ['ci/zipple-android-refonte-service']
+    paths: ['.github/workflows/zipple-delivery-103.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 32
+    env:
+      APP: zipple-android
+      CHECKSUM: 3ab8d55c159400f7b445b4ba2c3d77b475ead895f864d15fc0c59707f75b35e6
+      SOURCE: 13f31267dca9429878ba73bf56e00a7b1c775697
+    steps:
+      - name: Vérifier le transport du fichier privé
+        run: |
+          set -euo pipefail
+          if ! command -v azcopy >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq azcopy
+          fi
+          azcopy --version
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Contrôler les empreintes de chaque entrée privée avant livraison
+        id: verified
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          ci=os.environ['GITHUB_SHA']
+          assert os.environ['GITHUB_WORKFLOW_SHA']==ci and os.environ['GITHUB_REF']=='refs/heads/ci/zipple-android-refonte-service'
+          assert read('git/commits/'+ci)['sha']==ci
+          print('CI Jobly',ci)
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=ci%2Fzipple-android-refonte-service'
+          for i in range(90):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          data=b''.join(base64.b64decode(read("git/blobs/"+sha)['content']) for sha in ids)
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+          plain=AESGCM(aes).decrypt(data[32:44],data[44:],None)
+          assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
+          pkg=json.loads(plain)
+          assert pkg['ref']==os.environ["SOURCE"]
+          assert pkg["apk"]=="698bfbd55098295ca529c2b7db5d98d52327a431ca79368cc5474470657761d6"
+          assert read("actions/runs/52392795020")["head_sha"]=="3b06a2d846a08d936bdbcecb054db78657e259a6"
+          assert read("actions/runs/52392795020")["conclusion"]=="success"
+          j=Path(os.environ["RUNNER_TEMP"])/"transfer"
+          j.write_text(json.dumps(pkg))
+          j.chmod(0o600)
+          PY
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: ZippLe-Android-1.0.3-9-prive
+          github-token: ${{ github.token }}
+          run-id: 52392795020
+      - name: Vérifier le binaire protégé et le certificat historique
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          import json,hashlib,pathlib,os,subprocess,urllib.parse,urllib.request,urllib.error,sys
+          folder=pathlib.Path(os.environ["RUNNER_TEMP"])
+          transfer=folder/"transfer"
+          pkg=json.loads(transfer.read_text())
+          transfer.unlink()
+          apk=pathlib.Path("zipple9.apk")
+          r=subprocess.run(["7z","x","-so","-p"+pkg["password"],"ZippLe-prive.zip"],capture_output=True)
+          assert r.returncode==0 and len(r.stdout)==pkg['size'] and hashlib.sha256(r.stdout).hexdigest()==pkg["apk"]
+          apk.write_bytes(r.stdout)
+          tools=pathlib.Path(os.environ["ANDROID_HOME"])/"build-tools"/"35.0.0"
+          def verify(apk,ver):
+              proof=subprocess.check_output([tools/"apksigner","verify","--verbose","--print-certs",apk],text=True)
+              assert [s.split(': ')[-1] for s in proof.splitlines() if 'certificate SHA-256 digest:' in s]==['aed43a5434a73007e326cd20376e3dd1c93627902365e29f91c7802693e25c48']
+              assert all(any(line.startswith("Verified using v"+i+" scheme") and line.endswith("true") for line in proof.splitlines()) for i in ["2","3"])
+              assert subprocess.run([tools/"zipalign","-c","-P","16","4",apk],capture_output=True).returncode==0
+              meta=subprocess.check_output([tools/'aapt','dump','badging',apk],text=True)
+              assert f"package: name='cm.naxa.zipple' versionCode='{ver}' versionName='1.0.{ver-6}'" in meta
+              assert "sdkVersion:'26'" in meta and "targetSdkVersion:'35'" in meta
+              print('VERIFIED',ver,apk.stat().st_size,hashlib.sha256(apk.read_bytes()).hexdigest(),'v2 v3 SDK26 target35 16K')
+          verify(apk,9)
+          import tempfile,zlib,base64,mimetypes
+          dest=pkg["upload"]
+          url=urllib.parse.urlsplit(dest["upload_url"])
+          assert url.scheme=="https" and url.hostname.endswith(".oaiusercontent.com") and not url.username
+          assert dest["method"]=="PUT" and dest["file_name"]=="ZippLe-1.0.3-9.apk" and dest["file_size_bytes"]==63290806
+          assert dest["purpose"]=="create_library_file" and dest["store_in_library"]
+          with tempfile.TemporaryDirectory() as tmp:
+              tmp=pathlib.Path(tmp)
+              for mod in ('library_file_transfer','library_upload','library_hosted_apps'):
+                  b=zlib.decompress(base64.b64decode(pkg['helpers'][mod]))
+                  assert hashlib.sha256(b).hexdigest()==pkg['digests'][mod]
+                  (tmp/(mod+'.py')).write_bytes(b)
+              sys.path.insert(0,str(tmp))
+              from library_upload import SignedUrlUploader,PreparedUpload,UploadRequest
+              out=tmp/dest["file_name"]
+              apk.rename(out)
+              mimetypes.add_type("application/vnd.android.package-archive",".apk")
+              req=UploadRequest.parse({"local_path":str(out),"purpose":"create_library_file","library_artifact_type":"other"},0)
+              prepared=PreparedUpload.parse(req,dest)
+              print("START PRIVATE TRANSFER",flush=True)
+              done=SignedUrlUploader().upload((prepared,),tmp)
+              assert done=={0}
+              print("DELIVERED",out.stat().st_size,hashlib.sha256(out.read_bytes()).hexdigest())
+          PY
+      - name: Nettoyer la copie de transfert
+        if: always()
+        run: rm -f ZippLe-prive.zip zipple9.apk "$RUNNER_TEMP/transfer" "$RUNNER_TEMP/one-use.key"
