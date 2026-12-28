@@ -1,0 +1,169 @@
+name: KIOSKO · FCM qualification candidate
+on:
+  push:
+    branches: ['ci/kiosko-fcm-20261228']
+    paths: ['.github/workflows/kiosko-fcm-qualification.yml']
+permissions:
+  contents: read
+  actions: read
+env:
+  CANDIDATE: 09695cc8b31ae9866f946930b1c7cf33125b9c5a
+jobs:
+  qualification:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: disposable
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    steps:
+      - name: Ephemeral receiver
+        id: key
+        run: |
+          umask 077
+          openssl genpkey -algorithm X25519 -out "$RUNNER_TEMP/receiver.pem"
+          openssl pkey -in "$RUNNER_TEMP/receiver.pem" -pubout -outform der | tail -c 32 | od -An -tx1 | tr -d ' \n' > "$RUNNER_TEMP/receiver-public.txt"
+          echo "pub=$(cat "$RUNNER_TEMP/receiver-public.txt")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: kiosko-fcm-receiver-${{ steps.key.outputs.pub }}
+          path: ${{ runner.temp }}/receiver-public.txt
+          retention-days: 1
+      - name: Verify encrypted candidate and 213 Git blobs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          /usr/bin/python3 - <<'PY'
+          import os,base64,hashlib,io,json,pathlib,tarfile,time,urllib.request,urllib.error,re
+          from cryptography.hazmat.primitives import serialization,hashes
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'receiver.pem'
+          private=serialization.load_pem_private_key(p.read_bytes(),password=None);p.unlink()
+          run=os.environ['GITHUB_RUN_ID'];token=os.environ.pop('GH_TOKEN')
+          hdr={'Authorization':'Bearer '+token,'Accept':'application/vnd.github.raw+json'}
+          def receive(i):
+              u='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/kiosko-fcm-'+run+'-'+str(i)+'.sealed?ref=ci%2Fkiosko-fcm-20261228'
+              for j in range(100):
+                  try:
+                      with urllib.request.urlopen(urllib.request.Request(u,headers=hdr),timeout=18) as r:return r.read().strip()
+                  except urllib.error.HTTPError as e:
+                      if e.code not in (404,502,503):raise
+                      time.sleep(6)
+              raise SystemExit('Capsule unavailable')
+          wire=base64.b64decode(b''.join(receive(i) for i in range(4)),validate=True)
+          ctx=('kiosko-fcm-v1:'+run+':'+os.environ['CANDIDATE']).encode()
+          key=HKDF(hashes.SHA256(),32,None,ctx).derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('ab52d33d66c0c922c82b6ed6e7aa72754a3ec9824e866192ad112ab119b01301'))))
+          raw=AESGCM(key).decrypt(wire[:12],wire[12:],ctx)
+          assert hashlib.sha256(raw).hexdigest()=='c3d43accd7b14658ef45e887abb42d2afce3f537724fda87b4743b18555bcd0c'
+          with tarfile.open(fileobj=io.BytesIO(raw),mode='r:gz') as t:
+              members=t.getmembers(); assert len(members)==215 and all(m.isfile() for m in members)
+              manifest=json.load(t.extractfile('manifest-fcm.json'));assert len(manifest)==213
+              assert {m.name for m in members}==set(manifest)|{'manifest-fcm.json','android-config.json'}
+              for m in members:
+                  if m.name=='manifest-fcm.json':continue
+                  b=t.extractfile(m).read()
+                  if m.name=='android-config.json':
+                      assert hashlib.sha256(b).hexdigest()=='d5e2c2188813158515d2b1122b06455029fb5cd16ca75ef1d5ebd4131cabee8f'
+                      j=json.loads(b);ci=j['client'];assert j['project_info']['project_id']=='kiosko-675fb' and j['project_info']['project_number']=='971298800268'
+                      assert len(ci)==1 and ci[0]['client_info']['mobilesdk_app_id']=='1:971298800268:android:8a653f74fc7301ba7371a9'
+                      assert ci[0]['client_info']['android_client_info']['package_name']=='cm.naxa.kiosko'
+                      api=ci[0]['api_key'][0]['current_key'];assert re.fullmatch(r'AIza[A-Za-z0-9_-]{20,80}',api)
+                      # Android public configuration is not dumped, logged or uploaded.
+                      with open(os.environ['GITHUB_ENV'],'a') as f: print('KIOSKO_FIREBASE_API_KEY='+api,file=f)
+                      continue
+                  path=pathlib.Path(m.name);assert not path.is_absolute() and '..' not in path.parts and not path.exists()
+                  git,sha,size=manifest[m.name]
+                  assert len(b)==size and hashlib.sha256(b).hexdigest()==sha and hashlib.sha1(b'blob '+str(len(b)).encode()+b'\0'+b).hexdigest()==git
+                  path.parent.mkdir(exist_ok=True,parents=True);path.write_bytes(b);path.chmod(m.mode)
+          print('PASS exact 213 source files and project-bound Android config')
+          PY
+      - name: Isolated PostgreSQL and generic payload tests
+        env:
+          PGPASSWORD: disposable
+        run: |
+          set -euo pipefail
+          psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_fcm_fixture.sql >/tmp/fcm-sql.log
+          psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f supabase/drafts/kiosko/0073_fcm_candidate.sql >>/tmp/fcm-sql.log
+          psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f supabase/local-tests/kiosko_fcm_recipe.sql >>/tmp/fcm-sql.log
+          tail -4 /tmp/fcm-sql.log
+          node --test supabase/functions/kiosko-push/fcm-contract.test.mjs
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Kiosko Android JVM with no FCM calls
+        run: |
+          set -eu
+          gradle -p apps/android/kiosko/standalone --no-daemon --max-workers=2 :kiosko:testDebugUnitTest > "$RUNNER_TEMP/kiosko-fcm-build.log" 2>&1 || { grep -Eo 'Task :[a-zA-Z0-9:]+ FAILED|[a-zA-Z0-9]+Test > [a-zA-Z0-9_]+ FAILED|[a-zA-Z0-9]+Exception|[a-zA-Z0-9_]+\.kt:[0-9]+:[0-9]+' "$RUNNER_TEMP/kiosko-fcm-build.log" | head -30 || true; exit 1; }
+          python3 - <<'PY'
+          import glob,xml.etree.ElementTree as E
+          tests=[t for p in glob.glob('apps/android/kiosko/build/test-results/testDebugUnitTest/*.xml') for t in E.parse(p).findall('testcase')]
+          assert len(tests)>=177 and all(not any(t.find(k) is not None for k in ['failure','skipped','error']) for t in tests)
+          assert sum(t.get('classname','').endswith('KioskoPushContractTest') for t in tests)==2
+          print('PASS Android JUnit candidate tests',len(tests))
+          PY
+      - name: Resolve enabled FCM dependency graph for license review (no build)
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/fcm-review"
+          cat > "$RUNNER_TEMP/fcm-graph.init.gradle" <<'GRADLE'
+          allprojects {
+            afterEvaluate { project ->
+              if (project.name == 'kiosko') {
+                tasks.register("fcmAudit") {
+                  doLast {
+                    def reviewed = project.file('apache-reviewed.tsv').readLines().collect{ it.split('\t')[0] }.toSet()
+                    def artifacts = configurations.getByName('releaseRuntimeClasspath').incoming.artifactView {
+                      componentFilter { it instanceof org.gradle.api.artifacts.component.ModuleComponentIdentifier }
+                    }.artifacts.artifacts
+                    artifacts.collect { it.id.componentIdentifier }.unique().sort{it.displayName}.each{ id ->
+                      def label = [id.group,id.module,id.version].join(':')
+                      if(!reviewed.contains(label))println("FCM_UNREVIEWED "+label)
+                    }
+                  }
+                }
+              }
+            }
+          }
+          GRADLE
+          gradle -p apps/android/kiosko/standalone --no-daemon --max-workers=2 -PkioskoFirebasePush=true -I "$RUNNER_TEMP/fcm-graph.init.gradle" :kiosko:fcmAudit > "$RUNNER_TEMP/fcm-graph.log" 2>&1 || { grep -Eo 'Task :[a-zA-Z0-9:]+ FAILED|[a-zA-Z0-9]+Exception|Could not resolve' "$RUNNER_TEMP/fcm-graph.log" | head -20 || true; exit 1; }
+          grep '^FCM_UNREVIEWED ' "$RUNNER_TEMP/fcm-graph.log" > "$RUNNER_TEMP/fcm-review/unreviewed.txt" || true
+          python3 - <<'PY'
+          import os,pathlib,urllib.request,hashlib,xml.etree.ElementTree as ET,json
+          folder=pathlib.Path(os.environ['RUNNER_TEMP'])/'fcm-review'
+          labels=[line.split(' ',1)[1] for line in (folder/'unreviewed.txt').read_text().splitlines()]
+          result=[]
+          for label in labels:
+            group,module,version=label.split(':');path='/'.join([group.replace('.','/'),module,version,module+'-'+version+'.pom'])
+            entry={'component':label}
+            for base in ['https://dl.google.com/dl/android/maven2/','https://repo.maven.apache.org/maven2/']:
+              try:
+                with urllib.request.urlopen(base+path,timeout=12) as r:b=r.read(2000000)
+                root=ET.fromstring(b);license=[]
+                for l in root.findall('.//{*}licenses/{*}license'):
+                  license.append({'name':l.findtext('{*}name'),'url':l.findtext('{*}url')})
+                entry.update(pom_sha256=hashlib.sha256(b).hexdigest(),licenses=license,source=base+path);break
+              except Exception:continue
+            result.append(entry)
+          (folder/'licenses.json').write_text(json.dumps(result,indent=2))
+          print('FCM additional modules awaiting individual license review:',len(result))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: kiosko-fcm-license-review
+          path: ${{ runner.temp }}/fcm-review
+          retention-days: 1
