@@ -43,8 +43,8 @@ export function cards({pool,origin,authorize}){
       const q=async(sql,args=[])=>(await db.query(sql,args)).rows
       await q('begin')
       await q("set local statement_timeout='5s'")
-      const [p]=await q('select i.* from card_qa.invite i join public.ns_loyalty_programs p on p.id=i.program and p.org_id=i.org where p.active and i.active and '+(staff?'i.org=$1 and i.site=$2 and i.program=$3':'i.token=$1')+' for share of i,p',staff?[b.org,b.site,b.program]:[b.invite])
-      if(!p)fail(404)
+      const [p]=await q('select i.*, (p.active and i.active) as eligible from card_qa.invite i join public.ns_loyalty_programs p on p.id=i.program and p.org_id=i.org where '+(staff?'i.org=$1 and i.site=$2 and i.program=$3':'i.token=$1')+' for share of i,p',staff?[b.org,b.site,b.program]:[b.invite])
+      if(!p||(!p.eligible&&(staff||op==='join')))fail(404)
       const profile={brand:p.brand,site:p.location,program:p.label,revision:p.revision,target:p.target,unit:p.unit_xaf,metric:p.metric,days:p.days,benefit:p.benefit}
       const finish=async data=>{await q('commit');send(200,data)}
       if(op==='poster')return await finish({...profile,url:origin+'/card/#'+p.token})
@@ -53,7 +53,10 @@ export function cards({pool,origin,authorize}){
         await q("select set_config('lab.actor',$1,true),set_config('lab.site',$2,true)",[principal.actor,b.site])
       }else await q('select pg_advisory_xact_lock(hashtextextended($1,0))',[owner+p.token])
       let [m]=await q('select * from card_qa.pass where invite=$1 and '+(staff?'id':'owner_hash')+'=$2 for update',[p.token,staff?b.card:owner])
-      if(op==='preview'&&!m)return await finish(profile)
+      if(op==='preview'&&!m){
+        if(!p.eligible)fail(404)
+        return await finish(profile)
+      }
       if(op==='join'){
         if(b.accept!==true||b.revision!==p.revision||typeof b.reminders!=='boolean')fail(400)
         if(!m){
@@ -73,7 +76,12 @@ export function cards({pool,origin,authorize}){
         }
       }
       if(m.revoked){if(staff||op==='join')fail(410);return await finish({...profile,closed:true})}
-      if(m.revision!==p.revision)fail(409)
+      if(!p.eligible||m.revision!==p.revision){
+        if(staff||op==='join')fail(409)
+        // Keep withdrawal possible after a change of terms or a suspension.
+        const [choice]=await q("select granted from card_qa.choice where holder=$1 and channel='card' order by seq desc limit 1",[m.id])
+        return await finish({...profile,withdrawalOnly:true,reminders:choice?.granted===true})
+      }
       if(op==='earn'){
         if(!['sale','order'].includes(b.kind)||!uuid(b.source)||b.confirm!==true)fail(400)
         await q('select card_qa.bind_credit($1,$2,$3,$4,$5,$6,true)',[p.org,p.site,p.program,m.id,b.kind,b.source])

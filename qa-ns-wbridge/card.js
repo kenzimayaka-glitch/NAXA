@@ -13,7 +13,12 @@ function draw(){
  ;['join','accept','reminder','note','refresh','stop','leave','warning','yes','no','retry'].forEach((id,i)=>el(id).textContent=t[i])
  el('status').textContent=error?t[12]:d?.closed?t[11]:msg?t[msg]:''
  el('status').classList.toggle('error',error);el('retry').hidden=!error
- el('create').hidden=!d||d.closed||!!d.card;el('manage').hidden=el('account').hidden=!d?.card
+ el('create').hidden=!d||d.closed||!!d.card||d.withdrawalOnly
+ el('manage').hidden=!d?.card&&!d?.withdrawalOnly
+ el('account').hidden=!d?.card
+ el('historyTitle').hidden=el('history').hidden=!d?.card
+ el('stop').hidden=!d?.reminders
+ if(d?.withdrawalOnly)el('status').textContent=({fr:'Carte suspendue. Vous pouvez encore retirer vos choix.',en:'Card suspended. You can still withdraw.',ar:'البطاقة موقوفة. ما زال بإمكانك إلغاء الموافقة.',ff:'Kartal dartii. Aɗa waawi yaltude.'})[lang]
  el('join').disabled=busy||!el('agree').checked
  if(!d)return
  el('brand').textContent=d.brand;el('site').textContent=d.site;el('program').textContent=d.program
