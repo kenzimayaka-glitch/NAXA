@@ -1,0 +1,35 @@
+"""Personalize a review copy in memory. No network, Git, dispatch or signing."""
+import base64
+import hashlib
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+def render(template:bytes, delivery_cert:bytes, recipient_hex:str)->bytes:
+    if hashlib.sha256(template).hexdigest() != "d54b88fbc6e87261e00882521e4bf5b6c5f8e27f7639a16c18189942c89e7d7b":
+        raise ValueError("Unknown template")
+    if re.fullmatch(rb"-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+\r?\n-----END CERTIFICATE-----\r?\n?",delivery_cert) is None:
+        raise ValueError("Only the public delivery certificate is accepted")
+    subprocess.run(["openssl","x509","-checkend","5400","-noout"],input=delivery_cert,
+                   check=True,stdout=subprocess.DEVNULL)
+    if not re.fullmatch(r"[0-9a-f]{64}",recipient_hex) or int(recipient_hex,16)==0:
+        raise ValueError("Invalid receiver")
+    result=template
+    for token,value,count in [
+        (b"@TRANSPORT_PEM_B64@",base64.b64encode(delivery_cert),1),
+        (b"@TRANSPORT_PEM_DIGEST@",hashlib.sha256(delivery_cert).hexdigest().encode(),3),
+        (b"@RECIPIENT_X25519@",recipient_hex.encode(),1)
+    ]:
+        if result.count(token)!=count:
+            raise ValueError("Unexpected parameter")
+        result=result.replace(token,value)
+    if result.count(b"environment: production")!=3 or result.count(b"refs/heads/main")<3:
+        raise ValueError("Protected context required")
+    return result
+
+if __name__ == "__main__":
+    if len(sys.argv)!=4:
+        raise SystemExit("prepare.py template public-delivery.pem recipient-public-hex")
+    result=render(Path(sys.argv[1]).read_bytes(),Path(sys.argv[2]).read_bytes(),sys.argv[3])
+    sys.stdout.buffer.write(result)
