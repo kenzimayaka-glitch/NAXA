@@ -1,0 +1,218 @@
+name: SUITE · Clavier et retour du candidat 0.1.6
+on:
+  push:
+    branches: [qa/suite-android-commercial-20261227]
+    paths: ['.github/workflows/suite-016-ime.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  ime:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/qa/suite-android-commercial-20261227'
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [26, 35]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    env:
+      API: ${{ matrix.api }}
+      HASH: beca7d0130ba0af1d174c166c782c4e296d074b922f1a48fcb2bc9ed78313785
+    steps:
+      - name: Vérifier le candidat signé sans reconstruire SUITE
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP"
+          gh api repos/kenzimayaka-glitch/NAXA/actions/artifacts/18033764322/zip >"$dir/input.apk"
+          echo "$HASH  $dir/input.apk" | sha256sum -c -
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$tools/apksigner" verify --print-certs "$dir/input.apk" >"$dir/signature"
+          grep -iq '^Signer #1 certificate SHA-256 digest: 0D584D38E473FDDEF241344C215BAB5BACF6E040D4C7206E2460B1D609EC2E8C$' "$dir/signature"
+          "$tools/aapt" dump badging "$dir/input.apk" >"$dir/meta"
+          grep -Fq "package: name='cm.naxa.naxahotel' versionCode='7' versionName='0.1.6'" "$dir/meta"
+          "$tools/aapt" dump xmltree "$dir/input.apk" AndroidManifest.xml | grep windowSoftInputMode
+          echo SUITE_BINARY_OK "$HASH"
+      - name: Préparer le presse-papiers synthétique sans permission
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 600 /dev/kvm
+          python3 -c "import PIL" || python3 -m pip install --quiet pillow
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          lib="$ANDROID_HOME/platforms/android-35/android.jar"
+          mkdir -p src classes dex
+          cat > AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="test.suite.clip"><uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/><application android:allowBackup="false" android:theme="@android:style/Theme.Material.Light.NoActionBar"><activity android:name=".Seed" android:exported="true"/></application></manifest>
+          EOF
+          cat > src/Seed.java <<'EOF'
+          package test.suite.clip;
+          public final class Seed extends android.app.Activity {
+            public void onWindowFocusChanged(boolean focus) {
+              super.onWindowFocusChanged(focus);
+              if(focus){
+                getSystemService(android.content.ClipboardManager.class).setPrimaryClip(android.content.ClipData.newPlainText("Test","Demo7"));
+                finish();
+              }
+            }
+          }
+          EOF
+          javac -source 8 -target 8 -bootclasspath "$lib" -d classes src/Seed.java
+          "$tools/d8" --lib "$lib" --min-api 26 --output dex classes/test/suite/clip/Seed.class
+          "$tools/aapt" package -f -M AndroidManifest.xml -I "$lib" -F helper.apk
+          (cd dex && "$tools/aapt" add ../helper.apk classes.dex)
+          "$tools/zipalign" -f 4 helper.apk aligned.apk
+          keytool -genkeypair -alias test -keystore seed.jks -storepass android -keypass android -keyalg RSA -validity 1 -dname CN=OfflineTest
+          "$tools/apksigner" sign --ks seed.jks --ks-pass pass:android --out seed.apk aligned.apk
+          rm seed.jks
+          cat > "$RUNNER_TEMP/ime.py" <<'PY'
+          import subprocess as sp, os, re, time, io, xml.etree.ElementTree as ET, hashlib
+          from PIL import Image,ImageStat
+          from pathlib import Path
+          pkg='cm.naxa.naxahotel'
+          api=int(os.environ['API'])
+          temp=Path(os.environ['RUNNER_TEMP'])
+          serial=sp.check_output(['adb','get-serialno']).decode().strip()
+          assert re.fullmatch('emulator-[0-9]+',serial)
+          def adb(*args):
+              r=sp.run(['adb','-s',serial,*map(str,args)],capture_output=True,timeout=38)
+              assert r.returncode==0,'ADB_'+str(args[0])
+              return r.stdout
+          def sh(*args):return adb('shell',*args).decode(errors='replace').strip()
+          assert sh('getprop','ro.kernel.qemu')=='1' and int(sh('getprop','ro.build.version.sdk'))==api
+          def installed():
+              path=sh('pm','path',pkg).split('package:')[-1]
+              assert sh('sha256sum',path).split()[0]==os.environ['HASH']
+          def ui():
+              for _ in range(5):
+                  time.sleep(.5)
+                  try:
+                      s=adb('exec-out','uiautomator','dump','/dev/tty')
+                      tree=ET.fromstring(s[s.index(b'<?xml'):s.index(b'</hierarchy>')+12])
+                      return [n.attrib for n in tree.iter('node') if n.get('package')==pkg]
+                  except (ValueError,ET.ParseError,sp.SubprocessError):pass
+              raise AssertionError('UI_TREE')
+          def rect(n):return list(map(int,re.findall(r'\d+',n['bounds'])))
+          def tap(n):
+              l,t,r,b=rect(n)
+              assert r>l and b>t
+              sh('input','tap',(l+r)//2,(t+b)//2)
+          def find(title,click=False):
+              for i in range(4):
+                  rows=ui()
+                  for n in rows:
+                      if title in [n.get('text'),n.get('content-desc')] or n.get('content-desc','').startswith(title+','):
+                          if click:tap(n)
+                          return n
+              print('SUITE_LOOKUP',title,len(rows),sum(x.get('class','').endswith('EditText') for x in rows))
+              raise AssertionError('MISSING_CONTROL')
+          def edits():
+              for i in range(3):
+                  e=[x for x in ui() if x['class'].endswith('EditText')]
+                  if len(e)==2:return sorted(e,key=lambda n:rect(n)[1])
+              print('SUITE_FIELD_COUNT',len(e))
+              raise AssertionError('EDIT_COUNT')
+          def visible():
+              raw=sh('dumpsys','input_method')
+              return bool(re.search(r'\bmInputShown=true\b|\bmIsInputViewShown=true\b',raw))
+          def ime(want):
+              for _ in range(15):
+                  if visible()==want:return
+                  time.sleep(.25)
+              raise AssertionError('IME_SHOW' if want else 'IME_HIDE')
+          def surface(phase):
+              ime(True)
+              time.sleep(.7)
+              img=Image.open(io.BytesIO(adb('exec-out','screencap','-p'))).convert('L')
+              w,h=img.size
+              # Interior of the IME only. Exclude the suggestion strip, bottom bar and back chevron.
+              crop=img.crop((w//15,int(h*.79),w-w//15,int(h*.905)))
+              std=ImageStat.Stat(crop).stddev[0]
+              cols=crop.width//4
+              var=[int(ImageStat.Stat(crop.crop((i*cols,0,(i+1)*cols,crop.height))).stddev[0]) for i in range(4)]
+              print('SUITE_IME_PIXELS',api,mode,phase,'luma_stddev',round(std,2),'quarters',var,'sha',hashlib.sha256(crop.tobytes()).hexdigest()[:14])
+              assert std>9 and min(var)>5,'IME_UNIFORM'
+          def back():
+              sh('input','keyevent','KEYCODE_BACK')
+              time.sleep(1)
+          def checkfield(i,expected):
+              allfields=edits()
+              n=allfields[i]
+              print('SUITE_FIELD',api,mode,i,'focused',n['focused'],'length',len(n['text']),'bounds',rect(n))
+              assert n['focused']=='true','FOCUS'
+              assert (n['text']==expected if i==0 else len(n['text'])==len(expected)),'FIELD_CONTENT'
+              return n['text']
+          def exercise(i):
+              tap(edits()[i])
+              ime(True)
+              time.sleep(.7)
+              sh('input','text','Abc')
+              surface(str(i)+'_text')
+              checkfield(i,'Abc')
+              sh('input','keyevent','KEYCODE_PASTE')
+              surface(str(i)+'_paste')
+              before=checkfield(i,'AbcDemo7')
+              back()
+              ime(False)
+              pair=edits()
+              assert pair[i]['text']==before,'BACK_ERASED'
+              assert sh('pidof',pkg)==pid
+              print('SUITE_BACK1',api,mode,i,'IME_CLOSED_DRAFT_RETAINED')
+          for setting in ('device_provisioned',):sh('settings','put','global',setting,1)
+          sh('settings','put','secure','user_setup_complete',1)
+          sh('settings','put','secure','show_ime_with_hard_keyboard',1)
+          sh('settings','put','system','screen_off_timeout',1800000)
+          sh('svc','wifi','disable')
+          sh('svc','data','disable')
+          sh('input','keyevent','KEYCODE_WAKEUP')
+          sh('wm','dismiss-keyguard')
+          sh('cmd','statusbar','collapse')
+          sh('wm','size','1080x2160')
+          sh('wm','density',420)
+          for name in ['input','seed']:
+              assert b'Success' in adb('install','--no-streaming',temp/(name+'.apk'))
+          installed()
+          print('SUITE_SYSTEM',api,sh('settings','get','secure','default_input_method'))
+          for mode in ['Light','Dark']:
+              sh('am','force-stop',pkg)
+              sh('am','start','-W','-n','test.suite.clip/.Seed')
+              time.sleep(3)
+              assert 'Status: ok' in sh('am','start','-W','-n',pkg+'/.MainActivity')
+              time.sleep(3)
+              pid=sh('pidof',pkg)
+              assert pid
+              find('Theme',True)
+              find(mode,True)
+              print('SUITE_MODE',api,mode)
+              find('Open staff workspace',True)
+              exercise(0)
+              exercise(1)
+              assert edits()[0]['text']=='AbcDemo7'
+              back()
+              find('Open staff workspace')
+              assert sh('pidof',pkg)==pid
+              print('SUITE_BACK2',api,mode,'HOME_OK')
+              find('Open staff workspace',True)
+              find('Forgot password?',True)
+              find('Recover access')
+              ime(False)
+              back()
+              edits()
+              ime(False)
+              back()
+              find('Open staff workspace')
+              print('SUITE_HELP',api,mode,'NO_EDITOR_DIALOG_BACK_OK')
+          installed()
+          print('SUITE_IME_PASS',api,os.environ['HASH'])
+          PY
+      - name: Clavier système, collage, focus et Retour en clair et sombre
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          disable-animations: false
+          script: python3 -u "$RUNNER_TEMP/ime.py"
