@@ -1,4 +1,4 @@
-name: ZippLe Android · Livraison directe du binaire signé
+name: ZippLe Android · Contrôles hors appareil du kit privé
 on:
   push:
     branches: ['ci/zipple-android-refonte-service']
@@ -12,7 +12,7 @@ jobs:
     timeout-minutes: 18
     env:
       APP: zipple-android
-      CHECKSUM: ef15826e4fb1092194cfb771ba307250ccccfe881a9d0eae9c9ccbe6703efefd
+      CHECKSUM: 8a6774bd7c687065d92197c05dcb7db8875846264ad2b21115f5b26957c5f4a6
       SOURCE: 0ce98275bde5cb993448971a787ca297408c50c8
     steps:
       - name: Préparer le canal éphémère du runner
@@ -87,7 +87,7 @@ jobs:
           name: ZippLe-Android-1.0.1-7-prive
           github-token: ${{ github.token }}
           run-id: 52253526052
-      - name: Vérifier puis transférer uniquement le binaire signé en privé
+      - name: Vérifier la syntaxe et les contrôles de fichier seuls sous Linux
         run: |
           set -eu
           umask 077
@@ -97,11 +97,8 @@ jobs:
           transfer=folder/"transfer"
           pkg=json.loads(transfer.read_text())
           transfer.unlink()
-          dest=pkg["upload"]
-          url=urllib.parse.urlsplit(dest["upload_url"])
-          assert url.scheme=="https" and url.hostname.endswith(".oaiusercontent.com") and not url.username
-          assert dest["method"]=="PUT" and dest["file_name"]=="ZippLe-1.0.1-7.apk" and dest["file_size_bytes"]==63258038
-          apk=folder/dest["file_name"]
+          dest=dict(file_size_bytes=63258038)
+          apk=folder/"ZippLe-1.0.1-7.apk"
           try:
               r=subprocess.run(["7z","x","-so","-p"+pkg["password"],"ZippLe-prive.zip"],capture_output=True)
               assert r.returncode==0 and len(r.stdout)==dest["file_size_bytes"]
@@ -113,19 +110,38 @@ jobs:
               assert all(any(line.startswith("Verified using v"+i+" scheme") and line.endswith("true") for line in verified.stdout.splitlines()) for i in ["2","3"])
               assert subprocess.run([tools/"zipalign","-c","-P","16","4",apk],capture_output=True).returncode==0
               print("VERIFIED",len(r.stdout),pkg["apk"],"v2 v3 16K",flush=True)
-              class NoRedirect(urllib.request.HTTPRedirectHandler):
-                  def redirect_request(self,*args): return None
-              req=urllib.request.Request(dest["upload_url"],data=r.stdout,headers=dest["required_headers"],method="PUT")
-              try:
-                  with urllib.request.build_opener(NoRedirect()).open(req,timeout=100) as reply:
-                      assert reply.status==201
-                      print("DELIVERED",reply.status,reply.headers.get("Content-MD5",""),flush=True)
-              except urllib.error.HTTPError as e:
-                  print("TRANSFER_STATUS",e.code,e.headers.get('x-ms-error-code',''),flush=True)
-                  sys.exit(1)
-              except Exception as e:
-                  print("UNCERTAIN",type(e).__name__,flush=True)
-                  sys.exit(1)
+              import tempfile
+              with tempfile.TemporaryDirectory() as d:
+                  root=pathlib.Path(d)
+                  script=pkg["kit"]
+                  assert hashlib.sha256(script.encode()).hexdigest()=="8d5b78f427da0ba192db05a68f478a6748b98126fa6946907d5c23e235172f2f"
+                  (root/"parse-only.ps1").write_text(script)
+                  funcs=script[:script.index("function Get-ZipTarget {")]
+                  assert all(word not in funcs.lower() for word in ("$adb","adb.exe","http","invoke-","get-ziptarget","start-process"))
+                  (root/"payload").mkdir()
+                  for i in range(121):
+                      (root/"payload"/("part%03d.bin"%i)).write_bytes(r.stdout[i*524288:(i+1)*524288])
+                  (root/"check.ps1").write_text(funcs+r"""
+          $tk=$null
+          $err=$null
+          $null=[System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'parse-only.ps1'),[ref]$tk,[ref]$err)
+          Require-Zip ($err.Count -eq 0)
+          Write-Output 'PASS PowerShell parser'
+          $file=Join-Path $PSScriptRoot 'out.apk'
+          Join-ZipPayload $PSScriptRoot $file
+          Test-ZipApk $file '7'
+          Write-Output 'PASS 121 pieces 63258038 bytes digest official v2 leaf'
+          $fail=$false
+          try { Test-ZipApk $file '6' } catch { $fail=$true }
+          Require-Zip $fail
+          $st=[IO.File]::OpenWrite($file)
+          try { $st.WriteByte(0) } finally { $st.Dispose() }
+          $fail=$false
+          try { Test-ZipApk $file '7' } catch { $fail=$true }
+          Require-Zip $fail
+          Write-Output 'PASS wrong code and altered byte refused'
+          """)
+                  subprocess.run(["pwsh","-NoProfile","-NonInteractive","-File",root/"check.ps1"],check=True)
           finally:
               apk.unlink(missing_ok=True)
           PY
