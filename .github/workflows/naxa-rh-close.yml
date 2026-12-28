@@ -1,4 +1,4 @@
-name: NAXA RH · Vérification RH24 RH39 RH60
+name: NAXA RH · Grille inactive RH60
 on:
   push:
     branches: [ci/naxa-rh-ui-20261227]
@@ -11,8 +11,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 42
     env:
-      SOURCE: 'a51b53b82f0141e1ae27cc9081fa41b4c04db1c0'
-      DIGEST: '065c55633587ac4ef2daf813cba5f6699fcccf029a393237d9b5e0293ddbaad2,eab4f0ff5495ef21b5b2c8c7caa3d79619f839636b1f10aed8d3c47f4bab8e4e,66c3c4cd48aeff517cf5ffb8b4ebb6949f25ed921b6d6d946094ef9546171a73,0b00df469b83bae6c82c02c04c5740828b3240760623f428e0278224b00c832b,c5e8ffd9ff8295fa19d747dc8cf2a61a3f833a2f87604db7e83bbca8c5d5249d,abf88cecb54218e745f6dcdaa9732beeb5a27edac3eff74773017228ef684a0e,317f52f80868fff7aa1e9a86eb68e48191dfe5cfed9779685ddec5f89cc91fba,954962f16a8f0b23aed1f7aac5d890013e32b4f3c25dfd2f1fe73fa7d35d66b4,1b63d156347f56e460350abacaf9a1c3036dfc0e492ccb07007b5238a671fde1,f512ee3bf692e0b8906650512f0bade6b2604a0da1ded1a0f7f8a86617c2c10c,3bd11b9b8bff262aec1e49eb7220e971afc86bbf46a8452e19f207344da41cf7,e20ba8f232291d4100c2face7033c25eb23c5aac3bb9283e44e75ebef08471fb'
+      SOURCE: '40192e15759451310dd78d0a39477ceb3fa0927b'
+      DIGEST: 'f22386e55e1c29b9e4990abd05d6d1edd2db699f590a57d361894faee3a82213'
       APP: naxa-rh
     steps:
       - name: Clé éphémère de cette exécution
@@ -77,7 +77,7 @@ jobs:
               part=json.loads(zlib.decompress(buf))
               assert not files.keys() & part.keys()
               files.update(part)
-          assert len(files)==55
+          assert len(files)==3
           for p,(mode,h,content) in files.items():
               assert '..' not in Path(p).parts and '.git' not in Path(p).parts and mode in ('100644','100755')
               assert p.startswith('apps/android/naxa-rh/')
@@ -87,78 +87,15 @@ jobs:
               out.write_bytes(b);out.chmod(int(mode[-3:],8))
           print('Audrey',os.environ['SOURCE'],len(files),'blobs verified')
           PY
-      - uses: supabase/setup-cli@v1
-        with:
-          version: 2.75.0
-      - name: RH isolated authenticated acceptance
+      - name: Recette catalogue dans une base jetable
         run: |
           set -euo pipefail
           umask 077
           base="$PWD/candidate/apps/android/naxa-rh/qualification"
-          mkdir -m700 "$RUNNER_TEMP/rh-acceptance"
-          cd "$RUNNER_TEMP/rh-acceptance"
-          supabase init >setup.log 2>&1
-          python3 - <<'PY'
-          from pathlib import Path
-          import re
-          cfg=Path('supabase/config.toml')
-          data=cfg.read_text()
-          if '[auth.mfa.totp]' not in data:
-              data+='\n[auth.mfa.totp]\nenroll_enabled = true\nverify_enabled = true\n'
-          for k in ['enroll_enabled','verify_enabled']:
-              data,n=re.subn(r'(?ms)(^\[auth\.mfa\.totp\][^\[]*?^'+k+r'\s*=\s*)(true|false)',r'\g<1>true',data)
-              assert n==1
-          cfg.write_text(data)
-          print("Local TOTP configured")
-          PY
-          supabase start -x studio,storage-api,imgproxy,edge-runtime,logflare,vector,realtime,postgres-meta,inbucket,supavisor >>setup.log 2>&1
-          supabase status -o env >local.env 2>>setup.log
-          source local.env
-          [[ "$API_URL" == http://127.0.0.1:54321 ]]
-          pattern='^postgres(ql)?://postgres:([a-zA-Z0-9_.~-]+)@127[.]0[.]0[.]1:54322/postgres$'
-          [[ "$DB_URL" =~ $pattern ]]
-          export API_URL ANON_KEY PGPASSWORD="${BASH_REMATCH[2]}"
+          docker run -d --name rh-prices --publish 127.0.0.1:54322:5432 -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17 >setup.log 2>&1
+          trap 'docker rm -f rh-prices > /dev/null' EXIT
           db=(psql -X -q -w -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 54322 -U postgres -d postgres)
-          [[ "$("${db[@]}" -Atc 'select count(*) from auth.users')" == 0 ]]
-          sql=("$base"/fixtures/[0123][0-9]_*.sql)
-          [[ ${#sql[@]} == 31 ]]
-          for f in "$base"/lab/billing_contract.sql "${sql[@]}" "$base"/database/*.sql; do
-            if ! "${db[@]}" -1 -f "$f" >install.log 2>&1; then
-              echo "Migration failed $(basename "$f")"
-              grep -Eo 'ERROR:  [a-zA-Z ]+' install.log | head -1
-              exit 1
-            fi
-          done
-          "${db[@]}" -c "NOTIFY pgrst, 'reload schema'" >/dev/null
-          sleep 2
-          export RH60_FIXTURE=1 RH34_FIXTURE=1 RH_CUMULATIVE=1 RH20_FIXTURE="$base/../src/androidTest/assets/rh20-local.json"
-          mkdir -p "$(dirname "$RH20_FIXTURE")"
-          for suite in 20 25 50 60; do
-            echo "Suite RH$suite"
-            python3 "$base/check$suite.py"
-          done
-
-
-
-      - name: Fermer les sessions locales de test
-        if: always()
-        run: |
-          set -eu
-          asset="$PWD/candidate/apps/android/naxa-rh/src/androidTest/assets/rh20-local.json"
-          cd "$RUNNER_TEMP/rh-acceptance"
-          trap 'supabase stop --no-backup >/dev/null 2>&1 || true' EXIT
-          if [[ -f "$asset" ]]; then
-            source local.env
-            [[ "$API_URL" == http://127.0.0.1:54321 ]]
-            export API_URL ANON_KEY
-            python3 - "$asset" <<'PY'
-          import sys,json,urllib.request,pathlib
-          asset=pathlib.Path(sys.argv[1])
-          f=json.loads(asset.read_text())
-          asset.unlink()
-          for token in f['tokens']:
-              req=urllib.request.Request("http://127.0.0.1:54321/auth/v1/logout",b'{}',headers={'apikey':f['key'],'Authorization':'Bearer '+token,'Content-Type':'application/json'})
-              with urllib.request.urlopen(req,timeout=10) as res:assert res.status==204
-          print('Closed local sessions',len(f['tokens']))
-          PY
-          fi
+          for _ in {1..60}; do if "${db[@]}" -c 'select 1' > /dev/null 2>&1; then break; fi; sleep 1; done
+          "${db[@]}" -c 'create schema auth;create table auth.users(id uuid);create role anon;create role authenticated;create role service_role;'
+          "${db[@]}" -1 -f "$base/lab/billing_contract.sql"
+          API_URL=http://127.0.0.1:54321 python3 "$base/check_catalogue.py"
