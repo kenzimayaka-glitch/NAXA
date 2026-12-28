@@ -1,0 +1,93 @@
+name: Services 037 Input, Back and documents API26 + 35
+on:
+  push:
+    branches: [qa/services-030-restauration-20261227]
+    paths: ['qa-ns-insets/**', '.github/workflows/ns-insets-037.yml']
+permissions:
+  contents: read
+jobs:
+  insets:
+    strategy:
+      fail-fast: false
+      matrix:
+        sdk: [26, 35]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 27
+    env:
+      NS_CI_DIRECT_KSP: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            qa-ns-insets
+            qa-ns-rtl
+            qa-phase/coherent
+            integration/FAMILLE-NAXA/apps/android/naxa-services
+            integration/FAMILLE-NAXA/packages/core-android
+            integration/FAMILLE-NAXA/assets/naxa-services
+            integration/FAMILLE-NAXA/qa/naxa-services
+            integration/FAMILLE-NAXA/scripts/naxa-services
+            qa-races
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          gradle-version: '8.13'
+          cache-read-only: true
+      - name: Confirm signed baseline and exact Android source changes
+        working-directory: integration/FAMILLE-NAXA
+        run: |
+          set -euo pipefail
+          cp -a "$GITHUB_WORKSPACE/qa-races/." .
+          cp -a "$GITHUB_WORKSPACE/qa-phase/coherent/snapshot/." .
+          cp "$GITHUB_WORKSPACE/qa-phase/coherent/manifests/qa-races.json" entrees.json
+          python - <<'PY'
+          from pathlib import Path
+          import hashlib, json
+          source=json.load(open("entrees.json"))
+          for p,(mode,h,size) in source["manifest"].items():
+            f=Path(p)
+            assert f.is_file() and not f.is_symlink() and str(oct(f.stat().st_mode))[2:]==mode,p
+            b=f.read_bytes()
+            assert len(b)==size and hashlib.sha1(b"blob %d\0"%len(b)+b).hexdigest()==h,p
+          print("SOURCE",source["ref"],len(source["manifest"]),"blobs et modes vérifiés")
+          PY
+          mkdir -p apps/android/naxa-services/src/main/res/values-ar
+          python3 "$GITHUB_WORKSPACE/qa-ns-rtl/apply.py"
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test -e /dev/kvm
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          test -z "${ANDROID_SERIAL:-}"
+          cp "$GITHUB_WORKSPACE/qa-ns-insets/ServicesAccessDeviceTest.kt" apps/android/naxa-services/src/androidTest/java/cm/naxa/naxaservices/
+          cat >> apps/android/naxa-services/build.gradle.kts <<'KTS'
+          
+          dependencies {
+            debugImplementation("androidx.compose.ui:ui-test-manifest:1.7.5")
+          }
+          KTS
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$PATH"
+          sdkmanager "system-images;android-${{ matrix.sdk }};google_apis;x86_64" "emulator"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avds"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd --name services${{ matrix.sdk }} --package "system-images;android-${{ matrix.sdk }};google_apis;x86_64" --device pixel
+          AVDFILE=$(find "$RUNNER_TEMP/avds" "$HOME" -name services${{ matrix.sdk }}.ini -print -quit 2>/dev/null || true)
+          test -n "$AVDFILE"
+          export ANDROID_AVD_HOME="$(dirname "$AVDFILE")"
+          "$ANDROID_HOME/emulator/emulator" -list-avds
+          "$ANDROID_HOME/emulator/emulator" -avd services${{ matrix.sdk }} -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -cores 2 -memory 2048 -camera-back none -camera-front none > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          PID=$!
+          trap 'kill "$PID" || true' EXIT
+          sleep 60
+          kill -0 "$PID" || { tail -25 "$RUNNER_TEMP/emulator.log";exit 1; }
+          bash qa/naxa-services/build.sh -PNS_ENABLE_COMMISSION_RECONCILIATION=true -PNS_ENABLE_BILLING_V23=false -PNS_ENABLE_MEETINGS=false -PNS_ENABLE_ATTENDANCE=true --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process -Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.naxaservices.ServicesAccessDeviceTest :naxa-services:connectedDebugAndroidTest
+          python3 - <<'PY'
+          import glob,xml.etree.ElementTree as E
+          cases=[t for p in glob.glob('apps/android/naxa-services/build/outputs/androidTest-results/**/*.xml',recursive=True) for t in E.parse(p).iter("testcase") if "ServicesAccessDeviceTest" in t.get("classname","")]
+          assert len(cases)==2 and all(not any(t.tag in ('skipped','error','failure') for t in c) for c in cases)
+          print('PASS IME Android ${{ matrix.sdk }}',len(cases))
+          PY
+          grep -hEr 'ServicesFixture.*phase=' apps/android/naxa-services/build/outputs/androidTest-results 2>/dev/null | head -40 || true
