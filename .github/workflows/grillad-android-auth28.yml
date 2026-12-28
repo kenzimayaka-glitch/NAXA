@@ -1,0 +1,230 @@
+name: GrillaD · Premier accès Android sur Auth locale auth28
+on:
+  push:
+    branches: [ci/audrey-origines-2512]
+    paths: ['.github/workflows/grillad-android-auth28.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  grillad:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/audrey-origines-2512' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 27
+
+    env:
+      APP: grillad-auth28
+      SOURCE: d2503fe031046bf852cabc6a7985be73a69a1fa2
+      CHECKSUM: 6f9389207cc4bfbfdd6a763dd35092ee9d611a0844c5ab67d2ff196d3791e263
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Contrôler les empreintes de chaque entrée privée avant compilation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          import concurrent.futures,re
+          env=os.environ
+          assert env['GITHUB_SHA']==env['GITHUB_WORKFLOW_SHA']
+          assert env['GITHUB_REF']=='refs/heads/ci/audrey-origines-2512'
+          assert env['GITHUB_RUN_ATTEMPT']=='1'
+          print('GrillaD',env['SOURCE'])
+
+          dest='contents/.github/ci-audrey/'+env['GITHUB_RUN_ID']+'-grillad-auth28.json?ref=ci%2Faudrey-origines-2512'
+          for i in range(85):
+              try:
+                  chunks=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503): raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          f=Path(env["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          def open_chunk(encoded):
+              data=base64.b64decode(encoded)
+              secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+              aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+              return AESGCM(aes).decrypt(data[32:44],data[44:],env['SOURCE'].encode())
+          assert open_chunk(chunks.pop())
+          parts=[zlib.decompress(open_chunk(c)) for c in chunks]
+          assert '-'.join(hashlib.sha256(p).hexdigest() for p in parts)==env['CHECKSUM']
+          pkg=json.loads(b''.join(parts))
+          assert pkg['ref']==env['SOURCE']
+          for p,digest in pkg['manifest'].items():
+              assert p.startswith(('supabase/functions/grillad/','supabase/functions/grillad-drive/'))
+              assert '..' not in Path(p).parts and p.endswith('.mjs')
+              b=zlib.decompress(base64.b64decode(pkg['files'][p]))
+              assert hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest, p
+              out=Path('source')/p
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+          print('Sources vérifiées',len(pkg['manifest']))
+          PY
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: supabase/setup-cli@v3
+        with:
+          version: '2.122.1'
+      - name: Créer un serveur Auth vierge sur boucle locale
+        run: |
+          set -eu
+          umask 077
+          unset SUPABASE_ACCESS_TOKEN SUPABASE_DB_PASSWORD
+          mkdir "$RUNNER_TEMP/grillad-auth-bench"
+          cd "$RUNNER_TEMP/grillad-auth-bench"
+          supabase init
+          grep -q '^project_id = "grillad-auth-bench"' supabase/config.toml
+          supabase start -x studio,imgproxy,edge-runtime,logflare,vector,supavisor,realtime,storage-api,postgres-meta,mailpit > "$RUNNER_TEMP/start.log" 2>&1
+          supabase status -o env > "$RUNNER_TEMP/auth-local.env" 2>/dev/null
+      - name: Vérifier rotation, perte de réponse, connexion et révocation de sessions
+        run: |
+          set -eu
+          umask 077
+          cd source
+          cat > bench.mjs <<'JS'
+          import {handle} from './supabase/functions/grillad/handler.mjs'
+          import {randomUUID, randomBytes, createHash} from 'node:crypto'
+          import {execFileSync} from 'node:child_process'
+          import assert from 'node:assert/strict'
+          const url='http://127.0.0.1:54321'
+          const env={url,key:process.env.ANON_KEY,service:process.env.SERVICE_ROLE_KEY,firstUseEnabled:true,extendedRoutes:['first_use']}
+          assert.ok(env.key && env.service && process.env.API_URL===url)
+          let stage='local account'
+          const hash=s=>createHash('sha256').update(s).digest('hex')
+          const installation=randomUUID(), request=randomUUID(), site=randomUUID()
+          const phone='gr-'+request.replaceAll('-','').slice(0,20)
+          const digest=hash('grillad:internal:'+phone)
+          const email='grillad-'+digest.slice(0,48)+'@accounts.grillad.invalid'
+          const fresh=()=>'Bg9.'+randomBytes(21).toString('hex')
+          const temporary=fresh(), personal=fresh()
+          const app_metadata={grillad_internal:true,grillad_username:phone,grillad_central_phone_hash:hash(randomUUID()),control_client_request:request,must_change_password:true}
+          const ok=()=>console.log('OK AUTH',stage)
+          const requireThat=b=>{if(!b)throw Error('assertion')}
+          try{
+           const create=await fetch(url+'/auth/v1/admin/users',{method:'POST',redirect:'error',headers:{apikey:env.service,Authorization:'Bearer '+env.service,'Content-Type':'application/json'},body:JSON.stringify({email,password:temporary,email_confirm:true,app_metadata})})
+           requireThat(create.ok)
+           const {id}=await create.json()
+           requireThat(/^[0-9a-f-]{36}$/.test(id))
+           const sessions=n=>requireThat(String(execFileSync('docker',['exec','supabase_db_grillad-auth-bench','psql','-XAt','-U','supabase_admin','-d','postgres','-c',"select count(*) from auth.sessions where user_id='"+id+"'"])).trim()===String(n))
+           sessions(0);ok()
+           // Only the business RPCs are fixtures. Every Auth request goes to the local GoTrue server.
+           let state='pending',attempt=null,writes=0,closures=0,commits=0,grants=0
+           const route=async(href,opts)=>{
+             const u=new URL(href)
+             requireThat(u.origin===url && opts.redirect==='error')
+             if(u.pathname.startsWith('/auth/v1/')){
+               const res=await fetch(href,opts)
+               if(u.pathname==='/auth/v1/logout' && res.ok)closures++
+               if(u.pathname==='/auth/v1/admin/users/'+id && opts.method==='PUT'){
+                 requireThat(res.ok)
+                 writes++
+                 throw Error('simulated loss after completed GoTrue write')
+               }
+               return res
+             }
+             const rpc='/rest/v1/rpc/grillad_'
+             requireThat(u.pathname.startsWith(rpc))
+             const action=u.pathname.slice(rpc.length),p=JSON.parse(opts.body)
+             if(action==='workspace')return Response.json([{id:site}])
+             requireThat(opts.headers.apikey===env.service)
+             if(action==='auth_begin')return Response.json(p.p_hash===digest && p.p_recovery===false)
+             requireThat(p.p_user===id)
+             if(action==='auth_finish'){
+               requireThat(p.p_hash===digest && p.p_platform==='android' && p.p_installation===installation && p.p_session)
+               grants++
+               return Response.json(state==='complete')
+             }
+             requireThat(p.p_request===request)
+             if(action==='first_use_context')return Response.json({state,attempt})
+             if(action==='first_use_begin_generation'){
+               requireThat(state==='pending' && p.p_attempt && p.p_generation===null)
+               state='rotating';attempt=p.p_attempt
+               return Response.json(true)
+             }
+             requireThat(action==='first_use_finish' && attempt && p.p_attempt===attempt)
+             if(state==='rotating'){state='complete';commits++}
+             return Response.json(state==='complete')
+           }
+           async function run(body,status){
+             const res=await handle(new Request(url+'/functions/v1/grillad',{method:'POST',body:JSON.stringify({phone,...body})}),env,route)
+             requireThat(res.status===status && res.headers.get('cache-control')==='no-store')
+             return await res.json()
+           }
+           const login=(password,status)=>run({action:'login',password,installation,platform:'android'},status)
+           const rotate=(new_password,status)=>run({action:'first_use',password:temporary,new_password},status)
+           stage='initial login denied'
+           assert.deepEqual(await login(temporary,403),{error:'ACCOUNT_SETUP_REQUIRED'})
+           requireThat(closures===1 && grants===0)
+           sessions(0);ok()
+           stage='reuse rejected'
+           assert.deepEqual(await rotate(temporary,400),{error:'INVALID_FIRST_USE'})
+           requireThat(writes===0 && state==='pending')
+           sessions(0);ok()
+           stage='rotation despite lost write response'
+           assert.deepEqual(await rotate(personal,200),{result:{state:'complete'}})
+           requireThat(writes===1 && state==='complete' && commits===1 && closures===3)
+           sessions(0);ok()
+           stage='replay without second write'
+           assert.deepEqual(await rotate(personal,200),{result:{state:'complete'}})
+           requireThat(writes===1 && commits===1 && closures===4)
+           sessions(0);ok()
+           stage='old credential rejected'
+           assert.deepEqual(await login(temporary,401),{error:'INVALID_CREDENTIALS'})
+           requireThat(grants===0)
+           sessions(0);ok()
+           stage='personal login and logout'
+           const {result}=await login(personal,200)
+           requireThat(grants===1 && result.user_id===id && result.access && result.refresh && result.sites[0].id===site)
+           sessions(1)
+           const end=await fetch(url+'/auth/v1/logout?scope=local',{method:'POST',headers:{apikey:env.key,Authorization:'Bearer '+result.access},redirect:'error'})
+           requireThat(end.ok)
+           sessions(0);ok()
+          }catch{console.error('AUTH_CHECK_FAILED',stage);process.exitCode=1}
+          JS
+          set -a
+          source "$RUNNER_TEMP/auth-local.env"
+          set +a
+          node bench.mjs
+      - name: Supprimer les données locales et les conteneurs
+        if: always()
+        run: |
+          set -eu
+          rm -f "$RUNNER_TEMP/auth-local.env" "$RUNNER_TEMP/start.log"
+          if [ -d "$RUNNER_TEMP/grillad-auth-bench/supabase" ]; then
+            cd "$RUNNER_TEMP/grillad-auth-bench"
+            supabase stop --no-backup
+          fi
+          ! docker ps -a --format '{{.Names}}' | grep -q '_grillad-auth-bench$' || exit 1
+          ! docker volume ls --format '{{.Name}}' | grep -q '_grillad-auth-bench$' || exit 1
