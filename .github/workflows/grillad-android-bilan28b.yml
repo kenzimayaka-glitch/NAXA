@@ -1,0 +1,133 @@
+name: GrillaD · Commandes, pointages, paie et rapports bilan28b
+on:
+  push:
+    branches: [ci/audrey-origines-2512]
+    paths: ['.github/workflows/grillad-android-bilan28b.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  grillad:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/audrey-origines-2512' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+
+    env:
+      APP: grillad-bilan28b
+      SOURCE: d1800c1ede8f06f51ac3590c933d16ccd58741f1
+      CHECKSUM: 0f22c1993ee11e74ef92f8547b73b37adb17e05619e108d32495a2fc65b7dec2-e6304894e9e824f8924c05cf7b5b640a79f4c2090d996f4fb0ba72f125254e9d-a2ee0b4318180671a24fc2062247d9093a88285de5c31d7d775b555e072e66fc-161eb2eaaed0a123b08872fa89b20266cc1a60f91e5a08c7b493b1e35f6a2a78-08d4eee5ed909c7091de5b6612047d2c3a9f3fdfe399e4878d1fd21fbc7f7d6c-d8247203cf5edb201b4ab35fc6797d92b0e9f1008ae3464ddabddd84fa4ebc9a-3d578fbf179a855bc4d31a3dbf1ff929421acc5dd24bf8c7c8248740ac3dbde2-7ec6f4b273b4e9da323bf0b7a7ee70141af088872ae2fbcea2f06a9cf6e9293a
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - uses: actions/checkout@v4
+        with:
+          ref: ff177f4bb017da4a1cfaa1af7ac19a4b7be8b3e0
+          path: inventory
+          persist-credentials: false
+          sparse-checkout: |
+            integration/FAMILLE-NAXA/apps/android/grillad
+            integration/FAMILLE-NAXA/apps/android/grillad-navigation3
+            integration/FAMILLE-NAXA/packages/core-android
+      - name: Contrôler les empreintes de chaque entrée privée avant compilation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          import concurrent.futures,re
+          env=os.environ
+          assert env['GITHUB_SHA']==env['GITHUB_WORKFLOW_SHA']
+          assert env['GITHUB_REF']=='refs/heads/ci/audrey-origines-2512'
+          assert env['GITHUB_RUN_ATTEMPT']=='1'
+          print('GrillaD',env['SOURCE'])
+
+          dest='contents/.github/ci-audrey/'+env['GITHUB_RUN_ID']+'-grillad-bilan28b.json?ref=ci%2Faudrey-origines-2512'
+          for i in range(85):
+              try:
+                  chunks=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503): raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          f=Path(env["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          def open_chunk(encoded):
+              data=base64.b64decode(encoded)
+              secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+              aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+              return AESGCM(aes).decrypt(data[32:44],data[44:],env['SOURCE'].encode())
+          parts=[zlib.decompress(open_chunk(c)) for c in chunks]
+          assert '-'.join(hashlib.sha256(p).hexdigest() for p in parts)==env['CHECKSUM']
+          pkg=json.loads(b''.join(parts))
+          assert pkg['ref']==env['SOURCE']
+          for p,digest in pkg['manifest'].items():
+              assert p.startswith(('apps/android/grillad/','apps/android/grillad-navigation3/','packages/core-android/','scripts/grillad/','supabase/drafts/','supabase/migrations/','supabase/local-tests/','supabase/functions/grillad/','supabase/functions/grillad-drive/'))
+              assert '..' not in Path(p).parts and not p.endswith(('.sh','.jar','.apk','.aar','.so'))
+              b=zlib.decompress(base64.b64decode(pkg['files'][p])) if p in pkg['files'] else (Path('inventory/integration/FAMILLE-NAXA')/p).read_bytes()
+              assert hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest, p
+              out=Path('source')/p
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+          print('Sources vérifiées',len(pkg['manifest']))
+          root=Path('source/apps/android/grillad/src/main/java/cm/naxa/grillad')
+          labels=(root/'GrilladLocale.kt').read_text().split('private fun grilladBaseLabel',1)[1]
+          entries=re.findall(r'^ "([^"]+)" -> (.+)$',labels,re.M)
+          ff={k:v for file in sorted(root.glob('GrilladFf?.kt')) for k,v in re.findall(r'^ "([^"]+)" -> "(.+)"$',file.read_text(),re.M)}
+          keys=set(k for k,v in entries)
+          missing=[k for k,v in entries if k not in ff and ' else "' not in v]
+          fixed=set(k for file in root.glob('*.kt') if file.name!='MainActivity.kt' for k in re.findall(r'\b(?:tr|grilladCopy)\("([^"$]+)"\)',file.read_text()))
+          reports=set(re.findall(r'^  "([^"]+)" ->\s+text\(',(root/'GrilladReportExport.kt').read_text(),re.M))
+          print('DICTIONARY',len(entries),'UNIQUE',len(keys),'FF split',len(ff),'FF missing',len(missing),'DIRECT',len(fixed),'REPORT ONLY',len((fixed-keys)&reports),'DIRECT missing',len(fixed-keys-reports))
+          assert entries and len(ff)>=657 and not missing
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          cache-disabled: true
+      - name: Préparer la variante configurée Android
+        id: ready
+        working-directory: source
+        run: |
+          set -euo pipefail
+          mkdir -p apps/android/grillad/src/test/java/cm/naxa/grillad/
+          cp scripts/grillad/access-bench/GrilladBusinessHostTest.kt apps/android/grillad/src/test/java/cm/naxa/grillad/
+          for attempt in 1 2 3; do
+            gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process -p apps/android/grillad-navigation3 --init-script "$PWD/scripts/grillad/access-bench/robolectric.gradle" :grillad:testDebugUnitTest --tests cm.naxa.grillad.GrilladBusinessHostTest > "$RUNNER_TEMP/build.log" 2>&1 && break
+            if [[ "$attempt" != 3 ]] && grep -Eq 'Could not resolve all artifacts|Could not GET|Read timed out|429 Too Many Requests|502 Bad Gateway' "$RUNNER_TEMP/build.log"; then echo "Retry dependency fetch"; sleep 15; continue; fi
+            { grep -E 'Expected exactly|Failed to|reason:|Exception|Error:|Expected|expected:|java[.]lang[.]|org[.]gradle[.]api[.]GradleException|GrilladBusinessHostTest|NoClassDef|Caused by|Could not resolve|Could not get resource|Could not GET|Read timed out|^e: |^> Task .*FAILED|^FAILURE:|^Execution failed|^A problem occurred|FAILED$|^Could not|^> [^T]' "$RUNNER_TEMP/build.log" | grep -viE 'sb_|eyJ|AIza|passw|token' | cut -c1-210 | tail -55; exit 1; }
+          done
+          grep "GrilladBusinessHostTest .* PASSED" "$RUNNER_TEMP/build.log"
+          test "$(grep -c "GrilladBusinessHostTest .* PASSED" "$RUNNER_TEMP/build.log")" -eq 6
