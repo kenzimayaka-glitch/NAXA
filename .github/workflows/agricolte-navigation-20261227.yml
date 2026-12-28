@@ -12,8 +12,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 42
     env:
-      SOURCE: d4f21683f53d5c3bbd225cff1c0b04394b5cb1a2
-      CHECKSUM: d3039a36252e3bf43d33ca776ab054eee07069ce565a82f2c8a3d2714af8886f
+      SOURCE: 26455dbfcd1bb2734f84b42d4b86f27efa2a56f6
+      CHECKSUM: 219e2073d5c96681dc0d818423f4e211f4bde13bcd38a8d78c53ce89a3996c8e
       APP: agricolte-navigation
     steps:
       - name: Préparer le canal éphémère du runner
@@ -37,7 +37,7 @@ jobs:
           name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
           path: recipient.txt
           retention-days: 1
-      - name: Recevoir uniquement les entrées de recette d’Audrey et vérifier leurs empreintes Git
+      - name: Recevoir les entrées chiffrées et vérifier les empreintes Git
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -71,7 +71,8 @@ jobs:
           assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
           pkg=json.loads(zlib.decompress(plain))
           assert pkg['ref']==os.environ["SOURCE"]
-          assert len(pkg["manifest"])==322 and all(x.startswith("apps/android/kultiva/") or x=="docs/apps/kultiva/recette-android/FinalExchangeTest.kt" for x in pkg["manifest"])
+          assert len(pkg['manifest'])==327
+          assert {x for x in pkg["manifest"] if not x.startswith("apps/android/kultiva/")}==set(["kits/agricolte/candidate.json","kits/agricolte/README.md","kits/agricolte/verify.py","kits/agricolte/test_metadata.py","docs/apps/kultiva/distribution-024/prepare.py","docs/apps/kultiva/distribution-024/manifest.json"])
           for p,(mode,digest,size) in pkg['manifest'].items():
               assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
               b=base64.b64decode(pkg['files'][p])
@@ -80,219 +81,104 @@ jobs:
               out.parent.mkdir(parents=True,exist_ok=True)
               out.write_bytes(b)
               out.chmod(int(mode[-3:],8))
-          print('Fichiers vérifiés',len(pkg['manifest']),'Audrey',pkg['ref'])
+          print('Fichiers vérifiés',len(pkg['manifest']),'Kit',pkg['ref'])
           PY
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.13'
-          cache-disabled: true
-      - uses: actions/checkout@v4
-        with:
-          ref: 395f7ad447a8d973cca560ce228de47a947160ab
-          sparse-checkout: integration/FAMILLE-NAXA/apps/web/kultiva/scientific-data
-          persist-credentials: false
-          path: asset
-      - name: Exiger exactement le corpus historique sans activer de conseils
+      - name: Vérifier les décisions du kit inactif sans terminal mobile
         run: |
           set -eu
-          f=apps/web/kultiva/scientific-data/evidence.json
-          mkdir -p "$(dirname "$f")"
-          cp "asset/integration/FAMILLE-NAXA/$f" "$f"
-          test "$(git hash-object "$f")" = 5ca2044f7333f1e6600f23caf6c9f4741ce77d9e
-      - name: Incorporer la photographie historique et contrôler son empreinte
-        run: |
-          bash apps/android/kultiva/prepare-hero.sh
-          bash apps/android/kultiva/prepare-fonts.sh
-      - name: Contrôler les règles de distribution sans lire de secret
+          python3 - <<'PY'
+          import sys,hashlib
+          from pathlib import Path
+          sys.path.insert(0,"docs/apps/kultiva/distribution-024")
+          import prepare
+          exact=prepare.sources_from_reader(lambda p:Path(p).read_bytes())
+          assert hashlib.sha256(exact).hexdigest()=="1e84e0eeea0d8fb182f9cf2b1264c57be4b862ba12fd97bcff784896e0f28874"
+          print("AGRI_FINAL_INPUT",len(exact),hashlib.sha256(exact).hexdigest())
+          try:prepare.sources_from_reader(lambda p:Path(p).read_bytes()+b"x")
+          except ValueError:print("AGRI_INPUT_CHANGE_REJECTED")
+          else:raise AssertionError("Invalid input")
+          PY
+          cd kits/agricolte
+          test -z "$(find . -name '*.apk' -o -name '*.aab')"
+          python3 -m py_compile verify.py test_metadata.py > "$RUNNER_TEMP/compile" 2>&1
+          python3 test_metadata.py > "$RUNNER_TEMP/check" 2>&1
+          grep -Fx "AGRI_PRIVATE_KIT SYNTHETIC_METADATA 1 REJECTIONS 15" "$RUNNER_TEMP/check"
+          test ! -f unknown.apk
+          if python3 verify.py unknown.apk . >"$RUNNER_TEMP/refusal" 2>&1; then exit 1; fi
+          grep -Fq "ValueError: Contrôle de distribution refusé" "$RUNNER_TEMP/refusal"
+          echo AGRI_INACTIVE_OK
+          cd ../..
+          rm -rf -- kits/agricolte
+      - name: Lire uniquement le modèle inactif et rechercher une cible Agricolte isolée
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -eu
+          gh api "repos/$GITHUB_REPOSITORY/contents/.github/ci-audrey/agricolte-distribution-024.yml.in?ref=$GITHUB_SHA" -H 'Accept: application/vnd.github.raw+json' > "$RUNNER_TEMP/check.yml"
+          sha256sum "$RUNNER_TEMP/check.yml" | cut -d' ' -f1
           python3 - <<'PY'
-          import subprocess,json
-          def read(path):
-              proc=subprocess.run(['gh','api','repos/kenzimayaka-glitch/NAXA/'+path],capture_output=True)
-              if proc.returncode!=0:return None
-              return json.loads(proc.stdout)
-          env=read('environments/production')
-          branch=read('branches/ci%2Fagricolte-navigation-20261227')
-          print('AGRI_BRANCH', 'unknown' if branch is None else 'protected' if branch.get('protected') else 'unprotected')
-          if env is None:
-              print('AGRI_ENV unavailable')
+          import os,subprocess,json
+          r=subprocess.run(["gh","api","repos/"+os.environ['GITHUB_REPOSITORY']+"/actions/runners?per_page=100"],capture_output=True)
+          if r.returncode:
+              print("AGRI_PERSISTENT inventory_unavailable")
           else:
-              p=env.get('deployment_branch_policy') or {}
-              review=any(x.get('type')=='required_reviewers' for x in env.get('protection_rules',[]))
-              print('AGRI_ENV', 'manual' if review else 'no_required_review', 'protected_only' if p.get('protected_branches') else 'custom' if p.get('custom_branch_policies') else 'unrestricted')
-              if p.get('custom_branch_policies'):
-                  spec=read('environments/production/deployment-branch-policies?per_page=100')
-                  if spec is None:print('AGRI_SCOPE unavailable')
-                  else:
-                      rules=spec.get('branch_policies',[])
-                      import fnmatch
-                      print('AGRI_SCOPE',len(rules),spec.get('total_count'),int(any(fnmatch.fnmatchcase('ci/agricolte-navigation-20261227',r['name']) for r in rules if r.get('type','branch')=='branch')))
-                      for name in ['main','ci/agricolte-navigation-20261227']:
-                          print('AGRI_EXACT',name,int(any(r.get('name')==name and r.get('type','branch')=='branch' for r in rules)))
-          files=read('contents/.github/workflows?ref=main')
-          if isinstance(files,list):
-              hits=[v['name'] for v in files if any(k in v['name'].lower() for k in ['agricolte','kultiva','sign','signature','distribution'])]
-              print('AGRI_EXISTING',len(hits),*hits)
-          inventory=read("actions/runners?per_page=100")
-          if inventory is None: print("AGRI_INVENTORY unavailable")
-          else: print("AGRI_ISOLATED",sum(any(label["name"]=="agricolte-endurance" for label in r["labels"]) and r["status"]=="online" and not r["busy"] for r in inventory["runners"]))
+              data=json.loads(r.stdout)
+              possible=[v for v in data["runners"] if not v["busy"] and v["status"]=="online" and {"agricolte","isolated","endurance"}.issubset({x["name"].lower() for x in v["labels"]})]
+              print("AGRI_PERSISTENT isolated_candidates",len(possible),"complete",len(data["runners"])==data["total_count"])
           PY
-      - name: Contrôler les droits, les calculs et les parcours métier
+      - name: Vérifier la structure et analyser les scripts sans les exécuter
         run: |
           set -eu
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' 'platform-tools' >/dev/null
-          app=apps/android/kultiva
-          mkdir -p "$app/src/debug"
-          test ! -e "$app/src/debug/AndroidManifest.xml"
-          printf '%s\n' '<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:testOnly="true"/></manifest>' > "$app/src/debug/AndroidManifest.xml"
-          printf '\nandroid { buildTypes.getByName("debug").isDebuggable = false }\n' >> "$app/build.gradle.kts"
-          cp docs/apps/kultiva/recette-android/FinalExchangeTest.kt "$app/src/androidTest/java/cm/naxa/kultiva/FinalExchangeTest.kt"
-          cat > "$RUNNER_TEMP/central.gradle" <<'GRADLE'
-          settingsEvaluated { settings ->
-              [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories].each { repos ->
-                  def central = repos.findByName('MavenRepo')
-                  def portal = repos.findByName('Gradle Central Plugin Repository')
-                  if (central != null) repos.remove(central)
-                  if (portal != null) repos.remove(portal)
-                  repos.maven { url = uri('https://maven-central.storage-download.googleapis.com/maven2/') }
-                  if (central != null) repos.mavenCentral()
-                  if (portal != null) repos.gradlePluginPortal()
-              }
-          }
-          GRADLE
-          build_ok=0
-          for backoff in 0; do
-            sleep "$backoff"
-            if timeout -k 20s 15m gradle -I "$RUNNER_TEMP/central.gradle" --no-daemon -Dorg.gradle.internal.repository.max.retries=2 -Dorg.gradle.internal.repository.initial.backoff=3000 --max-workers=2 -Dorg.gradle.jvmargs="-Xmx6g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" -p apps/android/kultiva --stacktrace assembleDebug assembleDebugAndroidTest assembleRelease >"$RUNNER_TEMP/build.log" 2>&1; then
-              build_ok=1
-              break
-            fi
-            grep -Eq 'status code 429|status code 50[234]|timed out|Connection reset' "$RUNNER_TEMP/build.log" || break
-            grep -Eo 'https://[[:alnum:].-]+/' "$RUNNER_TEMP/build.log" | grep -E '^https://(repo.maven.apache.org|plugins.gradle.org|dl.google.com|repo1.maven.org|services.gradle.org)/$' | sort | uniq -c | head -8 || true
-            echo AGRI_BUILD_THROTTLED
-          done
-          test "$build_ok" = 1 || {
-            grep -Ei '(^e: |D8:|Caused by:|.class|too (large|many|long)|exceeds|limit of |cannot fit)' "$RUNNER_TEMP/build.log" | grep -Eo '[[:alnum:]_$-]+\.class|[[:alnum:]]+\.kt:[0-9]+:[0-9]+|[Tt]oo (large|many|long)|[Ff]ile name too long|[Mm]ethod too large|[Mm]ethod code|[Rr]egister|[Pp]arameter|[Ll]imit of [0-9]+|[Cc]ompilation failed|[Ss]tack [Mm]ap|[Dd]uplicate class|[Cc]annot fit|[Jj]ava heap space|[Mm]aximum|[Nn]o space left|[Ii]nvalid [[:alnum:]]+|[Uu]nresolved reference' | cut -c1-130 | sort | uniq -c | head -40 || true
-            grep -Eo '[[:alnum:]]+\.kt:[0-9]+:[0-9]+' "$RUNNER_TEMP/build.log" | head -30 || true
-            grep -Eo 'Could not (resolve|download|find|GET|HEAD)|[a-zA-Z]+Exception|[a-zA-Z]+Error|timed out|[Uu]nresolved reference|Failed to install|[Dd]aemon disappeared|status code [0-9]+|not found|> Task :[a-zA-Z]+ FAILED|Could not determine|No space left|out of memory|Unable to resolve|[Cc]onnection reset' "$RUNNER_TEMP/build.log" | sort | uniq -c | head -30 || true
-            grep -Eo '[[:alnum:]]+Test > [[:alnum:]_]+ FAILED|[[:alnum:]]+Test\.kt:[0-9]+|[0-9]+ tests completed, [0-9]+ failed' "$RUNNER_TEMP/build.log" | head -30 || true
-            exit 1
-          }
           python3 - <<'PY'
-          import hashlib,os,subprocess,zipfile
           from pathlib import Path
-          out=Path('apps/android/kultiva/build/outputs/apk/release')
-          apks=list(out.glob('*.apk'))
-          assert len(apks)==1 and apks[0].name.endswith('-unsigned.apk')
-          apk=apks[0]
-          tools=Path(os.environ['ANDROID_HOME'])/'build-tools'/'36.0.0'
-          def run(*args):
-              return subprocess.run(args,capture_output=True,timeout=120)
-          badge=run(tools/'aapt','dump','badging',apk)
-          assert not badge.returncode
-          assert all(x in badge.stdout for x in [b"package: name='cm.naxa.kultiva'",b"versionCode='7'",b"versionName='0.2.4'",b"sdkVersion:'24'",b"targetSdkVersion:'36'"])
-          assert b'application-testOnly' not in badge.stdout and b'application-debuggable' not in badge.stdout
-          assert run(tools/'apksigner','verify',apk).returncode != 0
-          assert run(tools/'zipalign','-c','-P','16','4',apk).returncode == 0
-          with zipfile.ZipFile(apk) as archive:
-              assert archive.testzip() is None
-              assert len(archive.namelist())==len(set(archive.namelist()))
-              assert not any(n.lower().endswith(('.p12','.jks','.keystore','.env','.pem','.kt','.sql')) for n in archive.namelist())
-              for font,expected in [('inter','29160a80ff49ddcab2c97711247e08b1fab27a484a329ce8b813d820dc559031'),('plus-jakarta-sans','89b3fb38aa0d275d7a731d0d817a4f1622b316b4d7fbdedcf02ee9099ff68bc8')]:
-                  assert hashlib.sha256(archive.read('assets/field-fonts/'+font+'.ttf')).hexdigest()==expected
-                  assert len(archive.read('assets/field-fonts/'+font+'-OFL.txt'))>1000
-              assert len(archive.read('assets/agricolte_hero.jpg'))>1024
-          print('AGRI_UNSIGNED',apk.stat().st_size,hashlib.sha256(apk.read_bytes()).hexdigest())
-          apk.unlink()
+          import ast,os,re,subprocess,yaml
+          f=Path(os.environ["RUNNER_TEMP"])/"check.yml"
+          raw=f.read_text()
+          spec=yaml.load(raw,Loader=yaml.BaseLoader)
+          assert raw.count("versionCode='7'")==3
+          assert '"0.2.4","6"' in raw and '"0.2.3","5"' in raw
+          assert 'central.gradle' in raw and 'AGRI_SIGNED_BYTES' in raw
+          assert set(spec['on'])=={'workflow_dispatch'}
+          assert spec['permissions']=={'contents':'read','actions':'read'}
+          assert set(spec['jobs'])=={'build','sign','install'}
+          assert spec['jobs']['sign']['needs']=='build' and spec['jobs']['install']['needs']=='sign'
+          assert raw.count('c127caf0d0bc55e3d634a93b106a9a6ad122a8069d06479f64c0d2411746373a')==2
+          assert all(x in raw for x in ['b63a13bdda39c2d35cbc88d39442ca4dfb9f2eec4172e599eee7c9dc351dea25','d9f855f763ed03bc97bbedecc56cb4f099be2bd9114d0289b0eed2ac1dbd1ab7','294d42e850badb2e6c3bac77daafe6ff12ab4999d5e75eb9ee50b0e05e852ce7','d4f21683f53d5c3bbd225cff1c0b04394b5cb1a2'])
+          assert 'upgrade_one "$input/../previous/$old.apk" "$input/agricolte.apk"' in raw
+          assert 'cmp -s before after' in raw and 'device install --no-streaming -r' in raw
+          assert spec['jobs']['sign']['outputs'].get('apk_sha256')
+          assert 'needs.sign.outputs.apk_sha256' in spec['jobs']['install']['env']['SIGNED_DIGEST']
+          assert raw.count("os.environ['SIGNED_DIGEST']")==2
+          assert 'launch_checked "$apk"' in raw
+          assert 'AGRI_ANDROID_START_MS_FRAMES_JANK' in raw and 'local errors=$?' in raw
+          assert 'launch_checked "$candidate" "$old"' in raw and 'launch_checked "$apk" fresh' in raw
+          ns=np=0
+          for name,job in spec['jobs'].items():
+              assert job['environment']=='production' and job['runs-on']=='ubuntu-24.04'
+              assert all(x in job['if'] for x in ["refs/heads/main","github.actor == github.repository_owner","workflow_dispatch","approved_sha == github.sha","github.run_attempt == 1"])
+              for step in job['steps']:
+                  if 'uses' in step:
+                      assert re.fullmatch(r'[^@]+@[0-9a-f]{40}',step['uses'])
+                      if step['uses'].startswith("actions/upload-artifact@"):
+                          assert step['with']['path'].endswith(('.cms','.bin','recipient.txt'))
+                  if 'run' not in step:continue
+                  src=step['run']
+                  if step.get("shell")=="python":
+                      ast.parse(src)
+                      np+=1
+                      continue
+                  p=subprocess.run(['bash','-n'],input=src,text=True,capture_output=True)
+                  assert p.returncode==0,ns
+                  ns+=1
+                  for part in re.findall("<<'PY'\\n(.*?)^PY$",src,re.M|re.S):
+                      ast.parse(part)
+                      np+=1
+          assert np==12
+          print('AGRI_STATIC jobs',len(spec['jobs']),'shell',ns,'python',np)
           PY
-          test -c /dev/kvm
-          if ! test -w /dev/kvm; then
-            sudo chgrp "$(id -g)" /dev/kvm
-            sudo chmod g+rw /dev/kvm
-          fi
-          test -w /dev/kvm
-          cat > "$RUNNER_TEMP/access.sh" <<'CHECK'
+      - name: Analyser le workflow GitHub sans accès à la production
+        run: |
           set -eu
-          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
-          sleep 10
-          adb shell cmd connectivity airplane-mode enable
-          adb shell svc wifi disable
-          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
-          adb install -r -t "$(find apps/android/kultiva/build/outputs/apk/debug -name '*.apk' -print -quit)"
-          adb install -r -t "$(find apps/android/kultiva/build/outputs/apk/androidTest/debug -name '*.apk' -print -quit)"
-          pkg=cm.naxa.kultiva
-          adb shell input keyevent KEYCODE_WAKEUP
-          adb shell wm dismiss-keyguard
-          adb shell input keyevent KEYCODE_HOME
-          adb shell wm size 640x1480
-          adb shell wm density 320
-          adb shell settings put system font_scale 2.0
-          sleep 5
-          fail=0
-          mode=normal
-          check_ui(){
-            local log="$RUNNER_TEMP/$1"
-            adb shell am force-stop "$pkg"
-            adb shell am instrument -w -e agricolteIsolated true -e fontMode "$mode" -e agricolteAppearance "$1" -e class "$2" cm.naxa.kultiva.test/androidx.test.runner.AndroidJUnitRunner > "$log"
-            grep -F "OK ($3)" "$log" || {
-              grep -Eo '[a-zA-Z]+Test\.kt:[0-9]+|[a-zA-Z]+Exception|[a-zA-Z]+Error|Tests run: [0-9]+|Failures: [0-9]+|pauseWhileOpeningCannotRevealFileAfterResume|noteArrivingDuringPause|fileArrivingDuringPause|noteArrivingAfterResume|forkChoiceEn|forkChoiceFr|revokeBeforeFinalReadEn|revokeBeforeFinalReadFr|Process crashed|TalkBack[A-Za-z]+|LightSurface|DarkSurface|UnexpectedListening|UnexpectedContract|EdgeTop|EdgeBottom|StatusOverlap|NavigationOverlap|OverlapTabs|OverlapHeader|TabsOverlap|OutsideField|EditorWidth|Timed out|Expected|Actual|not found|No node|No matching|Expected exactly|INSTRUMENTATION_FAILED|[Ss]elected state|Failed to assert|No compose hierarchies' "$log" | head -36 || true
-              fail=1
-            }
-          }
-          adb shell settings put global animator_duration_scale 0
-          mode=large
-          check_ui changed 'cm.naxa.kultiva.FinalExchangeTest#forkChoiceEn,cm.naxa.kultiva.FinalExchangeTest#forkChoiceFr' '2 tests'
-          adb shell wm size 800x1600
-          adb shell settings put system font_scale 1.0
-          mode=normal
-          sleep 4
-          check_ui privacy 'cm.naxa.kultiva.NotebookSyncTest#concurrentCyclesBlockReplacementUntilAnArchiveIsChosen' '1 test'
-          adb shell wm size 640x1480
-          adb shell settings put system font_scale 2.0
-          mode=large
-          adb shell cmd uimode night yes
-          adb shell cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.gestural
-          sleep 4
-          service=$(adb shell cmd package query-services --brief -a android.accessibilityservice.AccessibilityService | tr -d '\r' | grep -Eo 'com.google.android.marvin.talkback/[.a-zA-Z0-9]+TalkBackService' | head -1)
-          test -n "$service" || service=com.google.android.marvin.talkback/com.google.android.marvin.talkback.TalkBackService
-          adb shell settings put secure enabled_accessibility_services "$service"
-          adb shell settings put secure accessibility_enabled 1
-          sleep 6
-          adb shell dumpsys accessibility | grep -iq talkback
-          adb shell input keyevent KEYCODE_HOME
-          sleep 2
-          adb shell am start -W -n "$pkg/.MainActivity" > "$RUNNER_TEMP/open"
-          sleep 4
-          check_ui compact 'cm.naxa.kultiva.ProfileAccessibilityTest#timedPartnerReceiptAndRefusalWithTalkBack' '1 test'
-          adb shell am force-stop "$pkg"
-          mode=normal
-          adb shell settings put system font_scale 1.0
-          adb shell wm size 1440x1120
-          adb shell wm density 240
-          adb shell cmd uimode night no
-          sleep 6
-          adb shell am start -W -n "$pkg/.MainActivity" > "$RUNNER_TEMP/open2"
-          sleep 4
-          check_ui wide 'cm.naxa.kultiva.ProfileAccessibilityTest#timedPartnerReceiptAndRefusalWithTalkBack' '1 test'
-          adb shell settings put secure accessibility_enabled 0
-          adb shell settings delete secure enabled_accessibility_services
-          exit "$fail"
-          CHECK
-      - name: Recette isolée du carnet et des dossiers à 320 dp et 200 %
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 35
-          arch: x86_64
-          target: google_apis
-          disable-animations: true
-          profile: pixel_5
-          script: bash "$RUNNER_TEMP/access.sh"
+          GOBIN="$RUNNER_TEMP" go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 >"$RUNNER_TEMP/go.log" 2>&1
+          "$RUNNER_TEMP/actionlint" -shellcheck= -pyflakes= -format '{{range $e := .}}{{$e.Line}} {{$e.Column}} {{$e.Kind}}{{println}}{{end}}' "$RUNNER_TEMP/check.yml"
+          echo AGRI_ACTIONLINT_OK
