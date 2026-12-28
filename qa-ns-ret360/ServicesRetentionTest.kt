@@ -91,4 +91,49 @@ class ServicesRetentionTest {
             }
         }finally{db.close()}
     }
+
+    @Test fun appointments(){
+        fun row(start:Long,end:Long,point:String="s",staff:String="a",status:String="confirmed")=
+            LocalAppointment(UUID.randomUUID().toString(),"o",point,"post","Test","Test",staff,start,end,0,status,"a",1)
+        val pair=listOf(row(100,200),row(400,500))
+        assertEquals(200L to 400L,RetentionStats.gap(pair,"o","s",1))
+        assertNull(RetentionStats.gap(pair,"o","other",1))
+        assertNull(RetentionStats.gap(pair+row(280,350,staff="b",status="booked"),"o","s",1))
+        assertNull(RetentionStats.gap(pair,"o","s",200))
+    }
+    @Test fun cohorts(){
+        fun visit(id:String,who:String,day:Long)=LocalLoyaltyEvent(id,"o","s","p",who,"activity",1000,1,null,null,null,"Test","a",day*ReturnSignals.DAY)
+        val v=listOf(visit("1","a",1),visit("1","a",1),visit("2","a",21),visit("3","b",11),visit("4","c",49))
+        assertEquals(1 to 2,RetentionStats.cohort(v,30,50*ReturnSignals.DAY))
+        assertNull(RetentionStats.cohort(v,60,50*ReturnSignals.DAY))
+    }
+
+    @Test fun migrationReopen(){
+        val app=org.robolectric.RuntimeEnvironment.getApplication()
+        val file="services-synthetic-"+UUID.randomUUID().toString()
+        fun open()=androidx.room.Room.databaseBuilder(app,NsServicesDatabase::class.java,file).allowMainThreadQueries().addMigrations(NS_SERVICES_MIGRATION_17_18).build()
+        try{
+            val org="org"
+            val site="site"
+            val first=open()
+            val who=try{runBlocking{
+                NaxaServicesLocalRepository(first).createLocalCustomer(org,site,"Synthetic","","",false)
+            }}finally{first.close()}
+            android.database.sqlite.SQLiteDatabase.openDatabase(app.getDatabasePath(file).path,null,android.database.sqlite.SQLiteDatabase.OPEN_READWRITE).use{
+                it.execSQL("DROP TABLE ns_retention_local")
+                it.version=17
+            }
+            val second=open()
+            try{runBlocking {
+                val dao=second.naxaServicesDao()
+                assertEquals(who,dao.findCustomer(who.id,org,site))
+                assertTrue(dao.retentionJournal(org,site,"p",who.id).isEmpty())
+                dao.appendRetention(RetentionEntry(org=org,site=site,program="p",holder=who.id,kind="member",channel="card",value="no",actor="a",version=1,atMs=1))
+            }}finally{second.close()}
+            val third=open()
+            try{runBlocking{
+                assertEquals("no",third.naxaServicesDao().retentionJournal(org,site,"p",who.id).single().value)
+            }}finally{third.close()}
+        }finally{app.deleteDatabase(file)}
+    }
 }
