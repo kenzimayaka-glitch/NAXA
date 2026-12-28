@@ -11,10 +11,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 38
     env:
-      SOURCE: "2de7eedd6cfbf2976a7dd8b702e060177d83b4eb"
+      SOURCE: "9674f5cd0dec7b5cec6841714446f4060bd0384e"
       LANE: ea
       PGDATABASE: campus237_cases_ci
-      PACK: "c37a25629e11158779748869ae884eec9c90be6b73574c6401df3a0f8546a599"
+      PACK: "5c6358d462c324d711cd39e539ab54e92b19f8a46c5658bf7d2491663ccbf052"
     steps:
       - name: Préparer une réception à usage unique
         id: delivery
@@ -100,24 +100,53 @@ jobs:
               dest=output/name
               dest.parent.mkdir(parents=True,exist_ok=True)
               dest.write_bytes(content)
-          assert len(payload['entries'])==314
+          assert len(payload['entries'])==315
           print("EDU_INTEGRITY",env['SOURCE'],env['PACK'],len(payload['entries']))
           PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-disabled: true
+          gradle-version: "8.7"
+      - name: Configurer le miroir Maven Central de Google pour ce runner
+        run: |
+          set -euo pipefail
+          base=https://maven-central.storage-download.googleapis.com/maven2/
+          curl -fsSL --max-time 20 --retry 2 "${base}org/jetbrains/kotlin/kotlin-reflect/1.9.22/kotlin-reflect-1.9.22.pom" -o /dev/null
+          init="${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          mkdir -p "$init"
+          cat >"$init/naxa-central.gradle" <<'GROOVY'
+          settingsEvaluated { s ->
+              [s.pluginManagement.repositories,s.dependencyResolutionManagement.repositories].each { repos ->
+                  repos.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url.host in ['repo.maven.apache.org','repo1.maven.org']) {
+                          repo.url = java.net.URI.create("https://maven-central.storage-download.googleapis.com/maven2/")
+                      }
+                  }
+              }
+          }
+          GROOVY
+      - name: Compiler la variante de recette sans identité de production
+        id: compilation
+        working-directory: audrey
+        env:
+          NAXA_EDU_PORTAL_URL: https://edu.invalid
+          NAXA_EDU_SUPABASE_URL: https://edu.invalid
+          NAXA_EDU_PUBLISHABLE_KEY: sb_publishable_syntheticfixture
+        run: |
+          set -euo pipefail
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 600 /dev/kvm
+          gradle --no-daemon --configure-on-demand --max-workers=2 :campus237:assembleDebug :campus237:assembleDebugAndroidTest
+          find apps/android/campus237/build/intermediates/merged_manifests -name AndroidManifest.xml | head -1 | xargs grep -oE 'android.permission.[A-Z_]+' | sort -u
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump permissions apps/android/campus237/build/outputs/apk/debug/*.apk | grep "^uses-permission"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Administration des domaines par cycle sur PostgreSQL éphémère
-        working-directory: audrey
-        run: |
-          set -euo pipefail
-          npm install --ignore-scripts --no-fund --no-audit pg@8.16.3
-          export PGPASSWORD=$(openssl rand -hex 24)
-          docker run -d --name edu-events -p 127.0.0.1:15432:5432 -e POSTGRES_PASSWORD="$PGPASSWORD" -e POSTGRES_DB=edu_events postgres:16-alpine
-          trap 'docker rm -f edu-events >/dev/null 2>&1 || true' EXIT
-          for i in {1..30}; do docker exec edu-events pg_isready -h 127.0.0.1 -U postgres >/dev/null && break; sleep 1; done
-          node apps/web/campus237/test/workshop-domains.pg.mjs
       - name: Laboratoire privé PostgreSQL et SFU
-        if: ${{ !cancelled() }}
         working-directory: audrey
         run: |
           set -euo pipefail
@@ -145,9 +174,82 @@ jobs:
           echo "$!" >"$RUNNER_TEMP/server.pid"
           for i in {1..20}; do grep -q EDU_LAB_READY "$RUNNER_TEMP/lab" && break; sleep 1; done
           grep -q EDU_LAB_READY "$RUNNER_TEMP/lab"
-          for op in teacher/start student/wait teacher/admit teacher/enter student/enter teacher/revoke; do
-            curl -fsS -o /dev/null -X POST "http://127.0.0.1:18724/$op"
+          cat >"$RUNNER_TEMP/auth.sh" <<'SH'
+          set -euo pipefail
+          api=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
+          test "$api" = "$1"
+          adb install -t audrey/apps/android/campus237/build/outputs/apk/debug/*.apk
+          adb install -t audrey/apps/android/campus237/build/outputs/apk/androidTest/debug/*.apk
+          adb reverse tcp:7880 tcp:7880
+          adb reverse tcp:18724 tcp:18724
+          adb shell am instrument -w -e class cm.naxa.campus237.NativeClassTest#eligibleCasesAndRefusal,cm.naxa.campus237.ClassViewsTest cm.naxa.campus237.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/report-$api"
+          grep -E '^(OK |Tests run:|[0-9]+\)|[[:space:]]*at cm.naxa.campus237.|FAILURES|java.lang.[A-Za-z]+(Error|Exception):|INSTRUMENTATION_|Process crashed)' "$RUNNER_TEMP/report-$api" | cut -c1-165 || true
+          grep -q '^OK (2 tests)' "$RUNNER_TEMP/report-$api"
+          out=proof/$api
+          mkdir -p "$out"
+          adb exec-out run-as cm.naxa.campus237 cat files/mc-view-ms.csv > "$out/view-ms.csv"
+          for lang in fr en ar ff; do
+            for theme in light dark; do
+              for state in schedule kit closed consent prerequisite full admission student error; do
+                file="mc-$lang-$theme-$state.png"
+                adb exec-out run-as cm.naxa.campus237 cat "files/$file" >"$out/$file"
+              done
+            done
           done
+          python3 - "$out" <<'PY'
+          import sys,hashlib,pathlib,statistics,struct
+          root=pathlib.Path(sys.argv[1])
+          duration=list(map(int,(root/'view-ms.csv').read_text().split(',')))
+          assert len(duration)==72
+          hashes=set()
+          for path in sorted(root.glob("*.png")):
+              data=path.read_bytes()
+              assert data[:4]==b'\x89PNG' and data[-8:-4]==b'IEND' and len(data)>3000
+              w,h=struct.unpack('>II',data[16:24])
+              assert w>0 and h>0
+              sha=hashlib.sha256(data).hexdigest()
+              (root/'hashes.txt').open('a').write(sha+'  '+path.name+'\n')
+              hashes.add(sha)
+          assert len(list(root.glob("*.png")))==72
+          assert len(hashes)==72
+          print('EDU_VIEWS',root.name,'images',len(hashes),'median_ms',statistics.median(duration),'max_ms',max(duration))
+          PY
+          SH
+      - name: Registre, refus et 72 vues API 26
+        if: ${{ !cancelled() && success() }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 26
+          arch: x86
+          target: default
+          profile: pixel
+          avd-name: eduAuth26
+          disk-size: 4096M
+          emulator-boot-timeout: 420
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-front emulated -camera-back none
+          disable-animations: false
+          script: bash "$RUNNER_TEMP/auth.sh" 26
+      - name: Registre, refus et 72 vues API 35
+        if: ${{ !cancelled() && success() }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: default
+          profile: pixel_6
+          avd-name: eduAuth35
+          disk-size: 4096M
+          emulator-boot-timeout: 420
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-front emulated -camera-back none
+          disable-animations: false
+          script: bash "$RUNNER_TEMP/auth.sh" 35
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: edu22-masterclass-synthetic
+          path: proof/
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Fermer les salles et le laboratoire
         if: always()
         run: |
