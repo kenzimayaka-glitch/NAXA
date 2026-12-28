@@ -1,0 +1,402 @@
+name: NAXA Edu · Lecture du détail dans une liste de 32 ateliers
+run-name: "Edu · 1ac3fa010 · TalkBack, place réservée et retour au même atelier"
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/audrey-edu-long-reader.yml']
+permissions:
+  contents: read
+  actions: read
+env:
+  SOURCE: "1ac3fa010fb1ebcf266a183086113ffb0b4377ff"
+jobs:
+  verify:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: ea
+            title: Edu Android
+            pack: "95e3070428b0574127219167815591f543b09ef16a04494671bdbdc31a343fe7"
+            cache: "ff177f4bb017da4a1cfaa1af7ac19a4b7be8b3e0"
+            dirs: |
+              integration/FAMILLE-NAXA/apps/android/campus237/src
+              integration/FAMILLE-NAXA/apps/android/bootik/src/main/res/font
+              integration/FAMILLE-NAXA/packages/duo-android
+              integration/FAMILLE-NAXA/packages/core-android/src
+            app: naxa-edu
+            apk: apps/android/campus237/build/outputs/apk/release
+            module: ":campus237"
+            gradle: "8.7"
+            api: 34
+            tests: "cm.naxa.campus237.CampusLinkedTest,cm.naxa.campus237.CampusDisplayTest,cm.naxa.campus237.CampusSchoolClientTest,cm.naxa.campus237.CampusSchoolEntryTest,cm.naxa.campus237.CampusRoleDeviceTest,cm.naxa.campus237.CampusTourTest,cm.naxa.campus237.CampusScenesTest,cm.naxa.campus237.CampusSchoolExamsTest,cm.naxa.campus237.CampusSchoolReportTest,cm.naxa.campus237.CampusSchoolReceiptsTest"
+    name: ${{ matrix.title }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      LANE: ${{ matrix.lane }}
+      PACK: ${{ matrix.pack }}
+    steps:
+      # The Jobly revisions are read-only caches. Every output byte must match an Audrey blob.
+      - name: Préparer une réception à usage unique
+        id: delivery
+        run: |
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          k=X25519PrivateKey.generate()
+          (Path(os.environ['RUNNER_TEMP'])/'recipient.key').write_bytes(k.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=k.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:print('pub='+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: delivery-${{ matrix.lane }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Vérifier la révision et chaque fichier source Audrey
+        id: verified
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, os, urllib.request, urllib.error, time, base64, json, zlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from pathlib import Path
+          env=os.environ
+          lane=env['LANE']
+          context=(':'.join([env['GITHUB_RUN_ID'],lane,env['SOURCE'],env['PACK']])).encode()
+          prefix='# receipt '+env['GITHUB_RUN_ID']+' '+lane+' '
+          url='https://api.github.com/repos/'+env['GITHUB_REPOSITORY']+'/contents/.github/workflows/audrey-edu-long-reader.yml?ref=main'
+          request=urllib.request.Request(url,headers={'Authorization':'Bearer '+env['GH_TOKEN'],'Accept':'application/vnd.github.raw+json','Cache-Control':'no-cache'})
+          for attempt in range(120):
+              try:
+                  with urllib.request.urlopen(request,timeout=20) as response: text=response.read().decode()
+                  record=''.join(s[len(prefix):] for s in text.splitlines() if s.startswith(prefix))
+                  if record:break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,429,500,502,503,504):raise
+              except (TimeoutError,urllib.error.URLError):pass
+              time.sleep(6)
+          else:raise SystemExit('Reception Audrey timeout')
+          data=base64.b64decode(record,validate=True)
+          secret=Path(env['RUNNER_TEMP'])/'recipient.key'
+          private=X25519PrivateKey.from_private_bytes(secret.read_bytes())
+          secret.unlink()
+          shared=private.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=context).derive(shared)
+          raw=AESGCM(key).decrypt(data[32:44],data[44:],context)
+          if hashlib.sha256(raw).hexdigest()!=env['PACK']:raise SystemExit('Unexpected input')
+          payload=json.loads(zlib.decompress(raw))
+          if payload['source']!=env['SOURCE'] or not payload['entries']:raise SystemExit('Wrong source')
+          cache=Path('objects')
+          if lane.startswith('e'):cache=cache/'integration'/'FAMILLE-NAXA'
+          output=Path('audrey')
+          output.mkdir()
+          for name,(digest,base,body) in payload['entries'].items():
+              for path in (name,base):
+                  if path and (Path(path).is_absolute() or '..' in Path(path).parts or '.git' in Path(path).parts):raise SystemExit('Path denied')
+              if base:
+                  if len(digest)!=40 or not all(c in '0123456789abcdef' for c in digest):raise SystemExit('invalid object')
+                  endpoint='https://api.github.com/repos/'+env['GITHUB_REPOSITORY']+'/git/blobs/'+digest
+                  for retry in range(4):
+                      try:
+                          with urllib.request.urlopen(urllib.request.Request(endpoint,headers={'Authorization':'Bearer '+env['GH_TOKEN'],'Accept':'application/vnd.github+json'}),timeout=40) as resp:
+                              obj=json.load(resp)
+                          if obj['sha']!=digest or obj['encoding']!='base64':raise SystemExit('Blob mismatch')
+                          content=base64.b64decode(obj['content'])
+                          break
+                      except urllib.error.HTTPError as err:
+                          if retry==3 or err.code not in [429,500,502,503,504]:raise
+                          time.sleep(5)
+              else:content=body.encode()
+              git=hashlib.sha1(b'blob '+str(len(content)).encode()+b'\0'+content).hexdigest()
+              if digest!=git:raise SystemExit('Mismatch for '+name)
+              dest=output/name
+              dest.parent.mkdir(parents=True,exist_ok=True)
+              dest.write_bytes(content)
+          print('AUDREY VERIFIED',env['SOURCE'],lane,len(payload['entries']),'blobs')
+          with open(env['GITHUB_STEP_SUMMARY'],'a') as out:print('Audrey',env['SOURCE'],lane,len(payload['entries']),'fichiers conformes',file=out)
+          PY
+      - uses: actions/setup-java@v4
+        if: endsWith(matrix.lane,'a')
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        if: endsWith(matrix.lane,'a')
+        with:
+          cache-disabled: true
+          gradle-version: ${{ matrix.gradle }}
+      - name: Configurer le miroir Maven Central de Google pour ce runner
+        if: endsWith(matrix.lane,'a')
+        run: |
+          set -euo pipefail
+          base=https://maven-central.storage-download.googleapis.com/maven2/
+          curl -fsSL --max-time 20 --retry 2 "${base}org/jetbrains/kotlin/kotlin-reflect/1.9.22/kotlin-reflect-1.9.22.pom" -o /dev/null
+          init="${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          mkdir -p "$init"
+          cat >"$init/naxa-central.gradle" <<'GROOVY'
+          settingsEvaluated { s ->
+              [s.pluginManagement.repositories,s.dependencyResolutionManagement.repositories].each { repos ->
+                  repos.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url.host in ['repo.maven.apache.org','repo1.maven.org']) {
+                          repo.url = java.net.URI.create("https://maven-central.storage-download.googleapis.com/maven2/")
+                      }
+                  }
+              }
+          }
+          GROOVY
+      - name: Compiler les tests sans paramètres de production
+        working-directory: audrey
+        run: |
+          debug=apps/android/campus237/src/debug
+          mkdir -p "$debug/java/cm/naxa/campus237"
+          test ! -f "$debug/AndroidManifest.xml"
+          cat > "$debug/AndroidManifest.xml" <<'MANIFEST'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android"><application><activity android:name=".ReaderFixture" android:exported="true" android:windowSoftInputMode="stateAlwaysHidden"/></application></manifest>
+          MANIFEST
+          cat > "$debug/java/cm/naxa/campus237/ReaderFixture.kt" <<'KOTLIN'
+          package cm.naxa.campus237
+          import android.os.Bundle
+          import androidx.activity.ComponentActivity
+          import androidx.activity.compose.setContent
+          import androidx.compose.material3.Surface
+          import androidx.compose.foundation.layout.Column
+          import androidx.compose.foundation.verticalScroll
+          import androidx.compose.foundation.rememberScrollState
+          import androidx.compose.ui.Modifier
+          import kotlinx.coroutines.flow.MutableStateFlow
+          class ReaderFixture:ComponentActivity(){
+            override fun onCreate(savedInstanceState:Bundle?){
+              super.onCreate(savedInstanceState)
+              val scope=CampusScope("test","school","guardian","parent","one")
+              val data=CampusProjection(scope,"Atlas",System.currentTimeMillis()+300000,
+                campusRoutes.getValue("parent").toSet(),
+                List(8){CampusRecord(scope,"timetable","id-"+it,"Art "+it,"Class","Atlas")},
+                opinion=CampusOpinion(1,4,null,0))
+              val host=MutableStateFlow<CampusProjection?>(data)
+              val w=WorkshopInfo(1,1700000000000L,1700001000000L,null,1,6,"site",listOf("fr"),"A4",null,"eligible")
+              val event=Followup(3,"00000000-0000-4000-8000-000000000009",2100000000000L,true,true)
+              val item=SchoolCase("sample","workshop","timetable","A","B",2,"reserved",emptyList(),null,w,event)
+              host.value=data.copy(records=emptyList(),opinion=null,cases=(1..32).map{ index->
+                item.copy(ticket="w"+index,title=if(index==31)"Saphir" else "Lab "+index,
+                  workshop=w.copy(seats=0,capacity=1))
+              })
+              setContent { CampusTheme { Surface {
+                if(intent.getBooleanExtra("followup",false)){
+                  Column(Modifier.verticalScroll(rememberScrollState())){
+                    FollowupCard(data.copy(cases=listOf(item)),item,false){_,_,_,_->}
+                  }
+                }else CampusPortal(host){ finish() }
+              } } }
+            }
+          }
+          KOTLIN
+          target=apps/android/campus237/src/androidTest
+          mkdir -p "$target/res/xml" "$target/java/cm/naxa/campus237/test"
+          cat > "$target/java/cm/naxa/campus237/test/LabSpeech.java" <<'JAVA'
+          package cm.naxa.campus237.test;
+          import android.speech.tts.*;
+          import android.media.AudioFormat;
+          import android.util.Log;
+          public class LabSpeech extends TextToSpeechService {
+              public int onIsLanguageAvailable(String language,String country,String variant){return TextToSpeech.LANG_AVAILABLE;}
+              public String[] onGetLanguage(){return new String[]{"eng","USA",""};}
+              public int onLoadLanguage(String language,String country,String variant){return TextToSpeech.LANG_AVAILABLE;}
+              public void onStop(){}
+              public void onSynthesizeText(SynthesisRequest request,SynthesisCallback callback){
+                  String phrase=request.getCharSequenceText().toString().toLowerCase(java.util.Locale.ROOT);
+                  if(phrase.contains("saphir")) Log.i("EduSyntheticTTS","heard=workshop31");
+                  if(phrase.contains("places libres") && phrase.contains("0 sur 1")) Log.i("EduSyntheticTTS","heard=zeroRemaining");
+                  String match="other";
+                  if(phrase.contains("mark as read")) Log.i("EduSyntheticTTS","heard=en-follow_seen");
+                  if(phrase.contains("stop schedule alerts")) Log.i("EduSyntheticTTS","heard=en-follow_silence");
+                  if(phrase.contains("confirm this time")) Log.i("EduSyntheticTTS","heard=en-follow_confirm");
+                  if(phrase.contains("marquer comme lu")) Log.i("EduSyntheticTTS","heard=fr-follow_seen");
+                  if(phrase.contains("désactiver les alertes horaires")) Log.i("EduSyntheticTTS","heard=fr-follow_silence");
+                  if(phrase.contains("confirmer cet horaire")) Log.i("EduSyntheticTTS","heard=fr-follow_confirm");
+                  if(phrase.contains("تحديد كمقروء")) Log.i("EduSyntheticTTS","heard=ar-follow_seen");
+                  if(phrase.contains("إيقاف تنبيهات المواعيد")) Log.i("EduSyntheticTTS","heard=ar-follow_silence");
+                  if(phrase.contains("تأكيد هذا الموعد")) Log.i("EduSyntheticTTS","heard=ar-follow_confirm");
+                  if(phrase.contains("maanto no janngaaɗo")) Log.i("EduSyntheticTTS","heard=ff-follow_seen");
+                  if(phrase.contains("dartin tintine waktu")) Log.i("EduSyntheticTTS","heard=ff-follow_silence");
+                  if(phrase.contains("teeŋtin oo waktu")) Log.i("EduSyntheticTTS","heard=ff-follow_confirm");
+                  if(phrase.contains("retirer mon avis")) Log.i("EduSyntheticTTS","heard=fr-edu_review_remove");
+                  if(phrase.contains("enregistrer mon avis")) Log.i("EduSyntheticTTS","heard=fr-edu_review_save");
+                  if(phrase.contains("sur 5")) Log.i("EduSyntheticTTS","heard=fr-edu_review_choice");
+                  if(phrase.contains("filtrer les activités et fiches")) Log.i("EduSyntheticTTS","heard=fr-edu_local_filter");
+                  if(phrase.contains("remove my rating")) Log.i("EduSyntheticTTS","heard=en-edu_review_remove");
+                  if(phrase.contains("save my rating")) Log.i("EduSyntheticTTS","heard=en-edu_review_save");
+                  if(phrase.contains("out of 5")) Log.i("EduSyntheticTTS","heard=en-edu_review_choice");
+                  if(phrase.contains("filter activities and records")) Log.i("EduSyntheticTTS","heard=en-edu_local_filter");
+                  if(phrase.contains("momtu miijo am")) Log.i("EduSyntheticTTS","heard=ff-edu_review_remove");
+                  if(phrase.contains("danndu miijo am")) Log.i("EduSyntheticTTS","heard=ff-edu_review_save");
+                  if(phrase.contains("e 5")) Log.i("EduSyntheticTTS","heard=ff-edu_review_choice");
+                  if(phrase.contains("suɓo golle e kaydiiji")) Log.i("EduSyntheticTTS","heard=ff-edu_local_filter");
+                  if(phrase.contains("سحب تقييمي")) Log.i("EduSyntheticTTS","heard=ar-edu_review_remove");
+                  if(phrase.contains("حفظ تقييمي")) Log.i("EduSyntheticTTS","heard=ar-edu_review_save");
+                  if(phrase.contains("من 5")) Log.i("EduSyntheticTTS","heard=ar-edu_review_choice");
+                  if(phrase.contains("تصفية الأنشطة والسجلات")) Log.i("EduSyntheticTTS","heard=ar-edu_local_filter");
+                  if(phrase.contains("mon école") || phrase.contains("visiter une école fictive")) match="fr";
+                  if(phrase.contains("my school") || phrase.contains("explore a sample school")) match="en";
+                  if(phrase.contains("مدرستي") || phrase.contains("استكشف مدرسة افتراضية")) match="ar";
+                  if(phrase.contains("janngirde am") || phrase.contains("yiꞌ janngirde misaal")) match="ff";
+                  if(phrase.contains("visiter une école fictive")) Log.i("EduSyntheticTTS","heard=fr-tour_title");
+                  if(phrase.contains("publier la note")) Log.i("EduSyntheticTTS","heard=fr-tour_publish");
+                  if(phrase.contains("corriger la note")) Log.i("EduSyntheticTTS","heard=fr-tour_amend");
+                  if(phrase.contains("retirer la note")) Log.i("EduSyntheticTTS","heard=fr-tour_remove");
+                  if(phrase.contains("note retirée")) Log.i("EduSyntheticTTS","heard=fr-tour_removed");
+                  if(phrase.contains("mon école")) Log.i("EduSyntheticTTS","heard=fr-edu_school");
+                  if(phrase.contains("mot de passe")) Log.i("EduSyntheticTTS","heard=fr-edu_auth_password");
+                  if(phrase.contains("se connecter")) Log.i("EduSyntheticTTS","heard=fr-edu_auth_submit");
+                  if(phrase.contains("explore a sample school")) Log.i("EduSyntheticTTS","heard=en-tour_title");
+                  if(phrase.contains("publish the grade")) Log.i("EduSyntheticTTS","heard=en-tour_publish");
+                  if(phrase.contains("correct the grade")) Log.i("EduSyntheticTTS","heard=en-tour_amend");
+                  if(phrase.contains("withdraw the grade")) Log.i("EduSyntheticTTS","heard=en-tour_remove");
+                  if(phrase.contains("grade withdrawn")) Log.i("EduSyntheticTTS","heard=en-tour_removed");
+                  if(phrase.contains("my school")) Log.i("EduSyntheticTTS","heard=en-edu_school");
+                  if(phrase.contains("password")) Log.i("EduSyntheticTTS","heard=en-edu_auth_password");
+                  if(phrase.contains("sign in")) Log.i("EduSyntheticTTS","heard=en-edu_auth_submit");
+                  if(phrase.contains("استكشف مدرسة افتراضية")) Log.i("EduSyntheticTTS","heard=ar-tour_title");
+                  if(phrase.contains("نشر العلامة")) Log.i("EduSyntheticTTS","heard=ar-tour_publish");
+                  if(phrase.contains("تصحيح العلامة")) Log.i("EduSyntheticTTS","heard=ar-tour_amend");
+                  if(phrase.contains("سحب العلامة")) Log.i("EduSyntheticTTS","heard=ar-tour_remove");
+                  if(phrase.contains("سُحبت العلامة")) Log.i("EduSyntheticTTS","heard=ar-tour_removed");
+                  if(phrase.contains("مدرستي")) Log.i("EduSyntheticTTS","heard=ar-edu_school");
+                  if(phrase.contains("كلمة المرور")) Log.i("EduSyntheticTTS","heard=ar-edu_auth_password");
+                  if(phrase.contains("تسجيل الدخول")) Log.i("EduSyntheticTTS","heard=ar-edu_auth_submit");
+                  if(phrase.contains("yiꞌ janngirde misaal")) Log.i("EduSyntheticTTS","heard=ff-tour_title");
+                  if(phrase.contains("saak keɓe")) Log.i("EduSyntheticTTS","heard=ff-tour_publish");
+                  if(phrase.contains("feewnu keɓe")) Log.i("EduSyntheticTTS","heard=ff-tour_amend");
+                  if(phrase.contains("ittu keɓe")) Log.i("EduSyntheticTTS","heard=ff-tour_remove");
+                  if(phrase.contains("keɓe ittaama")) Log.i("EduSyntheticTTS","heard=ff-tour_removed");
+                  if(phrase.contains("janngirde am")) Log.i("EduSyntheticTTS","heard=ff-edu_school");
+                  if(phrase.contains("finnde")) Log.i("EduSyntheticTTS","heard=ff-edu_auth_password");
+                  if(phrase.contains("seŋo")) Log.i("EduSyntheticTTS","heard=ff-edu_auth_submit");
+                  Log.i("EduSyntheticTTS","announcement="+match);
+                  callback.start(16000,AudioFormat.ENCODING_PCM_16BIT,1);
+                  byte[] silence=new byte[2048];
+                  callback.audioAvailable(silence,0,silence.length);
+                  callback.done();
+              }
+          }
+          JAVA
+          cat > "$target/java/cm/naxa/campus237/test/Wake.java" <<'JAVA'
+          package cm.naxa.campus237.test;
+          public class Wake extends android.app.Activity {
+              protected void onCreate(android.os.Bundle b){super.onCreate(b);finish();}
+          }
+          JAVA
+          cat > "$target/AndroidManifest.xml" <<'XML'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android"><application>
+          <activity android:name="cm.naxa.campus237.test.Wake" android:exported="true"/>
+          <service android:name="cm.naxa.campus237.test.LabSpeech" android:label="Test TTS" android:exported="true">
+          <intent-filter><action android:name="android.intent.action.TTS_SERVICE"/><category android:name="android.intent.category.DEFAULT"/></intent-filter>
+          <meta-data android:name="android.speech.tts" android:resource="@xml/edu_tts"/>
+          </service>
+          </application></manifest>
+          XML
+          echo '<tts-engine xmlns:android="http://schemas.android.com/apk/res/android"/>' > "$target/res/xml/edu_tts.xml"
+          gradle --no-daemon --configure-on-demand --max-workers=2 :campus237:assembleDebug :campus237:assembleDebugAndroidTest
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 600 /dev/kvm
+      - uses: actions/checkout@v4
+        with:
+          repository: google/talkback
+          ref: 229212fdf5842191d0a93fc95d9ca1423b346866
+          path: reader
+          persist-credentials: false
+      - name: Construire le lecteur Android open source épinglé
+        working-directory: reader
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/empty"
+          touch "$RUNNER_TEMP/empty/settings.gradle"
+          gradle --no-daemon -p "$RUNNER_TEMP/empty" wrapper --gradle-version 8.13
+          sed -i 's/abiFilters "armeabi-v7a", "arm64-v8a"/abiFilters "x86_64"/' shared.gradle
+          grep 'abiFilters "x86_64"' shared.gradle
+          python3 - <<'PY'
+          from pathlib import Path
+          source = Path("talkback/src/main/java/com/google/android/accessibility/talkback/TalkBackService.java")
+          body=source.read_text()
+          mark="    super.onServiceConnected();"
+          assert body.count(mark)==1
+          source.write_text(body.replace(mark,mark+"\n    new EduLongProbe(this).start();"))
+          source.with_name('EduLongProbe.java').write_text("package com.google.android.accessibility.talkback;\nimport android.os.Handler;\nimport android.os.Looper;\nimport android.view.accessibility.AccessibilityNodeInfo;\nimport android.graphics.Rect;\nimport android.util.Log;\nfinal class EduLongProbe implements Runnable {\n private final TalkBackService owner;\n private final Handler main=new Handler(Looper.getMainLooper());\n private int phase=0,last=-1,tries=0;\n private AccessibilityNodeInfo scroll,target,capacity;\n EduLongProbe(TalkBackService s){owner=s;}\n void start(){main.postDelayed(this,1200);}\n private void visit(AccessibilityNodeInfo node,int depth){\n   if(node==null||depth>22)return;\n   Rect box=new Rect();node.getBoundsInScreen(box);\n   if(node.isScrollable()&&box.width()>box.height()/3&&box.height()>350)scroll=node;\n   String text=String.valueOf(node.getText())+\" \"+String.valueOf(node.getContentDescription());\n   if(node.isVisibleToUser()&&box.height()>0){\n    if(text.contains(\"Saphir\"))target=node;\n    if(text.contains(\"Places libres\")&&text.contains(\"0 sur 1\"))capacity=node;\n   }\n   for(int i=0;i<node.getChildCount();i++)visit(node.getChild(i),depth+1);\n }\n private AccessibilityNodeInfo button(AccessibilityNodeInfo n){\n   for(int i=0;n!=null&&i<6;i++){if(n.isClickable())return n;n=n.getParent();}\n   return null;\n }\n public void run(){\n   if(++tries>330||phase==6)return;\n   main.postDelayed(this,1000);\n   AccessibilityNodeInfo root=owner.getRootInActiveWindow();\n   if(root==null||!\"cm.naxa.campus237\".contentEquals(String.valueOf(root.getPackageName())))return;\n   scroll=null;target=null;capacity=null;visit(root,0);\n   if(phase==0){\n      if(target==null){if(scroll!=null)scroll.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);return;}\n      if(button(target)==null)return;\n      target.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS);\n      phase=1;return;\n   }\n   if(phase==1){\n      if(target==null){phase=0;return;}\n      Rect box=new Rect();target.getBoundsInScreen(box);last=box.centerY();\n      AccessibilityNodeInfo b=button(target);\n      if(b!=null&&b.performAction(AccessibilityNodeInfo.ACTION_CLICK)){\n         Log.i(\"EduJourney\",\"OPEN_31\");phase=2;\n      }\n      return;\n   }\n   if(phase==2){\n      if(capacity==null){if(scroll!=null)scroll.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);return;}\n      capacity.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS);\n      Log.i(\"EduJourney\",\"CAPACITY_0_OF_1\");phase=3;return;\n   }\n   if(phase==3){phase=4;return;}\n   if(phase==4){\n      if(owner.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK))phase=5;\n      return;\n   }\n   if(phase==5&&target!=null&&button(target)!=null&&capacity==null){\n      Rect box=new Rect();target.getBoundsInScreen(box);\n      if(Math.abs(last-box.centerY())<=2){\n        Log.i(\"EduJourney\",\"RETURN_31_SAME_POSITION\");phase=6;\n      }\n   }\n }\n}\n")
+          manifest = Path("talkback/src/main/AndroidManifest.xml")
+          xml = manifest.read_text()
+          if "android.intent.action.TTS_SERVICE" not in xml:
+              query = '<intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>'
+              manifest.write_text(xml.replace('<queries>', '<queries>'+query, 1) if '<queries>' in xml else xml.replace('</manifest>', '<queries>'+query+'</queries></manifest>', 1))
+          src = Path("utils/src/main/java/com/google/android/accessibility/utils/output/SpeechControllerImpl.java")
+          code = src.read_text()
+          pos = '    failoverTts.speak('
+          assert code.count(pos) == 1
+          src.write_text(code.replace(pos, '    { '+"String phrase=String.valueOf(text).toLowerCase(java.util.Locale.ROOT);\n        String match=\"other\";\n        if(phrase.contains(\"mon école\") || phrase.contains(\"visiter une école fictive\")) match=\"fr\";\n        if(phrase.contains(\"my school\") || phrase.contains(\"explore a sample school\")) match=\"en\";\n        if(phrase.contains(\"مدرستي\") || phrase.contains(\"استكشف مدرسة افتراضية\")) match=\"ar\";\n        if(phrase.contains(\"janngirde am\") || phrase.contains(\"yiꞌ janngirde misaal\")) match=\"ff\";\n        android.util.Log.i(\"EduReaderCheck\",\"announcement=\"+match);\n        "+' }\n'+pos))
+          PY
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          "$RUNNER_TEMP/empty/gradlew" --no-daemon --max-workers=2 assemblePhoneDebug
+      - name: Préparer la sonde vocale de recette sans conservation du texte
+        run: |
+          cat > "$RUNNER_TEMP/linked.sh" <<'SH'
+          set -euo pipefail
+          out=audrey/apps/android/campus237/build/outputs/apk
+          adb shell svc wifi disable
+          adb shell svc data disable
+          adb install -t "$out"/debug/*.apk
+          adb install -t "$out"/androidTest/debug/*.apk
+          file=$(find reader/build/outputs/apk -name '*.apk' -print -quit)
+          test -s "$file"
+          adb install -t "$file"
+          adb shell am start -W -n cm.naxa.campus237.test/.Wake
+          adb shell cmd package query-services -a android.intent.action.TTS_SERVICE -c android.intent.category.DEFAULT | grep -F cm.naxa.campus237.test.LabSpeech
+          adb shell settings put secure tts_default_synth cm.naxa.campus237.test
+          adb shell settings put secure enabled_accessibility_services com.android.talkback/com.google.android.marvin.talkback.TalkBackService
+          adb shell settings put secure accessibility_enabled 1
+          sleep 12
+          adb shell dumpsys accessibility | grep -iE 'TalkBackService|Bound services|TalkBack' | head -c 1700 || true
+          echo
+          adb shell dumpsys activity services com.android.talkback | grep 'TalkBackService' | tail -3
+          adb logcat -d | grep -iE 'Unable to start service|Failed to bind|LabSpeech|TextToSpeech:|FATAL EXCEPTION' | tail -20 || true
+          adb shell input keyevent BACK
+          adb shell input keyevent HOME
+          adb shell cmd locale set-app-locales cm.naxa.campus237 --user 0 --locales fr
+          adb logcat -c
+          adb shell am start -W -n cm.naxa.campus237/.ReaderFixture | grep -F 'Status: ok'
+          for step in {1..70};do
+             sleep 1
+             adb logcat -d -s EduSyntheticTTS:I EduJourney:I >"$RUNNER_TEMP/long.log"
+             if grep -q 'RETURN_31_SAME_POSITION' "$RUNNER_TEMP/long.log";then sleep 1;break;fi
+          done
+          for proof in OPEN_31 CAPACITY_0_OF_1 RETURN_31_SAME_POSITION heard=workshop31 heard=zeroRemaining; do
+            if grep -qF "$proof" "$RUNNER_TEMP/long.log";then echo "EDU_LONG $proof";else echo "EDU_LONG missing $proof";fi
+          done
+          for proof in OPEN_31 CAPACITY_0_OF_1 RETURN_31_SAME_POSITION heard=workshop31 heard=zeroRemaining;do
+             grep -qF "$proof" "$RUNNER_TEMP/long.log"
+          done
+          failed=0
+          adb shell settings delete secure enabled_accessibility_services
+          adb shell settings put secure accessibility_enabled 0
+          exit "$failed"
+          SH
+      - name: Parcours sur émulateur Android
+        if: endsWith(matrix.lane,'a')
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          arch: x86_64
+          target: default
+          profile: pixel_6
+          disk-size: 4096M
+          emulator-boot-timeout: 420
+          disable-animations: true
+          script: bash "$RUNNER_TEMP/linked.sh"
