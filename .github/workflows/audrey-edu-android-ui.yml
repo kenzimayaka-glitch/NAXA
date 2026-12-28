@@ -110,21 +110,40 @@ jobs:
           echo EDU_FRESH_26
           adb shell pm list packages "$pkg" > before.txt
           ! grep -F "package:$pkg" before.txt || exit 1
-          # Control only the virtual modem of this clean AVD, without privileged broadcasts.
+          # Stock Android Settings UI, fresh emulator only, no broadcasts or root.
+          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
           adb emu gsm data off
-          sleep 8
-          check_no_network() {
-            adb shell dumpsys connectivity > connectivity.txt
-            if grep -Eiq 'Active default network: (none|null|-1)' connectivity.txt; then return 0; fi
-            return 1
-          }
-          if ! check_no_network; then
-            echo EDU_AVD_WIFI_OFF
-            adb shell svc wifi disable
-            sleep 8
-          fi
-          grep -Ei 'Active default network:' connectivity.txt | head -1 || true
-          check_no_network
+          sleep 5
+          cat > settings26.py <<'PY'
+          import subprocess,re,time,xml.etree.ElementTree as ET
+          def adb(*args):
+              return subprocess.check_output(['adb','shell',*args],timeout=35).decode().strip()
+          def offline():
+              s=adb('dumpsys','connectivity')
+              line=next((x.strip() for x in s.splitlines() if 'Active default network:' in x),'unavailable')
+              print('AVD26',line[:55],flush=True)
+              return bool(re.search(r'Active default network:\s*(none|null|-1)\b',line,re.I))
+          def toggle(action):
+              adb('am','start','-W','-a','android.settings.'+action+'_SETTINGS')
+              time.sleep(3)
+              xml=adb('uiautomator','dump','/dev/tty')
+              root=ET.fromstring(xml[xml.index('<?xml'):xml.index('</hierarchy>')+len('</hierarchy>')])
+              for node in root.iter('node'):
+                  if node.get('package')!='com.android.settings' or node.get('enabled')!='true': continue
+                  if action=='AIRPLANE_MODE':
+                      if node.get('text','').lower() not in ['airplane mode','aeroplane mode','flight mode'] or adb('settings','get','global','airplane_mode_on')=='1': continue
+                  elif node.get('class')!='android.widget.Switch' or node.get('checked')!='true':continue
+                  x,y,r,b=map(int,re.findall(r'\d+',node.get('bounds')))
+                  adb('input','tap',str((x+r)//2),str((y+b)//2))
+                  time.sleep(8)
+                  break
+          if not offline():
+              toggle('AIRPLANE_MODE')
+              if not offline():toggle('WIFI')
+          adb('input','keyevent','3')
+          assert offline(),'NETWORK_ACTIVE'
+          PY
+          python3 settings26.py
           echo EDU_NETWORK_ISOLATED_26
           adb install v21.apk
           adb shell dumpsys package "$pkg" | grep -E 'versionCode=21 '
