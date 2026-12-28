@@ -1,26 +1,34 @@
-name: NAXA TV Android · KIT23 4b2c24ef
+name: NAXA TV Android · FOCUS23 4b2c24ef
 on:
   push:
     branches: [main]
     paths: ['.github/workflows/audrey-tv-native-check.yml']
 permissions:
-  contents: write
+  contents: read
   actions: read
 jobs:
-  conserve:
-    runs-on: ubuntu-24.04
+  upgrade:
+    if: "github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main'"
     environment:
       name: production
       deployment: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - app: naxa-tv
+    name: Mise à jour / ${{ matrix.app }}
     steps:
-      - name: Contrôler les empreintes du fichier signé
+      - name: Contrôler les empreintes des deux APK signés
         shell: python
         env:
           GH_TOKEN: ${{ github.token }}
           TRANSPORT_KEY: ${{ secrets.ANDROID_TRANSPORT_KEY_B64 }}
           TRANSPORT_CERT: ${{ secrets.ANDROID_TRANSPORT_CERT_B64 }}
           PINS: ${{ secrets.ANDROID_RELEASE_PINS_B64 }}
-          APP: naxa-tv
+          APP: ${{ matrix.app }}
         run: |
           import base64,hashlib,io,json,os,pathlib,re,subprocess,zipfile
           os.umask(0o077)
@@ -36,12 +44,13 @@ jobs:
           sdk=pathlib.Path(os.environ['ANDROID_HOME'])/'build-tools'
           tools=max([p for p in sdk.iterdir() if re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+',p.name) and (p/'apksigner').is_file()],key=lambda p:tuple(map(int,p.name.split('.'))))
           try:
-              for version,run in [(23,'52264754926')]:
+              for version,run in [(21,'52148553147'),(23,'52264754926')]:
                   name='protected-'+app+'-'+str(version)+'-'+run
                   items=[x for x in json.loads(request('runs/'+run+'/artifacts?per_page=100'))['artifacts'] if x['name']==name and not x['expired']]
                   assert len(items)==1 and items[0]['size_in_bytes']<400000000,'Transfert manquant'
                   item=items[0]
-                  assert item['id']==18037915930 and item['digest']=="sha256:c89fb68423131a6b19b77f5137be7c6e0b9e44160702f3d5c631e08f72d50575"
+                  if version==21: assert item['id']==17990719361 and item["digest"]=="sha256:b35b39bfb3700c18cd5fe8c23cd08ebb3fca983e59205c98ba7afd99aa493167"
+                  if version==23: assert item['id']==18037915930 and item["digest"]=="sha256:c89fb68423131a6b19b77f5137be7c6e0b9e44160702f3d5c631e08f72d50575"
                   data=request('artifacts/'+str(item['id'])+'/zip')
                   assert item['digest']=='sha256:'+hashlib.sha256(data).hexdigest()
                   with zipfile.ZipFile(io.BytesIO(data)) as z:
@@ -53,52 +62,221 @@ jobs:
                   der=subprocess.run(['openssl','x509','-outform','DER'],input=proof,capture_output=True,check=True).stdout
                   if hashlib.sha256(der).hexdigest()!=pin['cert256'] or hashlib.sha1(der).hexdigest()!=pin['cert1']:
                       raise SystemExit('Certificat officiel différent pour la version '+str(version))
-                  assert hashlib.sha256(der).hexdigest()=='352173de3db099ef50c2d554b099a799ee20e0cf35dc332d60bbaa32bf69ff59'
+                  if version==21: assert hashlib.sha256(pathlib.Path(apk).read_bytes()).hexdigest()=="7d123a67dc51e9b1acafbb47b097618502b702498084ba469c0701970811b8a3"
+                  if version==23: assert hashlib.sha256(pathlib.Path(apk).read_bytes()).hexdigest()=="d14942ea9645a13360331e80b3efb231e5b1cacf6666a88aabe45d1b094a442d"
                   print('OFFICIAL_DER',version)
                   info=subprocess.run([tools/'aapt','dump','badging',apk],capture_output=True,check=True).stdout.decode()
                   assert ("package: name='%s' versionCode='%d'"%(pin['package'],version)) in info and 'application-debuggable' not in info
-                  assert pin['package']=='cm.naxa.tv'
+                  assert pin['package']=='cm.naxa.tv' and pin['cert256']=='352173de3db099ef50c2d554b099a799ee20e0cf35dc332d60bbaa32bf69ff59'
                   print('VERSION',version,'SIGNED_SHA256',hashlib.sha256(pathlib.Path(apk).read_bytes()).hexdigest())
-              assert hashlib.sha256(pathlib.Path(apk).read_bytes()).hexdigest()=='d14942ea9645a13360331e80b3efb231e5b1cacf6666a88aabe45d1b094a442d'
-              assert pathlib.Path(apk).stat().st_size==59097011
               pathlib.Path('package').write_text(pin['package'])
           finally:
               pathlib.Path('key').unlink(missing_ok=True)
               pathlib.Path('cert').unlink(missing_ok=True)
-      - name: Transfert temporaire chiffré pour le kit privé hors connexion
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Préparer uniquement la machine virtuelle hébergée
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test -c /dev/kvm
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 600 /dev/kvm
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mtools python3-pil tesseract-ocr tesseract-ocr-fra
+          python3 -m pip install -q pexpect
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$PATH"
+          sdkmanager 'system-images;android-35;default;x86_64' emulator > "$RUNNER_TEMP/sdk-report"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/banc"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          echo no | avdmanager create avd -n tv23 -p "$ANDROID_AVD_HOME/tv23.avd" -k 'system-images;android-35;default;x86_64' -d pixel_6 --force
+          cat >> "$ANDROID_AVD_HOME/tv23.avd/config.ini" <<'CFG'
+          hw.ramSize=3072
+          hw.keyboard=yes
+          hw.sdCard=yes
+          disk.dataPartition.size=4G
+          hw.camera.back=none
+          hw.camera.front=none
+          CFG
+          mksdcard 512M "$RUNNER_TEMP/tvcard.img"
+          echo 'NAXA_TEST' > "$RUNNER_TEMP/check.txt"
+          mcopy -i "$RUNNER_TEMP/tvcard.img" "$RUNNER_TEMP/check.txt" ::check.txt
+          echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
+      - name: Préparer la carte éphémère des versions 21 et 23
+        run: |
+          cd "$RUNNER_TEMP/upgrade"
+          mcopy -i "$RUNNER_TEMP/tvcard.img" v21.apk v23.apk ::
+      - name: Mettre à niveau sans effacement et vérifier l’interface sous les barres Android
         shell: python
         run: |
-          import os,base64,hashlib,subprocess,json,time,pathlib
-          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
-          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-          from cryptography.hazmat.primitives import hashes
-          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-          assert os.environ['GITHUB_REPOSITORY']=='kenzimayaka-glitch/NAXA'
-          recipient=X25519PublicKey.from_public_bytes(bytes.fromhex('3df7de147c99eb0608084ea34f99f1d3a66cccae049fccad58b33742a9b57940'))
-          file=pathlib.Path(os.environ['RUNNER_TEMP'])/'upgrade/v23.apk'
-          apk=file.read_bytes()
-          file.unlink()
-          assert hashlib.sha256(apk).hexdigest()=='d14942ea9645a13360331e80b3efb231e5b1cacf6666a88aabe45d1b094a442d'
-          for i,start in enumerate(range(0,len(apk),524288)):
-              records=[]
-              part=apk[start:start+524288]
-              for j,offset in enumerate(range(0,len(part),65535)):
-                  data=part[offset:offset+65535]
-                  k=X25519PrivateKey.generate()
-                  info=f'naxa-tv-23-{i}-{j}'.encode()
-                  key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=info).derive(k.exchange(recipient))
-                  nonce=os.urandom(12)
-                  records.append(base64.b64encode(k.public_key().public_bytes_raw()+nonce+AESGCM(key).encrypt(nonce,data,info)).decode())
-              val='\n'.join(records)
-              obj=json.dumps(dict(content=val,encoding="utf-8")).encode()
-              for attempt in range(3):
-                  r=subprocess.run(['gh','api','-X','POST','repos/kenzimayaka-glitch/NAXA/git/blobs','--input','-'],input=obj,capture_output=True,timeout=75)
-                  if r.returncode==0:break
-                  time.sleep(35)
-              assert r.returncode==0
-              sha=json.loads(r.stdout)['sha']
-              assert sha==hashlib.sha1(b'blob %d\0'%len(val)+val.encode()).hexdigest()
-              print('KIT_ENCRYPTED',i,sha,hashlib.sha1(b'blob %d\0'%len(part)+part).hexdigest(),hashlib.sha256(part).hexdigest(),flush=True)
-              time.sleep(0.94)
+          import os, pexpect, time, re, sys, shlex
+          from pathlib import Path
+          assert os.environ["RUNNER_ENVIRONMENT"]=="github-hosted"
+          temp=Path(os.environ["RUNNER_TEMP"])
+          # Standalone emulator runtime. Only the emulator binaries and virtual
+          # system images are present. Platform tools are not included.
+          import shutil,subprocess
+          runtime=temp/'virtual-sdk'
+          runtime.mkdir()
+          (runtime/"platform-tools").mkdir()
+          (runtime/"platforms").mkdir()
+          sdk=Path(os.environ["ANDROID_HOME"])
+          shutil.copytree(sdk/"emulator", runtime/"emulator", symlinks=True,copy_function=shutil.copy2)
+          (runtime/'system-images').symlink_to(sdk/'system-images',target_is_directory=True)
+          os.environ['ANDROID_HOME']=os.environ['ANDROID_SDK_ROOT']=str(runtime)
+          os.environ['PATH']=str(runtime/'emulator')+':/usr/bin:/bin'
+          assert shutil.which('adb') is None and not any((runtime/'platform-tools').iterdir())
+          def check_host():
+              assert subprocess.run(['pgrep','-x','adb'],stdout=subprocess.DEVNULL).returncode==1
+          check_host()
+          emu=pexpect.spawn(str(Path(os.environ["ANDROID_HOME"])/'emulator/emulator'),['-avd','tv23','-no-window','-gpu','swiftshader_indirect','-no-audio','-no-boot-anim','-no-snapshot','-sdcard',str(temp/'tvcard.img'),'-shell','-no-metrics'],timeout=360,encoding='utf-8',codec_errors='replace',echo=False,dimensions=(50,255))
+          def call(cmd,timeout=180):
+              tag="END"+str(time.monotonic_ns())
+              emu.sendline(": | ( "+cmd+"; echo "+tag+"=$? ) 2>&1 | cat")
+              emu.expect(tag+r"=([0-9]+)",timeout=timeout)
+              out=emu.before.replace("\r","").strip()
+              if emu.match.group(1)!="0":
+                  print(out[-850:])
+                  raise RuntimeError("Android command did not succeed")
+              return out
+          def shell(*args): return call(shlex.join(list(map(str,args))))
+          def boot():
+              for attempt in range(20):
+                  emu.sendline("echo NAXATV_$((117+379))")
+                  try:
+                      emu.expect("NAXATV_496",timeout=4)
+                      break
+                  except pexpect.TIMEOUT:
+                      if attempt==19:
+                          print(emu.before[-1100:])
+                          raise
+              call('while [ "$(getprop sys.boot_completed)" != "1" ]; do sleep 1; done; echo ANDROID_READY')
+              check_host()
+              print('ANDROID_VERSION',shell('getprop','ro.build.version.sdk'))
+              assert '35' in shell('getprop','ro.build.version.sdk')
+              time.sleep(6)
+              # The initial serial console can predate the Android runtime mounts.
+              # Open a fresh interactive console after boot for the framework tools.
+              # Android 15, standard system commands only.
+              time.sleep(2)
+              print("FRAMEWORK",call("am help | head -4")[-300:])
+              shell('svc','wifi','disable')
+              shell('svc','data','disable')
+              shell('input','keyevent','82')
+              vol=call('ls /storage')
+              print('VOLUME',vol[-150:])
+              mount=re.search(r'([A-Fa-f0-9]{4}-[A-Fa-f0-9]{4})',vol)
+              if not mount:
+                  print(call("ls /storage; sm list-volumes all")[-450:])
+              assert mount
+              path='/storage/'+mount.group(1)
+              assert 'NAXA_TEST' in shell('cat',path+'/check.txt')
+              shell('cp',path+'/check.txt','/data/local/tmp/check.txt')
+              assert 'package:android' in call('pm list packages android')
+              print('VIRTUAL_CARD_OK')
+              check_host()
+              return path
+          import base64,io,unicodedata
+          import subprocess
+          from PIL import Image
+          pkg="cm.naxa.tv"
+          component="cm.naxa.tv/.MainActivity"
+          def check_version(version):
+              meta=call("dumpsys package cm.naxa.tv | grep -E 'versionCode=|versionName='")
+              assert "versionCode="+str(version)+" " in meta
+              assert "versionName="+{21:"0.3.18",23:"0.3.20"}[version] in meta
+              return re.search(r'package:cm\.naxa\.tv uid:(\d+)',shell("pm","list","packages","-U",pkg)).group(1)
+          def start():
+              assert 'Status: ok' in shell('am','start','-W','-n',component)
+              time.sleep(5)
+              assert any('resumed' in line.lower() and pkg in line for line in call("dumpsys activity activities | grep -i resumed").splitlines())
+              shell('pidof',pkg)
+          
+          def snap(name,language="eng+fra"):
+              focus=call("dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' | tail -6")
+              print('FOCUS',focus[-280:])
+              assert any('mCurrentFocus=' in line and pkg in line for line in focus.splitlines())
+              shell("screencap","-p","/sdcard/"+name+".png")
+              shell("cp","/sdcard/"+name+".png",card+"/"+name+".png")
+              data=call("base64 /sdcard/"+name+".png")
+              clean=''.join(line.strip() for line in data.splitlines() if re.fullmatch('[A-Za-z0-9+/]{10,}={0,2}',line.strip()) or re.fullmatch('[A-Za-z0-9+/]{2,}={1,2}',line.strip()))
+              im=Image.open(io.BytesIO(base64.b64decode(clean+'==='))).convert('RGB')
+              f=temp/(name+'.png')
+              im.save(f)
+              raw=subprocess.check_output(['/usr/bin/tesseract',str(f),'stdout','-l',language,'--psm','11'],stderr=subprocess.DEVNULL).decode()
+              txt=' '.join(unicodedata.normalize('NFKD',raw).encode('ascii','ignore').decode().lower().split())
+              print("SCREEN",name,im.size,txt[:370],flush=True)
+              im.thumbnail((285,650))
+              out=io.BytesIO()
+              im.save(out,"JPEG",quality=84)
+              v=base64.b64encode(out.getvalue()).decode()
+              for i in range(0,len(v),3900):print("TVSHOT",name,v[i:i+3900])
+              return txt
+          def tap(x,y):
+              shell("input","tap",x,y)
+              time.sleep(2)
+          try:
+              card=boot()
+              emu.searchwindowsize=8192
+              shell("wm","size","1080x2400")
+              shell("wm","density","420")
+              shell("settings","put","system","screen_off_timeout","900000")
+              for f in ('v21.apk','v23.apk'):
+                  shell('cp',card+'/'+f,'/data/local/tmp/'+f)
+              old='/data/local/tmp/v21.apk'
+              new='/data/local/tmp/v23.apk'
+              assert 'Success' in shell('pm','install',old)
+              uid=check_version(21)
+              start()
+              assert 'divertissement' in snap("before")
+              tap(848,145)
+              assert 'entertainment' in snap('english')
+              shell('am','force-stop',pkg)
+              assert 'Success' in shell('pm','install','-r',new)
+              assert check_version(23)==uid
+              start()
+              assert 'entertainment' in snap("updated")
+              assert 'INSTALL_FAILED_VERSION_DOWNGRADE' in call("pm install -r "+old+" || echo downgrade-refused")
+              assert uid==check_version(23)
+              print("VERIFIED_21_TO_23_SAME_UID_LANGUAGE_DOWNGRADE_REFUSED",flush=True)
+              tap(718,140)
+              txt=snap("fr")
+              assert 'divertissement' in txt and 'configur' not in txt
+              shell("settings","put","system","font_scale","2.0")
+              for k in ("window_animation_scale","transition_animation_scale","animator_duration_scale"):
+                  shell("settings","put","global",k,"0")
+              shell("am","force-stop",pkg)
+              start()
+              assert 'divertissement' in snap('large')
+              shell("input","swipe",500,1850,500,490,530)
+              time.sleep(2)
+              snap('large_scrolled')
+              shell("sync")
+              time.sleep(2)
+          finally:
+              import signal
+              if emu.isalive():
+                  emu.kill(signal.SIGTERM)
+                  for attempt in range(100):
+                      if not emu.isalive(): break
+                      time.sleep(0.2)
+              if emu.isalive(): emu.kill(signal.SIGKILL)
+              if emu.isalive(): emu.wait()
+              check_host()
+          
+      - name: Contrôler les preuves du client signé
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/upgrade"
+          mkdir verified
+          cd verified
+          mcopy -i "$RUNNER_TEMP/tvcard.img" '::*.png' .
+          test "$(find . -iname '*.png' | wc -l)" = 6
+          sha256sum *.png | tee ../sums
+          mv ../sums sha256.txt
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: tv-23-gestes
+          path: ${{ runner.temp }}/upgrade/verified/
+          if-no-files-found: error
+          retention-days: 7
