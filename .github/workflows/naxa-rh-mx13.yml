@@ -1,4 +1,4 @@
-name: NAXA RH · Revue Android et transport local
+name: NAXA RH · MASVS sources et classes release
 on:
   push:
     branches: [ci/naxa-rh-ui-20261227]
@@ -11,8 +11,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 42
     env:
-      SOURCE: '976f402a851aa38db1c98622899357a3f627c389'
-      DIGEST: '1544c693c47b93c0daa3e4d87d494aba26fe913ca2d6889906154ecdafb0504e,670a0897076d16c84a670776f64f13e4325d3da1d540e9dbe9c3ab9b7d5b621d,b08e363f85f6d8918b92463a447c7ba9d897dc27d330092f2f09099ba143c22a,9fd643284abb04652031138d9421ae7b16d6544bf91d0d27e0f4b904648256e3,b89d10a81354b03c72f1f87d56dacf87d2c12d5829fcbb0939ddf39b2889ee4d,32f40919188f4497ce433065733b40ae8d27b5bbeaaea2f5c580b80f4bd6b6e6,b49bab406e7de0e9681dc946b725c2a73d865fb65129d95e1499850d42d01e6b,2b3505263ede3ff774c30c012051d628fc480807732a4f81d10bacf8756b9f86,1fadf3d19f084b2824f0b7d14f28571bf3f5771865506ca1eb2a8d5802c6299a,cb6e8d3c4ed4bc6b54938cdc149d38ed80e746b5605271d8326c1b8608d268e7,192c0e406d099d6896da3fb960c8652985cfb99a540bba5a637f39e7c1ec35e9,9e546ec9871a7ee376d79d2abdba55b9ec6d4de498542309cc7fd066078e6351'
+      SOURCE: '7132cda881a9abe23e83e852aee556abca5c0cfc'
+      DIGEST: '1544c693c47b93c0daa3e4d87d494aba26fe913ca2d6889906154ecdafb0504e,670a0897076d16c84a670776f64f13e4325d3da1d540e9dbe9c3ab9b7d5b621d,b08e363f85f6d8918b92463a447c7ba9d897dc27d330092f2f09099ba143c22a,9fd643284abb04652031138d9421ae7b16d6544bf91d0d27e0f4b904648256e3,b89d10a81354b03c72f1f87d56dacf87d2c12d5829fcbb0939ddf39b2889ee4d,32f40919188f4497ce433065733b40ae8d27b5bbeaaea2f5c580b80f4bd6b6e6,b49bab406e7de0e9681dc946b725c2a73d865fb65129d95e1499850d42d01e6b,2b3505263ede3ff774c30c012051d628fc480807732a4f81d10bacf8756b9f86,1fadf3d19f084b2824f0b7d14f28571bf3f5771865506ca1eb2a8d5802c6299a,cb6e8d3c4ed4bc6b54938cdc149d38ed80e746b5605271d8326c1b8608d268e7,192c0e406d099d6896da3fb960c8652985cfb99a540bba5a637f39e7c1ec35e9,52399aab4a7fb5797848cbb1cf13a3b48b881ac102ceca6a4d8c66c6a37211f0'
       APP: naxa-rh
     steps:
       - name: Clé éphémère de cette exécution
@@ -77,7 +77,7 @@ jobs:
               part=json.loads(zlib.decompress(buf))
               assert not files.keys() & part.keys()
               files.update(part)
-          assert len(files)==79
+          assert len(files)==80
           for p,(mode,h,content) in files.items():
               assert '..' not in Path(p).parts and '.git' not in Path(p).parts and mode in ('100644','100755')
               assert p.startswith('apps/android/naxa-rh/')
@@ -87,23 +87,47 @@ jobs:
               out.write_bytes(b);out.chmod(int(mode[-3:],8))
           print('Audrey',os.environ['SOURCE'],len(files),'blobs verified')
           PY
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-java@v4
         with:
-          node-version: '22.16.0'
-      - name: Qualification hors réseau
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          cache-disabled: true
+      - name: Préparer le miroir Maven Central et l'émulateur
+        run: |
+          set -euo pipefail
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          cat > "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/central.gradle" <<'GRADLE'
+          gradle.settingsEvaluated { settings ->
+              [settings.pluginManagement.repositories,settings.dependencyResolutionManagement.repositories].each { rs ->
+                  rs.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url?.host == 'repo.maven.apache.org' && repo.url.path.replaceAll('/+$', '') == '/maven2') {
+                          repo.url = java.net.URI.create('https://maven-central.storage-download.googleapis.com/maven2/')
+                      }
+                  }
+              }
+          }
+          GRADLE
+      - name: Compilation Kotlin hors signature
         working-directory: candidate/apps/android/naxa-rh
         run: |
           set -eu
           umask 077
-          status=0
-          if ! python3 qualification/lab/masvs_source.py > "$RUNNER_TEMP/source.log" 2>&1; then
-            status=1
-            grep -Eo "(AssertionError|[A-Za-z]+Error|line [0-9]+|transport[.]mjs:[0-9]+|masvs_source[.]py:[0-9]+)" "$RUNNER_TEMP/source.log" | head -10 || true
+          if ! gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g --console=plain compileReleaseKotlin > "$RUNNER_TEMP/build.txt" 2>&1; then
+            python3 - <<'PY'
+          import re,pathlib,os
+          log=(pathlib.Path(os.environ['RUNNER_TEMP'])/'build.txt').read_text(errors='replace')
+          for line in log.splitlines():
+              if re.search(r'^e: |^FAILURE|^> |^Execution failed|requires version|requires Android|^ERROR:|^A problem occurred|Could not (find|resolve)|^Plugin \[',line.strip()):
+                  print(re.sub(r'https?://\S+','[url]',line.strip())[:190])
+          PY
+            exit 1
           fi
-          grep -E "^RH (X03|MASVS)" "$RUNNER_TEMP/source.log" || true
-          if ! node qualification/lab/transport.mjs > "$RUNNER_TEMP/transport.log" 2>&1; then
-            status=1
-            grep -Eo "(AssertionError|[A-Za-z]+Error|line [0-9]+|transport[.]mjs:[0-9]+|masvs_source[.]py:[0-9]+)" "$RUNNER_TEMP/transport.log" | head -10 || true
+          if ! python3 qualification/lab/masvs_source.py > "$RUNNER_TEMP/static.log" 2>&1; then
+            grep -Eo "(AssertionError|[A-Za-z]+Error|line [0-9]+)" "$RUNNER_TEMP/static.log" | head -10 || true
+            grep -E "^RH " "$RUNNER_TEMP/static.log" || true
+            exit 1
           fi
-          grep -E "^RH (X03|MASVS)" "$RUNNER_TEMP/transport.log" || true
-          exit "$status"
+          grep -E "^RH " "$RUNNER_TEMP/static.log"
