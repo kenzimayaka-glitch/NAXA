@@ -23,8 +23,8 @@ jobs:
     environment: production
     timeout-minutes: 45
     env:
-      SOURCE: cd8ef1b3411414d72623b2deaf9ccad67ee8da98
-      CHECKSUM: 602deea08e86ed98c397116b0b33bdc67f9fb40e7ebcd214beb2c276b023c88c
+      SOURCE: 5de19e8b4801087d46748390636bed7bf54b3fa2
+      CHECKSUM: 5c66a880e901a2f880e4a2bd21470bed92f0e5f4bf5bf0ff4ce9c0a974151817
       APP: agricolte-candidate
     steps:
       - name: Contrôler le destinataire avant toute transmission
@@ -182,8 +182,8 @@ jobs:
                   assert len(archive.read('assets/field-fonts/'+font+'-OFL.txt'))>1000
               assert len(archive.read('assets/agricolte_hero.jpg'))>1024
           print('AGRI_UNSIGNED',apk.stat().st_size,hashlib.sha256(apk.read_bytes()).hexdigest())
-          assert apk.stat().st_size==16834848
-          assert hashlib.sha256(apk.read_bytes()).hexdigest()=="f05699b0018c0eaf813e72a7b23730f27a37995e98f3509ea040dd78806076e7"
+          assert apk.stat().st_size==16851232
+          assert hashlib.sha256(apk.read_bytes()).hexdigest()=="981a72d68c4e4b60fdd6f5bd265351ad8ed526aae1516e2620d6b3fab15fecbb"
           target=Path(os.environ['RUNNER_TEMP'])/'input'
           target.mkdir(mode=0o700)
           apk.replace(target/'unsigned.apk')
@@ -287,7 +287,7 @@ jobs:
               def call(*args):
                   return subprocess.run([tools/args[0],*args[1:]],capture_output=True,timeout=60)
               import hashlib
-              if hashlib.sha256(pathlib.Path("in.apk").read_bytes()).hexdigest()!="f05699b0018c0eaf813e72a7b23730f27a37995e98f3509ea040dd78806076e7":sys.exit("Mauvais candidat")
+              if hashlib.sha256(pathlib.Path("in.apk").read_bytes()).hexdigest()!="981a72d68c4e4b60fdd6f5bd265351ad8ed526aae1516e2620d6b3fab15fecbb":sys.exit("Mauvais candidat")
               if pin['package']!="cm.naxa.kultiva" or pin['cert256']!="294d42e850badb2e6c3bac77daafe6ff12ab4999d5e75eb9ee50b0e05e852ce7":sys.exit("Identité inattendue")
               helptext=call('apksigner','verify','--help')
               if b'--print-certs-pem' not in helptext.stdout+helptext.stderr:sys.exit('PEM verification unavailable')
@@ -460,6 +460,7 @@ jobs:
                   if hashlib.sha1(der).hexdigest()!=pins[app]['cert1'] or hashlib.sha256(der).hexdigest()!=pins[app]['cert256']:raise SystemExit('Signataire différent')
 
 
+                  print('AGRI_SIGNED_BYTES',apk.stat().st_size)
                   print('SIGNER_OK',app,hashlib.sha256(der).hexdigest(),'APK_FINAL',hashlib.sha256(apk.read_bytes()).hexdigest())
           except Exception:raise SystemExit('Contrôle des paquets impossible')
           finally:
@@ -563,9 +564,9 @@ jobs:
           mkdir home avds
           stage=SDK
           finish() {
+            local errors=$?
             trap - EXIT
             set +e
-            errors=0
             for file in "${files[@]}"; do
               slug=${file##*/}; slug=${slug%.apk}
               state=$stage
@@ -576,6 +577,18 @@ jobs:
             for old in v5 v6; do
               if grep -qx OK "$work/upgrade-$old.status"; then
                 printf 'AGRI_UPGRADE_%s OK\n' "$old" >&3
+              else
+                errors=1
+              fi
+            done
+            for path in v5 v6 fresh; do
+              if [[ -f "$work/$path.frames" ]] && grep -qxE '[0-9]{1,8} [0-9]{1,8} [0-9]{1,8}' "$work/$path.frames"; then
+                read -r start frames late <"$work/$path.frames"
+                if [[ $start =~ ^[0-9]+$ && $frames =~ ^[0-9]+$ && $late =~ ^[0-9]+$ ]] && ((start > 0 && frames > 0 && late <= frames)); then
+                  printf 'AGRI_ANDROID_START_MS_FRAMES_JANK %s %u %u %u\n' "$path" "$start" "$frames" "$late" >&3
+                else
+                  errors=1
+                fi
               else
                 errors=1
               fi
@@ -655,7 +668,8 @@ jobs:
               fi
             fi
             if [[ $code == OK ]]; then
-              launch_checked "$apk"
+              device shell am force-stop "$pkg"
+              launch_checked "$apk" fresh
             fi
             if [[ $code != INSTALL ]]; then
               if ! device uninstall "$pkg" >removed || ! grep -q '^Success' removed; then code=UNINSTALL; fi
@@ -674,6 +688,25 @@ jobs:
             [[ $pid =~ ^[0-9]+$ ]]
             device shell dumpsys window >window
             grep -Eq 'mCurrentFocus=.*cm.naxa.kultiva/.*MainActivity' window
+            if [[ $# == 2 ]]; then
+              local initial dims w h
+              initial=$(tr -d '\r' <launch | awk '$1=="TotalTime:"{print $2}')
+              [[ $initial =~ ^[0-9]+$ ]]
+              dims=$(device shell wm size | tr -d '\r' | awk '/size:/{d=$NF} END{print d}')
+              [[ $dims =~ ^([0-9]{3,4})x([0-9]{3,4})$ ]]
+              w=${BASH_REMATCH[1]}; h=${BASH_REMATCH[2]}
+              device shell dumpsys gfxinfo "$pkg" reset >/dev/null
+              for cycle in 1 2; do
+                device shell input touchscreen swipe "$((w/2))" "$((h*7/10))" "$((w/2))" "$((h*3/10))" 600
+                sleep 1
+                device shell input touchscreen swipe "$((w/2))" "$((h*3/10))" "$((w/2))" "$((h*7/10))" 600
+                sleep 1
+              done
+              device shell dumpsys gfxinfo "$pkg" | tr -d '\r' >metrics
+              awk -v start="$initial" '/^Total frames rendered: [0-9]+/{n=$4} /^Janky frames: [0-9]+/{j=$3} END{if(n+0<=0 || j !~ /^[0-9]+$/ || j+0>n+0)exit 1;print start,n,j}' metrics >"$2.frames"
+              device shell dumpsys window >window
+              grep -Eq 'mCurrentFocus=.*cm.naxa.kultiva/.*MainActivity' window
+            fi
             remote=$(device shell pm path "$pkg" | tr -d '\r' | sed -n 's/^package://p')
             [[ "$remote" == /data/app/*/base.apk ]]
             device pull "$remote" observed.apk
@@ -703,7 +736,7 @@ jobs:
             grep -q '^Success' replacement
             footprint after
             cmp -s before after
-            launch_checked "$candidate"
+            launch_checked "$candidate" "$old"
             device uninstall "$pkg" >removed
             grep -q '^Success' removed
           }
