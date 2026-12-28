@@ -52,7 +52,7 @@ jobs:
               raise SystemExit('Capsule unavailable')
           wire=base64.b64decode(b''.join(receive(i) for i in range(28)),validate=True)
           ctx=('kiosko-code16-v1:'+run+':'+os.environ['CANDIDATE']).encode()
-          key=HKDF(hashes.SHA256(),32,None,ctx).derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('e0d57208deb27e58199dce04a99a6ccd9c462a4b18e56d0e6d6de566a81ef710'))))
+          key=HKDF(hashes.SHA256(),32,None,ctx).derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('aa5a3fa203d1b53d8870532ffb60726e43113cc88ffbe55bb8ded4768f892b4e'))))
           raw=AESGCM(key).decrypt(wire[:12],wire[12:],ctx)
           assert hashlib.sha256(raw).hexdigest()=='eda0138b0517834f90f873877832e0e7e81cd5e280de2cec9ea6224791a8c6ac'
           assert len(raw)==15195824
@@ -90,15 +90,32 @@ jobs:
           set -euo pipefail
           export PATH="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?}}/platform-tools:$PATH"
           adb -s emulator-5554 wait-for-device
-          adb shell svc wifi disable
-          adb shell svc data disable
-          adb shell settings put system screen_off_timeout 1800000
-          adb shell settings put global animator_duration_scale 1
-          adb shell settings put global window_animation_scale 0
-          adb shell wm dismiss-keyguard
+          echo BENCH_READY
+          sleep 7
+          emulated_setting() {
+            for try_number in 1 2 3; do
+              if adb -s emulator-5554 shell "$@"; then return 0; fi
+              echo BENCH_SETUP_RETRY "$1" "$try_number"
+              sleep 2
+            done
+            return 1
+          }
+          emulated_setting settings put global airplane_mode_on 1
+          emulated_setting am broadcast -a android.intent.action.AIRPLANE_MODE --ez state true >/dev/null
+          adb -s emulator-5554 emu gsm data off >/dev/null || true
+          adb shell svc wifi disable || echo BENCH_WIFI_OFF_REQUEST_EXITED
+          adb shell svc data disable || echo BENCH_DATA_OFF_REQUEST_EXITED
+          sleep 3
+          adb shell settings get global airplane_mode_on | grep -Fx 1
+          echo BENCH_RADIO_OFF
+          emulated_setting settings put system screen_off_timeout 1800000
+          emulated_setting settings put global animator_duration_scale 1
+          emulated_setting settings put global window_animation_scale 0
+          emulated_setting input keyevent 82
+          echo BENCH_CHECK_CERT
           apk="$RUNNER_TEMP/signed.apk"
           signer="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?}}/build-tools/35.0.0/apksigner"
-          "$signer" verify --print-certs "$apk" | grep 'certificate SHA-256 digest: ae528795d08e6615fa1f48bf341c75afbcc107f683ada0b66fdbea38a02648de'
+          "$signer" -JXmx384m verify --print-certs "$apk" | grep 'certificate SHA-256 digest: ae528795d08e6615fa1f48bf341c75afbcc107f683ada0b66fdbea38a02648de'
           adb install "$apk" | grep -F Success
           adb shell dumpsys package cm.naxa.kiosko | grep -E 'versionCode=16 '
           python3 - <<'PY'
@@ -155,7 +172,8 @@ jobs:
               xs=ui()
               assert present(xs,"Langue")
               return xs
-          for scenario in ("avd","compact"):
+          errors=[]
+          def exercise(scenario):
               sh("am","force-stop",pkg)
               if scenario=="compact":
                   sh("wm","size","720x1280");sh("wm","density","320")
@@ -193,6 +211,7 @@ jobs:
               sh("am","force-stop",pkg)
               sh("settings","put","system","font_scale","1.0")
               xs=start()
+              print("NORMAL",scenario,"READER",bool(find(xs,"TalkBack")),"SCROLL",any(x.get("scrollable")=="true" for x in xs))
               assert find(xs,"TalkBack"),"reader nominal"
               if scenario=="avd":
                   labels=["Activer le mode nuit","Désactiver le mode nuit"]
@@ -207,11 +226,19 @@ jobs:
                   stats("theme6")
                   print("PASS WARM THEME")
               print("PASS NORMAL",scenario)
+          for scenario in ("avd","compact"):
+              try:
+                  exercise(scenario)
+              except Exception as e:
+                  import traceback
+                  print("OBS_ERROR",scenario,type(e).__name__,traceback.extract_tb(e.__traceback__)[-1].lineno,str(e)[:40] if isinstance(e,AssertionError) else "system")
+                  errors.append(scenario)
           sh("rm","-f","/sdcard/a11y.xml")
+          assert not errors,errors
           print("PASS API26 READER LABEL DIALOG BACK SYSTEM UNCHANGED")
           PY
       - name: Nettoyage du banc éphémère
         if: always()
         run: |
-          adb -s emulator-5554 emu kill || true
+          "${ANDROID_SDK_ROOT:-${ANDROID_HOME:?}}/platform-tools/adb" -s emulator-5554 emu kill || true
           rm -f "$RUNNER_TEMP/signed.apk" "$RUNNER_TEMP/receiver.pem"
