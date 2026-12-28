@@ -1,0 +1,127 @@
+name: Kiosko · recette d'autorisation code 11
+on:
+  push:
+    branches: ['ci/kiosko-auth-20261228']
+    paths: ['.github/workflows/kiosko-backend-11.yml']
+permissions:
+  contents: read
+  actions: read
+env:
+  CANDIDATE: 2586f38a4a330a11d3a453875f943677653f5dea
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Clé éphémère de réception
+        id: key
+        run: |
+          umask 077
+          openssl genpkey -algorithm X25519 -out "$RUNNER_TEMP/receiver.pem"
+          openssl pkey -in "$RUNNER_TEMP/receiver.pem" -pubout -outform der | tail -c 32 | od -An -tx1 | tr -d ' \n' > "$RUNNER_TEMP/receiver-public.txt"
+          echo "pub=$(cat "$RUNNER_TEMP/receiver-public.txt")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: kiosko-backend-${{ steps.key.outputs.pub }}
+          path: ${{ runner.temp }}/receiver-public.txt
+          retention-days: 1
+      - name: Transfert chiffré à usage unique et contrôle des 24 objets Git
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          /usr/bin/python3 - <<'PY'
+          import base64,hashlib,io,json,os,pathlib,tarfile,time,urllib.request,urllib.error
+          from cryptography.hazmat.primitives import serialization,hashes
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'receiver.pem'
+          private=serialization.load_pem_private_key(p.read_bytes(),password=None)
+          p.unlink()
+          run=os.environ['GITHUB_RUN_ID']; token=os.environ.pop('GH_TOKEN')
+          hdr={'Authorization':'Bearer '+token,'Accept':'application/vnd.github.raw+json'}
+          def receive(i):
+              u='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/kiosko-backend-'+run+'-'+str(i)+'.sealed?ref=ci%2Fkiosko-auth-20261228'
+              for j in range(100):
+                  try:
+                      with urllib.request.urlopen(urllib.request.Request(u,headers=hdr),timeout=18) as r:return r.read().strip()
+                  except urllib.error.HTTPError as e:
+                      if e.code not in (404,502,503):raise
+                      time.sleep(6)
+              raise SystemExit('Capsule unavailable')
+          wire=base64.b64decode(b''.join(receive(i) for i in range(1)),validate=True)
+          ctx=('kiosko-backend-v1:'+run+':'+os.environ['CANDIDATE']).encode()
+          key=HKDF(hashes.SHA256(),32,None,ctx).derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('3e76d4fbd53481c82868a5b572f185f58f60731b385f913fc52d587af77c1e40'))))
+          raw=AESGCM(key).decrypt(wire[:12],wire[12:],ctx)
+          assert hashlib.sha256(raw).hexdigest()=='06021336cb75944c28f32791d2553ec0968e6a5d5418ca1acf9851dcd08f33cf'
+          with tarfile.open(fileobj=io.BytesIO(raw),mode='r:gz') as t:
+              members=t.getmembers(); assert len(members)==25 and all(m.isfile() for m in members)
+              manifest=json.load(t.extractfile('manifest-qa.json'));assert len(manifest)==24
+              assert {m.name for m in members}==set(manifest)|{'manifest-qa.json'}
+              for m in members:
+                  path=pathlib.Path(m.name)
+                  assert not path.is_absolute() and '..' not in path.parts and not path.exists()
+                  b=t.extractfile(m).read()
+                  if m.name!='manifest-qa.json':
+                      git,sha,size=manifest[m.name]
+                      assert len(b)==size and hashlib.sha256(b).hexdigest()==sha
+                      assert hashlib.sha1(b'blob '+str(len(b)).encode()+b'\0'+b).hexdigest()==git
+                  path.parent.mkdir(exist_ok=True,parents=True);path.write_bytes(b)
+                  path.chmod(m.mode)
+          print('KIOSKO_BACKEND_24_OK',os.environ['CANDIDATE'])
+          PY
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: Recette HTTP et attestation synthétique code 10 et 11
+        run: |
+          set -eu
+          python3 -B supabase/functions/kiosko-android-verifier/proof_fixture.py >/tmp/kiosko-attestation.json
+          deno test --no-lock --allow-run=python3 --allow-read=/tmp/kiosko-attestation.json --allow-net=android.googleapis.com supabase/functions/kiosko-android-verifier/handler.test.mjs supabase/local-tests/kiosko_native_http.test.mjs
+      - name: Recette PostgreSQL 17 jetable, historique et ACL
+        run: |
+          set -euo pipefail
+          docker run --rm -d --name kiosko-pg17 -e POSTGRES_PASSWORD=fixture postgres:17 >/dev/null
+          trap 'docker stop kiosko-pg17 >/dev/null 2>&1 || true' EXIT
+          for i in $(seq 1 60); do if docker exec kiosko-pg17 pg_isready -U postgres >/dev/null 2>&1; then break; fi; sleep 1; done
+          sql() { docker exec -i kiosko-pg17 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres; }
+          sql <<'SQL'
+          create role anon nologin;
+          create role authenticated nologin;
+          create role service_role nologin;
+          create schema kiosko_private;
+          create table kiosko_private.native_keys(actor uuid,installation uuid,fp text,pem text);
+          create table kiosko_private.android_releases(
+            package_name text not null check(package_name='cm.naxa.kiosko'),
+            version_code integer not null check(version_code>0),
+            certificate_sha256 text not null check(certificate_sha256 ~ '^[0-9a-f]{64}$'),
+            apk_sha256 text not null check(apk_sha256 ~ '^[0-9a-f]{64}$'),
+            revoked_at timestamptz,
+            primary key(package_name,version_code,certificate_sha256,apk_sha256)
+          );
+          insert into kiosko_private.android_releases values ('cm.naxa.kiosko',10,'ae528795d08e6615fa1f48bf341c75afbcc107f683ada0b66fdbea38a02648de','e8715b2cb4090cbfe65d56d6ba6b4eacb8398de4981f9f4c931885c4ea3a4b03',null);
+          SQL
+          python3 - <<'PY' | sql
+          from pathlib import Path
+          s=Path('supabase/drafts/kiosko/0063_native_session_v1.sql').read_text()
+          s=s[s.index('create function kiosko_private.native_session_v1'):s.index('create function public.kiosko_native_session_v1')]
+          print(s)
+          print('revoke all on function kiosko_private.native_session_v1(text,jsonb) from public,anon,authenticated;')
+          print('grant execute on function kiosko_private.native_session_v1(text,jsonb) to service_role;')
+          PY
+          sql < supabase/drafts/kiosko/0066_release_0110.sql
+          sql <<'SQL'
+          do $$ begin
+            if (select count(*) from kiosko_private.android_releases) <> 2
+            or not exists(select from kiosko_private.android_releases where version_code=10 and revoked_at is null)
+            or not exists(select from kiosko_private.android_releases where version_code=11 and apk_sha256='654b110925914c69a577a58063d1cd5498358edc1f8b47b2047f70dcc7ec9ea3' and revoked_at is null)
+            or exists(select from kiosko_private.android_releases where version_code=12)
+            or has_function_privilege('anon','kiosko_private.native_session_v1(text,jsonb)','EXECUTE')
+            or has_function_privilege('authenticated','kiosko_private.native_session_v1(text,jsonb)','EXECUTE')
+            or not has_function_privilege('service_role','kiosko_private.native_session_v1(text,jsonb)','EXECUTE')
+            or position('version_no not in (10,11)' in pg_get_functiondef('kiosko_private.native_session_v1(text,jsonb)'::regprocedure))=0
+            then raise exception 'bad release gate';end if;
+          end $$;
+          SQL
+          echo 'PASS code 10 preserved, exact code 11, no new client grant'
