@@ -11,10 +11,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 38
     env:
-      SOURCE: "40f5da4283f2cc3e447e5977ed645b41e7e4513c"
+      SOURCE: "2de7eedd6cfbf2976a7dd8b702e060177d83b4eb"
       LANE: ea
       PGDATABASE: campus237_cases_ci
-      PACK: "cbb47a0fe3e6f90766d29cccd6a5ef6b109263c9b4e91923df1f7dd033eee205"
+      PACK: "c37a25629e11158779748869ae884eec9c90be6b73574c6401df3a0f8546a599"
     steps:
       - name: Préparer une réception à usage unique
         id: delivery
@@ -114,8 +114,40 @@ jobs:
           export PGPASSWORD=$(openssl rand -hex 24)
           docker run -d --name edu-events -p 127.0.0.1:15432:5432 -e POSTGRES_PASSWORD="$PGPASSWORD" -e POSTGRES_DB=edu_events postgres:16-alpine
           trap 'docker rm -f edu-events >/dev/null 2>&1 || true' EXIT
-          for i in {1..30}; do docker exec edu-events pg_isready -U postgres >/dev/null && break; sleep 1; done
+          for i in {1..30}; do docker exec edu-events pg_isready -h 127.0.0.1 -U postgres >/dev/null && break; sleep 1; done
           node apps/web/campus237/test/workshop-domains.pg.mjs
+      - name: Laboratoire privé PostgreSQL et SFU
+        if: ${{ !cancelled() }}
+        working-directory: audrey
+        run: |
+          set -euo pipefail
+          umask 077
+          npm install --no-audit --no-fund --ignore-scripts pg@8.16.3 livekit-server-sdk@2.9.5
+          export PGPASSWORD=$(openssl rand -hex 24)
+          export EDU_KEY=$(openssl rand -hex 12)
+          export EDU_SECRET=$(openssl rand -hex 32)
+          docker run -d --name edu-pg -p 127.0.0.1:15432:5432 -e POSTGRES_PASSWORD="$PGPASSWORD" -e POSTGRES_DB="$PGDATABASE" postgres:16-alpine
+          cfg="$RUNNER_TEMP/edu.yaml"
+          cat >"$cfg" <<EOF
+          port: 7880
+          rtc:
+            node_ip: 10.0.2.2
+            use_external_ip: false
+            tcp_port: 7881
+            udp_port: 7882
+          keys:
+            $EDU_KEY: $EDU_SECRET
+          EOF
+          docker run -d --name edu-sfu -p 127.0.0.1:7880:7880 -p 127.0.0.1:7881:7881 -p 127.0.0.1:7882:7882/udp -v "$cfg:/edu.yaml:ro" livekit/livekit-server@sha256:621fd87bd64a0c83e1f2418ee0323eb920d00acdd73e5f79b303c64f6cc532af --config /edu.yaml
+          for i in {1..35}; do curl -fsS http://127.0.0.1:7880/ >/dev/null 2>&1 && docker exec edu-pg pg_isready -h 127.0.0.1 -U postgres && break; sleep 1; done
+          curl -fsS http://127.0.0.1:7880/ >/dev/null
+          node apps/web/campus237/test/native-classroom-lab.mjs >"$RUNNER_TEMP/lab" 2>&1 &
+          echo "$!" >"$RUNNER_TEMP/server.pid"
+          for i in {1..20}; do grep -q EDU_LAB_READY "$RUNNER_TEMP/lab" && break; sleep 1; done
+          grep -q EDU_LAB_READY "$RUNNER_TEMP/lab"
+          for op in teacher/start student/wait teacher/admit teacher/enter student/enter teacher/revoke; do
+            curl -fsS -o /dev/null -X POST "http://127.0.0.1:18724/$op"
+          done
       - name: Fermer les salles et le laboratoire
         if: always()
         run: |
