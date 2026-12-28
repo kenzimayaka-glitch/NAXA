@@ -115,6 +115,7 @@ class AccessRegressionTest {
     screen.onNodeWithTag("access-account").assertTextContains(label).assertHasClickAction()
     screen.onNodeWithTag("login-theme-toggle").assertIsDisplayed()
     screen.onNodeWithTag("business-photo-backdrop").assertIsDisplayed()
+    screen.onNodeWithTag("services-brand").assertIsDisplayed().assertContentDescriptionEquals("NAXA Services")
     screen.waitForIdle()
     screen.runOnIdle {
         val bitmap=android.graphics.Bitmap.createBitmap(view.width,view.height,android.graphics.Bitmap.Config.ARGB_8888)
