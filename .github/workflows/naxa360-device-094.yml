@@ -1,0 +1,594 @@
+name: NAXA 360 · Terrain · 0.9.4 · 7
+on:
+  push:
+    branches: [ci/naxa360-field-094]
+    paths: ['.github/workflows/naxa360-device-094.yml']
+permissions:
+  contents: read
+jobs:
+  emulator:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa360-field-094' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 32
+    env:
+      EXPECTED: 'bb79d4996f4b76b8e12d983f529b64e53f2452447ea7e43dc11654366d6dfe36'
+    steps:
+      - name: Create one-use receiver
+        id: key
+        run: |
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          import pathlib,os
+          temp=pathlib.Path(os.environ["RUNNER_TEMP"])
+          key=X25519PrivateKey.generate()
+          (temp/"receiver.key").write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          (temp/"receiver.pub").write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: receiver-naxa360-${{ steps.key.outputs.pub }}
+          path: ${{ runner.temp }}/receiver.pub
+          retention-days: 1
+      - name: Receive private signed APK
+        run: |
+          set -eu
+          umask 077
+          cd "$RUNNER_TEMP"
+          python3 - <<'PY'
+          import hashlib,os,pathlib,time,urllib.request,urllib.error
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          path=pathlib.Path('receiver.key')
+          key=X25519PrivateKey.from_private_bytes(path.read_bytes())
+          path.unlink()
+          run=os.environ['GITHUB_RUN_ID']
+          aad=('n360-ime/'+run+'/'+os.environ['GITHUB_SHA']+'/'+os.environ['EXPECTED']).encode()
+          url='https://raw.githubusercontent.com/kenzimayaka-glitch/NAXA/refs/heads/ci/naxa360-ui-20261227/.github/naxa360/'+run+'.sealed'
+          for i in range(65):
+              try:
+                  data=b''
+                  for part in range(3):
+                      with urllib.request.urlopen(url+'.'+str(part)+'?try='+str(i),timeout=18) as r:
+                          data+=r.read()
+                  break
+              except OSError:
+                  time.sleep(6)
+          else:raise SystemExit("no sealed delivery")
+          shared=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          secret=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=aad).derive(shared)
+          bundle=AESGCM(secret).decrypt(data[32:44],data[44:],aad)
+          apk,previous=bundle[:9374681],bundle[9374681:]
+          assert hashlib.sha256(previous).hexdigest()=='5bf3f8f98e2406b30488a415e125ebeb2cb06a0c7142615a168b278526ea13a0'
+          pathlib.Path('old.apk').write_bytes(previous)
+          assert len(apk)==9374681 and hashlib.sha256(apk).hexdigest()==os.environ['EXPECTED']
+          pathlib.Path('subject.apk').write_bytes(apk)
+          PY
+          sdk="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          "$sdk/apksigner" verify old.apk
+          echo "IME file verified"
+          "$sdk/apksigner" verify --print-certs-pem subject.apk > signer
+          python3 - <<'PY'
+          import re,ssl,hashlib
+          cert,=re.findall('-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----',open("signer").read(),re.S)
+          assert hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert)).hexdigest()=='a7a92a2de57224c395b611e82b073d040cec58d9ff96747e576935ac9697601e'
+          PY
+          echo "IME certificate verified"
+          "$sdk/aapt" dump badging subject.apk > manifest
+          grep -Fq "package: name='cm.naxa.naxa360.nativeqa' versionCode='13' versionName='0.9.4'" manifest
+          echo "IME integrity $EXPECTED v13 official"
+          echo "BT=$sdk" >> "$GITHUB_ENV"
+      - name: Compile isolated input probe
+        id: probe
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP"
+          export PATH="$BT:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          sdkmanager 'platforms;android-35' 'emulator' >/dev/null
+          jar="$ANDROID_HOME/platforms/android-35/android.jar"
+          mkdir -p classes out
+          cat > AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="lab.ime">
+            <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
+            <queries><package android:name="com.google.android.marvin.talkback"/></queries>
+            <application android:label="IME Probe">
+              <activity android:name=".Probe$Seed" android:exported="false"/>
+            </application>
+            <instrumentation android:name=".Probe" android:targetPackage="lab.ime"/>
+          </manifest>
+          EOF
+          cat > Probe.java <<'EOF'
+          package lab.ime;
+          import android.app.*;
+          import android.content.*;
+          import android.os.*;
+          import android.graphics.*;
+          import android.view.*;
+          import android.view.accessibility.*;
+          import android.accessibilityservice.AccessibilityServiceInfo;
+          import java.util.*;
+          import java.io.*;
+          
+          public class Probe extends Instrumentation {
+            static final String P="cm.naxa.naxa360.nativeqa";
+            static volatile boolean seeded;
+            public static class Seed extends Activity {
+              public void onWindowFocusChanged(boolean focus){
+                super.onWindowFocusChanged(focus);
+                if(focus){
+                  getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("sample","v4"));
+                  seeded=true;
+                }
+              }
+            }
+            UiAutomation ui;
+            String stage="init",mode="";
+            static final String READER="com.google.android.marvin.talkback";
+            static final String TITLE="Votre activité, à portée de main";
+            int w,h;
+            void report(String value){Bundle b=new Bundle(); b.putString("imecheck",mode+" "+stage+" "+value);sendStatus(1,b);}
+            void check(boolean value,String reason){if(!value)throw new AssertionError(reason);}
+            void pause(long ms){SystemClock.sleep(ms);}
+            String shell(String cmd)throws Exception{
+              try(InputStream in=new ParcelFileDescriptor.AutoCloseInputStream(ui.executeShellCommand(cmd))){
+                ByteArrayOutputStream out=new ByteArrayOutputStream();
+                byte[] buf=new byte[8192];int i;
+                while((i=in.read(buf))>0)out.write(buf,0,i);
+                return out.toString("UTF-8");
+              }
+            }
+            AccessibilityNodeInfo root(){
+              AccessibilityNodeInfo n=ui.getRootInActiveWindow();
+              if(n!=null && !n.refresh())return null;
+              return n!=null && P.contentEquals(String.valueOf(n.getPackageName()))?n:null;
+            }
+            void visit(AccessibilityNodeInfo n,List<AccessibilityNodeInfo> nodes){
+              if(n==null)return;
+              if(!n.refresh())return;
+              nodes.add(n);
+              for(int i=0;i<n.getChildCount();i++)visit(n.getChild(i),nodes);
+            }
+            List<AccessibilityNodeInfo> nodes(){
+              ArrayList<AccessibilityNodeInfo> a=new ArrayList<>();visit(root(),a);return a;
+            }
+            Rect rect(AccessibilityNodeInfo n){Rect r=new Rect();n.getBoundsInScreen(r);return r;}
+            List<AccessibilityNodeInfo> fields(){
+              List<AccessibilityNodeInfo> a=new ArrayList<>();
+              for(AccessibilityNodeInfo n:nodes())if(n.isEditable() && n.isVisibleToUser())a.add(n);
+              Collections.sort(a,(x,y)->Integer.compare(rect(x).top,rect(y).top));return a;
+            }
+            AccessibilityNodeInfo find(String name){
+              for(AccessibilityNodeInfo n:nodes())if(n.isVisibleToUser() &&
+                (name.equals(String.valueOf(n.getText()))||name.equals(String.valueOf(n.getContentDescription()))))return n;
+              return null;
+            }
+            void tap(int x,int y)throws Exception{shell("input tap "+x+" "+y);pause(650);}
+            void touch(AccessibilityNodeInfo n)throws Exception{
+              Rect r=rect(n); check(r.width()>0 && r.height()>0,"bounds");tap(r.centerX(),r.centerY());
+            }
+            void click(String name)throws Exception{
+              for(int i=0;i<6;i++){
+                AccessibilityNodeInfo n=find(name);
+                if(n!=null){touch(n);return;}
+                if(i==2||i==4)shell("input swipe "+(w/2)+" "+(h*7/10)+" "+(w/2)+" "+(h/3)+" 340");
+                pause(500);
+              }
+              throw new AssertionError("missing_control");
+            }
+            boolean ime()throws Exception{
+              String s=shell("dumpsys input_method");
+              return s.contains("mInputShown=true")||s.contains("mIsInputViewShown=true")||
+                s.contains("isInputViewShown=true")||s.contains("mImeWindowVis=0x3")||s.contains("mImeWindowVis=3 ");
+            }
+            boolean keyboardWindow(){
+              for(AccessibilityWindowInfo win:ui.getWindows()){
+                if(win.getType()==AccessibilityWindowInfo.TYPE_INPUT_METHOD){
+                  Rect r=new Rect();win.getBoundsInScreen(r);
+                  if(r.height()>h/10 && r.width()>w/2)return true;
+                }
+              }
+              return false;
+            }
+            void back()throws Exception{shell("input keyevent 4");pause(950);}
+            AccessibilityNodeInfo focus(){
+              for(AccessibilityNodeInfo n:fields())if(n.isFocused())return n;
+              throw new AssertionError("no_edit_focus");
+            }
+            String value(AccessibilityNodeInfo n){
+              check(n.refresh(),"stale_field");
+              String v=n.getText()==null?"":n.getText().toString();
+              if(n.isPassword() && v.isEmpty() && n.getTextSelectionEnd()>0)
+                return new String(new char[n.getTextSelectionEnd()]);
+              return v;
+            }
+            volatile int changes;
+            void note(String tag)throws Exception{
+              AccessibilityNodeInfo n=focus();String v=value(n);
+              report(tag+" len="+v.length()+" cursor="+n.getTextSelectionEnd()+" updates="+changes+" window="+keyboardWindow());
+            }
+            void key()throws Exception{
+              tap(w*38/100,h*84/100);
+              pause(400);
+            }
+            boolean inputShown()throws Exception{
+              java.util.regex.Matcher m=java.util.regex.Pattern.compile("\\bmInputShown=(true|false)").matcher(shell("dumpsys input_method"));
+              return m.find()?m.group(1).equals("true"):keyboardWindow();
+            }
+            void exercise(String flow,int index,boolean secret)throws Exception{
+              stage=flow;
+              pause(350);
+              List<AccessibilityNodeInfo> a=fields();
+              check(a.size()>index,"field_count_"+a.size());
+              AccessibilityNodeInfo start=a.get(index);
+              check(start.isPassword()==secret,"field_kind");
+              touch(start);pause(900);
+              for(int i=0;i<6 && !ime();i++)pause(400);
+              check(inputShown(),"ime_did_not_open");
+              check(keyboardWindow(),"no_keyboard_window");
+              Rect area=rect(focus());
+              check(area.top>0 && area.bottom<h*75/100,"field_covered_"+area.bottom);
+              report("focus_ok y="+area.bottom);
+              int before=value(focus()).length();
+              if(Build.VERSION.SDK_INT==26)key();else {shell("input text a");pause(950);}
+              note("tap");
+              int typed=value(focus()).length();
+              if(typed==before){
+                shell("input text a");pause(900);note("text");typed=value(focus()).length();
+              }
+              check(typed>before,"type_failed_"+before+"_"+typed);
+              AccessibilityNodeInfo n=focus();
+              boolean pasted=n.performAction(AccessibilityNodeInfo.ACTION_PASTE);
+              pause(600);
+              if(value(focus()).length()==typed){shell("input keyevent 279");pause(600);}
+              note("paste");int inserted=value(focus()).length();
+              check(inserted==typed+2,"paste_failed_"+pasted+"_"+typed+"_"+inserted);
+              if(!secret)check(value(focus()).toLowerCase(Locale.ROOT).contains("v4"),"paste_content");
+              check(ime()&&keyboardWindow(),"lost_ime");
+              if(Build.VERSION.SDK_INT==26)key();else {shell("input text x");pause(950);}
+              String after=value(focus());
+              check(after.length()==inserted+1,"final_key_"+inserted+"_"+after.length());
+              check(ime()&&keyboardWindow(),"soft_key_closed");
+              report("focus_input_paste_ok softkey="+(Build.VERSION.SDK_INT==26)+" fieldBottom="+area.bottom);
+              back();
+              for(int t=0;t<8 && keyboardWindow();t++)pause(250);
+              boolean shown=inputShown(),visible=keyboardWindow();
+              report("back active="+(root()!=null)+" mInputShown="+shown+" window="+visible+" editors="+fields().size());
+              check(!shown && !visible,"back_ime_still_visible");
+              check(root()!=null,"exit_on_first_back");
+              a=fields();check(a.size()>index,"route_lost");
+              check(value(a.get(index)).equals(after),"value_changed");
+              report("first_back_ok retained=true");
+            }
+            void launch()throws Exception{
+              shell("am start -W -n "+P+"/cm.naxa.naxa360.MainActivity -a android.intent.action.MAIN -c android.intent.category.LAUNCHER");
+              for(int i=0;i<20 && fields().size()<2;i++)pause(500);
+              check(fields().size()>=2,"no_login");
+              pause(650);
+            }
+            AccessibilityNodeInfo contains(String fragment){
+              for(AccessibilityNodeInfo n:nodes())if(n.isVisibleToUser() &&
+                  (String.valueOf(n.getText()).contains(fragment)||String.valueOf(n.getContentDescription()).contains(fragment)))return n;
+              return null;
+            }
+            boolean arabic(AccessibilityNodeInfo n){
+              return (String.valueOf(n.getText())+" "+String.valueOf(n.getContentDescription())).matches("(?s).*[\\u0600-\\u06ff].*");
+            }
+            void top()throws Exception{
+              shell("input swipe "+(w*8/10)+" "+(h*25/100)+" "+(w*8/10)+" "+(h*78/100)+" 370");pause(600);
+            }
+            void header(String label)throws Exception{
+              for(int i=0;i<4;i++){
+                AccessibilityNodeInfo n=contains(label);
+                if(n!=null){touch(n);pause(400);return;}
+                top();
+              }
+              throw new AssertionError("header_missing");
+            }
+            void requireLogin()throws Exception{
+              for(int i=0;i<15 && fields().size()!=2;i++)pause(300);
+              check(fields().size()==2,"not_two");
+              check(!fields().get(0).isPassword()&&fields().get(1).isPassword(),"wrong_editors");
+              check(rect(fields().get(0)).bottom<=rect(fields().get(1)).top,"overlapping_fields");
+              for(String s:new String[]{"Site ID","Identifiant du site","Resume book offline","Reprendre le carnet hors connexion"}){
+                check(contains(s)==null,"obsolete_action");
+              }
+              report("two_editors distinct=true legacy_actions_visible=false");
+            }
+            void verifyFrench()throws Exception{
+              stage="fr-home";launch();pause(950);
+              requireLogin();
+              check(contains("Langue et thème")!=null,"language_control");
+              check(contains("TalkBack")!=null,"reader_control");
+              check(contains("Votre activité")!=null && contains("portée de main")!=null,"title");
+              check(contains("Mot de passe oublié")!=null,"forgot");
+              report("FR default, title and settings present");
+            }
+            boolean readerReady(){
+              AccessibilityManager m=getTargetContext().getSystemService(AccessibilityManager.class);
+              if(m==null||!m.isEnabled()||!m.isTouchExplorationEnabled())return false;
+              for(AccessibilityServiceInfo svc:m.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)){
+                if(svc.getResolveInfo()!=null && READER.equals(svc.getResolveInfo().serviceInfo.packageName)
+                  && (svc.flags&AccessibilityServiceInfo.FLAG_REQUEST_TOUCH_EXPLORATION_MODE)!=0)return true;
+              }
+              return false;
+            }
+            boolean moveFocus(String fragment){
+              for(int t=0;t<16;t++){
+                AccessibilityNodeInfo n=contains(fragment);
+                if(n!=null){
+                  if(!n.isAccessibilityFocused())n.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS);
+                  pause(350);
+                  if(n.refresh()&&n.isAccessibilityFocused()&&readerReady())return true;
+                }
+                pause(200);
+              }
+              return false;
+            }
+            void reader()throws Exception{
+              stage="talkback";
+              for(int j=0;j<30&&!readerReady();j++)pause(350);
+              check(readerReady(),"stock_not_bound");
+              launch();pause(1100);
+              check(moveFocus("Votre activité")||moveFocus("Langue et thème"),"focus_home");
+              check(moveFocus("TalkBack")||moveFocus("Mot de passe oublié"),"focus_action");
+              report("official_reader_bound touch_exploration=true accessibility_focus=2 audio_not_measured");
+            }
+            void credentials()throws Exception{
+              verifyFrench();exercise("email",0,false);exercise("password",1,true);
+              stage="forgot";click("Mot de passe oublié ?");
+              for(int i=0;i<9 && fields().size()!=1;i++)pause(300);
+              check(fields().size()==1,"recovery_route");
+              exercise("recovery",0,false);back();stage="recovery-back";
+              requireLogin();report("second_back_ok login");
+              exercise("login_exit",0,false);
+              back();for(int i=0;i<10 && root()!=null;i++)pause(250);
+              check(root()==null,"login_second_back");report("second_back_ok left_login");
+            }
+            void variants()throws Exception{
+              launch();
+              stage="english-dark";header("Langue et thème");
+              click("English");click("Sombre");click("Appliquer");pause(1200);
+              requireLogin();check(contains("Language and theme")!=null,"english");
+              check(contains("Forgot password")!=null,"forgot_en");
+              report("EN entered");
+              stage="persist";
+              shell("am force-stop "+P);pause(800);launch();
+              check(contains("Language and theme")!=null,"language_lost");
+              int xEn=rect(contains("Language and theme")).centerX();
+              header("Language and theme");
+              AccessibilityNodeInfo dark=find("Dark");
+              if(dark==null){shell("input swipe "+(w/2)+" "+(h*65/100)+" "+(w/2)+" "+(h*4/10)+" 290");pause(650);dark=find("Dark");}
+              check(dark!=null,"dark_missing");
+              boolean on=dark.isChecked()||dark.isSelected();
+              AccessibilityNodeInfo up=dark.getParent();
+              on=on || (up!=null&&(up.isChecked()||up.isSelected()));
+              check(on,"dark_lost");report("EN and dark restored");
+              stage="arabic";top();click("العربية");click("Apply");pause(1300);
+              requireLogin();int labels=0;
+              for(AccessibilityNodeInfo n:nodes())if(n.isVisibleToUser()&&arabic(n))labels++;
+              check(labels>=2,"no_arabic");
+              AccessibilityNodeInfo arLocation=contains("اللغة");
+              check(arLocation!=null,"language_ar");
+              int xAr=rect(arLocation).centerX();
+              report("AR visible_labels="+labels+" menu_EN="+xEn+" menu_AR="+xAr);
+              check((xEn-w/2)*(xAr-w/2)<0,"menu_not_mirrored");
+            }
+            void enlarged()throws Exception{
+              stage="large";
+              shell("am start -W -n "+P+"/cm.naxa.naxa360.MainActivity -a android.intent.action.MAIN -c android.intent.category.LAUNCHER");pause(2700);
+              check(Float.parseFloat(shell("settings get system font_scale").trim())>=1.99f,"font_scale");
+              boolean pass=false,email=false,ar=false;
+              for(int i=0;i<5;i++){
+                check(root()!=null,"large_no_window");
+                for(AccessibilityNodeInfo n:nodes())if(n.isVisibleToUser()){
+                  if(arabic(n))ar=true;
+                  if(n.isEditable()&&rect(n).height()>40){if(n.isPassword())pass=true;else email=true;}
+                }
+                if(email&&pass&&ar)break;
+                shell("input swipe "+(w*7/10)+" "+(h*70/100)+" "+(w*7/10)+" "+(h*44/100)+" 380");pause(700);
+              }
+              check(ar&&email&&pass,"large_missing");
+              report("AR restored 200pct both_fields_reachable");
+            }
+            public void onCreate(Bundle args){super.onCreate(args);mode=args.getString("phase","missing");start();}
+            public void onStart(){
+              int code=0;
+              try{
+                ui=getUiAutomation(mode.equals("stock")?UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES:0);
+                AccessibilityServiceInfo info=ui.getServiceInfo();
+                info.flags|=AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
+                ui.setServiceInfo(info);
+                Intent i=new Intent(getTargetContext(),Seed.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                Activity seed=startActivitySync(i);
+                for(int k=0;k<15&&!seeded;k++)pause(200);
+                check(seeded,"clipboard");
+                Point pt=new Point();seed.getWindowManager().getDefaultDisplay().getRealSize(pt);w=pt.x;h=pt.y;
+                if(mode.equals("before")){
+                  stage="baseline";launch();check(fields().size()==3,"old_fields");
+                  check(contains("Language and theme")!=null,"old_en");report("12 EN three_editors");
+                }else if(mode.equals("access"))credentials();
+                else if(mode.equals("stock"))reader();
+                else if(mode.equals("variants"))variants();
+                else if(mode.equals("large"))enlarged();
+                else throw new AssertionError("phase");
+                stage="complete";report("PASS");code=-1;
+              }catch(Throwable t){
+                report("FAIL "+t.getClass().getSimpleName()+" "+(t instanceof AssertionError?t.getMessage():"")+" line="+t.getStackTrace()[0].getLineNumber());
+              }finally{finish(code,new Bundle());}
+            }
+          }
+          EOF
+          javac -source 8 -target 8 -cp "$jar" -d classes Probe.java
+          d8 --min-api 26 --lib "$jar" --output out classes/lab/ime/*.class
+          aapt package -f -M AndroidManifest.xml -I "$jar" -F out/probe.apk
+          cd out
+          aapt add probe.apk classes.dex
+          zipalign -f 4 probe.apk aligned.apk
+          export TEST_ONLY="$(openssl rand -hex 24)"
+          keytool -genkeypair -alias probe -keystore probe.jks -keyalg RSA -keysize 2048 -validity 1 -dname CN=EmulatorProbe -storepass:env TEST_ONLY -keypass:env TEST_ONLY >/dev/null 2>&1
+          apksigner sign --ks probe.jks --ks-pass env:TEST_ONLY --out harness.apk aligned.apk
+          rm -f probe.jks
+          unset TEST_ONLY
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+      - name: Soft keyboard and Back API 26
+        if: always() && steps.probe.outcome == 'success'
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+          export ANDROID_SERIAL=emulator-5554
+          img='system-images;android-26;default;x86'
+          sdkmanager "$img" >/dev/null
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/virtual"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd -n ime26 -k "$img" -d pixel_2 -p "$ANDROID_AVD_HOME/ime26.avd" --force >/dev/null
+          conf="$ANDROID_AVD_HOME/ime26.avd/config.ini"
+          sed -i -E '/^hw\.(keyboard|lcd\.(height|width|density)) *[=]/d' "$conf"
+          printf '%s\n' hw.keyboard=no hw.lcd.width=1080 hw.lcd.height=2160 hw.lcd.density=420 >> "$conf"
+          adb start-server
+          emulator -avd ime26 -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -camera-back none -camera-front none > avd26.log 2>&1 &
+          pid=$!
+          trap 'adb emu kill >/dev/null 2>&1 || true; wait "$pid" || true' EXIT
+          for t in {1..120}; do
+            if ! kill -0 "$pid" 2>/dev/null; then tail -8 avd26.log; exit 1; fi
+            if [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; then break; fi
+            sleep 2
+          done
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 26
+          sleep 8
+          adb shell input keyevent 82
+          adb shell settings put secure show_ime_with_hard_keyboard 1
+          adb shell settings get secure default_input_method
+          [[ "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" == 1 || "$(adb shell getprop ro.boot.qemu | tr -d '\r')" == 1 ]]
+          pkg=cm.naxa.naxa360.nativeqa
+          adb install out/harness.apk
+          function verify_installed() {
+            local path
+            path="$(adb shell pm path "$pkg" | tr -d '\r' | sed -n 's/^package:\(.*\/base\.apk\)$/\1/p')"
+            [[ "$path" == /data/app/* && "$path" != *$'\n'* ]]
+            adb pull "$path" "$RUNNER_TEMP/check-installed.apk" >/dev/null 2>&1
+            cmp -s "$1" "$RUNNER_TEMP/check-installed.apk"
+            rm -f "$RUNNER_TEMP/check-installed.apk"
+            echo "Probe integrity installed equals $1"
+          }
+          function identity() {
+            adb shell dumpsys package "$pkg" | tr -d '\r' | sed -n -E 's/^[[:space:]]*userId=([0-9]+)([[:space:]].*)?$/uid:\1/p' | sort -u
+          }
+          function phase() {
+            local label="$1"
+            local file="result-$label"
+            timeout 240 adb shell am instrument -w -r -e phase "$label" lab.ime/.Probe >"$file" 2>&1 || return 1
+            grep '^INSTRUMENTATION_STATUS: imecheck=' "$file" || true
+            grep -E '^(INSTRUMENTATION_FAILED|INSTRUMENTATION_CODE:|INSTRUMENTATION_RESULT: shortMsg=)' "$file" || true
+            grep -q "imecheck=$label complete PASS" "$file" && grep -q 'INSTRUMENTATION_CODE: -1' "$file"
+          }
+          broken=0
+          echo '5bf3f8f98e2406b30488a415e125ebeb2cb06a0c7142615a168b278526ea13a0  old.apk' | sha256sum --check --status
+          adb install old.apk
+          verify_installed old.apk
+          uid="$(identity)"
+          [[ "$uid" =~ ^uid:[0-9]+$ ]]
+          phase before || broken=1
+          adb install -r subject.apk
+          verify_installed subject.apk
+          test "$(identity)" = "$uid"
+          echo "Probe upgrade 12->13 UID unchanged on API26"
+          phase access || broken=1
+          adb shell am force-stop "$pkg"
+          phase variants || broken=1
+          adb shell am force-stop "$pkg"
+          adb shell settings put system font_scale 2.0
+          sleep 2
+          phase large || broken=1
+          test "$broken" = 0
+      - name: Soft keyboard and Back API 35
+        if: always() && steps.probe.outcome == 'success'
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+          export ANDROID_SERIAL=emulator-5556
+          img='system-images;android-35;google_apis_playstore;x86_64'
+          sdkmanager "$img" >/dev/null
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/virtual"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd -n ime35 -k "$img" -d pixel_2 -p "$ANDROID_AVD_HOME/ime35.avd" --force >/dev/null
+          conf="$ANDROID_AVD_HOME/ime35.avd/config.ini"
+          sed -i -E '/^hw\.(keyboard|lcd\.(height|width|density)) *[=]/d' "$conf"
+          printf '%s\n' hw.keyboard=no hw.lcd.width=1080 hw.lcd.height=2160 hw.lcd.density=420 >> "$conf"
+          adb start-server
+          emulator -avd ime35 -port 5556 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -camera-back none -camera-front none > avd35.log 2>&1 &
+          pid=$!
+          trap 'adb emu kill >/dev/null 2>&1 || true; wait "$pid" || true' EXIT
+          for t in {1..120}; do
+            if ! kill -0 "$pid" 2>/dev/null; then tail -8 avd35.log; exit 1; fi
+            if [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; then break; fi
+            sleep 2
+          done
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 35
+          sleep 8
+          adb shell input keyevent 82
+          adb shell settings put secure show_ime_with_hard_keyboard 1
+          adb shell settings get secure default_input_method
+          [[ "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" == 1 || "$(adb shell getprop ro.boot.qemu | tr -d '\r')" == 1 ]]
+          pkg=cm.naxa.naxa360.nativeqa
+          adb install out/harness.apk
+          function verify_installed() {
+            local path
+            path="$(adb shell pm path "$pkg" | tr -d '\r' | sed -n 's/^package:\(.*\/base\.apk\)$/\1/p')"
+            [[ "$path" == /data/app/* && "$path" != *$'\n'* ]]
+            adb pull "$path" "$RUNNER_TEMP/check-installed.apk" >/dev/null 2>&1
+            cmp -s "$1" "$RUNNER_TEMP/check-installed.apk"
+            rm -f "$RUNNER_TEMP/check-installed.apk"
+            echo "Probe integrity installed equals $1"
+          }
+          function identity() {
+            adb shell dumpsys package "$pkg" | tr -d '\r' | sed -n -E 's/^[[:space:]]*userId=([0-9]+)([[:space:]].*)?$/uid:\1/p' | sort -u
+          }
+          function phase() {
+            local label="$1"
+            local file="result-$label"
+            timeout 240 adb shell am instrument -w -r -e phase "$label" lab.ime/.Probe >"$file" 2>&1 || return 1
+            grep '^INSTRUMENTATION_STATUS: imecheck=' "$file" || true
+            grep -E '^(INSTRUMENTATION_FAILED|INSTRUMENTATION_CODE:|INSTRUMENTATION_RESULT: shortMsg=)' "$file" || true
+            grep -q "imecheck=$label complete PASS" "$file" && grep -q 'INSTRUMENTATION_CODE: -1' "$file"
+          }
+          broken=0
+          adb install subject.apk
+          verify_installed subject.apk
+          echo "Probe fresh 13 on API35"
+          phase access || broken=1
+          adb shell am force-stop "$pkg"
+          tb=com.google.android.marvin.talkback
+          if adb shell pm path "$tb" | grep -q '^package:'; then
+            component="$(adb shell cmd package query-services --brief --components -a android.accessibilityservice.AccessibilityService -p "$tb" | tr -d '\r' | grep -E '^com\.google\.android\.marvin\.talkback/[A-Za-z0-9.]*TalkBackService$' | head -1 || true)"
+            if [[ -z "$component" ]]; then component="$tb/.TalkBackService"; fi
+            adb shell settings put secure enabled_accessibility_services "$component"
+            adb shell settings put secure accessibility_enabled 1
+            sleep 10
+            adb shell input keyevent 3
+            sleep 1
+            phase stock || broken=1
+            adb shell settings delete secure enabled_accessibility_services >/dev/null
+            adb shell settings put secure accessibility_enabled 0
+            sleep 2
+          else
+            echo "Probe stock TalkBack absent; no reader verdict"
+            broken=1
+          fi
+          adb shell am force-stop "$pkg"
+          phase variants || broken=1
+          adb shell am force-stop "$pkg"
+          adb shell settings put system font_scale 2.0
+          sleep 2
+          phase large || broken=1
+          test "$broken" = 0
+      - name: Delete isolated material
+        if: always()
+        run: rm -f "$RUNNER_TEMP/receiver.key" "$RUNNER_TEMP/subject.apk" "$RUNNER_TEMP/old.apk" "$RUNNER_TEMP/check-installed.apk" "$RUNNER_TEMP/out/probe.jks"
