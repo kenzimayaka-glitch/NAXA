@@ -13,6 +13,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
+@org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[35],application=android.app.Application::class,qualifiers="w360dp-h740dp")
 class AccessRegressionTest {
@@ -77,5 +78,59 @@ class AccessRegressionTest {
         Assert.assertEquals("•••••",rendered())
         field.assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
     }
+ }
+
+ @Test fun accountDraftOnly(){
+    for(tag in listOf("fr","en","ar","ff-CM")){
+        val uri=servicesAccountUri(tag)
+        Assert.assertEquals("https",uri.scheme)
+        Assert.assertEquals("wa.me",uri.host)
+        Assert.assertEquals("/237681972237",uri.path)
+        Assert.assertEquals(setOf("text"),uri.queryParameterNames)
+        Assert.assertTrue(uri.getQueryParameter("text")!!.contains("NAXA Services"))
+    }
+ }
+ @Test fun dayFrench()=render("fr",true,1f,"Besoin d’un compte ?")
+ @Test fun nightEnglish()=render("en",false,1f,"Need an account?")
+ @Test fun dayArabic()=render("ar",true,1f,"هل تحتاج إلى حساب؟")
+ @Test fun nightArabicLarge()=render("ar",false,2f,"هل تحتاج إلى حساب؟")
+ private fun render(tag:String,light:Boolean,scale:Float,label:String){
+    var forgot=false
+    lateinit var view:android.view.View
+    screen.setContent {
+        val ctx=androidx.compose.ui.platform.LocalContext.current
+        val cfg=remember { android.content.res.Configuration(ctx.resources.configuration).apply{setLocale(java.util.Locale.forLanguageTag(tag))} }
+        val local=remember {ctx.createConfigurationContext(cfg)}
+        view=androidx.compose.ui.platform.LocalView.current
+        CompositionLocalProvider(androidx.compose.ui.platform.LocalContext provides local,
+            androidx.compose.ui.platform.LocalConfiguration provides cfg,
+            androidx.compose.ui.platform.LocalLayoutDirection provides if(tag=="ar") LayoutDirection.Rtl else LayoutDirection.Ltr,
+            LocalDensity provides Density(LocalDensity.current.density,scale)) {
+            NaxaServicesTheme(light=light){
+                LoginScreen(false,null,tag,{_,_,_->},{forgot=true},{},light,{})
+            }
+        }
+    }
+    screen.onNodeWithTag("locale-"+tag).assertIsSelected()
+    screen.onNodeWithTag("access-account").assertTextContains(label).assertHasClickAction()
+    screen.onNodeWithTag("login-theme-toggle").assertIsDisplayed()
+    screen.onNodeWithTag("business-photo-backdrop").assertIsDisplayed()
+    screen.waitForIdle()
+    screen.runOnIdle {
+        val bitmap=android.graphics.Bitmap.createBitmap(view.width,view.height,android.graphics.Bitmap.Config.ARGB_8888)
+        view.draw(android.graphics.Canvas(bitmap))
+        val output=java.io.File(System.getenv("RUNNER_TEMP"),"access-"+tag+"-"+light+".png")
+        output.outputStream().use { check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it)) }
+    }
+    screen.onNodeWithTag("access-account").performScrollTo().assertIsDisplayed()
+    val recover=screen.onNodeWithTag("access-recover").performScrollTo().assertIsDisplayed()
+    val a=screen.onNodeWithTag("access-stay").fetchSemanticsNode().boundsInRoot
+    val b=recover.fetchSemanticsNode().boundsInRoot
+    if(scale==1f){
+        Assert.assertTrue(if(tag=="ar") b.right<=a.left else a.right<=b.left)
+        Assert.assertTrue(a.top<b.bottom && b.top<a.bottom)
+    }
+    recover.performClick()
+    screen.runOnIdle { Assert.assertTrue(forgot) }
  }
 }
