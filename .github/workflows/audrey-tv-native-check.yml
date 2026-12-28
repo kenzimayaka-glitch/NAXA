@@ -1,0 +1,104 @@
+name: NAXA TV Android · CONSENT19 f310ed0bf
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/audrey-tv-native-check.yml']
+permissions:
+  contents: read
+jobs:
+  home:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: audreymendomo23-netizen/FAMILLE-NAXA
+          ref: f310ed0bf3bfa43c28f30f31cf4d4fb54124176b
+          persist-credentials: false
+          sparse-checkout: |
+            apps/naxa-tv/app
+            apps/naxa-tv/guide
+            apps/naxa-tv/tests
+            apps/naxa-tv/supabase
+            docs/apps/naxa-tv/recensement
+      - name: Contrôler les entrées et isoler les sources TV
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "f310ed0bf3bfa43c28f30f31cf4d4fb54124176b"
+          mv apps/naxa-tv tv
+          python3 - <<'PY'
+          import hashlib
+          from pathlib import Path
+          logo=Path('tv/app/src/main/res/drawable-nodpi/naxa_tv.jpg').read_bytes()
+          assert hashlib.sha1(b'blob %d\0'%len(logo)+logo).hexdigest()=='eea9fa4e1d0b531c4176c6c951024ad9d4c06752'
+          for p,h in {"docs/apps/naxa-tv/recensement/ATLAS_TV_OFFICIELLES_2026-12-23.tsv":"945619fe0eebd19c6b4f352a77c62d9133851919","docs/apps/naxa-tv/recensement/RADIOS_CM_FLUX_CANDIDATS_2026-12-23.tsv":"8d8e0312e1addb3adc37d5f6af53e7101e69507e","docs/apps/naxa-tv/recensement/REGISTRE_API_LIBRES_2026-12-23.json":"b6e216152a7b17c25d7d732ae201daa9e7a2f4ac","docs/apps/naxa-tv/recensement/YOUTUBE_LIVE_2026-12-23.tsv":"313ca79ae5f5ffd096fbe32d15ec56571e7770da","docs/apps/naxa-tv/recensement/catalogue_01.tsv":"a8bdea0672ccfc641a2d76fcd6b56b18c9339877","docs/apps/naxa-tv/recensement/catalogue_02.tsv":"25cb76d2b8ba148e9fad89a6e5e01ef6c9c0cb74","docs/apps/naxa-tv/recensement/catalogue_03.tsv":"31d76e364834530cc86ecc1ca3778a76c6b96efa","docs/apps/naxa-tv/recensement/catalogue_04.tsv":"265f98dc25dfbf310eadf06f0ff5c04c88eeacc4","docs/apps/naxa-tv/recensement/catalogue_05.tsv":"c6a8cc5190887ab83a46a078c5cacee968ddb539","docs/apps/naxa-tv/recensement/catalogue_06.tsv":"68b2348744f2d0c210dbdd28725f041d2d66bd6f"}.items():
+              b=Path(p).read_bytes()
+              assert hashlib.sha1(b'blob %d\0'%len(b)+b).hexdigest()==h
+              dest=Path('tv')/p
+              dest.parent.mkdir(parents=True,exist_ok=True)
+              dest.write_bytes(b)
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Compiler, tester et assembler sans publication
+        working-directory: tv
+        run: |
+          gradle --no-daemon --max-workers=2 :app:assembleDebug :app:assembleDebugAndroidTest
+          cp app/build/outputs/apk/debug/app-debug.apk ../first.apk
+          cp app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk ../tests.apk
+          gradle --no-daemon --max-workers=2 -PtvQaUpdate=true :app:assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk ../next.apk
+      - name: Activer KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Préparer les gestes Android
+        run: |
+          cat > test.sh <<'EOS'
+          set -euo pipefail
+          mkdir -p captures
+          adb install -t first.apk
+          adb install -t tests.apk
+          for mode in window_animation_scale transition_animation_scale animator_duration_scale; do adb shell settings put global "$mode" 0; done
+          adb shell wm size 1080x2400
+          adb shell wm density 340
+          adb shell input keyevent 82
+          inst(){
+            adb shell am instrument -w -e class "cm.naxa.tv.$1" cm.naxa.tv.test/androidx.test.runner.AndroidJUnitRunner | tee "captures/$1.log"
+            grep -Eq '^OK \(1 test\)' "captures/$1.log"
+          }
+          inst UpdateMatrix19Test
+          adb exec-out run-as cm.naxa.tv tar -cf - files/surface > captures/surfaces.tar
+          adb shell run-as cm.naxa.tv mkdir -p files
+          adb shell -T 'run-as cm.naxa.tv sh -c "cat >files/next.apk"' < next.apk
+          inst UpdateDeviceTest#beforeUpdate
+          adb shell screenrecord --time-limit 165 --size 540x1200 /sdcard/consent.mp4 &
+          trap 'adb shell pkill -INT screenrecord || true; sleep 2; adb pull /sdcard/consent.mp4 captures/ || true; cat captures/os.log; adb logcat -d -s AndroidRuntime:E | tail -30' EXIT
+          adb shell am instrument -w -e class cm.naxa.tv.InstallConsent19Test#consent cm.naxa.tv.test/androidx.test.runner.AndroidJUnitRunner > captures/os.log &
+          python3 tv/tests/consent19.py
+          inst InstallConsent19Test#returned
+          inst UpdateDeviceTest#afterUpdate
+          EOS
+      - name: Matrice Android 15
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-front emulated -camera-back none
+          script: bash test.sh
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: consent-19-${{ github.run_id }}
+          path: captures/
+          retention-days: 14
