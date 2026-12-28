@@ -1,4 +1,4 @@
-name: Vigil Android · Catalogue et droits sans appareil · fcd742ce
+name: Vigil Android · Reprise JVM de la récupération · fcd742ce
 on:
   push:
     branches: [ci/vigil-android-22b01305]
@@ -112,93 +112,20 @@ jobs:
                   repos.add(1,mirror)
               }
           }
-          allprojects { tasks.withType(Test).configureEach { systemProperty "robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2"; maxHeapSize="3g" } }
+          allprojects { tasks.withType(Test).configureEach { systemProperty "robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2"; maxHeapSize="3g" } }
           EOF
-          (
-          export ORG_GRADLE_PROJECT_securityPublishableKey="$(jq -r '.securityPublishableKey' "$RUNNER_TEMP/vigil-props")"
-          export ORG_GRADLE_PROJECT_securityMediaOrigin="$(jq -r '.securityMediaOrigin' "$RUNNER_TEMP/vigil-props")"
-          gradle -I "$RUNNER_TEMP/central.gradle" -p apps/android/naxa-security/standalone --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx5g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" :naxa-security:assembleRelease >"$RUNNER_TEMP/release.log" 2>&1 || {
-            grep -E '^e: .*\.kt[s]?:[0-9]+' "$RUNNER_TEMP/release.log" | cut -c1-165 | tail -18 || true
-            exit 1
-          }
-          )
-          gradle -I "$RUNNER_TEMP/central.gradle" -p apps/android/naxa-security/standalone --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx5g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" :naxa-security:compileDebugAndroidTestKotlin :naxa-security:testDebugUnitTest --tests cm.naxa.naxasecurity.VigilRecoveryUiTest >"$RUNNER_TEMP/build.log" 2>&1 || {
-            grep -E '^e: .*\.kt[s]?:[0-9]+|^Execution failed|^> Task.*FAILED|^\S+ > .* FAILED|^Task .*not found|^\* What went wrong|^> Could not resolve' "$RUNNER_TEMP/build.log" | cut -c1-182 | head -28 || true
-            exit 1
-          }
-      - name: Contrôler le paquet Release non signé en privé
-        if: always()
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          from zipfile import ZipFile
-          import hashlib
-          packages=list(Path('apps/android/naxa-security/build/outputs/apk/release').glob('*unsigned.apk'))
-          assert len(packages)==1
-          with ZipFile(packages[0]) as apk:
-              dex=[apk.read(n) for n in apk.namelist() if n.startswith('classes') and n.endswith('.dex')]
-              import os,json
-              conf=Path(os.environ['RUNNER_TEMP'])/'vigil-props'
-              assert all(any(val.encode() in d for d in dex) for val in json.loads(conf.read_text()).values())
-              assert any(b'/functions/v1/vigil-media' in d for d in dex)
-              conf.unlink()
-              import struct,zlib
-              profile=apk.read('assets/dexopt/baseline.prof')
-              metadata=apk.read('assets/dexopt/baseline.profm')
-              assert profile[:8]==b'pro\x00010\x00' and metadata[:4]==b'prm\x00'
-              nd,rawlen,packed=struct.unpack_from('<BII',profile,8)
-              data=zlib.decompress(profile[17:])
-              assert len(profile)==packed+17 and len(data)==rawlen
-              p=0
-              headers=[]
-              for _ in range(nd):
-                  keylen,classes,hot,crc,methods=struct.unpack_from('<HHIII',data,p)
-                  p+=16
-                  key=data[p:p+keylen].decode()
-                  p+=keylen
-                  d=next(d for d in dex if crc in (zlib.crc32(d),struct.unpack_from('<I',d,8)[0]))
-                  assert struct.unpack_from('<I',d,88)[0]==methods
-                  headers.append((d,classes,hot,methods))
-              def descriptor(d,t):
-                  typ=struct.unpack_from('<I',d,68)[0]
-                  strings=struct.unpack_from('<I',d,60)[0]
-                  index=struct.unpack_from('<I',d,typ+t*4)[0]
-                  off=struct.unpack_from('<I',d,strings+index*4)[0]
-                  while d[off]&128: off+=1
-                  return d[off+1:d.index(0,off+1)]
-              wanted={('Lcm/naxa/naxasecurity/'+c+';').encode() for c in ('MainActivity','MainActivityKt','VigilDestinationsKt','VigilLocale','SecurityScreensKt','VigilSearchKt','VigilSessionGuardKt','SecurityNativeWorkspaceKt')}
-              found=set()
-              hotfound=set()
-              total=0
-              for d,n,h,m in headers:
-                  mid=0
-                  stop=p+h
-                  while p<stop:
-                      delta,ic=struct.unpack_from('<HH',data,p)
-                      p+=4
-                      assert ic==0
-                      mid+=delta
-                      methods=struct.unpack_from('<I',d,92)[0]
-                      typ=struct.unpack_from('<H',d,methods+8*mid)[0]
-                      c=descriptor(d,typ)
-                      if c in wanted:hotfound.add(c); total+=1
-                  assert p==stop
-                  t=0
-                  for _ in range(n):
-                      t+=struct.unpack_from('<H',data,p)[0]
-                      p+=2
-                      found.add(descriptor(d,t))
-                  p+=(2*m+7)//8
-              print('OK ART',len(profile),len(metadata),len(found & wanted),len(hotfound),total)
-              assert p==len(data) and wanted<=found and hotfound==wanted
-
-              print('Configuration HTTPS et accès public embarqués')
-              assert dex and not any('vigil_network_test' in n for n in apk.namelist())
-              assert all(not any(t in d for d in dex) for t in (b'sec_vigil_transaction',b'127.0.0.1:18763',b'vigil_lab_retry',b'VigilDebugCommandsKt',b'vigil-android-test.invalid'))
-              assert all(any(t in d for d in dex) for t in (b'sec_case_action',b'sec_support_action',b'vigil_case_receipts',b'vigil_patrol_receipts'))
-          print('Release unsigned isolation passed',hashlib.sha256(packages[0].read_bytes()).hexdigest())
-          PY
-      - name: Vérifier les contrats et le coût de recherche
+          rm -f "$RUNNER_TEMP/vigil-props"
+          if ! gradle -I "$RUNNER_TEMP/central.gradle" -p apps/android/naxa-security/standalone --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx5g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" :naxa-security:testDebugUnitTest --tests cm.naxa.naxasecurity.VigilRecoveryUiTest >"$RUNNER_TEMP/build.log" 2>&1; then
+            if grep -q 'MavenArtifactFetcher.fetchArtifact' apps/android/naxa-security/build/test-results/testDebugUnitTest/TEST-*.xml && grep -q 'classMethod FAILED' "$RUNNER_TEMP/build.log"; then
+              echo 'Reprise de résolution du moteur de test'
+              sed -i 's%https://maven-central.storage-download.googleapis.com/maven2"; maxHeapSize%https://repo.maven.apache.org/maven2"; maxHeapSize%' "$RUNNER_TEMP/central.gradle"
+              gradle -I "$RUNNER_TEMP/central.gradle" -p apps/android/naxa-security/standalone --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx5g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" :naxa-security:testDebugUnitTest --tests cm.naxa.naxasecurity.VigilRecoveryUiTest >"$RUNNER_TEMP/build.log" 2>&1
+            else
+              grep -E '^e: .*\.kt[s]?:[0-9]+|^Execution failed|^> Task.*FAILED|^\S+ > .* FAILED' "$RUNNER_TEMP/build.log" | cut -c1-172 | head -15 || true
+              exit 1
+            fi
+          fi
+      - name: Vérifier le refus et la conservation de la saisie
         if: always()
         run: |
           python3 - <<'PY'
