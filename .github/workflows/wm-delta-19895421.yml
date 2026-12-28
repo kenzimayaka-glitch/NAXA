@@ -1,4 +1,4 @@
-name: WideMeet targeted laboratory
+name: WideMeet IME
 on:
   push:
     branches: ['qa/widemeet-delta-19895421']
@@ -7,104 +7,78 @@ permissions:
   contents: read
 jobs:
   delta:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - api: 26
+            arch: x86
+          - api: 35
+            arch: x86_64
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 38
     env:
-      SOURCE: 233f7694a4c05e25c769c5584727e50a3ba9ca67
+      SOURCE: 1c686cac730a3c5ec0016c887d75ea960abb0244
     steps:
-      - name: Créer une clé de réception à usage unique
-        id: key
-        run: |
-          umask 077
-          openssl genpkey -algorithm X25519 -out "$RUNNER_TEMP/receiver.pem"
-          openssl pkey -in "$RUNNER_TEMP/receiver.pem" -pubout -outform der | tail -c 32 | od -An -tx1 | tr -d ' \n' > "$RUNNER_TEMP/public.txt"
-          echo "pub=$(cat "$RUNNER_TEMP/public.txt")" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v4
+      - name: Code public WideMeet contrôlé
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          name: wm-receive-${{ steps.key.outputs.pub }}
-          path: ${{ runner.temp }}/public.txt
-          retention-days: 1
-      - id: receive
-        name: Vérifier la capsule et les empreintes Git en mémoire
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          /usr/bin/python3 - <<'PY'
-          import base64, pathlib, os, hashlib, json, time, zlib, urllib.request, urllib.error, shutil
-          from cryptography.hazmat.primitives import serialization, hashes
-          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
-          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-          keyfile=pathlib.Path(os.environ['RUNNER_TEMP'])/'receiver.pem'
-          private=serialization.load_pem_private_key(keyfile.read_bytes(),password=None)
-          keyfile.unlink()
-          key=HKDF(hashes.SHA256(),32,None,b'wm-delta').derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('ad0611e63e8a5b633c3ac9bf78d95addfedc4e24958c1919c76a47df811d9a64'))))
-          req=urllib.request.Request('https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/wm-delta.capsule?ref=qa%2Fwidemeet-delta-19895421',headers={'Authorization':'Bearer '+os.environ.pop('GH_TOKEN'),'Accept':'application/vnd.github.raw+json'})
-          for attempt in range(42):
-              try:
-                  with urllib.request.urlopen(req,timeout=15) as response:
-                      data=json.loads(response.read())
-                  break
-              except urllib.error.HTTPError as e:
-                  if e.code!=404:raise
-                  time.sleep(10)
-          else:raise SystemExit('No capsule')
-          manifest=data['manifest']
-          assert hashlib.sha256(manifest.encode()).hexdigest()=='f42ac605c704e7e21e3e904dc0042813132d8ada88da1016a0476164f85fac7a'
-          files={}
-          for i,part in enumerate(data['parts']):
-              blob=base64.b64decode(part)
-              payload=AESGCM(key).decrypt(blob[:12],blob[12:],str(i).encode())
-              files.update(json.loads(zlib.decompress(payload)))
-          expected=json.loads(manifest)
-          assert files.keys()==expected.keys()
-          os.umask(0o077)
-          for path,h in expected.items():
-              raw=base64.b64decode(files[path])
-              assert hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\x00'+raw).hexdigest()==h
-              out=pathlib.Path(path)
-              assert not out.is_absolute() and '..' not in out.parts
-              out.parent.mkdir(parents=True,exist_ok=True)
-              out.write_bytes(raw)
-          print('Verified files',len(files))
-          PY
+          repository: audreymendomo23-netizen/FAMILLE-NAXA
+          ref: 1c686cac730a3c5ec0016c887d75ea960abb0244
+          persist-credentials: false
+          fetch-depth: 1
+          sparse-checkout: |
+            apps/android/widemeet
+            packages/core-android
+      - name: Vérifier la révision
+        run: test "$(git rev-parse HEAD)" = "$SOURCE"
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
-        if: ${{ !cancelled() && steps.receive.outcome == 'success' }}
+        if: success()
         with:
           java-version: '17'
           distribution: temurin
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
-        if: ${{ !cancelled() && steps.receive.outcome == 'success' }}
+        if: success()
         with:
           gradle-version: '8.14.3'
           cache-disabled: true
-      - name: Vérifier la construction Release sans identité ni publication
+      - name: Compile isolated debug and targeted tests
+        id: build
+        if: success()
         working-directory: apps/android/widemeet/standalone
         run: |
-          set -euo pipefail
-          trap 'rm -rf ../build/outputs/apk' EXIT
-          timeout 15m gradle --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process -PWM_MEDIA_ENABLED=true -PWM_CONNECT_ENABLED=true -PWM_PUSH_ENABLED=true -PWM_MAIL_ENABLED=true -PWM_CHAT_MEDIA_ENABLED=true -PWM_SUPPORT_RECOVERY_ENABLED=true -PWM_RECOVERY_ENABLED=true -PWM_REPORTS_ENABLED=true -PWM_EXTERNAL_ENABLED=true -PWM_NOTICES_ENABLED=true -PWM_PRESENCE_ENABLED=true -PWM_RECORDING_STORAGE_ENABLED=true -PWM_SERIES_ENABLED=true -PWM_MINUTES_ENABLED=true :widemeet:assembleRelease :widemeet:assembleDebugAndroidTest > "$RUNNER_TEMP/g" 2>&1 || {
-            grep -E '(^e: .*kt:|Could not (find|resolve|download) |^[*] What went wrong|^Execution failed|^Plugin .id|^FAILURE|^> )' "$RUNNER_TEMP/g" | head -24 | cut -c1-220 || true
+          timeout 10m gradle --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process -PWM_RECOVERY_ENABLED=true -PWM_AUTH_FUNCTION_URL=https://127.0.0.1:1/functions/v1/widemeet-auth :widemeet:assembleDebug :widemeet:assembleDebugAndroidTest > "$RUNNER_TEMP/g" 2>&1 || {
+            grep -E '(^e: .*kt:|Could not (find|resolve|download) |^[*] What went wrong|^Execution failed|^Plugin .id|^FAILURE|^> )' "$RUNNER_TEMP/g" | head -24 | cut -c1-230 || true
             exit 1
           }
+          sudo chmod 666 /dev/kvm
+      - name: Clavier et double retour sur émulateur jetable
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          arch: ${{ matrix.arch }}
+          target: default
+          profile: pixel_2
+          disk-size: 3072M
+          disable-animations: false
+          emulator-boot-timeout: 420
+          working-directory: apps/android/widemeet/standalone
+          script: |
+            timeout 7m gradle --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process -PWM_RECOVERY_ENABLED=true -PWM_AUTH_FUNCTION_URL=https://127.0.0.1:1/functions/v1/widemeet-auth -Pandroid.testInstrumentationRunnerArguments.class=cm.naxa.widemeet.WideMeetImeTest :widemeet:connectedDebugAndroidTest > "$RUNNER_TEMP/tests" 2>&1
+      - name: Verify test results
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
           python3 - <<'PY'
-          import os,zipfile,hashlib,subprocess,re
-          from pathlib import Path
-          sdk=Path(os.environ['ANDROID_HOME'])/'build-tools'
-          tools=next(t for t in sorted(sdk.iterdir(),reverse=True) if (t/'apksigner').exists() and (t/'aapt').exists())
-          apk,=Path('../build/outputs/apk/release').glob('*-unsigned.apk')
-          with zipfile.ZipFile(apk) as z:
-              entries=z.namelist()
-              assert len(entries)==len(set(entries))
-              assert {'AndroidManifest.xml','classes.dex'}<=set(entries)
-              assert not any(re.search(r'(?i)(^META-INF/[^/]+\.(SF|RSA|DSA|EC)$|\.(jks|keystore|p12|pfx|pem|key)$|(^|/)(\.env|google-services\.json|service-account\.json|key\.properties)$)',name) for name in entries)
-          info=subprocess.check_output([tools/'aapt','dump','badging',apk],stderr=subprocess.DEVNULL).decode()
-          assert "package: name='cm.naxa.widemeet' versionCode='4' versionName='0.1.3'" in info
-          assert "sdkVersion:'26'" in info and "targetSdkVersion:'35'" in info
-          assert "launchable-activity: name='cm.naxa.widemeet.MainActivity'" in info
-          assert 'application-debuggable' not in info and 'application-testOnly' not in info
-          for abi in ['arm64-v8a','armeabi-v7a']: assert any(l.startswith('native-code:') and "'"+abi+"'" in l for l in info.splitlines())
-          p=subprocess.run([tools/'apksigner','verify',apk],capture_output=True)
-          assert p.returncode==1 and b'DOES NOT VERIFY' in p.stdout+p.stderr
-          print("WM_UNSIGNED_ONLY 0.1.3 code=4 min=26 target=35 ABI=2 bytes="+str(apk.stat().st_size)+" sha256="+hashlib.sha256(apk.read_bytes()).hexdigest())
+          import xml.etree.ElementTree as ET,glob
+          records=[]
+          for f in glob.glob('apps/android/widemeet/build/outputs/androidTest-results/**/*.xml',recursive=True):
+              for t in ET.parse(f).iter('testcase'):
+                  records.append(t)
+                  print(t.get('name'),[c.tag for c in t])
+                  for e in t.findall('failure'):
+                      import re
+                      m=re.search(r'WM_IME route=[a-z]+ dark=(?:true|false) stage=[a-z]+ mode=[0-9]+ height=-?[0-9]+ insets=[0-9]+ frame=[0-9]+ overlap=[0-9]+ key=\w+ paste=\w+ focus=\w+ first=\w+ kept=\w+ second=\w+ type=\w+',e.text or '')
+                      print(m[0] if m else 'no IME trace')
+          assert len(records)==12 and all(not any(c.tag in ('failure','error','skipped') for c in t) for t in records)
           PY
