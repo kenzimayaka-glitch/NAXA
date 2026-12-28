@@ -1,0 +1,132 @@
+name: NAXA TV Android · WIN24 e49b98f5d
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/audrey-tv-vm-check.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  home:
+    runs-on: windows-2022
+    environment:
+      name: production
+      deployment: false
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 28
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip -q install cryptography
+      - name: Réception de la révision Android sans secrets de production
+        run: |
+          umask 077
+          python - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          k=X25519PrivateKey.generate()
+          Path('recipient.key').write_bytes(k.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          Path('pub.txt').write_text(k.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex())
+          PY
+          echo "PUB=$(cat pub.txt)" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.PUB }}
+          path: pub.txt
+          retention-days: 1
+      - name: Contrôle des empreintes et récupération temporaire
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import os, time, json, zlib, hashlib, base64, urllib.request
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          run=os.environ['GITHUB_RUN_ID']
+          url='https://api.github.com/repos/'+os.environ['GITHUB_REPOSITORY']+'/contents/.github/workflows/audrey-tv-vm-check.yml?ref=main'
+          request=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github.raw+json','Cache-Control':'no-cache'})
+          prefix='# tv '+run+' '
+          for attempt in range(90):
+              with urllib.request.urlopen(request,timeout=20) as response: text=response.read().decode()
+              records=[s[len(prefix):] for s in text.splitlines() if s.startswith(prefix)]
+              if len(records)==1:break
+              time.sleep(6)
+          else:raise SystemExit('Source timeout')
+          private=X25519PrivateKey.from_private_bytes(Path('recipient.key').read_bytes())
+          Path('recipient.key').unlink()
+          files={}
+          for i,record in enumerate(records):
+              data=base64.b64decode(record,validate=True)
+              context=(run+':'+str(i)).encode()
+              shared=private.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+              key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=context).derive(shared)
+              raw=AESGCM(key).decrypt(data[32:44],data[44:],context)
+              assert hashlib.sha256(raw).hexdigest()==["6895c2bc4d9a73d5f2589766ebffa11cc8130aef263b106420308a6f8b9de365"][i]
+              files.update(json.loads(zlib.decompress(raw)))
+          print("Audrey e49b98f5de123bde09874452af24251dced3a2e7")
+          for p,v in files.items():
+              dest=Path('tv')/Path(p).relative_to('apps/naxa-tv')
+              assert '..' not in dest.parts
+              dest.parent.mkdir(parents=True,exist_ok=True)
+              dest.write_bytes(v.encode())
+          print(len(files),'sources Android contrôlées')
+          PY
+      - name: Vérifier et ouvrir la copie scellée sur Windows isolé
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TRANSPORT_KEY: ${{ secrets.ANDROID_TRANSPORT_KEY_B64 }}
+          TRANSPORT_CERT: ${{ secrets.ANDROID_TRANSPORT_CERT_B64 }}
+        run: |
+          import base64,io,pathlib,hashlib,os,subprocess,zipfile,shutil,tempfile
+          assert os.environ['GITHUB_REPOSITORY']=='kenzimayaka-glitch/NAXA' and os.environ['RUNNER_ENVIRONMENT']=='github-hosted'
+          key,cert=[base64.b64decode(os.environ.pop(k),validate=True) for k in ['TRANSPORT_KEY','TRANSPORT_CERT']]
+          data=subprocess.run(['gh','api','repos/kenzimayaka-glitch/NAXA/actions/artifacts/18044730588/zip'],capture_output=True,timeout=120,check=True).stdout
+          assert 'sha256:'+hashlib.sha256(data).hexdigest()=='sha256:e6590072f52f93bc76220ebc59e1ed86a1cec609f10f401e0134c2f9a1bd789c'
+          with zipfile.ZipFile(io.BytesIO(data)) as z,tempfile.TemporaryDirectory() as d:
+              assert z.namelist()==['release.cms']
+              a=pathlib.Path(d)/'key'
+              b=pathlib.Path(d)/'cert'
+              a.write_bytes(key)
+              b.write_bytes(cert)
+              binary=shutil.which('openssl') or 'C:/Program Files/Git/usr/bin/openssl.exe'
+              subprocess.run([binary,'cms','-decrypt','-binary','-inform','DER','-out','file.apk','-inkey',str(a),'-recip',str(b)],input=z.read('release.cms'),capture_output=True,check=True,timeout=120)
+          assert hashlib.sha256(pathlib.Path('file.apk').read_bytes()).hexdigest()=='8f218ab396ba614c932e01a7ed10f92f9d1394f0b29b94a2220a19c213044169'
+          print("WINDOWS_ARCHIVE_VERIFIED")
+      - name: Contrôle sur Windows PowerShell hors appareil
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($PSVersionTable.PSVersion.Major -ne 5) { throw 'PowerShell' }
+          if ((Get-FileHash tv/NaxaTv24.ps1).Hash -ne '19ee4649bba7dadffdeb181f6b93f879160c4cff75e9eecfe05523a7a2c324c5') { throw 'script' }
+          if ((Get-FileHash file.apk).Hash -ne '8f218ab396ba614c932e01a7ed10f92f9d1394f0b29b94a2220a19c213044169') { throw 'download' }
+          $dir = (New-Item -Type Directory -Path parts).FullName
+          $stream = [IO.File]::OpenRead((Resolve-Path file.apk).Path)
+          $buf = New-Object byte[] 524288
+          $i = 0
+          try {
+            while (($n = $stream.Read($buf,0,$buf.Length)) -gt 0) {
+              $out = Join-Path $dir ('part{0:D3}.bin' -f $i)
+              $dest = [IO.File]::Create($out)
+              try { $dest.Write($buf,0,$n) } finally { $dest.Dispose() }
+              Write-Host "SEGMENT $i $((Get-FileHash $out).Hash)"
+              $i++
+            }
+          } finally { $stream.Dispose() }
+          if ($i -ne 113) { throw 'segment count' }
+          & .\tv\NaxaTv24.ps1 -Mode ValidateOnly -Parts $dir
+          $last = Join-Path $dir 'part112.bin'
+          $buf = [IO.File]::ReadAllBytes($last)
+          $buf[0] = $buf[0] -bxor 1
+          [IO.File]::WriteAllBytes($last,$buf)
+          $caught = $false
+          try { & .\tv\NaxaTv24.ps1 -Mode ValidateOnly -Parts $dir } catch { $caught = $_.Exception.Message -eq 'STOP: APK digest' }
+          if (!$caught) { throw 'altered part' }
+          Write-Host 'ALTERED_PAYLOAD_REJECTED'
