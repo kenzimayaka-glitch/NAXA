@@ -1,0 +1,115 @@
+name: My NAXA - STAFF isolated fd10ed51
+on:
+  push:
+    branches: [qualification/mynaxa-services-isole-20261228]
+    paths: ['.github/workflows/mn-staff-fd10ed51.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    permissions:
+      contents: read
+      actions: read
+
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/qualification/mynaxa-services-isole-20261228' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+          cache-disabled: true
+      - name: Créer une clé de réception à usage unique
+        id: key
+        run: |
+          umask 077
+          openssl genpkey -algorithm X25519 -out "$RUNNER_TEMP/receiver.pem"
+          openssl pkey -in "$RUNNER_TEMP/receiver.pem" -pubout -outform der | tail -c 32 | od -An -tx1 | tr -d ' \n' > "$RUNNER_TEMP/public.txt"
+          echo "pub=$(cat "$RUNNER_TEMP/public.txt")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mn-build-${{ steps.key.outputs.pub }}
+          path: ${{ runner.temp }}/public.txt
+          retention-days: 1
+      - name: Vérifier la capsule et les empreintes Git en mémoire
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          /usr/bin/python3 - <<'PY'
+          import base64, pathlib, os, hashlib, json, time, zlib, urllib.request, urllib.error, shutil
+          from cryptography.hazmat.primitives import serialization, hashes
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          keyfile=pathlib.Path(os.environ['RUNNER_TEMP'])/'receiver.pem'
+          private=serialization.load_pem_private_key(keyfile.read_bytes(),password=None)
+          keyfile.unlink()
+          run=os.environ["GITHUB_RUN_ID"]
+          req=urllib.request.Request('https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/my-naxa-build-'+run+'.sealed?ref=qualification%2Fmynaxa-services-isole-20261228',headers={'Authorization':'Bearer '+os.environ.pop('GH_TOKEN'),'Accept':'application/vnd.github.raw+json'})
+          for attempt in range(90):
+              try:
+                  with urllib.request.urlopen(req,timeout=18) as r: parts=r.read().decode().strip().split('.')
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(10)
+          else: raise SystemExit('No capsule')
+          def receive(i,part):
+              wire=base64.b64decode(part,validate=True)
+              ctx=('mn-build-fd10ed51-'+run+'-'+str(i)).encode()
+              key=HKDF(hashes.SHA256(),32,None,ctx).derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('bf376de430753c8158cc3a4348f563bf7a90dea7cfdba41a1fbaf8c4be6fad4f'))))
+              return AESGCM(key).decrypt(wire[:12],wire[12:],ctx)
+          digests=["845f7faaf4df1ef123dbadb2e76c4817359a6d0757d87baab47e67c836d98b06","5644ae7d5bd47fecca58281810d8ce07ac53ade7f5d63addfba3c6a19ca42f80","24187ba6e6181a37c43cecff0b0bd39fc99ae8ba9f44bf06d396576546fc8a3b","df6fd5e403ff3948d66a727c146bed9cad7072dab94c08fb45ac89487dd1f1f8","375eae594c980cc9255adec9fc04c004b0409fb1c9f07dcb4091bea287cb61e8","d0f656ce582931707dc8d821ae8b7895f9f5f7c85b9fce576827d5cdd6f71eb2","010c6f535ebe46d53dc939208fb4fb71c3b9085a1b6be0e1ebcf881b4bfe52e6","0dd8f551104e66282440fc8db1773d019a0ae4d220109961a8177a26a826cb97","bba594142b6c7a0b99596d45c210fae373ce39a19fda1d3f733a4dd5ef775eaf","5eb86f34d0c49a6ceee2c45accc8743220ac9484d225045f22883e0822fda5d0","f5ecdc0d63d000eb97b91ff54c5fa52625be9a8d80e59568cc9c1cbdcb9f51c9","8c9298d113672e1ed7d7150802638ce41f98a4c1d61cf471e01b1a5fe5487ba8","c507af2c5f83c0cd6ecf6653d4865074d758644ea019a581f94ce2a617efc34b","df68d07644c23a8be6267024836bc22e23fca91d9d28185d13aa3e70dd38a9a8","4796c5823123cd61aa675833e9c60722d1b92027151a0ada942e0a4c768a520e"]
+          assert len(parts)==len(digests)
+          for i,part in enumerate(parts):
+              data=receive(i,part)
+              assert hashlib.sha256(data).hexdigest()==digests[i]
+              for path,blob,val in json.loads(zlib.decompress(data)):
+                  target=pathlib.Path(path)
+                  assert not target.is_absolute() and '..' not in target.parts and not target.exists()
+                  raw=base64.b64decode(val)
+                  assert hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()==blob
+                  target.parent.mkdir(parents=True,exist_ok=True)
+                  target.write_bytes(raw)
+          print("MN_SOURCES_OK")
+          PY
+      - name: Isolated JVM and Compose checks
+        run: |
+          set -eu
+          cp android/qualification/services-isolated.mjs lab/bridge.mjs
+          export MN_SERVICES_BRIDGE="$PWD/lab/bridge.mjs"
+          export ORG_GRADLE_PROJECT_MY_NAXA_AUTH_ORIGIN=https://fixture.invalid
+          export MY_NAXA_PUBLISHABLE_KEY=sb_publishable_fixture_only_not_a_key
+          RC=0
+          gradle --no-daemon -p android --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g testDebugUnitTest --tests '*.ServicesProvisionTest' --tests '*.ServicesPanelTest' --tests '*.StaffInventoryTest' compileReleaseKotlin compileDebugAndroidTestKotlin > "$RUNNER_TEMP/tests.log" 2>&1 || RC=$?
+          python3 - <<'PY'
+          import glob,re,xml.etree.ElementTree as ET,pathlib,os
+          raw=(pathlib.Path(os.environ['RUNNER_TEMP'])/'tests.log').read_text()
+          for line in raw.splitlines():
+              if line.startswith(('e: ','FAILURE','Execution failed','Could not resolve','Could not find','ERROR:')):
+                  x=re.sub('.*?([a-zA-Z0-9]+\\.kt:)',r'\1',line)
+                  print('MN_INFO',re.sub('[^a-zA-Z0-9 .:_-]','',x)[:155])
+          count=bad=0
+          for p in glob.glob('android/build/test-results/testDebugUnitTest/TEST-*.xml'):
+              root=ET.parse(p)
+              for case in root.iter('testcase'):
+                  count+=1
+                  for err in list(case):
+                      if err.tag not in ('failure','error','skipped'): continue
+                      bad+=1
+                      lines=re.findall(r'[A-Za-z0-9]+\.kt:\d+|[A-Za-z0-9.]+(?:Error|Exception)|expected:<\d+> but was:<\d+>',err.text or '')
+                      print("MN_FAIL",case.get('name'),','.join(lines[:10]))
+              print("MN_SUITE",root.getroot().get('name').split('.')[-1],len(list(root.iter('testcase'))))
+          print('MN_TESTS',count,'FAILED_OR_SKIPPED',bad)
+          assert count>=16 and bad==0
+          PY
+          test "$RC" = 0
+          echo MN_COMPILE_RELEASE_ANDROID_TEST_OK
+      - if: always()
+        run: rm -rf -- android lab segments "$RUNNER_TEMP/tests.log" "$RUNNER_TEMP/receiver.pem"
