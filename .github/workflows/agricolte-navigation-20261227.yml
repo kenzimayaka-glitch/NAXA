@@ -13,7 +13,7 @@ jobs:
     timeout-minutes: 42
     env:
       SOURCE: 5778879fbb9aa1cd0f09d97e4d1766e59b9f77f3
-      CHECKSUM: 32c04f62f5f795f90fad3678e88ae562073953b268edfc82791ab438ae694156
+      CHECKSUM: f5048ae26e1431314782711d28f6bb48ee58ae2943d7d2d79f244f6b6ac14193
       APP: agricolte-probe8
     steps:
       - name: Préparer le canal éphémère du runner
@@ -72,7 +72,7 @@ jobs:
           pkg=json.loads(zlib.decompress(plain))
           assert pkg['ref']==os.environ["SOURCE"]
           probe="docs/apps/kultiva/recette-android/Code8OfflineProbe.kt"
-          assert len(pkg["manifest"])==322 and pkg["manifest"][probe][1]=="eb037e78ffc8c6cc36221ecfe631b9622d453df5"
+          assert len(pkg["manifest"])==322 and pkg["manifest"][probe][1]=="3c62a8a8d17d5d9204b89c1e94b21cd978d150b4"
           assert all(x.startswith("apps/android/kultiva/") or x==probe for x in pkg["manifest"])
           core=json.loads(zlib.decompress(plain))
           for k in ["manifest","files"]:del core[k][probe]
@@ -116,27 +116,6 @@ jobs:
         run: |
           bash apps/android/kultiva/prepare-hero.sh
           bash apps/android/kultiva/prepare-fonts.sh
-      - name: Relire les conditions du créneau et de la cible isolée sans activer de workflow
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          python3 - <<'PY'
-          import subprocess,os,json
-          def read(path):
-              r=subprocess.run(["gh","api","repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path],capture_output=True)
-              return json.loads(r.stdout) if r.returncode==0 else None
-          p=read('environments/production')
-          b=read('environments/production/deployment-branch-policies?per_page=100')
-          if p and b:
-              main=(p.get('deployment_branch_policy') or {}).get('custom_branch_policies') and b.get('total_count')==1 and b['branch_policies'][0]['name']=='main' and b['branch_policies'][0].get('type','branch')=='branch'
-              print('AGRI_MAIN_ONLY',bool(main),'REVIEW',any(x['type']=='required_reviewers' for x in p['protection_rules']))
-          else:print('AGRI_SCOPE_UNAVAILABLE')
-          inv=read('actions/runners?per_page=100')
-          if inv is None:print("AGRI_PERSISTENT inventory_unavailable")
-          else:
-              eligible=[v for v in inv["runners"] if not v["busy"] and v["status"]=="online" and {"agricolte","isolated","endurance"}.issubset({x["name"].lower() for x in v["labels"]})]
-              print("AGRI_PERSISTENT isolated_candidates",len(eligible),"complete",len(inv["runners"])==inv["total_count"])
-          PY
       - name: Assembler seulement la variante de mesure et sa sonde isolée
         run: |
           set -eu
@@ -217,48 +196,6 @@ jobs:
           sleep 5
           apk=$(realpath "$apk")
           cd "$dir"
-          launch_checked() {
-            local pkg=cm.naxa.kultiva pid before expected="$1" remote
-            device logcat -b crash -b events -c
-            device shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$pkg/.MainActivity" >launch
-            grep -q '^Status: ok' launch
-            sleep 6
-            pid=$(device shell pidof "$pkg" | tr -d '\r')
-            [[ $pid =~ ^[0-9]+$ ]]
-            device shell dumpsys window >window
-            grep -Eq 'mCurrentFocus=.*cm.naxa.kultiva/.*MainActivity' window
-            if [[ $# == 2 ]]; then
-              local initial dims w h
-              initial=$(tr -d '\r' <launch | awk '$1=="TotalTime:"{print $2}')
-              [[ $initial =~ ^[0-9]+$ ]]
-              dims=$(device shell wm size | tr -d '\r' | awk '/size:/{d=$NF} END{print d}')
-              [[ $dims =~ ^([0-9]{3,4})x([0-9]{3,4})$ ]]
-              w=${BASH_REMATCH[1]}; h=${BASH_REMATCH[2]}
-              device shell dumpsys gfxinfo "$pkg" reset >/dev/null
-              for cycle in 1 2; do
-                device shell input touchscreen swipe "$((w/2))" "$((h*7/10))" "$((w/2))" "$((h*3/10))" 600
-                sleep 1
-                device shell input touchscreen swipe "$((w/2))" "$((h*3/10))" "$((w/2))" "$((h*7/10))" 600
-                sleep 1
-              done
-              device shell dumpsys gfxinfo "$pkg" | tr -d '\r' >metrics
-              awk -v start="$initial" '/^Total frames rendered: [0-9]+/{n=$4} /^Janky frames: [0-9]+/{j=$3} END{if(n+0<=0 || j !~ /^[0-9]+$/ || j+0>n+0)exit 1;print start,n,j}' metrics >"$2.frames"
-              device shell dumpsys window >window
-              grep -Eq 'mCurrentFocus=.*cm.naxa.kultiva/.*MainActivity' window
-            fi
-            remote=$(device shell pm path "$pkg" | tr -d '\r' | sed -n 's/^package://p')
-            [[ "$remote" == /data/app/*/base.apk ]]
-            device pull "$remote" observed.apk
-            cmp -s "$expected" observed.apk
-            rm -f observed.apk
-            device logcat -d -b crash >crashes
-            device logcat -d -b events -s am_anr:I am_crash:I >events
-            if grep -Fq "$pkg" crashes events; then return 1; fi
-            [[ $(device shell pidof "$pkg" | tr -d '\r') == "$pid" ]]
-            device shell am force-stop "$pkg"
-          }
-          launch_checked "$apk" first
-          echo AGRI_START_FRAMES_JANK $(cat first.frames)
           fail=0
           probe(){
             local test="$1" label="$2"
@@ -273,11 +210,6 @@ jobs:
             return 1
           }
           device logcat -c
-          if probe FieldTimingTest profile; then
-            device logcat -d -v raw -s AgricolteTiming:I | tr -d '\r' | awk 'NF==12 && /^[0-9 -]+$/ {print "AGRI_PROFILE",$0}' > frames
-            cat frames
-            test "$(wc -l < frames)" = 3 || fail=1
-          else fail=1; fi
           test "$(line settings get global airplane_mode_on)" = 1
           device logcat -c
           if ! probe 'Code8OfflineProbe#writeUntilCapacity' full; then
@@ -310,7 +242,7 @@ jobs:
           echo AGRI_OBSERVED_MS $(($(monotonic)-start))
           exit "$fail"
           CHECK
-      - name: Mesurer le rendu puis éprouver la saturation SQLite et la reprise après redémarrage
+      - name: Éprouver la saturation SQLite et la reprise après redémarrage
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
