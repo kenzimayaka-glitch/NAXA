@@ -1,3 +1,0 @@
--- Les données de démonstration (pharmacies, médicaments et prix/quantités aléatoires)
--- ne doivent pas être injectées dans le catalogue applicatif.
--- Les données de test sont à gérer dans des fixtures isolées, jamais dans ce seed partagé.

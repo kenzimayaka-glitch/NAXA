@@ -1,2 +1,0 @@
-# SUITE by Naxa
-Application autonome de gestion hôtelière. Documents sources à importer après inventaire.

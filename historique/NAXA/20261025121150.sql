@@ -1,1 +1,0 @@
-ALTER TABLE public.pharmacies ADD COLUMN IF NOT EXISTS photo_declaree_par_pharmacie boolean NOT NULL DEFAULT false;

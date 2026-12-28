@@ -1,1 +1,0 @@
-alter table public.stocks_lots add column if not exists updated_at timestamptz not null default now();
