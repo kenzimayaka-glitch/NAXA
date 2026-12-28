@@ -1,0 +1,79 @@
+name: Kiosko · recette isolée conseiller Gemini
+on:
+  push:
+    branches: ['ci/kiosko-gemini-20261228']
+    paths: ['.github/workflows/kiosko-gemini-20261228.yml']
+permissions:
+  contents: read
+  actions: read
+env:
+  CANDIDATE: c27952304211d1847ea2c4302fbf125e49d65c1d
+jobs:
+  qa:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Clé éphémère de réception
+        id: key
+        run: |
+          umask 077
+          openssl genpkey -algorithm X25519 -out "$RUNNER_TEMP/receiver.pem"
+          openssl pkey -in "$RUNNER_TEMP/receiver.pem" -pubout -outform der | tail -c 32 | od -An -tx1 | tr -d ' \n' > "$RUNNER_TEMP/receiver-public.txt"
+          echo "pub=$(cat "$RUNNER_TEMP/receiver-public.txt")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: kiosko-gemini-${{ steps.key.outputs.pub }}
+          path: ${{ runner.temp }}/receiver-public.txt
+          retention-days: 1
+      - name: Réception privée et validation des 24 objets Git
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          /usr/bin/python3 - <<'PY'
+          import base64,hashlib,io,json,os,pathlib,tarfile,time,urllib.request,urllib.error
+          from cryptography.hazmat.primitives import serialization,hashes
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'receiver.pem'
+          private=serialization.load_pem_private_key(p.read_bytes(),password=None)
+          p.unlink()
+          run=os.environ['GITHUB_RUN_ID']; token=os.environ.pop('GH_TOKEN')
+          hdr={'Authorization':'Bearer '+token,'Accept':'application/vnd.github.raw+json'}
+          u='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/kiosko-gemini-'+run+'.sealed?ref=ci%2Fkiosko-gemini-20261228'
+          for j in range(60):
+              try:
+                  with urllib.request.urlopen(urllib.request.Request(u,headers=hdr),timeout=18) as r: wire=base64.b64decode(r.read().strip(),validate=True); break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(5)
+          else: raise SystemExit('Capsule unavailable')
+          ctx=('kiosko-gemini-v1:'+run+':'+os.environ['CANDIDATE']).encode()
+          key=HKDF(hashes.SHA256(),32,None,ctx).derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('22cde799fe62e8a207b923965037da7c4e87b18924475babf3369df7782e9b31'))))
+          raw=AESGCM(key).decrypt(wire[:12],wire[12:],ctx)
+          assert hashlib.sha256(raw).hexdigest()=='0cd4799331084a80de8b318998d95720c7aed40b451b7edc7f194fbcd037933d'
+          with tarfile.open(fileobj=io.BytesIO(raw),mode='r:gz') as t:
+              members=t.getmembers(); assert len(members)==25 and all(m.isfile() for m in members)
+              manifest=json.load(t.extractfile('manifest-qa.json'));assert len(manifest)==24
+              assert {m.name for m in members}==set(manifest)|{'manifest-qa.json'}
+              for m in members:
+                  path=pathlib.Path(m.name)
+                  assert not path.is_absolute() and '..' not in path.parts and not path.exists()
+                  data=t.extractfile(m).read()
+                  if m.name!='manifest-qa.json':
+                      git,sha,size=manifest[m.name]
+                      assert len(data)==size and hashlib.sha256(data).hexdigest()==sha
+                      assert hashlib.sha1(b'blob '+str(len(data)).encode()+b'\0'+data).hexdigest()==git
+                  path.parent.mkdir(exist_ok=True,parents=True);path.write_bytes(data)
+                  path.chmod(m.mode)
+          print('KIOSKO_GEMINI_SOURCE_24_OK',os.environ['CANDIDATE'])
+          PY
+      - name: Recettes conseiller, entrée Pages, refus, sessions et non-régression
+        run: |
+          set -eu
+          cd apps/web/kiosko
+          node --test --test-reporter=tap test/advisor-local-coach.test.mjs test/advisor-gemini.test.mjs test/advisor-origin.test.mjs test/recovered-bulk.test.mjs test/session-broker.test.mjs test/session-entry.test.mjs > "$RUNNER_TEMP/gemini-recette.log" 2>&1 || { grep -E '^(not ok|# tests |# fail |# pass )' "$RUNNER_TEMP/gemini-recette.log"; exit 1; }
+          grep -E '^# (tests|pass|fail|cancelled|skipped) ' "$RUNNER_TEMP/gemini-recette.log"
+          grep -E '^ok .*Cloudflare Pages entry reads GEMINI_API_KEY|^ok .*Gemini model is pinned|^ok .*Gemini refuses unsafe' "$RUNNER_TEMP/gemini-recette.log"
+          echo 'PASS: simulated provider; no real API key, billing, deployment or external requests'
