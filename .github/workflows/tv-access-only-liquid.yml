@@ -1,4 +1,4 @@
-name: NAXA TV · TV26-14 25c8b2418
+name: NAXA TV · TV26-16 2bb54c9a9
 on:
   push:
     branches: [work/naxa-tv]
@@ -8,7 +8,7 @@ permissions:
 jobs:
   home:
     runs-on: ubuntu-24.04
-    timeout-minutes: 28
+    timeout-minutes: 32
     steps:
       - name: Réception de la révision Android sans secrets de production
         run: |
@@ -63,9 +63,9 @@ jobs:
               shared=private.exchange(X25519PublicKey.from_public_bytes(data[:32]))
               key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=context).derive(shared)
               raw=AESGCM(key).decrypt(data[32:44],data[44:],context)
-              assert hashlib.sha256(raw).hexdigest()==["27aab5a0aeeaeac374a08cba1167dcb83f699da9097e1c5521440bd63fb56113"][i]
+              assert hashlib.sha256(raw).hexdigest()==["99543731a62c64d9283cf5266cdad33494b2a60fa0b58837369c123720071dec"][i]
               files.update(json.loads(zlib.decompress(raw)))
-          print("Audrey 25c8b2418926024bf5bf8baf54ccf064d93b680b")
+          print("Audrey 2bb54c9a987ba04b04adeb5ea5cfd8ff5852fefd")
           logo=Path('reference/docs/apps/naxa-tv/IMG-20261224-WA4689.jpg').read_bytes()
           assert hashlib.sha1(b'blob %d\0'%len(logo)+logo).hexdigest()=='eea9fa4e1d0b531c4176c6c951024ad9d4c06752'
           target=Path('tv/app/src/main/res/drawable-nodpi/naxa_tv.jpg')
@@ -104,41 +104,64 @@ jobs:
           sudo chown "$(id -u):$(id -g)" /dev/kvm
           sudo chmod 600 /dev/kvm
           sudo apt-get update -qq
-          sudo apt-get install -y -qq mtools ffmpeg x11-utils xvfb tesseract-ocr xauth xdotool libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 libpulse0 python3-pil
+          sudo apt-get install -y -qq mtools
           python3 -m pip install -q pexpect
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$PATH"
-          sdkmanager --list > "$RUNNER_TEMP/catalog"
-          image=$(awk '/system-images;android-26;default;x86_64 /{print $1;exit}' "$RUNNER_TEMP/catalog")
-          if [ -z "$image" ]; then image="system-images;android-26;default;x86"; fi
-          echo "Android 8 $image"
-          sdkmanager "$image" emulator > "$RUNNER_TEMP/sdk-report"
-          export ANDROID_AVD_HOME="$RUNNER_TEMP/banc"
+          for api in 35; do
+            arch=x86_64
+            if [ "$api" = 26 ]; then arch=x86; fi
+          sdkmanager "system-images;android-$api;default;$arch" emulator > "$RUNNER_TEMP/sdk-report"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/banc-$api"
           mkdir -p "$ANDROID_AVD_HOME"
-          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
-          echo no | avdmanager create avd -n tv23 -p "$ANDROID_AVD_HOME/tv23.avd" -k "$image" -d pixel_6 --force
+
+          echo no | avdmanager create avd -n tv23 -p "$ANDROID_AVD_HOME/tv23.avd" -k "system-images;android-$api;default;$arch" -d pixel_6 --force
           cat >> "$ANDROID_AVD_HOME/tv23.avd/config.ini" <<'CFG'
           hw.ramSize=3072
-          hw.keyboard=no
           hw.lcd.width=720
-          hw.lcd.height=1280
+          hw.lcd.height=1520
           hw.lcd.density=280
           skin.dynamic=yes
           showDeviceFrame=no
+          hw.keyboard=yes
           hw.sdCard=yes
           disk.dataPartition.size=4G
           hw.camera.back=none
           hw.camera.front=none
           CFG
-          mksdcard 512M "$RUNNER_TEMP/tvcard.img"
+          mksdcard 512M "$RUNNER_TEMP/tvcard-$api.img"
           echo 'NAXA_TEST' > "$RUNNER_TEMP/check.txt"
-          mcopy -i "$RUNNER_TEMP/tvcard.img" "$RUNNER_TEMP/check.txt" ::check.txt
+          mcopy -i "$RUNNER_TEMP/tvcard-$api.img" "$RUNNER_TEMP/check.txt" ::check.txt
+          done
           echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
-      - name: Assembler le client de recette hors ligne
+      - name: Assembler la cible de recette et son instrumentation
         working-directory: tv
         run: |
           sed -i 's|mavenCentral()|maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2") }; mavenCentral()|g' settings.gradle.kts
-          gradle --no-daemon --max-workers=2 :app:assembleDebug
-          mcopy -i "$RUNNER_TEMP/tvcard.img" app/build/outputs/apk/debug/app-debug.apk ::Naxa.apk
-      - name: Capturer le dernier retour du formulaire sur Android 8
+          python3 -m py_compile tests/avd-business26.py tests/release-26/verify.py
+          gradle --no-daemon --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Contrôler les limites horaires du registre local
         working-directory: tv
-        run: xvfb-run -a -s "-screen 0 1000x1550x24" python3 tests/liquid-gui26.py --return-only
+        run: |
+          gradle --no-daemon --max-workers=2 :app:testDebugUnitTest --tests cm.naxa.tv.CupClock26Test
+          python3 - <<'PY'
+          import xml.etree.ElementTree as E
+          r=E.parse("app/build/test-results/testDebugUnitTest/TEST-cm.naxa.tv.CupClock26Test.xml").getroot()
+          assert [int(r.get(k)) for k in ('tests','failures','errors','skipped')]==[3,0,0,0]
+          print('TV_CUP_TIME_26_OK')
+          PY
+      - name: Vérifier le pointage et le calendrier du tournoi sur API 35
+        working-directory: tv
+        run: |
+          set -euo pipefail
+          rc=0
+          for api in 35; do
+            echo "API=$api"
+            export ANDROID_AVD_HOME="$RUNNER_TEMP/banc-$api"
+            cp "$RUNNER_TEMP/tvcard-$api.img" "$RUNNER_TEMP/tvcard.img"
+            mcopy -i "$RUNNER_TEMP/tvcard.img" app/build/outputs/apk/debug/app-debug.apk ::app.apk
+            mcopy -i "$RUNNER_TEMP/tvcard.img" app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk ::test.apk
+            python3 -I tests/avd-business26.py "$api" 24 > "$RUNNER_TEMP/report-$api" 2>&1 || rc=1
+            grep -E '^(TVSHOT |PASSED_GROUPS |I/TvHosted|E/TvHosted|GROUP |ANDROID_VERSION|MISSING_FRAME|Traceback|[ ]+File |AssertionError|.*Error:|.*exceptions.EOF:|.*exceptions.TIMEOUT:)' "$RUNNER_TEMP/report-$api" || true
+            rm -rf "$RUNNER_TEMP/virtual-sdk"
+          done
+          exit "$rc"
