@@ -14,17 +14,68 @@ jobs:
       matrix:
         api: [26,35]
     steps:
-      - name: Sources Audrey à révision fixe
-        uses: actions/checkout@v4
+      - name: Préparer une clé temporaire propre à cet émulateur
+        id: recipient
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y python3-nacl
+          umask 077
+          /usr/bin/python3 - <<'PY'
+          from nacl.public import PrivateKey
+          import os,pathlib
+          key=PrivateKey.generate()
+          (pathlib.Path(os.environ["RUNNER_TEMP"])/"bk.key").write_bytes(bytes(key))
+          public=bytes(key.public_key).hex()
+          pathlib.Path("recipient.txt").write_text(public)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as out: print("key="+public,file=out)
+          PY
+      - uses: actions/upload-artifact@v4
         with:
-          repository: audreymendomo23-netizen/FAMILLE-NAXA
-          ref: 04a2988c01458574e271fc3d1a5eb253fe59f203
-          persist-credentials: false
-          sparse-checkout: |
-            apps/android
-            packages
-            gradle
-      - run: test "$(git rev-parse HEAD)" = 04a2988c01458574e271fc3d1a5eb253fe59f203
+          name: bk-${{ matrix.api }}-${{ steps.recipient.outputs.key }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Vérifier et ouvrir les sources Audrey du candidat hors ligne
+        env:
+          GH_TOKEN: ${{ github.token }}
+          API: ${{ matrix.api }}
+        run: |
+          /usr/bin/python3 - <<'PY'
+          from nacl.public import PrivateKey,PublicKey,Box
+          from nacl.secret import SecretBox
+          from pathlib import Path
+          import os,urllib.request,urllib.error,time,json,hashlib,base64
+          def get(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as response:
+                  return base64.b64decode(json.load(response)["content"])
+          for _ in range(120):
+              try:
+                  info=json.loads(get("contents/.github/bootik/"+os.environ["GITHUB_RUN_ID"]+".json?ref=qa%2Fbootik-acces-20261228"))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503): raise
+                  time.sleep(6)
+          else: raise SystemExit("Transfert manquant")
+          keyfile=Path(os.environ["RUNNER_TEMP"])/"bk.key"
+          key=PrivateKey(keyfile.read_bytes())
+          keyfile.unlink()
+          envelope=bytes.fromhex(info[os.environ["API"]])
+          secret=Box(key,PublicKey(envelope[:32])).decrypt(envelope[32:])
+          payload=b"".join(get("git/blobs/"+sha) for sha in info["parts"])
+          plain=SecretBox(secret).decrypt(payload)
+          assert hashlib.sha512(plain).hexdigest()=="b0a1845da513a8bc2dab890f03b7a1b9dc1b78ed9b2fef528cad5bf3b8b4ce9f96c15bee5befb143dc0d9dcad5399cf2202a542a9840ff85e196b4bc91360ba9"
+          pkg=json.loads(plain)
+          assert pkg["ref"]=="04a2988c01458574e271fc3d1a5eb253fe59f203"
+          assert set(pkg["files"])==set(pkg["manifest"])
+          for path,(mode,sha,size) in pkg["manifest"].items():
+              out=Path(path)
+              assert not out.is_absolute() and ".." not in out.parts and path.startswith(("apps/android/bootik/","packages/contracts/bootik/","packages/core-android/"))
+              data=base64.b64decode(pkg["files"][path])
+              assert len(data)==size and hashlib.sha1(("blob %d\0"%size).encode()+data).hexdigest()==sha
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(data)
+          print(pkg["ref"],len(pkg["files"]),"fichiers vérifiés")
+          PY
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
