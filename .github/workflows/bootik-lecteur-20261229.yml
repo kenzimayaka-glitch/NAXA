@@ -1,0 +1,57 @@
+name: BootiK · Lecteur TalkBack isolé
+on:
+  push:
+    branches: ['qa/bootik-acces-20261228']
+    paths: ['.github/workflows/bootik-lecteur-20261229.yml']
+permissions:
+  contents: read
+jobs:
+  reader:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    steps:
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+      - uses: actions/checkout@v4
+        with:
+          repository: google/talkback
+          ref: 229212fdf5842191d0a93fc95d9ca1423b346866
+          path: reader
+          persist-credentials: false
+      - name: Construire le lecteur Android open source épinglé
+        working-directory: reader
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/empty"
+          touch "$RUNNER_TEMP/empty/settings.gradle"
+          gradle --no-daemon -p "$RUNNER_TEMP/empty" wrapper --gradle-version 8.13
+          sed -i 's/abiFilters "armeabi-v7a", "arm64-v8a"/abiFilters "x86_64"/' shared.gradle
+          grep 'abiFilters "x86_64"' shared.gradle
+          python3 - <<'PY'
+          from pathlib import Path
+          source = Path("talkback/src/main/java/com/google/android/accessibility/talkback/TalkBackService.java")
+          body=source.read_text()
+          mark="    super.onServiceConnected();"
+          assert body.count(mark)==1
+          source.write_text(body.replace(mark,mark+"\n    new BootikProbe(this).start();"))
+          source.with_name("BootikProbe.java").write_text("package com.google.android.accessibility.talkback;\nimport android.os.Handler;\nimport android.os.Looper;\nimport android.view.accessibility.AccessibilityNodeInfo;\nimport android.graphics.Rect;\nimport android.util.Log;\nfinal class BootikProbe implements Runnable {\n private final TalkBackService owner;\n private final Handler main=new Handler(Looper.getMainLooper());\n private int phase=0,last=-1,tries=0;\n private AccessibilityNodeInfo scroll,target,capacity;\n BootikProbe(TalkBackService s){owner=s;}\n void start(){main.postDelayed(this,1200);}\n private void visit(AccessibilityNodeInfo node,int depth){\n   if(node==null||depth>22)return;\n   Rect box=new Rect();node.getBoundsInScreen(box);\n   if((node.isScrollable()||(node.getActions() & AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)!=0)&&box.height()>350)scroll=node;\n   String text=String.valueOf(node.getText())+\" \"+String.valueOf(node.getContentDescription());\n   if(node.isVisibleToUser()&&box.height()>0){\n    if(text.contains(\"Détaillant\")||text.contains(\"Configurer mon accès\")||text.contains(\"Récupérer mon accès\"))target=node;\n    if(text.contains(\"Distributeur\")||text.contains(\"Nouvel identifiant\"))capacity=node;\n   }\n   for(int i=0;i<node.getChildCount();i++)visit(node.getChild(i),depth+1);\n }\n public void run(){\n   if(++tries>330)return;\n   main.postDelayed(this,2100);\n   AccessibilityNodeInfo root=owner.getRootInActiveWindow();\n   if(root==null||!\"cm.naxa.bootik\".equals(String.valueOf(root.getPackageName())))return;\n   root.refresh();target=null;capacity=null;visit(root,0);\n   if(target==null||capacity==null){Log.i(\"BootikJourney\",\"no-header\");return;}\n   AccessibilityNodeInfo control=(phase++%2==0)?target:capacity;\n   control.performAction(AccessibilityNodeInfo.ACTION_CLEAR_ACCESSIBILITY_FOCUS);\n   boolean ok=control.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS);\n   Log.i(\"BootikJourney\",\"focus=\"+(control==target?\"primary\":\"secondary\")+\" accepted=\"+ok);\n }\n}\n")
+          manifest = Path("talkback/src/main/AndroidManifest.xml")
+          xml = manifest.read_text()
+          if "android.intent.action.TTS_SERVICE" not in xml:
+              query = '<intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>'
+              manifest.write_text(xml.replace('<queries>', '<queries>'+query, 1) if '<queries>' in xml else xml.replace('</manifest>', '<queries>'+query+'</queries></manifest>', 1))
+          PY
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          "$RUNNER_TEMP/empty/gradlew" --no-daemon --max-workers=2 assemblePhoneDebug
+          mkdir -p ../probe
+          cp build/outputs/apk/phone/debug/*.apk ../probe/reader.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BootiK-TalkBack-test
+          path: probe/reader.apk
+          retention-days: 1
