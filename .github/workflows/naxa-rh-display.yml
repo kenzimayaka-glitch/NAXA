@@ -1,0 +1,217 @@
+name: NAXA RH · Accessibilité de la distribution
+on:
+  push:
+    branches: [ci/naxa-rh-ui-20261227]
+    paths: ['.github/workflows/naxa-rh-display.yml']
+permissions:
+  contents: read
+jobs:
+  display:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa-rh-ui-20261227'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 32
+    steps:
+      - name: Vérifier la pièce jointe de distribution
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          gh api -H "Accept: application/octet-stream" repos/kenzimayaka-glitch/NAXA/releases/assets/953624234 >"$RUNNER_TEMP/rh.apk"
+          echo "cf6fd403d1e2369fb5045169eb8b588f022adf99903e71e2a7c88d9864c5efa7  $RUNNER_TEMP/rh.apk" | sha256sum -c
+      - name: Contrôles en réseau isolé
+        run: |
+          set -euo pipefail
+          umask 077
+          input="$RUNNER_TEMP"
+          work=$(mktemp -d "$input/verify.XXXXXXXX")
+          cd "$work"
+          mkdir home avds
+          exec 3>&1
+          exec >run.log 2>&1
+          trap 'grep "^RH_UI" run.log >&3 || true; echo "Phase $stage" >&3' EXIT
+          stage=SDK
+          sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}
+          [[ -d $sdk && $sdk == /* ]]
+          export HOME="$work/home" ANDROID_USER_HOME="$work/home/.android" ANDROID_AVD_HOME="$work/avds"
+          export ANDROID_SDK_ROOT="$sdk" ANDROID_HOME="$sdk"
+          mkdir -p "$ANDROID_USER_HOME"
+          sdkbin="$sdk/cmdline-tools/latest/bin"
+          image=''
+          for level in 35 34; do
+            for type in default google_apis; do
+              if [[ -f "$sdk/system-images/android-$level/$type/x86_64/system.img" ]]; then
+                image="system-images;android-$level;$type;x86_64"
+                break 2
+              fi
+            done
+          done
+          need=()
+          if [[ -z $image ]]; then image='system-images;android-35;google_apis;x86_64'; need+=("$image"); fi
+          [[ -x "$sdk/emulator/emulator" ]] || need+=(emulator)
+          [[ -x "$sdk/platform-tools/adb" ]] || need+=(platform-tools)
+          if (("${#need[@]}")); then
+            timeout -k 10s 6m "$sdkbin/sdkmanager" --sdk_root="$sdk" "${need[@]}" </dev/null
+          fi
+          tools=$(find "$sdk/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          [[ -x $tools/apksigner && -x $tools/aapt ]]
+          timeout 90 "$sdkbin/avdmanager" create avd -n smoketest -k "$image" -p "$work/avds/smoketest.avd" <<<no
+          stage=KVM
+          [[ -c /dev/kvm && $EUID -ne 0 ]]
+          groups=$(id -G | tr ' ' ',')
+          if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+            [[ $(stat -c %G /dev/kvm) == kvm ]]
+            groups="$groups,$(stat -c %g /dev/kvm)"
+          fi
+          device() { timeout -k 3s 70s "$sdk/platform-tools/adb" -s emulator-5554 "$@"; }
+          ready() {
+            local serial
+            serial=$(device shell getprop sys.boot_completed | tr -d '\r') || return 1
+            [[ "$serial" == 1 ]]
+          }
+          "$tools/apksigner" verify --print-certs-pem "$input/rh.apk" >pem
+          openssl x509 -in pem -outform DER -out current.der
+          test "$(sha256sum current.der | cut -d ' ' -f 1)" = 'bee82674983e2b0e35aec0e86353cb5bb927602cf84f34bae5b303f1aaab0b51'
+          cat >probe.py <<'PY'
+          import subprocess as sp,time,re,xml.etree.ElementTree as ET,sys
+          pkg='cm.naxa.rh'
+          def adb(*args):
+              return sp.check_output(['adb','-s','emulator-5554','shell',*map(str,args)],stderr=sp.DEVNULL,timeout=30).decode().strip()
+          def dump():
+              for i in range(5):
+                  time.sleep(.6)
+                  try:
+                      adb('uiautomator','dump','/data/local/tmp/rh.xml')
+                      tree=ET.fromstring(adb('cat','/data/local/tmp/rh.xml'))
+                      adb('rm','-f','/data/local/tmp/rh.xml')
+                      found=[e.attrib for e in tree.iter('node') if e.get('package')==pkg]
+                      if found:return found
+                  except Exception:pass
+              raise RuntimeError('no accessibility tree')
+          def has(nodes,s):
+              return any(s in x.get('text','') or s in x.get('content-desc','') for x in nodes)
+          def by(nodes,kind):
+              return [x for x in nodes if x['class'].endswith(kind)]
+          def tap(x):
+              a,b,c,d=map(int,re.findall(r'\d+',x['bounds']))
+              assert c>a and d>b
+              adb('input','tap',(a+c)//2,(b+d)//2)
+          def scan(label):
+              for i in range(6):
+                  nodes=dump()
+                  if has(nodes,label):return nodes
+                  adb('input','swipe',525,1290,525,580,350)
+              raise RuntimeError('not visible')
+          def start():
+              adb('am','force-stop',pkg)
+              adb('am','start','-W','-n',pkg+'/.MainActivity')
+              time.sleep(1)
+          def test():
+              global stage
+              assert adb('settings','get','global','airplane_mode_on')=='1'
+              adb('wm','size','1080x1920')
+              adb('wm','density','480')
+              for name in ['window_animation_scale','transition_animation_scale','animator_duration_scale']:
+                  adb('settings','put','global',name,'0')
+              for lang,night,font in [('en','no','1.0'),('fr','yes','1.5')]:
+                  stage=lang+' configuration'
+                  adb('cmd','uimode','night',night)
+                  adb('settings','put','system','font_scale',font)
+                  adb('cmd','locale','set-app-locales',pkg,'--user','0','--locales',lang)
+                  time.sleep(2)
+                  start()
+                  tree=dump()
+                  stage=lang+' heading'
+                  assert has(tree,'Sign in' if lang=='en' else 'Connexion')
+                  stage=lang+' fields'
+                  fields=by(tree,'EditText')
+                  assert len(fields)>=2 and fields[0]['password']=='false' and fields[1]['password']=='true'
+                  assert has(tree,'Email' if lang=='en' else 'Adresse e-mail')
+                  assert has(tree,'Password' if lang=='en' else 'Mot de passe')
+                  stage=lang+' terms'
+                  prompt='Terms of Use' if lang=='en' else 'Conditions Générales'
+                  tree=scan(prompt)
+                  assert has(tree,prompt)
+                  stage=lang+' disabled'
+                  label='Continue' if lang=='en' else 'Continuer'
+                  nodes=scan(label)
+                  assert any(x['enabled']=='false' and x['clickable']=='true' for x in nodes)
+                  print('RH_UI PASS',lang,'360x640',night,font,'form labels masked password terms inactive submit, motion off',flush=True)
+              stage='offline entry'
+              adb('settings','put','system','font_scale','1.0')
+              adb('wm','size','1080x2500')
+              adb('wm','density','420')
+              time.sleep(2)
+              start()
+              for i,data in enumerate(['qa@example.test','OfflineQA123']):
+                  fields=by(dump(),'EditText')
+                  tap(fields[i])
+                  time.sleep(.7)
+                  adb('input','text',data)
+                  time.sleep(.6)
+                  adb('input','keyevent','4')
+                  time.sleep(.8)
+              stage='password masking'
+              nodes=dump()
+              assert has(nodes,'qa@example.test') and not has(nodes,'OfflineQA123')
+              stage='offline submit'
+              nodes=scan('Continuer')
+              tap(next(x for x in nodes if x['text']=='Continuer'))
+              for _ in range(6):
+                  nodes=dump()
+                  if has(nodes,'Connexion refusée') or has(nodes,'Vérifiez le réseau'):break
+              stage='offline rejection'
+              assert has(nodes,'Vérifiez le réseau')
+              assert not has(nodes,'OfflineQA123')
+              assert any(x['enabled']=='false' and x['clickable']=='true' for x in nodes)
+              start()
+              stage='restart'
+              nodes=dump()
+              assert not has(nodes,'qa@example.test') and has(nodes,'Connexion')
+              print('RH_UI PASS offline rejection, cleared credentials on restart',flush=True)
+          stage='start'
+          try:test()
+          except Exception as e:
+              print('RH_UI FAILURE',stage,type(e).__name__,flush=True)
+              sys.exit(1)
+          
+          PY
+          offline() {
+            set -eu -o pipefail
+            umask 077
+            local input=$1 tools=$2 file slug
+            sdk=$ANDROID_HOME
+            [[ $(id -u) != 0 && $(ip -o link show | wc -l) == 1 ]]
+            [[ -z $(ip route) && -z $(ip -6 route show default) ]]
+            "$sdk/platform-tools/adb" start-server
+            "$sdk/emulator/emulator" -avd smoketest -port 5554 -accel on -no-window -no-snapshot -no-boot-anim -noaudio -gpu swiftshader_indirect -camera-back none -camera-front none -cores 2 -memory 3072 </dev/null &
+            child=$!
+            trap 'device emu kill || :; kill "$child" || :; "$ANDROID_HOME/platform-tools/adb" kill-server || :' EXIT
+            timeout 180 "$sdk/platform-tools/adb" -s emulator-5554 wait-for-device
+            for ((n=0;n<90;n++)); do kill -0 "$child"; if ready; then break; fi; sleep 3; done
+            ready
+            device shell cmd connectivity airplane-mode enable
+            device shell svc wifi disable
+            device shell svc data disable
+            device shell svc power stayon true
+            device shell wm dismiss-keyguard
+            device install "$input/rh.apk" | grep -q Success
+            export PATH="$sdk/platform-tools:$PATH"
+            python3 probe.py
+            device uninstall cm.naxa.rh | grep -q Success
+          }
+          declare -f device ready offline >worker
+          printf '%s\n' 'offline "$@"' >>worker
+          stage=OFFLINE
+          # Only loopback exists inside the isolated network namespace. Drop privileges before starting ADB.
+          sudo -n /usr/bin/unshare --net -- /usr/sbin/ip link set lo up
+          stage=BOOT
+          sudo -n /usr/bin/unshare --net -- /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin /bin/bash -c '
+            set -eu
+            /usr/sbin/ip link set lo up
+            exec /usr/bin/setpriv --reuid="$1" --regid="$2" --groups="$3" --no-new-privs /usr/bin/env -i PATH="$4" HOME="$5" ANDROID_HOME="$6" ANDROID_SDK_ROOT="$6" ANDROID_AVD_HOME="$7" ANDROID_USER_HOME="$8" JAVA_HOME="$9" LC_ALL=C /usr/bin/timeout -k 20s 25m /bin/bash ./worker "${10}" "${11}"
+          ' _ "$(id -u)" "$(id -g)" "$groups" "$PATH" "$HOME" "$sdk" "$ANDROID_AVD_HOME" "$ANDROID_USER_HOME" "${JAVA_HOME:-}" "$input" "$tools" 3>&-
+          stage=OK
+      - if: always()
+        name: Retirer la copie de travail
+        run: rm -f "$RUNNER_TEMP/rh.apk"
