@@ -1,4 +1,4 @@
-name: WideMeet · ablation du préfiltrage sur deux corpus fixes
+name: WideMeet · Récupération après réponse étrangère puis deux retours
 on:
   push:
     branches: ['qa/widemeet-delta-19895421']
@@ -8,10 +8,16 @@ permissions:
 jobs:
   delta:
     runs-on: ubuntu-24.04
-    timeout-minutes: 16
+    timeout-minutes: 40
     env:
-      SOURCE: a59229530b4ee1d442633508f6f30db1f4d5ec42
+      SOURCE: 160e9c8661e642b1a5460acc09efd9ba1c57c2ba
+      LAB: aadfad0d511259fe310c43510ad2ac3e4773b80b
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: f3974bebef8e5e99999a02d6387d034375924ede
+          persist-credentials: false
+          sparse-checkout: integration/FAMILLE-NAXA
       - name: Créer une clé de réception à usage unique
         id: key
         run: |
@@ -38,7 +44,7 @@ jobs:
           keyfile=pathlib.Path(os.environ['RUNNER_TEMP'])/'receiver.pem'
           private=serialization.load_pem_private_key(keyfile.read_bytes(),password=None)
           keyfile.unlink()
-          key=HKDF(hashes.SHA256(),32,None,b'wm-delta').derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('ed161655f330e498ee8976331a21389a86c53ac791d110e094c8e0a0754a5b04'))))
+          key=HKDF(hashes.SHA256(),32,None,b'wm-delta').derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('dedf6ee703299a55f6bdd9f57a5b9275583cda47c276ada4f43b9f6137292916'))))
           req=urllib.request.Request('https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/wm-delta.capsule?ref=qa%2Fwidemeet-delta-19895421',headers={'Authorization':'Bearer '+os.environ.pop('GH_TOKEN'),'Accept':'application/vnd.github.raw+json'})
           for attempt in range(42):
               try:
@@ -50,47 +56,78 @@ jobs:
                   time.sleep(10)
           else:raise SystemExit('No capsule')
           manifest=data['manifest']
-          assert hashlib.sha256(manifest.encode()).hexdigest()=='f972d556062f7c433337f72b4e92637c48581f904bc0994632b64b5197b42246'
+          assert hashlib.sha256(manifest.encode()).hexdigest()=='8bf9f94148e5d7ede244ec3fcb3f858c0e6dab7c944eadc215baaeacb905b5e6'
           files={}
           for i,part in enumerate(data['parts']):
               blob=base64.b64decode(part)
               payload=AESGCM(key).decrypt(blob[:12],blob[12:],str(i).encode())
               files.update(json.loads(zlib.decompress(payload)))
           expected=json.loads(manifest)
-          assert files.keys()==expected.keys()
+          assert files.keys() <= expected.keys() and len(expected)==124
           os.umask(0o077)
           for path,h in expected.items():
-              raw=base64.b64decode(files[path])
+              raw=base64.b64decode(files[path]) if path in files else (pathlib.Path("integration/FAMILLE-NAXA")/path).read_bytes()
               assert hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\x00'+raw).hexdigest()==h
               out=pathlib.Path(path)
               assert not out.is_absolute() and '..' not in out.parts
               out.parent.mkdir(parents=True,exist_ok=True)
               out.write_bytes(raw)
-          print('Verified files',len(files))
+          print("WM_OFFLINE_DEBUG")
+          print('Verified files',len(expected))
           PY
-      - name: Mesurer six segments sans aucun envoi
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        if: ${{ !cancelled() && steps.receive.outcome == 'success' }}
+        with:
+          java-version: '17'
+          distribution: temurin
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        if: ${{ !cancelled() && steps.receive.outcome == 'success' }}
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - id: compile
+        name: Compiler seulement la recette locale d’accès
+        working-directory: apps/android/widemeet/standalone
         run: |
           set -euo pipefail
-          umask 077
-          d="$RUNNER_TEMP"
-          sudo apt-get update -qq >/dev/null
-          sudo apt-get install -y -qq espeak-ng ffmpeg >/dev/null
-          python3 -m venv "$d/asr"
-          export PY="$d/asr/bin/python" MODEL="$d/model"
-          "$PY" -m pip install -q -r scripts/widemeet/asr-requirements.txt
-          mkdir "$MODEL"
-          for file in config.json model.bin tokenizer.json vocabulary.txt; do
-            curl --retry 2 -fsSL "https://huggingface.co/Systran/faster-whisper-small/resolve/536b0662742c02347bc0e980a01041f333bce120/$file" -o "$MODEL/$file"
-          done
-          for sample in --holdout --reference; do
-          echo "WM_SAMPLE_SET $sample"
-          node scripts/widemeet/host/lab/voice-quality.mjs --declared-fr "$sample" --full-window >"$d/result.log" 2>&1 || {
-            grep -E '^WM_(SAMPLE|STAGE|REUSE) [a-zA-Z0-9_ ]+$' "$d/result.log" || true
-            grep -oE 'voice-quality\.mjs:[0-9]+|^(AssertionError|TypeError|Error|RangeError)' "$d/result.log" | sed 's/^/WM_DIAG /' || true
+          cp "$GITHUB_WORKSPACE/scripts/widemeet/host/lab/ReentryDeltaTest.kt" ../src/androidTest/java/cm/naxa/widemeet/
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 600 /dev/kvm
+          timeout 15m gradle --no-daemon -PWM_AUTH_FUNCTION_URL=https://127.0.0.1:1/functions/v1/widemeet-auth --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process -PWM_MEDIA_ENABLED=true -PWM_CONNECT_ENABLED=true -PWM_PUSH_ENABLED=true -PWM_MAIL_ENABLED=true -PWM_CHAT_MEDIA_ENABLED=true -PWM_SUPPORT_RECOVERY_ENABLED=true -PWM_RECOVERY_ENABLED=true -PWM_REPORTS_ENABLED=true -PWM_EXTERNAL_ENABLED=true -PWM_NOTICES_ENABLED=true -PWM_PRESENCE_ENABLED=true -PWM_RECORDING_STORAGE_ENABLED=true -PWM_SERIES_ENABLED=true -PWM_MINUTES_ENABLED=true :widemeet:assembleDebug :widemeet:assembleDebugAndroidTest > "$RUNNER_TEMP/g" 2>&1 || {
+            echo WM_BUILD_FAILURE
+            grep -oE '[A-Za-z0-9_]+\.kt:[0-9:]+( [A-Za-z ]+)?|^Execution failed for task [^ ]+' "$RUNNER_TEMP/g" | head -20 | sed 's/^/WM_COMPILE /' || true
             exit 1
           }
-          grep -x WM_WITHDRAWN_BEFORE_TRANSLATION "$d/result.log"
-          grep -E '^WM_(CORPUS|SAMPLE|REUSE|DISPUTES) [A-Z0-9_ ]+$' "$d/result.log"
-          done
+      - name: Accès sur émulateur API 35
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          ram-size: 2048M
+          disable-animations: false
+          avd-name: wm35
+          script: |
+            adb -s emulator-5554 shell svc data disable
+            adb -s emulator-5554 shell svc wifi disable
+            adb -s emulator-5554 shell settings put secure show_ime_with_hard_keyboard 1
+            adb -s emulator-5554 shell settings put global animator_duration_scale 1
+            adb -s emulator-5554 install apps/android/widemeet/build/outputs/apk/debug/*-debug.apk
+            adb -s emulator-5554 install apps/android/widemeet/build/outputs/apk/androidTest/debug/*-debug-androidTest.apk
+            timeout 140 adb -s emulator-5554 shell am instrument -w -r -e class 'cm.naxa.widemeet.ReentryDeltaTest#rejectCrossRoomThenRecoverThroughBackStack' cm.naxa.widemeet.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/cold-rejectCrossRoomThenRecoverThroughBackStack"
+      - name: Contrôler le retour de salle sans expédier de message
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
+        run: |
+          python3 - <<'PY'
+          import os,re,pathlib
+          ok=True
+          for name in ['rejectCrossRoomThenRecoverThroughBackStack']:
+              s=(pathlib.Path(os.environ['RUNNER_TEMP'])/('cold-'+name)).read_text()
+              print('WM_PHASE',name,s.count('INSTRUMENTATION_STATUS_CODE: 0'),re.findall(r'[a-zA-Z]+Test.kt:\d+',s)[:2])
+              ok &= 'OK (1 test)' in s and s.count('INSTRUMENTATION_STATUS_CODE: 0')==1 and ('test='+name) in s
+          assert ok
+          PY
       - if: always()
-        run: rm -rf scripts packages "$RUNNER_TEMP/receiver.pem" "$RUNNER_TEMP/result.log" "$RUNNER_TEMP/model" "$RUNNER_TEMP/asr"
+        run: rm -rf apps packages integration scripts "$RUNNER_TEMP/g" "$RUNNER_TEMP"/cold-* "$RUNNER_TEMP/receiver.pem"
