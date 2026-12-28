@@ -1,0 +1,119 @@
+name: SUITE · Vérifier le téléchargement anonyme 0.1.4
+on:
+  push:
+    branches: ['qa/suite-android-commercial-20261227']
+    paths: ['.github/workflows/suite-download-014.yml']
+permissions: {}
+jobs:
+  download:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/qa/suite-android-commercial-20261227' && github.event_name == 'push'
+    timeout-minutes: 20
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Vérifier la taille et les empreintes publiques
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          url='https://raw.githubusercontent.com/kenzimayaka-glitch/NAXA/77f5bb5dec3f96cf1e722ea2ba4dd0569e6dadd5/distribution/suite-by-naxa/SUITE-by-Naxa-0.1.4-5.apk'
+          apk='SUITE-by-Naxa-0.1.4-5.apk'
+          curl -fsSL --retry 6 --retry-all-errors --max-time 90 --proto '=https' "$url" -o "$apk"
+          curl -fsSL --retry 6 --retry-all-errors --max-time 30 --proto '=https' "$url.sha256" -o published
+          echo 'b89145b22342e7ac662ba7cd5ec6abcb73a01b22a59a963533ca3a856181beed  SUITE-by-Naxa-0.1.4-5.apk' | cmp - published
+          sha256sum --check published
+          test "$(stat -c %s "$apk")" = 10987663
+          buildtools=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          "$buildtools" verify --verbose --print-certs "$apk" > proof
+          grep -iq 'certificate SHA-256 digest: 0d584d38e473fddef241344c215bab5bacf6e040d4c7206e2460b1d609ec2e8c' proof
+          echo 'SUITE_PUBLIC_OK 10987663 b89145b22342e7ac662ba7cd5ec6abcb73a01b22a59a963533ca3a856181beed'
+      - name: Préparer la mise à jour du paquet publié
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 4 --retry-all-errors --proto '=https' 'https://raw.githubusercontent.com/kenzimayaka-glitch/NAXA/396f33e7ceb23b1b0f4a667fa786590a5cffc19c/distribution/suite-by-naxa/SUITE-by-Naxa-0.1.3-4.apk' -o previous.apk
+          echo '33e6acba3f14b8cf1e1fa1ce39a56c6730a0a7e9bc9d30adb5381d6a68b582db  previous.apk' | sha256sum -c -
+          sudo chmod 666 /dev/kvm
+          cat > "$RUNNER_TEMP/update.py" <<'PY'
+          import subprocess as sp,xml.etree.ElementTree as ET,re,time,os,pathlib,hashlib
+          temp=pathlib.Path(os.environ["RUNNER_TEMP"])
+          apk=temp/"SUITE-by-Naxa-0.1.4-5.apk"
+          package="cm.naxa.naxahotel"
+          def adb(*args):
+           return sp.check_output(['adb',*map(str,args)],stderr=sp.DEVNULL,timeout=60)
+          def sh(*args):return adb('shell',*args).decode().strip()
+          def find(needle,click=False):
+           for i in range(10):
+            time.sleep(.5)
+            try:
+             raw=adb("exec-out","uiautomator","dump","/dev/tty")
+             root=ET.fromstring(raw[raw.index(b"<?xml"):raw.index(b"</hierarchy>")+12])
+            except (ET.ParseError,ValueError,sp.SubprocessError):continue
+            for n in root.iter("node"):
+             if needle in n.get("text","") and n.get("package")==package:
+              l,t,r,b=map(int,re.findall(r"\d+",n.get("bounds","")))
+              if b-t>10 and r>l:
+               if click:sh('input','tap',(l+r)//2,(b+t)//2)
+               return
+            if i in (3,4,5):sh('input','swipe',530,1600,530,720,330)
+            if i in (6,7):sh('input','swipe',530,720,530,1750,330)
+           raise RuntimeError('SUITE_EXPECT_'+hashlib.sha256(needle.encode()).hexdigest()[:8])
+          def boot(name):
+           sh("am","force-stop",package)
+           v=sh("am","start","-W","-n",package+"/.MainActivity")
+           assert "Status: ok" in v
+           print("SUITE_BOOT",name,re.search(r"TotalTime: (\d+)",v)[1],flush=True)
+           time.sleep(4)
+          def back():sh('input','keyevent',4);time.sleep(1.2)
+          def metric(name,home,launch,field):
+           find(home)
+           find(launch,True);find(field);back()
+           find(home)
+           sh("dumpsys","gfxinfo",package,"reset")
+           for n in range(2):
+            find(launch,True)
+            find(field)
+            back()
+            find(home)
+           stats=sh('dumpsys','gfxinfo',package)
+           for k in ('Total frames rendered','Janky frames','90th percentile','95th percentile','99th percentile'):
+            m=re.search(re.escape(k)+r': +(\d+)',stats)
+            if m:print('SUITE_GFX',name,k,m[1],flush=True)
+           mm=re.search(r'TOTAL PSS:\s*(\d+)',sh("dumpsys","meminfo",package))
+           if mm:print('SUITE_PSS_KB',name,mm[1],flush=True)
+          sh('input','keyevent','KEYCODE_WAKEUP')
+          sh('wm','dismiss-keyguard')
+          sh('svc','wifi','disable')
+          sh('svc','data','disable')
+          sh('settings','put','system','screen_off_timeout',1800000)
+          sh('settings','put','global','device_provisioned',1)
+          sh('settings','put','secure','user_setup_complete',1)
+          sh('wm','size','1080x2200');sh('wm','density',390)
+          for n in ['window_animation_scale','transition_animation_scale','animator_duration_scale']:sh('settings','put','global',n,1)
+          assert "Success" in adb("install","--no-streaming",temp/"previous.apk").decode()
+          boot("013")
+          metric('013','Start shift','Open staff workspace','Work email')
+          find("Language · English",True);find("Français",True);find("Prise de poste")
+          assert "Success" in adb('install','-r','--no-streaming',apk).decode()
+          installed=sh('pm','path',package).split('package:')[-1]
+          assert sh('sha256sum',installed).split()[0]=='b89145b22342e7ac662ba7cd5ec6abcb73a01b22a59a963533ca3a856181beed'
+          boot("014")
+          find("Prise de poste")
+          print('SUITE_UPGRADE_PRESERVED_FR',flush=True)
+          find("Langue · Français",True);find("English",True)
+          metric('014','Start shift','Open staff workspace','Work email')
+          for n in ['window_animation_scale','transition_animation_scale','animator_duration_scale']:sh('settings','put','global',n,0)
+          time.sleep(2)
+          metric('014-reduced','Start shift','Open staff workspace','Work email')
+          assert sh('sha256sum',installed).split()[0]=='b89145b22342e7ac662ba7cd5ec6abcb73a01b22a59a963533ca3a856181beed'
+          assert "Success" in adb('uninstall',package).decode()
+          print('SUITE_UPGRADE_OK',flush=True)
+          PY
+      - name: Comparer les deux versions officielles sans capture vidéo
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          script: python3 "$RUNNER_TEMP/update.py"
