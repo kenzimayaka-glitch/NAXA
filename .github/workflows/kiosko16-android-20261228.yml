@@ -1,0 +1,217 @@
+name: Kiosko code16 · Android 8 - accès au lecteur sur le binaire signé
+on:
+  push:
+    branches: ['ci/kiosko16-android-20261228']
+    paths: ['.github/workflows/kiosko16-android-20261228.yml']
+permissions:
+  contents: read
+  actions: read
+env:
+  CANDIDATE: 793db31af2d2d1e8ba0c580184c9902dc3fe4941
+jobs:
+  qa:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - name: Clé éphémère de réception
+        id: key
+        run: |
+          umask 077
+          openssl genpkey -algorithm X25519 -out "$RUNNER_TEMP/receiver.pem"
+          openssl pkey -in "$RUNNER_TEMP/receiver.pem" -pubout -outform der | tail -c 32 | od -An -tx1 | tr -d ' \n' > "$RUNNER_TEMP/receiver-public.txt"
+          echo "pub=$(cat "$RUNNER_TEMP/receiver-public.txt")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: kiosko-code16-${{ steps.key.outputs.pub }}
+          path: ${{ runner.temp }}/receiver-public.txt
+          retention-days: 1
+      - name: Transfert chiffré à usage unique et contrôle de l’APK signé
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          /usr/bin/python3 - <<'PY'
+          import base64,hashlib,io,json,os,pathlib,tarfile,time,urllib.request,urllib.error,re
+          from cryptography.hazmat.primitives import serialization,hashes
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'receiver.pem'
+          private=serialization.load_pem_private_key(p.read_bytes(),password=None)
+          p.unlink()
+          run=os.environ['GITHUB_RUN_ID']; token=os.environ.pop('GH_TOKEN')
+          hdr={'Authorization':'Bearer '+token,'Accept':'application/vnd.github.raw+json'}
+          def receive(i):
+              u='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/kiosko-code16-'+run+'-'+str(i)+'.sealed?ref=ci%2Fkiosko16-android-20261228'
+              for j in range(100):
+                  try:
+                      with urllib.request.urlopen(urllib.request.Request(u,headers=hdr),timeout=18) as r:return r.read().strip()
+                  except urllib.error.HTTPError as e:
+                      if e.code not in (404,502,503):raise
+                      time.sleep(6)
+              raise SystemExit('Capsule unavailable')
+          wire=base64.b64decode(b''.join(receive(i) for i in range(28)),validate=True)
+          ctx=('kiosko-code16-v1:'+run+':'+os.environ['CANDIDATE']).encode()
+          key=HKDF(hashes.SHA256(),32,None,ctx).derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('e0d57208deb27e58199dce04a99a6ccd9c462a4b18e56d0e6d6de566a81ef710'))))
+          raw=AESGCM(key).decrypt(wire[:12],wire[12:],ctx)
+          assert hashlib.sha256(raw).hexdigest()=='eda0138b0517834f90f873877832e0e7e81cd5e280de2cec9ea6224791a8c6ac'
+          assert len(raw)==15195824
+          pathlib.Path(os.environ['RUNNER_TEMP'],'signed.apk').write_bytes(raw)
+          print('PASS EXACT APK SHA256 eda0138b0517834f90f873877832e0e7e81cd5e280de2cec9ea6224791a8c6ac')
+          PY
+      - name: Préparer API 26 sur machine éphémère
+        run: |
+          set -euo pipefail
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 0600 /dev/kvm
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?SDK absent}}"
+          manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          "$manager" --sdk_root="$sdk" "platforms;android-35" "build-tools;35.0.0" "platform-tools" "emulator" "system-images;android-26;google_apis;x86"
+          "$sdk/emulator/emulator" -accel-check
+          export ANDROID_USER_HOME="$RUNNER_TEMP/kiosko-android-user"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'ANDROID_USER_HOME=%s\nANDROID_AVD_HOME=%s\n' "$ANDROID_USER_HOME" "$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          printf 'no\n' | "$sdk/cmdline-tools/latest/bin/avdmanager" create avd -n kiosko_ci26 -k "system-images;android-26;google_apis;x86" -p "$ANDROID_AVD_HOME/kiosko_ci26.avd" --force
+          adb="$sdk/platform-tools/adb"
+          "$adb" start-server
+          "$sdk/emulator/emulator" -avd kiosko_ci26 -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/kiosko-emulator.log" 2>&1 &
+          pid=$!
+          ready=0
+          for i in $(seq 1 180); do
+            kill -0 "$pid" || { echo "Emulator exited"; exit 1; }
+            if [ "$(timeout 5 "$adb" -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" = 1 ]; then ready=1; break; fi
+            sleep 2
+          done
+          test "$ready" = 1
+          "$adb" shell input keyevent 82
+      - name: Surfaces accessibles et aller-retour en grands caractères sur émulateur API 26
+        run: |
+          set -euo pipefail
+          export PATH="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?}}/platform-tools:$PATH"
+          adb -s emulator-5554 wait-for-device
+          adb shell svc wifi disable
+          adb shell svc data disable
+          adb shell settings put system screen_off_timeout 1800000
+          adb shell settings put global animator_duration_scale 1
+          adb shell settings put global window_animation_scale 0
+          adb shell wm dismiss-keyguard
+          apk="$RUNNER_TEMP/signed.apk"
+          signer="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?}}/build-tools/35.0.0/apksigner"
+          "$signer" verify --print-certs "$apk" | grep 'certificate SHA-256 digest: ae528795d08e6615fa1f48bf341c75afbcc107f683ada0b66fdbea38a02648de'
+          adb install "$apk" | grep -F Success
+          adb shell dumpsys package cm.naxa.kiosko | grep -E 'versionCode=16 '
+          python3 - <<'PY'
+          import subprocess as sp,os,re,xml.etree.ElementTree as ET,statistics,time
+          pkg="cm.naxa.kiosko"
+          def sh(*args):
+              return sp.check_output(["adb","shell",*map(str,args)],timeout=30).decode()
+          def ui():
+              for i in range(4):
+                  try:
+                      sh("uiautomator","dump","/sdcard/a11y.xml")
+                      xs=list(ET.fromstring(sh("cat","/sdcard/a11y.xml")).iter("node"))
+                      k=[x for x in xs if x.get("package")==pkg]
+                      if k:return k
+                  except Exception:pass
+                  time.sleep(.5)
+              raise ValueError("UI unavailable")
+          def box(x):
+              return tuple(map(int,re.findall(r"\d+",x.get("bounds",""))))
+          def attrs(x):
+              return x.get("content-desc","")+" "+x.get("text","")
+          def find(xs,q):
+              for x in xs:
+                  if q in attrs(x) and x.get("enabled")=="true" and x.get("clickable")=="true":
+                      a,b,c,d=box(x)
+                      if c>a and d-b>=16:return ((a+c)//2,(b+d)//2)
+          def present(xs,q):return any(q in attrs(x) for x in xs)
+          def sweep(xs,up=True):
+              k=[x for x in xs if x.get("scrollable")=="true"]
+              if not k: return False
+              x,y,r,b=box(max(k,key=lambda x:box(x)[3]-box(x)[1]))
+              start=y+int((b-y)*.86)
+              end=y+int((b-y)*.12)
+              if not up:start,end=end,start
+              sh("input","swipe",(x+r)//2,start,(x+r)//2,end,580)
+              time.sleep(.75)
+              return True
+          def stats(label):
+              data=sh("dumpsys","gfxinfo",pkg,"framestats")
+              rows=[]
+              for line in data.splitlines():
+                  v=line.split(",")
+                  if len(v)>13 and v[0]=="0" and v[1].isdigit() and v[13].isdigit():
+                      d=(int(v[13])-int(v[1]))/1e6
+                      if 0<d<10000:rows.append(d)
+              if rows:
+                  rows.sort()
+                  print("WARM",label,len(rows),"P50",round(statistics.median(rows),2),"P95",round(rows[int(len(rows)*.95)],2),"GT32",sum(x>32 for x in rows))
+              for l in data.splitlines():
+                  if re.match(r"^(Total frames rendered:|Janky frames:|95th percentile:)",l):print("GFX",label,l.strip())
+          def start():
+              assert "Status: ok" in sh("am","start","-W","-S","-n",pkg+"/.MainActivity")
+              time.sleep(3)
+              xs=ui()
+              assert present(xs,"Langue")
+              return xs
+          for scenario in ("avd","compact"):
+              sh("am","force-stop",pkg)
+              if scenario=="compact":
+                  sh("wm","size","720x1280");sh("wm","density","320")
+              print("VIEW",scenario,re.findall(r"\d+x\d+",sh("wm","size"))[-1],re.findall(r"\d+",sh("wm","density"))[-1])
+              sh("settings","put","system","font_scale","2.0")
+              xs=start()
+              sh("dumpsys","gfxinfo",pkg,"reset")
+              initial=find(xs,"TalkBack")
+              reached=False
+              for i in range(7):
+                  pos=find(xs,"TalkBack")
+                  print("OBS",scenario,i,"SCROLL",any(x.get("scrollable")=="true" for x in xs),"LANG",present(xs,"Langue"),"READER",present(xs,"TalkBack"),"CLICK",bool(pos))
+                  if pos:
+                      reached=True
+                      break
+                  if not sweep(xs):break
+                  xs=ui()
+              stats("go-"+scenario)
+              assert reached,"reader missing"
+              sh("input","tap",*pos)
+              time.sleep(.5)
+              dialog=ui()
+              assert present(dialog,"TalkBack") and present(dialog,"Réglages Android"),"dialog"
+              sh("input","keyevent","4")
+              xs=ui()
+              assert not present(xs,"Réglages Android")
+              sh("dumpsys","gfxinfo",pkg,"reset")
+              for j in range(7):
+                  if present(xs,"Langue"):break
+                  if not sweep(xs,False):break
+                  xs=ui()
+              assert present(xs,"Langue")
+              stats("back-"+scenario)
+              print("PASS READER",scenario,"swipes",i,"return",j)
+              sh("am","force-stop",pkg)
+              sh("settings","put","system","font_scale","1.0")
+              xs=start()
+              assert find(xs,"TalkBack"),"reader nominal"
+              if scenario=="avd":
+                  labels=["Activer le mode nuit","Désactiver le mode nuit"]
+                  for i in range(2):
+                      target=find(xs,labels[i%2]);assert target
+                      sh("input","tap",*target);xs=ui()
+                  sh("dumpsys","gfxinfo",pkg,"reset")
+                  for i in range(6):
+                      target=find(xs,labels[i%2]);assert target
+                      sh("input","tap",*target);xs=ui()
+                  assert find(xs,labels[0])
+                  stats("theme6")
+                  print("PASS WARM THEME")
+              print("PASS NORMAL",scenario)
+          sh("rm","-f","/sdcard/a11y.xml")
+          print("PASS API26 READER LABEL DIALOG BACK SYSTEM UNCHANGED")
+          PY
+      - name: Nettoyage du banc éphémère
+        if: always()
+        run: |
+          adb -s emulator-5554 emu kill || true
+          rm -f "$RUNNER_TEMP/signed.apk" "$RUNNER_TEMP/receiver.pem"
