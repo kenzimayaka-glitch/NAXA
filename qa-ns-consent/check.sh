@@ -22,3 +22,4 @@ run_group OnboardingVisualQualificationTest#legalAcceptancePendingAndDocumentsAv
 run_group LegalEditionUiTest#persistedConsentRemainsLockedOnResume 'OK (1 test)'
 run_group LegalEditionUiTest#unrelatedMemberCannotInheritReading 'OK (1 test)'
 run_group LegalEditionUiTest#explicitChoiceResetsAndCommitsOnlyDisplayedLanguage 'OK (1 test)'
+run_group LegalEditionUiTest#fulfuldeIsReadOnly 'OK (1 test)'
