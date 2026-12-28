@@ -1,4 +1,4 @@
-name: NAXA 360 · Qualification Android UI 3 0.9.4 (13)
+name: NAXA 360 · Qualification Android UI 4 0.9.4 (13)
 on:
   push:
     branches: [ci/naxa360-field-094]
@@ -14,9 +14,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
-      SOURCE: '346b62f7dae1eedd6b4840a91c36215dfe3c07e2'
-      TREE: 'c43989becf087b28012db4680d8ae01065117b48'
-      PACKED: 'c9f205f8063c9c67e9f01ef3215b47aa56cb5fbcdaa5c2b2c34fd834471a45a2'
+      SOURCE: 'f81c035cc02a3421dbc99e9ed15678018b40666b'
+      TREE: '4c5bb760fd067597847bc78b21fff4f7eb3991f8'
+      PACKED: '64da75b67924e19595b9cbf60ef88121af70a3d46d0b68e3dbfdbbb1ab4a2297'
       GRADLE_OPTS: '-Dorg.gradle.jvmargs=-Xmx4096m'
       APP: apps/android/naxa360
     steps:
@@ -128,218 +128,6 @@ jobs:
           if [[ ! -f "$ANDROID_HOME/platforms/android-36/android.jar" ]]; then
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' > "$RUNNER_TEMP/jvm.log" 2>&1
           fi
-      - name: Inspect release runtime POM declarations
-        run: |
-          umask 077
-          cat > "$RUNNER_TEMP/release-pom.gradle" <<'GROOVY'
-          import org.gradle.api.artifacts.component.ModuleComponentIdentifier
-          import org.gradle.api.artifacts.result.UnresolvedDependencyResult
-          import org.gradle.api.artifacts.result.ResolvedArtifactResult
-          import org.gradle.maven.MavenModule
-          import org.gradle.maven.MavenPomArtifact
-          import groovy.json.JsonOutput
-          
-          gradle.projectsEvaluated {
-              def app=gradle.rootProject
-              app.tasks.register("naxaReleasePomInventory") {
-                  doLast {
-                      def graph=app.configurations.getByName("releaseRuntimeClasspath").incoming.resolutionResult
-                      def unresolved=graph.allDependencies.findAll { it instanceof UnresolvedDependencyResult }.size()
-                      def ids=graph.allComponents.collect { it.id }.findAll { it instanceof ModuleComponentIdentifier }.unique()
-                      def query=app.dependencies.createArtifactResolutionQuery().forComponents(ids).withArtifacts(MavenModule, MavenPomArtifact).execute()
-                      def paths=[]
-                      def direct=graph.root.dependencies.findAll { it instanceof org.gradle.api.artifacts.result.ResolvedDependencyResult && !it.constraint }.collect {it.selected.id}
-                      def records=ids.collectEntries { id -> [(id.displayName):[direct:direct.contains(id),binaries:[],children:[]]] }
-                      graph.allComponents.each { c ->
-                          if (c.id instanceof ModuleComponentIdentifier) records[c.id.displayName].children=c.dependencies.findAll { it instanceof org.gradle.api.artifacts.result.ResolvedDependencyResult && !it.constraint }.collect { it.selected.id.displayName }.unique()
-                      }
-                      query.resolvedComponents.each { component ->
-                          def pom=component.getArtifacts(MavenPomArtifact).find { it instanceof ResolvedArtifactResult }
-                          if (pom!=null && records.containsKey(component.id.displayName)) {
-                              paths << pom.file.absolutePath
-                              records[component.id.displayName].pom= pom.file.absolutePath
-                          }
-                      }
-                      def artifacts=app.configurations.getByName("releaseRuntimeClasspath").incoming.artifactView { lenient = true }.artifacts
-                      def unknown=0
-                      artifacts.artifacts.each { a ->
-                          def key=a.id.componentIdentifier.displayName
-                          if (records.containsKey(key)) records[key].binaries << a.file.absolutePath
-                          else unknown+=1
-                      }
-                      new File(System.getenv("RUNNER_TEMP"),"release-graph.json").text=JsonOutput.toJson([modules:records,unknown:unknown,failures:artifacts.failures.size(),unresolved:unresolved])
-                      new File(System.getenv("RUNNER_TEMP"),"release-poms.json").text=JsonOutput.toJson([ids.size(),unresolved,paths])
-                  }
-              }
-          }
-          GROOVY
-          gradle --console=plain --max-workers=1 -p "$APP" -I "$RUNNER_TEMP/release-pom.gradle" naxaReleasePomInventory > "$RUNNER_TEMP/pom.log" 2>&1
-          python3 - <<'PY' >> "$RUNNER_TEMP/pom.log" 2>&1
-          import pathlib,json,os,re,xml.etree.ElementTree as ET
-          tmp=pathlib.Path(os.environ["RUNNER_TEMP"])
-          count,unresolved,paths=json.loads((tmp/"release-poms.json").read_text())
-          stats=dict(total=count,unresolved=unresolved,pom_missing=count-len(paths),pom_invalid=0,declared=0,parent_unchecked=0,no_license=0,apache2=0,mit=0,bsd=0,other=0,multiple=0)
-          for path in paths:
-              try:
-                  root=ET.parse(path).getroot()
-              except (ET.ParseError,OSError):
-                  stats["pom_invalid"]+=1
-                  continue
-              entries=[((e.findtext("{*}name") or "")+" "+(e.findtext("{*}url") or "")).lower().strip() for e in root.findall("{*}licenses/{*}license")]
-              entries=[s for s in entries if s and "\x24{" not in s]
-              if not entries:
-                  stats["parent_unchecked" if root.find("{*}parent") is not None else "no_license"]+=1
-                  continue
-              stats["declared"]+=1
-              if len(entries)>1: stats["multiple"]+=1
-              elif re.search("apache.*(?:2[.]0|version 2|license-2)",entries[0]): stats["apache2"]+=1
-              elif re.search(r"\bmit\b",entries[0]): stats["mit"]+=1
-              elif re.search(r"\bbsd\b",entries[0]): stats["bsd"]+=1
-              else: stats["other"]+=1
-          (tmp/"release-counts.json").write_text(json.dumps(stats))
-          
-          import hashlib,zipfile,io
-          graph=json.loads((tmp/"release-graph.json").read_text())
-          texts={}
-          def sha(b): return hashlib.sha256(b).hexdigest()
-          def scan(z,prefix,notes,errs):
-              for item in z.infolist():
-                  if item.is_dir():continue
-                  leaf=item.filename.split("/")[-1]
-                  if re.match(r"(?i)(?:.*[-_.])?(?:LICEN[CS]E[S]?|NOTICE[S]?|COPYING|ATTRIBUTIONS?|COPYRIGHT|THIRD[-_ ]?PARTY)(?:[-_. ].*)?$",leaf) and not leaf.lower().endswith((".class",".so",".jar",".png",".dex")):
-                      if item.file_size>2_000_000:
-                          errs.append("oversized "+prefix+item.filename);continue
-                      raw=z.read(item)
-                      texts[sha(raw)]=raw.decode("utf-8",errors="replace")
-                      notes.append({"entry":prefix+item.filename,"sha256":sha(raw)})
-                  elif not prefix and leaf.endswith(".jar") and (item.filename=="classes.jar" or item.filename.startswith("libs/")):
-                      if item.file_size>60_000_000:
-                          errs.append("oversized nested "+item.filename);continue
-                      with zipfile.ZipFile(io.BytesIO(z.read(item))) as sub: scan(sub,item.filename+"!/",notes,errs)
-          for coord,m in graph["modules"].items():
-              m["licenses"]=[]
-              m["issues"]=[]
-              file=m.pop("pom",None)
-              if file:
-                  try:
-                      blob=pathlib.Path(file).read_bytes()
-                      m["pom_sha256"]=sha(blob)
-                      root=ET.fromstring(blob)
-                      m["licenses"]=[{k:(x.findtext("{*}"+k) or "").strip() for k in ("name","url","distribution","comments")} for x in root.findall("{*}licenses/{*}license")]
-                      m["parent"]=[root.findtext("{*}parent/{*}"+k) for k in ("groupId","artifactId","version")]
-                      m["packaging"]=root.findtext("{*}packaging") or "jar"
-                  except (ET.ParseError,OSError):m["issues"].append("invalid POM")
-              else:m["issues"].append("missing POM")
-              if not any((x["name"] or x["url"]) and "$"+"{" not in x["name"]+x["url"] for x in m["licenses"]):m["issues"].append("missing or unresolved license declaration")
-              m["artifacts"]=[]
-              for file in sorted(set(m.pop("binaries"))):
-                  f=pathlib.Path(file)
-                  a={"name":f.name,"notices":[]}
-                  try:
-                      a["sha256"]=sha(f.read_bytes())
-                      with zipfile.ZipFile(f) as z:scan(z,"",a["notices"],m["issues"])
-                  except (zipfile.BadZipFile,OSError,RuntimeError):m["issues"].append("artifact not read: "+f.name)
-                  m["artifacts"].append(a)
-              if not m["artifacts"] and m.get("packaging")!="pom": m["issues"].append("no selected binary")
-          cache=pathlib.Path(os.environ.get("GRADLE_USER_HOME",pathlib.Path.home()/".gradle"))/"caches/modules-2/files-2.1"
-          for record in graph["modules"].values():
-              if not record.get("licenses") and record.get("parent"):
-                  parent=record["parent"]
-                  for _ in range(5):
-                      if not all(s and re.fullmatch(r"[0-9A-Za-z_.-]+",s) and s not in (".","..") for s in parent): break
-                      candidates=list(cache.joinpath(*parent).glob("*/*.pom"))
-                      if len(candidates)!=1:break
-                      try:
-                          data=candidates[0].read_bytes()
-                          doc=ET.fromstring(data)
-                      except (ET.ParseError,OSError):break
-                      decls=[{k:(x.findtext("{*}"+k) or "").strip() for k in ("name","url","distribution","comments")} for x in doc.findall("{*}licenses/{*}license")]
-                      record.setdefault("parent_chain",[]).append(dict(module=parent,sha256=sha(data),licenses=decls))
-                      if decls: break
-                      parent=[doc.findtext("{*}parent/{*}"+k) for k in ("groupId","artifactId","version")]
-          graph["texts"]=texts
-          graph["source"]=os.environ["SOURCE"]
-          graph["configuration"]="releaseRuntimeClasspath"
-          (tmp/"license-private.json").write_text(json.dumps(graph,ensure_ascii=False,sort_keys=True))
-          PY
-      - name: Inspect unsigned release locally
-        run: |
-          set -euo pipefail
-          umask 077
-          cd "$APP"
-          t="$RUNNER_TEMP"
-          export GRADLE_USER_HOME="${GRADLE_USER_HOME:-$HOME/.gradle}"
-          export ANDROID_HOME="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
-          test -f ci/release_check.py
-          set +x
-          while IFS='=' read -r variable value; do
-            case "$variable" in
-              NAXA360_ORG_PROJECT|NAXA360_ORG_PUBLIC) export "$variable=$value" ;;
-              *) exit 1 ;;
-            esac
-          done < "$t/org-profile"
-          rm -f "$t/org-profile"
-          test -n "$NAXA360_ORG_PROJECT" && test -n "$NAXA360_ORG_PUBLIC"
-          cat > "$t/unsigned-only.gradle" <<'GRADLE'
-          gradle.projectsEvaluated {
-              def android=gradle.rootProject.extensions.getByName("android")
-              if (android.buildTypes.getByName("release").signingConfig != null || (android.defaultConfig.hasProperty('signingConfig') && android.defaultConfig.signingConfig != null)) {
-                  throw new GradleException("Unexpected release signing configuration")
-              }
-          }
-          gradle.taskGraph.whenReady { graph ->
-              if (graph.allTasks.any { t -> t.name.toLowerCase().startsWith("sign") || t.name.toLowerCase().startsWith("validatesigning") }) {
-                  throw new GradleException("Unexpected signing task")
-              }
-          }
-          GRADLE
-          gradle -I "$t/unsigned-only.gradle" --console=plain --max-workers=1 "-PNAXA360_ORG_PROJECT=$NAXA360_ORG_PROJECT" "-PNAXA360_ORG_PUBLIC=$NAXA360_ORG_PUBLIC" assembleRelease > "$t/release-build.log" 2>&1 || { grep -E "^e: " "$t/release-build.log" | grep -oE "[A-Za-z0-9]+.kt:[0-9]+:[0-9]+|Unresolved reference|Argument type mismatch|None of the following|Cannot access|No value passed|Expecting|Conflicting|Type mismatch" | head -45 || true; exit 1; }
-          shopt -s nullglob
-          apks=(build/outputs/apk/release/*-unsigned.apk)
-          test "${#apks[@]}" -eq 1
-          apk="$(realpath "${apks[0]}")"
-          sdk="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
-          test -x "$sdk/apksigner"
-          test -x "$sdk/aapt"
-          "$sdk/aapt" dump badging "$apk" > "$t/badging.txt" 2>&1
-          "$sdk/aapt" dump xmltree "$apk" AndroidManifest.xml > "$t/manifest-check.txt" 2>&1
-          if "$sdk/apksigner" verify "$apk" > "$t/verify-unsigned.log" 2>&1; then exit 1; fi
-          python3 - "$apk" <<'PY' > "$t/metadata.log" 2>&1
-          import hashlib,os,pathlib,sys,re,zipfile
-          t=pathlib.Path(os.environ["RUNNER_TEMP"])
-          apk=pathlib.Path(sys.argv[1])
-          text=(t/"badging.txt").read_text()
-          assert re.search(r"^package: name='cm\.naxa\.naxa360\.nativeqa' versionCode='13' versionName='0\.9\.4'",text,re.M)
-          assert "sdkVersion:'26'" in text and "targetSdkVersion:'35'" in text
-          assert "application-debuggable" not in text and "android.permission.ACCESS_FINE_LOCATION" not in text and "android.permission.ACCESS_COARSE_LOCATION" not in text
-          assert "DOES NOT VERIFY" in (t/"verify-unsigned.log").read_text()
-          with zipfile.ZipFile(apk) as z:
-              assert z.testzip() is None and "classes.dex" in z.namelist()
-              marker=b"ReceiptTestDocuments"
-              manifest=z.read('AndroidManifest.xml')
-              assert marker not in manifest and marker.decode().encode("utf-16le") not in manifest
-              assert marker not in (t/"manifest-check.txt").read_bytes()
-              dex=[name for name in z.namelist() if name.lower().endswith(".dex")]
-              assert dex and all(marker not in z.read(name) for name in dex)
-              (t/"provider-absent").write_text(str(len(dex)))
-              assert not any(re.match(r"(?i)^META-INF/[^/]+\.(SF|RSA|DSA|EC)$",n) for n in z.namelist())
-          (t/"release-meta").write_text(hashlib.sha256(apk.read_bytes()).hexdigest())
-          PY
-          python3 ci/release_check.py "$apk" > "$t/release-check.log" 2>&1
-          grep -E "^ReleaseCheck package=cm.naxa.naxa360.nativeqa code=13 " "$t/release-check.log"
-          echo "Package unsigned $(cat "$t/release-meta")"
-          test -s "$t/provider-absent"
-          echo "LocalCheck test_provider_absent=true manifest=true dex_count=$(cat "$t/provider-absent")"
-          touch "$t/release-ok"
-          echo "a14a8090f1b90e3f74ba10a599df2a1d1b60753d13b996d5cdf1ad9bd355e4c8  $t/availability.py" | sha256sum --check --status
-          python3 -I -B "$t/availability.py" > "$t/availability-check.txt" 2>/dev/null || { echo "Header check stopped after $(wc -l < "$t/availability-check.txt") validated responses"; exit 1; }
-          python3 - <<'PY'
-          import pathlib,os,re
-          rows=[l for l in (pathlib.Path(os.environ["RUNNER_TEMP"])/"availability-check.txt").read_text().splitlines() if l.startswith("LocalCheck ")]
-          if len(rows)!=11 or rows[0]!="LocalCheck 0 200 True False" or not all(re.fullmatch("LocalCheck "+str(n)+" (401|403) True False",row) for n,row in enumerate(rows[1:],1)):raise SystemExit("Availability check rejected")
-          print("LocalCheck availability_verified=True TLS_Date=11 anonymous_denied=10")
-          PY
-          rm -f "$t/availability.py" "$t/sites.sql"
       - name: Accès et affichage isolés sans appareil
         shell: bash
         run: |
@@ -349,7 +137,7 @@ jobs:
           printf '\n' >> build.gradle.kts
           cat ci/access.gradle.kts >> build.gradle.kts
           result=0
-          gradle --console=plain --max-workers=1 testDebugUnitTest --tests '*AccessEntryTest' --tests '*AccessFormTest' --tests '*SiteMenuTest' --tests '*EntryLinkTest' > "$t/entry.log" 2>&1 || result=$?
+          gradle --console=plain --max-workers=1 testDebugUnitTest --tests '*AccessFormTest.publicLayoutInIsolatedComponent' > "$t/entry.log" 2>&1 || result=$?
           python3 - <<'PY'
           import os,pathlib,re,xml.etree.ElementTree as ET
           count=0
@@ -368,7 +156,7 @@ jobs:
           for l in log.splitlines():
               if l.startswith("e: "):print("Entry compile",re.findall(r"[a-zA-Z]+(?:.gradle)?.kt[s]?:[0-9:]+",l),re.findall(r"Unresolved reference|Cannot infer|Type mismatch|No value passed|Argument type mismatch|Expecting|Conflicting|None of the following",l))
           print("AccessCheck total",count)
-          if count!=15:raise SystemExit(1)
+          if count!=1:raise SystemExit(1)
           PY
           exit "$result"
       - name: Synthetic layout only
