@@ -9,13 +9,81 @@ jobs:
   entry:
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa-plus-profils-15-20261228' && github.run_attempt == 1
+    env:
+      APP: naxaplus15
+      SOURCE: 05c55f0c370722fcf44a0ae5aded614b7cf92ce0
+      CHECKSUM: 54e1c0b4e3c683e84cbc335e546c2ff5787cbf85178cbdcbcb3ce556921ee09ad580acaadd19d133055402b67a8a258dd9c57d65b1144bda0fb734e3e6353067
     steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 -m pip install --user PyNaCl==1.5.0
+          python3 - <<'PY'
+          from nacl.public import PrivateKey
+          from pathlib import Path
+          import os
+          private=PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(bytes(private))
+          pub=bytes(private.public_key).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
       - uses: actions/checkout@v4
         with:
-          repository: audreymendomo23-netizen/NAXA
-          ref: 05c55f0c370722fcf44a0ae5aded614b7cf92ce0
-          sparse-checkout: android
+          ref: 19579ba43f11a0666ca7c0b6004f37a438b77807
+          path: inventory
           persist-credentials: false
+          sparse-checkout: sources/NAXA
+      - name: Contrôler les empreintes de chaque entrée privée avant compilation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from nacl.public import Box,PrivateKey,PublicKey
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          print('SHA CI',os.environ['GITHUB_SHA'])
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=ci%2Fnaxa-plus-profils-15-20261228'
+          for i in range(90):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          data=b''.join(base64.b64decode(read("git/blobs/"+sha)['content']) for sha in ids)
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=PrivateKey(f.read_bytes())
+          f.unlink()
+          plain=Box(key,PublicKey(data[:32])).decrypt(data[32:])
+          assert hashlib.sha512(plain).hexdigest()==os.environ["CHECKSUM"]
+          pkg=json.loads(plain)
+          assert pkg['ref']==os.environ["SOURCE"]
+
+          for p,(mode,digest,size) in pkg['manifest'].items():
+              assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
+              source=Path('inventory/sources/NAXA')/pkg.get('cache',{}).get(p,p)
+              b=base64.b64decode(pkg['files'][p]) if p in pkg['files'] else source.read_bytes()
+              assert len(b)==size and hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest, p
+              out=Path(p)
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+              out.chmod(int(mode[-3:],8))
+          print('Fichiers vérifiés',len(pkg['manifest']),'Audrey',pkg['ref'])
+          PY
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -27,10 +95,7 @@ jobs:
       - name: Assemble lab only
         working-directory: android
         run: |
-          mv app/src/androidTest "$RUNNER_TEMP/tests"
-          path=java/cm/naxa/app
-          mkdir -p app/src/androidTest/$path
-          cp "$RUNNER_TEMP/tests/$path/EntryProfilesDeviceTest.kt" app/src/androidTest/$path/
+          test -f app/src/androidTest/java/cm/naxa/app/EntryProfilesDeviceTest.kt
           gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process -PNAXA_PARALLEL_ALPHA=true -PNAXA_BASE_URL=http://10.0.2.2:3000 :app:assembleDebug :app:assembleDebugAndroidTest
       - name: KVM
         run: |
