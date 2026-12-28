@@ -1,0 +1,99 @@
+name: GrillaD · Dossier hors appareil kit28
+on:
+  push:
+    branches: [ci/audrey-origines-2512]
+    paths: ['.github/workflows/grillad-android-kit28.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  grillad:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/audrey-origines-2512' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 27
+
+    env:
+      APP: grillad-kit28
+      SOURCE: b650fda145aef70e6e64112916f4b20f12f1ce8c
+      CHECKSUM: a9d50772c526acd5a13cff01404754fd00dc3c69f95c440cbf23811b8295c9d0
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Contrôler les empreintes de chaque entrée privée avant compilation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          import concurrent.futures,re
+          env=os.environ
+          assert env['GITHUB_SHA']==env['GITHUB_WORKFLOW_SHA']
+          assert env['GITHUB_REF']=='refs/heads/ci/audrey-origines-2512'
+          assert env['GITHUB_RUN_ATTEMPT']=='1'
+          print('GrillaD',env['SOURCE'])
+
+          dest='contents/.github/ci-audrey/'+env['GITHUB_RUN_ID']+'-grillad-kit28.json?ref=ci%2Faudrey-origines-2512'
+          for i in range(85):
+              try:
+                  chunks=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503): raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          f=Path(env["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          def open_chunk(encoded):
+              data=base64.b64decode(encoded)
+              secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+              aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+              return AESGCM(aes).decrypt(data[32:44],data[44:],env['SOURCE'].encode())
+          assert open_chunk(chunks.pop())
+          parts=[zlib.decompress(open_chunk(c)) for c in chunks]
+          assert '-'.join(hashlib.sha256(p).hexdigest() for p in parts)==env['CHECKSUM']
+          pkg=json.loads(b''.join(parts))
+          assert pkg['ref']==env['SOURCE']
+          for p,digest in pkg['manifest'].items():
+              assert p.startswith(('scripts/grillad/','supabase/drafts/','supabase/migrations/','supabase/local-tests/'))
+              assert '..' not in Path(p).parts and p.endswith('.py')
+              b=zlib.decompress(base64.b64decode(pkg['files'][p]))
+              assert hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest, p
+              out=Path('source')/p
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+          print('Sources vérifiées',len(pkg['manifest']))
+          PY
+      - name: Tester le refus hors ligne et les métadonnées fictives
+        working-directory: source/scripts/grillad/physical-kit
+        run: |
+          set -euo pipefail
+          python3 -B -m unittest -v test_bundle
+          sha256sum verify_bundle.py test_bundle.py
