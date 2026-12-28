@@ -1,5 +1,7 @@
 package cm.naxa.naxaservices
 
+import cm.naxa.naxaservices.auth.*
+import cm.naxa.naxaservices.data.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -226,6 +228,39 @@ class AccessRegressionTest {
         screen.onNodeWithTag("access-doc-close").performClick()
         screen.onNodeWithTag("login-identifier").assertTextContains("NS-TEST")
     }
+ }
+ @Config(sdk=[26,35])
+ @Test fun unassignedSiteArrival()=dashboardArrival(false)
+ @Config(sdk=[26,35])
+ @Test fun siteArrival()=dashboardArrival(true)
+ private fun dashboardArrival(hasSite:Boolean){
+    val ctx=org.robolectric.RuntimeEnvironment.getApplication()
+    val db=androidx.room.Room.inMemoryDatabaseBuilder(ctx,NsServicesDatabase::class.java).build()
+    val site=AuthSite("site-fixture","A","Atelier","","")
+    val account=AuthAccount("member-fixture","Atelier test","promoter","org-fixture","Atelier test",
+        "single_site_multi_workstation","fr",if(hasSite)listOf(site.id) else emptyList(),if(hasSite)listOf(site) else emptyList(),"pressing",
+        setOf("terms:"+TERMS_VERSION,"privacy:"+PRIVACY_VERSION))
+    val session=AuthSession("","",3600,false,account,"device-fixture")
+    val repo=NaxaServicesLocalRepository(db,LocalQueueOwner(account.organizationId,account.memberId,session.deviceId))
+    val prefs=NaxaServicesPreferences(ctx)
+    val api=AuthApi(ctx)
+    var route by mutableStateOf(AppRoute.DISCOVERY)
+    var calls=0
+    screen.setContent {
+        NaxaServicesTheme(true){
+            if(route==AppRoute.DISCOVERY) DiscoveryExit("fr","isolated",save={calls++}){route=AppRoute.DASHBOARD}
+            else ErpScreen(true,route,api,session,repo,account.displayName,account.roleCode,true,{},{route=it},{},null,{},prefs,"fr",{},{},account.activityProfile,{},false,0,{},{})
+        }
+    }
+    if(hasSite){
+        repeat(3){screen.onNodeWithText("Suivant").performClick();screen.waitForIdle()}
+        screen.onNodeWithText("Commencer").performClick()
+    }else screen.onNodeWithText("Passer").performClick()
+    screen.onNodeWithTag("services-brand").assertIsDisplayed().assertContentDescriptionEquals("NAXA Services")
+    screen.onNodeWithTag("ns-header-drawer").assertIsDisplayed()
+    if(!hasSite)screen.onNodeWithText("Aucun site actif").assertIsDisplayed()
+    screen.runOnIdle { Assert.assertEquals(AppRoute.DASHBOARD,route);Assert.assertEquals(1,calls) }
+    db.close()
  }
  @Test fun dayFrench()=render("fr",true,1f,"Besoin d’un compte ?")
  @Test fun nightEnglish()=render("en",false,1f,"Need an account?")
