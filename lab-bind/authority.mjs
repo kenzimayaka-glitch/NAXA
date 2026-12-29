@@ -27,19 +27,19 @@ export function isolated(now) {
   function start(req){
     const t=now();check(allowed()&&!!approved&&approved.context===bounds()&&req.device===approved.device);
     check(++attempts<=50);
-    const op=req.purpose;let sid,generation,deadline;
+    const op=req.purpose;let sid,generation,deadline,identityEnd=Infinity;
     if(op==="BIND"){
       const p=permit;permit=undefined;
       check(!session&&!!p&&p.context===bounds()&&p.key===approved.key&&p.digest===hash(req.credential)&&
         t>=p.start&&t<p.end);
-      sid=id();generation=0;deadline=t+600000;
+      sid=id();generation=0;deadline=t+600000;identityEnd=p.end;
     }else{
       check(op==="RESUME"||LIMITS.has(op));
       check(live(session,t)&&session.key===approved.key&&session.device===req.device);
       check(session.refresh===hash(req.credential));
       sid=session.sid;generation=session.generation;deadline=session.end;
     }
-    const nonce=id(),end=Math.min(t+45000,deadline);
+    const nonce=id(),end=Math.min(t+45000,deadline,identityEnd);
     const body=JSON.stringify({audience,purpose:op,nonce,device:req.device,key:approved.key,
        context:bounds(),sid,generation,issued:t,expires:end});
     pending.set(nonce,{body,op,sid,generation,context:bounds(),key:approved.key,device:req.device,t,end,deadline});
@@ -47,7 +47,8 @@ export function isolated(now) {
   }
   function finish(req) {
     const p=pending.get(req.nonce);
-    pending.delete(req.nonce); // one attempt including invalid evidence
+    pending.delete(req.nonce); // consume any recognized finish before validating its proof
+    fixed(req,"op nonce proof");
     const t=now();
     check(!!p&&allowed()&&p.context===bounds()&&p.key===approved.key&&p.device===approved.device);
     check(t>=p.t&&t<p.end);
@@ -87,7 +88,7 @@ export function isolated(now) {
         return {ok:true,state:"untrusted"};
       }
       if(q.op==="start"){fixed(q,"op device purpose credential");check(valid(q.credential));return start(q)}
-      if(q.op==="finish"){fixed(q,"op nonce proof");check(valid(q.nonce));return finish(q)}
+      if(q.op==="finish"){check(valid(q.nonce));return finish(q)}
       return {ok:false};
     }catch{return {ok:false}}
   }
@@ -109,6 +110,11 @@ export function isolated(now) {
       if(!allowed()||!live(session,now())||r.sid!==session.sid||r.context!==bounds()||
          r.key!==session.key||now()>=r.until||r.reason!==reason||!LIMITS.has(reason))return false;
       r.state="reviewed-no-execution";return true;
+    },
+    policyChange(field,value){
+      check(["scope","member","active","riskClear","independent","verifiedAccount","setupComplete"].includes(field));
+      check(typeof value==="boolean");
+      if(facts[field]!==value){facts[field]=value;facts.epoch++}
     },
     revoke(){
       facts.revoked=true;facts.epoch++;
