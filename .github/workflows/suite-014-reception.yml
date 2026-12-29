@@ -1,4 +1,4 @@
-name: SUITE · tb14 · 7c973aa7
+name: SUITE · wire26 · 7c973aa7
 on:
   push:
     branches: [qa/suite-014-reception]
@@ -13,7 +13,7 @@ jobs:
     timeout-minutes: 42
     env:
       SOURCE: 7c973aa7ebf0a27de4beb7d24a8ba915f4332213
-      CHECKSUM: 2445eaea0a27d9a08f31b6688f72b27aac5882493739258ebf96f1b448716821
+      CHECKSUM: e859782576524128dd689a3f28fd43749438572bbeeff081c7a17c89c57f6797
       APP: suite-reception
     steps:
       - name: Préparer le canal éphémère du runner
@@ -133,9 +133,12 @@ jobs:
           sudo udevadm trigger --name-match=kvm
           cat > "$RUNNER_TEMP/scenarios.sh" <<'SH'
           set -euo pipefail
+          echo SUITE_API26_READY
           test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 26
           adb shell settings put global airplane_mode_on 1
           adb shell am broadcast -a android.intent.action.AIRPLANE_MODE --ez state true >/dev/null || true
+          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
+          echo SUITE_API26_ISOLATED
           adb shell settings put global window_animation_scale 0
           adb shell settings put global transition_animation_scale 0
           adb shell settings put global animator_duration_scale 0
@@ -144,6 +147,7 @@ jobs:
           adb shell settings put system font_scale 2.0
           adb install -t "$RUNNER_TEMP/app.apk"
           adb install -t "$RUNNER_TEMP/test.apk"
+          echo SUITE_API26_INSTALLED
           failed=0
           extra=()
           check(){
@@ -157,108 +161,41 @@ jobs:
               grep -Eo '([0-9]+\) [a-zA-Z0-9]+|Tests run: [0-9]+, +Failures: [0-9]+|[a-zA-Z]+(Error|Exception)|[a-zA-Z0-9]+\.kt:[0-9]+|Process crashed|[a-zA-Z]+Timeout)' "$trace" | head -55 || true
             fi
           }
-          adb_exe="$(command -v adb)"
-          if ! test -s "$RUNNER_TEMP/suite-reader.apk"; then echo SUITE_READER_NOT_BUILT; exit 1; fi
-          extra=()
-          adb shell settings put global animator_duration_scale 1
-          adb shell settings put global transition_animation_scale 1
-          adb install -t "$RUNNER_TEMP/suite-reader.apk"
-          echo SUITE_READER_INIT
-          timeout -k 3 22 "$adb_exe" shell am start -n cm.naxa.naxahotel.profile.test/cm.naxa.naxahotel.SuiteProbeWake >/dev/null || echo SUITE_WAKE_EXIT "$?"
-          adb shell settings put secure tts_default_synth cm.naxa.naxahotel.profile.test
-          echo SUITE_READER_ENABLE
-          adb shell settings put secure enabled_accessibility_services com.android.talkback/com.google.android.marvin.talkback.TalkBackService
-          adb shell settings put secure accessibility_enabled 1
-          sleep 15
-          echo SUITE_READER_READY_CHECK
-          adb shell input keyevent BACK
-          adb shell input keyevent KEYCODE_HOME
-          sleep 5
-          adb shell dumpsys activity services com.android.talkback > "$RUNNER_TEMP/reader-state"
-          grep -q TalkBackService "$RUNNER_TEMP/reader-state" || { echo SUITE_SERVICE_MISSING; exit 1; }
-          readerState(){
-            adb shell dumpsys accessibility > "$RUNNER_TEMP/reader-activity"
-            grep -Eio '(accessibilityEnabled|touchExplorationEnabled|isEnabled|touchExplorationRequested|enabled|handlingAccessibilityEvents)[:= ]+(true|false)|com.android.talkback/[^, }]*|TalkBackService' "$RUNNER_TEMP/reader-activity" | sort | uniq -c | head -16 | sed 's/^/SUITE_A11Y /' || true
-            adb logcat -d -v raw | grep -Ei 'talkback|accessibilityservice|FailoverTTS' | grep -Eo '([[:alnum:]]+Exception|[[:alnum:]]+Error|crashed|binderDied|has died)' | sort | uniq -c | head -12 | sed 's/^/SUITE_READER_DIAG /' || true
-          }
-          readerState
-          for method in speechFrench speechEnglish speechArabic; do
-            check "SuiteNoShowTest#$method" 1
-            readerState
-            adb logcat -v raw -d -s SuiteDeltaReader:I SuiteLabMeter:I | grep -E '^(SPOKEN_ACTION_[0-9]+|FOCUS_[0-9]+|FOUND_[0-9]+|MATCH_[0-9]+|ENGINE_CREATED|READER_REQUEST)$' | sort | uniq -c | sed 's/^/SUITE_READER /' || true
+          export PATH="$(pg_config --bindir):$PATH"
+          export SUITE_PG_ROOT="$RUNNER_TEMP/db-client"
+          mkdir -p "$SUITE_PG_ROOT"
+          npm install --prefix "$SUITE_PG_ROOT" --ignore-scripts --no-audit --no-fund pg@8.16.3 >/dev/null
+          d="$RUNNER_TEMP/desk-pg"
+          initdb -D "$d" -U postgres --locale=C.UTF-8 -A trust > /dev/null
+          pg_ctl -D "$d" -o "-p 55461 -k $RUNNER_TEMP -h 127.0.0.1" -l "$RUNNER_TEMP/pglog" -w start
+          trap 'pg_ctl -D "$d" -m immediate -w stop >/dev/null' EXIT
+          createdb -h 127.0.0.1 -p 55461 -U postgres suite_desk_test
+          export SUITE_DESK_TEST_URL=postgresql://postgres@127.0.0.1:55461/suite_desk_test
+          export SUITE_UI_BRIDGE=yes SUITE_ABSENCE14_NATIVE=yes
+          openssl req -nodes -newkey rsa:2048 -x509 -keyout "$RUNNER_TEMP/loop.key" -out "$RUNNER_TEMP/loop.crt" -days 1 -subj '/CN=127.0.0.1' -addext 'subjectAltName=IP:127.0.0.1' >/dev/null 2>&1
+          adb reverse tcp:19428 tcp:19428
+          node --test --test-reporter=tap tools/suite/desk.test.mjs > "$RUNNER_TEMP/tap" 2>&1 &
+          srv=$!
+          for i in {1..45}; do
+            if test -s "$RUNNER_TEMP/bridge-input"; then break; fi
+            if ! kill -0 "$srv" 2>/dev/null; then break; fi
+            sleep 1
           done
-          adb shell settings put secure accessibility_enabled 0
-          adb shell settings delete secure enabled_accessibility_services >/dev/null
+          if test -s "$RUNNER_TEMP/bridge-input"; then
+            extra=(-e bridge-input "$(cat "$RUNNER_TEMP/bridge-input")")
+            check SuiteAbsenceBridgeTest 1
+            if ! grep -Eq '^OK \(1 test\)' "$RUNNER_TEMP/SuiteAbsenceBridgeTest"; then kill "$srv" 2>/dev/null || true; fi
+          else
+            echo SUITE_BRIDGE_SETUP_FAILED
+            failed=1
+            kill "$srv" 2>/dev/null || true
+          fi
+          wait "$srv" || failed=1
+          grep -Eo 'SUITE_NATIVE_HTTP [a-z-]+ [0-9]+|SUITE_NATIVE_ABSENCE_OK|[a-zA-Z.0-9-]+\.mjs:[0-9]+|SQLSTATE [A-Z0-9]+|[A-Za-z]+Error|# pass [0-9]+' "$RUNNER_TEMP/tap" | head -55 || true
+          grep -q 'SUITE_NATIVE_ABSENCE_OK' "$RUNNER_TEMP/tap" || failed=1
+          rm -f "$RUNNER_TEMP/bridge-input" "$RUNNER_TEMP/loop.key"
           exit "$failed"
           SH
-      - name: Préparer TalkBack 16.2 pour la mesure API 26
-        id: speech
-        continue-on-error: true
-        run: |
-          set -eu
-          unset ORG_GRADLE_PROJECT_suitePublishableKey
-          cd "$RUNNER_TEMP"
-          mkdir reader
-          cd reader
-          git init -q
-          ref=229212fdf5842191d0a93fc95d9ca1423b346866
-          git fetch -q --no-tags --depth=1 https://github.com/google/talkback.git "$ref"
-          git checkout -q --detach FETCH_HEAD
-          test "$(git rev-parse HEAD)" = "$ref"
-          grep -Fq TfPu_release_16_2 version.gradle
-          test "$(git hash-object shared.gradle)" = c783e539d04078e89ffdcfa1c22f7d0a5342db45
-          test "$(git hash-object talkback/src/main/AndroidManifest.xml)" = c873e354c26a1b7f472dd77a975a6960562ff85f
-          test "$(git hash-object talkback/src/main/java/com/google/android/accessibility/talkback/braille/TalkBackForBrailleImeImpl.java)" = 461c03e091d72ec51115811ece59c1fec9195b48
-          python3 - <<'PY'
-          from pathlib import Path
-          # Java 8 collector for Oreo. Same immutable set of non-null enum constants.
-          p=Path('talkback/src/main/java/com/google/android/accessibility/talkback/braille/TalkBackForBrailleImeImpl.java')
-          s=p.read_text()
-          assert s.count('Collectors.toUnmodifiableSet()')==1
-          p.write_text(s.replace('Collectors.toUnmodifiableSet()', 'Collectors.collectingAndThen(Collectors.toSet(), java.util.Collections::unmodifiableSet)'))
-          p=Path('shared.gradle')
-          s=p.read_text()
-          old='abiFilters "armeabi-v7a", "arm64-v8a"'
-          assert s.count(old)==1
-          p.write_text(s.replace(old,'abiFilters "x86_64"'))
-          p=Path('talkback/src/main/AndroidManifest.xml')
-          s=p.read_text()
-          tag='<intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>'
-          assert 'android.intent.action.TTS_SERVICE' not in s
-          p.write_text(s.replace('<queries>','<queries>'+tag,1) if '<queries>' in s else s.replace('</manifest>','<queries>'+tag+'</queries></manifest>',1))
-          PY
-          export ANDROID_SDK="$ANDROID_HOME"
-          printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;21.4.7075529" > "$RUNNER_TEMP/sdk-reader.log" 2>&1
-          cat > "$RUNNER_TEMP/reader.gradle" <<'GRADLE'
-          def mirror = { repos ->
-            repos.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
-              if (repo.url?.host == 'repo.maven.apache.org') repo.url=java.net.URI.create("https://maven-central.storage-download.googleapis.com/maven2/")
-            }
-          }
-          gradle.settingsEvaluated { settings ->
-            mirror(settings.pluginManagement.repositories)
-            mirror(settings.dependencyResolutionManagement.repositories)
-          }
-          allprojects {p ->
-            mirror(p.buildscript.repositories)
-            mirror(p.repositories)
-          }
-          GRADLE
-          if ! gradle --no-daemon --max-workers=2 --console=plain -Dorg.gradle.parallel=false -I "$RUNNER_TEMP/reader.gradle" :assemblePhoneDebug > "$RUNNER_TEMP/read.log" 2>&1; then
-            grep -Eo 'status code [0-9]+|Could not resolve|No space left|Compilation error|BUILD FAILED|[A-Za-z]+Exception' "$RUNNER_TEMP/read.log" | head -10 || true
-            exit 1
-          fi
-          mapfile -t apks < <(find build/outputs/apk/phone/debug -name '*.apk' -type f)
-          test "${#apks[@]}" = 1
-          tool="$ANDROID_HOME/build-tools/35.0.0"
-          "$tool/apksigner" verify "${apks[0]}"
-          "$tool/aapt" dump badging "${apks[0]}" > "$RUNNER_TEMP/reader-info"
-          grep -q "^package: name='com.android.talkback'" "$RUNNER_TEMP/reader-info"
-          grep -q "versionName='TfPu_release_16_2" "$RUNNER_TEMP/reader-info"
-          echo SUITE_READER_MIN "$(grep -oE "^sdkVersion:'[0-9]+'" "$RUNNER_TEMP/reader-info")"
-          cp "${apks[0]}" "$RUNNER_TEMP/suite-reader.apk"
-          echo SUITE_READER_SHA "$(sha256sum "$RUNNER_TEMP/suite-reader.apk" | cut -c1-64)"
       - uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 26
