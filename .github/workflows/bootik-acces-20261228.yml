@@ -1,4 +1,4 @@
-name: BootiK · 15 · Connexion au poste fictif, itinéraire et sortie
+name: BootiK · 15 · relecture après résolution, modes et portée
 on:
   push:
     branches: ['qa/bootik-acces-20261228']
@@ -214,9 +214,392 @@ jobs:
             n.performTouchInput{click()}
             rule.waitForIdle()
            }
+           private fun measure(key:String,text:String,dark:Boolean,ink:Color?=null){
+            val node=rule.onNodeWithText(text,useUnmergedTree=true)
+            node.performScrollTo().assertIsDisplayed()
+            val results=mutableListOf<TextLayoutResult>()
+            node.performSemanticsAction(SemanticsActions.GetTextLayoutResult){check(it(results))}
+            val row=results.first()
+            val fg=row.layoutInput.style.color
+            val bg=if(dark)Color(0xFF14224F) else Color.White
+            val ratio=if(fg==Color.Unspecified||fg.alpha!=1f) -1f else {
+             val a=fg.luminance();val b=bg.luminance()
+             (maxOf(a,b)+0.05f)/(minOf(a,b)+0.05f)
+            }
+            Log.i("BootikDelta","LAYOUT "+key+" lines="+row.lineCount+" overflow="+row.hasVisualOverflow+" px="+row.size+" fg="+(if(fg==Color.Unspecified)"unspecified" else Integer.toHexString(fg.toArgb()))+" surfaceRatio="+ratio)
+            val p=row.multiParagraph
+            val last=row.lineCount-1
+            Log.i("BootikDelta","BOUNDS "+key+" width="+row.didOverflowWidth+" height="+row.didOverflowHeight+" paragraph="+p.width+"x"+p.height+" cut="+p.didExceedMaxLines+" left="+row.getLineLeft(0)+" right="+row.getLineRight(0)+" bottom="+row.getLineBottom(last)+" end="+row.getLineEnd(last)+" length="+text.length+" ellipsis="+(0..last).any{row.isLineEllipsized(it)}+" minX="+text.indices.minOf{row.getBoundingBox(it).left}+" maxX="+text.indices.maxOf{row.getBoundingBox(it).right}+" maxY="+text.indices.maxOf{row.getBoundingBox(it).bottom}+" capacity="+row.layoutInput.constraints.maxWidth)
+            val margin=64
+            val b=android.graphics.Bitmap.createBitmap(row.size.width+2*margin,row.size.height+2*margin,android.graphics.Bitmap.Config.ARGB_8888)
+            val c=androidx.compose.ui.graphics.Canvas(android.graphics.Canvas(b))
+            c.translate(margin.toFloat(),margin.toFloat())
+            p.paint(c,Color.Black)
+            var xmin=b.width;var xmax=-margin;var ymin=b.height;var ymax=-margin;var outside=0;var count=0
+            for(y in 0 until b.height)for(x in 0 until b.width){
+              if((b.getPixel(x,y) ushr 24)>0){
+                val xx=x-margin;val yy=y-margin
+                count++
+                xmin=minOf(xmin,xx);xmax=maxOf(xmax,xx);ymin=minOf(ymin,yy);ymax=maxOf(ymax,yy)
+                if(xx !in 0 until row.size.width||yy !in 0 until row.size.height)outside++
+              }
+            }
+            b.recycle()
+            Log.i("BootikDelta","INK "+key+" x="+xmin+".."+xmax+" y="+ymin+".."+ymax+" outside="+outside+" total="+count)
+            if(row.hasVisualOverflow)Log.i("BootikDelta","STRICT overflow "+key)
+            if(outside>0||count==0||p.didExceedMaxLines||row.getLineEnd(last)!=text.length||(0..last).any{row.isLineEllipsized(it)})Log.i("BootikDelta","STRICT glyph-risk "+key)
+            if(ink!=null&&fg!=Color.Unspecified){check(fg==ink);check(ratio>=4.5f)}
+           }
            private fun txt(s:String)=rule.onNodeWithText(s)
            private fun tag(s:String)=rule.onNodeWithTag(s)
            private fun await(m:SemanticsMatcher){rule.waitUntil(15000){rule.onAllNodes(m).fetchSemanticsNodes().isNotEmpty()}}
+           private fun refresh(){
+            await(hasTestTag("bootik-partners-refresh") and isEnabled())
+            press(tag("bootik-partners-refresh"))
+            await(hasText("P-A"))
+            check(calls.toList()==listOf("network-trade"))
+           }
+          
+           private fun trade(bulk:Boolean,dark:Boolean){
+            val visits=java.util.concurrent.CopyOnWriteArrayList<String>()
+            val svc=BootikApi("https://fixture.invalid",fixtureRequest={action,body,token->
+             visits.add(body.getString("action"))
+             check(action=="operation"&&token==owner.token&&body.getString("site_id")=="a")
+             val result=when(visits.last()){
+              "activities"->JSONObject("""{"activities":[{"id":"shop","profile_code":"boutique","display_name":"Shop-A","universe_code":"retailer"},{"id":"wholesale","profile_code":"gaz_energie","display_name":"Depot-B","universe_code":"distributor"}]}""")
+              "network-trade"->{
+                val p=body.getJSONObject("payload")
+                check(p.getString("kind")=="list"&&p.getString("activity_id")==if(bulk)"wholesale" else "shop")
+                supplier=bulk
+                data()
+              }
+              else->error("unexpected operation")
+             }
+             JSONObject().put("app_id","BOOTIK").put("organization_id","org").put("member_id","owner").put("site_id","a")
+              .put("state","acknowledged").put("action",visits.last()).put("result",result)
+            })
+          
+            var user by mutableStateOf(owner)
+            mount("ar",dark,2f){ BootikMasterPanel(svc,user,"a","overview") }
+            press(tag("master-load"));await(hasText("متجر"))
+            measure("shop","متجر",dark,if(dark)Color(0xFFBBCBFF) else Color(0xFF052163))
+            measure("bulk","الغاز والطاقة",dark,if(dark)Color(0xFFBBCBFF) else Color(0xFF052163))
+            val cards=rule.onAllNodesWithText("فتح لوحة النشاط")
+            cards.assertCountEquals(2)
+            press(cards[if(bulk)1 else 0])
+            tag("master-current").assertTextEquals(if(bulk)"Depot-B · الغاز والطاقة" else "Shop-A · متجر")
+            press(txt("الشبكة"))
+            await(hasTestTag("bootik-partners-refresh") and isEnabled())
+            press(tag("bootik-partners-refresh"));await(hasText("P-A"))
+            rule.onNodeWithText("دوالا",substring=true).assertExists()
+            press(txt("P-A"))
+            if(bulk){
+              txt("نشر لهذا الشريك").assertIsNotEnabled()
+              txt("التأكيد وحجز المخزون").assertIsEnabled()
+              txt("رفض الطلب").assertIsEnabled()
+              txt("قبول الشروط والتأكيد").assertDoesNotExist()
+              measure("approval","بانتظار موافقة المورّد",dark,if(dark)Color(0xFFFFC588) else Color(0xFF8A5100))
+            }else{
+              txt("قبول الشروط والتأكيد").assertIsEnabled()
+              txt("رفض الطلب").assertDoesNotExist()
+              rule.onNodeWithText("PrivateA",substring=true).assertDoesNotExist()
+              press(txt("ProductA · 150 FCFA"));press(txt("LocalA · 123456"))
+              val qty=rule.onNode(hasSetTextAction() and hasText("الكمية المطلوبة"))
+              qty.performScrollTo().performTextReplacement("1.5")
+              txt("إضافة إلى السلة").assertIsNotEnabled()
+              qty.performTextReplacement("2")
+              txt("إضافة إلى السلة").assertIsEnabled()
+              tag("bootik-basket-send").assertIsNotEnabled()
+              measure("buyer","بانتظار تأكيد المشتري",dark,if(dark)Color(0xFFFFC588) else Color(0xFF8A5100))
+            }
+            measure("received","المستلم · 0 من 3",dark)
+            rule.runOnIdle{user=owner.copy(role="staff")}
+            tag("bootik-partners-refresh").assertDoesNotExist()
+            txt("OrderA").assertDoesNotExist()
+            check(visits.toList()==listOf("activities","network-trade"))
+           }
+           @Test fun shop(){Log.i("BootikDelta","BEGIN shop");trade(false,false)}
+           @Test fun wholesale(){Log.i("BootikDelta","BEGIN wholesale");trade(true,true)}
+          
+          
+           @Test fun multisite(){Log.i("BootikDelta","BEGIN multisite");
+            val visits=java.util.concurrent.CopyOnWriteArrayList<String>()
+            val reports=BootikApi("https://fixture.invalid",fixtureRequest={action,body,token->
+             val site=body.getString("site_id")
+             val p=body.getJSONObject("payload")
+             val days=p.getInt("days")
+             val group=p.getString("universe")
+             visits.add("$site:$days:$group")
+             check(token==owner.token&&action=="operation"&&body.getString("action")=="site-summary")
+             val amount=if(days==7)if(site=="a")25 else 75 else if(site=="a")60 else 40
+             val row=JSONObject().put("as_of","2026-12-29T09:00:00Z").put("universe",group).put("days",days)
+               .put("revenue_fcfa",amount).put("activity_count",1).put("sales_lines",1)
+             if(group=="distributor"&&site=="b")throw java.io.IOException("no reply")
+             JSONObject().put("app_id","BOOTIK").put("organization_id","org").put("member_id","owner").put("site_id",site)
+              .put("state","acknowledged").put("action","site-summary").put("result",row)
+            })
+            mount("ar",true,2f){BootikOrganizationMode(reports,owner,"a",false,{error("route")},{error("site")})}
+            press(txt("أدير عدة مواقع"))
+            press(txt("تحديث الشبكة"))
+            await(hasText("الحصص"));press(txt("الحصص"))
+            tag("site-ring").assertExists()
+            txt("1. Alpha · 25 FCFA · 25 %").performScrollTo().assertIsDisplayed()
+            txt("2. Bravo · 75 FCFA · 75 %").performScrollTo().assertIsDisplayed()
+            press(txt("التوزيع"));tag("site-stack").assertExists()
+            rule.onNodeWithContentDescription("30 يومًا").assertExists()
+            press(tag("bootik-period-30"));tag("site-stack").assertDoesNotExist()
+            press(txt("تحديث الشبكة"));await(hasText("التوزيع"));press(txt("التوزيع"))
+            txt("1. Alpha · 60 FCFA · 60 %").assertExists()
+            txt("2. Bravo · 40 FCFA · 40 %").assertExists()
+            press(txt("الموزّعون"));press(txt("تحديث الشبكة"))
+            await(hasText("البيانات غير مكتملة أو تغيّر اليوم. حدّث بيانات المواقع قبل عرض الإجمالي."))
+            tag("site-stack").assertDoesNotExist();txt("الحصص").assertDoesNotExist()
+            txt("غير متاح").assertExists()
+            txt("البيانات غير مكتملة أو تغيّر اليوم. حدّث بيانات المواقع قبل عرض الإجمالي.").performScrollTo().assertIsDisplayed()
+            check(visits.toList()==listOf("a:7:retailer","b:7:retailer","a:30:retailer","b:30:retailer","a:30:distributor","b:30:distributor"))
+           }
+           private val log=java.util.concurrent.CopyOnWriteArrayList<String>()
+           private var denial=false
+           private val fixture=BootikApi("https://fixture.invalid",fixtureRequest={action,body,token->
+             val op=body.getString("action")
+             val p=body.getJSONObject("payload")
+             val k=p.getString("kind")
+             log.add(k)
+             check(action=="operation"&&token==owner.token&&body.getString("site_id")=="a"&&p.getString("activity_id")=="test")
+             if(denial)throw java.io.IOException("unavailable")
+             val result=when(k){
+              "route-options"->JSONObject("""{"routes":[{"id":"rt","delivery_date":"2026-12-29","territory":"Lab"}]}""")
+              "route-view"->{
+               check(p.getString("route_id")=="rt")
+               JSONObject("""{"route_id":"rt","driver_id":"owner","delivery_date":"2026-12-29","territory":"Lab","stops":[{"position":2,"order_id":"s2","item":"B","proof_eligible":true,"received_quantity":"2"},{"position":1,"order_id":"s1","item":"A","proof_registered":true}]}""")
+              }
+              "order-documents"->{
+               check(p.getString("order_id")=="ord")
+               val docs=JSONArray()
+               for(code in listOf("bc","ba","bl","br")){
+                 docs.put(JSONObject("""{"order_id":"ord","document_type":"$code","document_no":"Lab-$code","issued_at":"2026-12-29T07:00:00Z","quantity":"2","unit":"kg","item":"A","issuer_header":{"display_name":"Lab"},"fiscal":false,"can_sign":false}"""))
+               }
+               JSONObject("""{"order_id":"ord","proof":null,"billing":null}""").put("logistics_documents",docs)
+              }
+              else->error("unexpected read")
+             }
+             check(op=="network-delivery-document")
+             JSONObject().put("app_id","BOOTIK").put("organization_id","org").put("member_id","owner").put("site_id","a").put("state","acknowledged").put("action",op).put("result",result)
+           })
+           @Test fun tour(){Log.i("BootikDelta","BEGIN tour")
+             var user by mutableStateOf(owner.copy(role="staff"))
+             mount("ar",true,2f){BootikB2bTours(fixture,user,"a","test")}
+             tag("bootik-routes-load").assertDoesNotExist()
+             rule.runOnIdle{user=owner.copy(role="staff",functionCode="delivery")}
+             press(tag("bootik-routes-load"));await(hasText("2026-12-29 · Lab"))
+             press(txt("2026-12-29 · Lab"));await(hasText("الإثبات غير مكتمل"))
+             txt("تم تسجيل الإثبات").assertExists()
+             txt("الإثباتات المسجلة · 1 من 2").assertExists()
+             txt("إنشاء الجولة").assertDoesNotExist()
+             press(txt("إدخال الإثبات"));txt("حفظ الإثبات").assertIsNotEnabled()
+             press(txt("إلغاء"));txt("حفظ الإثبات").assertDoesNotExist()
+             rule.runOnIdle{user=owner.copy(role="staff")}
+             txt("تم تسجيل الإثبات").assertDoesNotExist()
+             check(log.toList()==listOf("route-options","route-view"))
+           }
+           @Test fun paper(){Log.i("BootikDelta","BEGIN paper")
+             mount("ar",false,2f){BootikB2bDocuments(fixture,owner,"a","test","ord",false,"delivered")}
+             press(tag("bootik-logistics-load"));await(hasTestTag("bootik-logistics-open-bc"))
+             for((kind,name) in listOf("bc" to "أمر شراء","ba" to "إذن شراء داخلي","bl" to "سند تسليم","br" to "سند استلام")){
+                val link=tag("bootik-logistics-open-"+kind)
+                link.assertTextContains(name,substring=true)
+                press(link)
+                txt(name).assertExists()
+                txt("التوقيع في BOOTIK").assertDoesNotExist()
+                val close=txt("إغلاق")
+                close.assertIsDisplayed().performTouchInput{click()}
+                rule.waitForIdle()
+                close.assertDoesNotExist()
+             }
+             check(log.toList()==listOf("order-documents"))
+           }
+              private fun changed(raw: ByteArray, target: String = "", edit: (String) -> String = { it }): ByteArray {
+                  val buffer = ByteArrayOutputStream()
+                  var edited = false
+                  ZipOutputStream(buffer).use { out ->
+                      ZipInputStream(raw.inputStream()).use { input ->
+                          while (true) {
+                              val entry = input.nextEntry ?: break
+                              var bytes = input.readBytes()
+                              if (entry.name == "xl/worksheets/sheet3.xml") {
+                                  val blank = Regex("""<c r="A1" s="[0-9]+"/>""").find(bytes.decodeToString())!!.value
+                                  bytes = bytes.decodeToString().replaceFirst(blank, blank.dropLast(2) +
+                                      """ t="inlineStr"><is><t>BOOTIK TEST</t></is></c>""").encodeToByteArray()
+                              }
+                              if (entry.name == target) {
+                                  val before = bytes.decodeToString()
+                                  val after = edit(before)
+                                  check(before != after)
+                                  bytes = after.encodeToByteArray()
+                                  edited = true
+                              }
+                              out.putNextEntry(ZipEntry(entry.name))
+                              out.write(bytes)
+                              out.closeEntry()
+                          }
+                      }
+                  }
+                  check(target.isEmpty() || edited)
+                  return buffer.toByteArray()
+              }
+          
+           private fun endpoint(op:String,fn:(String,JSONObject)->JSONObject)=BootikApi("https://fixture.invalid",fixtureRequest={operation,body,token->
+             val site=body.getString("site_id")
+             check(operation=="operation"&&body.getString("action")==op&&body.getString("app_id")=="BOOTIK"&&token==owner.token&&site in listOf("a","b"))
+             val payload=body.getJSONObject("payload")
+             check(payload.getString("activity_id")=="test")
+             val result=fn(site,payload)
+             JSONObject().put("app_id","BOOTIK").put("organization_id","org").put("member_id","owner").put("site_id",site)
+               .put("state","acknowledged").put("action",op).put("result",result)
+           })
+           @Test fun creditNote(){Log.i("BootikDelta","BEGIN creditNote")
+             val tries=java.util.concurrent.CopyOnWriteArrayList<String>()
+             val svc=endpoint("aftercare"){site,p->
+              check(site=="a")
+              when(p.getString("kind")){
+               "list"->if(tries.isEmpty())JSONObject("""{"lines":[{"sale_id":"x","checkout_id":"cart","receipt_number":"BK-X","display_name":"A","remaining_quantity":"2","unit_price_fcfa":150,"credit_due_fcfa":50,"credit_fcfa":50}],"notes":[],"history":[]}""") else JSONObject("""{"lines":[],"notes":[{"return_id":"r","number":"CN-X","due_fcfa":100,"pending_fcfa":0}],"history":[]}""")
+               "receive"->{
+                 check(p.getString("checkout_id")=="cart"&&p.getString("sale_id")=="x"&&p.getLong("amount_fcfa")==150L&&p.getLong("expected_credit_due_fcfa")==50L&&p.getString("disposition")=="blocked"&&p.getBoolean("received")&&p.getString("quantity")=="1")
+                 tries.add(p.getString("request_id"))
+                 if(tries.size==1)throw java.io.IOException("synthetic lost ack")
+                 check(tries.toSet().size==1)
+                 JSONObject(p.toString()).put("notes",JSONArray().put(JSONObject().put("number","CN-X"))).put("credit_applied_fcfa",50).put("refundable_fcfa",100)
+               }
+               else->error("no cash")
+              }
+             }
+             var user by mutableStateOf(owner)
+             mount("en",false,2f){BootikAftercarePanel(svc,user,"a","test")}
+             press(tag("care-load"));await(hasTestTag("care-row-x"));press(tag("care-row-x"))
+             val qty=rule.onNode(hasSetTextAction() and hasText("Returned quantity"))
+             qty.performScrollTo().performTextReplacement("3");tag("care-receive").assertIsNotEnabled()
+             qty.performTextReplacement("1")
+             txt("Debt reduction · 50 FCFA").assertExists();txt("Refundable portion · 100 FCFA").assertExists()
+             rule.onNode(hasSetTextAction() and hasText("Reason required")).performScrollTo().performTextReplacement("Lab")
+             press(txt("I received the items"));press(tag("care-receive"))
+             await(hasText("Retry same request"));press(txt("Retry same request"))
+             await(hasTestTag("care-row-r"))
+             txt("Applied to debt · 50 FCFA").assertExists()
+             txt("Refundable · 100 FCFA").assertExists()
+             check(tries.size==2&&tries.toSet().size==1)
+             press(tag("care-row-r"));tag("care-refund").assertIsNotEnabled()
+             rule.runOnIdle{user=owner.copy(role="staff")}
+             tag("care-row-r").assertDoesNotExist()
+             Log.i("BootikDelta","CHECK return=150 debt=50 refundable=100 requests=2 distinct=1 payouts=0")
+           }
+           @Test fun twoMarkets(){Log.i("BootikDelta","BEGIN twoMarkets")
+             var site by mutableStateOf("a")
+             var user by mutableStateOf(owner)
+             val trace=java.util.concurrent.CopyOnWriteArrayList<String>()
+             val svc=endpoint("retention"){s,p->
+               val k=p.getString("kind")
+               trace.add(s+k)
+               when(k){
+                "state"->JSONObject("""{"site":"Alpha","universe":"retailer","active":true,"join":"00000000-0000-4000-8000-000000000001","rules":{"title":"Lab","benefit":"Gift","conditions":"Terms","target":8,"cadence":15},"sources":[],"businesses":[]}""")
+                  .put("site",if(s=="a")"Alpha" else "Bravo").put("universe",if(s=="a")"retailer" else "distributor")
+                  .put("businesses",JSONArray().put(JSONObject().put("code","D-2").put("orders",2)))
+                "resolve"->{check(p.getString("code")==if(s=="a")"A001" else "D-2")
+                   JSONObject("""{"balance":3,"channels":{"card":true},"due_at":"2027-01-10"}""").put("short",if(s=="a")"MEMBER-A" else "MEMBER-B")}
+                else->error("no award or send")
+               }
+             }
+             mount("en",true,2f){BootikLoyaltyPanel(svc,user,site,"test")}
+             press(txt("Open site programme"));await(hasText("Alpha · Walk-in loyalty card"))
+             press(txt("Cards"))
+             rule.onNode(hasSetTextAction() and hasText("Short customer code")).performScrollTo().performTextReplacement("A001")
+             press(txt("Look up without crediting"))
+             await(hasText("MEMBER-A"));txt("3 / 8 · Gift").assertExists();txt("Withdraw consent").assertExists()
+             rule.runOnIdle{site="b"}
+             txt("MEMBER-A").assertDoesNotExist()
+             press(txt("Open site programme"));await(hasText("Bravo · Business reorders"))
+             press(txt("Orders"));press(txt("D-2 · 2 orders"))
+             await(hasText("MEMBER-B"));txt("Next follow-up · 2027-01-10").assertExists()
+             txt("3 / 8 · Gift").assertDoesNotExist()
+             press(txt("Reminders"));txt("Simulation only. No message will be sent.").assertExists()
+             rule.runOnIdle{user=owner.copy(role="staff")}
+             tag("ret360").assertDoesNotExist()
+             Log.i("BootikDelta","CHECK requests="+trace.joinToString(","))
+             check(trace.toList()==listOf("astate","aresolve","astate","bstate","bresolve","bstate"))
+             Log.i("BootikDelta","CHECK site=Alpha+Bravo b2c=3/8 b2b=2 orders=read awards=0 sends=0")
+           }
+           @Test fun books(){Log.i("BootikDelta","BEGIN books")
+             val picker=BootikDsfPicker()
+             var who by mutableStateOf(owner)
+             mount("fr",false,2f){BootikDsfPanel(api,who,"a",picker)}
+             press(tag("bootik-dsf-normal"))
+             rule.onNodeWithText("M10 à M15",substring=true).performScrollTo().assertIsDisplayed()
+             for(k in listOf("normal","smt")){
+               val src=rule.activity.assets.open("dsf/"+BootikDsfEngine.filename(k)).use{BootikDsfEngine.readBounded(it)}
+               val hash=BootikDsfEngine.digest(src)
+               BootikDsfEngine.verifyOriginal(k,src)
+               val copy=changed(src)
+               val r=BootikDsfEngine.inspect(k,src,copy)
+               check(r.sha256==BootikDsfEngine.digest(copy)&&r.sha256!=hash&&BootikDsfEngine.digest(src)==hash)
+               check(r.filled==1&&r.changedSheets==listOf("PAGE DE GARDE"))
+               if(k=="normal")check(r.formulas==1448&&r.errors==20&&(10..15).all{"C1-NOTE 17!M$it" in r.errorCells})
+               else check(r.formulas==272&&r.errors==0)
+               Log.i("BootikDelta","CHECK template="+k+" sheets="+r.sheets+" formulas="+r.formulas+" errors="+r.errors+" source="+hash)
+             }
+             press(tag("bootik-dsf-smt"));txt("28 feuilles · 272 formules").assertExists()
+             rule.onNodeWithText("M10 à M15",substring=true).assertDoesNotExist()
+             rule.runOnIdle{who=owner.copy(role="manager")}
+             tag("bootik-dsf-owner").assertDoesNotExist()
+             check(calls.isEmpty())
+           }
+          
+           @Test fun modes(){Log.i("BootikDelta","BEGIN modes")
+             val policy=cm.naxa.bootik.domain.BootikPolicy
+             val prices=listOf("retailer","distributor").flatMap{u->listOf("access","premium").flatMap{p->listOf(1,12).map{m->policy.quote(u,p,m)}}}
+             check(prices==listOf(4000L,40000L,10000L,100000L,10000L,100000L,25000L,250000L))
+             check(runCatching{policy.quote("retailer","pro",1)}.isFailure)
+             check(runCatching{policy.quote("distributor","premium",6)}.isFailure)
+             check(policy.trialEnd(1000L)-1000L==72L*3600000L)
+             check(BootikOrganizationPolicy.siteSelection(listOf("a","b"),"hidden")==null)
+             var who by mutableStateOf(owner.copy(member="modes-lab"))
+             var site by mutableStateOf("a")
+             var generation by mutableIntStateOf(0)
+             mount("fr",true,2f){key(generation){BootikOrganizationMode(api,who,site,false,{error("unexpected")},{site=it})}}
+             press(txt("Je travaille seul"));txt("Modifier le mode").assertIsEnabled()
+             press(txt("Modifier le mode"));press(txt("Je travaille avec une équipe"))
+             txt("Je travaille seul").assertDoesNotExist()
+             press(txt("Modifier le mode"));press(txt("Je gère plusieurs établissements"))
+             press(txt("Bravo"))
+             txt("Bravo — Site actif").assertIsNotEnabled()
+             rule.runOnIdle{generation++}
+             txt("Modifier le mode").assertExists()
+             txt("Bravo — Site actif").assertExists()
+             rule.runOnIdle{who=who.copy(role="manager")}
+             txt("Modifier le mode").assertDoesNotExist()
+             txt("Bravo — Site actif").assertDoesNotExist()
+             check(calls.isEmpty())
+             Log.i("BootikDelta","CHECK prices="+prices+" trial=72h modes=solo-team-multi restored=true manager=denied unknownSite=denied")
+           }
+           @Test fun scopeAck(){Log.i("BootikDelta","BEGIN scopeAck")
+             var corrupt=""
+             val svc=BootikApi("https://fixture.invalid",fixtureRequest={route,body,token->
+               check(route=="operation"&&token==owner.token&&body.getString("site_id")=="a")
+               JSONObject().put("app_id","BOOTIK").put("organization_id","org").put("member_id","owner")
+                 .put("site_id","a").put("state","acknowledged").put("action","activities")
+                 .put("result",JSONObject().put("ok",true)).also{if(corrupt!="")it.put(corrupt,"other")}
+             })
+             kotlinx.coroutines.runBlocking {
+               suspend fun ask(site:String)=svc.operation(owner,site,"activities",JSONObject())
+               check(ask("a").getBoolean("ok"))
+               for(name in listOf("app_id","organization_id","member_id","site_id","action","state")){
+                 corrupt=name
+                 check(runCatching{ask("a")}.exceptionOrNull() is IllegalArgumentException)
+               }
+               corrupt=""
+               check(runCatching{ask("unknown")}.exceptionOrNull() is IllegalArgumentException)
+               check(ask("a").getBoolean("ok"))
+             }
+             Log.i("BootikDelta","CHECK invalidReplies=6 unauthorizedSite=denied validBeforeAndAfter=true")
+           }
            private fun semantic(n:SemanticsNodeInteraction){n.assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick);rule.waitForIdle()}
            private fun activate(bulk:Boolean){
              val activity=rule.activity
@@ -277,8 +660,11 @@ jobs:
                  txt(name+"a").assertDoesNotExist()
                  press(txt("عرض أنشطتي"));await(hasText(name+"b"))
                }else txt("أدير عدة مواقع").assertDoesNotExist()
-               press(tag("workspace-options"));await(hasText("ملفي"))
-               semantic(txt("ملفي"))
+               press(tag("workspace-options"))
+               val menu=hasText("ملفي") and !hasTestTag("drawer-profile")
+               await(menu)
+               rule.onNode(menu).assertIsDisplayed().performTouchInput{click()}
+               rule.waitForIdle()
                await(hasText("تسجيل الخروج"))
                if(bulk)tag("owner-dsf").assertDoesNotExist() else {
                  press(tag("owner-dsf"))
@@ -374,12 +760,12 @@ jobs:
           fail=0
           adb shell cmd package compile -m speed -f cm.naxa.bootik
 
-          if test "$api" = 26; then cases="retailEntry"; else cases="supplyEntry"; fi
+          if test "$api" = 26; then cases="twoMarkets retailEntry"; else cases="twoMarkets modes scopeAck"; fi
           for method in $cases; do
             adb shell input keyevent KEYCODE_WAKEUP
             echo "SCENARIO $method"
             adb shell am force-stop cm.naxa.bootik
-            case "$api-$method" in 35-supplyEntry|26-twoMarkets|35-creditNote|35-multisite|offlineChat|account|till|refusal|desk|partners|access) motion=0;; *) motion=1;; esac
+            case "$api-$method" in 35-supplyEntry|35-twoMarkets|26-twoMarkets|35-creditNote|35-multisite|offlineChat|account|till|refusal|desk|partners|access) motion=0;; *) motion=1;; esac
             adb shell settings put global animator_duration_scale "$motion"
             offline
             timeout 140 adb shell am instrument -w -e class "cm.naxa.bootik.OreoArabic#$method" cm.naxa.bootik.test/androidx.test.runner.AndroidJUnitRunner | tee result.txt || fail=1
