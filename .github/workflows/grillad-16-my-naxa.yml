@@ -16,155 +16,43 @@ jobs:
           ref: affbf33e239912449a60b1c243b43f53159901ff
           persist-credentials: false
           sparse-checkout: |
-            integration/FAMILLE-NAXA/docs/naxa-control/integration/grillad-first-use
-            integration/FAMILLE-NAXA/docs/naxa-control/integration/client-access-reset
-            integration/FAMILLE-NAXA/supabase/drafts
             integration/FAMILLE-NAXA/supabase/functions/grillad
-            integration/FAMILLE-NAXA/supabase/functions/naxa-control-client-provision
-      - name: Offline fixture / PostgreSQL / no client or provider
+      - name: Delegation boundary / no client or external provider
         working-directory: integration/FAMILLE-NAXA
         shell: bash
         run: |
           set -euo pipefail
-          docker run -d --name gd16 --rm --network none -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17 -c listen_addresses= >/dev/null
-          trap 'docker rm -f gd16 >/dev/null' EXIT
-          for i in {1..55}; do
-            if docker exec gd16 sh -c 'test "$(cat /proc/1/comm)" = postgres && pg_isready -q -U postgres'; then break; fi
-            sleep 1
-          done
-          docker exec gd16 psql -U postgres -Atc "show server_version_num"
           node --input-type=module <<'JS'
-          import {createClientProvisionHandler} from './supabase/functions/naxa-control-client-provision/handler.mjs';
-          import {handleActivationAction} from './supabase/functions/grillad/identity-v2-candidate/http-routes.mjs';
-          import {readFileSync as read} from 'node:fs';
-          import {spawnSync} from 'node:child_process';
+          import {readFileSync,writeFileSync} from 'node:fs';
           import {randomUUID as id,createHash} from 'node:crypto';
-          import {configureGrilladV2Issuer} from './supabase/functions/naxa-control-client-provision/identity-v2-runtime.mjs';
-          import {createGrilladActivationCandidate} from './supabase/functions/grillad/identity-v2-candidate/native-adapter.mjs';
-          const root='docs/naxa-control/integration/',dir=root+'client-access-reset/';
-          const get=p=>read(p,'utf8'), donor=get(dir+'activation-v2-grillad-store.sql');
-          const digest=s=>createHash('sha256').update(s).digest('hex');
-          function check(v,label){if(!v)throw Error(label);console.log('GD_PASS',label)}
-          let stage='prepare';
-          function sql(input,vars={}){
-           const r=spawnSync('docker',['exec','-i','gd16','psql','-U','postgres','-XqAt','-v','ON_ERROR_STOP=1','-v','VERBOSITY=sqlstate','-f','-'],{input:Object.entries(vars).map(([k,v])=>{
-            if(!/^[a-zA-Z0-9]+$/.test(k)||/['\\\r\n]/.test(v))throw Error('fixture_type');return "\\set "+k+" '"+v+"'"
-           }).join('\n')+'\n'+input,encoding:'utf8'});
-           if(r.status){console.log('GD_SQL',stage,r.stderr.match(/ERROR:\s+([0-9A-Z]{5})/)?.[1]||'ERROR',r.stderr.match(/psql:<stdin>:(\d+)/)?.[1]);throw Error('sql')}
-           return r.stdout.trim();
+          import assert from 'node:assert/strict';
+          const src=readFileSync('supabase/functions/grillad/employee-delegation.mjs','utf8');
+          const update=s=>s.replace("export function employeeTypes(plan){return Object.hasOwn","const validId=value=>typeof value==='string'&&uuid.test(value);\nexport function employeeTypes(plan){return typeof plan==='string'&&Object.hasOwn").replace("!uuid.test(authority.actor??'')","!validId(authority.actor)").replace("!uuid.test(authority.org??'')","!validId(authority.org)").replaceAll('!uuid.test(s)','!validId(s)').replace("!uuid.test(input.event??'')","!validId(input.event)").replace("!uuid.test(receipt.user??'')","!validId(receipt.user)").replace('const command=validateDelegation(input,authority);','const command=validateDelegation(input,authority);\n Object.freeze(command.sites);\n Object.freeze(command);');
+          const next=update(src);
+          assert.equal(createHash('sha256').update(next).digest('hex'),'1e74c974c4df40d7fc40f5cb5fa17b896be61095aaf779708404ca71b8460b20');
+          writeFileSync('fixed.mjs',next);
+          const before=await import('./supabase/functions/grillad/employee-delegation.mjs');
+          const after=await import('./fixed.mjs');
+          const org=id(),actor=id(),site=id(),event=id(),user=id(),authority={role:'owner',active:true,actor,org,plan:'grillad_access_month',sites:[site]};
+          const cmd={event,role:'seller',name:'Fixture',phone:'+10000000000',sites:[site]};
+          const receipt=c=>({event:c.event,role:c.role,org:c.org,sites:c.sites,user,status:'activation_pending'});
+          const service=issue=>({ready:async()=>true,issue});
+          for(const [tag,b,a] of [['event',{...cmd,event:[event]},authority],['actor',cmd,{...authority,actor:[actor]}],['plan',cmd,{...authority,plan:[authority.plan]}],['org',cmd,{...authority,org:[org]}]]){
+           let hits=0;
+           const broker=service(c=>{hits++;return receipt(c)});
+           assert.ok(await before.delegateEmployee(b,a,broker));
+           await assert.rejects(after.delegateEmployee(b,a,broker),/INVALID_EMPLOYEE|DELEGATION_DENIED|ROLE_NOT_ENTITLED/);
+           assert.equal(hits,1);
+           console.log('GD_PASS',tag+'_coercion_observed_and_rejected_before_issue')
           }
-          const ctl="naxa_control_private.", priv="grillad_private.", role="set role service_role;";
-          const issueRole='set role naxa_grillad_v2_issuer_runtime;';
-          const fix=()=>{let out=donor;
-           for(const [needle,x] of [["if exists(select 1 from auth.sessions where user_id=a.user_id)","a"],["if not found or r.state<>'issued'","r"],["if not found or r.state<>'setup'","r"],["if not found or r.state not in ('rotating','review')","r"]]){
-            if(out.split(needle).length!==2)throw Error('boundary');
-            out=out.replace(needle,needle+' or grillad_private.owner_activation_live('+x+'.provision_id,'+x+'.user_id) is not true');
-           }
-           return out.replace(/\ncommit;\s*$/,'\n')+"-- GrillaD only. No new privileges, no account creation. Run as part of one transaction.\ncreate function grillad_private.owner_activation_live(request_id uuid, subject_id uuid)\nreturns boolean language sql volatile security definer set search_path=pg_catalog as $live$\n select exists(\n   select 1 from naxa_control_private.client_provision_requests p\n   join auth.users u on u.id=p.target_user\n   join famille_private.account_app_access g on g.user_id=u.id and g.app_code='grillad'\n     and g.organization_id::text=p.result->>'org' and g.role_code='owner'\n   join famille_core.applications a on a.code=g.app_code and a.status='active'\n   join famille_core.memberships m on m.app_id=a.id and m.user_id=u.id\n     and m.organization_id=g.organization_id and m.status='active'\n   join famille_core.organization_apps o on o.app_id=a.id and o.organization_id=g.organization_id and o.status='active'\n   where p.id=request_id and p.target_user=subject_id and p.state='complete'\n     and u.deleted_at is null and not coalesce(u.is_anonymous,false)\n     and (u.banned_until is null or u.banned_until<=clock_timestamp())\n     and g.status='active' and g.starts_at<=clock_timestamp()\n     and (g.ends_at is null or g.ends_at>clock_timestamp())\n     and naxa_control_private.gr_v2_native_org_matches(p.id,u.id,g.organization_id)\n   for share of g,m,o,p\n )\n$live$;\nrevoke all on function grillad_private.owner_activation_live(uuid,uuid) from public,anon,authenticated,service_role;\n"+'commit;\n'
-          };
-          const base=['grillad-first-use/native-contract-fixture','grillad-first-use/guard','client-access-reset/client-login-alias-fixture','client-access-reset/client-login-alias-registry','client-access-reset/pending-grillad'].map(p=>get(root+p+'.sql')).join('\n');
-          const wrappers=get('supabase/drafts/grillad_identity_v2_runtime.sql').split('\n').filter(x=>!x.includes('select true')).join('\n').replaceAll('as $$select naxa_control_private.','return naxa_control_private.').replaceAll(')$$;',');').replace('begin;', ()=> 'begin;\n'+ "create function public.grillad_activation_v2_ready() returns boolean language sql stable security invoker set search_path=pg_catalog as $$select false$$;");
-          const fixture=get(dir+'grillad-v2-postgres-issuance.test.mjs').split(" const ctx={actor,session,requestId,userId,app,plan,nativeLogin};")[1].split('\x60')[1];
-          const actor=id(),session=id(),requestId=id(),userId=id(),app=id(),plan=id(),nativeLogin="gr-"+requestId.replaceAll('-','').slice(0,20);
-          const ctx={actor,session,requestId,userId,app,plan,nativeLogin};
-          let issuedCalls=0,disable=false;
-          const grant=active=>sql("update famille_private.account_app_access set status='"+(active?'active':'revoked')+"' where user_id=:'userId';",ctx);
-          const key=new Uint8Array(32).fill(29);
-          const issuer=configureGrilladV2Issuer({enabled:true,keyHex:Buffer.from(key).toString('hex'),query:async(statement,args)=>{
-           if(!/^select naxa_control_private\.gr_v2_(prepare|issue)_scoped\(/.test(statement))throw Error('statement');
-           const prepare=statement.includes('prepare_scoped');
-           if(!prepare){issuedCalls++;if(disable)grant(false)}
-           const v=sql(issueRole+statement.replace(/\$(\d+)/g,(_,n)=>":'v"+n+"'")+";",Object.fromEntries(args.map((x,i)=>['v'+(i+1),x])));
-           return [{value:prepare?(v?JSON.parse(v):null):v==='t'}];
-          }}).grillad;
-          let pw, writes=0,verified=false;
-          const readUser=()=>JSON.parse(sql("select jsonb_build_object('id',id,'email',email,'email_confirmed_at',email_confirmed_at,'app_metadata',raw_app_meta_data) from auth.users where id=:'userId';",ctx));
-          const candidate=createGrilladActivationCandidate({key,privateCall:async(fn,args)=>{
-           if(!/^activation_v2_(exchange|reserve|review|finish)$/.test(fn))throw Error('rpc');
-           const names=Object.keys(args);
-           const v=sql(role+'select public.grillad_'+fn+'('+names.map((k,i)=>k+"=>:'v"+i+"'").join(',')+');',Object.fromEntries(Object.values(args).map((v,i)=>['v'+i,v])));
-           return fn.endsWith('reserve')?(v?JSON.parse(v):null):v==='t'
-          },provider:{
-           authorizeIssue:async()=>null,allowAttempt:async x=>x===ctx,passwordAllowed:async p=>p.length>=14,
-           getUser:async u=>u===userId?readUser():null,
-           context:async(u,r)=>JSON.parse(sql(role+"select public.grillad_first_use_context(:'u',:'r');",{u,r})),
-           change:async(u,p,meta)=>{writes++;pw=p;sql("update auth.users set raw_app_meta_data=:'meta'::jsonb where id=:'u';",{u,meta:JSON.stringify(meta)})},
-           verifyAndClose:async(email,p)=>{const u=readUser();verified=email===u.email&&p===pw;pw=null;return verified?u:null},
-           finish:async(u,r,op)=>verified&&sql(role+"select public.grillad_first_use_finish(:'u',:'r',:'op');",{u,r,op})==='t'
-          }});
-          try{
-           stage='base';sql(base);
-           // Match the two USAGE privileges observed in the read-only baseline. Disposable database only.
-           sql("grant usage on schema grillad_private,naxa_control_private to service_role;");
-           stage='hooks';sql(get(root+'grillad-first-use/native-hooks.sql'));
-           const defs=sql("select string_agg(md5(prosrc),',' order by proname) from pg_proc where oid in ('grillad_private.auth_finish(text,uuid,uuid,uuid,text)'::regprocedure,'grillad_private.central_provision(uuid,uuid,uuid,text,text,text,text)'::regprocedure,'naxa_control_private.client_grillad_finish(uuid,uuid,uuid,uuid)'::regprocedure);");
-           check(defs==='29ceb74c7240fd074c84b28ada2bb85a,e6d211d56d584403fe2b606539b1b934,7674b72dff87238a6b5fa9aaa4783108','three_host_body_checksums');
-           stage='store';const fixed=fix();console.log('GD_STORE',digest(fixed));sql(fixed);
-           sql(get(dir+'activation-v2-grillad-native.sql'));
-           stage='issuer_acl';sql(get(dir+'activation-v2-grillad-issuer-acl.sql'));sql(wrappers);
-           sql("create function grillad_private.gr_issuer_contract() returns boolean\nlanguage sql stable security invoker set search_path=pg_catalog as $issuer$\n select exists (\n   select 1 from pg_roles r\n   where rolname='naxa_grillad_v2_issuer'\n     and not (rolsuper or rolcreaterole or rolcreatedb or rolbypassrls or rolreplication or rolcanlogin or rolinherit)\n     and has_schema_privilege(r.oid,'naxa_control_private','USAGE')\n     and not has_schema_privilege(r.oid,'naxa_control_private','CREATE')\n     and 2=(select count(*) from pg_proc p join pg_namespace s on p.pronamespace=s.oid\n       where s.nspname='naxa_control_private' and p.proname in ('gr_v2_prepare_scoped','gr_v2_issue_scoped')\n         and oidvectortypes(p.proargtypes)='uuid, uuid, uuid, uuid, uuid, text, text'\n         and p.prosecdef and has_function_privilege(r.oid,p.oid,'EXECUTE')\n         and not exists(select 1 from unnest(array['anon','authenticated','service_role']) c\n             where has_function_privilege(c,p.oid,'EXECUTE')))\n     and not exists(select 1 from pg_proc p join pg_namespace s on s.oid=p.pronamespace\n       where s.nspname='naxa_control_private' and has_function_privilege(r.oid,p.oid,'EXECUTE')\n         and (p.proname like 'activation_v2_%' or p.proname in ('gr_v2_issue_bound','gr_v2_prepare_issue')))\n     and not exists(select 1 from pg_class t join pg_namespace s on s.oid=t.relnamespace\n       where s.nspname='naxa_control_private' and t.relname in ('activation_v2','activation_v2_alias_reservations')\n         and has_table_privilege(r.oid,t.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE'))\n )\n and exists(\n   select 1 from pg_roles u join pg_roles g on g.rolname='naxa_grillad_v2_issuer'\n   where u.rolname='naxa_grillad_v2_issuer_runtime'\n     and not (u.rolsuper or u.rolcreaterole or u.rolcreatedb or u.rolbypassrls or u.rolreplication)\n     and pg_has_role(u.oid,g.oid,'USAGE')\n     and not has_schema_privilege(u.oid,'naxa_control_private','CREATE')\n     and not has_table_privilege(u.oid,(select t.oid from pg_class t join pg_namespace s on s.oid=t.relnamespace where s.nspname='auth' and t.relname='users'),'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')\n     and not has_table_privilege(u.oid,'naxa_control_private.activation_v2','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')\n     and not has_table_privilege(u.oid,'naxa_control_private.activation_v2_alias_reservations','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')\n     and not has_function_privilege(u.oid,'naxa_control_private.gr_v2_finish_verified(uuid)','EXECUTE')\n     and not exists(select 1 from pg_proc p join pg_namespace s on s.oid=p.pronamespace\n       where s.nspname='naxa_control_private' and has_function_privilege(u.oid,p.oid,'EXECUTE')\n         and (p.proname like 'activation_v2_%' or p.proname in ('gr_v2_issue_bound','gr_v2_prepare_issue','gr_v2_rotation_context')))\n )\n$issuer$;\nrevoke all on function grillad_private.gr_issuer_contract() from public,anon,authenticated;\ngrant execute on function grillad_private.gr_issuer_contract() to service_role;\n");
-           const policy=role+'select grillad_private.gr_issuer_contract();';
-           stage='no_runtime';check(sql(policy)==='f','missing_runtime_denied');
-           // Non-login principal only, inside the offline database.
-           sql('create role naxa_grillad_v2_issuer_runtime nologin inherit in role naxa_grillad_v2_issuer;');
-           stage='runtime_policy';check(sql(policy)==='t','runtime_membership_only');
-           for(const [tag,mut] of [['auth_read','grant select on auth.users'],['finish','grant execute on function naxa_control_private.gr_v2_finish_verified(uuid)'],['exchange','grant execute on function naxa_control_private.activation_v2_exchange(text,text,text)']]){
-            check(sql('begin;'+mut+' to naxa_grillad_v2_issuer_runtime;'+policy+'rollback;')==='f',tag+'_drift_refused')
-           }
-           stage='seed';
-           sql(fixture.split(" insert into auth.users(id,email,email_confirmed_at,raw_app_meta_data)")[0]+ " insert into auth.users(id,email,email_confirmed_at,raw_app_meta_data)"+fixture.split(" insert into auth.users(id,email,email_confirmed_at,raw_app_meta_data)")[1]+' commit;',ctx);
-           let reserved=false,admin=false,created=0;
-           const gateway=createClientProvisionHandler({url:'https://fixture.invalid',anon:'fixture-public',service:'fixture-service',grilladAlias:true,requiredIdentityV2Apps:['grillad'],identityV2Adapters:{grillad:issuer},
-           fetcher:async(url,options)=>{
-           const body=options.body?JSON.parse(options.body):{};
-           const out=data=>Response.json(data);
-           if(url.endsWith('/auth/v1/user'))return out({id:actor,app_metadata:{app_code:'naxa-control'}});
-           if(url.endsWith('_password_status'))return out({state:'ready',mfa_required:false});
-           if(url.endsWith('_dashboard'))return out({role:admin?'administrator':'reader'});
-           if(url.endsWith('_client_grillad_reserve')){
-            if(reserved||body.p_id!==requestId)return out(false);
-            stage='reservation_fixture';
-            sql("insert into naxa_control_private.client_provision_requests(id,actor,phone,organization_name,site_name,plan_code,state) values(:'requestId',:'actor',:'phone',:'org',:'site',:'planCode','reserved');",{...ctx,phone:body.p_phone,org:body.p_org,site:body.p_site,planCode:body.p_plan});
-            reserved=true;return out(true)
-           }
-           if(url.endsWith('/auth/v1/admin/users')&&reserved){
-            stage='auth_fixture';created++;
-            sql("insert into auth.users(id,email,email_confirmed_at,raw_app_meta_data) values(:'userId',:'mail',now(),:'meta'::jsonb);",{userId,mail:body.email,meta:JSON.stringify(body.app_metadata)});return out({id:userId})
-           }
-           if(url.endsWith('_client_grillad_finish')){
-            stage='central_sql_finish';
-            return out(JSON.parse(sql("select naxa_control_private.client_grillad_finish(:'r',:'a',:'s',:'u');",{r:body.p_id,a:body.p_actor,s:body.p_session,u:body.p_user})))
-           }
-           throw Error('route')
-           }});
-           const claims=Buffer.from(JSON.stringify({sub:actor,session_id:session,aal:'aal1'})).toString('base64url');
-           const post=async overrides=>gateway(new Request('https://fixture.invalid/create',{method:'POST',headers:{authorization:'Bearer fixture.'+claims+'.invalid','content-type':'application/json'},body:JSON.stringify({action:'create',app:'grillad',request_id:requestId,identity_version:2,family_name:'Fixture',phone:'+10000000000',organization:'Fixture',site:'Local',plan:'grillad_access_month',identity_verified:true,customer_consent:true,identity_note:'Fictitious offline test',...overrides})}));
-           stage='http';
-           check((await post({})).status===403&&!reserved,'reader_stopped_before_reserve');admin=true;
-           check((await post({identity_version:undefined})).status===503&&!reserved,'downgrade_denied');
-           check((await post({customer_consent:false})).status===403&&!reserved,'no_consent_no_write');
-           const response=await post({}),data=await response.json();
-           check(response.status===200&&data.status==='billing_only'&&data.identity_version===2&&!('temporary_password' in data)&&data.login_id==='GR-FIXTURE'&&created===1&&issuedCalls===1,'http_billing_only_single_delivery');
-           check((await post({})).status===403&&created===1&&issuedCalls===1,'duplicate_reservation_no_reprovision');
-           const installation=id(),service={...candidate,ready:async()=>sql(policy)==='t',begin:async(b,c)=>c.installation===installation?candidate.begin(b,ctx):null};
-           const route=x=>handleActivationAction(x,service);
-           const code={action:'identity_v2_begin',installation,identifier:data.login_id,code:data.activation_code};
-           stage='http_activation';
-           check((await route({...code,org:data.organization_id})).status===400,'client_scope_injection_denied');
-           const pending=(await route(code)).body.result;
-           check(pending.ok&&pending.identifier===data.login_id,'issuer_to_grillad_http');
-           const password=id(),form={action:'identity_v2_complete',ticket:pending.ticket,fields:{identifier:'GR-RELAIS',confirmation:password,password}};
-           check((await route({...form,fields:{...form.fields,user_id:userId}})).status===400&&writes===0,'no_user_override');
-           const device={...ctx,sid:id(),install:installation};
-           const connect=()=>sql("select grillad_private.auth_finish(repeat('a',64),:'userId',:'sid',:'install','android');",device)==='t';
-           const sessionRow=()=>sql("insert into auth.sessions(id,user_id,created_at,aal,not_after) values(:'sid',:'userId',clock_timestamp(),'aal1',now()+interval '8 minutes');",device);
-           sessionRow();check(!connect(),'login_before_activation_denied');
-           sql("delete from auth.sessions where id=:'sid';",device);
-           const done=(await route(form)).body.result;
-           check(done.ok&&verified&&writes===1,'http_setup_closed');
-           sessionRow();check(connect(),'host_auth_function_first_bind');
-           sql("update famille_private.account_devices set status='revoked', revoked_at=clock_timestamp() where user_id=:'userId';",device);
-           check(!connect(),'revoked_installation_denied');
-           console.log('GD_PASS','http_join_complete');
-          }catch(e){console.log('GD_FAIL',stage,/^[a-z0-9_]{1,55}$/.test(e.message)?e.message:'contract');process.exitCode=1}
+          for(const [tag,change] of [['role',c=>{c.role='manager'}],['site',c=>{c.sites[0]=id()}]]){
+           const broker=service(c=>{change(c);return receipt(c)});
+           assert.ok(await before.delegateEmployee(cmd,authority,broker));
+           await assert.rejects(after.delegateEmployee(cmd,authority,broker),TypeError);
+           console.log('GD_PASS',tag+'_issuer_mutation_prevented')
+          }
+          const done=await after.delegateEmployee(cmd,authority,service(c=>({...receipt(c),internal:'fixture'})));
+          assert.equal(done.event,event);assert.deepEqual(done.sites,[site]);assert.equal(done.role,'seller');assert.ok(!('internal' in done));
+          console.log('GD_PASS','scoped_receipt_unchanged');
+          console.log('GD_EMP','1e74c974c4df40d7fc40f5cb5fa17b896be61095aaf779708404ca71b8460b20');
           JS
