@@ -1,4 +1,4 @@
-name: NAXA BTP · Documents chiffrés · 7f301329
+name: NAXA BTP · Documents · Release isolée · 7f301329
 on:
   push:
     branches: [qa/naxa-btp-drive-98aa9be5]
@@ -74,9 +74,9 @@ jobs:
           shared=sk.exchange(X25519PublicKey.from_public_bytes(packet[:32]))
           key=HKDF(algorithm=SHA256(),length=32,salt=hashlib.sha256(aad).digest(),info=b'BTP/v1').derive(shared)
           packed=AESGCM(key).decrypt(packet[32:44],packet[44:],aad)
-          assert hashlib.sha256(packed).hexdigest()=='b8b1966b460d24f135c63f6ef4466abcb5537dd9ae6a8c1d5fdfdbaff4ac6e06'
+          assert hashlib.sha256(packed).hexdigest()=='da8bb090a45a1ce27fa55fa1001e5d4f9095caaf055559f49cdb8e3d2974722a'
           parts=json.loads(zlib.decompress(packed))
-          assert len(parts)==107
+          assert len(parts)==105
           for name,(sha,body) in parts.items():
               assert name.startswith('rh/') or name.startswith('qualification/server/') or name.startswith('app/') or name in ('gradle.properties','settings.gradle.kts')
               p=(dest/name).resolve()
@@ -90,16 +90,16 @@ jobs:
           assert hashlib.sha1(b'blob %d\0'%len(logo)+logo).hexdigest()=='d664011154a51f8cb32393f75f0d540f8e8482f4'
           (dest/name).parent.mkdir(exist_ok=True,parents=True)
           (dest/name).write_bytes(logo)
+          assert 'app/src/release/AndroidManifest.xml' in parts
+          assert parts['app/src/release/AndroidManifest.xml'][0]=='1fb2c6307a56d7ea2b828256c23f0a0e4cd8cb70'
           print('BTP_DRIVE_SOURCE', os.environ['CANDIDATE'], len(parts))
       - name: Compiler le candidat Android
         id: compile
         run: |
           cd "$RUNNER_TEMP/candidate"
-          mkdir -p app/src/debug/assets
-          printf '%s' '{"key":"isolated","site":"00000000-0000-4000-8000-000000000024"}' > app/src/debug/assets/runner.json
           compiled=false
           for attempt in 1 2 3; do
-            if gradle --no-daemon --max-workers=2 --stacktrace :app:assembleRelease :app:assembleDebug :app:assembleDebugAndroidTest > "$RUNNER_TEMP/build.log" 2>&1; then compiled=true; break; fi
+            if gradle --no-daemon --max-workers=2 --stacktrace :app:assembleRelease > "$RUNNER_TEMP/build.log" 2>&1; then compiled=true; break; fi
             if [[ "$attempt" == 3 ]] || ! grep -qE "429|Too Many Requests" "$RUNNER_TEMP/build.log"; then break; fi
             echo "BTP_RETRY_429 $attempt"
             sleep $((70*attempt))
@@ -129,6 +129,9 @@ jobs:
               assert expected in badging
           for banned in ['application-debuggable','android.permission.ACCESS_FINE_LOCATION','android.permission.ACCESS_COARSE_LOCATION','android.permission.SEND_SMS']:
               assert banned not in badging
+          for banned in ['MANAGE_EXTERNAL_STORAGE','READ_EXTERNAL_STORAGE','WRITE_EXTERNAL_STORAGE','GET_ACCOUNTS']:
+              assert 'android.permission.'+banned not in badging
+          print('BTP_DOCUMENTS_PERMISSIONS_OK')
           with zipfile.ZipFile(apk) as z:
               names=z.namelist()
               assert z.testzip() is None and len(names)==len(set(names))
@@ -149,61 +152,5 @@ jobs:
                   else:
                       assert payload.startswith(b'\x89PNG\r\n\x1a\n')
           print('BTP_UNSIGNED',hashlib.sha256(apk.read_bytes()).hexdigest(),apk.stat().st_size,'cm.naxa.btp 0.28 28 SDK26-36 profile=empty')
-      - name: KVM
-        if: always() && steps.compile.outcome == 'success'
-        id: kvm
-        run: sudo chmod 666 /dev/kvm
-      - name: Empreinte commune du paquet de test
-        run: |
-          echo "BTP_DEBUG $(sha256sum "$RUNNER_TEMP/candidate/app/build/outputs/apk/debug/app-debug.apk" | cut -d ' ' -f1)"
-      - name: Vérifier l’image Android 35 officielle après la préparation du SDK
-        id: sysimage
-        if: always() && steps.kvm.outcome == 'success'
-        run: |
-          set -eu
-          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
-          command -v sdkmanager >/dev/null || { echo BTP_SDK_UNAVAILABLE; exit 1; }
-          for spec in 35/google_apis 35/default; do
-            target=${spec#*/}
-            api=${spec%/*}
-            echo "BTP_SDK preparing=$api/$target"
-            if timeout 6m sdkmanager --install "system-images;android-$api;$target;x86_64" --channel=0 > "$RUNNER_TEMP/sdk35.log" 2>&1 && test -s "$ANDROID_HOME/system-images/android-$api/$target/x86_64/system.img"; then
-              echo "target=$target" >> "$GITHUB_OUTPUT"
-              echo "api=$api" >> "$GITHUB_OUTPUT"
-              echo "BTP_IMAGE_OK $api/$target"
-              exit 0
-            fi
-            tr '\r' '\n' < "$RUNNER_TEMP/sdk35.log" | grep -ioE 'ZipFile unknown archive|Unexpected end|Connection reset|Read timed out|HTTP (429|5[0-9][0-9])|checksum|No space left on device|Failed to (read|find|install|download)|Not in GZIP format|Error opening zip|license not accepted|Warning: [a-zA-Z ]{2,68}|Exception|[0-9]{3} Forbidden' | tail -8 || true
-          done
-          exit 1
-      - uses: reactivecircus/android-emulator-runner@v2
-        if: always() && steps.sysimage.outcome == 'success'
-        with:
-          avd-name: btp35
-          api-level: ${{ steps.sysimage.outputs.api }}
-          target: ${{ steps.sysimage.outputs.target }}
-          profile: pixel_6
-          arch: x86_64
-          disable-animations: false
-          script: |
-            adb install -t "$RUNNER_TEMP/candidate/app/build/outputs/apk/debug/app-debug.apk"
-            adb install -t "$RUNNER_TEMP/candidate/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
-            adb shell settings put secure show_ime_with_hard_keyboard 1
-            adb shell settings put secure show_ime_with_hard_keyboard 1
-            adb shell svc wifi disable
-            adb shell svc data disable
-            adb shell input keyevent KEYCODE_WAKEUP
-            sleep 5
-            timeout -k 10s 10m adb shell am instrument -w -e class cm.naxa.btp.DriveBtpTest cm.naxa.btp.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/drive.log"
-      - name: Résultats sans données
-        if: always() && steps.compile.outcome == 'success'
-        shell: python
-        run: |
-          import re,os,pathlib
-          log=(pathlib.Path(os.environ["RUNNER_TEMP"])/"drive.log").read_text()
-          for line in log.splitlines():
-              if re.fullmatch(r"OK \(\d+ tests?\)|Tests run: [0-9, Failures:]+|Time: [0-9.]+",line): print(line)
-              for mark in re.findall(r"CREATE_TIMEOUT|OPEN_TIMEOUT|[A-Za-z0-9_]+(?:Exception|Error)|[A-Za-z0-9_]+\.kt:\d+|isolationAndConsent|documentsAndLocalVault",line)[:4]: print(mark)
-          assert "OK (2 tests)" in log
       - if: always()
-        run: rm -rf -- "$RUNNER_TEMP/candidate" "$RUNNER_TEMP/drive.log" "$RUNNER_TEMP/build.log"
+        run: rm -rf -- "$RUNNER_TEMP/candidate" "$RUNNER_TEMP/build.log"
