@@ -1,0 +1,171 @@
+name: Vigil · Intégrité Release sans configuration · 105 entrées code 5
+on:
+  push:
+    branches: [ci/vigil-android-22b01305]
+    paths: ['.github/workflows/vigil-android-22b01305.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/vigil-android-22b01305' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      SOURCE: 498061c2510d310940f0cb315ea2d04d4f45714d
+      CHECKSUM: 4874ba382a6803c1e9762692a9344f9338f2ac3382757ef81214da24c0acb9b6
+      APP: vigil-android
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Recevoir uniquement les entrées de recette d’Audrey et vérifier leurs empreintes Git
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=ci%2Fvigil-android-22b01305'
+          for i in range(120):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  ids['sealed']+=json.loads(base64.b64decode(read(dest.replace('.json?', '.json.part?'))['content']))['sealed']
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          data=base64.b64decode(ids['sealed'],validate=True)
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          assert data[:32].hex()=='5442807ca802e8fd959ec4fbfefc096879815ff97673b88d368db76b82e59c77'
+          secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+          plain=AESGCM(aes).decrypt(data[32:44],data[44:],None)
+          assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
+          pkg=json.loads(zlib.decompress(plain))
+          assert pkg['ref']==os.environ["SOURCE"]
+          for p,(mode,digest,size) in pkg['manifest'].items():
+              assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
+              b=base64.b64decode(pkg['files'][p])
+              assert len(b)==size and hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest, p
+              out=Path(p)
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+              out.chmod(int(mode[-3:],8))
+          (Path(os.environ["RUNNER_TEMP"])/"manifest.json").write_text(json.dumps(pkg["manifest"]))
+          print('SOURCE_OK',len(pkg['manifest']))
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Contrôler la Release hors configuration et sans signature
+        id: compile
+        run: |
+          set -eu
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 600 /dev/kvm
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;35.0.0' 'platform-tools' >/dev/null
+          cat > "$RUNNER_TEMP/central.gradle" <<'EOF'
+          settingsEvaluated { s ->
+              [s.pluginManagement.repositories, s.dependencyResolutionManagement.repositories].each { repos ->
+                  def mirror=repos.maven { url=uri('https://maven-central.storage-download.googleapis.com/maven2/') }
+                  repos.remove(mirror)
+                  repos.add(1,mirror)
+              }
+          }
+          allprojects { tasks.withType(Test).configureEach { systemProperty "robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2"; maxHeapSize="3g" } }
+          EOF
+          module=apps/android/naxa-security
+          entry="$module/src/main/java/cm/naxa/naxasecurity/MainActivity.kt"
+          build() {
+            gradle -I "$RUNNER_TEMP/central.gradle" -p apps/android/naxa-security/standalone --no-daemon --no-build-cache --no-configuration-cache --max-workers=2 -Dorg.gradle.jvmargs="-Xmx5g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" :naxa-security:assembleRelease >"$RUNNER_TEMP/build.log" 2>&1 || { grep -E '^e: |^Execution failed for task|^FAILURE' "$RUNNER_TEMP/build.log" | sed -E 's/^.*\/([^/]+\.kt:)/\1/' | cut -c1-180 | head -10; exit 1; }
+            cp "$module"/build/outputs/apk/release/*.apk "$RUNNER_TEMP/$1.apk"
+            "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$RUNNER_TEMP/$1.apk" >"$RUNNER_TEMP/id"
+            grep -F "name='cm.naxa.naxasecurity$2' versionCode='5' versionName='0.1.4'" "$RUNNER_TEMP/id" >/dev/null
+            grep -F "launchable-activity: name='cm.naxa.naxasecurity.MainActivity'" "$RUNNER_TEMP/id" >/dev/null
+            if grep -Eq 'application-debuggable|application-testOnly' "$RUNNER_TEMP/id"; then exit 1; fi
+            echo "CHECK PACKAGE $1"
+          }
+          build unsigned ""
+          cd "$RUNNER_TEMP"
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          if "$tools/apksigner" verify unsigned.apk >verify.log 2>&1; then echo UNEXPECTED_SIGNATURE; exit 1; fi
+          echo CHECK NO_SIGNATURE
+          "$tools/aapt" dump xmltree unsigned.apk AndroidManifest.xml >tree
+          "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest print unsigned.apk > app-manifest.xml
+          grep -oE 'usesCleartextTraffic="(true|false)"|android.permission.(CAMERA|RECORD_AUDIO)|networkSecurityConfig|<instrumentation' app-manifest.xml | sort -u || :
+          grep -q 'usesCleartextTraffic="false"' app-manifest.xml || { echo CLEARTEXT_INVALID; exit 1; }
+          if grep -Eq 'networkSecurityConfig|android.permission.RECORD_AUDIO|<instrumentation' app-manifest.xml; then echo UNEXPECTED_AUDIO_OR_TEST; exit 1; fi
+          if grep -q 'android.permission.CAMERA' app-manifest.xml; then
+            grep -q 'ScanOptions.QR_CODE' "$GITHUB_WORKSPACE/$module/src/main/java/cm/naxa/naxasecurity/SecurityNativePresenceQr.kt"
+            grep -q 'ScanOptions.QR_CODE' "$GITHUB_WORKSPACE/$module/src/main/java/cm/naxa/naxasecurity/SecurityNativeVisitorPass.kt"
+            echo CHECK CAMERA_DECLARED_QR
+          fi
+          python3 - <<'PY'
+          import zipfile, re, hashlib, struct, pathlib, json
+          b=pathlib.Path('unsigned.apk').read_bytes()
+          assert b'APK Sig Block 42' not in b
+          m=json.loads(pathlib.Path('manifest.json').read_text())
+          assert len(m)==105 and hashlib.sha256(json.dumps(m,sort_keys=True,separators=(',',':')).encode()).hexdigest()=='8736522379e47616f014a90b1bd8c1727c68d602ad3bada2914658d798b1eb4b'
+          print('CHECK RELEASE_MANIFEST')
+          assert not any('/src/debug/' in k or 'androidTest' in k for k in m)
+          defs=set()
+          with zipfile.ZipFile('unsigned.apk') as z:
+              assert not z.testzip()
+              print("CHECK ZIP_CRC",flush=True)
+              assert not any(re.search(r'(?i)(META-INF/.*\.(RSA|DSA|EC|SF)$|vigil_network_test|\.mp4$|\.mov$|\.mp3$)',name) for name in z.namelist())
+              for name in z.namelist():
+                  raw=z.read(name)
+                  for marker in (b'vigil-android-test.invalid',b'127.0.0.1:18763',b'vigil_network_test'):
+                      assert marker not in raw and marker.decode().encode('utf-16le') not in raw
+                  rx=r'https?://(?:127\.|0\.0\.0\.0|10\.0\.2\.2|localhost|\[::1\])'
+                  assert not re.search(rx.encode(),raw,re.I) and not re.search(rx,raw.decode('utf-16le','ignore'),re.I)
+                  if not re.fullmatch(r'classes\d*\.dex',name):continue
+                  u=lambda i:struct.unpack_from('<I',raw,i)[0]
+                  for i in range(u(96)):
+                      off=u(u(60)+4*u(u(68)+4*u(u(100)+32*i)))
+                      while raw[off]&128:off+=1
+                      tag=raw[off+1:raw.index(0,off+1)]
+                      if tag.startswith(b'Lcm/naxa/naxasecurity/'):defs.add(tag)
+          assert b'Lcm/naxa/naxasecurity/MainActivity;' in defs
+          assert b'Lcm/naxa/naxasecurity/VigilTransport;' in defs
+          assert not any(re.search(b'VigilReadFixture|VigilDebugCommands|RehearsalPanel|VigilLocaleGateTest|VigilWallTest|VigilSpeechTest|VigilLab;|VigilActivationTest',d) for d in defs)
+          print('CHECK UNSIGNED',len(b),hashlib.sha256(b).hexdigest(),'CLASS_COUNT',len(defs),'INPUTS',len(m))
+          print('CHECK RELEASE_ISOLATION')
+          PY
+          rm -f unsigned.apk
+          echo CHECK APK_REMOVED
