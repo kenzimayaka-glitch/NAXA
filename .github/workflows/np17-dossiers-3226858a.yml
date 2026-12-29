@@ -1,0 +1,90 @@
+name: NAXA Plus 17 · dossiers 067 et 068
+on:
+  push:
+    branches: [ci/naxa-plus-dossiers-3226858a]
+    paths: [.github/workflows/np17-dossiers-3226858a.yml]
+permissions:
+  contents: read
+jobs:
+  entry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa-plus-dossiers-3226858a' && github.run_attempt == 1 && github.event.before == '097f7742937c7fda15f9b131c078b46c2593afb5'
+    env:
+      APP: naxaplus17
+      SOURCE: aecaff396609398f4c2535c592032ecb59b149de
+      CHECKSUM: fa8987efd273de8c91f7ceb315a92a47ca97f2ea0c9ff8807795fc0921e43d2b48651ee92a55b1f4f9d9c4c11c57585a695aeee29bb7db7b959a152843662e1c
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 -m pip install --user PyNaCl==1.5.0
+          python3 - <<'PY'
+          from nacl.public import PrivateKey
+          from pathlib import Path
+          import os
+          private=PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(bytes(private))
+          pub=bytes(private.public_key).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Contrôler les empreintes de chaque entrée privée SUPPORT_SQL
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from nacl.public import Box,PrivateKey,PublicKey
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          print('SHA CI',os.environ['GITHUB_SHA'])
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=ci%2Fnaxa-plus-dossiers-3226858a'
+          for i in range(90):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          data=b''.join(base64.b64decode(read("git/blobs/"+sha)['content']) for sha in ids)
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=PrivateKey(f.read_bytes())
+          f.unlink()
+          plain=zlib.decompress(Box(key,PublicKey(data[:32])).decrypt(data[32:]))
+          assert hashlib.sha512(plain).hexdigest()==os.environ["CHECKSUM"]
+          pkg=json.loads(plain)
+          assert pkg['ref']==os.environ["SOURCE"] and pkg['lab']=='72ed1ae8bdeff6bb553666d31d58d26d2bdb8bae'
+
+          for p,(mode,digest,size) in pkg['manifest'].items():
+              assert not Path(p).is_absolute() and '..' not in Path(p).parts
+              b=base64.b64decode(pkg['files'][p])
+              assert len(b)==size and hashlib.sha1(b'blob '+str(size).encode()+b'\0'+b).hexdigest()==digest
+              Path(p).parent.mkdir(exist_ok=True,parents=True)
+              Path(p).write_bytes(b)
+          print('SUPPORT_SQL sources',len(pkg['manifest']),pkg['lab'])
+          PY
+      - name: Attribution et retrait des dossiers isolés
+        run: |
+          set -euo pipefail
+          node -v
+          npm install --ignore-scripts --no-fund --no-audit --no-save pg@8.13.1
+          bin=$(pg_config --bindir)
+          dir=$(mktemp -d /tmp/np17.XXXXXX)
+          "$bin/initdb" -D "$dir/db" -A trust --no-locale -E UTF8 > /dev/null
+          "$bin/pg_ctl" -l "$dir/pg.log" -D "$dir/db" -o "-k $dir -c listen_addresses=''" -w start
+          trap '"$bin/pg_ctl" -D "$dir/db" -w stop' EXIT
+          export PGHOST="$dir"
+          "$bin/createdb" np17_tickets
+          node docs/audits/20261229-appuis-17/cloture/officine/reprise/assistance.mjs
