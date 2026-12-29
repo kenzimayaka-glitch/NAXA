@@ -1,0 +1,351 @@
+name: NAXA+ 16 installation et mise à niveau hors ligne
+on:
+  push:
+    branches: [ci/naxa-plus-16-start01-relecture]
+    paths: ['.github/workflows/naxa-plus-16-upgrade.yml']
+permissions:
+  contents: read
+jobs:
+  installation:
+    if: github.repository_id == '1403444880' && github.ref == 'refs/heads/ci/naxa-plus-16-start01-relecture' && github.run_attempt == 1 && github.event.before == 'd2c74aefc4da2ef04bb902e3f906a2d1ab5ca75b'
+
+    runs-on: ubuntu-24.04
+    timeout-minutes: 52
+    env:
+      SOURCE_AUDREY: '7c2c96486d4baac47ece36ce06a9a72a9a001668'
+      OLD_SHA: '8b06067c44c472ad347f8f1419745cce6a1fa58f99831a7aba1c925377d52102'
+      NEW_SHA: '5f141e96c3d17c23220f20ff3f71c44b3330b2d0274af79e39e0d7e6c2e2dc09'
+      PAIR_SHA: 'd7fa92483691ff14aab719d56bb35a71a2683cc8cf3a8bb09ad1839d5288625c'
+    steps:
+      - name: Préparer le destinataire éphémère du candidat Audrey
+        id: identity
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
+          test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          cat > enveloppe.py <<'PY'
+          """Private one-time release transport. Only the recipient's public key is printed."""
+          import hashlib,hmac,os,pathlib,re,sys,zlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes,serialization
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          P=pathlib.Path
+          
+          def public(k):
+              return k.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)
+          def recipient(path):
+              k=X25519PrivateKey.generate()
+              with P(path).open('xb') as f:
+                  f.write(k.private_bytes(serialization.Encoding.Raw,serialization.PrivateFormat.Raw,serialization.NoEncryption()))
+              print(public(k).hex())
+          def derive(k,pub,ctx):
+              return HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=ctx).derive(k.exchange(X25519PublicKey.from_public_bytes(pub)))
+          def params(run,sha,digest,direction):
+              assert re.fullmatch('[0-9]{8,14}',run) and re.fullmatch('[0-9a-f]{40}',sha)
+              assert re.fullmatch('[0-9a-f]{64}',digest) and direction in ('I','O')
+              magic=b'NAXA16'+direction.encode()+b'\0'
+              return magic,magic+(':'.join((run,sha,digest))).encode()
+          def pack(src,dest,k,run,sha,digest,direction):
+              magic,ctx=params(run,sha,digest,direction)
+              assert re.fullmatch('[0-9a-f]{64}',k)
+              key=X25519PrivateKey.generate()
+              nonce=os.urandom(12)
+              raw=P(src).read_bytes()
+              assert hmac.compare_digest(hashlib.sha256(raw).hexdigest(),digest)
+              blob=magic+public(key)+nonce+AESGCM(derive(key,bytes.fromhex(k),ctx)).encrypt(nonce,zlib.compress(raw,6),ctx)
+              assert len(blob)<120*1024*1024
+              with P(dest).open('xb') as f:
+                  f.write(blob)
+              print(hashlib.sha256(blob).hexdigest())
+          def unpack(src,dest,k,run,sha,digest,direction):
+              magic,ctx=params(run,sha,digest,direction)
+              key=X25519PrivateKey.from_private_bytes(P(k).read_bytes())
+              blob=P(src).read_bytes()
+              assert blob[:8]==magic and len(blob)<120*1024*1024
+              compressed=AESGCM(derive(key,blob[8:40],ctx)).decrypt(blob[40:52],blob[52:],ctx)
+              dec=zlib.decompressobj()
+              data=dec.decompress(compressed,300*1024*1024)
+              assert dec.eof and not dec.unused_data and not dec.unconsumed_tail
+              assert hmac.compare_digest(hashlib.sha256(data).hexdigest(),digest)
+              with P(dest).open('xb') as f:
+                  f.write(data)
+              print(hashlib.sha256(data).hexdigest())
+          if __name__=='__main__':
+              os.umask(0o077)
+              if not __debug__: raise RuntimeError("Validation required")
+              {'recipient':recipient,'pack':pack,'unpack':unpack}[sys.argv[1]](*sys.argv[2:])
+          PY
+          cat > reception.py <<'PY'
+          """Read only this run's encrypted input through the GitHub API."""
+          import os,time,re,hashlib,urllib.request,urllib.error,pathlib
+          class DenyRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*a):
+                  return None
+          def get(path,n):
+              url='https://api.github.com/repos/kenzimayaka-glitch/NAXA/'+path
+              r=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ['INPUT_READ'],'Accept':'application/vnd.github.raw+json','Cache-Control':'no-cache'})
+              with urllib.request.build_opener(DenyRedirect()).open(r,timeout=70) as f:
+                  assert f.status==200 and f.geturl()==url
+                  data=f.read(n+1)
+                  assert 0<len(data)<=n
+                  return data
+          def wait():
+              run=os.environ['GITHUB_RUN_ID']
+              assert re.fullmatch('[0-9]{8,14}',run)
+              limit=time.monotonic()+28*60
+              while time.monotonic()<limit:
+                  data=get('contents/.github/workflows/naxa-plus-16-upgrade.yml?ref=ci%2Fnaxa-plus-16-start01-relecture',40000)
+                  line=data.decode().splitlines()[-1]
+                  m=re.fullmatch(r'# AUDREY '+run+' ([a-f0-9]{64}) ((?:[a-f0-9]{40} ){0,239}[a-f0-9]{40})',line)
+                  if m:
+                      out=pathlib.Path('candidate.sealed')
+                      with out.open('xb') as t:
+                          for sha in m[2].split():
+                              data=get('git/blobs/'+sha,4*1024*1024)
+                              assert t.tell()+len(data)<120*1024*1024
+                              t.write(data)
+                      assert hashlib.sha256(out.read_bytes()).hexdigest()==m[1]
+                      print('Réception vérifiée',m[1],flush=True)
+                      return
+                  time.sleep(20)
+              raise TimeoutError('Pas de dossier chiffré reçu')
+          if __name__=='__main__':
+              os.umask(0o077)
+              if not __debug__:raise RuntimeError()
+              wait()
+          PY
+          box=$(mktemp -d /dev/shm/naxa16.XXXXXXXX)
+          echo "BOX=$box" >> "$GITHUB_ENV"
+          /usr/bin/python3 -I enveloppe.py recipient "$box/transport" > recipient.pub
+          grep -Eq '^[0-9a-f]{64}$' recipient.pub
+          echo "pub=$(cat recipient.pub)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: receipt-${{ steps.identity.outputs.pub }}
+          path: recipient.pub
+          retention-days: 1
+          if-no-files-found: error
+      - name: Réception chiffrée et identification exacte du paquet commercial
+        env:
+          INPUT_READ: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          /usr/bin/python3 -I reception.py
+          /usr/bin/python3 -I enveloppe.py unpack candidate.sealed pair.zst "$BOX/transport" "$GITHUB_RUN_ID" "$SOURCE_AUDREY" "$PAIR_SHA" I
+          unlink "$BOX/transport"
+          zstd -d --long=28 -q pair.zst -o both.bin
+          head -c 114437969 both.bin > old.apk
+          tail -c +114437970 both.bin > new.apk
+          echo "$OLD_SHA  old.apk" | sha256sum -c -
+          echo "$NEW_SHA  new.apk" | sha256sum -c -
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          mkdir -p results
+          for apk in old.apk new.apk; do
+            "$tools/aapt" dump badging "$apk" > meta
+            if [ "$apk" = old.apk ]; then
+              grep -Fq "package: name='cm.naxa.app' versionCode='15' versionName='1.0.6' " meta
+            else
+              grep -Fq "package: name='cm.naxa.app' versionCode='16' versionName='1.0.7' " meta
+            fi
+            if grep -Eq '^application-(debuggable|testOnly)' meta; then exit 1; fi
+            "$tools/zipalign" -c -P 16 4 "$apk"
+            "$tools/apksigner" verify --verbose --print-certs "$apk" > proof-cert
+            grep -Eq '^Verified using v2 scheme .*: true$' proof-cert
+            grep -Eq '^Verified using v3 scheme .*: true$' proof-cert
+            test "$(grep -c 'certificate SHA-256 digest:' proof-cert)" = 1
+            grep -Fxq 'Signer #1 certificate SHA-256 digest: 7a63082628aaeceee3d0965adb678939f5ef2c5de18d666172d3e300736c52b0' proof-cert
+            grep -E '^Verified using v[23] scheme|^Signer #1 certificate SHA-256 digest:' proof-cert > "results/$apk.txt"
+          done
+          sudo chmod 666 /dev/kvm
+          cat > install.py <<'PY'
+          import os,time,re,subprocess,hashlib,xml.etree.ElementTree as E
+          from pathlib import Path
+          def adb(*args):
+              return subprocess.check_output(['adb',*args],timeout=120)
+          def shell(*args):
+              return adb('shell',*args).decode().strip()
+          pkg='cm.naxa.app'
+          assert adb('get-serialno').strip()==b'emulator-5554' and shell('getprop','ro.kernel.qemu')=='1'
+          sdk=shell('getprop','ro.build.version.sdk')
+          assert sdk in ('26','35')
+          prefix='results/'+sdk+'-'
+          time.sleep(10)
+          shell('wm','dismiss-keyguard')
+          if sdk=='35':shell('cmd','connectivity','airplane-mode','enable')
+          subprocess.run(['adb','shell','svc','wifi','disable'])
+          subprocess.run(['adb','shell','svc','data','disable'])
+          subprocess.run(['adb','emu','gsm','data','unregistered'])
+          time.sleep(6)
+          def offline():
+              data=shell('dumpsys','connectivity')
+              line=next((x.strip() for x in data.splitlines() if 'Active default network:' in x),'unavailable')
+              print(sdk,line[:55], 'wifi',shell('settings','get','global','wifi_on'),'flight',shell('settings','get','global','airplane_mode_on'),flush=True)
+              return bool(re.search(r'Active default network:\s*(none|null|-1)\b',line,re.I))
+          def view():
+              time.sleep(3)
+              shell('uiautomator','dump','/sdcard/plus-view.xml')
+              return E.fromstring(shell('cat','/sdcard/plus-view.xml'))
+          def tap(node):
+              x,y,r,b=map(int,re.findall(r'\d+',node.get('bounds')))
+              shell('input','tap',str((x+r)//2),str((y+b)//2))
+              time.sleep(7)
+          def flight():
+              if shell('settings','get','global','airplane_mode_on')=='1':return
+              shell('am','start','-W','-a','android.settings.AIRPLANE_MODE_SETTINGS')
+              for node in view().iter('node'):
+                  if node.get('package')=='com.android.settings' and node.get('text','').lower() in ('airplane mode','aeroplane mode','flight mode'):
+                      tap(node)
+                      return
+              shell('input','keyevent','3')
+              shell('cmd','statusbar','expand-settings')
+              for node in view().iter('node'):
+                  if node.get('package')=='com.android.systemui' and 'airplane' in (node.get('text','')+node.get('content-desc','')).lower():
+                      tap(node)
+                      break
+              shell('cmd','statusbar','collapse')
+          def wifi():
+              if shell('settings','get','global','wifi_on')=='0':return
+              shell('am','start','-W','-a','android.settings.WIFI_SETTINGS')
+              for node in view().iter('node'):
+                  if node.get('package')=='com.android.settings' and node.get('class')=='android.widget.Switch' and node.get('checked')=='true':
+                      tap(node)
+                      break
+          for action in (flight,wifi):
+              if offline():break
+              try: action()
+              except Exception as err: print(type(err).__name__)
+          shell('input','keyevent','3')
+          time.sleep(5)
+          assert offline(),'NETWORK_ACTIVE'
+          def packages():
+              return shell('pm','list','packages',pkg).splitlines()
+          assert 'package:'+pkg not in packages()
+          events=[]
+          def event(s):
+              events.append(s)
+              print(s,flush=True)
+              Path(prefix+"installation.txt").write_text("\n".join(events)+"\n")
+          def check(code,expected):
+              assert 'package:'+pkg in packages()
+              path=shell('pm','path',pkg).splitlines()[0].removeprefix('package:')
+              assert path.startswith('/data/app/') and path.endswith('/base.apk')
+              digest=hashlib.sha256(adb('exec-out','cat',path)).hexdigest()
+              assert digest==expected
+              meta=shell('dumpsys','package',pkg)
+              assert f'versionCode={code} ' in meta and 'versionName=1.0.'+str(code-9) in meta
+              assert not re.search(r'flags=\[[^\]]*DEBUGGABLE',meta)
+              uid=re.search(r'(?:userId|appId)=(\d+)',meta).group(1)
+              assert offline()
+              event(f'API {sdk} code={code} UID={uid} base.apk={digest} offline')
+              return uid
+          def launch():
+              assert offline()
+              assert 'Status: ok' in shell('am','start','-W','-a','android.intent.action.MAIN','-c','android.intent.category.LAUNCHER','-n',pkg+'/cm.naxa.app.MainActivity')
+              time.sleep(4)
+          def seek(*labels):
+              for i in range(6):
+                  if 'dumped' in shell('uiautomator','dump','/sdcard/profiles.xml').lower():
+                      root=E.fromstring(adb('exec-out','cat','/sdcard/profiles.xml'))
+                      if any('Intent Filter Verification Service' in n.get('text','') for n in root.iter('node')):
+                          for n in root.iter('node'):
+                              if n.get('resource-id')=='android:id/aerr_close':tap(n)
+                          continue
+                      for node in root.iter('node'):
+                          if node.get('package')==pkg and any(l in (node.get('content-desc'),node.get('text')) for l in labels):
+                              return node,root
+                  time.sleep(1)
+              raise RuntimeError("missing expected label "+labels[0])
+          def press(*labels):
+              n,_=seek(*labels)
+              x,y,r,b=map(int,re.findall(r'\d+',n.get('bounds')))
+              shell('input','tap',str((x+r)//2),str((y+b)//2))
+              time.sleep(2)
+          def selected(label):
+              n,root=seek(label)
+              parents={child:p for p in root.iter() for child in p}
+              for i in range(3):
+                  assert n is not None,label
+                  if n.get('selected')=='true' or n.get('checked')=='true':return
+                  for c in n.iter('node'):
+                      if c.get('checked')=='true' and n.get('clickable')=='true':return
+                  n=parents.get(n)
+              raise RuntimeError("not selected "+label)
+          def verify_preferences(stage):
+              seek('Manage your pharmacy and services')
+              selected('Professional')
+              seek('Change language')
+              press('Appearance')
+              selected('Dark')
+              press('Close')
+              event(stage+' English Professional Dark')
+              assert offline()
+          event('CLEAN_BEGIN')
+          assert 'Success' in adb('install','new.apk').decode()
+          check(16,os.environ['NEW_SHA'])
+          launch()
+          press('Me connecter')
+          seek('Personnel')
+          seek('Professionnel')
+          event('CLEAN_OK discovery login Personal Professional')
+          shell('am','force-stop',pkg)
+          assert 'Success' in adb('uninstall',pkg).decode()
+          assert 'package:'+pkg not in packages()
+          event('UPDATE_BEGIN')
+          assert offline()
+          assert 'Success' in adb('install','old.apk').decode()
+          before=check(15,os.environ['OLD_SHA'])
+          launch()
+          press('Me connecter')
+          press('Professionnel')
+          seek('Gérez votre officine et vos services')
+          press('Apparence')
+          press('Sombre')
+          press('Fermer')
+          press('Changer de langue')
+          press('English')
+          verify_preferences('before')
+          shell('am','force-stop',pkg)
+          assert 'Success' in adb('install','-r','new.apk').decode()
+          after=check(16,os.environ['NEW_SHA'])
+          assert before==after
+          launch()
+          verify_preferences('after')
+          shell('input','keyevent','4')
+          time.sleep(1)
+          shell('am','force-stop',pkg)
+          launch()
+          seek('Manage your pharmacy and services')
+          assert offline()
+          event('UPDATE_OK UID unchanged, English Professional Dark restored, launcher after Back')
+          PY
+      - uses: reactivecircus/android-emulator-runner@v2
+        if: ${{ !cancelled() && hashFiles('install.py') != '' }}
+        with:
+          api-level: 26
+          disable-animations: false
+          ram-size: 3072M
+          target: google_apis
+          profile: pixel_2
+          arch: x86_64
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu off -feature -Vulkan -no-snapshot -camera-back none
+          script: timeout 620 python3 install.py
+      - uses: reactivecircus/android-emulator-runner@v2
+        if: ${{ !cancelled() && hashFiles('install.py') != '' }}
+        with:
+          api-level: 35
+          disable-animations: false
+          ram-size: 3072M
+          target: google_apis
+          profile: pixel_2
+          arch: x86_64
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu off -feature -Vulkan -no-snapshot -camera-back none
+          script: timeout 620 python3 install.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: naxa-plus-install-16
+          path: results/
+          retention-days: 2
