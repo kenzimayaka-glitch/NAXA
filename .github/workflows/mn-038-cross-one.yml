@@ -1,0 +1,108 @@
+name: My NAXA - Qualification croisée des quatre contrats one
+on:
+  push:
+    branches: [ci/my-naxa-final-038-20261229]
+    paths: ['.github/workflows/mn-038-cross-one.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    permissions:
+      contents: read
+      actions: read
+
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/my-naxa-final-038-20261229' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Créer une clé de réception à usage unique
+        id: key
+        run: |
+          umask 077
+          openssl genpkey -algorithm X25519 -out "$RUNNER_TEMP/receiver.pem"
+          openssl pkey -in "$RUNNER_TEMP/receiver.pem" -pubout -outform der | tail -c 32 | od -An -tx1 | tr -d ' \n' > "$RUNNER_TEMP/public.txt"
+          echo "pub=$(cat "$RUNNER_TEMP/public.txt")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mn-build-${{ steps.key.outputs.pub }}
+          path: ${{ runner.temp }}/public.txt
+          retention-days: 1
+      - name: Vérifier la capsule et les empreintes Git en mémoire
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          /usr/bin/python3 - <<'PY'
+          import base64, pathlib, os, hashlib, json, time, zlib, urllib.request, urllib.error, shutil
+          from cryptography.hazmat.primitives import serialization, hashes
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          keyfile=pathlib.Path(os.environ['RUNNER_TEMP'])/'receiver.pem'
+          private=serialization.load_pem_private_key(keyfile.read_bytes(),password=None)
+          keyfile.unlink()
+          run=os.environ["GITHUB_RUN_ID"]
+          auth={'Authorization':'Bearer '+os.environ.pop('GH_TOKEN'),'Accept':'application/vnd.github.raw+json'}
+          chunks=[]
+          for part in range(6):
+              url='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/mn-'+run+'-'+str(part)+'.sealed?ref=ci%2Fmy-naxa-final-038-20261229'
+              req=urllib.request.Request(url,headers=auth)
+              for attempt in range(80 if part==0 else 3):
+                  try:
+                      with urllib.request.urlopen(req,timeout=18) as r:
+                          chunks.append(r.read())
+                      break
+                  except urllib.error.HTTPError as e:
+                      if e.code not in (404,502,503):raise
+                      time.sleep(8)
+              else: raise SystemExit('No capsule')
+          wire=b''.join(chunks)
+          ctx=('mn-hub-822a9748-'+run).encode()
+          key=HKDF(hashes.SHA256(),32,None,ctx).derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('463790ef6f56556fd5f1366ad7f4b9ee51e6bcb866fe8e59183a43e1db86a816'))))
+          raw=AESGCM(key).decrypt(wire[:12],wire[12:],ctx)
+          assert hashlib.sha256(raw).hexdigest()=='7beda6aa06db8d9045c373b793c07cefad2332ab1038854374d154eb427037ee'
+          bundle=json.loads(zlib.decompress(raw))
+          paths=json.loads(base64.b64decode(bundle["inputs.json"]))
+          assert set(bundle)==set(paths)|{'inputs.json'}
+          for n,v in bundle.items():
+              path=pathlib.Path(n)
+              assert not path.is_absolute() and '..' not in path.parts and not path.exists()
+              path.parent.mkdir(parents=True,exist_ok=True)
+              path.write_bytes(base64.b64decode(v,validate=True))
+          assert len(paths)==84
+          for name,pin in paths.items():
+              buf=pathlib.Path(name).read_bytes()
+              assert hashlib.sha1(b"blob "+str(len(buf)).encode()+bytes([0])+buf).hexdigest()==pin
+          print("MN_FOUR_PINNED 84")
+          print("MN_SOURCE_OK 822a974882206e15978826c429d381135eaf1305")
+          PY
+      - name: Compiler My NAXA avec profil de test inerte
+        id: mnapp
+        run: |
+          set -eu
+          gradle --no-daemon -p android --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -PMY_NAXA_AUTH_ORIGIN=https://fixture.invalid -PMY_NAXA_PUBLISHABLE_KEY=sb_publishable_fixture assembleDebug assembleDebugAndroidTest > "$RUNNER_TEMP/gradle.log" 2>&1 || { grep -Eo '[a-zA-Z_]+[.]kt:[0-9]+(:[0-9]+)?|Unresolved reference [a-zA-Z_]+|[A-Za-z]+Exception|Could not resolve|failed linking|error: [A-Za-z ]+' "$RUNNER_TEMP/gradle.log" | tail -18 | sed 's/^/MN_KT /'; exit 1; }
+          echo MN_BUILD_OK
+          sudo chown "$USER" /dev/kvm
+          test -w /dev/kvm
+      - name: My NAXA API 35
+        if: ${{ !cancelled() && steps.mnapp.outcome == 'success' }}
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          arch: x86_64
+          target: default
+          emulator-port: 5554
+          disable-animations: false
+          script: bash bench.sh 35
+      - name: Retirer les copies temporaires
+        if: always()
+        run: rm -rf android hub.py authority.py bench.py inputs.json bench.sh "$RUNNER_TEMP/receiver.pem" "$RUNNER_TEMP/gradle.log" "$RUNNER_TEMP"/test-*.txt
