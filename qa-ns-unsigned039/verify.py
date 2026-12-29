@@ -28,9 +28,14 @@ with zipfile.ZipFile(a) as z:
  assert b'APK Sig Block 42' not in a.read_bytes()
  m=z.read('AndroidManifest.xml')
  assert all(x.encode('utf-16le') not in m for x in ['androidx.activity.ComponentActivity','androidx.test.runner.AndroidJUnitRunner','cm.naxa.naxaservices.test.LabSpeech'])
+ meta['packagedImages']={}
  for k in ['family','jour','nuit']:
-  p=next(x for x in z.namelist() if x.endswith('services_start_'+k+'.webp'))
-  assert z.read(p)==(root/'src/main/res/drawable-nodpi'/Path(p).name).read_bytes()
+  source=root/'src/main/res/drawable-nodpi'/('services_start_'+k+'.webp')
+  raw=source.read_bytes()
+  matches=[f.filename for f in z.infolist() if f.filename.startswith('res/') and f.file_size==len(raw) and z.read(f)==raw]
+  assert len(matches)==1,(k,len(matches))
+  meta['packagedImages'][str(source)]=matches[0]
+  print('RESOURCE',k,matches[0],hashlib.sha256(raw).hexdigest())
  for p in z.namelist():
   if not re.fullmatch(r'classes\d*\.dex',p):continue
   dex=z.read(p)
