@@ -1,0 +1,301 @@
+name: NAXA BTP · Chantier et offres · c36acabf
+on:
+  push:
+    branches: [qa/naxa-btp-navigation-466fd987]
+    paths: ['.github/workflows/naxa-btp-offres-028.yml']
+permissions:
+  contents: read
+jobs:
+  terrain:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 34
+    env:
+      CANDIDATE: c36acabf9c7abda873adaaa5f7426b6064081d2d
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Session de recette
+        id: receiver
+        shell: python
+        run: |
+          import os, pathlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives.serialization import Encoding, PrivateFormat, NoEncryption, PublicFormat
+          os.umask(0o077)
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          key=X25519PrivateKey.generate()
+          (root/'receive.key').write_bytes(key.private_bytes(Encoding.Raw,PrivateFormat.Raw,NoEncryption()))
+          public=key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw).hex()
+          (root/'recipient.txt').write_text(public)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as file: print('public='+public,file=file)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: recipient-${{ steps.receiver.outputs.public }}
+          path: ${{ runner.temp }}/recipient.txt
+          retention-days: 1
+      - name: Contrôler le contenu et les empreintes de la révision
+        env:
+          READ_TOKEN: ${{ github.token }}
+        shell: python
+        run: |
+          import os,pathlib,base64,hashlib,json,zlib,time,urllib.request,urllib.error
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.hashes import SHA256
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          os.umask(0o077)
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          dest=root/'candidate'
+          dest.mkdir()
+          endpoint='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/ci/btp/envelope.b64?ref='+urllib.parse.quote('qa/naxa-btp-capsule-b969f796',safe='')
+          for attempt in range(40):
+              try:
+                  obj=json.load(urllib.request.urlopen(urllib.request.Request(endpoint,headers={'Authorization':'Bearer '+os.environ['READ_TOKEN'],'Cache-Control':'no-cache'}),timeout=10))
+                  second=json.load(urllib.request.urlopen(urllib.request.Request(endpoint.replace("envelope.b64","envelope-2.b64"),headers={'Authorization':'Bearer '+os.environ['READ_TOKEN'],'Cache-Control':'no-cache'}),timeout=10))
+                  packet=base64.b64decode(base64.b64decode(obj["content"])+base64.b64decode(second["content"]),validate=True)
+                  break
+              except urllib.error.HTTPError as err:
+                  if err.code not in (404,502,503): raise
+              time.sleep(10)
+          else: raise RuntimeError('Capsule absente')
+          path=root/'receive.key'
+          sk=X25519PrivateKey.from_private_bytes(path.read_bytes())
+          path.unlink()
+          aad=(os.environ['GITHUB_RUN_ID']+'-'+os.environ['CANDIDATE']).encode()
+          shared=sk.exchange(X25519PublicKey.from_public_bytes(packet[:32]))
+          key=HKDF(algorithm=SHA256(),length=32,salt=hashlib.sha256(aad).digest(),info=b'BTP/v1').derive(shared)
+          packed=AESGCM(key).decrypt(packet[32:44],packet[44:],aad)
+          assert hashlib.sha256(packed).hexdigest()=='551ec9740be11e2bb78861a6d2117eff48d54dd2f789d3615c796bc4507c20f6'
+          parts=json.loads(zlib.decompress(packed))
+          assert len(parts)==108
+          for name,(sha,body) in parts.items():
+              assert name.startswith('rh/') or name.startswith('qualification/server/') or name.startswith('app/') or name in ('gradle.properties','settings.gradle.kts')
+              p=(dest/name).resolve()
+              assert dest in p.parents
+              data=base64.b64decode(body,validate=True) if name.endswith(('.webp','.png','.ttf')) else body.encode()
+              assert hashlib.sha1(b'blob %d\0'%len(data)+data).hexdigest()==sha
+              p.parent.mkdir(exist_ok=True,parents=True)
+              p.write_bytes(data)
+          name='app/src/main/res/drawable-nodpi/brand.png'
+          logo=pathlib.Path(name).read_bytes()
+          assert hashlib.sha1(b'blob %d\0'%len(logo)+logo).hexdigest()=='d664011154a51f8cb32393f75f0d540f8e8482f4'
+          (dest/name).parent.mkdir(exist_ok=True,parents=True)
+          (dest/name).write_bytes(logo)
+          folder=dest/'qualification/server'
+          manifest=(folder/'release-files.json').read_bytes()
+          pilot=(folder/'pilot.py').read_bytes()
+          template=pathlib.Path('ci/btp/preflight-028/lot-c36acabf/distribution-028.yml.in').read_bytes()
+          expected=["abd93afc34210aef8c80a21d13c1ba134577a620118dc9615298a13804bea3b2","3ba52ac7c46a9e01da4d987a22a057d6e70c2d883f4b9534d7fa7bf2ae67d90b","fcdef2e7fa6a3ecfb55f858b7634fb39bfb6cb58ddc604714acc88a4483aff3f"]
+          assert [hashlib.sha256(x).hexdigest() for x in (manifest,pilot,template)]==expected
+          pins=json.loads(manifest)
+          assert len(pins)==102 and all(parts[p][0]==v for p,v in pins.items())
+          assert set(parts)-set(pins)=={'app/src/debug/AndroidManifest.xml','app/src/debug/res/xml/ci_network.xml','app/src/androidTest/java/Pricing028Test.kt','app/src/androidTest/java/Chantier028Test.kt','qualification/server/pilot.py','qualification/server/release-files.json'}
+          assert parts['app/src/androidTest/java/Pricing028Test.kt'][0]=='6433e0856d094c8ce10b02c2be4ebcad9f8b7a1a'
+          assert parts['app/src/androidTest/java/Chantier028Test.kt'][0]=='5f418699525418ab2a9c7e244d04078660b573ac'
+          compile(pilot,'pilot.py','exec')
+          candidate=os.environ['CANDIDATE'].encode()
+          assert candidate in pilot and template.count(candidate)==3
+          assert b'len(parts)==103' in template and b'len(parts)==103' in pilot and b'len(inputs)==102' in pilot
+          assert b'envelope-2.b64' in template and b'envelope-2.b64' in pilot
+          assert b'install -r' in template and b'a738f069bfb26719767fd9407066d168ee2b26fb16d5404309f7cc05615477a8' in template
+          assert b'a56c862edd5ef41f7bfc5c47fc07e254072a932959fbef29c1f6d19c7605cf7d' in template
+          print('BTP_INPUTS',len(pins),'LOGO_OK',candidate.decode(),*expected)
+          import sys,subprocess,tempfile
+          for block in template.decode().split('shell: python\n        run: |\n')[1:]:
+              lines=[]
+              for line in block.splitlines():
+                  if line.strip() and not line.startswith('          '):break
+                  lines.append(line[10:])
+              compile('\n'.join(lines),'<inert>','exec')
+          with tempfile.TemporaryDirectory(dir=root) as temp:
+              temp=pathlib.Path(temp)
+              run=os.environ['GITHUB_RUN_ID']
+              payload=os.urandom(len(packed))
+              (temp/'source.pack').write_bytes(payload)
+              (temp/'naxa-btp-distribution-028.yml').write_text(hashlib.sha256(payload).hexdigest())
+              from cryptography.hazmat.primitives.serialization import Encoding,PublicFormat
+              sink=X25519PrivateKey.generate()
+              public=sink.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw).hex()
+              result=subprocess.run([sys.executable,folder/'pilot.py','transfer',run,public],cwd=temp,capture_output=True)
+              assert result.returncode==0
+              one,two=[(temp/n).read_bytes() for n in ['envelope.b64','envelope-2.b64']]
+              assert len(one)==820000 and 0<len(two)<=820000
+              raw=base64.b64decode(one+two,validate=True)
+              shared=sink.exchange(X25519PublicKey.from_public_bytes(raw[:32]))
+              key=HKDF(algorithm=SHA256(),length=32,salt=hashlib.sha256(aad).digest(),info=b'BTP/v1').derive(shared)
+              assert AESGCM(key).decrypt(raw[32:44],raw[44:],aad)==payload
+              print('BTP_TRANSFER_TEST',len(one),len(two),'ROUNDTRIP_OK')
+          import ast,textwrap
+          text=template.decode()
+          assert text.count('environment: production')==3 and text.count("github.ref == 'refs/heads/main'")==3
+          check=text.index('def verify_offer(')
+          body=textwrap.dedent(text[text.rindex('\n',0,check)+1:text.index('          os.umask(',check)])
+          assert len(ast.parse(body).body)==1
+          scope={}
+          exec(compile(body,'<offer>','exec'),scope)
+          start=int(time.time())-60
+          stamp=hashlib.sha256(pilot).hexdigest()
+          base=['NAXA-BTP-UPDATE-1','cm.naxa.btp','28','0.28',stamp,str(start),str(start+2592000),'AA==']
+          for index,bad in [(0,'V0'),(1,'cm.naxa.btp.pilot'),(2,'27'),(3,'0.27'),(4,'0'*64),(5,str(start+86400)),(6,str(start+1)),(6,str(start+2592001))]:
+              fields=base.copy()
+              fields[index]=bad
+              try:scope['verify_offer'](folder/'pilot.py','|'.join(fields).encode(),b'')
+              except ValueError as error:assert str(error)=='Invalid BTP update offer'
+              else:raise AssertionError('invalid offer accepted')
+          assert 'verify_offer(apk,offer,der)' in text and 'BTP_P107_VERIFIED' in text
+          block=text.split('      - name: Tester installation et remplacement hors ligne sur API 26 puis 35',1)[1].split('run: |\n',1)[1].split('\n      - name:',1)[0]
+          shell=textwrap.dedent(block)
+          assert subprocess.run(['bash','-n'],input=shell.encode(),capture_output=True).returncode==0
+          segment=shell[shell.index('cp "$input/prior.bin"'):shell.index('device uninstall',shell.index('cp "$input/prior.bin"'))]
+          tokens=['verify --print-certs prior.apk',"versionCode='27' versionName='0.27'",'device install --no-streaming prior.apk','firstInstallTime=','device install -r --no-streaming','cmp -s time27 time28','versionCode=28 ','site/v27/','site/v28/']
+          assert [segment.index(t) for t in tokens]==sorted(segment.index(t) for t in tokens)
+          assert 'pm clear' not in segment and 'a56c862edd5ef41f7bfc5c47fc07e254072a932959fbef29c1f6d19c7605cf7d' in segment
+          print('BTP_P107_PRECHECK rejected=8 upgrade=static-only signed=false')
+          print('BTP_TEST_COMMIT c36acabf9c7abda873adaaa5f7426b6064081d2d')
+      - name: Compiler le candidat Android
+        id: compile
+        run: |
+          cd "$RUNNER_TEMP/candidate"
+          mkdir -p app/src/debug/assets
+          printf '%s' '{"key":"isolated","site":"00000000-0000-4000-8000-000000000024"}' > app/src/debug/assets/runner.json
+          compiled=false
+          for attempt in 1 2 3; do
+            if gradle --no-daemon --max-workers=2 --stacktrace :app:assembleRelease :app:assembleDebug :app:assembleDebugAndroidTest > "$RUNNER_TEMP/build.log" 2>&1; then compiled=true; break; fi
+            if [[ "$attempt" == 3 ]] || ! grep -qE "429|Too Many Requests" "$RUNNER_TEMP/build.log"; then break; fi
+            echo "BTP_RETRY_429 $attempt"
+            sleep $((70*attempt))
+          done
+          [[ "$compiled" == true ]] || {
+            grep -oE "(:app:[a-zA-Z0-9]+ FAILED|[a-zA-Z]+Exception|[A-Za-z]+Test > [a-zA-Z]+ FAILED)" "$RUNNER_TEMP/build.log" | head -8 || true
+            grep -oE '[A-Za-z0-9_]+\.kt(s)?:[0-9]+:[0-9]+' "$RUNNER_TEMP/build.log" | head -40 || true
+            grep -oE 'Unresolved reference|Experimental[^ ]*|needs opt-in|needs to be marked|Cannot infer|Type mismatch|Argument type mismatch|This API is experimental|None of the following|Overload resolution ambiguity|No value passed' "$RUNNER_TEMP/build.log" | head -24 || true
+            grep -oE "(:app:[a-zA-Z0-9_]+|[A-Za-z]+Error|[A-Za-z]+Exception|[a-zA-Z0-9_]+\.xml:[0-9]+|daemon disappeared|BUILD FAILED|Could not resolve|Could not GET|Could not find|Read timed out|Connection reset|Too Many Requests|No space left|unable to create|not found|Plugin .id|Could not download|Unsupported class|connection refused|401 Unauthorized|403 Forbidden|5[0-9]{2} (Bad|Service|Internal)|incompatible with attribute|resource linking failed)" "$RUNNER_TEMP/build.log" | tail -40 | sed "s/^/BTP_DIAG /" || true
+            exit 1
+          }
+      - name: Examiner la Release isolée sans signature
+        shell: python
+        run: |
+          import os,zipfile,pathlib,hashlib,subprocess,re
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'candidate/app/build'
+          cfg=next((root/'generated/source/buildConfig/release').rglob('BuildConfig.java')).read_text()
+          for name in ['ORG_PROJECT','ORG_SITE','ORG_PUBLIC','PILOT_PROJECT','PILOT_SITE','PILOT_PUBLIC']:
+              assert name+' = "";' in cfg
+          apk,=(root/'outputs/apk/release').glob('*.apk')
+          sdk=pathlib.Path(os.environ['ANDROID_HOME'])/'build-tools'
+          tool=max((p for p in sdk.iterdir() if re.fullmatch(r'\d+\.\d+\.\d+',p.name)),key=lambda p:tuple(map(int,p.name.split('.'))))
+          verify=subprocess.run([tool/'apksigner','verify',apk],capture_output=True)
+          assert verify.returncode==1 and b'DOES NOT VERIFY' in verify.stderr+verify.stdout
+          badging=subprocess.check_output([tool/'aapt','dump','badging',apk],text=True,stderr=subprocess.DEVNULL)
+          for expected in ["package: name='cm.naxa.btp' versionCode='28' versionName='0.28'","sdkVersion:'26'","targetSdkVersion:'36'","launchable-activity: name='cm.naxa.btp.MainActivity'","android.permission.INTERNET"]:
+              assert expected in badging
+          for banned in ['application-debuggable','android.permission.ACCESS_FINE_LOCATION','android.permission.ACCESS_COARSE_LOCATION','android.permission.SEND_SMS']:
+              assert banned not in badging
+          with zipfile.ZipFile(apk) as z:
+              names=z.namelist()
+              assert z.testzip() is None and len(names)==len(set(names))
+              assert 'classes.dex' in names and 'resources.arsc' in names and 'AndroidManifest.xml' in names
+              assert not any(n.endswith(('.RSA','.DSA','.EC','.mp4','.mp3','.webm')) or 'runner.json' in n for n in names)
+              table=subprocess.check_output([tool/'aapt2','dump','resources',apk],text=True,stderr=subprocess.DEVNULL)
+              blocks=re.split(r'(?m)^\s*resource 0x[0-9a-fA-F]+ ',table)
+              for asset in ('btp_start_family.webp','btp_start_nuit.webp','btp_start_jour.webp','brand.png'):
+                  logical='drawable/'+asset.split('.')[0]
+                  entries=[b for b in blocks if any(n.split(':')[-1]==logical for n in b.split('\n',1)[0].split())]
+                  targets={x for b in entries for x in re.findall(r'res/[^\s()"]+',b) if x in names}
+                  print('BTP_ASSET',logical,'entries',len(entries),'linked',len(targets),'literal',any(n.endswith('/'+asset) for n in names))
+                  assert len(entries)==1 and len(targets)==1
+                  payload=z.read(next(iter(targets)))
+                  if asset.endswith('.webp'):
+                      assert payload[:4]==b'RIFF' and payload[8:12]==b'WEBP'
+                      assert payload==(root.parent/'src/main/res/drawable-nodpi'/asset).read_bytes()
+                  else:
+                      assert payload.startswith(b'\x89PNG\r\n\x1a\n')
+          print('BTP_UNSIGNED',hashlib.sha256(apk.read_bytes()).hexdigest(),apk.stat().st_size,'cm.naxa.btp 0.28 28 SDK26-36 profile=empty')
+      - name: KVM
+        if: always() && steps.compile.outcome == 'success'
+        id: kvm
+        run: sudo chmod 666 /dev/kvm
+      - name: Empreinte commune du paquet de test
+        run: |
+          echo "BTP_DEBUG $(sha256sum "$RUNNER_TEMP/candidate/app/build/outputs/apk/debug/app-debug.apk" | cut -d ' ' -f1)"
+      - name: Vérifier l’image Android 35 officielle après la préparation du SDK
+        id: sysimage
+        if: always() && steps.kvm.outcome == 'success'
+        run: |
+          set -eu
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
+          command -v sdkmanager >/dev/null || { echo BTP_SDK_UNAVAILABLE; exit 1; }
+          for spec in 35/google_apis 35/default; do
+            target=${spec#*/}
+            api=${spec%/*}
+            echo "BTP_SDK preparing=$api/$target"
+            if timeout 6m sdkmanager --install "system-images;android-$api;$target;x86_64" --channel=0 > "$RUNNER_TEMP/sdk35.log" 2>&1 && test -s "$ANDROID_HOME/system-images/android-$api/$target/x86_64/system.img"; then
+              echo "target=$target" >> "$GITHUB_OUTPUT"
+              echo "api=$api" >> "$GITHUB_OUTPUT"
+              echo "BTP_IMAGE_OK $api/$target"
+              exit 0
+            fi
+            tr '\r' '\n' < "$RUNNER_TEMP/sdk35.log" | grep -ioE 'ZipFile unknown archive|Unexpected end|Connection reset|Read timed out|HTTP (429|5[0-9][0-9])|checksum|No space left on device|Failed to (read|find|install|download)|Not in GZIP format|Error opening zip|license not accepted|Warning: [a-zA-Z ]{2,68}|Exception|[0-9]{3} Forbidden' | tail -8 || true
+          done
+          exit 1
+      - uses: reactivecircus/android-emulator-runner@v2
+        if: always() && steps.sysimage.outcome == 'success'
+        with:
+          avd-name: btp35
+          api-level: ${{ steps.sysimage.outputs.api }}
+          target: ${{ steps.sysimage.outputs.target }}
+          profile: pixel_6
+          arch: x86_64
+          disable-animations: false
+          script: |
+            adb install -t "$RUNNER_TEMP/candidate/app/build/outputs/apk/debug/app-debug.apk"
+            adb install -t "$RUNNER_TEMP/candidate/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
+            adb shell settings put secure show_ime_with_hard_keyboard 1
+            sleep 18
+            adb shell svc power stayon true
+            adb shell input keyevent KEYCODE_WAKEUP
+            sleep 8
+            adb shell input keyevent KEYCODE_HOME
+            sleep 15
+            adb shell svc wifi disable
+            adb shell svc data disable
+            adb shell settings put system font_scale 2.0
+            sleep 4
+            timeout -k 12s 7m adb shell am instrument -w -e timeout_msec 320000 -e class cm.naxa.btp.Chantier028Test cm.naxa.btp.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/delta0.log" 2>&1 || adb shell am force-stop cm.naxa.btp
+            timeout -k 12s 7m adb shell am instrument -w -e timeout_msec 320000 -e class cm.naxa.btp.PricingEntry028Test cm.naxa.btp.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/delta1.log" 2>&1 || adb shell am force-stop cm.naxa.btp
+            timeout -k 12s 7m adb shell am instrument -w -e timeout_msec 320000 -e class cm.naxa.btp.PricingRender028Test cm.naxa.btp.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/delta2.log" 2>&1 || adb shell am force-stop cm.naxa.btp
+      - name: Vérifier les assertions et les mesures sans données métier
+        if: always()
+        shell: python
+        run: |
+          import os,pathlib,re,hashlib
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          passed=True
+          checks=[["delta0",1],["delta1",1],["delta2",1]]
+          for name,count in checks:
+              path=root/(name+'.log')
+              log=path.read_text() if path.exists() else ''
+              ok='IGNORED' not in log and 'AssumptionViolated' not in log and 'OK ('+str(count)+(' test)' if count==1 else ' tests)') in log
+              passed &= ok
+              print('BTP_CASES',name,count,ok,re.findall(r'OK \([0-9]+ tests?\)|Tests run: [0-9]+,  Failures: [0-9]+',log))
+              for case in re.split(r'(?m)^\d+\) ',log)[1:]:
+                  print('BTP_FAILED',name,re.findall(r'^\w+\(cm\.naxa\.btp\.\w+Test\)|[a-zA-Z0-9_]+\.kt:\d+|[a-zA-Z]+(?:Error|Exception)|Case P[0-9]{3}|P[0-9]{3}|Wrong result background|Missing result ink|Result overflows|Failed to assert|Failed to inject|No node found|Expected exactly|could not find|Cannot find|Failed to perform|expected:<[0-9]+> but was:<[0-9]+>|No compose hierarchies|not displayed|Layout028 w=[0-9]+ h=[0-9]+ lines=[0-9]+ width=[a-z]+ height=[a-z]+',case)[:48])
+          assert passed
+      - name: Effacer les fichiers temporaires
+        if: always()
+        shell: python
+        run: |
+          import os, pathlib, shutil
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          for name in ('receive.key','p111.log','rh.log','reg.log','contract.log','test.log','update.log','fixture-build.log','fixture.gradle','build.log','recipient.txt'): (root/name).unlink(missing_ok=True)
+          if (root/'rh').is_dir(): shutil.rmtree(root/'rh')
+          if (root/'candidate').is_dir(): shutil.rmtree(root/'candidate')
+          for p in root.glob("delta*.log"): p.unlink(missing_ok=True)
