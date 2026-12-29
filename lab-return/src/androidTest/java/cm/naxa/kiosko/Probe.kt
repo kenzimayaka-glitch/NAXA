@@ -20,6 +20,11 @@ class Probe : ComponentActivity() {
     private var formCount=0
     override fun onPause(){ gate.pause();check(!gate.visible);Log.i("SessionLab","MASKED");super.onPause() }
     override fun onResume(){ super.onResume();gate.resume() }
+    override fun onNewIntent(intent:android.content.Intent){
+        super.onNewIntent(intent)
+        if(intent.getBooleanExtra("turn",false))
+            requestedOrientation=if(resources.configuration.orientation==1) 0 else 1
+    }
     override fun onCreate(saved: Bundle?) {
         super.onCreate(saved)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -45,7 +50,7 @@ class Probe : ComponentActivity() {
                     LaunchedEffect(epoch){
                         check(formCount==0)
                         check(window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
-                        Log.i("SessionLab","READY")
+                        Log.i("SessionLab","READY "+System.identityHashCode(access)+" "+resources.configuration.orientation)
                     }
                 } else Text("Checking")
             }
