@@ -1,4 +1,4 @@
-name: NAXA BTP · Terrain et autorisations 74e70063
+name: NAXA BTP · Qualification 0.28 · 50dea692 · f6878cce
 on:
   push:
     branches: [qa/naxa-btp-navigation-466fd987]
@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 34
     env:
-      CANDIDATE: 74e700636296952e3e5a680f57e863dea2c4066b
+      CANDIDATE: 50dea692803a0f08b300912534734b78779d5bc5
     steps:
       - uses: actions/checkout@v4
         with:
@@ -74,9 +74,9 @@ jobs:
           shared=sk.exchange(X25519PublicKey.from_public_bytes(packet[:32]))
           key=HKDF(algorithm=SHA256(),length=32,salt=hashlib.sha256(aad).digest(),info=b'BTP/v1').derive(shared)
           packed=AESGCM(key).decrypt(packet[32:44],packet[44:],aad)
-          assert hashlib.sha256(packed).hexdigest()=='4816a8f13fb759e404b1b82920d6225ca43b40b653e0482623a517dafaad14a6'
+          assert hashlib.sha256(packed).hexdigest()=='50f82bda6fa448556fb692ff05ad918f8f81389f0a81244472a5eec53b43e372'
           parts=json.loads(zlib.decompress(packed))
-          assert len(parts)==105
+          assert len(parts)==107
           for name,(sha,body) in parts.items():
               assert name.startswith('rh/') or name.startswith('qualification/server/') or name.startswith('app/') or name in ('gradle.properties','settings.gradle.kts')
               p=(dest/name).resolve()
@@ -90,7 +90,75 @@ jobs:
           assert hashlib.sha1(b'blob %d\0'%len(logo)+logo).hexdigest()=='d664011154a51f8cb32393f75f0d540f8e8482f4'
           (dest/name).parent.mkdir(exist_ok=True,parents=True)
           (dest/name).write_bytes(logo)
-          print('BTP_TEST_COMMIT 74e700636296952e3e5a680f57e863dea2c4066b')
+          folder=dest/'qualification/server'
+          manifest=(folder/'release-files.json').read_bytes()
+          pilot=(folder/'pilot.py').read_bytes()
+          template=pathlib.Path('ci/btp/preflight-028/distribution-028.yml.in').read_bytes()
+          expected=["8ffa02575cd68850c3546df7bbef85aff1fa929f1535a4f390106b64ac5b2d7e","f976c34964723192d8d8f24ae48b974430b8baab6825306bce4cdfad2ccf539d","4d33a95a83f8ede7c765b087bb53fc539a7959c69b40a36db210bc5bd91ef371"]
+          assert [hashlib.sha256(x).hexdigest() for x in (manifest,pilot,template)]==expected
+          pins=json.loads(manifest)
+          assert len(pins)==102 and all(parts[p][0]==v for p,v in pins.items())
+          assert set(parts)-set(pins)=={'app/src/debug/AndroidManifest.xml','app/src/debug/res/xml/ci_network.xml','app/src/androidTest/java/Promotion028Test.kt','qualification/server/pilot.py','qualification/server/release-files.json'}
+          compile(pilot,'pilot.py','exec')
+          candidate=os.environ['CANDIDATE'].encode()
+          assert candidate in pilot and template.count(candidate)==3
+          assert b'len(parts)==103' in template and b'len(parts)==103' in pilot and b'len(inputs)==102' in pilot
+          assert b'envelope-2.b64' in template and b'envelope-2.b64' in pilot
+          assert b'install -r' in template and b'a738f069bfb26719767fd9407066d168ee2b26fb16d5404309f7cc05615477a8' in template
+          assert b'a56c862edd5ef41f7bfc5c47fc07e254072a932959fbef29c1f6d19c7605cf7d' in template
+          print('BTP_INPUTS',len(pins),'LOGO_OK',candidate.decode(),*expected)
+          import sys,subprocess,tempfile
+          for block in template.decode().split('shell: python\n        run: |\n')[1:]:
+              lines=[]
+              for line in block.splitlines():
+                  if line.strip() and not line.startswith('          '):break
+                  lines.append(line[10:])
+              compile('\n'.join(lines),'<inert>','exec')
+          with tempfile.TemporaryDirectory(dir=root) as temp:
+              temp=pathlib.Path(temp)
+              run=os.environ['GITHUB_RUN_ID']
+              payload=os.urandom(len(packed))
+              (temp/'source.pack').write_bytes(payload)
+              (temp/'naxa-btp-distribution-028.yml').write_text(hashlib.sha256(payload).hexdigest())
+              from cryptography.hazmat.primitives.serialization import Encoding,PublicFormat
+              sink=X25519PrivateKey.generate()
+              public=sink.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw).hex()
+              result=subprocess.run([sys.executable,folder/'pilot.py','transfer',run,public],cwd=temp,capture_output=True)
+              assert result.returncode==0
+              one,two=[(temp/n).read_bytes() for n in ['envelope.b64','envelope-2.b64']]
+              assert len(one)==820000 and 0<len(two)<=820000
+              raw=base64.b64decode(one+two,validate=True)
+              shared=sink.exchange(X25519PublicKey.from_public_bytes(raw[:32]))
+              key=HKDF(algorithm=SHA256(),length=32,salt=hashlib.sha256(aad).digest(),info=b'BTP/v1').derive(shared)
+              assert AESGCM(key).decrypt(raw[32:44],raw[44:],aad)==payload
+              print('BTP_TRANSFER_TEST',len(one),len(two),'ROUNDTRIP_OK')
+          import ast,textwrap
+          text=template.decode()
+          assert text.count('environment: production')==3 and text.count("github.ref == 'refs/heads/main'")==3
+          check=text.index('def verify_offer(')
+          body=textwrap.dedent(text[text.rindex('\n',0,check)+1:text.index('          os.umask(',check)])
+          assert len(ast.parse(body).body)==1
+          scope={}
+          exec(compile(body,'<offer>','exec'),scope)
+          start=int(time.time())-60
+          stamp=hashlib.sha256(pilot).hexdigest()
+          base=['NAXA-BTP-UPDATE-1','cm.naxa.btp','28','0.28',stamp,str(start),str(start+2592000),'AA==']
+          for index,bad in [(0,'V0'),(1,'cm.naxa.btp.pilot'),(2,'27'),(3,'0.27'),(4,'0'*64),(5,str(start+86400)),(6,str(start+1)),(6,str(start+2592001))]:
+              fields=base.copy()
+              fields[index]=bad
+              try:scope['verify_offer'](folder/'pilot.py','|'.join(fields).encode(),b'')
+              except ValueError as error:assert str(error)=='Invalid BTP update offer'
+              else:raise AssertionError('invalid offer accepted')
+          assert 'verify_offer(apk,offer,der)' in text and 'BTP_P107_VERIFIED' in text
+          block=text.split('      - name: Tester hors ligne sur un émulateur vierge',1)[1].split('run: |\n',1)[1].split('\n      - name:',1)[0]
+          shell=textwrap.dedent(block)
+          assert subprocess.run(['bash','-n'],input=shell.encode(),capture_output=True).returncode==0
+          segment=shell[shell.index('cp "$input/prior.bin"'):shell.index('device uninstall',shell.index('cp "$input/prior.bin"'))]
+          tokens=['verify --print-certs prior.apk',"versionCode='27' versionName='0.27'",'device install --no-streaming prior.apk','firstInstallTime=','device install -r --no-streaming','cmp -s time27 time28','versionCode=28 ','site/v27/','site/v28/']
+          assert [segment.index(t) for t in tokens]==sorted(segment.index(t) for t in tokens)
+          assert 'pm clear' not in segment and 'a56c862edd5ef41f7bfc5c47fc07e254072a932959fbef29c1f6d19c7605cf7d' in segment
+          print('BTP_P107_PRECHECK rejected=8 upgrade=static-only signed=false')
+          print('BTP_TEST_COMMIT f6878ccee734b115a9e5d231738b0ff54816439a')
       - name: Compiler le candidat Android
         id: compile
         run: |
@@ -199,7 +267,7 @@ jobs:
             adb shell svc data disable
             adb shell settings put system font_scale 2.0
             sleep 4
-            timeout -k 12s 12m adb shell am instrument -w -e timeout_msec 640000 -e class cm.naxa.btp.Shift028Test cm.naxa.btp.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/shift.log" 2>&1 || adb shell am force-stop cm.naxa.btp
+            timeout -k 12s 7m adb shell am instrument -w -e timeout_msec 320000 -e class cm.naxa.btp.Promotion028Test cm.naxa.btp.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/delta.log" 2>&1 || adb shell am force-stop cm.naxa.btp
       - name: Vérifier les assertions et les mesures sans données métier
         if: always()
         shell: python
@@ -207,7 +275,7 @@ jobs:
           import os,pathlib,re,hashlib
           root=pathlib.Path(os.environ['RUNNER_TEMP'])
           passed=True
-          checks=[["shift",2]]
+          checks=[["delta",4]]
           for name,count in checks:
               path=root/(name+'.log')
               log=path.read_text() if path.exists() else ''
@@ -227,5 +295,3 @@ jobs:
           if (root/'rh').is_dir(): shutil.rmtree(root/'rh')
           if (root/'candidate').is_dir(): shutil.rmtree(root/'candidate')
           (root/"delta.log").unlink(missing_ok=True)
-
-          for name in ('field.log','checks.log','pairs.log','pairs.ids','shift.log'): (root/name).unlink(missing_ok=True)
