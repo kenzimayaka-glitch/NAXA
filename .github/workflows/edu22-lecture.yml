@@ -1,4 +1,4 @@
-name: Edu · Retrait, rôles et conservation des éditions
+name: Edu · Studio natif, profils, atelier et revue
 on:
   push:
     branches: ['work/edu22-start-lecture']
@@ -11,10 +11,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     env:
-      SOURCE: "9926b9abfc0973a725917ab22dac6204fae394e7"
+      SOURCE: "471a71df8a16d3e6158c6997a14fe5582590bc47"
       LANE: ea
       PGDATABASE: campus237_cases_ci
-      PACK: "53803de1530eb713d6dd3da0d85e699e9bd6a9a73cc92ad2bd0781bd84774e00"
+      PACK: "3dae236265b3877c20835d6d417cda1c939002dad1b9f113e72f0e78e5600a42"
     services:
       postgres:
         image: postgres:16
@@ -128,78 +128,218 @@ jobs:
           node-version: '22.17.0'
       - name: Installer les dépendances du registre isolé
         working-directory: audrey
-        run: npm install --ignore-scripts --no-audit --no-fund --no-save --no-package-lock pg@8.16.3 pdf-lib@1.17.1 livekit-server-sdk@2.13.3
-      - name: Tester le retrait et les droits au point HTTP de recette
-        working-directory: audrey
+        run: npm install --ignore-scripts --no-audit --no-fund --no-save --no-package-lock pg@8.16.3 pdf-lib@1.17.1 livekit-server-sdk@2.13.3 @ffmpeg-installer/linux-x64@4.1.0
+      - name: Préparer la terminaison WSS privée du laboratoire et sa confiance debug locale
         run: |
           set -euo pipefail
-          head -c 128 /dev/zero > "$RUNNER_TEMP/workshop.mp4"
-          node apps/web/campus237/test/workshop-studio.pg.mjs --serve >"$RUNNER_TEMP/studio.log" 2>&1 &
+          umask 077
+          t="$RUNNER_TEMP"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -sha256 -subj /CN=10.0.2.2 -addext subjectAltName=IP:10.0.2.2 -keyout "$t/loopback.key" -out "$t/loopback.pem" 2>/dev/null
+          openssl verify -verify_ip 10.0.2.2 -CAfile "$t/loopback.pem" "$t/loopback.pem"
+          python3 - <<'PY'
+          import os,pathlib,secrets,json
+          t=pathlib.Path(os.environ['RUNNER_TEMP'])
+          key='edu'+secrets.token_hex(10)
+          secret=secrets.token_hex(32)
+          (t/'sfu.json').write_text(json.dumps(dict(key=key,secret=secret)))
+          (t/'sfu.yaml').write_text('port: 7880\nrtc:\n  node_ip: 10.0.2.2\n  use_external_ip: false\n  tcp_port: 7881\n  udp_port: 7882\nkeys:\n  '+key+': '+secret+'\n')
+          debug=pathlib.Path('audrey/apps/android/campus237/src/debug/res')
+          (debug/'raw').mkdir(exist_ok=True)
+          (debug/'raw/loopback.pem').write_bytes((t/'loopback.pem').read_bytes())
+          xml=debug/'xml/edu_lab_network.xml'
+          old=xml.read_text()
+          assert old.count('127.0.0.1')==1 and old.count('</domain-config>')==1
+          xml.write_text(old.replace('</domain-config>','</domain-config><domain-config cleartextTrafficPermitted="false"><domain>10.0.2.2</domain><trust-anchors><certificates src="@raw/loopback"/></trust-anchors></domain-config>'))
+          PY
+          docker network create edu-media >/dev/null
+          docker run -d --network edu-media --name edu-sfu -p 127.0.0.1:7880:7880 -p 127.0.0.1:7881:7881 -p 127.0.0.1:7882:7882/udp -v "$t/sfu.yaml:/edu.yaml:ro" livekit/livekit-server@sha256:621fd87bd64a0c83e1f2418ee0323eb920d00acdd73e5f79b303c64f6cc532af --config /edu.yaml >/dev/null
+          for i in {1..35}; do curl -fsS http://127.0.0.1:7880/ >/dev/null 2>&1 && break; sleep 1; done
+          curl -fsS http://127.0.0.1:7880/ >/dev/null
+          cat > "$t/relay.conf" <<'EOF'
+          events {}
+          http {
+            access_log off;
+            error_log /dev/null crit;
+            server {
+              listen 8443 ssl;
+              ssl_certificate /tmp/live.pem;
+              ssl_certificate_key /tmp/live.key;
+              location / {
+                proxy_pass http://edu-sfu:7880;
+                proxy_http_version 1.1;
+                proxy_set_header Upgrade $http_upgrade;
+                proxy_set_header Connection "upgrade";
+                proxy_set_header Host $host;
+                proxy_read_timeout 120s;
+              }
+            }
+          }
+          EOF
+          docker run -d --network edu-media --name edu-relay -p 127.0.0.1:443:8443 -v "$t/relay.conf:/etc/nginx/nginx.conf:ro" -v "$t/loopback.pem:/tmp/live.pem:ro" -v "$t/loopback.key:/tmp/live.key:ro" nginx:1.27-alpine >/dev/null
+          for i in {1..25};do
+            if curl --noproxy '*' --cacert "$t/loopback.pem" --connect-to 10.0.2.2:443:127.0.0.1:443 -fsS https://10.0.2.2/ >/dev/null 2>&1;then echo EDU_WSS_READY;exit 0;fi
+            sleep 1
+          done
+          exit 1
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-disabled: true
+          gradle-version: "8.7"
+      - name: Configurer le miroir Maven Central de Google pour ce runner
+        run: |
+          set -euo pipefail
+          base=https://maven-central.storage-download.googleapis.com/maven2/
+          curl -fsSL --max-time 20 --retry 2 "${base}org/jetbrains/kotlin/kotlin-reflect/1.9.22/kotlin-reflect-1.9.22.pom" -o /dev/null
+          init="${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          mkdir -p "$init"
+          cat >"$init/naxa-central.gradle" <<'GROOVY'
+          settingsEvaluated { s ->
+              [s.pluginManagement.repositories,s.dependencyResolutionManagement.repositories].each { repos ->
+                  repos.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url.host in ['repo.maven.apache.org','repo1.maven.org']) {
+                          repo.url = java.net.URI.create("https://maven-central.storage-download.googleapis.com/maven2/")
+                      }
+                  }
+              }
+          }
+          GROOVY
+      - name: Compiler la variante de recette sans identité de production
+        id: compilation
+        working-directory: audrey
+        env:
+          NAXA_EDU_PORTAL_URL: https://edu.invalid
+          NAXA_EDU_SUPABASE_URL: https://edu.invalid
+          NAXA_EDU_PUBLISHABLE_KEY: sb_publishable_syntheticfixture
+        run: |
+          set -euo pipefail
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 600 /dev/kvm
+          gradle --no-daemon --configure-on-demand --max-workers=2 :campus237:assembleDebug :campus237:assembleDebugAndroidTest
+          find apps/android/campus237/build/intermediates/merged_manifests -name AndroidManifest.xml | head -1 | xargs grep -oE 'android.permission.[A-Z_]+' | sort -u
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump permissions apps/android/campus237/build/outputs/apk/debug/*.apk | grep "^uses-permission"
+          cat >"$RUNNER_TEMP/auth.sh" <<'SH'
+          set -euo pipefail
+          api="$1"
+          out="proof/$api"
+          mkdir -p "$out"
+          pkg=cm.naxa.campus237
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "$api"
+          echo "EDU_APK $api $(sha256sum audrey/apps/android/campus237/build/outputs/apk/debug/*.apk | cut -d' ' -f1) $(sha256sum audrey/apps/android/campus237/build/outputs/apk/androidTest/debug/*.apk | cut -d' ' -f1)"
+          adb install -t audrey/apps/android/campus237/build/outputs/apk/debug/*.apk
+          adb install -t audrey/apps/android/campus237/build/outputs/apk/androidTest/debug/*.apk
+          failed=0
+          instrument(){
+            adb shell am instrument -w -e locale "$lang" -e class "$pkg.$1" "$pkg.test/androidx.test.runner.AndroidJUnitRunner" >"$RUNNER_TEMP/report-$api"
+            grep -E '^(OK |Tests run:|[0-9]+\)|[[:space:]]*at cm.naxa.campus237.|java.lang.AssertionError|androidx.compose.ui.test.junit4.|java.util.concurrent.TimeoutException|FAILURES|java.lang.[A-Za-z]+(Error|Exception):|INSTRUMENTATION_|Process crashed|androidx.test|androidx.compose.ui.test.ComposeTimeoutException|Reason:|Failed to assert|Expected exactly)' "$RUNNER_TEMP/report-$api" | cut -c1-190 | head -24 || true
+            if grep -q "^OK ($2 tests\{0,1\})" "$RUNNER_TEMP/report-$api"; then echo "EDU_VALID $api $lang $1"; else failed=1; fi
+          }
+          lang=alpha
+          theme=no
+          minimal=no
+          adb shell settings put global animator_duration_scale 1
+          adb shell settings put system font_scale 1.0
+          [[ "$(adb get-serialno)" == emulator-* ]] && test "$api" = 35 || exit 1
+          adb shell wm size 540x960
+          adb shell wm density 200
+          adb shell settings put global animator_duration_scale 1
+          adb shell settings put system font_scale 1.0
+          observe(){
+            for _ in $(seq 1 90);do
+              if adb shell run-as "$pkg" ls files/motion/ready >/dev/null 2>&1;then break;fi
+              sleep 0.4
+            done
+            adb shell run-as "$pkg" ls files/motion/ready >/dev/null 2>&1 || return 1
+            adb shell 'echo $$ > /data/local/tmp/edupid; exec screenrecord --size 576x1024 --bit-rate 2200000 --time-limit 150 /sdcard/edu-story.mp4' > "$RUNNER_TEMP/recorder.log" 2>&1 &
+            recording=$!
+            sleep 1
+            adb shell run-as "$pkg" touch files/motion/recording
+            for _ in $(seq 1 250);do
+              if adb shell run-as "$pkg" ls files/motion/done >/dev/null 2>&1;then break;fi
+              if ! adb shell pidof "$pkg" >/dev/null;then break;fi
+              sleep 0.5
+            done
+            adb shell 'p=$(cat /data/local/tmp/edupid); if [ "$(cat /proc/$p/comm)" = screenrecord ];then kill -2 "$p";fi' || true
+            wait "$recording" || true
+            adb shell run-as "$pkg" touch files/motion/saved
+            adb pull /sdcard/edu-story.mp4 "$out/story.mp4"
+            test -s "$out/story.mp4" || return 1
+            if command -v ffprobe >/dev/null;then
+              ffprobe -v error -show_entries stream=codec_type,codec_name,width,height,duration,nb_frames "$out/story.mp4" > "$out/media.txt"
+              cat "$out/media.txt"
+              grep -q 'codec_type=video' "$out/media.txt"
+              ! grep -q 'codec_type=audio' "$out/media.txt"
+            fi
+            sha256sum "$out/story.mp4"
+          }
+          bin=audrey/node_modules/@ffmpeg-installer/linux-x64/ffmpeg
+          "$bin" -loglevel error -f lavfi -i 'testsrc2=size=240x136:rate=12' -t 6 -an -c:v libx264 -pix_fmt yuv420p -b:v 70k -movflags +faststart "$RUNNER_TEMP/workshop.mp4"
+          test "$(stat -c%s "$RUNNER_TEMP/workshop.mp4")" -lt 180000
+          node audrey/apps/web/campus237/test/workshop-studio.pg.mjs --serve --media >"$RUNNER_TEMP/studio.log" 2>&1 &
           service=$!
           trap 'kill "$service" 2>/dev/null || true' EXIT
-          for _ in {1..40}; do grep -q EDU_STUDIO_READY "$RUNNER_TEMP/studio.log" && break; sleep 0.4; done
-          grep -q EDU_STUDIO_READY "$RUNNER_TEMP/studio.log"
-          node --input-type=module <<'JS'
-          import assert from 'node:assert/strict';
-          import {randomUUID} from 'node:crypto';
-          import pg from 'pg';
-          assert.equal(process.env.GITHUB_ACTIONS,'true');
-          assert.equal(process.env.PGDATABASE,'campus237_cases_ci');
-          const db=new pg.Pool({host:'127.0.0.1',database:'campus237_cases_ci',user:'postgres'});
-          const login=async role=>{
-           const origin='http://127.0.0.1:18095';
-           const session=await (await fetch(origin+'/login',{method:'POST',body:role})).json();
-           const post=async(data,code=200)=>{
-            const r=await fetch(origin+'/api/campus237/portal',{method:'POST',body:JSON.stringify(data),
-             headers:{authorization:'Bearer '+session.session.access_token,'content-type':'application/json'}});
-            assert.equal(r.status,code,data.verb||data.operation||data.action);
-            return await r.json();
-           };
-           const choices=await post({action:'open',terms:'edu-20261225-1'});
-           const id=choices.choices[0].id;
-           const {epoch}=await post({action:'read',id});
-           return (verb,data={},status=200,extra={})=>post({action:'studio',id,epoch,ticket:'abc',caseVersion:2,verb,data,...extra},status).then(x=>x.panel?.value);
-          };
-          const student=await login('student'),author=await login('author'),expert=await login('expert'),publish=await login('publisher');
-          await student('view',{},403,{caseVersion:1});
-          await student('view',{},403,{epoch:randomUUID()});
-          const project=(await student('view')).project;
-          await student('submit',{version:project.version,project:project.id,body:'LAB'},403,{caseVersion:1});
-          const invalid=await db.query("UPDATE edu_register.dossier SET consent=false WHERE ticket='abc' RETURNING school");
-          assert.equal(invalid.rowCount,1);
-          const suspended=await db.query("SELECT version,state FROM edu_register.project");
-          assert.deepEqual(suspended.rows,[{version:1,state:'draft'}]);
-          await student('view',{},403);
-          await db.query("UPDATE edu_register.dossier SET consent=true WHERE ticket='abc'");
-          console.log("EDU_CONTRACT stale-ticket epoch consent no stale write");
-          const plan=await author('preview',{edition:1});
-          const draft={edition:1,capacity:plan.capacity,details:{...plan.details,programme:'LAB 54'}};
-          await author('draft',draft);
-          await expert('reject',{edition:2,reason:'LAB 55'});
-          assert.equal((await author('preview',{edition:2})).decision,'LAB 55');
-          await publish('publish',{edition:2,preview:{edition:2,capacity:draft.capacity,details:draft.details}},403);
-          assert.equal((await db.query('SELECT edition FROM edu_register.workshop WHERE active')).rows[0].edition,1);
-          await author('draft',{...draft,edition:2});
-          await expert('approve',{edition:3});
-          const snapshot=await publish('preview',{edition:3});
-          const request={edition:3,preview:{edition:3,capacity:snapshot.capacity,details:snapshot.details}};
-          await db.query("UPDATE edu_register.workshop_staff SET revoked_at=now() WHERE capability='expert'");
-          await publish('publish',request,403);
-          assert.equal((await db.query('SELECT edition FROM edu_register.workshop WHERE active')).rows[0].edition,1);
-          console.log("EDU_CONTRACT reject re-edit expert withdrawn original edition intact");
-          await db.query("UPDATE edu_register.workshop_staff SET revoked_at=NULL WHERE capability='expert'");
-          assert.equal((await publish('publish',request)).state,'live');
-          await author('retire',{edition:3},403);
-          await expert('retire',{edition:3},403);
-          await publish('retire',{edition:1},403);
-          assert.equal((await publish('retire',{edition:3})).state,'retired');
-          await publish('retire',{edition:3},403);
-          assert.equal((await db.query("SELECT * FROM edu_register.workshop WHERE active")).rowCount,0);
-          assert.deepEqual((await db.query("SELECT state FROM edu_register.workshop_revision ORDER BY edition")).rows.map(row=>row.state),['retired','rejected','retired']);
-          assert.equal((await db.query("SELECT phase FROM edu_register.dossier WHERE ticket='abc'")).rows[0].phase,'reserved');
-          console.log("EDU_CONTRACT reviewer withdrawal only once no loss of previous versions or enrolment");
-          await db.end();
-          JS
+          for _ in {1..36};do
+            if grep -q EDU_STUDIO_READY "$RUNNER_TEMP/studio.log";then break;fi
+            sleep 0.4
+          done
+          grep -q EDU_STUDIO_READY "$RUNNER_TEMP/studio.log" || { grep -E '^([A-Za-z]+Error|error:| +at file:)' "$RUNNER_TEMP/studio.log" | head -8;exit 1; }
+          adb reverse tcp:18095 tcp:18095
+          observe &
+          obs=$!
+          instrument 'EduStudioTest#transitions' 1
+          wait "$obs" || failed=1
+          adb logcat -d -v raw -s EduMotion:I '*:S' | tr -d '\r' | grep -E '^EDU_STUDIO [a-zA-Z0-9_-]+$' | tee "$out/story.txt" || failed=1
+          grep -E '^EDU_(STUDIO_READY|HTTP_DENIED|SFU|TRANSITIONS)' "$RUNNER_TEMP/studio.log" || true
+          grep -q '^EDU_SFU connected private tracks-zero' "$RUNNER_TEMP/studio.log" || failed=1
+          grep -q '^EDU_SFU interrupted no-room no-attendance' "$RUNNER_TEMP/studio.log" || failed=1
+          grep -qx 'EDU_STUDIO COMPLETE' "$out/story.txt" || failed=1
+          adb shell run-as "$pkg" ls files/motion | tr -d '\r' > "$RUNNER_TEMP/shots"
+          while read -r n; do
+            if [[ "$n" =~ ^[a-z0-9_-]+\.png$ ]]; then adb exec-out run-as "$pkg" cat "files/motion/$n" > "$out/$n"; fi
+          done < "$RUNNER_TEMP/shots"
+          API=$api python3 - <<'PY'
+          import hashlib,pathlib,os
+          files=list(pathlib.Path("proof/"+os.environ.get("API","35")).rglob("*.png"))
+          digests=[]
+          for f in sorted(files):
+            b=f.read_bytes()
+            assert b[:4]==b'\x89PNG' and b[-8:-4]==b'IEND'
+            digests.append(hashlib.sha256(b).hexdigest()+"  "+f.name)
+          print("EDU_CAPTURES",len(files),len(set(x[:64] for x in digests)))
+          pathlib.Path("proof/"+os.environ["API"]+"/sha256.txt").write_text("\n".join(digests)+"\n")
+          assert len(files)>=29
+          PY
+          test "$failed" = 0
+          SH
+      - name: Edu · Studio API 35
+        if: ${{ !cancelled() && steps.compilation.outcome == 'success' }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: default
+          profile: pixel_6
+          avd-name: eduAuth35
+          disk-size: 4096M
+          emulator-boot-timeout: 420
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-front emulated -camera-back none
+          disable-animations: false
+          script: bash "$RUNNER_TEMP/auth.sh" 35
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: edu22-start
+          path: proof/
+          retention-days: 7
       - name: Fermer la recette
         if: always()
         run: rm -f -- "$RUNNER_TEMP/recipient.key" && rm -rf -- "$GITHUB_WORKSPACE/audrey"
+      - name: Fermer le serveur de médias et supprimer les éléments temporaires du banc
+        if: always()
+        run: |
+          docker rm -f edu-relay edu-sfu >/dev/null 2>&1 || true
+          docker network rm edu-media >/dev/null 2>&1 || true
+          rm -f -- "$RUNNER_TEMP/relay.conf" "$RUNNER_TEMP"/{sfu.json,sfu.yaml,loopback.key,loopback.pem}
