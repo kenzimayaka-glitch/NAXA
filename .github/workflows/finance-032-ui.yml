@@ -1,0 +1,281 @@
+name: Finance 0.32 · a348c4ec · P1
+on:
+  push:
+    branches: [ci/naxa-finance-3df53aad]
+    paths: ['.github/workflows/finance-032-ui.yml']
+permissions:
+  contents: read
+jobs:
+  finance:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa-finance-3df53aad' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      SOURCE: 42818a9a48546bdf8ebe9c1734a023473b748550
+      DIGEST: 1c0ee1181cf2fb7009ae7d167a8d95b2b3c23c508b02b42f0d851caee478de23
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: b7bdfe55ed82aad7d5a1c9738dc272732bb1a39d
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /app/src/main/res/drawable-nodpi/brand.png
+      - name: Session
+        id: session
+        shell: python
+        run: |
+          from pathlib import Path
+          import os
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          key=X25519PrivateKey.generate()
+          os.umask(0o077)
+          (Path(os.environ['RUNNER_TEMP'])/'recipient.key').write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('public.txt').write_text(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f: print('pub='+pub,file=f)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: finance-recipient-${{ steps.session.outputs.pub }}
+          path: public.txt
+          retention-days: 1
+      - name: Receive and verify
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import os,sys,io,stat,urllib.request,time,base64,hashlib,zipfile
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey,X25519PrivateKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          sys.tracebacklimit=0
+          path=Path(os.environ['RUNNER_TEMP'])/'recipient.key'
+          key=X25519PrivateKey.from_private_bytes(path.read_bytes())
+          path.unlink()
+          url='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/finance-capsule.txt?ref=ci%2Fnaxa-finance-3df53aad'
+          end=time.monotonic()+720
+          while time.monotonic()<end:
+              req=urllib.request.Request(url+'&t='+str(time.time_ns()),headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Cache-Control':'no-cache','Accept':'application/vnd.github.raw+json'})
+              try:
+                  with urllib.request.urlopen(req,timeout=12) as r: first=r.read(900000).strip()
+                  req.full_url=req.full_url.replace("finance-capsule.txt","finance-capsule-b.txt")
+                  with urllib.request.urlopen(req,timeout=12) as r: data=base64.b64decode(first+r.read(900000).strip(),validate=True)
+                  break
+              except (OSError,ValueError):
+                  time.sleep(9)
+          else: sys.exit('No input received')
+          try:
+              shared=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+              label=b'finance-3df53aad'
+              aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=label).derive(shared)
+              buf=AESGCM(aes).decrypt(data[32:44],data[44:],label)
+              assert hashlib.sha256(buf).hexdigest()==os.environ['DIGEST']
+              import zlib
+              buf=zlib.decompress(buf)
+              root=Path('apps/android/naxa-finance')
+              root.mkdir(parents=True)
+              logo=Path('app/src/main/res/drawable-nodpi/brand.png')
+              assert [p for p in Path('app').rglob('*') if p.is_file()]==[logo]
+              b=logo.read_bytes()
+              assert hashlib.sha1(b'blob '+str(len(b)).encode()+bytes([0])+b).hexdigest()=='4c1ef88b3e950d3d39756a86da0676966c7f3947'
+              for name in ['app']:
+                  Path(name).rename(root/name)
+              assert not any(p.is_symlink() for p in root.rglob('*'))
+              with zipfile.ZipFile(io.BytesIO(buf)) as z:
+                  assert len(z.namelist())==len(set(z.namelist()))==230
+                  assert sum(f.file_size for f in z.infolist())<50000000
+                  for f in z.infolist():
+                      p=Path(f.filename)
+                      assert p.is_relative_to(root) and '..' not in p.parts and not stat.S_ISLNK(f.external_attr>>16)
+                      assert p.resolve().is_relative_to(root.resolve()) and not f.is_dir()
+                      p.parent.mkdir(parents=True,exist_ok=True)
+                      p.write_bytes(z.read(f))
+          except Exception: sys.exit('Input rejected')
+          print('Verified',os.environ['SOURCE'],os.environ['DIGEST'])
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+          add-job-summary: never
+          add-job-summary-as-pr-comment: never
+          dependency-graph: disabled
+      - name: Utiliser le miroir de Maven Central après deux limitations HTTP 429
+        run: |
+          set -eu
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          cat > "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/ci-central.gradle" <<'GRADLE'
+          gradle.settingsEvaluated { settings ->
+              [settings.pluginManagement.repositories,settings.dependencyResolutionManagement.repositories].each { rs ->
+                  rs.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url?.host == 'repo.maven.apache.org' && repo.url.path.replaceAll('/+$', '') == '/maven2') {
+                          repo.url = java.net.URI.create('https://maven-central.storage-download.googleapis.com/maven2/')
+                      }
+                  }
+              }
+          }
+          GRADLE
+      - name: Finance · Admission sur banc isolé
+        id: build
+        run: |
+          set -eu
+          export FINANCE_ANDROID=1
+          cat > "$RUNNER_TEMP/finance.sh" <<'EOF'
+          #!/bin/bash
+          set -eu
+          cd "$GITHUB_WORKSPACE/apps/android/naxa-finance"
+          LOG="$RUNNER_TEMP/finance-build.log"
+          trap 'rm -f "$LOG"' EXIT
+          if ! gradle --stacktrace --no-daemon --max-workers=2 '-Dorg.gradle.jvmargs=-Xmx6144m -Xss4m' -Pkotlin.compiler.execution.strategy=in-process "$@" > "$LOG" 2>&1; then
+            python - "$LOG" <<'PY'
+          import sys,re
+          log=open(sys.argv[1],errors='replace').read()
+          for source in sorted(set(re.findall(r'/(?:cm/naxa/finance/)?([A-Za-z0-9_]{1,65})(?:[$][^\s/]*)?[.]class',log))):print("D8 file",source)
+          dictionary=set("a an at by with from method field too many large small code item end invoke custom target version supported before after errors error while processing compiling program class file dex dexed classes maximum limit instruction invalid debug value register range could not cannot single exceeds compilation failed index build existing unexpected start stack map variable range parameter argument number size offset out of bounds encoding more than one same local origin into different duplicate unsupported missing additional type descriptor definitions defined only unsupported language kotlin metadata number this timeout reached timed limit exceeded timeout during milliseconds seconds occurred task failed exception cause compilation complete desugar desugaring separate concurrent thread interruption threads must be than are is the it for to in has no valid set requires mode space memory found unable name long string path java android resource runtimeexception caused timed out com tools r8 internal lambda call site invalid goto jump convert code instruction compiler executing time timing requiring too many parameters data lost invoke temporary".split())
+          for msg in [line for line in log.splitlines() if any(key in line for key in ["Caused by:", "ERROR:", "Error:", "DexArchiveBuilderException:", "RuntimeException:","ExecutionException:","[D8]","Timeout"])][-12:]:
+              print("D8 diagnostic", " ".join(w for w in re.findall(r'[a-z]+',msg.lower()) if w in dictionary)[:320])
+          for frame in sorted(set(re.findall(r'com[.]android[.]tools[.]r8[.]internal[.]([a-zA-Z0-9]{1,10})[.:]',log)))[:20]:print("R8",frame)
+          for flag in ['File name too long','ENAMETOOLONG','StackOverflowError','ClassCastException','NullPointerException','Too many','is defined multiple times','Cannot fit requested classes','exceeds','Unexpected','OutOfMemory','Could not create','Already exists','AssertionError','Method code too large','invalid','desugaring','java.lang.IllegalStateException','com.android.tools.r8','Unable to make','Kotlin metadata','Compilation failed to complete','Unable to invoke','com.android.builder.dexing','Synthetic lambda','com.android.tools.r8.internal','Assertion failed','Circular','Dex file with version']:
+              if flag in log:print(flag)
+          for group in re.findall(r'([A-Za-z0-9]{3,48})[$][^/\n ]+[.](?:class|dex)',log)[-12:]: print(group)
+          for task in re.findall(r'> Task :app:([A-Za-z0-9]+) FAILED',log):print('Gradle failed',task)
+          for exc in re.findall(r'\b([A-Za-z]{3,55}(?:Exception|Error))[: ]',log)[-6:]:print("Gradle type",exc)
+          for issue in re.findall(r'\[([A-Za-z]{2,45})\]\s*(?:\n|\Z)',log,re.M)[:10]: print("Gradle issue",issue)
+          for file,line in re.findall(r'/([A-Za-z0-9_]{1,55}[.](?:kt|xml)):(\d+)',log)[:10]: print('Gradle issue at',file,line)
+          for marker in ['StackOverflowError','daemon disappeared','lint found','Lint found','Too many','Duplicate class','File name too long','Compilation failed to complete','mergeDexRelease','Timeout','timed out','Task :app:lintVitalRelease FAILED','Memory limit','Cannot fit requested classes','No space left']:
+              if marker in log:print('Gradle message',marker)
+          for task in re.findall(r'> Task :app:([A-Za-z0-9]+) FAILED',log):print(task)
+          for source in re.findall(r'/([A-Za-z0-9_]{1,70}[.]kt)\b',log)[-8:]:print(source)
+          for kind in re.findall(r'([A-Za-z]{3,55}(?:Exception|Error))[: ]',log)[-8:]:print(kind)
+          for mark in ['Backend Internal error','Method too large','Cannot fit requested classes','Java heap space','No space left','Unresolved reference','Platform declaration clash','Conflicting overloads','Cannot access','Argument type mismatch','Manifest merger failed','Redeclaration','Execution failed','Duplicate class','HTTP 502','Could not download','Cannot invoke','Failed to transform','Timeout','timed out','IR lowering','Exception while generating','Internal compiler error','Compilation error','Could not resolve','Could not find','OutOfMemoryError','429 Too Many Requests','No tests found','FAILED','SDK location not found','daemon disappeared','INSTALL_FAILED','AssertionFailedError','DeviceException']:
+              if mark in log: print(mark)
+          for msg in ['Unsupported class file','Could not GET','PKIX','Too many requests','dependencies','was compiled with an incompatible version','Cannot inline','Cannot infer type','Type mismatch','Cannot access','Receiver type mismatch','Syntax error','None of the following candidates','Unresolved reference']:
+              if msg in log:print('Host diagnostic',msg)
+          for a,b,c in re.findall(r'/([A-Za-z0-9_]{1,48}\.kts?):(\d+):(\d+)',log)[:15]:
+              print(a,b,c)
+          for x,y in re.findall(r'(FinanceDeliveryHostTest[.]kt):([0-9]+)',log):print('JVM frame',x,y)
+          PY
+            exit 1
+          fi
+          EOF
+          umask 077
+          mkdir -p "$RUNNER_TEMP/finance-visual"
+          sudo chmod 666 /dev/kvm
+          mkdir -p "$RUNNER_TEMP/finance-visual"
+          cat > "$RUNNER_TEMP/journal.sh" <<'LAB'
+          #!/bin/bash
+          set -eu
+          api="$1"
+          a(){ adb -s emulator-5554 "$@"; }
+          test "$(a shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$(a shell getprop ro.build.version.sdk | tr -d '\r')" = "$api"
+          echo "Emulator API $api"
+          a shell settings put secure show_ime_with_hard_keyboard 1
+          a shell settings put global window_animation_scale 0
+          a shell settings put global transition_animation_scale 0
+          a shell wm size 480x1040
+          a shell wm density 160
+          a shell settings put system font_scale 2.0
+          a shell settings get system font_scale | tr -d '\r' | grep -Eq '^2([.]0+)?$'
+          echo "Configuration $api font 2.0"
+          app=cm.naxa.finance
+          cd "$GITHUB_WORKSPACE/apps/android/naxa-finance/app/build/outputs/apk"
+          a install -t debug/app-debug.apk >/dev/null
+          a install -t androidTest/debug/app-debug-androidTest.apk >/dev/null
+          failed=0
+          trap 'echo "Configuration $api error line $LINENO"' ERR
+          echo "APK $api $(sha256sum debug/app-debug.apk | cut -d ' ' -f1)"
+          echo "Configuration $api isolating"
+          if [ "$api" = 35 ]; then
+            a shell cmd connectivity airplane-mode enable
+            test "$(a shell settings get global airplane_mode_on | tr -d '\r')" = "1"
+          else
+            a emu gsm data off >/dev/null
+            a shell settings put global wifi_on 0
+            a shell settings put global mobile_data 0
+            for round in 1 2 3; do
+              a shell svc data disable || echo "Configuration $api mobile process $?"
+              a shell svc wifi disable || echo "Configuration $api wifi process $?"
+              sleep 4
+              if a shell dumpsys connectivity | grep -Eq 'Active default network: none'; then break; fi
+            done
+          fi
+          sleep 4
+          a shell dumpsys connectivity > "$RUNNER_TEMP/network-$api"
+          if ! grep -Eiq 'Active default network: (none|null|[[:space:]]*$)' "$RUNNER_TEMP/network-$api"; then echo "Configuration $api no proof of isolation"; exit 1; fi
+          rm -f "$RUNNER_TEMP/network-$api"
+          echo "Configuration $api isolated"
+          a shell settings put global animator_duration_scale 0
+          sleep 1
+          cd "$GITHUB_WORKSPACE/apps/android/naxa-finance"
+          bash tests/admission.sh 3>&1 >"$RUNNER_TEMP/pg.log" 2>&1 || {
+            grep -E '^(Failure|Frame|Marker|Exception|Passed|Configuration) ' "$RUNNER_TEMP/pg.log" || true
+            grep -Eo '^psql:([a-zA-Z0-9_./-]+):[0-9]+:' "$RUNNER_TEMP/pg.log" || true
+            exit 1
+          }
+          grep -E '^Passed ' "$RUNNER_TEMP/pg.log"
+          LAB
+          cat > "$RUNNER_TEMP/admission-android.sh" <<'LAB'
+          set -eu
+          api="$1"
+          app=cm.naxa.finance
+          failed=0
+          tests="FinanceTenantDeviceTest#completeMandate"
+          for test in $tests; do
+            log="$RUNNER_TEMP/journal-$api.log"
+            if ! timeout 210 adb -s emulator-5554 shell am instrument -w -r -e class "$app.$test" "$app.test/androidx.test.runner.AndroidJUnitRunner" >"$log" 2>&1 || ! grep -q 'OK (1 test)' "$log"; then
+              failed=1
+              echo "Failure $api $test"
+              python3 - "$log" <<'PY'
+          import sys,re
+          d=open(sys.argv[1],errors='replace').read()
+          for a,n in re.findall(r'([a-zA-Z0-9_]{1,64}[.]kt):([0-9]+)',d)[:15]: print("Frame",a,n)
+          for err in sorted(set(re.findall(r'\b([a-zA-Z]{3,55}(?:Error|Exception))\b',d))):print("Exception",err)
+          for x in ['HEADER_MOVED','MISSING_WAVE','not displayed','Failed to assert','not enabled','Could not find','no matching','Expected exactly','No compose','Process crashed','INSTRUMENTATION_FAILED','NoActivity','not focused','No views','No root','timeout','timed out','IllegalState','Attempt to invoke','No node','unmerged','no tests','No tests','FAILURES','Check failed','cannot be cast','Test failed to run']:
+              if x in d: print("Marker",x)
+          PY
+            else
+              echo "Passed $api $test"
+            fi
+            rm -f "$log"
+          done
+          exit "$failed"
+          LAB
+          trap 'if [ -f apps/android/naxa-finance/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk ] && [ -f apps/android/naxa-finance/app/build/outputs/apk/debug/app-debug.apk ]; then echo ready=yes >> "$GITHUB_OUTPUT"; fi' EXIT
+          root=apps/android/naxa-finance
+          echo 'dependencies { testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0"); testImplementation("com.squareup.okhttp3:okhttp-tls:4.12.0") }' >> "$root/app/build.gradle.kts"
+          bash "$RUNNER_TEMP/finance.sh" :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest --tests cm.naxa.finance.FinanceDeliveryHostTest || {
+            python3 - <<'PY'
+          import re,glob
+          for path in glob.glob("apps/android/naxa-finance/app/build/test-results/testDebugUnitTest/*.xml"):
+              for frame in re.findall(r'FinanceDeliveryHostTest[.]kt:(\d+)',open(path).read())[:8]:print("JVM frame",frame)
+          PY
+            exit 1
+          }
+          python3 - <<'CHECK'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          reports=list(Path('apps/android/naxa-finance/app/build/test-results/testDebugUnitTest').glob('TEST-*.xml'))
+          assert len(reports)==1
+          for report in reports:
+              suite=ET.parse(report).getroot()
+              assert all(suite.attrib[x]=='0' for x in ['failures','errors','skipped'])
+              assert suite.attrib['tests']=='1'
+              print('JVM',suite.attrib['name'].split('.')[-1],1)
+          CHECK
+      - name: Android API 35 · Organisation isolée, mouvement réduit
+        if: ${{ !cancelled() && steps.build.outputs.ready == 'yes' }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          emulator-port: 5554
+          arch: x86_64
+          disable-animations: false
+          script: bash "$RUNNER_TEMP/journal.sh" 35
