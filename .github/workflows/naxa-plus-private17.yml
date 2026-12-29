@@ -9,11 +9,11 @@ jobs:
   entry:
     runs-on: ubuntu-latest
     timeout-minutes: 39
-    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa-plus-appui-35869b82' && github.run_attempt == 1 && github.event.before == '5ca611a5497d04d10731ee1e0b611f99594e9a72'
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa-plus-appui-35869b82' && github.run_attempt == 1 && github.event.before == 'f815a0329e77d9df5033b59372648584d4ae48ec'
     env:
       APP: naxaplus17
       SOURCE: aecaff396609398f4c2535c592032ecb59b149de
-      CHECKSUM: 4112a2f0a6469153136bae9f7feda84c83ba814c25505a0213c7aff3c85eebcf80d95c91e3928a4412eb28f0638a440e2a0bc7ded7e108a6dee70b5c46ed5bb7
+      CHECKSUM: 44407f7b7ead7bbc672e56b621b0b77d04c080565edc63e3ae44e5d07f659badacee4b12cf6bba4cb208ae9d7d3b235791c5a5f36f874b8d5139426035870f81
     steps:
       - name: Préparer le canal éphémère du runner
         id: delivery
@@ -71,7 +71,7 @@ jobs:
           plain=zlib.decompress(Box(key,PublicKey(data[:32])).decrypt(data[32:]))
           assert hashlib.sha512(plain).hexdigest()==os.environ["CHECKSUM"]
           pkg=json.loads(plain)
-          assert pkg['ref']==os.environ["SOURCE"] and pkg['lab']=='c35eb20aa0837d6b7578b831faa70e5b95731b32'
+          assert pkg['ref']==os.environ["SOURCE"] and pkg['lab']=='51da96f244d8ad72dc6fdc3ce043490c512c49e2'
 
           Path('proof').mkdir(exist_ok=True)
           prod=[]
@@ -129,12 +129,23 @@ jobs:
           test ! -e isolated/android/app/google-services.json
           base=isolated/docs/audits/20261229-appuis-17/cloture
           mkdir -p isolated/android/app/src/androidTest/java/cm/naxa/app
-          cp "$base"/officine/EntryReader17Test.kt isolated/android/app/src/androidTest/java/cm/naxa/app/
+          cp "$base"/officine/ReportReader17Test.kt isolated/android/app/src/androidTest/java/cm/naxa/app/
           cp "$base"/lecteur.sh "$RUNNER_TEMP/lecteur.sh"
+          # TLS restricted to the loopback fixture in the disposable debug source set.
+          umask 077
+          here=$(mktemp -d /tmp/naxa-report-XXXXXXXX)
+          printf '%s' "$here" > "$RUNNER_TEMP/tb-dir"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=127.0.0.1' -addext 'subjectAltName=IP:127.0.0.1' -keyout "$here/local.pem" -out "$here/public.pem" 2>/dev/null
+          dbg=isolated/android/app/src/debug
+          mkdir -p "$dbg/res/raw" "$dbg/res/xml"
+          cp "$here/public.pem" "$dbg/res/raw/lab.pem"
+          printf '%s\n' '<network-security-config><base-config cleartextTrafficPermitted="false"><trust-anchors><certificates src="@raw/lab"/></trust-anchors></base-config></network-security-config>' > "$dbg/res/xml/lab_trust.xml"
+          sed -i 's|<application$|<application android:networkSecurityConfig="@xml/lab_trust"|' "$dbg/AndroidManifest.xml"
+          grep -q '@xml/lab_trust' "$dbg/AndroidManifest.xml"
           cat > "$RUNNER_TEMP/gradle-lab.sh" <<'SH'
           #!/bin/bash
           set -eu
-          gradle -p isolated/android --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process -PNAXA_PARALLEL_ALPHA=true -PNAXA_VISUAL_TESTS=true -PNAXA_BASE_URL=http://127.0.0.1:3000 -PSUPABASE_URL=http://127.0.0.1:3000 -PSUPABASE_ANON_KEY=lab-only "$@"
+          gradle -p isolated/android --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process -PNAXA_PARALLEL_ALPHA=true -PNAXA_VISUAL_TESTS=true -PNAXA_BASE_URL=https://127.0.0.1:3443 -PSUPABASE_URL=https://127.0.0.1:3443 -PSUPABASE_ANON_KEY=lab-only "$@"
           SH
           bash "$RUNNER_TEMP/gradle-lab.sh" :app:assembleDebug :app:assembleDebugAndroidTest
           sha256sum isolated/android/app/build/outputs/apk/{debug/app-debug,androidTest/debug/app-debug-androidTest}.apk
@@ -210,25 +221,20 @@ jobs:
           set -euo pipefail
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
-          here=$(mktemp -d /tmp/naxa-report-XXXXXXXX)
-          test -d "$here"
-          sed '/^server=ThreadingHTTPServer/,$d' isolated/docs/audits/20261229-appuis-17/cloture/officine/officine.py > "$here/server.py"
-          cat >>"$here/server.py" <<'PY'
-          server=ThreadingHTTPServer(('127.0.0.1',3000),Local)
-          (home/'ready').touch()
-          server.serve_forever()
-          PY
-          python3 -I "$here/server.py" "$here" &
+          here=$(cat "$RUNNER_TEMP/tb-dir")
+          test -s "$here/local.pem"
+          python3 -I isolated/docs/audits/20261229-appuis-17/cloture/officine/officine.py "$here" &
           localpid=$!
           function shutdown_office() {
-            adb reverse --remove tcp:3000 || true
+            adb reverse --remove tcp:3443 || true
             kill "$localpid" || true
+            rm -f "$here/local.pem"
             bash "$RUNNER_TEMP/lecteur.sh" disable || true
           }
           trap shutdown_office EXIT
           for x in {1..30};do test -f "$here/ready" && break; sleep .2; done
           test -f "$here/ready"
-          adb reverse tcp:3000 tcp:3000
+          adb reverse tcp:3443 tcp:3443
           adb shell wm size 540x1740
           adb shell wm density 160
           adb shell settings put system font_scale 2.00
@@ -247,22 +253,22 @@ jobs:
             adb shell pm clear cm.naxa.app.alpha4 >/dev/null
             adb logcat -c
             echo "CASE17 $lang"
-            timeout 190 adb shell am instrument -w -e class cm.naxa.app.EntryReader17Test -e locale "$lang" -e disableAnalytics true cm.naxa.app.alpha4.test/androidx.test.runner.AndroidJUnitRunner >"$RUNNER_TEMP/case" 2>&1 || failed=1
+            timeout 190 adb shell am instrument -w -e class cm.naxa.app.ReportReader17Test -e locale "$lang" -e disableAnalytics true cm.naxa.app.alpha4.test/androidx.test.runner.AndroidJUnitRunner >"$RUNNER_TEMP/case" 2>&1 || failed=1
             if ! grep -F 'OK (1 test)' "$RUNNER_TEMP/case"; then
-              grep -E 'Exception|AssertionError|EntryReader17Test.kt|Failure|INSTRUMENTATION_|Error:|FAILED' "$RUNNER_TEMP/case" | cut -c1-190 | head -20 || true
+              grep -E 'Exception|AssertionError|ReportReader17Test.kt|Failure|INSTRUMENTATION_|Error:|FAILED' "$RUNNER_TEMP/case" | cut -c1-190 | head -20 || true
               failed=1
             fi
             adb logcat -b main -d -v raw -s NP17Proof:I '*:S' | tr -d '\r' | tee "$RUNNER_TEMP/result"
             adb logcat -b main -d -v raw -s NP17TTS:I '*:S' | grep -c '^REQUEST ' || true
-            test "$(grep -c "^READER $lang " "$RUNNER_TEMP/result")" = 5 || failed=1
+            test "$(grep -c "^READER $lang " "$RUNNER_TEMP/result")" = 4 || failed=1
             test "$(grep -c "^RETURN $lang " "$RUNNER_TEMP/result")" = 1 || failed=1
           done
           python3 - "$here/calls.json" <<'PY'
           import json,sys
           calls=json.load(open(sys.argv[1]))
           print("LECTURE17",calls)
-          assert calls.get('new_sale')==1 and calls.get('report',0)>=2
-          assert all(not calls.get(k) for k in ('ack','analysis','cash_once','line'))
+          assert calls.get('inbox')==1 and calls.get('report',0)>=2
+          assert all(not calls.get(k) for k in ('ack','analysis','cash_once','line','new_sale','forbidden'))
           PY
           exit "$failed"
           SCRIPT
