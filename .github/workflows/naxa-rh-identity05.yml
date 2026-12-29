@@ -1,0 +1,414 @@
+name: RH05 · Autorité professionnelle sur base jetable
+on:
+  push:
+    branches: [ci/naxa-rh-ui-20261227]
+    paths: ['.github/workflows/naxa-rh-identity05.yml']
+permissions: {}
+jobs:
+  bridge:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa-rh-ui-20261227'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    steps:
+      - name: Moteurs éphémères, aucune cible distante
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          npx --yes supabase@2.72.7 init >init.log 2>&1
+          python3 - <<'PY'
+          import re,pathlib
+          p=pathlib.Path('supabase/config.toml')
+          t=p.read_text()
+          for section,key,v in [('auth','enable_signup','false'),('auth.mfa.totp','enroll_enabled','true'),('auth.mfa.totp','verify_enabled','true'),('auth.sms','enable_signup','false')]:
+              pos=t.index('['+section+']')
+              end=t.find('\n[',pos)
+              a,n=re.subn('(?m)^'+key+' = .*$',key+' = '+v,t[pos:end])
+              assert n==1
+              t=t[:pos]+a+t[end:]
+          p.write_text(t)
+          PY
+          npx --yes supabase@2.72.7 start -x studio,storage-api,imgproxy,edge-runtime,logflare,vector,realtime,postgres-meta,supavisor >start.log 2>&1 || { grep -Eo 'failed to pull|failed to start|unhealthy|503|502|invalid config|config.toml|docker.io|ecr.aws|rate limit' start.log | sort -u; exit 1; }
+          npx --yes supabase@2.72.7 status -o env >lab.env 2>status.log
+      - name: Activation, changement de mandat, suspension, relance
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          set -a
+          source lab.env
+          set +a
+          cat >setup.sql <<'ENDSRC'
+          -- Discardable PostgREST contracts. No production DDL.
+          do $$begin if not exists (select from auth.users where email like '%@rh13.invalid') or exists(select from auth.users where email not like '%@rh13.invalid') then raise exception 'lab only'; end if;end$$;
+          create schema naxa_read;
+          create schema famille_core;
+          create schema naxa_control_private;
+          create table famille_core.applications(id uuid primary key default gen_random_uuid(), code text unique,status text);
+          insert into famille_core.applications(code,status) values ('naxa_rh','active'),('other','active');
+          create table famille_core.client_app_access(user_id uuid);
+          create table famille_core.memberships(user_id uuid);
+          create table naxa_control_private.operators(user_id uuid primary key, role_code text,active boolean,sessions_valid_after timestamptz,revision bigint default 1);
+          create table naxa_control_private.operator_app_scopes(user_id uuid,app_id uuid,granted_at timestamptz default clock_timestamp(),revoked_at timestamptz,primary key(user_id,app_id));
+          create table naxa_control_private.operator_territories(user_id uuid primary key,region_code text,territory text);
+          create table naxa_control_private.password_lifecycle(user_id uuid primary key,state text);
+          create table naxa_read.access_grants(product text,actor uuid,site uuid,organization uuid,subject text,indicators text[] default '{}',enabled boolean default true,expires_at timestamptz default now()+interval '2 hours',rh_mandate uuid,primary key(product,actor,site));
+          create table naxa_read.rh_mandates(mandate uuid primary key,actor uuid,organization uuid,region uuid,responsibility text,starts_at timestamptz,expires_at timestamptz,revoked_at timestamptz,delegated_from uuid);
+          create table naxa_read.rh_region_sites(organization uuid,site uuid,region uuid);
+          create table naxa_read.receipts(product text default 'rh',actor uuid,session_id uuid,site uuid,organization uuid,subject text,valid_until timestamptz,rh_authority jsonb,primary key(actor,session_id));
+          create function naxa_read.session_id() returns uuid language plpgsql as $$
+          declare k uuid:=(auth.jwt()->>'session_id')::uuid;
+          begin
+           if not exists(select from auth.sessions s join auth.users u on u.id=s.user_id where s.id=k and s.user_id=auth.uid() and u.deleted_at is null and u.email_confirmed_at is not null and (s.not_after is null or s.not_after>now()) and (u.banned_until is null or u.banned_until<now())) then raise insufficient_privilege;end if;
+           return k;
+          end$$;
+          create function naxa_control_private.operator_eligible(uuid) returns boolean language sql as $$select exists(select from naxa_control_private.operators where user_id=$1 and active)$$;
+          create function naxa_control_private.staff_assignment_snapshot(uuid) returns jsonb language sql as $$select jsonb_build_object('revision',revision) from naxa_control_private.operators where user_id=$1$$;
+          create function naxa_control_private.operator_role() returns text language sql as $$
+           select o.role_code from naxa_control_private.operators o join auth.sessions s on s.user_id=o.user_id
+           where o.user_id=auth.uid() and o.active and s.id=naxa_read.session_id() and s.created_at>coalesce(o.sessions_valid_after,'-infinity') and s.aal::text=auth.jwt()->>'aal' and s.created_at>now()-interval '10 minutes'
+           and exists(select from auth.mfa_amr_claims where session_id=s.id and authentication_method='password')
+          $$;
+          create function naxa_read.rh_authority(g naxa_read.access_grants) returns jsonb language plpgsql security invoker set search_path='' set timezone='UTC' as $$
+          declare m naxa_read.rh_mandates;
+          begin
+           if g.rh_mandate is null then return null; end if;
+           select * into m from naxa_read.rh_mandates where mandate=g.rh_mandate and actor=auth.uid() and organization=g.organization and revoked_at is null and starts_at<=now() and expires_at>now();
+           if not found then raise insufficient_privilege;end if;
+           return jsonb_build_object('id',m.mandate,'role',m.responsibility,'region',m.region);
+          end$$;
+          create function public.naxa_rh_start(p jsonb) returns jsonb language plpgsql security definer set search_path='' as $$
+          declare sid uuid:=naxa_read.session_id(); g naxa_read.access_grants; att jsonb; r naxa_read.receipts;
+          begin
+           if p->>'actor' is distinct from auth.uid()::text or p->>'app' is distinct from 'cm.naxa.rh' or p->>'edition' is distinct from 'rh-org-20261225.1' or p ?| array['role','mandate','organizationRole','region','rh_mandate'] then raise insufficient_privilege;end if;
+           select * into g from naxa_read.access_grants where actor=auth.uid() and product='rh' and site::text=p->>'site' and enabled and expires_at>now() for share;
+           if not found then raise insufficient_privilege;end if;
+           att:=naxa_read.rh_authority(g);
+           insert into naxa_read.receipts(actor,session_id,site,organization,subject,valid_until,rh_authority) values(g.actor,sid,g.site,g.organization,g.subject,least(g.expires_at,now()+interval '15 min'),att) on conflict do nothing;
+           select * into r from naxa_read.receipts where actor=g.actor and session_id=sid and site=g.site and organization=g.organization and valid_until>now() and subject=g.subject and rh_authority is not distinct from att;
+           if not found then raise insufficient_privilege;end if;
+           return jsonb_build_object('actor',r.actor,'edition',p->>'edition','role','directory-reader','organization',r.organization,'site',r.site,'subject',r.subject,'acceptedAt',now(),'expiresAt',floor(extract(epoch from r.valid_until)*1000)::bigint,'indicators',g.indicators);
+          end$$;
+          create function public.naxa_rh_directory(p jsonb) returns jsonb language plpgsql security definer set search_path='' as $$
+          declare sid uuid:=naxa_read.session_id();g naxa_read.access_grants; r naxa_read.receipts;
+          begin
+           select * into r from naxa_read.receipts where session_id=sid and actor=auth.uid() and site::text=p->>'site' and organization::text=p->>'organization' and valid_until>now();
+           if not found then raise insufficient_privilege;end if;
+           select * into g from naxa_read.access_grants where product='rh' and actor=r.actor and site=r.site and organization=r.organization and subject=r.subject and enabled and expires_at>now() for share;
+           if not found or r.rh_authority is distinct from naxa_read.rh_authority(g) then raise insufficient_privilege;end if;
+           return jsonb_build_object('member',r.subject,'organization',r.organization,'site',r.site,'entries','[]'::jsonb);
+          end$$;
+          -- Only a laboratory substitute for the STAFF administration screen.
+          create function public.lab_assignment(target uuid,operation text,product text) returns boolean language plpgsql security definer set search_path='' as $$
+          declare app uuid;
+          begin
+           if auth.uid()=target or naxa_control_private.operator_role() is distinct from 'administrator' or auth.jwt()->>'aal' is distinct from 'aal2' then raise insufficient_privilege;end if;
+           select id into strict app from famille_core.applications where code=product;
+           if operation='assign' then
+            insert into naxa_control_private.operator_app_scopes(user_id,app_id) values(target,app) on conflict(user_id,app_id) do update set granted_at=clock_timestamp(),revoked_at=null;
+           elsif operation='revoke' then update naxa_control_private.operator_app_scopes set revoked_at=clock_timestamp() where user_id=target and app_id=app;
+           elsif operation='suspend' then update naxa_control_private.operators set active=false where user_id=target;
+           else raise insufficient_privilege;end if;
+           update naxa_control_private.operators set revision=revision+1,sessions_valid_after=clock_timestamp() where user_id=target;
+           return true;
+          end$$;
+          select set_config('rh.expected_authority',encode(sha256(convert_to(prosrc,'UTF8')),'hex'),false) from pg_proc where oid='naxa_read.rh_authority(naxa_read.access_grants)'::regprocedure;
+          ENDSRC
+          cat >guard.sql <<'ENDSRC'
+          -- RH only. Authorizations are provisioned independently. This adapter cannot create one.
+          create table naxa_read.rh_staff_links (
+           link_id uuid primary key, actor uuid not null, organization uuid not null, site uuid not null,
+           subject text not null, mandate uuid not null, app_id uuid not null,
+           staff_role text not null, staff_region text not null, staff_territory text,
+           scope_since timestamptz not null, sessions_after timestamptz,
+           staff_revision bigint not null check(staff_revision>=0),
+           requested_by uuid not null, approved_by uuid not null, approved_at timestamptz not null,
+           valid_until timestamptz not null, revoked_at timestamptz,
+           check (requested_by<>approved_by and actor<>requested_by and actor<>approved_by),
+           check (isfinite(approved_at) and isfinite(valid_until) and approved_at<valid_until and scope_since<=approved_at),
+           check (sessions_after is null or sessions_after<=approved_at),
+           check (revoked_at is null or revoked_at>=approved_at)
+          );
+          create unique index rh_staff_live_link on naxa_read.rh_staff_links(actor,site) where revoked_at is null;
+          alter table naxa_read.rh_staff_links enable row level security;
+          revoke all on naxa_read.rh_staff_links from public,anon,authenticated,service_role;
+          
+          create function naxa_read.rh_staff_lock() returns trigger language plpgsql security invoker set search_path='' as $fn$
+          begin
+           if tg_op='UPDATE' and old.revoked_at is null and new.revoked_at is not null and
+              (to_jsonb(new)-'revoked_at')=(to_jsonb(old)-'revoked_at')
+           then new.revoked_at:=clock_timestamp();return new;end if;
+           raise insufficient_privilege;
+          end
+          $fn$;
+          revoke all on function naxa_read.rh_staff_lock() from public,anon,authenticated,service_role;
+          create trigger rh_staff_history before update or delete on naxa_read.rh_staff_links
+           for each row execute function naxa_read.rh_staff_lock();
+          
+          create function naxa_read.rh_staff_check(g naxa_read.access_grants, direct_actor boolean)
+          returns uuid language plpgsql volatile security invoker set search_path='' as $fn$
+          declare
+           u uuid; stamp uuid; sid uuid; joined timestamptz; expected text;
+          begin
+           if g.product is distinct from 'rh' then return null;end if;
+           -- A client account never becomes a staff account through a request body.
+           if not exists(select from auth.users where id=g.actor and raw_app_meta_data->>'app_code'='naxa-control')
+              and not exists(select from naxa_control_private.operators where user_id=g.actor)
+              and not exists(select from naxa_read.rh_staff_links where actor=g.actor)
+           then return null;end if;
+           if not coalesce(g.enabled,false) or g.rh_mandate is null or g.expires_at<=clock_timestamp()
+           then raise insufficient_privilege;end if;
+           if direct_actor then
+             if g.actor is distinct from auth.uid() then raise insufficient_privilege;end if;
+             sid:=naxa_read.session_id();
+             select created_at into strict joined from auth.sessions where id=sid and user_id=g.actor;
+             expected:=naxa_control_private.operator_role();
+             if expected is null then raise insufficient_privilege; end if;
+           end if;
+           select a.id,l.link_id into u,stamp
+           from naxa_read.rh_staff_links l
+           join auth.users a on a.id=l.actor and a.raw_app_meta_data->>'app_code'='naxa-control'
+             and a.deleted_at is null and a.is_anonymous is not true and a.email_confirmed_at is not null
+             and (a.banned_until is null or a.banned_until<=clock_timestamp())
+           join naxa_control_private.operators o on o.user_id=l.actor and o.active and o.role_code=l.staff_role
+             and o.sessions_valid_after is not distinct from l.sessions_after
+           join famille_core.applications p on p.id=l.app_id and p.code='naxa_rh' and p.status='active'
+           join naxa_control_private.operator_app_scopes s on s.user_id=l.actor and s.app_id=p.id
+             and s.revoked_at is null and s.granted_at=l.scope_since
+           join naxa_control_private.operator_territories t on t.user_id=l.actor and t.region_code=l.staff_region
+             and t.territory is not distinct from l.staff_territory
+           join naxa_read.rh_mandates m on m.mandate=l.mandate and m.organization=l.organization and m.actor=l.actor
+              and m.revoked_at is null and m.starts_at<=clock_timestamp() and m.expires_at>clock_timestamp()
+           join naxa_read.rh_region_sites r on r.organization=m.organization and r.site=l.site and r.region=m.region
+           where (l.actor,l.organization,l.site,l.subject,l.mandate)=(g.actor,g.organization,g.site,g.subject,g.rh_mandate)
+             and l.approved_at<=clock_timestamp() and l.valid_until>clock_timestamp() and l.revoked_at is null
+             and l.staff_role<>'brand_ambassador'
+             and naxa_control_private.operator_eligible(l.actor)
+             and (exists(select from naxa_control_private.password_lifecycle w where w.user_id=a.id and w.state='ready')
+               or (a.raw_app_meta_data->>'control_password_managed' is distinct from 'true'
+                and not exists(select from naxa_control_private.password_lifecycle w where w.user_id=a.id)))
+             and (naxa_control_private.staff_assignment_snapshot(l.actor)->>'revision')::bigint=l.staff_revision
+             and (not direct_actor or (l.staff_role=expected and joined>=l.approved_at
+                 and joined>clock_timestamp()-interval '10 minutes'))
+             and not exists(select from famille_core.client_app_access c where c.user_id=l.actor)
+             and not exists(select from famille_core.memberships c where c.user_id=l.actor)
+           for share of l,a,o,p,s,t,m,r;
+           if not found or stamp is null then raise insufficient_privilege;end if;
+           return stamp;
+          exception when no_data_found or too_many_rows then raise insufficient_privilege;
+          end
+          $fn$;
+          revoke all on function naxa_read.rh_staff_check(naxa_read.access_grants,boolean) from public,anon,authenticated,service_role;
+          
+          create function naxa_read.rh_staff_context(g naxa_read.access_grants) returns jsonb
+           language plpgsql volatile security invoker set search_path='' as $fn$
+          declare own_id uuid; via_id uuid; h naxa_read.access_grants;
+          begin
+           if g.product is distinct from 'rh' then return '{}'::jsonb;end if;
+           own_id:=naxa_read.rh_staff_check(g,true);
+           if g.rh_mandate is not null then
+             select a.* into h from naxa_read.rh_mandates d
+               join naxa_read.access_grants a on a.product='rh' and a.rh_mandate=d.delegated_from
+                 and a.site=g.site and a.organization=g.organization
+              where d.mandate=g.rh_mandate and d.actor=g.actor and d.responsibility='regional_delegate'
+              for share of a,d;
+             if found then via_id:=naxa_read.rh_staff_check(h,false);end if;
+           end if;
+           return jsonb_strip_nulls(jsonb_build_object('staffLink',own_id,'staffVia',via_id));
+          end
+          $fn$;
+          revoke all on function naxa_read.rh_staff_context(naxa_read.access_grants) from public,anon,authenticated,service_role;
+          -- Keep the existing native authority and all return checks. Add an internal stamp to the existing receipt.
+          do $patch$
+          declare src text; ident regprocedure:='naxa_read.rh_authority(naxa_read.access_grants)'::regprocedure;
+           ac aclitem[]; owner_id oid; token text:='if g.rh_mandate is null then return null; end if;';
+          begin
+           select prosrc,proacl,proowner into strict src,ac,owner_id from pg_proc where oid=ident
+            and not prosecdef and provolatile='v' and prorettype='jsonb'::regtype and proowner=current_user::regrole
+            and proconfig @> array['search_path=""','TimeZone=UTC'];
+           if position(token in src)=0 or position('rh_staff_context' in src)>0 or
+              (length(src)-length(replace(src,'return jsonb_build_object(','')))<>length('return jsonb_build_object(')
+           then raise exception 'unrecognized native contract';end if;
+           src:=replace(src,'declare','declare rh_staff_stamp jsonb;');
+           src:=replace(src,token,'rh_staff_stamp:=naxa_read.rh_staff_context(g); '||token);
+           src:=replace(src,'return jsonb_build_object(','return rh_staff_stamp || jsonb_build_object(');
+           execute format('create or replace function naxa_read.rh_authority(g naxa_read.access_grants) returns jsonb language plpgsql volatile security invoker set search_path='''' set timezone=''UTC'' as %L',src);
+           if not exists(select from pg_proc where oid=ident and proacl is not distinct from ac and proowner=owner_id and prosrc=src and not prosecdef
+               and proconfig @> array['search_path=""','TimeZone=UTC'])
+           then raise exception 'authority drift';end if;
+          end $patch$;
+          ENDSRC
+          cat >undo.sql <<'ENDSRC'
+          -- Before any activation only. Never discard a mandate or a receipt.
+          do $restore$
+          declare src text; ident regprocedure:='naxa_read.rh_authority(naxa_read.access_grants)'::regprocedure;
+          begin
+           lock table naxa_read.rh_staff_links in access exclusive mode;
+           if exists(select from naxa_read.rh_staff_links) or exists(select from naxa_read.receipts where product='rh' and rh_authority ?| array['staffLink','staffVia'])
+           then raise exception 'retained history';end if;
+           select prosrc into strict src from pg_proc where oid=ident and proowner=current_user::regrole and not prosecdef;
+           if position('rh_staff_stamp:=naxa_read.rh_staff_context(g); ' in src)=0 then raise exception 'missing hook';end if;
+           src:=replace(replace(replace(src,'declare rh_staff_stamp jsonb;','declare'),'rh_staff_stamp:=naxa_read.rh_staff_context(g); ',''),'return rh_staff_stamp || jsonb_build_object(','return jsonb_build_object(');
+           if encode(sha256(convert_to(src,'UTF8')),'hex')<>current_setting('rh.expected_authority') then raise exception 'native source mismatch';end if;
+           execute format('create or replace function naxa_read.rh_authority(g naxa_read.access_grants) returns jsonb language plpgsql volatile security invoker set search_path='''' set timezone=''UTC'' as %L',src);
+          end $restore$;
+          drop function naxa_read.rh_staff_context(naxa_read.access_grants);
+          drop function naxa_read.rh_staff_check(naxa_read.access_grants,boolean);
+          drop table naxa_read.rh_staff_links;
+          drop function naxa_read.rh_staff_lock();
+          ENDSRC
+          cat >main.py <<'ENDSRC'
+          import os,sys,json,subprocess,requests,uuid,secrets,base64,hmac,struct,time,hashlib
+          api=os.environ['API_URL']
+          assert api=='http://127.0.0.1:54321' and '@127.0.0.1:54322/' in os.environ['DB_URL']
+          def log(x):print("RH05 "+x,flush=True)
+          def sql(q):
+           r=subprocess.run(['psql',os.environ['DB_URL'],'-v','ON_ERROR_STOP=1','-XAtq'],input=q,capture_output=True,text=True)
+           if r.returncode:
+            log('SQL failure '+str([s for s in ['syntax','ambiguous','permission','column','function','constraint','already exists','not exist','invalid','does not'] if s in r.stderr]))
+            raise SystemExit(1)
+           return r.stdout.strip()
+          def req(path,data,tok='',admin=False,denied=False):
+           key=os.environ['SERVICE_ROLE_KEY' if admin else 'ANON_KEY']
+           r=requests.post(api+path,headers={'Authorization':'Bearer '+(tok or key),'apikey':key},json=data,timeout=18)
+           if denied:
+            if r.status_code!=403 or r.json().get('code')!='42501':
+             log('unexpected refusal '+path+' '+str(r.status_code)+' '+str(r.json().get('code') if isinstance(r.json(),dict) else '-'));sys.exit(1)
+            return
+           if not r.ok:
+            log('failure '+path+' '+str(r.status_code)+' '+str(r.json().get('code','-')))
+            if r.status_code==400 or r.status_code>=500:
+             log('diagnostic '+str([s for s in ['not enabled','disabled','invalid','syntax','ambiguous','column','function','permission','confirmation','rate limit','not exist','constraint','does not','aal','factor','issuer','token','strength','invalid_grant'] if s in r.text.lower()]))
+            sys.exit(1)
+           return r.json()
+          def rpc(path,token,body,deny=False):return req('/rest/v1/rpc/'+path,body,token,denied=deny)
+          people={};passwords={}
+          for person in ['owner','second','staff','delegate','client']:
+           pw=secrets.token_urlsafe(28)+'1aA!'
+           data={'email':person+'@rh13.invalid','password':pw,'email_confirm':True,'app_metadata':{'app_code':'naxa-control' if person!='client' else 'rh'}}
+           people[person]=str(uuid.UUID(req('/auth/v1/admin/users',data,admin=True)['id']))
+           passwords[person]=pw
+          def login(p):
+           return req('/auth/v1/token?grant_type=password',{'email':p+'@rh13.invalid','password':passwords[p]})['access_token']
+          def mfa(p):
+           token=login(p)
+           f=req('/auth/v1/factors',{'factor_type':'totp','friendly_name':'bench'},token)
+           path='/auth/v1/factors/'+f['id']
+           challenge=req(path+'/challenge',{},token)
+           s=f['totp']['secret']
+           secret=base64.b32decode(s+'='*(-len(s)%8))
+           if time.time()%30>27:time.sleep(3)
+           digest=hmac.new(secret,struct.pack('>Q',int(time.time())//30),hashlib.sha1).digest()
+           i=digest[-1]&15
+           code='%06d'%((int.from_bytes(digest[i:i+4],'big')&2147483647)%1000000)
+           return req(path+'/verify',{'challenge_id':challenge['id'],'code':code},token)['access_token']
+          log('local confirmed accounts 5')
+          ddl=open('setup.sql').read()
+          body=open('guard.sql').read()
+          undo=open('undo.sql').read()
+          sql(ddl+'\nbegin;\n'+body+'\n'+undo+'\ncommit;')
+          assert sql("select to_regclass('naxa_read.rh_staff_links') is null")=='t'
+          log('rollback clean')
+          sql('begin;\n'+body+"\nnotify pgrst,'reload schema';commit;")
+          owner=people['owner'];second=people['second'];staff=people['staff'];delegate=people['delegate'];client=people['client']
+          org,site,region,wrong,mand,dmand=[str(uuid.uuid4()) for _ in range(6)]
+          sql(f"""
+          insert into naxa_control_private.operators(user_id,role_code,active) values
+           ('{owner}','administrator',true),('{second}','administrator',true),('{staff}','commercial',true),('{delegate}','commercial',true);
+          insert into naxa_control_private.operator_territories select user_id,'CE','lab' from naxa_control_private.operators;
+          insert into naxa_read.rh_region_sites values('{org}','{site}','{region}');
+          insert into naxa_read.rh_mandates values
+           ('{mand}','{staff}','{org}','{region}','regional_manager',now()-interval '1 hour',now()+interval '1 hour',null,null),
+           ('{dmand}','{delegate}','{org}','{region}','regional_delegate',now()-interval '10 minutes',now()+interval '30 minutes',null,'{mand}');
+          insert into naxa_read.access_grants(product,actor,organization,site,subject,rh_mandate) values
+           ('rh','{staff}','{org}','{site}','staff01','{mand}'),('rh','{delegate}','{org}','{site}','staff02','{dmand}'),
+           ('rh','{client}','{org}','{site}','ordinary',null);
+          """)
+          def assign(t,id,action,deny=False,app='naxa_rh'):
+           rpc('lab_assignment',t,{'target':id,'operation':action,'product':app},deny)
+          def start(t,id,deny=False,**kw):
+           payload=dict(actor=id,site=site,edition='rh-org-20261225.1',app='cm.naxa.rh')
+           payload.update(kw)
+           return rpc('naxa_rh_start',t,{'p':payload},deny)
+          def read(t,deny=False,o=org,s=site):
+           return rpc('naxa_rh_directory',t,{'p':{'site':s,'organization':o}},deny)
+          def order(id):
+           sql(f"""insert into naxa_read.rh_staff_links
+           select gen_random_uuid(),o.user_id,g.organization,g.site,g.subject,g.rh_mandate,p.id,o.role_code,'CE','lab',
+           s.granted_at,o.sessions_valid_after,o.revision,'{owner}','{second}',clock_timestamp(),now()+interval '20 minutes',null
+           from naxa_control_private.operators o join naxa_read.access_grants g on g.actor=o.user_id
+           join naxa_control_private.operator_app_scopes s on s.user_id=o.user_id join famille_core.applications p on p.id=s.app_id
+           where o.user_id='{id}' and p.code='naxa_rh'""")
+          assign(login('owner'),staff,'assign',True)
+          admin=mfa('owner')
+          assign(admin,owner,'assign',True)
+          assign(admin,staff,'assign',app='other')
+          start(login('staff'),staff,True)
+          assign(admin,staff,'assign')
+          early=login('staff')
+          start(early,staff,True)
+          order(staff)
+          start(early,staff,True)
+          t=login('staff')
+          start(t,staff,True,role='administrator')
+          start(t,staff,True,site=wrong)
+          start(t,owner,True)
+          x=start(t,staff)
+          assert x['role']=='directory-reader' and x['organization']==org and x['site']==site and x['subject']=='staff01'
+          assert 'staffLink' not in x and 'staffVia' not in x and start(t,staff)['expiresAt']==x['expiresAt']
+          assert read(t)==dict(organization=org,member='staff01',site=site,entries=[])
+          read(t,True,o=wrong);read(t,True,s=wrong)
+          assign(t,delegate,'assign',True)
+          log('identity MFA assignment scope activation replay denial OK')
+          assign(admin,delegate,'assign');order(delegate)
+          d=login('delegate')
+          start(d,delegate);assert read(d)['member']=='staff02'
+          u=login('client')
+          start(u,client);assert read(u)['member']=='ordinary'
+          log('delegate and independent client OK')
+          for table,cond,column,bad,good in [
+           ('naxa_read.rh_mandates',f"actor='{staff}'",'revoked_at','now()','null'),
+           ('naxa_read.access_grants',f"actor='{staff}'",'enabled','false','true'),
+           ('naxa_read.access_grants',f"actor='{staff}'",'rh_mandate','null',f"'{mand}'"),
+           ('naxa_control_private.operators',f"user_id='{staff}'",'role_code',"'finance'","'commercial'"),
+           ('naxa_control_private.operator_territories',f"user_id='{staff}'",'region_code',"'LT'","'CE'"),
+           ('naxa_control_private.operator_territories',f"user_id='{staff}'",'territory',"'remote'","'lab'"),
+           ('famille_core.applications',"code='naxa_rh'",'status',"'inactive'","'active'")]:
+           sql(f'update {table} set {column}={bad} where {cond};')
+           read(t,True)
+           sql(f'update {table} set {column}={good} where {cond};')
+           assert read(t)['member']=='staff01'
+          sql(f"insert into famille_core.memberships values('{staff}')")
+          read(t,True)
+          sql('delete from famille_core.memberships')
+          sql(f"insert into naxa_control_private.password_lifecycle values('{staff}','pending')")
+          read(t,True);read(d,True)
+          sql('delete from naxa_control_private.password_lifecycle')
+          assert sql("select has_table_privilege('authenticated','naxa_read.rh_staff_links','select') or has_function_privilege('authenticated','naxa_read.rh_staff_context(naxa_read.access_grants)','execute')")=='f'
+          log('native authority role region territory active product dual identity reset ACL OK')
+          assign(admin,staff,'revoke')
+          read(t,True); read(d,True)
+          assign(admin,staff,'assign')
+          start(login('staff'),staff,True)
+          read(t,True);read(d,True)
+          sql(f"update naxa_read.rh_staff_links set revoked_at=now() where actor='{staff}'")
+          order(staff)
+          v=login('staff');start(v,staff);assert read(v)['member']=='staff01'
+          read(t,True);read(d,True)
+          log('revocation original and delegated receipts invalid, renewed scope requires new order OK')
+          sql(f"delete from auth.sessions where user_id='{staff}'")
+          read(v,True)
+          w=login('staff');start(w,staff)
+          assign(admin,staff,'suspend')
+          read(w,True);start(login('staff'),staff,True)
+          assert read(u)['member']=='ordinary'
+          log('session deletion staff suspension unaffected ordinary client OK')
+          log('PASS synthetic contracts real local Auth and PostgREST')
+          ENDSRC
+          sha256sum main.py *.sql
+          python3 -u main.py
+      - if: always()
+        run: |
+          npx --yes supabase@2.72.7 stop --no-backup >/dev/null 2>&1 || true
+          rm -f lab.env init.log start.log status.log
