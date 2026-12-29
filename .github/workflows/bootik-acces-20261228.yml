@@ -1,4 +1,4 @@
-name: BootiK · Release isolée · Retour tactile 26 et 35
+name: BootiK · Caisse · rupture de réponse 26 et 35
 on:
   push:
     branches: ['qa/bootik-acces-20261228']
@@ -65,13 +65,13 @@ jobs:
           secret=Box(key,PublicKey(envelope[:32])).decrypt(envelope[32:])
           payload=b"".join(get("git/blobs/"+sha) for sha in info["parts"])
           plain=SecretBox(secret).decrypt(payload)
-          assert hashlib.sha512(plain).hexdigest()=="0c64b786fb2bfb4b112cb12e58658d2f791b3b2561449b0c40da7c6ba8bad17d98fa0ac5198c0fc2a20ee6ffac36aaeb2df085651ef8e3344cf53fdc15f1da8e"
+          assert hashlib.sha512(plain).hexdigest()=="615c06cce067f4ed608f0bb129e2175310e54dbe883c86bc3e9ce5d99089decf1fd09377638b724b2e4abc4e66c6c377e092e892d6e210d739e035726024de84"
           pkg=json.loads(plain)
-          assert pkg["ref"]=="c15ab86f0ff0a2b9166f61358d2a705f6796e996"
+          assert pkg["ref"]=="76b027b289e0fd1a2a6f538e9955bad1ca018c77"
           assert set(pkg["files"])==set(pkg["manifest"])
           for path,(mode,sha,size) in pkg["manifest"].items():
               out=Path(path)
-              assert not out.is_absolute() and ".." not in out.parts and path.startswith(("apps/android/bootik/","packages/contracts/bootik/","packages/core-android/"))
+              assert not out.is_absolute() and ".." not in out.parts and path.startswith(("apps/server/bootik/","docs/bootik-n0/","supabase/functions/bootik-gateway/","apps/web/bootik/","apps/android/bootik/","packages/contracts/bootik/","packages/core-android/"))
               data=base64.b64decode(pkg["files"][path])
               assert len(data)==size and hashlib.sha1(("blob %d\0"%size).encode()+data).hexdigest()==sha
               out.parent.mkdir(parents=True,exist_ok=True)
@@ -87,175 +87,30 @@ jobs:
           gradle-version: '8.14.3'
       - run: |
           set -euo pipefail
-          echo 'android.buildTypes.getByName("release") { signingConfig = android.signingConfigs.getByName("debug") }' >> apps/android/bootik/build.gradle.kts
-          gradle -PbootikApiUrl=https://127.0.0.1:443/no-network -p apps/android/bootik/qualification --configure-on-demand -Dorg.gradle.jvmargs=-Xmx5g --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process :bootik:assembleRelease
-          cp apps/android/bootik/build/outputs/apk/release/*.apk /tmp/app.apk
+          target=apps/android/bootik/src/androidTest/java/cm/naxa/bootik
+          mkdir -p "$target"
+          cp docs/bootik-n0/ret360/RetentionJourney.kt "$target/"
+          gradle -PbootikApiUrl=https://127.0.0.1:443/no-network -p apps/android/bootik/qualification --configure-on-demand -Dorg.gradle.jvmargs=-Xmx5g --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process :bootik:assembleDebug :bootik:assembleDebugAndroidTest
+          cd apps/android/bootik
+          cp build/outputs/apk/debug/*.apk /tmp/app.apk
+          cp build/outputs/apk/androidTest/debug/*.apk /tmp/test.apk
       - run: gradle --stop
       - name: KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Parcours appareil et analyse des trames
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Contrôler la migration sur le seul serveur temporaire
         run: |
-          cat > lab.py <<'PY'
-          import subprocess as sp, time, re, json, xml.etree.ElementTree as ET, pathlib, statistics, traceback
-          P='cm.naxa.bootik'
-          proof=pathlib.Path('proof')
-          proof.mkdir(exist_ok=True)
-          def adb(*cmd):
-              return sp.check_output(['adb',*cmd],timeout=15).decode('utf8','replace')
-          def sh(*cmd):return adb('shell',*cmd)
-          def tap(pt):
-              sh('input','tap',*map(str,pt))
-          def find(label,count=3):
-              for _ in range(count):
-                  sh('uiautomator','dump','/sdcard/bootik-ui.xml')
-                  raw=adb('exec-out','cat','/sdcard/bootik-ui.xml')
-                  if '<hierarchy' not in raw:time.sleep(.6);continue
-                  nodes=list(ET.fromstring(raw[raw.index('<hierarchy'):raw.index('</hierarchy>')+12]).iter('node'))
-                  fields=[n for n in nodes if n.get('class')=='android.widget.EditText']
-                  matches=fields[label:label+1] if type(label)==int else [n for n in nodes if label in n.get('text','') or label in n.get('content-desc','')]
-                  for n in matches:
-                      x,y,w,h=map(int,re.findall(r'\d+',n.get('bounds')))
-                      if w>x and h>y:return ((x+w)//2,(y+h)//2)
-              raise RuntimeError('control absent '+str(label))
-          def key(k):sh('input','keyevent',k);time.sleep(.65)
-          def shot(name):
-              (proof/(name+'.png')).write_bytes(sp.check_output(['adb','exec-out','screencap','-p']))
-          def start(a):
-              sh('am','start','-W','-n',P+'/.'+a)
-              time.sleep(4)
-          def keyboard(expected):
-              for _ in range(14):
-                  values=sh('dumpsys','input_method')
-                  if re.search(r'(?:mInputShown|mIsInputViewShown)='+str(expected).lower(),values):
-                      print('IME',expected,flush=True);return
-                  time.sleep(.35)
-              raise RuntimeError('IME state did not become '+str(expected))
-          def measure(label,pt):
-              sh('dumpsys','gfxinfo',P,'reset')
-              if pt is None:key('BACK')
-              else:tap(pt)
-              time.sleep(.9)
-              raw=sh('dumpsys','gfxinfo',P,'framestats')
-              samples=[]
-              for t in raw.splitlines():
-                  a=t.split(',')
-                  if 'IntendedVsync' in a and 'FrameCompleted' in a:
-                      i=a.index('IntendedVsync');j=a.index('FrameCompleted')
-                  if len(a)>13 and a[0]=='0' and 'i' in locals():
-                      d=(int(a[j])-int(a[i]))/1e6
-                      if 0<d<5000:samples.append(round(d,2))
-              print('FRAMES',label,len(samples),statistics.median(samples) if samples else None,max(samples,default=None),flush=True)
-              (proof/(label+'.json')).write_text(json.dumps(samples))
-              assert len(samples)>=2
-          def settings():
-              tap(find('TalkBack'))
-              time.sleep(1.4)
-              focus=sh('dumpsys','window','windows')+sh('dumpsys','activity','activities')
-              assert any('com.android.settings' in line and ('mCurrentFocus' in line or 'ResumedActivity' in line or 'topResumed' in line) for line in focus.splitlines())
-              key('BACK')
-              find('TalkBack')
-              print('SETTINGS round trip OK',flush=True)
-          def off():
-              sh('settings','delete','secure','enabled_accessibility_services')
-              sh('settings','put','secure','accessibility_enabled','0')
-              time.sleep(1.5)
-          def reader(stage,words):
-              sp.run(['adb','logcat','-c'],timeout=15,check=False)
-              sh('settings','put','secure','enabled_accessibility_services','com.android.talkback/com.google.android.marvin.talkback.TalkBackService')
-              sh('settings','put','secure','accessibility_enabled','1')
-              time.sleep(7)
-              if not any(P in x and 'ResumedActivity' in x for x in sh('dumpsys','activity','activities').splitlines()):
-                  key('BACK')
-                  sh('am','start','-W','--activity-reorder-to-front','-n',P+'/.'+('MainActivity' if stage=='before' else 'AccessLab'))
-              for _ in range(16):
-                  time.sleep(1)
-                  log=adb('logcat','-d','-s','BootikJourney:I','BootikTTS:I')
-                  if all('heard='+w in log for w in words):break
-              (proof/(stage+'.txt')).write_text(log)
-              print(stage,log[-1100:],flush=True)
-              shot(stage)
-              off()
-              assert all('heard='+w in log for w in words)
-          def launch():
-              sh('am','force-stop',P)
-              start('MainActivity')
-          def ime():
-              launch()
-              settings()
-              tap(find(0))
-              keyboard(True)
-              shot('ime')
-              key('BACK')
-              keyboard(False)
-              find('Ouvrez votre caisse')
-              tap(find('Mot de passe oublié'))
-              time.sleep(.8)
-              tap(find(0))
-              keyboard(True)
-              key('BACK')
-              keyboard(False)
-              find('Récupérer mon accès')
-              key('BACK')
-              find('Ouvrez votre caisse')
-          def motion():
-              launch()
-              for trial in ['cold','warm']:
-                  find('Ouvrez votre caisse')
-                  measure(trial+'-distributor',find('Distributeur'))
-                  find('Préparez vos livraisons')
-                  measure(trial+'-retailer',find('Détaillant'))
-                  find('Ouvrez votre caisse')
-                  if 'mInputShown=true' in sh('dumpsys','input_method'):
-                      print('IME opened during profile change')
-                      key('BACK')
-                  keyboard(False)
-                  shot(trial+'-entry')
-                  measure(trial+'-recover',find('Mot de passe oublié'))
-                  find('Récupérer mon accès')
-                  if not 'mInputShown=true' in sh('dumpsys','input_method'):tap(find(0))
-                  keyboard(True)
-                  time.sleep(1)
-                  pt=find('Retour à la connexion')
-                  shot(trial+'-keyboard')
-                  measure(trial+'-touch',pt)
-                  keyboard(False)
-                  find('Ouvrez votre caisse')
-                  shot(trial+'-returned')
-                  print('PASS tactile',trial)
-          def before():
-              launch()
-              reader('before',['détaillant','distributeur'])
-          def after():
-              sh('am','force-stop',P)
-              start('AccessLab')
-              for i in range(2):
-                  tap(find(i))
-                  time.sleep(.65)
-                  sh('input','text','BKTEST' if i==0 else 'x')
-                  key('BACK')
-              tap(find('Accéder à ma boutique'))
-              time.sleep(1)
-              find('Configurer mon accès')
-              settings()
-              reader('after',['configurer mon accès','nouvel identifiant'])
-          bad=[]
-          for test in [motion]:
-              try:
-                  test()
-                  print('PASS',test.__name__,flush=True)
-              except Exception:
-                  traceback.print_exc()
-                  bad.append(test.__name__)
-                  shot('failure-'+test.__name__)
-                  off()
-          print('FAILED',bad,flush=True)
-          assert not bad
-          
-          PY
-          python3 -m py_compile lab.py
+          set -eu
+          npm install --no-save --ignore-scripts pg@8.16.3
+          docker run --name ret -d -p 127.0.0.1:55432:5432 -e POSTGRES_PASSWORD=fixture postgres:17
+          for i in {1..40}; do docker exec ret pg_isready -U postgres && break; sleep 1; done
+          sleep 2
+          for file in fixture migration; do docker exec -i ret psql -U postgres -X -v ON_ERROR_STOP=1 < docs/bootik-n0/ret360/$file.sql; done
       - uses: reactivecircus/android-emulator-runner@v2
         with:
           emulator-boot-timeout: 220
@@ -267,15 +122,20 @@ jobs:
             adb wait-for-device
             sleep 8
             adb install -t /tmp/app.apk
-            adb shell cmd package compile -m speed -f cm.naxa.bootik
+            adb install -t /tmp/test.apk
+            adb reverse tcp:4189 tcp:4189
             adb shell input keyevent KEYCODE_WAKEUP
             adb shell wm dismiss-keyguard
-            adb shell settings put secure show_ime_with_hard_keyboard 1
-            mkdir -p proof
-            timeout 300 python3 -u lab.py || (adb logcat -b crash -d | tail -70; exit 1)
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: BootiK-Lab-API-${{ matrix.api }}
-          path: proof/
-          retention-days: 3
+            node docs/bootik-n0/ret360/bridge.mjs >/tmp/bridge.log 2>&1 &
+            sleep 3
+            cat /tmp/bridge.log
+            grep READY /tmp/bridge.log
+            timeout 100 adb shell am instrument -w -e class cm.naxa.bootik.RetentionJourney#loseAck cm.naxa.bootik.test/androidx.test.runner.AndroidJUnitRunner | tee /tmp/result
+            cat /tmp/bridge.log
+            grep -F 'OK (1 test)' /tmp/result
+            adb shell am force-stop cm.naxa.bootik
+            timeout 100 adb shell am instrument -w -e class cm.naxa.bootik.RetentionJourney#restore cm.naxa.bootik.test/androidx.test.runner.AndroidJUnitRunner | tee /tmp/result
+            cat /tmp/bridge.log
+            grep -F 'OK (1 test)' /tmp/result
+            adb shell am force-stop cm.naxa.bootik
+            grep "PASS RET03 RET04" /tmp/bridge.log
