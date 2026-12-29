@@ -1,0 +1,113 @@
+name: RH · 21 · Huit tarifs et droits explicites
+on:
+  push:
+    branches: [ci/naxa-rh-ui-20261227]
+    paths: ['.github/workflows/naxa-rh-offres21.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa-rh-ui-20261227'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      SOURCE: 'fdd06fdca05789a6156c9a4d9a2bb6f8203bb925'
+      DIGEST: '870789c00ce2009d4c27fabbedd9d6350b3e88c43584518d8d91ac746f38687b'
+      APP: naxa-rh
+      HARNESS: 'ca5f1e9920898552ce84a274e4c0a929fce31fe1'
+    steps:
+      - name: Clé éphémère de cette exécution
+        id: recipient
+        run: |
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          key=X25519PrivateKey.generate()
+          (Path(os.environ['RUNNER_TEMP'])/'rh-recipient.key').write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as out: print('pub='+pub,file=out)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rh-ui-recipient-${{ steps.recipient.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Récupérer le candidat Audrey chiffré et vérifier chaque blob
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          import base64,hashlib,json,os,time,urllib.request,urllib.error,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey,X25519PrivateKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          run=os.environ['GITHUB_RUN_ID']
+          aad=('naxa-rh-ui:'+run).encode()
+          url='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/ci-rh-ui-'+run+'.sealed?ref=ci%2Fnaxa-rh-ui-20261227'
+          def part(index):
+              req=urllib.request.Request(url.replace('.sealed','-'+str(index)+'.sealed'),headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Cache-Control':'no-cache'})
+              for i in range(100):
+                  try:
+                      with urllib.request.urlopen(req,timeout=20) as f:
+                          frames=json.loads(base64.b64decode(json.load(f)['content']))
+                      return frames[0]
+                  except urllib.error.HTTPError as e:
+                      if e.code not in (404,502,503,504): raise
+                  except (TimeoutError,urllib.error.URLError): pass
+                  time.sleep(7)
+              else: raise SystemExit('Aucune entrée chiffrée')
+          frames=[part(i) for i in range(1)]
+          path=Path(os.environ['RUNNER_TEMP'])/'rh-recipient.key'
+          key=X25519PrivateKey.from_private_bytes(path.read_bytes())
+          path.unlink()
+          files={}
+          hashes0=os.environ['DIGEST'].split(',')
+          assert len(hashes0)==len(frames)
+          for index,frame in enumerate(frames):
+              data=base64.b64decode(frame,validate=True)
+              shared=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+              aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'gh-ci-naxa-rh-ui').derive(shared)
+              buf=AESGCM(aes).decrypt(data[32:44],data[44:],aad+b'2')
+              assert hashlib.sha256(buf).hexdigest()==hashes0[index]
+              part=json.loads(zlib.decompress(buf))
+              assert not files.keys() & part.keys()
+              files.update(part)
+          assert len(files)==4
+          for p,(mode,h,content) in files.items():
+              assert '..' not in Path(p).parts and '.git' not in Path(p).parts and mode in ('100644','100755')
+              assert p.startswith('apps/android/naxa-rh/')
+              b=base64.b64decode(content,validate=True)
+              assert hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==h
+              out=Path('candidate',p);out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b);out.chmod(int(mode[-3:],8))
+          print('Audrey',os.environ['SOURCE'],len(files),'blobs verified',os.environ['HARNESS'])
+          PY
+      - name: RH60 · rapprochement en transaction jetable
+        working-directory: candidate/apps/android/naxa-rh
+        run: |
+          set -euo pipefail
+          export PATH="$(pg_config --bindir):$PATH"
+          export PGHOST="$(mktemp -d "$RUNNER_TEMP/rh21.XXXXXX")"
+          export PGDATA="$PGHOST/data"
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          initdb -A trust -D "$PGDATA" --no-locale -E UTF8 >/dev/null
+          pg_ctl -D "$PGDATA" -o "-c listen_addresses='' -k $PGHOST" -l "$PGHOST/db.log" -w start
+          trap 'pg_ctl -D "$PGDATA" -m fast -w stop && rm -rf -- "$PGHOST"' EXIT
+          createdb rh17_lab
+          export PGOPTIONS='-c rh.test=disposable'
+          RH21_SCOPE=offers python3 qualification/operations/bridge21.py
+          test "$(psql -XqAtw -d rh17_lab -c "select count(*) from pg_namespace where nspname in ('famille_core','naxa_read')")" = 0
+      - name: Fermer le banc jetable
+        if: always()
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          rm -rf -- "$RUNNER_TEMP/rh-reader" "$RUNNER_TEMP/rh-reader.apk" "$RUNNER_TEMP/rh-recipient.key" "$GITHUB_WORKSPACE/candidate"
+          rm -f -- subject.apk surface.apk reader motion "$RUNNER_TEMP/build.txt" "$RUNNER_TEMP/reader.log"
