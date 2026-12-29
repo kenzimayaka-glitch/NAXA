@@ -1,0 +1,101 @@
+name: GrillaD · Candidat 14 · dates
+on:
+  push:
+    branches: [ci/grillad-ret-360-20261229]
+    paths: ['.github/workflows/grillad-14-dates.yml']
+permissions:
+  contents: read
+jobs:
+  grillad:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/grillad-ret-360-20261229' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      SOURCE: ad9f0c1608b339267f9fb66e8120e314798da1a3
+      TREE: 8d2897e64bef2432a5d68571e7f1c4e5b7a754f4
+    steps:
+      - name: Vérifier la révision publique de recette et son arbre sans jeton
+        run: |
+          set -euo pipefail
+          test "$GITHUB_SHA" = "$GITHUB_WORKFLOW_SHA"
+          export GIT_TERMINAL_PROMPT=0
+          git init -q source
+          cd source
+          git remote add origin https://github.com/audreymendomo23-netizen/FAMILLE-NAXA.git
+          git config remote.origin.promisor true
+          git config remote.origin.partialclonefilter blob:none
+          git sparse-checkout init --cone
+          git sparse-checkout set apps/android/grillad apps/android/grillad-navigation3 packages/core-android
+          git fetch --no-tags --depth=1 --filter=blob:none origin "$SOURCE"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          test "$(git rev-parse HEAD^{tree})" = "$TREE"
+          test "$(git write-tree)" = "$TREE"
+          git diff --exit-code --quiet
+          echo "G14_SOURCE $SOURCE $TREE"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          cache-disabled: true
+      - id: build
+        name: Assembler uniquement le banc temporaire
+        run: |
+          set -eu
+          cd source
+          # Restrict the ephemeral debug test application, without modifying its activity or window.
+          sed -i 's|<application |<uses-permission xmlns:tools="http://schemas.android.com/tools" android:name="android.permission.INTERNET" tools:node="remove"/><application |' apps/android/grillad/src/debug/AndroidManifest.xml
+          export GRILLAD_API_URL=https://grillad-ret-isolated-fixture.supabase.co/functions/v1/grillad
+          export GRILLAD_PUBLIC_KEY=sb_publishable_nonfunctionalConnectFixture
+          gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process -p apps/android/grillad-navigation3 :grillad:assembleDebug :grillad:assembleDebugAndroidTest > "$RUNNER_TEMP/build.log" 2>&1 || { grep -E '^e: |^> |[Ff]ailed|^Could not|Exception|^FAILURE' "$RUNNER_TEMP/build.log" | grep -viE 'sb_|eyJ|AIza|passw|token' | cut -c1-200 | tail -20; exit 1; }
+          AAPT=$(find "$ANDROID_HOME/build-tools" -name aapt | sort -V | tail -1)
+          "$AAPT" dump permissions apps/android/grillad/build/outputs/apk/debug/grillad-debug.apk > "$RUNNER_TEMP/app-permissions"
+          if grep -q 'android.permission.INTERNET' "$RUNNER_TEMP/app-permissions"; then exit 1; fi
+          echo 'Banc sans permission Internet'
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          cat > "$RUNNER_TEMP/connect.sh" <<'SCRIPT'
+          set -eu
+          cd "$GITHUB_WORKSPACE/source"
+          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          sdk=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
+          echo "Emulator API $sdk"
+          echo "RET_ANDROID_API $sdk"
+          adb install -t apps/android/grillad/build/outputs/apk/debug/grillad-debug.apk
+          adb install -t apps/android/grillad/build/outputs/apk/androidTest/debug/grillad-debug-androidTest.apk
+          test "$sdk" = 26 || test "$sdk" = 35
+          timeout 420 adb shell am instrument -w -e class 'cm.naxa.grillad.GrilladRetentionTest#rtlRuleDatesRewrite,cm.naxa.grillad.GrilladRetentionTest#rtlReportDatesRewrite' cm.naxa.grillad.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/receipt-result"
+          grep -E 'OK \(|Tests run|^Time:|^Error in|^[0-9]+\)|Exception|AssertionError|Expected|Reason:|Failed to|On node|^Node #|^    Tag:|at cm.naxa.grillad.Grillad|INSTRUMENTATION_FAILED|Process crashed|Caused by' "$RUNNER_TEMP/receipt-result" | cut -c1-185 | head -32 || true
+          grep -Eq 'OK \(2 tests\)' "$RUNNER_TEMP/receipt-result"
+          echo "RET_ANDROID_OK $sdk"
+          SCRIPT
+      - name: Dates RTL Android API 26
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 26
+          arch: x86
+          target: default
+          avd-name: grillad26
+          profile: pixel_2
+          emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect -camera-back none -dns-server 127.0.0.1
+          disable-animations: false
+          script: bash "$RUNNER_TEMP/connect.sh"
+
+      - name: Dates RTL Android API 35
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          avd-name: grillad35
+          profile: pixel_2
+          emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect -camera-back none -dns-server 127.0.0.1
+          disable-animations: false
+          script: bash "$RUNNER_TEMP/connect.sh"
+
