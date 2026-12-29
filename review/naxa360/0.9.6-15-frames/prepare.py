@@ -10,8 +10,12 @@ import subprocess
 import sys
 
 def render(template:bytes, delivery_cert:bytes, recipient_hex:str)->bytes:
-    if hashlib.sha256(template).hexdigest() != "5bc5ee84583a84f5ea3158e42455aa9c7c1648c92b9c596f0d7c87989fff105d":
+    if hashlib.sha256(template).hexdigest() != "fa649b3353350fb0c2f11519a0bc2800b8c6075afb65fb42a9cbe5ccf0b7b9cb":
         raise ValueError("Unknown template")
+    qualified=re.findall(rb'QUALIFIED_SHA256: "([a-f0-9]{64})"',template)
+    verifier=re.findall(rb"hashlib.sha256\(pathlib.Path\('in.apk'\).read_bytes\(\)\).hexdigest\(\)!='([a-f0-9]{64})'",template)
+    if qualified!=[b"0da6fc1fd432e942a22917493692aed9239bab1114ce5c80e5677d72fe201f15"] or verifier!=qualified:
+        raise ValueError("Build and signing digest must both match qualified release")
     if re.fullmatch(rb"-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+\r?\n-----END CERTIFICATE-----\r?\n?",delivery_cert) is None:
         raise ValueError("Only the public delivery certificate is accepted")
     subprocess.run(["openssl","x509","-checkend","5400","-noout"],input=delivery_cert,
