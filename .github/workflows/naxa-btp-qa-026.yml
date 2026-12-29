@@ -1,4 +1,4 @@
-name: NAXA BTP · Dossiers et démarrage 47700fad
+name: NAXA BTP · Release isolée et cas ciblés f5db3e51
 on:
   push:
     branches: [qa/naxa-btp-navigation-466fd987]
@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 34
     env:
-      CANDIDATE: 47700fada5192acab28993d301a7670936991c50
+      CANDIDATE: f5db3e51662fedf73d99dc4f885cf429ac709336
     steps:
       - uses: actions/checkout@v4
         with:
@@ -74,19 +74,14 @@ jobs:
           shared=sk.exchange(X25519PublicKey.from_public_bytes(packet[:32]))
           key=HKDF(algorithm=SHA256(),length=32,salt=hashlib.sha256(aad).digest(),info=b'BTP/v1').derive(shared)
           packed=AESGCM(key).decrypt(packet[32:44],packet[44:],aad)
-          assert hashlib.sha256(packed).hexdigest()=='82f86daa3e00dbc5734b3ceea78d861856e208ce25d054909c7783c53e941d11'
+          assert hashlib.sha256(packed).hexdigest()=='b92f73c525febe213e5e277bdff4ce364d1082410f7d404381f8cc2314f121df'
           parts=json.loads(zlib.decompress(packed))
-          assert len(parts)==108
+          assert len(parts)==106
           for name,(sha,body) in parts.items():
               assert name.startswith('rh/') or name.startswith('qualification/server/') or name.startswith('app/') or name in ('gradle.properties','settings.gradle.kts')
               p=(dest/name).resolve()
               assert dest in p.parents
               data=base64.b64decode(body,validate=True) if name.endswith(('.webp','.png','.ttf')) else body.encode()
-              if name=='qualification/server/mobile-profile':
-                  assert sha=='profile'
-                  p.parent.mkdir(exist_ok=True,parents=True)
-                  p.write_bytes(data)
-                  continue
               assert hashlib.sha1(b'blob %d\0'%len(data)+data).hexdigest()==sha
               p.parent.mkdir(exist_ok=True,parents=True)
               p.write_bytes(data)
@@ -95,8 +90,23 @@ jobs:
           assert hashlib.sha1(b'blob %d\0'%len(logo)+logo).hexdigest()=='d664011154a51f8cb32393f75f0d540f8e8482f4'
           (dest/name).parent.mkdir(exist_ok=True,parents=True)
           (dest/name).write_bytes(logo)
-          if (dest/'rh').is_dir(): (dest/'rh').rename(root/'rh')
-          print('Fichiers vérifiés',len(parts)+1)
+          folder=dest/'qualification/server'
+          manifest=(folder/'release-files.json').read_bytes()
+          pilot=(folder/'pilot.py').read_bytes()
+          template=pathlib.Path('ci/btp/preflight-028/distribution-028.yml.in').read_bytes()
+          expected=['63548f6c0490d0e8892cb328d667bf9ad99fc70dcd2ff295a8b46f60adb67628','c201000aea16bd08f94e272cd09ae0e150cdae27b1da873b78f2112185f536da','e1c1ade359e978c42fc0a7b53df25263a636e49adea8e6069c9b33f511397ec4']
+          assert [hashlib.sha256(x).hexdigest() for x in (manifest,pilot,template)]==expected
+          pins=json.loads(manifest)
+          assert len(pins)==101 and all(parts[p][0]==v for p,v in pins.items())
+          assert set(parts)-set(pins)=={'app/src/debug/AndroidManifest.xml','app/src/debug/res/xml/ci_network.xml','app/src/androidTest/java/Delta028Test.kt','qualification/server/pilot.py','qualification/server/release-files.json'}
+          compile(pilot,'pilot.py','exec')
+          candidate=os.environ['CANDIDATE'].encode()
+          assert candidate in pilot and template.count(candidate)==3
+          assert b'len(parts)==102' in template and b'len(parts)==102' in pilot
+          assert b'envelope-2.b64' in template and b'envelope-2.b64' in pilot
+          assert b'install -r' in template and b'a738f069bfb26719767fd9407066d168ee2b26fb16d5404309f7cc05615477a8' in template
+          assert b'a56c862edd5ef41f7bfc5c47fc07e254072a932959fbef29c1f6d19c7605cf7d' in template
+          print('BTP_INPUTS',len(pins),'LOGO_OK',candidate.decode(),*expected)
       - name: Compiler le candidat Android
         run: |
           cd "$RUNNER_TEMP/candidate"
@@ -104,7 +114,7 @@ jobs:
           printf '%s' '{"key":"isolated","site":"00000000-0000-4000-8000-000000000024"}' > app/src/debug/assets/runner.json
           compiled=false
           for attempt in 1 2 3; do
-            if gradle --no-daemon --max-workers=2 --stacktrace :app:assembleDebug :app:assembleDebugAndroidTest > "$RUNNER_TEMP/build.log" 2>&1; then compiled=true; break; fi
+            if gradle --no-daemon --max-workers=2 --stacktrace :app:assembleRelease :app:assembleDebug :app:assembleDebugAndroidTest > "$RUNNER_TEMP/build.log" 2>&1; then compiled=true; break; fi
             if [[ "$attempt" == 3 ]] || ! grep -qE "429|Too Many Requests" "$RUNNER_TEMP/build.log"; then break; fi
             echo "BTP_RETRY_429 $attempt"
             sleep $((70*attempt))
@@ -116,107 +126,38 @@ jobs:
             grep -oE "(:app:[a-zA-Z0-9_]+|[A-Za-z]+Error|[A-Za-z]+Exception|[a-zA-Z0-9_]+\.xml:[0-9]+|daemon disappeared|BUILD FAILED|Could not resolve|Could not GET|Could not find|Read timed out|Connection reset|Too Many Requests|No space left|unable to create|not found|Plugin .id|Could not download|Unsupported class|connection refused|401 Unauthorized|403 Forbidden|5[0-9]{2} (Bad|Service|Internal)|incompatible with attribute|resource linking failed)" "$RUNNER_TEMP/build.log" | tail -40 | sed "s/^/BTP_DIAG /" || true
             exit 1
           }
-      - name: Google TalkBack 16.2
+      - name: Examiner la Release isolée sans signature
+        shell: python
         run: |
-          set -euo pipefail
-          sha=229212fdf5842191d0a93fc95d9ca1423b346866
-          cd "$RUNNER_TEMP"
-          git init -q btp-reader
-          cd btp-reader
-          git fetch --quiet --no-tags --depth=1 https://github.com/google/talkback.git "$sha"
-          git -c advice.detachedHead=false checkout -q --detach FETCH_HEAD
-          test "$(git rev-parse HEAD)" = "$sha"
-          grep -Fq 'TfPu_release_16_2' version.gradle
-          test "$(git hash-object shared.gradle)" = c783e539d04078e89ffdcfa1c22f7d0a5342db45
-          test "$(git hash-object talkback/src/main/AndroidManifest.xml)" = c873e354c26a1b7f472dd77a975a6960562ff85f
-          echo "Reader verified $sha"
-          python3 - <<'PY'
-          from pathlib import Path
-          p=Path("shared.gradle")
-          b=p.read_text()
-          old='abiFilters "armeabi-v7a", "arm64-v8a"'
-          assert b.count(old)==1
-          p.write_text(b.replace(old,'abiFilters "x86_64"'))
-          p=Path("talkback/src/main/AndroidManifest.xml")
-          xml=p.read_text()
-          q='<intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>'
-          assert "android.intent.action.TTS_SERVICE" not in xml
-          p.write_text(xml.replace('<queries>','<queries>'+q,1) if '<queries>' in xml else xml.replace('</manifest>','<queries>'+q+'</queries></manifest>',1))
-          PY
-          printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
-          export ANDROID_SDK="$ANDROID_HOME"
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;35.0.0' 'ndk;21.4.7075529' > "$RUNNER_TEMP/sdk-reader.log" 2>&1
-          cat > "$RUNNER_TEMP/reader.gradle" <<'GRADLE'
-          def mirror = { repos ->
-            repos.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
-              if (repo.url?.host == 'repo.maven.apache.org') repo.url=java.net.URI.create("https://maven-central.storage-download.googleapis.com/maven2/")
-            }
-          }
-          gradle.settingsEvaluated { settings ->
-            mirror(settings.pluginManagement.repositories)
-            mirror(settings.dependencyResolutionManagement.repositories)
-          }
-          allprojects {p ->
-            mirror(p.buildscript.repositories)
-            mirror(p.repositories)
-          }
-          GRADLE
-          ok=false
-          for mode in mirror normal; do
-            args=()
-            if [ "$mode" = mirror ]; then args+=(-I "$RUNNER_TEMP/reader.gradle"); fi
-            if gradle --no-daemon --max-workers=2 --console=plain -Dorg.gradle.parallel=false "${args[@]}" :assemblePhoneDebug > "$RUNNER_TEMP/reader.log" 2>&1; then ok=true;break;fi
-            grep -Eo 'status code [0-9]+|Could not resolve|Could not find|UnknownHostException|No space left|Compilation error|BUILD FAILED|What went wrong|ndk-build|[[:alnum:]_]+[.]gradle[: ]+[0-9]+|[[:alnum:]_]+[.]java:[0-9]+' "$RUNNER_TEMP/reader.log" | head -12 || true
-            grep -Eiq '429|Could not resolve|Could not find|timeout|timed out' "$RUNNER_TEMP/reader.log" || break
-          done
-          "$ok"
-          mapfile -t files < <(find build/outputs/apk/phone/debug -name '*.apk' -type f)
-          test "${#files[@]}" = 1
-          tool="$ANDROID_HOME/build-tools/35.0.0"
-          "$tool/apksigner" verify "${files[0]}"
-          "$tool/aapt" dump badging "${files[0]}" > "$RUNNER_TEMP/tool-meta"
-          grep -q "^package: name='com.android.talkback'" "$RUNNER_TEMP/tool-meta"
-          grep -q "versionName='TfPu_release_16_2" "$RUNNER_TEMP/tool-meta"
-          cp "${files[0]}" "$RUNNER_TEMP/btp-reader.apk"
-          echo "Verified reader APK $(sha256sum "$RUNNER_TEMP/btp-reader.apk" | cut -d ' ' -f1)"
+          import os,zipfile,pathlib,hashlib,subprocess,re
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'candidate/app/build'
+          cfg=next((root/'generated/source/buildConfig/release').rglob('BuildConfig.java')).read_text()
+          for name in ['ORG_PROJECT','ORG_SITE','ORG_PUBLIC','PILOT_PROJECT','PILOT_SITE','PILOT_PUBLIC']:
+              assert name+' = "";' in cfg
+          apk,=(root/'outputs/apk/release').glob('*.apk')
+          sdk=pathlib.Path(os.environ['ANDROID_HOME'])/'build-tools'
+          tool=max((p for p in sdk.iterdir() if re.fullmatch(r'\d+\.\d+\.\d+',p.name)),key=lambda p:tuple(map(int,p.name.split('.'))))
+          verify=subprocess.run([tool/'apksigner','verify',apk],capture_output=True)
+          assert verify.returncode==1 and b'DOES NOT VERIFY' in verify.stderr+verify.stdout
+          badging=subprocess.check_output([tool/'aapt','dump','badging',apk],text=True,stderr=subprocess.DEVNULL)
+          for expected in ["package: name='cm.naxa.btp' versionCode='28' versionName='0.28'","sdkVersion:'26'","targetSdkVersion:'36'","launchable-activity: name='cm.naxa.btp.MainActivity'","android.permission.INTERNET"]:
+              assert expected in badging
+          for banned in ['application-debuggable','android.permission.ACCESS_FINE_LOCATION','android.permission.ACCESS_COARSE_LOCATION','android.permission.SEND_SMS']:
+              assert banned not in badging
+          with zipfile.ZipFile(apk) as z:
+              names=z.namelist()
+              assert z.testzip() is None and len(names)==len(set(names))
+              assert 'classes.dex' in names and 'resources.arsc' in names and 'AndroidManifest.xml' in names
+              assert not any(n.endswith(('.RSA','.DSA','.EC','.mp4','.mp3','.webm')) or 'runner.json' in n for n in names)
+              for asset in ('btp_start_family.webp','btp_start_nuit.webp','btp_start_jour.webp','brand.png'):
+                  assert any(n.endswith('/'+asset) for n in names)
+          print('BTP_UNSIGNED',hashlib.sha256(apk.read_bytes()).hexdigest(),apk.stat().st_size,'cm.naxa.btp 0.28 28 SDK26-36 profile=empty')
       - name: KVM
         id: kvm
         run: sudo chmod 666 /dev/kvm
       - name: Empreinte commune du paquet de test
         run: |
           echo "BTP_DEBUG $(sha256sum "$RUNNER_TEMP/candidate/app/build/outputs/apk/debug/app-debug.apk" | cut -d ' ' -f1)"
-      - uses: reactivecircus/android-emulator-runner@v2
-        if: steps.kvm.outcome == 'success'
-        with:
-          avd-name: btp26
-          api-level: 26
-          target: google_apis
-          profile: pixel
-          arch: x86
-          disable-animations: false
-          script: |
-            adb install -t "$RUNNER_TEMP/candidate/app/build/outputs/apk/debug/app-debug.apk"
-            adb install -t "$RUNNER_TEMP/candidate/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
-            adb shell settings put secure show_ime_with_hard_keyboard 1
-            sleep 18
-            adb shell svc power stayon true
-            adb shell input keyevent KEYCODE_WAKEUP
-            sleep 8
-            adb shell input keyevent KEYCODE_HOME
-            sleep 15
-            adb shell getprop ro.kernel.qemu | grep -q 1
-            adb shell settings put global animator_duration_scale 1
-            adb shell am force-stop cm.naxa.btp
-            sleep 2
-            sleep 2
-            sleep 2
-            adb shell am force-stop cm.naxa.btp
-            timeout -k 12s 4m adb shell am instrument -w -e timeout_msec 120000 -e reduced no -e class cm.naxa.btp.LaunchBtp028Test cm.naxa.btp.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/art26.log" 2>&1 || adb shell am force-stop cm.naxa.btp
-            timeout -k 12s 4m adb shell am instrument -w -e timeout_msec 120000 -e reduced no -e class cm.naxa.btp.RealBtp028Test cm.naxa.btp.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/host26.log" 2>&1 || adb shell am force-stop cm.naxa.btp
-            adb shell settings put global animator_duration_scale 0
-            sleep 2
-            timeout -k 12s 4m adb shell am instrument -w -e timeout_msec 120000 -e reduced yes -e class cm.naxa.btp.RealBtp028Test cm.naxa.btp.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/reduced26.log" 2>&1 || adb shell am force-stop cm.naxa.btp
-            adb logcat -d -v raw -s BTP_BOOT:I | grep -E "^sample=[0-9]+ dark=(true|false) rtl=(true|false) hash=-?[0-9]+$" > "$RUNNER_TEMP/frames26" || true
       - name: Vérifier l’image Android 35 officielle après la préparation du SDK
         id: sysimage
         if: always() && steps.kvm.outcome == 'success'
@@ -224,7 +165,7 @@ jobs:
           set -eu
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
           command -v sdkmanager >/dev/null || { echo BTP_SDK_UNAVAILABLE; exit 1; }
-          for spec in 35/google_apis 34/google_apis 36/google_apis 35/default; do
+          for spec in 35/google_apis 35/default; do
             target=${spec#*/}
             api=${spec%/*}
             echo "BTP_SDK preparing=$api/$target"
@@ -258,28 +199,7 @@ jobs:
             sleep 15
             adb shell svc wifi disable
             adb shell svc data disable
-            adb shell settings put system font_scale 2.0
-            adb logcat -c
-            adb -s emulator-5554 install -t -r "$RUNNER_TEMP/btp-reader.apk"
-            adb -s emulator-5554 shell am start -W -n cm.naxa.btp.test/.Wake >/dev/null
-            adb -s emulator-5554 shell cmd package query-services -a android.intent.action.TTS_SERVICE -c android.intent.category.DEFAULT | grep -qF cm.naxa.btp.test.ReaderSink028
-            adb -s emulator-5554 shell settings put secure tts_default_synth cm.naxa.btp.test
-            adb -s emulator-5554 shell settings put secure enabled_accessibility_services com.android.talkback/com.google.android.marvin.talkback.TalkBackService
-            adb -s emulator-5554 shell settings put secure accessibility_enabled 1
-            sleep 15
-            adb -s emulator-5554 shell dumpsys activity services com.android.talkback | grep -q 'TalkBackService'
-            adb -s emulator-5554 shell input keyevent BACK
-            adb -s emulator-5554 shell input keyevent HOME
-            adb -s emulator-5554 shell settings get system font_scale
-            adb logcat -c
-            timeout -k 12s 9m adb shell am instrument -w -e timeout_msec 470000 -e class cm.naxa.btp.Entry028Test#spoken cm.naxa.btp.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/spoken.log" 2>&1 || adb shell am force-stop cm.naxa.btp
-            adb logcat -d -v raw -s BTP_SILENT:I | grep -E "^matched=[012]$" > "$RUNNER_TEMP/voice" || true
-            adb logcat -d -v raw -s BTP_SILENT:I | grep -E "^(created|caller=true|caller=false)$" | sort | uniq -c | sed "s/^/BTP_PROBE /" || true
-            adb shell dumpsys activity services cm.naxa.btp.test | grep -c ReaderSink028 | sed 's/^/BTP_BINDS /' || true
-            adb logcat -b events -d | grep -ic 'tts_speak_success.*cm.naxa.btp.test' | sed 's/^/BTP_TTS /' || true
-            adb shell dumpsys activity service cm.naxa.btp.test/.ReaderSink028 | grep -oE 'BTP_COUNT [0-9]+ [0-9]+ [0-9]+ [0-9]+' > "$RUNNER_TEMP/counters" || true
-            adb shell settings put secure accessibility_enabled 0
-            adb shell settings delete secure tts_default_synth
+            timeout -k 12s 7m adb shell am instrument -w -e timeout_msec 320000 -e class cm.naxa.btp.Delta028Test,cm.naxa.btp.DeltaHome028Test cm.naxa.btp.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/delta.log" 2>&1 || adb shell am force-stop cm.naxa.btp
       - name: Vérifier les assertions et les mesures sans données métier
         if: always()
         shell: python
@@ -287,7 +207,7 @@ jobs:
           import os,pathlib,re,hashlib
           root=pathlib.Path(os.environ['RUNNER_TEMP'])
           passed=True
-          checks=[["spoken",1],["art26",4],["host26",1],["reduced26",1]]
+          checks=[["delta",4]]
           for name,count in checks:
               path=root/(name+'.log')
               log=path.read_text() if path.exists() else ''
@@ -296,17 +216,6 @@ jobs:
               print('BTP_CASES',name,count,ok,re.findall(r'OK \([0-9]+ tests?\)|Tests run: [0-9]+,  Failures: [0-9]+',log))
               for case in re.split(r'(?m)^\d+\) ',log)[1:]:
                   print('BTP_FAILED',name,re.findall(r'^\w+\(cm\.naxa\.btp\.\w+Test\)|[a-zA-Z0-9_]+\.kt:\d+|[a-zA-Z]+(?:Error|Exception)|Case P[0-9]{3}|P[0-9]{3}|Wrong result background|Missing result ink|Result overflows|Failed to assert|Failed to inject|No node found|Expected exactly|could not find|Cannot find|Failed to perform|expected:<[0-9]+> but was:<[0-9]+>|No compose hierarchies|not displayed|Layout028 w=[0-9]+ h=[0-9]+ lines=[0-9]+ width=[a-z]+ height=[a-z]+',case)[:28])
-          frames=(root/'frames26').read_text().splitlines() if (root/'frames26').exists() else []
-          for item in frames: print('BTP_FRAME',26,item)
-          passed &= len(frames)==12 and len(set(frames))==12
-          for f in ['frames26','art26.log','host26.log','reduced26.log']: (root/f).unlink(missing_ok=True)
-          spoken=set((root/'voice').read_text().splitlines()) if (root/'voice').exists() else set()
-          print('BTP_SPOKEN',sorted(spoken))
-          passed &= spoken=={'matched=0','matched=1','matched=2'}
-          counts=(root/"counters").read_text().strip().split() if (root/"counters").exists() else []
-          print('BTP_SINK',counts)
-          passed &= len(counts)==5 and all(int(x)>0 for x in counts[1:])
-          (root/"counters").unlink(missing_ok=True)
           assert passed
       - name: Effacer les fichiers temporaires
         if: always()
@@ -317,5 +226,4 @@ jobs:
           for name in ('receive.key','p111.log','rh.log','reg.log','contract.log','test.log','update.log','fixture-build.log','fixture.gradle','build.log','recipient.txt'): (root/name).unlink(missing_ok=True)
           if (root/'rh').is_dir(): shutil.rmtree(root/'rh')
           if (root/'candidate').is_dir(): shutil.rmtree(root/'candidate')
-          for name in ["spoken.log","btp-reader.apk","reader.log","voice","boundary"]: (root/name).unlink(missing_ok=True)
-          shutil.rmtree(root/'btp-reader',ignore_errors=True)
+          (root/"delta.log").unlink(missing_ok=True)
