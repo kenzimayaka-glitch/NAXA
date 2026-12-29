@@ -1,4 +1,4 @@
-name: Edu · Salle native privée 22
+name: Edu · Classe, révocation, photo et reprise locale 22
 on:
   push:
     branches: ['work/edu-22-lab']
@@ -11,10 +11,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 38
     env:
-      SOURCE: "c3b4b645080aa79c85ea03e3f8a18f92fa6a6261"
+      SOURCE: "959376c7259f56b4274c8532e518165dbdd44c59"
       LANE: ea
       PGDATABASE: campus237_cases_ci
-      PACK: "0c7482985ac526177e9665305a0d78a1057ae1e5d65b643883bf729f7aac4e4f"
+      PACK: "53118f93a4a53fb2fe12b9871b78cf4dae679655670194a00390aa77ee232311"
     steps:
       - name: Préparer une réception à usage unique
         id: delivery
@@ -103,26 +103,104 @@ jobs:
           assert len(payload['entries'])==334
           print("EDU_INTEGRITY",env['SOURCE'],env['PACK'],len(payload['entries']))
           PY
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-java@v4
         with:
-          node-version: 22
-      - name: Médias individuels et retrait en lecture sur PostgreSQL éphémère
-        working-directory: audrey
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-disabled: true
+          gradle-version: "8.7"
+      - name: Configurer le miroir Maven Central de Google pour ce runner
         run: |
           set -euo pipefail
-          npm install --ignore-scripts --no-fund --no-audit pg@8.16.3
-          export PGPASSWORD=$(openssl rand -hex 24)
-          docker run -d --name edu-events -p 127.0.0.1:15432:5432 -e POSTGRES_PASSWORD="$PGPASSWORD" -e POSTGRES_DB=edu_events postgres:16-alpine
-          trap 'docker rm -f edu-events >/dev/null 2>&1 || true' EXIT
-          for i in {1..30}; do docker exec edu-events pg_isready -h 127.0.0.1 -U postgres >/dev/null && break; sleep 1; done
-          node apps/web/campus237/test/event-media.pg.mjs
-      - name: Fermer les salles et le laboratoire
-        if: always()
+          base=https://maven-central.storage-download.googleapis.com/maven2/
+          curl -fsSL --max-time 20 --retry 2 "${base}org/jetbrains/kotlin/kotlin-reflect/1.9.22/kotlin-reflect-1.9.22.pom" -o /dev/null
+          init="${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          mkdir -p "$init"
+          cat >"$init/naxa-central.gradle" <<'GROOVY'
+          settingsEvaluated { s ->
+              [s.pluginManagement.repositories,s.dependencyResolutionManagement.repositories].each { repos ->
+                  repos.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url.host in ['repo.maven.apache.org','repo1.maven.org']) {
+                          repo.url = java.net.URI.create("https://maven-central.storage-download.googleapis.com/maven2/")
+                      }
+                  }
+              }
+          }
+          GROOVY
+      - name: Compiler la variante de recette sans identité de production
+        id: compilation
+        working-directory: audrey
+        env:
+          NAXA_EDU_PORTAL_URL: https://edu.invalid
+          NAXA_EDU_SUPABASE_URL: https://edu.invalid
+          NAXA_EDU_PUBLISHABLE_KEY: sb_publishable_syntheticfixture
         run: |
-          if [ -f "$RUNNER_TEMP/lab" ]; then
-            grep -E '^(EDU_|Error|TypeError|SyntaxError|AssertionError|ReferenceError|    at .*.mjs:|error:)' "$RUNNER_TEMP/lab" | cut -c1-158 | head -50 || true
-          fi
-          if [ -f "$RUNNER_TEMP/server.pid" ]; then kill "$(cat "$RUNNER_TEMP/server.pid")" || true; fi
-          docker rm -f edu-sfu edu-pg >/dev/null 2>&1 || true
-          rm -f "$RUNNER_TEMP/edu.yaml" "$RUNNER_TEMP/lab" "$RUNNER_TEMP/recipient.key"
-          rm -rf -- "$GITHUB_WORKSPACE/audrey"
+          set -euo pipefail
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 600 /dev/kvm
+          gradle --no-daemon --configure-on-demand --max-workers=2 :campus237:assembleDebug :campus237:assembleDebugAndroidTest
+          find apps/android/campus237/build/intermediates/merged_manifests -name AndroidManifest.xml | head -1 | xargs grep -oE 'android.permission.[A-Z_]+' | sort -u
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump permissions apps/android/campus237/build/outputs/apk/debug/*.apk | grep "^uses-permission"
+          cat >"$RUNNER_TEMP/auth.sh" <<'SH'
+          set -euo pipefail
+          api="$1"
+          out="proof/$api"
+          mkdir -p "$out"
+          pkg=cm.naxa.campus237
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "$api"
+          adb install -t audrey/apps/android/campus237/build/outputs/apk/debug/*.apk
+          adb install -t audrey/apps/android/campus237/build/outputs/apk/androidTest/debug/*.apk
+          if [ "$api" -ge 33 ]; then adb shell pm grant "$pkg" android.permission.POST_NOTIFICATIONS; fi
+          failed=0
+          instrument(){
+            adb shell am instrument -w -e class "$pkg.$1" "$pkg.test/androidx.test.runner.AndroidJUnitRunner" >"$RUNNER_TEMP/report-$api"
+            grep -E '^(OK |Tests run:|[0-9]+\)|[[:space:]]*at cm.naxa.campus237.|FAILURES|java.lang.[A-Za-z]+(Error|Exception):|INSTRUMENTATION_|Process crashed|androidx.compose.ui.test.ComposeTimeoutException)' "$RUNNER_TEMP/report-$api" | cut -c1-180 | head -24 || true
+            if grep -q "^OK ($2 tests\{0,1\})" "$RUNNER_TEMP/report-$api"; then echo "EDU_VALID $api $1"; else failed=1; fi
+          }
+          instrument 'EduResidualTest#masterclassBackAndFrameTimings' 1
+          adb exec-out run-as "$pkg" cat files/motion/frame-ns.csv > "$out/frame-ns.csv"
+          for i in {0..10};do adb exec-out run-as "$pkg" cat "files/motion/step-$i.png" > "$out/step-$i.png";done
+          test "$failed" = 0
+          SH
+      - name: Atelier, confidentialité et changement de période API 35
+        if: ${{ !cancelled() && steps.compilation.outcome == 'success' }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: default
+          profile: pixel_6
+          avd-name: eduAuth35
+          disk-size: 4096M
+          emulator-boot-timeout: 420
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-front emulated -camera-back none
+          disable-animations: false
+          script: bash "$RUNNER_TEMP/auth.sh" 35
+      - name: Mesures FrameMetrics et séquence du geste instrumenté
+        if: ${{ !cancelled() && steps.compilation.outcome == 'success' }}
+        run: |
+          python3 -m pip install -q --target "$RUNNER_TEMP/tools" imageio-ffmpeg==0.6.0
+          PYTHONPATH="$RUNNER_TEMP/tools" python3 - <<'PY'
+          import statistics,hashlib,subprocess,pathlib,imageio_ffmpeg
+          for api in ('35',):
+            root=pathlib.Path('proof')/api
+            frames=[(root/f'step-{i}.png').read_bytes() for i in range(11)]
+            assert all(b.startswith(b'\x89PNG') and b[-8:-4]==b'IEND' for b in frames)
+            unique=len({hashlib.sha256(b).hexdigest() for b in frames})
+            assert unique>=8,unique
+            values=sorted(int(x)/1e6 for x in (root/'frame-ns.csv').read_text().split(','))
+            assert len(values)>=8
+            print('EDU_MOTION',api,'distinct',unique,'frames',len(values),'median_ms',round(statistics.median(values),2),'p95_ms',round(values[int(.95*(len(values)-1))],2),'over16_67ms',sum(x>1000/60 for x in values))
+            subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(),'-loglevel','error','-framerate','8','-i',str(root/'step-%d.png'),'-an','-c:v','libx264','-vf','pad=ceil(iw/2)*2:ceil(ih/2)*2','-pix_fmt','yuv420p',str(root/'gesture.mp4')],check=True)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: edu-22-gesture-focus35
+          path: proof/
+          retention-days: 7
+      - name: Fermer la recette
+        if: always()
+        run: rm -f -- "$RUNNER_TEMP/recipient.key" && rm -rf -- "$GITHUB_WORKSPACE/audrey"
