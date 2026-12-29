@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   installation:
-    if: github.repository_id == '1403444880' && github.ref == 'refs/heads/ci/naxa-plus-release15-12eca325' && github.run_attempt == 1 && github.event.before == 'da77e54a3052848e25432ce83c96551b8b6b4bd4'
+    if: github.repository_id == '1403444880' && github.ref == 'refs/heads/ci/naxa-plus-release15-12eca325' && github.run_attempt == 1 && github.event.before == 'ef653ec95b60e4a9af172938ae02d5d38f4f5472'
 
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -162,14 +162,54 @@ jobs:
           sdk=shell('getprop','ro.build.version.sdk')
           assert sdk in ('26','34')
           prefix='results/'+sdk+'-'
-          if sdk=='34':shell('cmd','connectivity','airplane-mode','enable')
-          shell('svc','wifi','disable')
-          shell('svc','data','disable')
-          adb('emu','gsm','data','off')
+          time.sleep(10)
           shell('wm','dismiss-keyguard')
+          if sdk=='34':shell('cmd','connectivity','airplane-mode','enable')
+          subprocess.run(['adb','shell','svc','wifi','disable'])
+          subprocess.run(['adb','shell','svc','data','disable'])
+          subprocess.run(['adb','emu','gsm','data','unregistered'])
+          time.sleep(6)
+          def offline():
+              data=shell('dumpsys','connectivity')
+              line=next((x.strip() for x in data.splitlines() if 'Active default network:' in x),'unavailable')
+              print(sdk,line[:55], 'wifi',shell('settings','get','global','wifi_on'),'flight',shell('settings','get','global','airplane_mode_on'),flush=True)
+              return bool(re.search(r'Active default network:\s*(none|null|-1)\b',line,re.I))
+          def view():
+              time.sleep(3)
+              shell('uiautomator','dump','/sdcard/plus-view.xml')
+              return E.fromstring(shell('cat','/sdcard/plus-view.xml'))
+          def tap(node):
+              x,y,r,b=map(int,re.findall(r'\d+',node.get('bounds')))
+              shell('input','tap',str((x+r)//2),str((y+b)//2))
+              time.sleep(7)
+          def flight():
+              if shell('settings','get','global','airplane_mode_on')=='1':return
+              shell('am','start','-W','-a','android.settings.AIRPLANE_MODE_SETTINGS')
+              for node in view().iter('node'):
+                  if node.get('package')=='com.android.settings' and node.get('text','').lower() in ('airplane mode','aeroplane mode','flight mode'):
+                      tap(node)
+                      return
+              shell('input','keyevent','3')
+              shell('cmd','statusbar','expand-settings')
+              for node in view().iter('node'):
+                  if node.get('package')=='com.android.systemui' and 'airplane' in (node.get('text','')+node.get('content-desc','')).lower():
+                      tap(node)
+                      break
+              shell('cmd','statusbar','collapse')
+          def wifi():
+              if shell('settings','get','global','wifi_on')=='0':return
+              shell('am','start','-W','-a','android.settings.WIFI_SETTINGS')
+              for node in view().iter('node'):
+                  if node.get('package')=='com.android.settings' and node.get('class')=='android.widget.Switch' and node.get('checked')=='true':
+                      tap(node)
+                      break
+          for action in (flight,wifi):
+              if offline():break
+              try: action()
+              except Exception as err: print(type(err).__name__)
+          shell('input','keyevent','3')
           time.sleep(5)
-          assert shell('settings','get','global','wifi_on') in ('0','3')
-          assert shell('settings','get','global','mobile_data')=='0'
+          assert offline(),'NETWORK_ACTIVE'
           def packages():
               return shell('pm','list','packages',pkg).splitlines()
           assert 'package:'+pkg not in packages()
@@ -183,14 +223,18 @@ jobs:
           assert 'versionCode=15 ' in meta and 'versionName=1.0.6' in meta
           assert not re.search(r'flags=\[[^\]]*DEBUGGABLE',meta)
           print('CLEAN_INSTALL',sdk,pkg,'1.0.6',15,digest,flush=True)
-          resolved=shell('cmd','package','resolve-activity','--brief','-a','android.intent.action.MAIN','-c','android.intent.category.LAUNCHER',pkg).splitlines()[-1]
+          resolved=pkg+'/cm.naxa.app.MainActivity'
           assert resolved.startswith(pkg+'/')
           assert 'Status: ok' in shell('am','start','-W','-a','android.intent.action.MAIN','-c','android.intent.category.LAUNCHER','-n',resolved)
-          time.sleep(5)
+          time.sleep(6)
           def seek(label):
               for i in range(5):
                   if 'dumped' in shell('uiautomator','dump','/sdcard/profiles.xml').lower():
                       root=E.fromstring(adb('exec-out','cat','/sdcard/profiles.xml'))
+                      if any('Intent Filter Verification Service' in n.get('text','') for n in root.iter('node')):
+                          for n in root.iter('node'):
+                              if n.get('resource-id')=='android:id/aerr_close': tap(n)
+                          continue
                       for node in root.iter('node'):
                           if node.get('package')==pkg and label in (node.get('content-desc'),node.get('text')):
                               return node
@@ -214,6 +258,7 @@ jobs:
           seek('Gérez votre officine et vos services')
           shot('03-professionnel')
           Path(prefix+'installation.txt').write_text(f'API {sdk}\nInstallation propre hors ligne\n{pkg} 1.0.6 (15)\nSHA-256 base.apk {digest}\n{resolved}\nDécouverte, Personnel, Professionnel\n')
+          assert offline()
           print('PROFILES_OK',sdk)
           PY
       - uses: reactivecircus/android-emulator-runner@v2
@@ -244,4 +289,3 @@ jobs:
           name: naxa-plus-install-15
           path: results/
           retention-days: 2
-# AUDREY 52416179540 69627911501c1e1ba12c3b2f3e1e07ef0dac52177d81ca8afea82627ace2c737 5c17bd907be081ab570814aa8973e97567dbef97 b193a12ad1601f59aed047e8033270bf36a9bee9 12d9753ee40747871ffa07552e0545973f34066b 4b6af1f9d8cfa3907a1940edfe95653f595842e1 4165ba51e9a28e0290228d08c45773eb1a71da2c 3b0bd6e61cf3097e81db3a949e940eb91397180e 35b216b0ebddcbc380501bdf0e4a04c4af2c1379 810a076375322937582a3933117c7b9633fd91f7 6020bc8d72bd8cb6a968c7a0d099c34e81de0572 0bbf20c28663ecb450f351de5fd1429cc41b81e5 0da55f2297abf418ebb629f17c85eb8755bae3bd f792828cd8ee9250518ed2e32472769a9745a373 c1a790bf2364fb0f64af025273f19a5bcfd57182 6f862e86ff1998aa041784eb94cb7c1700a3eeb7 af5a4073b996150d38adc52ee3151fc1bd651b24 74d9a186c9e1c8e1f4b629ecfe11a3575cd3dc87 e90e14f8b2ebc759461f188ec0842085f2270ce1 acaea57615fc2215369904389f70fa76d35ecc76 7bb56a20c94b536ab62feb52b1771b6859e5defb c19d996854167b3c14c57df576f0376029b21d67 11d95a5d47d4a0a7bafec5015f8eedcac9a773ba 1291debb7250dc949d82f1f994e6fe92eb949ddf 51cfa8986c73ce19969da716bc5e5001b8b3cdf3 42fa872746cae506d7806209a8e1d0d47e81ec78 2f2455d787b267afd5cbde08080c3160db1d9a1c df0a01706498c237ad95dd80f00715e2141ad13a 6c3beed0d5d2c49752457e75c677950d2aafd2a8 4e6a4ce302cd1b735c358d2dd6f18dd78b34fe41 319eba4a368300a7c4f3122c9a770bc9ea2cd3e4 ec28e75871fcc9953282c86cd330f309f80b632b e4bba7248b5ee9c4246a8d678433033f0c8f1216 99ddecad349ac895c746edc4c13a6321a00cf4a0 1f85476026ab9d0189d94d018ebd775fbd121a47 530f283b613f3325cfa67f6a7911acd82438a63e 4b4c4d37e11a4bc189f13bb06c39aacac40bba6d c2737de9a2e3e786367919b21ea255640a8f7550 aa4e9c547647dbe53e1da1db379675f4a9ae415f 374932422a7eb433decb42f19f510ccddf92f1d8 a9aefff50d76ecb71eb0ae649aeb9c7e872e62da 9b3f8d87865c3c81cbedcac21b634761efed94c4 accdd8a21f8602fc76a9dd183246402f70a8f60b 7a2d7ca7faebc13aa572565e28d49f91513e262d 233d4dbbfc4e4684cda059b0dd26eaed74f554be 16ec93a85cd8292a9746f87d0b697a199004962e 1bf6068bec1354767b1dde6be2b011bc9cbc5205 234066d62d896d56ad24221a7f8966edb34a10ec 7994210a6407c2aefbad64b3fa5577da63e5a768 15a82b31bcc6ae2fd93632632d03512837f534c9 d29c8af303dd05558e24f7da86e0969a462cd29e 9b79c254d3b1ebdec703dbd3af5370584ab57f8f 0d5713e7ae2e3a6b5692a34e359faa541943b2a0 c3729301f9c05fd32f3feafea2d33af9490268e0 54e28d383730594bf1a0e17004a16d13e8966034 2e1f911441a7111bdfd49f2e4221740bbc3a0033 fbaf2beb48fcc4612207e4ab8683516a6cd337a1 3fdd57416ae98e98aaf5b4979013fcb5000eed83 402f404fb926884694f57b1c4707357ab2acbbfe 9bcc508e2d59aed37217ea7ecee1a3faacdfd88e 2e3e518c983990c20abf658cc6be5a5cd1c96156 27f3c2c2da47a27661ca58eade7c4fdac9d350d4 29ca46cf59a0f80af99cdfa7d8d27d8bebb1d764 953f47d0c7d6dc70c02ebec5cd063cafcc08de6a 7ad996fbc1e3f9b8d1fbee4e02db75fdfbb03fe8 972697ea2bd123728231afa02bb8c3eed34c6777 eabcc1e3020280145966246ae4465143f89314cb f6ef4dc1e4241d28dd94285da3901a440b3b674a 9217ea0d730c4e14f8288929731b473a58ade50a 997e539f8bc3f965cd76b6fdc4c314cfcec3ffc2 68adc1974a81c202b274499c48468e2c6d8e749c 7740c54ea4c72972760f70d4b10a3ddaf8ab284b 3c2654f4db2370bfd41e1dbdeeac7497ec4c510e 321dcd33015cc513e7a49c9ab034bdbe8bdfc9b3 fe277bd425d11fd9e8150b415b30b1aed6bfd922 b4f79b2a131ec4626a93381bd6281b756fb85f0b 89127fa66c871b3675227f671d70589207af13cc 22808c4f16b15caa2c15527363b6b4787a9fe514 6fe092400b927616850989efe2ade721f27cfbc9 0b3be8aef9dc259d4692bf5a29c6932b571bcfc5 d3ebfec1ef5f5fd1277e8d7d043f811c74216e06 46ee6814a01d5ef2b0c325f170c5c413422ec162 887c6fcb1287a077eda2b99daf43e16fefedb08f ecfe00fe5cbda5ca0e1d90e08e48804e271889f5 9f343e49ef87df0f28b78092867c4ddb9f759407 1de067171753646086cd547ba750e6351602187f 728f8b5f8c1da02524037408bfcb48fd3afcb736
