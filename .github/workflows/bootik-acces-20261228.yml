@@ -15,6 +15,82 @@ jobs:
       matrix:
         api: [26]
     steps:
+      - run: |
+          sudo chmod 666 /dev/kvm
+          cat > guard.sh <<'SH'
+          set -euo pipefail
+          pkg=cm.naxa.bootik
+          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          api=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
+          test "26" = "$api"
+          case "$api" in 26|35) ;; *) exit 2;; esac
+          for retry in {1..6}; do
+            timeout 18 adb wait-for-device || continue
+            if test "$(adb shell id -u 2>/dev/null | tr -d '\r')" = 0; then break; fi
+            timeout 20 adb root || true
+            sleep 4
+          done
+          timeout 40 adb wait-for-device
+          test "$(adb shell id -u | tr -d '\r')" = 0
+          sleep 10
+          adb shell 'iptables -I OUTPUT 1 ! -o lo -j DROP && ip6tables -I OUTPUT 1 ! -o lo -j DROP'
+          offline() {
+            adb shell 'iptables -C OUTPUT ! -o lo -j DROP && ip6tables -C OUTPUT ! -o lo -j DROP' || return 9
+            adb shell 'ip link show lo' | grep -q LOOPBACK || return 9
+            adb shell 'for addr in 192.0.2.1 2001:db8::1; do
+              case "$addr" in *:*) family=-6;; *) family=-4;; esac
+              if out=$(ip "$family" route get "$addr" 2>&1); then
+                case " $out " in *" dev lo "*) echo "ROUTE $family loopback-only";; *) echo "ROUTE $family unsafe"; exit 9;; esac
+              else
+                case "$out" in *unreachable*|*"No route"*) echo "ROUTE $family unreachable";; *) echo "$out"; exit 9;; esac
+              fi
+            done' || return 9
+          }
+          adb shell 'ip -4 route get 192.0.2.1 2>&1 || true; ip -6 route get 2001:db8::1 2>&1 || true' | head -6
+          adb emu gsm data off || true
+          isolate() {
+            adb shell svc wifi disable || true
+            adb shell svc data disable || true
+            adb shell 'for net in eth0 eth1 wlan0 wlan1 rmnet0 rmnet_data0 radio0; do if ip link show "$net" >/dev/null 2>&1; then ip link set "$net" down || true; fi; done'
+          }
+          for n in {1..4}; do
+            isolate
+            sleep 4
+            if offline; then
+              sleep 4
+              if offline; then echo "OREO_OFFLINE_PAIR attempt=$n"; break; fi
+            fi
+            echo "WAITING_FOR_OFFLINE attempt=$n"
+            adb shell 'ip route get 192.0.2.1 2>/dev/null || true; ip -6 route get 2001:db8::1 2>/dev/null || true' | sed -n 's/.* dev \([^ ]*\).*/interface=\1/p'
+          done
+          offline
+          sleep 3
+          offline
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard || true
+          test "$api" = 26
+          adb shell wm size 720x1600
+          adb shell wm density 320
+          adb shell settings put system font_scale 2.0
+          adb shell settings put secure show_ime_with_hard_keyboard 0
+          sleep 3
+          adb shell wm size
+          adb shell wm density
+          adb shell settings get system font_scale
+          isolate
+          sleep 4
+          offline
+          echo OREO_READY
+          SH
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          emulator-boot-timeout: 260
+          api-level: 26
+          arch: x86_64
+          emulator-options: -no-window -noaudio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -dns-server 127.0.0.1
+          disable-animations: false
+          avd-name: oreocheck
+          script: bash guard.sh
       - name: Préparer une clé temporaire propre à cet émulateur
         id: recipient
         run: |
@@ -592,17 +668,28 @@ jobs:
           done
           timeout 40 adb wait-for-device
           test "$(adb shell id -u | tr -d '\r')" = 0
-          offline() {
-            adb shell 'if ip route get 192.0.2.1 >/dev/null 2>&1 || ip -6 route get 2001:db8::1 >/dev/null 2>&1; then exit 9; fi'
-          }
           sleep 10
+          adb shell 'iptables -I OUTPUT 1 ! -o lo -j DROP && ip6tables -I OUTPUT 1 ! -o lo -j DROP'
+          offline() {
+            adb shell 'iptables -C OUTPUT ! -o lo -j DROP && ip6tables -C OUTPUT ! -o lo -j DROP' || return 9
+            adb shell 'ip link show lo' | grep -q LOOPBACK || return 9
+            adb shell 'for addr in 192.0.2.1 2001:db8::1; do
+              case "$addr" in *:*) family=-6;; *) family=-4;; esac
+              if out=$(ip "$family" route get "$addr" 2>&1); then
+                case " $out " in *" dev lo "*) echo "ROUTE $family loopback-only";; *) echo "ROUTE $family unsafe"; exit 9;; esac
+              else
+                case "$out" in *unreachable*|*"No route"*) echo "ROUTE $family unreachable";; *) echo "$out"; exit 9;; esac
+              fi
+            done' || return 9
+          }
+          adb shell 'ip -4 route get 192.0.2.1 2>&1 || true; ip -6 route get 2001:db8::1 2>&1 || true' | head -6
           adb emu gsm data off || true
           isolate() {
             adb shell svc wifi disable || true
             adb shell svc data disable || true
             adb shell 'for net in eth0 eth1 wlan0 wlan1 rmnet0 rmnet_data0 radio0; do if ip link show "$net" >/dev/null 2>&1; then ip link set "$net" down || true; fi; done'
           }
-          for n in {1..10}; do
+          for n in {1..4}; do
             isolate
             sleep 4
             if offline; then
