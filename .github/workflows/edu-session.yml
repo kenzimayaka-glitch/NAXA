@@ -1,0 +1,190 @@
+name: Edu · Sessions Android
+on:
+  push:
+    branches: ['work/edu-session-29']
+    paths: ['.github/workflows/edu-session.yml']
+permissions:
+  contents: read
+jobs:
+  archive:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/work/edu-session-29'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      SOURCE: 'f9ad19b295f6848faf8634fcfc4ed72dbbe2a887'
+      LANE: esession
+      PACK: '73e4e5d581c10f131edb3947ce95a10ea633a7ff6d56bf299a9efe4ebbf787b4'
+    steps:
+      - name: Préparer une réception à usage unique
+        id: delivery
+        run: |
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          k=X25519PrivateKey.generate()
+          (Path(os.environ['RUNNER_TEMP'])/'recipient.key').write_bytes(k.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=k.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:print('pub='+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: delivery-esession-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Vérifier la révision et chaque fichier source Audrey
+        id: verified
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, os, urllib.request, urllib.error, time, base64, json, zlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from pathlib import Path
+          env=os.environ
+          lane=env['LANE']
+          context=(':'.join([env['GITHUB_RUN_ID'],lane,env['SOURCE'],env['PACK']])).encode()
+          prefix='# receipt '+env['GITHUB_RUN_ID']+' '+lane+' '
+          url='https://api.github.com/repos/'+env['GITHUB_REPOSITORY']+'/contents/review/edu-session/receipt-0.txt?ref=work%2Fedu-session-29'
+          request=urllib.request.Request(url,headers={'Authorization':'Bearer '+env['GH_TOKEN'],'Accept':'application/vnd.github.raw+json','Cache-Control':'no-cache'})
+          for attempt in range(120):
+              try:
+                  pieces=[]
+                  for part in [0,1]:
+                      u=url.replace('receipt-0.txt','receipt-'+str(part)+'.txt')
+                      rq=urllib.request.Request(u,headers={'Authorization':'Bearer '+env['GH_TOKEN'],'Accept':'application/vnd.github.raw+json','Cache-Control':'no-cache'})
+                      with urllib.request.urlopen(rq,timeout=20) as response: text=response.read().decode()
+                      pieces.append(''.join(s[len(prefix):] for s in text.splitlines() if s.startswith(prefix)))
+                  if all(pieces):
+                      record=''.join(pieces)
+                      break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,429,500,502,503,504):raise
+              except (TimeoutError,urllib.error.URLError):pass
+              time.sleep(6)
+          else:raise SystemExit('Reception Audrey timeout')
+          data=base64.b64decode(record,validate=True)
+          secret=Path(env['RUNNER_TEMP'])/'recipient.key'
+          private=X25519PrivateKey.from_private_bytes(secret.read_bytes())
+          secret.unlink()
+          shared=private.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=context).derive(shared)
+          raw=AESGCM(key).decrypt(data[32:44],data[44:],context)
+          if hashlib.sha256(raw).hexdigest()!=env['PACK']:raise SystemExit('Unexpected input')
+          payload=json.loads(zlib.decompress(raw))
+          if payload['source']!=env['SOURCE'] or not payload['entries']:raise SystemExit('Wrong source')
+          cache=Path('objects')
+          if lane.startswith('e'):cache=cache/'integration'/'FAMILLE-NAXA'
+          output=Path('.')
+          output.mkdir(exist_ok=True)
+          for name,(digest,base,body) in payload['entries'].items():
+              for path in (name,base):
+                  if path and (Path(path).is_absolute() or '..' in Path(path).parts or '.git' in Path(path).parts):raise SystemExit('Path denied')
+              if base and name.startswith('apps/android/campus237/src/main/res/drawable-nodpi/edu_start_'):
+                  assert name==base and name.endswith('.webp')
+                  content=base64.b64decode(body,validate=True)
+              elif base:
+                  if len(digest)!=40 or not all(c in '0123456789abcdef' for c in digest):raise SystemExit('invalid object')
+                  endpoint='https://api.github.com/repos/'+env['GITHUB_REPOSITORY']+'/git/blobs/'+digest
+                  for retry in range(4):
+                      try:
+                          with urllib.request.urlopen(urllib.request.Request(endpoint,headers={'Authorization':'Bearer '+env['GH_TOKEN'],'Accept':'application/vnd.github+json'}),timeout=40) as resp:
+                              obj=json.load(resp)
+                          if obj['sha']!=digest or obj['encoding']!='base64':raise SystemExit('Blob mismatch')
+                          content=base64.b64decode(obj['content'])
+                          break
+                      except urllib.error.HTTPError as err:
+                          if retry==3 or err.code not in [429,500,502,503,504]:raise
+                          time.sleep(5)
+              else:content=body.encode()
+              git=hashlib.sha1(b'blob '+str(len(content)).encode()+b'\0'+content).hexdigest()
+              if digest!=git:raise SystemExit('Mismatch for '+name)
+              dest=output/name
+              dest.parent.mkdir(parents=True,exist_ok=True)
+              dest.write_bytes(content)
+          assert len(payload['entries'])==202
+          print("EDU_INTEGRITY",env['SOURCE'],env['PACK'],len(payload['entries']))
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-disabled: true
+          gradle-version: "8.7"
+      - name: Configurer le miroir Maven Central de Google pour ce runner
+        run: |
+          set -euo pipefail
+          base=https://maven-central.storage-download.googleapis.com/maven2/
+          curl -fsSL --max-time 20 --retry 2 "${base}org/jetbrains/kotlin/kotlin-reflect/1.9.22/kotlin-reflect-1.9.22.pom" -o /dev/null
+          init="${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          mkdir -p "$init"
+          cat >"$init/naxa-central.gradle" <<'GROOVY'
+          settingsEvaluated { s ->
+              [s.pluginManagement.repositories,s.dependencyResolutionManagement.repositories].each { repos ->
+                  repos.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url.host in ['repo.maven.apache.org','repo1.maven.org']) {
+                          repo.url = java.net.URI.create("https://maven-central.storage-download.googleapis.com/maven2/")
+                      }
+                  }
+              }
+          }
+          GROOVY
+      - name: Compilation Android isolée
+        env:
+          NAXA_EDU_PORTAL_URL: https://edu.invalid
+          NAXA_EDU_SUPABASE_URL: https://edu.invalid
+          NAXA_EDU_PUBLISHABLE_KEY: sb_publishable_syntheticfixture
+        run: |
+          set -euo pipefail
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 600 /dev/kvm
+          gradle --no-daemon --configure-on-demand --max-workers=2 :campus237:assembleDebug :campus237:assembleDebugAndroidTest
+          cat >"$RUNNER_TEMP/edu.sh" <<'SH'
+          set -euo pipefail
+          adb install apps/android/campus237/build/outputs/apk/debug/*debug.apk
+          adb install apps/android/campus237/build/outputs/apk/androidTest/debug/*androidTest.apk
+          for profile in school visitor; do
+            for stage in volatile absent persist resume revoke; do
+              echo "SESSION_API_$1 $profile $stage"
+              adb shell am force-stop cm.naxa.campus237
+              adb shell am instrument -w -e class cm.naxa.campus237.EduSessionTest -e profile "$profile" -e stage "$stage" cm.naxa.campus237.test/androidx.test.runner.AndroidJUnitRunner | tr -d '\r' | tee "$RUNNER_TEMP/result$1"
+              grep -Fx 'OK (1 test)' "$RUNNER_TEMP/result$1"
+            done
+          done
+          grep -Fx 'OK (5 tests)' "$RUNNER_TEMP/result$1"
+          echo "EDU_ANDROID_API_$1 PASS"
+          SH
+      - name: Android 35 · reprise, réglages et déconnexion
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: default
+          profile: pixel_2
+          avd-name: eduArchive35
+          disk-size: 4096M
+          emulator-boot-timeout: 420
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-front none -camera-back none
+          disable-animations: true
+          script: bash "$RUNNER_TEMP/edu.sh" 35
+      - name: Android 26 · reprise, réglages et déconnexion
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 26
+          arch: x86
+          target: default
+          profile: pixel_2
+          avd-name: eduArchive26
+          disk-size: 4096M
+          emulator-boot-timeout: 420
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-front none -camera-back none
+          disable-animations: true
+          script: bash "$RUNNER_TEMP/edu.sh" 26
