@@ -1,0 +1,148 @@
+name: NAXA Plus 17 · lecture connectée et accessibilité
+on:
+  push:
+    branches: [ci/naxa-plus-appui-35869b82]
+    paths: [.github/workflows/naxa-plus-private17.yml]
+permissions:
+  contents: read
+jobs:
+  entry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 32
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa-plus-appui-35869b82' && github.run_attempt == 1 && github.event.before == 'e80c5a56c3b06152c4767b9c649c639947c82842'
+    env:
+      APP: naxaplus17
+      SOURCE: fa9dfe6cb76011cc84e8e55d3b966ee85137d906
+      CHECKSUM: e20c1e94c5b8624723a3efedcd6f784e773225433a6713a33db16a832cc72351e555344c8ba14e179019552d5b3314d4dc76d4292bdb1184dc2cb56c887469aa
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 -m pip install --user PyNaCl==1.5.0
+          python3 - <<'PY'
+          from nacl.public import PrivateKey
+          from pathlib import Path
+          import os
+          private=PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(bytes(private))
+          pub=bytes(private.public_key).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - uses: actions/checkout@v4
+        with:
+          ref: 19579ba43f11a0666ca7c0b6004f37a438b77807
+          path: inventory
+          persist-credentials: false
+          sparse-checkout: sources/NAXA
+      - name: Contrôler les empreintes de chaque entrée privée avant compilation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from nacl.public import Box,PrivateKey,PublicKey
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          print('SHA CI',os.environ['GITHUB_SHA'])
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=ci%2Fnaxa-plus-appui-35869b82'
+          for i in range(90):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          data=b''.join(base64.b64decode(read("git/blobs/"+sha)['content']) for sha in ids)
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=PrivateKey(f.read_bytes())
+          f.unlink()
+          plain=zlib.decompress(Box(key,PublicKey(data[:32])).decrypt(data[32:]))
+          assert hashlib.sha512(plain).hexdigest()==os.environ["CHECKSUM"]
+          pkg=json.loads(plain)
+          assert pkg['ref']==os.environ["SOURCE"] and pkg['lab']=='0fa107e47aaf3e1cb46b190ac1b57ff244a291be'
+
+          Path('proof').mkdir(exist_ok=True)
+          prod=[]
+          for p,(mode,digest,size) in pkg['manifest'].items():
+              assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
+              source=Path('inventory/sources/NAXA')/pkg.get('cache',{}).get(p,p)
+              b=base64.b64decode(pkg['files'][p]) if p in pkg['files'] else source.read_bytes()
+              assert len(b)==size and hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest, p
+              if p.startswith('docs/') or any(x in p for x in ('/debug/','/journeyTest/','/test/')):
+                  out=Path('isolated')/p
+              else:
+                  out=Path(p)
+                  prod.append(f"{digest}\t{size}\t{p}")
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+              out.chmod(int(mode[-3:],8))
+          assert len(prod)==324 and prod==sorted(prod,key=lambda row:row.split('\t')[2])
+          Path("proof/release.tsv").write_text('\n'.join(prod)+'\n')
+          print('Fichiers vérifiés',len(pkg['manifest']),'Audrey',pkg['ref'])
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Parcours synthétiques en lecture seule sur TLS local
+        run: |
+          set -euo pipefail
+          echo "8c6349efb7025c2819120fff4aad69401b7cacff02732beedadb2cb241462863  proof/release.tsv" | sha256sum -c -
+          base=isolated/docs/audits/20261229-appuis-17/parcours
+          cp android/{build.gradle.kts,gradle.properties,settings.gradle.kts} isolated/android/
+          cp android/app/build.gradle.kts isolated/android/app/
+          cp -r android/app/src/main isolated/android/app/src/
+          cp "$base"/ConnectedServiceReportTest.kt isolated/android/app/src/journeyTest/java/cm/naxa/app/
+          test ! -e isolated/android/app/google-services.json
+          umask 077
+          lab=$(mktemp -d /tmp/naxa-report-XXXXXXXX)
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=127.0.0.1' -addext 'subjectAltName=IP:127.0.0.1' -keyout "$lab/local.pem" -out "$lab/public.pem" 2>/dev/null
+          keytool -importcert -alias local-only -file "$lab/public.pem" -keystore "$lab/public.jks" -storetype JKS -storepass changeit -noprompt
+          python3 -I "$base/lecture.py" "$lab" &
+          server=$!
+          trap 'kill "$server" || true; test ! -f "$lab/calls.json" || cp "$lab/calls.json" proof/calls.json; rm -f "$lab/local.pem"' EXIT
+          for x in {1..40}; do test -f "$lab/ready" && break; sleep .25; done
+          test -f "$lab/ready"
+          gradle -p isolated/android --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process -PNAXA_PARALLEL_ALPHA=true -PNAXA_VISUAL_TESTS=true -PNAXA_JOURNEY_LAB=true -PNAXA_REPORT_LAB_DIR="$lab" -PNAXA_BASE_URL=https://127.0.0.1:3443 -PSUPABASE_URL=https://127.0.0.1:3443 -PSUPABASE_ANON_KEY=lab-only :app:testDebugUnitTest --tests 'cm.naxa.app.ConnectedServiceReportTest.delta*'
+      - name: Vérifier les assertions et les appels
+        if: always()
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET,json
+          folder=Path('isolated/android/app/build/test-results/testDebugUnitTest')
+          cases=[]
+          for f in folder.glob('TEST-*.xml'):
+              for t in ET.parse(f).getroot().findall('testcase'):
+                  ok=all(t.find(name) is None for name in ('failure','error','skipped'))
+                  print('CASE17',t.get('name'),'OK' if ok else 'FAIL')
+                  cases.append((t.get('name'),ok))
+                  if not ok:
+                      for err in t:
+                          if err.tag not in ('failure','error'): continue
+                          print('CAUSE17',str(err.get('message'))[:360])
+                          for line in (err.text or '').splitlines():
+                              if 'ConnectedServiceReportTest.kt:' in line or 'Caused by:' in line: print('AT17',line.strip()[:180])
+          calls=Path('proof/calls.json')
+          events=json.loads(calls.read_text()) if calls.exists() else {}
+          print('EVENTS17',json.dumps(events,sort_keys=True))
+          assert len(cases)==8 and all(ok for name,ok in cases)
+          assert not events.get('forbidden') and all(events.get(k,0)>=2 for k in ('till','closed','session','inbox','report','revoked','profile'))
+          assert events.get('report')==events.get('revoked')==4
+          PY
