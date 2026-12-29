@@ -1,4 +1,4 @@
-name: BootiK · 15 · reprise hors ligne et commandes sur la révision du 15
+name: BootiK · 15 · de la caisse à la carte après arrêt du processus
 on:
   push:
     branches: ['qa/bootik-acces-20261228']
@@ -76,7 +76,26 @@ jobs:
               out.parent.mkdir(parents=True,exist_ok=True)
               out.write_bytes(data)
           print(pkg["ref"],len(pkg["files"]),"fichiers vérifiés")
+          envelope=bytes.fromhex(info["server"])
+          secret=Box(key,PublicKey(envelope[:32])).decrypt(envelope[32:])
+          payload=b"".join(get("git/blobs/"+sha) for sha in info["serverparts"])
+          plain=SecretBox(secret).decrypt(payload)
+          assert hashlib.sha512(plain).hexdigest()=="a1a5c05ae0a02c90fda6df5d0818bf3e7ba6c33440f646674ed3355a8864f03aac0d611f4bb15055e8cf59344dba65ef0ba4621479d374c8466a2ed3e1f35f70"
+          pkg=json.loads(plain)
+          assert pkg["ref"]=="92cd80a2e835fc9ff3485d94002c977f9c5e2c7d"
+          assert set(pkg["files"])==set(pkg["manifest"])
+          for path,(mode,sha,size) in pkg["manifest"].items():
+              out=Path(path)
+              assert not out.is_absolute() and ".." not in out.parts and path.startswith(("docs/bootik-n0/ret360/","docs/bootik-n0/bulk-v13/","apps/server/bootik/","supabase/functions/bootik-gateway/","supabase/functions/bootik-order-push/"))
+              data=base64.b64decode(pkg["files"][path])
+              assert len(data)==size and hashlib.sha1(("blob %d\0"%size).encode()+data).hexdigest()==sha
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(data)
+          print(pkg["ref"],len(pkg["files"]),"fichiers vérifiés")
           PY
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -129,435 +148,103 @@ jobs:
           echo '<tts-engine xmlns:android="http://schemas.android.com/apk/res/android"/>' > "$target/res/xml/probe_tts.xml"
           cat > "$target/java/cm/naxa/bootik/test/OreoArabic.kt" <<'KT'
           package cm.naxa.bootik
-          KT
-          cat > "apps/android/bootik/src/androidTest/java/cm/naxa/bootik/BootikCashRecoveryInstrumentedTest.kt" <<'CASE'
-          package cm.naxa.bootik
           
-          import androidx.room.Room
-          import androidx.test.ext.junit.runners.AndroidJUnit4
-          import androidx.test.platform.app.InstrumentationRegistry
-          import cm.naxa.bootik.data.BootikLocalDatabase
-          import kotlinx.coroutines.CancellationException
-          import kotlinx.coroutines.runBlocking
-          import org.json.JSONObject
-          import org.junit.Assert.*
-          import org.junit.Test
-          import org.junit.runner.RunWith
-          import java.io.IOException
-          import java.util.UUID
-          
-          internal fun testCashOrder(id:String)=JSONObject().put("kind","checkout").put("request_id",id)
-           .put("session_id","synthetic-session").put("tender_fcfa",1000)
-           .put("lines",org.json.JSONArray().put(JSONObject().put("item_id","test-item").put("quantity",1).put("unit_code","unit").put("unit_price_fcfa",750)))
-          internal fun testCashProof(id:String)=JSONObject().put("checkout_id",id).put("total_fcfa",750).put("change_fcfa",250)
-           .put("receipt",JSONObject().put("number","BK-"+id.uppercase(java.util.Locale.ROOT)).put("total_fcfa",750)
-             .put("change_fcfa",250).put("tender_fcfa",1000)
-             .put("lines",org.json.JSONArray().put(JSONObject().put("quantity","1").put("unit","unit").put("amount_fcfa","750")))
-             .put("payments",org.json.JSONArray().put(JSONObject().put("method","cash").put("amount_fcfa",750).put("state","cash_recorded"))))
-          
-          @RunWith(AndroidJUnit4::class)
-          class BootikCashRecoveryInstrumentedTest {
-           private val context=InstrumentationRegistry.getInstrumentation().targetContext
-           private val session=BootikSession("synthetic","member","org","staff",listOf(BootikSite("site","Site"),BootikSite("elsewhere","Other")),Long.MAX_VALUE,scopeStamp="a".repeat(32))
-           private val first="00000000-0000-4000-8000-000000000001"
-           private val second="00000000-0000-4000-8000-000000000002"
-           private fun order(id:String)=testCashOrder(id)
-           private fun receipt(id:String,site:String="site")=JSONObject().put("app_id","BOOTIK").put("organization_id","org").put("member_id","member").put("site_id",site).put("action","cash-action").put("state","acknowledged").put("result",testCashProof(id))
-           private inline fun <T> BootikLocalDatabase.withDb(block:(BootikLocalDatabase)->T):T=try{block(this)}finally{close()}
-          
-           @Test fun committedResponseLossThenReopenedDbReplaysExactlyOnce()=runBlocking {
-            val name="cash-recovery-${UUID.randomUUID()}.db"
-            fun open()=Room.databaseBuilder(context,BootikLocalDatabase::class.java,name).build()
-            val issued=mutableMapOf<String,JSONObject>()
-            var stock=10
-            fun server(p:JSONObject):JSONObject=issued.getOrPut(p.getString("request_id")){stock--;receipt(p.getString("request_id"))}
-            try{
-             open().withDb{db->
-              val dropped=runCatching{BootikCashRecovery.submit(db.scoped(),session,"site",order(first)){body->
-               assertEquals(first,db.scoped().events("org","member","site").single().eventId)
-               server(body);throw IOException("response dropped after commit")
-              }}
-              assertEquals("CASH_RECOVERY_PENDING",dropped.exceptionOrNull()?.message);assertEquals(9,stock)
-             }
-             open().withDb{db->
-              val dao=db.scoped()
-              assertEquals("queued",dao.events("org","member","site").single().state)
-              assertTrue(dao.events("org","member","elsewhere").isEmpty())
-              assertTrue(dao.events("org","other-member","site").isEmpty())
-              assertTrue(dao.events("other-org","member","site").isEmpty())
-              val blocked=runCatching{BootikCashRecovery.submit(dao,session,"site",order(second)){fail("new checkout must not be sent while outcome unknown");JSONObject()}}
-              assertEquals("CASH_RECOVERY_PENDING",blocked.exceptionOrNull()?.message)
-              val recovered=BootikCashRecovery.submit(dao,session,"site",order(first)){server(it)}
-              assertEquals(first,recovered.getString("checkout_id"));assertEquals(9,stock)
-              assertEquals("acknowledged",dao.events("org","member","site").single().state)
-              val distinct=BootikCashRecovery.submit(dao,session,"site",order(second)){server(it)}
-              assertEquals(second,distinct.getString("checkout_id"));assertEquals(8,stock)
-              assertEquals(setOf(first,second),issued.keys)
-             }
-            }finally{context.deleteDatabase(name)}
-            Unit
-           }
-          
-           @Test fun cancellationAndForeignReceiptCannotAcknowledgeSale()=runBlocking {
-            Room.inMemoryDatabaseBuilder(context,BootikLocalDatabase::class.java).build().withDb{db->
-             val dao=db.scoped()
-             val cancelled=runCatching{BootikCashRecovery.submit(dao,session,"site",order(first)){throw CancellationException("synthetic")}}
-             assertTrue(cancelled.exceptionOrNull() is CancellationException)
-             assertEquals("queued",dao.events("org","member","site").single().state)
-             val inconsistent=runCatching{BootikCashRecovery.submit(dao,session,"site",order(first)){
-              receipt(first).apply{getJSONObject("result").getJSONObject("receipt").put("change_fcfa",500)}
-             }}
-             assertEquals("CASH_RECOVERY_PENDING",inconsistent.exceptionOrNull()?.message)
-             assertEquals("queued",dao.events("org","member","site").single().state)
-             val wrong=runCatching{BootikCashRecovery.submit(dao,session,"site",order(first)){receipt(first,"elsewhere")}}
-             assertEquals("CASH_RECOVERY_PENDING",wrong.exceptionOrNull()?.message)
-             assertEquals("queued",dao.events("org","member","site").single().state)
-            }
-           }
-           @Test fun mixedAndCreditNeverEnterTheCashJournal()=runBlocking {
-            Room.inMemoryDatabaseBuilder(context,BootikLocalDatabase::class.java).build().withDb{db->
-             val dao=db.scoped()
-             val mixed=order(first).put("payments",org.json.JSONArray().put(JSONObject().put("method","orange_money")))
-             val credit=order(second).put("credit_due_date","2027-01-01")
-             for(payload in listOf(mixed,credit)){
-              val offline=BootikApi("",offlineDao=dao,networkAvailable={false})
-              val online=BootikApi("",offlineDao=dao,networkAvailable={true})
-              assertEquals("Connexion nécessaire",runCatching{offline.operation(session,"site","cash-action",payload)}.exceptionOrNull()?.message)
-              assertEquals("API BOOTIK non configurée",runCatching{online.operation(session,"site","cash-action",payload)}.exceptionOrNull()?.message)
-              assertTrue(dao.events("org","member","site").isEmpty())
-             }
-            }
-           }
-          
-          }
-          CASE
-          test "$(git hash-object apps/android/bootik/src/androidTest/java/cm/naxa/bootik/BootikCashRecoveryInstrumentedTest.kt)" = "d6d8e7035a736ef6861f2a304f5c115120f68bf8"
-          echo "ASSERTION BootikCashRecoveryInstrumentedTest d6d8e7035a736ef6861f2a304f5c115120f68bf8"
-          cat > "apps/android/bootik/src/androidTest/java/cm/naxa/bootik/BootikOutboxInstrumentedTest.kt" <<'CASE'
-          package cm.naxa.bootik
-          import androidx.room.Room
-          import androidx.test.platform.app.InstrumentationRegistry
-          import androidx.test.ext.junit.runners.AndroidJUnit4
-          import cm.naxa.bootik.data.BootikLocalDatabase
-          import kotlinx.coroutines.runBlocking
-          import org.junit.Test
-          import org.junit.Assert.*
-          import org.junit.runner.RunWith
-          @RunWith(AndroidJUnit4::class)
-          class BootikOutboxInstrumentedTest{
-           @Test fun automaticScopeCannotCrossSession()=runBlocking{
-            val db=Room.inMemoryDatabaseBuilder(InstrumentationRegistry.getInstrumentation().targetContext,BootikLocalDatabase::class.java).build()
-            val now=System.currentTimeMillis()
-            val session=BootikSession("test-token","member","org","manager",listOf(BootikSite("site","Site")),now+60000)
-            val a=BootikSyncScope(BootikApi("https://example.invalid"),db.scoped(),session,"site")
-            val b=a.copy(workId="second-binding")
-            try{
-             BootikSync.activate(a);assertFalse(BootikSync.automaticAllowed(a))
-             BootikSync.setAutomatic(a,true);assertTrue(BootikSync.automaticAllowed(a))
-             BootikSync.setAutomatic(a,false);assertFalse(BootikSync.automaticAllowed(a))
-             BootikSync.setAutomatic(a,true);BootikSync.activate(b)
-             assertFalse(BootikSync.automaticAllowed(a));assertFalse(BootikSync.automaticAllowed(b))
-             assertTrue(BootikSync.runActive(a.workId));assertEquals(0,BootikSync.flush(a))
-            }finally{BootikSync.deactivate(a);BootikSync.deactivate(b);db.close()}
-           }
-           @Test fun stockReceiptCannotAcknowledgeSale(){
-            val stock=BootikScopedEvent("stock-event","org","member","site",2,"{}")
-            assertTrue(BootikReceiptPolicy.valid("BOOTIK","org","member","site","stock-event","sync-stock","acknowledged",stock,"sync-stock"))
-            assertFalse(BootikReceiptPolicy.valid("BOOTIK","org","member","site","stock-event","sync-sale","acknowledged",stock,"sync-stock"))
-            assertFalse(BootikReceiptPolicy.valid("BOOTIK","org","other","site","stock-event","sync-stock","acknowledged",stock,"sync-stock"))
-           }
-           @Test fun largeCatalogCacheAndGroupedReceipt()=runBlocking{
-            val db=Room.inMemoryDatabaseBuilder(InstrumentationRegistry.getInstrumentation().targetContext,BootikLocalDatabase::class.java).build()
-            try{
-             val a=org.json.JSONArray();for(i in 1..5100)a.put(org.json.JSONObject().put("sku","SKU-"+i).put("name","Référence "+i).put("barcode",if(i==5100)"0012345678901" else ""))
-             val d=db.scoped();d.cache(BootikCatalogCache("org","member","site",a.toString(),1));val loaded=org.json.JSONArray(d.catalog("org","member","site")!!.itemsJson);assertEquals(5100,loaded.length())
-             val matches=(0 until loaded.length()).map{loaded.getJSONObject(it)}.filter{BootikCatalogSearch.matches(it.getString("barcode"),"0012345678901")};assertEquals(1,matches.size);assertEquals("SKU-5100",matches.first().getString("sku"))
-             assertTrue(BootikCatalogSearch.matches("Étagère Z","etagere z"));assertNull(d.catalog("org","other","site"));d.cache(BootikCatalogCache("org","member@new","site","[]",2));assertEquals(1,d.purgeCatalogVersions("org","member","member@new"));assertNull(d.catalog("org","member","site"));assertNotNull(d.catalog("org","member@new","site"))
-             val e=BootikScopedEvent("group","org","member","site",1,"{}")
-             assertTrue(BootikReceiptPolicy.valid("BOOTIK","org","member","site","group","sync-item-sale","acknowledged",e,"sync-item-sale"))
-             assertFalse(BootikReceiptPolicy.valid("BOOTIK","org","member","site","group","sync-sale","acknowledged",e,"sync-item-sale"))
-            }finally{db.close()}
-           }
-           @Test fun scopedQueueAndCache()=runBlocking{
-            val db=Room.inMemoryDatabaseBuilder(InstrumentationRegistry.getInstrumentation().targetContext,BootikLocalDatabase::class.java).build()
-            try{
-             val d=db.scoped();val e=BootikScopedEvent("event","org","member","site",1,"{}");d.enqueue(e)
-             assertEquals(0,d.events("other","member","site").size);assertEquals(0,d.acknowledge("event","other","member","site","acknowledged"))
-             assertFalse(BootikReceiptPolicy.valid("BOOTIK","org","other","site","event","sync-sale","acknowledged",e))
-             assertTrue(BootikReceiptPolicy.valid("BOOTIK","org","member","site","event","sync-sale","acknowledged",e))
-             assertEquals(1,d.acknowledge("event","org","member","site","conflict"));assertEquals(0,d.acknowledge("event","org","member","site","acknowledged"));assertEquals(1,d.discard("event","org","member","site"))
-             d.cache(BootikCatalogCache("org","member","site","[]",1));assertNull(d.catalog("org","other","site"));assertEquals("[]",d.catalog("org","member","site")?.itemsJson)
-            }finally{db.close()}
-           }
-           @Test fun businessDraftDedupAndExactReceipt()=runBlocking{
-            val db=Room.inMemoryDatabaseBuilder(InstrumentationRegistry.getInstrumentation().targetContext,BootikLocalDatabase::class.java).build()
-            try{
-             val d=db.scoped();val id="11111111-1111-4111-8111-111111111111";val other="22222222-2222-4222-8222-222222222222";val stamp="a".repeat(32)
-             fun draft(key:String):BootikScopedEvent{val p=testCashOrder(key);return BootikScopedEvent(key,"org","member","site",1,org.json.JSONObject().put("_bootik_action","cash-action").put("scopeStamp",stamp).put("payload",p).toString())}
-             val e=draft(id);d.enqueueBusiness(e);d.enqueueBusiness(draft(other));assertEquals(1,d.events("org","member","site").size);assertTrue(d.pendingBusiness(draft(other)));assertEquals(0,d.events("other","member","site").size)
-             val s=BootikSession("token","member","org","manager",listOf(BootikSite("site","Site")),System.currentTimeMillis()+60000,scopeStamp=stamp)
-             val response=org.json.JSONObject().put("app_id","BOOTIK").put("organization_id","org").put("member_id","member").put("site_id","site").put("action","cash-action").put("state","acknowledged").put("result",testCashProof(id))
-             assertEquals("acknowledged",BootikBusinessDraft.receipt(e,s,"site",response));response.getJSONObject("result").put("checkout_id",other);assertTrue(runCatching{BootikBusinessDraft.receipt(e,s,"site",response)}.isFailure)
-             assertNull(BootikBusinessDraft.policy("cash-action",org.json.JSONObject().put("kind","close").put("request_id",id)));assertNull(BootikBusinessDraft.policy("payment-debit",org.json.JSONObject().put("request_id",id)))
-            }finally{db.close()}
-           }
-          }
-          CASE
-          test "$(git hash-object apps/android/bootik/src/androidTest/java/cm/naxa/bootik/BootikOutboxInstrumentedTest.kt)" = "27b121354a5719ff49fbe2f547560eae40dda171"
-          echo "ASSERTION BootikOutboxInstrumentedTest 27b121354a5719ff49fbe2f547560eae40dda171"
-          cat > "apps/android/bootik/src/androidTest/java/cm/naxa/bootik/BootikRecoveryInstrumentedTest.kt" <<'CASE'
-          package cm.naxa.bootik
-          
-          import androidx.room.Room
-          import androidx.test.ext.junit.runners.AndroidJUnit4
-          import androidx.test.platform.app.InstrumentationRegistry
-          import cm.naxa.bootik.data.BootikLocalDatabase
-          import java.util.UUID
-          import kotlinx.coroutines.runBlocking
-          import org.json.JSONArray
-          import org.json.JSONObject
-          import org.junit.Assert.*
-          import org.junit.Test
-          import org.junit.runner.RunWith
-          
-          @RunWith(AndroidJUnit4::class)
-          class BootikRecoveryInstrumentedTest {
-              private val context = InstrumentationRegistry.getInstrumentation().targetContext
-              private val session = BootikSession("test-access", "member", "org", "manager",
-                  listOf(BootikSite("first", "A"), BootikSite("second", "B")), Long.MAX_VALUE,
-                  refreshToken = "test-refresh", scopeStamp = "a".repeat(32))
-          
-              @Test fun restoredTabsAreRestrictedToAnAuthorizedSiteAndUnchangedRights() {
-                  val name = "bootik-restart-" + UUID.randomUUID()
-                  val prefs = context.getSharedPreferences(name, 0)
-                  try {
-                      val h = BootikHistory(session.role, session.functionCode)
-                      for (tab in h.tabs) {
-                          h.select(tab)
-                          h.select("profile")
-                          h.select("assistance")
-                      }
-                      BootikRouteMemory(prefs).store(session, "second", h.snapshot())
-                      val reopened = BootikRouteMemory(context.getSharedPreferences(name, 0))
-                      val (site, record) = requireNotNull(reopened.read(session.copy(token = "new-access")))
-                      assertEquals("second", site)
-                      val next = BootikHistory(session.role, session.functionCode)
-                      resumeBootikPath(next, session.navigationScope(site), record)
-                      assertEquals(h.snapshot(), next.snapshot())
-                      assertFalse(prefs.all.toString().contains("test-refresh"))
-                      assertFalse(prefs.all.toString().contains("test-access"))
-                      for (other in listOf(session.copy(member = "other"), session.copy(organization = "other"),
-                              session.copy(role = "staff"), session.copy(functionCode = "buyer"),
-                              session.copy(sites = session.sites.take(1)), session.copy(scopeStamp = "b".repeat(32)),
-                              session.copy(expiresAt = 1L), session.copy(refreshToken = null),
-                              session.copy(requirePasswordChange = true))) {
-                          assertNull(reopened.read(other))
-                      }
-                      prefs.edit().putString("path", "corrupt").apply()
-                      assertNull(reopened.read(session))
-                      reopened.clear()
-                      assertTrue(prefs.all.isEmpty())
-                  } finally {
-                      context.deleteSharedPreferences(name)
-                  }
-              }
-          
-              @Test fun offlineSuppliersContainNoContactsAndReceiptReplayUsesTheOriginalId() = runBlocking {
-                  val db = Room.inMemoryDatabaseBuilder(context, BootikLocalDatabase::class.java).build()
-                  val dao = db.scoped()
-                  var online = true
-                  var reads = 0
-                  var writes = 0
-                  val id = UUID.randomUUID().toString()
-                  val api = BootikApi("https://unused.invalid", offlineDao = dao, networkAvailable = { online },
-                      fixtureRequest = { _, body, token ->
-                          assertTrue(online)
-                          assertEquals(session.token, token)
-                          assertEquals("second", body.getString("site_id"))
-                          val payload = body.getJSONObject("payload")
-                          val action = body.getString("action")
-                          val result = when (action) {
-                              "partners" -> {
-                                  reads++
-                                  assertEquals("activity", payload.getString("activity_id"))
-                                  JSONObject().put("customers", JSONArray().put("customer-only"))
-                                      .put("suppliers", JSONArray().put(JSONObject().put("id", "supplier")
-                                          .put("display_name", "Fixture").put("phone", "private")))
-                              }
-                              "purchase-receive" -> {
-                                  writes++
-                                  assertEquals(id, payload.getString("receipt_id"))
-                                  JSONObject().put("receipt_id", id)
-                              }
-                              else -> error("Unexpected operation")
-                          }
-                          JSONObject().put("app_id", "BOOTIK").put("organization_id", session.organization)
-                              .put("member_id", session.member).put("site_id", "second").put("action", action)
-                              .put("state", "acknowledged").put("result", result)
-                      })
-                  val scope = BootikSyncScope(api, dao, session, "second")
-                  try {
-                      val live = api.purchaseSuppliers(session, "second", "activity")
-                      online = false
-                      val cached = api.purchaseSuppliers(session, "second", "activity")
-                      assertEquals(live.toString(), cached.toString())
-                      assertEquals(2, cached.getJSONObject(0).length())
-                      assertFalse(cached.toString().contains("private"))
-                      assertFalse(cached.toString().contains("customer-only"))
-                      for (other in listOf(session.copy(member = "other"), session.copy(organization = "other"),
-                              session.copy(scopeStamp = "b".repeat(32)), session.copy(requirePasswordChange = true))) {
-                          assertTrue(runCatching { api.purchaseSuppliers(other, "second", "activity") }.isFailure)
-                      }
-                      assertTrue(runCatching { api.purchaseSuppliers(session, "first", "activity") }.isFailure)
-                      assertTrue(runCatching { api.purchaseSuppliers(session, "second", "other") }.isFailure)
-                      assertEquals(1, reads)
-                      val receipt = JSONObject().put("order_id", UUID.randomUUID().toString())
-                          .put("receipt_id", id).put("quantity", 0.2).put("freight_fcfa", 0)
-                      repeat(2) {
-                          val result = runCatching { api.operation(session, "second", "purchase-receive", receipt) }
-                          assertEquals("OFFLINE_DRAFT_SAVED", result.exceptionOrNull()?.message)
-                      }
-                      assertTrue(runCatching { api.operation(session, "second", "purchase-pay",
-                          JSONObject().put("payment_id", UUID.randomUUID().toString())) }.isFailure)
-                      assertEquals("queued", dao.events("org", "member", "second").single().state)
-                      assertEquals(0, writes)
-                      online = true
-                      BootikSync.activate(scope)
-                      assertEquals(1, BootikSync.flush(scope))
-                      assertEquals(0, BootikSync.flush(scope))
-                      assertEquals(1, writes)
-                      assertEquals("acknowledged", dao.events("org", "member", "second").single().state)
-                  } finally {
-                      BootikSync.deactivate(scope)
-                      db.close()
-                  }
-              }
-          }
-          CASE
-          test "$(git hash-object apps/android/bootik/src/androidTest/java/cm/naxa/bootik/BootikRecoveryInstrumentedTest.kt)" = "9ee7565528f04de6a4986fb0a20a44d9b82520b5"
-          echo "ASSERTION BootikRecoveryInstrumentedTest 9ee7565528f04de6a4986fb0a20a44d9b82520b5"
-          cat > "apps/android/bootik/src/androidTest/java/cm/naxa/bootik/BootikCashPanelInstrumentedTest.kt" <<'CASE'
-          package cm.naxa.bootik
-          
+          import java.util.concurrent.atomic.AtomicInteger
+          import org.junit.Assert.assertEquals
+          import androidx.compose.ui.platform.LocalDensity
+          import androidx.compose.ui.unit.Density
+          import android.app.Activity
+          import android.graphics.Bitmap
+          import android.net.Uri
+          import androidx.activity.ComponentActivity
+          import androidx.activity.compose.LocalActivityResultRegistryOwner
+          import androidx.activity.result.ActivityResultRegistry
+          import androidx.activity.result.ActivityResultRegistryOwner
+          import androidx.activity.result.contract.ActivityResultContract
+          import androidx.activity.result.contract.ActivityResultContracts
           import androidx.compose.foundation.layout.Column
           import androidx.compose.foundation.rememberScrollState
           import androidx.compose.foundation.verticalScroll
-          import androidx.compose.ui.Modifier
           import androidx.compose.runtime.CompositionLocalProvider
-          import androidx.compose.ui.platform.LocalDensity
-          import androidx.compose.ui.unit.Density
-          import androidx.compose.ui.unit.dp
-          import java.util.concurrent.atomic.AtomicInteger
+          import androidx.compose.ui.Modifier
           import androidx.compose.ui.test.*
-          import androidx.compose.ui.test.junit4.createComposeRule
-          import androidx.test.ext.junit.runners.AndroidJUnit4
-          import org.junit.Assert.assertEquals
-          import org.junit.Rule
+          import androidx.compose.ui.test.junit4.createAndroidComposeRule
+          import androidx.core.app.ActivityOptionsCompat
+          import com.google.zxing.BarcodeFormat
+          import com.google.zxing.qrcode.QRCodeWriter
           import org.json.JSONObject
-          import org.junit.Assert.assertTrue
+          import org.junit.Rule
           import org.junit.Test
-          import org.junit.runner.RunWith
+          import java.net.Socket
           
-          @RunWith(AndroidJUnit4::class)
-          class BootikCashPanelInstrumentedTest {
-              @get:Rule val rule = createComposeRule()
-          
-              private var networkChecks = 0
-              private fun open(role: String) {
-                  val site = BootikSite("synthetic-site", "Site de recette")
-                  val session = BootikSession("synthetic", "synthetic-member", "synthetic-org", role, listOf(site), Long.MAX_VALUE)
-                  val api = BootikApi("https://example.invalid", networkAvailable = { networkChecks++; false })
-                  rule.setContent {
-                      BootikTheme {
-                          Column(Modifier.verticalScroll(rememberScrollState())) {
-                              BootikCashPanel(api, session, site.id)
+          /** Only the optical sensor and transport are replaced. The URI, JPEG decoder, UI, API,
+           * edge handler, SQL function and process-local Keystore calls run unmodified. */
+          class RetentionJourney {
+              @get:Rule val rule=createAndroidComposeRule<ComponentActivity>()
+              private fun send(data:JSONObject):JSONObject=Socket("127.0.0.1",4189).use{
+                  it.soTimeout=15000
+                  it.getOutputStream().write((data.toString()+"\n").toByteArray())
+                  JSONObject(it.getInputStream().bufferedReader().readLine()?:throw java.io.IOException("No response"))
+              }
+              private fun waitFor(name:String){
+                  rule.waitUntil(18000){rule.onAllNodesWithText(name,substring=true).fetchSemanticsNodes().isNotEmpty()}
+              }
+              private fun tap(name:String){
+                  waitFor(name)
+                  rule.onNodeWithText(name,substring=true).performScrollTo().performClick()
+              }
+              private fun mount(){
+                  val f=send(JSONObject().put("test","scope"))
+                  val activity=rule.activity
+                  val source=object:ActivityResultRegistryOwner{
+                      override val activityResultRegistry=object:ActivityResultRegistry(){
+                          override fun <I,O> onLaunch(requestCode:Int,contract:ActivityResultContract<I,O>,input:I,options:ActivityOptionsCompat?){
+                              check(contract is ActivityResultContracts.TakePicture)
+                              val image=Bitmap.createBitmap(640,640,Bitmap.Config.ARGB_8888)
+                              val matrix=QRCodeWriter().encode(f.getString("qr"),BarcodeFormat.QR_CODE,640,640)
+                              val pixels=IntArray(640*640){if(matrix[it%640,it/640]) android.graphics.Color.BLACK else android.graphics.Color.WHITE}
+                              image.setPixels(pixels,0,640,0,0,640,640)
+                              activity.contentResolver.openOutputStream(input as Uri)!!.use{check(image.compress(Bitmap.CompressFormat.JPEG,92,it))}
+                              image.recycle()
+                              activity.window.decorView.post { dispatchResult(requestCode,Activity.RESULT_OK,null) }
                           }
                       }
                   }
+                  val api=BootikApi("https://fixture.invalid",fixtureRequest={action,body,_->check(action=="operation");send(body)})
+                  val site=f.getString("s")
+                  val session=BootikSession("synthetic",f.getString("u"),f.getString("o"),"promoteur",listOf(BootikSite(site,"Local")),Long.MAX_VALUE)
+                  rule.setContent{BootikTheme{
+                      CompositionLocalProvider(LocalActivityResultRegistryOwner provides source, LocalActivePage provides true){
+                          val scanner=rememberCatalogScan()
+                          CompositionLocalProvider(LocalCatalogScan provides scanner){
+                              Column(Modifier.verticalScroll(rememberScrollState())){BootikLoyaltyPanel(api,session,site,f.getString("v"))}
+                          }
+                      }
+                  }}
               }
-          
-              @Test fun cashierSelectsOnlyTheRelevantControlsWithoutAPaymentOrNetworkCall() {
-                  open("staff")
-                  rule.onNodeWithTag("bootik-cash-summary").assertIsDisplayed()
-                  rule.onNodeWithTag("bootik-cash-session-state").assertTextEquals("Aucune session sélectionnée")
-                  rule.onNodeWithTag("bootik-cash-view-position").assertIsSelected()
-                  rule.onNodeWithText("Ouvrir la caisse").assertIsNotEnabled()
-                  rule.onNodeWithText("Valider le panier espèces").assertDoesNotExist()
-                  rule.onNodeWithTag("bootik-cash-view-journal").assertDoesNotExist()
-                  rule.onNodeWithText("Clôturer la caisse").assertDoesNotExist()
-                  rule.onNodeWithTag("bootik-cash-view-sale").performScrollTo().performClick().assertIsSelected()
-                  rule.onNodeWithText("Ouvrir la caisse").assertDoesNotExist()
-                  rule.onNodeWithText("Valider le panier espèces").assertIsNotEnabled()
-                  rule.onNodeWithTag("bootik-cash-view-receipts").performScrollTo().performClick().assertIsSelected()
-                  rule.onNodeWithText("Valider le panier espèces").assertDoesNotExist()
-                  rule.onNodeWithText("Charger les reçus").assertIsNotEnabled()
-                  rule.onNodeWithText("Clôturer la caisse").assertDoesNotExist()
-                  rule.runOnIdle { assertEquals(0, networkChecks) }
-              }
-          
-              @Test fun managerCanFindClosureButCannotCloseAnUnselectedSession() {
-                  open("manager")
-                  rule.onNodeWithText("Clôturer la caisse").assertDoesNotExist()
-                  rule.onNodeWithTag("bootik-cash-view-journal").performScrollTo().performClick().assertIsSelected()
-                  rule.onNodeWithText("Clôturer la caisse").assertIsNotEnabled()
-                  rule.onNodeWithText("Créer la caisse").assertDoesNotExist()
-                  rule.runOnIdle { assertEquals(0, networkChecks) }
-              }
-              @Test fun checkoutChecksServerLineOrderAndTenderBeforeClearing(){
-                  val request=JSONObject("""{"request_id":"cb","tender_fcfa":100,
-                      "lines":[{"item_id":"bb","quantity":2,"unit_code":"unit","unit_price_fcfa":20},
-                               {"item_id":"aa","quantity":1.25,"unit_code":"kg","unit_price_fcfa":100}],
-                      "payments":[{"method":"cash","amount_fcfa":75},{"method":"orange_money","amount_fcfa":90,"reference":"abc"}]}""")
-                  val result=JSONObject("""{"checkout_id":"cb","total_fcfa":165,"change_fcfa":25,
-                      "receipt":{"number":"BK-CB","total_fcfa":165,"tender_fcfa":100,"change_fcfa":25,
-                                 "lines":[{"unit":"kg","quantity":"1.250000","amount_fcfa":"125.000000"},
-                                          {"unit":"unit","quantity":"2","amount_fcfa":"40"}],
-                                 "payments":[{"method":"cash","state":"cash_recorded","amount_fcfa":75},
-                                             {"method":"orange_money","state":"declared_unverified","amount_fcfa":90,"reference":"ABC"}]}}""")
-                  BootikCheckout.verifyReceipt(request,result)
-                  fun rejected(edit:(JSONObject)->Unit){
-                      val changed=JSONObject(result.toString())
-                      edit(changed.getJSONObject("receipt"))
-                      assertTrue(runCatching{BootikCheckout.verifyReceipt(request,changed)}.isFailure)
-                  }
-                  rejected{it.put("number","BK-WRONG")}
-                  rejected{it.put("tender_fcfa",99)}
-                  rejected{it.getJSONArray("payments").getJSONObject(1).put("state","cash_recorded")}
-                  rejected{it.getJSONArray("payments").getJSONObject(1).put("reference","GHI")}
-                  rejected{it.getJSONArray("lines").getJSONObject(0).put("quantity","1.250001")}
-                  rejected{it.getJSONArray("lines").getJSONObject(1).put("unit","kg")}
-                  rejected{it.getJSONArray("lines").getJSONObject(0).put("amount_fcfa","124")}
-                  request.remove("payments")
-                  request.put("tender_fcfa",190)
-                  result.getJSONObject("receipt").apply{
-                      put("tender_fcfa",190)
-                      put("payments",org.json.JSONArray("""[{"method":"cash","state":"cash_recorded","amount_fcfa":165}]"""))
-                  }
-                  BootikCheckout.verifyReceipt(request,result)
-              }
-          
-          
-              @Test fun englishDarkTillStepsStayWithinStockAndNextCustomerStartsClean(){
-                  val site=BootikSite("synthetic-site","Test")
-                  val user=BootikSession("synthetic","test-user","test-org","staff",listOf(site),Long.MAX_VALUE)
+              @Test fun checkout(){
+                  val f=send(JSONObject().put("test","scope"))
+                  val site=BootikSite(f.getString("s"),"Test")
+                  val user=BootikSession("synthetic",f.getString("u"),f.getString("o"),"staff",listOf(site),Long.MAX_VALUE)
                   val orders=AtomicInteger(0)
                   val loads=AtomicInteger(0)
                   val api=BootikApi("https://example.invalid",fixtureRequest={path,body,token->
                       check(path=="operation"&&token==user.token)
                       val action=body.getString("action")
                       val result=when(action){
-                          "activities"->JSONObject("""{"activities":[{"id":"business","display_name":"Test business"}]}""")
-                          "cash-state"->JSONObject("""{"registers":[],"sessions":[{"id":"session","register_name":"Test till","own":true,"closed_at":null,"theoretical_fcfa":"0"}],"customers":[{"id":"test-client","display_name":"Test customer"}]}""")
+                          "activities"->JSONObject("""{"activities":[{"id":"${f.getString("v")}","display_name":"Test business"}]}""")
+                          "cash-state"->JSONObject("""{"registers":[],"sessions":[{"id":"${f.getString("sid")}","register_name":"Test till","own":true,"closed_at":null,"theoretical_fcfa":"0"}],"customers":[{"id":"test-client","display_name":"Test customer"}]}""")
                           "catalog"->{
                               loads.incrementAndGet()
-                              JSONObject("""{"next_cursor":null,"items":[{"balance_id":"b","item_id":"i","display_name":"Coffee","activity_id":"business","base_unit_code":"unit","unit_price_fcfa":100,"available":"${2-orders.get()}"}]}""")
+                              JSONObject("""{"next_cursor":null,"items":[{"balance_id":"b","item_id":"i","display_name":"Coffee","activity_id":"${f.getString("v")}","base_unit_code":"unit","unit_price_fcfa":100,"available":"${2-orders.get()}"}]}""")
                           }
                           "cash-action"->{
                               val request=body.getJSONObject("payload")
-                              check(request.getString("kind")=="checkout"&&request.getString("customer_id")=="test-client")
+                              check(request.getString("kind")=="checkout"&&request.isNull("customer_id")&&request.getString("session_id")==f.getString("sid")&&request.getString("activity_id")==f.getString("v"))
                               check(request.getJSONArray("lines").getJSONObject(0).getDouble("quantity")==1.0)
                               check(request.getLong("tender_fcfa")==200L)
                               val id=request.getString("request_id")
+                              check(send(JSONObject().put("test","checkout").put("id",id).put("total",100)).getBoolean("saved"))
                               orders.incrementAndGet()
                               JSONObject("""{"checkout_id":"$id","total_fcfa":100,"change_fcfa":100,
                                   "receipt":{"number":"BK-${id.uppercase()}","total_fcfa":100,"tender_fcfa":200,"change_fcfa":100,
@@ -589,20 +276,7 @@ jobs:
                   tap("Go to basket")
                   tap("Coffee — item")
                   tap("Add to basket")
-                  val increase=rule.onNodeWithContentDescription("Increase quantity of Coffee")
-                  val decrease=rule.onNodeWithContentDescription("Decrease quantity of Coffee")
-                  decrease.assertIsNotEnabled()
-                  increase.assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp).performScrollTo().performClick()
-                  increase.assertIsNotEnabled()
-                  rule.onNodeWithTag("bootik-cash-basket-summary").assertTextContains("200 FCFA",substring=true)
-                  decrease.performScrollTo().performClick()
-                  decrease.assertIsNotEnabled()
-                  val rate=rule.onNode(hasText("Basket discount (%)") and hasSetTextAction())
-                  rate.performScrollTo().performTextReplacement("7")
-                  rule.onNodeWithTag("bootik-cash-basket-summary").assertTextContains("93 FCFA",substring=true)
-                  rate.performScrollTo().performTextReplacement("")
-                  rule.onNodeWithTag("bootik-cash-basket-summary").assertTextContains("100 FCFA",substring=true)
-                  tap("Test customer")
+                  rule.onNodeWithText("Walk-in").assertIsSelected()
                   val tender=rule.onNode(hasText("Cash tendered (FCFA)") and hasSetTextAction())
                   tender.performScrollTo().performTextReplacement("200")
                   tap("Confirm cash sale")
@@ -616,892 +290,28 @@ jobs:
                   assertEquals(1,orders.get())
                   assertEquals(2,loads.get())
               }
-          }
-          CASE
-          test "$(git hash-object apps/android/bootik/src/androidTest/java/cm/naxa/bootik/BootikCashPanelInstrumentedTest.kt)" = "9511acfc672175d3dc6214bea5d6774f23c31161"
-          echo "ASSERTION BootikCashPanelInstrumentedTest 9511acfc672175d3dc6214bea5d6774f23c31161"
-          cat > "apps/android/bootik/src/androidTest/java/cm/naxa/bootik/BootikUniqueTest.kt" <<'CASE'
-          package cm.naxa.bootik
-          
-          import androidx.compose.foundation.layout.Column
-          import androidx.compose.foundation.layout.widthIn
-          import androidx.compose.foundation.rememberScrollState
-          import androidx.compose.foundation.verticalScroll
-          import androidx.compose.runtime.CompositionLocalProvider
-          import androidx.compose.ui.Modifier
-          import androidx.compose.ui.semantics.SemanticsActions
-          import androidx.compose.ui.test.*
-          import androidx.compose.ui.test.junit4.createComposeRule
-          import androidx.compose.ui.unit.dp
-          import java.util.concurrent.CopyOnWriteArrayList
-          import org.json.JSONArray
-          import org.json.JSONObject
-          import org.junit.Assert.assertEquals
-          import org.junit.Rule
-          import org.junit.Test
-          
-          class BootikUniqueTest {
-           @get:Rule val ui=createComposeRule()
-          
-           @Test fun exclusiveReservationAndCashConfirmation(){
-            val requests=CopyOnWriteArrayList<JSONObject>()
-            var status="reserved"
-            val api=BootikApi("https://unused.invalid",fixtureRequest={_,body,_->
-             val cmd=body.getJSONObject("payload")
-             require(body.getString("action")=="unique"&&cmd.getString("activity_id")=="activity")
-             val kind=cmd.getString("kind")
-             val result=JSONObject()
-             if(kind=="list"){
-              val row=JSONObject().put("item_id","piece").put("serial","V-01").put("name","Vase").put("price_fcfa",7500)
-               .put("state",status).put("origin","Douala").put("condition_code","good").put("expires_at","2026-12-25T10:30:00Z")
-              if(status=="mine")row.put("reservation_id","hold")
-              result.put("items",JSONArray().put(row)).put("can_sell",true).put("can_create",false).put("server_time","2026-12-25T10:00:00Z")
-               .put("sessions",JSONArray().put(JSONObject().put("name","Desk").put("code","A").put("session_id","cash")))
-              if(status=="reserved")status="available"
-             }else{
-              requests.add(cmd)
-              result.put("request_id",cmd.getString("request_id")).put("item_id",cmd.getString("item_id")).put("kind",kind)
-              when(kind){
-               "reserve"->{status="mine";result.put("reservation_id","hold")}
-               "sell"->{
-                status="sold"
-                result.put("total_fcfa",7500).put("change_fcfa",500).put("receipt",JSONObject().put("number","BK-CI"))
-               }
-               else->error("Unexpected mutation")
+              @Test fun loseAck(){
+                  mount()
+                  tap("Ouvrir le programme du site")
+                  tap("Cartes")
+                  tap("Scanner la carte")
+                  waitFor("Carte lue sans attribution")
+                  tap("TEST · 100 FCFA")
+                  rule.onNode(hasText("Confirmer") and hasClickAction()).assertIsEnabled().performClick()
+                  waitFor("Action non confirmée")
+                  waitFor("Reprendre le même achat")
+                  check(java.io.File(rule.activity.cacheDir,"bootik-paper").listFiles()?.none{it.name.startsWith("scan-")}!=false)
               }
-             }
-             JSONObject().put("app_id","BOOTIK").put("organization_id","org").put("member_id","buyer").put("action","unique")
-              .put("state","acknowledged").put("site_id","shop").put("result",result)
-            })
-            val member=BootikSession("fixture","buyer","org","staff",listOf(BootikSite("shop","Site")),Long.MAX_VALUE)
-            ui.setContent{
-             BootikTheme(dark=true){
-              CompositionLocalProvider(LocalBootikEnglish provides true){
-               Column(Modifier.widthIn(max=320.dp).verticalScroll(rememberScrollState())){BootikUniquePanel(api,member,"shop","activity")}
-              }
-             }
-            }
-            fun click(tag:String)=ui.onNodeWithTag(tag).performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
-            fun waitFor(label:String)=ui.waitUntil(8000){ui.onAllNodesWithText(label,substring=true).fetchSemanticsNodes().isNotEmpty()}
-            click("unique-load")
-            waitFor("Reserved ·")
-            click("unique-item-V-01")
-            ui.onNodeWithTag("unique-reserve").assertDoesNotExist()
-            ui.onNodeWithTag("unique-sell").assertDoesNotExist()
-            click("unique-load")
-            waitFor("Available ·")
-            click("unique-reserve")
-            waitFor("Cash payment")
-            ui.onNodeWithTag("unique-sell").assertIsNotEnabled()
-            ui.onNode(hasText("Cash received in FCFA") and hasSetTextAction()).performScrollTo().performTextReplacement("8000")
-            ui.onNodeWithTag("unique-sell").assertIsNotEnabled()
-            ui.onNodeWithText("I received the cash").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
-            click("unique-sell")
-            waitFor("Sold ·")
-            ui.onNodeWithText("BK-CI").assertExists()
-            ui.onNodeWithTag("unique-sell").assertDoesNotExist()
-            assertEquals(listOf("reserve","sell"),requests.map{it.getString("kind")})
-            assertEquals("hold",requests.last().getString("reservation_id"))
-            assertEquals("cash",requests.last().getString("session_id"))
-            assertEquals(8000,requests.last().getInt("tender_fcfa"))
-           }
-          }
-          CASE
-          test "$(git hash-object apps/android/bootik/src/androidTest/java/cm/naxa/bootik/BootikUniqueTest.kt)" = "6b4d3e263c04a130f658c1a7d2c3dcbc2a3effdd"
-          echo "ASSERTION BootikUniqueTest 6b4d3e263c04a130f658c1a7d2c3dcbc2a3effdd"
-          cat > "apps/android/bootik/src/androidTest/java/cm/naxa/bootik/BootikContractTest.kt" <<'CASE'
-          package cm.naxa.bootik
-          
-          import androidx.compose.foundation.layout.Column
-          import androidx.compose.foundation.rememberScrollState
-          import androidx.compose.foundation.verticalScroll
-          import androidx.compose.ui.Modifier
-          import androidx.compose.ui.test.*
-          import androidx.compose.ui.test.junit4.createComposeRule
-          import androidx.test.ext.junit.runners.AndroidJUnit4
-          import org.json.JSONObject
-          import org.junit.Assert.*
-          import org.junit.Rule
-          import org.junit.Test
-          import org.junit.runner.RunWith
-          import java.util.UUID
-          import java.util.concurrent.CopyOnWriteArrayList
-          
-          @RunWith(AndroidJUnit4::class)
-          class BootikContractTest{
-              @get:Rule val rule=createComposeRule()
-          
-              private val product=JSONObject("""{"id":"offer","trade_link_id":"partner","status":"visible","display_name":"Farine",
-                  "price_fcfa":"980","barcode":"12345","base_unit_code":"kg"}""")
-              private val stock=JSONObject("""{"balance_id":"stock","display_name":"Farine locale","barcode":"12345","base_unit_code":"kg"}""")
-          
-              @Test fun termsRequirePriceBoundsAndExplicitServiceChoice(){
-                  assertTrue(BootikContractRules.validTerms("Douala","365","0","yes"))
-                  assertTrue(BootikContractRules.validTerms("Douala","0","9007199254740991","no"))
-                  assertFalse(BootikContractRules.validTerms("Douala","366","1","yes"))
-                  assertFalse(BootikContractRules.validTerms("Douala","5","9007199254740992","yes"))
-                  assertFalse(BootikContractRules.validTerms(" ","5","1500","yes"))
-                  assertFalse(BootikContractRules.validTerms("Douala","5","1500",""))
-                  assertEquals(9800L,BootikContractRules.cap("0","10","980")!!)
-                  assertNull(BootikContractRules.cap("10","10","980"))
-                  assertNull(BootikContractRules.cap("1","1.5","980"))
-                  assertNull(BootikContractRules.cap("1","2","9007199254740991"))
-                  assertEquals(listOf(stock),BootikContractRules.matching(product,listOf(stock,
-                      JSONObject(stock.toString()).put("barcode","other"),JSONObject(stock.toString()).put("base_unit_code","g"))))
-              }
-              private fun tap(label:String,partial:Boolean=false){
-                  val node=hasText(label,substring=partial) and hasClickAction()
-                  rule.waitUntil(10000){rule.onAllNodes(node).fetchSemanticsNodes().size==1}
-                  rule.onNode(node).performScrollTo().performClick()
-              }
-              private fun type(label:String,value:String){
-                  rule.onNode(hasText(label) and hasSetTextAction()).performScrollTo().performTextReplacement(value)
-              }
-          
-              @Test fun consentRequiredForAutomaticSubmissionAndClosing(){
-                  val session=BootikSession("synthetic","owner","org","promoteur",listOf(BootikSite("site","Site")),Long.MAX_VALUE)
-                  val requests=CopyOnWriteArrayList<String>()
-                  val changes=CopyOnWriteArrayList<Boolean>()
-                  val api=BootikApi("https://unused.invalid",fixtureRequest={_,body,_->
-                      assertEquals("contracts",body.getString("action"))
-                      val p=body.getJSONObject("payload")
-                      assertEquals("activity",p.getString("activity_id"))
-                      assertEquals("partner",p.getString("link_id"))
-                      val k=p.getString("kind")
-                      val result=when(k){
-                          "state"->JSONObject("""{"link_id":"partner","limit_fcfa":20000,"exposure_fcfa":0,"zone":"Douala",
-                              "terms_days":10,"served":true,"as_of":"2026-01-05T10:00:00Z","automatic":[],"offers":[{"id":"offer","available":true}]}""")
-                          "authorize","close"->{
-                              assertTrue(p.getBoolean("confirmed"))
-                              if(k=="authorize"){
-                                  assertEquals("offer",p.getString("exposure_id"))
-                                  assertEquals("stock",p.getString("balance_id"))
-                                  assertEquals("980",p.getString("price_fcfa"))
-                                  assertEquals("2",p.getString("minimum"))
-                                  assertEquals("10",p.getString("target"))
-                              }
-                              requests.add(k)
-                              JSONObject().put("link_id","partner").put("kind",k)
-                                  .put("request_id",UUID.fromString(p.getString("request_id")).toString())
-                          }
-                          else->error("unexpected operation")
-                      }
-                      JSONObject().put("app_id","BOOTIK").put("organization_id",session.organization)
-                          .put("member_id",session.member).put("site_id","site").put("action","contracts")
-                          .put("state","acknowledged").put("result",result)
-                  })
-                  rule.setContent{
-                      BootikTheme(dark=true){
-                          Column(Modifier.verticalScroll(rememberScrollState())){
-                              BootikContractPanel(api,session,"site","activity","partner","Partenaire QA",false,
-                                  listOf(product),listOf(stock),false,true){changes.add(it)}
-                          }
-                      }
-                  }
-                  tap("Consulter les conditions")
-                  tap("Choisir")
-                  tap("Farine",true)
-                  tap("Choisir")
-                  tap("Farine locale",true)
-                  type("Seuil (kg)","2")
-                  type("Stock cible (kg)","10")
-                  tap("Vérifier l’autorisation")
-                  rule.onNodeWithText("Annuler").performClick()
-                  assertTrue(requests.isEmpty())
-                  tap("Vérifier l’autorisation")
-                  rule.onNodeWithText("Autoriser l’envoi automatique").performClick()
-                  rule.waitUntil(10000){changes.size==1&&rule.onAllNodesWithText("Clôture").fetchSemanticsNodes().isNotEmpty()}
-                  tap("Clôture")
-                  tap("Clôturer le partenariat")
-                  rule.onNodeWithText("Conserver le partenariat").performClick()
-                  assertEquals(listOf("authorize"),requests.toList())
-                  tap("Clôturer le partenariat")
-                  rule.onNodeWithText("Confirmer la clôture").performClick()
-                  rule.waitUntil(10000){changes.size==2}
-                  assertEquals(listOf("authorize","close"),requests.toList())
-                  assertEquals(listOf(false,true),changes.toList())
+              @Test fun restore(){
+                  mount()
+                  tap("Reprendre le même achat")
+                  rule.onNode(hasText("Confirmer") and hasClickAction()).assertIsEnabled().performClick()
+                  waitFor("Cumul confirmé +1")
+                  rule.onNodeWithText("Reprendre le même achat").assertDoesNotExist()
+                  check(send(JSONObject().put("test","verify")).getBoolean("pass"))
               }
           }
-          CASE
-          test "$(git hash-object apps/android/bootik/src/androidTest/java/cm/naxa/bootik/BootikContractTest.kt)" = "c5e3758db815e2db21ed0f43ad89f4af112f2e67"
-          echo "ASSERTION BootikContractTest c5e3758db815e2db21ed0f43ad89f4af112f2e67"
-          cat > "apps/android/bootik/src/androidTest/java/cm/naxa/bootik/BootikCommerceTest.kt" <<'CASE'
-          package cm.naxa.bootik
-          
-          import androidx.compose.foundation.layout.Column
-          import androidx.compose.foundation.rememberScrollState
-          import androidx.compose.foundation.verticalScroll
-          import androidx.compose.ui.Modifier
-          import androidx.compose.ui.test.*
-          import androidx.compose.ui.test.junit4.createComposeRule
-          import androidx.test.ext.junit.runners.AndroidJUnit4
-          import androidx.test.platform.app.InstrumentationRegistry
-          import java.time.Instant
-          import java.util.UUID
-          import org.json.JSONObject
-          import org.junit.Assert.*
-          import org.junit.Rule
-          import org.junit.Test
-          import org.junit.runner.RunWith
-          
-          @RunWith(AndroidJUnit4::class)
-          class BootikCommerceTest {
-              @get:Rule val screen = createComposeRule()
-              private fun node(text: String)=screen.onNodeWithText(text)
-              private fun waitFor(text:String){
-                  screen.waitUntil(15000){screen.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()}
-              }
-          
-              @Test fun recoveredPaymentStaysUnconfirmedUntilIndependentAcknowledgement(){
-                  val id=UUID.randomUUID().toString()
-                  val now=Instant.parse("2026-12-01T11:15:00Z")
-                  var state="awaiting_payment"
-                  var debit:JSONObject?=null
-                  var requests=0
-                  fun status()=JSONObject().put("id",id).put("channel","orange_money").put("state",state)
-                      .put("beneficiary","Test").put("destination","DEMO").put("instructions","Essai")
-                      .put("expires_at","2026-12-01T11:30:00Z").put("amount_fcfa","4000")
-                  screen.setContent {
-                      BootikTheme {
-                          Column(Modifier.verticalScroll(rememberScrollState())) {
-                              PaymentContent("retailer","access",{now}){action,payload->
-                                  when(action){
-                                      "payment-intent"->{requests++;throw java.io.IOException("lost")}
-                                      "payment-current"->JSONObject().put("intent",status())
-                                      "payment-debit"->{debit=payload;state="awaiting_verification";throw java.io.IOException("lost")}
-                                      "payment-status"->status()
-                                      else->error("Unexpected operation")
-                                  }
-                              }
-                          }
-                      }
-                  }
-                  node("Orange Money").performScrollTo().performClick()
-                  node("Préparer le paiement").performScrollTo().performClick()
-                  waitFor("Destination : DEMO")
-                  node("Préparer le paiement").assertIsNotEnabled()
-                  node("Référence transaction").performScrollTo().performTextInput("REF-DEMO")
-                  node("Montant SMS").performScrollTo().performTextInput("4000")
-                  node("Destination SMS").performScrollTo().performTextInput("DEMO")
-                  node("Date et heure (Douala ou ISO)").performScrollTo().performTextInput("2026-12-01 12:12")
-                  node("Coller le SMS de débit").performScrollTo().performTextInput("Votre code secret est 000000")
-                  node("Déclarer la preuve de débit").assertIsNotEnabled()
-                  val text="Notification de débit de test REF-DEMO"
-                  node("Coller le SMS de débit").performScrollTo().performTextInput(text)
-                  waitFor("Empreinte du SMS prête")
-                  node("Référence transaction").performScrollTo().performTextReplacement("REF-DEMO")
-                  node("Montant SMS").performScrollTo().performTextReplacement("4000")
-                  node("Destination SMS").performScrollTo().performTextReplacement("DEMO")
-                  node("Date et heure (Douala ou ISO)").performScrollTo().performTextReplacement("2026-12-01 12:12")
-                  node("Empreinte du SMS prête").assertExists()
-                  node("Référence transaction").assertTextContains("REF-DEMO")
-                  node("Montant SMS").assertTextContains("4000")
-                  node("Destination SMS").assertTextContains("DEMO")
-                  node("Date et heure (Douala ou ISO)").assertTextContains("2026-12-01 12:12")
-                  val validation=BootikSubscription.parse(status(),"retailer").validate("REF-DEMO","4000","DEMO","2026-12-01 12:12",now)
-                  assertNull(validation,validation)
-                  node("Déclarer la preuve de débit").performScrollTo().assertIsEnabled().performClick()
-                  waitFor("État : En vérification")
-                  node("Déclarer la preuve de débit").assertDoesNotExist()
-                  screen.runOnIdle{
-                      assertEquals(1,requests)
-                      assertEquals(id,debit!!.getString("intent_id"))
-                      assertEquals(SmsPaymentParser.fingerprint(text),debit!!.getString("evidence_sha"))
-                      assertFalse(debit!!.toString().contains(text))
-                      state="confirmed"
-                  }
-                  node("Vérifier le statut").performScrollTo().performClick()
-                  waitFor("État : Confirmé")
-                  node("Destination : DEMO").assertDoesNotExist()
-              }
-          
-              @Test fun generatedStockTemplateHasOnlyAnEmptyImportSheet(){
-                  val context=InstrumentationRegistry.getInstrumentation().targetContext
-                  val bytes=BootikStockTemplate.create(context,"boutique","\uFEFFnom;sku;unite;prix_fcfa;code_barres;categorie\r\n")
-                  val parts=BootikDsfWorkbook.stockParts(bytes)
-                  // Nine entries in the ZIP, seven consumed by the bounded import reader.
-                  val all=java.util.zip.ZipInputStream(bytes.inputStream()).use { zip->
-                      generateSequence { zip.nextEntry }.map { it.name }.toList()
-                  }
-                  assertEquals(9,all.distinct().size)
-                  assertEquals(setOf("[Content_Types].xml","xl/styles.xml"),all.toSet()-parts.keys)
-                  assertEquals(setOf("_rels/.rels","xl/workbook.xml","xl/_rels/workbook.xml.rels")+
-                      (1..4).map{"xl/worksheets/sheet$it.xml"},parts.keys)
-                  assertTrue(parts.getValue("xl/worksheets/sheet3.xml").contains("000123400001"))
-                  assertFalse(parts.getValue("xl/worksheets/sheet2.xml").contains("000123400001"))
-                  assertEquals("EMPTY_IMPORT",runCatching{BootikStockWorkbook.read(bytes)}.exceptionOrNull()?.message)
-              }
-          }
-          CASE
-          test "$(git hash-object apps/android/bootik/src/androidTest/java/cm/naxa/bootik/BootikCommerceTest.kt)" = "4ce6ddb3ea992188a0e7563e2e41a00b50ac473a"
-          echo "ASSERTION BootikCommerceTest 4ce6ddb3ea992188a0e7563e2e41a00b50ac473a"
-          cat > "apps/android/bootik/src/androidTest/java/cm/naxa/bootik/BootikTradeBasketTest.kt" <<'CASE'
-          package cm.naxa.bootik
-          
-          import androidx.compose.foundation.layout.Column
-          import androidx.compose.foundation.rememberScrollState
-          import androidx.compose.foundation.verticalScroll
-          import androidx.compose.runtime.CompositionLocalProvider
-          import androidx.compose.runtime.key
-          import androidx.compose.runtime.mutableIntStateOf
-          import androidx.compose.ui.Modifier
-          import androidx.compose.ui.test.*
-          import androidx.compose.ui.test.junit4.createComposeRule
-          import androidx.test.ext.junit.runners.AndroidJUnit4
-          import androidx.test.platform.app.InstrumentationRegistry
-          import java.io.IOException
-          import java.time.OffsetDateTime
-          import java.util.UUID
-          import java.util.concurrent.CopyOnWriteArrayList
-          import java.util.concurrent.atomic.AtomicBoolean
-          import java.util.concurrent.atomic.AtomicInteger
-          import kotlinx.coroutines.runBlocking
-          import org.json.JSONArray
-          import org.json.JSONObject
-          import org.junit.Assert.*
-          import org.junit.Rule
-          import org.junit.Test
-          import org.junit.runner.RunWith
-          
-          @RunWith(AndroidJUnit4::class)
-          class BootikTradeBasketTest {
-              @get:Rule val rule = createComposeRule()
-              private val ctx = InstrumentationRegistry.getInstrumentation().targetContext
-              private val site = "site-a"
-              private val activity = "retail"
-              private val user = BootikSession("temporary-access", UUID.randomUUID().toString(), "sample",
-                  "promoteur", listOf(BootikSite(site, "A"), BootikSite("site-b", "B")), Long.MAX_VALUE,
-                  scopeStamp = "b".repeat(32))
-          
-              private fun store(who: BootikSession = user, where: String = site, business: String = activity) =
-                  BootikTradeBasketStore(ctx, who, where, business)
-          
-              private fun catalog(rate: Int = 100) = JSONObject("""{
-                "universe":"retailer","orders":[],"internal":"not-for-cache",
-                "links":[{"id":"a","partner_name":"Partner A"}],
-                "offers":[{"id":"rice","trade_link_id":"a","status":"visible","price_fcfa":"$rate",
-                  "display_name":"Sample rice","base_unit_code":"kg","barcode":"000123","cost":"not-for-cache"},
-                  {"id":"spice","trade_link_id":"a","status":"hidden","price_fcfa":"1"}],
-                "balances":[{"balance_id":"shelf","barcode":"000123","base_unit_code":"kg","display_name":"Shelf A"}]
-              }""")
-          
-              private fun line() = BootikTradeBasket.line(catalog().getJSONArray("offers").getJSONObject(0), "shelf", "1,25")
-          
-              @Test fun encryptedBasketHonorsScopeLeaseAndIntegrity() = runBlocking {
-                  val data = catalog().put("orders", JSONArray().put(JSONObject().put("private", "not-for-cache")))
-                  val draft = BootikSavedBasket(data, OffsetDateTime.now().toString(), "a", listOf(line()), true)
-                  val cache = store()
-                  try {
-                      cache.save(draft)
-                      val bytes = cache.file.readBytes()
-                      assertEquals(ctx.noBackupFilesDir, cache.file.parentFile)
-                      for (secret in listOf(user.member, user.token, "Sample rice", "000123", "Partner A"))
-                          assertFalse(String(bytes, Charsets.ISO_8859_1).contains(secret))
-                      val resumed = requireNotNull(store(user.copy(token = "fresh")).read())
-                      assertTrue(resumed.attempted)
-                      assertEquals("1,25", resumed.lines.single().getString("quantity"))
-                      assertFalse(resumed.catalog.toString().contains("not-for-cache"))
-                      assertEquals(1, resumed.catalog.getJSONArray("offers").length())
-                      assertEquals(0, resumed.catalog.getJSONArray("orders").length())
-                      assertNull(store(where = "site-b").read())
-                      assertNull(store(business = "other").read())
-                      for (other in listOf(user.copy(member = "other"), user.copy(organization = "else"),
-                          user.copy(role = "manager"), user.copy(scopeStamp = "c".repeat(32)),
-                          user.copy(requirePasswordChange = true), user.copy(sites = emptyList()),
-                          user.copy(expiresAt = 0), user.copy(serverNow = 1, offlineUntil = 1,
-                              observedWall = System.currentTimeMillis(), observedElapsed = android.os.SystemClock.elapsedRealtime())))
-                          assertNull(store(other).read())
-                      assertTrue(runCatching { store(user.copy(role = "manager")).save(draft) }.isFailure)
-                      cache.save(draft.copy(readAt = OffsetDateTime.now().minusMinutes(16).toString()))
-                      assertNull(cache.read())
-                      val live = requireNotNull(cache.read(catalog(200)))
-                      assertFalse(BootikTradeBasket.current(live.catalog, live.partner, live.lines))
-                      cache.file.writeBytes(bytes.also { it[it.lastIndex] = (it.last().toInt() xor 1).toByte() })
-                      assertTrue(runCatching { cache.read() }.isFailure)
-                  } finally {
-                      cache.erase()
-                  }
-              }
-          
-              @Test fun staleOrAmbiguousLinesAreBlockedAndLocalDetailsNeverLeaveDevice() {
-                  val product = line()
-                  val cart = listOf(product)
-                  fun valid(data: JSONObject) = BootikTradeBasket.current(data, "a", cart)
-                  assertTrue(valid(catalog()))
-                  assertFalse(valid(catalog(105)))
-                  assertFalse(valid(catalog().put("universe", "distributor")))
-                  assertFalse(valid(catalog().put("links", JSONArray())))
-                  assertFalse(valid(catalog().put("balances", JSONArray())))
-                  assertFalse(valid(catalog().apply {
-                      getJSONArray("offers").getJSONObject(0).put("status", "hidden")
-                  }))
-                  assertFalse(valid(catalog().apply {
-                      getJSONArray("offers").getJSONObject(0).put("trade_link_id", "b")
-                  }))
-                  for (field in listOf("base_unit_code", "barcode")) assertFalse(valid(catalog().apply {
-                      getJSONArray("offers").getJSONObject(0).put(field, "replacement")
-                      getJSONArray("balances").getJSONObject(0).put(field, "replacement")
-                  }))
-                  assertFalse(BootikTradeBasket.current(catalog(), "a", cart + product))
-                  assertFalse(BootikTradeBasket.current(catalog(), "a", listOf(line().put("quantity", "1.001"))))
-                  val request = BootikTradeBasket.request("a", cart)
-                  assertEquals("submit", request.getString("kind"))
-                  assertEquals(6, request.length())
-                  val batch = BootikTradeBasket.request("a", cart + line().put("exposure_id", "barley"))
-                  assertEquals("submit-batch", batch.getString("kind"))
-                  assertEquals(2, batch.getJSONArray("lines").length())
-                  assertEquals(4, batch.getJSONArray("lines").getJSONObject(0).length())
-                  assertFalse(batch.toString().contains("Sample rice"))
-                  assertFalse(request.has("barcode"))
-              }
-          
-              @Test fun offlinePreparationReopensAndOnlyExplicitRetryReusesLostReceiptId() {
-                  val epoch = mutableIntStateOf(0)
-                  val online = AtomicBoolean(false)
-                  val rate = AtomicInteger(100)
-                  val attempts = CopyOnWriteArrayList<String>()
-                  val api = BootikApi("https://example.invalid", fixtureRequest = { _, body, _ ->
-                      val p = body.getJSONObject("payload")
-                      check(body.getString("action") == "network-trade")
-                      val result = when (p.getString("kind")) {
-                          "list" -> if (online.get()) catalog(rate.get()) else throw IOException("offline")
-                          "submit" -> {
-                              val id = p.getString("request_id")
-                              attempts.add(id)
-                              if (attempts.size == 1) throw IOException("receipt lost")
-                              JSONObject().put("id", id).put("state", "waiting_supplier_approval")
-                          }
-                          else -> error("Unexpected mutation")
-                      }
-                      JSONObject().put("app_id", "BOOTIK").put("organization_id", user.organization)
-                          .put("member_id", user.member).put("site_id", site).put("action", "network-trade")
-                          .put("state", "acknowledged").put("result", result)
-                  })
-                  fun awaitLabel(label: String) = rule.waitUntil(15000) {
-                      rule.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty()
-                  }
-                  fun click(label: String) {
-                      awaitLabel(label)
-                      rule.waitUntil(15000) { rule.onAllNodes(hasText(label) and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
-                      rule.onNodeWithText(label).performScrollTo().performClick()
-                  }
-                  fun reopen() {
-                      rule.runOnIdle { epoch.intValue++ }
-                      awaitLabel("Basket · 1")
-                  }
-                  runBlocking { store().save(BootikSavedBasket(catalog(), OffsetDateTime.now().toString(), "a", emptyList())) }
-                  rule.setContent {
-                      CompositionLocalProvider(LocalBootikEnglish provides true) {
-                          BootikTheme(dark = true) {
-                              Column(Modifier.verticalScroll(rememberScrollState())) {
-                                  key(epoch.intValue) { BootikNetworkTrade(api, user, site, activity) }
-                              }
-                          }
-                      }
-                  }
-                  click("Sample rice · 100 FCFA")
-                  click("Shelf A · 000123")
-                  rule.onNode(hasText("Quantity ordered") and hasSetTextAction())
-                      .performScrollTo().performTextReplacement("1,25")
-                  click("Add to basket")
-                  awaitLabel("Basket · 1")
-                  click("Send basket")
-                  awaitLabel("Connection unavailable. Your basket is saved on this device.")
-                  reopen()
-                  assertTrue(attempts.isEmpty())
-                  online.set(true)
-                  rate.set(200)
-                  click("Send basket")
-                  awaitLabel("Select again")
-                  rule.onNodeWithTag("bootik-basket-send").assertIsNotEnabled()
-                  assertTrue(attempts.isEmpty())
-                  rate.set(100)
-                  click("Refresh catalogue and orders")
-                  click("Send basket")
-                  awaitLabel("Retry same request")
-                  rule.waitUntil(15000) { attempts.size == 1 }
-                  reopen()
-                  awaitLabel("Retry same request")
-                  assertEquals(1, attempts.size)
-                  click("Retry same request")
-                  awaitLabel("Awaiting supplier approval")
-                  assertEquals(2, attempts.size)
-                  assertEquals(attempts.first(), attempts.last())
-                  rule.onNodeWithText("Basket · 1").assertDoesNotExist()
-                  runBlocking {
-                      assertTrue(requireNotNull(store().read()).lines.isEmpty())
-                      store().erase()
-                  }
-              }
-          }
-          CASE
-          test "$(git hash-object apps/android/bootik/src/androidTest/java/cm/naxa/bootik/BootikTradeBasketTest.kt)" = "709591774a4063b7d0a585ea7b15eeac4dbd1ec6"
-          echo "ASSERTION BootikTradeBasketTest 709591774a4063b7d0a585ea7b15eeac4dbd1ec6"
-          cat > "apps/android/bootik/src/androidTest/java/cm/naxa/bootik/BootikSessionScopeFixtureTest.kt" <<'CASE'
-          package cm.naxa.bootik
-          
-          import androidx.test.ext.junit.runners.AndroidJUnit4
-          import kotlinx.coroutines.runBlocking
-          import org.json.JSONObject
-          import org.junit.Assert.assertEquals
-          import org.junit.Assert.assertTrue
-          import org.junit.Test
-          import org.junit.runner.RunWith
-          
-          @RunWith(AndroidJUnit4::class)
-          class BootikSessionScopeFixtureTest {
-              @Test fun refreshedSiteScopeAndProvisionalSessionDoNotCallTheSiteRead() = runBlocking {
-                  val called = mutableListOf<String>()
-                  val api = BootikApi("https://fixture.invalid", "synthetic-installation", null, { true }) { endpoint, body, _ ->
-                      assertEquals("operation", endpoint)
-                      assertEquals("catalog", body.getString("action"))
-                      val site = body.getString("site_id")
-                      called += site
-                      JSONObject().put("app_id", "BOOTIK").put("organization_id", "fixture-org")
-                          .put("member_id", "fixture-member").put("site_id", site)
-                          .put("action", "catalog").put("state", "acknowledged")
-                          .put("result", JSONObject().put("fixture_site", site))
-                  }
-                  val before = BootikSession("fixture-session", "fixture-member", "fixture-org", "manager",
-                      listOf(BootikSite("site-a", "A"), BootikSite("site-b", "B")), Long.MAX_VALUE)
-                  val after = before.copy(sites = listOf(BootikSite("site-b", "B")))
-                  assertEquals("site-a", api.operation(before, "site-a", "catalog", JSONObject()).getString("fixture_site"))
-                  val revoked = runCatching { api.operation(after, "site-a", "catalog", JSONObject()) }
-                  assertTrue(revoked.exceptionOrNull() is IllegalArgumentException)
-                  val provisional = runCatching {
-                      api.operation(after.copy(requirePasswordChange = true), "site-b", "catalog", JSONObject())
-                  }
-                  assertTrue(provisional.exceptionOrNull() is IllegalArgumentException)
-                  assertEquals("site-b", api.operation(after, "site-b", "catalog", JSONObject()).getString("fixture_site"))
-                  assertEquals(listOf("site-a", "site-b"), called)
-              }
-          
-              @Test fun refreshAdoptsOnlyTheSiteListReturnedByTheCurrentContract() = runBlocking {
-                  val now = System.currentTimeMillis()
-                  val requests = mutableListOf<String>()
-                  val api = BootikApi("https://fixture.invalid", "synthetic-installation", null, { true }) { endpoint, body, _ ->
-                      requests += endpoint
-                      assertEquals("refresh", endpoint)
-                      assertEquals("synthetic-installation", body.getString("installation_id"))
-                      JSONObject()
-                          .put("sites", org.json.JSONArray().put(JSONObject().put("id", "site-b").put("name", "B")))
-                          .put("member_id", "fixture-member").put("organization_id", "fixture-org")
-                          .put("role", "manager").put("expires_at", now + 120_000L)
-                          .put("access_token", "fixture-only-access-value").put("app_id", "BOOTIK")
-                          .put("server_now", now).put("offline_until", now + 60_000L)
-                          .put("scope_stamp", "a".repeat(32)).put("refresh_token", "fixture-only-renewal-value")
-                  }
-                  val renewed = api.refresh("fixture-only-prior-value")
-                  assertEquals(listOf("site-b"), renewed.sites.map { it.id })
-                  assertEquals("manager", renewed.role)
-                  assertTrue(renewed.permits("site-b"))
-                  assertTrue(!renewed.permits("site-a"))
-                  assertEquals(listOf("refresh"), requests)
-              }
-          }
-          CASE
-          test "$(git hash-object apps/android/bootik/src/androidTest/java/cm/naxa/bootik/BootikSessionScopeFixtureTest.kt)" = "b74e9613a8e79815b704ca42be56ba713a7bd0b9"
-          echo "ASSERTION BootikSessionScopeFixtureTest b74e9613a8e79815b704ca42be56ba713a7bd0b9"
-          cat > "apps/android/bootik/src/androidTest/java/cm/naxa/bootik/BootikPickingPanelTest.kt" <<'CASE'
-          package cm.naxa.bootik
-          
-          import androidx.compose.foundation.layout.Column
-          import androidx.compose.foundation.rememberScrollState
-          import androidx.compose.foundation.verticalScroll
-          import androidx.compose.ui.Modifier
-          import androidx.compose.ui.test.*
-          import androidx.compose.ui.test.junit4.createComposeRule
-          import androidx.test.ext.junit.runners.AndroidJUnit4
-          import java.util.UUID
-          import java.util.concurrent.CopyOnWriteArrayList
-          import org.json.JSONArray
-          import org.json.JSONObject
-          import org.junit.Assert.*
-          import org.junit.Rule
-          import org.junit.Test
-          import org.junit.runner.RunWith
-          
-          @RunWith(AndroidJUnit4::class)
-          class BootikPickingPanelTest {
-           @get:Rule val ui=createComposeRule()
-           private fun id()=UUID.randomUUID().toString()
-           private fun waitFor(tag:String){
-            ui.waitUntil(15000){ui.onAllNodesWithTag("picking-$tag").fetchSemanticsNodes().size==1}
-           }
-           private fun tap(tag:String){
-            waitFor(tag)
-            ui.onNodeWithTag("picking-$tag").performScrollTo().assertIsEnabled().performClick()
-           }
-           private fun enter(field:String,value:String){
-            ui.onNodeWithTag("picking-$field").performScrollTo().performTextReplacement(value)
-           }
-          
-           @Test fun enableThenPickRequiresMatchingZoneProofAndExplicitConfirmation(){
-            val site=id();val activity=id();val order=id();val storage=id()
-            val user=BootikSession("fixture",id(),id(),"promoteur",listOf(BootikSite(site,"Depot")),Long.MAX_VALUE)
-            val writes=CopyOnWriteArrayList<JSONObject>()
-            val api=BootikApi("https://unused.invalid",fixtureRequest={path,body,token->
-             assertEquals("operation",path);assertEquals("picking",body.getString("action"))
-             assertEquals(user.token,token);assertEquals(site,body.getString("site_id"))
-             val p=body.getJSONObject("payload")
-             assertEquals(activity,p.getString("activity_id"));assertEquals(order,p.getString("order_id"))
-             val result=JSONObject().put("site_id",site).put("activity_id",activity).put("order_id",order)
-             val version=writes.size
-             if(p.getString("kind")=="list"){
-              result.put("storage_id",storage).put("storage","Section A").put("location_code","A-02")
-               .put("item","Farine").put("unit","unit").put("target","3").put("shipped","0").put("packed","0")
-               .put("picked",if(version==2)"2" else "0").put("events",JSONArray()).put("version",version)
-               .put("enabled",version!=0).put("can_enable",version==0).put("can_prepare",true)
-             }else{
-              assertEquals(if(version==0)"enable" else "pick",p.getString("kind"))
-              assertEquals(storage,p.getString("storage_id"));assertEquals(version,p.getInt("version"))
-              val req=p.getString("request_id")
-              assertEquals(req,UUID.fromString(req).toString())
-              writes.add(JSONObject(p.toString()))
-              result.put("actor",user.member).put("request_id",req).put("kind",p.getString("kind")).put("version",version+1)
-             }
-             JSONObject().put("app_id","BOOTIK").put("organization_id",user.organization).put("member_id",user.member)
-              .put("site_id",site).put("state","acknowledged").put("action","picking").put("result",result)
-            })
-            ui.setContent{BootikTheme{Column(Modifier.verticalScroll(rememberScrollState())){BootikPickingPanel(api,user,site,activity,order)}}}
-            tap("load-$order");tap("enable")
-            assertTrue(writes.isEmpty())
-            ui.onNodeWithTag("picking-confirm").assertIsEnabled().performClick()
-            tap("pick")
-            enter("zone","B-01");enter("item","SKU-D");enter("quantity","2");enter("proof","BON-02")
-            ui.onNodeWithTag("picking-review").assertIsNotEnabled()
-            enter("zone","A-02");enter("quantity","4")
-            ui.onNodeWithTag("picking-review").assertIsNotEnabled()
-            enter("quantity","2");enter("proof","X")
-            ui.onNodeWithTag("picking-review").assertIsNotEnabled()
-            enter("proof","BON-02");tap("review")
-            assertEquals(1,writes.size)
-            ui.onNodeWithTag("picking-confirm").assertIsEnabled().performClick()
-            waitFor("pack")
-            ui.onNodeWithTag("picking-put_back").assertIsEnabled()
-            assertEquals(2,writes.size)
-            val pick=writes.last()
-            assertNotEquals(writes.first().getString("request_id"),pick.getString("request_id"))
-            assertEquals("pick",pick.getString("kind"));assertEquals("A-02",pick.getString("location_code"))
-            assertEquals("SKU-D",pick.getString("item_code"));assertEquals("2",pick.getString("quantity"))
-            assertEquals("BON-02",pick.getString("proof"))
-           }
-          }
-          CASE
-          test "$(git hash-object apps/android/bootik/src/androidTest/java/cm/naxa/bootik/BootikPickingPanelTest.kt)" = "95479d16ae445045701c7c873b34ef9e47041444"
-          echo "ASSERTION BootikPickingPanelTest 95479d16ae445045701c7c873b34ef9e47041444"
-          cat > "apps/android/bootik/src/androidTest/java/cm/naxa/bootik/BootikProductionTest.kt" <<'CASE'
-          package cm.naxa.bootik
-          
-          import androidx.compose.foundation.layout.Column
-          import androidx.compose.foundation.rememberScrollState
-          import androidx.compose.foundation.verticalScroll
-          import androidx.compose.ui.Modifier
-          import androidx.compose.ui.test.*
-          import androidx.compose.ui.test.junit4.createComposeRule
-          import androidx.test.ext.junit.runners.AndroidJUnit4
-          import org.json.JSONObject
-          import org.junit.Assert.*
-          import org.junit.Rule
-          import org.junit.Test
-          import org.junit.runner.RunWith
-          import java.util.UUID
-          
-          @RunWith(AndroidJUnit4::class)
-          class BootikProductionTest {
-              @get:Rule val rule=createComposeRule()
-          
-              private fun tap(label:String){
-                  val node=hasText(label) and hasClickAction()
-                  rule.waitUntil(10000){rule.onAllNodes(node).fetchSemanticsNodes().size==1}
-                  rule.onNode(node).performScrollTo().performClick()
-              }
-          
-              @Test fun historyAndReasonedStockRemoval(){
-                  val session=BootikSession("synthetic","manager","org","manager",listOf(BootikSite("site","Site")),Long.MAX_VALUE)
-                  var removed=false
-                  val api=BootikApi("https://unused.invalid",fixtureRequest={_,body,_->
-                      assertEquals("production",body.getString("action"))
-                      val p=body.getJSONObject("payload")
-                      assertEquals("activity",p.getString("activity_id"))
-                      val result=when(p.getString("kind")){
-                          "state"->JSONObject("""{"items":[],"recipes":[],"profile":"boulangerie","batches":[{
-                              "made_at":"2025-01-01T00:00:00Z","name":"Pain","unit":"unit","quantity":"10","target":"10","available":"7",
-                              "on_hand":"7","lot_code":"P01","balance_id":"balance","version":"v1","sold":"3","cost_fcfa":"300","unit_cost_fcfa":"30"
-                          }]}""").also{if(removed)it.getJSONArray("batches").getJSONObject(0).put("available","6").put("on_hand","6").put("version","v2")}
-                          "dispose"->{
-                              assertFalse(removed)
-                              assertEquals("balance",p.getString("balance_id"))
-                              assertEquals("v1",p.getString("version"))
-                              assertEquals("unsold",p.getString("type"))
-                              assertEquals("1",p.getString("quantity"))
-                              assertEquals("Clôture",p.getString("reason"))
-                              removed=true
-                              JSONObject().put("request_id",UUID.fromString(p.getString("request_id")).toString()).put("kind","dispose").put("name","Pain")
-                          }
-                          else->error("unexpected operation")
-                      }
-                      JSONObject().put("app_id","BOOTIK").put("organization_id",session.organization)
-                          .put("member_id",session.member).put("site_id","site").put("action","production")
-                          .put("state","acknowledged").put("result",result)
-                  })
-                  rule.setContent{
-                      BootikTheme(dark=true){
-                          Column(Modifier.verticalScroll(rememberScrollState())){BootikProductionPanel(api,session,"site","activity")}
-                      }
-                  }
-                  tap("Ouvrir l’atelier")
-                  tap("Invendu")
-                  val quantity=rule.onNode(hasText("Quantité à retirer (unit)") and hasSetTextAction())
-                  quantity.performScrollTo().performTextReplacement("1,2")
-                  rule.onNode(hasText("Motif") and hasSetTextAction()).performScrollTo().performTextReplacement("Clôture")
-                  rule.onNodeWithText("Retirer du stock").assertIsNotEnabled()
-                  quantity.performScrollTo().performTextReplacement("1")
-                  tap("Retirer du stock")
-                  rule.waitUntil(10000){rule.onAllNodesWithText("Stock mis à jour · Pain").fetchSemanticsNodes().isNotEmpty()}
-                  rule.waitUntil(10000){rule.onAllNodesWithText("6 unit").fetchSemanticsNodes().size==2}
-              }
-          }
-          CASE
-          test "$(git hash-object apps/android/bootik/src/androidTest/java/cm/naxa/bootik/BootikProductionTest.kt)" = "c8de6034abac91991c6ee3713f35781693ee3783"
-          echo "ASSERTION BootikProductionTest c8de6034abac91991c6ee3713f35781693ee3783"
-          cat > "apps/android/bootik/src/androidTest/java/cm/naxa/bootik/BootikGasTest.kt" <<'CASE'
-          package cm.naxa.bootik
-          
-          import androidx.compose.foundation.layout.Column
-          import androidx.compose.foundation.rememberScrollState
-          import androidx.compose.foundation.verticalScroll
-          import androidx.compose.ui.Modifier
-          import androidx.compose.ui.test.*
-          import androidx.compose.ui.test.junit4.createComposeRule
-          import androidx.test.ext.junit.runners.AndroidJUnit4
-          import org.json.JSONArray
-          import org.json.JSONObject
-          import org.junit.Assert.*
-          import org.junit.Rule
-          import org.junit.Test
-          import org.junit.runner.RunWith
-          import java.util.UUID
-          import java.util.concurrent.atomic.AtomicInteger
-          
-          @RunWith(AndroidJUnit4::class)
-          class BootikGasTest {
-           @get:Rule val ui=createComposeRule()
-           private fun id()=UUID.randomUUID().toString()
-           private val site=id()
-           private val activity=id()
-           private val session=BootikSession("fixture",id(),id(),"manager",listOf(BootikSite(site,"Depot")),Long.MAX_VALUE)
-           private val full=id()
-           private val empty=id()
-           private val cust=id()
-           private val supplier=id()
-           private val item=id()
-           private fun bottle(key:String,state:String)=JSONObject().put("id",key).put("state",state).put("brand","Fixture")
-            .put("capacity","6 kg").put("owner_name","Owner").put("supplier_id",supplier).put("version",2)
-            .put("deposit_fcfa",if(key==empty)10000 else 0).put("customer_id",if(key==empty)cust else JSONObject.NULL).put("full_id",item)
-           private fun list()=JSONObject().put("site_id",site).put("activity_id",activity).put("as_of","2026-12-20T12:00:00Z")
-            .put("stock",JSONArray().put(JSONObject().put("id",item).put("unit_price_fcfa",3500)))
-            .put("customers",JSONArray().put(JSONObject().put("id",cust).put("name","Client")))
-            .put("suppliers",JSONArray().put(JSONObject().put("id",supplier).put("name","Depot")))
-            .put("drivers",JSONArray()).put("recent",JSONArray())
-            .put("cylinders",JSONArray().put(bottle(full,"full")).put(bottle(empty,"customer")))
-           private fun click(tag:String){
-            ui.waitUntil(15000){ui.onAllNodesWithTag(tag).fetchSemanticsNodes().size==1}
-            ui.onNodeWithTag(tag).performScrollTo().assertIsEnabled().performClick()
-           }
-           @Test fun exchangeChecksBothVersionsAndRecoversLostResponseWithoutSellingTwice(){
-            val writes=AtomicInteger()
-            val recovered=AtomicInteger()
-            var receipt:JSONObject?=null
-            val api=BootikApi("https://unused.invalid",fixtureRequest={path,body,token->
-             assertEquals("operation",path);assertEquals("gas",body.getString("action"));assertEquals(session.token,token)
-             val p=body.getJSONObject("payload");assertEquals(activity,p.getString("activity_id"))
-             val result=when(p.getString("kind")){
-              "list"->if(recovered.get()==0)list() else list().put("cylinders",JSONArray().put(bottle(full,"customer")).put(bottle(empty,"empty")))
-              "exchange"->{
-               assertEquals(full,p.getString("id"));assertEquals(empty,p.getString("return_id"))
-               assertEquals(2,p.getInt("version"));assertEquals(2,p.getInt("return_version"));assertEquals(3500,p.getInt("unit_price_fcfa"))
-               assertFalse(p.has("deposit_fcfa"));assertEquals(cust,p.getString("customer_id"))
-               receipt=bottle(full,"customer").put("kind","exchange").put("version",3).put("actor",session.member)
-                .put("request_id",p.getString("request_id")).put("activity_id",activity).put("site_id",site)
-                .put("liability_delta_fcfa",0).put("gas_fcfa",3500).put("fee_fcfa",0).put("deposit_fcfa",10000)
-               writes.incrementAndGet();throw java.io.IOException("Synthetic response loss")
-              }
-              "receipt"->{assertEquals(receipt!!.getString("request_id"),p.getString("request_id"));recovered.incrementAndGet();receipt!!}
-              else->error("Unexpected action")
-             }
-             JSONObject().put("app_id","BOOTIK").put("organization_id",session.organization).put("member_id",session.member)
-              .put("site_id",site).put("state","acknowledged").put("action","gas").put("result",result)
-            })
-            ui.setContent{BootikTheme{Column(Modifier.verticalScroll(rememberScrollState())){BootikGasPanel(api,session,site,activity)}}}
-            click("gas-load")
-            ui.waitUntil(15000){ui.onAllNodesWithTag("gas-count-full").fetchSemanticsNodes().size==1}
-            ui.onNodeWithTag("gas-count-full").assertTextEquals("1")
-            ui.onNodeWithTag("gas-count-empty").assertTextEquals("0")
-            click("gas-bottle");click("gas-bottle-$full");click("gas-action");click("gas-action-exchange")
-            ui.onNodeWithTag("gas-review").assertIsNotEnabled()
-            click("gas-customer_id");click("gas-customer_id-$cust");click("gas-return_id");click("gas-return_id-$empty")
-            click("gas-review");assertEquals(0,writes.get())
-            ui.onNodeWithTag("gas-confirm").performClick()
-            ui.waitUntil(15000){writes.get()==1 && ui.onAllNodesWithTag("gas-bottle").fetchSemanticsNodes().isEmpty() &&
-             ui.onAllNodes(hasTestTag("gas-load") and isEnabled()).fetchSemanticsNodes().size==1}
-            click("gas-load")
-            ui.waitUntil(15000){recovered.get()==1 && ui.onAllNodesWithTag("gas-bottle").fetchSemanticsNodes().size==1}
-            ui.onNodeWithTag("gas-count-full").assertTextEquals("0")
-            ui.onNodeWithTag("gas-count-empty").assertTextEquals("1")
-            assertEquals(1,writes.get())
-           }
-           @Test fun recoveryFenceBoundToSiteActivityAndRequest(){
-            val req=id()
-            val r=JSONObject().put("request_id",req).put("site_id",site).put("activity_id",activity).put("voided",true)
-            assertFalse(gasReceipt(r,site,activity,req,session.member))
-            assertTrue(runCatching{gasReceipt(r,id(),activity,req,session.member)}.isFailure)
-            assertTrue(runCatching{gasReceipt(r,site,id(),req,session.member)}.isFailure)
-            assertTrue(runCatching{gasReceipt(r,site,activity,id(),session.member)}.isFailure)
-           }
-          }
-          CASE
-          test "$(git hash-object apps/android/bootik/src/androidTest/java/cm/naxa/bootik/BootikGasTest.kt)" = "818a37ea25b4193d1c3a3b714393cadb6cd75b65"
-          echo "ASSERTION BootikGasTest 818a37ea25b4193d1c3a3b714393cadb6cd75b65"
-          cat > "apps/android/bootik/src/androidTest/java/cm/naxa/bootik/BootikConsignmentRecoveryTest.kt" <<'CASE'
-          package cm.naxa.bootik
-          
-          import androidx.test.ext.junit.runners.AndroidJUnit4
-          import androidx.test.platform.app.InstrumentationRegistry
-          import org.json.JSONObject
-          import org.junit.Test
-          import org.junit.Assert.*
-          import org.junit.runner.RunWith
-          import java.util.UUID
-          
-          @RunWith(AndroidJUnit4::class)
-          class BootikConsignmentRecoveryTest {
-           @Test fun journalSurvivesRecreationAndIsolatesActivityAndMember(){
-            val context=InstrumentationRegistry.getInstrumentation().targetContext
-            fun id()=UUID.randomUUID().toString()
-            val site=id();val activity=id()
-            val session=BootikSession("fixture",id(),id(),"promoteur",listOf(BootikSite(site,"Test")),Long.MAX_VALUE,scopeStamp="a".repeat(32))
-            val payload=JSONObject().put("kind","consign-request").put("link_id",id()).put("balance_id",id()).put("quantity","4")
-            val journal=ConsignJournal(context,session,site,activity)
-            val request=journal.reserve(payload)
-            try {
-             val recreated=ConsignJournal(context,session,site,activity)
-             assertEquals(request,recreated.reserve(payload))
-             assertTrue(runCatching{recreated.reserve(JSONObject(payload.toString()).put("quantity","5"))}.isFailure)
-             assertNull(ConsignJournal(context,session.copy(member=id()),site,activity).read())
-             assertNull(ConsignJournal(context,session.copy(scopeStamp="b".repeat(32)),site,activity).read())
-             assertNull(ConsignJournal(context,session,site,id()).read())
-             val receipt=JSONObject().put("id",request).put("state","requested").put("quantity",4).put("shipped",0).put("received",0).put("damaged",0).put("in_transit",0).put("financial_effect",false)
-             assertEquals("Demandé",validateConsignReceipt(receipt))
-             assertTrue(runCatching{validateConsignReceipt(JSONObject(receipt.toString()).put("financial_effect",true))}.isFailure)
-             assertTrue(runCatching{validateConsignReceipt(JSONObject(receipt.toString()).put("received",1))}.isFailure)
-            }finally{journal.clear(request)}
-            assertNull(journal.read())
-           }
-          }
-          CASE
-          test "$(git hash-object apps/android/bootik/src/androidTest/java/cm/naxa/bootik/BootikConsignmentRecoveryTest.kt)" = "874963cf0adfb57df3af217ceaea8f91c56000a2"
-          echo "ASSERTION BootikConsignmentRecoveryTest 874963cf0adfb57df3af217ceaea8f91c56000a2"
+          KT
           echo 'dependencies { add("releaseImplementation", "androidx.compose.ui:ui-test-manifest") }' >> apps/android/bootik/build.gradle.kts
           echo 'android.testBuildType = "release"' >> apps/android/bootik/build.gradle.kts
           echo 'android.buildTypes.getByName("release") { signingConfig = android.signingConfigs.getByName("debug") }' >> apps/android/bootik/build.gradle.kts
@@ -1511,6 +321,105 @@ jobs:
       - run: gradle --stop
       - run: |
           sudo chmod 666 /dev/kvm
+          docker run -d --name bk-pg -e POSTGRES_PASSWORD=fixture -p 127.0.0.1:55432:5432 postgres:17
+          npm install --no-audit --ignore-scripts --no-fund --no-save pg@8.16.3
+          for i in {1..30}; do docker exec bk-pg pg_isready -U postgres && break; sleep 2; done
+          for f in fixture migration; do
+            docker exec -i bk-pg psql -v ON_ERROR_STOP=1 -U postgres -d postgres < docs/bootik-n0/ret360/$f.sql
+          done
+          cat > docs/bootik-n0/ret360/bridge.mjs <<'JS'
+          // Loopback only. Empty RET-360 fixture, no production credentials or customer records.
+          import net from 'node:net'
+          import {createEdgeHandler} from '../../../supabase/functions/bootik-gateway/edge-handler.mjs'
+          import assert from 'node:assert/strict'
+          import pg from 'pg'
+          import {randomUUID as id,randomBytes} from 'node:crypto'
+          import {createBootikService} from '../../../apps/server/bootik/service.mjs'
+          const db=new pg.Pool({host:'127.0.0.1',user:'postgres',database:'postgres',password:'fixture',port:55432})
+          const query=(q,p)=>db.query(q,p)
+          const handle=createBootikService(db)
+          const o=id(),a=id(),u=id(),s=id(),v=id(),b=id(),reg=id(),sid=id()
+          const scope=[o,a,u,s,v]
+          const call=async(payload,sc=scope)=>(await query('select public.bootik_rpc_bk_r160($1,$2,$3,$4,$5,$6) result',[...sc,payload])).rows[0].result[0].data
+          const run=(kind,data={},sc)=>call({kind,request_id:id(),...data},sc)
+          const pub=async(kind,data={})=>{
+           const out=await handle('retention',{kind,app_id:'BOOTIK',request_id:id(),...data},'')
+           if(out.status!==200)throw Error('public '+kind+' '+out.status)
+           return out.body
+          }
+          try {
+           await query("insert into bootik.bk_members values($1,$2,$3,'promoteur',true)",[o,a,u])
+           await query("insert into bootik.bk_locations values($1,$2,$3,'Douala')",[s,o,a])
+           for(const [act,universe] of [[v,'retailer'],[b,'distributor']]){
+           await query("insert into bootik.bk_activities values($1,$2,$3,$4,'active')",[act,o,a,universe])
+           await query("insert into bootik.bk_activity_locations values($1,$2,$3,$4)",[act,s,o,a])
+           }
+           await query('insert into bootik.bk_registers values($1,$2,$3,$4,$5)',[reg,o,a,v,s])
+           await query('insert into bootik.bk_cash_sessions values($1,$2)',[sid,reg])
+           const rules={title:'Programme test',threshold:100,target:2,days:90,cadence:14,mode:'points',benefit:'Emballage',conditions:'Achat confirmé au comptoir',referral:true}
+           assert.equal((await run('state')).configured,false)
+           for(let i=0;i<5;i++){const sc=[...scope];sc[i]=id();await assert.rejects(run('publish',{rules,confirmed:true},sc))}
+           await assert.rejects(run('publish',{rules,confirmed:false}))
+           await run('publish',{rules,confirmed:true})
+           const state=await run('state')
+           const token=randomBytes(32).toString('hex')
+           await query("insert into bootik.bk_sessions values($1,$2,$3,now()+interval '1 hour',$4,encode(sha256(convert_to($5,'UTF8')),'hex'),null)",[o,a,u,id(),token])
+           const secret=randomBytes(32).toString('hex')
+           const member=await pub('join',{secret,join:state.join,version:state.version,accept:true})
+           let checkout
+           const gateway=createEdgeHandler({enabled:true,getService:async()=>handle})
+           let count=0,first
+           const service=net.createServer(socket=>{
+             let buffer=''
+             socket.setTimeout(15000,()=>socket.destroy())
+             socket.on('error',()=>{})
+             socket.on('data',async part=>{
+               buffer+=part
+               if(!buffer.includes('\n'))return
+               try{
+                 const data=JSON.parse(buffer)
+                 const done=body=>socket.end(JSON.stringify(body)+'\n')
+                 if(data.test==='scope')return done({o,s,u,v,sid,qr:'BK-C:'+member.code})
+                 if(data.test==='checkout'){
+                   assert.equal(checkout,undefined)
+                   assert.equal(data.total,100)
+                   assert.equal((await pub('card',{secret})).balance,0)
+                   await query('insert into bootik.bk_cash_checkouts(id,session_id,total_fcfa,cash_fcfa) values($1,$2,$3,$3)',[data.id,sid,data.total])
+                   checkout=data.id
+                   console.log("PASS one synthetic till checkout persisted from Android with no credit")
+                   return done({saved:true})
+                 }
+                 if(data.test==='verify'){
+                   const card=await pub('card',{secret})
+                   assert.equal(card.balance,1)
+                   assert.equal(card.history.filter(x=>x.kind==='earn').length,1)
+                   assert.equal(count,2)
+                   console.log('PASS RET03 RET04 persisted award and one ledger entry, two requests with same key')
+                   return done({pass:true})
+                 }
+                 assert.equal(data.action,'retention')
+                 const p=data.payload
+                 if(p.kind==='resolve'&&count===0){
+                    assert.equal((await pub('card',{secret})).balance,0)
+                    assert.equal(p.code,member.code)
+                    console.log('PASS QR identification without credit')
+                 }
+                 const result=await gateway(new Request('https://fixture.invalid/bootik-gateway/operation',{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify(data)}))
+                 assert.equal(result.status,200)
+                 const response=await result.json()
+                 if(p.kind==='earn'){
+                   assert.equal(p.checkout_id,checkout)
+                   count++
+                   if(count===1){first=p.request_id;console.log('PASS committed, ack withheld');return socket.end()}
+                   assert.equal(p.request_id,first)
+                 }
+                 done(response)
+               }catch(e){console.error('fixture failure',e.name);socket.destroy()}
+             })
+           })
+           service.listen(4189,'127.0.0.1',()=>console.log('READY'))
+          }catch(e){await db.end();throw e}
+          JS
           cat > delta.sh <<'SH'
           set -euo pipefail
           pkg=cm.naxa.bootik
@@ -1577,40 +486,32 @@ jobs:
           sha256sum /tmp/app.apk /tmp/test.apk
           adb install -t /tmp/app.apk
           adb install -t /tmp/test.apk
+          node docs/bootik-n0/ret360/bridge.mjs > /tmp/bootik-ret.log 2>&1 &
+          bridge=$!
+          trap 'kill "$bridge" 2>/dev/null || true; grep -E "^(PASS|READY|fixture failure)" /tmp/bootik-ret.log || true' EXIT
+          for i in {1..20}; do grep -q '^READY' /tmp/bootik-ret.log && break; sleep 1; done
+          grep -q '^READY' /tmp/bootik-ret.log
+          adb reverse tcp:4189 tcp:4189
           fail=0
           adb shell cmd package compile -m speed -f cm.naxa.bootik
 
-          if test "$api" = 26; then cases="x"; else cases="BootikCashRecoveryInstrumentedTest BootikOutboxInstrumentedTest BootikRecoveryInstrumentedTest BootikCashPanelInstrumentedTest BootikUniqueTest BootikContractTest BootikCommerceTest BootikTradeBasketTest BootikSessionScopeFixtureTest BootikPickingPanelTest BootikProductionTest BootikGasTest BootikConsignmentRecoveryTest"; fi
+          if test "$api" = 26; then cases="x"; else cases="checkout loseAck restore"; fi
           for method in $cases; do
             adb shell input keyevent KEYCODE_WAKEUP
             echo "SCENARIO $method"
             adb shell am force-stop cm.naxa.bootik
-            case "$api-$method" in 35-BootikTradeBasketTest|35-BootikUniqueTest|35-BootikGasTest|35-wholesale|26-twoMarkets|35-creditNote|35-multisite|offlineChat|account|till|refusal|desk|partners|access) motion=0;; *) motion=1;; esac
+            case "$api-$method" in 35-wholesale|26-twoMarkets|35-creditNote|35-multisite|offlineChat|account|till|refusal|desk|partners|access) motion=0;; *) motion=1;; esac
             adb shell settings put global animator_duration_scale "$motion"
             offline
-            timeout 140 adb shell am instrument -w -e class "cm.naxa.bootik.$method" cm.naxa.bootik.test/androidx.test.runner.AndroidJUnitRunner | tee result.txt || fail=1
-            case "$method" in
-              BootikCashRecoveryInstrumentedTest) expected=3;;
-              BootikOutboxInstrumentedTest) expected=5;;
-              BootikRecoveryInstrumentedTest) expected=2;;
-              BootikCashPanelInstrumentedTest) expected=4;;
-              BootikUniqueTest) expected=1;;
-              BootikContractTest) expected=2;;
-              BootikCommerceTest) expected=2;;
-              BootikTradeBasketTest) expected=3;;
-              BootikSessionScopeFixtureTest) expected=2;;
-              BootikPickingPanelTest) expected=1;;
-              BootikProductionTest) expected=1;;
-              BootikGasTest) expected=2;;
-              BootikConsignmentRecoveryTest) expected=1;;
-              *) exit 4;;
-            esac
-            grep -Eq "OK \\(${expected} tests?\\)" result.txt || fail=1
+            timeout 140 adb shell am instrument -w -e class "cm.naxa.bootik.RetentionJourney#$method" cm.naxa.bootik.test/androidx.test.runner.AndroidJUnitRunner | tee result.txt || fail=1
+            grep -Eq 'OK \(1 tests?\)' result.txt || fail=1
+            test "$fail" = 0 || break
 
           done
           adb shell am force-stop cm.naxa.bootik
           adb shell settings put global animator_duration_scale 0
           offline
+          grep -q '^PASS RET03 RET04' /tmp/bootik-ret.log || fail=1
           exit "$fail"
           SH
       - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
@@ -1622,3 +523,5 @@ jobs:
           emulator-options: -no-window -noaudio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -dns-server 127.0.0.1
           disable-animations: false
           script: bash delta.sh 35
+      - if: always()
+        run: docker rm -f bk-pg >/dev/null 2>&1 || true
