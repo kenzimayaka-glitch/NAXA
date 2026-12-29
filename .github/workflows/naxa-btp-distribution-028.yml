@@ -1,0 +1,496 @@
+name: NAXA BTP · Installation 0.28 (28) du lot signé 52547448825 · 177dd053
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/naxa-btp-distribution-028.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  install_naxa_btp:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main' && github.event_name == 'push'
+    environment: production
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      sha: ${{ steps.handoff.outputs.sha }}
+    name: Installation / naxa-btp
+    timeout-minutes: 78
+    steps:
+      - name: Vérifier la provenance des paquets chiffrés
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GROUP: naxa-btp
+        run: |
+          import hashlib,os,sys,subprocess,json,io,zipfile,pathlib
+          os.umask(0o077)
+          images={'naxa-btp':('52547448825','e44e21111b05a88a3de4d5874cd1db5dec9f1491')}
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'parcels'
+          root.mkdir(mode=0o700)
+          def api(path):
+              for _ in range(3):
+                  p=subprocess.run(['gh','api','repos/kenzimayaka-glitch/NAXA/actions/'+path],capture_output=True,timeout=85)
+                  if p.returncode==0:return p.stdout
+              raise SystemExit('Transfert GitHub impossible')
+          try:
+              for name in os.environ['GROUP'].split(','):
+                  run,sha=images[name]
+                  path='runs/'+run
+                  meta=json.loads(api(path))
+                  if meta['head_sha']!=sha or meta['head_branch']!='main' or meta['path']!='.github/workflows/naxa-btp-distribution-028.yml' or meta['event']!='push' or meta['head_repository']['full_name']!='kenzimayaka-glitch/NAXA':raise SystemExit('Origine refusée')
+                  if meta['run_attempt']!=1 or meta['id']!=52547448825 or meta['workflow_id']!=473118579 or meta['actor']['login']!='kenzimayaka-glitch':raise SystemExit('Révision de signature refusée')
+                  jobs=json.loads(api(path+'/attempts/1/jobs'))['jobs']
+                  for jid,title in [(162580739024,'NAXA BTP · Compilation'),(162583612732,'Signature / naxa-btp')]:
+                      matches=[j for j in jobs if j['id']==jid and j['name']==title and j['run_id']==int(run) and j['head_sha']==sha and j['status']=='completed' and j['conclusion']=='success']
+                      if len(matches)!=1:raise SystemExit('Job amont refusé')
+                  live=json.loads(api('runs/'+os.environ['GITHUB_RUN_ID']))
+                  if live['head_sha']!=os.environ['GITHUB_SHA'] or live['head_branch']!='main' or live['event']!='push' or live['run_attempt']!=1 or live['path']!=meta['path'] or live['actor']['login']!=meta['actor']['login'] or live['head_repository']['full_name']!=meta['head_repository']['full_name']:raise SystemExit('Reprise refusée')
+                  print('BTP_SOURCE_JOBS_OK 52547448825')
+                  hits=[x for x in json.loads(api(path+'/artifacts?per_page=100'))['artifacts'] if not x['expired'] and x['name']=='protected-'+name+'-'+run]
+                  if len(hits)!=1 or hits[0]['size_in_bytes']>300000000:raise SystemExit('Paquet absent ou périmé')
+                  if hits[0]['id']!=18155267753 or hits[0]['digest']!='sha256:b1df30c7feed8da4a8e190afaedcae6aa40abfa83bae0ab23aa1fd6f3f3bc28e' or hits[0]['workflow_run']['head_sha']!=sha:raise SystemExit('Objet protégé inattendu')
+                  data=api('artifacts/'+str(hits[0]['id'])+'/zip')
+                  if 'sha256:'+hashlib.sha256(data).hexdigest()!=hits[0]['digest']:raise SystemExit('Intégrité non établie')
+                  with zipfile.ZipFile(io.BytesIO(data)) as z:
+                      if z.namelist()!=['release.cms'] or z.infolist()[0].file_size>300000000:raise SystemExit('Archive inattendue')
+                      (root/(name+'.cms')).write_bytes(z.read('release.cms'))
+                  print('ARCHIVE_OK',name)
+          except Exception:raise SystemExit('Contrôle de provenance non concluant')
+      - name: Contrôler les signatures sans accéder aux clés de signature
+        shell: python
+        env:
+          GROUP: naxa-btp
+          TRANSFER: ${{ secrets.ANDROID_TRANSPORT_KEY_B64 }}
+          CERT: ${{ secrets.ANDROID_TRANSPORT_CERT_B64 }}
+          REFERENCE: ${{ secrets.ANDROID_RELEASE_PINS_B64 }}
+        run: |
+          import hashlib,os,sys,subprocess as sp,pathlib,base64,json,re,zipfile
+          def verify_offer(apk, offer, der):
+              import base64, hashlib, subprocess, time, re
+              def must(valid):
+                  if not valid:
+                      raise ValueError('Invalid BTP update offer')
+              must(0<len(offer)<=2048 and all(33<=c<=126 for c in offer))
+              f=offer.split(b'|')
+              must(len(f)==8 and f[:4]==[b'NAXA-BTP-UPDATE-1',b'cm.naxa.btp',b'28',b'0.28'])
+              must(f[4]==hashlib.sha256(apk.read_bytes()).hexdigest().encode())
+              must(all(re.fullmatch(rb'[0-9]{10}',s) for s in f[5:7]))
+              begin,end=map(int,f[5:7])
+              must(begin<=time.time()<end and 0<end-begin<=2592000)
+              sig=base64.b64decode(f[7],validate=True)
+              must(base64.b64encode(sig)==f[7])
+              from cryptography import x509
+              from cryptography.hazmat.primitives import hashes
+              from cryptography.hazmat.primitives.asymmetric import padding,rsa,ec
+              pub=x509.load_der_x509_certificate(der).public_key()
+              body=b'|'.join(f[:7])
+              if isinstance(pub,rsa.RSAPublicKey):
+                  pub.verify(sig,body,padding.PKCS1v15(),hashes.SHA256())
+              elif isinstance(pub,ec.EllipticCurvePublicKey):
+                  pub.verify(sig,body,ec.ECDSA(hashes.SHA256()))
+              else:
+                  raise ValueError()
+          os.umask(0o077)
+          home=pathlib.Path(os.environ["RUNNER_TEMP"])
+          root=home/'parcels'
+          target=home/'verified'
+          target.mkdir(mode=0o700)
+          def run(args, data=None):
+              p=sp.run(args,input=data,capture_output=True,timeout=100,pass_fds=(fd,) if '-decrypt' in args else ())
+              if p.returncode:raise SystemExit('Contrôle Android refusé')
+              return p.stdout
+          try:
+              pins=json.loads(base64.b64decode(os.environ.pop('REFERENCE'),validate=True))
+              cert=base64.b64decode(os.environ.pop('CERT'),validate=True)
+              key=base64.b64decode(os.environ.pop('TRANSFER'),validate=True)
+              (root/'cert').write_bytes(cert)
+              fd=os.memfd_create("cms-input")
+              os.write(fd,key)
+              del key
+              run(['openssl','x509','-in',root/'cert','-checkend','0','-noout'])
+              sdk=pathlib.Path(os.environ['ANDROID_HOME'])/'build-tools'
+              tools=max([d for d in sdk.iterdir() if re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+',d.name) and (d/'apksigner').is_file()],key=lambda d:tuple(map(int,d.name.split('.'))))
+              for app in os.environ['GROUP'].split(','):
+                  apk=target/(app+'.apk')
+                  run(['openssl','cms','-decrypt','-binary','-inform','DER','-in',root/(app+'.cms'),'-inkey','/proc/self/fd/'+str(fd),'-recip',root/'cert','-out',root/'bundle.zip'])
+                  with zipfile.ZipFile(root/'bundle.zip') as z:
+                      assert z.namelist()==['signed.apk','offer.txt']
+                      assert z.infolist()[0].file_size<300000000 and z.infolist()[1].file_size<=2048
+                      apk.write_bytes(z.read('signed.apk'))
+                      offer=z.read('offer.txt')
+                  badging=run([tools/'aapt','dump','badging',apk])
+                  package=re.search(rb"(?m)^package: name='([a-zA-Z0-9_.]+)'",badging)
+                  if not package or package[1].decode()!=pins[app]['package'] or b'application-debuggable' in badging or b'application-testOnly' in badging:raise SystemExit('Package invalide')
+                  pem=run([tools/'apksigner','verify','--print-certs-pem',apk])
+                  if pem.count(b'-----BEGIN CERTIFICATE-----')!=1:raise SystemExit('Certificat non unique')
+                  der=run(['openssl','x509','-outform','DER'],pem)
+                  run(['openssl','x509','-inform','DER','-checkend','2592000','-noout'],der)
+                  if hashlib.sha1(der).hexdigest()!=pins[app]['cert1'] or hashlib.sha256(der).hexdigest()!=pins[app]['cert256']:raise SystemExit('Signataire différent')
+                  assert hashlib.sha256(der).hexdigest()=='a56c862edd5ef41f7bfc5c47fc07e254072a932959fbef29c1f6d19c7605cf7d'
+                  assert b"versionCode='28' versionName='0.28'" in badging
+                  verify_offer(apk,offer,der)
+                  (target/'offer.txt').write_bytes(offer)
+                  print('BTP_P107_VERIFIED')
+                  print('SIGNER_OK',app,hashlib.sha256(der).hexdigest(),'APK_FINAL',hashlib.sha256(apk.read_bytes()).hexdigest())
+          except Exception:raise SystemExit('Contrôle des paquets impossible')
+          finally:
+              if 'fd' in globals():os.close(fd)
+              (root/'cert').unlink(missing_ok=True)
+      - name: Recevoir la précédente distribution privée 0.27
+        id: before
+        shell: python
+        run: |
+          import os,pathlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, PrivateFormat, NoEncryption
+          os.umask(0o077)
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          private=X25519PrivateKey.generate()
+          (root/'before.key').write_bytes(private.private_bytes(Encoding.Raw,PrivateFormat.Raw,NoEncryption()))
+          pub=private.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw).hex()
+          (root/'before.txt').write_text(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as out:print('public='+pub,file=out)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: btp-prior-027-${{ steps.before.outputs.public }}
+          path: ${{ runner.temp }}/before.txt
+          retention-days: 1
+      - name: Vérifier la distribution privée exacte du propriétaire
+        env:
+          READ_TOKEN: ${{ github.token }}
+        shell: python
+        run: |
+          import os,pathlib,base64,hashlib,json,urllib.request,urllib.error,time
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.hashes import SHA256
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          os.umask(0o077)
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          key=root/'before.key'
+          try:
+              prv=X25519PrivateKey.from_private_bytes(key.read_bytes())
+              key.unlink()
+              run=os.environ['GITHUB_RUN_ID']
+              aad=(run+'-177dd053a46dac8ef9d2c15018e7bbb7c26adef0').encode()
+              prefix='https://api.github.com/repos/kenzimayaka-glitch/NAXA/'
+              def read(path):
+                  req=urllib.request.Request(prefix+path,headers={'Authorization':'Bearer '+os.environ['READ_TOKEN'],'Cache-Control':'no-cache'})
+                  with urllib.request.urlopen(req,timeout=15) as r:return json.load(r)
+              stem='contents/ci/btp/prior-'+run+'/'
+              for i in range(60):
+                  try:
+                      sha=read('git/ref/heads/qa/naxa-btp-capsule-b969f796')['object']['sha']
+                      first=read(stem+'00.b64?ref='+sha)
+                      break
+                  except urllib.error.HTTPError as ex:
+                      if ex.code not in [404,502,503]:raise
+                  time.sleep(10)
+              else:raise ValueError()
+              def segment(item):
+                  data=base64.b64decode(base64.b64decode(item['content']),validate=True)
+                  if len(data)>700000:raise ValueError()
+                  return data
+              packet=segment(first)+b''.join(segment(read(stem+str(i).zfill(2)+'.b64?ref='+sha)) for i in range(1,15))
+              shared=prv.exchange(X25519PublicKey.from_public_bytes(packet[:32]))
+              secret=HKDF(algorithm=SHA256(),length=32,salt=hashlib.sha256(aad).digest(),info=b'BTP/prior/027').derive(shared)
+              apk=AESGCM(secret).decrypt(packet[32:44],packet[44:],aad)
+              if len(apk)!=10100185 or hashlib.sha256(apk).hexdigest()!='a738f069bfb26719767fd9407066d168ee2b26fb16d5404309f7cc05615477a8':raise ValueError()
+              with (root/'verified'/'prior.bin').open('xb') as dest:dest.write(apk)
+              print('BTP_PRIOR_027_OK')
+          except Exception:raise SystemExit('Distribution 0.27 non vérifiée')
+          finally:
+              key.unlink(missing_ok=True)
+              (root/'before.txt').unlink(missing_ok=True)
+      - name: Tester installation et remplacement hors ligne sur API 26 puis 35
+        shell: bash
+        run: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          for target in 26 35; do
+          (
+          set +x
+          exec 3>&1 >/dev/null 2>&1
+          set -eu -o pipefail
+          umask 077
+          export LC_ALL=C
+          shopt -s nullglob
+          root=${RUNNER_TEMP:?}
+          input="$root/verified"
+          [[ -d $input && ! -L $input ]]
+          files=("$input"/*.apk)
+          (("${#files[@]}" > 0)) || exit 2
+          for file in "${files[@]}"; do
+            [[ -f $file && ! -L $file && ${file##*/} =~ ^[a-z][a-z0-9-]{0,63}\.apk$ ]] || exit 2
+          done
+          work=$(mktemp -d "$root/smoke.XXXXXXXX")
+          cd "$work"
+          mkdir home avds
+          stage=SDK
+          finish() {
+            trap - EXIT
+            rc=$?
+            set +e
+            errors=0
+            if ((rc != 0)); then errors=1; fi
+            for file in "${files[@]}"; do
+              slug=${file##*/}; slug=${slug%.apk}
+              state=$stage
+              if [[ -f "$work/$slug.status" ]]; then read -r state <"$work/$slug.status"; fi
+              case "$state" in OK) ;; SDK|KVM|OFFLINE|BOOT|SIGNATURE|PACKAGE|INSTALL|LAUNCHER|START|PROCESS|CRASH|UNINSTALL|CHECK|TIMEOUT) errors=1;; *) state=CHECK; errors=1;; esac
+              printf 'CODE %s %s API%s\n' "$slug" "$state" "$target" >&3
+            done
+            if [[ -f markers ]]; then grep -Ex 'PRE_LOG_READ|PRE_UNKNOWN|PRIOR_DER_OK|INSTALL_EVENT|FRESH_OK|TIME27|TIME28|INVALID|PROTECTED' markers >&3; fi
+            if [[ -f tags ]]; then grep -Ex '[a-z_]{2,38}' tags >&3; fi
+            cd "$root"
+            rm -rf -- "$work"
+            exit "$errors"
+          }
+          trap finish EXIT
+          sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}
+          [[ -d $sdk && $sdk == /* ]]
+          export HOME="$work/home" ANDROID_USER_HOME="$work/home/.android" ANDROID_AVD_HOME="$work/avds"
+          export ANDROID_SDK_ROOT="$sdk" ANDROID_HOME="$sdk"
+          mkdir -p "$ANDROID_USER_HOME"
+          sdkbin="$sdk/cmdline-tools/latest/bin"
+          image=''
+          for level in "$target"; do
+            for type in default google_apis; do
+              if [[ -f "$sdk/system-images/android-$level/$type/x86_64/system.img" ]]; then
+                image="system-images;android-$level;$type;x86_64"
+                break 2
+              fi
+            done
+          done
+          need=()
+          if [[ -z $image ]]; then image="system-images;android-$target;google_apis;x86_64"; need+=("$image"); fi
+          [[ -x "$sdk/emulator/emulator" ]] || need+=(emulator)
+          [[ -x "$sdk/platform-tools/adb" ]] || need+=(platform-tools)
+          if (("${#need[@]}")); then
+            timeout -k 10s 6m "$sdkbin/sdkmanager" --sdk_root="$sdk" "${need[@]}" </dev/null
+          fi
+          tools=$(find "$sdk/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          [[ -x $tools/apksigner && -x $tools/aapt ]]
+          timeout 90 "$sdkbin/avdmanager" create avd -n smoketest -k "$image" -p "$work/avds/smoketest.avd" <<<no
+          stage=KVM
+          [[ -c /dev/kvm && $EUID -ne 0 ]]
+          groups=$(id -G | tr ' ' ',')
+          if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+            [[ $(stat -c %G /dev/kvm) == kvm ]]
+            groups="$groups,$(stat -c %g /dev/kvm)"
+          fi
+          device() { timeout -k 3s 70s "$sdk/platform-tools/adb" -s emulator-5554 "$@"; }
+          ready() {
+            local serial
+            serial=$(device shell getprop sys.boot_completed | tr -d '\r') || return 1
+            [[ "$serial" == 1 ]]
+          }
+          run_one() {
+            local apk=$1 slug=$2 pkg launcher first last code=OK out
+            timeout 40 "$tools/apksigner" verify "$apk" || { printf 'SIGNATURE\n' >"$slug.status"; return; }
+            timeout 30 "$tools/aapt" dump badging "$apk" >badging || { printf 'PACKAGE\n' >"$slug.status"; return; }
+            pkg=$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" badging)
+            if [[ ! $pkg =~ ^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$ ]] || grep -q '^application-debuggable' badging; then
+              printf 'PACKAGE\n' >"$slug.status"; return
+            fi
+            if device shell pm path "$pkg" | grep -q '^package:'; then printf 'INSTALL\n' >"$slug.status"; return; fi
+            if ! device logcat -d -b crash -b events >pristine || grep -Fq "$pkg" pristine; then printf 'CHECK\n' >"$slug.status"; return; fi
+            if ! device install --no-streaming "$apk" >install || ! grep -q '^Success' install; then
+              code=INSTALL
+            else
+              launcher=$(device shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p "$pkg" | tr -d '\r' | tail -1) || launcher=''
+              if [[ $launcher != "$pkg/"* || ! ${launcher#*/} =~ ^[a-zA-Z0-9_.]+$ ]]; then
+                code=LAUNCHER
+              elif ! device logcat -d -b crash -b events >baseline || ! device logcat -d -b crash >initial_crashes || ! device logcat -d -b events -s am_anr:I am_crash:I >initial_events; then
+                code=CHECK
+                echo PRE_LOG_READ >>markers
+              elif grep -Fq "$pkg" initial_crashes initial_events; then
+                code=CRASH
+              elif grep -Fq "$pkg" baseline && grep -F "$pkg" baseline | awk '!/ [VDI] notification_cancel_all[[:space:]]*:/{bad=1;print} END{exit !bad}' >unknown; then
+                code=CHECK
+                echo PRE_UNKNOWN >>markers
+                sed -nE 's/.* [VDIWEF] ([a-zA-Z_]{2,38})[ ]*:.*/\1/p' unknown | sort -u | head -8 >>tags
+              elif ! device shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$launcher" >launch || ! grep -q '^Status: ok' launch; then
+                code=START
+              else
+                if grep -Fq "$pkg" baseline; then echo INSTALL_EVENT >>markers; fi
+                first=$(device shell pidof "$pkg" | tr -d '\r') || first=''
+                sleep 8
+                last=$(device shell pidof "$pkg" | tr -d '\r') || last=''
+                if [[ ! $first =~ ^[0-9]+$ || $first != "$last" ]]; then code=PROCESS; fi
+                if ! device logcat -d -b crash >crashes || ! device logcat -d -b events -s am_anr:I am_crash:I >events; then
+                  code=CHECK
+                elif grep -Fq "$pkg" crashes events; then
+                  code=CRASH
+                fi
+              fi
+            fi
+            if [[ $code != INSTALL ]]; then
+              if ! device uninstall "$pkg" >removed || ! grep -q '^Success' removed; then code=UNINSTALL; fi
+            else
+              device uninstall "$pkg" || :
+            fi
+            if [[ $code == OK ]]; then
+              echo FRESH_OK >>markers
+              cp "$input/prior.bin" prior.apk
+              timeout 40 "$tools/apksigner" verify --print-certs-pem prior.apk >prior.cert || { printf 'SIGNATURE\n' >"$slug.status"; return; }
+              if [[ $(grep -Fc -- '-----BEGIN CERTIFICATE-----' prior.cert) != 1 ]] || ! openssl x509 -in prior.cert -outform DER -out prior.der || [[ $(sha256sum prior.der | cut -d' ' -f1) != a56c862edd5ef41f7bfc5c47fc07e254072a932959fbef29c1f6d19c7605cf7d ]]; then
+                printf 'SIGNATURE\n' >"$slug.status"; return
+              fi
+              echo PRIOR_DER_OK >>markers
+              timeout 30 "$tools/aapt" dump badging prior.apk >prior.meta || { printf 'PACKAGE\n' >"$slug.status"; return; }
+              if ! grep -Fq "package: name='cm.naxa.btp' versionCode='27' versionName='0.27'" prior.meta || grep -q '^application-debuggable' prior.meta; then
+                printf 'PACKAGE\n' >"$slug.status"; return
+              fi
+              device install --no-streaming prior.apk >before && grep -q '^Success' before || code=INSTALL
+              device shell am start -W -n "$launcher" >first_launch && grep -q '^Status: ok' first_launch || code=START
+              sleep 4
+              device shell pidof "$pkg" >/dev/null || code=PROCESS
+              device shell dumpsys package "$pkg" >meta27
+              grep -q 'versionCode=27 ' meta27 && grep -q 'versionName=0.27' meta27 || code=PACKAGE
+              grep -m1 'firstInstallTime=' meta27 >time27 || { code=CHECK; echo TIME27 >>markers; }
+              [[ $code == OK ]] || { printf '%s\n' "$code" >"$slug.status"; return; }
+              device install -r --no-streaming "$apk" >upgrade && grep -q '^Success' upgrade || code=INSTALL
+              device shell dumpsys package "$pkg" >meta
+              grep -m1 'firstInstallTime=' meta >time28 && cmp -s time27 time28 || { code=CHECK; echo TIME28 >>markers; }
+              grep -q 'versionCode=28 ' meta && grep -q 'versionName=0.28' meta || code=PACKAGE
+              device shell am start -W -n "$launcher" >second_launch && grep -q '^Status: ok' second_launch || code=START
+              sleep 6
+              device shell pidof "$pkg" >/dev/null || code=PROCESS
+              device shell am start -W -a android.intent.action.VIEW -d 'naxabtp://site/v27/00000000-0000-4000-8000-000000000025/member/files' -p "$pkg" >view && grep -q '^Status: ok' view || code=START
+              sleep 3
+              device shell uiautomator dump /sdcard/invalid.xml
+              device exec-out cat /sdcard/invalid.xml >invalid.xml
+              grep -Eq 'Link unavailable|Lien indisponible' invalid.xml || { code=CHECK; echo INVALID >>markers; }
+              device shell input keyevent 4
+              device shell am start -W -a android.intent.action.VIEW -d 'naxabtp://site/v28/00000000-0000-4000-8000-000000000025/member/files' -p "$pkg" >view && grep -q '^Status: ok' view || code=START
+              sleep 3
+              device shell uiautomator dump /sdcard/link.xml
+              device exec-out cat /sdcard/link.xml >link.xml
+              grep -Eq 'Sign in to the relevant site|Connectez-vous au site' link.xml || { code=CHECK; echo PROTECTED >>markers; }
+              device logcat -d -b crash >crashes && device logcat -d -b events -s am_anr:I am_crash:I >events || code=CHECK
+              if grep -Fq "$pkg" crashes events; then code=CRASH; fi
+              device uninstall "$pkg" >removed && grep -q '^Success' removed || code=UNINSTALL
+            fi
+            printf '%s\n' "$code" >"$slug.status"
+          }
+          offline() {
+            set -eu -o pipefail
+            umask 077
+            local input=$1 tools=$2 target=$3 file slug actual
+            sdk=$ANDROID_HOME
+            [[ $(id -u) != 0 && $(ip -o link show | wc -l) == 1 ]]
+            [[ -z $(ip route) && -z $(ip -6 route show default) ]]
+            "$sdk/platform-tools/adb" start-server
+            "$sdk/emulator/emulator" -avd smoketest -port 5554 -accel on -no-window -no-snapshot -no-boot-anim -noaudio -gpu swiftshader_indirect -camera-back none -camera-front none -cores 2 -memory 3072 </dev/null &
+            child=$!
+            trap 'device emu kill || :; kill "$child" || :; "$ANDROID_HOME/platform-tools/adb" kill-server || :' EXIT
+            timeout 180 "$sdk/platform-tools/adb" -s emulator-5554 wait-for-device
+            for ((n=0;n<90;n++)); do kill -0 "$child"; if ready; then break; fi; sleep 3; done
+            ready
+            actual=$(device shell getprop ro.build.version.sdk | tr -d '\r')
+            [[ $actual == "$target" ]]
+            if [[ $target == 26 ]]; then
+              echo BOOT_CONFIG >diag
+              device shell settings put global airplane_mode_on 1
+              device shell settings put global wifi_on 0
+              device shell settings put global mobile_data 0
+              previous=$(device shell settings get global boot_count | tr -d '\r')
+              [[ $previous =~ ^[0-9]+$ ]]
+              echo BOOT_RESTART >diag
+              device reboot
+              sleep 10
+              timeout 180 "$sdk/platform-tools/adb" -s emulator-5554 wait-for-device
+              for ((n=0;n<90;n++)); do kill -0 "$child"; if ready; then break; fi; sleep 3; done
+              ready
+              [[ $(device shell getprop ro.kernel.qemu | tr -d '\r') == 1 ]]
+              [[ $(device shell getprop ro.build.version.sdk | tr -d '\r') == 26 ]]
+              current=$(device shell settings get global boot_count | tr -d '\r')
+              [[ $current =~ ^[0-9]+$ && $current -gt $previous ]]
+              echo BOOT_WAKE >diag
+              device shell input keyevent KEYCODE_WAKEUP
+              device shell input keyevent 82
+              device shell settings put system screen_off_timeout 1800000
+              device emu gsm data off
+              sleep 8
+              echo BOOT_NETWORK >diag
+              [[ $(device shell settings get global wifi_on | tr -d '\r') == 0 ]]
+              [[ $(device shell settings get global mobile_data | tr -d '\r') == 0 ]]
+              device shell dumpsys connectivity | tr -d '\r' | awk '/Active default network:/{a++; if($NF!="none")bad++} /state: CONNECTED/{bad++} END{exit(a!=1||bad>0)}'
+              for fam in -4 -6; do
+                device shell ip "$fam" route show table main | tr -d '\r' | awk '$1=="default"||$1=="Error:"||$1=="RTNETLINK"{bad++} END{exit(bad>0)}'
+              done
+            else
+              device shell cmd connectivity airplane-mode enable
+              device shell svc wifi disable
+              device shell svc data disable
+              device shell svc power stayon true
+              device shell wm dismiss-keyguard
+            fi
+            [[ $(device shell settings get global airplane_mode_on | tr -d '\r') == 1 ]]
+            for file in "$input"/*.apk; do
+              slug=${file##*/}; slug=${slug%.apk}
+              printf 'TIMEOUT\n' >"$slug.status"
+              run_one "$file" "$slug"
+            done
+          }
+          declare -f device ready run_one offline >worker
+          printf '%s\n' 'offline "$@"' >>worker
+          stage=OFFLINE
+          # Only loopback exists inside the isolated network namespace. Drop privileges before starting ADB.
+          sudo -n /usr/bin/unshare --net -- /usr/sbin/ip link set lo up
+          stage=BOOT
+          sudo -n /usr/bin/unshare --net -- /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin /bin/bash -c '
+            set -eu
+            /usr/sbin/ip link set lo up
+            exec /usr/bin/setpriv --reuid="$1" --regid="$2" --groups="$3" --no-new-privs /usr/bin/env -i PATH="$4" HOME="$5" ANDROID_HOME="$6" ANDROID_SDK_ROOT="$6" ANDROID_AVD_HOME="$7" ANDROID_USER_HOME="$8" JAVA_HOME="$9" LC_ALL=C /usr/bin/timeout -k 20s 25m /bin/bash ./worker "${10}" "${11}" "${12}"
+          ' _ "$(id -u)" "$(id -g)" "$groups" "$PATH" "$HOME" "$sdk" "$ANDROID_AVD_HOME" "$ANDROID_USER_HOME" "${JAVA_HOME:-}" "$input" "$tools" "$target" 3>&-
+          )
+          done
+      - name: Valider le profil et conserver le seul binaire vérifié
+        id: handoff
+        shell: python
+        run: |
+          import os,hashlib,pathlib,zipfile,re
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'verified'
+          apk=root/'naxa-btp.apk'
+          if hashlib.sha256(apk.read_bytes()).hexdigest()!='9a847812d87b486ae8ffb1e478b633a65a4f4872adb844b6dd8381f93d20eac9':raise SystemExit('Octets signés différents')
+          with zipfile.ZipFile(apk) as z:
+              refs={x for n in z.namelist() if re.fullmatch(r'classes[0-9]*\.dex',n) for x in re.findall(rb'[a-z0-9]{20}(?=\x00)',z.read(n)) if hashlib.sha256(x).hexdigest()=='4efc9e7fe6fbf425932756337a4b98f589e435b5f83938122885541f5682d118'}
+          assert len(refs)==1
+          with open(os.environ['GITHUB_OUTPUT'],'a') as out:
+              print("sha="+hashlib.sha256(apk.read_bytes()).hexdigest(),file=out)
+          def seal_private(apk, record, recipient, aad, output):
+              import os, io, zipfile, hashlib
+              from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+              from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+              from cryptography.hazmat.primitives.hashes import SHA256
+              from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+              from cryptography.hazmat.primitives.serialization import Encoding,PublicFormat
+              sender=X25519PrivateKey.generate()
+              public=sender.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)
+              shared=sender.exchange(X25519PublicKey.from_public_bytes(recipient))
+              key=HKDF(algorithm=SHA256(),length=32,salt=hashlib.sha256(aad).digest(),info=b'BTP/private/v1').derive(shared)
+              buf=io.BytesIO()
+              with zipfile.ZipFile(buf,'w') as z:
+                  z.write(apk,'NAXA-BTP-0.28.apk')
+                  z.writestr('NAXA-BTP-0.28.offer.txt',record)
+              nonce=os.urandom(12)
+              output.write_bytes(public+nonce+AESGCM(key).encrypt(nonce,buf.getvalue(),aad))
+          aad=('52547448825'+'-177dd053a46dac8ef9d2c15018e7bbb7c26adef0').encode()
+          seal_private(apk,(root/'offer.txt').read_bytes(),bytes.fromhex('9f1ea14b65dbddbe8fcdbd01ab622eaa6231f921f5484a6555856da6964fe23e'),aad,root/'NAXA-BTP-0.28.sealed')
+          print('BTP_UPGRADE_LINKS_OK')
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: NAXA-BTP-0.28.sealed
+          path: ${{ runner.temp }}/verified/NAXA-BTP-0.28.sealed
+          archive: false
+          retention-days: 1
+          if-no-files-found: error
+      - name: Effacer les copies temporaires
+        if: always()
+        shell: bash
+        run: rm -rf -- "$RUNNER_TEMP/parcels" "$RUNNER_TEMP/verified"
