@@ -6,13 +6,8 @@ import android.media.AudioFormat;
 // Runs as a separate application, no dependency on the instrumented APK or Kotlin runtime.
 public final class LabSpeech extends TextToSpeechService {
     private static final String[][] MATCH={
-        {"fr_0","Agenda et rendez-vous"},
-        {"fr_1","Liste d’attente"},
-        {"fr_2","Nom du client"},
-        {"en_0","Repair & troubleshooting"},
-        {"en_1","Equipment intake"},
-        {"ar_0","الإصلاح والصيانة"},
-        {"ar_1","استلام الجهاز وتشخيص العطل"}
+        {"ar_0","الضفائر"},{"ar_1","قص الشعر"},
+        {"en_0","Membership and returns"},{"en_1","Attest customer agreement to join"},{"en_2","Leave and stop reminders"}
     };
     @Override protected String[] onGetLanguage(){return new String[]{"eng","USA",""};}
     @Override protected int onIsLanguageAvailable(String a,String b,String c){return TextToSpeech.LANG_AVAILABLE;}

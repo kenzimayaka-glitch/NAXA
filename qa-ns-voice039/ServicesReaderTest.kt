@@ -60,6 +60,21 @@ class ServicesReaderTest {
         note("click "+id)
         SystemClock.sleep(950)
     }
+    private fun scrollNode(n:AccessibilityNodeInfo?):AccessibilityNodeInfo?{
+        if(n==null || n.packageName?.toString()!=context.packageName)return null
+        if(n.isVisibleToUser && n.actionList.any{it.id==AccessibilityNodeInfo.ACTION_SCROLL_FORWARD})return n
+        for(i in 0 until n.childCount)scrollNode(n.getChild(i))?.let{return it}
+        return null
+    }
+    private fun reach(text:String){
+        repeat(12){
+            if(lookup(ui.rootInActiveWindow,text)!=null)return
+            val node=scrollNode(ui.rootInActiveWindow)
+            if(node!=null)node.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+            SystemClock.sleep(740)
+        }
+        error("unreachable action")
+    }
     @Test fun entry(){
         check(BuildConfig.AUTH_FUNCTION_URL.isBlank())
         val lang=InstrumentationRegistry.getArguments().getString("lang")!!
@@ -75,8 +90,13 @@ class ServicesReaderTest {
         note("bound "+lang)
         SystemClock.sleep(3100)
         val db=androidx.room.Room.inMemoryDatabaseBuilder(context,NsServicesDatabase::class.java).build()
-        val repo=NaxaServicesLocalRepository(db)
-        val profile=if(lang=="fr")"coiffure" else "reparation"
+        val repo=NaxaServicesLocalRepository(db,LocalQueueOwner("qa","lab","test"))
+        val profile="coiffure"
+        val program=kotlinx.coroutines.runBlocking {
+            repo.ensureDefaultLoyaltyPrograms("qa",profile)
+            repo.dao.insertCustomer(LocalCustomer("holder","qa","one","QA","","",false,1L))
+            repo.dao.findLoyaltyProgram("qa",profile,"points")!!
+        }
         val auth=AuthSession("","",120L,false,AuthAccount("lab","QA","promoter","qa","Local","solo",lang,listOf("one"),listOf(AuthSite("one","","QA","","")),profile))
         val route=if(lang=="fr") AppRoute.AGENDA else AppRoute.WORK_ORDERS
         val api=AuthApi(context)
@@ -91,7 +111,11 @@ class ServicesReaderTest {
                 ){
                     NaxaServicesTheme(light=lang!="ar"){
                         Surface(Modifier.fillMaxSize()){
-                            ErpScreen(true,route,api,auth,repo,"QA","promoter",lang!="ar",{},{},{},null,{},prefs,lang,{},{},profile,{},false,0,{},{})
+                            if(lang=="en"){
+                                Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState())){
+                                    RetentionPanel(repo,auth,"one",program,"holder",0L)
+                                }
+                            } else ErpScreen(true,route,api,auth,repo,"QA","promoter",lang!="ar",{},{},{},null,{},prefs,lang,{},{},profile,{},false,0,{},{})
                         }
                     }
                 }
@@ -99,19 +123,33 @@ class ServicesReaderTest {
         }
         SystemClock.sleep(2800)
         when(lang){
-            "fr"->{
-                focus("Agenda et rendez-vous","fr_0")
-                focus("Liste d’attente","fr_1")
-                click("Liste d’attente","fr_1")
-                focus("Nom du client","fr_2")
-            }
             "en"->{
-                focus("Repair & troubleshooting","en_0")
-                focus("Equipment intake","en_1")
+                focus("Membership and returns","en_0")
+                click("Membership and returns","en_0")
+                reach("Attest customer agreement to join")
+                focus("Attest customer agreement to join","en_1")
+                click("Attest customer agreement to join","en_1")
+                reach("Leave and stop reminders")
+                focus("Leave and stop reminders","en_2")
+                click("Leave and stop reminders","en_2")
+                val entries=kotlinx.coroutines.runBlocking {repo.dao.retentionJournal("qa","one",program.id,"holder")}
+                check(entries.map{it.value}==listOf("yes","no"))
+                note("journal changed then withdrawn")
             }
             "ar"->{
-                focus("الإصلاح والصيانة","ar_0")
-                focus("استلام الجهاز وتشخيص العطل","ar_1")
+                reach("الضفائر")
+                focus("الضفائر","ar_0")
+                click("الضفائر","ar_0")
+                val n=find("الضفائر","choice")
+                check(n.isSelected || n.parent?.isSelected==true){"no accessible selection"}
+                note("selected through reader")
+                focus("قص الشعر","ar_1")
+                click("قص الشعر","ar_1")
+                val x=find("قص الشعر","choice")
+                check(x.isSelected || x.parent?.isSelected==true)
+                val old=find("الضفائر","previous")
+                check(!old.isSelected && old.parent?.isSelected!=true)
+                note("previous choice unselected")
             }
             else->error("language")
         }
