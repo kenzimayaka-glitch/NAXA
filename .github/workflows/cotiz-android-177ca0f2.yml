@@ -1,4 +1,4 @@
-name: Cotiz · X1b API 35
+name: Cotiz · X2 API 35
 on:
   push:
     branches: [qa/cotiz-android-177ca0f2]
@@ -12,8 +12,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 27
     env:
-      SOURCE: daf60f2d1663d98d1697a8f5d987c8727d4e488a
-      CHECKSUM: b1554b475f9e56ce8056fb26a3655bd9dd79c71643966b668c1c62710c948484
+      SOURCE: caaaf7e08e353c5328231c23e402aef8ad48f794
+      CHECKSUM: 0beab2dc828437db0e874a009aabd4a7639de4eea5cba783c90733a5c8d8ba5f
       APP: rc-cotiz
     steps:
       - name: Préparer le canal éphémère du runner
@@ -73,7 +73,7 @@ jobs:
           pkg=json.loads(zlib.decompress(plain))
           assert pkg['ref']==os.environ["SOURCE"]
           pairs=[[p,entry[1]] for p,entry in sorted(pkg['manifest'].items())]
-          assert len(pairs)==181 and hashlib.sha256(json.dumps(pairs,separators=(',',':')).encode()).hexdigest()=="6f8450fd552f73dd47378d6ee9ae87efe3096d9567dee2ef2f6ea86161d8dfd7"
+          assert len(pairs)==181 and hashlib.sha256(json.dumps(pairs,separators=(',',':')).encode()).hexdigest()=="4ae60e1620a390c27637f27d68f671479d4eb9095a6ec85de8faa5448a4498f3"
           assert not any(Path(p).name in ['local.properties','.env'] for p,_ in pairs)
           print('INPUT_MANIFEST_181_VERIFIED')
           for p,(mode,digest,size) in pkg['manifest'].items():
@@ -106,6 +106,174 @@ jobs:
         with:
           gradle-version: '8.11.1'
           cache-disabled: true
+      - name: Release cumulative non signée
+        run: |
+          set -eu
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;35.0.0" >/dev/null
+          cat > "$RUNNER_TEMP/central.gradle" <<'GRADLE'
+          // Resolve public dependencies via Google's public Maven Central mirror before Central.
+          // Preserve the Android and Gradle plugin repositories and the project settings verbatim.
+          beforeSettings { settings ->
+              def addCentral = { repos ->
+                  repos.maven {
+                      name = "CentralPublicMirror"
+                      url = new URI("https://maven-central.storage-download.googleapis.com/maven2/")
+                      content {
+                          excludeGroupByRegex("cm[.]naxa.*")
+                          excludeGroupByRegex("androidx([.].*)?")
+                          excludeGroupByRegex("com[.]android([.].*)?")
+                          excludeGroupByRegex("com[.]google[.]android[.]material.*")
+                      }
+                  }
+              }
+              addCentral(settings.pluginManagement.repositories)
+              addCentral(settings.dependencyResolutionManagement.repositories)
+              [settings.pluginManagement.repositories,settings.dependencyResolutionManagement.repositories].each { repo ->
+                  repo.maven {
+                      name = "CentralGoogleStorage"
+                      url = new URI("https://maven-central.storage.googleapis.com/maven2/")
+                      content { excludeGroupByRegex("cm[.]naxa.*") }
+                  }
+              }
+          }
+          GRADLE
+          build_cotiz() {
+            gradle --init-script "$RUNNER_TEMP/central.gradle" -PcotizPinMin=6 -PcotizPinAttempts=5 -PcotizPinLockMs=900000 -PcotizB1Endpoint="$(cat "$RUNNER_TEMP/service")" -PcotizB3Enabled=true -p apps/android/cotiz/isolated --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process --console=plain :cotiz:assembleRelease >> "$RUNNER_TEMP/gradle.txt" 2>&1
+          }
+          if ! build_cotiz; then
+            if grep -Eq 'Could not GET|Could not HEAD|429 Too Many Requests|timed out|Bad Gateway|Connection reset' "$RUNNER_TEMP/gradle.txt"; then
+              echo "Reprise du téléchargement des dépendances"
+              sleep 60
+              if build_cotiz; then exit 0; fi
+            fi
+            python3 - <<'PY'
+          import re,os,pathlib
+          data=(pathlib.Path(os.environ['RUNNER_TEMP'])/'gradle.txt').read_text(errors='ignore')
+          for signal in ['Could not resolve','Could not find','requires Android Gradle plugin','requires libraries','Could not GET','requires Java','Inconsistent JVM-target','Could not determine','Daemon disappeared','Could not compile','A problem occurred','Build file','Script compilation','Unsupported class','timed out','Compilation error','Error resolving plugin','Could not initialize','not found in any','requires version','Duplicate class','Kotlin version','Minimum supported Gradle','namespace','SDK location','must be set','AAR metadata']:
+              if signal.lower() in data.lower(): print(signal)
+          for signal in ['429','502','Could not HEAD','was not found','Could not download','No matching variant','e: file:', 'out of memory','exception','deprecated','not a valid directory','Could not create','Could not get','unable to find','Unable to resolve','Build failed with an exception','unknown property','add an explicit dependency']:
+              if signal.lower() in data.lower(): print(signal)
+          print('tasks',len(re.findall('> Task', data)))
+          for error in ['Method too large','too many','64K','exceeds','limit','65535','Code size','Cannot fit','more than','instruction','registers','defined multiple times','DexArchiveBuilderException','NullPointerException','UnsupportedOperationException','IllegalArgumentException','IllegalStateException','StackOverflowError','OutOfMemoryError','CompilationFailedException','not allowed','D8:','duplicate','already present','no space left','desugar','desugaring','too large','UTF-8','class file','Invoke-custom','invokedynamic','bootstrap method','lambda expression','companion object','was expected','different JVM','API level','cannot be converted','com.android.tools.r8','unrecognized','abstract method','expected to be','requires min sdk','Cannot inline','64 KB','bytecode','invalid opcode','java.lang.AssertionError','java.lang.VerifyError','Cannot invoke','unexpected','Unsupported','malformed','Transformation failed','ArrayIndexOutOfBounds','Dex file','META-INF','inaccessible','nest host','too long','DexIndexOverflowException','not supported','cannot be processed','Program type already','wrong name','not present','was not found','Cannot create']:
+              if error.lower() in data.lower(): print("diagnosis",error)
+          for line in data.splitlines():
+              if 'D8:' in line:
+                  marker=re.search(r'Method name [\x27\x22]([A-Za-z0-9_$<>:.\\-]+)[\x27\x22] in class',line)
+                  if marker: print("D8 symbol",marker.group(1)[:180])
+                  safe=re.sub(r'(/[^ :]+|[0-9a-f]{20,}|https?://[^ ]+|".*?"|\'.*?\')','-',line)
+                  print('D8 detail',safe.split('D8:')[-1][:220])
+              if 'D8:' in line or 'ERROR:' in line or 'Caused by:' in line or 'Error while dexing' in line:
+                  for item in re.findall(r'(?:[a-zA-Z0-9_]+Kt(?:\$[a-zA-Z_0-9]+)*|[A-Za-z0-9]+Exception|[a-zA-Z0-9_]+\.class|[0-9]{3,7} bytes)',line):
+                      print('compiler',item[:120])
+              if line.startswith('e:') or ' error:' in line:
+                  for msg in ['metadata','Kotlin version','unsupported','does not exist','No value passed','not enough information','Conflicting overloads','Expecting','Unresolved reference','cannot find symbol','access','incompatible','Cannot infer','not allowed','Composable','Cannot access','experimental','This material API','type mismatch','Argument type','No parameter','Room','abstract','visibility','override','class file','Cannot figure out','Cannot find','Unable to','KAPT','annotation processor','version','cannot be invoked','missing','too high','not supported']:
+                      if msg.lower() in line.lower(): print('category',msg)
+                  details=re.findall(r"Unresolved reference[ :.]+['\x22]?([A-Za-z0-9_]{1,54})",line)
+                  for kind in details: print('symbol',kind)
+                  java=re.search(r'/([A-Za-z0-9_-]+\.java):(\d+)',line)
+                  if java: print('stub',*java.groups())
+              where=re.search(r'/([a-zA-Z0-9_.-]+\.kts):?(?: line: )?(\d+)',line)
+              if where: print('script',*where.groups())
+              artifact=re.search(r'(?:Could not resolve |Could not find |Could not download )((?:com\.android|org\.jetbrains|androidx|org\.gradle)[a-zA-Z0-9._:-]+)',line)
+              if artifact: print('dependency',artifact.group(1)[:100])
+              if '429' in line or 'Could not resolve' in line:
+                  public=re.search(r'(?:maven2/|resolve )((?:org|com|net|io|androidx)(?:[.:/][a-zA-Z0-9_.-]+){1,7})',line)
+                  if public:print('public module',public.group(1)[:100])
+              m=re.search(r'/([a-zA-Z0-9_]+\.kt):(\d+):(\d+)',line)
+              if m: print(*m.groups(),next((v for v in ['Unresolved reference','Cannot infer','Type mismatch','Syntax error','Overload resolution'] if v in line),'compiler error'))
+              elif line.startswith('> Task ') and 'FAILED' in line:print(line.split()[2][:100])
+          PY
+            exit 1
+          fi
+      - name: Contrôler le manifeste Release
+        run: |
+          set -eu
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          apk=apps/android/cotiz/build/outputs/apk/release/cotiz-release-unsigned.apk
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging"
+          grep -F "package: name='cm.naxa.cotiz' versionCode='9' versionName='0.1.8'" "$RUNNER_TEMP/badging" >/dev/null
+          if grep -qE 'application-debuggable|application-testOnly' "$RUNNER_TEMP/badging"; then exit 1; fi
+          "$tools/aapt" dump xmltree "$apk" AndroidManifest.xml > "$RUNNER_TEMP/manifest"
+          for item in android.intent.action.TTS_SERVICE InboxSyncService POST_NOTIFICATIONS RECEIVE_BOOT_COMPLETED BIND_JOB_SERVICE; do grep -q "$item" "$RUNNER_TEMP/manifest"; done
+          if grep -qE 'RECORD_AUDIO|InboxLabJob|networkSecurityConfig' "$RUNNER_TEMP/manifest"; then exit 1; fi
+          if unzip -Z1 "$apk" | grep 'cotiz_lab' >/dev/null; then exit 1; fi
+          if "$tools/apksigner" verify "$apk" >/dev/null 2>&1; then exit 1; fi
+          echo RELEASE_SERVICE_VERIFIED_UNSIGNED
+          sha256sum "$apk" | cut -d' ' -f1 | sed 's/^/RELEASE_SHA /'
+          grep -F "sdkVersion:'26'" "$RUNNER_TEMP/badging" >/dev/null
+          grep -F "targetSdkVersion:'35'" "$RUNNER_TEMP/badging" >/dev/null
+          grep -F "launchable-activity: name='cm.naxa.cotiz.MainActivity'" "$RUNNER_TEMP/badging" >/dev/null
+          "$tools/zipalign" -c 4 "$apk" >/dev/null
+          python3 - "$apk" <<'PY'
+          import collections,hashlib,os,pathlib,re,struct,sys,zipfile
+          from pathlib import Path
+          def check(ok,reason):
+              if not ok:
+                  print("GATE_FAIL_"+reason)
+                  raise SystemExit(1)
+          root=Path('apps/android/cotiz')
+          temp=Path(os.environ["RUNNER_TEMP"])
+          service=(temp/"service").read_bytes().strip()
+          check(len(service)>30,"SERVICE_INPUT")
+          with zipfile.ZipFile(sys.argv[1]) as apk:
+              names=apk.namelist()
+              check(len(set(names))==len(names) and apk.testzip() is None,"ZIP")
+              check(not any('..' in Path(n).parts or n.startswith('/') for n in names),"PATHS")
+              check(not any(re.search(r'(?i)(?:\.(?:jks|keystore|pem|key|sql|apk|aab|kt|java|mp4|mp3|webm|mov|wav|ogg|m4a|aar|class|db|sqlite|p12)$|^META-INF/[^/]+\.(?:SF|RSA|DSA|EC)$|androidtest|cotiz_lab|testfixture|mockserver)',n) for n in names),"EMBEDDED")
+              digests=set()
+              classes=set()
+              ndex=0
+              appcode=b''
+              for name in names:
+                  b=apk.read(name)
+                  digests.add(hashlib.sha256(b).digest())
+                  if not name.endswith('.dex'):continue
+                  ndex+=1
+                  check(b[:4]==b'dex\n',"DEX_HEADER")
+                  def word(off):return struct.unpack_from("<I",b,off)[0]
+                  def string(idx):
+                      pos=word(word(60)+4*idx)
+                      while b[pos]&128:pos+=1
+                      pos+=1
+                      return b[pos:b.index(b'\0',pos)]
+                  for i in range(word(96)):
+                      type_id=word(word(100)+32*i)
+                      descriptor=string(word(word(68)+4*type_id))
+                      classes.add(descriptor)
+                  appcode+=b
+              check(ndex>0 and len(classes)>500,"DEX_COUNT")
+              required=[b'MainActivity',b'InboxSyncService',b'CotizFamilyLaunchKt',b'B3PagesKt',b'CotizProfileHeaderKt',b'CycleVisualsKt']
+              check(all(b'Lcm/naxa/cotiz/'+n+b';' in classes for n in required),"MAIN_CLASSES")
+              test_stems={p.stem.encode() for d in ['androidTest','test'] for p in (root/'src'/d).rglob("*.kt")}
+              check(len(test_stems)>30,"TEST_INDEX")
+              test_stems.add(b'ReleaseRouteProbe')
+              check(not any(x.startswith((b'Landroidx/test/',b'Lorg/junit/',b'Landroidx/compose/ui/test/junit4/')) for x in classes),"TEST_RUNNER")
+              for cls in classes:
+                  if not cls.startswith(b'Lcm/naxa/cotiz/'):continue
+                  stem=cls.rsplit(b'/',1)[1][:-1].split(b'$')[0]
+                  check(stem not in test_stems and not stem.endswith(b'Test') and not stem.startswith(b'InboxLab'),"FIXTURE_CLASS")
+              check(service in appcode,"ENDPOINT")
+              for marker in [b'127.0.0.1:18443',b'cm.naxa.cotiz.lab',b'fixture-77',b'cotizPixels=',b'cotizStart=',b'Fixture-20',b'ReleaseRouteProbe',b'androidx.test.runner.AndroidJUnitRunner']:
+                  check(marker not in appcode,"SENTINEL")
+              flags=(root/'build/generated/source/buildConfig/release/cm/naxa/cotiz/BuildConfig.java').read_text()
+              for key,val in [('COTIZ_B3_ENABLED','true'),('COTIZ_B3_PAGE_PREVIEW','false'),('COTIZ_KYC_UPLOAD_APPROVED','false'),('COTIZ_KYC_APPROVED','false'),('DEBUG','false'),('COTIZ_PIN_LOCK_MS','900000L'),('COTIZ_PIN_MIN','6'),('COTIZ_PIN_ATTEMPTS','5')]:
+                  check(key+" = "+val+";" in flags,"CONFIG")
+              check(('COTIZ_B1_ENDPOINT = "'+service.decode()+'";') in flags,"SERVICE_MATCH")
+              check(all(k+' = "";' in flags for k in ['COTIZ_DRAW_URL','COTIZ_INVITE_URL','COTIZ_TERMS_VERSION']),"OVERRIDE")
+              check(b'Lcm/naxa/cotiz/ExtraPagesKt;' in classes,"EXTRA")
+              check(not any(x in appcode for x in [b'contract-lab.mts',b'DeltaJourneyTest',b'fixture-only',b'TicketReturnTest',b'cotiz_expiry_t',b'ticketLayout=',b'10.0.2.2:18443',b'localhost:18443']),"LAB")
+              check(b'Lcm/naxa/cotiz/SupportRecovery;' in classes and b'ContinuityTest' not in appcode and b'RecentTest' not in appcode,"RECOVERY")
+              check(b'Lcm/naxa/cotiz/ContractHistoryKt;' in classes,"HISTORY")
+              print('W_CONFIG_NO_LOCAL_OVERRIDE_PASS')
+              art=sorted((root/'src/main/res/drawable-nodpi').glob('cotiz_start_*.webp'))
+              check(len(art)==4 and all(hashlib.sha256(f.read_bytes()).digest() in digests for f in art),"ART")
+              print('RELEASE_AUDIT_PASS',len(names),ndex,len(classes),len(test_stems),len(art),os.stat(sys.argv[1]).st_size)
+          PY
+          cp "$apk" "$RUNNER_TEMP/release-inspected.apk"
+          cmp -s "$apk" "$RUNNER_TEMP/release-inspected.apk"
+          echo RELEASE_RECHECK_OK
+          rm -f "$apk" "$RUNNER_TEMP/release-inspected.apk" "$RUNNER_TEMP/service"
+          echo W_RELEASE_REMOVED
       - name: Compilation instrumentée isolée Cotiz
         run: |
           set -eu
@@ -121,6 +289,7 @@ jobs:
           echo '<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:networkSecurityConfig="@xml/lab_network"/></manifest>' > "$root/src/lab/AndroidManifest.xml"
           mkdir -p "$root/src/androidTest/java/cm/naxa/cotiz"
           cp docs/cotiz/deployment/2026-12-29/{ContinuityTest,RecentTest}.kt "$root/src/androidTest/java/cm/naxa/cotiz/"
+          cp "$RUNNER_TEMP/other/InvitationLocalUiTest.kt" "$root/src/androidTest/java/cm/naxa/cotiz/"
           cat >> "$root/build.gradle.kts" <<'KTS'
 
           // Ephemeral Android test host only. Release remains unsigned and untouched.
@@ -239,12 +408,28 @@ jobs:
           adb shell settings put system font_scale 2.0
           adb shell settings put global window_animation_scale 0
           adb shell settings put global transition_animation_scale 0
-          adb shell settings put global animator_duration_scale 0
+          if [ "$1" = 35 ]; then adb shell settings put global animator_duration_scale 1; else adb shell settings put global animator_duration_scale 0; fi
           sleep 3
           status=0
           level=$1
           shift
           for suite in "$@"; do
+            if [ "$suite" = "TB" ]; then
+          adb shell settings put global animator_duration_scale 0
+          adb shell cmd media_session volume --stream 3 --set 0 >/dev/null
+          p=com.google.android.marvin.talkback
+          svc=$(adb shell cmd package query-services --brief --components -a android.accessibilityservice.AccessibilityService -p "$p" | tr -d '\r' | grep -Ei '^com.google.android.marvin.talkback/.*talkbackservice$' | head -1 || true)
+          if [ -z "$svc" ]; then svc="$p/$p.TalkBackService"; fi
+          adb shell settings put secure enabled_accessibility_services "$svc"
+          adb shell settings put secure accessibility_enabled 1
+          sleep 14
+          adb shell input keyevent KEYCODE_HOME
+          sleep 3
+          adb shell dumpsys accessibility > "$RUNNER_TEMP/reader"
+          if grep -qi 'talkback' "$RUNNER_TEMP/reader"; then echo TALKBACK_LISTED; fi
+          if grep -Eqi 'touchExplorationEnabled[=: ]+true|touchExploration[=: ]+true' "$RUNNER_TEMP/reader"; then echo TOUCH_EXPLORATION; fi
+          continue
+            fi
             echo "matrix API$level$suite"
             log="$RUNNER_TEMP/test-$level-$suite"
             adb shell am instrument -w -e class "cm.naxa.cotiz.$suite" cm.naxa.cotiz.lab.test/androidx.test.runner.AndroidJUnitRunner > "$log" 2>&1 || status=1
@@ -271,5 +456,19 @@ jobs:
           avd-name: cotiz35
           disable-animations: false
           emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -camera-back none
-          script: bash "$RUNNER_TEMP/ctz.sh" 35 ContinuityTest#loseResponse ContinuityTest#afterDeath ContinuityTest#unapprovedEvenWithActions ContinuityTest#interruptedBackAndReturn ContinuityTest#matrixFr ContinuityTest#matrixEn ContinuityTest#matrixAr ContinuityTest#expiryInPlace ContinuityTest#scheduleBoundaryAndEmpty ContinuityTest#directoryErrorResume ContinuityTest#privateThemeAndTurn ContinuityTest#invitationExpiresWhileVisible ContinuityTest#arabicHistoryScopes ContinuityTest#reviewChangesInPlace ContinuityTest#lastPlaceRefusalReadOnly ContinuityTest#referralAfterWithdrawal ContinuityTest#draftBackAndExplicitChoice RecentTest#differentTokenRejectsOldPreview RecentTest#incomingExpiry
+          script: bash "$RUNNER_TEMP/ctz.sh" 35 RecentTest#motionThreeStacks RecentTest#differentTokenRejectsOldPreview RecentTest#incomingExpiry RecentTest#httpsTimeAndConsent RecentTest#expiryJustBeforeConfirm InvitationLocalUiTest#availableInvitationRequiresConsentAndResetsAfterAcceptance InvitationLocalUiTest#unverifiedInvitationNeverOffersAcceptance TB RecentTest#talkBackFocusAndAction RecentTest#identityFourStates RecentTest#invitationFourStates
+
+
+      - name: Delta invitation entrant uniquement API 26
+        if: always() && steps.verified.outcome == 'success' && !cancelled()
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 26
+          target: google_apis
+          arch: x86
+          profile: pixel_2
+          avd-name: cotiz26
+          disable-animations: false
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -camera-back none
+          script: bash "$RUNNER_TEMP/ctz.sh" 26 RecentTest#differentTokenRejectsOldPreview RecentTest#incomingExpiry RecentTest#httpsTimeAndConsent RecentTest#expiryJustBeforeConfirm
 
