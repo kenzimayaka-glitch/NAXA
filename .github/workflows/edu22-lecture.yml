@@ -1,4 +1,4 @@
-name: Edu · Retrait au verrouillage et gestes aux deux formats
+name: Edu · Différentiel rendu Android du cadre fixe
 on:
   push:
     branches: ['work/edu22-start-lecture']
@@ -176,24 +176,21 @@ jobs:
           minimal=no
           adb shell settings put global animator_duration_scale 1
           adb shell settings put system font_scale 1.0
-          [[ "$(adb get-serialno)" == emulator-* ]] && test "$api" = 35 || exit 1
-          # Same two gestures, native size plus the earlier 480 x 1040 viewport. Keep pixel equality.
-          for display in native compact; do
-            if [ "$display" = compact ]; then
-              adb shell wm size 480x1040
-              adb shell wm density 160
-            fi
-            for lang in ar ff;do
-              echo "EDU_VIEW $display $lang"
-              instrument 'EduRegionalChangeTest#profileGesture' 1
-            done
+          [[ "$(adb get-serialno)" == emulator-* ]] || exit 1
+          if [ "$api" = 35 ]; then
+            adb shell setprop debug.hwui.use_partial_updates false
+            adb shell setprop debug.hwui.use_buffer_age false
+            test "$(adb shell getprop debug.hwui.use_partial_updates | tr -d '\r')" = false
+            test "$(adb shell getprop debug.hwui.use_buffer_age | tr -d '\r')" = false
+            echo "EDU_SETUP API35 full surface requested on disposable AVD"
+          else
+            echo "EDU_SETUP API26 default rendering on disposable AVD"
+          fi
+          for lang in ar ff;do
+            echo "EDU_VIEW $api $lang"
+            instrument 'EduRegionalChangeTest#profileGesture' 1
           done
-          lang=all
-          adb shell locksettings set-disabled false
-          adb shell settings put secure lock_screen_lock_after_timeout 0
-          adb shell pm grant "$pkg" android.permission.POST_NOTIFICATIONS
-          adb shell -T "run-as $pkg sh -c 'mkdir -p files && cat >files/edu-inbox.json'" < "$RUNNER_TEMP/edu-inbox.json"
-          instrument 'EduPrivateInboxTest' 1
+          adb shell dumpsys gfxinfo "$pkg" | grep 'Pipeline=' | head -1 || true
           adb shell run-as "$pkg" ls files/edu-locale | tr -d '\r' > "$RUNNER_TEMP/shots"
           while read -r n; do
             if [[ "$n" =~ ^[a-z0-9_-]+\.png$ ]]; then adb exec-out run-as "$pkg" cat "files/edu-locale/$n" > "$out/$n"; fi
@@ -208,34 +205,25 @@ jobs:
             digests.append(hashlib.sha256(b).hexdigest()+"  "+f.name)
           print("EDU_CAPTURES",len(files),len(set(x[:64] for x in digests)))
           pathlib.Path("proof/"+os.environ["API"]+"/sha256.txt").write_text("\n".join(digests)+"\n")
-          assert len(files)>=20
+          assert len(files)>=10
           PY
           test "$failed" = 0
           SH
-      - name: Alerte privée et rejeu
-        continue-on-error: true
-        id: privatebooks
-        working-directory: audrey
-        run: |
-          set -euo pipefail
-          test "$PGDATABASE" = campus237_cases_ci
-          export PGHOST=127.0.0.1 PGPORT=15432 PGUSER=postgres
-          export PATH="$(pg_config --bindir):$PATH"
-          
-          work=$(mktemp -d)
-          trap 'pg_ctl -D "$work/data" -m immediate stop > /dev/null || true; rm -rf -- "$work"' EXIT
-          initdb --no-sync -D "$work/data" -U postgres -A trust > /dev/null
-          pg_ctl -D "$work/data" -l "$work/server.log" -o "-h 127.0.0.1 -p 15432 -k $work" -w start
-          for db in campus237_cases_ci;do createdb "$db";done
-          npm install --prefix "$work" --ignore-scripts --no-audit --no-fund --no-save pg@8.13.1
-          ln -s "$work/node_modules" apps/web/campus237/node_modules
-          failed=0
-          for spec in private-channel; do
-            echo "EDU_PORT $spec"
-            if ! node --experimental-sqlite "apps/web/campus237/test/edu-$spec.mjs"; then failed=1;fi
-          done
-          exit "$failed"
-      - name: Edu · Gestes API 35
+      - name: Edu · Rendu API 26
+        if: ${{ !cancelled() && steps.compilation.outcome == 'success' }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 26
+          arch: x86_64
+          target: default
+          profile: pixel_6
+          avd-name: eduAuth26
+          disk-size: 4096M
+          emulator-boot-timeout: 420
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-front emulated -camera-back none
+          disable-animations: false
+          script: bash "$RUNNER_TEMP/auth.sh" 26
+      - name: Edu · Rendu API 35
         if: ${{ !cancelled() && steps.compilation.outcome == 'success' }}
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -255,11 +243,6 @@ jobs:
           name: edu22-start
           path: proof/
           retention-days: 7
-      - name: Exiger les deux contrats du portail
-        if: always()
-        run: |
-          rm -f -- "$RUNNER_TEMP/edu-inbox.json"
-          test "${{ steps.privatebooks.outcome }}" = success
       - name: Fermer la recette
         if: always()
         run: rm -f -- "$RUNNER_TEMP/recipient.key" && rm -rf -- "$GITHUB_WORKSPACE/audrey"
