@@ -1,4 +1,4 @@
-name: Vigil · Intégrité des 103 entrées Release · code 5 hors configuration
+name: Vigil · Lecteur protégé et retrait confirmé · deux scénarios ciblés
 on:
   push:
     branches: [ci/vigil-android-22b01305]
@@ -12,8 +12,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     env:
-      SOURCE: 1665e3d9d590f7773dab965de0872c68eceabbc9
-      CHECKSUM: 262b787cc07f96226ca67f5008065197c567f2c8491e451d9fc0ff5278eb1a34
+      SOURCE: 50adb1474b7f5c4c7f34a29c40f21b00b50694a8
+      CHECKSUM: 11d26433651170c62851b1ee21113bdf592fdbe99fa5248ef425fa98d95939c1
       APP: vigil-android
     steps:
       - name: Préparer le canal éphémère du runner
@@ -91,7 +91,7 @@ jobs:
         with:
           gradle-version: '8.14.3'
           cache-disabled: true
-      - name: Contrôler la Release hors configuration et sans signature
+      - name: Compiler les contrôles ciblés de Vigil
         id: compile
         run: |
           set -eu
@@ -108,63 +108,38 @@ jobs:
           }
           allprojects { tasks.withType(Test).configureEach { systemProperty "robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2"; maxHeapSize="3g" } }
           EOF
-          module=apps/android/naxa-security
-          entry="$module/src/main/java/cm/naxa/naxasecurity/MainActivity.kt"
-          build() {
-            gradle -I "$RUNNER_TEMP/central.gradle" -p apps/android/naxa-security/standalone --no-daemon --no-build-cache --no-configuration-cache --max-workers=2 -Dorg.gradle.jvmargs="-Xmx5g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" :naxa-security:assembleRelease >"$RUNNER_TEMP/build.log" 2>&1 || { grep -E '^e: |^Execution failed for task|^FAILURE' "$RUNNER_TEMP/build.log" | sed -E 's/^.*\/([^/]+\.kt:)/\1/' | cut -c1-180 | head -10; exit 1; }
-            cp "$module"/build/outputs/apk/release/*.apk "$RUNNER_TEMP/$1.apk"
-            "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$RUNNER_TEMP/$1.apk" >"$RUNNER_TEMP/id"
-            grep -F "name='cm.naxa.naxasecurity$2' versionCode='5' versionName='0.1.4'" "$RUNNER_TEMP/id" >/dev/null
-            grep -F "launchable-activity: name='cm.naxa.naxasecurity.MainActivity'" "$RUNNER_TEMP/id" >/dev/null
-            if grep -Eq 'application-debuggable|application-testOnly' "$RUNNER_TEMP/id"; then exit 1; fi
-            echo "CHECK PACKAGE $1"
-          }
-          build unsigned ""
-          cd "$RUNNER_TEMP"
-          tools="$ANDROID_HOME/build-tools/35.0.0"
-          if "$tools/apksigner" verify unsigned.apk >verify.log 2>&1; then echo UNEXPECTED_SIGNATURE; exit 1; fi
-          echo CHECK NO_SIGNATURE
-          "$tools/aapt" dump xmltree unsigned.apk AndroidManifest.xml >tree
-          "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest print unsigned.apk > app-manifest.xml
-          grep -oE 'usesCleartextTraffic="(true|false)"|android.permission.(CAMERA|RECORD_AUDIO)|networkSecurityConfig|<instrumentation' app-manifest.xml | sort -u || :
-          grep -q 'usesCleartextTraffic="false"' app-manifest.xml || { echo CLEARTEXT_INVALID; exit 1; }
-          if grep -Eq 'networkSecurityConfig|android.permission.RECORD_AUDIO|<instrumentation' app-manifest.xml; then echo UNEXPECTED_AUDIO_OR_TEST; exit 1; fi
-          if grep -q 'android.permission.CAMERA' app-manifest.xml; then
-            grep -q 'ScanOptions.QR_CODE' "$GITHUB_WORKSPACE/$module/src/main/java/cm/naxa/naxasecurity/SecurityNativePresenceQr.kt"
-            grep -q 'ScanOptions.QR_CODE' "$GITHUB_WORKSPACE/$module/src/main/java/cm/naxa/naxasecurity/SecurityNativeVisitorPass.kt"
-            echo CHECK CAMERA_DECLARED_QR
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get -qq update >/dev/null
+            sudo apt-get install -y -qq ffmpeg >/dev/null
           fi
-          python3 - <<'PY'
-          import zipfile, re, hashlib, struct, pathlib, json
-          b=pathlib.Path('unsigned.apk').read_bytes()
-          assert b'APK Sig Block 42' not in b
-          m=json.loads(pathlib.Path('manifest.json').read_text())
-          assert len(m)==103 and hashlib.sha256(json.dumps(m,sort_keys=True,separators=(',',':')).encode()).hexdigest()=='9825fb1c0c7e49d470a38f6c0e80d78c30959889206199106229669a7e4e61fe'
-          print('CHECK RELEASE_MANIFEST')
-          assert not any('/src/debug/' in k or 'androidTest' in k for k in m)
-          defs=set()
-          with zipfile.ZipFile('unsigned.apk') as z:
-              assert not z.testzip()
-              print("CHECK ZIP_CRC",flush=True)
-              assert not any(re.search(r'(?i)(META-INF/.*\.(RSA|DSA|EC|SF)$|vigil_network_test|\.mp4$|\.mov$|\.mp3$)',name) for name in z.namelist())
-              for name in z.namelist():
-                  raw=z.read(name)
-                  for marker in (b'vigil-android-test.invalid',b'127.0.0.1:18763',b'vigil_network_test'):
-                      assert marker not in raw and marker.decode().encode('utf-16le') not in raw
-                  rx=r'https?://(?:127\.|0\.0\.0\.0|10\.0\.2\.2|localhost|\[::1\])'
-                  assert not re.search(rx.encode(),raw,re.I) and not re.search(rx,raw.decode('utf-16le','ignore'),re.I)
-                  if not re.fullmatch(r'classes\d*\.dex',name):continue
-                  u=lambda i:struct.unpack_from('<I',raw,i)[0]
-                  for i in range(u(96)):
-                      off=u(u(60)+4*u(u(68)+4*u(u(100)+32*i)))
-                      while raw[off]&128:off+=1
-                      tag=raw[off+1:raw.index(0,off+1)]
-                      if tag.startswith(b'Lcm/naxa/naxasecurity/'):defs.add(tag)
-          assert b'Lcm/naxa/naxasecurity/MainActivity;' in defs
-          assert b'Lcm/naxa/naxasecurity/VigilTransport;' in defs
-          assert not any(re.search(b'VigilReadFixture|VigilDebugCommands|RehearsalPanel|VigilWallTest|VigilSpeechTest|VigilLab;|VigilActivationTest',d) for d in defs)
-          print('CHECK UNSIGNED',len(b),hashlib.sha256(b).hexdigest(),'CLASS_COUNT',len(defs),'INPUTS',len(m))
-          print('CHECK RELEASE_ISOLATION')
-          PY
-          rm -f unsigned.apk
-          echo CHECK APK_REMOVED
+          fixtures=apps/android/naxa-security/src/androidTest/assets
+          mkdir -p "$fixtures"
+          ffmpeg -nostdin -loglevel error -f lavfi -i testsrc2=size=320x180:rate=12 -an -t 15 -pix_fmt yuv420p -c:v libx264 -profile:v baseline -movflags +faststart "$fixtures/lab-mire.mp4"
+          echo CHECK TEST_PATTERN
+          gradle -I "$RUNNER_TEMP/central.gradle" -p apps/android/naxa-security/standalone --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx5g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" :naxa-security:assembleDebug :naxa-security:assembleDebugAndroidTest >"$RUNNER_TEMP/build.log" 2>&1 || { grep -E '^e: |^Execution failed for task|^FAILURE' "$RUNNER_TEMP/build.log" | sed -E 's/^.*\/([^/]+\.kt:)/\1/' | cut -c1-180 | head -10; exit 1; }
+          cat > "$RUNNER_TEMP/check.sh" <<'EOF'
+          set -eu
+          device() { adb -s emulator-5554 "$@"; }
+          device install -t -r apps/android/naxa-security/build/outputs/apk/debug/*.apk
+          device install -t -r apps/android/naxa-security/build/outputs/apk/androidTest/debug/*.apk
+          device shell wm size 460x1120
+          device shell wm density 160
+          device shell settings put system font_scale 2.0
+          sleep 1
+          test "$(device shell settings get system font_scale)" = "2.0"
+          device shell am instrument -w -r -e class cm.naxa.naxasecurity.VigilActivationTest#noPlaybackWithoutGrantThenWithdrawAndReadBack,cm.naxa.naxasecurity.VigilActivationTest#syntheticFramesStopOnWithdrawal cm.naxa.naxasecurity.test/androidx.test.runner.AndroidJUnitRunner >"$RUNNER_TEMP/check"
+          grep -E '^(OK \(|Tests run:|INSTRUMENTATION_STATUS: stack=|[[:space:]]*at cm.naxa.naxasecurity.VigilActivationTest)' "$RUNNER_TEMP/check" | cut -c1-115 || :
+          grep -Fq "OK (2 tests)" "$RUNNER_TEMP/check"
+          echo CHECK PLAYBACK_WITHDRAWAL
+          EOF
+      - name: Essais isolés API 35
+        id: launch35
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          avd-name: navig35
+          api-level: 35
+          arch: x86_64
+          target: default
+          profile: pixel_2
+          disable-animations: false
+          script: bash "$RUNNER_TEMP/check.sh"
