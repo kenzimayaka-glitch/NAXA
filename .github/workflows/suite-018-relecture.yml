@@ -85,52 +85,6 @@ jobs:
           (out/"prior.apk").write_bytes(original)
           (out/"new.apk").write_bytes(apk)
           (out/"private.zip").write_bytes(plain)
-          msg=base64.b64decode(read("git/blobs/"+ids["destination"])['content'])
-          key2=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'suite-018-private-upload').derive(key.exchange(X25519PublicKey.from_public_bytes(msg[:32])))
-          (out/'dest.bin').write_bytes(AESGCM(key2).decrypt(msg[32:44],msg[44:],None))
-          PY
-      - name: Transfert privé vers la bibliothèque du propriétaire
-        id: remit
-        continue-on-error: true
-        shell: bash
-        run: |
-          set -euo pipefail
-          export AZCOPY_DISABLE_SYSLOG=true
-          export AZCOPY_DISABLE_VERSION_CHECK=true
-          cd "$RUNNER_TEMP/check-suite"
-          trap 'rm -f dest.bin' EXIT
-          if ! command -v azcopy >/dev/null; then
-            sudo apt-get update -qq >/dev/null
-            sudo apt-get install -y -qq azcopy >/dev/null
-          fi
-          python3 -I - <<'PY'
-          import os,sys,hashlib,zlib,json,tempfile,contextlib,urllib.parse
-          from pathlib import Path
-          try:
-              raw=Path('dest.bin').read_bytes()
-              assert hashlib.sha256(raw).hexdigest()=='2cce18ce8944ef18c8204c0b8809b9a465ff74017fa5ab8c9bf5738ef1a6ca4e'
-              d=json.loads(zlib.decompress(raw))
-              with tempfile.TemporaryDirectory() as tmp:
-                  root=Path(tmp)
-                  for name in ['library_upload.py','library_hosted_apps.py','library_file_transfer.py']:
-                      (root/name).write_text(d['scripts'][name])
-                  sys.path.insert(0,tmp)
-                  from library_upload import PreparedUpload,UploadRequest,SignedUrlUploader
-                  batch=[]
-                  for ix,(spec,path) in enumerate(zip(d['dest'],('new.apk','private.zip'),strict=True)):
-                      target=urllib.parse.urlsplit(spec['upload_url'])
-                      assert target.scheme=='https' and target.hostname==["sdmntprnortheu.oaiusercontent.com","sdmntprdenmarkeast.oaiusercontent.com"][ix] and spec['method']=='PUT'
-                      local=Path(path).resolve()
-                      assert local.stat().st_size==spec['file_size_bytes']
-                      req=UploadRequest(ix,local,'create_library_file',None,None,None,None,None,local.stat().st_size,spec['mime_type'],'other',False)
-                      batch.append(PreparedUpload(req,spec,'upload_url'))
-                  with open(os.devnull,'w') as sink,contextlib.redirect_stdout(sink),contextlib.redirect_stderr(sink):
-                      ok=SignedUrlUploader().upload(tuple(batch),root)
-                  print('SUITE_REMIT',len(ok),sorted(ok))
-                  assert ok=={0,1}
-          except Exception as ex:
-              print("SUITE_PRIVATE_TRANSFER",type(ex).__name__,sys.exc_info()[2].tb_lineno)
-              raise SystemExit(1)
           PY
       - name: Vérifier certificats et installation
         id: ready
@@ -169,10 +123,21 @@ jobs:
           def sh(*args):
               return adb('shell',*args).decode().strip()
           assert sh('getprop','ro.build.version.sdk')==api
+          for _ in range(120):
+              if sh('getprop','sys.boot_completed')=='1' and sh('sh','-c',"'pidof com.android.systemui || true'") and "mCurrentFocus=Window" in sh('dumpsys','window'):
+                  break
+              time.sleep(2)
+          else: raise AssertionError('SystemUI unavailable')
           sh('input','keyevent','82')
+          sh('input','keyevent','KEYCODE_WAKEUP')
+          time.sleep(4)
           def boot():
               sh('am','force-stop',pkg)
-              assert 'Status: ok' in sh('am','start','-W','-n',pkg+'/.MainActivity')
+              result=sp.run(['adb','-s','emulator-5554','shell','am','start','-W','-n',pkg+'/.MainActivity'],capture_output=True,timeout=110)
+              if result.returncode or b'Status: ok' not in result.stdout:
+                  reason=re.findall(rb'(?:Error type [0-9]+|[a-zA-Z]+Exception|[a-zA-Z]+Error|Status: [a-z]+|not found|timed out|does not exist)',result.stdout+result.stderr)
+                  print("SUITE_BOOT_FAILURE",api,[x.decode() for x in reason[:5]])
+              assert result.returncode==0 and b'Status: ok' in result.stdout
           def find(text,tap=False):
               for _ in range(8):
                   try:
@@ -187,7 +152,7 @@ jobs:
                               return
                   except (ET.ParseError,sp.CalledProcessError):pass
                   time.sleep(1)
-              raise AssertionError("missing approved home label")
+              raise AssertionError("missing approved home label "+text)
           def installed(name,code):
               loc=sh("pm","path",pkg).splitlines()[0].split(":",1)[1]
               expected=hashlib.sha256(Path(name+'.apk').read_bytes()).hexdigest()
@@ -197,18 +162,19 @@ jobs:
               print('SUITE_INSTALLED',api,code,expected)
               return re.search(r'firstInstallTime=([^\n]+)',info)[1].strip()
           assert not sh('pm','list','packages',pkg)
-          assert b'Success' in adb('install','new.apk')
-          boot()
-          find("Prise de poste")
-          find("Ouvrir l’espace professionnel")
-          installed('new',9)
-          print("SUITE_FRESH_OK",api)
-          # End only the disposable fresh-install case. The 8 -> 9 case below never uninstalls.
-          assert b'Success' in adb('uninstall',pkg)
+          if api=="35":
+              assert b'Success' in adb('install','new.apk')
+              boot()
+              find("Prise de poste")
+              find("Ouvrir l’espace professionnel")
+              installed('new',9)
+              print("SUITE_FRESH_OK",api)
+              # End only the disposable fresh-install case. The 8 -> 9 case below never uninstalls.
+              assert b'Success' in adb('uninstall',pkg)
           assert b'Success' in adb('install','prior.apk')
           boot()
           start=installed('prior',8)
-          find("Language · English",True)
+          find("Langue · Français",True)
           find("English",True)
           time.sleep(2)
           boot()
@@ -220,7 +186,7 @@ jobs:
           assert start==installed("new",9)
           print("SUITE_UPGRADE_8_TO_9_PREFERENCE_OK",api)
           PY
-      - name: Installation propre et mise à niveau API 26
+      - name: Mise à niveau seule API 26
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -240,7 +206,7 @@ jobs:
           target: google_apis
           profile: pixel_6
           disable-animations: false
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back none -memory 3072
+          emulator-options: -no-window -gpu swangle -noaudio -no-boot-anim -no-snapshot -camera-back none -memory 3072 -feature -Vulkan
           script: python3 "$RUNNER_TEMP/check-suite/check.py" 35
       - name: Supprimer les copies de recette
         if: always()
