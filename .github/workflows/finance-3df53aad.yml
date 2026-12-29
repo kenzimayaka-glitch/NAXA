@@ -1,4 +1,4 @@
-name: Finance PG16 · 84e0fe25 · dsf31
+name: Finance 0.31 · 9a1d873d · h31
 on:
   push:
     branches: [ci/naxa-finance-3df53aad]
@@ -9,10 +9,10 @@ jobs:
   finance:
     if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa-finance-3df53aad' && github.run_attempt == 1
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 45
     env:
-      SOURCE: 84e0fe25477d83a9e4a158c52712a874eafd9416
-      DIGEST: 0f6df51285c4180a9889e4303bbe3c4dd6e7277fd231b2c6fdf0e25f7006807c
+      SOURCE: 9a1d873d141edd7d7593acf1b7f285f76831d5e9
+      DIGEST: 5a4379edd0046a824b2811770c3c07c53202deca34a9527252927444b55fd329
     steps:
       - uses: actions/checkout@v4
         with:
@@ -83,7 +83,7 @@ jobs:
                   Path(name).rename(root/name)
               assert not any(p.is_symlink() for p in root.rglob('*'))
               with zipfile.ZipFile(io.BytesIO(buf)) as z:
-                  assert len(z.namelist())==len(set(z.namelist()))==51
+                  assert len(z.namelist())==len(set(z.namelist()))==217
                   assert sum(f.file_size for f in z.infolist())<50000000
                   for f in z.infolist():
                       p=Path(f.filename)
@@ -93,23 +93,116 @@ jobs:
                       p.write_bytes(z.read(f))
           except Exception: sys.exit('Input rejected')
           print('Verified',os.environ['SOURCE'],os.environ['DIGEST'])
-      - name: Audit et extraction · PG16 isolé
+      - name: Données éphémères pour Android · PG16 isolé
         shell: bash
         run: |
           set -euo pipefail
           cd apps/android/naxa-finance
           export PATH=/usr/lib/postgresql/16/bin:"$PATH"
           test "$(pg_config --version | cut -d. -f1)" = 'PostgreSQL 16'
-          sed -e 's/04.0-6./04[0-7]/' -e 's@tests/finance_capture_delta.sql@tests/bridge_dsf_031.sql@' tests/finance_capture_delta.sh > tests/receipt.sh
+          sed -e 's/04.0-6./04[0-7]/' -e 's@tests/finance_capture_delta.sql@tests/generate_dsf_031.sql@' tests/finance_capture_delta.sh > tests/receipt.sh
           if ! bash tests/receipt.sh >"$RUNNER_TEMP/pgreceipt" 2>&1; then
             python - "$RUNNER_TEMP/pgreceipt" <<'PY'
           import sys,re
           for line in open(sys.argv[1]):
-              m=re.search(r'(?:bridge_dsf_031|047_dsf|ledger_exercise)[.]sql:([0-9]+):|line ([0-9]+) at',line)
+              m=re.search(r'(?:generate_dsf_031|047_dsf|ledger_exercise)[.]sql:([0-9]+):|line ([0-9]+) at',line)
               if m: print("SQL position",m.group(1) or m.group(2))
               for x in ['permission denied','syntax error','invalid input syntax','violates','does not exist','ambiguous','insufficient_privilege','fresh isolated','wrong actor','wrong site','destination','invalid receipt','revoked','initial','revision','rollback','audit','immutable_history','role','duplicate key','scope','divergent','extension','detail','entry','bridge','annex','cell','edit','reversal','audit postings','audit edits','audit grant','malformed','invalid_statement','no rows','column','operator','unknown','incomplete','statement','unmapped','stale','archive','retry','pending','privilege','exists','cannot','function','incorrect','unexpected','procedure','denied','operator']:
                   if 'ERROR:' in line and x in line:print("SQL diagnostic",x)
           PY
             exit 1
           fi
-          grep -Fx 'PG16 OD8-12 NORMAL SMT 240 fields 10 issues 3 edits BQ stale revoke archive audit rollback OK' "$RUNNER_TEMP/pgreceipt"
+          grep -Fx 'DSF 11 receipts ready for Android' "$RUNNER_TEMP/pgreceipt"
+          test "$(wc -l < dsf.jsonl)" = 11
+          install -m 600 dsf.jsonl "$RUNNER_TEMP/dsf.jsonl"
+          rm dsf.jsonl
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+          add-job-summary: never
+          add-job-summary-as-pr-comment: never
+          dependency-graph: disabled
+      - name: Utiliser le miroir de Maven Central après deux limitations HTTP 429
+        run: |
+          set -eu
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          cat > "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/ci-central.gradle" <<'GRADLE'
+          gradle.settingsEvaluated { settings ->
+              [settings.pluginManagement.repositories,settings.dependencyResolutionManagement.repositories].each { rs ->
+                  rs.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url?.host == 'repo.maven.apache.org' && repo.url.path.replaceAll('/+$', '') == '/maven2') {
+                          repo.url = java.net.URI.create('https://maven-central.storage-download.googleapis.com/maven2/')
+                      }
+                  }
+              }
+          }
+          GRADLE
+      - name: Finance · Classeurs DSF et révisions
+        id: build
+        run: |
+          set -eu
+          export FINANCE_ANDROID=0
+          cat > "$RUNNER_TEMP/finance.sh" <<'EOF'
+          #!/bin/bash
+          set -eu
+          cd "$GITHUB_WORKSPACE/apps/android/naxa-finance"
+          LOG="$RUNNER_TEMP/finance-build.log"
+          trap 'rm -f "$LOG"' EXIT
+          if ! gradle --stacktrace --no-daemon --max-workers=2 '-Dorg.gradle.jvmargs=-Xmx6144m -Xss4m' -Pkotlin.compiler.execution.strategy=in-process "$@" > "$LOG" 2>&1; then
+            python - "$LOG" <<'PY'
+          import sys,re
+          log=open(sys.argv[1],errors='replace').read()
+          for source in sorted(set(re.findall(r'/(?:cm/naxa/finance/)?([A-Za-z0-9_]{1,65})(?:[$][^\s/]*)?[.]class',log))):print("D8 file",source)
+          dictionary=set("a an at by with from method field too many large small code item end invoke custom target version supported before after errors error while processing compiling program class file dex dexed classes maximum limit instruction invalid debug value register range could not cannot single exceeds compilation failed index build existing unexpected start stack map variable range parameter argument number size offset out of bounds encoding more than one same local origin into different duplicate unsupported missing additional type descriptor definitions defined only unsupported language kotlin metadata number this timeout reached timed limit exceeded timeout during milliseconds seconds occurred task failed exception cause compilation complete desugar desugaring separate concurrent thread interruption threads must be than are is the it for to in has no valid set requires mode space memory found unable name long string path java android resource runtimeexception caused timed out com tools r8 internal lambda call site invalid goto jump convert code instruction compiler executing time timing requiring too many parameters data lost invoke temporary".split())
+          for msg in [line for line in log.splitlines() if any(key in line for key in ["Caused by:", "ERROR:", "Error:", "DexArchiveBuilderException:", "RuntimeException:","ExecutionException:","[D8]","Timeout"])][-12:]:
+              print("D8 diagnostic", " ".join(w for w in re.findall(r'[a-z]+',msg.lower()) if w in dictionary)[:320])
+          for frame in sorted(set(re.findall(r'com[.]android[.]tools[.]r8[.]internal[.]([a-zA-Z0-9]{1,10})[.:]',log)))[:20]:print("R8",frame)
+          for flag in ['File name too long','ENAMETOOLONG','StackOverflowError','ClassCastException','NullPointerException','Too many','is defined multiple times','Cannot fit requested classes','exceeds','Unexpected','OutOfMemory','Could not create','Already exists','AssertionError','Method code too large','invalid','desugaring','java.lang.IllegalStateException','com.android.tools.r8','Unable to make','Kotlin metadata','Compilation failed to complete','Unable to invoke','com.android.builder.dexing','Synthetic lambda','com.android.tools.r8.internal','Assertion failed','Circular','Dex file with version']:
+              if flag in log:print(flag)
+          for group in re.findall(r'([A-Za-z0-9]{3,48})[$][^/\n ]+[.](?:class|dex)',log)[-12:]: print(group)
+          for task in re.findall(r'> Task :app:([A-Za-z0-9]+) FAILED',log):print('Gradle failed',task)
+          for exc in re.findall(r'\b([A-Za-z]{3,55}(?:Exception|Error))[: ]',log)[-6:]:print("Gradle type",exc)
+          for issue in re.findall(r'\[([A-Za-z]{2,45})\]\s*(?:\n|\Z)',log,re.M)[:10]: print("Gradle issue",issue)
+          for file,line in re.findall(r'/([A-Za-z0-9_]{1,55}[.](?:kt|xml)):(\d+)',log)[:10]: print('Gradle issue at',file,line)
+          for marker in ['StackOverflowError','daemon disappeared','lint found','Lint found','Too many','Duplicate class','File name too long','Compilation failed to complete','mergeDexRelease','Timeout','timed out','Task :app:lintVitalRelease FAILED','Memory limit','Cannot fit requested classes','No space left']:
+              if marker in log:print('Gradle message',marker)
+          for task in re.findall(r'> Task :app:([A-Za-z0-9]+) FAILED',log):print(task)
+          for source in re.findall(r'/([A-Za-z0-9_]{1,70}[.]kt)\b',log)[-8:]:print(source)
+          for kind in re.findall(r'([A-Za-z]{3,55}(?:Exception|Error))[: ]',log)[-8:]:print(kind)
+          for mark in ['Backend Internal error','Method too large','Cannot fit requested classes','Java heap space','No space left','Unresolved reference','Platform declaration clash','Conflicting overloads','Cannot access','Argument type mismatch','Manifest merger failed','Redeclaration','Execution failed','Duplicate class','HTTP 502','Could not download','Cannot invoke','Failed to transform','Timeout','timed out','IR lowering','Exception while generating','Internal compiler error','Compilation error','Could not resolve','Could not find','OutOfMemoryError','429 Too Many Requests','No tests found','FAILED','SDK location not found','daemon disappeared','INSTALL_FAILED','AssertionFailedError','DeviceException']:
+              if mark in log: print(mark)
+          for msg in ['Unsupported class file','Could not GET','PKIX','Too many requests','dependencies','was compiled with an incompatible version','Cannot inline','Cannot infer type','Type mismatch','Cannot access','Receiver type mismatch','Syntax error','None of the following candidates','Unresolved reference']:
+              if msg in log:print('Host diagnostic',msg)
+          for a,b,c in re.findall(r'/([A-Za-z0-9_]{1,48}\.kts?):(\d+):(\d+)',log)[:15]:
+              print(a,b,c)
+          PY
+            exit 1
+          fi
+          EOF
+          umask 077
+          cat apps/android/naxa-finance/tests/host-access.gradle.kts >> apps/android/naxa-finance/app/build.gradle.kts
+          bash "$RUNNER_TEMP/finance.sh" testDebugUnitTest --tests cm.naxa.finance.FinanceJournalHostTest --tests cm.naxa.finance.DsfSourceTraceTest.reorderingPreservesRecordDigestsButChangingAmountsDoesNot --tests cm.naxa.finance.DsfSourceTraceTest.checkedWorkbookLinksReorderedEntriesToTotalsAndSeparateRevisionChains --tests cm.naxa.finance.DsfIntegrityDeltaTest.identicalTotalsCannotTransferHistoryToSubstitutedVouchers
+      - name: Compter les preuves métier
+        if: always()
+        shell: python
+        run: |
+          import pathlib,xml.etree.ElementTree as ET,re
+          root=pathlib.Path('apps/android/naxa-finance/app/build/test-results/testDebugUnitTest')
+          cases=[c for f in root.rglob('TEST-*.xml') for c in ET.parse(f).iter('testcase')]
+          names={c.get("classname","").split(".")[-1] for c in cases}
+          expected=set(["FinanceJournalHostTest","DsfSourceTraceTest","DsfIntegrityDeltaTest"])
+          bad=0
+          for n in sorted(names & expected):
+              group=[c for c in cases if c.get("classname","").endswith("."+n)]
+              failed=[c for c in group if any(c.find(k) is not None for k in ("failure","error","skipped"))]
+              print("JVM",n,len(group),"failed or skipped",len(failed))
+              bad+=len(failed)
+              for c in failed:
+                  print("Failure",n,re.sub("[^a-zA-Z0-9_]","",c.get("name",""))[:80])
+                  for f,k in re.findall(r'([A-Za-z0-9_]+[.]kt):(\d+)',ET.tostring(c,encoding="unicode"))[:6]: print("Frame",f,k)
+          assert names==expected and len(cases)==8 and not bad
