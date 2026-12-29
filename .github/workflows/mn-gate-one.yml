@@ -1,0 +1,98 @@
+name: My NAXA · laboratoire du contrôle permanent
+on:
+  push:
+    branches: [ci/my-naxa-final-038-20261229]
+    paths: ['.github/workflows/mn-gate-one.yml']
+permissions:
+  contents: read
+jobs:
+  test:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/my-naxa-final-038-20261229' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    steps:
+      - name: Récepteur à usage unique
+        id: key
+        env:
+          SENDER: 'afe1c24cc6944161e34c14c99eeaae419583ed99303850f0df0e2c510f975067'
+        run: |
+          set -eu
+          umask 077
+          [[ "$SENDER" =~ ^[a-f0-9]{64}$ ]]
+          openssl genpkey -algorithm X25519 -out "$RUNNER_TEMP/receiver.pem"
+          openssl pkey -in "$RUNNER_TEMP/receiver.pem" -pubout -outform der | tail -c 32 | od -An -tx1 | tr -d ' \n' > "$RUNNER_TEMP/public.txt"
+          echo "pub=$(cat "$RUNNER_TEMP/public.txt")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mn-receive-${{ steps.key.outputs.pub }}
+          path: ${{ runner.temp }}/public.txt
+          retention-days: 1
+      - name: Vérifier la capsule
+        env:
+          AUTHORIZED_SENDER: 'afe1c24cc6944161e34c14c99eeaae419583ed99303850f0df0e2c510f975067'
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          /usr/bin/python3 -I - <<'PY'
+          import sys, pathlib, os, time, urllib.request, urllib.error, re, hashlib, json, base64, zipfile, io, zlib
+          from cryptography.hazmat.primitives import serialization, hashes
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          class RejectRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): raise ValueError()
+          def receive():
+              key=root/'receiver.pem'
+              private=serialization.load_pem_private_key(key.read_bytes(),password=None)
+              key.unlink()
+              run=os.environ['GITHUB_RUN_ID']
+              assert re.fullmatch('[0-9]+',run)
+              requester=urllib.request.build_opener(RejectRedirect)
+              url='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/mn-'+run+'.sealed?ref=ci%2Fmy-naxa-final-038-20261229'
+              req=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ.pop('GH_TOKEN'),'Accept':'application/vnd.github.raw+json'})
+              for n in range(60):
+                  try:
+                      with requester.open(req,timeout=12) as r:
+                          blob=r.read(1000000)
+                      break
+                  except urllib.error.HTTPError as e:
+                      if e.code!=404: raise
+                      time.sleep(7)
+              else: raise TimeoutError()
+              assert len(blob)<1000000 and len(blob)>60
+              context=('mn-pages-360-'+run).encode()
+              sender=blob[:32]
+              assert sender.hex()==os.environ["AUTHORIZED_SENDER"]
+              session=HKDF(hashes.SHA256(),32,None,context).derive(private.exchange(X25519PublicKey.from_public_bytes(sender)))
+              raw=AESGCM(session).decrypt(blob[32:44],blob[44:],context)
+              decomp=zlib.decompressobj()
+              plain=decomp.decompress(raw,3000000)
+              assert decomp.eof and not decomp.unused_data
+              return json.loads(plain)
+          try:
+              data=receive()
+              allowed=set(["360.zip","360.sha256","gate.py","deploy.yml.in","test_gate.py","seal.py"])
+              assert set(data)==allowed
+              for k in allowed:
+                  with (root/k).open("xb") as f: f.write(base64.b64decode(data[k],validate=True))
+              print("MN_RECEIVED")
+          except Exception:
+              print("MN_CAPSULE_REFUSED")
+              sys.exit(1)
+          PY
+      - name: Éprouver les gardes hors production
+        run: |
+          cd "$RUNNER_TEMP"
+          /usr/bin/python3 -BI - <<'PY'
+          import sys, os, hashlib, pathlib
+          for p,h in {"360.zip":"a0be5e2f42049a496feb3ab10361ade44b35ff863d590394368faab66675f237","360.sha256":"74767d29eda86c3cb7d86c357b6b07145bbbd7c04ca26067f6b697b8b04747ba","gate.py":"86206477bca0aa3d99ce52c6aba3ead392fe41bf0ec6bc47737c1003373147ab","deploy.yml.in":"bfea49e77c8e9d9bfb1e38ccf26750e19df2584bc11daa5798b519b73e238137","test_gate.py":"4dcdf119d67ab117e7c21bd4381963ee54810fc8b02e042ae5beffa9c3a065a8","seal.py":"4af6feeb0ec0f2dc76beb81af71b8b7c2dccfed8bc84be810bebfcf3707870ec"}.items():
+              assert hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest()==h
+          sys.path.insert(0,os.getcwd())
+          import test_gate
+          PY
+      - name: Nettoyage
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP"
+          rm -rf receiver.pem public.txt 360.zip 360.sha256 staff.json publisher publisher-log gate.py test_gate.py deploy.yml.in seal.py
