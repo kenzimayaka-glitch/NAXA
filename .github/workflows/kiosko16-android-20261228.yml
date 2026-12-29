@@ -1,0 +1,339 @@
+name: Kiosko 19 · comparaison isolée du défilement avec le 18 sur Android 8
+on:
+  push:
+    branches: ['ci/kiosko16-android-20261228']
+    paths: ['.github/workflows/kiosko16-android-20261228.yml']
+permissions:
+  contents: read
+  actions: read
+env:
+  CANDIDATE: bdf8ef14a04e9912a0901b303c5e6a1fdba39e3b
+  KIOSKO_PUBLISHABLE_KEY: sb_publishable_fixture
+  KIOSKO_FIREBASE_API_KEY: AIzaSyntheticFixtureOnlyNotAnApiKey12345
+jobs:
+  qa:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Clé éphémère de réception
+        id: key
+        run: |
+          umask 077
+          openssl genpkey -algorithm X25519 -out "$RUNNER_TEMP/receiver.pem"
+          openssl pkey -in "$RUNNER_TEMP/receiver.pem" -pubout -outform der | tail -c 32 | od -An -tx1 | tr -d ' \n' > "$RUNNER_TEMP/receiver-public.txt"
+          echo "pub=$(cat "$RUNNER_TEMP/receiver-public.txt")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: kiosko-code16-${{ steps.key.outputs.pub }}
+          path: ${{ runner.temp }}/receiver-public.txt
+          retention-days: 1
+      - name: Transfert chiffré à usage unique et contrôle des 314 fichiers du candidat Git
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          /usr/bin/python3 - <<'PY'
+          import base64,hashlib,io,json,os,pathlib,tarfile,time,urllib.request,urllib.error,re
+          from cryptography.hazmat.primitives import serialization,hashes
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'receiver.pem'
+          private=serialization.load_pem_private_key(p.read_bytes(),password=None)
+          p.unlink()
+          run=os.environ['GITHUB_RUN_ID']; token=os.environ.pop('GH_TOKEN')
+          hdr={'Authorization':'Bearer '+token,'Accept':'application/vnd.github.raw+json'}
+          def receive(i):
+              u='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/kiosko-code16-'+run+'-'+str(i)+'.sealed?ref=ci%2Fkiosko16-android-20261228'
+              for j in range(100):
+                  try:
+                      with urllib.request.urlopen(urllib.request.Request(u,headers=hdr),timeout=18) as r:return r.read().strip()
+                  except urllib.error.HTTPError as e:
+                      if e.code not in (404,502,503):raise
+                      time.sleep(6)
+              raise SystemExit('Capsule unavailable')
+          wire=base64.b64decode(b''.join(receive(i) for i in range(11)),validate=True)
+          ctx=('kiosko-code16-v1:'+run+':'+os.environ['CANDIDATE']).encode()
+          key=HKDF(hashes.SHA256(),32,None,ctx).derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('c4273c4f355755f81066efaaa5573f80d623a3004c1301c3fa0ddb0f6b920300'))))
+          raw=AESGCM(key).decrypt(wire[:12],wire[12:],ctx)
+          assert hashlib.sha256(raw).hexdigest()=='e6b71cc8edb1e2b63659b6c98be6d78b877e7fe2d52fa49999fe94edef55a7b7'
+          raw_header,body=raw.split(b'\n',1)
+          manifest=json.loads(raw_header)
+          assert len(manifest)==314
+          offset=0
+          for name,(git,sha,size) in manifest.items():
+              assert name.startswith(('apps/android/kiosko/','packages/core-android/','baseline/apps/android/kiosko/','docs/apps/kiosko/lab-i02/'))
+              path=pathlib.Path(name)
+              assert not path.is_absolute() and '..' not in path.parts and not path.exists()
+              b=body[offset:offset+size]
+              offset+=size
+              assert len(b)==size and hashlib.sha256(b).hexdigest()==sha
+              assert hashlib.sha1(b'blob '+str(len(b)).encode()+b'\0'+b).hexdigest()==git
+              path.parent.mkdir(exist_ok=True,parents=True);path.write_bytes(b)
+              path.chmod(0o700 if name.endswith('.sh') else 0o600)
+          assert len(body)==offset
+          print('KIOSKO_SOURCE_CUMULATIVE_OK',os.environ['CANDIDATE'],len(manifest))
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Compiler les témoins et la référence de défilement sur le même hôte
+        run: |
+          set -euo pipefail
+          set +x
+          gradle -p apps/android/kiosko/standalone --no-daemon --max-workers=2 --stacktrace -PkioskoFirebasePush=true -PkioskoGoogleDrive=true :kiosko:assembleDebug > "$RUNNER_TEMP/kiosko-code16-build.log" 2>&1 || {
+            python3 - <<'PY'
+          import os,re,pathlib
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'kiosko-code16-build.log'
+          pat=re.compile(r'(?:ERROR: D8|Error while dexing|ERROR: .*\.class|Caused by:|CompilationError|CompilationFailedException|DexArchiveBuilderException|OutOfMemory|Java heap space|Unsupported|Invoke-customs|Duplicate class|Already added|Method code too large|Cannot fit requested classes|Too many method references|\.kt:\d+:\d+|\.java:\d+:|Task :[a-zA-Z0-9:]+ FAILED|Unreviewed KIOSKO module|POM digest changed|POM review incomplete|BSD-3-Clause notice missing|Resolved .*graph differs|What went wrong|Execution failed for task|\.class:|R8:)',re.I)
+          rows=[]
+          for line in p.read_text(errors='replace').splitlines():
+            if pat.search(line) and not 'at org.gradle.' in line and not 'at com.android.tools.r8.' in line:
+              line=re.sub(r'AIza[A-Za-z0-9_-]{20,80}|sb_publishable_[A-Za-z0-9_-]+','[fixture]',line)
+              line=re.sub(r'(?i)(bearer |private[_ ]key[=:] *)[^ ]+','[redacted]',line)
+              rows.append(' '.join(re.findall(r'[A-Za-z0-9]+\.kt:\d+:\d+|[A-Za-z]+Exception|[A-Za-z]+Error|Unresolved reference [A-Za-z0-9_.]+|Type mismatch|Cannot infer type|Execution failed for task [^ ]+',line)))
+          print('\n'.join(rows[:90]))
+          import glob,xml.etree.ElementTree as E
+          for file in glob.glob('apps/android/kiosko/build/test-results/testDebugUnitTest/*.xml'):
+            for test in E.parse(file).iter('testcase'):
+              for condition in ('failure','error','skipped'):
+                err=test.find(condition)
+                if err is None: continue
+                typ=err.get('type','')
+                msg=re.sub(r'AIza[A-Za-z0-9_-]{20,80}|sb_publishable_[A-Za-z0-9_-]+','[fixture]',err.get('message',''))[:250]
+                print('FAILED_TEST',test.get('classname'),test.get('name'),condition,typ)
+                for line in (err.text or '').splitlines():
+                  if re.search(r'\bat cm\.naxa\.kiosko\.[A-Za-z0-9_$]+',line):print(line[:300])
+          PY
+            exit 1
+          }
+          echo KIOSKO_AUTH_APKS_BUILT
+          cp "$(find apps/android/kiosko/build/outputs/apk/debug -name '*.apk' -print -quit)" "$RUNNER_TEMP/new.apk"
+          cp -r baseline/apps/android/kiosko/build.gradle.kts apps/android/kiosko/build.gradle.kts
+          cp -r baseline/apps/android/kiosko/src/main/. apps/android/kiosko/src/main/
+          rm apps/android/kiosko/src/main/java/cm/naxa/kiosko/ServiceContact.kt
+          gradle -p apps/android/kiosko/standalone --no-daemon --max-workers=2 --offline -PkioskoFirebasePush=true -PkioskoGoogleDrive=true :kiosko:assembleDebug > "$RUNNER_TEMP/compare.log" 2>&1 || { echo BASELINE_BUILD_FAILED;exit 1; }
+          cp "$(find apps/android/kiosko/build/outputs/apk/debug -name '*.apk' -print -quit)" "$RUNNER_TEMP/baseline.apk"
+          echo APK_PAIR_READY
+          echo BASELINE_E6F7177D_READY
+      - name: Préparer API 26 sur machine éphémère
+        run: |
+          set -euo pipefail
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 0600 /dev/kvm
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?SDK absent}}"
+          manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          "$manager" --sdk_root="$sdk" "platforms;android-35" "build-tools;35.0.0" "platform-tools" "emulator" "system-images;android-26;google_apis;x86"
+          "$sdk/emulator/emulator" -accel-check
+          export ANDROID_USER_HOME="$RUNNER_TEMP/kiosko-android-user"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'ANDROID_USER_HOME=%s\nANDROID_AVD_HOME=%s\n' "$ANDROID_USER_HOME" "$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          printf 'no\n' | "$sdk/cmdline-tools/latest/bin/avdmanager" create avd -n kiosko_ci26 -k "system-images;android-26;google_apis;x86" -p "$ANDROID_AVD_HOME/kiosko_ci26.avd" --force
+          cfg="$ANDROID_AVD_HOME/kiosko_ci26.avd/config.ini"
+          sed -i -E '/^hw\.lcd\.(width|height|density) *=/d' "$cfg"
+          printf 'hw.lcd.width=720\nhw.lcd.height=1280\nhw.lcd.density=320\n' >> "$cfg"
+          adb="$sdk/platform-tools/adb"
+          "$adb" start-server
+          "$sdk/emulator/emulator" -avd kiosko_ci26 -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/kiosko-emulator.log" 2>&1 &
+          pid=$!
+          ready=0
+          for i in $(seq 1 180); do
+            kill -0 "$pid" || { echo "Emulator exited"; exit 1; }
+            if [ "$(timeout 5 "$adb" -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" = 1 ]; then ready=1; break; fi
+            sleep 2
+          done
+          test "$ready" = 1
+          "$adb" shell input keyevent 82
+      - name: Démarrage et grands caractères API 26
+        run: |
+          set -euo pipefail
+          export PATH="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?SDK absent}}/platform-tools:$PATH"
+          adb -s emulator-5554 wait-for-device
+          adb shell wm size 720x1280
+          adb shell wm density 320
+          adb shell cmd uimode night no
+          adb shell settings put system screen_off_timeout 1800000
+          adb shell wm dismiss-keyguard
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell svc wifi disable || true
+          adb shell svc data disable || true
+          level=26
+          mkdir -p "$RUNNER_TEMP/captures/$level"
+          adb shell settings put secure show_ime_with_hard_keyboard 1
+          adb shell settings put global animator_duration_scale 1
+          for variant in baseline new new2 baseline2;do
+            apk="${variant%2}"
+            code=18; if [ "$apk" = new ];then code=19;fi
+            adb install -t "$RUNNER_TEMP/$apk.apk"
+            adb shell pm clear cm.naxa.kiosko | grep -F Success
+            adb shell dumpsys package cm.naxa.kiosko | grep -E "versionCode=$code "
+            if ! ( 
+                    python3 - "$level" "$variant" <<'PY'
+          import statistics,subprocess as sp,os,re,time,xml.etree.ElementTree as E
+          pkg="cm.naxa.kiosko"
+          def sh(*args):
+              return sp.check_output(["adb","shell",*map(str,args)],timeout=25).decode()
+          def ui():
+              for attempt in range(4):
+                  try:
+                      sh("uiautomator","dump","/sdcard/public.xml")
+                      xs=list(E.fromstring(sh("cat","/sdcard/public.xml")).iter("node"))
+                      xs=[x for x in xs if x.get("package")==pkg]
+                      if xs:return xs
+                  except Exception: pass
+                  time.sleep(.45)
+              raise ValueError("public UI not ready")
+          def box(x):return tuple(map(int,re.findall(r"\d+",x.get("bounds",""))))
+          def label(x):return x.get("text","")+" "+x.get("content-desc","")
+          def present(xs,part):return any(part in label(x) for x in xs)
+          def target(xs,part):
+              choices=[]
+              for x in xs:
+                  if part not in label(x):continue
+                  l,t,r,b=box(x)
+                  if r>l and b-t>=10:
+                      choices.append((x.get("clickable")=="true",(b-t)*(r-l),(l+r)//2,(t+b)//2))
+              return max(choices)[2:] if choices else None
+          def ime():return bool(re.search(r'mInputShown=true|mIsInputViewShown=true',sh("dumpsys","input_method")))
+          def gesture(xs,w,h,i,up=True):
+              rects=[box(x) for x in xs if x.get("scrollable")=="true"]
+              l,t,r,b=max(rects,key=lambda k:k[3]-k[1]) if rects else (0,0,w,h)
+              yf=max(int(h*.08),t);yb=min(int(h*.90),b)
+              xfrac,start,end,dur=[(.5,.86,.13,510),(.026,.85,.14,380),(.92,.82,.21,440),(.47,.66,.28,260),(.96,.90,.18,310)][i%5]
+              a,c=int(yf+(yb-yf)*start),int(yf+(yb-yf)*end)
+              if not up:a,c=c,a
+              x=int(l+(r-l)*xfrac)
+              sh("input","touchscreen","swipe",x,a,x,c,dur)
+              time.sleep(.65)
+          import pathlib,sys
+          level,variant=sys.argv[1:]
+          out=pathlib.Path(os.environ['RUNNER_TEMP'])/'captures'/level
+          out.mkdir(exist_ok=True,parents=True)
+          def frames(label):
+              text=sh("dumpsys","gfxinfo",pkg,"framestats")
+              rows=[]
+              flagged=[]
+              for line in text.splitlines():
+                  # Android O legacy HWUI schema: flags, intended vsync ... frame completed.
+                  # Record flagged startup frames separately, never pool them with scroll.
+                  v=[s.strip() for s in line.split(",")]
+                  if len(v)<=13 or not (v[0].isdigit() and v[1].isdigit() and v[13].isdigit()):continue
+                  d=(int(v[13])-int(v[1]))/1e6
+                  if not 0<d<10000:continue
+                  (rows if v[0]=="0" else flagged).append(d)
+              if flagged:
+                  (out/(variant+"-"+label+"-flagged.csv")).write_text("ms\n"+"\n".join(map(str,flagged))+"\n")
+              print("GFX26",variant,label,len(rows),len(flagged),[s.strip() for s in text.splitlines() if re.match(r"^(Total frames rendered:|Janky frames:|95th percentile:)",s)])
+              if not rows:
+                  if label.endswith("launch"):return
+                  raise ValueError("missing gesture frames")
+              (out/(variant+"-"+label+".csv")).write_text("ms\n"+"\n".join(map(str,rows))+"\n")
+              rows.sort()
+              print("FRAMES",level,variant,label,len(rows),"P50",round(statistics.median(rows),2),"P95",round(rows[int(len(rows)*.95)],2),"GT32",sum(x>32 for x in rows),flush=True)
+          def run(case,w,h,dpi):
+              sh("am","force-stop",pkg)
+              sh("wm","size",str(w)+"x"+str(h))
+              sh("wm","density",dpi)
+              sh("settings","put","system","font_scale","2.0")
+              time.sleep(1)
+              cold=sh("am","start","-W","-S","-n",pkg+"/.MainActivity")
+              assert "Status: ok" in cold
+              time.sleep(3)
+              frames(case+"-launch")
+              mem=sh('dumpsys','meminfo',pkg)
+              print("LAUNCH",level,variant,case,re.findall(r'TotalTime:\s*(\d+)',cold),"PSS",re.findall(r'TOTAL(?: PSS:)?\s+(\d+)',mem)[:1],flush=True)
+              xs=ui()
+              assert present(xs,'Langue') and target(xs,'Identifiant')
+              for cycle in (1,2):
+                  for direction in ("down","up"):
+                      sh("dumpsys","gfxinfo",pkg,"reset")
+                      for i in range(10):
+                          done=(present(xs,"Version installée") and present(xs,"0.1.17" if variant.startswith("baseline") else "0.1.18")) if direction=="down" else (target(xs,"Identifiant") and not present(xs,"Version installée"))
+                          if done:break
+                          if ime():
+                              sh("input","keyevent","4")
+                              xs=ui()
+                          gesture(xs,w,h,i,direction=="down")
+                          xs=ui()
+                      assert i<9 and i>0 and done,direction
+                      frames(case+"-"+direction+str(cycle))
+                      if direction=="down":
+                          assert any('TalkBack' in label(x) and box(x)[1]>h*.5 for x in xs)
+              assert target(xs,"Identifiant")
+              sh('input','keyevent','3')
+              time.sleep(1)
+              warm=sh('am','start','-W','-a','android.intent.action.MAIN','-c','android.intent.category.LAUNCHER','-n',pkg+'/.MainActivity')
+              assert 'Status: ok' in warm
+              time.sleep(1)
+              assert target(ui(),"Identifiant")
+              print("RESUME",level,variant,case,re.findall(r'TotalTime:\s*(\d+)',warm),flush=True)
+          errors=[]
+          for args in [("avd",320,640,160),("dense",640,1280,320)]:
+              try:run(*args)
+              except Exception as exc:
+                  import traceback
+                  print("SCROLL_PROBE_ERROR",variant,args[0],type(exc).__name__,traceback.extract_tb(exc.__traceback__)[-1].lineno)
+                  errors.append(args[0])
+              finally:
+                  sh("am","force-stop",pkg)
+                  sh("settings","put","system","font_scale","1.0")
+                  sh("wm","size","720x1280")
+                  sh("wm","density","320")
+                  sh("rm","-f","/sdcard/public.xml")
+          assert not errors,errors
+          PY
+            );then echo "BENCH_FAIL $level $variant" | tee -a "$RUNNER_TEMP/failures";fi
+            adb uninstall cm.naxa.kiosko | grep -F Success
+          done
+          adb emu kill || true
+          sleep 6
+          test ! -s "$RUNNER_TEMP/failures"
+      - name: Archiver les captures des activités isolées
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP"
+          python3 - <<'PY'
+          import json,pathlib,os,io,zipfile,hashlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from cryptography.hazmat.primitives import hashes,serialization as s
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          b=io.BytesIO()
+          with zipfile.ZipFile(b,'w') as z:
+              for p in pathlib.Path('captures').rglob('*.png'):
+                  if p.read_bytes()[:4]==b'\x89PNG':z.write(p)
+              for p in pathlib.Path('captures').rglob('*.csv'):z.write(p)
+              for p in pathlib.Path('captures').glob('i02-*.json'):z.write(p)
+              for p in pathlib.Path('captures/films').glob('*.mp4'):
+                  if p.read_bytes()[4:8]==b'ftyp':z.write(p)
+          key=X25519PrivateKey.generate()
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw)
+          label=('ks16-'+os.environ['GITHUB_RUN_ID']).encode()
+          shared=key.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('a123cd8bced3085c3debb8150507cb122c192ff1e2ff93996c0c292b5570b52b')))
+          aes=HKDF(hashes.SHA256(),32,None,label).derive(shared)
+          iv=os.urandom(12)
+          pathlib.Path('ux.sealed').write_bytes(pub+iv+AESGCM(aes).encrypt(iv,b.getvalue(),label))
+          for name in z.namelist():
+              p=pathlib.Path(name)
+              if p.suffix=='.mp4' or p.name.startswith('Liquid-'):
+                  print('WITNESS',name,p.stat().st_size,hashlib.sha256(p.read_bytes()).hexdigest())
+          print('SYNTHETIC ZIP',len(z.namelist()),hashlib.sha256(b.getvalue()).hexdigest())
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: kiosko16-ux
+          path: ${{ runner.temp }}/ux.sealed
+          retention-days: 7
+      - name: Supprimer les sorties privées du banc
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/new.apk" "$RUNNER_TEMP/baseline.apk" "$RUNNER_TEMP/compare.log" "$RUNNER_TEMP/fcm-api-key" "$RUNNER_TEMP/kiosko-code16-build.log" "$RUNNER_TEMP/kiosko-old16-build.log" "$RUNNER_TEMP/kiosko-upgrade-seed.log" "$RUNNER_TEMP/kiosko-upgrade-verify.log" /tmp/kiosko-attestation.json
+          find apps/android/kiosko/build/outputs/apk old16/apps/android/kiosko/build/outputs/apk -name '*.apk' -delete 2>/dev/null || true
