@@ -1,4 +1,4 @@
-name: WideMeet · Code 8 · robustesse acoustique · comparatif
+name: WideMeet · Code 8 · robustesse acoustique · moteur local medium
 on:
   push:
     branches: ['qa/widemeet-delta-19895421']
@@ -38,7 +38,7 @@ jobs:
           keyfile=pathlib.Path(os.environ['RUNNER_TEMP'])/'receiver.pem'
           private=serialization.load_pem_private_key(keyfile.read_bytes(),password=None)
           keyfile.unlink()
-          key=HKDF(hashes.SHA256(),32,None,b'wm-delta').derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('a56e47959acabb94e54f3aac21b215a7f58423237250ba297f9ba8a7e4464d52'))))
+          key=HKDF(hashes.SHA256(),32,None,b'wm-delta').derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('11aa63525bab24bf6d49dd83f6f937801c11ca30a52c8929078801f3c0d61c77'))))
           req=urllib.request.Request('https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/wm-delta.capsule?ref=qa%2Fwidemeet-delta-19895421',headers={'Authorization':'Bearer '+os.environ.pop('GH_TOKEN'),'Accept':'application/vnd.github.raw+json'})
           for attempt in range(42):
               try:
@@ -79,29 +79,23 @@ jobs:
           export PY="$d/asr/bin/python" MODEL="$d/model"
           "$PY" -m pip install -q -r scripts/widemeet/asr-requirements.txt
           mkdir "$MODEL"
+          curl --retry 2 -fsSL 'https://huggingface.co/api/models/Systran/faster-whisper-medium?blobs=true' -o "$d/info.json"
+          rev=$(python3 -c "import json,sys,re; d=json.load(open(sys.argv[1])); assert d['id']=='Systran/faster-whisper-medium' and re.fullmatch('[a-f0-9]{40}',d['sha']);print(d['sha'])" "$d/info.json")
+          echo WM_MODEL_REV "$rev"
           for file in config.json model.bin tokenizer.json vocabulary.txt; do
-            curl --retry 2 -fsSL "https://huggingface.co/Systran/faster-whisper-small/resolve/536b0662742c02347bc0e980a01041f333bce120/$file" -o "$MODEL/$file"
+            curl --retry 2 -fsSL "https://huggingface.co/Systran/faster-whisper-medium/resolve/$rev/$file" -o "$MODEL/$file"
           done
-          cp scripts/widemeet/local-asr.py "$d/base"
-          for variant in precision gain; do
-          export variant
           python3 - <<'PY'
-          import os,hashlib,pathlib
-          source=pathlib.Path(os.environ['RUNNER_TEMP'],'base').read_text()
-          if os.environ['variant']=='precision':
-              source=source.replace('compute_type="int8"', 'compute_type="float32" if cue else "int8"')
-          else:
-              source=source.replace('    segments, info = model.transcribe(str(audio_path),','''    samples = str(audio_path)
-              if live:
-                  from faster_whisper.audio import decode_audio
-                  import numpy as np
-                  samples = decode_audio(samples, sampling_rate=16000)
-                  peak = float(np.max(np.abs(samples)))
-                  if peak > 0.025:
-                      samples = samples * min(4.0, 0.94 / peak)
-              segments, info = model.transcribe(samples,''')
-          pathlib.Path('scripts/widemeet/local-asr.py').write_text(source)
-          print('WM_VARIANT',os.environ['variant'],hashlib.sha256(source.encode()).hexdigest())
+          import os,hashlib,json,pathlib
+          files={x["rfilename"]:x for x in json.load(open(os.environ["RUNNER_TEMP"]+"/info.json"))["siblings"]}
+          for p in pathlib.Path(os.environ["MODEL"]).iterdir():
+              row=files[p.name]
+              with p.open("rb") as f: h=hashlib.file_digest(f,'sha256').hexdigest()
+              if 'lfs' in row: assert h==row['lfs']['sha256']
+              else:
+                  raw=p.read_bytes()
+                  assert hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\x00'+raw).hexdigest()==row['blobId']
+              print("WM_MODEL_FILE",p.name,h)
           PY
           ffmpeg -nostdin -y -v error -f lavfi -i anullsrc=channel_layout=mono:sample_rate=16000 -t 8 "$d/window.wav"
           "$PY" scripts/widemeet/local-asr.py "$MODEL" "$d/window.wav" cue </dev/null 2>/dev/null | python3 -c "import json,sys; d=json.load(sys.stdin); assert d['segments']==[] and d['duration_ms']==8000;print('WM_SILENCE_NO_TEXT')"
@@ -116,7 +110,6 @@ jobs:
           grep -x WM_WITHDRAWN_BEFORE_TRANSLATION "$d/result.log"
           grep -E '^WM_SAMPLE [0-9 A-Z]+$' "$d/result.log"
           grep -E '^WM_(CORPUS|VAD|DISPUTES) [A-Z0-9_ ]+$' "$d/result.log"
-          done
           done
       - if: always()
         run: rm -rf scripts packages "$RUNNER_TEMP/receiver.pem" "$RUNNER_TEMP/result.log" "$RUNNER_TEMP/model" "$RUNNER_TEMP/asr" "$RUNNER_TEMP/changed"
