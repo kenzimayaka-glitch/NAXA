@@ -1,0 +1,196 @@
+name: My NAXA Pages eb418275 prod2
+on:
+  push:
+    branches: [ci/my-naxa-remise-20261228]
+    paths: ['.github/workflows/mn-pages-prod2.yml']
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.event_name == 'push' && github.ref == 'refs/heads/ci/my-naxa-remise-20261228'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.18.0'
+      - name: Préparer le canal éphémère
+        id: transfer
+        run: |
+          umask 077
+          openssl genpkey -algorithm X25519 -out "$RUNNER_TEMP/receiver.pem"
+          openssl pkey -in "$RUNNER_TEMP/receiver.pem" -pubout -outform der | tail -c 32 | od -An -tx1 | tr -d ' \n' > "$RUNNER_TEMP/public.txt"
+          echo "pub=$(cat "$RUNNER_TEMP/public.txt")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mn-qa-${{ steps.transfer.outputs.pub }}
+          path: ${{ runner.temp }}/public.txt
+          retention-days: 1
+      - name: Vérifier la capsule privée et la base
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          /usr/bin/python3 - <<'PY'
+          import base64,os,time,hashlib,urllib.request,urllib.error,zlib,pathlib,json
+          from cryptography.hazmat.primitives import hashes,serialization
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          f=pathlib.Path(os.environ['RUNNER_TEMP'])/'receiver.pem'
+          k=serialization.load_pem_private_key(f.read_bytes(),password=None)
+          f.unlink()
+          run=os.environ['GITHUB_RUN_ID']
+          req=urllib.request.Request('https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/mn-web-'+run+'.sealed?ref=ci%2Fmy-naxa-remise-20261228',headers={'Authorization':'Bearer '+os.environ.pop('GH_TOKEN'),'Accept':'application/vnd.github.raw+json'})
+          for i in range(50):
+              try:
+                  with urllib.request.urlopen(req,timeout=12) as r: parts=r.read().decode().strip().split('.')
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+              time.sleep(7)
+          else:raise SystemExit('capsule missing')
+          pins=["6d241c93b613a984739021038c0e196bea7a61e533dd6a7245ca6468f7407f64","d1ec601275d961e72acb035a5b21a3c30c517ed9c5597dd7c63d83b00424c16c","b444393bfcd6a01633950ebd3583525e1ead0c07b4626932e15d2d442098e4e8","ae593bbb406efcfaca23b4a15bb87664855c3c766087bd34f092992ed76c6037","7d99682ffe9966bc66ce65cd60a17504df657abf33566dff6b8dd346d61e04ee","848fb38c719b1e67f36cdfd53ee55f41e8828c93be06f7a4a67c8fdc42a86a24","fa18bb0684db325c5db596904c4434d633d20be8823c9cb5e1bd352664677301","1071eae7071ec188fc80a817e943263ac2cb2f8820b4deba5a8ce685db73c61e","f0a11c9ceaf0061bf750e240365884455be5436188d9aa804df9af2e0f35ea95","49aa9a6ad890eaf4959f42d2baa677f25a9d0ba36d2242b710a1ff44f0270f13","fde990d9f26a66ee1bc9b8f57902dab3a27819b44505d0b851a724ac1d0064eb","41a20bb9aef6b6ab69fbf0caedcbd4ba27d0925632f577c125a97c9be14d0b1a","e81a76ec6e2d125187b06e6c4a9fd6963e7507e0d1ca4db71e2468eb5631cade","bd448136d4f9f5e1d0776e9186539af26109a33fbda414a377233e5aab3c76bb","e2550160d71f89e8d10bd6dba6c428ac598b728e22d418405700c6b526f2d41e"]
+          assert len(parts)==len(pins)
+          seen={}
+          for i,p in enumerate(parts):
+              ctx=('mn-web-'+run+'-'+str(i)).encode()
+              key=HKDF(hashes.SHA256(),32,None,ctx).derive(k.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('c35a5dc2b9e389e602c6ccbdddb9f17deda3c2002d2fb877c104e0bdf643ea0d'))))
+              raw=base64.b64decode(p)
+              d=AESGCM(key).decrypt(raw[:12],raw[12:],ctx)
+              assert hashlib.sha256(d).hexdigest()==pins[i]
+              for n,h,s,offset in json.loads(zlib.decompress(d)):
+                  path=pathlib.Path(n)
+                  assert not path.is_absolute() and '..' not in path.parts and path.parts[0] in ('app','old')
+                  path.parent.mkdir(parents=True,exist_ok=True)
+                  with path.open('ab' if offset else 'xb') as wr:wr.write(base64.b64decode(s,validate=True))
+                  seen[n]=h
+          for path,h in seen.items():
+              d=pathlib.Path(path).read_bytes()
+              assert hashlib.sha1(b'blob '+str(len(d)).encode()+bytes([0])+d).hexdigest()==h
+          print('MN_ blobs',len(seen))
+          PY
+      - name: Comparer la production et assembler la livraison chiffrée hors déploiement
+        run: |
+          umask 077
+          /usr/bin/python3 - <<'PY'
+          import os, pathlib, shutil, hashlib, base64, json, subprocess, urllib.request, re, io, zipfile, sys
+          P=pathlib.Path
+          def sha(b):return hashlib.sha256(b).hexdigest()
+          def say(*a):print('MN_',*a,flush=True)
+          stage='initial'
+          def start(x):
+           global stage
+           stage=x
+           say(x)
+          def hook(t,v,tb):
+           while tb.tb_next:tb=tb.tb_next
+           say('stop',stage,t.__name__,tb.tb_lineno,getattr(v,'returncode',None))
+          sys.excepthook=hook
+          start('source')
+          base='5c94982cba5c1e53e4891d696a03536e45b2bc0f'
+          candidate='eb418275cd06aae4fcde83e35237b438b9049216'
+          pins=["8c3e745c29e9b92f14a79f8ae93b426d806bb4341178e1399333e2d36950a8ee","2ec564a70ef751088416ed6bfb6f8da24e31d84eeec0109f59efa0f140b90d73","cbe32caa2bee1a031dfb0756586425f4d2f038cb2ff9baeb86cde3f9f021f561","a3f75f405e65737a2dd59daeb693ea52ed71ce4385c5f8bfec56f706c7b98289","8b4a4e81f64bdf7e2d84f9cd5a2009a956674c55a714da7e9227f7777d250215"]
+          def cmd(*args,env=None):
+           return subprocess.check_output(args,env=env,stderr=subprocess.STDOUT).decode().strip()
+          src=P('app')
+          os.chdir(src)
+          start('release_reference')
+          origin='https://e2362440.naxa-control.pages.dev'
+          def read(name,idx):
+           x=subprocess.check_output(['node','--input-type=module','-e',"""const r=await fetch(process.argv[1],{redirect:'error',signal:AbortSignal.timeout(12000)});if(!r.ok)process.exit(r.status%100);process.stdout.write(Buffer.from(await r.arrayBuffer()))""",origin+'/'+name],stderr=subprocess.PIPE)
+           assert sha(x)==pins[idx]
+           return x
+          live=read('assets/index-BvGY4RCT.js',3)
+          assert read('control-release.json',0)
+          public=set(re.findall(rb'sb_publishable_[a-zA-Z0-9_-]+',live))
+          for m in re.findall(rb'eyJ[\w-]+\.[\w-]+\.[\w-]+',live):
+           try: p=json.loads(base64.urlsafe_b64decode(m.split(b'.')[1]+b'==='))
+           except Exception:continue
+           if p.get('role')=='anon' and p.get('ref')=='idupfjbkwjcavyisxteo':public.add(m)
+          assert len(public)==1
+          env={k:os.environ[k] for k in ['PATH','HOME','LANG'] if k in os.environ}
+          env.update(CF_PAGES='1',CF_PAGES_URL='https://naxa-control.pages.dev',CF_PAGES_BRANCH='work/naxa-control-20261203',VITE_CONTROL_RELEASE_MODE='admin-initial',VITE_CONTROL_CLIENT_PROVISION='true',VITE_ADMIN_SUPABASE_URL='https://idupfjbkwjcavyisxteo.supabase.co',VITE_ADMIN_PUBLIC_KEY=public.pop().decode())
+          start('deps')
+          cmd('npm','install','--ignore-scripts','--no-fund','--no-audit',env={k:v for k,v in env.items() if k in ['PATH','HOME','LANG']})
+          say('versions',cmd('node','-v'),cmd('npm','-v'),sha(P('package-lock.json').read_bytes()))
+          for k in ['vite','rollup','esbuild','@resvg/resvg-js']:
+           say('dep',k,json.loads(P('node_modules',k,'package.json').read_text())['version'])
+          d=P('dist')
+          def build(commit):
+           env['CF_PAGES_COMMIT_SHA']=commit
+           cmd('node','build-release.mjs',env=env)
+           assert json.loads((d/'control-release.json').read_text())['commit']==commit
+           return next((d/'assets').glob('index-*.js')).read_bytes()
+          swap={}
+          for n in ['src/main.tsx','src/client.mjs','src/Control360Panel.tsx']:
+           swap[n]=P(n).read_bytes()
+           if n.endswith('Panel.tsx'):P(n).unlink()
+           else:P(n).write_bytes(P('../old',n).read_bytes())
+          start('baseline')
+          for mode in ['false','true']:
+           env['VITE_CONTROL_LOYABLE_IDENTITY_V2']=mode
+           x=build(base)
+           assert sha((d/'control-release.json').read_bytes())==pins[0]
+           assert sha((d/'sw.js').read_bytes())==pins[2]
+           say('baseline',mode,sha(x),len(x),len(live))
+           if x==live:break
+          else:
+           def norm(s):return re.sub(rb'-[a-zA-Z0-9_-]{8}\.(js|css)',rb'.\1',s)
+           say('normalized',norm(x)==norm(live))
+           raise ValueError()
+          assert sha((d/'index.html').read_bytes())==pins[1]
+          assert sha((d/'assets/ClientProvisionPanel-DT2mDYtD.js').read_bytes())==pins[4]
+          say('reference_5_of_5',mode)
+          for n,s in swap.items():P(n).write_bytes(s)
+          start('candidate')
+          z=build(candidate)
+          assert z!=live
+          panel=next((d/'assets').glob('Control360Panel-*.js'))
+          assert b'"data-control360":"v1"' in panel.read_bytes() and panel.name.encode() in z
+          assert b'naxa-control-360' in z
+          assert sha((d/'sw.js').read_bytes())==pins[2]
+          assert json.loads((d/'control-release.json').read_text())['scoped_staff_preview']==False
+          assert json.loads((d/'manifest.webmanifest').read_text())['icons']
+          for k in ['index.html','sw.js','manifest.webmanifest','control-release.json']:
+           assert '/'+k+'\n  Cache-Control: no-cache, must-revalidate' in (d/'_headers').read_text()
+          for path in re.findall(rb'assets/[\w.-]+\.(?:js|css)',(d/'index.html').read_bytes()+z):
+           assert (d/path.decode()).is_file()
+          start('archive')
+          files=sorted(p for p in d.rglob('*') if p.is_file())
+          manifest=''
+          with zipfile.ZipFile('../dist.zip','w') as out:
+           for path in files:
+            n=path.relative_to(d).as_posix()
+            assert not path.is_symlink() and not n.endswith(('.map','.env','.test.js')) and not n.startswith('.')
+            data=path.read_bytes()
+            assert not re.search(rb'sb_secret_[a-zA-Z0-9_-]{12,}',data) and b'PRIVATE KEY-----' not in data
+            entry=zipfile.ZipInfo(n)
+            entry.external_attr=0o100644 << 16
+            out.writestr(entry,data,compress_type=zipfile.ZIP_DEFLATED,compresslevel=9)
+            manifest+=sha(data)+'  '+n+'\n'
+            if not n.startswith('assets/') or n.startswith(('assets/index-','assets/Control360Panel-','assets/ClientProvisionPanel-')):say('file',n,sha(data))
+          archive=P('../dist.zip').read_bytes()
+          assert zipfile.ZipFile(io.BytesIO(archive)).testzip()==None
+          say('dist',len(files),len(archive),sha(archive),sha(manifest.encode()))
+          P('../SHA256SUMS').write_text(manifest)
+          start('seal')
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives import hashes,serialization
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          k=X25519PrivateKey.generate()
+          ctx=('dist-'+os.environ['GITHUB_RUN_ID']).encode()
+          key=HKDF(hashes.SHA256(),32,None,ctx).derive(k.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('c35a5dc2b9e389e602c6ccbdddb9f17deda3c2002d2fb877c104e0bdf643ea0d'))))
+          nonce=os.urandom(12)
+          P('../dist.sealed').write_bytes(k.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)+nonce+AESGCM(key).encrypt(nonce,archive,ctx))
+          say('ready')
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mn-private-web
+          path: |
+            dist.sealed
+            SHA256SUMS
+          retention-days: 1
+          if-no-files-found: error
