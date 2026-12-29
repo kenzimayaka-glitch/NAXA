@@ -1,0 +1,248 @@
+name: Collect 036 · build-session
+on:
+  push:
+    branches: ['ci/naxa-collect-036-session-beac9528']
+    paths: ['.github/workflows/collect-036-session-proof.yml']
+permissions:
+  contents: read
+jobs:
+  bench:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa-collect-036-session-beac9528' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 48
+    env:
+      EXPECTED: '65972b27ea323ec66fce9a870069cc09d68c157c'
+      COLLECT_CENTRAL: https://maven-central.storage-download.googleapis.com/maven2/
+    steps:
+      - name: Session
+        id: session
+        run: |
+          umask 077
+          python3 - <<'PY'
+          import os,pathlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          key=X25519PrivateKey.generate()
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'collect.key'
+          p.write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          with open(os.environ['GITHUB_OUTPUT'],'a') as out: print('pub='+pub,file=out)
+          pathlib.Path('session.txt').write_text(pub)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: collect-key-${{ steps.session.outputs.pub }}
+          path: session.txt
+          retention-days: 1
+      - name: Receive and authenticate tree
+        id: receive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 - <<'PY'
+          import base64,os,hashlib,json,re,time,urllib.request,urllib.error,zlib,subprocess
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes,serialization
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          rid=os.environ['GITHUB_RUN_ID']
+          repo='kenzimayaka-glitch/NAXA'
+          assert os.environ['GITHUB_REPOSITORY']==repo and os.environ['RUNNER_ENVIRONMENT']=='github-hosted'
+          tree=os.environ['EXPECTED']
+          token=os.environ.pop('GH_TOKEN')
+          def api(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+repo+"/"+path,headers={'Authorization':'Bearer '+token,'Cache-Control':'no-cache'})
+              with urllib.request.urlopen(req,timeout=25) as r:
+                  return json.load(r)
+          where='contents/collect-recipient-'+rid+'.json?ref='+os.environ['GITHUB_REF_NAME'].replace('/','%2F')
+          secret=Path(os.environ['RUNNER_TEMP'])/'collect.key'
+          priv=X25519PrivateKey.from_private_bytes(secret.read_bytes())
+          secret.unlink()
+          pub=priv.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)
+          for i in range(150):
+              try:
+                  meta=json.loads(base64.b64decode(api(where)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code!=404: raise
+              time.sleep(4)
+          else:raise SystemExit('No envelope')
+          assert meta['run']==rid and meta['tree']==tree and meta['recipient']==hashlib.sha256(pub).hexdigest()
+          assert 0<len(meta['chunks'])<12
+          body=bytearray()
+          counter=0
+          for sha in meta['chunks']:
+              assert re.fullmatch('[a-f0-9]{40}',sha)
+              data=base64.b64decode(api('git/blobs/'+sha)['content'])
+              assert hashlib.sha1(b'blob '+str(len(data)).encode()+bytes(1)+data).hexdigest()==sha
+              for line in data.splitlines():
+                  packet=base64.b64decode(line,validate=True)
+                  shared=priv.exchange(X25519PublicKey.from_public_bytes(packet[:32]))
+                  aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'collect-session-v1').derive(shared)
+                  aad=(rid+'|'+tree+'|'+str(counter)).encode()
+                  body.extend(zlib.decompress(AESGCM(aes).decrypt(packet[32:44],packet[44:],aad)))
+                  counter+=1
+                  assert len(body)<9000000
+          assert counter==meta['count']
+          payload=json.loads(body)
+          root=Path('apps/android/naxa-collect')
+          root.mkdir(parents=True)
+          for name,mode,oid,b64 in payload['files']:
+              assert re.fullmatch('[-A-Za-z0-9./_+@]+',name) and all(t not in ('','.','..','.git') for t in name.split('/'))
+              assert mode in ('100644','100755')
+              source=base64.b64decode(b64,validate=True)
+              assert hashlib.sha1(b'blob '+str(len(source)).encode()+bytes(1)+source).hexdigest()==oid
+              p=root/name
+              p.parent.mkdir(parents=True,exist_ok=True)
+              with p.open('xb') as fd: fd.write(source)
+              p.chmod(int(mode,8)&0o777)
+          def git(*args):
+              return subprocess.check_output(['git','-C',str(root),*args],stderr=subprocess.DEVNULL).decode().strip()
+          git('init','-q')
+          git('add','--force','.')
+          assert git('write-tree')==tree
+          helper=payload['helper'].encode()
+          assert hashlib.sha256(helper).hexdigest()=='ee3eaf4e77b179e823b677b5a873d970008051fb9001d7a58f26179ab783407b'
+          common=Path(os.environ['RUNNER_TEMP'])/'backup-common'
+          common.mkdir()
+          (common/'ArchiveTransfer.java').write_bytes(helper)
+          print('Verified',tree,len(payload['files']),'files, P093 helper verified')
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Compile Android
+        id: binary
+        working-directory: apps/android/naxa-collect
+        run: |
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          cat > "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/audrey-central.gradle" <<'GRADLE'
+          // QA-only fallback for a confirmed HTTP 429: same Maven Central artifacts, official alternate host.
+          gradle.settingsEvaluated { settings ->
+              def replaceCentral = { repositories ->
+                  repositories.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url?.host == 'repo.maven.apache.org' && repo.url.path.replaceAll('/+$', '') == '/maven2') {
+                          repo.url = java.net.URI.create(System.getenv('COLLECT_CENTRAL'))
+                      }
+                  }
+              }
+              replaceCentral(settings.pluginManagement.repositories)
+              replaceCentral(settings.dependencyResolutionManagement.repositories)
+          }
+          GRADLE
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]
+          export COLLECT_BACKUP_COMMON="$RUNNER_TEMP/backup-common"
+          ok=false
+          for origin in maven-central.storage-download.googleapis.com repo1.maven.org repo.maven.apache.org; do
+            export COLLECT_CENTRAL="https://$origin/maven2/"
+            echo "Collect build · Maven Central via $origin"
+
+            if gradle --quiet --max-workers=1 -Dorg.gradle.jvmargs="-Xmx6g -Xss4m" -Pkotlin.compiler.execution.strategy=in-process :app:assembleRelease :app:assembleDebug :app:assembleDebugAndroidTest -PcollectInstitutionDrill=true >"$RUNNER_TEMP/build-collect" 2>&1; then ok=true; break; fi
+            grep -Eiq '429|Too Many Requests|Could not resolve' "$RUNNER_TEMP/build-collect" || break
+          done
+          if [[ "$ok" != true ]]; then
+            grep -Eo "[^ /:]+[.](kt|java):[0-9]+(:[0-9]+)?|Unresolved reference|Type mismatch|cannot find symbol|Cannot infer type|Kotlin: [A-Za-z ]+" "$RUNNER_TEMP/build-collect" | head -28 || true
+            grep -Eo '([[:alnum:]_]+\.kt:[0-9]+:[0-9]+|[[:alnum:]]+Exception|[[:alnum:]]+Error|Could not resolve|Compilation error|Unresolved reference|No value passed|Type mismatch|HTTP 429|No space left)' "$RUNNER_TEMP/build-collect" | head -20 || true
+            grep -Eho '([[:alnum:]]+Test.kt:[0-9]+|[[:alnum:]]+Exception|[[:alnum:]]+Error)' app/build/test-results/testDebugUnitTest/*.xml | head -14 || true
+            exit 1
+          fi
+      - name: Validate isolated unsigned Release
+        working-directory: apps/android/naxa-collect
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+          import re
+          cfg,=Path("app/build/generated/source/buildConfig/release").rglob("BuildConfig.java")
+          raw=cfg.read_text()
+          assert re.search(r'FIRST_JOIN\s*=\s*true;',raw)
+          for k in ("JOIN_HOST","JOIN_SPKI","NOTICE_HOST","NOTICE_SPKI","PILOT_PROJECT","PILOT_PUBLIC","PILOT_SITE","ORG_PROJECT","ORG_PUBLIC","ORG_SITE"):
+              assert re.search(r'\b'+k+r'\s*=\s*"";',raw)
+          print("Collect empty first join release")
+          PY
+          python3 tests/check_distribution.py app/build/outputs/apk/release/app-release-unsigned.apk --expect-unsigned
+          sha256sum app/build/outputs/apk/release/app-release-unsigned.apk
+          echo "Size $(stat -c%s app/build/outputs/apk/release/app-release-unsigned.apk)"
+          git diff --quiet -- app/src/main app/src/release database
+      - name: KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Prepare session fixture
+        id: fixture
+        working-directory: apps/android/naxa-collect
+        run: |
+          set -euo pipefail
+          python3 -m pip install -q 'psycopg[binary]' >"$RUNNER_TEMP/pip-session" 2>&1
+          test -x "$(pg_config --bindir)/initdb"
+          cat > "$RUNNER_TEMP/session-proof" <<'SH'
+          set -euo pipefail
+          export ANDROID_SERIAL=emulator-5554
+          export COLLECT_SESSION_DRILL=isolated-local-fixture-only
+          test "$(adb -s "$ANDROID_SERIAL" shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test -z "$(adb -s "$ANDROID_SERIAL" shell pm list packages cm.naxa.collect)"
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          x=Path("tests/session/run-session.sh").read_text()
+          x=x.replace(' set +e',''' rc=$?
+           set +e
+           if [ "$rc" -ne 0 ]; then
+            grep -Eho '([A-Za-z_0-9]+[.]kt:[0-9]+|[A-Za-z0-9]+Exception|[A-Za-z0-9]+Error|[A-Za-z0-9]+Failure|line [0-9]+|INSTALL_FAILED_[A-Z_]+|SQLSTATE [A-Z0-9]+)' "$private"/{compile,result,install,setup,fixture} 2>/dev/null | tail -24 || true
+           fi''')
+          x=x.replace('gradle --no-daemon --quiet','gradle --max-workers=1 -Dorg.gradle.jvmargs="-Xmx5g -Xss4m" -Pkotlin.compiler.execution.strategy=in-process --quiet')
+          Path(os.environ["RUNNER_TEMP"],"session-run").write_text(x)
+          PY
+          result=0
+          for mode in yes no; do
+            echo "Option $mode"
+            bash "$RUNNER_TEMP/session-run" "$mode" || result=1
+            for pkg in cm.naxa.collect.test cm.naxa.collect; do
+              adb -s "$ANDROID_SERIAL" uninstall "$pkg" >/dev/null 2>&1 || true
+            done
+          done
+          exit "$result"
+          SH
+      - name: Return API 35
+        if: always() && steps.fixture.outcome == 'success'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: default
+          disable-animations: true
+          force-avd-creation: true
+          avd-name: collect35
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -wipe-data -camera-back none
+          working-directory: apps/android/naxa-collect
+          script: bash "$RUNNER_TEMP/session-proof"
+      - name: Return API 26
+        if: always() && steps.fixture.outcome == 'success'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 26
+          arch: x86_64
+          target: default
+          disable-animations: true
+          force-avd-creation: true
+          avd-name: collect26
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -wipe-data -camera-back none
+          working-directory: apps/android/naxa-collect
+          script: bash "$RUNNER_TEMP/session-proof"
+
+      - name: Clear isolated runtime
+        if: always()
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          if [[ -f "$RUNNER_TEMP/collect-local/supabase/config.toml" ]]; then (cd "$RUNNER_TEMP/collect-local" && supabase stop --no-backup >/dev/null 2>&1) || true; fi
+          rm -rf -- apps/android/naxa-collect "$RUNNER_TEMP/backup-common" "$RUNNER_TEMP/collect.key" "$RUNNER_TEMP/collect-local" "$RUNNER_TEMP/build-collect" "$RUNNER_TEMP/collect-result"
