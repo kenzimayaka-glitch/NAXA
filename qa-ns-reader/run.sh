@@ -30,8 +30,10 @@ adb shell dumpsys activity services com.android.talkback | grep 'TalkBackService
 adb shell input keyevent BACK
 adb shell input keyevent HOME
 adb shell settings get system font_scale
+adb shell dumpsys activity services "$p.test" | grep -c 'LabSpeech' || true
+adb logcat -d -s NsSpeech:I '*:S' | sort -u | tail -6
 status=0
-for lang in fr en ar; do
+for lang in fr en ar card; do
   adb logcat -c
   timeout 100 adb shell am instrument -w -r -e lang "$lang" -e class "$p.ServicesReaderTest" "$p.test/androidx.test.runner.AndroidJUnitRunner" > "$RUNNER_TEMP/result" || status=1
   adb logcat -d -s NsSpeech:I '*:S' > "$RUNNER_TEMP/nsmarkers"
@@ -42,7 +44,7 @@ for lang in fr en ar; do
 import sys, pathlib
 lang=sys.argv[1]
 records=pathlib.Path(sys.argv[2]).read_text().splitlines()
-for k in ['dark','light','reader']:
+for k in (['read','total','cancel','empty'] if lang=='card' else ['dark','light','reader']):
  ident=lang+'_'+k
  begin=next(i for i,l in enumerate(records) if 'focus '+ident in l)
  end=next(i for i,l in enumerate(records) if 'held '+ident in l)
