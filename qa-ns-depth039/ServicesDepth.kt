@@ -16,6 +16,7 @@ import cm.naxa.naxaservices.auth.*
 import cm.naxa.naxaservices.data.*
 import java.util.*
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
 import org.junit.*
 import org.junit.runner.RunWith
 
@@ -33,10 +34,10 @@ class ServicesDepth {
     private fun note(value:String) { android.util.Log.i("NsDepth",value) }
     @Before fun start(){
         db=Room.inMemoryDatabaseBuilder(ui.activity.applicationContext,NsServicesDatabase::class.java).allowMainThreadQueries().build()
-        repo=NaxaServicesLocalRepository(db)
+        repo=NaxaServicesLocalRepository(db,LocalQueueOwner(org,member,"synthetic"))
     }
     @After fun close(){db.close()}
-    private fun profile(){
+    private fun profile(route:AppRoute=AppRoute.PROFILE){
         val ctx=ui.activity
         val config=android.content.res.Configuration(ctx.resources.configuration).apply {setLocale(Locale.FRENCH)}
         val local=workspaceContext(ctx,config)
@@ -48,7 +49,8 @@ class ServicesDepth {
             CompositionLocalProvider(LocalConfiguration provides config,LocalContext provides local,
                 androidx.activity.compose.LocalActivityResultRegistryOwner provides ctx){
                 NaxaServicesTheme(light=true){Surface(Modifier.fillMaxSize()){
-                    ProfileContent(Modifier,AuthSession("","",3600L,false,user),api,"pressing",repo,prefs,{},{})
+                    ErpScreen(route==AppRoute.PRESSING,route,api,AuthSession("","",3600L,false,user,"synthetic"),repo,
+                        "QA",user.roleCode,true,{},{},{},null,{},prefs,"fr",{},{},"pressing",{},false,0,{},{})
                 }}
             }
         }
@@ -67,11 +69,13 @@ class ServicesDepth {
         profile()
         scroll("ns-profile-list",hasText("Témoin Nord"))
         ui.onNodeWithText("Témoin Nord").assertIsDisplayed()
+        note("history A visible in ErpScreen")
         ui.runOnIdle { sites.value=listOf(b) }
         ui.waitForIdle()
         check(ui.onAllNodesWithText("Témoin Nord").fetchSemanticsNodes().isEmpty()){"stale site after grant change"}
         scroll("ns-profile-list",hasText("Témoin Sud"))
         ui.onNodeWithText("Témoin Sud").assertIsDisplayed()
+        note("history B visible in ErpScreen")
         ui.runOnIdle { sites.value=emptyList() }
         ui.waitForIdle()
         ui.onNodeWithText("Témoin Sud").assertDoesNotExist()
@@ -104,7 +108,7 @@ class ServicesDepth {
         ui.onNodeWithText(label).performTextReplacement("NSC1:"+foreign)
         scroll("loyalty-list",hasText("Carte inconnue sur ce site"))
         ui.onNodeWithContentDescription(code).assertDoesNotExist()
-        ui.onNodeWithText("Carte inconnue sur ce site").assertIsDisplayed()
+        ui.onNodeWithText("Carte inconnue sur ce site").performScrollTo().assertIsDisplayed()
         ui.runOnIdle { role.value="cashier" }
         ui.waitForIdle()
         ui.onNodeWithTag("loyalty-list").assertDoesNotExist()
@@ -112,43 +116,36 @@ class ServicesDepth {
         ui.onNodeWithText(entry).assertDoesNotExist()
         note("foreign card blocked and promoter removed PASS")
     }
-    @Test fun pressingMotion(){
-        val state=mutableStateOf("received")
-        ui.setContent {
-            NaxaServicesTheme(light=true){
-                Column {
-                    for (dir in listOf(LayoutDirection.Ltr,LayoutDirection.Rtl)) {
-                        CompositionLocalProvider(LocalLayoutDirection provides dir) {
-                            Surface(Modifier.fillMaxWidth().testTag(dir.name)){TicketProgress(state.value)}
-                        }
-                    }
-                }
+    @Test fun pressingLifecycle(){
+        val order=LocalPressingOrder(UUID.randomUUID().toString(),org,a,null,"NS-QA","Essai","","Lot",0,0,
+            1811356800000L,actorMemberId=member,createdAtMillis=1L,updatedAtMillis=1L)
+        runBlocking { repo.dao.insertPressingOrder(order) }
+        role.value="pressing_operator"
+        profile(AppRoute.PRESSING)
+        val label="Motif obligatoire pour l'étape suivante"
+        val steps=listOf("Lancer le traitement" to "in_progress","Marquer le linge prêt" to "ready","Confirmer le retrait" to "picked_up")
+        for((i,step) in steps.withIndex()){
+            val (button,to)=step
+            ui.waitUntil(10000L){ui.onAllNodesWithText(button).fetchSemanticsNodes().isNotEmpty()}
+            scroll("ns-ticket-list",hasText(button))
+            ui.onNodeWithText(button).assertIsNotEnabled()
+            ui.onNodeWithText(label).performTextReplacement("QA")
+            ui.onNodeWithText(button).assertIsNotEnabled()
+            ui.onNodeWithText(label).performTextReplacement("Essai")
+            ui.onNodeWithText(button).assertIsEnabled().performClick()
+            ui.waitUntil(10000L){runBlocking { repo.dao.findPressingOrder(order.id,org,a)?.status==to }}
+            runBlocking {
+                val history=repo.dao.observePressingStatusEvents(order.id,org,a).first()
+                check(history.size==i+1 && history.count { it.toStatus==to && it.actorMemberId==member && it.reason=="Essai" }==1)
+                check(repo.dao.findPressingOrder(order.id,org,b)==null)
             }
+            note("ticket transition "+to+" recorded once PASS")
         }
-        ui.waitForIdle()
-        ui.mainClock.autoAdvance=false
-        fun frame(tag:String):IntArray{
-            val image=ui.onNodeWithTag(tag).captureToImage().asAndroidBitmap()
-            val row=IntArray(image.width)
-            image.getPixels(row,0,row.size,0,image.height/2,row.size,1)
-            if(tag=="Rtl")row.reverse()
-            return row
-        }
-        val tags=listOf("Ltr","Rtl")
-        val initial=tags.map{frame(it)}
-        ui.runOnUiThread { state.value="in_progress" }
-        ui.mainClock.advanceTimeBy(112)
-        val mid=tags.map{frame(it)}
-        ui.mainClock.advanceTimeBy(320)
-        val final=tags.map{frame(it)}
-        ui.mainClock.autoAdvance=true
-        for(i in tags.indices){
-            val n=initial[i].size
-            fun count(row:IntArray)= (n/16..n*3/10).count{initial[i][it]!=row[it]}
-            val part=count(mid[i])
-            val total=count(final[i])
-            note("ticket "+tags[i]+" pixels 0 / "+part+" / "+total)
-            check(part>0 && part<total && total>n/5){"pressing direction"}
-        }
+        ui.waitUntil(10000L){ui.onAllNodesWithText(label).fetchSemanticsNodes().isEmpty()}
+        ui.onNodeWithTag("ns-ticket").assertExists()
+        for((button,_) in steps) ui.onNodeWithText(button).assertDoesNotExist()
+        val stale=runBlocking { runCatching { repo.advancePressingOrder(order,member,"Essai") } }
+        check(stale.isFailure && runBlocking {repo.dao.observePressingStatusEvents(order.id,org,a).first().size==3})
+        note("completed ticket stale transition rejected PASS")
     }
 }

@@ -23,5 +23,5 @@ p=cm.naxa.naxaservices
 out="$RUNNER_TEMP/result"
 timeout 240 adb shell am instrument -w -r -e class "$p.ServicesDepth" "$p.test/androidx.test.runner.AndroidJUnitRunner" > "$out" || true
 adb logcat -d -s NsDepth:I '*:S'
-grep -E 'OK \(|^Tests run:|^INSTRUMENTATION_STATUS: stack=|^.*at cm.naxa.naxaservices.ServicesDepth\.|^Process crashed' "$out" | cut -c 1-176 | head -32 || true
+grep -E 'OK \(|^Tests run:|^INSTRUMENTATION_STATUS: stack=|^.*at cm.naxa.naxaservices.ServicesDepth\.|^Process crashed' "$out" | cut -c 1-176 | head -40 || true
 grep -q 'OK (3 tests)' "$out"
