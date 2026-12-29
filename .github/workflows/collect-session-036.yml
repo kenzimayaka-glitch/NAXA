@@ -1,0 +1,105 @@
+name: Collect 36 session delta
+on:
+  push:
+    branches: ['ci/naxa-collect-036-transport-1defba49']
+    paths: ['.github/workflows/collect-session-036.yml']
+permissions:
+  contents: read
+jobs:
+  session:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa-collect-036-transport-1defba49'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Confirm read permission for the exact product tree
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          python3 - <<'PY'
+          import json,os,urllib.request,urllib.error
+          url='https://api.github.com/repos/audreymendomo23-netizen/FAMILLE-NAXA/git/trees/75733285e954d8b22969844fd868e4c499a942e0'
+          try:
+              req=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN']})
+              with urllib.request.urlopen(req,timeout=25) as r:
+                  assert json.load(r)['sha']=='75733285e954d8b22969844fd868e4c499a942e0'
+          except urllib.error.HTTPError as e:
+              raise SystemExit("Product read unavailable: HTTP "+str(e.code))
+          print('Tree access confirmed')
+          PY
+      - uses: actions/checkout@v4
+        with:
+          repository: audreymendomo23-netizen/FAMILLE-NAXA
+          ref: f39b3b07259974b42df47c253a3ef76488063e88
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /apps/android/naxa-collect/
+      - name: Confirm immutable sources
+        run: |
+          test "$(git rev-parse HEAD:apps/android/naxa-collect)" = "75733285e954d8b22969844fd868e4c499a942e0"
+          test "$(git write-tree --prefix=apps/android/naxa-collect/)" = "75733285e954d8b22969844fd868e4c499a942e0"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Compile Android
+        id: binary
+        working-directory: apps/android/naxa-collect
+        run: |
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          cat > "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/audrey-central.gradle" <<'GRADLE'
+          // QA-only fallback for a confirmed HTTP 429: same Maven Central artifacts, official alternate host.
+          gradle.settingsEvaluated { settings ->
+              def replaceCentral = { repositories ->
+                  repositories.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url?.host == 'repo.maven.apache.org' && repo.url.path.replaceAll('/+$', '') == '/maven2') {
+                          repo.url = java.net.URI.create(System.getenv('COLLECT_CENTRAL'))
+                      }
+                  }
+              }
+              replaceCentral(settings.pluginManagement.repositories)
+              replaceCentral(settings.dependencyResolutionManagement.repositories)
+          }
+          GRADLE
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]
+          ok=false
+          for origin in maven-central.storage-download.googleapis.com repo1.maven.org repo.maven.apache.org; do
+            export COLLECT_CENTRAL="https://$origin/maven2/"
+            echo "Collect build · Maven Central via $origin"
+
+            if gradle --quiet --max-workers=1 -Dorg.gradle.jvmargs="-Xmx6g -Xss4m" -Pkotlin.compiler.execution.strategy=in-process :app:assembleRelease :app:assembleDebug :app:assembleDebugAndroidTest >"$RUNNER_TEMP/build-collect" 2>&1; then ok=true; break; fi
+            grep -Eiq '429|Too Many Requests|Could not resolve' "$RUNNER_TEMP/build-collect" || break
+          done
+          if [[ "$ok" != true ]]; then
+            grep -Eo '([[:alnum:]_]+\.kt:[0-9]+:[0-9]+|[[:alnum:]]+Exception|[[:alnum:]]+Error|Could not resolve|Compilation error|Unresolved reference|No value passed|Type mismatch|HTTP 429|No space left)' "$RUNNER_TEMP/build-collect" | head -20 || true
+            grep -Eho '([[:alnum:]]+Test.kt:[0-9]+|[[:alnum:]]+Exception|[[:alnum:]]+Error)' app/build/test-results/testDebugUnitTest/*.xml | head -14 || true
+            exit 1
+          fi
+      - name: Validate isolated unsigned Release
+        working-directory: apps/android/naxa-collect
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+          import re
+          cfg,=Path("app/build/generated/source/buildConfig/release").rglob("BuildConfig.java")
+          raw=cfg.read_text()
+          assert re.search(r'FIRST_JOIN\s*=\s*true;',raw)
+          for k in ("JOIN_HOST","JOIN_SPKI","NOTICE_HOST","NOTICE_SPKI","PILOT_PROJECT","PILOT_PUBLIC","PILOT_SITE","ORG_PROJECT","ORG_PUBLIC","ORG_SITE"):
+              assert re.search(r'\b'+k+r'\s*=\s*"";',raw)
+          print("Collect empty first join release")
+          PY
+          python3 tests/check_distribution.py app/build/outputs/apk/release/app-release-unsigned.apk --expect-unsigned
+          sha256sum app/build/outputs/apk/release/app-release-unsigned.apk
+          git diff --quiet -- app/src/main app/src/release database
+      - name: Clear disposable output
+        if: always()
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          rm -rf -- apps/android/naxa-collect/app/build "$RUNNER_TEMP/build-collect"
