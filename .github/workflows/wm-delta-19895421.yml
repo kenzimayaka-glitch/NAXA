@@ -1,1 +1,106 @@
-bcd019a669f0e089e8dadae6f3de573cc88acffc
+name: WideMeet · Code 8 · robustesse acoustique · validation du modèle vocal local
+on:
+  push:
+    branches: ['qa/widemeet-delta-19895421']
+    paths: ['.github/workflows/wm-delta-19895421.yml']
+permissions:
+  contents: read
+jobs:
+  delta:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      SOURCE: f03d33fd686b6404410ad1937d8a995584839b38
+    steps:
+      - name: Créer une clé de réception à usage unique
+        id: key
+        run: |
+          umask 077
+          openssl genpkey -algorithm X25519 -out "$RUNNER_TEMP/receiver.pem"
+          openssl pkey -in "$RUNNER_TEMP/receiver.pem" -pubout -outform der | tail -c 32 | od -An -tx1 | tr -d ' \n' > "$RUNNER_TEMP/public.txt"
+          echo "pub=$(cat "$RUNNER_TEMP/public.txt")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wm-receive-${{ steps.key.outputs.pub }}
+          path: ${{ runner.temp }}/public.txt
+          retention-days: 1
+      - id: receive
+        name: Vérifier la capsule et les empreintes Git en mémoire
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          /usr/bin/python3 - <<'PY'
+          import base64, pathlib, os, hashlib, json, time, zlib, urllib.request, urllib.error, shutil
+          from cryptography.hazmat.primitives import serialization, hashes
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          keyfile=pathlib.Path(os.environ['RUNNER_TEMP'])/'receiver.pem'
+          private=serialization.load_pem_private_key(keyfile.read_bytes(),password=None)
+          keyfile.unlink()
+          key=HKDF(hashes.SHA256(),32,None,b'wm-delta').derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('a4bff017695a5de41edbc86eb6a0f4a70764087c4922d5585b698081d7e81a42'))))
+          req=urllib.request.Request('https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/wm-delta.capsule?ref=qa%2Fwidemeet-delta-19895421',headers={'Authorization':'Bearer '+os.environ.pop('GH_TOKEN'),'Accept':'application/vnd.github.raw+json'})
+          for attempt in range(42):
+              try:
+                  with urllib.request.urlopen(req,timeout=15) as response:
+                      data=json.loads(response.read())
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code!=404:raise
+                  time.sleep(10)
+          else:raise SystemExit('No capsule')
+          manifest=data['manifest']
+          assert hashlib.sha256(manifest.encode()).hexdigest()=='c9452bf1dc9de13bd5a263687bd767b3ec3e5e4eff4e10d7d433880ad0f588db'
+          files={}
+          for i,part in enumerate(data['parts']):
+              blob=base64.b64decode(part)
+              payload=AESGCM(key).decrypt(blob[:12],blob[12:],str(i).encode())
+              files.update(json.loads(zlib.decompress(payload)))
+          expected=json.loads(manifest)
+          assert files.keys()==expected.keys()
+          os.umask(0o077)
+          for path,h in expected.items():
+              raw=base64.b64decode(files[path])
+              assert hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\x00'+raw).hexdigest()==h
+              out=pathlib.Path(path)
+              assert not out.is_absolute() and '..' not in out.parts
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(raw)
+          print('Verified files',len(files))
+          PY
+      - name: Mesurer six segments sans aucun envoi
+        run: |
+          set -euo pipefail
+          umask 077
+          d="$RUNNER_TEMP"
+          sudo apt-get update -qq >/dev/null
+          sudo apt-get install -y -qq espeak-ng ffmpeg >/dev/null
+          python3 -m venv "$d/asr"
+          export PY="$d/asr/bin/python" MODEL="$d/model"
+          "$PY" -m pip install -q -r scripts/widemeet/asr-requirements.txt
+          mkdir "$MODEL"
+          rev=08e178d48790749d25932bbc082711ddcfdfbc4f
+          echo WM_MODEL_REV "$rev"
+          for file in config.json model.bin tokenizer.json vocabulary.txt; do
+            curl --retry 2 -fsSL "https://huggingface.co/Systran/faster-whisper-medium/resolve/$rev/$file" -o "$MODEL/$file"
+          done
+          export WM_LIVE_ASR_MODEL="$MODEL"
+          node --check scripts/widemeet/live-caption-worker.mjs
+          node scripts/widemeet/host/lab/caption-integrity.mjs > "$d/guard.log" 2>&1 || { grep -oE 'caption-integrity\.mjs:[0-9]+|[a-zA-Z]+Error' "$d/guard.log" | sed 's/^/WM_DIAG /' || true;exit 1; }
+          grep '^WM_CUE_GUARDS' "$d/guard.log"
+          ffmpeg -nostdin -y -v error -f lavfi -i anullsrc=channel_layout=mono:sample_rate=16000 -t 8 "$d/window.wav"
+          "$PY" scripts/widemeet/local-asr.py "$MODEL" "$d/window.wav" cue </dev/null 2>/dev/null | python3 -c "import json,sys; d=json.load(sys.stdin); assert d['segments']==[] and d['duration_ms']==8000;print('WM_SILENCE_NO_TEXT')"
+          mode=--cue
+          for sample in --holdout --reference --meaning; do
+          echo "WM_SAMPLE_SET $mode $sample"
+          node scripts/widemeet/host/lab/voice-quality.mjs --native "$sample" "$mode" >"$d/result.log" 2>&1 || {
+            grep -E '^WM_(SAMPLE|STAGE|REUSE) [a-zA-Z0-9_ ]+$' "$d/result.log" || true
+            grep -oE 'voice-quality\.mjs:[0-9]+|^(AssertionError|TypeError|Error|RangeError)' "$d/result.log" | sed 's/^/WM_DIAG /' || true
+            exit 1
+          }
+          grep -x WM_WITHDRAWN_BEFORE_TRANSLATION "$d/result.log"
+          grep -E '^WM_SAMPLE [0-9 A-Z]+$' "$d/result.log"
+          grep -E '^WM_(CORPUS|VAD|DISPUTES) [A-Z0-9_ ]+$' "$d/result.log"
+          done
+      - if: always()
+        run: rm -rf scripts packages "$RUNNER_TEMP/receiver.pem" "$RUNNER_TEMP/result.log" "$RUNNER_TEMP/model" "$RUNNER_TEMP/asr" "$RUNNER_TEMP/changed"
