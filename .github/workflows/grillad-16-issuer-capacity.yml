@@ -49,63 +49,31 @@ jobs:
            if(r.status){console.log('GD_SQL',stage,r.stderr.match(/ERROR:\s+([0-9A-Z]{5})/)?.[1]||'ERROR',r.stderr.match(/psql:<stdin>:(\d+)/)?.[1]);throw Error('sql')}
            return r.stdout.trim();
           }
-          const ctl="naxa_control_private.", priv="grillad_private.", role="set role service_role;";
-          const issueRole='set role naxa_grillad_v2_issuer_runtime;';
-          const fix=()=>{let out=donor;
-           for(const [needle,x] of [["if exists(select 1 from auth.sessions where user_id=a.user_id)","a"],["if not found or r.state<>'issued'","r"],["if not found or r.state<>'setup'","r"],["if not found or r.state not in ('rotating','review')","r"]]){
-            if(out.split(needle).length!==2)throw Error('boundary');
-            out=out.replace(needle,needle+' or grillad_private.owner_activation_live('+x+'.provision_id,'+x+'.user_id) is not true');
-           }
-           return out.replace(/\ncommit;\s*$/,'\n')+"-- GrillaD only. No new privileges, no account creation. Run as part of one transaction.\ncreate function grillad_private.owner_activation_live(request_id uuid, subject_id uuid)\nreturns boolean language sql volatile security definer set search_path=pg_catalog as $live$\n select exists(\n   select 1 from naxa_control_private.client_provision_requests p\n   join auth.users u on u.id=p.target_user\n   join famille_private.account_app_access g on g.user_id=u.id and g.app_code='grillad'\n     and g.organization_id::text=p.result->>'org' and g.role_code='owner'\n   join famille_core.applications a on a.code=g.app_code and a.status='active'\n   join famille_core.memberships m on m.app_id=a.id and m.user_id=u.id\n     and m.organization_id=g.organization_id and m.status='active'\n   join famille_core.organization_apps o on o.app_id=a.id and o.organization_id=g.organization_id and o.status='active'\n   where p.id=request_id and p.target_user=subject_id and p.state='complete'\n     and u.deleted_at is null and not coalesce(u.is_anonymous,false)\n     and (u.banned_until is null or u.banned_until<=clock_timestamp())\n     and g.status='active' and g.starts_at<=clock_timestamp()\n     and (g.ends_at is null or g.ends_at>clock_timestamp())\n     and naxa_control_private.gr_v2_native_org_matches(p.id,u.id,g.organization_id)\n   for share of g,m,o,p\n )\n$live$;\nrevoke all on function grillad_private.owner_activation_live(uuid,uuid) from public,anon,authenticated,service_role;\n"+'commit;\n'
-          };
-          const base=['grillad-first-use/native-contract-fixture','grillad-first-use/guard','client-access-reset/client-login-alias-fixture','client-access-reset/client-login-alias-registry','client-access-reset/pending-grillad'].map(p=>get(root+p+'.sql')).join('\n');
           
-          try {
-           stage='fixture';
-           sql(base);
-           sql("grant usage on schema grillad_private,naxa_control_private to service_role;");
-           sql(get(root+'grillad-first-use/native-hooks.sql'));
-           const body=fix();if(digest(body)!=='6149a304038639855c1af46c9f06826987ca175a8c4752d9d142f03c311316ab')throw Error('ledger');
-           sql(body);
-           sql(get(dir+'activation-v2-grillad-native.sql'));
-           sql(get(dir+'activation-v2-grillad-issuer-acl.sql'));
-           const runtime='naxa_grillad_v2_issuer_runtime', policy=role+'select grillad_private.gr_issuer_contract();';
-           stage='baseline';
-           sql("create function grillad_private.gr_issuer_contract() returns boolean\nlanguage sql stable security invoker set search_path=pg_catalog as $issuer$\n select exists (\n   select 1 from pg_roles r\n   where rolname='naxa_grillad_v2_issuer'\n     and not (rolsuper or rolcreaterole or rolcreatedb or rolbypassrls or rolreplication or rolcanlogin or rolinherit)\n     and has_schema_privilege(r.oid,'naxa_control_private','USAGE')\n     and not has_schema_privilege(r.oid,'naxa_control_private','CREATE')\n     and 2=(select count(*) from pg_proc p join pg_namespace s on p.pronamespace=s.oid\n       where s.nspname='naxa_control_private' and p.proname in ('gr_v2_prepare_scoped','gr_v2_issue_scoped')\n         and oidvectortypes(p.proargtypes)='uuid, uuid, uuid, uuid, uuid, text, text'\n         and p.prosecdef and has_function_privilege(r.oid,p.oid,'EXECUTE')\n         and not exists(select 1 from unnest(array['anon','authenticated','service_role']) c\n             where has_function_privilege(c,p.oid,'EXECUTE')))\n     and not exists(select 1 from pg_proc p join pg_namespace s on s.oid=p.pronamespace\n       where s.nspname='naxa_control_private' and has_function_privilege(r.oid,p.oid,'EXECUTE')\n         and (p.proname like 'activation_v2_%' or p.proname in ('gr_v2_issue_bound','gr_v2_prepare_issue')))\n     and not exists(select 1 from pg_class t join pg_namespace s on s.oid=t.relnamespace\n       where s.nspname='naxa_control_private' and t.relname in ('activation_v2','activation_v2_alias_reservations')\n         and has_table_privilege(r.oid,t.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE'))\n )\n and exists(\n   select 1 from pg_roles u join pg_roles g on g.rolname='naxa_grillad_v2_issuer'\n   where u.rolname='naxa_grillad_v2_issuer_runtime'\n     and not (u.rolsuper or u.rolcreaterole or u.rolcreatedb or u.rolbypassrls or u.rolreplication)\n     and pg_has_role(u.oid,g.oid,'USAGE')\n     and not has_schema_privilege(u.oid,'naxa_control_private','CREATE')\n     and not has_table_privilege(u.oid,(select t.oid from pg_class t join pg_namespace s on s.oid=t.relnamespace where s.nspname='auth' and t.relname='users'),'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')\n     and not has_table_privilege(u.oid,'naxa_control_private.activation_v2','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')\n     and not has_table_privilege(u.oid,'naxa_control_private.activation_v2_alias_reservations','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')\n     and not has_function_privilege(u.oid,'naxa_control_private.gr_v2_finish_verified(uuid)','EXECUTE')\n     and not exists(select 1 from pg_proc p join pg_namespace s on s.oid=p.pronamespace\n       where s.nspname='naxa_control_private' and has_function_privilege(u.oid,p.oid,'EXECUTE')\n         and (p.proname like 'activation_v2_%' or p.proname in ('gr_v2_issue_bound','gr_v2_prepare_issue','gr_v2_rotation_context')))\n )\n$issuer$;\nrevoke all on function grillad_private.gr_issuer_contract() from public,anon,authenticated;\ngrant execute on function grillad_private.gr_issuer_contract() to service_role;\n");
-           sql('create role '+runtime+' nologin inherit in role naxa_grillad_v2_issuer;');
-           check(sql(policy)==='t','legacy_non_login_reported_ready');
-           stage='delta';
-           const guard="create function grillad_private.gr_issuer_contract() returns boolean\nlanguage sql stable security invoker set search_path=pg_catalog as $issuer$\n select exists (\n   select 1 from pg_roles r\n   where rolname='naxa_grillad_v2_issuer'\n     and not (rolsuper or rolcreaterole or rolcreatedb or rolbypassrls or rolreplication or rolcanlogin or rolinherit)\n     and has_schema_privilege(r.oid,'naxa_control_private','USAGE')\n     and not has_schema_privilege(r.oid,'naxa_control_private','CREATE')\n     and 2=(select count(*) from pg_proc p join pg_namespace s on p.pronamespace=s.oid\n       where s.nspname='naxa_control_private' and p.proname in ('gr_v2_prepare_scoped','gr_v2_issue_scoped')\n         and oidvectortypes(p.proargtypes)='uuid, uuid, uuid, uuid, uuid, text, text'\n         and p.prosecdef and has_function_privilege(r.oid,p.oid,'EXECUTE')\n         and not exists(select 1 from unnest(array['anon','authenticated','service_role']) c\n             where has_function_privilege(c,p.oid,'EXECUTE')))\n     and not exists(select 1 from pg_proc p join pg_namespace s on s.oid=p.pronamespace\n       where s.nspname='naxa_control_private' and has_function_privilege(r.oid,p.oid,'EXECUTE')\n         and (p.proname like 'activation_v2_%' or p.proname in ('gr_v2_issue_bound','gr_v2_prepare_issue')))\n     and not exists(select 1 from pg_class t join pg_namespace s on s.oid=t.relnamespace\n       where s.nspname='naxa_control_private' and t.relname in ('activation_v2','activation_v2_alias_reservations')\n         and has_table_privilege(r.oid,t.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE'))\n )\n and exists(\n   select 1 from pg_roles u join pg_roles g on g.rolname='naxa_grillad_v2_issuer'\n   where u.rolname='naxa_grillad_v2_issuer_runtime'\n     and not (u.rolsuper or u.rolcreaterole or u.rolcreatedb or u.rolbypassrls or u.rolreplication)\n     and u.rolcanlogin and u.rolconnlimit<>0\n     and (u.rolvaliduntil is null or u.rolvaliduntil>statement_timestamp())\n     and has_database_privilege(u.oid,current_database(),'CONNECT')\n     and pg_has_role(u.oid,g.oid,'USAGE')\n     and not exists(select 1 from pg_auth_members m where m.member=g.oid\n       or (m.member=u.oid and (m.roleid<>g.oid or m.admin_option)))\n     and not has_schema_privilege(u.oid,'naxa_control_private','CREATE')\n     and not has_table_privilege(u.oid,(select t.oid from pg_class t join pg_namespace s on s.oid=t.relnamespace where s.nspname='auth' and t.relname='users'),'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')\n     and not has_table_privilege(u.oid,'naxa_control_private.activation_v2','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')\n     and not has_table_privilege(u.oid,'naxa_control_private.activation_v2_alias_reservations','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')\n     and not has_function_privilege(u.oid,'naxa_control_private.gr_v2_finish_verified(uuid)','EXECUTE')\n     and not exists(select 1 from pg_proc p join pg_namespace s on s.oid=p.pronamespace\n       where s.nspname='naxa_control_private' and has_function_privilege(u.oid,p.oid,'EXECUTE')\n         and (p.proname like 'activation_v2_%' or p.proname in ('gr_v2_issue_bound','gr_v2_prepare_issue','gr_v2_rotation_context')))\n )\n$issuer$;\nrevoke all on function grillad_private.gr_issuer_contract() from public,anon,authenticated;\ngrant execute on function grillad_private.gr_issuer_contract() to service_role;\n";
-           console.log('GD_GUARD',digest(guard));
-           sql('drop function grillad_private.gr_issuer_contract();'+guard);
-           check(sql(policy)==='f','non_login_rejected');
-           // Never exposed to the network, no password and no real principal.
-           sql('alter role '+runtime+' login password null;');
-           check(sql(policy)==='t','minimal_role_combination');
-           const tests=[
-            ['expired',"alter role "+runtime+" valid until '2000-01-01'"],
-            ['connections_disabled','alter role '+runtime+' connection limit 0'],
-            ['connect_revoked','revoke connect on database postgres from public'],
-            ['indirect_privilege','create role side_role nologin;grant side_role to naxa_grillad_v2_issuer'],
-            ['second_membership','create role unrelated nologin;grant unrelated to '+runtime],
-            ['delegable_grant','grant naxa_grillad_v2_issuer to '+runtime+' with admin option']
-           ];
-           for(const [tag,drift] of tests){
-             stage=tag;
-             check(sql('begin;'+drift+';'+policy+'rollback;')==='f'&&sql(policy)==='t',tag+'_blocked_restored');
-           }
-           stage='socket';
-           const local=spawnSync('docker',['exec','-i','gd16','psql','-XqAt','-U',runtime,'-d','postgres','-v','ON_ERROR_STOP=1','-f','-'],{input:"select current_user='naxa_grillad_v2_issuer_runtime' and has_function_privilege(current_user,'naxa_control_private.gr_v2_issue_scoped(uuid,uuid,uuid,uuid,uuid,text,text)','execute') and not has_function_privilege(current_user,'naxa_control_private.activation_v2_exchange(text,text,text)','execute') and not has_function_privilege(current_user,'naxa_control_private.gr_v2_finish_verified(uuid)','execute') and not has_table_privilege(current_user,(select oid from pg_class where relname='users' and relnamespace=to_regnamespace('auth')),'select');",encoding:'utf8'});
-           check(!local.status&&local.stdout.trim()==='t','actual_local_runtime_connection_scoped');
-           stage='receipt';
-           const proof={"bodies":20,"rls":11,"hooks":3,"protected_ledgers":8,"excess_roles":0,"snapshot_acl":"7867629f3bc9258508c78d9b968510a4","partner_acl":"5cefbc5b8113b204c10a72e50c65a055"}, grants=[{"f":"grillad_private.check_sale_composition","def":true,"anon":false,"client":false,"svc":false},{"f":"public.grillad_employee_delegation_authority","def":false,"anon":false,"client":true,"svc":false},{"f":"public.grillad_retention","def":true,"anon":false,"client":true,"svc":false},{"f":"public.grillad_retention_card","def":true,"anon":false,"client":false,"svc":true},{"f":"public.grillad_retention_sale","def":true,"anon":false,"client":true,"svc":false}];
-           check(proof.bodies===20&&proof.rls===11&&proof.hooks===3&&proof.protected_ledgers===8&&proof.excess_roles===0&&proof.snapshot_acl==='7867629f3bc9258508c78d9b968510a4'&&proof.partner_acl==='5cefbc5b8113b204c10a72e50c65a055','commerce_catalog_receipt');
-           const aclValid=rows=>rows.length===5&&['public.grillad_employee_delegation_authority','public.grillad_retention','public.grillad_retention_sale','public.grillad_retention_card','grillad_private.check_sale_composition'].every((f,i)=>rows.some(r=>r.f===f&&r.anon===false&&r.client===(i<3)&&r.svc===(i===3)&&r.def===(i!==0)));
-           check(aclValid(grants),'five_commerce_acl_observed');
-           for(const i of grants.keys())for(const field of ['anon','client','svc','def']){
-            const altered=structuredClone(grants);altered[i][field]=!altered[i][field];
-            if(aclValid(altered))throw Error('acl');
-           }
-           console.log('GD_PASS 20_altered_acl_receipts_rejected')
+          try{
+           stage='test_db';
+           const defs=['grillad-first-use/native-contract-fixture','grillad-first-use/guard','client-access-reset/client-login-alias-fixture','client-access-reset/client-login-alias-registry','client-access-reset/pending-grillad','client-access-reset/activation-v2-grillad-store','client-access-reset/activation-v2-grillad-native','client-access-reset/activation-v2-grillad-issuer-acl'].map(p=>get(root+p+'.sql')).join('\n');
+           sql(defs);
+           const runtime='naxa_grillad_v2_issuer_runtime';
+           sql('create role '+runtime+' login inherit password null in role naxa_grillad_v2_issuer;');
+           stage='read_probe';
+           const code=get('supabase/functions/naxa-control-client-provision/index.ts');
+           const prior=code.split("const rows=await sql\x60")[1].split('\x60')[0];
+           if(digest(prior)!=='a07e471dd516b2e8b1ebf172c52a52cbb7eb688a318f1bc04076f0a9d58a67a1')throw Error('reference');
+           const revised=prior.replace("not has_table_privilege(current_user,'auth.users','select')","has_table_privilege(current_user,(select c.oid from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid=c.relnamespace where n.nspname='auth' and c.relname='users' and c.relkind in ('r','p')),'select') is false");
+           console.log('GD_QUERY',digest(revised));
+           const probe=q=>spawnSync('docker',['exec','-i','gd16','psql','-XqAt','-U',runtime,'-d','postgres','-v','ON_ERROR_STOP=1','-v','VERBOSITY=sqlstate','-f','-'],{input:q+';',encoding:'utf8'});
+           const assertResult=(q,expected,label)=>{const r=probe(q);check(r.status===0&&r.stdout.trim()===expected,label)};
+           stage='probe';
+           assertResult("select has_schema_privilege(current_user,'auth','USAGE')",'f','no_auth_schema_usage');
+           const legacy=probe(prior);
+           check(legacy.status!==0&&/42501/.test(legacy.stderr),'legacy_probe_42501');
+           assertResult(revised,'t','oid_probe_no_extra_grant');
+           sql('grant select on auth.users to '+runtime+';');
+           assertResult(revised,'f','direct_read_detected_without_usage');
+           sql('revoke select on auth.users from '+runtime+';');
+           assertResult(revised.replace("c.relname='users'","c.relname='missing_fixture'"),'f','missing_relation_rejected');
+           sql('revoke execute on function naxa_control_private.gr_v2_prepare_scoped(uuid,uuid,uuid,uuid,uuid,text,text) from naxa_grillad_v2_issuer;');
+           assertResult(revised,'f','missing_prepare_refused');
           }catch(e){console.log('GD_FAIL',stage,/^[a-z0-9_]{1,65}$/.test(e.message)?e.message:'contract');process.exitCode=1}
           JS
