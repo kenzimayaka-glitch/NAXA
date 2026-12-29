@@ -92,9 +92,17 @@ jobs:
           }});
           try{
            stage='base';sql(base);
+           // Match the two USAGE privileges observed in the read-only baseline. Disposable database only.
+           sql("grant usage on schema grillad_private,naxa_control_private to service_role;");
            stage='store';const fixed=fix();console.log('GD_STORE',digest(fixed));sql(fixed);
            stage='issuer_acl';sql(get(dir+'activation-v2-grillad-issuer-acl.sql'));
            stage='rpc';sql(wrappers);
+           sql("create function grillad_private.gr_issuer_contract() returns boolean\nlanguage sql stable security invoker set search_path=pg_catalog as $issuer$\n select exists (\n   select 1 from pg_roles r\n   where rolname='naxa_grillad_v2_issuer'\n     and not (rolsuper or rolcreaterole or rolcreatedb or rolbypassrls or rolreplication or rolcanlogin or rolinherit)\n     and has_schema_privilege(r.oid,'naxa_control_private','USAGE')\n     and not has_schema_privilege(r.oid,'naxa_control_private','CREATE')\n     and 2=(select count(*) from pg_proc p join pg_namespace s on p.pronamespace=s.oid\n       where s.nspname='naxa_control_private' and p.proname in ('gr_v2_prepare_scoped','gr_v2_issue_scoped')\n         and oidvectortypes(p.proargtypes)='uuid, uuid, uuid, uuid, uuid, text, text'\n         and p.prosecdef and has_function_privilege(r.oid,p.oid,'EXECUTE')\n         and not exists(select 1 from unnest(array['anon','authenticated','service_role']) c\n             where has_function_privilege(c,p.oid,'EXECUTE')))\n     and not exists(select 1 from pg_proc p join pg_namespace s on s.oid=p.pronamespace\n       where s.nspname='naxa_control_private' and has_function_privilege(r.oid,p.oid,'EXECUTE')\n         and (p.proname like 'activation_v2_%' or p.proname in ('gr_v2_issue_bound','gr_v2_prepare_issue')))\n     and not exists(select 1 from pg_class t join pg_namespace s on s.oid=t.relnamespace\n       where s.nspname='naxa_control_private' and t.relname in ('activation_v2','activation_v2_alias_reservations')\n         and has_table_privilege(r.oid,t.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE'))\n )\n$issuer$;\nrevoke all on function grillad_private.gr_issuer_contract() from public,anon,authenticated;\ngrant execute on function grillad_private.gr_issuer_contract() to service_role;\n");
+           const policy=role+"select grillad_private.gr_issuer_contract();";
+           check(sql(policy)==='t','issuer_isolated');
+           for(const [tag,mutation] of [['no_scoped_issue','revoke execute on function naxa_control_private.gr_v2_issue_scoped(uuid,uuid,uuid,uuid,uuid,text,text) from naxa_grillad_v2_issuer'],['extra_read','grant select on naxa_control_private.activation_v2 to naxa_grillad_v2_issuer'],['unscoped','grant execute on function naxa_control_private.activation_v2_issue(uuid,uuid,uuid,text) to naxa_grillad_v2_issuer']]){
+            check(sql('begin;'+mutation+';'+policy+'rollback;')==='f'&&sql(policy)==='t',tag+'_denied_restored')
+           }
            stage='seed';sql(fixture,ctx);
            const org=sql("select result->>'org' from naxa_control_private.client_provision_requests where id=:'requestId';",ctx);
            const who={id:actor,session}, request={requestId,familyName:'Fixture',native:{userId,organizationId:org,nativeLogin}};
