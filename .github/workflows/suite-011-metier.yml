@@ -1,0 +1,123 @@
+name: SUITE · Contrats PostgreSQL code 11 47f1e275
+on:
+  push:
+    branches: [qa/suite-011-metier]
+    paths: ['.github/workflows/suite-011-metier.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/qa/suite-011-metier' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 42
+    env:
+      SOURCE: 47f1e2753cbe94cf11849b1f507a29e9dd656015
+      CHECKSUM: 3eee76345391f3de48d71a9e41068e4a1eda79825af0347d2bd59c873afd6bab
+      APP: suite-qa
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Recevoir uniquement les entrées de recette d’Audrey et vérifier leurs empreintes Git
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=qa%2Fsuite-011-metier'
+          for i in range(90):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          data=b''.join(base64.b64decode(read("git/blobs/"+sha)['content']) for sha in ids)
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+          plain=AESGCM(aes).decrypt(data[32:44],data[44:],None)
+          assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
+          pkg=json.loads(zlib.decompress(plain))
+          assert pkg['ref']==os.environ["SOURCE"]
+          for p,(mode,digest,size) in pkg['manifest'].items():
+              assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
+              b=base64.b64decode(pkg['files'][p])
+              assert len(b)==size and hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest, p
+              out=Path(p)
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+              out.chmod(int(mode[-3:],8))
+          base=Path(os.environ['RUNNER_TEMP'])
+          (base/'prior.json').write_text(json.dumps(pkg['predecessor']))
+          (base/'dest.bin').write_bytes(zlib.compress(json.dumps(pkg['transfer']).encode()))
+          (base/'provenance.json').write_text(json.dumps(pkg["manifest"],sort_keys=True,indent=2))
+          key=pkg['props']['suitePublishableKey']
+          assert key.startswith('sb_publishable_') and key.replace('_','').replace('-','').isalnum()
+          print("::add-mask::"+key)
+          with open(os.environ['GITHUB_ENV'],'a') as env: print("ORG_GRADLE_PROJECT_suitePublishableKey="+key,file=env)
+          print('Fichiers vérifiés',len(pkg['manifest']),'Audrey',pkg['ref'])
+          PY
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Contrats Edge et migrations sur base isolée
+        run: |
+          set -euo pipefail
+          export PATH="$(pg_config --bindir):$PATH"
+          export SUITE_PG_ROOT="$RUNNER_TEMP/db-client"
+          mkdir -p "$SUITE_PG_ROOT"
+          npm install --prefix "$SUITE_PG_ROOT" --ignore-scripts --no-audit --no-fund pg@8.16.3 >/dev/null
+          d="$RUNNER_TEMP/desk-pg"
+          initdb -D "$d" -U postgres --locale=C.UTF-8 -A trust > /dev/null
+          pg_ctl -D "$d" -o "-p 55461 -k $RUNNER_TEMP -h 127.0.0.1" -l "$RUNNER_TEMP/pglog" -w start
+          trap 'pg_ctl -D "$d" -m immediate -w stop >/dev/null' EXIT
+          createdb -h 127.0.0.1 -p 55461 -U postgres suite_desk_test
+          export SUITE_DESK_TEST_URL=postgresql://postgres@127.0.0.1:55461/suite_desk_test
+          export SUITE_DESK_CHANGES=yes
+          code=0
+          node --test --test-reporter=tap tools/suite/desk.test.mjs > "$RUNNER_TEMP/tap" 2>&1 || code=$?
+          python3 - <<'PY'
+          from pathlib import Path
+          import os,re
+          for line in (Path(os.environ['RUNNER_TEMP'])/'tap').read_text().splitlines():
+              if re.match(r"^(?:not ok |ok |# (?:tests |pass |fail |skipped |SUITE_DB_SQLSTATE))",line):
+                  print("SUITE_TEST",line[:38])
+              elif re.search("error:|code:|location:|expected:|actual:| at |Error:",line):
+                  for v in re.findall(r"(?:[a-z.-]+\.(?:mjs|py):\d+|\b[A-Za-z]*Error\b|\bERR_[A-Z_]+\b|\b[A-Z0-9]{5}\b|(?:expected|actual): (?:\d{1,8}|true|false)|cannot find module|Cannot find package|does not exist|violates|syntax error|duplicate key|no unique|permission denied)",line):
+                      print("SUITE_DIAG",v)
+          PY
+          grep -Eq '^# pass [1-9][0-9]*' "$RUNNER_TEMP/tap"
+          grep -q '^# skipped 0' "$RUNNER_TEMP/tap"
+          exit "$code"
