@@ -10,9 +10,9 @@ import subprocess
 import sys
 import zlib
 
-SOURCE = "f8d38ecafa9766152e1694448226c1b75add9f32"
-MANIFEST = "c262b254c5ad447597f20366d67b17e483e72813"
-EXPECTED = "54bcb02fce74e11b21fa4144d8f6e28066095c303f69de6545c5de3e3ac9858e"
+SOURCE = "34121ed77412d996503de685536e595257ef192a"
+MANIFEST = "ceb9206e6d02c945d49ed20c7615b2bcceec209e"
+EXPECTED = "ed51ea63cca550faa5e2aff460bfafdeba6b455e0e02bff865d264aab991529b"
 
 
 def blob(data):
@@ -23,7 +23,7 @@ def checked_inputs(manifest, read):
     if blob(manifest) != MANIFEST:
         raise ValueError("Unexpected manifest")
     refs = json.loads(manifest)
-    if len(refs) != 361:
+    if len(refs) != 362:
         raise ValueError("Unexpected file count")
     rows = {}
     for name, expected in refs.items():

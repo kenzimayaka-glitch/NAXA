@@ -1,6 +1,6 @@
 # NAXA Edu 0.7.2 · code 22 · préparation sans signature
 
-Source Audrey `f8d38ecafa9766152e1694448226c1b75add9f32`. Le manifeste couvre 361 fichiers de l’entrée Android et du banc isolé. Objet Git du manifeste `c262b254c5ad447597f20366d67b17e483e72813`. Archive déterministe de 829558 octets, SHA-256 `54bcb02fce74e11b21fa4144d8f6e28066095c303f69de6545c5de3e3ac9858e`.
+Source Audrey `34121ed77412d996503de685536e595257ef192a`. Le manifeste couvre 362 fichiers de l’entrée Android et du banc isolé. Objet Git du manifeste `ceb9206e6d02c945d49ed20c7615b2bcceec209e`. Archive déterministe de 830168 octets, SHA-256 `ed51ea63cca550faa5e2aff460bfafdeba6b455e0e02bff865d264aab991529b`.
 
 La commande de contrôle local `python3 prepare-input.py --audrey /chemin/vers/FAMILLE-NAXA` vérifie les objets Git épinglés et l’empreinte globale. Elle ne publie rien et ne contacte aucun service. Le script conserve le format de transfert chiffré lié à une exécution unique du banc. Les trois images WebP START-01 sont transportées dans l’enveloppe et vérifiées à la réception. Les autres binaires gardent leur mécanisme antérieur.
 
