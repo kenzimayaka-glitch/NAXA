@@ -1,0 +1,357 @@
+name: RH13 · Continuité institutionnelle isolée
+on:
+  push:
+    branches: [ci/naxa-rh-ui-20261227]
+    paths: ['.github/workflows/rh13-institution.yml']
+permissions: {}
+jobs:
+  native:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa-rh-ui-20261227'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    steps:
+      - name: Banc de stockage sans réseau métier ni compte
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          mkdir classes dex local
+          cat >RhArchive.java <<'SOURCE'
+          package cm.naxa.rh;
+          
+          import java.io.*;
+          import java.nio.charset.StandardCharsets;
+          import java.security.MessageDigest;
+          import java.security.SecureRandom;
+          import java.util.*;
+          import javax.crypto.*;
+          import javax.crypto.spec.*;
+          
+          public final class RhArchive {
+              private RhArchive() {}
+              private static final byte[] MAGIC="NAXARH2".getBytes(StandardCharsets.US_ASCII);
+              public static final int LIMIT=7*1024*1024+4096;
+              public interface Gate { boolean allowed(); }
+              public interface Reader { InputStream read() throws Exception; }
+              public interface Target extends Reader { OutputStream create() throws Exception; }
+              static void require(boolean ok) { if (!ok) throw new SecurityException("Archive refused"); }
+              static void check(Gate g) { require(!Thread.currentThread().isInterrupted() && g!=null && g.allowed()); }
+              public static final class Scope {
+                  private final byte[] context;
+                  public Scope(String org,String site,String member,String actor,String record,String category) {
+                      StringBuilder s=new StringBuilder("cm.naxa.rh");
+                      for (String value:new String[]{org,site,member,actor,record,category}) {
+                          require(value!=null && value.length()<=180 && !value.trim().isEmpty() && value.indexOf('\0')<0);
+                          s.append('\0').append(value);
+                      }
+                      context=s.toString().getBytes(StandardCharsets.UTF_8);
+                  }
+                  public String bucket() throws Exception {
+                      byte[] hash=MessageDigest.getInstance("SHA-256").digest(context);
+                      StringBuilder s=new StringBuilder();
+                      for(byte b:hash)s.append(String.format(Locale.ROOT,"%02x",b&255));
+                      return s.toString();
+                  }
+              }
+              private static Cipher cipher(int mode,Scope scope,char[] pass,byte[] header) throws Exception {
+                  require(pass.length>=12 && pass.length<=256 && scope!=null);
+                  PBEKeySpec spec=new PBEKeySpec(pass,Arrays.copyOfRange(header,7,23),310000,256);
+                  byte[] raw=null;
+                  try {
+                      raw=SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).getEncoded();
+                      Cipher c=Cipher.getInstance("AES/GCM/NoPadding");
+                      c.init(mode,new SecretKeySpec(raw,"AES"),new GCMParameterSpec(128,header,23,12));
+                      c.updateAAD(header);
+                      c.updateAAD(scope.context);
+                      return c;
+                  } finally { spec.clearPassword(); if(raw!=null)Arrays.fill(raw,(byte)0); }
+              }
+              public static byte[] seal(Scope scope,char[] pass,byte[] plain) throws Exception {
+                  require(plain.length>0 && plain.length<=LIMIT-51);
+                  byte[] header=new byte[35];
+                  new SecureRandom().nextBytes(header);
+                  System.arraycopy(MAGIC,0,header,0,7);
+                  byte[] encrypted=cipher(Cipher.ENCRYPT_MODE,scope,pass,header).doFinal(plain);
+                  byte[] value=Arrays.copyOf(header,35+encrypted.length);
+                  System.arraycopy(encrypted,0,value,35,encrypted.length);
+                  return value;
+              }
+              public static byte[] open(Scope scope,char[] pass,byte[] value) throws Exception {
+                  require(value.length>=52 && value.length<=LIMIT && Arrays.equals(MAGIC,Arrays.copyOf(value,7)));
+                  return cipher(Cipher.DECRYPT_MODE,scope,pass,Arrays.copyOf(value,35)).doFinal(value,35,value.length-35);
+              }
+              private static byte[] read(Reader doc,Gate gate) throws Exception {
+                  check(gate);
+                  try(InputStream in=doc.read()) {
+                      ByteArrayOutputStream b=new ByteArrayOutputStream();
+                      byte[] page=new byte[8192];
+                      for(;;){
+                          int n=in.read(page);
+                          if(n==-1)break;
+                          require(n>0 && n<=page.length && b.size()<=LIMIT-n);
+                          b.write(page,0,n);
+                      }
+                      check(gate);
+                      require(b.size()>=52);
+                      return b.toByteArray();
+                  }
+              }
+              public static void save(Scope s,char[] pass,byte[] plain,Gate gate,Target doc) throws Exception {
+                  check(gate);
+                  byte[] encrypted=seal(s,pass,plain);
+                  try {
+                      check(gate);
+                      try(OutputStream out=doc.create()) {
+                          check(gate);
+                          out.write(encrypted);
+                          out.flush();
+                      }
+                      byte[] again=read(doc,gate);
+                      try {
+                          require(MessageDigest.isEqual(encrypted,again));
+                          byte[] verified=open(s,pass,again);
+                          try { require(MessageDigest.isEqual(plain,verified)); check(gate); }
+                          finally { Arrays.fill(verified,(byte)0); }
+                      } finally { Arrays.fill(again,(byte)0); }
+                  } finally { Arrays.fill(encrypted,(byte)0); }
+              }
+              public static byte[] preview(Scope s,char[] pass,Gate gate,Reader doc) throws Exception {
+                  byte[] encrypted=read(doc,gate);
+                  try {
+                      byte[] clear=open(s,pass,encrypted);
+                      try { check(gate); return clear; }
+                      catch (RuntimeException e) { Arrays.fill(clear,(byte)0);throw e; }
+                  } finally { Arrays.fill(encrypted,(byte)0); }
+              }
+              public static Target local(File directory,String leaf) throws Exception {
+                  require(leaf.matches("[a-f0-9-]{36}[.]naxarh"));
+                  require(directory.isDirectory() || directory.mkdirs());
+                  File path=new File(directory,leaf);
+                  require(path.equals(path.getCanonicalFile()));
+                  return new Target(){
+                      public OutputStream create() throws Exception {
+                          if(!path.createNewFile())throw new IOException("Already present");
+                          return new FileOutputStream(path);
+                      }
+                      public InputStream read() throws Exception {return new FileInputStream(path);}
+                  };
+              }
+          }
+          SOURCE
+          cat >RhManagedStore.java <<'SOURCE'
+          package cm.naxa.rh;
+          
+          import android.content.*;
+          import android.content.pm.*;
+          import android.net.Uri;
+          import android.os.*;
+          import android.provider.DocumentsContract;
+          import java.io.*;
+          import java.security.MessageDigest;
+          import java.util.*;
+          
+          public final class RhManagedStore {
+              private RhManagedStore() {}
+              private static void require(boolean value) { if(!value)throw new SecurityException("Unapproved storage"); }
+              public static boolean approved(boolean work,boolean locked,boolean exclusive,
+                      String authority,String policyAuthority,String fingerprint,String signer,
+                      String tree,String approvedTree,String identity,String policyIdentity,String category,String[] categories) {
+                  return work && locked && exclusive && authority!=null && authority.matches("[a-zA-Z0-9_.]+")
+                      && authority.equals(policyAuthority) && fingerprint!=null && fingerprint.matches("[0-9a-f]{64}")
+                      && fingerprint.equals(signer) && tree!=null && !tree.trim().isEmpty() && tree.equals(approvedTree)
+                      && identity!=null && !identity.isEmpty() && identity.equals(policyIdentity)
+                      && categories!=null && Arrays.asList(categories).contains(category);
+              }
+              @SuppressWarnings("deprecation")
+              private static void check(Context ctx,Uri root,String identity,String category) throws Exception {
+                  require(root!=null && "content".equals(root.getScheme()) && DocumentsContract.isTreeUri(root));
+                  String authority=root.getAuthority();
+                  String id=DocumentsContract.getTreeDocumentId(root);
+                  require(DocumentsContract.buildTreeDocumentUri(authority,id).equals(root));
+                  UserManager users=ctx.getSystemService(UserManager.class);
+                  Bundle policy=ctx.getSystemService(RestrictionsManager.class).getApplicationRestrictions();
+                  require(policy!=null && users!=null);
+                  PackageManager pm=ctx.getPackageManager();
+                  ProviderInfo provider=pm.resolveContentProvider(authority,0);
+                  require(provider!=null && provider.packageName.equals(policy.getString("rh_archive_package")));
+                  Signature[] signed=pm.getPackageInfo(provider.packageName,PackageManager.GET_SIGNATURES).signatures;
+                  require(signed!=null && signed.length==1);
+                  StringBuilder cert=new StringBuilder();
+                  for(byte b:MessageDigest.getInstance("SHA-256").digest(signed[0].toByteArray()))
+                      cert.append(String.format(Locale.ROOT,"%02x",b&255));
+                  require(approved(Build.VERSION.SDK_INT>=30 && users.isManagedProfile(),users.hasUserRestriction(UserManager.DISALLOW_MODIFY_ACCOUNTS),
+                      policy.getBoolean("rh_archive_institution_only",false),authority,policy.getString("rh_archive_authority"),
+                      cert.toString(),policy.getString("rh_archive_cert_sha256"),id,policy.getString("rh_archive_folder"),
+                      identity,policy.getString("rh_archive_identity"),category,policy.getStringArray("rh_archive_categories")));
+              }
+              public static boolean configured(Context ctx){
+                  try {
+                      Bundle policy=ctx.getSystemService(RestrictionsManager.class).getApplicationRestrictions();
+                      return Build.VERSION.SDK_INT>=30 && ctx.getSystemService(UserManager.class).isManagedProfile()
+                          && policy!=null && policy.getBoolean("rh_archive_institution_only",false);
+                  } catch(RuntimeException e){return false;}
+              }
+              public static RhArchive.Target destination(Context ctx,Uri root,String identity,String category){
+                  return new RhArchive.Target(){
+                      private Uri created;
+                      private void guard() throws Exception {
+                          check(ctx,root,identity,category);
+                          require(created!=null && "content".equals(created.getScheme()) && root.getAuthority().equals(created.getAuthority())
+                              && DocumentsContract.isTreeUri(created)
+                              && DocumentsContract.getTreeDocumentId(root).equals(DocumentsContract.getTreeDocumentId(created))
+                              && DocumentsContract.isDocumentUri(ctx,created)
+                              && !DocumentsContract.getTreeDocumentId(root).equals(DocumentsContract.getDocumentId(created)));
+                      }
+                      public OutputStream create() throws Exception {
+                          check(ctx,root,identity,category);
+                          require(created==null);
+                          Uri dir=DocumentsContract.buildDocumentUriUsingTree(root,DocumentsContract.getTreeDocumentId(root));
+                          created=DocumentsContract.createDocument(ctx.getContentResolver(),dir,"application/octet-stream",UUID.randomUUID()+".naxarh");
+                          guard();
+                          return Objects.requireNonNull(ctx.getContentResolver().openOutputStream(created,"w"));
+                      }
+                      public InputStream read() throws Exception {
+                          guard();
+                          return Objects.requireNonNull(ctx.getContentResolver().openInputStream(created));
+                      }
+                  };
+              }
+          }
+          SOURCE
+          cat >RhArchiveLab.java <<'SOURCE'
+          package cm.naxa.rh;
+          
+          import java.util.*;
+          import java.io.*;
+          import java.security.SecureRandom;
+          import java.util.concurrent.atomic.AtomicInteger;
+          
+          public final class RhArchiveLab {
+              private static int count;
+              private interface Trial { void run() throws Exception; }
+              private static void ok(boolean valid) { if(!valid)throw new AssertionError();count++; }
+              private static void denied(Trial step) {
+                  try { step.run(); }
+                  catch(Exception e) {
+                      if(e instanceof SecurityException || e instanceof java.security.GeneralSecurityException ||
+                         e instanceof IOException) { count++; return; }
+                      throw new AssertionError(e);
+                  }
+                  throw new AssertionError("Unexpected approval");
+              }
+              private static RhArchive.Scope scope(String[] x){
+                  return new RhArchive.Scope(x[0],x[1],x[2],x[3],x[4],x[5]);
+              }
+              private static char[] pass(){
+                  byte[] seed=new byte[32];new SecureRandom().nextBytes(seed);
+                  return Base64.getEncoder().encodeToString(seed).toCharArray();
+              }
+              private static boolean policy(boolean work,boolean locked,boolean exclusive,String root,String identity,String category,String signer){
+                  return RhManagedStore.approved(work,locked,exclusive,"test.provider","test.provider",
+                      signer,new String(new char[64]).replace((char)0,'a'),root,"institution",identity,"synthetic",category,new String[]{"CERTIFICATE"});
+              }
+              public static void main(String[] args)throws Exception{
+                  File folder=new File(args[0]).getCanonicalFile();
+                  String[] fields={"organization","site","member","account","demo-record","CERTIFICATE"};
+                  RhArchive.Scope s=scope(fields);
+                  byte[] bytes="FICTIONAL certificate 2026".getBytes("UTF-8");
+                  String name=UUID.randomUUID()+".naxarh";
+                  RhArchive.Target doc=RhArchive.local(folder,name);
+                  char[] key=pass();
+                  try {
+                      RhArchive.Gate admin=()->true;
+                      RhArchive.Gate unassigned=()->false;
+                      denied(()->RhArchive.save(s,key,bytes,unassigned,doc));
+                      ok(!new File(folder,name).exists());
+                      RhArchive.save(s,key,bytes,admin,doc);
+                      byte[] recovered=RhArchive.preview(s,key,admin,doc);
+                      ok(Arrays.equals(recovered,bytes));
+                      recovered[0]=0;
+                      ok(Arrays.equals(bytes,RhArchive.preview(s,key,admin,doc)));
+                      denied(()->RhArchive.preview(s,key,unassigned,doc));
+                      denied(()->RhArchive.preview(s,pass(),admin,doc));
+                      denied(()->RhArchive.save(s,key,bytes,admin,doc));
+                      for(int i=0;i<fields.length;i++){
+                          String[] copy=fields.clone();copy[i]+="-other";
+                          denied(()->RhArchive.preview(scope(copy),key,admin,doc));
+                      }
+                      byte[] box=RhArchive.seal(s,key,bytes);
+                      ok(!new String(box,"ISO-8859-1").contains("FICTIONAL"));
+                      for(int i:new int[]{0,10,34,35,box.length-1}){
+                          byte[] bad=box.clone();bad[i]^=1;
+                          denied(()->RhArchive.preview(s,key,admin,()->new ByteArrayInputStream(bad)));
+                      }
+                      denied(()->RhArchive.preview(s,key,admin,()->new ByteArrayInputStream(new byte[RhArchive.LIMIT+1])));
+                      denied(()->RhArchive.preview(s,key,admin,()->new ByteArrayInputStream(new byte[0])));
+                      denied(()->RhArchive.local(folder,"../bad"));
+                      AtomicInteger n=new AtomicInteger();
+                      denied(()->RhArchive.preview(s,key,()->n.incrementAndGet()<3,doc));
+                      ok(n.get()==3);
+                      denied(()->RhArchive.save(s,key,bytes,admin,new RhArchive.Target(){
+                          public OutputStream create(){return new ByteArrayOutputStream();}
+                          public InputStream read(){return new ByteArrayInputStream(new byte[80]);}
+                      }));
+                      Thread.currentThread().interrupt();
+                      try { denied(()->RhArchive.preview(s,key,admin,doc)); } finally {Thread.interrupted();}
+                      ok(Arrays.equals(bytes,RhArchive.preview(s,key,admin,doc)));
+                      String signer=new String(new char[64]).replace((char)0,'a');
+                      ok(policy(true,true,true,"institution","synthetic","CERTIFICATE",signer));
+                      ok(!policy(false,true,true,"institution","synthetic","CERTIFICATE",signer));
+                      ok(!policy(true,false,true,"institution","synthetic","CERTIFICATE",signer));
+                      ok(!policy(true,true,false,"institution","synthetic","CERTIFICATE",signer));
+                      ok(!policy(true,true,true,"personal","synthetic","CERTIFICATE",signer));
+                      ok(!policy(true,true,true,"institution","foreign","CERTIFICATE",signer));
+                      ok(!policy(true,true,true,"institution","synthetic","PAYROLL",signer));
+                      ok(!policy(true,true,true,"institution","synthetic","CERTIFICATE","wrong"));
+                      System.out.println("RH13 PASS "+args[1]+" "+count+" isolated checks");
+                  } finally {
+                      Arrays.fill(key,(char)0);
+                      if(!new File(folder,name).delete())throw new IOException("cleanup");
+                  }
+              }
+          }
+          SOURCE
+          sha256sum *.java
+          sdk="$ANDROID_HOME/platforms/android-35/android.jar"
+          if [[ ! -f "$sdk" ]]; then sdkmanager "platforms;android-35" >/dev/null; fi
+          d8="$(find "$ANDROID_HOME/build-tools" -name d8 | sort -V | tail -1)"
+          javac --release 8 -cp "$sdk" -d classes *.java
+          jar cf payload.jar -C classes .
+          java -cp "payload.jar:$sdk" cm.naxa.rh.RhArchiveLab local JVM
+          "$d8" --lib "$sdk" --min-api 26 --output dex payload.jar
+          (cd dex; zip -q ../rh13.jar classes.dex)
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          cat > rh13.sh <<'SCRIPT'
+          set -euo pipefail
+          serial=emulator-$2
+          device(){ adb -s "$serial" "$@"; }
+          test "$(device shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$(device shell getprop ro.build.version.sdk | tr -d '\r')" = "$1"
+          base="/data/local/tmp/rh13-$GITHUB_RUN_ID-$1"
+          device shell mkdir "$base"
+          trap 'device shell rm -rf "$base"' EXIT
+          device push rh13.jar "$base/bench.jar"
+          device shell chmod 444 "$base/bench.jar"
+          device shell "CLASSPATH=$base/bench.jar app_process /system/bin cm.naxa.rh.RhArchiveLab $base API$1" | tee "api$1.txt"
+          grep -E "^RH13 PASS API$1 [0-9]+ isolated checks" "api$1.txt"
+          SCRIPT
+      - name: Android 35 · Archive fictive
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          arch: x86_64
+          profile: pixel_2
+          avd-name: rh13api35
+          emulator-port: 5554
+          script: bash rh13.sh 35 5554
+      - name: Android 26 · Archive fictive
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 26
+          arch: x86
+          profile: pixel_2
+          avd-name: rh13api26
+          emulator-port: 5556
+          script: bash rh13.sh 26 5556
