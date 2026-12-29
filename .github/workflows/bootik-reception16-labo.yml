@@ -1,23 +1,74 @@
-name: BootiK · 16 · conflits sur PostgreSQL 17
+name: BootiK · 16 · réceptions simultanées sous verrou
 on:
   push:
     branches: ['qa/bootik-acces-20261228']
     paths: ['.github/workflows/bootik-reception16-labo.yml']
-permissions: {}
+permissions:
+  contents: read
+  actions: read
 jobs:
   isolated:
     runs-on: ubuntu-latest
-    timeout-minutes: 29
+    timeout-minutes: 30
     steps:
-      - name: Lire la révision Audrey en environnement jetable
+      - id: recipient
         run: |
-          set -euo pipefail
-          git init -q
-          git remote add origin https://github.com/audreymendomo23-netizen/FAMILLE-NAXA.git
-          git -c protocol.version=2 fetch -q --depth=1 --filter=blob:none --no-tags origin 1b906ad27df1c23060e311795fc5249f604d258b
-          test "$(git rev-parse FETCH_HEAD)" = 1b906ad27df1c23060e311795fc5249f604d258b
-          git checkout FETCH_HEAD -- supabase/drafts/bootik_v1.sql supabase/drafts/bootik_operations.sql supabase/drafts/bootik_auth.sql docs/bootik-n0/runtime-grants.sql supabase/drafts/bootik_payments.sql docs/bootik-n0/payment-grants.sql supabase/drafts/bootik_stock_events.sql docs/bootik-n0/stock-event-grants.sql supabase/drafts/bootik_finance.sql supabase/drafts/bootik_management.sql supabase/drafts/bootik_people.sql supabase/drafts/bootik_credit.sql supabase/drafts/bootik_returns.sql supabase/drafts/bootik_loyalty.sql supabase/drafts/bootik_staff.sql supabase/drafts/bootik_engagement.sql docs/bootik-n0/isolation.sql docs/bootik-n0/operations.sql apps/server/bootik/service.mjs apps/server/bootik/stock-import.mjs docs/bootik-n0/ret360/reception16/receptions.mjs
-          echo "PROOF Audrey $(git rev-parse FETCH_HEAD)"
+          umask 077
+          python3 -c 'import cryptography' || python3 -m pip install cryptography
+          python3 - <<'PY'
+          import os,pathlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives.serialization import Encoding,PublicFormat,PrivateFormat,NoEncryption
+          key=X25519PrivateKey.generate()
+          (pathlib.Path(os.environ["RUNNER_TEMP"])/"bk-rec.key").write_bytes(key.private_bytes(Encoding.Raw,PrivateFormat.Raw,NoEncryption()))
+          pub=key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw).hex()
+          pathlib.Path("recipient.txt").write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as out: print("key="+pub,file=out)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: bk16-${{ steps.recipient.outputs.key }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Vérifier les objets du lot isolé
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from pathlib import Path
+          import os,base64,hashlib,json,urllib.request,urllib.error,time
+          def get(path):
+              req=urllib.request.Request('https://api.github.com/repos/kenzimayaka-glitch/NAXA/'+path,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN']})
+              with urllib.request.urlopen(req,timeout=35) as response:
+                  return base64.b64decode(json.load(response)['content'])
+          path=Path(os.environ['RUNNER_TEMP'])/'bk-rec.key'
+          key=X25519PrivateKey.from_private_bytes(path.read_bytes())
+          path.unlink()
+          for i in range(95):
+              try:
+                  parts=json.loads(get('contents/.github/bootik/recv-'+os.environ['GITHUB_RUN_ID']+'.json?ref=qa%2Fbootik-acces-20261228'))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code!=404: raise
+                  time.sleep(6)
+          def open_chunk(h):
+              b=get('git/blobs/'+h)
+              aes=hashlib.sha256(key.exchange(X25519PublicKey.from_public_bytes(b[:32]))).digest()
+              return AESGCM(aes).decrypt(b[32:44],b[44:],b"bootik16")
+          data=json.loads(b"".join(open_chunk(h) for h in parts))
+          assert data["sha"]=="f4c0d1044a74add0dbbc64eefef9442258ad61d6"
+          for name,(sha,size) in data['m'].items():
+              p=Path(name)
+              assert not p.is_absolute() and '..' not in p.parts and name.startswith(('docs/bootik-n0/','apps/android/bootik/','apps/server/bootik/','packages/contracts/bootik/','packages/core-android/','supabase/drafts/bootik_'))
+              body=base64.b64decode(data["files"][name])
+              assert len(body)==size and hashlib.sha1(("blob %d\0"%size).encode()+body).hexdigest()==sha
+              p.parent.mkdir(parents=True,exist_ok=True)
+              p.write_bytes(body)
+          assert len(data['m'])==21
+          print("PROOF",data['sha'],len(data['m']),"verified")
+          PY
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
