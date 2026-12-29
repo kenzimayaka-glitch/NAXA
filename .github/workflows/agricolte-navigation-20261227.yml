@@ -5,470 +5,541 @@ on:
     paths: ['.github/workflows/agricolte-navigation-20261227.yml']
 permissions:
   contents: read
-  actions: read
 jobs:
-  navigation:
-    if: github.repository == 'kenzimayaka-glitch/NAXA'
+  audit:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.run_attempt == 1
     runs-on: ubuntu-24.04
-    timeout-minutes: 110
-    env:
-      SOURCE: ddb3f69ae4ce7cb0fb31d872c9e9025af92c2425
-      CHECKSUM: e017345b0c8aa9726b18cf83bea096b8a22e9ca1494d82a86b03aeea96919983
-      APP: agricolte-ux9
+    timeout-minutes: 5
     steps:
-      - name: Préparer le canal éphémère du runner
-        id: delivery
-        run: |
-          set -eu
-          umask 077
-          python3 - <<'PY'
-          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
-          from cryptography.hazmat.primitives import serialization as s
-          from pathlib import Path
-          import os
-          private=X25519PrivateKey.generate()
-          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
-          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
-          Path('recipient.txt').write_text(pub)
-          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
-          PY
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
-          path: recipient.txt
-          retention-days: 1
-      - name: Recevoir uniquement les entrées de recette d’Audrey et vérifier leurs empreintes Git
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          python3 - <<'PY'
-          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
-          from pathlib import Path
-          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
-          from cryptography.hazmat.primitives import hashes
-          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-          def read(path):
-              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
-              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
-          app=os.environ["APP"]
-          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=ci%2Fagricolte-immersion-09-20261229'
-          for i in range(90):
-              try:
-                  ids=json.loads(base64.b64decode(read(dest)['content']))
-                  break
-              except urllib.error.HTTPError as e:
-                  if e.code not in (404,502,503):raise
-                  time.sleep(8)
-          else: raise SystemExit('Entrée absente')
-          data=b''.join(base64.b64decode(read("git/blobs/"+sha)['content']) for sha in ids)
-          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
-          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
-          f.unlink()
-          secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
-          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
-          plain=AESGCM(aes).decrypt(data[32:44],data[44:],None)
-          assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
-          pkg=json.loads(zlib.decompress(plain))
-          assert pkg['ref']==os.environ["SOURCE"]
-          assert len(pkg["manifest"])==331 and all(x.startswith("apps/android/kultiva/") for x in pkg["manifest"])
-          for p,(mode,digest,size) in pkg['manifest'].items():
-              assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
-              b=base64.b64decode(pkg['files'][p])
-              assert len(b)==size and hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest, p
-              out=Path(p)
-              out.parent.mkdir(parents=True,exist_ok=True)
-              out.write_bytes(b)
-              out.chmod(int(mode[-3:],8))
-          print('AGRI_PACK',len(pkg['manifest']),len(plain),hashlib.sha256(plain).hexdigest())
-          PY
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version: '22'
-      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
-        with:
-          gradle-version: '8.13'
-          cache-disabled: true
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: 395f7ad447a8d973cca560ce228de47a947160ab
-          sparse-checkout: integration/FAMILLE-NAXA/apps/web/kultiva/scientific-data
+          ref: d91bc0d6bd6761a41701f4a6822547ecf69dbf78
+          sparse-checkout: .github/ci-audrey/agricolte-code8
           persist-credentials: false
-          path: asset
-      - name: Exiger exactement le corpus historique sans activer de conseils
+      - name: Contrôles de structure et refus hors ligne
+        shell: bash
         run: |
-          set -eu
-          f=apps/web/kultiva/scientific-data/evidence.json
-          mkdir -p "$(dirname "$f")"
-          cp "asset/integration/FAMILLE-NAXA/$f" "$f"
-          test "$(git hash-object "$f")" = 5ca2044f7333f1e6600f23caf6c9f4741ce77d9e
-      - name: Incorporer la photographie historique et contrôler son empreinte
-        run: |
-          bash apps/android/kultiva/prepare-hero.sh
-          for pause in 0 20 60 100; do
-            sleep "$pause"
-            if bash apps/android/kultiva/prepare-fonts.sh; then ready=1; break; else code=$?; fi
-            test "$code" = 22 || exit "$code"
-          done
-          test "${ready:-0}" = 1
-      - id: build
-        name: Compiler le paquet non signé et les sondes natives
-        run: |
-          set -eu
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' 'platform-tools' >/dev/null
-          app=apps/android/kultiva
-          cat > "$RUNNER_TEMP/central.gradle" <<'GRADLE'
-          settingsEvaluated { settings ->
-              [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories].each { repos ->
-                  def central = repos.findByName('MavenRepo')
-                  def portal = repos.findByName('Gradle Central Plugin Repository')
-                  if (central != null) repos.remove(central)
-                  if (portal != null) repos.remove(portal)
-                  repos.maven { url = uri('https://maven-central.storage-download.googleapis.com/maven2/') }
-                  if (central != null) repos.mavenCentral()
-                  if (portal != null) repos.gradlePluginPortal()
-              }
-          }
-          GRADLE
-          tasks=(assembleRelease assembleDebug assembleDebugAndroidTest)
-          build_ok=0
-          for backoff in 0 35; do
-            sleep "$backoff"
-            if timeout -k 20s 22m gradle -I "$RUNNER_TEMP/central.gradle" --no-daemon -Dorg.gradle.internal.repository.max.retries=2 -Dorg.gradle.internal.repository.initial.backoff=3000 --max-workers=2 -Dorg.gradle.jvmargs="-Xmx6g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" -p apps/android/kultiva --stacktrace "${tasks[@]}" >"$RUNNER_TEMP/build.log" 2>&1; then
-              build_ok=1
-              break
-            fi
-            grep -Eq 'status code 429|status code 50[234]|timed out|Connection reset' "$RUNNER_TEMP/build.log" || break
-            grep -Eo 'https://[[:alnum:].-]+/' "$RUNNER_TEMP/build.log" | grep -E '^https://(repo.maven.apache.org|plugins.gradle.org|dl.google.com|repo1.maven.org|services.gradle.org)/$' | sort | uniq -c | head -8 || true
-            echo AGRI_BUILD_THROTTLED
-          done
-          test "$build_ok" = 1 || {
-            grep -Ei '(^e: |D8:|Caused by:|.class|too (large|many|long)|exceeds|limit of |cannot fit)' "$RUNNER_TEMP/build.log" | grep -Eo '[[:alnum:]_$-]+\.class|[[:alnum:]]+\.kt:[0-9]+:[0-9]+|[Tt]oo (large|many|long)|[Ff]ile name too long|[Mm]ethod too large|[Mm]ethod code|[Rr]egister|[Pp]arameter|[Ll]imit of [0-9]+|[Cc]ompilation failed|[Ss]tack [Mm]ap|[Dd]uplicate class|[Cc]annot fit|[Jj]ava heap space|[Mm]aximum|[Nn]o space left|[Ii]nvalid [[:alnum:]]+|[Uu]nresolved reference' | cut -c1-130 | sort | uniq -c | head -40 || true
-            grep -Eo '[[:alnum:]]+\.kt:[0-9]+:[0-9]+' "$RUNNER_TEMP/build.log" | head -30 || true
-            grep -Eo 'Could not (resolve|download|find|GET|HEAD)|[a-zA-Z]+Exception|[a-zA-Z]+Error|timed out|[Uu]nresolved reference|Failed to install|[Dd]aemon disappeared|status code [0-9]+|not found|> Task :[a-zA-Z]+ FAILED|Could not determine|No space left|out of memory|Unable to resolve|[Cc]onnection reset' "$RUNNER_TEMP/build.log" | sort | uniq -c | head -30 || true
-            grep -Eo '[[:alnum:]]+Test > [[:alnum:]_]+ FAILED|[[:alnum:]]+Test\.kt:[0-9]+|[0-9]+ tests completed, [0-9]+ failed' "$RUNNER_TEMP/build.log" | head -30 || true
-            grep -Eo 'Missing class [a-zA-Z0-9_.]+|[a-zA-Z]+Exception|:[a-zA-Z]+ FAILED|[a-zA-Z_.]+.kts:[0-9]+|Unresolved reference|[a-z]+ failed|[a-zA-Z]+Error|Compilation error|[a-zA-Z]+ requires opt-in' "$RUNNER_TEMP/build.log" | grep -v 'cm\.naxa' | sort | uniq -c | head -20 || true
-            grep -Eo 'Argument type mismatch|Cannot infer type|Cannot access|No parameter with name|must be marked|Return type mismatch|Overload resolution ambiguity|Unresolved reference|opt-in' "$RUNNER_TEMP/build.log" | sort | uniq -c || true
-            exit 1
-          }
-          apk=$(find "$app/build/outputs/apk/release" -name '*.apk' -print -quit)
-          testapk=$(find "$app/build/outputs/apk/androidTest/debug" -name '*.apk' -print -quit)
-          debugapk=$(find "$app/build/outputs/apk/debug" -name '*.apk' -print -quit)
-          cp "$debugapk" "$RUNNER_TEMP/debug.apk"
-          cp "$testapk" "$RUNNER_TEMP/test.apk"
-          tools="$ANDROID_HOME/build-tools/36.0.0"
-          mkdir -p "$RUNNER_TEMP/bundle"
-          "$tools/zipalign" -c -P 16 4 "$apk"
-          ! "$tools/apksigner" verify "$apk" >/dev/null 2>&1 || exit 1
-          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/info"
-          grep -q "^package: name='cm.naxa.kultiva' versionCode='9' versionName='0.2.4'" "$RUNNER_TEMP/info"
-          ! grep -q 'application-debuggable' "$RUNNER_TEMP/info" || exit 1
-          cp "$apk" "$RUNNER_TEMP/bundle/Agricolte-0.2.4-9-unsigned.apk"
-          echo "AGRI_UNSIGNED $(stat -c %s "$apk") $(sha256sum "$apk"|cut -d' ' -f1)"
-          echo "AGRI_DEBUG $(sha256sum "$debugapk"|cut -d' ' -f1)"
-          echo "AGRI_TEST $(sha256sum "$testapk"|cut -d' ' -f1)"
-          test -c /dev/kvm
-          if ! test -w /dev/kvm; then
-            sudo chgrp "$(id -g)" /dev/kvm
-            sudo chmod g+rw /dev/kvm
-          fi
-          test -w /dev/kvm
-          cat > "$RUNNER_TEMP/access.sh" <<'CHECK'
-          set -Eu
-          trap 'echo "AGRI_ERROR_LINE $LINENO"' ERR
-          serial=$(adb get-serialno)
-          [[ "$serial" =~ ^emulator-[0-9]+$ ]]
-          device() { timeout -k 5s 180s adb -s "$serial" "$@"; }
-          line() { device shell "$@" | tr -d '\r'; }
-          monotonic() { python3 -c 'import time; print(time.monotonic_ns()//1000000)'; }
-          test "$(line getprop ro.kernel.qemu)" = 1
-          pkg=cm.naxa.kultiva
-          dir="$RUNNER_TEMP/results"
-          mkdir -p "$dir"
+          set -euo pipefail
+          umask 077
+          input="$PWD/.github/ci-audrey/agricolte-code8/distribution.yml.in"
+          cd "$RUNNER_TEMP"
+          mkdir agri-check
+          cd agri-check
+          cat >prepare10.py <<'PY'
+          """Offline review only. Produces inert bytes in memory. No network, signing or Git writes."""
+          from pathlib import Path
+          import base64, hashlib, json, subprocess, sys, zlib
+          
+          SOURCE = "4de0daab0598167bd277630dbe0084fba4ef80ca"
+          OLD = "2fb7ac794561a564264c2f4780ab648d208abf167dbe4510b62780cd588d2827"
+          PACK = "3fa7ffe35fbd7e223f92f0023d1c19080db35ede96926848376d6d5d514cbb25"
+          MANIFEST = "dacbadcfeca44a8e078cc5c705f9f304ebdf78d1377126d6595a06cf44b2b856"
+          UNSIGNED = "31d6c3ec65c9884bc91d603f4ef73467fa74926764a848f1d89f08f98801b83a"
+          CERT = "294d42e850badb2e6c3bac77daafe6ff12ab4999d5e75eb9ee50b0e05e852ce7"
+          ROOT = "apps/android/kultiva/"
+          def sha(data):
+              return hashlib.sha256(data).hexdigest()
+          
+          def need(ok):
+              if not ok:
+                  raise ValueError("Input not admitted")
+          
+          def encode(x):
+              return json.dumps(x,separators=(",",":")).encode()
+          
+          def verify_tree(repository):
+              def git(*args):
+                  return subprocess.check_output(["git","--no-replace-objects",*args],cwd=repository)
+              tree=git("ls-tree","-rz",SOURCE,"--",ROOT).rstrip(b"\0")
+              entries={}
+              for row in tree.split(b"\0"):
+                  info,name=row.decode().split("\t",1)
+                  if name==ROOT+"README.md":continue
+                  mode,kind,digest=info.split()
+                  need((mode,kind)==("100644","blob") and name.startswith(ROOT))
+                  entries[name]=digest
+              entries=dict(sorted(entries.items()))
+              need(len(entries)==331 and sha(encode(entries))==MANIFEST)
+              result=dict(ref=SOURCE,manifest={},files={})
+              for name,digest in entries.items():
+                  data=git("cat-file","blob",digest)
+                  need(hashlib.sha1(b"blob %d\0"%len(data)+data).hexdigest()==digest)
+                  result["manifest"][name]=["100644",digest,len(data)]
+                  result["files"][name]=base64.b64encode(data).decode()
+              packed=zlib.compress(encode(result),9)
+              need(len(packed)==1244906 and sha(packed)==PACK)
+              return packed
+          
+          def render(previous):
+              need(len(previous)==63697 and sha(previous)==OLD)
+              w=previous.decode()
+              for old,new,count in [
+                ("5778879fbb9aa1cd0f09d97e4d1766e59b9f77f3",SOURCE,1),
+                ("c5bc57d76de4a23c815ca9b2075f0284c269d863f30eb6e4fecbf15c7e6cfbe6",PACK,1),
+                ("len(pkg['manifest'])==321","len(pkg['manifest'])==331",1),
+                ("versionCode='8'","versionCode='10'",3),
+                ('"code",8)','"code",10)',1),
+                ("apk.stat().st_size==16851228","apk.stat().st_size==19019446",1),
+                ("8efa90d0f62f94410a9114291c6756937efdf89dd008bc13907c70a002134328",UNSIGNED,2),
+              ]:
+                  need(w.count(old)==count)
+                  w=w.replace(old,new)
+              for guard in ("github.actor == github.repository_owner","github.run_attempt == 1",
+                            "inputs.approved_sha == github.sha","environment: production"):
+                  need(w.count(guard)==3)
+              need(CERT in w and w.count("cmp -s before after")==2)
+              need(w.count("device install --no-streaming -r")==2)
+              need(w.count("for old in v5 v6; do")==4 and w.count('upgrade_one "$input/../previous/$old.apk"')==2)
+              return w.encode()
+          
+          if __name__=="__main__":
+              candidate=render(Path(sys.argv[1]).read_bytes())
+              package=verify_tree(sys.argv[2])
+              need(sha(Path(sys.argv[3]).read_bytes())==UNSIGNED)
+              print("INACTIVE",len(candidate),sha(candidate),len(package),sha(package))
+          PY
+          cat >prepare_dual_api.py <<'PY'
+          """Render an inert review artifact from the approved Agricolte code 8 model only.
+          No Git operations, workflow dispatch, secrets, keys, APKs or device operations here.
+          """
+          from pathlib import Path
+          import hashlib
+          import sys
+          import textwrap
+          
+          PIN = "69520baa0b177bbd6e2e628c21ed35940783f0a5b857537242f20a857ceba227"
+          START = "      - name: Tester hors ligne sur un émulateur vierge\n"
+          END = "      - name: Chiffrer la remise uniquement après les trois installations\n"
+          
+          
+          def require(condition):
+              if not condition:
+                  raise ValueError("Unexpected input")
+          
+          
+          def replace_once(data, old, new):
+              require(data.count(old) == 1)
+              return data.replace(old, new)
+          
+          
+          def split(data):
+              require(data.count(START) == data.count(END) == 1)
+              i, j = data.index(START), data.index(END)
+              require(i < j)
+              return data[:i], data[i:j], data[j:]
+          
+          
+          def render_step(step, api, abi):
+              step = replace_once(step, START, START.rstrip() + f" API {api}\n")
+              start = step.index("          image=''\n")
+              end = step.index('          [[ -x "$sdk/emulator/emulator" ]]')
+              definition = f"""          image='system-images;android-{api};google_apis;{abi}'
+                    need=()
+                    if [[ ! -f "$sdk/system-images/android-{api}/google_apis/{abi}/system.img" ]]; then need+=("$image"); fi
+                    printf 'AGRI_UPGRADE_TARGET {api}\\n' >&3
+          """
+              step = step[:start] + definition + step[end:]
+              step = replace_once(step, "            ready\n",
+                  "            ready\n" +
+                  f"""            [[ $(device shell getprop ro.build.version.sdk | tr -d '\\r') == {api} ]]
+                      [[ $(device shell getprop ro.kernel.qemu | tr -d '\\r') == 1 ]]
+          """)
+              if api == 26:
+                  # API 26 does not expose the newer connectivity command. Reboot the same AVD.
+                  start = step.index('            device shell cmd connectivity airplane-mode enable\n')
+                  end = step.index('            for old in v5 v6; do\n', start)
+                  airplane = r"""device shell settings put global airplane_mode_on 1
+          device shell settings put global wifi_on 0
+          device shell settings put global mobile_data 0
+          previous=$(device shell settings get global boot_count | tr -d '\r')
+          [[ $previous =~ ^[0-9]+$ ]]
+          device reboot
           sleep 10
-          api=$(line getprop ro.build.version.sdk)
-          echo AGRI_API "$api"
-          test "$api" = 26 || test "$api" = 35
-          if test "$api" = 26; then
-            device shell settings put global airplane_mode_on 1
-            echo AGRI_SET_AIRPLANE
-            device shell settings put global wifi_on 0
-            device shell settings put global mobile_data 0
-            echo AGRI_SET_RADIOS
-            test "$(line settings get global airplane_mode_on)" = 1
-            before=$(line settings get global boot_count)
-            test "$(line getprop ro.kernel.qemu)" = 1
-            echo AGRI_RESTART
-            device reboot || echo AGRI_ADB_RECONNECT
-            sleep 10
-            timeout 160s adb -s "$serial" wait-for-device
-            for i in {1..90}; do
-              if test "$(line getprop sys.boot_completed)" = 1; then break; fi
-              sleep 2
-            done
-            test "$(line getprop sys.boot_completed)" = 1
-            test "$(line getprop ro.kernel.qemu)" = 1
-            after=$(line settings get global boot_count)
-            [[ "$after" =~ ^[0-9]+$ && "$after" -gt "$before" ]]
-            device shell input keyevent KEYCODE_WAKEUP
-            device shell input keyevent 82
-            sleep 6
-            test "$(line settings get global airplane_mode_on)" = 1
-            test "$(line settings get global wifi_on)" = 0
-            device emu gsm data off >/dev/null
-            sleep 8
-            offline() {
-              test "$(line settings get global airplane_mode_on)" = 1 || return 1
-              test "$(line settings get global wifi_on)" = 0 || return 1
-              line dumpsys connectivity | awk '/Active default network:/{active++;if($NF!="none")bad++} /state: CONNECTED/{bad++} END{exit(active!=1||bad>0)}' || return 1
-              for fam in -4 -6; do
-                routes=$(line ip "$fam" route show table main)
-                printf '%s\n' "$routes" | awk '$1=="default"||$1=="Error:"||$1=="RTNETLINK"{bad++} END{exit(bad>0)}' || return 1
-              done
-              echo AGRI_NO_DEFAULT_NETWORK
-            }
-            offline
-            echo AGRI_OFFLINE_BOOT_OK
-          else
-            device shell cmd connectivity airplane-mode enable
-          fi
-          if test "$api" = 35; then
-            device shell svc wifi disable
-            offline() {
-              test "$(line settings get global airplane_mode_on)" = 1 || return 1
-              test "$(line settings get global wifi_on)" = 0 || return 1
-            }
-          fi
-          test "$(line settings get global airplane_mode_on)" = 1
-          start=$(monotonic)
-          device shell wm size 720x1520
-          device shell wm density 320
-          if test "$api" -ge 29; then device shell cmd uimode night no; fi
-          device shell settings put global animator_duration_scale 1
-          device shell settings put global transition_animation_scale 1
+          timeout 160s "$sdk/platform-tools/adb" -s emulator-5554 wait-for-device
+          for ((n=0;n<90;n++)); do kill -0 "$child"; if ready; then break; fi; sleep 2; done
+          ready
+          current=$(device shell settings get global boot_count | tr -d '\r')
+          [[ $current =~ ^[0-9]+$ && $current -gt $previous ]]
+          [[ $(device shell getprop ro.kernel.qemu | tr -d '\r') == 1 ]]
+          [[ $(device shell getprop ro.build.version.sdk | tr -d '\r') == 26 ]]
           device shell input keyevent KEYCODE_WAKEUP
           device shell input keyevent 82
-          device shell input keyevent KEYCODE_HOME
-          evidence="$RUNNER_TEMP/bundle/api$api"
-          mkdir -p "$evidence"
-          cd "$dir"
-          fail=0
-          device install --no-streaming -t "$RUNNER_TEMP/debug.apk" > install
-          grep -q Success install
-          device install --no-streaming -t "$RUNNER_TEMP/test.apk" > install
-          grep -q Success install
-          for target in "$pkg" "$pkg.test"; do
-            remote=$(line pm path "$target" | sed -n 's/^package://p')
-            [[ "$remote" =~ ^/data/app/.*/base.apk$ ]]
-            device pull "$remote" "$dir/copied" >/dev/null 2>&1
-            if test "$target" = "$pkg"; then cmp "$RUNNER_TEMP/debug.apk" "$dir/copied"; else cmp "$RUNNER_TEMP/test.apk" "$dir/copied"; fi
-          done
-          offline
           device shell settings put system screen_off_timeout 1800000
-          device shell am start -W -n "$pkg/.MainActivity" >open
-          awk '/^TotalTime:/{print "AGRI_START",$2+0}' open
-          sleep 3
-          device shell input keyevent KEYCODE_HOME
-          sleep 2
-          device shell am start -W -n "$pkg/.MainActivity" >resume
-          awk '/^TotalTime:|^WaitTime:|^LaunchState:/{print "AGRI_RESUME",$1,$2}' resume
-          device shell am start -W --activity-single-top -n "$pkg/.MainActivity" >warm
-          awk '/^TotalTime:|^WaitTime:|^LaunchState:/{print "AGRI_WARM",$1,$2}' warm
-          device shell am force-stop "$pkg"
-          testcase(){
-            local label="$1" expected="$2" names="$3" result=0
-            shift 3
-            echo AGRI_CASE "$label"
-            offline || return 1
-            device shell am force-stop "$pkg"
-            timeout -k 15s 680s adb -s "$serial" shell am instrument -w -e agricolteIsolated true "$@" -e class "$names" cm.naxa.kultiva.test/androidx.test.runner.AndroidJUnitRunner >"$label" 2>&1 || result=$?
-            if test "$result" = 0 && grep -Fq "OK ($expected)" "$label"; then
-              echo AGRI_PASS "$label" "$expected" protected "$(grep -c 'AGRI_SECURE_SKIP=' "$label" || true)"
-              return 0
-            fi
-            echo AGRI_FAIL "$label" "$result"
-            grep -Eo '[a-zA-Z]+Test\.kt:[0-9]+|[A-Za-z]+\.kt:[0-9]+|[a-zA-Z]+Exception|[a-zA-Z]+Error|Tests run: [0-9]+|Failures: [0-9]+|TouchSize [a-zA-Z]+ [0-9.]+ [0-9.]+|No node|No matching|Unable to resolve|Process crashed|INSTRUMENTATION_FAILED|TalkBack[A-Za-z]+|CompactScreenWidth|DoubleScale|WideScreenWidth|NormalScale|Expected exactly|Failed to (assert|perform)|AccessibilityNode|Assertion failed|[0-9]+ nodes|Failed to load|No activities' "$label" | sort | uniq -c | head -32 || true
-            return 1
-          }
-          device shell settings put system font_scale 1.0
-          device shell input keyevent KEYCODE_HOME
-          sleep 2
-          device shell settings put system font_scale 1.0
-          device shell input keyevent KEYCODE_HOME
-          sleep 2
-          testcase actual '1 test' "$pkg.ActualFieldEntryTest" || fail=1
-          device logcat -d -s AGR_START_PROBE:I | grep -Eo 'fieldMs=[0-9]+ first=(true|false)' | tail -1 | sed 's/^/AGRI_ENTRY /' || true
-          device logcat -d -s AGR_START_PROBE:I | grep -Eo 'tabs=[0-9]+ late=[0-9]+ maxUs=[0-9]+ p95Us=[0-9]+ over700=[0-9]+ lost=[0-9]+' | tail -1 | sed 's/^/AGRI_RENDER /' || true
-          for phase in day night; do
-            night=no
-            lang=fr
-            rtl=no
-            if test "$phase" = night; then night=yes; lang=en; rtl=yes; fi
-            device shell input keyevent KEYCODE_HOME
-            sleep 1
-            device shell screenrecord --size 720x1520 --bit-rate 1600000 --time-limit 45 "/sdcard/start-$phase.mp4" >"film-$phase.log" 2>&1 &
-            capture=$!
-            sleep 1
-            testcase "family-$phase" '1 test' "$pkg.FamilyLaunchTest#familyAndLanding" -e night "$night" -e language "$lang" -e rtl "$rtl" || fail=1
-            device shell 'kill -2 $(pidof screenrecord)' >/dev/null 2>&1 || true
-            wait "$capture" || true
-            if device pull "/sdcard/start-$phase.mp4" "$evidence/start-$phase.mp4" >/dev/null 2>&1; then
-              if grep -aq moov "$evidence/start-$phase.mp4" && grep -aq mdat "$evidence/start-$phase.mp4"; then
-                echo AGRI_START_CLIP "$phase" "$(stat -c %s "$evidence/start-$phase.mp4")"
-              else fail=1; fi
-            else echo AGRI_START_CLIP_MISSING "$phase"; fail=1; fi
+          device emu gsm data off
+          sleep 8
+          [[ $(device shell settings get global wifi_on | tr -d '\r') == 0 ]]
+          device shell dumpsys connectivity | tr -d '\r' | awk '/Active default network:/{a++; if($NF!="none")bad++} /state: CONNECTED/{bad++} END{exit(a!=1||bad>0)}'
+          for fam in -4 -6; do
+              device shell ip "$fam" route show table main | tr -d '\r' | awk '$1=="default"||$1=="Error:"||$1=="RTNETLINK"{bad++} END{exit(bad>0)}'
           done
-          testcase 'exit' '3 tests' "$pkg.FamilyLaunchTest#interruptedNeverReplays,$pkg.FamilyLaunchTest#destinationReadyDoesNotWaitForAFrame,$pkg.FamilyLaunchTest#genuineTapReachesDestinationDuringReveal" || fail=1
-          device shell settings put global animator_duration_scale 0
-          device shell settings put global transition_animation_scale 0
-          sleep 1
-          testcase 'still' '1 test' "$pkg.FamilyLaunchTest#familyAndLanding" -e reduced yes -e language fr || fail=1
-          device exec-out run-as "$pkg" tar -cf - files/references >"$evidence/start.tar"
-          python3 - "$evidence/start.tar" <<'START' || fail=1
-          import sys,tarfile,hashlib
-          with tarfile.open(sys.argv[1]) as t:
-              frames=[m for m in t if m.name.endswith('.png')]
-              print("AGRI_START_FRAMES",len(frames))
-              for m in frames: assert t.extractfile(m).read(8)==bytes.fromhex('89504e470d0a1a0a')
-              raise SystemExit(int(len(frames)!=20))
-          START
-          device shell settings put global animator_duration_scale 1
-          device shell settings put global transition_animation_scale 1
-          device shell am force-stop "$pkg"
-          device shell pm clear "$pkg" >/dev/null
-          device shell input keyevent KEYCODE_HOME
-          sleep 2
-          testcase changes '4 tests' "$pkg.FieldExperienceTest,$pkg.PlanEvidenceTest" || fail=1
-          testcase refusals '4 tests' "$pkg.DoctorInputAndroidTest,$pkg.SensitiveWindowTest" || fail=1
-          device shell pm grant "$pkg" android.permission.CAMERA
-          testcase lens '1 test' "$pkg.LensDeviceTest" || fail=1
-          device shell am force-stop "$pkg"
-          device shell pm revoke "$pkg" android.permission.CAMERA
-          device shell pm clear "$pkg" >/dev/null
-          device shell input keyevent KEYCODE_HOME
-          sleep 2
-          device shell screenrecord --size 720x1520 --bit-rate 1800000 --time-limit 75 /sdcard/agri.mp4 >video.log 2>&1 &
-          rec=$!
-          sleep 2
-          testcase sequence '1 test' "$pkg.LargeTextNavigationTest#visualMenusAndBackNavigation" || fail=1
-          device shell 'kill -2 $(pidof screenrecord)' >/dev/null 2>&1 || true
-          wait "$rec" || true
-          if device pull /sdcard/agri.mp4 "$evidence/navigation.mp4" >/dev/null 2>&1; then
-            python3 - "$evidence/navigation.mp4" <<'CLIP'
-          from pathlib import Path
-          import sys,hashlib
-          v=Path(sys.argv[1]).read_bytes()
-          assert all(x in v for x in (b"ftyp",b"mdat",b"moov"))
-          print("AGRI_CLIP",len(v),hashlib.sha256(v).hexdigest())
-          CLIP
-          else echo AGRI_CLIP_MISSING; fail=1; fi
-          device shell dumpsys gfxinfo "$pkg" > gfx
-          awk '/Total frames rendered:|Janky frames:|95th percentile:/{print "AGRI_RENDER",$0}' gfx |head -6
-          device shell dumpsys meminfo "$pkg" |awk '/TOTAL PSS:/{print "AGRI_PSS",$3}' | head -1
-          for label in home doctor-menu; do
-            device exec-out run-as "$pkg" cat "files/agricolte-$label.png" >"$evidence/$label.png"
-          done
-          device shell am force-stop "$pkg"
-          device shell settings put global animator_duration_scale 0
-          device shell settings put global transition_animation_scale 0
-          device shell wm size 640x1480
-          device shell wm density 320
-          device shell settings put system font_scale 2.0
-          sleep 5
-          testcase layout '3 tests' "$pkg.FieldLayoutTest" || fail=1
-          testcase profile '3 tests' "$pkg.ProfileLandscapeTest" || fail=1
-          testcase compact '2 tests' "$pkg.DestinationCoverageTest" -e agricolteFrames light -e displayCheck compact -e keyboard true || fail=1
-          if test "$api" = 35; then
-            device shell am force-stop "$pkg"
-            device shell settings put system font_scale 1.0
-            device shell wm size 1440x1120
-            device shell wm density 240
-            device shell cmd uimode night yes
-            sleep 6
-            service=$(device shell cmd package query-services --brief -a android.accessibilityservice.AccessibilityService | tr -d '\r' | grep -Eo 'com.google.android.marvin.talkback/[.a-zA-Z0-9]+TalkBackService' | head -1)
-            test -n "$service" || service=com.google.android.marvin.talkback/com.google.android.marvin.talkback.TalkBackService
-            device shell settings put secure enabled_accessibility_services "$service"
-            device shell settings put secure accessibility_enabled 1
-            sleep 6
-            device shell input keyevent KEYCODE_HOME
-            sleep 2
-            testcase wide '2 tests' "$pkg.DestinationCoverageTest" -e agricolteFrames dark -e displayCheck wide -e talkback true || fail=1
-            device shell settings put secure accessibility_enabled 0
-            device shell settings delete secure enabled_accessibility_services
-          fi
-          device exec-out run-as "$pkg" tar -cf - files/review >"$evidence/screens.tar"
-          python3 - "$evidence" <<'SHOTS'
-          import sys,tarfile,hashlib
-          from pathlib import Path
-          d=Path(sys.argv[1])
-          with tarfile.open(d/'screens.tar') as t:
-              for layout in ['light-fr','light-en']+(['dark-fr','dark-en'] if d.name=='api35' else []):
-                  images=[k for k in t.getnames() if k.startswith('files/review/'+layout+'/') and k.endswith('.jpg')]
-                  print("AGRI_CAPTURE",layout,len(images))
-                  assert images and all(t.extractfile(k).read(2)==b'\xff\xd8' for k in images)
-          for f in d.iterdir():
-              print("AGRI_EVIDENCE",f.name,f.stat().st_size,hashlib.sha256(f.read_bytes()).hexdigest())
-              assert f.stat().st_size>100
-          SHOTS
-          offline
-          exit "$fail"
-          CHECK
-      - name: Parcours et captures sur API 35
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        timeout-minutes: 36
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 35
-          arch: x86_64
-          target: google_apis
-          disable-animations: false
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back emulated -camera-front none
-          profile: pixel_5
-          script: bash "$RUNNER_TEMP/access.sh"
-      - name: Parcours et captures sur API 26
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        timeout-minutes: 36
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 26
-          arch: x86
-          target: google_apis
-          disable-animations: false
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back emulated -camera-front none
-          profile: pixel_5
-          script: bash "$RUNNER_TEMP/access.sh"
-      - name: Chiffrer le paquet non signé et les preuves natives
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: |
-          python3 - <<'PY'
-          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
-          from cryptography.hazmat.primitives import hashes,serialization
-          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-          import os,shutil,hashlib
-          from pathlib import Path
-          d=Path(os.environ['RUNNER_TEMP'])
-          z=Path(shutil.make_archive(str(d/'private'),'zip',str(d/'bundle'))).read_bytes()
-          label=b'agricolte-ux9:'+os.environ['GITHUB_RUN_ID'].encode()
-          secret=X25519PrivateKey.generate()
-          public=secret.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)
-          shared=secret.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('cc61fe0b3045f5abf20d22adbce0258b2d5902a2a6abe83631c1d5fd891a5d11')))
-          key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=label).derive(shared)
-          nonce=os.urandom(12)
-          box=public+nonce+AESGCM(key).encrypt(nonce,z,label)
-          assert AESGCM(key).decrypt(nonce,box[44:],label)==z
-          (d/'agri09.bin').write_bytes(box)
-          print("AGRI_BOX",len(box),hashlib.sha256(box).hexdigest())
+          """
+                  step = step[:start] + textwrap.indent(airplane," "*12) + step[end:]
+                  # Never erase evidence. Require clean crash/ANR buffers before and after.
+                  step = replace_once(step,"          run_one() {\n",r"""          no_incident() {
+                      device logcat -d -b crash >before_crashes || return 1
+                      device logcat -d -b events -s am_anr:I am_crash:I >before_events || return 1
+                      if grep -Fq 'cm.naxa.kultiva' before_crashes before_events; then return 1; fi
+                    }
+                    run_one() {
+          """)
+                  require(step.count("device logcat -b crash -b events -c") == 2)
+                  step = step.replace("device logcat -b crash -b events -c","no_incident")
+                  step = replace_once(step,"declare -f device ready run_one", "declare -f device ready no_incident run_one")
+              step = replace_once(step,"            for old in v5 v6; do\n            " + '  upgrade_one',
+                  r"""            [[ $(device shell settings get global airplane_mode_on | tr -d '\r') == 1 ]]
+                      for old in v5 v6; do
+                        upgrade_one""")
+              step = replace_once(step, '              run_one "$file" "$slug"',
+                  r"""              [[ $(device shell settings get global airplane_mode_on | tr -d '\r') == 1 ]]
+                        run_one "$file" "$slug" """.rstrip())
+              for invariant in ("upgrade_one()", "cmp -s before after", 'cmp -s "$expected" observed.apk',
+                                "device install --no-streaming -r", "launch_checked", "apksigner",
+                                "setpriv", "--no-new-privs", "unshare --net", "AGRI_UPGRADE_%s OK",
+                                "AGRI_ANDROID_START_MS_FRAMES_JANK", "trap finish EXIT"):
+                  require(invariant in step)
+              return step
+          
+          
+          def render(raw):
+              require(hashlib.sha256(raw).hexdigest() == PIN)
+              prefix, step, suffix = split(raw.decode())
+              steps = render_step(step,35,"x86_64") + render_step(step,26,"x86")
+              return (prefix + steps + suffix).encode()
+          
+          
+          if __name__ == "__main__":
+              path = Path(sys.argv[1])
+              draft = render(path.read_bytes())
+              out = Path(sys.argv[2])
+              require(out.suffix == ".in" and out.name == "agricolte-api26-35.yml.in")
+              with out.open("xb") as stream:
+                  stream.write(draft)
+              print("AGRI_DUAL",len(draft),hashlib.sha256(draft).hexdigest())
           PY
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        with:
-          name: agricolte-ux9-private
-          path: ${{ runner.temp }}/agri09.bin
-          retention-days: 7
-          compression-level: 0
-          if-no-files-found: error
+          cat >audit10.py <<'PY'
+          """Static and refusal checks only. No Android access and no artificial elapsed interval."""
+          import ast,contextlib,io,json,pathlib,sys,subprocess,tempfile
+          from review72 import review
+          from prepare10 import render,sha,need
+          
+          def rejected(task):
+              try:task()
+              except ValueError:return
+              raise RuntimeError("unexpected acceptance")
+          
+          def main():
+              old=pathlib.Path(sys.argv[1]).read_bytes()
+              raw=render(old)
+              need(sha(raw)=="8bf196503aff5037159d0b720f61117808a4abade54f5acab0e970293072d6d4")
+              rejected(lambda:render(old+b" "))
+              rejected(lambda:render(raw))
+              print("AGRI_INACTIVE",len(raw),sha(raw))
+              for file in pathlib.Path(".").glob("*.py"):
+                  compile(file.read_text(),file.name,"exec")
+              steps=json.loads(subprocess.check_output([sys.executable,"etapes.py"]))
+              need(len(steps)==18)
+              for i,step in enumerate(steps):
+                  need(step["id"]=="s%02d"%i and step["run"].endswith("endurance10.py %d"%i))
+                  if i:need(("steps.s%02d.outputs.receipt"%(i-1)) in step["env"]["AGRI_PREVIOUS_RECEIPT"])
+              astroot=ast.parse(pathlib.Path("endurance10.py").read_text())
+              end=next(n for n in ast.walk(astroot) if isinstance(n,ast.If) and ast.unparse(n.test)=="segment == 17")
+              calls=[ast.unparse(n.value) for n in end.body if isinstance(n,ast.Expr)]
+              need(calls[-2:]==["record('checkpoint')","record('finished')"])
+              need(any("mono() - start >= 259200" in s for s in calls))
+              need(any("Code8DeltaProbe#checkpoint" in s for s in calls))
+              with tempfile.TemporaryDirectory() as root:
+                  p=pathlib.Path(root)
+                  log=p/"journal"
+                  report=p/"steps"
+                  identity=dict(run="1",job="audit",revision="1"*40,source="4de0daab0598167bd277630dbe0084fba4ef80ca",apk="2"*64,tests="3"*64,host_boot="4"*64,avd="emulator-5554")
+                  log.write_text("")
+                  report.write_text("")
+                  rejected(lambda:review(log,report,identity))
+                  marker="".join(f"AGRI_RECEIPT {i} {'a'*64}\n" for i in range(18))
+                  report.write_text(marker)
+                  rejected(lambda:review(log,report,identity))
+                  rejected(lambda:review(log,report,dict(identity,avd="phone")))
+                  rejected(lambda:review(log,report,dict(identity,source="0"*40)))
+                  report.write_text(marker+"AGRI_INTERRUPTED 0\n")
+                  rejected(lambda:review(log,report,identity))
+                  report.write_text(marker)
+                  log.write_text("{")
+                  rejected(lambda:review(log,report,identity))
+              print("AGRI_PROTOCOL 18 STEPS FINAL_CHECKPOINT 6 REFUSALS NO_ELAPSED_CREDIT")
+          if __name__=="__main__":main()
+          PY
+          cat >endurance10.py <<'PY'
+          """Inactive Agricolte fixture. A single Jobly job, fresh offline API 35 AVD only."""
+          import datetime as dt
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import subprocess
+          import sys
+          import time
+          import importlib.util
+          def checked_input(filename, expected):
+              source=Path(__file__).resolve().parent.parent / filename
+              body=source.read_bytes()
+              if hashlib.sha1(b"blob %d\0"%len(body)+body).hexdigest()!=expected:
+                  raise RuntimeError("fixture identity")
+              return source
+          helper=checked_input("soak_receipt.py","e39d736bb1eecf44f60fb455f5b637ea87d3900b")
+          checked_input("Code8OfflineProbe.kt","3c62a8a8d17d5d9204b89c1e94b21cd978d150b4")
+          checked_input("Code8DeltaProbe.kt","f1bcf9d524cc36207e5789f5d96d0fbc10975322")
+          spec=importlib.util.spec_from_file_location("agri_receipts",helper)
+          receipts=importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(receipts)
+          verify_prefix,seal=receipts.verify_prefix,receipts.seal
+          
+          def require(ok, label):
+              if not ok:
+                  raise RuntimeError(label)
+          
+          env = os.environ
+          require(env.get("GITHUB_ACTIONS") == "true" and env.get("GITHUB_REPOSITORY") == "kenzimayaka-glitch/NAXA", "Jobly only")
+          require(env.get("GITHUB_REF") == "refs/heads/ci/agricolte-immersion-09-20261229", "wrong branch")
+          require(env.get("RUNNER_ENVIRONMENT") == "self-hosted" and env.get("GITHUB_RUN_ATTEMPT") == "1", "runner")
+          require(env.get("AGRICOLTE_SOURCE") == "4de0daab0598167bd277630dbe0084fba4ef80ca", "source")
+          serial = env["ANDROID_SERIAL"]
+          require(re.fullmatch(r"emulator-[0-9]+", serial), "no device")
+          pkg = "cm.naxa.kultiva"
+          segment = int(sys.argv[1])
+          require(0 <= segment < 18, "segment")
+          log = Path(env["RUNNER_TEMP"]) / ("agricolte-" + env["GITHUB_RUN_ID"] + ".jsonl")
+          identity_fields = dict(run=env["GITHUB_RUN_ID"], job=env["GITHUB_JOB"], revision=env["GITHUB_SHA"],
+                                 source=env["AGRICOLTE_SOURCE"],avd=serial, apk=env["AGRI_TESTONLY_SHA256"],
+                                 tests=env["AGRI_PROBE_SHA256"], host_boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip())
+          identity_fields["host_boot"]=hashlib.sha256(identity_fields["host_boot"].encode()).hexdigest()
+          require(re.fullmatch(r"[0-9a-f]{40}",identity_fields["revision"]), "job SHA")
+          journal=hashlib.sha256()
+          mono = time.monotonic
+          host = hashlib.sha256(Path("/proc/sys/kernel/random/boot_id").read_bytes()).hexdigest()
+          def adb(*args, timeout=30):
+              p = subprocess.run(["adb","-s",serial,*args], text=True,capture_output=True,timeout=timeout)
+              require(p.returncode == 0,"adb")
+              return p.stdout.strip()
+          def sh(*args):
+              return adb("shell",*args)
+          def attest():
+              require(sh("getprop","ro.kernel.qemu")=="1" and sh("getprop","ro.build.version.sdk")=="35","AVD")
+              require(sh("settings","get","global","airplane_mode_on")=="1","offline")
+              require(sh("settings","get","global","wifi_on")=="0","wifi")
+              for fam in ("-4","-6"):
+                  require(not sh("ip",fam,"route","show","table","all","default"),"route")
+              network=sh("dumpsys","connectivity")
+              require(re.findall(r"Active default network: (\S+)",network)==["none"] and "state: CONNECTED" not in network,"active network")
+              return int(sh("settings","get","global","boot_count"))
+          def identity():
+              flags = sh("dumpsys","package",pkg)
+              require("versionName=0.2.4" in flags and "TEST_ONLY" in flags and "versionCode=10 " in flags and "DEBUGGABLE" not in flags,"package")
+              for name, variable in ((pkg,"AGRI_TESTONLY_SHA256"),(pkg+".test","AGRI_PROBE_SHA256")):
+                  raw=sh("pm","path",name)
+                  require(re.fullmatch("package:/data/app/[a-zA-Z0-9_~./=-]+/base.apk",raw),"apk")
+                  digest=sh("sha256sum",raw[8:]).split()[0]
+                  require(re.fullmatch("[a-f0-9]{64}",digest) and digest==env[variable],"APK changed")
+          def probe(test,phase=0):
+              sh("am","force-stop",pkg)
+              r = adb("shell","am","instrument","-w","-e","agricolteIsolated","true","-e","checkpoint",str(phase),
+                      "-e","class",pkg+"."+test,pkg+".test/androidx.test.runner.AndroidJUnitRunner",timeout=75)
+              require("OK (1 test)" in r and "FAILURES" not in r, "probe")
+          def iso(t):
+              return dt.datetime.fromtimestamp(t,dt.timezone.utc).isoformat()
+          def record(event):
+              global last, guest_last
+              guest=float(sh("cat","/proc/uptime").split()[0])
+              now=mono()
+              if event!="rebooted" and guest_last is not None:
+                  require(guest>=guest_last and abs((guest-guest_last)-(now-last))<=10,"guest paused")
+              guest_last=guest
+              require(abs((time.time()-wall)-(now-start))<=10,"clock drift")
+              require(now-last<=120 or (event=="rebooted" and now-last<=300),"gap")
+              row=dict(run=env["GITHUB_RUN_ID"],segment=segment,host=host,serial=serial,boot=boot,
+                       start=start,wall=wall,now=now,utc=iso(time.time()),due=iso(wall+259200),
+                       elapsed=now-start,event=event,phase=phase,guest=guest)
+              row.update(identity_fields)
+              payload=(json.dumps(row,allow_nan=False)+"\n").encode()
+              with log.open("ab") as f:
+                  f.write(payload)
+                  f.flush()
+                  os.fsync(f.fileno())
+              journal.update(payload)
+              last=now
+              if event!="pulse":
+                  print("AGRI_SOAK",event,segment,phase,row["utc"],row["due"],int(now-start),flush=True)
+          
+          boot=attest()
+          identity()
+          if not segment:
+              with log.open("x"):
+                  pass
+              start=last=mono()
+              wall=time.time()
+              phase=0
+              guest_last=None
+              record("begin")
+          else:
+              prior=env["AGRI_PREVIOUS_RECEIPT"]
+              previous=verify_prefix(log,prior,identity_fields)
+              journal.update(log.read_bytes())
+              require(journal.hexdigest()==prior,"prefix changed")
+              require(previous["segment"]==segment-1 and previous["event"]=="boundary","continuity")
+              require(previous["host"]==host and previous["boot"]==boot and previous["serial"]==serial,"changed")
+              start,wall,last,phase=(previous[k] for k in ("start","wall","now","phase"))
+              guest_last=previous["guest"]
+              record("continue")
+          try:
+              if segment==9:
+                  probe("Code8OfflineProbe#writeUntilCapacity")
+                  record("full")
+                  require(attest()==boot,"boot")
+                  adb("reboot")
+                  time.sleep(10)
+                  adb("wait-for-device",timeout=150)
+                  for _ in range(30):
+                      if sh("getprop","sys.boot_completed")=="1":
+                          break
+                      time.sleep(2)
+                  require(sh("getprop","sys.boot_completed")=="1" and attest()==boot+1,"boot")
+                  boot+=1
+                  record("rebooted")
+                  identity()
+                  probe("Code8OfflineProbe#recoverAfterBoot")
+                  record("recovered")
+              if segment%3==0:
+                  identity()
+                  probe("Code8DeltaProbe#checkpoint",phase)
+                  phase+=1
+                  record("checkpoint")
+              until=start+(segment+1)*14400
+              while mono()<until:
+                  time.sleep(min(45,max(0,until-mono())))
+                  require(attest()==boot,"unexpected restart")
+                  record("pulse")
+              identity()
+              if segment==17:
+                  require(mono()-start>=259200 and phase==6,"duration")
+                  probe("Code8DeltaProbe#checkpoint",phase)
+                  phase+=1
+                  require(attest()==boot,"final")
+                  record("checkpoint")
+                  record("finished")
+              else:
+                  record("boundary")
+              receipt=seal(log,journal.hexdigest())
+              with open(env["GITHUB_OUTPUT"],"a") as output:
+                  print("receipt="+receipt,file=output)
+              print("AGRI_RECEIPT",segment,receipt,flush=True)
+          except Exception as e:
+              print("AGRI_INTERRUPTED",segment,iso(time.time()),int(mono()-start),type(e).__name__,flush=True)
+              raise SystemExit(1)
+          PY
+          cat >review72.py <<'PY'
+          """Read-only review of an actual code-10 journal and separately retained Actions receipts."""
+          import datetime as dt
+          import json, hashlib, hmac, math, re, sys
+          from pathlib import Path
+          
+          def require(ok,reason):
+              if not ok:
+                  raise ValueError(reason)
+          
+          def utc(value):
+              return dt.datetime.fromtimestamp(value,dt.timezone.utc).isoformat()
+          
+          def reject(text):
+              raise ValueError(text)
+          
+          def review(journal,receipts,identity):
+              # Identity must come from the job, never from the journal under review.
+              require(set(identity)==set("run job revision source apk tests host_boot avd".split()),"identity fields")
+              require(identity["source"]=="4de0daab0598167bd277630dbe0084fba4ef80ca","source")
+              for field in ("revision","apk","tests","host_boot"):
+                  require(re.fullmatch(r"[0-9a-f]{40}" if field=="revision" else r"[0-9a-f]{64}",identity[field]),field)
+              require(re.fullmatch("emulator-[0-9]+",identity["avd"]),"target")
+              require(re.fullmatch("[0-9]+",identity["run"]) and re.fullmatch("[A-Za-z_][A-Za-z0-9_-]*",identity["job"]),"job")
+              require(not re.search(r"AGRI_INTERRUPTED [0-9]+ ",receipts.read_text()),"interrupted")
+              signed=re.findall(r"(?m)AGRI_RECEIPT (\d+) ([0-9a-f]{64})\s*$",receipts.read_text())
+              require([int(n) for n,_ in signed]==list(range(18)),"18 receipts from the same job required")
+              sha=hashlib.sha256()
+              prev=None
+              seq=0
+              phase=0
+              events=[]
+              with journal.open("rb") as stream:
+                  for raw in stream:
+                      require(raw.endswith(b"\n") and seq<18,"truncation or extra line")
+                      sha.update(raw)
+                      row=json.loads(raw,parse_constant=reject)
+                      require(all(row[k]==v for k,v in identity.items()),"identity")
+                      require(row["serial"]==identity["avd"] and row["segment"]==seq,"serial/step")
+                      name=row["event"]
+                      if not prev:
+                          wall,start,host,boot=row["wall"],row["start"],row["host"],row["boot"]
+                          last=start
+                      now=row["now"]
+                      require(all(math.isfinite(row[k]) for k in ("wall","start","now","guest","elapsed")),"numeric")
+                      require(row["host"]==host and row["start"]==start and row["wall"]==wall,"host")
+                      require(row["due"]==utc(wall+259200) and row["elapsed"]==now-start,"timeline")
+                      require(abs(dt.datetime.fromisoformat(row["utc"]).timestamp()-wall-now+start)<=10.01,"wall clock")
+                      reboot=(name=="rebooted")
+                      if reboot: boot+=1
+                      require(row["boot"]==boot and 0<=now-last<=(300 if reboot else 120),"boot/gap")
+                      if prev and not reboot:
+                          d=row["guest"]-prev["guest"]
+                          require(d>=0 and abs(d-now+last)<=10,"AVD paused")
+                      if name=="checkpoint":
+                          require(phase<7 and seq==min(phase*3,17) and now-start>=phase*43200,"checkpoint time")
+                          phase+=1
+                      require(row["phase"]==phase,"checkpoints")
+                      if name!="pulse":events.append(name)
+                      if name=="begin":require(seq==0 and 0<=now-start<=120,"begin")
+                      if name in ("boundary","finished"):
+                          expected=["begin" if seq==0 else "continue"]
+                          if seq==9:expected+=["full","rebooted","recovered"]
+                          if seq%3==0 or seq==17:expected+=["checkpoint"]
+                          expected+=["finished" if seq==17 else "boundary"]
+                          require(events==expected and now-start>=(seq+1)*14400,"phase duration")
+                          require(hmac.compare_digest(sha.hexdigest(),signed[seq][1]),"external receipt")
+                          seq+=1
+                          events=[]
+                      last,prev=now,row
+              require(seq==18 and phase==7 and last-start>=259200,"incomplete")
+              print("AGRI_72_REVIEW",utc(wall),utc(wall+259200),last-start,sha.hexdigest())
+          
+          if __name__=="__main__":
+              review(Path(sys.argv[1]),Path(sys.argv[2]),json.loads(Path(sys.argv[3]).read_text()))
+          PY
+          cat >etapes.py <<'PY'
+          """Print an inactive list of consecutive steps for private review. No trigger or runner."""
+          import json
+          steps=[]
+          for n in range(18):
+              env={"RUNNER_ENVIRONMENT":"\x24{{ runner.environment }}","AGRICOLTE_SOURCE":"4de0daab0598167bd277630dbe0084fba4ef80ca"}
+              if n:
+                  env["AGRI_PREVIOUS_RECEIPT"]="\x24{{ steps.s%02d.outputs.receipt }}"%(n-1)
+              steps.append({"id":"s%02d"%n, "name":"Agricolte · H+%02d à H+%02d"%(4*n,4*(n+1)),
+                            "timeout-minutes":260, "env":env,
+                            "run":"python3 docs/apps/kultiva/recette-android/code10/endurance10.py %d"%n})
+          print(json.dumps(steps,ensure_ascii=False,indent=2))
+          PY
+          python3 prepare_dual_api.py "$input" agricolte-api26-35.yml.in
+          python3 audit10.py agricolte-api26-35.yml.in
+          /usr/bin/python3 - <<'PY'
+          import yaml,subprocess,pathlib,re
+          from prepare10 import render,need
+          raw=render(pathlib.Path("agricolte-api26-35.yml.in").read_bytes())
+          doc=yaml.safe_load(raw)
+          need(len(doc['jobs'])==3)
+          shell=0
+          for job in doc['jobs'].values():
+              need(job['environment']=='production')
+              for step in job["steps"]:
+                  if 'run' in step:
+                      subprocess.run(["bash","-n"],input=step['run'].encode(),check=True,stderr=subprocess.DEVNULL)
+                      shell+=1
+          need(shell==14)
+          print("AGRI_PARSE JOBS 3 SHELL",shell)
+          PY
