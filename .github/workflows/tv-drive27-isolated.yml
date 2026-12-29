@@ -1,0 +1,122 @@
+name: TV · Drive SAF cb8b01a917
+on:
+  push:
+    branches: [work/naxa-tv]
+    paths: ['docs/tv-drive27/run.txt']
+permissions:
+  contents: read
+jobs:
+  home:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/work/naxa-tv'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 36
+    steps:
+      - name: Réception de la révision Android sans secrets de production
+        run: |
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          k=X25519PrivateKey.generate()
+          Path('recipient.key').write_bytes(k.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          Path('pub.txt').write_text(k.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex())
+          PY
+          echo "PUB=$(cat pub.txt)" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.PUB }}
+          path: pub.txt
+          retention-days: 1
+      - name: Contrôle des empreintes et récupération temporaire
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os, time, json, zlib, hashlib, base64, urllib.request
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          run=os.environ['GITHUB_RUN_ID']
+          context=b'cb8b01a9177b0a201b01035e4ad09a7856420913'
+          def get(path):
+              url='https://api.github.com/repos/'+os.environ['GITHUB_REPOSITORY']+'/contents/'+path+'?ref=work%2Fnaxa-tv'
+              req=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github.raw+json','Cache-Control':'no-cache'})
+              return urllib.request.urlopen(req,timeout=20).read().decode()
+          for attempt in range(85):
+              if get("docs/tv-drive27/run.txt").strip()==run:break
+              time.sleep(5)
+          else:raise SystemExit("TV input not received")
+          payload=base64.b64decode(''.join(get("revues/tv-drive27/%d.b64"%i).strip() for i in range(5)),validate=True)
+          key=X25519PrivateKey.from_private_bytes(Path("recipient.key").read_bytes())
+          Path('recipient.key').unlink()
+          shared=key.exchange(X25519PublicKey.from_public_bytes(payload[:32]))
+          cipher=AESGCM(HKDF(hashes.SHA256(),32,None,context).derive(shared))
+          pack=cipher.decrypt(payload[32:44],payload[44:],context)
+          assert hashlib.sha256(pack).hexdigest()=='d457d7024f482de314e2faba5e9e66df4c5e9d7ecba9ade3c87e0f1acb92badd'
+          obj=json.loads(zlib.decompress(pack))
+          assert obj['sha'].encode()==context and set(obj['files'])==set(obj['manifest'])
+          tv=Path('tv')
+          for name,value in obj['files'].items():
+              assert name.startswith(('apps/naxa-tv/','docs/apps/naxa-tv/recensement/'))
+              path=tv/name.removeprefix('apps/naxa-tv/')
+              assert path.resolve().is_relative_to(tv.resolve()) and not path.exists()
+              data=base64.b64decode(value) if name.startswith('docs/') or name.endswith(('.jpg','.png','.webp')) else value.encode()
+              assert hashlib.sha1(b'blob %d\0'%len(data)+data).hexdigest()==obj['manifest'][name]
+              path.parent.mkdir(parents=True,exist_ok=True)
+              path.write_bytes(data)
+          print("TV_INPUTS_OK",obj['sha'],len(obj['files']))
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Assembler uniquement le banc TV sans fournisseur
+        id: apk
+        working-directory: tv
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test -c /dev/kvm
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 600 /dev/kvm
+          sed -i 's|mavenCentral()|maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2") }; mavenCentral()|g' settings.gradle.kts
+          gradle --no-daemon --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process :app:assembleDebug :app:assembleDebugAndroidTest > "$RUNNER_TEMP/build" 2>&1 || { grep -E '^e:|error:|^FAILURE|^\* What|^>|^Execution failed|Could not resolve|Could not GET' "$RUNNER_TEMP/build" | tail -55; exit 1; }
+          sha256sum app/build/outputs/apk/{debug/app-debug,androidTest/debug/app-debug-androidTest}.apk
+          cat > ../check.sh <<'END'
+          set -euo pipefail
+          cd tv
+          device=emulator-5554
+          function emulatorOnly() { adb -s "$device" "$@"; }
+          test "$(emulatorOnly shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          emulatorOnly shell getprop ro.build.version.sdk
+          emulatorOnly install -t app/build/outputs/apk/debug/app-debug.apk
+          emulatorOnly install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          emulatorOnly shell am instrument -w -r -e class cm.naxa.tv.ProgressDriveTest cm.naxa.tv.test/androidx.test.runner.AndroidJUnitRunner | tr -d '\r' | tee "$RUNNER_TEMP/report"
+          grep -q 'OK (4 tests)' "$RUNNER_TEMP/report"
+          END
+      - name: DocumentsUI et coffre TV · API 35
+        if: always() && steps.apk.outcome == 'success'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: default
+          disable-animations: true
+          emulator-options: -no-window -no-snapshot -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash check.sh
+      - name: DocumentsUI et coffre TV · API 26
+        if: always() && steps.apk.outcome == 'success'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 26
+          arch: x86_64
+          target: default
+          disable-animations: true
+          emulator-options: -no-window -no-snapshot -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash check.sh
