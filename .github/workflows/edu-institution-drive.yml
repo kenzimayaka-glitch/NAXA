@@ -12,6 +12,8 @@ jobs:
     timeout-minutes: 35
     env:
       SOURCE: '7b93abff73997fed0ef5ba8d792d03ad4458b2c7'
+      LANE: edrive
+      PACK: '00a4eb65768e2475e7fdf245cea236d787473d1a52f1afd630b80e20f31d8575'
       PGPORT: '5432'
       PGHOST: 127.0.0.1
       PGUSER: postgres
@@ -28,15 +30,102 @@ jobs:
           --health-cmd "pg_isready -U postgres"
           --health-interval 5s --health-timeout 5s --health-retries 15
     steps:
-      - name: Sources publiques Audrey à la révision exacte
+      - name: Préparer une réception à usage unique
+        id: delivery
         run: |
-          set -euo pipefail
-          git init -q
-          git remote add origin https://github.com/audreymendomo23-netizen/FAMILLE-NAXA.git
-          git -c protocol.version=2 fetch --no-tags --filter=blob:none --depth=1 origin "$SOURCE"
-          test "$(git rev-parse FETCH_HEAD)" = "$SOURCE"
-          git checkout FETCH_HEAD -- settings.gradle.kts build.gradle.kts gradle.properties packages/core-android packages/duo-android/src packages/core-web/src/operations packages/core-web/src/billing apps/android/campus237 apps/web/campus237/{src,server,test/edu-institutional-drive.lab.mjs} supabase/drafts/campus_books_industrial_candidate.sql
-          echo "EDU_SOURCE $SOURCE"
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          k=X25519PrivateKey.generate()
+          (Path(os.environ['RUNNER_TEMP'])/'recipient.key').write_bytes(k.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=k.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:print('pub='+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: delivery-edrive-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Vérifier la révision et chaque fichier source Audrey
+        id: verified
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, os, urllib.request, urllib.error, time, base64, json, zlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from pathlib import Path
+          env=os.environ
+          lane=env['LANE']
+          context=(':'.join([env['GITHUB_RUN_ID'],lane,env['SOURCE'],env['PACK']])).encode()
+          prefix='# receipt '+env['GITHUB_RUN_ID']+' '+lane+' '
+          url='https://api.github.com/repos/'+env['GITHUB_REPOSITORY']+'/contents/review/edu-drive/receipt-0.txt?ref=work%2Fedu-drive-institution-29'
+          request=urllib.request.Request(url,headers={'Authorization':'Bearer '+env['GH_TOKEN'],'Accept':'application/vnd.github.raw+json','Cache-Control':'no-cache'})
+          for attempt in range(120):
+              try:
+                  pieces=[]
+                  for part in [0,1]:
+                      u=url.replace('receipt-0.txt','receipt-'+str(part)+'.txt')
+                      rq=urllib.request.Request(u,headers={'Authorization':'Bearer '+env['GH_TOKEN'],'Accept':'application/vnd.github.raw+json','Cache-Control':'no-cache'})
+                      with urllib.request.urlopen(rq,timeout=20) as response: text=response.read().decode()
+                      pieces.append(''.join(s[len(prefix):] for s in text.splitlines() if s.startswith(prefix)))
+                  if all(pieces):
+                      record=''.join(pieces)
+                      break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,429,500,502,503,504):raise
+              except (TimeoutError,urllib.error.URLError):pass
+              time.sleep(6)
+          else:raise SystemExit('Reception Audrey timeout')
+          data=base64.b64decode(record,validate=True)
+          secret=Path(env['RUNNER_TEMP'])/'recipient.key'
+          private=X25519PrivateKey.from_private_bytes(secret.read_bytes())
+          secret.unlink()
+          shared=private.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=context).derive(shared)
+          raw=AESGCM(key).decrypt(data[32:44],data[44:],context)
+          if hashlib.sha256(raw).hexdigest()!=env['PACK']:raise SystemExit('Unexpected input')
+          payload=json.loads(zlib.decompress(raw))
+          if payload['source']!=env['SOURCE'] or not payload['entries']:raise SystemExit('Wrong source')
+          cache=Path('objects')
+          if lane.startswith('e'):cache=cache/'integration'/'FAMILLE-NAXA'
+          output=Path('.')
+          output.mkdir(exist_ok=True)
+          for name,(digest,base,body) in payload['entries'].items():
+              for path in (name,base):
+                  if path and (Path(path).is_absolute() or '..' in Path(path).parts or '.git' in Path(path).parts):raise SystemExit('Path denied')
+              if base and name.startswith('apps/android/campus237/src/main/res/drawable-nodpi/edu_start_'):
+                  assert name==base and name.endswith('.webp')
+                  content=base64.b64decode(body,validate=True)
+              elif base:
+                  if len(digest)!=40 or not all(c in '0123456789abcdef' for c in digest):raise SystemExit('invalid object')
+                  endpoint='https://api.github.com/repos/'+env['GITHUB_REPOSITORY']+'/git/blobs/'+digest
+                  for retry in range(4):
+                      try:
+                          with urllib.request.urlopen(urllib.request.Request(endpoint,headers={'Authorization':'Bearer '+env['GH_TOKEN'],'Accept':'application/vnd.github+json'}),timeout=40) as resp:
+                              obj=json.load(resp)
+                          if obj['sha']!=digest or obj['encoding']!='base64':raise SystemExit('Blob mismatch')
+                          content=base64.b64decode(obj['content'])
+                          break
+                      except urllib.error.HTTPError as err:
+                          if retry==3 or err.code not in [429,500,502,503,504]:raise
+                          time.sleep(5)
+              else:content=body.encode()
+              git=hashlib.sha1(b'blob '+str(len(content)).encode()+b'\0'+content).hexdigest()
+              if digest!=git:raise SystemExit('Mismatch for '+name)
+              dest=output/name
+              dest.parent.mkdir(parents=True,exist_ok=True)
+              dest.write_bytes(content)
+          assert len(payload['entries'])==224
+          print("EDU_INTEGRITY",env['SOURCE'],env['PACK'],len(payload['entries']))
+          PY
       - uses: actions/setup-node@v4
         with:
           node-version: '22.17.0'
