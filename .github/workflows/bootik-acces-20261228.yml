@@ -1,4 +1,4 @@
-name: BootiK · API 26 isolée · installation et mise à niveau du signé privé
+name: BootiK · diagnostic UI hors ligne du code 13
 on:
   push:
     branches: ['qa/bootik-acces-20261228']
@@ -34,12 +34,7 @@ jobs:
           name: bk-${{ matrix.api }}-${{ steps.recipient.outputs.key }}
           path: recipient.txt
           retention-days: 1
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: bootik-13-signe-chiffre
-          github-token: ${{ github.token }}
-          run-id: 52486093637
-      - name: Contrôler les deux paquets signés
+      - name: Vérifier le fichier signé archivé
         env:
           GH_TOKEN: ${{ github.token }}
           API: ${{ matrix.api }}
@@ -67,35 +62,135 @@ jobs:
           keyfile.unlink()
           envelope=bytes.fromhex(info[os.environ["API"]])
           secret=Box(key,PublicKey(envelope[:32])).decrypt(envelope[32:])
-          assert len(secret)==64
-          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-          blob=Path("final.bin").read_bytes()
-          apk=AESGCM(secret[:32]).decrypt(blob[:12],blob[12:],b"signed:5c7a9ad9e78dd69f47e129ae407241c095563eae")
-          assert hashlib.sha256(apk).hexdigest()=="1154bc12c38077f8bc7bd563331f7449f85533a1d95d063262cfb2e7fcfda852"
+          assert len(secret)==32
+          box=SecretBox(secret)
+          apk=b"".join(box.decrypt(get("git/blobs/"+sha),i.to_bytes(24,"little")) for i,sha in enumerate(chunks))
+          assert len(apk)==15355341 and hashlib.sha256(apk).hexdigest()=="1154bc12c38077f8bc7bd563331f7449f85533a1d95d063262cfb2e7fcfda852"
           Path("signed.apk").write_bytes(apk)
-          for name,sha in {"manifest.json":"73f87137f71c5d4e80907a40b2e778597cb35fc3","verify.py":"579584bffd26de0b281e219f55dea343c011bc59"}.items():
-              content=get("git/blobs/"+sha)
-              assert hashlib.sha1(("blob %d\0"%len(content)).encode()+content).hexdigest()==sha
-              Path(name).write_bytes(content)
-          baseline=SecretBox(secret[32:])
-          chunks=["1c4ac001193de72ce5bdd1db46ac161f338303be","46588036ec15e2e251f7c2cf9a7664c25c8890c6","38d58e531a1a9ed0448f4cd56688a29a4130c7ec","e4e1cd7ba55c2e846ce322dbe3487b3b1abe2e91","0108a7b47c6373b289b07a8f17cc0eac522f65f0","b0027bb02ae4df5407d96417e20e2f1e2ea80f24","cc9188bd79703983a634c207975ec6faa0e9cf9a","7b16a15a29443bca2661b3ede7c186ae0c627d6c","ebadb58bb28a9af9840f8a7c589d3d6732f1b5e5","a31171bbcc0ec91e8e55175ad763d5ebc5079c7c","29ad2f270b3388658bc765ec331340231f80ed34","c7794d9e066365518db7614a861a7c0d4f31eb05","7308dab2088be0c46b80a057d87ec97780929b98","8fe3abacca8f1ba5b218c4c8f3b4df5383f7dc77","75c088183380363153b79257e44f7a34b9032f16","6ff95de0afc464ff2deded62b3be727a32c80ec2","184691d637a1c3ba527fcfc42354a4f4e57ebf6d","1256c0ac4331237f0b40523771f73f4e7c87cf6a","099fe002425e0cc96929b616397156992cd91e5e","ff39d29f79e10c754d6e9cfab870fe08ae0ec5b0","728703192977dcb201b2aff6593a6e1de5ba1330","2742b6b5c15f48dd05daf00890f1ac6f303549f0","f2dfc4a5a57531425fb5ecc059827a48ce628f65","ed7ca842f057ddcf55a07aa235f931911c1d1a8a","fc7e3ac4eff5673d5088294a71dc367224e7ee16","02a2ef951f521cdfa3e70d9b769c16aa6070af51","5164fb1dabb9f2aa5af77e3745fa90310dbebcef"]
-          Path("code12.apk").write_bytes(b"".join(baseline.decrypt(get("git/blobs/"+sha),i.to_bytes(24,"little")) for i,sha in enumerate(chunks)))
+          print("SIGNED_INPUT",len(apk),hashlib.sha256(apk).hexdigest())
           PY
-          echo "a3267aa54eabde6006553a8eb2847d05e3dbc8b07a5fcb155f78f9933fc6f12a  code12.apk" | sha256sum -c -
-          tools="$ANDROID_HOME/build-tools/35.0.0"
-          for file in code12.apk signed.apk; do
-            "$tools/zipalign" -c -P 16 4 "$file"
-            "$tools/apksigner" verify --verbose --print-certs "$file" > certificate
-            grep -Fx "Signer #1 certificate SHA-256 digest: 62b72c21af8adc47831bbaa36a5847f11d00587323560c5c87b9428545f26d1d" certificate
-          done
-          export PATH="$ANDROID_HOME/build-tools/35.0.0:$PATH"
-          python3 verify.py after code12.apk signed.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs signed.apk | grep -Fx "Signer #1 certificate SHA-256 digest: 62b72c21af8adc47831bbaa36a5847f11d00587323560c5c87b9428545f26d1d"
       - id: ready
         run: |
-          set -eu
           sudo chmod 666 /dev/kvm
+          cat > bench.py <<'PY'
+          import subprocess as sp, time, re, json, xml.etree.ElementTree as ET, pathlib, statistics, traceback
+          P='cm.naxa.bootik'
+          proof=pathlib.Path('proof')
+          proof.mkdir(exist_ok=True)
+          def adb(*cmd):
+              return sp.check_output(['adb',*cmd],timeout=15).decode('utf8','replace')
+          def sh(*cmd):return adb('shell',*cmd)
+          def tap(pt):
+              sh('input','tap',*map(str,pt))
+          def find(label,count=3):
+              for _ in range(count):
+                  sh('uiautomator','dump','/sdcard/bootik-ui.xml')
+                  raw=adb('exec-out','cat','/sdcard/bootik-ui.xml')
+                  if '<hierarchy' not in raw:time.sleep(.6);continue
+                  nodes=list(ET.fromstring(raw[raw.index('<hierarchy'):raw.index('</hierarchy>')+12]).iter('node'))
+                  fields=[n for n in nodes if n.get('class')=='android.widget.EditText']
+                  matches=fields[label:label+1] if type(label)==int else [n for n in nodes if label in n.get('text','') or label in n.get('content-desc','')]
+                  for n in matches:
+                      x,y,w,h=map(int,re.findall(r'\d+',n.get('bounds')))
+                      if w>x and h>y:return ((x+w)//2,(y+h)//2)
+              raise RuntimeError('control absent '+str(label))
+          def key(k):sh('input','keyevent',k);time.sleep(.65)
+          def start(a):
+              sh('am','start','-W','-n',P+'/.'+a)
+              time.sleep(4)
+          def keyboard(expected):
+              for _ in range(14):
+                  values=sh('dumpsys','input_method')
+                  if re.search(r'(?:mInputShown|mIsInputViewShown)='+str(expected).lower(),values):
+                      print('IME',expected,flush=True);return
+                  time.sleep(.35)
+              raise RuntimeError('IME state did not become '+str(expected))
+          def launch():
+              sh('am','force-stop',P)
+              sh('am','start','-W','-a','android.intent.action.MAIN','-c','android.intent.category.LAUNCHER','-n',P+'/.MainActivity')
+              time.sleep(4)
+              find('Ouvrez votre caisse')
+          def prepare():
+              tap(find('Distributeur'))
+              time.sleep(.9)
+              find('Préparez vos livraisons')
+              tap(find('Détaillant'))
+              time.sleep(.9)
+              find('Ouvrez votre caisse')
+              keyboard(False)
+              tap(find('Mot de passe oublié'))
+              time.sleep(.9)
+              find('Récupérer mon accès')
+              if not 'mInputShown=true' in sh('dumpsys','input_method'):tap(find(0))
+              keyboard(True)
+              time.sleep(1)
+              return find('Retour à la connexion')
+          def measure(where,point=None):
+              sh('dumpsys','gfxinfo',P,'reset')
+              if point is None:sh('input','keyevent','BACK')
+              else:tap(point)
+              time.sleep(1.25)
+              columns=[]
+              rows=[]
+              for line in sh('dumpsys','gfxinfo',P,'framestats').splitlines():
+                  f=line.strip().strip(',').split(',')
+                  if 'IntendedVsync' in f and 'FrameCompleted' in f:columns=f
+                  elif columns and len(f)>=len(columns) and f[0]=='0':
+                      row=dict(zip(columns,map(int,f[:len(columns)])))
+                      if not 0<row['FrameCompleted']-row['IntendedVsync']<5000000000:continue
+                      names='IntendedVsync Vsync HandleInputStart AnimationStart PerformTraversalsStart DrawStart SyncQueued SyncStart IssueDrawCommandsStart SwapBuffers FrameCompleted DequeueBufferDuration QueueBufferDuration GpuCompleted SwapBuffersCompleted'.split()
+                      if not rows:t0=row['IntendedVsync']
+                      rows.append({k:round((row[k]-(0 if k.endswith('Duration') else t0 if k=='IntendedVsync' else row['IntendedVsync']))/1e6,3) for k in names if k in row})
+              print('RUN',where,'n',len(rows),'max',max((r['FrameCompleted'] for r in rows),default=0),flush=True)
+              for r in rows:print('FRAME',where,json.dumps(r,separators=(',',':')),flush=True)
+              keyboard(False)
+              assert len(rows)>=2
+          print("DISPLAY",sh("wm","size").strip(),sh("wm","density").strip())
+          print("ANIM",*[sh('settings','get','global',i+'_scale').strip() for i in ['animator_duration','window_animation','transition_animation']])
+          launch()
+          for name in ('combined','warm'):
+              measure(name,prepare())
+              find('Ouvrez votre caisse')
+              assert find(1)
+              print('LOGIN',name,'2 fields')
+          launch()
+          prepare()
+          measure('ime')
+          find('Récupérer mon accès')
+          print('RECOVERY after system Back')
+          measure('form',find('Retour à la connexion'))
+          find('Ouvrez votre caisse')
+          assert find(1)
+          print('LOGIN form 2 fields')
+          def geometry(lang,phase):
+              sh('uiautomator','dump','/sdcard/bootik-ui.xml')
+              root=ET.fromstring(adb('exec-out','cat','/sdcard/bootik-ui.xml'))
+              markers=[(n.get('class').split('.')[-1],n.get('bounds'),n.get('checked'),n.get('selected'),n.get('text') in ('Détaillant','Distributeur','Retailer','Distributor','تاجر تجزئة','موزّع')) for n in root.iter('node') if n.get('package')==P and n.get('clickable')=='true']
+              print('TARGETS',lang,phase,json.dumps(markers),flush=True)
+              assert len(markers)>1
+          sh('settings','put','system','font_scale','2.0')
+          sh('settings','put','global','animator_duration_scale','0')
+          time.sleep(1.5)
+          launch()
+          print('SCALE',sh('settings','get','system','font_scale').strip(),sh('settings','get','global','animator_duration_scale').strip())
+          for lang,prev,choice,ret,dis in [('FR','','','Détaillant','Distributeur'),('EN','Langue','English','Retailer','Distributor'),('AR','Language','العربية','تاجر تجزئة','موزّع')]:
+              if prev:
+                  tap(find(prev))
+                  time.sleep(.6)
+                  tap(find(choice))
+                  time.sleep(.8)
+              for phase,item in [('retail',ret),('bulk',dis)]:
+                  tap(find(item))
+                  time.sleep(.5)
+                  geometry(lang,phase)
+              tap(find(ret))
+              time.sleep(.5)
+          print("END_REVIEW")
+          PY
+          python3 -m py_compile bench.py
           cat > upgrade.sh <<'SH'
-          set -Eeuo pipefail
+          set -euo pipefail
           trap 'echo "CHECK_FAILED at $LINENO api=$1"' ERR
           pkg=cm.naxa.bootik
           test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
@@ -110,128 +205,31 @@ jobs:
           done
           timeout 40 adb wait-for-device
           test "$(adb shell id -u | tr -d '\r')" = 0
-          test "$api" = 26
-          adb shell settings put global airplane_mode_on 1
-          adb shell am broadcast -a android.intent.action.AIRPLANE_MODE --ez state true || true
+          offline() {
+            adb shell 'if ip route get 192.0.2.1 >/dev/null 2>&1 || ip -6 route get 2001:db8::1 >/dev/null 2>&1; then exit 9; fi'
+          }
           adb shell svc wifi disable || true
           adb shell svc data disable || true
-          sleep 4
-          offline() {
-            for idx in 1 2 3; do
-              adb shell ip -o link show | tr -d '\r' | awk -F': ' '{print $2}' | cut -d@ -f1 > links
-              grep -Fxq lo links
-              while read -r dev; do
-                if [[ "$dev" != lo && "$dev" =~ ^[a-zA-Z0-9_.-]+$ ]]; then
-                  adb shell ip link set dev "$dev" down </dev/null || true
-                fi
-              done < links
-              sleep 1
-              adb shell ip -o link show up | tr -d '\r' | awk -F': ' '{print $2}' > active
-              adb shell ip route get 192.0.2.1 > route4 2>&1 || true
-              adb shell ip -6 route get 2001:db8::1 > route6 2>&1 || true
-              if grep -Fxq lo active && ! grep -vxq lo active && grep -Eq '^RTNETLINK answers: Network is unreachable' route4 && grep -Eq '^unreachable 2001:db8::1 dev lo .*error -101|^RTNETLINK answers: Network is unreachable' route6; then
-                cat route4 route6; echo "offline api=26 links=lo routes=none"; return 0
-              fi
-              cat active
-              adb shell ip route get 192.0.2.1 || true
-              adb shell ip -6 route get 2001:db8::1 || true
-            done
-            return 9
-          }
+          adb shell 'if ip link show eth0 >/dev/null 2>&1; then ip link set eth0 down; fi'
+          sleep 3
           offline
           adb shell input keyevent KEYCODE_WAKEUP
           adb shell wm dismiss-keyguard || true
-          adb shell wm size 480x1040 || true
-          adb shell wm density 160 || true
-          sleep 2
-          getmeta(){
-            adb shell dumpsys package "$pkg" | tr -d '\r' > pkg.txt
-            grep -F "versionCode=$1 " pkg.txt
-            uid=$(adb shell "stat -c %u /data/user/0/$pkg" | tr -d '\r')
-            [[ "$uid" =~ ^[0-9]+$ ]] && test "$uid" -ge 10000 || exit 8
-            stamp=$(awk -F= '/firstInstallTime=/{print $2;exit}' pkg.txt)
-            test -n "$stamp"
-            test -n "$uid"
-          }
-          screen() {
-            for n in 1 2 3 4; do
-              if timeout 25 adb shell uiautomator dump /sdcard/bootik-qa.xml >/dev/null && adb exec-out cat /sdcard/bootik-qa.xml > qa.xml && grep -qF "$pkg" qa.xml && grep -Eq "$1" qa.xml; then return; fi
-              sleep 2
-            done
-            echo "Ecran attendu absent $1"
-            exit 4
-          }
-          launch(){
-            offline
-            adb shell am force-stop "$pkg"
-            adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$pkg/.MainActivity" | tr -d '\r' > timing.txt
-            grep -Fx "Status: ok" timing.txt
-            grep -F "TotalTime:" timing.txt || true
-            sleep 6
-            adb shell pidof "$pkg"
-            adb shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity|ResumedActivity:' | grep -F "$pkg/"
-            screen "$1"
-            offline
-          }
-          checkinstalled() {
-            installed=$(adb shell pm path "$pkg" | tr -d '\r' | sed -n 's/^package://p' | head -n1)
-            test -n "$installed"
-            adb exec-out cat "$installed" | sha256sum | cut -d' ' -f1 > installed.txt
-            test "$(cat installed.txt)" = "$(sha256sum "$1" | cut -d' ' -f1)"
-          }
-          adb install code12.apk
-          getmeta 12
-          checkinstalled code12.apk
-          oldUid=$uid
-          oldStamp=$stamp
-          launch 'Connexion|Identifiant'
-          point=$(python3 - <<'PY'
-          from xml.etree import ElementTree as ET
-          import re
-          nodes=list(ET.parse("qa.xml").iter("node"))
-          target=next(n for n in nodes if n.get("content-desc")=="English" or n.get("text")=="EN")
-          a,b,c,d=map(int,re.findall("[0-9]+",target.get("bounds")))
-          print((a+c)//2,(b+d)//2)
-          PY
-          )
-          adb shell input tap $point
-          sleep 1
-          screen 'Sign in|Password'
-          adb shell am force-stop "$pkg"
-          marker="/data/user/0/$pkg/qa-upgrade-$GITHUB_RUN_ID"
-          adb shell "echo '$GITHUB_RUN_ID' > '$marker'"
-          adb shell "grep -q '>en<' /data/user/0/$pkg/shared_prefs/bootik_login_locale.xml"
-          echo "BASELINE api=$api uid=$uid code=12 preference=EN sentinel=ready"
-          offline
-          adb install -r signed.apk
-          getmeta 13
-          checkinstalled signed.apk
-          test "$oldUid" = "$uid"
-          test "$oldStamp" = "$stamp"
-          launch 'Retailer'
-          grep -qF 'Distributor' qa.xml
-          test "$(adb shell cat "$marker" | tr -d '\r')" = "$GITHUB_RUN_ID"
-          adb shell "grep -q '>en<' /data/user/0/$pkg/shared_prefs/bootik_login_locale.xml"
-          echo "UPGRADE api=$api uid=$uid code=13 timestamp=preserved preference=EN profiles=2 data=preserved offline=yes"
-          adb uninstall "$pkg"
-          offline
+          test "$api" = 35
           adb install signed.apk
-          getmeta 13
-          checkinstalled signed.apk
-          test "$(adb shell "if [ -e '$marker' ]; then echo yes; else echo no; fi" | tr -d '\r')" = no
-          launch 'Détaillant'
-          grep -qF 'Distributeur' qa.xml
-          if adb logcat -b crash -d -v raw | grep -F "Process: $pkg" > /dev/null; then exit 1; fi
-          echo "CLEAN api=$api uid=$uid code=13 preference=FR profiles=2 data=fresh offline=yes"
+          adb shell cmd package compile -m speed -f cm.naxa.bootik
+          offline
+          python3 -u bench.py
+          offline
           SH
           bash -n upgrade.sh
       - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         if: "!cancelled() && steps.ready.outcome == 'success'"
         with:
-          api-level: 26
-          avd-name: bootik26
+          api-level: 35
+          avd-name: bootik35
           arch: x86_64
           emulator-boot-timeout: 260
           emulator-options: -no-window -noaudio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -dns-server 127.0.0.1
           disable-animations: false
-          script: bash upgrade.sh 26
+          script: bash upgrade.sh 35
