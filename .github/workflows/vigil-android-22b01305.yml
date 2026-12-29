@@ -1,4 +1,4 @@
-name: Vigil · Distribution non signée · vérification DEX et traces à froid API 35
+name: Vigil · Manifeste compilé · distinguer déclaration QR et octroi, témoin apparié
 on:
   push:
     branches: [ci/vigil-android-22b01305]
@@ -122,10 +122,18 @@ jobs:
           build unsigned ""
           cd "$RUNNER_TEMP"
           tools="$ANDROID_HOME/build-tools/35.0.0"
-          if "$tools/apksigner" verify unsigned.apk >verify.log 2>&1; then exit 1; fi
+          if "$tools/apksigner" verify unsigned.apk >verify.log 2>&1; then echo UNEXPECTED_SIGNATURE; exit 1; fi
+          echo CHECK NO_SIGNATURE
           "$tools/aapt" dump xmltree unsigned.apk AndroidManifest.xml >tree
-          grep -E 'usesCleartextTraffic.*0x0$' tree >/dev/null
-          if grep -Ei 'networkSecurityConfig|android.permission.(CAMERA|RECORD_AUDIO)|instrumentation' tree >/dev/null; then exit 1; fi
+          "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest print unsigned.apk > app-manifest.xml
+          grep -oE 'usesCleartextTraffic="(true|false)"|android.permission.(CAMERA|RECORD_AUDIO)|networkSecurityConfig|<instrumentation' app-manifest.xml | sort -u || :
+          grep -q 'usesCleartextTraffic="false"' app-manifest.xml || { echo CLEARTEXT_INVALID; exit 1; }
+          if grep -Eq 'networkSecurityConfig|android.permission.RECORD_AUDIO|<instrumentation' app-manifest.xml; then echo UNEXPECTED_AUDIO_OR_TEST; exit 1; fi
+          if grep -q 'android.permission.CAMERA' app-manifest.xml; then
+            grep -q 'ScanOptions.QR_CODE' "$GITHUB_WORKSPACE/$module/src/main/java/cm/naxa/naxasecurity/SecurityNativePresenceQr.kt"
+            grep -q 'ScanOptions.QR_CODE' "$GITHUB_WORKSPACE/$module/src/main/java/cm/naxa/naxasecurity/SecurityNativeVisitorPass.kt"
+            echo CHECK CAMERA_DECLARED_QR
+          fi
           python3 - <<'PY'
           import zipfile, re, hashlib, struct, pathlib, json
           b=pathlib.Path('unsigned.apk').read_bytes()
@@ -135,6 +143,7 @@ jobs:
           defs=set()
           with zipfile.ZipFile('unsigned.apk') as z:
               assert not z.testzip()
+              print("CHECK ZIP_CRC",flush=True)
               assert not any(re.search(r'(?i)(META-INF/.*\.(RSA|DSA|EC|SF)$|vigil_network_test|\.mp4$|\.mov$|\.mp3$)',name) for name in z.namelist())
               for name in z.namelist():
                   raw=z.read(name)
@@ -181,6 +190,10 @@ jobs:
           cd "$RUNNER_TEMP"
           adb -s emulator-5554 install -t bench.apk
           adb -s emulator-5554 install -t witness.apk
+          for id in bench witness; do
+            if adb -s emulator-5554 shell dumpsys package "cm.naxa.naxasecurity.$id" | grep -Eq 'android.permission.(CAMERA|RECORD_AUDIO): granted=true'; then exit 1; fi
+            echo "CHECK NO_GRANTS $id"
+          done
           python3 - <<'PY'
           import subprocess as sp,time,re,statistics as st
           def adb(*args):
