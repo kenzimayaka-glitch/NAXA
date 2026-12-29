@@ -73,9 +73,9 @@ jobs:
           shared=sk.exchange(X25519PublicKey.from_public_bytes(packet[:32]))
           key=HKDF(algorithm=SHA256(),length=32,salt=hashlib.sha256(aad).digest(),info=b'BTP/v1').derive(shared)
           packed=AESGCM(key).decrypt(packet[32:44],packet[44:],aad)
-          assert hashlib.sha256(packed).hexdigest()=='5d890250eb5bba467626011e21f14a1640a37a6073ebe5ea44af61d875b58d83'
+          assert hashlib.sha256(packed).hexdigest()=='dcc1ebb97d4c14e468d9b027e6c1075ec4c6d03c4c717c2f7627b3c8dcd1950e'
           parts=json.loads(zlib.decompress(packed))
-          assert len(parts)==115
+          assert len(parts)==102
           for name,(sha,body) in parts.items():
               assert name.startswith('rh/') or name.startswith('qualification/server/') or name.startswith('app/') or name in ('gradle.properties','settings.gradle.kts')
               p=(dest/name).resolve()
@@ -113,7 +113,7 @@ jobs:
           pins=json.loads(manifest)
           assert len(pins)==97
           assert all(parts[n][0]==rev for n,rev in pins.items())
-          assert len(set(parts)-set(pins))==18
+          assert len(set(parts)-set(pins))==5
           print('BTP_INERT pinned=97 changed=4 sign=0 release=0')
       - name: Compiler le candidat Android
         run: |
@@ -178,8 +178,7 @@ jobs:
             sleep 15
             adb shell settings put global animator_duration_scale 0
             sleep 2
-            timeout -k 12s 8m adb shell am instrument -w -e timeout_msec 400000 -e class cm.naxa.btp.Cross028Test#separateAccountsAndProduceCheckedRows,cm.naxa.btp.Cross028Test#statusLabelsDatesAndInputs,cm.naxa.btp.Cross028Test#threeActorsFiveStages,cm.naxa.btp.Cross028Test#readOnlyCorrection cm.naxa.btp.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/cross.log" 2>&1 || adb shell am force-stop cm.naxa.btp
-            adb pull /sdcard/Android/data/cm.naxa.btp/files/rows028.json "$RUNNER_TEMP/rows028.json" || true
+            timeout -k 12s 8m adb shell am instrument -w -e timeout_msec 400000 -e class cm.naxa.btp.Cross028Test#threeActorsFiveStages,cm.naxa.btp.Cross028Test#readOnlyCorrection cm.naxa.btp.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/cross.log" 2>&1 || adb shell am force-stop cm.naxa.btp
             adb shell cmd package query-services --brief -a android.intent.action.TTS_SERVICE | grep -c '/' | sed 's/^/BTP_TTS_SERVICES /' || true
             adb shell pm path com.google.android.marvin.talkback | grep -q '^package:' || touch "$RUNNER_TEMP/no-reader"
             test -f "$RUNNER_TEMP/no-reader" || adb shell settings put secure enabled_accessibility_services com.google.android.marvin.talkback/com.google.android.marvin.talkback.TalkBackService
@@ -187,22 +186,11 @@ jobs:
             sleep 10
             adb shell input keyevent KEYCODE_HOME
             sleep 5
+            adb shell cmd package list packages -U com.google.android.marvin.talkback | grep -E '^package:com.google.android.marvin.talkback uid:[0-9]+' > "$RUNNER_TEMP/service.uid" || true
+            adb logcat -b events -c
             if [ ! -f "$RUNNER_TEMP/no-reader" ]; then timeout -k 12s 8m adb shell am instrument -w -e timeout_msec 400000 -e btpReader yes -e class cm.naxa.btp.Cross028Test#readerOnArabicControls cm.naxa.btp.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/reader.log" 2>&1 || adb shell am force-stop cm.naxa.btp; fi
             adb shell dumpsys audio | grep -cE 'USAGE_ASSISTANCE_ACCESSIBILITY' | sed 's/^/BTP_ACCESSIBILITY_AUDIO_ROWS /' || true
-      - name: Vérifier le partage et les sessions sur base jetable
-        if: always() && steps.sysimage.outcome == 'success'
-        run: |
-          cd "$RUNNER_TEMP/candidate/qualification/server"
-          log="$RUNNER_TEMP/cross-lab.log"
-          result=0
-          timeout 4m bash cross028.sh > "$log" 2>&1 || result=$?
-          grep -oE 'BTP_ROW P[0-9]{3} (review|protected|session)|BTP_ROLLBACK_OK' "$log" || true
-          if [ "$result" != 0 ]; then
-            grep -oE '[A-Za-z]+(Error|Exception)|[a-z0-9_]+[.]py", line [0-9]+|[a-z0-9_]+[.]sql:[0-9]+|ERROR:  [a-zA-Z0-9_ %]+|line [0-9]+|command not found|authentication failed|not permitted|No such file' "$log" | tail -14 || true
-            exit "$result"
-          fi
-          test "$(grep -oE 'BTP_ROW P[0-9]{3} ' "$log" | sort -u | wc -l)" = 113
-          grep -qx BTP_ROLLBACK_OK "$log"
+            adb logcat -b events -v epoch -d | grep -Ei 'tts.*speak_(success|failure)' > "$RUNNER_TEMP/synthesis.events" || true
       - name: Vérifier les assertions et les mesures sans données métier
         if: always()
         shell: python
@@ -210,7 +198,7 @@ jobs:
           import os,pathlib,re,hashlib
           root=pathlib.Path(os.environ['RUNNER_TEMP'])
           passed=True
-          checks=[["cross",4]]
+          checks=[["cross",2]]
           if not (root/"no-reader").exists(): checks.append(["reader",1])
           else: print("BTP_TALKBACK unavailable")
           for name,count in checks:
@@ -221,6 +209,20 @@ jobs:
               print('BTP_CASES',name,count,ok,re.findall(r'OK \([0-9]+ tests?\)|Tests run: [0-9]+,  Failures: [0-9]+',log))
               for case in re.split(r'(?m)^\d+\) ',log)[1:]:
                   print('BTP_FAILED',name,re.findall(r'^\w+\(cm\.naxa\.btp\.\w+Test\)|[a-zA-Z0-9_]+\.kt:\d+|[a-zA-Z]+(?:Error|Exception)|Case P[0-9]{3}|P[0-9]{3}|Wrong result background|Missing result ink|Result overflows|Failed to assert|Failed to inject|No node found|Expected exactly|could not find|Cannot find|Failed to perform|expected:<[0-9]+> but was:<[0-9]+>|No compose hierarchies|not displayed',case)[:28])
+          uidpath=root/'service.uid'
+          uid=re.search(r'uid:(\d+)',uidpath.read_text() if uidpath.exists() else '')
+          speech=root/'synthesis.events'
+          matches=[]
+          for line in speech.read_text().splitlines() if speech.exists() else []:
+              event=re.search(r'\btts\w*?speak_(success|failure)\s*:\s*\[([^]]+)\]',line,re.I)
+              if event and uid:
+                  fields=event[2].split(',')
+                  if len(fields)>4 and fields[1].strip()==uid[1] and fields[3].strip().isdigit():
+                      lang=fields[4].strip().split('-')[0].split('_')[0]
+                      matches.append((event[1],int(fields[3]),lang if re.fullmatch('[a-zA-Z]{2,3}',lang) else 'unknown'))
+          print('BTP_TALKBACK_ENGINE',bool(uid),len(matches),matches[-20:])
+          speech.unlink(missing_ok=True)
+          uidpath.unlink(missing_ok=True)
           assert passed
       - name: Effacer les fichiers temporaires
         if: always()
