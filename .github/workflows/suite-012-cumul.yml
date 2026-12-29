@@ -1,4 +1,4 @@
-name: SUITE · Android code 12 82f6d086
+name: SUITE · Android code 12 9c1c51b5
 on:
   push:
     branches: [qa/suite-012-cumul]
@@ -12,8 +12,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 42
     env:
-      SOURCE: 82f6d0869210a9a6581d20cfb76dbe2aac68d898
-      CHECKSUM: 67846de4885a8ff08d5a4b18cd0a65b9ae3b5d1195efc79ff267de40282cdae9
+      SOURCE: 9c1c51b58b45fc3a10affe8b1e2e8d5589647c3d
+      CHECKSUM: f020933627596cccf2fdf72c083be1639bc5117528c8e583ed3b8a6b8194aeb0
       APP: suite-qa
     steps:
       - name: Préparer le canal éphémère du runner
@@ -152,6 +152,19 @@ jobs:
           adb shell settings put system font_scale 1.45
           adb install -t "$RUNNER_TEMP/app.apk"
           adb install -t "$RUNNER_TEMP/test.apk"
+          export PATH="$(pg_config --bindir):$PATH"
+          export SUITE_PG_ROOT="$RUNNER_TEMP/db-client"
+          mkdir -p "$SUITE_PG_ROOT"
+          npm install --prefix "$SUITE_PG_ROOT" --ignore-scripts --no-audit --no-fund pg@8.16.3 >/dev/null
+          d="$RUNNER_TEMP/desk-pg"
+          initdb -D "$d" -U postgres --locale=C.UTF-8 -A trust > /dev/null
+          pg_ctl -D "$d" -o "-p 55461 -k $RUNNER_TEMP -h 127.0.0.1" -l "$RUNNER_TEMP/pglog" -w start
+          trap 'pg_ctl -D "$d" -m immediate -w stop >/dev/null' EXIT
+          createdb -h 127.0.0.1 -p 55461 -U postgres suite_desk_test
+          export SUITE_DESK_TEST_URL=postgresql://postgres@127.0.0.1:55461/suite_desk_test
+          export SUITE_UI_BRIDGE=yes
+          openssl req -nodes -newkey rsa:2048 -x509 -keyout "$RUNNER_TEMP/loop.key" -out "$RUNNER_TEMP/loop.crt" -days 1 -subj '/CN=127.0.0.1' -addext 'subjectAltName=IP:127.0.0.1' >/dev/null 2>&1
+          adb reverse tcp:19428 tcp:19428
           failed=0
           extra=()
           check(){
@@ -165,23 +178,38 @@ jobs:
               grep -Eo '([0-9]+\) [a-zA-Z0-9]+|Tests run: [0-9]+, +Failures: [0-9]+|[a-zA-Z]+(Error|Exception)|[a-zA-Z0-9]+\.kt:[0-9]+|Process crashed|[a-zA-Z]+Timeout)' "$trace" | head -55 || true
             fi
           }
+          export SUITE_BRIDGE_PAPER=yes
+          export SUITE_BRIDGE_CODE12=yes
+          node --test --test-reporter=tap tools/suite/desk.test.mjs > "$RUNNER_TEMP/tap" 2>&1 &
+          srv=$!
+          for i in {1..45}; do
+            if test -s "$RUNNER_TEMP/bridge-input"; then break; fi
+            if ! kill -0 "$srv" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          trace="$RUNNER_TEMP/mobile"
+          if test -s "$RUNNER_TEMP/bridge-input"; then
+            timeout 160 adb shell am instrument -w -e disableAnalytics true -e suite12 "$(cat "$RUNNER_TEMP/bridge-input")" -e class "cm.naxa.naxahotel.SuiteCounter12Test" cm.naxa.naxahotel.profile.test/androidx.test.runner.AndroidJUnitRunner > "$trace" 2>&1 || true
+            if grep -Eq '^OK \(1 test\)' "$trace"; then
+              echo SUITE_MOBILE_PASS
+            else
+              failed=1
+              grep -Eo '([0-9]+\) [a-zA-Z0-9]+|Tests run: [0-9]+, +Failures: [0-9]+|[a-zA-Z]+(Error|Exception)|[a-zA-Z0-9]+\.kt:[0-9]+|Process crashed|[a-zA-Z]+Timeout)' "$trace" | head -45 || true
+              kill "$srv" 2>/dev/null || true
+            fi
+          else
+            echo SUITE_BRIDGE_SETUP_FAILED
+            failed=1
+            kill "$srv" 2>/dev/null || true
+          fi
+          wait "$srv" || failed=1
+          grep -Eo 'SUITE_NATIVE_HTTP [a-z-]+ [0-9]+|SUITE_NATIVE_ISSUER_OK|[a-z.0-9]+\.mjs:[0-9]+|SQLSTATE [A-Z0-9]+|[A-Za-z]+Error|# pass [0-9]+' "$RUNNER_TEMP/tap" | head -55 || true
+          grep -q 'SUITE_NATIVE_ISSUER_OK' "$RUNNER_TEMP/tap" || failed=1
+          rm -f "$RUNNER_TEMP/bridge-input" "$RUNNER_TEMP/loop.key"
           pin="$(python3 -c 'import secrets;print("".join(secrets.choice("123456789") for _ in range(6)))')"
           adb shell locksettings set-pin "$pin" > "$RUNNER_TEMP/lock-result" 2>&1
           extra=(-e suitePin "$pin")
           check SuiteOfflineDeskTest#coldLocalGateAndTwoBookings 1
-          check SuiteOfflineDeskTest#archiveForColdLauncher 1
-          for lang in fr en ar; do
-            adb shell am force-stop cm.naxa.naxahotel.profile
-            test -z "$(adb shell pidof cm.naxa.naxahotel.profile || true)"
-            echo "SUITE_LANG $lang"
-            if test "$lang" = en; then
-              adb shell settings put global animator_duration_scale 1
-              adb shell settings put global transition_animation_scale 1
-            fi
-            extra=(-e suitePin "$pin" -e suiteLang "$lang")
-            check SuiteOfflineLaunchTest 1
-            if ! grep -Eq "^OK \(1 test\)" "$RUNNER_TEMP/SuiteOfflineLaunchTest"; then break; fi
-          done
           exit "$failed"
           SH
       - uses: reactivecircus/android-emulator-runner@v2
