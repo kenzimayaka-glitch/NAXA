@@ -1,0 +1,131 @@
+name: GrillaD 16 - isolated My NAXA contract
+on:
+  push:
+    branches: [ci/grillad-15-immersif-20261229]
+    paths: ['.github/workflows/grillad-16-my-naxa.yml']
+permissions:
+  contents: read
+jobs:
+  junction:
+    if: github.repository_id == '1403444880' && github.ref == 'refs/heads/ci/grillad-15-immersif-20261229' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: affbf33e239912449a60b1c243b43f53159901ff
+          persist-credentials: false
+          sparse-checkout: |
+            integration/FAMILLE-NAXA/docs/naxa-control/integration/grillad-first-use
+            integration/FAMILLE-NAXA/docs/naxa-control/integration/client-access-reset
+            integration/FAMILLE-NAXA/supabase/drafts
+            integration/FAMILLE-NAXA/supabase/functions/grillad
+            integration/FAMILLE-NAXA/supabase/functions/naxa-control-client-provision
+      - name: Offline fixture / PostgreSQL / no client or provider
+        working-directory: integration/FAMILLE-NAXA
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run -d --name gd16 --rm --network none -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17 -c listen_addresses= >/dev/null
+          trap 'docker rm -f gd16 >/dev/null' EXIT
+          for i in {1..55}; do
+            if docker exec gd16 sh -c 'test "$(cat /proc/1/comm)" = postgres && pg_isready -q -U postgres'; then break; fi
+            sleep 1
+          done
+          docker exec gd16 psql -U postgres -Atc "show server_version_num"
+          node --input-type=module <<'JS'
+          import {readFileSync as read} from 'node:fs';
+          import {spawnSync} from 'node:child_process';
+          import {randomUUID as id,createHash} from 'node:crypto';
+          import {configureGrilladV2Issuer} from './supabase/functions/naxa-control-client-provision/identity-v2-runtime.mjs';
+          import {createGrilladActivationCandidate} from './supabase/functions/grillad/identity-v2-candidate/native-adapter.mjs';
+          const root='docs/naxa-control/integration/',dir=root+'client-access-reset/';
+          const get=p=>read(p,'utf8'), donor=get(dir+'activation-v2-grillad-store.sql');
+          const digest=s=>createHash('sha256').update(s).digest('hex');
+          function check(v,label){if(!v)throw Error(label);console.log('GD_PASS',label)}
+          let stage='prepare';
+          function sql(input,vars={}){
+           const r=spawnSync('docker',['exec','-i','gd16','psql','-U','postgres','-XqAt','-v','ON_ERROR_STOP=1','-v','VERBOSITY=sqlstate','-f','-'],{input:Object.entries(vars).map(([k,v])=>{
+            if(!/^[a-zA-Z0-9]+$/.test(k)||/['\\\r\n]/.test(v))throw Error('fixture_type');return "\\set "+k+" '"+v+"'"
+           }).join('\n')+'\n'+input,encoding:'utf8'});
+           if(r.status){console.log('GD_SQL',stage,r.stderr.match(/ERROR:\s+([0-9A-Z]{5})/)?.[1]||'ERROR',r.stderr.match(/psql:<stdin>:(\d+)/)?.[1]);throw Error('sql')}
+           return r.stdout.trim();
+          }
+          const ctl="naxa_control_private.", priv="grillad_private.", role="set role service_role;";
+          const issueRole='set role naxa_grillad_v2_issuer;';
+          const fix=()=>{let out=donor;
+           for(const [needle,x] of [["if exists(select 1 from auth.sessions where user_id=a.user_id)","a"],["if not found or r.state<>'issued'","r"],["if not found or r.state<>'setup'","r"],["if not found or r.state not in ('rotating','review')","r"]]){
+            if(out.split(needle).length!==2)throw Error('boundary');
+            out=out.replace(needle,needle+' or grillad_private.owner_activation_live('+x+'.provision_id,'+x+'.user_id) is not true');
+           }
+           return out.replace(/\ncommit;\s*$/,'\n')+"-- GrillaD only. No new privileges, no account creation. Run as part of one transaction.\ncreate function grillad_private.owner_activation_live(request_id uuid, subject_id uuid)\nreturns boolean language sql volatile security definer set search_path=pg_catalog as $live$\n select exists(\n   select 1 from naxa_control_private.client_provision_requests p\n   join auth.users u on u.id=p.target_user\n   join famille_private.account_app_access g on g.user_id=u.id and g.app_code='grillad'\n     and g.organization_id::text=p.result->>'org' and g.role_code='owner'\n   join famille_core.applications a on a.code=g.app_code and a.status='active'\n   join famille_core.memberships m on m.app_id=a.id and m.user_id=u.id\n     and m.organization_id=g.organization_id and m.status='active'\n   join famille_core.organization_apps o on o.app_id=a.id and o.organization_id=g.organization_id and o.status='active'\n   where p.id=request_id and p.target_user=subject_id and p.state='complete'\n     and u.deleted_at is null and not coalesce(u.is_anonymous,false)\n     and (u.banned_until is null or u.banned_until<=clock_timestamp())\n     and g.status='active' and g.starts_at<=clock_timestamp()\n     and (g.ends_at is null or g.ends_at>clock_timestamp())\n     and naxa_control_private.gr_v2_native_org_matches(p.id,u.id,g.organization_id)\n   for share of g,m,o,p\n )\n$live$;\nrevoke all on function grillad_private.owner_activation_live(uuid,uuid) from public,anon,authenticated,service_role;\n"+'commit;\n'
+          };
+          const base=['grillad-first-use/native-contract-fixture','grillad-first-use/guard','client-access-reset/client-login-alias-fixture','client-access-reset/client-login-alias-registry','client-access-reset/pending-grillad'].map(p=>get(root+p+'.sql')).join('\n');
+          const wrappers=get('supabase/drafts/grillad_identity_v2_runtime.sql').split('\n').filter(x=>!x.includes('select true')).join('\n').replaceAll('as $$select naxa_control_private.','return naxa_control_private.').replaceAll(')$$;',');').replace('begin;', ()=> 'begin;\n'+ "create function public.grillad_activation_v2_ready() returns boolean language sql stable security invoker set search_path=pg_catalog as $$select false$$;");
+          const fixture=get(dir+'grillad-v2-postgres-issuance.test.mjs').split(" const ctx={actor,session,requestId,userId,app,plan,nativeLogin};")[1].split('\x60')[1];
+          const actor=id(),session=id(),requestId=id(),userId=id(),app=id(),plan=id(),nativeLogin="gr-"+requestId.replaceAll('-','').slice(0,20);
+          const ctx={actor,session,requestId,userId,app,plan,nativeLogin};
+          let issuedCalls=0,disable=false;
+          const grant=active=>sql("update famille_private.account_app_access set status='"+(active?'active':'revoked')+"' where user_id=:'userId';",ctx);
+          const key=new Uint8Array(32).fill(29);
+          const issuer=configureGrilladV2Issuer({enabled:true,keyHex:Buffer.from(key).toString('hex'),query:async(statement,args)=>{
+           if(!/^select naxa_control_private\.gr_v2_(prepare|issue)_scoped\(/.test(statement))throw Error('statement');
+           const prepare=statement.includes('prepare_scoped');
+           if(!prepare){issuedCalls++;if(disable)grant(false)}
+           const v=sql(issueRole+statement.replace(/\$(\d+)/g,(_,n)=>":'v"+n+"'")+";",Object.fromEntries(args.map((x,i)=>['v'+(i+1),x])));
+           return [{value:prepare?(v?JSON.parse(v):null):v==='t'}];
+          }}).grillad;
+          let pw, writes=0,verified=false;
+          const readUser=()=>JSON.parse(sql("select jsonb_build_object('id',id,'email',email,'email_confirmed_at',email_confirmed_at,'app_metadata',raw_app_meta_data) from auth.users where id=:'userId';",ctx));
+          const candidate=createGrilladActivationCandidate({key,privateCall:async(fn,args)=>{
+           if(!/^activation_v2_(exchange|reserve|review|finish)$/.test(fn))throw Error('rpc');
+           const names=Object.keys(args);
+           const v=sql(role+'select public.grillad_'+fn+'('+names.map((k,i)=>k+"=>:'v"+i+"'").join(',')+');',Object.fromEntries(Object.values(args).map((v,i)=>['v'+i,v])));
+           return fn.endsWith('reserve')?(v?JSON.parse(v):null):v==='t'
+          },provider:{
+           authorizeIssue:async()=>null,allowAttempt:async x=>x===ctx,passwordAllowed:async p=>p.length>=14,
+           getUser:async u=>u===userId?readUser():null,
+           context:async(u,r)=>JSON.parse(sql(role+"select public.grillad_first_use_context(:'u',:'r');",{u,r})),
+           change:async(u,p,meta)=>{writes++;pw=p;sql("update auth.users set raw_app_meta_data=:'meta'::jsonb where id=:'u';",{u,meta:JSON.stringify(meta)})},
+           verifyAndClose:async(email,p)=>{const u=readUser();verified=email===u.email&&p===pw;pw=null;return verified?u:null},
+           finish:async(u,r,op)=>verified&&sql(role+"select public.grillad_first_use_finish(:'u',:'r',:'op');",{u,r,op})==='t'
+          }});
+          try{
+           stage='base';sql(base);
+           stage='store';const fixed=fix();console.log('GD_STORE',digest(fixed));sql(fixed);
+           stage='issuer_acl';sql(get(dir+'activation-v2-grillad-issuer-acl.sql'));
+           stage='rpc';sql(wrappers);
+           stage='seed';sql(fixture,ctx);
+           const org=sql("select result->>'org' from naxa_control_private.client_provision_requests where id=:'requestId';",ctx);
+           const who={id:actor,session}, request={requestId,familyName:'Fixture',native:{userId,organizationId:org,nativeLogin}};
+           stage='scope';
+           check(!(await issuer.issue(who,{...request,native:{...request.native,organizationId:id()}})).ok&&issuedCalls===0,'foreign_org_no_issue');
+           check(!(await issuer.issue({...who,session:id()},request)).ok&&issuedCalls===0,'wrong_session_no_issue');
+           disable=true;
+           check(!(await issuer.issue(who,request)).ok&&issuedCalls===1,'grant_removed_before_issue');
+           grant(true);disable=false;stage='issue';
+           const delivery=await issuer.issue(who,request);
+           check(delivery.ok&&delivery.identifier==='GR-FIXTURE'&&delivery.expiresIn===600,'my_naxa_scoped_issue');
+           stage='exchange';grant(false);
+           check(!(await candidate.begin(delivery,ctx)).ok,'revoke_blocks_exchange');
+           grant(true);const ticket=await candidate.begin(delivery,ctx);
+           check(ticket.ok&&ticket.expiresIn===300,'native_exchange');
+           const password=id(),form={ticket:ticket.ticket,fields:{identifier:'GR-LOCAL',password,confirmation:password}};
+           stage='reserve';grant(false);
+           check(!(await candidate.complete(form)).ok&&writes===0,'revoke_before_rotation_no_write');
+           grant(true);stage='rotation';const done=await candidate.complete(form);
+           check(done.ok&&verified&&writes===1,'native_single_proof_and_commit');
+           stage='login';
+           const login=alias=>sql(role+"select public.naxa_control_resolve_client_login_alias('grillad',:'alias');",{alias});
+           check(!login(delivery.identifier)&&login(done.identifier)===nativeLogin,'first_login_alias_switch');
+           const device={...ctx,sid:id(),install:id()};
+           sql("insert into auth.sessions(id,user_id,created_at,aal,not_after) values(:'sid',:'userId',clock_timestamp(),'aal1',now()+interval '8 minutes');",device);
+           const can=()=>sql("select grillad_private.first_use_ready(:'userId',:'sid',true);",device)==='t';
+           const connect=()=>sql("select grillad_private.auth_finish(repeat('a',64),:'userId',:'sid',:'install','android');",device)==='t';
+           check(!can()&&connect()&&can(),'fresh_session_bound');
+           grant(false);check(!connect(),'revoked_grant_blocks_login');
+           sql("delete from auth.sessions where id=:'sid';",device);
+           check(!can(),'deleted_session_denied');
+           console.log('GD_PASS','isolated_join_complete');
+          }catch(e){console.log('GD_FAIL',stage,/^[a-z0-9_]{1,55}$/.test(e.message)?e.message:'contract');process.exitCode=1}
+          JS
