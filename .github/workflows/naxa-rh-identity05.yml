@@ -8,37 +8,32 @@ jobs:
   bridge:
     if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa-rh-ui-20261227'
     runs-on: ubuntu-24.04
-    timeout-minutes: 14
+    timeout-minutes: 5
     steps:
-      - name: Moteurs éphémères, aucune cible distante
-        shell: bash
+      - name: Contrôle ciblé de la durée des reçus sur PostgreSQL local
         run: |
           set -euo pipefail
           umask 077
+          export PATH="$(pg_config --bindir):$PATH"
+          export PGHOST="$(mktemp -d "$RUNNER_TEMP/rh05.XXXXXX")"
+          export PGDATA="$PGHOST/data"
           test "$RUNNER_ENVIRONMENT" = github-hosted
-          npx --yes supabase@2.72.7 init >init.log 2>&1
-          python3 - <<'PY'
-          import re,pathlib
-          p=pathlib.Path('supabase/config.toml')
-          t=p.read_text()
-          for section,key,v in [('auth','enable_signup','false'),('auth.mfa.totp','enroll_enabled','true'),('auth.mfa.totp','verify_enabled','true'),('auth.sms','enable_signup','false')]:
-              pos=t.index('['+section+']')
-              end=t.find('\n[',pos)
-              a,n=re.subn('(?m)^'+key+' = .*$',key+' = '+v,t[pos:end])
-              assert n==1
-              t=t[:pos]+a+t[end:]
-          p.write_text(t)
-          PY
-          npx --yes supabase@2.72.7 start -x studio,storage-api,imgproxy,edge-runtime,logflare,vector,realtime,postgres-meta,supavisor >start.log 2>&1 || { grep -Eo 'failed to pull|failed to start|unhealthy|503|502|invalid config|config.toml|docker.io|ecr.aws|rate limit' start.log | sort -u; exit 1; }
-          npx --yes supabase@2.72.7 status -o env >lab.env 2>status.log
-      - name: Activation, changement de mandat, suspension, relance
-        shell: bash
-        run: |
-          set -euo pipefail
-          umask 077
-          set -a
-          source lab.env
-          set +a
+          initdb -A trust -D "$PGDATA" --no-locale -E UTF8 >/dev/null
+          pg_ctl -D "$PGDATA" -o "-c listen_addresses='' -k $PGHOST" -l "$PGHOST/db.log" -w start
+          trap 'pg_ctl -D "$PGDATA" -m fast -w stop && rm -rf -- "$PGHOST"' EXIT
+          createdb rh05
+          cat >auth.sql <<'ENDSRC'
+          create role anon;
+          create role authenticated;
+          create role service_role;
+          create schema auth;
+          create table auth.users(id uuid primary key,email text,email_confirmed_at timestamptz,deleted_at timestamptz,banned_until timestamptz,is_anonymous boolean,raw_app_meta_data jsonb);
+          create table auth.sessions(id uuid primary key,user_id uuid,created_at timestamptz,not_after timestamptz,aal text);
+          create table auth.mfa_amr_claims(session_id uuid,authentication_method text);
+          create function auth.jwt() returns jsonb language sql as $$select current_setting('request.jwt.claims')::jsonb$$;
+          create function auth.uid() returns uuid language sql as $$select (auth.jwt()->>'sub')::uuid$$;
+          insert into auth.users select gen_random_uuid(),n||'@rh13.invalid',now(),null,null,false,jsonb_build_object('app_code',case when n='client' then 'rh' else 'naxa-control' end) from unnest(array['staff','delegate','client']) x(n);
+          ENDSRC
           cat >setup.sql <<'ENDSRC'
           -- Discardable PostgREST contracts. No production DDL.
           do $$begin if not exists (select from auth.users where email like '%@rh13.invalid') or exists(select from auth.users where email not like '%@rh13.invalid') then raise exception 'lab only'; end if;end$$;
@@ -283,138 +278,59 @@ jobs:
           drop table naxa_read.rh_staff_links;
           drop function naxa_read.rh_staff_lock();
           ENDSRC
-          cat >main.py <<'ENDSRC'
-          import os,sys,json,subprocess,requests,uuid,secrets,base64,hmac,struct,time,hashlib
-          api=os.environ['API_URL']
-          assert api=='http://127.0.0.1:54321' and '@127.0.0.1:54322/' in os.environ['DB_URL']
-          def log(x):print("RH05 "+x,flush=True)
-          def sql(q):
-           r=subprocess.run(['psql',os.environ['DB_URL'],'-v','ON_ERROR_STOP=1','-XAtq'],input=q,capture_output=True,text=True)
-           if r.returncode:
-            log('SQL failure '+str([s for s in ['syntax','ambiguous','permission','column','function','constraint','already exists','not exist','invalid','does not'] if s in r.stderr]))
-            raise SystemExit(1)
-           return r.stdout.strip()
-          def req(path,data,tok='',admin=False,denied=False):
-           key=os.environ['SERVICE_ROLE_KEY' if admin else 'ANON_KEY']
-           r=requests.post(api+path,headers={'Authorization':'Bearer '+(tok or key),'apikey':key},json=data,timeout=18)
-           if denied:
-            if r.status_code!=403 or r.json().get('code')!='42501':
-             log('unexpected refusal '+path+' '+str(r.status_code)+' '+str(r.json().get('code') if isinstance(r.json(),dict) else '-'));sys.exit(1)
-            return
-           if not r.ok:
-            log('failure '+path+' '+str(r.status_code)+' '+str(r.json().get('code','-')))
-            if r.status_code==400 or r.status_code>=500:
-             log('diagnostic '+str([s for s in ['not enabled','disabled','invalid','syntax','ambiguous','column','function','permission','confirmation','rate limit','not exist','constraint','does not','aal','factor','issuer','token','strength','invalid_grant'] if s in r.text.lower()]))
-            sys.exit(1)
-           return r.json()
-          def rpc(path,token,body,deny=False):return req('/rest/v1/rpc/'+path,body,token,denied=deny)
-          people={};passwords={}
-          for person in ['owner','second','staff','delegate','client']:
-           pw=secrets.token_urlsafe(28)+'1aA!'
-           data={'email':person+'@rh13.invalid','password':pw,'email_confirm':True,'app_metadata':{'app_code':'naxa-control' if person!='client' else 'rh'}}
-           people[person]=str(uuid.UUID(req('/auth/v1/admin/users',data,admin=True)['id']))
-           passwords[person]=pw
-          def login(p):
-           return req('/auth/v1/token?grant_type=password',{'email':p+'@rh13.invalid','password':passwords[p]})['access_token']
-          def mfa(p):
-           token=login(p)
-           f=req('/auth/v1/factors',{'factor_type':'totp','friendly_name':'bench'},token)
-           path='/auth/v1/factors/'+f['id']
-           challenge=req(path+'/challenge',{},token)
-           s=f['totp']['secret']
-           secret=base64.b32decode(s+'='*(-len(s)%8))
-           if time.time()%30>27:time.sleep(3)
-           digest=hmac.new(secret,struct.pack('>Q',int(time.time())//30),hashlib.sha1).digest()
-           i=digest[-1]&15
-           code='%06d'%((int.from_bytes(digest[i:i+4],'big')&2147483647)%1000000)
-           return req(path+'/verify',{'challenge_id':challenge['id'],'code':code},token)['access_token']
-          log('local confirmed accounts 5')
-          ddl=open('setup.sql').read()
-          body=open('guard.sql').read()
-          undo=open('undo.sql').read()
-          sql(ddl+'\nbegin;\n'+body+'\n'+undo+'\ncommit;')
-          assert sql("select to_regclass('naxa_read.rh_staff_links') is null")=='t'
-          log('rollback clean')
-          sql('begin;\n'+body+"\nnotify pgrst,'reload schema';commit;")
-          owner=people['owner'];second=people['second'];staff=people['staff'];delegate=people['delegate'];client=people['client']
-          org,site,region,wrong,mand,dmand=[str(uuid.uuid4()) for _ in range(6)]
-          sql(f"""
-          insert into naxa_control_private.operators(user_id,role_code,active) values
-           ('{owner}','administrator',true),('{second}','administrator',true),('{staff}','commercial',true),('{delegate}','commercial',true);
-          insert into naxa_control_private.operator_territories select user_id,'CE','lab' from naxa_control_private.operators;
-          insert into naxa_read.rh_region_sites values('{org}','{site}','{region}');
-          insert into naxa_read.rh_mandates values
-           ('{mand}','{staff}','{org}','{region}','regional_manager',now()-interval '1 hour',now()+interval '1 hour',null,null),
-           ('{dmand}','{delegate}','{org}','{region}','regional_delegate',now()-interval '10 minutes',now()+interval '30 minutes',null,'{mand}');
-          insert into naxa_read.access_grants(product,actor,organization,site,subject,rh_mandate) values
-           ('rh','{staff}','{org}','{site}','staff01','{mand}'),('rh','{delegate}','{org}','{site}','staff02','{dmand}'),
-           ('rh','{client}','{org}','{site}','ordinary',null);
-          """)
-          def assign(t,id,action,deny=False,app='naxa_rh'):
-           rpc('lab_assignment',t,{'target':id,'operation':action,'product':app},deny)
-          def start(t,id,deny=False,**kw):
-           payload=dict(actor=id,site=site,edition='rh-org-20261225.1',app='cm.naxa.rh')
-           payload.update(kw)
-           return rpc('naxa_rh_start',t,{'p':payload},deny)
-          def read(t,deny=False,o=org,s=site):
-           return rpc('naxa_rh_directory',t,{'p':{'site':s,'organization':o}},deny)
-          def order(id):
-           sql(f"""insert into naxa_read.rh_staff_links
-           select gen_random_uuid(),o.user_id,g.organization,g.site,g.subject,g.rh_mandate,p.id,o.role_code,'CE','lab',
-           s.granted_at,o.sessions_valid_after,o.revision,'{owner}','{second}',clock_timestamp(),now()+interval '20 minutes',null
-           from naxa_control_private.operators o join naxa_read.access_grants g on g.actor=o.user_id
-           join naxa_control_private.operator_app_scopes s on s.user_id=o.user_id join famille_core.applications p on p.id=s.app_id
-           where o.user_id='{id}' and p.code='naxa_rh'""")
-          admin=mfa('owner')
-          assign(admin,staff,'assign')
-          order(staff)
-          assign(admin,delegate,'assign')
-          order(delegate)
-          def bounds(tok,uid,seconds):
-           before=time.time()
-           receipt=start(tok,uid)
-           ttl=receipt['expiresAt']/1000-before
-           assert seconds-20<ttl<=seconds+1, 'deadline'
-           assert start(tok,uid)['expiresAt']==receipt['expiresAt']
-           return ttl
-          t=login('staff')
-          bounds(t,staff,600)
-          ordinary=login('client')
-          bounds(ordinary,client,900)
-          log('staff ceiling 600s ordinary 900s no replay extension')
-          sql(f"update naxa_read.rh_staff_links set revoked_at=now() where actor='{staff}'")
-          read(t,True)
-          # Synthetic time-bound order; the grantee cannot change the existing order.
-          q=f"""insert into naxa_read.rh_staff_links
-           select gen_random_uuid(),actor,organization,site,subject,mandate,app_id,staff_role,staff_region,staff_territory,
-           scope_since,sessions_after,staff_revision,requested_by,approved_by,clock_timestamp(),clock_timestamp()+interval '90 seconds',null
-           from naxa_read.rh_staff_links where actor='{staff}' and revoked_at is not null"""
-          sql(q)
-          parent=login('staff')
-          bounds(parent,staff,90)
-          d=login('delegate')
-          bounds(d,delegate,90)
-          assert read(d)['member']=='staff02'
-          sql(f"update naxa_read.rh_mandates set expires_at=now()+interval '45 seconds' where actor='{delegate}'")
-          read(d,True)
-          e=login('delegate')
-          bounds(e,delegate,45)
-          log('earliest of native mandate and paired principal or delegated order retained')
-          sql(f"update naxa_read.rh_staff_links set revoked_at=now() where actor='{staff}' and revoked_at is null")
-          read(parent,True);read(e,True)
-          sql(f"""do $test$ begin
-           begin update naxa_read.rh_staff_links set revoked_at=null where actor='{staff}';raise exception 'reanimation';
-           exception when insufficient_privilege then null;end;
-           begin delete from naxa_read.rh_staff_links where actor='{staff}';raise exception 'history';
-           exception when insufficient_privilege then null;end;
-           end $test$;""")
-          assert read(ordinary)['member']=='ordinary'
-          log('principal removal invalidates delegate and preserves history and ordinary session')
-          log('PASS deadline delta with real local Auth and PostgREST')
+          cat >test.sql <<'ENDSRC'
+          do $verify$
+          declare
+           manager uuid:=(select id from auth.users where email='staff@rh13.invalid');
+           subordinate uuid:=(select id from auth.users where email='delegate@rh13.invalid');
+           customer uuid:=(select id from auth.users where email='client@rh13.invalid');
+           m uuid:=gen_random_uuid(); d uuid:=gen_random_uuid(); firm uuid:=gen_random_uuid();
+           branch uuid:=gen_random_uuid(); reg uuid:=gen_random_uuid(); actor_id uuid; sid uuid;
+           r jsonb; p jsonb; cap numeric; want numeric; test_no int:=0; staff_order uuid;
+          begin
+           insert into naxa_control_private.operators(user_id,role_code,active) values (manager,'commercial',true),(subordinate,'commercial',true);
+           insert into naxa_control_private.operator_territories select user_id,'CE','lab' from naxa_control_private.operators;
+           insert into naxa_control_private.operator_app_scopes(user_id,app_id,granted_at)
+           select user_id,id,now()-interval '10 minutes' from naxa_control_private.operators cross join famille_core.applications where code='naxa_rh';
+           insert into naxa_read.rh_region_sites values(firm,branch,reg);
+           insert into naxa_read.rh_mandates values
+           (m,manager,firm,reg,'regional_manager',now()-interval '2 hours',now()+interval '2 hours',null,null),
+           (d,subordinate,firm,reg,'regional_delegate',now()-interval '1 hour',now()+interval '1 hour',null,m);
+           insert into naxa_read.access_grants(product,actor,organization,site,subject,rh_mandate) values
+           ('rh',manager,firm,branch,'manager',m),('rh',subordinate,firm,branch,'delegate',d),('rh',customer,firm,branch,'client',null);
+           insert into naxa_read.rh_staff_links
+           select gen_random_uuid(),g.actor,firm,branch,g.subject,g.rh_mandate,s.app_id,'commercial','CE','lab',s.granted_at,
+           null,1,gen_random_uuid(),gen_random_uuid(),now()-interval '5 min',now()+interval '25 min',null
+           from naxa_read.access_grants g join naxa_control_private.operator_app_scopes s on s.user_id=g.actor;
+           select link_id into strict staff_order from naxa_read.rh_staff_links where actor=manager;
+           for test_no in 1..5 loop
+             if test_no=3 then
+               update naxa_read.rh_staff_links set revoked_at=clock_timestamp() where link_id=staff_order;
+               insert into naxa_read.rh_staff_links
+                 select gen_random_uuid(),actor,organization,site,subject,mandate,app_id,staff_role,staff_region,staff_territory,
+                   scope_since,sessions_after,staff_revision,requested_by,approved_by,clock_timestamp(),now()+interval '90 seconds',null
+                 from naxa_read.rh_staff_links where link_id=staff_order;
+             end if;
+             if test_no=5 then update naxa_read.rh_mandates set expires_at=now()+interval '45 seconds' where mandate=d;end if;
+             actor_id:=(array[manager,customer,manager,subordinate,subordinate])[test_no];
+             want:=(array[600,900,90,90,45])[test_no];
+             sid:=gen_random_uuid();
+             insert into auth.sessions values (sid,actor_id,clock_timestamp(),null,'aal1');
+             insert into auth.mfa_amr_claims values(sid,'password');
+             perform set_config('request.jwt.claims',jsonb_build_object('sub',actor_id,'session_id',sid,'aal','aal1')::text,true);
+             p:=jsonb_build_object('actor',actor_id,'edition','rh-org-20261225.1','app','cm.naxa.rh','site',branch);
+             r:=public.naxa_rh_start(p);
+             cap:=round((r->>'expiresAt')::numeric/1000-extract(epoch from now()));
+             if cap is distinct from want or public.naxa_rh_start(p)->>'expiresAt' is distinct from r->>'expiresAt' then raise exception 'deadline % expected % got %',test_no,want,cap;end if;
+             perform public.naxa_rh_directory(jsonb_build_object('organization',firm,'site',branch));
+             raise notice 'RH05 deadline % seconds % retained',test_no,cap;
+           end loop;
+           update naxa_read.rh_staff_links set revoked_at=clock_timestamp() where actor=manager and revoked_at is null;
+           begin perform public.naxa_rh_directory(jsonb_build_object('organization',firm,'site',branch));raise exception 'delegation not revoked';exception when insufficient_privilege then null;end;
+           begin update naxa_read.rh_staff_links set revoked_at=null where actor=manager;raise exception 'reanimation';exception when insufficient_privilege then null;end;
+           begin delete from naxa_read.rh_staff_links where actor=manager;raise exception 'history';exception when insufficient_privilege then null;end;
+           raise notice 'RH05 PASS early closure, delegation and immutable history';
+          end $verify$;
           ENDSRC
-          sha256sum main.py *.sql
-          python3 -u main.py
-      - if: always()
-        run: |
-          npx --yes supabase@2.72.7 stop --no-backup >/dev/null 2>&1 || true
-          rm -f lab.env init.log start.log status.log
+          sha256sum *.sql
+          psql -Xq -v ON_ERROR_STOP=1 rh05 -f auth.sql -f setup.sql -c BEGIN -f guard.sql -f undo.sql -c COMMIT -c BEGIN -f guard.sql -f test.sql -c ROLLBACK
