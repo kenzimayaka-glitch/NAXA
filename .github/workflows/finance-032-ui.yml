@@ -1,4 +1,4 @@
-name: Finance 0.36 · 67a38965 · V7
+name: Finance 0.36 · 67a38965 · V6
 on:
   push:
     branches: [ci/naxa-finance-3df53aad]
@@ -12,7 +12,7 @@ jobs:
     timeout-minutes: 45
     env:
       SOURCE: 67a38965e922203d91dd931d8429a044c7dfc299
-      DIGEST: 5aa7aab536febe0e680b43aafa739bf8a86cedaccc29d4aa5e5e8efd2d9522d8
+      DIGEST: bb56e4e276a9084cd74ce0b54b0564ca3d4f70915174af1295cd162cb9cb3a1c
     steps:
       - uses: actions/checkout@v4
         with:
@@ -73,50 +73,113 @@ jobs:
               aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=label).derive(shared)
               buf=AESGCM(aes).decrypt(data[32:44],data[44:],label)
               assert hashlib.sha256(buf).hexdigest()==os.environ['DIGEST']
-              import zlib
-              buf=zlib.decompress(buf)
-              root=Path('apps/android/naxa-finance')
-              root.mkdir(parents=True)
-              logo=Path('app/src/main/res/drawable-nodpi/brand.png')
-              assert [p for p in Path('app').rglob('*') if p.is_file()]==[logo]
-              b=logo.read_bytes()
-              assert hashlib.sha1(b'blob '+str(len(b)).encode()+bytes([0])+b).hexdigest()=='4c1ef88b3e950d3d39756a86da0676966c7f3947'
-              for name in ['app']:
-                  Path(name).rename(root/name)
-              assert not any(p.is_symlink() for p in root.rglob('*'))
-              with zipfile.ZipFile(io.BytesIO(buf)) as z:
-                  assert len(z.namelist())==len(set(z.namelist()))==3
-                  assert sum(f.file_size for f in z.infolist())<50000000
-                  for f in z.infolist():
-                      p=Path(f.filename)
-                      assert p.is_relative_to(root) and '..' not in p.parts and not stat.S_ISLNK(f.external_attr>>16)
-                      assert p.resolve().is_relative_to(root.resolve()) and not f.is_dir()
-                      p.parent.mkdir(parents=True,exist_ok=True)
-                      p.write_bytes(z.read(f))
-          except Exception: sys.exit('Input rejected')
+              import lzma,json,subprocess,ast
+              out=Path(os.environ["RUNNER_TEMP"])
+              package,side=buf[:1108464],buf[1108464:]
+              assert hashlib.sha256(package).hexdigest()=="3a17af42d1a22af2134f5e54c4994c0ede4f4f991531d38ea2d4ac37e0bd9f19"
+              gate,template=json.loads(lzma.decompress(side))
+              print("Gate text",hashlib.sha256(template.encode()).hexdigest())
+              print("Gate control",hashlib.sha256(gate.encode()).hexdigest())
+              assert template.count('environment: production')==3
+              assert template.count('HOLD_UNTIL_ACCEPTED')==1
+              assert template.count('__CMS_SHA256_DER__')==1
+              assert 'github.triggering_actor' in template and 'github.run_attempt' in template
+              assert os.environ["SOURCE"] in template
+              assert hashlib.sha256(package).hexdigest() in template
+              assert 'pull_request_target' not in template and 'workflow_dispatch' not in template
+              print('Gate admission pass')
+              import yaml
+              plan=yaml.load(template,Loader=yaml.BaseLoader)
+              assert plan['permissions']=={'contents':'read','actions':'read'}
+              assert plan['on']=={'push':{'branches':['main'],'paths':['.github/workflows/finance-qualification-officielle.yml']}}
+              assert len(plan['jobs'])==3
+              for task in plan['jobs'].values():
+                  assert task['environment']=='production' and "github.ref == 'refs/heads/main'" in task['if']
+                  for step in task['steps']:
+                      if step.get('shell')=="python":ast.parse(step['run'])
+                      elif 'run' in step:
+                          cmd=step['run']
+                          assert subprocess.run(["bash","-n"],input=cmd,text=True,capture_output=True).returncode==0
+              print('Gate template pass')
+              ast.parse(gate)
+              (out/"check.py").write_text(gate)
+              tree=json.loads(lzma.decompress(package))
+              assert len(tree)==518
+              root=Path("apps/android/naxa-finance")
+              script=Path("scripts/qualification-naxa-six")
+              def binary(name):
+                  return name in ["apps/android/naxa-finance/app/src/main/res/drawable-nodpi/finance_access.webp","apps/android/naxa-finance/app/src/main/res/drawable-nodpi/finance_start_family.webp","apps/android/naxa-finance/app/src/main/res/drawable-nodpi/finance_start_jour.webp","apps/android/naxa-finance/app/src/main/res/drawable-nodpi/finance_start_nuit.webp","apps/android/naxa-finance/app/src/main/res/drawable-nodpi/naxa_group.png"]
+              for name,(mode,h,changes) in tree.items():
+                  item=Path(name)
+                  assert item.is_relative_to(root) or item in [script/n for n in ["release.sh","sources.tsv","mobile-public.json"]]
+                  assert mode in ("100644","100755") and '..' not in item.parts and '.git' not in item.parts
+                  assert item.resolve().is_relative_to(Path.cwd()) and not item.exists()
+                  if changes is None:
+                      assert name==str(root/"app/src/main/res/drawable-nodpi/brand.png")
+                      data=Path("app/src/main/res/drawable-nodpi/brand.png").read_bytes()
+                  else:data=base64.b64decode(changes,validate=True) if binary(name) else changes.encode()
+                  assert hashlib.sha1(b"blob "+str(len(data)).encode()+bytes([0])+data).hexdigest()==h
+                  item.parent.mkdir(parents=True,exist_ok=True)
+                  item.write_bytes(data)
+                  item.chmod(int(mode[-3:],8))
+              print('Gate objects pass')
+              def git(*args):
+                  return subprocess.run(["git","-C",str(root),*args],env=dict(os.environ,GIT_DIR=str(out/"tree.git"),GIT_WORK_TREE=str(root.resolve())),capture_output=True,check=True,text=True).stdout.strip()
+              git("init","-q")
+              git("add","--force",".")
+              assert git("write-tree")=="6eff94bd571db00793700093bba9b87bfc1f5187"
+              print("Gate tree","6eff94bd571db00793700093bba9b87bfc1f5187")
+              assert tree[str(script/"release.sh")][:2]==["100755","621d6906561b6fa5c08cd0effc226b4ae7552d45"]
+              assert tree[str(script/"sources.tsv")][1]=="9ed324fc4f94ae63dec9baa3872711ec65312e44"
+              print("Gate scripts pass")
+              profile=json.loads((script/"mobile-public.json").read_text())
+              assert set(profile)=={"project","bootstrap","publishable"} and profile["publishable"].startswith("sb_publishable_")
+              assert all("\n" not in v and "\r" not in v for v in profile.values())
+              with (root/"gradle.properties").open('a') as f:
+                  for prop,key in [('PROJECT','project'),('PUBLISHABLE_KEY','publishable'),('SITE','bootstrap')]:
+                      print(chr(10)+'NAXA_FINANCE_ORG_'+prop+'='+profile[key],file=f)
+              print("Gate settings pass")
+          except Exception as e:
+              print('Gate input',type(e).__name__,e.__traceback__.tb_lineno)
+              sys.exit('Input rejected')
           print('Verified',os.environ['SOURCE'],os.environ['DIGEST'])
-      - name: P114 P119 P120 · Portée des mandats et quotas
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+          add-job-summary: never
+          add-job-summary-as-pr-comment: never
+          dependency-graph: disabled
+      - name: Utiliser le miroir de Maven Central après deux limitations HTTP 429
+        run: |
+          set -eu
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          cat > "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/ci-central.gradle" <<'GRADLE'
+          gradle.settingsEvaluated { settings ->
+              [settings.pluginManagement.repositories,settings.dependencyResolutionManagement.repositories].each { rs ->
+                  rs.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url?.host == 'repo.maven.apache.org' && repo.url.path.replaceAll('/+$', '') == '/maven2') {
+                          repo.url = java.net.URI.create('https://maven-central.storage-download.googleapis.com/maven2/')
+                      }
+                  }
+              }
+          }
+          GRADLE
+      - name: Finance · Contrôle du candidat V6
+        id: build
         run: |
           set -eu
           umask 077
-          export PATH="$(pg_config --bindir):$PATH"
-          DB=$(mktemp -d)
-          trap 'pg_ctl -D "$DB/data" -m immediate stop >/dev/null 2>&1 || true; rm -rf "$DB" "$RUNNER_TEMP"/audit*.sql' EXIT
-          initdb -D "$DB/data" -U runner --auth-local=trust --auth-host=reject >/dev/null
-          pg_ctl -D "$DB/data" -l "$DB/log" -o "-c listen_addresses='' -c unix_socket_directories='$DB'" start >/dev/null
-          cd apps/android/naxa-finance/database
-          python3 - <<'TEST'
-          import pathlib,os
-          d=pathlib.Path(os.environ['RUNNER_TEMP'])
-          sql=pathlib.Path('018_offer.sql').read_text().replace('auth.uid()','private.naxa_six_actor()').replace('finance-lab-20261225.1','finance-org-20261225.1')
-          script=pathlib.Path('status_scope.sql').read_text().replace('-- @018',sql).replace('-- @FILTER',pathlib.Path('finance_status_view.sql').read_text())
-          (pathlib.Path(os.environ['RUNNER_TEMP'])/'audit.sql').write_text(script)
-          TEST
-          if ! psql -X -q -v ON_ERROR_STOP=1 -h "$DB" -U runner -d postgres -f "$RUNNER_TEMP/audit.sql" >"$DB/result" 2>&1; then
-            grep -Eo 'audit.sql:[0-9]+:|ERROR: (mismatch|lifetime|suspension|other site|wrong price|old version|no scope|plan_mismatch|bad admitted|self review|other review|stale admitted|history|revoked admitted|acl|counters|permission denied|syntax error|invalid|duplicate|column reference)' "$DB/result" || true
-            exit 1
-          fi
-          echo "Gate 6 roles 18 plans 36 scopes 36 cross-site 36 stale 36 revoked 18 tampered pass"
-      - name: Nettoyage
+          (
+            cd apps/android/naxa-finance
+            gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4096m -Pkotlin.compiler.execution.strategy=in-process assembleRelease
+          ) >"$RUNNER_TEMP/private-build.log" 2>&1
+          python3 "$RUNNER_TEMP/check.py"
+      - name: Clean ephemeral profile and output
         if: always()
-        run: rm -rf -- apps/android/naxa-finance "$RUNNER_TEMP/recipient.key"
+        run: |
+          rm -rf -- "$RUNNER_TEMP"/audit*.sql "$RUNNER_TEMP/tree.git" "$RUNNER_TEMP/private-build.log" "$RUNNER_TEMP/check.py" "$RUNNER_TEMP/recipient.key" apps/android/naxa-finance scripts/qualification-naxa-six
