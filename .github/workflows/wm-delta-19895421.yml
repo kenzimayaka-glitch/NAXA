@@ -1,4 +1,4 @@
-name: WideMeet · Pauses autorisées et silence · contrôle local
+name: WideMeet · contrat de durée et session
 on:
   push:
     branches: ['qa/widemeet-delta-19895421']
@@ -8,104 +8,45 @@ permissions:
 jobs:
   delta:
     runs-on: ubuntu-24.04
-    timeout-minutes: 16
+    timeout-minutes: 9
     env:
-      SOURCE: 85e4f657c65383f01fa9c61d8542371857d074f4
+      SOURCE: 8a6a320bfe02f8dd6a177dfdb7c56a0e4f7167d5
     steps:
-      - name: Créer une clé de réception à usage unique
-        id: key
-        run: |
-          umask 077
-          openssl genpkey -algorithm X25519 -out "$RUNNER_TEMP/receiver.pem"
-          openssl pkey -in "$RUNNER_TEMP/receiver.pem" -pubout -outform der | tail -c 32 | od -An -tx1 | tr -d ' \n' > "$RUNNER_TEMP/public.txt"
-          echo "pub=$(cat "$RUNNER_TEMP/public.txt")" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: wm-receive-${{ steps.key.outputs.pub }}
-          path: ${{ runner.temp }}/public.txt
-          retention-days: 1
-      - id: receive
-        name: Vérifier la capsule et les empreintes Git en mémoire
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          /usr/bin/python3 - <<'PY'
-          import base64, pathlib, os, hashlib, json, time, zlib, urllib.request, urllib.error, shutil
-          from cryptography.hazmat.primitives import serialization, hashes
-          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
-          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-          keyfile=pathlib.Path(os.environ['RUNNER_TEMP'])/'receiver.pem'
-          private=serialization.load_pem_private_key(keyfile.read_bytes(),password=None)
-          keyfile.unlink()
-          key=HKDF(hashes.SHA256(),32,None,b'wm-delta').derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('966a68b521ecfe3f554aa9be48676d68063316f763355769b70d16859254382b'))))
-          req=urllib.request.Request('https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/wm-delta.capsule?ref=qa%2Fwidemeet-delta-19895421',headers={'Authorization':'Bearer '+os.environ.pop('GH_TOKEN'),'Accept':'application/vnd.github.raw+json'})
-          for attempt in range(42):
-              try:
-                  with urllib.request.urlopen(req,timeout=15) as response:
-                      data=json.loads(response.read())
-                  break
-              except urllib.error.HTTPError as e:
-                  if e.code!=404:raise
-                  time.sleep(10)
-          else:raise SystemExit('No capsule')
-          manifest=data['manifest']
-          assert hashlib.sha256(manifest.encode()).hexdigest()=='4f4cf9ff2ccb6f88b6e572f653632bbdcc6d3823f866d1683b0e124737fec765'
-          files={}
-          for i,part in enumerate(data['parts']):
-              blob=base64.b64decode(part)
-              payload=AESGCM(key).decrypt(blob[:12],blob[12:],str(i).encode())
-              files.update(json.loads(zlib.decompress(payload)))
-          expected=json.loads(manifest)
-          assert files.keys()==expected.keys()
-          os.umask(0o077)
-          for path,h in expected.items():
-              raw=base64.b64decode(files[path])
-              assert hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\x00'+raw).hexdigest()==h
-              out=pathlib.Path(path)
-              assert not out.is_absolute() and '..' not in out.parts
-              out.parent.mkdir(parents=True,exist_ok=True)
-              out.write_bytes(raw)
-          print('Verified files',len(files))
-          PY
-      - name: Mesurer six segments sans aucun envoi
+      - name: Vérifier les objets Git publics de WideMeet
+        shell: bash
         run: |
           set -euo pipefail
-          umask 077
-          d="$RUNNER_TEMP"
-          sudo apt-get update -qq >/dev/null
-          sudo apt-get install -y -qq espeak-ng ffmpeg >/dev/null
-          python3 -m venv "$d/asr"
-          export PY="$d/asr/bin/python" MODEL="$d/model"
-          "$PY" -m pip install -q -r scripts/widemeet/asr-requirements.txt
-          mkdir "$MODEL"
-          for file in config.json model.bin tokenizer.json vocabulary.txt; do
-            curl --retry 2 -fsSL "https://huggingface.co/Systran/faster-whisper-small/resolve/536b0662742c02347bc0e980a01041f333bce120/$file" -o "$MODEL/$file"
-          done
-          python3 - <<'PY'
-          from pathlib import Path
-          import hashlib
-          p=Path('scripts/widemeet/local-asr.py')
-          s=p.read_text()
-          assert s.count('"speech_pad_ms": 1000')==1
-          p.write_text(s.replace('"speech_pad_ms": 1000','"speech_pad_ms": 8000'))
-          print('WM_CONTEXT_DIGEST',hashlib.sha256(p.read_bytes()).hexdigest())
-          PY
-          ffmpeg -nostdin -v error -f lavfi -i anullsrc=channel_layout=mono:sample_rate=16000 -t 8 "$d/window.wav"
-          "$PY" scripts/widemeet/local-asr.py "$MODEL" "$d/window.wav" cue </dev/null 2>/dev/null | python3 -c "import json,sys; d=json.load(sys.stdin); assert d['segments']==[] and d['duration_ms']==8000;print('WM_SILENCE_NO_TEXT')"
-          rm -f "$d/window.wav"
-          for mode in --cue; do
-          for sample in --holdout --reference --meaning; do
-          echo "WM_SAMPLE_SET $mode $sample"
-          node scripts/widemeet/host/lab/voice-quality.mjs --native "$sample" "$mode" >"$d/result.log" 2>&1 || {
-            grep -E '^WM_(SAMPLE|STAGE|REUSE) [a-zA-Z0-9_ ]+$' "$d/result.log" || true
-            grep -oE 'voice-quality\.mjs:[0-9]+|^(AssertionError|TypeError|Error|RangeError)' "$d/result.log" | sed 's/^/WM_DIAG /' || true
-            exit 1
-          }
-          grep -x WM_WITHDRAWN_BEFORE_TRANSLATION "$d/result.log"
-          grep -E '^WM_SAMPLE [0-9 A-Z]+$' "$d/result.log"
-          grep -E '^WM_(CORPUS|VAD|DISPUTES) [A-Z0-9_ ]+$' "$d/result.log"
-          done
-          done
-      - if: always()
-        run: rm -rf scripts packages "$RUNNER_TEMP/receiver.pem" "$RUNNER_TEMP/result.log" "$RUNNER_TEMP/model" "$RUNNER_TEMP/asr" "$RUNNER_TEMP/changed"
+          while read -r hash path; do
+            mkdir -p "$(dirname "$path")"
+            curl --max-time 30 --retry 2 -fsS "https://raw.githubusercontent.com/audreymendomo23-netizen/FAMILLE-NAXA/$SOURCE/$path" -o "$path"
+            test "$(git hash-object "$path")" = "$hash"
+          done <<'LIST'
+          14e6791f1f947924b48af33cfe5ac40261e9a52f packages/widemeet-domain/push-delivery.mjs
+          07af9cf2c40c034df0d48abfdcb68423c849c142 packages/widemeet-domain/push-session.test.mjs
+          ec72681c0c89ca333bd6a04492a99f6bc85a1b5a packages/widemeet-domain/push-lease.test.mjs
+          1de78e9d40e3cd02a3f280a50eb0b148f82cd13b scripts/widemeet/push-lease-lab.sql
+          73e93d02b8f351baede892be0ffe9c83f97851b7 docs/widemeet/hosted-migrations/widemeet_push_remaining.sql
+          LIST
+          echo WM_INPUTS_5
+      - name: Vérifier le delta hors ligne
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$(pg_config --bindir):$PATH"
+          export PGDATABASE=wm_lease_local PGHOST="$RUNNER_TEMP/wm-pg" WM_LEASE_LAB=yes
+          mkdir -m 700 "$PGHOST"
+          initdb -D "$PGHOST/db" -A trust > /dev/null
+          pg_ctl -D "$PGHOST/db" -o "-k $PGHOST -h ''" -l "$PGHOST/log" -w start >/dev/null
+          trap 'pg_ctl -D "$PGHOST/db" -m immediate -w stop >/dev/null' EXIT
+          createdb "$PGDATABASE"
+          psql -Xq -v ON_ERROR_STOP=1 -f scripts/widemeet/push-lease-lab.sql
+          migration=docs/widemeet/hosted-migrations/widemeet_push_remaining.sql
+          psql -Xq -v ON_ERROR_STOP=1 -1 -f "$migration"
+          if psql -Xq -v ON_ERROR_STOP=1 -1 -f "$migration" > "$PGHOST/drift" 2>&1; then exit 1; fi
+          grep -q 'Review projection drift' "$PGHOST/drift"
+          echo WM_SQL_PROJECTION_GUARD
+          node --test --test-reporter=tap packages/widemeet-domain/push-{session,lease}.test.mjs > "$PGHOST/report" || { grep -E 'not ok|^# fail|^ *location:|^ *code:' "$PGHOST/report"; exit 1; }
+          grep -E 'ok [0-9]+ - |^# (pass|fail|skip)' "$PGHOST/report"
+          grep -qx '# skipped 0' "$PGHOST/report"
+          grep -qx '# pass 23' "$PGHOST/report"
+          echo WM_LEASE_PASS
