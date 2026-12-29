@@ -1,4 +1,4 @@
-name: Vigil · Chaîne Android SQL ce0a7c0e · 01800d
+name: Vigil · Habilitations personnelles 31ade46c · dae330
 on:
   push:
     branches: [ci/vigil-android-22b01305]
@@ -12,8 +12,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     env:
-      SOURCE: ce0a7c0e30ba2cd8ab557133c71964fade5d6c5e
-      CHECKSUM: 01800ddd22d5d227b59e383f297975de7c21d4cad86eee28c1a78999f21f9ef7
+      SOURCE: 31ade46ccaa5bb8045538fb07d6862b30e7a72e9
+      CHECKSUM: dae3309d96d8cc1885ba870aa2c4bde2bd92b89f97ff783faf66b48c9c4a86e0
       APP: vigil-android
     steps:
       - name: Préparer le canal éphémère du runner
@@ -79,6 +79,14 @@ jobs:
               out.parent.mkdir(parents=True,exist_ok=True)
               out.write_bytes(b)
               out.chmod(int(mode[-3:],8))
+          props=pkg['props']
+          assert set(props)=={'securityPublishableKey','securityMediaOrigin'}
+          import re
+          assert re.fullmatch(r"https://[a-z0-9]+\.supabase\.co",props['securityMediaOrigin'])
+          assert re.fullmatch('sb_publishable_[a-zA-Z0-9_-]+',props['securityPublishableKey'])
+          target=Path(os.environ['RUNNER_TEMP'])/'vigil-props'
+          target.write_text(json.dumps(props))
+          target.chmod(0o600)
           print('SOURCE_OK',len(pkg['manifest']))
           PY
       - uses: actions/setup-java@v4
@@ -89,6 +97,51 @@ jobs:
         with:
           gradle-version: '8.14.3'
           cache-disabled: true
+      - name: Construire la référence non signée de Vigil
+        run: |
+          set -eu
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 600 /dev/kvm
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;35.0.0' 'platform-tools' >/dev/null
+          cat > "$RUNNER_TEMP/central.gradle" <<'EOF'
+          settingsEvaluated { s ->
+              [s.pluginManagement.repositories, s.dependencyResolutionManagement.repositories].each { repos ->
+                  def mirror=repos.maven { url=uri('https://maven-central.storage-download.googleapis.com/maven2/') }
+                  repos.remove(mirror)
+                  repos.add(1,mirror)
+              }
+          }
+          allprojects { tasks.withType(Test).configureEach { systemProperty "robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2"; maxHeapSize="3g" } }
+          EOF
+          (
+          export ORG_GRADLE_PROJECT_securityPublishableKey="$(jq -r '.securityPublishableKey' "$RUNNER_TEMP/vigil-props")"
+          export ORG_GRADLE_PROJECT_securityMediaOrigin="$(jq -r '.securityMediaOrigin' "$RUNNER_TEMP/vigil-props")"
+          gradle -I "$RUNNER_TEMP/central.gradle" -p apps/android/naxa-security/standalone --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx5g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" :naxa-security:assembleRelease >"$RUNNER_TEMP/release.log" 2>&1 || {
+            grep -E '^e: .*\.kt[s]?:[0-9]+' "$RUNNER_TEMP/release.log" | cut -c1-165 | tail -18 || true
+            exit 1
+          }
+          )
+      - name: Contrôler le paquet Release non signé en privé
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          import hashlib
+          packages=list(Path('apps/android/naxa-security/build/outputs/apk/release').glob('*unsigned.apk'))
+          assert len(packages)==1
+          with ZipFile(packages[0]) as apk:
+              dex=[apk.read(n) for n in apk.namelist() if n.startswith('classes') and n.endswith('.dex')]
+              import os,json
+              conf=Path(os.environ['RUNNER_TEMP'])/'vigil-props'
+              assert all(any(val.encode() in d for d in dex) for val in json.loads(conf.read_text()).values())
+              assert any(b'/functions/v1/vigil-media' in d for d in dex)
+              conf.unlink()
+              print('Configuration HTTPS et accès public embarqués')
+              assert dex and not any('vigil_network_test' in n for n in apk.namelist())
+              assert all(not any(t in d for d in dex) for t in (b'sec_vigil_transaction',b'127.0.0.1:18763',b'vigil_lab_retry',b'VigilDebugCommandsKt',b'vigil-android-test.invalid'))
+              assert all(any(t in d for d in dex) for t in (b'sec_case_action',b'sec_support_action',b'vigil_case_receipts',b'vigil_patrol_receipts',b'sec_fire_acknowledgments',b'sec_ack_fire',b'sec_site_members',b'access-talkback',b'priority=eq.P1',b'sec_site_memberships',b'sec_memberships',b'sec_alarm_events',b'p1-ack',b'revoke-confirm'))
+          print('CHECK UNSIGNED SHA256',packages[0].stat().st_size,hashlib.sha256(packages[0].read_bytes()).hexdigest())
+          PY
       - name: Compiler les contrôles ciblés de Vigil
         id: compile
         run: |
@@ -96,12 +149,6 @@ jobs:
           sudo chown "$(id -u):$(id -g)" /dev/kvm
           sudo chmod 600 /dev/kvm
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;35.0.0' 'platform-tools' >/dev/null
-          command -v pg_virtualenv >/dev/null
-          side=docs/naxa-security/contracts/vigil-priority-android
-          mkdir -p apps/android/naxa-security/src/androidTest/java/cm/naxa/naxasecurity
-          cp "$side/VigilScopedPostgresTest.kt" apps/android/naxa-security/src/androidTest/java/cm/naxa/naxasecurity/
-          bash -n "$side/check.sh"
-          python3 -m py_compile "$side/bridge.py"
           cat > "$RUNNER_TEMP/central.gradle" <<'EOF'
           settingsEvaluated { s ->
               [s.pluginManagement.repositories, s.dependencyResolutionManagement.repositories].each { repos ->
@@ -121,12 +168,41 @@ jobs:
           adb -s emulator-5554 shell wm density 480
           adb -s emulator-5554 install -r -t "$PWD"/apps/android/naxa-security/build/outputs/apk/debug/*.apk
           adb -s emulator-5554 install -t "$PWD"/apps/android/naxa-security/build/outputs/apk/androidTest/debug/*.apk
-          result=0
-          pg_virtualenv -t bash "$PWD/docs/naxa-security/contracts/vigil-priority-android/check.sh" >"$RUNNER_TEMP/qa-result" 2>&1 || result=$?
-          grep -E '^(CHECK [A-Z ]+|OK \(1 test\)|BRIDGE (READY|SQL_ERROR|[a-z_]+ [0-9]+|ERROR [A-Za-z]+ [0-9]+)|SQLCHECK [A-Z_]+|INSTRUMENTATION_STATUS: stack=[A-Za-z.]+|[A-Za-z]+\.kt:[0-9]+)$' "$RUNNER_TEMP/qa-result" | head -80 || true
-          test "$result" = 0
-          grep -q '^CHECK UNIQUE NOTE TRIAGE REVOKE NO ROSTER NO MEDIA OPEN' "$RUNNER_TEMP/qa-result"
+          check() {
+            adb -s emulator-5554 shell pm clear cm.naxa.naxasecurity | grep Success
+            adb -s emulator-5554 shell am instrument -w -r -e class "$1" cm.naxa.naxasecurity.test/androidx.test.runner.AndroidJUnitRunner >"$RUNNER_TEMP/tests"
+            adb -s emulator-5554 logcat -d -v raw 'VigilAuthQA:I' '*:S' | grep -E '^FIXED |^INVITATION |^CHECK ' || true
+            grep -E '^(OK \(|Tests run:|INSTRUMENTATION_STATUS: test=|[[:space:]]*at cm.naxa.naxasecurity.(Vigil|Security)[A-Za-z]+Test)' "$RUNNER_TEMP/tests" | cut -c1-145 | head -45 || true
+            grep -Eo '^INSTRUMENTATION_STATUS: stack=[A-Za-z0-9.]+|^java.lang.[A-Za-z]+[A-Za-z.]+' "$RUNNER_TEMP/tests" | head -15 || true
+            grep -q "OK ($2 test" "$RUNNER_TEMP/tests" || failed=1
+          }
+          failed=0
+          adb -s emulator-5554 reverse tcp:18763 tcp:18763
+          python3 apps/android/naxa-security/qualification/vigil_http.py serve >"$RUNNER_TEMP/server" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true; adb -s emulator-5554 reverse --remove tcp:18763 || true' EXIT
+          check "cm.naxa.naxasecurity.VigilTriageAndMediaTest#priorityReceiptAndRoleLoss" 1
+          check "cm.naxa.naxasecurity.VigilActionPanelTest#confirmedReceiptThenDenialClearsFireHistory" 1
+          check "cm.naxa.naxasecurity.VigilReviewTest" 3
+          check "cm.naxa.naxasecurity.VigilHttpContractTest#reportRoundTripUnderOwnAccess" 1
+          exit "$failed"
           EOF
+      - name: Vérifier les trois scénarios de préalarme
+        run: |
+          set -eu
+          gradle -I "$RUNNER_TEMP/central.gradle" -p apps/android/naxa-security/standalone --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx5g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" :naxa-security:testDebugUnitTest --tests '*VigilScopedOperationsTest.acknowledgeAndReadBackSameEventWithoutActuation' --tests '*VigilScopedOperationsTest.staleRolesOrForeignEventsCannotBeAcknowledged' --tests '*VigilScopedOperationsTest.mismatchedSourceScopeOrAcknowledgementFailsClosed' >"$RUNNER_TEMP/unit.log" 2>&1 || {
+            grep -E '^e: |^Execution failed for task|^FAILURE:' "$RUNNER_TEMP/unit.log" | head -10 | cut -c1-130 || true
+            grep -Eo 'VigilScopedOperationsTest.kt:[0-9]+' "$RUNNER_TEMP/unit.log" | head -10 || true
+            exit 1
+          }
+          python3 - <<'PY'
+          from pathlib import Path
+          from xml.etree.ElementTree import parse
+          f,=Path('apps/android/naxa-security/build/test-results/testDebugUnitTest').glob('TEST-*VigilScopedOperationsTest.xml')
+          r=parse(f).getroot()
+          assert int(r.get("tests"))==3 and r.get('failures')==r.get('errors')==r.get('skipped')=='0'
+          print('UNIT VigilScopedOperationsTest 3')
+          PY
       - name: Essais isolés API 35
         if: always() && steps.compile.outcome == 'success'
         id: first_api
