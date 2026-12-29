@@ -354,7 +354,8 @@ class ServicesJourneyTest {
             CustomersContent(Modifier,repo,user)
         }}}
         tag("customer-filter").performScrollTo().performTextInput(" zz-no-match ")
-        tag("customer-filter").performImeAction().assertIsNotFocused()
+        tag("customer-filter").performImeAction()
+        tag("customer-filter").assertIsNotFocused()
         visible("No matching customer").assertIsDisplayed()
         draw("customer-none")
         tag("customer-filter").performTextReplacement("deLTa")
@@ -401,7 +402,8 @@ class ServicesJourneyTest {
                 {error("logout")},null,{},prefs,"en",{},{},"pressing",{},false,0,{},{})
         } }
         tag("ns-module-search").performTextInput("zzzz-no-task")
-        tag("ns-module-search").performImeAction().assertIsNotFocused()
+        tag("ns-module-search").performImeAction()
+        tag("ns-module-search").assertIsNotFocused()
         visible("No results").assertIsDisplayed()
         draw("menu-none")
         ui.onNodeWithText("Clear").performClick()
@@ -415,6 +417,61 @@ class ServicesJourneyTest {
             ui.runOnIdle {back.onBackPressed()}
             ui.mainClock.advanceTimeBy(800)
             tag("ns-module-menu").assertExists()
+        }
+    }
+
+    private fun readerPanel(lang:String) {
+        tag("services-accessibility").assertHeightIsAtLeast(48.dp).performClick()
+        ui.mainClock.advanceTimeBy(500)
+        tag("reader-status").assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion,LiveRegionMode.Polite))
+        tag("reader-status").assertTextContains(if(lang=="ar") "لم يتم رصد TalkBack" else "TalkBack non détecté")
+        tag("reader-settings").performScrollTo().assertHasClickAction().assertHeightIsAtLeast(48.dp)
+        assertEquals(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS,talkBackSettings().action)
+        val host=view
+        try {
+            ui.runOnIdle {view=requireNotNull(requireNotNull(org.robolectric.shadows.ShadowDialog.getLatestDialog()).window).decorView}
+            draw("reader-"+lang)
+        }finally{view=host}
+        tag("reader-close").performScrollTo().assertIsDisplayed().performClick()
+        ui.mainClock.advanceTimeBy(480)
+        tag("reader-status").assertDoesNotExist()
+    }
+    @Test fun readerFromLoginAndReturnToForm(){
+        ui.setContent{Surface("fr",true,true){LoginScreen(false,null,"fr",{_,_,_->},{},{},true,{})}}
+        tag("login-identifier").performTextInput("TEST")
+        readerPanel("fr")
+        tag("login-identifier").assertTextContains("TEST")
+    }
+    @Test fun readerFromWorkspaceArabic(){
+        val user=session("ar","receptionist")
+        val api=AuthApi(context)
+        val prefs=NaxaServicesPreferences(context)
+        var route by mutableStateOf(AppRoute.AGENDA)
+        ui.setContent { Surface("ar",false,false) {
+            ErpScreen(true,route,api,user,repo,"Atelier","receptionist",false,{}, {route=it},
+                {error("logout")},null,{},prefs,"ar",{},{},"pressing",{},false,0,{},{})
+        } }
+        tag("ns-nav-CASH").assertDoesNotExist()
+        tag("ns-header-actions").assertHeightIsAtLeast(48.dp).performClick()
+        ui.mainClock.advanceTimeBy(480)
+        readerPanel("ar")
+        ui.runOnIdle {assertEquals(AppRoute.AGENDA,route)}
+    }
+    @Test fun appearanceLocaleRoundTrip(){
+        val prefs=NaxaServicesPreferences(context)
+        var locale by mutableStateOf("fr")
+        ui.setContent { Surface(locale) {
+            androidx.compose.material3.Surface(Modifier.fillMaxSize()) {
+                AppearanceSettingsContent(locale,prefs,{error("unsolicited theme change")},{locale=it})
+            }
+        } }
+        ui.onNodeWithText("Français").assertIsSelected()
+        for((name,code) in listOf("English" to "en","العربية" to "ar","Français" to "fr")){
+            ui.onNodeWithText(name).performScrollTo().assertHeightIsAtLeast(48.dp).performClick()
+            ui.waitForIdle()
+            ui.onNodeWithText(name).assertIsSelected()
+            ui.runOnIdle {assertEquals(code,locale)}
+            draw("appearance-"+code)
         }
     }
 }
