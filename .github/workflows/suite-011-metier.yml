@@ -1,4 +1,4 @@
-name: SUITE · Android code 11 47f1e275
+name: SUITE · Android code 11 9e273b7a
 on:
   push:
     branches: [qa/suite-011-metier]
@@ -12,8 +12,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 42
     env:
-      SOURCE: 47f1e2753cbe94cf11849b1f507a29e9dd656015
-      CHECKSUM: c244fefab934f7fb0a478ff2a1e1ad392903cf315d4f2332e00e5bb46763ed3f
+      SOURCE: 9e273b7ac0d927dcd945c1957d1b13fce3bc7a86
+      CHECKSUM: 07a008a82775aa4383db7714166b33adbc41def3c18ee74c0a77122b88e88e6c
       APP: suite-qa
     steps:
       - name: Préparer le canal éphémère du runner
@@ -120,9 +120,18 @@ jobs:
         run: |
           set -euo pipefail
           root=apps/android/naxa-hotel
-          if ! gradle -p "$root/standalone" --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx5g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" -PsuiteProfile=true :naxa-hotel:assembleProfile :naxa-hotel:assembleProfileAndroidTest > "$RUNNER_TEMP/profile.log" 2>&1; then
+          if ! gradle -p "$root/standalone" --no-daemon --max-workers=2 --configure-on-demand --stacktrace -Dorg.gradle.jvmargs="-Xmx5g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" -PsuiteProfile=true :naxa-hotel:assembleProfile :naxa-hotel:assembleProfileAndroidTest > "$RUNNER_TEMP/profile.log" 2>&1; then
             echo SUITE_COMPILE_FAILED
             grep -Eo '(status code [0-9]+|[a-zA-Z]+Exception|[a-zA-Z0-9_]+\.kt:[0-9]+:[0-9]+|Unresolved reference|not found|Could not resolve|Compilation error|Type mismatch|Cannot infer type|Conflicting overloads)' "$RUNNER_TEMP/profile.log" | head -35 || true
+            python3 - <<'PY'
+          from pathlib import Path
+          import os,re
+          lines=(Path(os.environ['RUNNER_TEMP'])/'profile.log').read_text(errors='replace').splitlines()
+          hits=[l for l in lines if re.search("Caused by:|^e: |^ERROR:|^Error:|Execution failed|Too many|cannot fit|^> |Unexpected error|^D8:",l)]
+          for l in hits[-26:]:
+              # Never print code, config values or complete exception messages.
+              print('SUITE_BUILD',re.findall(r'(?:[A-Za-z0-9]+(?:Exception|Error)|[A-Za-z0-9]+\.kt:\d+:\d+|[A-Za-z0-9]+\.class|(?:[A-Za-z]+:)?[a-zA-Z]+(?:Dex|Kotlin|Resources|Classes|AndroidTest)\w*|Cannot fit|too many|Too many|No space|OutOfMemory|Method too large|already defined|defined multiple times|Unresolved reference|Syntax error|Argument type mismatch|return type|Unsupported|NullPointer|registers|stack size|branch target|Duplicate|expected|the same signature|Cannot infer|Overload resolution ambiguity|incompatible)' ,l)[:10])
+          PY
             exit 1
           fi
           cp "$root"/build/outputs/apk/profile/*.apk "$RUNNER_TEMP/app.apk"
@@ -143,6 +152,20 @@ jobs:
           adb shell settings put system font_scale 1.45
           adb install -t "$RUNNER_TEMP/app.apk"
           adb install -t "$RUNNER_TEMP/test.apk"
+          export PATH="$(pg_config --bindir):$PATH"
+          export SUITE_PG_ROOT="$RUNNER_TEMP/db-client"
+          mkdir -p "$SUITE_PG_ROOT"
+          npm install --prefix "$SUITE_PG_ROOT" --ignore-scripts --no-audit --no-fund pg@8.16.3 >/dev/null
+          d="$RUNNER_TEMP/desk-pg"
+          initdb -D "$d" -U postgres --locale=C.UTF-8 -A trust > /dev/null
+          pg_ctl -D "$d" -o "-p 55461 -k $RUNNER_TEMP -h 127.0.0.1" -l "$RUNNER_TEMP/pglog" -w start
+          trap 'pg_ctl -D "$d" -m immediate -w stop >/dev/null' EXIT
+          createdb -h 127.0.0.1 -p 55461 -U postgres suite_desk_test
+          export SUITE_DESK_TEST_URL=postgresql://postgres@127.0.0.1:55461/suite_desk_test
+          export SUITE_DESK_CHANGES=yes
+          export SUITE_UI_BRIDGE=yes
+          openssl req -nodes -newkey rsa:2048 -x509 -keyout "$RUNNER_TEMP/loop.key" -out "$RUNNER_TEMP/loop.crt" -days 1 -subj '/CN=127.0.0.1' -addext 'subjectAltName=IP:127.0.0.1' >/dev/null 2>&1
+          adb reverse tcp:19428 tcp:19428
           failed=0
           check(){
             trace="$RUNNER_TEMP/$1"
@@ -157,6 +180,33 @@ jobs:
           }
           check SuiteStayAmendTest 5
           check SuiteLinenTest 4
+          export SUITE_BRIDGE_CODE11=yes
+          node --test --test-reporter=tap tools/suite/desk.test.mjs > "$RUNNER_TEMP/tap" 2>&1 &
+          srv=$!
+          for i in {1..45}; do
+            if test -s "$RUNNER_TEMP/bridge-input"; then break; fi
+            if ! kill -0 "$srv" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          trace="$RUNNER_TEMP/mobile"
+          if test -s "$RUNNER_TEMP/bridge-input"; then
+            timeout 160 adb shell am instrument -w -e disableAnalytics true -e suite11 "$(cat "$RUNNER_TEMP/bridge-input")" -e class "cm.naxa.naxahotel.SuiteMobile11Test" cm.naxa.naxahotel.profile.test/androidx.test.runner.AndroidJUnitRunner > "$trace" 2>&1 || true
+            if grep -Eq '^OK \(1 test\)' "$trace"; then
+              echo SUITE_MOBILE_PASS
+            else
+              failed=1
+              grep -Eo '([0-9]+\) [a-zA-Z0-9]+|Tests run: [0-9]+, +Failures: [0-9]+|[a-zA-Z]+(Error|Exception)|[a-zA-Z0-9]+\.kt:[0-9]+|Process crashed|[a-zA-Z]+Timeout)' "$trace" | head -45 || true
+              kill "$srv" 2>/dev/null || true
+            fi
+          else
+            echo SUITE_BRIDGE_SETUP_FAILED
+            failed=1
+            kill "$srv" 2>/dev/null || true
+          fi
+          wait "$srv" || failed=1
+          grep -Eo 'SUITE_NATIVE_HTTP [a-z-]+ [0-9]+|SUITE_NATIVE_LEDGER_OK|[a-z.0-9]+\.mjs:[0-9]+|SQLSTATE [A-Z0-9]+|[A-Za-z]+Error|# pass [0-9]+' "$RUNNER_TEMP/tap" | head -55 || true
+          grep -q 'SUITE_NATIVE_LEDGER_OK' "$RUNNER_TEMP/tap" || failed=1
+          rm -f "$RUNNER_TEMP/bridge-input" "$RUNNER_TEMP/loop.key"
           exit "$failed"
           SH
       - uses: reactivecircus/android-emulator-runner@v2
