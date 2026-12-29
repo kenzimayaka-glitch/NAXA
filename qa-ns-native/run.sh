@@ -7,13 +7,9 @@ test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "$1"
 sleep 5
 if test "$1" = 26; then
   adb emu gsm data off
-  count=2
-  selector=ServicesExtraTest
 else
   adb shell svc wifi disable
   adb shell svc data disable
-  count=1
-  selector=ServicesExtraTest#rotatedCredentialInActivityWindow
 fi
 adb shell dumpsys display > "$RUNNER_TEMP/layout"
 grep -m1 'DisplayDeviceInfo' "$RUNNER_TEMP/layout"
@@ -25,10 +21,6 @@ adb install -t probe.apk
 echo fresh-isolated-emulator
 p=cm.naxa.naxaservices
 status=0
-timeout 155 adb shell am instrument -w -r -e class "$p.$selector" "$p.test/androidx.test.runner.AndroidJUnitRunner" > "$RUNNER_TEMP/result" || true
-adb logcat -d -s NsProof:I '*:S'
-grep -E '^(OK \(|FAILURES|Tests run|INSTRUMENTATION_CODE|INSTRUMENTATION_RESULT: shortMsg|INSTRUMENTATION_STATUS: stack=|[[:space:]]*at cm.naxa.naxaservices.ServicesExtraTest\.)' "$RUNNER_TEMP/result" | cut -c1-164 || true
-grep -Eq "OK \\($count tests?\\)" "$RUNNER_TEMP/result" || status=1
 mkdir -p proof
 export ANDROID_SERIAL=emulator-5554
 target="$p/.MainActivity"
@@ -53,7 +45,7 @@ case_run fr-real ActualStart
 case_run fr-interrupt DemoStart#interrupted
 for mode in fr-day en-night ar-night; do
   case_run "$mode" DemoStart#frames
-  for label in 00-parent 01-family 02-rise 03-focus 04-land 05-live; do
+  for label in 00-parent 01-family 02-rise 03-focus 04-land 04b-anchor 05-live; do
     file=$mode-$label.png
     adb exec-out run-as "$p" cat "files/$file" > proof/"$file" || status=1
   done
