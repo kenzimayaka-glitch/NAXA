@@ -1,4 +1,4 @@
-name: NAXA Plus UI 16 dsf 3
+name: NAXA Plus UI 16 connected 6
 on:
   push:
     branches: [ci/naxa-plus-ui16-20261229]
@@ -13,7 +13,7 @@ jobs:
     env:
       APP: naxaplus16
       SOURCE: 6ca17338b534e864811ed39edc1c2df3085f5826
-      CHECKSUM: f17b0ded3a34b10f1fb344e36825cd842942f3fd394f373b8e5b0d00f82b8ab8fd384cc62173fdcb8fe4136ed001b80dfb26fa51b7fa0c98e1b1a75b8e03ec8c
+      CHECKSUM: a84490d4e528c72ed38381467b6ca79d9107cb8b06f7a7027f63ff9d592092c059afed598a3274855ba1898715f62f5be008ac3612944217fc9731b68ac47dd6
     steps:
       - name: Préparer le canal éphémère du runner
         id: delivery
@@ -84,22 +84,6 @@ jobs:
               out.chmod(int(mode[-3:],8))
           print('Fichiers vérifiés',len(pkg['manifest']),'Audrey',pkg['ref'])
           PY
-      - name: Journal et préparation DSF synthétiques
-        run: |
-          set -euo pipefail
-          mkdir proof
-          export PATH="$(pg_config --bindir):$PATH"
-          export PGHOST="$RUNNER_TEMP/pg16lab" PGDATABASE=naxa16_lab
-          mkdir -m 700 "$PGHOST"
-          initdb --no-sync -D "$PGHOST/data" --locale=C -E UTF8 --auth-local=trust --auth-host=reject > /dev/null
-          pg_ctl -D "$PGHOST/data" -o "-k $PGHOST -c listen_addresses=''" -w start
-          trap 'pg_ctl -D "$PGHOST/data" -m fast -w stop' EXIT
-          createdb naxa16_lab
-          psql -Xq -v ON_ERROR_STOP=1 -f scripts/e2e/dsf-ledger-16-lab.sql
-          export NODE_PATH="$(npm root -g)"
-          node -e 'console.log(process.version,require("typescript").version)' || { npm install --prefix "$RUNNER_TEMP/parser" --no-fund --no-audit --ignore-scripts typescript@5.8.3; export NODE_PATH="$RUNNER_TEMP/parser/node_modules"; }
-          node scripts/test-dsf-ledger-16.cjs | tee proof/journal.txt
-          grep -F 'OK ledger' proof/journal.txt
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -111,31 +95,206 @@ jobs:
       - name: Assemble lab only
         working-directory: android
         run: |
-          gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process -PNAXA_PARALLEL_ALPHA=true -PNAXA_BASE_URL=http://127.0.0.1:3000 -PSUPABASE_URL=http://127.0.0.1:3000 -PSUPABASE_ANON_KEY=lab-only -PNAXA_VISUAL_TESTS=true -PNAXA_APPEARANCE_TESTS=true :app:testDebugUnitTest --tests 'cm.naxa.app.NaxaDsfLocaleProofTest' --tests 'cm.naxa.app.NaxaDsfGuidanceProofTest' --tests 'cm.naxa.app.NaxaDsfAnnexReplyProofTest' --tests 'cm.naxa.app.FiscalProgressProofTest' --tests 'cm.naxa.app.NaxaDsfChecksTest' --tests 'cm.naxa.app.NaxaDsfPortalTest' --tests 'cm.naxa.app.NaxaDsfAnnexTest'
-      - name: Bilan des rendus
-        if: always()
-        run: |
-          mkdir -p proof
-          python3 - <<'PY'
-          from pathlib import Path
-          import xml.etree.ElementTree as ET,shutil,hashlib
-          app=Path('android/app/build')
-          items=[]
-          for xml in (app/'test-results/testDebugUnitTest').glob('*.xml'):
-              for item in ET.parse(xml).getroot().iter('testcase'):
-                  items.append((item.get('classname'),item.get('name'),'failed' if item.find('failure') is not None else 'skipped' if item.find('skipped') is not None else 'ok'))
-                  if item.find('failure') is not None: print(item.get('name'),str(item.find('failure').text)[:450])
-          print("Suites",len(set(i[0] for i in items)),len(items),sum(i[-1]!='ok' for i in items))
-          Path('proof/results.tsv').write_text(''.join('\t'.join(i)+'\n' for i in sorted(items)))
-          root=app/'reports/naxa'
-          if root.is_dir():
-              shutil.copytree(root, 'proof/renders')
-              print("Images",len(list(root.rglob("*.png"))))
-          assert items and all(i[2]=='ok' for i in items) and any(i[1].startswith("ledgerConflictRequires") for i in items)
+          test -f app/src/androidTest/java/cm/naxa/app/ConnectedReading16Test.kt
+          gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process -PNAXA_PARALLEL_ALPHA=true -PNAXA_BASE_URL=https://naxa.invalid -PSUPABASE_URL=https://supabase.invalid -PSUPABASE_ANON_KEY=lab-only :app:assembleDebug :app:assembleDebugAndroidTest
+          cp app/build/outputs/apk/debug/*.apk "$RUNNER_TEMP/stats.apk"
+          cp app/build/outputs/apk/androidTest/debug/*.apk "$RUNNER_TEMP/stats-test.apk"
+          mkdir -p app/src/debug/res/{raw,xml}
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout "$RUNNER_TEMP/qa.key" -out app/src/debug/res/raw/lab.pem -days 1 -subj '/CN=10.0.2.2' -addext 'subjectAltName=IP:10.0.2.2' >/dev/null 2>&1
+          sed -i 's|<application$|<application android:networkSecurityConfig="@xml/lab_trust"|' app/src/debug/AndroidManifest.xml
+          echo '<network-security-config><domain-config cleartextTrafficPermitted="false"><domain>10.0.2.2</domain><trust-anchors><certificates src="@raw/lab"/></trust-anchors></domain-config></network-security-config>' > app/src/debug/res/xml/lab_trust.xml
+          cat > "$RUNNER_TEMP/server.py" <<'PY'
+          from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+          import ssl,os,json,secrets
+          sessions={}
+          class Local(BaseHTTPRequestHandler):
+              def log_message(self,*args):pass
+              def emit(self,code,obj):
+                  self.send_response(code)
+                  self.send_header("Content-Type","application/json")
+                  self.end_headers()
+                  self.wfile.write(json.dumps(obj).encode())
+              def do_GET(self):
+                  if self.path=='/api/v1/auth/professional-activation':return self.emit(200,dict(available=True))
+                  if self.path=='/api/v1/auth/session':
+                      role=sessions.get(self.headers.get("Authorization",""))
+                      if role:return self.emit(200,dict(ok=True,user=dict(id="aaaaaaaa-bbbb-4ccc-abcd-00000000000"+("1" if role=="client" else "2" if role=="pharmacie" else "3")),profile=dict(active=True,ageVerified=True,role=role,activePharmacyId="aaaaaaaa-bbbb-4ccc-abcd-000000000003" if role!="client" else "")))
+                      return self.emit(401,dict(ok=False))
+                  self.emit(503,dict(ok=False))
+              def do_POST(self):
+                  if self.path=='/api/v1/auth/native-login':
+                      body=json.loads(self.rfile.read(int(self.headers.get('Content-Length','0'))))
+                      role={"office@example.invalid":"pharmacie","inventory@example.invalid":"gestionnaire_stock","reading@example.invalid":"client"}.get(body.get("identity"))
+                      if role and body.get("password"):
+                          token=secrets.token_urlsafe()
+                          sessions["Bearer "+token]=role
+                          return self.emit(200,dict(access_token=token,refresh_token=secrets.token_urlsafe()))
+                  self.emit(403,dict(ok=False))
+          server=ThreadingHTTPServer(('127.0.0.1',3000),Local)
+          context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+          context.load_cert_chain('app/src/debug/res/raw/lab.pem',os.environ['RUNNER_TEMP']+'/qa.key')
+          server.socket=context.wrap_socket(server.socket,server_side=True)
+          server.serve_forever()
           PY
+          python3 "$RUNNER_TEMP/server.py" >"$RUNNER_TEMP/local.log" 2>&1 &
+          gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process -PNAXA_PARALLEL_ALPHA=true -PNAXA_BASE_URL=https://10.0.2.2:3000 -PSUPABASE_URL=https://10.0.2.2:3000 -PSUPABASE_ANON_KEY=lab-only :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: KVM
+        run: |
+          sha256sum android/app/build/outputs/apk/debug/*.apk | tee apk16.sha
+          dir=docs/audits/20261226-six-v7/talkback
+          cp "$dir/parole.py" parole.py
+          sed 's/== 35 ]]/== 34 ]]/' "$dir/lecteur.sh" > reader.sh
+          cat > read-ui.py <<'PY'
+          from parole import *
+          import secrets
+          pkg="cm.naxa.app.alpha4"
+          assert adb("get-serialno").strip()=="emulator-5554"
+          def dump():
+              for i in range(6):
+                  if "dumped" in shell("uiautomator","dump","/sdcard/read.xml").lower():
+                      nodes=xml.fromstring(adb("exec-out","cat","/sdcard/read.xml"))
+                      shell("rm","-f","/sdcard/read.xml")
+                      return [n for n in nodes.iter("node") if n.get("package")==pkg]
+                  time.sleep(1)
+              raise RuntimeError("tree")
+          def tap(node):
+              x,y,r,b=map(int,re.findall(r"\d+",node.get("bounds")))
+              shell("input","tap",str((x+r)//2),str((y+b)//2))
+              time.sleep(1.5)
+          if sys.argv[1]=="connect":
+              start(pkg)
+              nodes=dump()
+              if not any(x.get("password")=="true" for x in nodes): tap(next(x for x in nodes if x.get("text")=="Me connecter" or x.get("content-desc")=="Me connecter"))
+              boxes=[n for n in dump() if n.get("class")=="android.widget.EditText"]
+              assert len(boxes)==2 and boxes[1].get("password")=="true"
+              tap(boxes[0])
+              shell("input","text","reading@example.invalid")
+              shell("input","keyevent","KEYCODE_TAB")
+              time.sleep(1)
+              if not any(x.get("focused")=="true" and x.get("password")=="true" for x in dump()):
+                  shell("input","keyevent","KEYCODE_BACK")
+                  tap(next(x for x in dump() if x.get("password")=="true"))
+              assert any(x.get("password")=="true" and x.get("focused")=="true" for x in dump())
+              shell("input","text",secrets.token_hex(16))
+              shell("input","keyevent","KEYCODE_ENTER")
+              time.sleep(7)
+              nodes=dump()
+              assert any(x.get("text")=="Achats" for x in nodes)
+              assert not any(x.get("password")=="true" for x in nodes)
+              print("Client au premier plan, onglet Achats disponible")
+          elif sys.argv[1]=="read":
+              assert shell("cmd","connectivity","airplane-mode").strip()=="enabled"
+              adb("logcat","-b","main","-c")
+              shell("am","start","-W","-a","android.intent.action.MAIN","-c","android.intent.category.LAUNCHER","-f","0x10200000","-n",pkg+"/cm.naxa.app.MainActivity")
+              time.sleep(3)
+              def spoken():
+                  raw=adb("logcat","-b","main","-d","-v","raw","-s","LoyableTTS:I","*:S").splitlines()
+                  tokens=set().union(*(set(line.split()[2:]) for line in raw if line.startswith("REQUEST ")))
+                  return {word:encode(word) in tokens for word in ["accueil","achats","recherche","profil","menu","actions","scanner","connecter"]}
+              for i in range(34):
+                  shell("input","keyevent","KEYCODE_TAB")
+                  time.sleep(.9)
+                  if spoken()["achats"] and spoken()["profil"]: break
+              results=spoken()
+              print("Google TalkBack",results)
+              assert pkg in shell("dumpsys","activity","top")
+              assert results["achats"] and results["profil"]
+          PY
+          if ! bash reader.sh build; then echo 'Construction du lecteur indisponible'; fi
+          sudo chmod 666 /dev/kvm
+          mkdir -p proof
+          cp apk16.sha proof/
+          free -h
+          df -h .
+          cat > run-tests.sh <<'SCRIPT'
+          set -eu
+          adb shell settings put secure show_ime_with_hard_keyboard 1
+          sdk=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
+          if [ "$sdk" = 35 ]; then
+            sha256sum "$RUNNER_TEMP/stats.apk" | tee proof/stats.sha
+            adb install -t "$RUNNER_TEMP/stats.apk"
+            adb install -t "$RUNNER_TEMP/stats-test.apk"
+          else
+          adb install -t $(find android/app/build/outputs/apk/debug -name '*.apk' | head -1)
+          adb install -t $(find android/app/build/outputs/apk/androidTest/debug -name '*.apk' | head -1)
+          adb shell settings put secure show_ime_with_hard_keyboard 1
+          fi
+          adb shell wm dismiss-keyguard
+          adb shell ime list -s
+          if [ "$sdk" = 34 ]; then sha256sum -c apk16.sha; fi
+          sleep 6
+          adb shell dumpsys window windows | grep mCurrentFocus || true
+          if [ "$sdk" = 35 ]; then
+          adb shell settings put global animator_duration_scale 1.0
+          status=0
+          for group in StatisticsMotionDeviceTest StatisticsPacingDeviceTest; do
+            adb shell am force-stop cm.naxa.app.alpha4
+            adb shell am instrument -w -e class cm.naxa.app.$group -e naxaPublicMotion guest -e naxaStatsMotion synthetic cm.naxa.app.alpha4.test/androidx.test.runner.AndroidJUnitRunner | tee proof/$group.txt
+            grep -F 'OK (1 test)' proof/$group.txt || status=1
+            adb exec-out run-as cm.naxa.app.alpha4 tar -cf - files/statistics-motion > "$RUNNER_TEMP/frames.tar"
+            if ! tar -xf "$RUNNER_TEMP/frames.tar" -C proof --strip-components=1; then
+              adb shell run-as cm.naxa.app.alpha4 find files/statistics-motion -type f | tr -d '\r' | while read -r file; do
+                case "$file" in files/statistics-motion/synthetic/*/*.tsv|files/statistics-motion/synthetic/*/*.png)
+                  mkdir -p "proof/$(dirname "$file" | cut -c7-)"
+                  adb exec-out run-as cm.naxa.app.alpha4 cat "$file" > "proof/$(echo "$file" | cut -c7-)" ;;
+                esac
+              done
+            fi
+          done
+          test -s proof/statistics-motion/synthetic/temporal/timeline.tsv
+          test -n "$(find proof/statistics-motion -name frames.tsv -size +0c)"
+          find proof -name '*.png' | wc -l
+          exit "$status"
+          fi
+          status=0
+          for who in inventory; do
+            adb shell pm clear cm.naxa.app.alpha4
+            if [ "$sdk" = 34 ] && [ "$who" = office ]; then adb shell settings put system font_scale 2.0; sleep 2; else adb shell settings put system font_scale 1.0; fi
+            adb shell am instrument -w -e class cm.naxa.app.ConnectedReading16Test#$who cm.naxa.app.alpha4.test/androidx.test.runner.AndroidJUnitRunner | tee proof/$sdk-$who.txt
+            for name in $(adb shell run-as cm.naxa.app.alpha4 ls cache | tr -d '\r' | grep -E '^[0-9]{2}-[a-z]+.png$'); do
+              adb exec-out run-as cm.naxa.app.alpha4 cat cache/$name > proof/$sdk-$name
+            done
+            adb exec-out run-as cm.naxa.app.alpha4 cat cache/reader.txt | tee proof/$sdk-$who-reader.txt
+            adb shell dumpsys gfxinfo cm.naxa.app.alpha4 > proof/$sdk-$who-gfx.txt
+            adb logcat -d -t 800 | grep -E 'AndroidRuntime|FATAL EXCEPTION|SSLHandshake|ActivityTaskManager.*crash' | tail -25 || true
+            grep -F 'OK (1 test)' proof/$sdk-$who.txt || status=1
+          done
+          test -s "$RUNNER_TEMP/loyable-reader/reader.apk"
+          if [ "$sdk" = 34 ]; then
+            adb shell pm clear cm.naxa.app.alpha4
+            python3 read-ui.py connect > proof/connected.txt
+            bash reader.sh enable
+            trap 'bash reader.sh disable' EXIT
+            python3 read-ui.py read >> proof/connected.txt || status=1
+            cat proof/connected.txt
+          fi
+          exit "$status"
+          SCRIPT
+      - uses: reactivecircus/android-emulator-runner@v2
+        if: ${{ !cancelled() && hashFiles('run-tests.sh') != '' }}
+        with:
+          api-level: 35
+          disable-animations: false
+          ram-size: 3072M
+          target: google_apis
+          profile: pixel_2
+          arch: x86_64
+          emulator-options: -no-window -no-audio -no-boot-anim -cores 2 -gpu swiftshader_indirect -feature -Vulkan -no-snapshot -camera-back none
+          script: bash run-tests.sh
+      - uses: reactivecircus/android-emulator-runner@v2
+        if: ${{ !cancelled() && hashFiles('run-tests.sh') != '' }}
+        with:
+          api-level: 34
+          disable-animations: false
+          ram-size: 3072M
+          target: google_apis
+          profile: pixel_2
+          arch: x86_64
+          emulator-options: -no-window -no-audio -no-boot-anim -cores 2 -gpu swiftshader_indirect -feature -Vulkan -no-snapshot -camera-back none
+          script: bash run-tests.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: naxa-plus-ui16-dsf
+          name: naxa-plus-ui16-connected
           path: proof
           retention-days: 3
