@@ -29,6 +29,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.semantics.*
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.activity.OnBackPressedDispatcher
 
@@ -93,7 +94,7 @@ class ServicesJourneyTest {
     private val program="11111111-2222-4444-8888-333333333333"
     private val card="22222222-2222-4444-8888-333333333333"
     private fun session(lang:String,role:String="promoter",sites:List<String> = listOf(site))=AuthSession(
-        "test-only","",3600,false,AuthAccount("NS-DEMO","Atelier","$role","lab","Atelier","solo",lang,
+        "", "",3600,false,AuthAccount("NS-DEMO","Atelier","$role","lab","Atelier","solo",lang,
         sites,sites.map{AuthSite(it,"S","Centre","","")},"pressing",cardGrants=mapOf("$site:points" to program)))
     private val context get()=org.robolectric.RuntimeEnvironment.getApplication()
     private val db by lazy {androidx.room.Room.inMemoryDatabaseBuilder(context,NsServicesDatabase::class.java).allowMainThreadQueries().build()}
@@ -119,6 +120,9 @@ class ServicesJourneyTest {
             }
         } }
         visible("التنظيف والكي").assertExists()
+        waitFor("الصورة غير متاحة")
+        visible("اختيار صورة").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+        visible("Choisir une photo").assertDoesNotExist()
         draw("profile-ar")
         val link="برنامج الولاء"
         tag("ns-profile-list").performScrollToNode(hasText(link))
@@ -136,7 +140,8 @@ class ServicesJourneyTest {
         tag("loyalty-list").assertDoesNotExist()
     }
     @Test fun localMetricsWithoutCommitEnglish(){
-        val user=session("en")
+        val connected=session("en")
+        val user=connected.copy(account=connected.account.copy(cardGrants=emptyMap()))
         runBlocking { repo.ensureDefaultLoyaltyPrograms("lab","pressing") }
         ui.setContent { Surface("en",true,true){
             androidx.compose.material3.Surface(Modifier.fillMaxSize()){
@@ -176,12 +181,14 @@ class ServicesJourneyTest {
         tag("profile-history-empty").assertIsDisplayed()
         visible("Loyalty program").assertDoesNotExist()
         draw("profile-empty")
-        tag("ns-profile-list").performScrollToNode(hasText("Accounts, devices and access"))
-        visible("Accounts, devices and access").performScrollTo().performClick()
-        ui.runOnIdle { assertEquals(AppRoute.SECURITY,route) }
+        tag("ns-profile-list").performScrollToNode(hasText("Notification centre"))
+        visible("Accounts, devices and access").assertDoesNotExist()
+        visible("Subscription and payment").assertDoesNotExist()
+        visible("Notification centre").performScrollTo().performClick()
+        ui.runOnIdle { assertEquals(AppRoute.NOTIFICATIONS,route) }
     }
     @Test fun connectedCardDelayedRefusalRetryAndSourceChange(){
-        val user=session("fr")
+        val user=session("fr").copy(accessToken="test-only")
         val gate=CompletableDeferred<Unit>()
         val item=listOf("sale:"+program to "OP-TEST")
         var sources by mutableStateOf(item)
@@ -243,9 +250,13 @@ class ServicesJourneyTest {
         draw("ret-start")
         ui.mainClock.autoAdvance=false
         balance=70L
-        ui.mainClock.advanceTimeBy(96)
-        ui.waitForIdle()
-        val mid=fraction()
+        var mid=0f
+        var frames=0
+        while(frames++<30 && mid==0f){
+            ui.mainClock.advanceTimeByFrame()
+            ui.waitForIdle()
+            mid=fraction()
+        }
         draw("ret-motion")
         ui.mainClock.autoAdvance=true
         ui.waitForIdle()
@@ -288,5 +299,122 @@ class ServicesJourneyTest {
         tag("activation-code").assertDoesNotExist()
         tag("login-identifier").assertTextContains("TEST")
         tag("login-submit").assertExists()
+    }
+
+    @Test fun serviceWorkspaceNoSales(){
+        val user=session("en")
+        val api=AuthApi(context)
+        val prefs=NaxaServicesPreferences(context)
+        var route by mutableStateOf(AppRoute.DASHBOARD)
+        lateinit var back:OnBackPressedDispatcher
+        ui.setContent { Surface("en") {
+            back=LocalOnBackPressedDispatcherOwner.current!!.onBackPressedDispatcher
+            ErpScreen(true,route,api,user,repo,"Atelier","promoter",true,{}, { route=it },
+                {error("logout")},null,{},prefs,"en",{},{},"pressing",{},false,0,{},{})
+        } }
+        fun tab(name:String){
+            tag("ns-nav-"+name).assertIsDisplayed().performClick()
+            ui.mainClock.advanceTimeBy(600)
+            ui.runOnIdle {assertEquals(name,route.name)}
+        }
+        tag("ns-active-organization").assertIsDisplayed()
+        draw("workspace")
+        tab("AGENDA")
+        tag("ns-new-booking").performScrollTo().assertIsEnabled()
+        draw("agenda")
+        tag("ns-new-booking").performClick()
+        visible("New booking").assertIsDisplayed()
+        ui.onNodeWithText("Close").performClick()
+        ui.mainClock.advanceTimeBy(500)
+        visible("New booking").assertDoesNotExist()
+        tab("PRESSING")
+        tag("ns-new-ticket").performScrollTo().assertIsEnabled()
+        draw("pressing")
+        tag("ns-new-ticket").performClick()
+        visible("New laundry ticket").assertIsDisplayed()
+        ui.onNodeWithText("Close").performClick()
+        ui.mainClock.advanceTimeBy(500)
+        visible("New laundry ticket").assertDoesNotExist()
+        tab("CASH")
+        visible("Main register").assertIsDisplayed()
+        draw("register")
+        ui.runOnIdle {back.onBackPressed()}
+        ui.mainClock.advanceTimeBy(800)
+        ui.runOnIdle {assertEquals(AppRoute.DASHBOARD,route)}
+    }
+
+    @Test fun customerSearchConsentAndFollowUpNoSend(){
+        val user=session("en","receptionist")
+        runBlocking {
+            repo.createLocalCustomer("lab",site,"Delta Demo","","",false,"Quarter A")
+            repo.createLocalCustomer("lab",site,"Beta Demo","","",false)
+            repo.createLocalCustomer("lab","s2","Delta Other","","",false)
+        }
+        ui.setContent {Surface("en"){androidx.compose.material3.Surface(Modifier.fillMaxSize()){
+            CustomersContent(Modifier,repo,user)
+        }}}
+        tag("customer-filter").performScrollTo().performTextInput(" zz-no-match ")
+        tag("customer-filter").performImeAction().assertIsNotFocused()
+        visible("No matching customer").assertIsDisplayed()
+        draw("customer-none")
+        tag("customer-filter").performTextReplacement("deLTa")
+        waitFor("Delta Demo")
+        visible("Beta Demo").assertDoesNotExist()
+        visible("Delta Other").assertDoesNotExist()
+        tag("customer-count").assertTextContains("Customers (1)")
+        visible("No contact consent").assertExists()
+        visible("Select for follow-up").performScrollTo().assertHeightIsAtLeast(48.dp)
+        draw("customer-result")
+        visible("Select for follow-up").performClick()
+        ui.mainClock.advanceTimeBy(480)
+        visible("Selected customer · Delta Demo").assertIsDisplayed()
+        draw("customer-followup")
+        assertTrue(runBlocking {repo.dao.observeCustomerFollowUps("lab",site).first()}.isEmpty())
+    }
+    @Test fun periodReturnsToDayArabic(){
+        ui.setContent {Surface("ar",false,false){androidx.compose.material3.Surface(Modifier.fillMaxSize()){
+            ReportsContent(Modifier,repo,session("ar","accountant"))
+        }}}
+        fun choose(name:String){
+            ui.waitUntil(10000){ui.onAllNodes(hasTestTag("report-"+name) and isEnabled()).fetchSemanticsNodes().isNotEmpty()}
+            tag("report-"+name).performScrollTo().assertHeightIsAtLeast(48.dp).performClick().assertIsSelected()
+        }
+        tag("report-day").assertIsSelected()
+        choose("month")
+        tag("report-day").assertIsNotSelected()
+        choose("year")
+        choose("day")
+        ui.waitUntil(10000){ui.onAllNodes(hasTestTag("report-month") and isEnabled()).fetchSemanticsNodes().isNotEmpty()}
+        tag("report-year").assertIsNotSelected()
+        draw("reports-ar")
+    }
+
+    @Test fun searchMenuServiceAndInventory(){
+        val user=session("en")
+        val api=AuthApi(context)
+        val prefs=NaxaServicesPreferences(context)
+        var route by mutableStateOf(AppRoute.MENU)
+        lateinit var back:OnBackPressedDispatcher
+        ui.setContent { Surface("en",false,false) {
+            back=LocalOnBackPressedDispatcherOwner.current!!.onBackPressedDispatcher
+            ErpScreen(true,route,api,user,repo,"Atelier","promoter",false,{}, {route=it},
+                {error("logout")},null,{},prefs,"en",{},{},"pressing",{},false,0,{},{})
+        } }
+        tag("ns-module-search").performTextInput("zzzz-no-task")
+        tag("ns-module-search").performImeAction().assertIsNotFocused()
+        visible("No results").assertIsDisplayed()
+        draw("menu-none")
+        ui.onNodeWithText("Clear").performClick()
+        for((name,title) in listOf("SERVICES" to "Activity service catalogue","STOCK" to "Inventory")){
+            tag("ns-module-menu").performScrollToNode(hasTestTag("ns-module-"+name))
+            tag("ns-module-"+name).performScrollTo().assertHeightIsAtLeast(48.dp).performClick()
+            ui.mainClock.advanceTimeBy(850)
+            ui.runOnIdle{assertEquals(name,route.name)}
+            ui.onNodeWithText(title).assertIsDisplayed()
+            draw(name.lowercase(Locale.ROOT))
+            ui.runOnIdle {back.onBackPressed()}
+            ui.mainClock.advanceTimeBy(800)
+            tag("ns-module-menu").assertExists()
+        }
     }
 }
