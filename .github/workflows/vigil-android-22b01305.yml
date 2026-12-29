@@ -1,4 +1,4 @@
-name: Vigil · Référence non signée f85a1561 · 126c84
+name: Vigil · Démarrage et rendu sans capture f85a1561 · fd1e46
 on:
   push:
     branches: [ci/vigil-android-22b01305]
@@ -13,7 +13,7 @@ jobs:
     timeout-minutes: 55
     env:
       SOURCE: f85a15618f68ffc5562f9e2d991657d89ecbea2e
-      CHECKSUM: 126c841aa8bf63db5843bbcb2c7d2a59f084b49c8839486bb1b7090bae37fc3f
+      CHECKSUM: fd1e46011433e67c70a8e5415ee179de97cfdf81db0cc89fa71f42e9ba75dce5
       APP: vigil-android
     steps:
       - name: Préparer le canal éphémère du runner
@@ -79,14 +79,7 @@ jobs:
               out.parent.mkdir(parents=True,exist_ok=True)
               out.write_bytes(b)
               out.chmod(int(mode[-3:],8))
-          props=pkg['props']
-          assert set(props)=={'securityPublishableKey','securityMediaOrigin'}
-          import re
-          assert re.fullmatch(r"https://[a-z0-9]+\.supabase\.co",props['securityMediaOrigin'])
-          assert re.fullmatch('sb_publishable_[a-zA-Z0-9_-]+',props['securityPublishableKey'])
-          target=Path(os.environ['RUNNER_TEMP'])/'vigil-props'
-          target.write_text(json.dumps(props))
-          target.chmod(0o600)
+          (Path(os.environ["RUNNER_TEMP"])/"manifest.json").write_text(json.dumps(pkg["manifest"]))
           print('SOURCE_OK',len(pkg['manifest']))
           PY
       - uses: actions/setup-java@v4
@@ -97,7 +90,7 @@ jobs:
         with:
           gradle-version: '8.14.3'
           cache-disabled: true
-      - name: Construire la référence non signée de Vigil
+      - name: Compiler les contrôles ciblés de Vigil
         run: |
           set -eu
           sudo chown "$(id -u):$(id -g)" /dev/kvm
@@ -113,32 +106,180 @@ jobs:
           }
           allprojects { tasks.withType(Test).configureEach { systemProperty "robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2"; maxHeapSize="3g" } }
           EOF
-          (
-          export ORG_GRADLE_PROJECT_securityPublishableKey="$(jq -r '.securityPublishableKey' "$RUNNER_TEMP/vigil-props")"
-          export ORG_GRADLE_PROJECT_securityMediaOrigin="$(jq -r '.securityMediaOrigin' "$RUNNER_TEMP/vigil-props")"
-          gradle -I "$RUNNER_TEMP/central.gradle" -p apps/android/naxa-security/standalone --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx5g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" :naxa-security:assembleRelease >"$RUNNER_TEMP/release.log" 2>&1 || {
-            grep -E '^e: .*\.kt[s]?:[0-9]+' "$RUNNER_TEMP/release.log" | cut -c1-165 | tail -18 || true
-            exit 1
+          cp apps/android/naxa-security/build.gradle.kts "$RUNNER_TEMP/clean.kts"
+          module=apps/android/naxa-security
+          cat >> "$module/build.gradle.kts" <<'EOF'
+
+          android.buildTypes.getByName("release") {
+              applicationIdSuffix = ".bench"
+              isDebuggable = false
+              signingConfig = android.signingConfigs.getByName("debug")
           }
-          )
-      - name: Contrôler le paquet Release non signé en privé
-        run: |
+          EOF
+          mkdir "$RUNNER_TEMP/after" "$RUNNER_TEMP/extra"
+          for source in $(find reference/apps -type f); do
+            file=${source#reference/}
+            cp "$file" "$RUNNER_TEMP/after/$(basename "$file")"
+            cp "$source" "$file"
+          done
+          gradle -I "$RUNNER_TEMP/central.gradle" -p apps/android/naxa-security/standalone --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx5g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" :naxa-security:assembleRelease >"$RUNNER_TEMP/baseline.log" 2>&1 || { grep -E '^e: |^Execution failed for task|^FAILURE' "$RUNNER_TEMP/baseline.log" | cut -c1-175 | head -10; exit 1; }
+          cp apps/android/naxa-security/build/outputs/apk/release/*.apk "$RUNNER_TEMP/baseline.apk"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$RUNNER_TEMP/baseline.apk" >"$RUNNER_TEMP/identity"
+          grep -F "name='cm.naxa.naxasecurity.bench'" "$RUNNER_TEMP/identity" >/dev/null
+          if grep -E 'application-debuggable|application-testOnly' "$RUNNER_TEMP/identity"; then exit 1; fi
+          echo "CHECK NONDEBUG baseline"
+          for source in $(find reference/apps -type f); do
+            file=${source#reference/}
+            cp "$RUNNER_TEMP/after/$(basename "$file")" "$file"
+          done
+          cp "$module/build.gradle.kts" "$RUNNER_TEMP/bench.kts"
+          cp "$RUNNER_TEMP/clean.kts" "$module/build.gradle.kts"
           python3 - <<'PY'
+          import os,json,hashlib
           from pathlib import Path
-          from zipfile import ZipFile
-          import hashlib
-          packages=list(Path('apps/android/naxa-security/build/outputs/apk/release').glob('*unsigned.apk'))
-          assert len(packages)==1
-          with ZipFile(packages[0]) as apk:
-              dex=[apk.read(n) for n in apk.namelist() if n.startswith('classes') and n.endswith('.dex')]
-              import os,json
-              conf=Path(os.environ['RUNNER_TEMP'])/'vigil-props'
-              assert all(any(val.encode() in d for d in dex) for val in json.loads(conf.read_text()).values())
-              assert any(b'/functions/v1/vigil-media' in d for d in dex)
-              conf.unlink()
-              print('Configuration HTTPS et accès public embarqués')
-              assert dex and not any('vigil_network_test' in n for n in apk.namelist())
-              assert all(not any(t in d for d in dex) for t in (b'sec_vigil_transaction',b'127.0.0.1:18763',b'vigil_lab_retry',b'VigilDebugCommandsKt',b'RehearsalPanelKt',b'vigil-test-card.mp4',b'exercise_write',b'exercise_read',b'vigil-android-test.invalid'))
-              assert all(any(t in d for d in dex) for t in (b'sec_case_action',b'sec_support_action',b'vigil_case_receipts',b'vigil_patrol_receipts',b'sec_fire_acknowledgments',b'sec_ack_fire',b'sec_site_members',b'access-talkback',b'priority=eq.P1',b'sec_memberships',b'sec_site_memberships',b'sec_alarm_events',b'p1-ack',b'revoke-confirm'))
-          print('CHECK UNSIGNED SHA256',packages[0].stat().st_size,hashlib.sha256(packages[0].read_bytes()).hexdigest())
+          for path,(_,sha,size) in json.loads((Path(os.environ['RUNNER_TEMP'])/'manifest.json').read_text()).items():
+              b=Path(path).read_bytes()
+              assert len(b)==size and hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==sha
+          print("CHECK SOURCE RESTORED")
           PY
+          cp "$RUNNER_TEMP/bench.kts" "$module/build.gradle.kts"
+          gradle -I "$RUNNER_TEMP/central.gradle" -p apps/android/naxa-security/standalone --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx5g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" :naxa-security:assembleRelease >"$RUNNER_TEMP/candidate.log" 2>&1 || { grep -E '^e: |^Execution failed for task|^FAILURE' "$RUNNER_TEMP/candidate.log" | cut -c1-175 | head -10; exit 1; }
+          cp apps/android/naxa-security/build/outputs/apk/release/*.apk "$RUNNER_TEMP/candidate.apk"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$RUNNER_TEMP/candidate.apk" >"$RUNNER_TEMP/identity"
+          grep -F "name='cm.naxa.naxasecurity.bench'" "$RUNNER_TEMP/identity" >/dev/null
+          if grep -E 'application-debuggable|application-testOnly' "$RUNNER_TEMP/identity"; then exit 1; fi
+          echo "CHECK NONDEBUG candidate"
+          cat > "$RUNNER_TEMP/measure.py" <<'PY'
+          import os,subprocess as p,re,time,xml.etree.ElementTree as ET
+          from pathlib import Path
+          pkg='cm.naxa.naxasecurity.bench'
+          root=Path(os.environ['RUNNER_TEMP'])
+          def adb(*a):
+              r=p.run(['adb','-s','emulator-5554',*map(str,a)],stdout=p.PIPE,stderr=p.STDOUT,timeout=90)
+              assert r.returncode==0
+              return r.stdout.decode(errors='replace')
+          def sh(*a):return adb('shell',*a)
+          def ui():
+              for i in range(6):
+                  try:return ET.fromstring(sh('uiautomator','dump','/data/local/tmp/vigil.xml','1>/dev/null','&&','cat','/data/local/tmp/vigil.xml','&&','rm','/data/local/tmp/vigil.xml'))
+                  except Exception: time.sleep(.65)
+              raise AssertionError('ui')
+          def pos(label,tree=None):
+              for i in range(6):
+                  if tree is None:tree=ui()
+                  for n in tree.iter("node"):
+                      if label in (n.get('text','')+'\n'+n.get('content-desc','')).splitlines():
+                          x,y,w,h=map(int,re.findall(r'\d+',n.get('bounds')))
+                          return (x+w)//2,(y+h)//2
+                  tree=None
+                  time.sleep(.6)
+              raise AssertionError(label)
+          def tap(pt):
+              sh('input','tap',*pt)
+              time.sleep(.76)
+          def visible(label):
+              for i in range(5):
+                  if any(label in n.get("text","") or label in n.get("content-desc","") for n in ui().iter("node")):return
+              node=ui()
+              print("FAIL VIEW",label,*(int(any(test in n.get("text","") or test in n.get("content-desc","") for n in node.iter("node"))) for test in ["B3.27","Onglet Accueil","7 écrans","35 écrans","Retour","Accès directs"]),flush=True)
+              print("FAIL FOCUS",pkg in next((l for l in sh("dumpsys","window").splitlines() if "mCurrentFocus" in l),""), "CRASH",pkg in adb("logcat","-b","crash","-d"),flush=True)
+              raise AssertionError(label)
+          assert sh('getprop','ro.kernel.qemu').strip()=='1' or sh('getprop','ro.boot.qemu').strip()=='1'
+          sh("wm","size","1080x1920")
+          sh("wm","density","480")
+          sh("cmd","overlay","enable-exclusive","--category","com.android.internal.systemui.navbar.gestural")
+          for k in ["window_animation_scale","transition_animation_scale","animator_duration_scale"]: sh("settings","put","global",k,"1.0")
+          assert sh("settings","get","secure","navigation_mode").strip()=="2"
+          sh('settings','put','system','font_scale','1.0')
+          sh('cmd','uimode','night','no')
+          for turn,ver in enumerate(['candidate','baseline','baseline','candidate'],1):
+              print('CHECK NAVIGATION',ver,flush=True)
+              assert 'Success' in adb('install','-r','-t','--no-streaming',root/(ver+'.apk'))
+              assert 'Success' in sh('pm','clear',pkg)
+              adb('logcat','-b','crash','-c')
+              def start():
+                  sh('am','force-stop',pkg)
+                  time.sleep(.8)
+                  assert not sh('pidof',pkg,'||','true').strip()
+                  launched=sh('am','start','-W','-n',pkg+'/cm.naxa.naxasecurity.MainActivity')
+                  assert 'Status: ok' in launched
+                  stamp=re.search(r'TotalTime:\s*(-?[0-9]+)',launched)
+                  print('LAUNCH',turn,ver,int(stamp.group(1)) if stamp else -1)
+                  if not stamp or int(stamp.group(1))<=0: print('CHECK TOTALTIME MISSING',turn,ver,flush=True)
+                  time.sleep(2.5)
+              start()
+              pos('Onglet Accueil')
+              start()
+              tree=ui()
+              home,alarm,manage,drawer=[pos(t,tree) for t in ['Onglet Accueil','Onglet Alertes','Onglet Gestion','Accès directs']]
+              vision=pos('Onglet Surveillance',tree)
+              def reset():
+                  sh('dumpsys','gfxinfo',pkg,'reset')
+              def phase(label):
+                  data=sh('dumpsys','gfxinfo',pkg,'framestats')
+                  vals=[int(re.search(k+r':\s*(\d+)',data).group(1)) for k in ['Total frames rendered','Janky frames','90th percentile','95th percentile']]
+                  frames=[]
+                  for line in data.splitlines():
+                      if line.startswith('Flags,'): cols=line.strip(',').split(',')
+                      if re.match('^0,[0-9]+,',line):
+                          d=dict(zip(cols,map(int,line.strip(',').split(','))))
+                          if d.get('FrameCompleted',0)>d.get('IntendedVsync',0): frames.append(d)
+                  def stamp(a,b):
+                      vals=sorted((d[b]-d[a])/1e6 for d in frames if a in d and b in d and 0<d[b]-d[a]<5000000000)
+                      return round(vals[int((len(vals)-1)*.95)],1) if vals else -1
+                  assert vals[0]>0 and pkg not in adb("logcat","-b","crash","-d")
+                  print('PHASE',turn,ver,i,label,*vals,len(frames),*[stamp(a,b) for a,b in [('IntendedVsync','Vsync'),('Vsync','SyncQueued'),('SyncQueued','SyncStart'),('SyncStart','SwapBuffers'),('SwapBuffers','FrameCompleted'),('IntendedVsync','FrameCompleted')]],flush=True)
+                  reset()
+              for i in range(1,4):
+                  if i>1:tap(home)
+                  sh('dumpsys','gfxinfo',pkg,'reset')
+                  for pt in [home,alarm,home]:tap(pt)
+                  phase('tabs')
+                  tap(drawer)
+                  phase('drawer')
+                  tap(pos('Ouvrir · Centre des incidents'))
+                  visible('B3.27')
+                  phase("incident")
+                  if i==1:
+                      sh('input','motionevent','DOWN',1078,1000,'&&','input','motionevent','MOVE',944,1000,'&&','input','motionevent','MOVE',1076,1000,'&&','input','motionevent','CANCEL',1076,1000)
+                      time.sleep(1)
+                      visible('B3.27')
+                  sh('input','swipe',1078,1000,385,1000,350)
+                  time.sleep(1.2)
+                  visible('35 écrans')
+                  phase('back')
+                  tap(manage);tap(alarm);visible('35 écrans')
+                  phase('return')
+                  tap(vision);visible('31 écrans');tap(alarm);visible('35 écrans')
+                  phase('vision')
+              # Separate diagnostic gesture outside the six measured phases.
+              tap(drawer)
+              tap(pos('Ouvrir · Centre des incidents'))
+              visible('B3.27')
+              def heap():
+                  m=re.search(r'Dalvik Heap\s+([^\n]+)',sh('dumpsys','meminfo',pkg))
+                  return int(m.group(1).split()[-2]) if m and m.group(1).split()[-2].isdigit() else -1
+              before=heap()
+              pid=sh('pidof',pkg).strip()
+              try: started=sh('atrace','--async_start','-b',8192,'-a',pkg,'gfx','view','dalvik')
+              except Exception: started=None
+              sh('input','swipe',1078,1000,385,1000,350)
+              time.sleep(1.2)
+              try: trace=sh('atrace','--async_stop') if started is not None else ''
+              except Exception: trace=''
+              lines=[l for l in trace.splitlines() if '|'+pid+'|' in l]
+              print('DIAG',turn,ver,before,heap(),len(lines),*[sum(k in l for l in lines) for k in ('Choreographer#doFrame','recompose','Recomposer','GC','performTraversals','DrawFrame')])
+              del trace,lines
+              visible('35 écrans')
+              sh('am','force-stop',pkg)
+          PY
+      - name: Parcours et mesures sur API 35
+        id: first_api
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_2
+          disable-animations: false
+          script: python3 -u "$RUNNER_TEMP/measure.py"
