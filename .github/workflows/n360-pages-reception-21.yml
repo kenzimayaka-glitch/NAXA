@@ -1,0 +1,59 @@
+name: NAXA 360 · État de publication Pages · lecture seule
+on:
+  push:
+    branches: [ci/naxa360-field-094]
+    paths: ['.github/workflows/n360-pages-reception-21.yml']
+permissions: {}
+concurrency:
+  group: my-naxa-web-production
+  cancel-in-progress: false
+jobs:
+  read-only:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa360-field-094' && github.event_name == 'push' && github.run_attempt == '1' && github.event.before == '759daeeceb7f434261d6ad8985f7098c1a9509fd'
+    environment: production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Lire uniquement le projet My NAXA et ses déploiements de production
+        shell: bash
+        env:
+          CF_ACCOUNT: ${{ secrets.NAXA_CONTROL_CLOUDFLARE_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
+          CF_TOKEN: ${{ secrets.NAXA_CONTROL_CLOUDFLARE_API_TOKEN || secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import http.client as client, json, os, re, sys
+          def stop(reason):
+              print("N360_"+reason)
+              sys.exit(1)
+          account=os.environ.get("CF_ACCOUNT","")
+          token=os.environ.get("CF_TOKEN","")
+          if not (re.fullmatch("[a-fA-F0-9]{32}",account) and token): stop("CONFIG_NOT_READY")
+          def read(suffix):
+              try:
+                  c=client.HTTPSConnection("api.cloudflare.com",timeout=15)
+                  c.request("GET","/client/v4/accounts/"+account+"/pages/projects/naxa-control"+suffix,headers={"Authorization":"Bearer "+token,"Accept":"application/json"})
+                  r=c.getresponse()
+                  if r.status!=200: stop("READ_REFUSED_"+str(r.status))
+                  body=json.loads(r.read(12000000))
+                  c.close()
+                  if body.get("success") is not True: stop("READ_UNCONFIRMED")
+                  return body["result"]
+              except Exception: stop("READ_FAILED")
+          try:
+              p=read("")
+              if p["name"]!="naxa-control" or p["production_branch"]!="work/naxa-control-20261203": stop("PROJECT_MISMATCH")
+              active=p["canonical_deployment"]
+              if active["environment"]!="production" or active["latest_stage"]["status"]!="success": stop("STATE_UNCONFIRMED")
+              c=active["deployment_trigger"]["metadata"]["commit_hash"]
+              if c=="eb418275cd06aae4fcde83e35237b438b9049216": print("N360_TARGET_ACTIVE")
+              elif c=="5c94982cba5c1e53e4891d696a03536e45b2bc0f" and active["id"]=="e2362440-c5e8-4c81-9356-f3bcd98552d8": print("N360_BASELINE_ACTIVE")
+              else: stop("DIFFERENT_PRODUCTION")
+              rows=read("/deployments?env=production&per_page=10")
+              if not rows or active["id"] not in {x["id"] for x in rows}: stop("ACTIVE_UNCONFIRMED")
+              if any(x["environment"]!="production" or x["latest_stage"]["status"] not in ("success","failure","canceled","skipped") for x in rows): stop("DEPLOYMENT_UNSETTLED")
+              if not any(x["id"]=="e2362440-c5e8-4c81-9356-f3bcd98552d8" and x["latest_stage"]["status"]=="success" for x in rows): stop("RESTORE_UNVERIFIED")
+              print("N360_TARGET_IN_HISTORY" if any(x.get("deployment_trigger",{}).get("metadata",{}).get("commit_hash")=="eb418275cd06aae4fcde83e35237b438b9049216" for x in rows) else "N360_TARGET_NOT_IN_RECENT_LIST")
+              print("N360_REVIEW_COMPLETE")
+          except Exception: stop("STATE_UNCONFIRMED")
+          PY
