@@ -1,4 +1,4 @@
-name: Edu · Edu · exam-scan-access
+name: Edu · Mesures release isolées Edu 22
 on:
   push:
     branches: ['work/edu-22-lab']
@@ -11,10 +11,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 38
     env:
-      SOURCE: "9e6ef4aee9703c3556ec5b5df289bbbd3470ebf1"
+      SOURCE: "6c656c33560fb92b6f41d8d62d1766bc6da85395"
       LANE: ea
       PGDATABASE: campus237_cases_ci
-      PACK: "d52029bb5eabb507994c254758774684031219ca67b2879e9467001b72463f6e"
+      PACK: "59240b2f32afa176f23f38d2a5601d75e276a32119c48bd02d38310617cbf0a7"
     steps:
       - name: Préparer une réception à usage unique
         id: delivery
@@ -140,47 +140,45 @@ jobs:
           set -euo pipefail
           sudo chown "$(id -u):$(id -g)" /dev/kvm
           sudo chmod 600 /dev/kvm
-          gradle --no-daemon --configure-on-demand --max-workers=2 :campus237:assembleDebug :campus237:assembleDebugAndroidTest
+          # The wake-up test fixture is defined in src/debug only. Keep it out of this release-only runner.
+          mv apps/android/campus237/src/androidTest/java/cm/naxa/campus237/CampusWakeProof.kt "$RUNNER_TEMP/CampusWakeProof.kt"
+          cat >>apps/android/campus237/build.gradle.kts <<'KTS'
+
+          // Disposable non-distributable release test target, no official keys.
+          android {
+              testBuildType = "release"
+              buildTypes.getByName("release") {
+                  applicationIdSuffix = ".perf"
+                  isDebuggable = false
+                  signingConfig = signingConfigs.getByName("debug")
+              }
+          }
+          KTS
+          gradle --no-daemon --configure-on-demand --max-workers=2 :campus237:assembleRelease :campus237:assembleReleaseAndroidTest
           find apps/android/campus237/build/intermediates/merged_manifests -name AndroidManifest.xml | head -1 | xargs grep -oE 'android.permission.[A-Z_]+' | sort -u
-          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump permissions apps/android/campus237/build/outputs/apk/debug/*.apk | grep "^uses-permission"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump permissions apps/android/campus237/build/outputs/apk/release/*.apk | grep "^uses-permission"
           cat >"$RUNNER_TEMP/auth.sh" <<'SH'
           set -euo pipefail
           api="$1"
           out="proof/$api"
           mkdir -p "$out"
-          pkg=cm.naxa.campus237
+          pkg=cm.naxa.campus237.perf
           test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "$api"
-          adb install -t audrey/apps/android/campus237/build/outputs/apk/debug/*.apk
-          adb install -t audrey/apps/android/campus237/build/outputs/apk/androidTest/debug/*.apk
+          adb install -t audrey/apps/android/campus237/build/outputs/apk/release/*.apk
+          adb install -t audrey/apps/android/campus237/build/outputs/apk/androidTest/release/*.apk
           if [ "$api" -ge 33 ]; then adb shell pm grant "$pkg" android.permission.POST_NOTIFICATIONS; fi
           failed=0
           instrument(){
-            adb shell am instrument -w -e class "$pkg.$1" "$pkg.test/androidx.test.runner.AndroidJUnitRunner" >"$RUNNER_TEMP/report-$api"
-            grep -E '^(OK |Tests run:|[0-9]+\)|[[:space:]]*at cm.naxa.campus237.|java.lang.AssertionError|androidx.compose.ui.test.junit4.|java.util.concurrent.TimeoutException|FAILURES|java.lang.[A-Za-z]+(Error|Exception):|INSTRUMENTATION_|Process crashed|androidx.compose.ui.test.ComposeTimeoutException)' "$RUNNER_TEMP/report-$api" | cut -c1-180 | head -24 || true
+            adb shell am instrument -w -e class "cm.naxa.campus237.$1" "$pkg.test/androidx.test.runner.AndroidJUnitRunner" >"$RUNNER_TEMP/report-$api"
+            grep -E '^(OK |Tests run:|[0-9]+\)|[[:space:]]*at cm.naxa.campus237.|FAILURES|java.lang.[A-Za-z]+(Error|Exception):|INSTRUMENTATION_|Process crashed|androidx.compose.ui.test.ComposeTimeoutException)' "$RUNNER_TEMP/report-$api" | cut -c1-180 | head -24 || true
             if grep -q "^OK ($2 tests\{0,1\})" "$RUNNER_TEMP/report-$api"; then echo "EDU_VALID $api $1"; else failed=1; fi
           }
-          instrument 'EduEvidenceTest#accessibleRatingLanguageAndPrivacy' 1
-          instrument 'EduEvidenceTest#privatePagesAndRevokedResult' 1
-          instrument 'EduEvidenceTest#editedScanHasOneLocalAcknowledgement' 1
-          adb shell run-as "$pkg" ls files/delta2 | tr -d '\r' > "$RUNNER_TEMP/shots"
-          while read -r n; do
-            if [[ "$n" =~ ^[a-z0-9_-]+\.png$ ]]; then adb exec-out run-as "$pkg" cat "files/delta2/$n" > "$out/$n"; fi
-          done < "$RUNNER_TEMP/shots"
-          python3 - <<'PY'
-          import hashlib,pathlib
-          files=list(pathlib.Path("proof").rglob("*.png"))
-          digests=[]
-          for f in sorted(files):
-            b=f.read_bytes()
-            assert b[:4]==b'\x89PNG' and b[-8:-4]==b'IEND'
-            digests.append(hashlib.sha256(b).hexdigest()+"  "+f.name)
-          print("EDU_CAPTURES",len(files),len(set(x[:64] for x in digests)))
-          pathlib.Path("proof/sha256.txt").write_text("\n".join(digests)+"\n")
-          assert len(files)>=14
-          PY
+          instrument 'WorkshopReleasePerfTest#profileWithoutCapture' 1
+          adb logcat -d -s EduPerf:I | grep -oE 'EDU_RELEASE round=[0-9 ._a-z=]+' | tee "$out/measurements"
+          test "$(wc -l < "$out/measurements")" -eq 3
           test "$failed" = 0
           SH
-      - name: Edu · exam-scan-access API 35
+      - name: Mesurer la surface release de laboratoire API 35
         if: ${{ !cancelled() && steps.compilation.outcome == 'success' }}
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -194,12 +192,6 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-front emulated -camera-back none
           disable-animations: false
           script: bash "$RUNNER_TEMP/auth.sh" 35
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: edu-22-exam-scan-access
-          path: proof/
-          retention-days: 7
       - name: Fermer la recette
         if: always()
         run: rm -f -- "$RUNNER_TEMP/recipient.key" && rm -rf -- "$GITHUB_WORKSPACE/audrey"
