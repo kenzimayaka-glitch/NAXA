@@ -1,258 +1,86 @@
-name: Vigil 5 · banc de première installation, contrôle négatif sans signature
+name: Vigil 5 · preuve isolée de contrôle sans remise
 on:
   push:
     branches: ['ci/vigil-android-22b01305']
     paths: ['.github/workflows/vigil-android-22b01305.yml']
-permissions: {}
+permissions:
+  contents: read
 jobs:
-  empty:
+  test:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.run_attempt == 1 && github.ref == 'refs/heads/ci/vigil-android-22b01305'
     runs-on: ubuntu-24.04
-    timeout-minutes: 32
+    timeout-minutes: 12
     steps:
-      - name: Banc isolé API 26 et 35, absence du paquet et refus d’une identité système
+      - name: Session unique de laboratoire
+        id: stage
+        shell: python
+        run: |
+          import os,pathlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives.serialization import Encoding,PrivateFormat,PublicFormat,NoEncryption
+          os.umask(0o077)
+          k=X25519PrivateKey.generate()
+          pub=k.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw).hex()
+          r=pathlib.Path(os.environ['RUNNER_TEMP'])
+          (r/'in.key').write_bytes(k.private_bytes(Encoding.Raw,PrivateFormat.Raw,NoEncryption()))
+          (r/'address.txt').write_text(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f: print('pub='+pub,file=f)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: vigil-review-${{ steps.stage.outputs.pub }}
+          path: ${{ runner.temp }}/address.txt
+          retention-days: 1
+          if-no-files-found: error
+      - name: Lier le paquet de tests au run et à la révision
+        shell: python
+        env:
+          READONLY: ${{ github.token }}
+        run: |
+          import os,json,time,pathlib,base64,zlib,hashlib,urllib.request,urllib.error
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.hashes import SHA256
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          os.umask(0o077)
+          run=os.environ['GITHUB_RUN_ID']
+          expected='1885ff36f012d9450452e5c32f02879b23b93de2024476736bce1754d694a8ad'
+          aad=('vigil-first-lab:'+run+':'+os.environ['GITHUB_SHA']+':'+expected).encode()
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          u='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/ci/vigil-check5/'+run+'.txt?ref=ci/vigil-android-22b01305'
+          req=urllib.request.Request(u,headers={'Authorization':'Bearer '+os.environ['READONLY'],'Cache-Control':'no-cache'})
+          for _ in range(75):
+              try:
+                  with urllib.request.urlopen(req,timeout=12) as res:
+                      msg=base64.b64decode(base64.b64decode(json.load(res)['content']),validate=True)
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+              time.sleep(6)
+          else:raise SystemExit('No packet')
+          key=X25519PrivateKey.from_private_bytes((root/'in.key').read_bytes())
+          (root/'in.key').unlink()
+          shared=key.exchange(X25519PublicKey.from_public_bytes(msg[:32]))
+          aes=HKDF(algorithm=SHA256(),length=32,salt=hashlib.sha256(aad).digest(),info=b'vigil-test-only').derive(shared)
+          data=AESGCM(aes).decrypt(msg[32:44],msg[44:],aad)
+          if hashlib.sha256(data).hexdigest()!=expected:raise SystemExit('Digest mismatch')
+          dest=root/'review'
+          dest.mkdir(mode=0o700)
+          files=json.loads(zlib.decompress(data))
+          if set(files)!={'gate.py','strict.py','candidate.py','manifest.json','handoff.inactive.json','first.py','trial.py','fresh.sh'}:raise SystemExit('Scope')
+          for n,s in files.items():(dest/n).write_text(s)
+          print('SEALED_REVIEW_OK')
+      - name: Vérifier les conditions et les refus sans compte ni APK
         shell: bash
         run: |
-          #!/usr/bin/env bash
           set -euo pipefail
-          failure=0
-          [[ ! -e "$RUNNER_TEMP/fresh-26.result" && ! -e "$RUNNER_TEMP/fresh-35.result" ]]
-          for target in 26 35; do
-          set +e
-          (
-          set +x
-          exec 3>&1 >/dev/null 2>&1
-          set -eu -o pipefail
           umask 077
-          export LC_ALL=C
-          shopt -s nullglob
-          root=${RUNNER_TEMP:?}
-          input="$root"
-          files=()
-          work=$(mktemp -d "$root/smoke.XXXXXXXX")
-          cd "$work"
-          mkdir home avds
-          stage=SDK
-          finish() {
-            rc=$?
-            trap - EXIT
-            set +e
-            errors=0
-            if ((rc != 0)); then errors=1; fi
-            for file in "${files[@]}"; do
-              slug=${file##*/}; slug=${slug%.apk}
-              state=$stage
-              if [[ -f "$work/$slug.status" ]]; then read -r state <"$work/$slug.status"; fi
-              case "$state" in OK) ;; SDK|KVM|OFFLINE|BOOT|SIGNATURE|PACKAGE|INSTALL|LAUNCHER|START|PROCESS|CRASH|UNINSTALL|CHECK|TIMEOUT) errors=1;; *) state=CHECK; errors=1;; esac
-              printf 'CODE %s %s API%s\n' "$slug" "$state" "$target" >&3
-            done
-            if (( errors == 0 )); then
-              grep -Fxq OK empty.result && printf 'EMPTY_DEVICE_AND_REJECTION_OK API%s\n' "$target" >&3 || errors=1
-            fi
-            cd "$root"
-            rm -rf -- "$work"
-            exit "$errors"
+          cd "$RUNNER_TEMP/review"
+          bash -n fresh.sh
+          sudo -n unshare --net -- /usr/bin/setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups --no-new-privs env -i PATH="$PATH" HOME="$PWD" TMPDIR="$PWD" python3 -B trial.py >result 2>failure || {
+            sed -nE 's/.*File "[^"]+", line ([0-9]+).*/TRACE_LINE_\1/p' failure | tail -4
+            exit 1
           }
-          trap finish EXIT
-          sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}
-          [[ -d $sdk && $sdk == /* ]]
-          export HOME="$work/home" ANDROID_USER_HOME="$work/home/.android" ANDROID_AVD_HOME="$work/avds"
-          export ANDROID_SDK_ROOT="$sdk" ANDROID_HOME="$sdk"
-          mkdir -p "$ANDROID_USER_HOME"
-          sdkbin="$sdk/cmdline-tools/latest/bin"
-          image=''
-          for level in "$target"; do
-            for type in default google_apis; do
-              if [[ -f "$sdk/system-images/android-$level/$type/x86_64/system.img" ]]; then
-                image="system-images;android-$level;$type;x86_64"
-                break 2
-              fi
-            done
-          done
-          need=()
-          if [[ -z $image ]]; then image="system-images;android-$target;google_apis;x86_64"; need+=("$image"); fi
-          [[ -x "$sdk/emulator/emulator" ]] || need+=(emulator)
-          [[ -x "$sdk/platform-tools/adb" ]] || need+=(platform-tools)
-          if (("${#need[@]}")); then
-            timeout -k 10s 6m "$sdkbin/sdkmanager" --sdk_root="$sdk" "${need[@]}" </dev/null
-          fi
-          tools=$(find "$sdk/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
-          [[ -x $tools/apksigner && -x $tools/aapt ]]
-          timeout 90 "$sdkbin/avdmanager" create avd -n smoketest -k "$image" -p "$work/avds/smoketest.avd" <<<no
-          stage=KVM
-          [[ -c /dev/kvm && $EUID -ne 0 ]]
-          groups=$(id -G | tr ' ' ',')
-          if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
-            [[ $(stat -c %G /dev/kvm) == kvm ]]
-            groups="$groups,$(stat -c %g /dev/kvm)"
-          fi
-          device() { timeout -k 3s 70s "$sdk/platform-tools/adb" -s emulator-5554 "$@"; }
-          ready() {
-            local serial
-            serial=$(device shell getprop sys.boot_completed | tr -d '\r') || return 1
-            [[ "$serial" == 1 ]]
-          }
-          check_base() {
-            local pkg=$1 path
-            device shell pm path "$pkg" | tr -d '\r' >base.path
-            [[ $(wc -l <base.path) -eq 1 ]] || return 1
-            path=$(sed -n 's/^package://p' base.path)
-            [[ $path == /*.apk && $path != *".."* && $path != *" "* ]] || return 1
-            device pull "$path" installed.apk
-            [[ -s installed.apk ]]
-          }
-          check_release() {
-            local apk=$1
-            timeout 45 "$tools/apksigner" verify --verbose --print-certs-pem "$apk" >verified.cert || return 1
-            grep -Eq '^Verified using v2 scheme .*: true' verified.cert || return 1
-            grep -Eq '^Verified using v3 scheme .*: true' verified.cert || return 1
-            [[ $(grep -Fc -- '-----BEGIN CERTIFICATE-----' verified.cert) == 1 ]] || return 1
-            openssl x509 -in verified.cert -outform DER -out verified.der || return 1
-            [[ $(sha256sum verified.der | cut -d' ' -f1) == 364970e2214382222f03dd71d32ecb86fdb104c836b31b35554edce9235a0f6c ]] || return 1
-            timeout 30 "$tools/aapt" dump badging "$apk" >release-meta || return 1
-            grep -Fq "package: name='cm.naxa.naxasecurity' versionCode='5' versionName='0.1.4'" release-meta || return 1
-            grep -Fxq "sdkVersion:'26'" release-meta || return 1
-            grep -Fxq "targetSdkVersion:'35'" release-meta || return 1
-            ! grep -Eq 'application-debuggable|application-testOnly' release-meta
-          }
-          run_one() {
-            local apk=$1 slug=$2 pkg launcher first last code=OK out
-            check_release "$apk" || { printf 'SIGNATURE\n' >"$slug.status"; return; }
-            timeout 30 "$tools/aapt" dump badging "$apk" >badging || { printf 'PACKAGE\n' >"$slug.status"; return; }
-            pkg=$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" badging)
-            if [[ ! $pkg =~ ^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$ ]] || grep -q '^application-debuggable' badging; then
-              printf 'PACKAGE\n' >"$slug.status"; return
-            fi
-            if device shell pm path "$pkg" | grep -q '^package:'; then printf 'INSTALL\n' >"$slug.status"; return; fi
-            if ! device logcat -d -b crash -b events >pristine || grep -Fq "$pkg" pristine; then printf 'CHECK\n' >"$slug.status"; return; fi
-            if ! device install --no-streaming "$apk" >install || ! grep -q '^Success' install; then
-              code=INSTALL
-            else
-              launcher=$(device shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p "$pkg" | tr -d '\r' | tail -1) || launcher=''
-              if [[ $launcher != "$pkg/"* || ! ${launcher#*/} =~ ^[a-zA-Z0-9_.]+$ ]]; then
-                code=LAUNCHER
-              elif ! device logcat -d -b crash -b events >baseline || ! device logcat -d -b crash >initial_crashes || ! device logcat -d -b events -s am_anr:I am_crash:I >initial_events; then
-                code=CHECK
-                echo PRE_LOG_READ >>markers
-              elif grep -Fq "$pkg" initial_crashes initial_events; then
-                code=CRASH
-              elif grep -Fq "$pkg" baseline && grep -F "$pkg" baseline | awk '!/ [VDI] notification_cancel_all[[:space:]]*:/{bad=1;print} END{exit !bad}' >unknown; then
-                code=CHECK
-                echo PRE_UNKNOWN >>markers
-                sed -nE 's/.* [VDIWEF] ([a-zA-Z_]{2,38})[ ]*:.*/\1/p' unknown | sort -u | head -8 >>tags
-              elif ! device shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$launcher" >launch || ! grep -q '^Status: ok' launch; then
-                code=START
-              else
-                if grep -Fq "$pkg" baseline; then echo INSTALL_EVENT >>markers; fi
-                first=$(device shell pidof "$pkg" | tr -d '\r') || first=''
-                sleep 8
-                last=$(device shell pidof "$pkg" | tr -d '\r') || last=''
-                if [[ ! $first =~ ^[0-9]+$ || $first != "$last" ]]; then code=PROCESS; fi
-                if ! device logcat -d -b crash >crashes || ! device logcat -d -b events -s am_anr:I am_crash:I >events; then
-                  code=CHECK
-                elif grep -Fq "$pkg" crashes events; then
-                  code=CRASH
-                fi
-              fi
-            fi
-            if [[ $code == OK ]]; then
-              check_base "$pkg"
-              cmp -s "$apk" installed.apk || code=CHECK
-              check_release installed.apk || code=SIGNATURE
-            fi
-            if [[ $code != INSTALL ]]; then
-              if ! device uninstall "$pkg" >removed || ! grep -q '^Success' removed; then code=UNINSTALL; fi
-            else
-              device uninstall "$pkg" || :
-            fi
-            if [[ $code == OK ]]; then
-              echo "$target $(sha256sum installed.apk | cut -d' ' -f1)" >fresh
-            fi
-            printf '%s\n' "$code" >"$slug.status"
-          }
-          offline() {
-            set -eu -o pipefail
-            umask 077
-            local input=$1 tools=$2 target=$3 file slug actual
-            sdk=$ANDROID_HOME
-            [[ $(id -u) != 0 && $(ip -o link show | wc -l) == 1 ]]
-            [[ -z $(ip route) && -z $(ip -6 route show default) ]]
-            "$sdk/platform-tools/adb" start-server
-            "$sdk/emulator/emulator" -avd smoketest -port 5554 -accel on -no-window -no-snapshot -no-boot-anim -noaudio -gpu swiftshader_indirect -camera-back none -camera-front none -cores 2 -memory 3072 </dev/null &
-            child=$!
-            trap 'device emu kill || :; kill "$child" || :; "$ANDROID_HOME/platform-tools/adb" kill-server || :' EXIT
-            timeout 180 "$sdk/platform-tools/adb" -s emulator-5554 wait-for-device
-            for ((n=0;n<90;n++)); do kill -0 "$child"; if ready; then break; fi; sleep 3; done
-            ready
-            [[ $(device shell getprop ro.kernel.qemu | tr -d '\r') == 1 ]]
-            actual=$(device shell getprop ro.build.version.sdk | tr -d '\r')
-            [[ $actual == "$target" ]]
-            if [[ $target == 26 ]]; then
-              echo BOOT_CONFIG >diag
-              device shell settings put global airplane_mode_on 1
-              device shell settings put global wifi_on 0
-              device shell settings put global mobile_data 0
-              previous=$(device shell settings get global boot_count | tr -d '\r')
-              [[ $previous =~ ^[0-9]+$ ]]
-              echo BOOT_RESTART >diag
-              device reboot
-              sleep 10
-              timeout 180 "$sdk/platform-tools/adb" -s emulator-5554 wait-for-device
-              for ((n=0;n<90;n++)); do kill -0 "$child"; if ready; then break; fi; sleep 3; done
-              ready
-              [[ $(device shell getprop ro.kernel.qemu | tr -d '\r') == 1 ]]
-              [[ $(device shell getprop ro.build.version.sdk | tr -d '\r') == 26 ]]
-              current=$(device shell settings get global boot_count | tr -d '\r')
-              [[ $current =~ ^[0-9]+$ && $current -gt $previous ]]
-              echo BOOT_WAKE >diag
-              device shell input keyevent KEYCODE_WAKEUP
-              device shell input keyevent 82
-              device shell settings put system screen_off_timeout 1800000
-              device emu gsm data off
-              sleep 8
-              echo BOOT_NETWORK >diag
-              [[ $(device shell settings get global wifi_on | tr -d '\r') == 0 ]]
-              [[ $(device shell settings get global mobile_data | tr -d '\r') == 0 ]]
-              device shell dumpsys connectivity | tr -d '\r' | awk '/Active default network:/{a++; if($NF!="none")bad++} /state: CONNECTED/{bad++} END{exit(a!=1||bad>0)}'
-              for fam in -4 -6; do
-                device shell ip "$fam" route show table main | tr -d '\r' | awk '$1=="default"||$1=="Error:"||$1=="RTNETLINK"{bad++} END{exit(bad>0)}'
-              done
-            else
-              device shell cmd connectivity airplane-mode enable
-              device shell svc wifi disable
-              device shell svc data disable
-              device shell svc power stayon true
-              device shell wm dismiss-keyguard
-            fi
-            [[ $(device shell settings get global airplane_mode_on | tr -d '\r') == 1 ]]
-            device shell pm list packages | tr -d '\r' >packages
-            grep -Fxq 'package:android' packages
-            if grep -Fxq 'package:cm.naxa.naxasecurity' packages; then exit 1; fi
-            check_base android
-            cp installed.apk check.apk
-            check_base android
-            cmp check.apk installed.apk
-            "$tools/aapt" dump badging installed.apk >system-meta
-            grep -Fq "package: name='android'" system-meta
-            if check_release installed.apk; then exit 1; fi
-            # No install command on a negative control. Verify rejection at the entry itself.
-            run_one installed.apk foreign
-            grep -Fxq SIGNATURE foreign.status
-            echo OK >empty.result
-          }
-          declare -f device ready check_base check_release run_one offline >worker
-          printf '%s\n' 'offline "$@"' >>worker
-          stage=OFFLINE
-          # Only loopback exists inside the isolated network namespace. Drop privileges before starting ADB.
-          sudo -n /usr/bin/unshare --net -- /usr/sbin/ip link set lo up
-          stage=BOOT
-          sudo -n /usr/bin/unshare --net -- /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin /bin/bash -c '
-            set -eu
-            /usr/sbin/ip link set lo up
-            exec /usr/bin/setpriv --reuid="$1" --regid="$2" --groups="$3" --no-new-privs /usr/bin/env -i PATH="$4" HOME="$5" ANDROID_HOME="$6" ANDROID_SDK_ROOT="$6" ANDROID_AVD_HOME="$7" ANDROID_USER_HOME="$8" JAVA_HOME="$9" LC_ALL=C /usr/bin/timeout -k 20s 25m /bin/bash ./worker "${10}" "${11}" "${12}"
-          ' _ "$(id -u)" "$(id -g)" "$groups" "$PATH" "$HOME" "$sdk" "$ANDROID_AVD_HOME" "$ANDROID_USER_HOME" "${JAVA_HOME:-}" "$input" "$tools" "$target" 3>&-
-          )
-          rc=$?
-          set -e
-          if [[ $rc != 0 ]]; then failure=1; fi
-          done
-          exit "$failure"
+          grep -Ex 'FIRST_SYNTHETIC_OK refusals=[0-9]+ signedAPK=0 privateReceipt=0' result
+      - name: Détruire la session
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/in.key" "$RUNNER_TEMP/address.txt" "$RUNNER_TEMP/review"
