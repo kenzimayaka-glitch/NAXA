@@ -1,0 +1,210 @@
+name: NAXA Plus 17 · appuis et consentement sans signature
+on:
+  push:
+    branches: [ci/naxa-plus-appui-35869b82]
+    paths: [.github/workflows/naxa-plus-private17.yml]
+permissions:
+  contents: read
+jobs:
+  entry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 32
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa-plus-appui-35869b82' && github.run_attempt == 1 && github.event.before == '69ede1a000b1e2609b60cce9f779cfd9acac9c5d'
+    env:
+      APP: naxaplus17
+      SOURCE: 5288d05fcda1de14afa358f0528f420261a58393
+      CHECKSUM: 6e2be5a90689a276662fc08edcf13a3a75600a431ad05e31f7b87b23c94502c88841f8a8537d382d95283ebd89e577262fb3282ce27451c7b5858ad0514ac052
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 -m pip install --user PyNaCl==1.5.0
+          python3 - <<'PY'
+          from nacl.public import PrivateKey
+          from pathlib import Path
+          import os
+          private=PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(bytes(private))
+          pub=bytes(private.public_key).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - uses: actions/checkout@v4
+        with:
+          ref: 19579ba43f11a0666ca7c0b6004f37a438b77807
+          path: inventory
+          persist-credentials: false
+          sparse-checkout: sources/NAXA
+      - name: Contrôler les empreintes de chaque entrée privée avant compilation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from nacl.public import Box,PrivateKey,PublicKey
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          print('SHA CI',os.environ['GITHUB_SHA'])
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=ci%2Fnaxa-plus-appui-35869b82'
+          for i in range(90):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          data=b''.join(base64.b64decode(read("git/blobs/"+sha)['content']) for sha in ids)
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=PrivateKey(f.read_bytes())
+          f.unlink()
+          plain=zlib.decompress(Box(key,PublicKey(data[:32])).decrypt(data[32:]))
+          assert hashlib.sha512(plain).hexdigest()==os.environ["CHECKSUM"]
+          pkg=json.loads(plain)
+          assert pkg['ref']==os.environ["SOURCE"]
+
+          Path('proof').mkdir(exist_ok=True)
+          prod=[]
+          for p,(mode,digest,size) in pkg['manifest'].items():
+              assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
+              source=Path('inventory/sources/NAXA')/pkg.get('cache',{}).get(p,p)
+              b=base64.b64decode(pkg['files'][p]) if p in pkg['files'] else source.read_bytes()
+              assert len(b)==size and hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest, p
+              if any(x in p for x in ('/debug/','/journeyTest/','/test/')):
+                  out=Path('isolated')/p
+              else:
+                  out=Path(p)
+                  prod.append(f"{digest}\t{size}\t{p}")
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+              out.chmod(int(mode[-3:],8))
+          assert len(prod)==324 and prod==sorted(prod,key=lambda row:row.split('\t')[2])
+          Path("proof/release.tsv").write_text('\n'.join(prod)+'\n')
+          print('Fichiers vérifiés',len(pkg['manifest']),'Audrey',pkg['ref'])
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Contrôle Release sans signature
+        if: ${{ !cancelled() && hashFiles('android/app/build.gradle.kts') != '' }}
+        env:
+          NAXA_BASE_URL: https://naxa-plus.naxa-home.workers.dev
+        run: |
+          set -euo pipefail
+          mkdir -p proof
+          python3 - <<'PY'
+          import json,base64,os
+          v=json.load(open("wrangler.jsonc"))["vars"]
+          url=v["NEXT_PUBLIC_SUPABASE_URL"]
+          key=v["NEXT_PUBLIC_SUPABASE_ANON_KEY"]
+          project=v["FIREBASE_PROJECT_ID"]
+          assert url=="https://eouwtuusnsuxaejsxknf.supabase.co", "Wrong NAXA production project"
+          if not key.startswith("sb_publishable_"):
+              payload=key.split(".")[1]
+              claims=json.loads(base64.urlsafe_b64decode(payload+"="*(-len(payload)%4)))
+              assert claims["role"]=="anon" and claims["ref"]=="eouwtuusnsuxaejsxknf", "Not the public anonymous key"
+          assert project==json.load(open("android/app/google-services.json"))["project_info"]["project_id"]
+          import re
+          assert all(re.fullmatch(r"[A-Za-z0-9:/._-]+",x) for x in (url,key,project))
+          with open(os.environ["RUNNER_TEMP"]+"/public-settings","a") as out:
+              out.write("SUPABASE_URL="+url+"\nSUPABASE_ANON_KEY="+key+"\nFIREBASE_PROJECT_ID="+project+"\n")
+          PY
+
+          set -a
+          source "$RUNNER_TEMP/public-settings"
+          set +a
+          gradle -p android --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process :app:lintRelease :app:assembleRelease
+          apk=android/app/build/outputs/apk/release/app-release-unsigned.apk
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$tools/aapt" dump badging "$apk" > meta
+          grep "^package: name='cm.naxa.app' versionCode='17' versionName='1.0.8'" meta | tee proof/variant.txt
+          grep "^targetSdkVersion:'35'" meta | tee -a proof/variant.txt
+          if grep -q 'application-debuggable' meta; then exit 1; fi
+          "$tools/zipalign" -c -P 16 4 "$apk"
+          if "$tools/apksigner" verify "$apk" 2>/dev/null; then exit 1; fi
+          sha256sum "$apk" >> proof/variant.txt
+          echo "zipalign OK, debuggable false, unsigned" >> proof/variant.txt
+          grep -E 'errors?, [0-9]+ warnings?' android/app/build/reports/lint-results-release.txt | tail -1 >> proof/variant.txt || true
+          grep "^sdkVersion:'26'" meta >> proof/variant.txt
+          "$tools/aapt" dump xmltree "$apk" AndroidManifest.xml > proof/manifest.txt
+          grep -F 'cm.naxa.app.MainActivity' proof/manifest.txt >/dev/null
+          grep -F 'android.intent.category.LAUNCHER' proof/manifest.txt >/dev/null
+          if grep -E 'alpha4|lab_trust|127\.0\.0\.1|androidx.test|10\.0\.2\.2' proof/manifest.txt; then exit 1; fi
+          python3 - <<'PY'
+          from pathlib import Path
+          import zipfile,hashlib
+          p=Path("android/app/build/outputs/apk/release/app-release-unsigned.apk")
+          with zipfile.ZipFile(p) as z:
+              assert z.testzip() is None and len(z.namelist())==len(set(z.namelist()))
+              assert not any(n.endswith(('.SF','.RSA','.DSA','.EC','lab.pem','lab_trust.xml')) for n in z.namelist())
+              dex=[n for n in z.namelist() if n.endswith(".dex")]
+              for n in dex:
+                  data=z.read(n)
+                  assert not any(s in data for s in (b"lab-only",b"bench16SkipArt", b"NP16Cold", b"EntryRole16Test", b"EntryControl16Test",b"cm.naxa.app.alpha4",b"ReadOnlyInventory16Test",b"demoInventaire16",b"PrivateNotice17Test",b"LabAndroidStorage"))
+              with open('proof/content-release.tsv','w') as t:
+                  for n in sorted(z.namelist()):
+                      if n!='META-INF/MANIFEST.MF':
+                          print(hashlib.sha256(z.read(n)).hexdigest(),n,sep='\t',file=t)
+              print("APK bytes",p.stat().st_size,"dex",len(dex),"no lab markers",file=open("proof/variant.txt","a"))
+          PY
+          cat proof/variant.txt
+          sha256sum proof/*.tsv proof/manifest.txt
+      - name: Panneaux connectés et appuis privés sur Android simulé 26 et 35
+        if: ${{ !cancelled() && hashFiles('isolated/android/app/src/journeyTest/**/PrivateNotice17Test.kt') != '' }}
+        run: |
+          set -euo pipefail
+          mkdir -p isolated/android/app
+          cp android/{build.gradle.kts,gradle.properties,settings.gradle.kts} isolated/android/
+          cp android/app/build.gradle.kts isolated/android/app/
+          cp -r android/app/src/main isolated/android/app/src/
+          test ! -e isolated/android/app/google-services.json
+          gradle -p isolated/android --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process -PNAXA_PARALLEL_ALPHA=true -PNAXA_VISUAL_TESTS=true -PNAXA_JOURNEY_LAB=true -PNAXA_BASE_URL=http://127.0.0.1:3000 -PSUPABASE_URL=http://127.0.0.1:3000 -PSUPABASE_ANON_KEY=lab-only :app:testDebugUnitTest --tests 'cm.naxa.app.PrivateNotice17Test' --tests 'cm.naxa.app.PushConsentTest' --tests 'cm.naxa.app.NotificationOverviewTest' --tests 'cm.naxa.app.NaxaNativeDeepLinksTest'
+      - name: Journal d'assertions sans données de session
+        if: always()
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          root=Path('isolated/android/app/build/test-results/testDebugUnitTest')
+          lines=[]
+          for f in sorted(root.glob('TEST-*.xml')):
+              suite=ET.parse(f).getroot()
+              print('RESULT',suite.get('name'),suite.get('tests'),suite.get('failures'),suite.get('errors'),suite.get('skipped'))
+              for node in suite.findall('testcase'):
+                  failure=node.find('failure')
+                  ok=failure is None and node.find('error') is None and node.find('skipped') is None
+                  lines.append((suite.get('name'),node.get('name'),'OK' if ok else 'FAIL'))
+                  if failure is not None:
+                      print(node.get('name'),failure.get('type'),(failure.get('message') or '')[:340])
+                      print([l.strip() for l in (failure.text or '').splitlines() if 'PrivateNotice17Test.kt:' in l][:4])
+          Path('proof').mkdir(exist_ok=True)
+          Path('proof/tests.tsv').write_text(''.join('\t'.join(l)+'\n' for l in lines))
+          print('CASES',len(lines))
+          assert len(set(l[0] for l in lines))==4 and sum('PrivateNotice17Test' in l[0] for l in lines)==12
+          assert all(l[2]=='OK' for l in lines)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: assertions-naxaplus17
+          path: |
+            proof/variant.txt
+            proof/tests.tsv
+            proof/release.tsv
+            proof/content-release.tsv
+          retention-days: 2
