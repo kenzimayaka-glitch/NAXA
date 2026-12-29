@@ -1,4 +1,4 @@
-name: NAXA Plus UI 16 cibles 8e370a9db
+name: NAXA Plus UI 16 lots 18
 on:
   push:
     branches: [ci/naxa-plus-ui16-20261229]
@@ -12,8 +12,8 @@ jobs:
     if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa-plus-ui16-20261229' && github.run_attempt == 1
     env:
       APP: naxaplus16
-      SOURCE: 8e370a9dbd75120704df5c7344a003f1ef2b3951
-      CHECKSUM: 5e2f678fd0e47a05e86ae630f967abeb6fd0ea4d52b482220cacbccf99c516bd148d8424f0cf1d79b0b990308c17b0281c4ac4346feb01c88fa6700109f06475
+      SOURCE: 76890cb89a2db631a75e7f1a9b57850fe129e64c
+      CHECKSUM: 027f899d5e38a294c87c59f8aa5133f9286313ddd69619cd3ec626b720a35b9d780f976da43f6629edd39ff521af034da8899d8d37ab545ed5154e2d4b1132ad
     steps:
       - name: Préparer le canal éphémère du runner
         id: delivery
@@ -92,34 +92,294 @@ jobs:
         with:
           gradle-version: '8.14.3'
           cache-disabled: true
-      - name: Défilement et toucher à 200 % sur hôte Release
+      - name: Assemble lab only
         working-directory: android
         run: |
-          gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process -PNAXA_BASE_URL=http://127.0.0.1:3000 -PSUPABASE_URL=http://127.0.0.1:3000 -PSUPABASE_ANON_KEY=lab-only -PNAXA_VISUAL_TESTS=true :app:testReleaseUnitTest --tests '*ProofTest.reach200*'
-      - name: Mesures des cibles et états après toucher
-        if: always()
-        run: |
-          mkdir -p proof
-          python3 - <<'PY'
+          mkdir -p app/src/debug/res/{raw,xml}
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout "$RUNNER_TEMP/qa.key" -out app/src/debug/res/raw/lab.pem -days 1 -subj '/CN=10.0.2.2' -addext 'subjectAltName=IP:10.0.2.2' >/dev/null 2>&1
+          sed -i 's|<application$|<application android:networkSecurityConfig="@xml/lab_trust"|' app/src/debug/AndroidManifest.xml
+          echo '<network-security-config><domain-config cleartextTrafficPermitted="false"><domain>10.0.2.2</domain><trust-anchors><certificates src="@raw/lab"/></trust-anchors></domain-config></network-security-config>' > app/src/debug/res/xml/lab_trust.xml
+          cat > "$RUNNER_TEMP/server.py" <<'PY'
+          from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+          import ssl,os,json,secrets
+          from urllib.parse import urlsplit,parse_qs
           from pathlib import Path
-          import xml.etree.ElementTree as ET,shutil,hashlib
-          app=Path('android/app/build')
-          items=[]
-          for xml in (app/'test-results/testReleaseUnitTest').glob('*.xml'):
-              for item in ET.parse(xml).getroot().iter('testcase'):
-                  items.append((item.get('classname'),item.get('name'),'failed' if item.find('failure') is not None else 'skipped' if item.find('skipped') is not None else 'ok'))
-                  if item.find('failure') is not None: print(item.get('name'),str(item.find('failure').text)[:980])
-          print("Suites",len(set(i[0] for i in items)),len(items),sum(i[-1]!='ok' for i in items))
-          Path('proof/results.tsv').write_text(''.join('\t'.join(i)+'\n' for i in sorted(items)))
-          root=app/'reports/naxa'
-          if root.is_dir():
-              shutil.copytree(root, 'proof/renders')
-              print("Images",len(list(root.rglob("*.png"))))
-          assert items and all(i[2]=='ok' for i in items)
+          sessions={}
+          site='aaaaaaaa-bbbb-4ccc-abcd-000000000003'
+          product='cccccccc-bbbb-4ccc-abcd-000000000001'
+          def event(line):
+              with open(os.environ['RUNNER_TEMP']+'/audit','a') as f:print(line,file=f,flush=True)
+          items=[dict(pharmacie_id=site,produit_id=product,quantite=12,date_peremption="2098-03-30",emplacement="Bac DEMO",produits=dict(nom="DEMO Boite TEST",dosage=""))]
+          lots=[dict(id="dddddddd-bbbb-4ccc-abcd-00000000000"+str(i+1),pharmacie_id=site,produit_id=product,numero_lot=label,quantite=q,date_peremption=date,emplacement="Bac "+str(i+1),bloque=blocked) for i,(label,q,date,blocked) in enumerate([("TEST-EXPIRE",2,"2010-01-01",False),("TEST-BLOQUE",3,"2097-03-01",True),("TEST-COURT",4,"2098-03-30",False),("TEST-LONG",3,"2099-12-31",False)])]
+          inventories=[]
+          class Local(BaseHTTPRequestHandler):
+              def log_message(self,*args):pass
+              def emit(self,code,obj):
+                  self.send_response(code)
+                  self.send_header("Content-Type","application/json")
+                  self.end_headers()
+                  self.wfile.write(json.dumps(obj).encode())
+              def do_GET(self):
+                  url=urlsplit(self.path)
+                  if url.path in ('/rest/v1/stocks','/rest/v1/stocks_lots','/rest/v1/inventaires'):
+                      args=parse_qs(url.query)
+                      if sessions.get(self.headers.get("Authorization",""))!="gestionnaire_stock" or args.get("pharmacie_id")!=["eq."+site]:
+                          event("scope denied")
+                          return self.emit(403,{})
+                      if url.path.endswith('/stocks'):
+                          event("stock 200 count=1 quantity=12")
+                          return self.emit(200,items)
+                      if url.path.endswith('/stocks_lots'):
+                          if args.get("produit_id")!=["eq."+product]:return self.emit(403,{})
+                          event("lots 200 count=4 eligible=7")
+                          return self.emit(200,lots)
+                      event("inventories 200 rows="+str(len(inventories)))
+                      return self.emit(200,inventories)
+                  if self.path=='/api/v1/auth/professional-activation':return self.emit(200,dict(available=True))
+                  if self.path=='/api/v1/auth/session':
+                      role=sessions.get(self.headers.get("Authorization",""))
+                      if role:event("session accepted")
+                      if role:return self.emit(200,dict(ok=True,user=dict(id="aaaaaaaa-bbbb-4ccc-abcd-00000000000"+("1" if role=="client" else "2" if role=="pharmacie" else "3")),profile=dict(active=True,ageVerified=True,role=role,activePharmacyId="aaaaaaaa-bbbb-4ccc-abcd-000000000003" if role!="client" else "")))
+                      return self.emit(401,dict(ok=False))
+                  self.emit(503,dict(ok=False))
+              def do_POST(self):
+                  if self.path=='/rest/v1/rpc/gestionnaire_stock_inventaire_demarrer':
+                      payload=json.loads(self.rfile.read(int(self.headers.get('Content-Length','0'))))
+                      if sessions.get(self.headers.get("Authorization",""))=="gestionnaire_stock" and payload==dict(p_type="complet",p_reference="TEST2026",p_pharmacie=site):
+                          event("authenticated start inventory 403 read-only rows="+str(len(inventories)))
+                      else:event("unexpected request")
+                      return self.emit(403,dict(message="Lecture seule",code="42501"))
+                  if self.path=='/api/v1/auth/native-login':
+                      event("login started")
+                      body=json.loads(self.rfile.read(int(self.headers.get('Content-Length','0'))))
+                      role={"office@example.invalid":"pharmacie","inventory@example.invalid":"gestionnaire_stock","reading@example.invalid":"client"}.get(body.get("identity"))
+                      if role and body.get("password"):
+                          event("lab profile accepted")
+                          token=secrets.token_urlsafe()
+                          sessions["Bearer "+token]=role
+                          return self.emit(200,dict(access_token=token,refresh_token=secrets.token_urlsafe()))
+                  self.emit(403,dict(ok=False))
+          server=ThreadingHTTPServer(('127.0.0.1',3000),Local)
+          context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+          context.load_cert_chain('app/src/debug/res/raw/lab.pem',os.environ['RUNNER_TEMP']+'/qa.key')
+          server.socket=context.wrap_socket(server.socket,server_side=True)
+          server.serve_forever()
           PY
+          gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process -PNAXA_PARALLEL_ALPHA=true -PNAXA_BASE_URL=https://10.0.2.2:3000 -PSUPABASE_URL=https://10.0.2.2:3000 -PSUPABASE_ANON_KEY=lab-only :app:assembleDebug
+      - name: KVM
+        run: |
+          sha256sum android/app/build/outputs/apk/debug/*.apk | tee apk16.sha
+          cat > read-ui.py <<'PY'
+          """Observe a cold launch and keyboard traversal. Never record text or screenshot content."""
+          import sys,os,re,hashlib,base64,subprocess as sp,time,xml.etree.ElementTree as xml
+          from pathlib import Path
+          def adb(*args):
+           return sp.check_output(['adb',*args],timeout=35).decode().replace('\r','')
+          def shell(*args):return adb('shell',*args)
+          def words(s):return {w for w in re.findall(r'[^\W\d_]+',s.lower()) if len(w)>=3}
+          def encode(word):
+           return base64.b64encode(hashlib.sha256(word.encode()).digest()[:12]).decode()
+          def start(pkg):
+           shell('am','force-stop',pkg)
+           act=shell('cmd','package','resolve-activity','--brief','-a','android.intent.action.MAIN','-c','android.intent.category.LAUNCHER',pkg).strip().splitlines()[-1]
+           assert act.startswith(pkg+'/')
+           assert 'Status: ok' in shell('am','start','-W','-n',act)
+           time.sleep(7)
+          import secrets
+          pkg="cm.naxa.app.alpha4"
+          assert adb("get-serialno").strip()=="emulator-5554"
+          def dump():
+              for i in range(6):
+                  if "dumped" in shell("uiautomator","dump","/sdcard/read.xml").lower():
+                      nodes=xml.fromstring(adb("exec-out","cat","/sdcard/read.xml"))
+                      shell("rm","-f","/sdcard/read.xml")
+                      return [n for n in nodes.iter("node") if n.get("package")==pkg]
+                  time.sleep(1)
+              raise RuntimeError("tree")
+          def tap(node):
+              x,y,r,b=map(int,re.findall(r"\d+",node.get("bounds")))
+              shell("input","tap",str((x+r)//2),str((y+b)//2))
+              time.sleep(1.5)
+          inventory=sys.argv[1]=='inventory'
+          if inventory or sys.argv[1]=='connect':
+              start(pkg)
+              nodes=dump()
+              if not any(x.get("password")=="true" for x in nodes): tap(next(x for x in nodes if x.get("text")=="Me connecter" or x.get("content-desc")=="Me connecter"))
+              if inventory:
+                  tap(next(x for x in dump() if x.get('content-desc')=='Professionnel'))
+                  pro=dump()
+                  def hasPro(nodes):
+                      return any(any(k in (x.get('text','')+' '+x.get('content-desc','')+' '+x.get('hint','')) for k in ('Identifiant professionnel','Gérez votre officine','Accéder à mon espace pro','Activation uniquement via My NAXA')) for x in nodes)
+                  if not hasPro(pro):
+                      role=next(x for x in pro if x.get('content-desc')=='Professionnel')
+                      if role.get('selected')!='true': tap(role)
+                      pro=dump()
+                  assert hasPro(pro)
+                  print("Sélecteur professionnel activé et formulaire métier vérifié",flush=True)
+              boxes=[n for n in dump() if n.get("class")=="android.widget.EditText"]
+              assert len(boxes)==2 and boxes[1].get("password")=="true"
+              tap(boxes[0])
+              shell("input","text","inventory@example.invalid")
+              time.sleep(1)
+              if not any("inventory@example.invalid" in x.get("text","") for x in dump()):time.sleep(1)
+              shell("input","keyevent","KEYCODE_TAB")
+              time.sleep(1)
+              if not any(x.get("focused")=="true" and x.get("password")=="true" for x in dump()):
+                  shell("input","keyevent","KEYCODE_BACK")
+                  tap(next(x for x in dump() if x.get("password")=="true"))
+              assert any(x.get("password")=="true" and x.get("focused")=="true" for x in dump())
+              shell("input","text",secrets.token_hex(16))
+              shell("input","keyevent","KEYCODE_ENTER")
+              time.sleep(3)
+              print("Formulaire envoyé, attente de l’inventaire",flush=True)
+              if inventory:
+                  def capture(name):
+                      data=sp.check_output(['adb','exec-out','screencap','-p'],timeout=25)
+                      assert data.startswith(b'\x89PNG')
+                      Path('proof/34-'+name+'.png').write_bytes(data)
+                  def label(n):
+                      return ' '.join(n.get(k,'') for k in ('text','content-desc','hint')).replace('\u2066','').replace('\u2069','').replace('\u00a0',' ')
+                  def trace():
+                      return (Path(os.environ["RUNNER_TEMP"])/"audit").read_text()
+                  def seek(key,advance=True,limit=8):
+                      for i in range(limit):
+                          group=dump()
+                          match=next((n for n in group if key in label(n)),None)
+                          if match is not None:return match
+                          if i>0 or key.startswith('DEMO'):
+                              shell("input","swipe","485","1290" if advance else "650","485","710" if advance else "1280","460")
+                          time.sleep(.8)
+                      capture("etat-bloquant")
+                      raise AssertionError("non visible "+key)
+                  def focus(key):
+                      node=seek(key)
+                      assert node.get("enabled")=="true"
+                      tap(node)
+                  def record(k):
+                      print(k,flush=True)
+                      capture(k)
+                  for _ in range(3):
+                      group=dump()
+                      if any("Connexion indisponible" in label(n) for n in group):
+                          tap(next(n for n in group if "Accéder à mon espace pro" in label(n)))
+                          time.sleep(5)
+                      else:break
+                  if any(n.get('password')=='true' for n in dump()):raise RuntimeError("login incomplete")
+                  seek("Stock de l’officine")
+                  row=seek("DEMO Boite TEST")
+                  record("41-stock-demo")
+                  tap(row)
+                  seek("Fiche de stock")
+                  seek("Lots utilisables")
+                  seek("7 unités")
+                  seek("TEST-COURT")
+                  record("42-eligible")
+                  seek("TEST-EXPIRE",False)
+                  seek("Périmé")
+                  seek("TEST-BLOQUE")
+                  seek("Bloqué")
+                  record("43-exclusions")
+                  seek("TEST-LONG")
+                  record("44-lots")
+                  assert 'lots 200 count=4 eligible=7' in trace()
+                  shell("input","keyevent","KEYCODE_BACK")
+                  time.sleep(2)
+                  focus("Inventaires")
+                  seek("Référence d’inventaire")
+                  fields=[n for n in dump() if n.get("class")=="android.widget.EditText"]
+                  edit=next((n for n in fields if "Référence" in label(n)),fields[-1])
+                  tap(edit)
+                  shell("input","text","TEST2026")
+                  time.sleep(1.2)
+                  if "mInputShown=true" in shell("dumpsys","input_method"):
+                      shell("input","keyevent","KEYCODE_BACK")
+                      time.sleep(1)
+                  focus("Démarrer un inventaire complet")
+                  seek("Confirmer")
+                  record("45-confirmation")
+                  focus("Confirmer")
+                  time.sleep(2)
+                  seek("Enregistrement non confirmé",False)
+                  record("46-refus")
+                  assert trace().count("authenticated start inventory 403 read-only rows=0")==1
+                  assert not any("Enregistrement confirmé." in label(n) for n in dump())
+                  focus("Réessayer")
+                  time.sleep(2)
+                  seek("Référence d’inventaire")
+                  record("47-relecture")
+                  log=trace()
+                  assert log.count('inventories 200 rows=0')>=2 and log.count('authenticated start inventory')==1 and 'unexpected request' not in log
+                  print("DEMO 12, quatre lots, sept unités, un refus 403 et relecture sans création",flush=True)
+                  sys.exit(0)
+          PY
+          sudo chmod 666 /dev/kvm
+          mkdir -p proof
+          cp apk16.sha proof/
+          free -h
+          df -h .
+          cat > run-tests.sh <<'SCRIPT'
+          set -eu
+          adb shell settings put secure show_ime_with_hard_keyboard 1
+          sdk=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
+          adb install -t $(find android/app/build/outputs/apk/debug -name '*.apk' | head -1)
+          adb shell settings put secure show_ime_with_hard_keyboard 1
+          adb shell wm dismiss-keyguard
+          adb shell ime list -s
+          sha256sum -c apk16.sha
+          sleep 6
+          adb shell dumpsys window windows | grep mCurrentFocus || true
+          set -o pipefail
+          status=0
+          test "$sdk" = 34
+          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          if [ "$1" = inventory ]; then
+            (cd android && exec python3 -u "$RUNNER_TEMP/server.py") >"$RUNNER_TEMP/local.log" 2>&1 &
+            service=$!
+            sleep 1
+            kill -0 "$service"
+            curl --fail --silent --show-error --max-time 6 --noproxy '*' --connect-to 10.0.2.2:3000:127.0.0.1:3000 --cacert android/app/src/debug/res/raw/lab.pem https://10.0.2.2:3000/api/v1/auth/professional-activation | grep '"available": true'
+            adb shell settings put global animator_duration_scale 1.0
+            adb shell getprop ro.hardware.egl > proof/graphics.txt
+            adb shell dumpsys SurfaceFlinger | grep -m1 GLES >> proof/graphics.txt || true
+            (
+              for i in {1..112}; do
+                date -u +%FT%TZ
+                grep 'MemAvailable' /proc/meminfo
+                timeout 4 adb get-state || break
+                timeout 4 adb shell pidof cm.naxa.app.alpha4 || true
+                sleep 2
+              done
+            ) > proof/adb.txt 2>&1 &
+            monitor=$!
+            finish() {
+              kill "$service" 2>/dev/null || true
+              kill "$monitor" 2>/dev/null || true
+              wait "$monitor" || true
+              if [ -e "$RUNNER_TEMP/audit" ]; then cp "$RUNNER_TEMP/audit" proof/audit.txt; fi
+              grep -E 'oom_kill|oom_group_kill' /sys/fs/cgroup/memory.events > proof/memory.txt || true
+            }
+            trap finish EXIT
+            python3 read-ui.py inventory | tee proof/inventory.txt
+            adb get-state | tee -a proof/inventory.txt
+            exit 0
+          fi
+          SCRIPT
+      - uses: reactivecircus/android-emulator-runner@v2
+        if: ${{ !cancelled() && hashFiles('run-tests.sh') != '' }}
+        with:
+          api-level: 34
+          avd-name: naxastockguest34
+          cores: 2
+          disable-animations: false
+          ram-size: 3072M
+          target: google_apis
+          profile: pixel_2
+          arch: x86_64
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu off -feature -Vulkan -no-snapshot -camera-back none
+          script: timeout 430 bash run-tests.sh inventory
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: naxa-plus-ui16-cibles
+          name: naxa-plus-ui16-lots
           path: proof
           retention-days: 3
