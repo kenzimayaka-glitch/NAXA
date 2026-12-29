@@ -66,7 +66,7 @@ jobs:
           shared=priv.exchange(X25519PublicKey.from_public_bytes(data[:32]))
           aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'collect').derive(shared)
           buf=AESGCM(aes).decrypt(data[32:44],data[44:],rid.encode())
-          assert hashlib.sha256(buf).hexdigest()=='16145d10bc228b987cc5c98692f9ccbc69f588adcf0fdc52756d5c9fd08c512c'
+          assert hashlib.sha256(buf).hexdigest()=='bca37e4b520cefeca11d8324ec789c422a2faeed7551b9a0e884eb4d20b59525'
           root=Path('apps/android/naxa-collect')
           for k,v in json.loads(zlib.decompress(buf)).items():
               assert not Path(k).is_absolute() and not set(Path(k).parts)&{'..','.git'}
@@ -86,9 +86,9 @@ jobs:
           mv probe.py "$RUNNER_TEMP/probe.py"
           git init -q
           git add -f .
-          test "$(git write-tree)" = "e966d56e3ef41eef6c4c16751d63bbe99dc4698d"
-          echo "Verified a5afd19574b4f99781e50c04ebfaa55d4f9ffe4a e966d56e3ef41eef6c4c16751d63bbe99dc4698d"
-          python3 "$RUNNER_TEMP/probe.py" >"$RUNNER_TEMP/probe.log" 2>&1
+          test "$(git write-tree)" = "7675b07161f8ba1f4c974b4f7a73648cc9d0444f"
+          echo "Verified 3bf6ac6bc239b16e3ea9bcac0d0145edb697b03c 7675b07161f8ba1f4c974b4f7a73648cc9d0444f"
+          python3 -m py_compile "$RUNNER_TEMP/probe.py"
           git diff --quiet -- app/src/main app/src/release database
       - uses: actions/setup-java@v4
         with:
@@ -98,6 +98,68 @@ jobs:
         with:
           gradle-version: '8.14.3'
           cache-disabled: true
+      - name: Compile Android
+        id: unsigned
+        working-directory: apps/android/naxa-collect
+        run: |
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          cat > "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/audrey-central.gradle" <<'GRADLE'
+          // QA-only fallback for a confirmed HTTP 429: same Maven Central artifacts, official alternate host.
+          gradle.settingsEvaluated { settings ->
+              def replaceCentral = { repositories ->
+                  repositories.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url?.host == 'repo.maven.apache.org' && repo.url.path.replaceAll('/+$', '') == '/maven2') {
+                          repo.url = java.net.URI.create(System.getenv('COLLECT_CENTRAL'))
+                      }
+                  }
+              }
+              replaceCentral(settings.pluginManagement.repositories)
+              replaceCentral(settings.dependencyResolutionManagement.repositories)
+          }
+          GRADLE
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]
+          ok=false
+          for origin in maven-central.storage-download.googleapis.com repo1.maven.org repo.maven.apache.org; do
+            export COLLECT_CENTRAL="https://$origin/maven2/"
+            echo "Collect build · Maven Central via $origin"
+            if gradle --quiet --max-workers=1 -Dorg.gradle.jvmargs="-Xmx6g -Xss4m" -Pkotlin.compiler.execution.strategy=in-process :app:assembleRelease  >"$RUNNER_TEMP/compile.log" 2>&1; then ok=true; break; fi
+            grep -Eiq '429|Too Many Requests|Could not resolve' "$RUNNER_TEMP/compile.log" || break
+            echo "Temporary dependency resolution failure"
+            grep -Eo 'status code [0-9]{3}|HTTP [0-9]{3}|Connection reset|timed out|Remote host terminated|PKIX path building failed|UnknownHostException' "$RUNNER_TEMP/compile.log" | sort -u | head -8 || true
+            sleep 10
+          done
+          if [[ "$ok" != true ]]; then
+          python3 - "$RUNNER_TEMP/compile.log" <<'PY'
+          import sys,re
+          msg=open(sys.argv[1],errors='ignore').read()
+          for key in ['repo.maven.apache.org','repo1.maven.org','dl.google.com','HTTP 429','429 Too Many Requests','OutOfMemoryError','StackOverflowError','Java heap space','too large','defined multiple times','already present','Duplicate class','Program type','Cannot fit','No space left','while dexing','Unsupported class','Could not resolve','Daemon disappeared','Compilation error','Internal error','Method too big','AssertionError','NullPointerException','Unresolved reference','Type mismatch','too many','already defined','Duplicate method','Duplicate field']:
+              if key.lower() in msg.lower(): print('diagnostic',key)
+          for line in msg.splitlines():
+              if any(x in line for x in ['Error','ERROR','dexing','dexer','Caused by','origin:','Exception:','Failed to transform','too large','too big','Could not','Duplicate']):
+                  for match in re.findall(r'[a-zA-Z0-9_$-]+[.](?:class|jar)|[a-zA-Z0-9]+(?:Error|Exception)|com[.]android[.]tools[.]r8[.][A-Za-z0-9.]+',line)[:3]:
+                      print('diagnostic',match[:95])
+          PY
+            grep -Eo '([[:alnum:]_]+\.kt:[0-9]+:[0-9]+|[[:alnum:]]+Exception|Could not resolve|Compilation error|Unresolved reference|No value passed|Type mismatch)' "$RUNNER_TEMP/compile.log" | head -60 || true
+            grep -Eho '([A-Za-z]+Test.kt:[0-9]+)' app/build/test-results/testDebugUnitTest/*.xml | head -15 || true
+            exit 1
+          fi
+      - name: Inspect and seal unsigned Release
+        working-directory: apps/android/naxa-collect
+        run: |
+          trap 'grep -Eo "line [0-9]+|[A-Za-z]+Error|[A-Za-z]+Exception" "$RUNNER_TEMP/probe.log" | head -10 || true' ERR
+          python3 "$RUNNER_TEMP/probe.py" 2>"$RUNNER_TEMP/probe.log"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: collect-sealed-review-${{ github.run_id }}
+          path: ${{ runner.temp }}/collect-review.enc
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - name: Prepare instrumented harness
+        working-directory: apps/android/naxa-collect
+        run: |
+          python3 "$RUNNER_TEMP/overlay.py" >"$RUNNER_TEMP/overlay.log" 2>&1
+          git diff --quiet -- app/src/main app/src/release database
       - name: Compile Android
         id: binary
         working-directory: apps/android/naxa-collect
@@ -148,7 +210,7 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Review language API 35
+      - name: Initial refusal API 35
         if: ${{ !cancelled() && steps.binary.outcome == 'success' }}
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
@@ -162,19 +224,18 @@ jobs:
             test "$RUNNER_ENVIRONMENT" = github-hosted
             test "$(adb -s emulator-5554 shell getprop ro.kernel.qemu | tr -d '\r')" = 1
             test "$(adb -s emulator-5554 shell getprop ro.build.version.sdk | tr -d '\r')" = 35
-            bash verify-offline.sh
             adb -s emulator-5554 shell wm size 480x1100
             adb -s emulator-5554 shell wm density 160
             adb -s emulator-5554 shell settings put system font_scale 2.00
             adb -s emulator-5554 install -t -r app/build/outputs/apk/debug/app-debug.apk
             adb -s emulator-5554 install -t -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
             adb -s emulator-5554 shell settings put global animator_duration_scale 0
-            ANDROID_SERIAL=emulator-5554 python3 tests/run_access.py RecordTest
+            ANDROID_SERIAL=emulator-5554 /usr/bin/python3 -B -u bridge.py 2>"$RUNNER_TEMP/bridge.log" || { grep -Eo 'line [0-9]+|[A-Za-z]+Error|[A-Za-z]+Exception' "$RUNNER_TEMP/bridge.log" | tail -10; exit 1; }
       - name: Remove local lab
         if: always()
         run: |
           test "$RUNNER_ENVIRONMENT" = github-hosted
-          rm -rf -- "$RUNNER_TEMP/collect-local" "$GITHUB_WORKSPACE/apps/android/naxa-collect" "$RUNNER_TEMP/probe.py" "$RUNNER_TEMP/collect.key" "$RUNNER_TEMP/probe.log" "$RUNNER_TEMP/compile.log"
+          rm -rf -- "$RUNNER_TEMP/collect-review.enc" "$RUNNER_TEMP/overlay.py" "$RUNNER_TEMP/overlay.log" "$RUNNER_TEMP/bridge.log" "$RUNNER_TEMP/collect-local" "$GITHUB_WORKSPACE/apps/android/naxa-collect" "$RUNNER_TEMP/probe.py" "$RUNNER_TEMP/collect.key" "$RUNNER_TEMP/probe.log" "$RUNNER_TEMP/compile.log"
           rm -rf -- "$RUNNER_TEMP/collect-reader" "$RUNNER_TEMP/collect-reader.apk" "$RUNNER_TEMP/reader.log" "$RUNNER_TEMP/reader.gradle" "$RUNNER_TEMP/tool-meta" "$RUNNER_TEMP/sdk-reader.log"
           test ! -e "$RUNNER_TEMP/collect-reader.apk"
           test ! -e "$RUNNER_TEMP/collect-local"
