@@ -1,4 +1,4 @@
-name: Edu · Edu · transfer-views
+name: Edu · Mesures release isolées Edu 22
 on:
   push:
     branches: ['work/edu-22-lab']
@@ -11,10 +11,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 38
     env:
-      SOURCE: "c7a88d49da75e876afb9f54c4e1d8dcef9e52558"
+      SOURCE: "5869c199fb2d2b35e0c6e29e0b511507e96b2914"
       LANE: ea
       PGDATABASE: campus237_cases_ci
-      PACK: "82a6638affd6e265e26bf54355eee6d4e0bb657533987fe9b50426b4970b0fd8"
+      PACK: "756266effd9d7835e47901c50b7d53be4db0e89a550f4ebbb8dfaefc24e3254a"
     steps:
       - name: Préparer une réception à usage unique
         id: delivery
@@ -103,9 +103,6 @@ jobs:
           assert len(payload['entries'])==346
           print("EDU_INTEGRITY",env['SOURCE'],env['PACK'],len(payload['entries']))
           PY
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22.17.0'
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -143,58 +140,45 @@ jobs:
           set -euo pipefail
           sudo chown "$(id -u):$(id -g)" /dev/kvm
           sudo chmod 600 /dev/kvm
-          gradle --no-daemon --configure-on-demand --max-workers=2 :campus237:assembleDebug :campus237:assembleDebugAndroidTest
+          # The wake-up test fixture is defined in src/debug only. Keep it out of this release-only runner.
+          mv apps/android/campus237/src/androidTest/java/cm/naxa/campus237/CampusWakeProof.kt "$RUNNER_TEMP/CampusWakeProof.kt"
+          cat >>apps/android/campus237/build.gradle.kts <<'KTS'
+
+          // Disposable non-distributable release test target, no official keys.
+          android {
+              testBuildType = "release"
+              buildTypes.getByName("release") {
+                  applicationIdSuffix = ".perf"
+                  isDebuggable = false
+                  signingConfig = signingConfigs.getByName("debug")
+              }
+          }
+          KTS
+          gradle --no-daemon --configure-on-demand --max-workers=2 :campus237:assembleRelease :campus237:assembleReleaseAndroidTest
           find apps/android/campus237/build/intermediates/merged_manifests -name AndroidManifest.xml | head -1 | xargs grep -oE 'android.permission.[A-Z_]+' | sort -u
-          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump permissions apps/android/campus237/build/outputs/apk/debug/*.apk | grep "^uses-permission"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump permissions apps/android/campus237/build/outputs/apk/release/*.apk | grep "^uses-permission"
           cat >"$RUNNER_TEMP/auth.sh" <<'SH'
           set -euo pipefail
           api="$1"
           out="proof/$api"
           mkdir -p "$out"
-          pkg=cm.naxa.campus237
+          pkg=cm.naxa.campus237.perf
           test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "$api"
-          adb install -t audrey/apps/android/campus237/build/outputs/apk/debug/*.apk
-          adb install -t audrey/apps/android/campus237/build/outputs/apk/androidTest/debug/*.apk
+          adb install -t audrey/apps/android/campus237/build/outputs/apk/release/*.apk
+          adb install -t audrey/apps/android/campus237/build/outputs/apk/androidTest/release/*.apk
           if [ "$api" -ge 33 ]; then adb shell pm grant "$pkg" android.permission.POST_NOTIFICATIONS; fi
-          export PGPASSWORD=$(openssl rand -hex 24)
-          export PGHOST=127.0.0.1
-          docker run -d --name edu-role -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD="$PGPASSWORD" -e POSTGRES_DB=campus237_cases_ci postgres:16-alpine
-          trap 'docker rm -f edu-role >/dev/null 2>&1 || true; if [ -n "${server:-}" ]; then kill "$server" || true; fi' EXIT
-          for i in {1..40};do docker exec edu-role pg_isready -h 127.0.0.1 -U postgres >/dev/null && break;sleep 1;done
-          (cd audrey && npm install --ignore-scripts --no-fund --no-audit pg@8.16.3)
-          export PGDATABASE=campus237_cases_ci
-          node audrey/apps/web/campus237/test/transfer-views.pg.mjs > "$RUNNER_TEMP/views.json"
-          adb shell run-as "$pkg" mkdir -p files
-          adb push "$RUNNER_TEMP/views.json" /data/local/tmp/edu-views.json
-          adb shell "cat /data/local/tmp/edu-views.json | run-as $pkg sh -c 'cat > files/edu-views.json'"
-          adb shell rm /data/local/tmp/edu-views.json
-          echo "EDU_TRANSFER 9 states school boundary"
           failed=0
           instrument(){
-            adb shell am instrument -w -e class "$pkg.$1" "$pkg.test/androidx.test.runner.AndroidJUnitRunner" >"$RUNNER_TEMP/report-$api"
-            grep -E '^(OK |Tests run:|[0-9]+\)|[[:space:]]*at cm.naxa.campus237.|java.lang.AssertionError|androidx.compose.ui.test.junit4.|java.util.concurrent.TimeoutException|FAILURES|java.lang.[A-Za-z]+(Error|Exception):|INSTRUMENTATION_|Process crashed|androidx.compose.ui.test.ComposeTimeoutException)' "$RUNNER_TEMP/report-$api" | cut -c1-180 | head -24 || true
+            adb shell am instrument -w -e class "cm.naxa.campus237.$1" "$pkg.test/androidx.test.runner.AndroidJUnitRunner" >"$RUNNER_TEMP/report-$api"
+            grep -E '^(OK |Tests run:|[0-9]+\)|[[:space:]]*at cm.naxa.campus237.|FAILURES|java.lang.[A-Za-z]+(Error|Exception):|INSTRUMENTATION_|Process crashed|androidx.compose.ui.test.ComposeTimeoutException)' "$RUNNER_TEMP/report-$api" | cut -c1-180 | head -24 || true
             if grep -q "^OK ($2 tests\{0,1\})" "$RUNNER_TEMP/report-$api"; then echo "EDU_VALID $api $1"; else failed=1; fi
           }
-          instrument 'TransferViewsTest#registerDetailsAtEachBoundary' 1
-          adb shell run-as "$pkg" ls files/delta2 | tr -d '\r' > "$RUNNER_TEMP/shots"
-          while read -r n; do
-            if [[ "$n" =~ ^[a-z0-9_-]+\.png$ ]]; then adb exec-out run-as "$pkg" cat "files/delta2/$n" > "$out/$n"; fi
-          done < "$RUNNER_TEMP/shots"
-          python3 - <<'PY'
-          import hashlib,pathlib
-          files=list(pathlib.Path("proof").rglob("*.png"))
-          digests=[]
-          for f in sorted(files):
-            b=f.read_bytes()
-            assert b[:4]==b'\x89PNG' and b[-8:-4]==b'IEND'
-            digests.append(hashlib.sha256(b).hexdigest()+"  "+f.name)
-          print("EDU_CAPTURES",len(files),len(set(x[:64] for x in digests)))
-          pathlib.Path("proof/sha256.txt").write_text("\n".join(digests)+"\n")
-          assert len(files)>=9
-          PY
+          instrument 'WorkshopReleasePerfTest#profileWithoutCapture' 1
+          adb logcat -d -s EduPerf:I | grep -oE 'EDU_RELEASE round=[0-9 ._a-z=-]+' | tee "$out/measurements"
+          test "$(wc -l < "$out/measurements")" -eq 3
           test "$failed" = 0
           SH
-      - name: Edu · transfer-views API 35
+      - name: Mesurer les phases de la surface release de laboratoire API 35
         if: ${{ !cancelled() && steps.compilation.outcome == 'success' }}
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -208,12 +192,6 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-front emulated -camera-back none
           disable-animations: false
           script: bash "$RUNNER_TEMP/auth.sh" 35
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: edu-22-transfer-views
-          path: proof/
-          retention-days: 7
       - name: Fermer la recette
         if: always()
         run: rm -f -- "$RUNNER_TEMP/recipient.key" && rm -rf -- "$GITHUB_WORKSPACE/audrey"
