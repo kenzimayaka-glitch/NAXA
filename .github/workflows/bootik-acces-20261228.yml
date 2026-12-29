@@ -1,4 +1,4 @@
-name: BootiK · journal DSF et rubriques promoteur
+name: BootiK · contrat DSF, écrans et lecteur hors production
 on:
   push:
     branches: ['qa/bootik-acces-20261228']
@@ -230,7 +230,10 @@ jobs:
              val input=rule.onAllNodes(hasSetTextAction())
              input[0].performTextInput("5826")
              input[1].performTextInput("5826")
-             androidx.test.espresso.Espresso.closeSoftKeyboard()
+             rule.runOnIdle{rule.activity.currentFocus?.let{view->
+               val im=rule.activity.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
+               im.hideSoftInputFromWindow(view.windowToken,0)
+             }}
              clicked("Enregistrer mon PIN")
              await(hasTestTag("workspace-primary-navigation"))
              rule.waitForIdle()
@@ -397,6 +400,81 @@ jobs:
               android.util.Log.i("BootikFamily","Ledger pass sha256 "+first.getString("sourceDigest")+" -> "+second.getString("sourceDigest")+" debit 240000 -> 480000 net sales -240000 -> 0 history 1")
            }
           
+           @Test fun preferences(){
+              val db=Room.inMemoryDatabaseBuilder(device.targetContext,BootikLocalDatabase::class.java).build()
+              val api=BootikApi("https://fixture.invalid",fixtureRequest={_,_,_->error("unexpected request")})
+              val prefs=device.targetContext.getSharedPreferences("bootik_login_locale",0)
+              prefs.edit().putString("locale","fr").putBoolean("dark",false).putBoolean("wholesale",false).commit()
+              val big=androidx.compose.runtime.mutableStateOf(false)
+              rule.setContent{
+                val d=androidx.compose.ui.platform.LocalDensity.current
+                androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides
+                 androidx.compose.ui.unit.Density(d.density,if(big.value)2f else 1f)){
+                  BootikTheme{BootikConnectedScreen(api,db.scoped()){}}
+                }
+              }
+              run{
+                node("profile-retail").assertIsSelected()
+                node("login-password").performTextInput("synthetic")
+                node("login-visibility").performClick()
+                node("profile-distributor").performClick()
+                node("login-submit").assertIsNotEnabled()
+                check(node("login-password").fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.EditableText].text.isEmpty())
+              }
+              node("profile-distributor").assertIsSelected()
+              node("login-language").performClick()
+              node("locale-en").performClick()
+              node("login-theme").performClick()
+              rule.onNodeWithText("Plan your deliveries").assertExists()
+              shot("01-en-night")
+              node("login-language").performClick()
+              node("locale-ar").performClick()
+              rule.onNodeWithText("جهّز طلبات التوصيل").assertExists()
+              val a=node("profile-distributor").fetchSemanticsNode().boundsInRoot.left
+              val b=node("profile-retail").fetchSemanticsNode().boundsInRoot.left
+              check(a<b)
+              check(prefs.getBoolean("wholesale",false)&&prefs.getString("locale","")=="ar"&&prefs.getBoolean("dark",false))
+              shot("01-ar-night")
+              node("profile-retail").performClick()
+              node("login-language").performClick()
+              node("locale-fr").performClick()
+              node("login-theme").performClick()
+              rule.runOnIdle{big.value=true}
+              node("login-identifier").performScrollTo().assertIsDisplayed()
+              shot("01-large")
+              node("login-submit").performScrollTo().assertIsDisplayed()
+              shot("01-large-submit")
+           }
+           @Test fun staff(){
+              try{
+               scope("staff","employee")
+               node("owner-dsf").assertDoesNotExist()
+               node("workspace-drawer-open").performScrollTo().performClick()
+               node("drawer-dsf").assertDoesNotExist()
+               node("drawer-customers").assertDoesNotExist()
+               node("drawer-profile").assertExists()
+               shot("09-refusal")
+              }catch(e:Throwable){shot("failed-staff");throw e}
+           }
+           @Test fun documents(){
+              fun page(order:String="reference",currency:String="XAF",fiscal:Boolean=false,amount:String="950"):JSONObject =
+                 JSONObject().put("order_id","reference").put("proof",JSONObject().put("received_quantity","2"))
+                   .put("billing",JSONObject().put("order_id",order).put("currency",currency).put("fiscal",fiscal)
+                     .put("document_no","SPECIMEN").put("net_amount_fcfa",amount))
+              val ok=deliveryDocuments("reference",page())
+              check(ok.proofQuantity=="2" && ok.amount=="950" && ok.documentNumber=="SPECIMEN")
+              for(rejected in listOf(page("another"),page(currency="EUR"),page(fiscal=true),page(amount="-4"))){
+                 check(runCatching{deliveryDocuments("reference",rejected)}.isFailure)
+              }
+              check(runCatching{deliveryDocuments("other",page())}.isFailure)
+              val a=BootikSite("a","Nord")
+              val b=BootikSite("b","Sud")
+              val day=JSONObject().put("universe","retailer").put("days",7).put("as_of","2026-12-28T10:00:00Z")
+                   .put("activity_count",1).put("revenue_fcfa","7").put("sales_lines",1)
+              check(siteTotals(listOf(a,b),listOf(a to day,b to null),"retailer",7)==null)
+              check(siteTotals(listOf(a,b),listOf(a to day,a to day),"retailer",7)==null)
+              check(siteTotals(listOf(a,b),listOf(a to day,b to JSONObject(day.toString()).put("as_of","2026-12-27T10:00:00Z")),"retailer",7)==null)
+           }
           }
           
           KT
@@ -410,6 +488,12 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+      - uses: actions/download-artifact@v4
+        with:
+          name: BootiK-TalkBack-test
+          path: reader
+          run-id: ${{ matrix.api == 26 && 52412573347 || 52405201803 }}
+          github-token: ${{ github.token }}
       - name: Parcours appareil et analyse des trames
         run: |
           cat > lab.py <<'PY'
@@ -566,6 +650,7 @@ jobs:
             sleep 8
             adb install -t /tmp/app.apk
             adb install -t /tmp/test.apk
+            adb install -t reader/reader.apk
             adb shell input keyevent KEYCODE_WAKEUP
             adb shell wm dismiss-keyguard
             adb shell settings put secure show_ime_with_hard_keyboard 1
@@ -573,12 +658,12 @@ jobs:
             sleep 3
             adb shell settings put secure tts_default_synth cm.naxa.bootik.test
             mkdir -p proof
-            timeout 420 adb shell am instrument -w -e class cm.naxa.bootik.FamilyJourney cm.naxa.bootik.test/androidx.test.runner.AndroidJUnitRunner | tee /tmp/result
+            timeout 470 adb shell am instrument -w -e class cm.naxa.bootik.FamilyJourney cm.naxa.bootik.test/androidx.test.runner.AndroidJUnitRunner | tee /tmp/result
             adb logcat -d -s BootikFamily:I
             adb exec-out run-as cm.naxa.bootik tar -cf - files | tar -xf - -C proof --wildcards 'files/ev-*.png' || true
             adb shell pm clear cm.naxa.bootik
-            echo "Vérification locale terminée"
-            grep -F 'OK (4 tests)' /tmp/result
+            timeout 230 python3 -u lab.py
+            grep -F 'OK (7 tests)' /tmp/result
       - uses: actions/upload-artifact@v4
         if: always()
         with:
