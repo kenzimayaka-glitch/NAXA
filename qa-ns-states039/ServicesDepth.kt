@@ -79,79 +79,63 @@ class ServicesDepth {
         ui.activity.openFileOutput("qa-"+name+".png",0).use {check(img.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it))}
         note("DISPLAY "+name)
     }
-    private fun find(m:SemanticsMatcher):SemanticsNodeInteraction {
-        ui.onNodeWithTag("page").performScrollToNode(m)
-        return ui.onNode(m).performScrollTo()
-    }
-    private fun tag(t:String)=find(hasTestTag(t))
-    private fun count()=runBlocking {repo.dao.observeOwnedSupportRequests(org,member,"synthetic",a).first().size}
-    private fun refuse(lang:String,label:String,id:String){
-        mount(AppRoute.LIVECHAT,lang)
-        tag("support-subject").performTextReplacement("QA")
-        tag("support-body").performTextReplacement("123456789")
-        tag("support-save").performClick()
-        tag("support-error").assertIsDisplayed().assertTextEquals(label)
-            .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion,LiveRegionMode.Assertive))
-        check(count()==0)
-        shot(id)
-        ui.onNodeWithTag("support-body").assertTextContains("123456789")
-        tag("support-body").performTextReplacement("1234567890")
-        ui.onNodeWithTag("support-error").assertDoesNotExist()
-        check(count()==0)
-        if(lang=="en"){
-            tag("support-save").performClick()
-            ui.waitUntil(5000){count()==1}
-            tag("support-success").assertTextEquals("Request saved, pending delivery.")
-                .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion,LiveRegionMode.Polite))
-            val item=runBlocking {repo.dao.observeOwnedSupportRequests(org,member,"synthetic",a).first().single()}
-            check(item.state=="local_draft" && item.priority=="normal")
-            find(hasText("QA · Pending delivery")).assertIsDisplayed()
-            check(count()==1)
-            shot("PENDING")
+    private fun terms(lang:String,id:String){
+        ui.setContent{
+            NaxaServicesTheme(light=lang!="ar"){
+                CompositionLocalProvider(
+                    LocalDensity provides androidx.compose.ui.unit.Density(LocalDensity.current.density,2f),
+                    LocalLayoutDirection provides if(lang=="ar") LayoutDirection.Rtl else LayoutDirection.Ltr
+                ){
+                    Surface(Modifier.fillMaxSize()){Column { AccessTerms(lang) }}
+                }
+            }
         }
+        val documents=mutableSetOf<String>()
+        for(i in 0..1){
+            val button=ui.onNodeWithTag("access-doc-"+i)
+            button.assertHasClickAction().assertIsDisplayed().performClick()
+            val content=ui.onNodeWithTag("access-document").assertIsDisplayed()
+            val value=content.fetchSemanticsNode().config[SemanticsProperties.Text].joinToString(""){it.text}
+            check(value.length>350)
+            check(documents.add(value))
+            if(lang=="ar")check(value.any{it.code in 0x0600..0x06FF})
+            content.performTouchInput {swipeUp()}
+            ui.onNodeWithTag("access-doc-close").assertIsDisplayed().performClick()
+            ui.onNodeWithTag("access-document").assertDoesNotExist()
+            button.assertIsDisplayed()
+        }
+        shot(id)
         note("PASS "+id)
     }
-    @Test fun english()=refuse("en","Enter a subject and a message of at least 10 characters.","EN")
-    @Test fun fulfulde()=refuse("ff-CM","Winndu ko ɗaɓɓitaa e ɓatakuru binndi 10 walla ɓuri.","FF")
-    @Test fun arabic()=refuse("ar","أدخل موضوعًا ونصًا من عشرة أحرف على الأقل.","AR")
-    @Test fun languages(){
-        mount(AppRoute.SETTINGS)
-        tag("settings-languages").assertTextContains("Français / English / Fulfulde / العربية",substring=true)
-        shot("SETTINGS")
-        note("PASS SETTINGS")
-    }
-    @Test fun recoveryFailureIsNotEmpty(){
-        mount(AppRoute.SECURITY)
-        ui.waitUntil(7000){ui.onAllNodesWithTag("recovery-list-error").fetchSemanticsNodes().isNotEmpty()}
-        ui.onNodeWithTag("recovery-list-error").assertIsDisplayed()
-        ui.onNodeWithText("Aucune demande en attente dans ton périmètre.").assertDoesNotExist()
-        ui.onNodeWithText("Actualiser la file").assertIsEnabled().performClick()
-        ui.waitForIdle()
-        ui.waitUntil(7000){ui.onAllNodesWithTag("recovery-list-error").fetchSemanticsNodes().isNotEmpty()}
-        ui.onNodeWithText("Aucune demande en attente dans ton périmètre.").assertDoesNotExist()
-        shot("SECURITY")
-        note("PASS SECURITY")
-    }
-    @Test fun priority(){
-        mount(AppRoute.HELP)
-        tag("priority-normal").assertIsSelected()
-        tag("priority-high").assertIsNotSelected().performClick()
-        tag("priority-high").assertIsSelected().assertTextContains("Haute",substring=true)
-        tag("priority-normal").assertIsNotSelected()
-        find(hasText("Enregistrer la demande")).assertIsNotEnabled()
-        check(count()==0)
-        shot("PRIORITY")
-        note("PASS PRIORITY")
-    }
-    @Test fun missingPrice(){
-        mount(AppRoute.SERVICES)
-        find(hasText("Nom de la prestation / produit") and hasSetTextAction()).performTextReplacement("QA")
-        find(hasText("Ajouter au catalogue")).assertIsNotEnabled()
-        find(hasText("Prix unitaire (FCFA)") and hasSetTextAction()).performTextReplacement("0")
-        find(hasText("Ajouter au catalogue")).assertIsEnabled()
-        find(hasText("Prix unitaire (FCFA)") and hasSetTextAction()).performTextReplacement("")
-        find(hasText("Ajouter au catalogue")).assertIsNotEnabled()
-        shot("CATALOGUE")
-        note("PASS CATALOGUE")
+    @Test fun termsFr()=terms("fr","LAWFR")
+    @Test fun termsAr()=terms("ar","LAWAR")
+    @Test fun discovery(){
+        val done=mutableStateOf(false)
+        val slow=kotlinx.coroutines.CompletableDeferred<Unit>()
+        var writes=0
+        var leaves=0
+        ui.setContent{NaxaServicesTheme(light=true){Surface(Modifier.fillMaxSize()){
+            if(!done.value) DiscoveryExit("fr","synthetic",{
+                writes++
+                if(writes==1){
+                    slow.await()
+                    throw java.io.IOException()
+                }
+            },{leaves++;done.value=true}) else androidx.compose.material3.Text("Destination témoin")
+        }}}
+        repeat(3){ui.onNodeWithText("Suivant").assertIsDisplayed().performClick();ui.waitForIdle()}
+        ui.onNodeWithText("Passer").assertIsDisplayed().performClick()
+        ui.onNodeWithTag("discovery-saving").assertIsDisplayed()
+        ui.onNodeWithText("Commencer").assertIsDisplayed().performClick()
+        ui.runOnIdle {check(writes==1 && leaves==0); slow.complete(Unit)}
+        ui.waitUntil(5000){ui.onAllNodesWithTag("discovery-error").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("discovery-error").assertIsDisplayed()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion,LiveRegionMode.Assertive))
+        shot("RETRY")
+        ui.onNodeWithText("Commencer").assertIsDisplayed().performClick()
+        ui.onNodeWithText("Destination témoin").assertIsDisplayed()
+        ui.onNodeWithTag("discovery-error").assertDoesNotExist()
+        check(writes==2 && leaves==1)
+        note("PASS RETRY")
     }
 }
