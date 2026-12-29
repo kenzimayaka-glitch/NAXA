@@ -1,79 +1,38 @@
-name: GrillaD 16 - isolated My NAXA contract
+name: GrillaD - contrôles anonymes du raccord hébergé
 on:
   push:
     branches: [ci/grillad-15-immersif-20261229]
     paths: ['.github/workflows/grillad-16-issuer-capacity.yml']
-permissions:
-  contents: read
+permissions: {}
 jobs:
-  junction:
+  hosted:
     if: github.repository_id == '1403444880' && github.ref == 'refs/heads/ci/grillad-15-immersif-20261229' && github.run_attempt == 1
     runs-on: ubuntu-24.04
-    timeout-minutes: 7
+    timeout-minutes: 3
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          ref: affbf33e239912449a60b1c243b43f53159901ff
-          persist-credentials: false
-          sparse-checkout: |
-            integration/FAMILLE-NAXA/docs/naxa-control/integration/grillad-first-use
-            integration/FAMILLE-NAXA/docs/naxa-control/integration/client-access-reset
-            integration/FAMILLE-NAXA/supabase/drafts
-            integration/FAMILLE-NAXA/supabase/functions/grillad
-            integration/FAMILLE-NAXA/supabase/functions/naxa-control-client-provision
-      - name: Offline fixture / PostgreSQL / no client or provider
-        working-directory: integration/FAMILLE-NAXA
+      - name: Lectures anonymes fictives et refus sans identifiant
         shell: bash
         run: |
-          set -euo pipefail
-          docker run -d --name gd16 --rm --network none -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17 -c listen_addresses= >/dev/null
-          trap 'docker rm -f gd16 >/dev/null' EXIT
-          for i in {1..55}; do
-            if docker exec gd16 sh -c 'test "$(cat /proc/1/comm)" = postgres && pg_isready -q -U postgres'; then break; fi
-            sleep 1
-          done
-          docker exec gd16 psql -U postgres -Atc "show server_version_num"
           node --input-type=module <<'JS'
-          import {readFileSync as read} from 'node:fs';
-          import {spawnSync} from 'node:child_process';
-          import {randomUUID as id,createHash} from 'node:crypto';
-          const root='docs/naxa-control/integration/',dir=root+'client-access-reset/';
-          const get=p=>read(p,'utf8'), donor=get(dir+'activation-v2-grillad-store.sql');
-          const digest=s=>createHash('sha256').update(s).digest('hex');
-          function check(v,label){if(!v)throw Error(label);console.log('GD_PASS',label)}
-          let stage='prepare';
-          function sql(input,vars={}){
-           const r=spawnSync('docker',['exec','-i','gd16','psql','-U','postgres','-XqAt','-v','ON_ERROR_STOP=1','-v','VERBOSITY=sqlstate','-f','-'],{input:Object.entries(vars).map(([k,v])=>{
-            if(!/^[a-zA-Z0-9]+$/.test(k)||/['\\\r\n]/.test(v))throw Error('fixture_type');return "\\set "+k+" '"+v+"'"
-           }).join('\n')+'\n'+input,encoding:'utf8'});
-           if(r.status){console.log('GD_SQL',stage,r.stderr.match(/ERROR:\s+([0-9A-Z]{5})/)?.[1]||'ERROR',r.stderr.match(/psql:<stdin>:(\d+)/)?.[1]);throw Error('sql')}
-           return r.stdout.trim();
+          import assert from 'node:assert/strict';
+          const url="https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/grillad";
+          const info={action:"retention_card",operation:"info",payload:{join:"0".repeat(32)}};
+          let failed=0;
+          for(const [tag,body,status,code,headers] of [
+           ["foreign_origin",{...info},403,"ORIGIN_DENIED",{origin:'https://fixture.invalid'}],
+           ["quota_override",{...info,p_rate:"0".repeat(64)},400,'GRILLAD_RET_INPUT'],
+           ["join_key_instead_of_card",{action:"retention_card",operation:"card",payload:info.payload},400,"GRILLAD_RET_INPUT"],
+           ["anonymous_status",{action:'retention',operation:'status',payload:{}},401,'SESSION'],
+           ["unknown_join_no_membership",info,400,'GRILLAD_RET_CARD']
+          ]){
+           try{
+            const r=await fetch(url,{method:'POST',headers:{'content-type':'application/json',...headers},body:JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(15000)});
+            const out=await r.json();
+            if(r.status!==status||out.error!==code||Object.keys(out).length!==1||!r.headers.get('cache-control')?.includes('no-store')){
+             console.log('GD_FAIL',tag,r.status,/^[A-Z_]{2,45}$/.test(out?.error)?out.error:'unexpected_shape');failed++;continue;
+            }
+            console.log('GD_PASS',tag,r.status,code);
+           }catch{console.log('GD_FAIL',tag,'transport');failed++}
           }
-          
-          try{
-           stage='test_db';
-           const defs=['grillad-first-use/native-contract-fixture','grillad-first-use/guard','client-access-reset/client-login-alias-fixture','client-access-reset/client-login-alias-registry','client-access-reset/pending-grillad','client-access-reset/activation-v2-grillad-store','client-access-reset/activation-v2-grillad-native','client-access-reset/activation-v2-grillad-issuer-acl'].map(p=>get(root+p+'.sql')).join('\n');
-           sql(defs);
-           const runtime='naxa_grillad_v2_issuer_runtime';
-           sql('create role '+runtime+' login inherit password null in role naxa_grillad_v2_issuer;');
-           stage='read_probe';
-           const code=get('supabase/functions/naxa-control-client-provision/index.ts');
-           const prior=code.split("const rows=await sql\x60")[1].split('\x60')[0];
-           if(digest(prior)!=='a07e471dd516b2e8b1ebf172c52a52cbb7eb688a318f1bc04076f0a9d58a67a1')throw Error('reference');
-           const revised=prior.replace("not has_table_privilege(current_user,'auth.users','select')","has_table_privilege(current_user,(select c.oid from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid=c.relnamespace where n.nspname='auth' and c.relname='users' and c.relkind in ('r','p')),'select') is false");
-           console.log('GD_QUERY',digest(revised));
-           const probe=q=>spawnSync('docker',['exec','-i','gd16','psql','-XqAt','-U',runtime,'-d','postgres','-v','ON_ERROR_STOP=1','-v','VERBOSITY=sqlstate','-f','-'],{input:q+';',encoding:'utf8'});
-           const assertResult=(q,expected,label)=>{const r=probe(q);check(r.status===0&&r.stdout.trim()===expected,label)};
-           stage='probe';
-           assertResult("select has_schema_privilege(current_user,'auth','USAGE')",'f','no_auth_schema_usage');
-           const legacy=probe(prior);
-           check(legacy.status!==0&&/42501/.test(legacy.stderr),'legacy_probe_42501');
-           assertResult(revised,'t','oid_probe_no_extra_grant');
-           sql('grant select on auth.users to '+runtime+';');
-           assertResult(revised,'f','direct_read_detected_without_usage');
-           sql('revoke select on auth.users from '+runtime+';');
-           assertResult(revised.replace("c.relname='users'","c.relname='missing_fixture'"),'f','missing_relation_rejected');
-           sql('revoke execute on function naxa_control_private.gr_v2_prepare_scoped(uuid,uuid,uuid,uuid,uuid,text,text) from naxa_grillad_v2_issuer;');
-           assertResult(revised,'f','missing_prepare_refused');
-          }catch(e){console.log('GD_FAIL',stage,/^[a-z0-9_]{1,65}$/.test(e.message)?e.message:'contract');process.exitCode=1}
+          assert.equal(failed,0);
           JS
