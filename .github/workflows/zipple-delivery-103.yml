@@ -1,4 +1,4 @@
-name: ZippLe Android · Livraison privée de ZippLe 1.0.6 après contrôle
+name: ZippLe 1.0.6 · installation isolée et mise à niveau depuis 1.0.5
 on:
   push:
     branches: ['ci/zipple-android-refonte-service']
@@ -9,20 +9,12 @@ permissions:
 jobs:
   android:
     runs-on: ubuntu-24.04
-    timeout-minutes: 32
+    timeout-minutes: 50
     env:
       APP: zipple-android
-      CHECKSUM: d5f885eb4a2c125158320352e8218a1e66413f78a65c2f866e9137c40e4f175b
+      CHECKSUM: 555df16e9a072085a949563f653c9746ba8a4fc400106550cb8ed452f4b1da0e
       SOURCE: 3d9f2ad7ca689b8703dd4ae6d0ec8dbc81a674ec
     steps:
-      - name: Vérifier le transport du fichier privé
-        run: |
-          set -euo pipefail
-          if ! command -v azcopy >/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq azcopy
-          fi
-          azcopy --version
       - name: Préparer le canal éphémère du runner
         id: delivery
         run: |
@@ -89,6 +81,14 @@ jobs:
           assert pkg["apk"]=="d725419ef88bf9dd5252a7abfedaf2ef7aeb25a0c0e56143f7189271b15412b9"
           assert read("actions/runs/52513042944")["head_sha"]=="6d6b6b91f21baa330e3be9f17a40ed7728532873"
           assert read("actions/runs/52513042944")["conclusion"]=="success"
+          import io,struct,zipfile,zlib
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def one(pair):
+              sha,k=pair
+              c=base64.b64decode(read("git/blobs/"+sha)["content"])
+              return AESGCM(bytes.fromhex(k)).decrypt(c[:12],c[12:],b'zipple11')
+          compressed=b''.join(one(pair) for pair in pkg.pop('chunks'))
+          (Path(os.environ["RUNNER_TEMP"])/'historical').write_bytes(compressed)
           j=Path(os.environ["RUNNER_TEMP"])/"transfer"
           j.write_text(json.dumps(pkg))
           j.chmod(0o600)
@@ -123,30 +123,46 @@ jobs:
               assert "sdkVersion:'26'" in meta and "targetSdkVersion:'35'" in meta
               print('VERIFIED',ver,apk.stat().st_size,hashlib.sha256(apk.read_bytes()).hexdigest(),'v2 v3 SDK26 target35 16K')
           verify(apk,12)
-          import tempfile,zlib,base64,mimetypes
-          dest=pkg["upload"]
-          url=urllib.parse.urlsplit(dest["upload_url"])
-          assert url.scheme=="https" and url.hostname.endswith(".oaiusercontent.com") and not url.username
-          assert dest["method"]=="PUT" and dest["file_name"]=="ZippLe-1.0.6-12.apk" and dest["file_size_bytes"]==65676259
-          assert dest["purpose"]=="create_library_file" and dest["store_in_library"]
-          with tempfile.TemporaryDirectory() as tmp:
-              tmp=pathlib.Path(tmp)
-              for mod in ('library_file_transfer','library_upload','library_hosted_apps'):
-                  b=zlib.decompress(base64.b64decode(pkg['helpers'][mod]))
-                  assert hashlib.sha256(b).hexdigest()==pkg['digests'][mod]
-                  (tmp/(mod+'.py')).write_bytes(b)
-              sys.path.insert(0,str(tmp))
-              from library_upload import SignedUrlUploader,PreparedUpload,UploadRequest
-              out=tmp/dest["file_name"]
-              apk.rename(out)
-              mimetypes.add_type("application/vnd.android.package-archive",".apk")
-              req=UploadRequest.parse({"local_path":str(out),"purpose":"create_library_file","library_artifact_type":"other"},0)
-              prepared=PreparedUpload.parse(req,dest)
-              print("START PRIVATE TRANSFER",flush=True)
-              done=SignedUrlUploader().upload((prepared,),tmp)
-              assert done=={0}
-              print("DELIVERED",out.stat().st_size,hashlib.sha256(out.read_bytes()).hexdigest())
+          import zlib,struct,zipfile,io
+          spans,other=zlib.decompress((folder/'historical').read_bytes()).split(b'\n',1)
+          combined=bytearray()
+          source=apk.read_bytes()
+          z=zipfile.ZipFile(io.BytesIO(source))
+          for offset,name,digest in json.loads(spans):
+              gap=offset-len(combined)
+              assert gap>=0
+              combined.extend(other[:gap])
+              other=other[gap:]
+              info=z.getinfo(name)
+              start=info.header_offset+30+sum(struct.unpack_from('<HH',source,info.header_offset+26))
+              chunk=source[start:start+info.compress_size]
+              assert hashlib.sha256(chunk).hexdigest()==digest,name
+              combined.extend(chunk)
+          combined.extend(other)
+          assert len(combined)==65676259 and hashlib.sha256(combined).hexdigest()=='ee19c25c1e9a8f9904d3d1201f16550c6da27cdfe00d5f7d1d88f1b8b07fe289'
+          old=pathlib.Path('zipple11.apk')
+          old.write_bytes(combined)
+          verify(old,11)
+          pathlib.Path('verify.py').write_text(pkg['test'])
           PY
-      - name: Nettoyer la copie de transfert
-        if: always()
-        run: rm -f ZippLe-prive.zip zipple12.apk "$RUNNER_TEMP/transfer" "$RUNNER_TEMP/one-use.key"
+      - id: probes
+        name: Préparer la recette isolée du paquet signé
+        run: |
+          set -euo pipefail
+          python3 -m py_compile verify.py
+          sudo chown "$(whoami)" /dev/kvm
+      - name: API 26 · upgrade
+        if: ${{ !cancelled() && steps.probes.outcome == 'success' }}
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          ram-size: 3072M
+          heap-size: 384M
+          profile: pixel_2
+          api-level: 26
+          target: google_apis
+          arch: x86_64
+          avd-name: z26upgrade
+          disable-animations: false
+          script: python3 -u verify.py upgrade
+      - if: always()
+        run: rm -f ZippLe-prive.zip zipple11.apk zipple12.apk lab*.db verify*.db "$RUNNER_TEMP/transfer" "$RUNNER_TEMP/one-use.key" "$RUNNER_TEMP/historical"
