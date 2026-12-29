@@ -1,0 +1,109 @@
+name: NAXA BTP contrôle inerte 028 3794322a
+on:
+  push:
+    branches: [qa/naxa-btp-navigation-466fd987]
+    paths: ['.github/workflows/naxa-btp-preflight-028.yml']
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/qa/naxa-btp-navigation-466fd987'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: ci/btp/preflight-028
+      - name: Tester le modèle inerte et les transferts synthétiques
+        shell: python
+        run: |
+          import sys,pathlib,os,tempfile,json,hashlib,urllib.request,time,subprocess,ast,yaml,base64,runpy
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.hashes import SHA256
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from cryptography.exceptions import InvalidTag
+          os.umask(0o077)
+          sha='3794322a353c440deaf3f391eb56d116c02934c8'
+          def digest(b):return hashlib.sha256(b).hexdigest()
+          raw=pathlib.Path('ci/btp/preflight-028/distribution-028.yml.in').read_bytes()
+          assert digest(raw)=='a9729374972e34c18d4b683b2b733856cd8d3b5407f17cf44a4a19389ae29073'
+          template=raw.decode()
+          spec=yaml.load(template,Loader=yaml.BaseLoader)
+          assert spec['on']=={'push':{'branches':['main'],'paths':['.github/workflows/naxa-btp-distribution-028.yml']}}
+          assert spec["permissions"]=={"contents":"read","actions":"read"}
+          jobs=spec["jobs"]
+          assert list(jobs)==['build','sign_naxa_btp','install_naxa_btp']
+          assert jobs["build"]["env"]["CANDIDATE"]==sha
+          assert jobs["sign_naxa_btp"]["needs"]=="build" and jobs["install_naxa_btp"]["needs"]=="sign_naxa_btp"
+          checks=[]
+          for name,job in jobs.items():
+              assert job['environment']=='production' and 'permissions' not in job
+              assert "github.ref == 'refs/heads/main'" in job['if'] and job['runs-on']=='ubuntu-24.04'
+              for step in job['steps']:
+                  if 'run' not in step:continue
+                  if step.get('shell')=='python':
+                      checks.append(ast.parse(step['run']))
+                  else:
+                      assert subprocess.run(['bash','-n'],input=step['run'].encode(),capture_output=True).returncode==0
+          assert len(checks)==10
+          assert template.count('@CAPSULE_SHA256@')==template.count('@RECIPIENT_X25519@')==1
+          for phrase in ['a56c862edd5ef41f7bfc5c47fc07e254072a932959fbef29c1f6d19c7605cf7d','a738f069bfb26719767fd9407066d168ee2b26fb16d5404309f7cc05615477a8',"versionCode='28' versionName='0.28'",'site/v27/','site/v28/','BTP_UPGRADE_LINKS_OK','BTP_PRIOR_027_OK','BTP_P107_VERIFIED','device install -r','assert len(parts)==98']:
+              assert phrase in template
+          print("BTP_INERT jobs=3 python=10 sha="+sha)
+          with tempfile.TemporaryDirectory() as d:
+              os.chdir(d)
+              for name,expected in [('pilot.py','334b7cf2a8b77bde7a2675637bba1ac231eb2c860e32ece5fef08ceec574a03e'),('release-files.json','496fb1b519b57c28969c074c5a600fb8998b93018915ad48be1087e4b058b208')]:
+                  for i in range(3):
+                      try:
+                          with urllib.request.urlopen('https://raw.githubusercontent.com/audreymendomo23-netizen/FAMILLE-NAXA/dcdd2b52fd9b429fcebb8ea01a071e5a05c497c6/docs/apps/naxa-btp/distribution-028/'+name,timeout=12) as r:b=r.read(80000)
+                          break
+                      except Exception:
+                          if i==2:raise SystemExit('Ressource de contrôle indisponible')
+                          time.sleep(12)
+                  assert digest(b)==expected
+                  pathlib.Path(name).write_bytes(b)
+              m=runpy.run_path('pilot.py')
+              assert m['candidate']==sha and len(m['inputs'])==97
+              assert m['inputs']['app/src/main/res/font/manrope.ttf']=='75274da58537d6123b14f2cd0c355ad4681fc2b3'
+              assert m['inputs']['app/src/main/res/drawable-nodpi/naxa_group.png']=='35bcabde901a60c7e92f44e9003fb22a1e722007'
+              aad=(os.environ['GITHUB_RUN_ID']+'-'+sha).encode()
+              private=X25519PrivateKey.generate()
+              fixtures=b'BTP-TEST-'+bytes(10100176)
+              path=pathlib.Path('NAXA-BTP-0.27.apk')
+              path.write_bytes(fixtures)
+              sys.argv=['pilot.py','prior','0',m['pub'](private).hex()]
+              try:m['prior'](aad)
+              except ValueError:pass
+              else:raise AssertionError()
+              assert not list(pathlib.Path('.').glob('*.b64'))
+              m['seal_prior'](fixtures,aad,m['pub'](private))
+              parts=[pathlib.Path('%02d.b64'%i).read_bytes() for i in range(15)]
+              assert all(len(p)<1048576 for p in parts)
+              packet=b''.join(base64.b64decode(p,validate=True) for p in parts)
+              ss=private.exchange(X25519PublicKey.from_public_bytes(packet[:32]))
+              key=HKDF(algorithm=SHA256(),length=32,salt=hashlib.sha256(aad).digest(),info=b'BTP/prior/027').derive(ss)
+              assert AESGCM(key).decrypt(packet[32:44],packet[44:],aad)==fixtures
+              for payload,context in [(packet[44:-1]+bytes([packet[-1]^1]),aad),(packet[44:],aad+b'0')]:
+                  try:AESGCM(key).decrypt(packet[32:44],payload,context)
+                  except InvalidTag:pass
+                  else:raise AssertionError()
+              print('BTP_TRANSFER prior_rejected=1 parts=15 sealed=1 rejected=2')
+              functions=[x for t in checks for x in t.body if isinstance(x,ast.FunctionDef) and x.name=='seal_private']
+              assert len(functions)==1
+              env={}
+              exec(compile(ast.Module(body=functions,type_ignores=[]),'handoff','exec'),env)
+              priv=X25519PrivateKey.generate()
+              pathlib.Path('recipient.key').write_bytes(priv.private_bytes(m['Encoding'].Raw,m['PrivateFormat'].Raw,m['NoEncryption']()))
+              signed=b'fixture only'
+              test=pathlib.Path('test.bin')
+              test.write_bytes(signed)
+              offer=('NAXA-BTP-UPDATE-1|cm.naxa.btp|28|0.28|'+digest(signed)+'|synthetic').encode()
+              dest=pathlib.Path('NAXA-BTP-0.28.sealed')
+              env['seal_private'](test,offer,m['pub'](priv),aad,dest)
+              sys.argv=['pilot.py','receive','0',digest(signed)]
+              m['receive'](aad)
+              assert pathlib.Path('NAXA-BTP-0.28.apk').read_bytes()==signed
+              assert pathlib.Path('NAXA-BTP-0.28.offer.txt').read_bytes()==offer
+              print('BTP_HANDOFF fixtures=1 signature=0 publication=0')
