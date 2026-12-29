@@ -1,0 +1,215 @@
+name: NAXA+ · Signature officielle unique 1.0.7 (16)
+# Mission limitée à la signature de ce seul SHA-256, sans extraction du dépôt.
+# Aucun contenu de l'APK ni des dépôts ne peut être exécuté par cette tâche.
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/audrey-plus-16-signature.yml']
+permissions:
+  contents: read
+jobs:
+  signature:
+    if: github.repository_id == '1403444880' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && github.event.before == '71762403ec6d4b6dc1c5c579eb0e26d2070f23e9'
+    environment: production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 38
+    env:
+      SOURCE_AUDREY: '7c2c96486d4baac47ece36ce06a9a72a9a001668'
+      UNSIGNED_SHA: 'ae7a9809df59d716f82d7a6df55d980832e974f3c26723e85475f95ea407e544'
+      AUDREY_PUBLIC_FINGERPRINT: 'd58e9bb82d33980e15468c02588a7df21e866303c1b332b4a004bdf73b9d8006'
+    steps:
+      - name: Préparer le destinataire éphémère du candidat Audrey
+        id: identity
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
+          test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          cat > enveloppe.py <<'PY'
+          """Private one-time release transport. Only the recipient's public key is printed."""
+          import hashlib,hmac,os,pathlib,re,sys,zlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes,serialization
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          P=pathlib.Path
+          
+          def public(k):
+              return k.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)
+          def recipient(path):
+              k=X25519PrivateKey.generate()
+              with P(path).open('xb') as f:
+                  f.write(k.private_bytes(serialization.Encoding.Raw,serialization.PrivateFormat.Raw,serialization.NoEncryption()))
+              print(public(k).hex())
+          def derive(k,pub,ctx):
+              return HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=ctx).derive(k.exchange(X25519PublicKey.from_public_bytes(pub)))
+          def params(run,sha,digest,direction):
+              assert re.fullmatch('[0-9]{8,14}',run) and re.fullmatch('[0-9a-f]{40}',sha)
+              assert re.fullmatch('[0-9a-f]{64}',digest) and direction in ('I','O')
+              magic=b'NAXA16'+direction.encode()+b'\0'
+              return magic,magic+(':'.join((run,sha,digest))).encode()
+          def pack(src,dest,k,run,sha,digest,direction):
+              magic,ctx=params(run,sha,digest,direction)
+              assert re.fullmatch('[0-9a-f]{64}',k)
+              key=X25519PrivateKey.generate()
+              nonce=os.urandom(12)
+              raw=P(src).read_bytes()
+              assert hmac.compare_digest(hashlib.sha256(raw).hexdigest(),digest)
+              blob=magic+public(key)+nonce+AESGCM(derive(key,bytes.fromhex(k),ctx)).encrypt(nonce,zlib.compress(raw,6),ctx)
+              assert len(blob)<120*1024*1024
+              with P(dest).open('xb') as f:
+                  f.write(blob)
+              print(hashlib.sha256(blob).hexdigest())
+          def unpack(src,dest,k,run,sha,digest,direction):
+              magic,ctx=params(run,sha,digest,direction)
+              key=X25519PrivateKey.from_private_bytes(P(k).read_bytes())
+              blob=P(src).read_bytes()
+              assert blob[:8]==magic and len(blob)<120*1024*1024
+              compressed=AESGCM(derive(key,blob[8:40],ctx)).decrypt(blob[40:52],blob[52:],ctx)
+              dec=zlib.decompressobj()
+              data=dec.decompress(compressed,300*1024*1024)
+              assert dec.eof and not dec.unused_data and not dec.unconsumed_tail
+              assert hmac.compare_digest(hashlib.sha256(data).hexdigest(),digest)
+              with P(dest).open('xb') as f:
+                  f.write(data)
+              print(hashlib.sha256(data).hexdigest())
+          if __name__=='__main__':
+              os.umask(0o077)
+              if not __debug__: raise RuntimeError("Validation required")
+              {'recipient':recipient,'pack':pack,'unpack':unpack}[sys.argv[1]](*sys.argv[2:])
+          PY
+          cat > reception.py <<'PY'
+          """Read only this run's encrypted input through the GitHub API."""
+          import os,time,re,hashlib,urllib.request,urllib.error,pathlib
+          class DenyRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*a):
+                  return None
+          def get(path,n):
+              url='https://api.github.com/repos/kenzimayaka-glitch/NAXA/'+path
+              r=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ['INPUT_READ'],'Accept':'application/vnd.github.raw+json','Cache-Control':'no-cache'})
+              with urllib.request.build_opener(DenyRedirect()).open(r,timeout=70) as f:
+                  assert f.status==200 and f.geturl()==url
+                  data=f.read(n+1)
+                  assert 0<len(data)<=n
+                  return data
+          def wait():
+              run=os.environ['GITHUB_RUN_ID']
+              assert re.fullmatch('[0-9]{8,14}',run)
+              limit=time.monotonic()+28*60
+              while time.monotonic()<limit:
+                  data=get('contents/.github/workflows/audrey-plus-16-signature.yml?ref=main',40000)
+                  line=data.decode().splitlines()[-1]
+                  m=re.fullmatch(r'# AUDREY '+run+' ([a-f0-9]{64}) ((?:[a-f0-9]{40} ){0,239}[a-f0-9]{40})',line)
+                  if m:
+                      out=pathlib.Path('candidate.sealed')
+                      with out.open('xb') as t:
+                          for sha in m[2].split():
+                              data=get('git/blobs/'+sha,4*1024*1024)
+                              assert t.tell()+len(data)<120*1024*1024
+                              t.write(data)
+                      assert hashlib.sha256(out.read_bytes()).hexdigest()==m[1]
+                      print('Réception vérifiée',m[1],flush=True)
+                      return
+                  time.sleep(20)
+              raise TimeoutError('Pas de dossier chiffré reçu')
+          if __name__=='__main__':
+              os.umask(0o077)
+              if not __debug__:raise RuntimeError()
+              wait()
+          PY
+          box=$(mktemp -d /dev/shm/naxa16.XXXXXXXX)
+          echo "BOX=$box" >> "$GITHUB_ENV"
+          /usr/bin/python3 -I enveloppe.py recipient "$box/transport" > recipient.pub
+          grep -Eq '^[0-9a-f]{64}$' recipient.pub
+          echo "pub=$(cat recipient.pub)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: receipt-${{ steps.identity.outputs.pub }}
+          path: recipient.pub
+          retention-days: 1
+          if-no-files-found: error
+      - name: Réception chiffrée et identification exacte du paquet commercial
+        env:
+          INPUT_READ: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          /usr/bin/python3 -I reception.py
+          apk=app-release-unsigned.apk
+          /usr/bin/python3 -I enveloppe.py unpack candidate.sealed "$apk" "$BOX/transport" "$GITHUB_RUN_ID" "$SOURCE_AUDREY" "$UNSIGNED_SHA" I
+          unlink "$BOX/transport"
+          test "$(stat -c %s "$apk")" = 114883309
+          dd if=candidate.sealed bs=1 skip=8 count=32 status=none | sha256sum | grep -Fqx "$AUDREY_PUBLIC_FINGERPRINT  -"
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$tools/aapt" dump badging "$apk" > meta
+          grep -Fq "package: name='cm.naxa.app' versionCode='16' versionName='1.0.7' " meta
+          if grep -Eq '^application-(debuggable|testOnly)' meta; then exit 1; fi
+          "$tools/zipalign" -c -P 16 4 "$apk"
+          if "$tools/apksigner" verify "$apk" 2>/dev/null; then exit 1; fi
+      - name: Signature officielle avec le certificat approuvé pour NAXA+
+        env:
+          STORE: ${{ secrets.NAXA_ANDROID_KEYSTORE_BASE64 }}
+          SECRET: ${{ secrets.NAXA_STORE_PASS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$GITHUB_WORKSPACE"
+          d=$(mktemp -d /dev/shm/official.XXXXXX)
+          trap 'rm -rf -- "$d"' EXIT
+          printf '%s' "$STORE" | tr -d '[:space:]' | base64 -d > "$d/official.p12"
+          unset STORE
+          keytool -J-Duser.language=en -J-Duser.country=US -list -rfc -keystore "$d/official.p12" -storetype PKCS12 -storepass:env SECRET > "$d/cert"
+          test "$(grep -c '^Alias name: ' "$d/cert")" = 1
+          grep -q '^Entry type: PrivateKeyEntry' "$d/cert"
+          aliasName=$(sed -n 's/^Alias name: //p' "$d/cert")
+          openssl x509 -in "$d/cert" -out "$d/leaf.pem"
+          openssl x509 -in "$d/leaf.pem" -checkend 0 -noout
+          start=$(openssl x509 -in "$d/leaf.pem" -noout -startdate)
+          (( $(date -d "${start#*=}" +%s) <= $(date +%s) ))
+          pin=$(openssl x509 -in "$d/leaf.pem" -outform DER | sha256sum | cut -d' ' -f1)
+          test "$pin" = "7a63082628aaeceee3d0965adb678939f5ef2c5de18d666172d3e300736c52b0"
+          echo "$UNSIGNED_SHA  app-release-unsigned.apk" | sha256sum -c -
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks "$d/official.p12" --ks-type PKCS12 --ks-key-alias "$aliasName" --ks-pass env:SECRET --key-pass env:SECRET --out signed.apk app-release-unsigned.apk
+          unset SECRET
+      - name: Vérifier les deux schémas et sceller la remise à Audrey
+        id: retour
+        run: |
+          set -euo pipefail
+          umask 077
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$tools/zipalign" -c -P 16 4 signed.apk
+          "$tools/apksigner" verify --verbose --print-certs signed.apk > proof
+          grep -Eq '^Verified using v2 scheme .*: true$' proof
+          grep -Eq '^Verified using v3 scheme .*: true$' proof
+          test "$(grep -c 'certificate SHA-256 digest:' proof)" = 1
+          grep -Fxq 'Signer #1 certificate SHA-256 digest: 7a63082628aaeceee3d0965adb678939f5ef2c5de18d666172d3e300736c52b0' proof
+          "$tools/aapt" dump badging signed.apk > meta-signed
+          cmp meta meta-signed
+          hash=$(sha256sum signed.apk | cut -d' ' -f1)
+          echo "sha=$hash" >> "$GITHUB_OUTPUT"
+          echo "Source Audrey $SOURCE_AUDREY"
+          echo "Candidat $UNSIGNED_SHA"
+          echo "Paquet signé $hash"
+          # Reuse only the sender’s public X25519 point from the validated incoming envelope.
+          # The corresponding private key never enters GitHub.
+          dd if=candidate.sealed bs=1 skip=8 count=32 status=none > "$BOX/sender.pub"
+          echo "$AUDREY_PUBLIC_FINGERPRINT  $BOX/sender.pub" | sha256sum -c -
+          recipient=$(od -An -tx1 -v "$BOX/sender.pub" | tr -d ' \n')
+          unlink "$BOX/sender.pub"
+          /usr/bin/python3 -I enveloppe.py pack signed.apk signed.sealed "$recipient" "$GITHUB_RUN_ID" "$SOURCE_AUDREY" "$hash" O
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: signed-${{ steps.retour.outputs.sha }}
+          path: signed.sealed
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+      - name: Retirer les deux APK et les fichiers éphémères
+        if: always()
+        run: |
+          set -eu
+          if [[ "${BOX:-}" =~ ^/dev/shm/naxa16\.[0-9a-zA-Z]{8}$ ]]; then
+            rm -f -- "$BOX/transport" "$BOX/sender.pub"
+            rmdir -- "$BOX"
+          fi
+          rm -f -- app-release-unsigned.apk signed.apk signed.apk.idsig candidate.sealed signed.sealed
