@@ -1,0 +1,264 @@
+name: RH · 17 · Release sans signature et transitions de rôle à 200 %
+on:
+  push:
+    branches: [ci/naxa-rh-ui-20261227]
+    paths: ['.github/workflows/naxa-rh-cumul17.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa-rh-ui-20261227'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 42
+    env:
+      SOURCE: 'dbca34b4fb7a2389a0583ac6dafd28421af96a86'
+      DIGEST: '9378079672345395c725c81c3d4f871babf28fe214dcdbf567696b76d06616f3,1e1408d757aba2719f7f7d2a2af0cc0097f377e3d0064bb13eb40c6278ab9410,fb617712de3ff84afe0a6690c7b6e367c81a67e1c13b7183711c1d8673051f4d'
+      APP: naxa-rh
+      LAB: '85762c68a81767e493c86c5001341f628d947e54'
+    steps:
+      - name: Clé éphémère de cette exécution
+        id: recipient
+        run: |
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          key=X25519PrivateKey.generate()
+          (Path(os.environ['RUNNER_TEMP'])/'rh-recipient.key').write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as out: print('pub='+pub,file=out)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rh-ui-recipient-${{ steps.recipient.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Récupérer le candidat Audrey chiffré et vérifier chaque blob
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          import base64,hashlib,json,os,time,urllib.request,urllib.error,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey,X25519PrivateKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          run=os.environ['GITHUB_RUN_ID']
+          aad=('naxa-rh-ui:'+run).encode()
+          url='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/ci-rh-ui-'+run+'.sealed?ref=ci%2Fnaxa-rh-ui-20261227'
+          def part(index):
+              req=urllib.request.Request(url.replace('.sealed','-'+str(index)+'.sealed'),headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Cache-Control':'no-cache'})
+              for i in range(100):
+                  try:
+                      with urllib.request.urlopen(req,timeout=20) as f:
+                          frames=json.loads(base64.b64decode(json.load(f)['content']))
+                      return frames[0]
+                  except urllib.error.HTTPError as e:
+                      if e.code not in (404,502,503,504): raise
+                  except (TimeoutError,urllib.error.URLError): pass
+                  time.sleep(7)
+              else: raise SystemExit('Aucune entrée chiffrée')
+          frames=[part(i) for i in range(3)]
+          path=Path(os.environ['RUNNER_TEMP'])/'rh-recipient.key'
+          key=X25519PrivateKey.from_private_bytes(path.read_bytes())
+          path.unlink()
+          files={}
+          hashes0=os.environ['DIGEST'].split(',')
+          assert len(hashes0)==len(frames)
+          for index,frame in enumerate(frames):
+              data=base64.b64decode(frame,validate=True)
+              shared=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+              aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'gh-ci-naxa-rh-ui').derive(shared)
+              buf=AESGCM(aes).decrypt(data[32:44],data[44:],aad+str(index).encode())
+              assert hashlib.sha256(buf).hexdigest()==hashes0[index]
+              part=json.loads(zlib.decompress(buf))
+              assert not files.keys() & part.keys()
+              files.update(part)
+          assert len(files)==103
+          for p,(mode,h,content) in files.items():
+              assert '..' not in Path(p).parts and '.git' not in Path(p).parts and mode in ('100644','100755')
+              assert p.startswith('apps/android/naxa-rh/')
+              b=base64.b64decode(content,validate=True)
+              assert hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==h
+              out=Path('candidate',p);out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b);out.chmod(int(mode[-3:],8))
+          print('Audrey',os.environ['SOURCE'],len(files),'blobs verified')
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          cache-disabled: true
+      - name: Préparer le miroir Maven Central
+        run: |
+          set -euo pipefail
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          cat > "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/central.gradle" <<'GRADLE'
+          gradle.settingsEvaluated { settings ->
+              [settings.pluginManagement.repositories,settings.dependencyResolutionManagement.repositories].each { rs ->
+                  rs.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url?.host == 'repo.maven.apache.org' && repo.url.path.replaceAll('/+$', '') == '/maven2') {
+                          repo.url = java.net.URI.create('https://maven-central.storage-download.googleapis.com/maven2/')
+                      }
+                  }
+              }
+          }
+          GRADLE
+      - name: Contrôler la provenance et séparer le banc
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test -c /dev/kvm
+          sudo chmod 666 /dev/kvm
+          python3 - <<'PY'
+          from pathlib import Path
+          import json,hashlib,base64,zlib,shutil,os
+          root=Path('candidate/apps/android/naxa-rh')
+          m=json.loads((root/'qualification/operations/17_cumulative.json').read_text())
+          assert m['source']==os.environ['SOURCE'] and m['main_tree']=='c82a833db38a510f38230884faf06e61a3eb1d9c'
+          def digest(path):
+              if path.is_dir():
+                  v=b''
+                  for p in sorted(path.iterdir(),key=lambda p:p.name+('/' if p.is_dir() else '')):
+                      v+=(b'40000 ' if p.is_dir() else b'100644 ')+p.name.encode()+b'\0'+digest(p)
+                  return hashlib.sha1(b'tree %d\0'%len(v)+v).digest()
+              v=path.read_bytes()
+              return hashlib.sha1(b'blob %d\0'%len(v)+v).digest()
+          assert digest(root/'src/main').hex()==m['main_tree']
+          payload={}
+          for name,h in m['files'].items():
+              p=Path('candidate')/name
+              assert digest(p).hex()==h
+              payload[name]=['100644',h,base64.b64encode(p.read_bytes()).decode()]
+          assert len(payload)==96
+          profile=root/'.rh-release'
+          assert hashlib.sha256(profile.read_bytes()).hexdigest()==m['profile_sha256']
+          payload[str(profile.relative_to('candidate'))]=['100644',digest(profile).hex(),base64.b64encode(profile.read_bytes()).decode()]
+          z=zlib.compress(json.dumps(payload,sort_keys=True,separators=(',',':')).encode(),9)
+          assert hashlib.sha256(z).hexdigest()==m['combined_sha256']=='53a587647b072ff35915127e5117b3c0485adaf5f8667922f05899be312e63ee'
+          assert [a['sha256'] for a in m['frames']]==os.environ['DIGEST'].split(',')[:2]
+          lab=Path("lab")
+          q=root/'qualification/lab'
+          shutil.copytree(root,lab,ignore=shutil.ignore_patterns('qualification','.rh-release'))
+          shutil.copyfile(q/'roles17/RhBench.kt',lab/'src/main/java/cm/naxa/rh/RhBench.kt')
+          shutil.copyfile(q/'roles17/roles.py',Path('roles.py'))
+          (lab/'src/release').mkdir(exist_ok=True)
+          shutil.copyfile(q/'visual17/AndroidManifest.xml',lab/'src/release/AndroidManifest.xml')
+          with (lab/'build.gradle.kts').open('a') as out:out.write('\n'+(q/'visual17/profile.gradle.kts.txt').read_text())
+          shutil.rmtree(root/'qualification')
+          assert not (lab/'.rh-release').exists()
+          print('RH provenance',m['source'],m['main_tree'],m['combined_sha256'],os.environ['LAB'])
+          PY
+          cat > build.sh <<'EOF'
+          set -euo pipefail
+          gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g --console=plain assembleRelease > "$RUNNER_TEMP/build.txt" 2>&1 || {
+            python3 - <<'PY'
+          import os,re,pathlib
+          for l in (pathlib.Path(os.environ['RUNNER_TEMP'])/'build.txt').read_text().splitlines():
+              if l.strip().startswith(('e:','ERROR','Execution failed','FAILURE','Missing class','Could not resolve','* What')):
+                  print('RH build',re.findall(r'\w+[.]kt[s]?:[0-9]+(?::[0-9]+)?',l),[k for k in ['mismatch','unresolved','argument','composable','plugin','failed','syntax','access','overload','missing','resource','manifest','resolve','lint','r8'] if k in l.lower()])
+          PY
+            exit 1
+          }
+          EOF
+      - name: Release cumulative non signée et profil contrôlé
+        working-directory: candidate/apps/android/naxa-rh
+        run: |
+          set -euo pipefail
+          umask 077
+          cp gradle.properties "$RUNNER_TEMP/rh-gradle.properties"
+          trap 'mv "$RUNNER_TEMP/rh-gradle.properties" gradle.properties; rm -f .rh-release' EXIT
+          printf '\n' >>gradle.properties
+          cat .rh-release >> gradle.properties
+          bash "$GITHUB_WORKSPACE/build.sh"
+          mapfile -t files < <(find build/outputs/apk/release -name "*.apk")
+          test "${#files[@]}" = 1
+          apk="${files[0]}"
+          tool="$ANDROID_HOME/build-tools/35.0.0"
+          "$tool/aapt" dump badging "$apk" > "$RUNNER_TEMP/meta"
+          grep -q "^package: name='cm.naxa.rh' versionCode='17' versionName='0.9.8'" "$RUNNER_TEMP/meta"
+          grep -q "^sdkVersion:'26'" "$RUNNER_TEMP/meta"
+          grep -q "^targetSdkVersion:'35'" "$RUNNER_TEMP/meta"
+          grep -q "^application-icon-" "$RUNNER_TEMP/meta"
+          if grep -q "^application-debuggable" "$RUNNER_TEMP/meta"; then exit 1; fi
+          if "$tool/apksigner" verify "$apk" >/dev/null 2>&1; then exit 1; fi
+          python3 - "$apk" <<'PY'
+          import pathlib,sys,zipfile,hashlib
+          p=pathlib.Path(sys.argv[1])
+          assert 'unsigned' in p.name
+          with zipfile.ZipFile(p) as z:
+              assert z.testzip() is None
+              assert not any(k.endswith(('.mov','.mp4','.mp3','.wav','.rh-release','.RSA','.DSA','.EC')) for k in z.namelist())
+              dex=b''.join(z.read(x) for x in z.namelist() if x.endswith('.dex'))
+              assert all(x.split(b'=',1)[1] in dex for x in pathlib.Path('.rh-release').read_bytes().splitlines())
+              assert all(x not in dex for x in [b'Lcm/naxa/rh/RhBench;',b'Lcm/naxa/rh/test/LabSpeech;',b'Lcm/naxa/rh/RhReader17Test;'])
+              print('RH unsigned release cm.naxa.rh 0.9.8 17 26 35',p.stat().st_size,hashlib.sha256(p.read_bytes()).hexdigest())
+          PY
+      - name: Banc synthétique R8 hors paquet de distribution
+        working-directory: lab
+        run: |
+          set -euo pipefail
+          test ! -e .rh-release
+          bash "$GITHUB_WORKSPACE/build.sh"
+          apk=$(find build/outputs/apk/release -name "*.apk" -print -quit)
+          tool="$ANDROID_HOME/build-tools/35.0.0"
+          "$tool/aapt" dump badging "$apk" > "$RUNNER_TEMP/meta"
+          grep -q "^package: name='cm.naxa.rh.bench'" "$RUNNER_TEMP/meta"
+          if grep -q "^application-debuggable" "$RUNNER_TEMP/meta"; then exit 1; fi
+          test -s build/outputs/mapping/release/mapping.txt
+          cp "$apk" "$GITHUB_WORKSPACE/bench.apk"
+          cd "$GITHUB_WORKSPACE"
+          echo "RH bench $(sha256sum bench.apk | cut -d' ' -f1)"
+          cat > control.sh <<'EOF'
+          set -euo pipefail
+          sdk=$1
+          port=5554
+          if [ "$sdk" = 26 ]; then port=5556; fi
+          adb() { timeout 120s "$ANDROID_HOME/platform-tools/adb" -s "emulator-$port" "$@"; }
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "$sdk"
+          [[ "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" == 1 || "$(adb shell getprop ro.boot.qemu | tr -d '\r')" == 1 ]]
+          adb shell wm size 720x1900
+          adb shell wm density 160
+          adb shell settings put system font_scale 2.00
+          adb install --no-streaming bench.apk | grep Success
+          python3 roles.py "$sdk"
+          EOF
+      - name: Android 35 · contrat et paie synthétiques
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          arch: x86_64
+          disable-animations: false
+          profile: pixel_2
+          avd-name: rh35
+          disk-size: 3072M
+          emulator-port: 5554
+          script: bash control.sh 35
+      - name: Android 26 · contrat et paie synthétiques
+        if: ${{ !cancelled() && hashFiles('control.sh') != '' }}
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 26
+          arch: x86
+          disable-animations: false
+          profile: pixel_2
+          avd-name: rh26
+          disk-size: 3072M
+          emulator-port: 5556
+          script: bash control.sh 26
+
+      - name: Fermer le banc jetable
+        if: always()
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          rm -rf -- "$GITHUB_WORKSPACE/lab" "$GITHUB_WORKSPACE/bench.apk" "$RUNNER_TEMP/out-build" "$RUNNER_TEMP/build.txt" "$RUNNER_TEMP/meta" "$RUNNER_TEMP/rh-gradle.properties" "$RUNNER_TEMP/rh-recipient.key" "$GITHUB_WORKSPACE/candidate"
+          rm -f -- subject.apk surface.apk reader motion "$RUNNER_TEMP/build.txt" "$RUNNER_TEMP/reader.log"
