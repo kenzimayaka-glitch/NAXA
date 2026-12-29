@@ -59,10 +59,14 @@ def prepare():
  pkg['ref']=fix['ref']
  pkg['note']='NAXA Services 0.3.9 code 14 / ad12dfe1 / Android'
  pkg['expect'].update(fix['expect'])
+ pkg['edits'].append(["apps/android/naxa-services/src/main/java/cm/naxa/naxaservices/MainActivity.kt","matchesModule(query, context.getString(spec.title), context.getString(spec.description))","// Search only permitted modules, including the destination's own title.\n        val description = context.getString(spec.description)\n        val index = if (spec.route == AppRoute.STOCK) {\n            when (context.resources.configuration.locales[0].language) {\n                \"ar\" -> \"$description المخزون\"\n                \"en\" -> \"$description Inventory stock\"\n                else -> \"$description Stocks et consommables\"\n            }\n        } else description\n        matchesModule(query, context.getString(spec.title), index)",False])
+ pkg['expect']['apps/android/naxa-services/src/main/java/cm/naxa/naxaservices/MainActivity.kt']='7d389a98268f729625e551a6360a06195561c2c8'
+ pkg['note']='NAXA Services 0.3.9 code 14 / ebc956e9 / Android'
+ pkg['ref']='ebc956e909f7f9594f55cab98c9df0ed8f4bcfa9'
  return zlib.compress(encode(pkg),9)
 def verify(data):
  pkg=json.loads(zlib.decompress(data))
- assert pkg['ref']=='ad12dfe11354eb8e9ad416d4ba63f1b2cbe8e0bc' and not pkg['files']
+ assert pkg['ref']=='ebc956e909f7f9594f55cab98c9df0ed8f4bcfa9' and not pkg['files']
  reference=read('qa-ns-freeze039/deltas.json')
  assert len(reference)==len(pkg['expect'])==77
  assert set(pkg['binary'])==set(["apps/android/naxa-services/src/main/res/drawable/services_brand.png","apps/android/naxa-services/src/main/res/drawable/services_launcher.png","apps/android/naxa-services/src/main/res/mipmap-mdpi/ic_services.png","apps/android/naxa-services/src/main/res/mipmap-hdpi/ic_services.png","apps/android/naxa-services/src/main/res/mipmap-xhdpi/ic_services.png","apps/android/naxa-services/src/main/res/mipmap-xxhdpi/ic_services.png","apps/android/naxa-services/src/main/res/mipmap-xxxhdpi/ic_services.png","apps/android/naxa-services/src/main/res/drawable/naxa_master.png","apps/android/naxa-services/src/main/res/drawable-nodpi/services_start_family.webp","apps/android/naxa-services/src/main/res/drawable-nodpi/services_start_jour.webp","apps/android/naxa-services/src/main/res/drawable-nodpi/services_start_nuit.webp"])
