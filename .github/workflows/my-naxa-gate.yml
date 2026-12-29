@@ -33,7 +33,7 @@ jobs:
   control:
     if: >-
       github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main' && github.run_attempt == '1' &&
-      ((github.event_name == 'push' && github.event.before == 'ef189f2702d044c745cfab3940bdf4b01a34d4a6' && github.event.forced == false) ||
+      ((github.event_name == 'push' && github.event.before == '0d1ba8139d0b6447d4b49664da72af294eb1992b' && github.event.forced == false) ||
       (github.event_name == 'workflow_dispatch' && github.sha == inputs.revision))
     environment: production
     runs-on: ubuntu-24.04
@@ -41,7 +41,7 @@ jobs:
     env:
       OPERATION: ${{ inputs.operation || 'inspect' }}
       EXPECTED: ${{ inputs.deployment || 'inspect' }}
-      PARENT: 'ef189f2702d044c745cfab3940bdf4b01a34d4a6'
+      PARENT: '0d1ba8139d0b6447d4b49664da72af294eb1992b'
     steps:
       - name: Récepteur à usage unique
         if: github.event_name == 'workflow_dispatch' && (inputs.operation == 'publish-360' || inputs.operation == 'receive')
@@ -222,8 +222,10 @@ jobs:
               need(a[2]=="success" and a[3]==BRANCH,"CANONICAL")
               need((a[0]==BASE and a[1]==OLD) or (a[0]!=BASE and a[1]==NEW and not a[0].startswith("c9af0bef")),"DRIFT")
               return a
-          def snapshot(read):
+          def snapshot(read,diagnose=False):
               current=canon(read("")["result"])
+              blocked={}
+              if diagnose:emit("CANON_BASE" if current[0]==BASE else "CANON_TARGET")
               seen={}
               total=None
               for page in range(1,101):
@@ -238,11 +240,28 @@ jobs:
                   for item in rows:
                       uid,commit,state,ref=info(item)
                       need(uid not in seen,"PAGE_DRIFT")
-                      need(state in ("success","failure","canceled","skipped"),"BUSY")
+                      if state not in ("success","failure","canceled","skipped"):
+                          need(diagnose,"BUSY")
+                          name=item["latest_stage"].get("name")
+                          reason=item.get("skip_reason")
+                          kind=state if state in ("idle","active") else "unknown"
+                          name=name if name in ("queued","initialize","clone_repo","build","deploy") else "unknown"
+                          reason=reason if reason in ("commit_message","production_deployments_disabled","path_config","branch_config","pages_to_workers_conversion","superseded_queued_build") else "unspecified"
+                          flags=[kind,name,reason,"skipped" if item.get("is_skipped") is True else "unconfirmed",
+                                 "ended" if item["latest_stage"].get("ended_on") else "no_end",
+                                 "active" if any(x.get("status")=="active" for x in item.get("stages") or []) else "no_active",
+                                 "target" if commit==NEW else "other"]
+                          marker="_".join(flags).upper()
+                          blocked[marker]=blocked.get(marker,0)+1
                       seen[uid]=(commit,state,ref)
                   if not rows or (total is not None and len(seen)==total):break
               else:raise Stop("PAGINATION")
               need(total is None or len(seen)==total,"INCOMPLETE")
+              if diagnose:
+                  emit("HISTORY_"+str(len(seen)))
+                  if any(v[0]==NEW for v in seen.values()):emit("TARGET_IN_PRODUCTION_HISTORY")
+                  for marker,n in sorted(blocked.items()):emit("REVIEW_"+marker+"_"+str(n))
+                  need(not blocked,"BUSY")
               need(seen.get(current[0])==current[1:] and seen.get(BASE)==(OLD,"success",BRANCH),"RESTORE")
               need(canon(read("")["result"])==current,"RACE")
               return current[0],seen
@@ -250,7 +269,7 @@ jobs:
               need(not any(v[0]==NEW for v in seen.values()),"PRIOR_TARGET")
           def flow(action,expected,read,stage,publish,revert,index,verify=static,cors=staff):
               need(action in ("inspect","receive","publish-360","restore-360"),"MODE")
-              uid,history=snapshot(read)
+              uid,history=snapshot(read,action=='inspect')
               emit("BASE_ACTIVE" if uid==BASE else "TARGET_ACTIVE_"+uid)
               if action=="inspect":
                   if uid==BASE and any(v[0]==NEW for v in history.values()):emit("PRIOR_TARGET")
