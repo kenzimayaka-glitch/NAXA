@@ -1,10 +1,11 @@
-name: Edu · Programme, dates et décisions par rôle
+name: Edu · Release sans signature, provenance et manifeste
 on:
   push:
     branches: ['work/edu22-start-lecture']
     paths: ['.github/workflows/edu22-lecture.yml']
 permissions:
   contents: read
+  actions: read
 jobs:
   auth:
     if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/work/edu22-start-lecture'
@@ -15,17 +16,6 @@ jobs:
       LANE: ea
       PGDATABASE: campus237_cases_ci
       PACK: "98ab932ffbeff13a5b77c11fa6fa9000b0d02fe392730ecc1dcc77f7c8da86c1"
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_DB: campus237_cases_ci
-          POSTGRES_HOST_AUTH_METHOD: trust
-        ports:
-          - 127.0.0.1:5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s --health-timeout 5s --health-retries 15
     steps:
       - name: Préparer une réception à usage unique
         id: delivery
@@ -126,9 +116,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22.17.0'
-      - name: Installer les dépendances du registre isolé
-        working-directory: audrey
-        run: npm install --ignore-scripts --no-audit --no-fund --no-save --no-package-lock pg@8.16.3 pdf-lib@1.17.1 livekit-server-sdk@2.13.3 @ffmpeg-installer/linux-x64@4.1.0
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -155,131 +142,87 @@ jobs:
               }
           }
           GROOVY
-      - name: Compiler la variante de recette sans identité de production
-        id: compilation
+      - name: Assembler et inspecter la distribution sans signature
         working-directory: audrey
         env:
-          NAXA_EDU_PORTAL_URL: https://edu.invalid
-          NAXA_EDU_SUPABASE_URL: https://edu.invalid
-          NAXA_EDU_PUBLISHABLE_KEY: sb_publishable_syntheticfixture
+          GH_TOKEN: ${{ github.token }}
         run: |
-          set -euo pipefail
-          sudo chown "$(id -u):$(id -g)" /dev/kvm
-          sudo chmod 600 /dev/kvm
-          gradle --no-daemon --configure-on-demand --max-workers=2 :campus237:assembleDebug :campus237:assembleDebugAndroidTest
-          find apps/android/campus237/build/intermediates/merged_manifests -name AndroidManifest.xml | head -1 | xargs grep -oE 'android.permission.[A-Z_]+' | sort -u
-          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump permissions apps/android/campus237/build/outputs/apk/debug/*.apk | grep "^uses-permission"
-          cat >"$RUNNER_TEMP/auth.sh" <<'SH'
-          set -euo pipefail
-          api="$1"
-          out="proof/$api"
-          mkdir -p "$out"
-          pkg=cm.naxa.campus237
-          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "$api"
-          echo "EDU_APK $api $(sha256sum audrey/apps/android/campus237/build/outputs/apk/debug/*.apk | cut -d' ' -f1) $(sha256sum audrey/apps/android/campus237/build/outputs/apk/androidTest/debug/*.apk | cut -d' ' -f1)"
-          adb install -t audrey/apps/android/campus237/build/outputs/apk/debug/*.apk
-          adb install -t audrey/apps/android/campus237/build/outputs/apk/androidTest/debug/*.apk
-          failed=0
-          instrument(){
-            adb shell am instrument -w -e locale "$lang" -e class "$pkg.$1" "$pkg.test/androidx.test.runner.AndroidJUnitRunner" >"$RUNNER_TEMP/report-$api"
-            grep -E '^(OK |Tests run:|[0-9]+\)|[[:space:]]*at cm.naxa.campus237.|java.lang.AssertionError|androidx.compose.ui.test.junit4.|java.util.concurrent.TimeoutException|FAILURES|java.lang.[A-Za-z]+(Error|Exception):|INSTRUMENTATION_|Process crashed|androidx.test|androidx.compose.ui.test.ComposeTimeoutException|Reason:|Failed to assert|Expected exactly)' "$RUNNER_TEMP/report-$api" | cut -c1-190 | head -24 || true
-            if grep -q "^OK ($2 tests\{0,1\})" "$RUNNER_TEMP/report-$api"; then echo "EDU_VALID $api $lang $1"; else failed=1; fi
-          }
-          lang=alpha
-          theme=no
-          minimal=no
-          adb shell settings put global animator_duration_scale 1
-          adb shell settings put system font_scale 1.0
-          [[ "$(adb get-serialno)" == emulator-* ]] && test "$api" = 35 || exit 1
-          adb shell wm size 540x960
-          adb shell wm density 200
-          adb shell settings put global animator_duration_scale 1
-          adb shell settings put system font_scale 1.0
-          observe(){
-            for _ in $(seq 1 90);do
-              if adb shell run-as "$pkg" ls files/motion/ready >/dev/null 2>&1;then break;fi
-              sleep 0.4
-            done
-            adb shell run-as "$pkg" ls files/motion/ready >/dev/null 2>&1 || return 1
-            adb shell 'echo $$ > /data/local/tmp/edupid; exec screenrecord --size 576x1024 --bit-rate 2200000 --time-limit 150 /sdcard/edu-story.mp4' > "$RUNNER_TEMP/recorder.log" 2>&1 &
-            recording=$!
-            sleep 1
-            adb shell run-as "$pkg" touch files/motion/recording
-            for _ in $(seq 1 250);do
-              if adb shell run-as "$pkg" ls files/motion/done >/dev/null 2>&1;then break;fi
-              if ! adb shell pidof "$pkg" >/dev/null;then break;fi
-              sleep 0.5
-            done
-            adb shell 'p=$(cat /data/local/tmp/edupid); if [ "$(cat /proc/$p/comm)" = screenrecord ];then kill -2 "$p";fi' || true
-            wait "$recording" || true
-            adb shell run-as "$pkg" touch files/motion/saved
-            adb pull /sdcard/edu-story.mp4 "$out/story.mp4"
-            test -s "$out/story.mp4" || return 1
-            if command -v ffprobe >/dev/null;then
-              ffprobe -v error -show_entries stream=codec_type,codec_name,width,height,duration,nb_frames "$out/story.mp4" > "$out/media.txt"
-              cat "$out/media.txt"
-              grep -q 'codec_type=video' "$out/media.txt"
-              ! grep -q 'codec_type=audio' "$out/media.txt"
-            fi
-            sha256sum "$out/story.mp4"
-          }
-          bin=audrey/node_modules/@ffmpeg-installer/linux-x64/ffmpeg
-          "$bin" -loglevel error -f lavfi -i 'testsrc2=size=240x136:rate=12' -t 6 -an -c:v libx264 -pix_fmt yuv420p -b:v 70k -movflags +faststart "$RUNNER_TEMP/workshop.mp4"
-          test "$(stat -c%s "$RUNNER_TEMP/workshop.mp4")" -lt 180000
-          node audrey/apps/web/campus237/test/workshop-studio.pg.mjs --serve >"$RUNNER_TEMP/studio.log" 2>&1 &
-          service=$!
-          trap 'kill "$service" 2>/dev/null || true' EXIT
-          for _ in {1..36};do
-            if grep -q EDU_STUDIO_READY "$RUNNER_TEMP/studio.log";then break;fi
-            sleep 0.4
-          done
-          grep -q EDU_STUDIO_READY "$RUNNER_TEMP/studio.log" || { grep -E '^([A-Za-z]+Error|error:| +at file:)' "$RUNNER_TEMP/studio.log" | head -8;exit 1; }
-          adb reverse tcp:18095 tcp:18095
-          observe &
-          obs=$!
-          instrument 'EduStudioTest#programmeReview' 1
-          wait "$obs" || failed=1
-          adb logcat -d -v raw -s EduMotion:I '*:S' | tr -d '\r' | grep -E '^EDU_STUDIO [a-zA-Z0-9_-]+$' | tee "$out/story.txt" || failed=1
-          grep -E '^EDU_(STUDIO_READY|HTTP_DENIED|TRANSITIONS)' "$RUNNER_TEMP/studio.log" || true
-          grep -qx 'EDU_STUDIO COMPLETE' "$out/story.txt" || failed=1
-          adb shell run-as "$pkg" ls files/motion | tr -d '\r' > "$RUNNER_TEMP/shots"
-          while read -r n; do
-            if [[ "$n" =~ ^[a-z0-9_-]+\.png$ ]]; then adb exec-out run-as "$pkg" cat "files/motion/$n" > "$out/$n"; fi
-          done < "$RUNNER_TEMP/shots"
-          API=$api python3 - <<'PY'
-          import hashlib,pathlib,os
-          files=list(pathlib.Path("proof/"+os.environ.get("API","35")).rglob("*.png"))
-          digests=[]
-          for f in sorted(files):
-            b=f.read_bytes()
-            assert b[:4]==b'\x89PNG' and b[-8:-4]==b'IEND'
-            digests.append(hashlib.sha256(b).hexdigest()+"  "+f.name)
-          print("EDU_CAPTURES",len(files),len(set(x[:64] for x in digests)))
-          pathlib.Path("proof/"+os.environ["API"]+"/sha256.txt").write_text("\n".join(digests)+"\n")
-          assert len(files)>=10
+          python3 - <<'PY'
+          import subprocess,os,zipfile,json,re,pathlib,hashlib,io
+          root=pathlib.Path('apps/android/campus237')
+          base=subprocess.check_output(['gh','api','repos/'+os.environ['GITHUB_REPOSITORY']+'/actions/artifacts/18034873784/zip'])
+          assert hashlib.sha256(base).hexdigest()=='815f1ba0872426af568c05df18f3df3ab6312aef285ca760e9fc058c769d01b4'
+          with zipfile.ZipFile(io.BytesIO(base)) as z:
+              dex=b'\x00'.join(z.read(n) for n in z.namelist() if n.endswith('.dex'))
+          urls=set(re.findall(rb'https://[a-z]{20}\.supabase\.co(?=\x00)',dex))
+          keys=set(re.findall(rb'sb_publishable_[A-Za-z0-9_-]{12,256}(?=\x00)',dex))
+          assert len(urls)==len(keys)==1
+          url=next(iter(urls)).decode()
+          public=next(iter(keys)).decode()
+          print('::add-mask::'+public,flush=True)
+          print('::add-mask::'+url,flush=True)
+          del base,dex
+          env={k:v for k,v in os.environ.items() if k!='GH_TOKEN'}
+          env.update(NAXA_EDU_SUPABASE_URL=url,NAXA_EDU_PORTAL_URL=url,NAXA_EDU_PUBLISHABLE_KEY=public)
+          subprocess.run(['gradle','--no-daemon','--configure-on-demand','--max-workers=2',':campus237:assembleRelease'],env=env,check=True)
+          apk,=(root/'build/outputs/apk/release').glob('*unsigned.apk')
+          tools=pathlib.Path(os.environ['ANDROID_HOME'])/'build-tools/35.0.0'
+          def call(tool,*args):
+              return subprocess.check_output([tools/tool,*args])
+          badging=call('aapt','dump','badging',apk).decode()
+          assert re.search("package: name='cm.naxa.campus237' versionCode='22' versionName='0.7.2'",badging)
+          assert "sdkVersion:'26'" in badging and "targetSdkVersion:'35'" in badging
+          assert "launchable-activity: name='cm.naxa.campus237.MainActivity'" in badging and 'application-debuggable' not in badging
+          call('zipalign','-c','4',apk)
+          signed=subprocess.run([tools/'apksigner','verify',apk],capture_output=True)
+          assert signed.returncode==1 and b'DOES NOT VERIFY' in signed.stderr+signed.stdout
+          tree=call('aapt','dump','xmltree',apk,'AndroidManifest.xml').decode()
+          assert 'edu_lab_network' not in tree and 'WakeLabService' not in tree
+          for key in ['allowBackup','usesCleartextTraffic']:
+              assert re.search('android:'+key+r'\([^)]*\)=\(type 0x12\)0x0\b',tree)
+          assert 'cm.naxa.campus237.CampusWakeService' in tree and 'android.permission.BIND_JOB_SERVICE' in tree
+          with zipfile.ZipFile(apk) as z:
+              names=z.namelist()
+              assert len(set(names))==len(names) and z.testzip()==None
+              files=[n for n in names if n.endswith('.dex')]
+              dex=b'\x00'.join(z.read(n) for n in files)
+              assert set(re.findall(rb'https://[a-z]{20}\.supabase\.co(?=\x00)',dex))==urls
+              assert set(re.findall(rb'sb_publishable_[A-Za-z0-9_-]{12,256}(?=\x00)',dex))==keys
+              bad=[b'EduStudioTest',b'LAB ONLY - NOT OFFICIAL',b'EDU_STUDIO_READY',b'workshop-studio.pg.mjs',b'Private sample',b'loopback.pem',b'Lcm/naxa/campus237/LabQueue;',b'edu.invalid',b'syntheticfixture',b'edu-lab-toggle',b'edu-demo-add',b'duo_synthetic_outbox_v1.db',b'00000000-0000-4000-8000-000000000001',b'Lcm/naxa/campus237/test/LabSpeech;',b'WakeLabService',b'EduReaderTest',b'EduWorkshopChangeTest',b'http://10.0.2.2',b'https://10.0.2.2']
+              flags={s.decode():dex.count(s) for s in bad if s in dex}
+              paths=[]
+              for f in [root/'src/main',root/'src/release',pathlib.Path('packages/duo-android/src/main'),pathlib.Path('packages/core-android/src/main')]:
+                  for p in f.rglob('*'):
+                      if p.suffix in ['.kt','.java','.xml'] and re.search(rb'(localhost|127\.0\.0\.1|10\.0\.2\.2|edu\.invalid|syntheticfixture|duo_synthetic_outbox_v1)',p.read_bytes(),re.I): paths.append(str(p))
+              local={a.decode():dex.count(a) for a in [b'localhost',b'127.0.0.1',b'10.0.2.2']}
+              assert not any(n.endswith(('.mp4','.mov','.mkv','.mp3','.wav','.webm')) for n in names)
+              assert not any(local.values()),'Unexpected local origin'
+              assert not any('edu_lab_network' in n for n in names)
+              wanted={p.stem:hashlib.sha256(p.read_bytes()).hexdigest() for p in (root/'src/main/res/drawable-nodpi').glob('edu_start_*.webp')}
+              assert len(wanted)==3 and len(set(wanted.values()))==3
+              members=[hashlib.sha256(z.read(n)).hexdigest() for n in names if n.startswith('res/')]
+              copies={k:members.count(v) for k,v in wanted.items()}
+              print("EDU_LOGOS",copies,flush=True)
+              assert all(c==1 for c in copies.values()),"Unexpected compressed assets"
+              assert not any('loopback' in n or 'workshop.mp4' in n for n in names)
+              assert set(n.split('/')[1] for n in names if n.startswith('lib/') and n.endswith('.so'))=={'armeabi-v7a','arm64-v8a','x86','x86_64'}
+              selectors=['projectReport','WorkshopStudioKt','studio-reference','studio-retire-confirm','studio-list-cover','studio-detail-cover']
+              assert all(x.encode() in dex for x in selectors)
+              print("EDU_STUDIO_RELEASE",len(selectors),"anchors present, no lab code or media")
+              manifest=dict(studioMarkers=selectors,startAssets=wanted,source=os.environ['SOURCE'],pack=os.environ['PACK'],package='cm.naxa.campus237',version='0.7.2',versionCode=22,minSdk=26,targetSdk=35,bytes=apk.stat().st_size,sha256=hashlib.sha256(apk.read_bytes()).hexdigest(),manifestSha256=hashlib.sha256(z.read('AndroidManifest.xml')).hexdigest(),dex=len(files),abis=sorted(set(n.split('/')[1] for n in names if n.startswith('lib/') and n.endswith('.so'))),permissions=sorted(set(re.findall(r"uses-permission(?:-sdk-\d+)?: name='([^']+)'",badging))),unsigned=True,aligned=True,cleartext=False,backup=False,debuggable=False,historicalClientVerified=True,baseline=18034873784,forbidden=flags,appLocalOrigins=paths,sdkOrLibraryTextOccurrences=local)
+          out=pathlib.Path('../proof')
+          out.mkdir(exist_ok=True)
+          (out/'manifest.json').write_text(json.dumps(manifest,sort_keys=True,indent=2)+'\n')
+          print('EDU_RELEASE',json.dumps(manifest,sort_keys=True))
+          assert not flags and not paths,'Release contains lab references'
           PY
-          test "$failed" = 0
-          SH
-      - name: Edu · Studio API 35
-        if: ${{ !cancelled() && steps.compilation.outcome == 'success' }}
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 35
-          arch: x86_64
-          target: default
-          profile: pixel_6
-          avd-name: eduAuth35
-          disk-size: 4096M
-          emulator-boot-timeout: 420
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-front emulated -camera-back none
-          disable-animations: false
-          script: bash "$RUNNER_TEMP/auth.sh" 35
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: edu22-start
-          path: proof/
+          name: edu22-manifest
+          path: proof/manifest.json
           retention-days: 7
-      - name: Fermer la recette
+          if-no-files-found: warn
+      - name: Effacer le dossier de travail du runner
         if: always()
         run: rm -f -- "$RUNNER_TEMP/recipient.key" && rm -rf -- "$GITHUB_WORKSPACE/audrey"
