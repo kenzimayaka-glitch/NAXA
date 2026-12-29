@@ -50,7 +50,7 @@ class ServicesDepth {
         val local=workspaceContext(ctx,config)
         val api=AuthApi(local)
         val prefs=NaxaServicesPreferences(local)
-        val user=AuthAccount(member,"QA","promoter",org,"Atelier","multi_site_network",lang,listOf(a),
+        val user=AuthAccount(member,"QA",role.value,org,"Atelier","multi_site_network",lang,listOf(a),
             listOf(AuthSite(a,"","Nord","","")),"coiffure")
         val s=AuthSession("","",3600L,false,user,"synthetic")
         target.value=d
@@ -61,7 +61,7 @@ class ServicesDepth {
                 androidx.activity.compose.LocalActivityResultRegistryOwner provides ctx){
                 NaxaServicesTheme(light=lang!="ar"){
                     Surface(Modifier.fillMaxSize()){
-                        ErpScreen(false,target.value,api,s,repo,"QA",user.roleCode,true,{}, {opened.value=it;target.value=it},{loggedOut.value=true},null,{},prefs,lang,{},{},"coiffure",{},false,0,{},{})
+                        ErpScreen(false,target.value,api,s,repo,"QA",role.value,true,{}, {opened.value=it;target.value=it},{loggedOut.value=true},null,{},prefs,lang,{},{},"coiffure",{},false,0,{},{})
                     }
                 }
             }
@@ -72,6 +72,15 @@ class ServicesDepth {
         val img=ui.onRoot().captureToImage().asAndroidBitmap()
         ui.activity.openFileOutput("qa-"+name+".png",0).use {check(img.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it))}
         note("DISPLAY "+name)
+    }
+    @Test fun stockRemainsHidden(){
+        role.value="hair_stylist"
+        mount(AppRoute.MENU,"fr")
+        ui.onNodeWithTag("ns-module-search").performScrollTo().performTextReplacement("stock")
+        ui.onNodeWithTag("ns-module-search").performImeAction()
+        ui.onNodeWithTag("ns-module-STOCK").assertDoesNotExist()
+        check(opened.value!=AppRoute.STOCK)
+        note("PASS RESTRICTED")
     }
     @Test fun popupFilterAndNavigation(){
         mount(AppRoute.MENU,"fr")
@@ -102,6 +111,8 @@ class ServicesDepth {
         ui.onNodeWithText("Aucun résultat. Essayez un autre mot.").assertDoesNotExist()
         input.performTextReplacement("stock")
         input.performImeAction()
+        input.assertTextContains("stock")
+        shot("QUERY")
         ui.onNodeWithTag("ns-module-menu").performScrollToNode(hasTestTag("ns-module-STOCK"))
         ui.onNodeWithTag("ns-module-STOCK").assertIsDisplayed().performClick()
         ui.waitForIdle()
