@@ -8,13 +8,13 @@ permissions:
   actions: read
 jobs:
   navigation:
-    if: github.repository == 'kenzimayaka-glitch/NAXA'
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.event_name == 'push' && github.ref == 'refs/heads/ci/agricolte-immersion-09-20261229' && github.run_attempt == 1
     runs-on: ubuntu-24.04
-    timeout-minutes: 110
+    timeout-minutes: 65
     env:
-      SOURCE: ddb3f69ae4ce7cb0fb31d872c9e9025af92c2425
-      CHECKSUM: e017345b0c8aa9726b18cf83bea096b8a22e9ca1494d82a86b03aeea96919983
-      APP: agricolte-ux9
+      SOURCE: 7a528ccd72aa4ebfc3adddf034cd8bbbcc02bec7
+      CHECKSUM: 5a5312dc9794ed80fef6d7aa93f119b3f1bf7a0f34926ff5f1993442ba35b6f1
+      APP: agricolte-ux12
     steps:
       - name: Préparer le canal éphémère du runner
         id: delivery
@@ -71,7 +71,7 @@ jobs:
           assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
           pkg=json.loads(zlib.decompress(plain))
           assert pkg['ref']==os.environ["SOURCE"]
-          assert len(pkg["manifest"])==331 and all(x.startswith("apps/android/kultiva/") for x in pkg["manifest"])
+          assert len(pkg["manifest"])==339 and all(x.startswith("apps/android/kultiva/") for x in pkg["manifest"])
           for p,(mode,digest,size) in pkg['manifest'].items():
               assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
               b=base64.b64decode(pkg['files'][p])
@@ -106,17 +106,16 @@ jobs:
           mkdir -p "$(dirname "$f")"
           cp "asset/integration/FAMILLE-NAXA/$f" "$f"
           test "$(git hash-object "$f")" = 5ca2044f7333f1e6600f23caf6c9f4741ce77d9e
-      - name: Incorporer la photographie historique et contrôler son empreinte
+      - name: Vérifier les cinq ressources originales du kit privé
         run: |
-          bash apps/android/kultiva/prepare-hero.sh
-          for pause in 0 20 60 100; do
-            sleep "$pause"
-            if bash apps/android/kultiva/prepare-fonts.sh; then ready=1; break; else code=$?; fi
-            test "$code" = 22 || exit "$code"
-          done
-          test "${ready:-0}" = 1
+          set -eu
+          echo "d9582448ee1909fb85ddd0f67edf7351662334656081d3041f19125fffa21234  apps/android/kultiva/src/main/assets/agricolte_hero.jpg" | sha256sum -c -
+          echo "5b9321a4298cfeb6b34354164a1c3afc3db114569984c502b9b35d988fd58c57  apps/android/kultiva/src/main/assets/field-fonts/inter-OFL.txt" | sha256sum -c -
+          echo "29160a80ff49ddcab2c97711247e08b1fab27a484a329ce8b813d820dc559031  apps/android/kultiva/src/main/assets/field-fonts/inter.ttf" | sha256sum -c -
+          echo "995c7199cab65954f545996326755daee7b63cc6b42b06c13da1f9502ab08a99  apps/android/kultiva/src/main/assets/field-fonts/plus-jakarta-sans-OFL.txt" | sha256sum -c -
+          echo "89b3fb38aa0d275d7a731d0d817a4f1622b316b4d7fbdedcf02ee9099ff68bc8  apps/android/kultiva/src/main/assets/field-fonts/plus-jakarta-sans.ttf" | sha256sum -c -
       - id: build
-        name: Compiler le paquet non signé et les sondes natives
+        name: Vérifier la Release, les droits et le banc sans clé officielle
         run: |
           set -eu
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' 'platform-tools' >/dev/null
@@ -134,7 +133,71 @@ jobs:
               }
           }
           GRADLE
-          tasks=(assembleRelease assembleDebug assembleDebugAndroidTest)
+          for file in RoomFarmRepository.kt AgricolteFamilyLaunch.kt; do
+            echo "AGRI_INTEGRATED $file $(sha256sum "$app/src/main/java/cm/naxa/kultiva/$file" | cut -d' ' -f1)"
+          done
+          cd "$app/src/main/java/cm/naxa/kultiva"
+          echo "c94e9661e0cd0b84a202c022ef386593781e51d4385ee875132967dbb54c3933  RoomFarmRepository.kt" | sha256sum -c -
+          echo "60d45b5c223258a0a0ac1c335dfe2482b3369c489f985d0b7624df5a9489cd81  AgricolteFamilyLaunch.kt" | sha256sum -c -
+          cd "$GITHUB_WORKSPACE"
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          mkdir -p "$RUNNER_TEMP/bundle"
+          tasks=(assembleRelease testReleaseUnitTest --tests cm.naxa.kultiva.HostedSessionTest)
+          build_ok=0
+          for backoff in 0 35; do
+            sleep "$backoff"
+            if timeout -k 20s 22m gradle -I "$RUNNER_TEMP/central.gradle" --no-daemon -Dorg.gradle.internal.repository.max.retries=2 -Dorg.gradle.internal.repository.initial.backoff=3000 --max-workers=2 -Dorg.gradle.jvmargs="-Xmx6g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" -p apps/android/kultiva --stacktrace "${tasks[@]}" >"$RUNNER_TEMP/build.log" 2>&1; then
+              build_ok=1
+              break
+            fi
+            grep -Eq 'status code 429|status code 50[234]|timed out|Connection reset' "$RUNNER_TEMP/build.log" || break
+            grep -Eo 'https://[[:alnum:].-]+/' "$RUNNER_TEMP/build.log" | grep -E '^https://(repo.maven.apache.org|plugins.gradle.org|dl.google.com|repo1.maven.org|services.gradle.org)/$' | sort | uniq -c | head -8 || true
+            echo AGRI_BUILD_THROTTLED
+          done
+          test "$build_ok" = 1 || {
+            grep -Ei '(^e: |D8:|Caused by:|.class|too (large|many|long)|exceeds|limit of |cannot fit)' "$RUNNER_TEMP/build.log" | grep -Eo '[[:alnum:]_$-]+\.class|[[:alnum:]]+\.kt:[0-9]+:[0-9]+|[Tt]oo (large|many|long)|[Ff]ile name too long|[Mm]ethod too large|[Mm]ethod code|[Rr]egister|[Pp]arameter|[Ll]imit of [0-9]+|[Cc]ompilation failed|[Ss]tack [Mm]ap|[Dd]uplicate class|[Cc]annot fit|[Jj]ava heap space|[Mm]aximum|[Nn]o space left|[Ii]nvalid [[:alnum:]]+|[Uu]nresolved reference' | cut -c1-130 | sort | uniq -c | head -40 || true
+            grep -Eo '[[:alnum:]]+\.kt:[0-9]+:[0-9]+' "$RUNNER_TEMP/build.log" | head -30 || true
+            grep -Eo 'Could not (resolve|download|find|GET|HEAD)|[a-zA-Z]+Exception|[a-zA-Z]+Error|timed out|[Uu]nresolved reference|Failed to install|[Dd]aemon disappeared|status code [0-9]+|not found|> Task :[a-zA-Z]+ FAILED|Could not determine|No space left|out of memory|Unable to resolve|[Cc]onnection reset' "$RUNNER_TEMP/build.log" | sort | uniq -c | head -30 || true
+            grep -Eo '[[:alnum:]]+Test > [[:alnum:]_]+ FAILED|[[:alnum:]]+Test\.kt:[0-9]+|[0-9]+ tests completed, [0-9]+ failed' "$RUNNER_TEMP/build.log" | head -30 || true
+            grep -Eo 'Missing class [a-zA-Z0-9_.]+|[a-zA-Z]+Exception|:[a-zA-Z]+ FAILED|[a-zA-Z_.]+.kts:[0-9]+|Unresolved reference|[a-z]+ failed|[a-zA-Z]+Error|Compilation error|[a-zA-Z]+ requires opt-in' "$RUNNER_TEMP/build.log" | grep -v 'cm\.naxa' | sort | uniq -c | head -20 || true
+            grep -Eo 'Argument type mismatch|Cannot infer type|Cannot access|No parameter with name|must be marked|Return type mismatch|Overload resolution ambiguity|Unresolved reference|opt-in' "$RUNNER_TEMP/build.log" | sort | uniq -c || true
+            exit 1
+          }
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          mkdir -p "$RUNNER_TEMP/bundle"
+          apk=$(find "$app/build/outputs/apk/release" -name '*-unsigned.apk' -print -quit)
+          "$tools/zipalign" -c -P 16 4 "$apk"
+          if "$tools/apksigner" verify "$apk" >/dev/null 2>&1; then exit 1; fi
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/info"
+          grep -q "^package: name='cm.naxa.kultiva' versionCode='12' versionName='0.2.4'" "$RUNNER_TEMP/info"
+          ! grep -q 'application-debuggable' "$RUNNER_TEMP/info" || exit 1
+          "$tools/aapt" dump xmltree "$apk" AndroidManifest.xml >"$RUNNER_TEMP/tree"
+          ! grep -q 'android:testOnly' "$RUNNER_TEMP/tree" || exit 1
+          cp "$apk" "$RUNNER_TEMP/bundle/Agricolte-0.2.4-12-unsigned.apk"
+          echo "AGRI_UNSIGNED $(stat -c %s "$apk") $(sha256sum "$apk" | cut -d' ' -f1)"
+
+          python3 - <<'UNIT'
+          import xml.etree.ElementTree as ET
+          suite=ET.parse('apps/android/kultiva/build/test-results/testReleaseUnitTest/TEST-cm.naxa.kultiva.HostedSessionTest.xml').getroot()
+          assert int(suite.get('tests'))==19 and not any(int(suite.get(k)) for k in ('skipped','errors','failures'))
+          print("AGRI_PLANS_AUTH",suite.get('tests'))
+          UNIT
+          mv "$app/build/outputs/apk/release" "$RUNNER_TEMP/non-distribuable"
+          mkdir -p "$app/src/release"
+          test ! -e "$app/src/release/AndroidManifest.xml"
+          echo '<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:testOnly="true"/></manifest>' > "$app/src/release/AndroidManifest.xml"
+          mkdir -p "$app/src/androidTest/java/cm/naxa/kultiva"
+          cat >> "$app/build.gradle.kts" <<'GRADLE'
+          
+          android {
+              testBuildType = "release"
+              buildTypes.getByName("release") {
+                  isDebuggable = false
+                  signingConfig = signingConfigs.getByName("debug")
+              }
+          }
+          GRADLE
+          tasks=(assembleRelease assembleReleaseAndroidTest)
           build_ok=0
           for backoff in 0 35; do
             sleep "$backoff"
@@ -156,29 +219,36 @@ jobs:
             exit 1
           }
           apk=$(find "$app/build/outputs/apk/release" -name '*.apk' -print -quit)
-          testapk=$(find "$app/build/outputs/apk/androidTest/debug" -name '*.apk' -print -quit)
-          debugapk=$(find "$app/build/outputs/apk/debug" -name '*.apk' -print -quit)
-          cp "$debugapk" "$RUNNER_TEMP/debug.apk"
-          cp "$testapk" "$RUNNER_TEMP/test.apk"
+          testapk=$(find "$app/build/outputs/apk/androidTest/release" -name '*.apk' -print -quit)
           tools="$ANDROID_HOME/build-tools/36.0.0"
           mkdir -p "$RUNNER_TEMP/bundle"
           "$tools/zipalign" -c -P 16 4 "$apk"
-          ! "$tools/apksigner" verify "$apk" >/dev/null 2>&1 || exit 1
           "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/info"
-          grep -q "^package: name='cm.naxa.kultiva' versionCode='9' versionName='0.2.4'" "$RUNNER_TEMP/info"
+          grep -q "^package: name='cm.naxa.kultiva' versionCode='12' versionName='0.2.4'" "$RUNNER_TEMP/info"
           ! grep -q 'application-debuggable' "$RUNNER_TEMP/info" || exit 1
-          cp "$apk" "$RUNNER_TEMP/bundle/Agricolte-0.2.4-9-unsigned.apk"
-          echo "AGRI_UNSIGNED $(stat -c %s "$apk") $(sha256sum "$apk"|cut -d' ' -f1)"
-          echo "AGRI_DEBUG $(sha256sum "$debugapk"|cut -d' ' -f1)"
-          echo "AGRI_TEST $(sha256sum "$testapk"|cut -d' ' -f1)"
+          cp "$apk" "$RUNNER_TEMP/lab.apk"
+          cp "$testapk" "$RUNNER_TEMP/test.apk"
+          echo AGRI_RELEASE_LAB "$(sha256sum "$apk"|cut -d' ' -f1)" "$(sha256sum "$testapk"|cut -d' ' -f1)"
+          python3 - <<'MATCH'
+          from pathlib import Path
+          import hashlib,os,zipfile
+          d=Path(os.environ['RUNNER_TEMP'])
+          def dex(path):
+              with zipfile.ZipFile(path) as z:
+                  assert z.testzip() is None
+                  return {n:hashlib.sha256(z.read(n)).hexdigest() for n in z.namelist() if n.endswith('.dex') or n.startswith("assets/") or n.startswith("lib/") or n.startswith("res/") or n=='resources.arsc'}
+          a=dex(d/'bundle/Agricolte-0.2.4-12-unsigned.apk')
+          b=dex(d/'lab.apk')
+          assert 'classes.dex' in a
+          print("AGRI_DELTA",len(set(a)^set(b)),sum(a[k]!=b[k] for k in a.keys()&b.keys()),sum(a[k]!=b[k] for k in a.keys()&b.keys() if k.endswith('.dex')))
+          assert a==b
+          print("AGRI_CODE_AND_ASSETS_MATCH",len(a),sum(x.endswith('.dex') for x in a))
+          MATCH
           test -c /dev/kvm
-          if ! test -w /dev/kvm; then
-            sudo chgrp "$(id -g)" /dev/kvm
-            sudo chmod g+rw /dev/kvm
-          fi
+          if ! test -w /dev/kvm; then sudo chgrp "$(id -g)" /dev/kvm; sudo chmod g+rw /dev/kvm; fi
           test -w /dev/kvm
           cat > "$RUNNER_TEMP/access.sh" <<'CHECK'
-          set -Eu
+          set -Eeuo pipefail
           trap 'echo "AGRI_ERROR_LINE $LINENO"' ERR
           serial=$(adb get-serialno)
           [[ "$serial" =~ ^emulator-[0-9]+$ ]]
@@ -187,7 +257,8 @@ jobs:
           monotonic() { python3 -c 'import time; print(time.monotonic_ns()//1000000)'; }
           test "$(line getprop ro.kernel.qemu)" = 1
           pkg=cm.naxa.kultiva
-          dir="$RUNNER_TEMP/results"
+          dir="$RUNNER_TEMP/results-$(line getprop ro.build.version.sdk)"
+          test ! -e "$dir"
           mkdir -p "$dir"
           sleep 10
           api=$(line getprop ro.build.version.sdk)
@@ -198,6 +269,11 @@ jobs:
             echo AGRI_SET_AIRPLANE
             device shell settings put global wifi_on 0
             device shell settings put global mobile_data 0
+            device shell svc wifi disable || { rc=$?; echo AGRI_SVC_wifi "$rc"; test "$rc" = 137; }
+            device shell svc data disable || { rc=$?; echo AGRI_SVC_data "$rc"; test "$rc" = 137; }
+            sleep 6
+            device shell sync
+            test "$(line settings get global wifi_on)" = 0
             echo AGRI_SET_RADIOS
             test "$(line settings get global airplane_mode_on)" = 1
             before=$(line settings get global boot_count)
@@ -216,15 +292,23 @@ jobs:
             [[ "$after" =~ ^[0-9]+$ && "$after" -gt "$before" ]]
             device shell input keyevent KEYCODE_WAKEUP
             device shell input keyevent 82
-            sleep 6
+            sleep 8
+            device shell svc wifi disable || { rc=$?; echo AGRI_SVC_wifi "$rc"; test "$rc" = 137; }
+            device shell svc data disable || { rc=$?; echo AGRI_SVC_data "$rc"; test "$rc" = 137; }
+            device shell settings put global airplane_mode_on 1
+            device shell settings put global wifi_on 0
+            device shell settings put global mobile_data 0
+            sleep 4
             test "$(line settings get global airplane_mode_on)" = 1
             test "$(line settings get global wifi_on)" = 0
             device emu gsm data off >/dev/null
+            echo AGRI_GSM_OFF
             sleep 8
             offline() {
               test "$(line settings get global airplane_mode_on)" = 1 || return 1
               test "$(line settings get global wifi_on)" = 0 || return 1
-              line dumpsys connectivity | awk '/Active default network:/{active++;if($NF!="none")bad++} /state: CONNECTED/{bad++} END{exit(active!=1||bad>0)}' || return 1
+              line dumpsys connectivity | awk '/Active default network:/{active++;if($NF!="none")bad++} /state: CONNECTED/{bad++} END{if(active!=1||bad>0)print "AGRI_NETWORK_REJECT",active+0,bad+0;exit(active!=1||bad>0)}' || return 1
+              echo AGRI_ISOLATED
               for fam in -4 -6; do
                 routes=$(line ip "$fam" route show table main)
                 printf '%s\n' "$routes" | awk '$1=="default"||$1=="Error:"||$1=="RTNETLINK"{bad++} END{exit(bad>0)}' || return 1
@@ -244,7 +328,7 @@ jobs:
             }
           fi
           test "$(line settings get global airplane_mode_on)" = 1
-          start=$(monotonic)
+          offline
           device shell wm size 720x1520
           device shell wm density 320
           if test "$api" -ge 29; then device shell cmd uimode night no; fi
@@ -257,7 +341,7 @@ jobs:
           mkdir -p "$evidence"
           cd "$dir"
           fail=0
-          device install --no-streaming -t "$RUNNER_TEMP/debug.apk" > install
+          device install --no-streaming -t "$RUNNER_TEMP/lab.apk" > install
           grep -q Success install
           device install --no-streaming -t "$RUNNER_TEMP/test.apk" > install
           grep -q Success install
@@ -265,159 +349,20 @@ jobs:
             remote=$(line pm path "$target" | sed -n 's/^package://p')
             [[ "$remote" =~ ^/data/app/.*/base.apk$ ]]
             device pull "$remote" "$dir/copied" >/dev/null 2>&1
-            if test "$target" = "$pkg"; then cmp "$RUNNER_TEMP/debug.apk" "$dir/copied"; else cmp "$RUNNER_TEMP/test.apk" "$dir/copied"; fi
+            if test "$target" = "$pkg"; then cmp "$RUNNER_TEMP/lab.apk" "$dir/copied"; else cmp "$RUNNER_TEMP/test.apk" "$dir/copied"; fi
           done
           offline
           device shell settings put system screen_off_timeout 1800000
-          device shell am start -W -n "$pkg/.MainActivity" >open
-          awk '/^TotalTime:/{print "AGRI_START",$2+0}' open
-          sleep 3
-          device shell input keyevent KEYCODE_HOME
-          sleep 2
-          device shell am start -W -n "$pkg/.MainActivity" >resume
-          awk '/^TotalTime:|^WaitTime:|^LaunchState:/{print "AGRI_RESUME",$1,$2}' resume
-          device shell am start -W --activity-single-top -n "$pkg/.MainActivity" >warm
-          awk '/^TotalTime:|^WaitTime:|^LaunchState:/{print "AGRI_WARM",$1,$2}' warm
-          device shell am force-stop "$pkg"
-          testcase(){
-            local label="$1" expected="$2" names="$3" result=0
-            shift 3
-            echo AGRI_CASE "$label"
-            offline || return 1
-            device shell am force-stop "$pkg"
-            timeout -k 15s 680s adb -s "$serial" shell am instrument -w -e agricolteIsolated true "$@" -e class "$names" cm.naxa.kultiva.test/androidx.test.runner.AndroidJUnitRunner >"$label" 2>&1 || result=$?
-            if test "$result" = 0 && grep -Fq "OK ($expected)" "$label"; then
-              echo AGRI_PASS "$label" "$expected" protected "$(grep -c 'AGRI_SECURE_SKIP=' "$label" || true)"
-              return 0
-            fi
-            echo AGRI_FAIL "$label" "$result"
-            grep -Eo '[a-zA-Z]+Test\.kt:[0-9]+|[A-Za-z]+\.kt:[0-9]+|[a-zA-Z]+Exception|[a-zA-Z]+Error|Tests run: [0-9]+|Failures: [0-9]+|TouchSize [a-zA-Z]+ [0-9.]+ [0-9.]+|No node|No matching|Unable to resolve|Process crashed|INSTRUMENTATION_FAILED|TalkBack[A-Za-z]+|CompactScreenWidth|DoubleScale|WideScreenWidth|NormalScale|Expected exactly|Failed to (assert|perform)|AccessibilityNode|Assertion failed|[0-9]+ nodes|Failed to load|No activities' "$label" | sort | uniq -c | head -32 || true
-            return 1
-          }
-          device shell settings put system font_scale 1.0
-          device shell input keyevent KEYCODE_HOME
-          sleep 2
-          device shell settings put system font_scale 1.0
-          device shell input keyevent KEYCODE_HOME
-          sleep 2
-          testcase actual '1 test' "$pkg.ActualFieldEntryTest" || fail=1
-          device logcat -d -s AGR_START_PROBE:I | grep -Eo 'fieldMs=[0-9]+ first=(true|false)' | tail -1 | sed 's/^/AGRI_ENTRY /' || true
-          device logcat -d -s AGR_START_PROBE:I | grep -Eo 'tabs=[0-9]+ late=[0-9]+ maxUs=[0-9]+ p95Us=[0-9]+ over700=[0-9]+ lost=[0-9]+' | tail -1 | sed 's/^/AGRI_RENDER /' || true
-          for phase in day night; do
-            night=no
-            lang=fr
-            rtl=no
-            if test "$phase" = night; then night=yes; lang=en; rtl=yes; fi
-            device shell input keyevent KEYCODE_HOME
-            sleep 1
-            device shell screenrecord --size 720x1520 --bit-rate 1600000 --time-limit 45 "/sdcard/start-$phase.mp4" >"film-$phase.log" 2>&1 &
-            capture=$!
-            sleep 1
-            testcase "family-$phase" '1 test' "$pkg.FamilyLaunchTest#familyAndLanding" -e night "$night" -e language "$lang" -e rtl "$rtl" || fail=1
-            device shell 'kill -2 $(pidof screenrecord)' >/dev/null 2>&1 || true
-            wait "$capture" || true
-            if device pull "/sdcard/start-$phase.mp4" "$evidence/start-$phase.mp4" >/dev/null 2>&1; then
-              if grep -aq moov "$evidence/start-$phase.mp4" && grep -aq mdat "$evidence/start-$phase.mp4"; then
-                echo AGRI_START_CLIP "$phase" "$(stat -c %s "$evidence/start-$phase.mp4")"
-              else fail=1; fi
-            else echo AGRI_START_CLIP_MISSING "$phase"; fail=1; fi
-          done
-          testcase 'exit' '3 tests' "$pkg.FamilyLaunchTest#interruptedNeverReplays,$pkg.FamilyLaunchTest#destinationReadyDoesNotWaitForAFrame,$pkg.FamilyLaunchTest#genuineTapReachesDestinationDuringReveal" || fail=1
-          device shell settings put global animator_duration_scale 0
-          device shell settings put global transition_animation_scale 0
-          sleep 1
-          testcase 'still' '1 test' "$pkg.FamilyLaunchTest#familyAndLanding" -e reduced yes -e language fr || fail=1
-          device exec-out run-as "$pkg" tar -cf - files/references >"$evidence/start.tar"
-          python3 - "$evidence/start.tar" <<'START' || fail=1
-          import sys,tarfile,hashlib
-          with tarfile.open(sys.argv[1]) as t:
-              frames=[m for m in t if m.name.endswith('.png')]
-              print("AGRI_START_FRAMES",len(frames))
-              for m in frames: assert t.extractfile(m).read(8)==bytes.fromhex('89504e470d0a1a0a')
-              raise SystemExit(int(len(frames)!=20))
-          START
-          device shell settings put global animator_duration_scale 1
-          device shell settings put global transition_animation_scale 1
-          device shell am force-stop "$pkg"
-          device shell pm clear "$pkg" >/dev/null
-          device shell input keyevent KEYCODE_HOME
-          sleep 2
-          testcase changes '4 tests' "$pkg.FieldExperienceTest,$pkg.PlanEvidenceTest" || fail=1
-          testcase refusals '4 tests' "$pkg.DoctorInputAndroidTest,$pkg.SensitiveWindowTest" || fail=1
-          device shell pm grant "$pkg" android.permission.CAMERA
-          testcase lens '1 test' "$pkg.LensDeviceTest" || fail=1
-          device shell am force-stop "$pkg"
-          device shell pm revoke "$pkg" android.permission.CAMERA
-          device shell pm clear "$pkg" >/dev/null
-          device shell input keyevent KEYCODE_HOME
-          sleep 2
-          device shell screenrecord --size 720x1520 --bit-rate 1800000 --time-limit 75 /sdcard/agri.mp4 >video.log 2>&1 &
-          rec=$!
-          sleep 2
-          testcase sequence '1 test' "$pkg.LargeTextNavigationTest#visualMenusAndBackNavigation" || fail=1
-          device shell 'kill -2 $(pidof screenrecord)' >/dev/null 2>&1 || true
-          wait "$rec" || true
-          if device pull /sdcard/agri.mp4 "$evidence/navigation.mp4" >/dev/null 2>&1; then
-            python3 - "$evidence/navigation.mp4" <<'CLIP'
-          from pathlib import Path
-          import sys,hashlib
-          v=Path(sys.argv[1]).read_bytes()
-          assert all(x in v for x in (b"ftyp",b"mdat",b"moov"))
-          print("AGRI_CLIP",len(v),hashlib.sha256(v).hexdigest())
-          CLIP
-          else echo AGRI_CLIP_MISSING; fail=1; fi
-          device shell dumpsys gfxinfo "$pkg" > gfx
-          awk '/Total frames rendered:|Janky frames:|95th percentile:/{print "AGRI_RENDER",$0}' gfx |head -6
-          device shell dumpsys meminfo "$pkg" |awk '/TOTAL PSS:/{print "AGRI_PSS",$3}' | head -1
-          for label in home doctor-menu; do
-            device exec-out run-as "$pkg" cat "files/agricolte-$label.png" >"$evidence/$label.png"
-          done
-          device shell am force-stop "$pkg"
-          device shell settings put global animator_duration_scale 0
-          device shell settings put global transition_animation_scale 0
-          device shell wm size 640x1480
-          device shell wm density 320
-          device shell settings put system font_scale 2.0
-          sleep 5
-          testcase layout '3 tests' "$pkg.FieldLayoutTest" || fail=1
-          testcase profile '3 tests' "$pkg.ProfileLandscapeTest" || fail=1
-          testcase compact '2 tests' "$pkg.DestinationCoverageTest" -e agricolteFrames light -e displayCheck compact -e keyboard true || fail=1
-          if test "$api" = 35; then
-            device shell am force-stop "$pkg"
-            device shell settings put system font_scale 1.0
-            device shell wm size 1440x1120
-            device shell wm density 240
-            device shell cmd uimode night yes
-            sleep 6
-            service=$(device shell cmd package query-services --brief -a android.accessibilityservice.AccessibilityService | tr -d '\r' | grep -Eo 'com.google.android.marvin.talkback/[.a-zA-Z0-9]+TalkBackService' | head -1)
-            test -n "$service" || service=com.google.android.marvin.talkback/com.google.android.marvin.talkback.TalkBackService
-            device shell settings put secure enabled_accessibility_services "$service"
-            device shell settings put secure accessibility_enabled 1
-            sleep 6
-            device shell input keyevent KEYCODE_HOME
-            sleep 2
-            testcase wide '2 tests' "$pkg.DestinationCoverageTest" -e agricolteFrames dark -e displayCheck wide -e talkback true || fail=1
-            device shell settings put secure accessibility_enabled 0
-            device shell settings delete secure enabled_accessibility_services
+          line am instrument -w -e agricolteIsolated true -e class cm.naxa.kultiva.PlanDeviceTest cm.naxa.kultiva.test/androidx.test.runner.AndroidJUnitRunner > result
+          grep -Eo 'UX_SAMPLE=[A-Z0-9 ]+' result || true
+          if ! grep -Fq 'OK (2 tests)' result; then
+            grep -Eo '[a-zA-Z]+Exception|[a-zA-Z]+Error|[A-Za-z0-9]+\.kt:[0-9]+|No node|No matching|Process crashed|Tests run: [0-9]+|Failures: [0-9]+|[a-z]+\(cm.naxa.kultiva.PlanDeviceTest\)' result | sort -u | head -45 || true
+            exit 1
           fi
-          device exec-out run-as "$pkg" tar -cf - files/review >"$evidence/screens.tar"
-          python3 - "$evidence" <<'SHOTS'
-          import sys,tarfile,hashlib
-          from pathlib import Path
-          d=Path(sys.argv[1])
-          with tarfile.open(d/'screens.tar') as t:
-              for layout in ['light-fr','light-en']+(['dark-fr','dark-en'] if d.name=='api35' else []):
-                  images=[k for k in t.getnames() if k.startswith('files/review/'+layout+'/') and k.endswith('.jpg')]
-                  print("AGRI_CAPTURE",layout,len(images))
-                  assert images and all(t.extractfile(k).read(2)==b'\xff\xd8' for k in images)
-          for f in d.iterdir():
-              print("AGRI_EVIDENCE",f.name,f.stat().st_size,hashlib.sha256(f.read_bytes()).hexdigest())
-              assert f.stat().st_size>100
-          SHOTS
           offline
-          exit "$fail"
+          echo AGRI_PLANS_OK "$api" 2
           CHECK
-      - name: Parcours et captures sur API 35
+      - name: Formules et accès hors ligne sur API 35
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 36
         uses: reactivecircus/android-emulator-runner@v2
@@ -429,7 +374,7 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back emulated -camera-front none
           profile: pixel_5
           script: bash "$RUNNER_TEMP/access.sh"
-      - name: Parcours et captures sur API 26
+      - name: Formules et accès hors ligne sur API 26
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 36
         uses: reactivecircus/android-emulator-runner@v2
@@ -441,8 +386,8 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back emulated -camera-front none
           profile: pixel_5
           script: bash "$RUNNER_TEMP/access.sh"
-      - name: Chiffrer le paquet non signé et les preuves natives
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      - name: Chiffrer la Release non signée et les preuves
+        if: ${{ success() }}
         run: |
           python3 - <<'PY'
           from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
@@ -453,22 +398,22 @@ jobs:
           from pathlib import Path
           d=Path(os.environ['RUNNER_TEMP'])
           z=Path(shutil.make_archive(str(d/'private'),'zip',str(d/'bundle'))).read_bytes()
-          label=b'agricolte-ux9:'+os.environ['GITHUB_RUN_ID'].encode()
+          label=b'agricolte-ux12:'+os.environ['GITHUB_RUN_ID'].encode()
           secret=X25519PrivateKey.generate()
           public=secret.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)
-          shared=secret.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('cc61fe0b3045f5abf20d22adbce0258b2d5902a2a6abe83631c1d5fd891a5d11')))
+          shared=secret.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('555f07c0dd23c85fca1922bc1d26d21a03d20c8083a2b119bf40f89386742f4e')))
           key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=label).derive(shared)
           nonce=os.urandom(12)
           box=public+nonce+AESGCM(key).encrypt(nonce,z,label)
           assert AESGCM(key).decrypt(nonce,box[44:],label)==z
-          (d/'agri09.bin').write_bytes(box)
+          (d/'agri12.bin').write_bytes(box)
           print("AGRI_BOX",len(box),hashlib.sha256(box).hexdigest())
           PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ success() }}
         with:
-          name: agricolte-ux9-private
-          path: ${{ runner.temp }}/agri09.bin
+          name: agricolte-ux12-private
+          path: ${{ runner.temp }}/agri12.bin
           retention-days: 7
           compression-level: 0
           if-no-files-found: error
