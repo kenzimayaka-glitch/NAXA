@@ -206,13 +206,21 @@ class ServicesImmersionTest {
             val top=tag("access-header").fetchSemanticsNode().boundsInRoot
             val mark=tag("services-brand").fetchSemanticsNode().boundsInRoot
             tag("activation-open").assertIsDisplayed().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
-            ui.mainClock.advanceTimeByFrame()
-            ui.mainClock.advanceTimeBy(112)
-            tag("access-wave").assertExists()
+            // The nested BoxWithConstraints commits its subtree during Android
+            // layout, not at the instant the semantics action is dispatched.
+            var frames=0
+            var waveFrames=0
+            while(frames++ < 32 && waveFrames < 7) {
+                ui.mainClock.advanceTimeByFrame()
+                ui.waitForIdle()
+                if(ui.onAllNodesWithTag("access-wave",useUnmergedTree=true).fetchSemanticsNodes().isNotEmpty())waveFrames++
+            }
             draw("wave")
+            ui.onNodeWithTag("access-wave",useUnmergedTree=true).assertExists()
+            assertEquals(7,waveFrames)
             assertEquals(top,tag("access-header").fetchSemanticsNode().boundsInRoot)
             assertEquals(mark,tag("services-brand").fetchSemanticsNode().boundsInRoot)
-            ui.mainClock.advanceTimeBy(460)
+            repeat(30){ui.mainClock.advanceTimeByFrame();ui.waitForIdle()}
             tag("activation-code").assertExists()
             tag("access-wave").assertDoesNotExist()
             assertEquals(top,tag("access-header").fetchSemanticsNode().boundsInRoot)
