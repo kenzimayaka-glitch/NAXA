@@ -72,7 +72,7 @@ class ServicesDepth {
         period.assertTextContains("04/2026",substring=true)
         period.assertTextContains("0 FCFA",substring=true)
         chart.performTouchInput {
-            click(androidx.compose.ui.geometry.Offset(if(rtl) size.width*0.84f else size.width*0.16f,center.y))
+            click(androidx.compose.ui.geometry.Offset(if(rtl) center.x*1.68f else center.x*0.32f,center.y))
         }
         period.assertTextContains("03/2026",substring=true)
         period.assertTextContains("1000",substring=true)
