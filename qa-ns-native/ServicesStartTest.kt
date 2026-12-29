@@ -64,8 +64,8 @@ class DemoStart {
         return b
     }
     private fun content(ticket:StartTicket) {
-        val config=android.content.res.Configuration(ctx.resources.configuration).apply{setLocale(Locale.forLanguageTag(locale))}
-        val lc=ctx.createConfigurationContext(config)
+        val config=android.content.res.Configuration(ctx.resources.configuration).apply{setLocale(Locale.forLanguageTag(this@DemoStart.locale))}
+        val lc=workspaceContext(ui.activity,config)
         ui.runOnUiThread { ui.activity.lifecycle.addObserver(ticket) }
         ui.mainClock.autoAdvance=false
         ui.setContent {

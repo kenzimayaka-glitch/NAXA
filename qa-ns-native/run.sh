@@ -15,17 +15,14 @@ else
   count=1
   selector=ServicesExtraTest#rotatedCredentialInActivityWindow
 fi
-adb shell wm size 720x1280 || test "$?" = 137
-sleep 2
-adb shell wm size | tr -d '\r' | grep -E ': 720x1280$'
-adb shell wm density 320 || test "$?" = 137
-sleep 3
-adb shell wm density | tr -d '\r' | grep -E ': 320$'
+adb shell dumpsys display > "$RUNNER_TEMP/layout"
+grep -m1 'DisplayDeviceInfo' "$RUNNER_TEMP/layout"
+grep '720 x 1280' "$RUNNER_TEMP/layout" | grep 'density 320' >/dev/null
 adb shell settings put secure show_ime_with_hard_keyboard 1
 adb shell settings get secure default_input_method
 adb install -t services.apk
 adb install -t probe.apk
-adb logcat -c
+echo fresh-isolated-emulator
 p=cm.naxa.naxaservices
 status=0
 timeout 155 adb shell am instrument -w -r -e class "$p.$selector" "$p.test/androidx.test.runner.AndroidJUnitRunner" > "$RUNNER_TEMP/result" || true
@@ -39,16 +36,16 @@ adb shell settings put global animator_duration_scale 1
 adb shell am force-stop "$p"
 for launch in cold warm; do
   echo "process $launch"
-  adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$target" | grep -E 'Status:|LaunchState:|Time:|ThisTime|WaitTime'
+  adb shell am start -W -f 0x10200000 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$target" | grep -E 'Status:|LaunchState:|Time:|ThisTime|WaitTime'
   sleep 2
   adb shell input keyevent HOME
 done
 case_run(){
   local mode=$1 test=$2
   echo "CHECK $mode $test"
-  adb logcat -c
+  echo fresh-isolated-emulator
   timeout 110 adb shell am instrument -w -r -e mode "$mode" -e class "$p.$test" "$p.test/androidx.test.runner.AndroidJUnitRunner" > "$RUNNER_TEMP/result" || status=1
-  adb logcat -d -s NsStart:I '*:S'
+  adb logcat -d -s NsStart:I '*:S' | tail -9
   grep -E '^(OK \(|FAILURES|Tests run|INSTRUMENTATION_CODE|INSTRUMENTATION_RESULT: shortMsg|INSTRUMENTATION_STATUS: stack=|[[:space:]]*at cm.naxa.naxaservices.(ActualStart|DemoStart)\.)' "$RUNNER_TEMP/result" | cut -c1-160 || true
   grep -q 'OK (1 test)' "$RUNNER_TEMP/result" || status=1
 }
