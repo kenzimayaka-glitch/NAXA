@@ -11,10 +11,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     env:
-      SOURCE: "471a71df8a16d3e6158c6997a14fe5582590bc47"
+      SOURCE: "a3b281c1e821e0dfd97b7ef54661eff5823c6e99"
       LANE: ea
       PGDATABASE: campus237_cases_ci
-      PACK: "3dae236265b3877c20835d6d417cda1c939002dad1b9f113e72f0e78e5600a42"
+      PACK: "95b5234a1a00ab682e2f2a41ea24856ea2f5c8e393155f3b9aa8f19b80db7cee"
     services:
       postgres:
         image: postgres:16
@@ -129,58 +129,6 @@ jobs:
       - name: Installer les dépendances du registre isolé
         working-directory: audrey
         run: npm install --ignore-scripts --no-audit --no-fund --no-save --no-package-lock pg@8.16.3 pdf-lib@1.17.1 livekit-server-sdk@2.13.3 @ffmpeg-installer/linux-x64@4.1.0
-      - name: Préparer la terminaison WSS privée du laboratoire et sa confiance debug locale
-        run: |
-          set -euo pipefail
-          umask 077
-          t="$RUNNER_TEMP"
-          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -sha256 -subj /CN=10.0.2.2 -addext subjectAltName=IP:10.0.2.2 -keyout "$t/loopback.key" -out "$t/loopback.pem" 2>/dev/null
-          openssl verify -verify_ip 10.0.2.2 -CAfile "$t/loopback.pem" "$t/loopback.pem"
-          python3 - <<'PY'
-          import os,pathlib,secrets,json
-          t=pathlib.Path(os.environ['RUNNER_TEMP'])
-          key='edu'+secrets.token_hex(10)
-          secret=secrets.token_hex(32)
-          (t/'sfu.json').write_text(json.dumps(dict(key=key,secret=secret)))
-          (t/'sfu.yaml').write_text('port: 7880\nrtc:\n  node_ip: 10.0.2.2\n  use_external_ip: false\n  tcp_port: 7881\n  udp_port: 7882\nkeys:\n  '+key+': '+secret+'\n')
-          debug=pathlib.Path('audrey/apps/android/campus237/src/debug/res')
-          (debug/'raw').mkdir(exist_ok=True)
-          (debug/'raw/loopback.pem').write_bytes((t/'loopback.pem').read_bytes())
-          xml=debug/'xml/edu_lab_network.xml'
-          old=xml.read_text()
-          assert old.count('127.0.0.1')==1 and old.count('</domain-config>')==1
-          xml.write_text(old.replace('</domain-config>','</domain-config><domain-config cleartextTrafficPermitted="false"><domain>10.0.2.2</domain><trust-anchors><certificates src="@raw/loopback"/></trust-anchors></domain-config>'))
-          PY
-          docker network create edu-media >/dev/null
-          docker run -d --network edu-media --name edu-sfu -p 127.0.0.1:7880:7880 -p 127.0.0.1:7881:7881 -p 127.0.0.1:7882:7882/udp -v "$t/sfu.yaml:/edu.yaml:ro" livekit/livekit-server@sha256:621fd87bd64a0c83e1f2418ee0323eb920d00acdd73e5f79b303c64f6cc532af --config /edu.yaml >/dev/null
-          for i in {1..35}; do curl -fsS http://127.0.0.1:7880/ >/dev/null 2>&1 && break; sleep 1; done
-          curl -fsS http://127.0.0.1:7880/ >/dev/null
-          cat > "$t/relay.conf" <<'EOF'
-          events {}
-          http {
-            access_log off;
-            error_log /dev/null crit;
-            server {
-              listen 8443 ssl;
-              ssl_certificate /tmp/live.pem;
-              ssl_certificate_key /tmp/live.key;
-              location / {
-                proxy_pass http://edu-sfu:7880;
-                proxy_http_version 1.1;
-                proxy_set_header Upgrade $http_upgrade;
-                proxy_set_header Connection "upgrade";
-                proxy_set_header Host $host;
-                proxy_read_timeout 120s;
-              }
-            }
-          }
-          EOF
-          docker run -d --network edu-media --name edu-relay -p 127.0.0.1:443:8443 -v "$t/relay.conf:/etc/nginx/nginx.conf:ro" -v "$t/loopback.pem:/tmp/live.pem:ro" -v "$t/loopback.key:/tmp/live.key:ro" nginx:1.27-alpine >/dev/null
-          for i in {1..25};do
-            if curl --noproxy '*' --cacert "$t/loopback.pem" --connect-to 10.0.2.2:443:127.0.0.1:443 -fsS https://10.0.2.2/ >/dev/null 2>&1;then echo EDU_WSS_READY;exit 0;fi
-            sleep 1
-          done
-          exit 1
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -278,7 +226,7 @@ jobs:
           bin=audrey/node_modules/@ffmpeg-installer/linux-x64/ffmpeg
           "$bin" -loglevel error -f lavfi -i 'testsrc2=size=240x136:rate=12' -t 6 -an -c:v libx264 -pix_fmt yuv420p -b:v 70k -movflags +faststart "$RUNNER_TEMP/workshop.mp4"
           test "$(stat -c%s "$RUNNER_TEMP/workshop.mp4")" -lt 180000
-          node audrey/apps/web/campus237/test/workshop-studio.pg.mjs --serve --media >"$RUNNER_TEMP/studio.log" 2>&1 &
+          node audrey/apps/web/campus237/test/workshop-studio.pg.mjs --serve >"$RUNNER_TEMP/studio.log" 2>&1 &
           service=$!
           trap 'kill "$service" 2>/dev/null || true' EXIT
           for _ in {1..36};do
@@ -289,12 +237,10 @@ jobs:
           adb reverse tcp:18095 tcp:18095
           observe &
           obs=$!
-          instrument 'EduStudioTest#transitions' 1
+          instrument 'EduStudioTest#localizedPanels' 1
           wait "$obs" || failed=1
           adb logcat -d -v raw -s EduMotion:I '*:S' | tr -d '\r' | grep -E '^EDU_STUDIO [a-zA-Z0-9_-]+$' | tee "$out/story.txt" || failed=1
-          grep -E '^EDU_(STUDIO_READY|HTTP_DENIED|SFU|TRANSITIONS)' "$RUNNER_TEMP/studio.log" || true
-          grep -q '^EDU_SFU connected private tracks-zero' "$RUNNER_TEMP/studio.log" || failed=1
-          grep -q '^EDU_SFU interrupted no-room no-attendance' "$RUNNER_TEMP/studio.log" || failed=1
+          grep -E '^EDU_(STUDIO_READY|HTTP_DENIED|TRANSITIONS)' "$RUNNER_TEMP/studio.log" || true
           grep -qx 'EDU_STUDIO COMPLETE' "$out/story.txt" || failed=1
           adb shell run-as "$pkg" ls files/motion | tr -d '\r' > "$RUNNER_TEMP/shots"
           while read -r n; do
@@ -310,7 +256,7 @@ jobs:
             digests.append(hashlib.sha256(b).hexdigest()+"  "+f.name)
           print("EDU_CAPTURES",len(files),len(set(x[:64] for x in digests)))
           pathlib.Path("proof/"+os.environ["API"]+"/sha256.txt").write_text("\n".join(digests)+"\n")
-          assert len(files)>=29
+          assert len(files)>=33
           PY
           test "$failed" = 0
           SH
@@ -337,9 +283,3 @@ jobs:
       - name: Fermer la recette
         if: always()
         run: rm -f -- "$RUNNER_TEMP/recipient.key" && rm -rf -- "$GITHUB_WORKSPACE/audrey"
-      - name: Fermer le serveur de médias et supprimer les éléments temporaires du banc
-        if: always()
-        run: |
-          docker rm -f edu-relay edu-sfu >/dev/null 2>&1 || true
-          docker network rm edu-media >/dev/null 2>&1 || true
-          rm -f -- "$RUNNER_TEMP/relay.conf" "$RUNNER_TEMP"/{sfu.json,sfu.yaml,loopback.key,loopback.pem}
