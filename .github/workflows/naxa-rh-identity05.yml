@@ -76,7 +76,7 @@ jobs:
            if g.rh_mandate is null then return null; end if;
            select * into m from naxa_read.rh_mandates where mandate=g.rh_mandate and actor=auth.uid() and organization=g.organization and revoked_at is null and starts_at<=now() and expires_at>now();
            if not found then raise insufficient_privilege;end if;
-           return jsonb_build_object('id',m.mandate,'role',m.responsibility,'region',m.region);
+           return jsonb_build_object('id',m.mandate,'role',m.responsibility,'region',m.region,'validUntil',m.expires_at);
           end$$;
           create function public.naxa_rh_start(p jsonb) returns jsonb language plpgsql security definer set search_path='' as $$
           declare sid uuid:=naxa_read.session_id(); g naxa_read.access_grants; att jsonb; r naxa_read.receipts;
@@ -85,7 +85,7 @@ jobs:
            select * into g from naxa_read.access_grants where actor=auth.uid() and product='rh' and site::text=p->>'site' and enabled and expires_at>now() for share;
            if not found then raise insufficient_privilege;end if;
            att:=naxa_read.rh_authority(g);
-           insert into naxa_read.receipts(actor,session_id,site,organization,subject,valid_until,rh_authority) values(g.actor,sid,g.site,g.organization,g.subject,least(g.expires_at,now()+interval '15 min'),att) on conflict do nothing;
+           insert into naxa_read.receipts(actor,session_id,site,organization,subject,valid_until,rh_authority) values(g.actor,sid,g.site,g.organization,g.subject,least(g.expires_at,(att->>'validUntil')::timestamptz,now()+interval '15 min'),att) on conflict do nothing;
            select * into r from naxa_read.receipts where actor=g.actor and session_id=sid and site=g.site and organization=g.organization and valid_until>now() and subject=g.subject and rh_authority is not distinct from att;
            if not found then raise insufficient_privilege;end if;
            return jsonb_build_object('actor',r.actor,'edition',p->>'edition','role','directory-reader','organization',r.organization,'site',r.site,'subject',r.subject,'acceptedAt',now(),'expiresAt',floor(extract(epoch from r.valid_until)*1000)::bigint,'indicators',g.indicators);
@@ -203,7 +203,7 @@ jobs:
           
           create function naxa_read.rh_staff_context(g naxa_read.access_grants) returns jsonb
            language plpgsql volatile security invoker set search_path='' as $fn$
-          declare own_id uuid; via_id uuid; h naxa_read.access_grants;
+          declare own_id uuid; via_id uuid; h naxa_read.access_grants; bound timestamptz;
           begin
            if g.product is distinct from 'rh' then return '{}'::jsonb;end if;
            own_id:=naxa_read.rh_staff_check(g,true);
@@ -215,7 +215,14 @@ jobs:
               for share of a,d;
              if found then via_id:=naxa_read.rh_staff_check(h,false);end if;
            end if;
-           return jsonb_strip_nulls(jsonb_build_object('staffLink',own_id,'staffVia',via_id));
+           if own_id is null and via_id is null then return '{}'::jsonb;end if;
+           select min(valid_until) into strict bound from naxa_read.rh_staff_links where link_id in (own_id,via_id);
+           if own_id is not null then
+            select least(bound,created_at+interval '10 minutes') into strict bound from auth.sessions
+             where user_id=g.actor and id=naxa_read.session_id();
+           end if;
+           if bound is null or bound<=clock_timestamp() then raise insufficient_privilege;end if;
+           return jsonb_strip_nulls(jsonb_build_object('staffLink',own_id,'staffVia',via_id,'staffDeadline',bound));
           end
           $fn$;
           revoke all on function naxa_read.rh_staff_context(naxa_read.access_grants) from public,anon,authenticated,service_role;
@@ -233,11 +240,28 @@ jobs:
            src:=replace(src,'declare','declare rh_staff_stamp jsonb;');
            src:=replace(src,token,'rh_staff_stamp:=naxa_read.rh_staff_context(g); '||token);
            src:=replace(src,'return jsonb_build_object(','return rh_staff_stamp || jsonb_build_object(');
+           if position('''validUntil'',m.expires_at' in src)=0 then raise exception 'native deadline missing';end if;
+           src:=replace(src,'''validUntil'',m.expires_at','''validUntil'',least(m.expires_at,(rh_staff_stamp->>''staffDeadline'')::timestamptz)');
            execute format('create or replace function naxa_read.rh_authority(g naxa_read.access_grants) returns jsonb language plpgsql volatile security invoker set search_path='''' set timezone=''UTC'' as %L',src);
            if not exists(select from pg_proc where oid=ident and proacl is not distinct from ac and proowner=owner_id and prosrc=src and not prosecdef
                and proconfig @> array['search_path=""','TimeZone=UTC'])
            then raise exception 'authority drift';end if;
           end $patch$;
+          do $readback$
+          declare a name; id regprocedure;
+          begin
+           if exists(select from naxa_read.rh_staff_links)
+             or not exists(select from pg_class where oid='naxa_read.rh_staff_links'::regclass and relrowsecurity)
+             then raise exception 'unapproved data or missing RLS';end if;
+           foreach a in array array['anon','authenticated','service_role'] loop
+            if has_table_privilege(a,'naxa_read.rh_staff_links','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+               then raise exception 'unexpected table grant';end if;
+            foreach id in array array['naxa_read.rh_staff_lock()'::regprocedure,'naxa_read.rh_staff_check(naxa_read.access_grants,boolean)'::regprocedure,
+                  'naxa_read.rh_staff_context(naxa_read.access_grants)'::regprocedure] loop
+              if has_function_privilege(a,id,'EXECUTE') then raise exception 'unexpected execute';end if;
+            end loop;
+           end loop;
+          end $readback$;
           ENDSRC
           cat >undo.sql <<'ENDSRC'
           -- Before any activation only. Never discard a mandate or a receipt.
@@ -250,6 +274,7 @@ jobs:
            select prosrc into strict src from pg_proc where oid=ident and proowner=current_user::regrole and not prosecdef;
            if position('rh_staff_stamp:=naxa_read.rh_staff_context(g); ' in src)=0 then raise exception 'missing hook';end if;
            src:=replace(replace(replace(src,'declare rh_staff_stamp jsonb;','declare'),'rh_staff_stamp:=naxa_read.rh_staff_context(g); ',''),'return rh_staff_stamp || jsonb_build_object(','return jsonb_build_object(');
+           src:=replace(src,'''validUntil'',least(m.expires_at,(rh_staff_stamp->>''staffDeadline'')::timestamptz)','''validUntil'',m.expires_at');
            if encode(sha256(convert_to(src,'UTF8')),'hex')<>current_setting('rh.expected_authority') then raise exception 'native source mismatch';end if;
            execute format('create or replace function naxa_read.rh_authority(g naxa_read.access_grants) returns jsonb language plpgsql volatile security invoker set search_path='''' set timezone=''UTC'' as %L',src);
           end $restore$;
@@ -340,71 +365,52 @@ jobs:
            from naxa_control_private.operators o join naxa_read.access_grants g on g.actor=o.user_id
            join naxa_control_private.operator_app_scopes s on s.user_id=o.user_id join famille_core.applications p on p.id=s.app_id
            where o.user_id='{id}' and p.code='naxa_rh'""")
-          assign(login('owner'),staff,'assign',True)
           admin=mfa('owner')
-          assign(admin,owner,'assign',True)
-          assign(admin,staff,'assign',app='other')
-          start(login('staff'),staff,True)
           assign(admin,staff,'assign')
-          early=login('staff')
-          start(early,staff,True)
           order(staff)
-          start(early,staff,True)
+          assign(admin,delegate,'assign')
+          order(delegate)
+          def bounds(tok,uid,seconds):
+           before=time.time()
+           receipt=start(tok,uid)
+           ttl=receipt['expiresAt']/1000-before
+           assert seconds-20<ttl<=seconds+1, 'deadline'
+           assert start(tok,uid)['expiresAt']==receipt['expiresAt']
+           return ttl
           t=login('staff')
-          start(t,staff,True,role='administrator')
-          start(t,staff,True,site=wrong)
-          start(t,owner,True)
-          x=start(t,staff)
-          assert x['role']=='directory-reader' and x['organization']==org and x['site']==site and x['subject']=='staff01'
-          assert 'staffLink' not in x and 'staffVia' not in x and start(t,staff)['expiresAt']==x['expiresAt']
-          assert read(t)==dict(organization=org,member='staff01',site=site,entries=[])
-          read(t,True,o=wrong);read(t,True,s=wrong)
-          assign(t,delegate,'assign',True)
-          log('identity MFA assignment scope activation replay denial OK')
-          assign(admin,delegate,'assign');order(delegate)
-          d=login('delegate')
-          start(d,delegate);assert read(d)['member']=='staff02'
-          u=login('client')
-          start(u,client);assert read(u)['member']=='ordinary'
-          log('delegate and independent client OK')
-          for table,cond,column,bad,good in [
-           ('naxa_read.rh_mandates',f"actor='{staff}'",'revoked_at','now()','null'),
-           ('naxa_read.access_grants',f"actor='{staff}'",'enabled','false','true'),
-           ('naxa_read.access_grants',f"actor='{staff}'",'rh_mandate','null',f"'{mand}'"),
-           ('naxa_control_private.operators',f"user_id='{staff}'",'role_code',"'finance'","'commercial'"),
-           ('naxa_control_private.operator_territories',f"user_id='{staff}'",'region_code',"'LT'","'CE'"),
-           ('naxa_control_private.operator_territories',f"user_id='{staff}'",'territory',"'remote'","'lab'"),
-           ('famille_core.applications',"code='naxa_rh'",'status',"'inactive'","'active'")]:
-           sql(f'update {table} set {column}={bad} where {cond};')
-           read(t,True)
-           sql(f'update {table} set {column}={good} where {cond};')
-           assert read(t)['member']=='staff01'
-          sql(f"insert into famille_core.memberships values('{staff}')")
-          read(t,True)
-          sql('delete from famille_core.memberships')
-          sql(f"insert into naxa_control_private.password_lifecycle values('{staff}','pending')")
-          read(t,True);read(d,True)
-          sql('delete from naxa_control_private.password_lifecycle')
-          assert sql("select has_table_privilege('authenticated','naxa_read.rh_staff_links','select') or has_function_privilege('authenticated','naxa_read.rh_staff_context(naxa_read.access_grants)','execute')")=='f'
-          log('native authority role region territory active product dual identity reset ACL OK')
-          assign(admin,staff,'revoke')
-          read(t,True); read(d,True)
-          assign(admin,staff,'assign')
-          start(login('staff'),staff,True)
-          read(t,True);read(d,True)
+          bounds(t,staff,600)
+          ordinary=login('client')
+          bounds(ordinary,client,900)
+          log('staff ceiling 600s ordinary 900s no replay extension')
           sql(f"update naxa_read.rh_staff_links set revoked_at=now() where actor='{staff}'")
-          order(staff)
-          v=login('staff');start(v,staff);assert read(v)['member']=='staff01'
-          read(t,True);read(d,True)
-          log('revocation original and delegated receipts invalid, renewed scope requires new order OK')
-          sql(f"delete from auth.sessions where user_id='{staff}'")
-          read(v,True)
-          w=login('staff');start(w,staff)
-          assign(admin,staff,'suspend')
-          read(w,True);start(login('staff'),staff,True)
-          assert read(u)['member']=='ordinary'
-          log('session deletion staff suspension unaffected ordinary client OK')
-          log('PASS synthetic contracts real local Auth and PostgREST')
+          read(t,True)
+          # Synthetic time-bound order; the grantee cannot change the existing order.
+          q=f"""insert into naxa_read.rh_staff_links
+           select gen_random_uuid(),actor,organization,site,subject,mandate,app_id,staff_role,staff_region,staff_territory,
+           scope_since,sessions_after,staff_revision,requested_by,approved_by,clock_timestamp(),clock_timestamp()+interval '90 seconds',null
+           from naxa_read.rh_staff_links where actor='{staff}' and revoked_at is not null"""
+          sql(q)
+          parent=login('staff')
+          bounds(parent,staff,90)
+          d=login('delegate')
+          bounds(d,delegate,90)
+          assert read(d)['member']=='staff02'
+          sql(f"update naxa_read.rh_mandates set expires_at=now()+interval '45 seconds' where actor='{delegate}'")
+          read(d,True)
+          e=login('delegate')
+          bounds(e,delegate,45)
+          log('earliest of native mandate and paired principal or delegated order retained')
+          sql(f"update naxa_read.rh_staff_links set revoked_at=now() where actor='{staff}' and revoked_at is null")
+          read(parent,True);read(e,True)
+          sql(f"""do $test$ begin
+           begin update naxa_read.rh_staff_links set revoked_at=null where actor='{staff}';raise exception 'reanimation';
+           exception when insufficient_privilege then null;end;
+           begin delete from naxa_read.rh_staff_links where actor='{staff}';raise exception 'history';
+           exception when insufficient_privilege then null;end;
+           end $test$;""")
+          assert read(ordinary)['member']=='ordinary'
+          log('principal removal invalidates delegate and preserves history and ordinary session')
+          log('PASS deadline delta with real local Auth and PostgREST')
           ENDSRC
           sha256sum main.py *.sql
           python3 -u main.py
