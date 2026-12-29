@@ -1,0 +1,457 @@
+name: Audrey · ls-services-livraison-14 · Mise à jour Services 0.3.9
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/audrey-v3-ls-services-livraison-14.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  nship:
+    environment: production
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      APP: ls-services-livraison-14
+      SOURCE: ebc956e909f7f9594f55cab98c9df0ed8f4bcfa9
+      CHECKSUM: 91e7f207bbb3494ee38622f18ba2dcb5792ac77a3ab69e3c87bd55b64d8f0a1b
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 0379718d4319fcb3af995ba12c7b4e121004a539
+          path: inventory
+          persist-credentials: false
+          sparse-checkout: |
+            qa-races
+            qa-phase/coherent/snapshot
+            integration/FAMILLE-NAXA/apps/android/naxa-services
+            integration/FAMILLE-NAXA/assets/naxa-services
+            integration/FAMILLE-NAXA/packages/core-android
+            integration/FAMILLE-NAXA/qa/naxa-services
+            integration/FAMILLE-NAXA/scripts/naxa-services
+      - name: Contrôler les empreintes de chaque entrée privée avant compilation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=ci%2Faudrey-origines-2512'
+          for i in range(90):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          data=b''.join(base64.b64decode(read("git/blobs/"+sha)['content']) for sha in ids['source'])
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+          plain=AESGCM(aes).decrypt(data[32:44],data[44:],None)
+          assert len(plain)==743272
+          assert hashlib.sha256(zlib.decompress(plain)).hexdigest()=="dca10fafc65005a3ba3a46c5cf43dc35ef1eb0c70a08ecd8bdfacbde9320f507"
+          assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
+          pkg=json.loads(zlib.decompress(plain))
+          assert pkg['ref']==os.environ["SOURCE"]
+          Path('RECETTE.txt').write_text(pkg['note'])
+          for p,(mode,digest,size) in pkg['manifest'].items():
+              assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
+              source=next(f for d in ('qa-phase/coherent/snapshot','qa-races','integration/FAMILLE-NAXA') if (f:=Path('inventory')/d/p).is_file())
+              assert not source.is_symlink() and str(oct(source.stat().st_mode))[2:]==mode,p
+              b=base64.b64decode(pkg['files'][p]) if p in pkg['files'] else source.read_bytes()
+              assert len(b)==size and hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest, p
+              out=Path('source')/p
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+              out.chmod(int(mode[-3:],8))
+          for p,old,new,many in pkg['edits']:
+              assert p in pkg['expect']
+              f=Path('source')/p
+              s=f.read_text()
+              assert old in s and (many or s.count(old)==1),p
+              f.write_text(s.replace(old,new))
+          for p,content in pkg['added'].items():
+              assert p in pkg['expect'] and '..' not in p and not Path(p).is_absolute()
+              f=Path('source')/p
+              f.parent.mkdir(parents=True,exist_ok=True)
+              assert not f.exists()
+              f.write_text(content)
+          for p,data in pkg['binary'].items():
+              assert p in pkg['expect'] and p in ["apps/android/naxa-services/src/main/res/drawable/services_brand.png","apps/android/naxa-services/src/main/res/drawable/services_launcher.png","apps/android/naxa-services/src/main/res/mipmap-mdpi/ic_services.png","apps/android/naxa-services/src/main/res/mipmap-hdpi/ic_services.png","apps/android/naxa-services/src/main/res/mipmap-xhdpi/ic_services.png","apps/android/naxa-services/src/main/res/mipmap-xxhdpi/ic_services.png","apps/android/naxa-services/src/main/res/mipmap-xxxhdpi/ic_services.png","apps/android/naxa-services/src/main/res/drawable/naxa_master.png","apps/android/naxa-services/src/main/res/drawable-nodpi/services_start_family.webp","apps/android/naxa-services/src/main/res/drawable-nodpi/services_start_jour.webp","apps/android/naxa-services/src/main/res/drawable-nodpi/services_start_nuit.webp"]
+              f=Path('source')/p
+              assert not f.exists()
+              f.parent.mkdir(parents=True,exist_ok=True)
+              f.write_bytes(base64.b64decode(data,validate=True))
+          for p,h in pkg['expect'].items():
+              b=(Path('source')/p).read_bytes()
+              assert hashlib.sha1(b"blob %d\0"%len(b)+b).hexdigest()==h,p
+          assert len(pkg["manifest"])==176 and len(pkg["expect"])==77 and not pkg["files"]
+          paths=set(pkg["manifest"]) | set(pkg["expect"])
+          assert len(paths)==214
+          inventory={q:hashlib.sha256((Path("source")/q).read_bytes()).hexdigest() for q in paths}
+          digest=hashlib.sha256(json.dumps(inventory,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()).hexdigest()
+          assert digest=="a4543dde408af7024ea958f06b3721a969cbe1cad56720b0fea133f1783fdc55"
+          assert len(pkg["binary"])==11 and {x:inventory[x] for x in pkg["binary"]}=={"apps/android/naxa-services/src/main/res/drawable/services_brand.png":"fe025fdda323f68c0408b4546eb2a6204becced3e87c78beef304ad1d41c1246","apps/android/naxa-services/src/main/res/drawable/services_launcher.png":"0b8bd21ee9f28cea85955cd1aa548e4800c0ebb7c1906482bfaa2eec3bf4917c","apps/android/naxa-services/src/main/res/mipmap-mdpi/ic_services.png":"fb855d65dabdb9e658bc99eeaaa67a8462ada088ddf0b5e0394e6e44dc8768b9","apps/android/naxa-services/src/main/res/mipmap-hdpi/ic_services.png":"604558e1f9d9de870c24205511d71946f6119b6dc1a9b145fd42c53d1172a87b","apps/android/naxa-services/src/main/res/mipmap-xhdpi/ic_services.png":"48a4203b27d6950511922ca1b21acdce4966ea193af17530c36d3442a6799c13","apps/android/naxa-services/src/main/res/mipmap-xxhdpi/ic_services.png":"9d42c9d917b0db4100eb967428db3d8d409af545363ec53afb53405372f111a4","apps/android/naxa-services/src/main/res/mipmap-xxxhdpi/ic_services.png":"56ee7ef4b47a815e2edb96c06cec0a0674cf563e415015a39520ff1f0f44d224","apps/android/naxa-services/src/main/res/drawable/naxa_master.png":"4a590187783cee50390b3e210aba2c8ea5997342a724e8be0fd8c540e44046ac","apps/android/naxa-services/src/main/res/drawable-nodpi/services_start_family.webp":"6e2ff4460c6a2eafed53f1b12eda2470597f8149d5c626726c8727c7d6a8167c","apps/android/naxa-services/src/main/res/drawable-nodpi/services_start_jour.webp":"eef83c2248fc9f3d4e0bff58a9b1db8d0ddcbcdd90096875b06611f11f01b24f","apps/android/naxa-services/src/main/res/drawable-nodpi/services_start_nuit.webp":"887f927267295dd30e1044eab91507a591c73ef95371805c443b4a6ab8312657"}
+          print("PASS source 214 / 77 / 11",digest)
+          def open_sealed(buf):
+              secret=key.exchange(X25519PublicKey.from_public_bytes(buf[:32]))
+              aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+              return AESGCM(aes).decrypt(buf[32:44],buf[44:],None)
+          priorKey=open_sealed(base64.b64decode(read("git/blobs/"+ids["old_key"])["content"]))
+          cipher=b''.join(base64.b64decode(read("git/blobs/"+sha)["content"]) for sha in ids["old_blobs"])
+          assert hashlib.sha256(cipher).hexdigest()=="4ca0dd9c76654df3b0d8f3208bf34f3de0b0acc272bfeff8c7355e1bad214389"
+          Path('previous.apk').write_bytes(AESGCM(priorKey).decrypt(cipher[:12],cipher[12:],None))
+          assert len(Path("previous.apk").read_bytes())==34152433 and hashlib.sha256(Path('previous.apk').read_bytes()).hexdigest()=='b2587de51e3cd94f3c40cb0d0678ec6f302cd46be0d07c1cca3b4892ef039545'
+          # Keep the approved Android client configuration private in the Actions logs.
+          import re,zipfile
+          with zipfile.ZipFile('previous.apk') as apk:
+              api_keys={v for n in apk.namelist() if n.endswith('.dex') for v in re.findall(rb'AIza[0-9A-Za-z_-]{35}',apk.read(n))}
+          assert len(api_keys)==1
+          print('::add-mask::'+api_keys.pop().decode('ascii'))
+          print('Fichiers vérifiés',len(pkg['manifest']),'Audrey',pkg['ref'])
+          PY
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          gradle-version: '8.13'
+          cache-disabled: true
+      - name: Compilation de la variante connectée d’Audrey
+        working-directory: source
+        env:
+          STORE: ${{ secrets.NAXA_SERVICES_RELEASE_KEYSTORE_BASE64 }}
+          SECRET: ${{ secrets.NAXA_SERVICES_RELEASE_STORE_PASSWORD }}
+          KEYNAME: ${{ secrets.NAXA_SERVICES_RELEASE_KEY_ALIAS }}
+          ENTRY: ${{ secrets.NAXA_SERVICES_RELEASE_KEY_PASSWORD }}
+          REFERENCE: ${{ vars.NAXA_SERVICES_APPROVED_SIGNER_SHA256 }}
+          NS_PROJECT_REF: "idupfjbkwjcavyisxteo"
+          NS_FIREBASE_APP_ID: "1:203144467053:android:35b6db66aa6a85bce1e564"
+          NS_FIREBASE_PROJECT_ID: "naxa-services"
+          NS_FIREBASE_SENDER_ID: "203144467053"
+          NS_ANON_KEY: ${{ secrets.NAXA_SERVICES_SUPABASE_ANON_KEY }}
+          NS_FIREBASE_API_KEY: ${{ vars.NAXA_SERVICES_FIREBASE_API_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(echo "$REFERENCE" | tr -d '[:space:]:' | tr '[:lower:]' '[:upper:]')" = "AD8CDF74F2ADB15C0EB6D9384247A8B02F867CCA3FDA4627AFE5B73A2EF4E16D"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs ../previous.apk > ../oldproof
+          grep -Fxi "Signer #1 certificate SHA-256 digest: AD8CDF74F2ADB15C0EB6D9384247A8B02F867CCA3FDA4627AFE5B73A2EF4E16D" ../oldproof
+          test "$(grep -c '^Signer #[0-9]\+ certificate SHA-256 digest:' ../oldproof)" = 1
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging ../previous.apk > ../oldmeta
+          grep "^package: name='cm.naxa.naxaservices' versionCode='13' versionName='0.3.8'" ../oldmeta
+          test -n "$STORE" && test -n "$SECRET" && test -n "$KEYNAME" && test -n "$ENTRY" || exit 1
+          d="$(mktemp -d /dev/shm/audrey.XXXXXX)"
+          trap 'rm -rf -- "$d"' EXIT
+          export NAXA_SERVICES_RELEASE_STORE_FILE="$d/production.p12" NAXA_SERVICES_RELEASE_STORE_PASSWORD="$SECRET" NAXA_SERVICES_RELEASE_KEY_PASSWORD="${ENTRY:-$SECRET}" NAXA_SERVICES_RELEASE_KEY_ALIAS="$KEYNAME"
+          printf '%s' "$STORE" | tr -d '[:space:]' | base64 -d > "$NAXA_SERVICES_RELEASE_STORE_FILE"
+          unset STORE SECRET ENTRY
+          keytool -exportcert -keystore "$NAXA_SERVICES_RELEASE_STORE_FILE" -alias "$KEYNAME" -storetype PKCS12 -storepass:env NAXA_SERVICES_RELEASE_STORE_PASSWORD > "$d/cert"
+          export DATA="$d"
+          node --input-type=module <<'NODE'
+          import {readFileSync,writeFileSync} from 'node:fs';
+          import {validateReleaseConfig,verifyApprovedSigner} from './scripts/naxa-services/release-config.mjs';
+          verifyApprovedSigner(readFileSync(process.env.DATA+'/cert'),process.env.REFERENCE);
+          console.log('Approved signer certificate matches; no release signed.');
+          const config=validateReleaseConfig(process.env);
+          if (String(config.NS_ENABLE_SUPPLIER_SYNC)!=='true') throw Error("Supplier sync not enabled");
+          for (const [key,v] of Object.entries(config)) {
+           if(/[\r\n\0]/.test(v)) throw Error('invalid parameter')
+          }
+          writeFileSync(process.env.DATA+'/config',Object.entries(config).map(([k,v])=>'ORG_GRADLE_PROJECT_'+k+'='+v).join('\n')+'\n');
+          NODE
+          while IFS= read -r prop; do export "$prop"; done < "$d/config"
+          NS_CI_DIRECT_KSP=1 bash qa/naxa-services/build.sh --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process :naxa-services:assembleRelease > "$RUNNER_TEMP/build.log" 2>&1 || { grep -E "^> Task :[a-zA-Z0-9:-]+ FAILED$" "$RUNNER_TEMP/build.log" | tail -6; exit 1; }
+          cfg=$(find apps/android/naxa-services/build/generated -name BuildConfig.java -ipath '*/release/*')
+          test -f "$cfg"
+          for flag in SUPPLIER_SYNC_ENABLED ATTENDANCE_ENABLED COMMISSION_RECONCILIATION_ENABLED BRIEFING_ENABLED ROSTER_ENABLED; do
+            grep -E "boolean +$flag *= *true *;" "$cfg"
+          done
+          for flag in MEETINGS_ENABLED BILLING_SETTLEMENT_ENABLED CENTRAL_BRIDGE_ENABLED; do
+            grep -E "boolean +$flag *= *false *;" "$cfg"
+          done
+          test -n "$NS_ANON_KEY" && test -n "$NS_FIREBASE_API_KEY"
+          python3 - "$cfg" <<'PY'
+          import sys,os
+          from pathlib import Path
+          cfg=Path(sys.argv[1]).read_text()
+          assert all(os.environ[v] in cfg for v in ("NS_ANON_KEY","NS_FIREBASE_API_KEY"))
+          print("PASS connected client profile")
+          PY
+          apk=apps/android/naxa-services/build/outputs/apk/release/naxa-services-release.apk
+          sha256sum "$apk"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" > meta
+          grep "^package: name='cm.naxa.naxaservices' versionCode='14' versionName='0.3.9'" meta
+          if grep -q '^application-debuggable' meta; then exit 1; fi
+          openssl x509 -inform DER -in "$d/cert" -checkend 0 -noout
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks "$NAXA_SERVICES_RELEASE_STORE_FILE" --ks-type PKCS12 --ks-key-alias "$KEYNAME" --ks-pass env:NAXA_SERVICES_RELEASE_STORE_PASSWORD --key-pass env:NAXA_SERVICES_RELEASE_KEY_PASSWORD --out ../signed.apk "$apk"
+      - name: Attester le certificat et les signatures du fichier final
+        env:
+          REFERENCE: ${{ vars.NAXA_SERVICES_APPROVED_SIGNER_SHA256 }}
+        run: |
+          set -euo pipefail
+          expected=$(printf '%s' "$REFERENCE" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')
+          test "$expected" = "ad8cdf74f2adb15c0eb6d9384247a8b02f867cca3fda4627afe5b73a2ef4e16d"
+          test "${#expected}" = 64
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs signed.apk > proof
+          grep 'Verified using v2 scheme .*true' proof
+          grep 'Verified using v3 scheme .*true' proof
+          grep -Fx "Signer #1 certificate SHA-256 digest: $expected" proof
+          test "$(grep -c '^Signer #[0-9]\+ certificate SHA-256 digest:' proof)" = 1
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 signed.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs previous.apk > oldproof
+          grep -Fx "Signer #1 certificate SHA-256 digest: $expected" oldproof
+          python3 - <<'PY'
+          import hashlib,zipfile,re
+          from pathlib import Path
+          assert hashlib.sha256(Path("signed.apk").read_bytes()).hexdigest() not in ["b1f79992579a73bc9a4128aab4b005da53a17bbfb838bf3c7fc6ce7553f92f1f","db7578734cf8f2a17e561580523781b6455b2a7bc0505e4d7d42ddc6a1c1b6a0","de796f38412e241f3d0799e3a03c00d512e8f190ca6ca591b051e63d9c327d82"]
+          with zipfile.ZipFile("signed.apk") as z:
+           assert z.testzip() is None
+           m=z.read('AndroidManifest.xml')
+           assert all(x.encode('utf-16le') not in m for x in ['androidx.activity.ComponentActivity','androidx.test.runner.AndroidJUnitRunner','cm.naxa.naxaservices.test.LabSpeech'])
+           for p in z.namelist():
+            if not re.fullmatch(r'classes\d*\.dex',p):continue
+            dex=z.read(p)
+            for i,x in enumerate([b'http://10.0.2.2',b'http://127.0.0.1',b'http://localhost',b'http://[::1]',b'https://local.invalid',b'Lnaxa/fixture/',b'/ServicesImeTest;',b'/DemoStart;',b'/ActualStart;',b'/ServicesReaderTest;',b'/LabSpeech;',b'/ServicesDepth;']):
+             assert x not in dex,(i,p)
+           for k in ('family','jour','nuit'):
+            raw=Path('source/apps/android/naxa-services/src/main/res/drawable-nodpi/services_start_'+k+'.webp').read_bytes()
+            assert len([f for f in z.infolist() if f.filename.startswith("res/") and f.file_size==len(raw) and z.read(f)==raw])==1
+          print("PASS no test markers, three START resources, distinct from offline controls")
+          PY
+          sha256sum previous.apk signed.apk
+          stat -c "APK_BYTES=%s" signed.apk
+      - name: Vérifier la compatibilité statique et assembler le kit inerte
+        run: |
+          set -euo pipefail
+          grep -Fx "sdkVersion:'26'" source/meta
+          grep -Fx "targetSdkVersion:'35'" source/meta
+          grep -F "arm64-v8a" source/meta
+          grep -F "cm.naxa.naxaservices.MainActivity" source/meta
+          mv signed.apk NAXA-Services-0.3.9-14.apk
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib
+          f=Path("NAXA-Services-0.3.9-14.apk")
+          h=hashlib.sha256(f.read_bytes()).hexdigest()
+          assert f.stat().st_size>0
+          PY
+          sha256sum NAXA-Services-0.3.9-14.apk RECETTE.txt | tee SHA256SUMS
+          sha256sum -c SHA256SUMS
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives import hashes,serialization
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from pathlib import Path
+          import os,io,zipfile
+          def derive(k,pub):
+           return HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b"services-039-delivery").derive(k.exchange(X25519PublicKey.from_public_bytes(pub)))
+          buf=io.BytesIO()
+          with zipfile.ZipFile(buf,"w") as z:
+           for f in ("NAXA-Services-0.3.9-14.apk","RECETTE.txt","SHA256SUMS"): z.write(f)
+          k=X25519PrivateKey.generate()
+          nonce=os.urandom(12)
+          pub=k.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)
+          key=derive(k,bytes.fromhex("d57ebea9c4d985251e80f03eb1dd527a2416c54316657bcc3f1b2c083c0a105e"))
+          Path('Services-039.bin').write_bytes(pub+nonce+AESGCM(key).encrypt(nonce,buf.getvalue(),None))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Services-039-Private
+          path: Services-039.bin
+          if-no-files-found: error
+          retention-days: 7
+      - name: Prove merged launcher and five densities on signed release
+        run: |
+          set -eu
+          a="$ANDROID_HOME/build-tools/35.0.0/aapt"
+          "$a" dump xmltree NAXA-Services-0.3.9-14.apk AndroidManifest.xml > tree.txt
+          "$a" dump resources NAXA-Services-0.3.9-14.apk > resources.txt
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          xml=Path('tree.txt').read_text()
+          res=Path('resources.txt').read_text()
+          icon=re.search(r'resource (0x[0-9a-f]+) [^ ]*:mipmap/ic_services:',res).group(1)
+          for name in ('icon','roundIcon'):
+              values=re.findall(r'android:'+name+r'\([^)]*\)=@(0x[0-9a-f]+)',xml)
+              assert values and set(values)=={icon},name
+          assert 'android.intent.action.MAIN' in xml and 'android.intent.category.LAUNCHER' in xml
+          assert 'cm.naxa.naxaservices.MainActivity' in xml
+          assert len(re.findall(r'resource '+icon+r' ',res))>=7
+          assert 'drawable/ic_services_mark' in res and 'color/services_icon_bg' in res
+          print('PASS merged manifest icon roundIcon MAIN LAUNCHER and seven variants',icon)
+          PY
+      - name: Isolated launcher API 26 and 35
+        timeout-minutes: 31
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test -e /dev/kvm
+          test -z "${ANDROID_SERIAL:-}"
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+          cat > locale_check.py <<'PY'
+          import re,sys,subprocess,time,xml.etree.ElementTree as E
+          def dev(*a):
+              return subprocess.check_output(['adb','-s','emulator-5554','shell',*map(str,a)],timeout=22)
+          def read():
+              dev('uiautomator','dump','/data/local/tmp/services.xml')
+              return E.fromstring(dev('cat','/data/local/tmp/services.xml'))
+          def find(words):
+              for i in range(5):
+                  try:
+                      nodes=[n for n in read().iter("node") if n.get("package")=="cm.naxa.naxaservices"]
+                      for n in nodes:
+                          if any(n.get(k) in words for k in ['content-desc','text']):
+                              a,b,c,d=map(int,re.findall(r'\d+',n.get('bounds')))
+                              if c>a and d>b:return ((a+c)//2,(b+d)//2)
+                  except Exception: pass
+                  time.sleep(2)
+              raise SystemExit("Language control absent "+sys.argv[1])
+          if sys.argv[1]=='choose':
+              dev("input","tap",*find(("Français","FR")))
+              time.sleep(1)
+              dev("input","tap",*find(("English",)))
+              time.sleep(3)
+          if sys.argv[1]=='fresh':find(("Français","FR"))
+          else:find(("English","EN"))
+          print("PASS locale",sys.argv[1])
+          PY
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avds"
+          mkdir -p "$ANDROID_AVD_HOME"
+          sdkmanager emulator
+          for sdk in 26 35; do
+            img="system-images;android-$sdk;google_apis;x86_64"
+            sdkmanager "$img"
+            for mode in fresh update; do
+            echo no | avdmanager create avd --name "services$sdk" --package "$img" --device pixel
+            AVDFILE=$(find "$RUNNER_TEMP/avds" "$HOME" -name "services$sdk.ini" -print -quit 2>/dev/null || true)
+            test -n "$AVDFILE"
+            export ANDROID_AVD_HOME="$(dirname "$AVDFILE")"
+            emulator -list-avds | grep "services$sdk"
+            emulator -avd "services$sdk" -port 5554 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -cores 2 -memory 2048 -camera-back none -camera-front none > "$RUNNER_TEMP/emu$sdk.log" 2>&1 &
+            PID=$!
+            trap 'kill "$PID" || true' EXIT
+            device(){ adb -s emulator-5554 "$@"; }
+            sleep 12
+            kill -0 "$PID" || { tail -30 "$RUNNER_TEMP/emu$sdk.log"; exit 1; }
+            timeout 150 adb -s emulator-5554 wait-for-device || { tail -30 "$RUNNER_TEMP/emu$sdk.log"; exit 1; }
+            for i in {1..150}; do if device shell getprop sys.boot_completed | grep -q 1; then break; fi; sleep 2; done
+            test "$(device shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+            test "$(device shell getprop ro.build.version.sdk | tr -d '\r')" = "$sdk"
+            echo "BOOT API$sdk"
+            device shell input keyevent 82
+            sleep 6
+          device emu gsm data off
+          device shell svc wifi disable
+          device shell svc data disable
+            app=cm.naxa.naxaservices
+            target=NAXA-Services-0.3.9-14.apk
+            guard(){
+              local got
+              got=$("$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$1" | sed -n "s/^package: name='\\([^']*\\)' versionCode='\\([0-9]*\\)'.*/\\1@\\2/p")
+              test "$got" = "${3:-$app}@$2"
+            }
+            guard "$target" 14
+            if guard "$target" 14 cm.naxa.invalid; then exit 1; fi
+            echo "PASS rejected wrong package"
+            if guard previous.apk 14; then exit 1; fi
+            echo "PASS rejected wrong release"
+            if [ "$mode" = update ]; then
+              guard previous.apk 13
+              device install previous.apk | grep Success
+              device shell am start -W -n "$app/.MainActivity" | grep 'Status: ok'
+              sleep 7
+              python3 locale_check.py choose
+              device shell am force-stop "$app"
+              device shell am start -W -n "$app/.MainActivity" | grep 'Status: ok'
+              sleep 5
+              python3 locale_check.py before
+              device shell am force-stop "$app"
+              marker="/sdcard/Android/media/$app/receipt-synthetic.txt"
+              device shell mkdir -p "/sdcard/Android/media/$app"
+              printf "NS Services synthetic receipt SDK%s" "$sdk" > "$RUNNER_TEMP/marker"
+              device push "$RUNNER_TEMP/marker" "$marker" >/dev/null
+              uid0=$(device shell dumpsys package "$app" | grep -m1 -E 'userId=|appId=' | tr -d '\r' || true)
+              test -n "$uid0"
+              device install -r "$target" | grep Success
+              device shell dumpsys package "$app" > "$RUNNER_TEMP/app"
+              grep -Fq "$uid0" "$RUNNER_TEMP/app"
+              device pull "$marker" "$RUNNER_TEMP/readback" >/dev/null
+              cmp "$RUNNER_TEMP/marker" "$RUNNER_TEMP/readback"
+              echo "PASS UPDATE API$sdk 13 to 14 uid and synthetic external data"
+            else
+              test -z "$(device shell pm path "$app" | tr -d '\r' || true)"
+              device install "$target" | grep Success
+              device shell dumpsys package "$app" > "$RUNNER_TEMP/app"
+              echo "PASS FRESH API$sdk"
+            fi
+            grep -q 'versionCode=14 ' "$RUNNER_TEMP/app"
+            base=$(device shell pm path "$app" | tr -d '\r' | sed -n 's/^package://p')
+            device pull "$base" "$RUNNER_TEMP/installed.apk" >/dev/null
+            cmp "$RUNNER_TEMP/installed.apk" NAXA-Services-0.3.9-14.apk
+            device shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "$app" | grep MainActivity
+            echo "PASS API$sdk $mode installed bytes"
+            device shell input keyevent 3
+            sleep 4
+            read w h <<< "$(device shell wm size | tr -d '\r' | sed -n 's/Physical size: \([0-9]*\)x\([0-9]*\)/\1 \2/p')"
+            for try in 1 2 3 4; do
+              device shell input swipe $((w/2)) $((h*79/100)) $((w/2)) $((h*24/100)) 430
+              sleep 3
+              device shell uiautomator dump /data/local/tmp/grid.xml >/dev/null 2>&1 || continue
+              device shell cat /data/local/tmp/grid.xml > "$RUNNER_TEMP/grid.xml"
+              if grep -iq 'naxa services' "$RUNNER_TEMP/grid.xml"; then echo "PASS DRAWER API$sdk"; break; fi
+            done
+            device shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$app/.MainActivity" > "$RUNNER_TEMP/open"
+            grep -q 'Status: ok' "$RUNNER_TEMP/open"
+            sleep 6
+            device shell dumpsys activity activities > "$RUNNER_TEMP/routes"
+            grep -Ei 'resumed.*cm.naxa.naxaservices/.*MainActivity' "$RUNNER_TEMP/routes" | head -1
+            device shell pidof "$app" >/dev/null
+            python3 locale_check.py "$mode"
+            echo "PASS LAUNCH API$sdk $mode"
+            device emu kill
+            wait "$PID" || true
+            trap - EXIT
+            avdmanager delete avd --name "services$sdk" || true
+            done
+            sdkmanager --uninstall "$img" || true
+          done
