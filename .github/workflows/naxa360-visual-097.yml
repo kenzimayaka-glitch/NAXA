@@ -14,21 +14,90 @@ jobs:
     env:
       SOURCE: '0216978485f5de1849ce493576358857cec68213'
       TREE: 'bac00e8593153f7b308e0ef02f997428b6ba8d4c'
+      PACKED: '53c8205665b59dfb35235a8b8c41bcdbbde67316c2fb7f26086772743363fb70'
       GRADLE_OPTS: '-Dorg.gradle.jvmargs=-Xmx4096m'
       APP: apps/android/naxa360
     steps:
-      - name: Source publique figée du module 360
+      - name: Create one-use receiver
+        id: key
         run: |
-          set -euo pipefail
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          import pathlib,os
+          temp=pathlib.Path(os.environ["RUNNER_TEMP"])
+          key=X25519PrivateKey.generate()
+          (temp/"receiver.key").write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          (temp/"receiver.pub").write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: receiver-naxa360-${{ steps.key.outputs.pub }}
+          path: ${{ runner.temp }}/receiver.pub
+          retention-days: 1
+      - name: Authenticate and unpack NAXA 360 only
+        id: source360
+        run: |
+          python3 - <<'PY'
+          import base64,hashlib,json,os,pathlib,time,urllib.request,urllib.error,zlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          keyfile=pathlib.Path(os.environ["RUNNER_TEMP"])/"receiver.key"
+          try:
+              receiver=X25519PrivateKey.from_private_bytes(keyfile.read_bytes())
+          finally:
+              keyfile.unlink(missing_ok=True)
+          run=os.environ['GITHUB_RUN_ID']
+          aad=('naxa360/'+run+'/'+os.environ['SOURCE']+'/'+os.environ['PACKED']).encode()
+          url='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/.github/naxa360/'+run+'.sealed?ref=ci%2Fnaxa360-field-094'
+          raw='https://raw.githubusercontent.com/kenzimayaka-glitch/NAXA/refs/heads/ci/naxa360-field-094/.github/naxa360/'+run+'.sealed'
+          for attempt in range(42):
+              kind='api' if attempt%2==0 else 'raw'
+              target=(url+'&poll=' if kind=='api' else raw+'?poll=')+str(attempt)
+              req=urllib.request.Request(target,headers={'Cache-Control':'no-cache','Accept':'application/vnd.github.raw+json' if kind=='api' else '*/*'})
+              try:
+                  with urllib.request.urlopen(req,timeout=12) as f:
+                      print('Receipt',kind,'HTTP',f.status,flush=True)
+                      data=f.read()
+                  break
+              except urllib.error.HTTPError as e:
+                  print('Receipt',kind,'HTTP',e.code,flush=True)
+              except (TimeoutError,urllib.error.URLError):
+                  print('Receipt',kind,'unreachable',flush=True)
+              time.sleep(7)
+          else: raise SystemExit('Timed out waiting for encrypted input')
+          try:
+              secret=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=aad).derive(receiver.exchange(X25519PublicKey.from_public_bytes(data[:32])))
+              packed=AESGCM(secret).decrypt(data[32:44],data[44:],aad)
+          finally:
+              del receiver
+              if 'secret' in globals(): del secret
+          if hashlib.sha256(packed).hexdigest()!=os.environ['PACKED']: raise SystemExit('Payload mismatch')
+          root=pathlib.Path(os.environ['APP'])
+          import re
+          rows,profile,extra=json.loads(zlib.decompress(packed))
+          assert extra=={} and len(rows)==273
+          assert profile=={}
+          for name,mode,contents in rows:
+              p=pathlib.Path(name)
+              if p.is_absolute() or '..' in p.parts or '.git' in p.parts or mode not in (420,493): raise SystemExit('Bad input')
+              dest=root/p
+              dest.parent.mkdir(exist_ok=True,parents=True)
+              with dest.open('xb') as f: f.write(base64.b64decode(contents))
+              dest.chmod(mode)
+          PY
+          cd "$APP"
           git init -q
-          git remote add origin https://github.com/audreymendomo23-netizen/FAMILLE-NAXA.git
-          git -c protocol.version=2 fetch --no-tags -q --filter=blob:none --depth=1 origin "$SOURCE"
-          test "$(git rev-parse FETCH_HEAD)" = "$SOURCE"
-          test "$(git rev-parse "$SOURCE:$APP")" = "$TREE"
-          git checkout -q "$SOURCE" -- "$APP"
-          test "$(git ls-files "$APP" | wc -l)" -eq 273
-          git diff --exit-code --quiet "$SOURCE" -- "$APP"
-          echo SOURCE_OK
+          git add -f -- .
+          test "$(git write-tree)" = "$TREE"
+      - name: Remove receiver material
+        if: always()
+        run: rm -f "$RUNNER_TEMP/receiver.key" "$RUNNER_TEMP/receiver.pub"
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
         with:
           distribution: temurin
