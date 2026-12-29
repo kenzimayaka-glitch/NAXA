@@ -1,0 +1,424 @@
+name: NAXA+ 16 accessibilité de la distribution hors ligne
+on:
+  push:
+    branches: [ci/naxa-plus-16-start01-relecture]
+    paths: ['.github/workflows/naxa-plus-16-ui-signee.yml']
+permissions:
+  contents: read
+jobs:
+  installation:
+    if: github.repository_id == '1403444880' && github.ref == 'refs/heads/ci/naxa-plus-16-start01-relecture' && github.run_attempt == 1 && github.event.before == '3a0c4b78ecb5d3412746e2befaa4271119f0dcec'
+
+    runs-on: ubuntu-24.04
+    timeout-minutes: 52
+    env:
+      SOURCE_AUDREY: '7c2c96486d4baac47ece36ce06a9a72a9a001668'
+      NEW_SHA: '5f141e96c3d17c23220f20ff3f71c44b3330b2d0274af79e39e0d7e6c2e2dc09'
+    steps:
+      - name: Préparer le destinataire éphémère du candidat Audrey
+        id: identity
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
+          test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          cat > enveloppe.py <<'PY'
+          """Private one-time release transport. Only the recipient's public key is printed."""
+          import hashlib,hmac,os,pathlib,re,sys,zlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes,serialization
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          P=pathlib.Path
+          
+          def public(k):
+              return k.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)
+          def recipient(path):
+              k=X25519PrivateKey.generate()
+              with P(path).open('xb') as f:
+                  f.write(k.private_bytes(serialization.Encoding.Raw,serialization.PrivateFormat.Raw,serialization.NoEncryption()))
+              print(public(k).hex())
+          def derive(k,pub,ctx):
+              return HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=ctx).derive(k.exchange(X25519PublicKey.from_public_bytes(pub)))
+          def params(run,sha,digest,direction):
+              assert re.fullmatch('[0-9]{8,14}',run) and re.fullmatch('[0-9a-f]{40}',sha)
+              assert re.fullmatch('[0-9a-f]{64}',digest) and direction in ('I','O')
+              magic=b'NAXA16'+direction.encode()+b'\0'
+              return magic,magic+(':'.join((run,sha,digest))).encode()
+          def pack(src,dest,k,run,sha,digest,direction):
+              magic,ctx=params(run,sha,digest,direction)
+              assert re.fullmatch('[0-9a-f]{64}',k)
+              key=X25519PrivateKey.generate()
+              nonce=os.urandom(12)
+              raw=P(src).read_bytes()
+              assert hmac.compare_digest(hashlib.sha256(raw).hexdigest(),digest)
+              blob=magic+public(key)+nonce+AESGCM(derive(key,bytes.fromhex(k),ctx)).encrypt(nonce,zlib.compress(raw,6),ctx)
+              assert len(blob)<120*1024*1024
+              with P(dest).open('xb') as f:
+                  f.write(blob)
+              print(hashlib.sha256(blob).hexdigest())
+          def unpack(src,dest,k,run,sha,digest,direction):
+              magic,ctx=params(run,sha,digest,direction)
+              key=X25519PrivateKey.from_private_bytes(P(k).read_bytes())
+              blob=P(src).read_bytes()
+              assert blob[:8]==magic and len(blob)<120*1024*1024
+              compressed=AESGCM(derive(key,blob[8:40],ctx)).decrypt(blob[40:52],blob[52:],ctx)
+              dec=zlib.decompressobj()
+              data=dec.decompress(compressed,300*1024*1024)
+              assert dec.eof and not dec.unused_data and not dec.unconsumed_tail
+              assert hmac.compare_digest(hashlib.sha256(data).hexdigest(),digest)
+              with P(dest).open('xb') as f:
+                  f.write(data)
+              print(hashlib.sha256(data).hexdigest())
+          if __name__=='__main__':
+              os.umask(0o077)
+              if not __debug__: raise RuntimeError("Validation required")
+              {'recipient':recipient,'pack':pack,'unpack':unpack}[sys.argv[1]](*sys.argv[2:])
+          PY
+          cat > reception.py <<'PY'
+          """Read only this run's encrypted input through the GitHub API."""
+          import os,time,re,hashlib,urllib.request,urllib.error,pathlib
+          class DenyRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*a):
+                  return None
+          def get(path,n):
+              url='https://api.github.com/repos/kenzimayaka-glitch/NAXA/'+path
+              r=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ['INPUT_READ'],'Accept':'application/vnd.github.raw+json','Cache-Control':'no-cache'})
+              with urllib.request.build_opener(DenyRedirect()).open(r,timeout=70) as f:
+                  assert f.status==200 and f.geturl()==url
+                  data=f.read(n+1)
+                  assert 0<len(data)<=n
+                  return data
+          def wait():
+              run=os.environ['GITHUB_RUN_ID']
+              assert re.fullmatch('[0-9]{8,14}',run)
+              limit=time.monotonic()+28*60
+              while time.monotonic()<limit:
+                  data=get('contents/.github/workflows/naxa-plus-16-ui-signee.yml?ref=ci%2Fnaxa-plus-16-start01-relecture',40000)
+                  line=data.decode().splitlines()[-1]
+                  m=re.fullmatch(r'# AUDREY '+run+' ([a-f0-9]{64}) ((?:[a-f0-9]{40} ){0,239}[a-f0-9]{40})',line)
+                  if m:
+                      out=pathlib.Path('candidate.sealed')
+                      with out.open('xb') as t:
+                          for sha in m[2].split():
+                              data=get('git/blobs/'+sha,4*1024*1024)
+                              assert t.tell()+len(data)<120*1024*1024
+                              t.write(data)
+                      assert hashlib.sha256(out.read_bytes()).hexdigest()==m[1]
+                      print('Réception vérifiée',m[1],flush=True)
+                      return
+                  time.sleep(20)
+              raise TimeoutError('Pas de dossier chiffré reçu')
+          if __name__=='__main__':
+              os.umask(0o077)
+              if not __debug__:raise RuntimeError()
+              wait()
+          PY
+          box=$(mktemp -d /dev/shm/naxa16.XXXXXXXX)
+          echo "BOX=$box" >> "$GITHUB_ENV"
+          /usr/bin/python3 -I enveloppe.py recipient "$box/transport" > recipient.pub
+          grep -Eq '^[0-9a-f]{64}$' recipient.pub
+          echo "pub=$(cat recipient.pub)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: receipt-${{ steps.identity.outputs.pub }}
+          path: recipient.pub
+          retention-days: 1
+          if-no-files-found: error
+      - name: Réception chiffrée et identification exacte du paquet commercial
+        env:
+          INPUT_READ: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          /usr/bin/python3 -I reception.py
+          /usr/bin/python3 -I enveloppe.py unpack candidate.sealed new.apk "$BOX/transport" "$GITHUB_RUN_ID" "$SOURCE_AUDREY" "$NEW_SHA" I
+          unlink "$BOX/transport"
+          echo "$NEW_SHA  new.apk" | sha256sum -c -
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          mkdir -p results
+          for apk in new.apk; do
+            "$tools/aapt" dump badging "$apk" > meta
+              grep -Fq "package: name='cm.naxa.app' versionCode='16' versionName='1.0.7' " meta
+            if grep -Eq '^application-(debuggable|testOnly)' meta; then exit 1; fi
+            "$tools/zipalign" -c -P 16 4 "$apk"
+            "$tools/apksigner" verify --verbose --print-certs "$apk" > proof-cert
+            grep -Eq '^Verified using v2 scheme .*: true$' proof-cert
+            grep -Eq '^Verified using v3 scheme .*: true$' proof-cert
+            test "$(grep -c 'certificate SHA-256 digest:' proof-cert)" = 1
+            grep -Fxq 'Signer #1 certificate SHA-256 digest: 7a63082628aaeceee3d0965adb678939f5ef2c5de18d666172d3e300736c52b0' proof-cert
+            grep -E '^Verified using v[23] scheme|^Signer #1 certificate SHA-256 digest:' proof-cert > "results/$apk.txt"
+          done
+          sudo chmod 666 /dev/kvm
+          cat > install.py <<'PY'
+          import os,time,re,subprocess,hashlib,xml.etree.ElementTree as E
+          from pathlib import Path
+          def adb(*args):
+              return subprocess.check_output(['adb',*args],timeout=120)
+          def shell(*args):
+              return adb('shell',*args).decode().strip()
+          pkg='cm.naxa.app'
+          assert adb('get-serialno').strip()==b'emulator-5554' and shell('getprop','ro.kernel.qemu')=='1'
+          sdk=shell('getprop','ro.build.version.sdk')
+          assert sdk=='35'
+          prefix='results/'+sdk+'-'
+          time.sleep(6)
+          shell('wm','dismiss-keyguard')
+          if sdk=='35':shell('cmd','connectivity','airplane-mode','enable')
+          subprocess.run(['adb','shell','svc','wifi','disable'])
+          subprocess.run(['adb','shell','svc','data','disable'])
+          subprocess.run(['adb','emu','gsm','data','unregistered'])
+          time.sleep(6)
+          def offline():
+              data=shell('dumpsys','connectivity')
+              line=next((x.strip() for x in data.splitlines() if 'Active default network:' in x),'unavailable')
+              print(sdk,line[:55], 'wifi',shell('settings','get','global','wifi_on'),'flight',shell('settings','get','global','airplane_mode_on'),flush=True)
+              return bool(re.search(r'Active default network:\s*(none|null|-1)\b',line,re.I))
+          def view():
+              time.sleep(3)
+              shell('uiautomator','dump','/sdcard/plus-view.xml')
+              return E.fromstring(shell('cat','/sdcard/plus-view.xml'))
+          def tap(node):
+              x,y,r,b=map(int,re.findall(r'\d+',node.get('bounds')))
+              shell('input','tap',str((x+r)//2),str((y+b)//2))
+              time.sleep(7)
+          def flight():
+              if shell('settings','get','global','airplane_mode_on')=='1':return
+              shell('am','start','-W','-a','android.settings.AIRPLANE_MODE_SETTINGS')
+              for node in view().iter('node'):
+                  if node.get('package')=='com.android.settings' and node.get('text','').lower() in ('airplane mode','aeroplane mode','flight mode'):
+                      tap(node)
+                      return
+              shell('input','keyevent','3')
+              shell('cmd','statusbar','expand-settings')
+              for node in view().iter('node'):
+                  if node.get('package')=='com.android.systemui' and 'airplane' in (node.get('text','')+node.get('content-desc','')).lower():
+                      tap(node)
+                      break
+              shell('cmd','statusbar','collapse')
+          def wifi():
+              if shell('settings','get','global','wifi_on')=='0':return
+              shell('am','start','-W','-a','android.settings.WIFI_SETTINGS')
+              for node in view().iter('node'):
+                  if node.get('package')=='com.android.settings' and node.get('class')=='android.widget.Switch' and node.get('checked')=='true':
+                      tap(node)
+                      break
+          for action in (flight,wifi):
+              if offline():break
+              try: action()
+              except Exception as err: print(type(err).__name__)
+          shell('input','keyevent','3')
+          time.sleep(5)
+          assert offline(),'NETWORK_ACTIVE'
+          def packages():
+              return shell('pm','list','packages',pkg).splitlines()
+          assert 'package:'+pkg not in packages()
+          events=[]
+          def event(s):
+              events.append(s)
+              print(s,flush=True)
+              Path(prefix+"installation.txt").write_text("\n".join(events)+"\n")
+          def check(code,expected):
+              assert 'package:'+pkg in packages()
+              path=shell('pm','path',pkg).splitlines()[0].removeprefix('package:')
+              assert path.startswith('/data/app/') and path.endswith('/base.apk')
+              digest=hashlib.sha256(adb('exec-out','cat',path)).hexdigest()
+              assert digest==expected
+              meta=shell('dumpsys','package',pkg)
+              assert f'versionCode={code} ' in meta and 'versionName=1.0.'+str(code-9) in meta
+              assert not re.search(r'flags=\[[^\]]*DEBUGGABLE',meta)
+              uid=re.search(r'(?:userId|appId)=(\d+)',meta).group(1)
+              assert offline()
+              event(f'API {sdk} code={code} UID={uid} base.apk={digest} offline')
+              return uid
+          def launch():
+              assert offline()
+              assert 'Status: ok' in shell('am','start','-W','-a','android.intent.action.MAIN','-c','android.intent.category.LAUNCHER','-n',pkg+'/cm.naxa.app.MainActivity')
+              time.sleep(4)
+          
+          assert os.environ["NEW_SHA"]=='5f141e96c3d17c23220f20ff3f71c44b3330b2d0274af79e39e0d7e6c2e2dc09'
+          assert 'Success' in adb('install','new.apk').decode()
+          check(16,os.environ['NEW_SHA'])
+          shell('settings','put','system','screen_off_timeout','1800000')
+          shell('settings','put','system','font_scale','2.0')
+          for field in ['animator_duration_scale','transition_animation_scale','window_animation_scale']:
+              shell('settings','put','global',field,'0')
+              assert float(shell('settings','get','global',field))==0
+          assert float(shell('settings','get','system','font_scale'))==2
+          event('system font_scale=2.0 motion=0')
+          reader='talkback' in shell('pm','list','packages').lower()
+          event('TalkBack package present='+str(reader)+'; UIAutomator only')
+          W,H=map(int,re.findall(r'\d+',shell('wm','size'))[-2:])
+          density=int(re.findall(r'\d+',shell('wm','density'))[-1])/160
+          event('width=%d height=%d density=%.2f'%(W,H,density))
+          def bounds(n):
+              return list(map(int,re.findall(r'-?\d+',n.get('bounds'))))
+          def nodes():
+              for _ in range(4):
+                  res=shell('uiautomator','dump','/sdcard/np16.xml')
+                  if 'dumped' in res.lower():
+                      root=E.fromstring(adb('exec-out','cat','/sdcard/np16.xml'))
+                      rr=[n for n in root.iter('node') if n.get('package')==pkg and len(bounds(n))==4]
+                      if rr:return rr
+                  time.sleep(.6)
+              raise RuntimeError('app nodes absent')
+          def hit(ns,label):
+              return next((n for n in ns if label in (n.get('text'),n.get('content-desc'))),None)
+          def need(ns,label):
+              n=hit(ns,label)
+              if n is None:raise RuntimeError('missing '+label)
+              return n
+          def touch(n):
+              x,y,r,b=bounds(n)
+              assert 0<=x<r<=W and 0<=y<b<=H
+              shell('input','tap',str((x+r)//2),str((y+b)//2))
+              time.sleep(.85)
+          def drag(a,b,c,d):
+              shell('input','swipe',*[str(int(v)) for v in [W*a,H*b,W*c,H*d]],'440')
+              time.sleep(.65)
+          def find(label,up=False):
+              prev=None
+              for _ in range(9):
+                  ns=nodes()
+                  n=hit(ns,label)
+                  if n is not None:
+                      x,y,r,b=bounds(n)
+                      if b-y>=min(17*density,60):return n,ns
+                  state=tuple((m.get('bounds'),m.get('text')) for m in ns)
+                  if state==prev:break
+                  prev=state
+                  if up:drag(.61,.44,.61,.83)
+                  else:drag(.61,.83,.61,.52)
+              raise RuntimeError('scroll missing '+label)
+          def back():
+              shell('input','keyevent','4')
+              time.sleep(1)
+          def start():
+              shell('am','force-stop',pkg)
+              launch()
+          def click(label):
+              touch(need(nodes(),label))
+          def run(code,f):
+              assert offline()
+              try:f()
+              except Exception as err:
+                  event('OPEN '+code+' '+(str(err)[:75] if isinstance(err,RuntimeError) else type(err).__name__+' line '+str(err.__traceback__.tb_next.tb_lineno if err.__traceback__.tb_next else 0)))
+                  return
+              event('PASS '+code)
+          def discovery():
+              initial=nodes()
+              first='Trouver une pharmacie'
+              second='Préparer un examen'
+              assert need(initial,first).get('selected')=='true'
+              anchor=bounds(need(initial,'Changer de langue'))
+              drag(.83,.225,.15,.225)
+              nxt=nodes()
+              assert need(nxt,second).get('selected')=='true'
+              assert bounds(need(nxt,'Changer de langue'))==anchor
+              touch(need(nxt,'Me connecter'))
+              need(nodes(),'Personnel')
+              back()
+              assert need(nodes(),second).get('selected')=='true'
+              event('FR swipe next then login and Back restored page 2')
+          launch()
+          run('001 FR pager',discovery)
+          start()
+          if hit(nodes(),'Me connecter') is not None:click('Me connecter')
+          labels=[
+           ('FR','Français','Changer de langue','Personnel','Professionnel','Accéder à mon compte','Accéder à mon espace pro','Besoin d’un compte ? Activation uniquement via My NAXA.','Créer mon compte','Mot de passe oublié','Retrouver mon compte','Recevoir mon code','Prénom','Conditions d’utilisation'),
+           ('EN','English','Change language','Personal','Professional','Open my account','Open professional workspace','Need an account? Activation is only available via My NAXA.','Create my account','Forgot password','Recover my account','Send my code','First name','Terms of use'),
+           ('AR','العربية','تغيير اللغة','شخصي','مهني','دخول حسابي','دخول فضائي المهني','تحتاج إلى حساب؟ التفعيل حصراً عبر My NAXA.','إنشاء حسابي','نسيت كلمة المرور','استعادة حسابي','أرسل الرمز','الاسم الأول','شروط الاستخدام')]
+          def top():
+              start()
+              ns=nodes()
+              for lab in labels:
+                  if hit(ns,lab[2]) is not None:
+                      if lab!=row:
+                          touch(need(ns,lab[2]))
+                          click(language)
+                          ns=nodes()
+                      break
+              need(ns,settings)
+              return ns
+          def choose(prof):
+              ns=top()
+              target=profes if prof else pers
+              if need(ns,target).get('selected')!='true':
+                  touch(need(ns,target))
+                  ns=nodes()
+              if need(ns,target).get('selected')!='true':raise RuntimeError('selection '+target)
+              return ns
+          def pro():
+              ns=choose(False)
+              a=bounds(need(ns,pers)); b=bounds(need(ns,profes))
+              event(lang+' tabs Px '+str(a)+' '+str(b))
+              assert (a[0]>b[0])==(lang=='AR')
+              assert all(min(q[2]-q[0],q[3]-q[1])>=48*density-1 for q in [a,b])
+              fixed=bounds(need(ns,settings))
+              touch(need(ns,profes))
+              ns=nodes()
+              assert need(ns,profes).get('selected')=='true' and bounds(need(ns,settings))==fixed
+              n,ns=find(procta)
+              assert hit(ns,cta) is None
+              n,ns=find(invite)
+              assert hit(ns,signup) is None and bounds(need(ns,settings))==fixed
+              event(lang+' professional CTA and My NAXA visible after scroll, fixed language')
+              n,ns=find(pers,True)
+              touch(n)
+              n,ns=find(cta)
+              assert hit(ns,procta) is None
+              n,ns=find(signup)
+              assert hit(ns,invite) is None
+              event(lang+' personal CTA and free signup reachable')
+          def recover():
+              choose(False)
+              n,_=find(forgot)
+              touch(n)
+              ns=nodes()
+              need(ns,recoverTitle)
+              n,ns=find(send)
+              actions=[m for m in ns if m.get('clickable')=='true' and bounds(m)[1]<=bounds(n)[1] and bounds(m)[3]>=bounds(n)[3]]
+              assert any(m.get('enabled')=='false' for m in actions+[n])
+              event(lang+' recovery has disabled send with empty contact')
+              back()
+              find(pers,True)
+          def register():
+              choose(False)
+              n,_=find(signup)
+              touch(n)
+              need(nodes(),name)
+              n,_=find(terms)
+              touch(n)
+              ns=nodes()
+              assert hit(ns,name) is None
+              back()
+              find(name,True)
+              back()
+              need(nodes(),pers)
+              event(lang+' signup and terms Back twice')
+          for row in labels:
+              lang,language,settings,pers,profes,cta,procta,invite,signup,forgot,recoverTitle,send,name,terms=row
+              run('001 '+lang+' profile',pro)
+              run('003 '+lang+' recover',recover)
+              run('002+065 '+lang+' terms',register)
+          assert offline()
+          event('END '+str(sum(s.startswith('PASS ') for s in events))+'/10')
+          assert not any(s.startswith('OPEN ') for s in events)
+          PY
+      - uses: reactivecircus/android-emulator-runner@v2
+        if: ${{ !cancelled() && hashFiles('install.py') != '' }}
+        with:
+          api-level: 35
+          disable-animations: false
+          ram-size: 3072M
+          target: google_apis
+          profile: pixel_2
+          arch: x86_64
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu off -feature -Vulkan -no-snapshot -camera-back none
+          script: timeout 1120 python3 install.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: naxa-plus-ui-signee-16
+          path: results/
+          retention-days: 2
