@@ -1,4 +1,4 @@
-name: NAXA Plus UI 16 visual 2
+name: NAXA Plus UI 16 stats 3
 on:
   push:
     branches: [ci/naxa-plus-ui16-20261229]
@@ -13,7 +13,7 @@ jobs:
     env:
       APP: naxaplus16
       SOURCE: 4cf83fbf11efa662c18f5dee8610f4ed5e7685d4
-      CHECKSUM: a9dc7b268098a6fad5cac3de260d342427c2ba8d1ebf534201fc93b95cfc4b32f3fab7245e1c4241bb5f1d4d03f3f2cc67134e184662b02837e297a39d1b7a5e
+      CHECKSUM: a061f17fe5b6b4cd964e34b81a4d63034d9602ddf47287f1893844da04dbb6ed0f1236a51e0d691ca5e7ea464e88e3cc6ecb7a64812dc2cd51ab1828b220cd5c
     steps:
       - name: Préparer le canal éphémère du runner
         id: delivery
@@ -93,33 +93,50 @@ jobs:
           gradle-version: '8.14.3'
           cache-disabled: true
       - name: Assemble lab only
-        working-directory: android
-        run: |
-          gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process -PNAXA_PARALLEL_ALPHA=true -PNAXA_BASE_URL=http://127.0.0.1:3000 -PSUPABASE_URL=http://127.0.0.1:3000 -PSUPABASE_ANON_KEY=lab-only -PNAXA_VISUAL_TESTS=true -PNAXA_APPEARANCE_TESTS=true :app:testDebugUnitTest --tests 'cm.naxa.app.BrandResourcesProofTest' --tests 'cm.naxa.app.FinanceSeriesProofTest' --tests 'cm.naxa.app.FiscalProgressProofTest' --tests 'cm.naxa.app.MarketFilterProofTest' --tests 'cm.naxa.app.SearchKeyboardProofTest' --tests 'cm.naxa.app.SupportConversationProofTest' --tests 'cm.naxa.app.SupportWorkspaceProofTest' --tests 'cm.naxa.app.OtherWorkspaceProofTest' --tests 'cm.naxa.app.ClientSettingsProofTest' --tests 'cm.naxa.app.DeliveryMapJourneyProofTest' --tests 'cm.naxa.app.BackupJourneyProofTest' --tests 'cm.naxa.app.CounterWorkspaceProofTest' --tests 'cm.naxa.app.PatientOfferProofTest' --tests 'cm.naxa.app.PilotageScopeProofTest' --tests 'cm.naxa.app.PosteMotionProofTest' --tests 'cm.naxa.app.RouteProofTest' --tests 'cm.naxa.app.PromoterWorkspaceProofTest' --tests 'cm.naxa.app.UpdateDialogProofTest' --tests 'cm.naxa.app.RegisterReadingProofTest'
-      - name: Bilan des rendus
-        if: always()
         run: |
           mkdir -p proof
-          python3 - <<'PY'
-          from pathlib import Path
-          import xml.etree.ElementTree as ET,shutil,hashlib
-          app=Path('android/app/build')
-          items=[]
-          for xml in (app/'test-results/testDebugUnitTest').glob('*.xml'):
-              for item in ET.parse(xml).getroot().iter('testcase'):
-                  items.append((item.get('classname'),item.get('name'),'failed' if item.find('failure') is not None else 'skipped' if item.find('skipped') is not None else 'ok'))
-                  if item.find('failure') is not None: print(item.get('name'),str(item.find('failure').text)[:450])
-          print("Suites",len(set(i[0] for i in items)),len(items),sum(i[-1]!='ok' for i in items))
-          Path('proof/results.tsv').write_text(''.join('\t'.join(i)+'\n' for i in sorted(items)))
-          root=app/'reports/naxa'
-          if root.is_dir():
-              shutil.copytree(root, 'proof/renders')
-              print("Images",len(list(root.rglob("*.png"))))
-          assert items and all(i[2]=='ok' for i in items)
-          PY
+          cd android
+          gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process -PNAXA_PARALLEL_ALPHA=true -PNAXA_BASE_URL=https://naxa.invalid -PSUPABASE_URL=https://supabase.invalid -PSUPABASE_ANON_KEY=lab-only :app:assembleDebug :app:assembleDebugAndroidTest
+          sha256sum app/build/outputs/apk/debug/*.apk | tee ../proof/sha.txt
+      - name: KVM et données synthétiques
+        run: |
+          sudo chmod 666 /dev/kvm
+          cat > run-tests.sh <<'SCRIPT'
+          set -eu
+          adb install -t $(find android/app/build/outputs/apk/debug -name '*.apk' | head -1)
+          adb install -t $(find android/app/build/outputs/apk/androidTest/debug -name '*.apk' | head -1)
+          adb shell wm dismiss-keyguard
+          adb shell settings put global animator_duration_scale 1.0
+          adb shell settings put secure show_ime_with_hard_keyboard 1
+          sleep 6
+          status=0
+          for group in StatisticsMotionDeviceTest StatisticsPacingDeviceTest PublicMotionDeviceTest; do
+            adb shell am force-stop cm.naxa.app.alpha4
+            adb shell am instrument -w -e class cm.naxa.app.$group -e naxaPublicMotion guest -e naxaStatsMotion synthetic cm.naxa.app.alpha4.test/androidx.test.runner.AndroidJUnitRunner | tee proof/$group.txt
+            case "$group" in PublicMotionDeviceTest) dir=public-motion ;; *) dir=statistics-motion ;; esac
+            adb exec-out run-as cm.naxa.app.alpha4 sh -c "'cd files && tar -cf - $dir'" > "$RUNNER_TEMP/frames.tar"
+            tar -xf "$RUNNER_TEMP/frames.tar" -C proof
+            grep -F 'OK (1 test)' proof/$group.txt || status=1
+          done
+          test -s proof/statistics-motion/synthetic/temporal/timeline.tsv
+          test -s proof/public-motion/clock.tsv
+          find proof -name '*.png' | wc -l
+          exit "$status"
+          SCRIPT
+      - uses: reactivecircus/android-emulator-runner@v2
+        if: ${{ !cancelled() && hashFiles('run-tests.sh') != '' }}
+        with:
+          api-level: 34
+          disable-animations: false
+          ram-size: 3072M
+          target: google_apis
+          profile: pixel_2
+          arch: x86_64
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -feature -Vulkan -no-snapshot -camera-back none
+          script: bash run-tests.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: naxa-plus-ui16-visual
+          name: naxa-plus-ui16-stats
           path: proof
           retention-days: 3
