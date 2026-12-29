@@ -1,4 +1,4 @@
-name: Vigil · Session Android et périmètre professionnel
+name: Vigil · Autorité STAFF et retrait durable
 on:
   push:
     branches: [ci/vigil-android-22b01305]
@@ -12,8 +12,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     env:
-      SOURCE: ef0e089819d1f2a9072099f65451f588597d6efa
-      CHECKSUM: b89e239305ab9c77acb7a037ee0496223530e019f528029381a5f6f94ce5b9f6
+      SOURCE: b9b6e0c76da8e4f2e32606e251affc37124dd901
+      CHECKSUM: fa77582cd30c4c5481ab23fe7d57017befc14b1249ab1cbddf62afba07380ff7
       APP: vigil-android
     steps:
       - name: Préparer le canal éphémère du runner
@@ -66,7 +66,7 @@ jobs:
           f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
           key=X25519PrivateKey.from_private_bytes(f.read_bytes())
           f.unlink()
-          assert data[:32].hex()=='dd422453e8bebb1d2f912933d6cf175c6bcf1b45dc1c5c610b70a62df07e6e14'
+          assert data[:32].hex()=='3daf5ba3915e874bcf374fb2f61228af6d451492cf38a8c2023479f8bb283f1b'
           secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
           aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
           plain=AESGCM(aes).decrypt(data[32:44],data[44:],(os.environ['GITHUB_RUN_ID']+':'+os.environ['GITHUB_SHA']+':'+os.environ['SOURCE']).encode())
@@ -97,81 +97,6 @@ jobs:
           }
           echo VIGIL_PG_SCHEMA_OK
           BOOT
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.14.3'
-          cache-disabled: true
-      - name: Compiler les contrôles ciblés de Vigil
-        id: compile
-        run: |
-          set -eu
-          sudo chown "$(id -u):$(id -g)" /dev/kvm
-          sudo chmod 600 /dev/kvm
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;35.0.0' 'platform-tools' >/dev/null
-          cat > "$RUNNER_TEMP/central.gradle" <<'EOF'
-          settingsEvaluated { s ->
-              [s.pluginManagement.repositories, s.dependencyResolutionManagement.repositories].each { repos ->
-                  def mirror=repos.maven { url=uri('https://maven-central.storage-download.googleapis.com/maven2/') }
-                  repos.remove(mirror)
-                  repos.add(1,mirror)
-              }
-          }
-          allprojects { tasks.withType(Test).configureEach { systemProperty "robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2"; maxHeapSize="3g" } }
-          EOF
-          gradle -I "$RUNNER_TEMP/central.gradle" -p apps/android/naxa-security/standalone --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx5g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" :naxa-security:assembleDebug :naxa-security:assembleDebugAndroidTest >"$RUNNER_TEMP/build.log" 2>&1 || { sed -nE 's/^e: .*\/([^/]+\.kt:[0-9]+).*/COMPILE_ERROR \1/p' "$RUNNER_TEMP/build.log" | head -12; exit 1; }
-          cat >> "$RUNNER_TEMP/boot" <<'SH'
-          device() { adb -s emulator-5554 "$@"; }
-          test "$(device shell getprop ro.build.version.sdk | tr -d '\r')" = 35
-          test "$(device shell getprop ro.kernel.qemu | tr -d '\r')" = 1
-          device shell settings put global airplane_mode_on 1
-          device shell svc wifi disable
-          device shell svc data disable
-          device install -t -r apps/android/naxa-security/build/outputs/apk/debug/*.apk
-          device install -t -r apps/android/naxa-security/build/outputs/apk/androidTest/debug/*.apk
-          python3 -u docs/naxa-security/contracts/vigil-my-naxa/bridge.py >"$RUNNER_TEMP/bridge.log" 2>&1 &
-          bridge=$!
-          cleanup(){
-            device reverse --remove tcp:18763 || :
-            kill "$bridge" || :
-            device uninstall cm.naxa.naxasecurity.test >/dev/null || :
-            device uninstall cm.naxa.naxasecurity >/dev/null || :
-            grep -E '^(VIGIL_|[[:space:]]*File .*line [0-9]+, in )' "$RUNNER_TEMP/bridge.log" | cut -c1-138 || :
-          }
-          trap cleanup EXIT
-          for i in {1..50}; do grep -q '^VIGIL_HTTP READY$' "$RUNNER_TEMP/bridge.log" && break; sleep .2; done
-          grep -q '^VIGIL_HTTP READY$' "$RUNNER_TEMP/bridge.log"
-          device reverse tcp:18763 tcp:18763
-          device shell am instrument -w -r -e class cm.naxa.naxasecurity.VigilProfessionalTest cm.naxa.naxasecurity.test/androidx.test.runner.AndroidJUnitRunner >"$RUNNER_TEMP/test"
-          grep -E '^(OK \(|Tests run:|INSTRUMENTATION_STATUS: test=|[[:space:]]*at cm.naxa.naxasecurity.VigilProfessional)' "$RUNNER_TEMP/test" | cut -c1-145 | head -50 || :
-          sed -nE 's/^INSTRUMENTATION_STATUS: stack=([A-Za-z.0-9_$]+).*/ERROR \1/p' "$RUNNER_TEMP/test"
-          grep -Fq "OK (4 tests)" "$RUNNER_TEMP/test"
-          for label in denied identity injected duplicate; do
-           test "$(grep -c "^VIGIL_HTTP LOGOUT $label$" "$RUNNER_TEMP/bridge.log")" = 1
-          done
-          if grep -q 'VIGIL_HTTP FAILURE' "$RUNNER_TEMP/bridge.log"; then exit 1; fi
-          echo VIGIL_PRO_SCOPE_API35_OK
-          SH
-          cat > "$RUNNER_TEMP/instrument" <<'SH'
-          set -eo pipefail
-          pg_virtualenv bash "$RUNNER_TEMP/boot" 2>&1 | grep -E "^(SOURCE_OK|VIGIL_|db.sql:|.*Error:|Tests run:|OK \(|ERROR |INSTRUMENTATION_STATUS: test=|[[:space:]]*at cm.naxa.naxasecurity.VigilProfessional|[[:space:]]*File .*line [0-9]+, in )" | tee "$RUNNER_TEMP/summary"
-          grep -q "^VIGIL_PRO_SCOPE_API35_OK" "$RUNNER_TEMP/summary"
-          SH
-      - name: Essais isolés API 35
-        id: launch35
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          avd-name: navig35
-          api-level: 35
-          arch: x86_64
-          target: default
-          profile: pixel_2
-          disable-animations: false
-          script: bash "$RUNNER_TEMP/instrument"
-
-      - name: Effacer le banc temporaire
-        if: always()
-        run: rm -rf -- "$RUNNER_TEMP/one-use.key" "$RUNNER_TEMP/manifest.json" "$RUNNER_TEMP/test" "$RUNNER_TEMP/bridge.log" "$RUNNER_TEMP/build.log" apps/android/naxa-security packages/core-android hub docs/naxa-security supabase/drafts recipient.txt
+          echo "python3 docs/naxa-security/contracts/vigil-my-naxa/staff.py" >> "$RUNNER_TEMP/boot"
+          pg_virtualenv bash "$RUNNER_TEMP/boot" 2>&1 | grep -E "^(SOURCE_OK|VIGIL_|db.sql:|.*Error:|[0-9A-Z]{5}$|[[:space:]]+File .*line [0-9]+, in )" | tee "$RUNNER_TEMP/status"
+          grep -q "^VIGIL_PG COMMITTED_WITHDRAWAL_SAME_SESSION_NO_LOCAL_DELETIONS" "$RUNNER_TEMP/status"
