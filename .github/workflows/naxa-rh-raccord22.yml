@@ -1,0 +1,66 @@
+name: RH · 22 · Contrats isolés et restauration
+on:
+  push:
+    branches: [ci/naxa-rh-ui-20261227]
+    paths: ['.github/workflows/naxa-rh-raccord22.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa-rh-ui-20261227'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      SOURCE: '387c8b625997e6d7237097ee1d2e458689d68f71'
+    steps:
+      - name: Vérifier les objets Audrey immuables sans publier les sources
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 - <<'PY'
+          import os,sys,json,hashlib,concurrent.futures,urllib.request,time,pathlib
+          base='https://raw.githubusercontent.com/audreymendomo23-netizen/FAMILLE-NAXA/'
+          root='apps/android/naxa-rh/'
+          out=pathlib.Path('candidate')/root
+          ref='b52518c1e08197899d6c84d9492740ff3f04c347'
+          def take(arg):
+              rev,k,h=arg
+              assert k and not k.startswith('/') and '..' not in k
+              for n in range(4):
+                  try:
+                      with urllib.request.urlopen(base+rev+'/'+root+k,timeout=30) as r:
+                          b=r.read(1048576)
+                      break
+                  except Exception:
+                      if n==3:raise SystemExit('Audrey access failure')
+                      time.sleep(3+n*3)
+              assert hashlib.sha1(b'blob %d\0'%len(b)+b).hexdigest()==h
+              if k.endswith('Test.kt'):k='src/androidTest/java/cm/naxa/rh/'+k.split('/')[-1]
+              f=out/k;f.parent.mkdir(exist_ok=True,parents=True);f.write_bytes(b)
+          for k,h in {"qualification/release/undo_hosted22.sql":"442394276c43d7b765f1a3a67cd94a60b32a9839","qualification/release/test_hosted22.sql":"65e2582bdeeae69b81b916eca185ec9b395399c5","qualification/database/45_rh_plan.sql":"9ae3b610ff880207995d077cc01014c7f4d835ec","qualification/database/48_rh_billing.sql":"cbe6b35414bf1a0a9996b2f33bda070130dc216a","qualification/release/hosted22.sql":"fcba91b9e274b46dc8a16da83a1b4aa4c4f0ed9b"}.items():take((ref,k,h))
+          print('RH22 inputs verified',ref)
+          PY
+      - name: Vérifier le raccordement et le retour arrière sur base vide
+        working-directory: candidate/apps/android/naxa-rh
+        run: |
+          set -euo pipefail
+          export PATH="$(pg_config --bindir):$PATH"
+          export PGHOST="$(mktemp -d "$RUNNER_TEMP/rh22.XXXXXX")"
+          export PGDATA="$PGHOST/data"
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          initdb -A trust -D "$PGDATA" --no-locale -E UTF8 >/dev/null
+          pg_ctl -D "$PGDATA" -o "-c listen_addresses='' -k $PGHOST" -l "$PGHOST/db.log" -w start
+          trap 'pg_ctl -D "$PGDATA" -m fast -w stop && rm -rf -- "$PGHOST"' EXIT
+          createdb rh17_lab
+          export PGOPTIONS='-c rh.test=disposable'
+          sed '/^create function public.naxa_rh_plan/,$d' qualification/database/45_rh_plan.sql > parts.sql
+          sed -n '/^create table naxa_read.rh60_billing_bindings/,/^revoke all on function naxa_read.rh60_paid/p' qualification/database/48_rh_billing.sql >> parts.sql
+          if ! psql -XqAtw -v ON_ERROR_STOP=1 -d rh17_lab -f qualification/release/test_hosted22.sql > "$PGHOST/verdict" 2> "$PGHOST/diagnosis"; then
+            sed -nE 's/.*:([0-9]+): ERROR: +([A-Za-z_ ]+).*/RH22 SQL line \1 \2/p; s/.*PL\/pgSQL function [^ ]+ line ([0-9]+).*/RH22 function line \1/p' "$PGHOST/diagnosis"
+            exit 1
+          fi
+          grep '^RH22 PASS' "$PGHOST/verdict"
+          test "$(psql -XqAtw -d rh17_lab -c "select count(*) from pg_namespace where nspname in ('famille_core','naxa_read')")" = 0
+      - name: Supprimer les entrées
+        if: always()
+        run: rm -rf -- "$GITHUB_WORKSPACE/candidate"
