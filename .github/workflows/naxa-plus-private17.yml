@@ -1,0 +1,156 @@
+name: NAXA Plus 17 · officine fictive et reprise sur TLS local
+on:
+  push:
+    branches: [ci/naxa-plus-appui-35869b82]
+    paths: [.github/workflows/naxa-plus-private17.yml]
+permissions:
+  contents: read
+jobs:
+  entry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 32
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa-plus-appui-35869b82' && github.run_attempt == 1 && github.event.before == 'a213edf263eeb534bf40f9d8b8e29ecaa6606247'
+    env:
+      APP: naxaplus17
+      SOURCE: 962f0c3808d163891778982d89d04628c053931b
+      CHECKSUM: 2e192e749d2dfbeb05b48492a29cf8436c4e3b5df4a107543cb32d3d4db6efa353f011aa98c6da927ed201786e6a2cf9cbe8a80331d6a6e48f70bd2ee4c0c850
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 -m pip install --user PyNaCl==1.5.0
+          python3 - <<'PY'
+          from nacl.public import PrivateKey
+          from pathlib import Path
+          import os
+          private=PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(bytes(private))
+          pub=bytes(private.public_key).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - uses: actions/checkout@v4
+        with:
+          ref: 19579ba43f11a0666ca7c0b6004f37a438b77807
+          path: inventory
+          persist-credentials: false
+          sparse-checkout: sources/NAXA
+      - name: Contrôler les empreintes de chaque entrée privée avant compilation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from nacl.public import Box,PrivateKey,PublicKey
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          print('SHA CI',os.environ['GITHUB_SHA'])
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=ci%2Fnaxa-plus-appui-35869b82'
+          for i in range(90):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          data=b''.join(base64.b64decode(read("git/blobs/"+sha)['content']) for sha in ids)
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=PrivateKey(f.read_bytes())
+          f.unlink()
+          plain=zlib.decompress(Box(key,PublicKey(data[:32])).decrypt(data[32:]))
+          assert hashlib.sha512(plain).hexdigest()==os.environ["CHECKSUM"]
+          pkg=json.loads(plain)
+          assert pkg['ref']==os.environ["SOURCE"] and pkg['lab']=='b4565c3140ebb004a338111415c3765df92ddabd'
+
+          Path('proof').mkdir(exist_ok=True)
+          prod=[]
+          for p,(mode,digest,size) in pkg['manifest'].items():
+              assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
+              source=Path('inventory/sources/NAXA')/pkg.get('cache',{}).get(p,p)
+              b=base64.b64decode(pkg['files'][p]) if p in pkg['files'] else source.read_bytes()
+              assert len(b)==size and hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest, p
+              if p.startswith(('docs/','src/','scripts/')) or '/visualTest/' in p or any(x in p for x in ('/debug/','/journeyTest/','/test/')):
+                  out=Path('isolated')/p
+              else:
+                  out=Path(p)
+                  prod.append(f"{digest}\t{size}\t{p}")
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+              out.chmod(int(mode[-3:],8))
+          assert len(prod)==324 and prod==sorted(prod,key=lambda row:row.split('\t')[2])
+          Path("proof/release.tsv").write_text('\n'.join(prod)+'\n')
+          print('Fichiers vérifiés',len(pkg['manifest']),'Audrey',pkg['ref'])
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Assemblage de laboratoire uniquement
+        id: buildapp
+        run: |
+          set -euo pipefail
+          echo 'a6cee0a89eddff8f512420ad77a4c29db38882b2f1745c91e968bb72e7d42cc7  proof/release.tsv' | sha256sum -c -
+          cp android/{build.gradle.kts,gradle.properties,settings.gradle.kts} isolated/android/
+          cp android/app/build.gradle.kts isolated/android/app/
+          cp -r android/app/src/main isolated/android/app/src/
+          cp wrangler.jsonc isolated/
+          test ! -e isolated/android/app/google-services.json
+          base=isolated/docs/audits/20261229-appuis-17/cloture/officine
+          cp "$base"/ConnectedServiceReportTest.kt isolated/android/app/src/journeyTest/java/cm/naxa/app/
+          umask 077
+          lab=$(mktemp -d /tmp/naxa-report-XXXXXXXX)
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=127.0.0.1' -addext 'subjectAltName=IP:127.0.0.1' -keyout "$lab/local.pem" -out "$lab/public.pem" 2>/dev/null
+          cp -L "$JAVA_HOME/lib/security/cacerts" "$lab/public.jks"
+          keytool -importcert -alias local-only -file "$lab/public.pem" -keystore "$lab/public.jks" -storetype JKS -storepass changeit -noprompt
+          python3 -I "$base/officine.py" "$lab" &
+          server=$!
+          trap 'kill "$server" || true; test ! -f "$lab/calls.json" || cp "$lab/calls.json" proof/calls.json; rm -f "$lab/local.pem"' EXIT
+          for x in {1..40}; do test -f "$lab/ready" && break; sleep .25; done
+          test -f "$lab/ready"
+          gradle -p isolated/android --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process -PNAXA_PARALLEL_ALPHA=true -PNAXA_VISUAL_TESTS=true -PNAXA_JOURNEY_LAB=true -PNAXA_REPORT_LAB_DIR="$lab" -PNAXA_BASE_URL=https://127.0.0.1:3443 -PSUPABASE_URL=https://127.0.0.1:3443 -PSUPABASE_ANON_KEY=lab-only :app:testDebugUnitTest --tests 'cm.naxa.app.ConnectedServiceReportTest'
+      - name: Relecture
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import json,xml.etree.ElementTree as ET
+          from pathlib import Path
+          cases=[]
+          for p in Path('isolated/android/app/build/test-results/testDebugUnitTest').glob('TEST-*.xml'):
+              for t in ET.parse(p).getroot().findall('testcase'):
+                  ok=not any(t.find(x) is not None for x in ('failure','error','skipped'))
+                  cases.append(ok)
+                  print('OFFICE17',t.get('name'),ok)
+                  for e in t:
+                      if e.tag in ('failure','error'):
+                          print('ERROR17',e.get('type'),str(e.get('message'))[:260])
+                          for l in (e.text or '').splitlines():
+                              if 'Test.kt:' in l or 'Caused by:' in l:print('AT17',l.strip()[:120])
+          path=Path('proof/calls.json')
+          events=json.loads(path.read_text()) if path.exists() else {}
+          print('EVENTS17',events)
+          assert len(cases)==6 and all(cases)
+          assert not events.get('forbidden') and all(events.get(k)==2 for k in ('completed','restore','stale','count_write','open','close','analysis','outage','ack','revoked'))
+          assert events.get('dsf',0)>=2 and events.get('workbooks',0)>=2
+          PY
+      - name: Activation provisoire et droits simulés
+        if: ${{ !cancelled() && hashFiles('isolated/scripts/test-professional-activation.cjs') != '' }}
+        run: |
+          set -euo pipefail
+          cd isolated
+          npm install --no-audit --no-fund --ignore-scripts --no-save typescript@5.6.2
+          node --test --test-reporter=tap scripts/test-professional-activation*.cjs
