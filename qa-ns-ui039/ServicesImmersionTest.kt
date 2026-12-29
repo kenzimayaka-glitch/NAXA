@@ -117,11 +117,13 @@ class ServicesImmersionTest {
         ui.setContent { Surface("ar") {
             androidx.compose.material3.Surface(Modifier.fillMaxSize()){
                 Column {
-                    Text(example)
+                    Text(example,style=androidx.compose.material3.MaterialTheme.typography.headlineMedium)
+                    repeat(6){ Text(example+" · "+it,style=androidx.compose.material3.MaterialTheme.typography.titleLarge) }
                     androidx.compose.ui.viewinterop.AndroidView(factory={ctx->
                         android.widget.TextView(ctx).apply{
                             textLocale=Locale.forLanguageTag("ar")
                             textDirection=android.view.View.TEXT_DIRECTION_RTL
+                            textSize=26f
                             text=example
                             setTextColor(android.graphics.Color.BLACK)
                         }
@@ -132,16 +134,21 @@ class ServicesImmersionTest {
         ui.onNodeWithText(example).assertExists()
         draw("reference")
     }
-    @Test fun checkedSemanticsAndSubmission(){
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE) fun checkedSemanticsAndSubmission(){
+        var calls=0
         var expectation=false
-        ui.setContent { Surface{ LoginScreen(false,null,"fr",{_,_,stay->expectation=stay},{},{},true,{}) } }
+        ui.setContent { Surface{ LoginScreen(false,null,"fr",{_,_,stay->calls++;expectation=stay},{},{},true,{}) } }
         val state=tag("access-stay")
         state.assertIsOff().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
         state.assertIsOn()
         tag("login-identifier").performTextInput("SYNTHETIC")
         tag("login-password").performTextInput(java.util.UUID.randomUUID().toString())
-        tag("login-submit").performScrollTo().performClick()
-        ui.runOnIdle { assertTrue(expectation) }
+        state.assertIsOn()
+        tag("login-submit").assertIsEnabled().performScrollTo()
+        ui.waitForIdle()
+        tag("login-submit").performClick()
+        ui.mainClock.advanceTimeBy(450)
+        ui.runOnIdle { assertEquals(1,calls); assertTrue(expectation) }
     }
     @Test fun datesStayChronological(){
         val instant=AppointmentTime.parse("٢٠٢٨-٠٢-٢٩ ٠٨:٠٥")!!
@@ -184,5 +191,103 @@ class ServicesImmersionTest {
         ui.runOnIdle{ assertEquals(0,left) }
         ui.onNodeWithText("Passer").performClick()
         ui.runOnIdle{ assertEquals(1,left) }
+    }
+
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE) fun motionAndFocusFrames() {
+        ui.mainClock.autoAdvance=false
+        try {
+            ui.setContent{ Surface{ BrandEntrance(true){ LoginScreen(false,null,"fr",{_,_,_->},{},{},true,{}) } } }
+            ui.mainClock.advanceTimeBy(64)
+            draw("start")
+            ui.mainClock.advanceTimeBy(190)
+            draw("convergence")
+            ui.mainClock.advanceTimeBy(500)
+            val top=tag("access-header").fetchSemanticsNode().boundsInRoot
+            val mark=tag("services-brand").fetchSemanticsNode().boundsInRoot
+            tag("activation-open").assertIsDisplayed().performClick()
+            ui.mainClock.advanceTimeBy(112)
+            tag("access-wave").assertExists()
+            draw("wave")
+            assertEquals(top,tag("access-header").fetchSemanticsNode().boundsInRoot)
+            assertEquals(mark,tag("services-brand").fetchSemanticsNode().boundsInRoot)
+            ui.mainClock.advanceTimeBy(460)
+            tag("activation-code").assertExists()
+            tag("access-wave").assertDoesNotExist()
+            assertEquals(top,tag("access-header").fetchSemanticsNode().boundsInRoot)
+        } finally { ui.mainClock.autoAdvance=true }
+    }
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE) fun tabsAndPeriodsAtLargeScale() {
+        val tabs=workspaceTabs(setOf(AppRoute.AGENDA,AppRoute.PRESSING,AppRoute.CASH))
+        var selection by mutableStateOf(AppRoute.DASHBOARD)
+        ui.setContent { Surface("fr",true,false){
+            Column(Modifier.fillMaxSize()){
+                Column(Modifier.weight(1f)){
+                    WorkspaceChoices(listOf("Jour","Mois"),"Jour",{it},{})
+                    TargetRing(6200,10500)
+                    TicketProgress("ready")
+                }
+                WorkspaceBar(tabs,selection,false){selection=it}
+            }
+        } }
+        ui.mainClock.advanceTimeBy(640)
+        draw("navigation")
+        tag("ns-nav-DASHBOARD").assertIsSelected()
+        tag("ns-nav-AGENDA").performClick()
+        tag("ns-nav-AGENDA").assertIsSelected()
+        tag("ns-nav-menu").performClick()
+        ui.runOnIdle{ assertEquals(AppRoute.MENU,selection) }
+    }
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE) fun retryPreservesInputAndRights(){
+        assertFalse(canAccessConfiguredRoute(AppRoute.SUBSCRIPTIONS,"cashier","pressing"))
+        assertTrue(canAccessConfiguredRoute(AppRoute.CASH,"cashier","pressing"))
+        assertFalse(canAccessConfiguredRoute(AppRoute.CHARGES,"network_manager","pressing"))
+        assertFalse(canAccessConfiguredRoute(AppRoute.PRESSING,"promoter","garage"))
+        val value=java.util.UUID.randomUUID().toString()
+        var waiting by mutableStateOf(false)
+        var rejected by mutableStateOf(false)
+        var calls=0
+        var kept=false
+        ui.setContent { Surface("en") {
+            LoginScreen(waiting,if(rejected)"Try again" else null,"en",{_,word,_->
+                calls++
+                kept=if(calls==1) word==value else word.length==value.length+1
+                waiting=true
+            },{},{},true,{})
+        }}
+        tag("login-identifier").performTextInput("SYNTHETIC")
+        tag("login-password").performTextInput(value)
+        tag("login-submit").assertIsEnabled().performScrollTo().performClick()
+        ui.mainClock.advanceTimeBy(400)
+        tag("login-submit").assertIsNotEnabled()
+        ui.runOnIdle{assertTrue(kept);waiting=false;rejected=true}
+        ui.onNodeWithText("Try again").assertExists()
+        tag("login-password").performTextInput("a")
+        tag("login-submit").performScrollTo().performClick()
+        ui.mainClock.advanceTimeBy(400)
+        ui.runOnIdle{assertEquals(2,calls);assertTrue(kept)}
+    }
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE) fun activationAliasAndTemporaryCode(){
+        var calls=0
+        val code=java.security.SecureRandom().nextInt(900000).plus(100000).toString()
+        val word=java.util.UUID.randomUUID().toString()+"X9a"
+        var verified=false
+        ui.setContent{Surface{
+            LoginScreen(false,null,"fr",{_,_,_->},{},{},true,{},activate={_,received,secret,alias->
+                calls++
+                verified=received==code && secret==word && alias.lowercase()=="alias.essai"
+            })
+        }}
+        tag("activation-open").performScrollTo().performClick()
+        ui.mainClock.advanceTimeBy(600)
+        tag("login-identifier").performTextInput("SYNTHETIC")
+        tag("personal-login").performTextInput("alias.essai")
+        tag("activation-code").performTextInput(code)
+        tag("activation-personal").performScrollTo().performTextInput(word)
+        tag("activation-confirm").performScrollTo().performTextInput(word)
+        tag("activation-submit").performScrollTo().performClick()
+        ui.mainClock.advanceTimeBy(600)
+        ui.runOnIdle{ assertEquals(1,calls);assertTrue(verified) }
+        tag("login-submit").assertIsNotEnabled()
+        tag("activation-code").assertDoesNotExist()
     }
 }
