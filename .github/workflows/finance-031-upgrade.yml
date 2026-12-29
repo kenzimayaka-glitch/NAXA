@@ -1,4 +1,4 @@
-name: Finance 0.21 vers 0.31 · correction banc API 26
+name: Finance 0.21 vers 0.31 · banc stabilisé API 26
 on:
   push:
     branches: [ci/naxa-finance-upgrade-031]
@@ -101,7 +101,7 @@ jobs:
           cat > "$RUNNER_TEMP/verify.sh" <<'VERIFY'
           #!/bin/bash
           set -Eeu -o pipefail
-          trap 'echo "Control failed at line $LINENO"' ERR
+          trap 'echo "Control failed at line $LINENO, caller ${BASH_LINENO[*]}"' ERR
           umask 077
           api=$1
           pkg=cm.naxa.finance
@@ -111,16 +111,46 @@ jobs:
           test "$(shell getprop ro.build.version.sdk)" = "$api"
           cd "$RUNNER_TEMP"
           echo "Verified emulator $api"
-          shell settings put global airplane_mode_on 1
           test "$api" = 26
-          shell svc wifi disable
-          shell svc data disable
-          shell svc power stayon true
-          shell wm dismiss-keyguard
-          sleep 5
-          test "$(shell settings get global airplane_mode_on)" = 1
-          test -z "$(shell ip route | grep '^default ' || true)"
-          test -z "$(shell ip -6 route | grep '^default ' || true)"
+          echo "Waiting for Android 8 services"
+          sleep 18
+          test "$(shell getprop sys.boot_completed)" = 1
+          echo "Airplane mode requested"
+          request_setting(){
+           for attempt in 1 2 3; do
+            if shell settings put global "$1" "$2" && test "$(shell settings get global "$1")" = "$2"; then return 0; fi
+            sleep 3
+           done
+           return 1
+          }
+          request_setting airplane_mode_on 1
+          echo "Disconnecting radio on virtual modem"
+          a emu gsm data denied >/dev/null || echo "No virtual modem control, verifying isolation"
+          request_setting wifi_on 0
+          request_setting mobile_data 0
+          isolate(){
+           for net in wifi data; do
+            echo "Disabling $net"
+            if ! shell svc "$net" disable; then echo "Rechecking $net via settings and network routes"; fi
+           done
+           sleep 6
+          }
+          offline(){
+           local ip4 ip6
+           test "$(shell settings get global airplane_mode_on)" = 1 || return 1
+           ip4="$(shell ip route)" || return 1
+           ip6="$(shell ip -6 route)" || return 1
+           if grep -q '^default ' <<<"$ip4" || grep -q '^default ' <<<"$ip6"; then return 1; fi
+           local wifi data
+           wifi="$(shell settings get global wifi_on)" || return 1
+           data="$(shell settings get global mobile_data)" || return 1
+           [[ $wifi == 0 || $wifi == 3 ]] && [[ $data == 0 || $data == null ]] || return 1
+          }
+          for cycle in 1 2 3; do
+           isolate
+           if offline; then break; fi
+          done
+          offline
           echo "Network isolated API$api"
           if shell pm path "$pkg" | grep -q '^package:'; then exit 10; fi
           state(){
@@ -136,6 +166,8 @@ jobs:
           }
           start(){
            local launch pid
+           offline
+           echo "checking launcher $1"
            launch="$(shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p "$pkg" | tail -1)"
            [[ $launch == "$pkg/"* ]]
            shell logcat -b crash -b events -c
@@ -154,6 +186,7 @@ jobs:
           identity(){
            sed -n -E 's/^ *(userId|appId)=([0-9]+).*$/uid=\2/p;s/^ *(firstInstallTime=.*)$/\1/p;s/.*ceDataInode=([0-9]+).*/data=\1/p' "state-$api" | sort -u
           }
+          echo "Installing 21"
           a install --no-streaming 21.apk > "install-$api"
           grep -q 'Success' "install-$api"
           state 21
@@ -166,6 +199,7 @@ jobs:
           token="$(openssl rand -hex 16)"
           have=0
           if shell mkdir -p "$(dirname "$probe")" >/dev/null 2>&1 && shell "echo '$token' > '$probe'" >/dev/null 2>&1 && test "$(shell cat "$probe")" = "$token"; then have=1; fi
+          echo "Updating in place"
           a install --no-streaming -r 31.apk > "upgrade-$api"
           grep -q 'Success' "upgrade-$api"
           state 31
@@ -190,6 +224,7 @@ jobs:
           api-level: 26
           arch: x86_64
           target: google_apis
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -http-proxy http://127.0.0.1:1
           emulator-port: 5554
           disable-animations: true
           script: bash "$RUNNER_TEMP/verify.sh" 26
