@@ -1,0 +1,93 @@
+name: NAXA+ · actions locales sans transport
+on:
+  push:
+    branches: [ci/naxa-plus-appui-35869b82]
+    paths: ['.github/workflows/naxa-plus-appui-isole.yml']
+permissions:
+  contents: read
+jobs:
+  actions:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    if: github.repository_id == '1403444880' && github.ref == 'refs/heads/ci/naxa-plus-appui-35869b82' && github.event.before == '59eebf40f06b75ac0625b5bc44ebb7dbc36fb6e8' && github.run_attempt == 1
+    steps:
+      - name: Figer quatre fichiers publics du banc Audrey
+        run: |
+          set -euo pipefail
+          mkdir results
+          cat > input <<'EOF'
+          6d571b38c1507910b2386331294724fc901de7c2 src/test/java/lab/plus/Pilot.java
+          9f1a2cd968f1a56c3c99bfeba361aa5f03f28284 src/test/java/lab/plus/PressTest.java
+          c543194dc1f1bac552e588628bcdcf235252148c build.gradle
+          e9af0c4644f975522e4ce8b1dcde34dd3f1a7a32 settings.gradle
+          EOF
+          while read -r sha path; do
+            mkdir -p "$(dirname "$path")"
+            curl -fsS --retry 2 --max-time 30 "https://raw.githubusercontent.com/audreymendomo23-netizen/NAXA/c74aa10a1ebf37d6c1e21f5b50c5c9db899a8500/docs/audits/20261229-refonte-16/appui-isole/$path" -o "$path"
+            test "$(git hash-object "$path")" = "$sha"
+          done < input
+          cp input results/
+          echo "c74aa10a1ebf37d6c1e21f5b50c5c9db899a8500" > results/source
+          sudo chmod 666 /dev/kvm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Compiler uniquement le banc DEX autonome
+        run: |
+          set -euo pipefail
+          mkdir objects
+          jar="$ANDROID_HOME/platforms/android-35/android.jar"
+          javac --release 8 -cp "$jar" -d objects src/test/java/lab/plus/Pilot.java
+          "$ANDROID_HOME/build-tools/35.0.0/d8" --lib "$jar" --min-api 26 --output proof.jar objects/lab/plus/*.class
+          sha256sum proof.jar | tee results/digest.txt
+          cat > local.sh <<'EOF'
+          set -euo pipefail
+          test "$(adb get-serialno)" = emulator-5554
+          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          sdk=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
+          test "$sdk" = "$1"
+          adb shell svc wifi disable
+          adb shell svc data disable
+          adb push proof.jar /data/local/tmp/plus-press.jar
+          adb shell chmod 444 /data/local/tmp/plus-press.jar
+          adb shell dalvikvm -cp /data/local/tmp/plus-press.jar lab.plus.Pilot "$sdk" | tr -d '\r' | tee results/api-"$sdk".txt
+          grep -Fx "DONE $sdk private=2 versions=2" results/api-"$sdk".txt
+          EOF
+      - uses: reactivecircus/android-emulator-runner@v2
+        if: ${{ !cancelled() && hashFiles('proof.jar') != '' }}
+        with:
+          api-level: 26
+          arch: x86_64
+          target: google_apis
+          profile: pixel_2
+          ram-size: 2560M
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu off -feature -Vulkan -no-snapshot -camera-back none
+          script: timeout 110 bash local.sh 26
+      - uses: reactivecircus/android-emulator-runner@v2
+        if: ${{ !cancelled() && hashFiles('proof.jar') != '' }}
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_2
+          ram-size: 2560M
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu off -feature -Vulkan -no-snapshot -camera-back none
+          script: timeout 110 bash local.sh 35
+      - uses: gradle/actions/setup-gradle@v4
+        if: ${{ !cancelled() && hashFiles('build.gradle') != '' }}
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Appuis PendingIntent simulés sur frameworks 26 et 35
+        if: ${{ !cancelled() && hashFiles('build.gradle') != '' }}
+        run: |
+          set -euo pipefail
+          gradle --no-daemon --max-workers=2 test
+          cp build/test-results/test/TEST-lab.plus.PressTest.xml results/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: naxa-plus-appui-isole
+          path: results/
+          retention-days: 2
