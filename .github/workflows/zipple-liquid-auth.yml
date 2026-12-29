@@ -1,4 +1,4 @@
-name: ZippLe · Profil coordonné, caisse et justificatif de livraison
+name: ZippLe · campagnes, recours, support et lecture OCR
 on:
   push:
     branches: ['ci/zipple-android-refonte-service']
@@ -8,20 +8,25 @@ permissions:
 jobs:
   android:
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 55
     env:
       APP: zipple-android
-      CHECKSUM: 87fe5f289331651ea21b66a79d7e84b9899b42c21df74ce34022fc91e03d0275
+      CHECKSUM: 05eb75cfe27d1318cc736a1de2a7721a91382d435ba4f46ffdc2ca69ba8bb803
       SOURCE: d677bee344e15fa88ede8803bb5a4a035c568301
-    services:
-      postgres:
-        image: postgres:17
-        env:
-          POSTGRES_DB: connect_qa
-          POSTGRES_PASSWORD: isolated-fixture
-        ports: ['127.0.0.1:5432:5432']
-        options: --health-cmd "pg_isready -U postgres -d connect_qa" --health-interval 5s --health-timeout 5s --health-retries 12
+      ORG_GRADLE_PROJECT_ZIPPLE_API_URL: https://127.0.0.1:4443/gateway
+      ORG_GRADLE_PROJECT_ZIPPLE_BUSINESS_API_URL: https://127.0.0.1:4443/zipple-business
     steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          path: base
+          ref: e7de4a7d8952e8d971fecd9e760cdc883bd5ed6d
+          sparse-checkout: |
+            integration/FAMILLE-NAXA/apps/android/zipple
+            integration/FAMILLE-NAXA/packages/core-android
+            integration/NAXA/android/app/src/main/assets/dsf
+            integration/FAMILLE-NAXA/apps/web/naxa-portal/media
+            integration/FAMILLE-NAXA/apps/web/zipple/public/zipple-dining
       - name: Préparer le canal éphémère du runner
         id: delivery
         run: |
@@ -38,7 +43,7 @@ jobs:
           Path('recipient.txt').write_text(pub)
           with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
           PY
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
           path: recipient.txt
@@ -88,98 +93,139 @@ jobs:
               return json.loads(zlib.decompress(AESGCM(bytes.fromhex(k)).decrypt(data[:12],data[12:],b'zipple-lot')))
           full=json.loads(''.join(chunk(pair) for pair in pkg['parts']))
           pkg['delta']=full['sources']
+          pkg['delta']['apps/android/zipple/src/main/java/cm/naxa/zipple/ZippleCommerceWorkspace.kt']=pkg['overlay']
           assert set(pkg['delta'])<=set(pkg['manifest'])
+          aliases={"apps/android/zipple/src/main/assets/dsf/DSF_Normal_VEROUILLE-09-03-2021.xlsx":"integration/NAXA/android/app/src/main/assets/dsf/DSF_Normal_VEROUILLE-09-03-2021.xlsx","apps/android/zipple/src/main/assets/dsf/DSF_SMT_VEROUILLE-09-03-2021.xlsx":"integration/NAXA/android/app/src/main/assets/dsf/DSF_SMT_VEROUILLE-09-03-2021.xlsx","apps/android/zipple/src/main/res/drawable-nodpi/naxa_startup_brand.png":"integration/FAMILLE-NAXA/apps/web/naxa-portal/media/naxa-logo.png"}
           for path,digest in pkg['manifest'].items():
-              assert '..' not in Path(path).parts and path.startswith(('docs/apps/zipple/','apps/web/zipple/','scripts/grillad/','supabase/','apps/web/grillad/'))
-              b=base64.b64decode(pkg['delta'][path]) if path.endswith(('.webp','.jpg')) else pkg['delta'][path].encode()
+              assert '..' not in Path(path).parts and (path.startswith(('apps/android/zipple/','packages/core-android/','docs/apps/zipple/')) or path in ['settings.gradle.kts','build.gradle.kts','gradle.properties'])
+              if path in pkg['pictures']:
+                  sha,k=pkg['pictures'][path]
+                  data=base64.b64decode(read('git/blobs/'+sha)['content'])
+                  b=AESGCM(bytes.fromhex(k)).decrypt(data[:12],data[12:],b'zipple-profile')
+              else:
+                  b=base64.b64decode(pkg['delta'][path]) if path in pkg['delta'] and path.endswith('.webp') else pkg['delta'][path].encode() if path in pkg['delta'] else (Path('base')/aliases.get(path,'integration/FAMILLE-NAXA/'+path)).read_bytes()
               assert hashlib.sha1(b'blob %d\0'%len(b)+b).hexdigest()==digest,path
               out=Path('source')/path
               out.parent.mkdir(parents=True,exist_ok=True)
               out.write_bytes(b)
-          for name,v in pkg['run'].items():
-              assert name in ['ct.sql','st.sql','table.py','qr.mjs','receipt.sql']
-              Path('source',name).write_text(v)
-              print('INPUT',name,hashlib.sha256(v.encode()).hexdigest())
-          print('Source vérifiée',len(pkg['manifest']))
+          root=Path("base/integration/FAMILLE-NAXA/apps/web/zipple/public/zipple-dining/")
+          out=Path("source/apps/web/zipple/public/zipple-dining/")
+          out.mkdir(parents=True,exist_ok=True)
+          index=(root/'index.json').read_bytes()
+          assert hashlib.sha1(b'blob %d\0'%len(index)+index).hexdigest()=="41f25ee6c3e1ff8403c3f8665eb0c03e2c3ffd0c"
+          (out/'index.json').write_bytes(index)
+          refs=json.loads(index)['references']
+          assert len(refs)==83
+          for ref in refs:
+              p=Path(ref["path"]).name
+              b=(root/p).read_bytes()
+              assert hashlib.sha256(b).hexdigest()==ref["sha256"]
+              (out/p).write_bytes(b)
+          print("PHOTO_REFERENCES",len(refs))
+          print('Source vérifiée',pkg['ref'],len(pkg['manifest']))
+          entries=dict(pkg['manifest'])
+          entries['apps/web/zipple/public/zipple-dining/index.json']='41f25ee6c3e1ff8403c3f8665eb0c03e2c3ffd0c'
+          bundle=hashlib.sha256(''.join(entries[p]+'  '+p+'\n' for p in sorted(entries)).encode()).hexdigest()
+          assert len(entries)==176 and bundle=='b95eda4a5b4bd2d7d4a1f4083f625bb14d35527db3fa98732a67076be3ed501d'
+          print('MANIFEST_176',bundle)
+          lab=Path('source/apps/android/zipple/src/androidTest')
+          (lab/'assets').mkdir(exist_ok=True)
+          (lab/'assets/nonce.txt').write_text(os.urandom(24).hex())
+          (lab/'java/cm/naxa/zipple/ZippleLabTest.kt').write_text(pkg['lab'])
+          Path('fixture.mjs').write_text(pkg['local'])
+          print('TEST_SHA',hashlib.sha256(pkg['lab'].encode()).hexdigest(),hashlib.sha256(pkg['local'].encode()).hexdigest())
           PY
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-java@v4
         with:
-          node-version: 24
-      - name: Comptoir et références de parrainage
-        working-directory: source/docs/apps/zipple
-        env:
-          PGHOST: 127.0.0.1
-          PGPORT: '5432'
-          PGUSER: postgres
-          PGDATABASE: connect_qa
-          PGPASSWORD: isolated-fixture
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Compiler et tester ZippLe
+        id: compile
         run: |
+          cd source
+          python3 -B apps/android/zipple/qa/stage-navigation.py
+          set -eo pipefail
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          status=$(curl -sL --max-time 12 -o /dev/null -w '%{http_code}' https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-reflect/1.9.22/kotlin-reflect-1.9.22.pom || true)
+          echo "Maven Central HTTP $status"
+          if [ "$status" != 200 ]; then
+            mkdir -p "$HOME/.gradle/init.d"
+            cat > "$HOME/.gradle/init.d/central.gradle" <<'GRADLE'
+          beforeSettings { s ->
+              [s.pluginManagement.repositories, s.dependencyResolutionManagement.repositories].each { repos ->
+                  repos.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).all { repo ->
+                      if (repo.url.host == 'repo.maven.apache.org') {
+                          repo.url = URI.create("https://maven-central.storage-download.googleapis.com/maven2/")
+                      }
+                  }
+              }
+          }
+          GRADLE
+          fi
+          # Trust a single ephemeral loopback certificate in this disposable debug variant only.
+          debug=apps/android/zipple/src/debug
+          mkdir -p "$debug/res/raw" "$debug/res/xml"
+          openssl req -new -x509 -nodes -newkey rsa:2048 -days 1 -subj /CN=127.0.0.1 -addext "subjectAltName=IP:127.0.0.1" -keyout "$RUNNER_TEMP/local.pem" -out "$debug/res/raw/test_ca.pem" 2>/dev/null
+          echo '<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:networkSecurityConfig="@xml/loopback_test"/></manifest>' > "$debug/AndroidManifest.xml"
+          echo '<network-security-config><domain-config><domain>127.0.0.1</domain><trust-anchors><certificates src="@raw/test_ca"/></trust-anchors></domain-config></network-security-config>' > "$debug/res/xml/loopback_test.xml"
+          gradle --no-daemon --max-workers=2 --configure-on-demand :zipple:assembleDebug :zipple:assembleDebugAndroidTest > "$RUNNER_TEMP/build.log" 2>&1 || {
+            grep -E '^(e: |FAILURE:|\* What went wrong|Execution failed|> |.* FAILED$|.*: Error:)' "$RUNNER_TEMP/build.log" | cut -c1-235 | tail -30
+            exit 1
+          }
+          cd ..
+          sudo chown "$(whoami)" /dev/kvm
+      - name: Tester les écarts UX et les états de service
+        run: |
+          cat > launch.sh <<'SH'
           set -euo pipefail
-          psql -Xq -v ON_ERROR_STOP=1 <<'SQL'
-          create role anon nologin;
-          create role authenticated nologin;
-          create role service_role nologin bypassrls;
-          create schema auth;
-          create table auth.users(id uuid primary key);
-          SQL
-          psql -Xq -v ON_ERROR_STOP=1 -f n1/backend/schema.sql
-          psql -Xq -v ON_ERROR_STOP=1 -f n2-n5/schema.sql
-          psql -Xq -v ON_ERROR_STOP=1 -f n2-n5/operations.sql
-          psql -Xq -v ON_ERROR_STOP=1 -f n2-n5/inventory-finance.sql
-          psql -Xq -v ON_ERROR_STOP=1 -f n2-n5/procurement.sql
-          psql -Xq -v ON_ERROR_STOP=1 -f n2-n5/customer-service.sql
-          psql -Xq -v ON_ERROR_STOP=1 -f n2-n5/transfers.sql
-          psql -Xq -v ON_ERROR_STOP=1 -f n2-n5/containers.sql
-          psql -Xq -v ON_ERROR_STOP=1 -f n2-n5/pilotage.sql
-          psql -Xq -v ON_ERROR_STOP=1 -f n2-n5/bulk1-boundary.sql
-          psql -Xq -v ON_ERROR_STOP=1 -f n2-n5/bulk2-core.sql
-          psql -Xq -v ON_ERROR_STOP=1 -f n2-n5/bulk2-formulas.sql
-          psql -Xq -v ON_ERROR_STOP=1 -f n2-n5/bulk2-group-pay.sql
-          psql -Xq -v ON_ERROR_STOP=1 -f n2-n5/bulk2-choices-pricing.sql
-          psql -Xq -v ON_ERROR_STOP=1 -f n2-n5/bulk2-queue.sql
-          psql -Xq -v ON_ERROR_STOP=1 -f n2-n5/bulk2-operational-roles.sql
-          psql -Xq -v ON_ERROR_STOP=1 -f n2-n5/bulk3-cash.sql
-          psql -Xq -v ON_ERROR_STOP=1 -f n2-n5/bulk3-prepared-transfer.sql
-          psql -Xq -v ON_ERROR_STOP=1 -f n2-n5/bulk3-ledger.sql
-          psql -Xq -v ON_ERROR_STOP=1 -f n2-n5/bulk3-credit.sql
-          psql -Xq -v ON_ERROR_STOP=1 -f n2-n5/bulk3-braise.sql
-          psql -Xq -v ON_ERROR_STOP=1 -f n2-n5/bulk3-offline.sql
-          psql -Xq -v ON_ERROR_STOP=1 -f n2-n5/bulk3-documents.sql
-          psql -Xq -v ON_ERROR_STOP=1 -f n2-n5/bulk3-ledger-split.sql
-          psql -Xq -v ON_ERROR_STOP=1 -f n2-n5/bulk3-outflows.sql
-          psql -Xq -v ON_ERROR_STOP=1 -f n2-n5/bulk3-expiry.sql
-          psql -Xq -v ON_ERROR_STOP=1 -f n2-n5/bulk3-inventory-gains.sql
-          psql -Xq -v ON_ERROR_STOP=1 -f n2-n5/bulk3-direct-sale.sql
-          psql -Xq -v ON_ERROR_STOP=1 -f n2-n5/bulk3-financial-statements.sql
-          psql -Xq -v ON_ERROR_STOP=1 -f n2-n5/bulk3-weighted-preparation.sql
-          psql -Xq -v ON_ERROR_STOP=1 -f n2-n5/bulk3-treasury-reconciliation.sql
-          psql -Xq -v ON_ERROR_STOP=1 -f n2-n5/bulk3-commercial-notes.sql
-          psql -Xq -v ON_ERROR_STOP=1 -f n2-n5/bulk3-intermediates.sql
-          psql -Xq -v ON_ERROR_STOP=1 -f n2-n5/bulk3-purchase-consolidation.sql
-          psql -Xq -v ON_ERROR_STOP=1 -f n2-n5/bulk3-controls.sql
-          psql -Xq -v ON_ERROR_STOP=1 -f n2-n5/bulk3-supplier-returns.sql
-          psql -Xq -v ON_ERROR_STOP=1 -f n2-n5/bulk3-tax.sql
-          psql -Xq -v ON_ERROR_STOP=1 -f n2-n5/bulk4-5-workspaces.sql
-          psql -Xq -v ON_ERROR_STOP=1 -f n2-n5/bulk4-commerce.sql
-          psql -Xq -v ON_ERROR_STOP=1 -f n2-n5/retention.sql
-          cd n2-n5
-          psql -Xq -v ON_ERROR_STOP=1 -f prix-v6.sql
-
-          psql -Xq -v ON_ERROR_STOP=1 -f retention-107.sql
-          for inc in prix-personnel.sql guest-receipt.sql refonte-site-design.sql refonte-table-collaboration.sql refonte-collaboration-{settlement,admission,payment-policy,guest-bill,recovery,replay}.sql bulk5-hr.sql refonte-own-preferences.sql refonte-experience-context.sql refonte-experience-context-dsf.sql; do
-            psql -Xq -v ON_ERROR_STOP=1 -f "$inc"
-          done
-
+          sleep 6
+          test "$(adb -e shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          sdk=$(adb -e shell getprop ro.build.version.sdk | tr -d '\r')
+          out=source/apps/android/zipple/build/outputs/apk
+          adb -e install "$out"/debug/*.apk
+          adb -e install -t "$out"/androidTest/debug/*.apk
           fail=0
-          export PGDATABASE=connect_qa
-          for mode in snack_bar; do
-            createdb -T connect_qa "connect_qa_$mode"
-            (
-              export MODE="$mode" PGDATABASE="connect_qa_$mode"
-                PGOPTIONS="-c zipple.mode=$mode" psql -Xq -v ON_ERROR_STOP=1 -f ../../../../st.sql || exit 1
-
-                node ../../../../qr.mjs || fail=1
-                exit "$fail"
-            ) || fail=1
-          done
+          function test_zipple_method() {
+            local cls=$1
+            local method=$2
+            adb -e shell am instrument -w -r -e class "cm.naxa.zipple.$cls#$method" cm.naxa.zipple.test/androidx.test.runner.AndroidJUnitRunner > result.txt
+            if grep -Fq 'OK (1 test)' result.txt; then
+              echo PASS "$sdk" "$method"
+            else
+              echo FAIL "$sdk" "$method"
+              grep -E 'stack=|^Reason|^There|^On node|^Node|^Failed|^Expected|^Text|^java.lang|^Failed|^Expected|Zipple[A-Za-z]+[.]kt:[0-9]+|^INSTRUMENTATION_RESULT:' result.txt | cut -c1-175 | head -15 || true
+              adb -e logcat -d -s AndroidRuntime:E -v raw | grep -E 'FATAL|Exception|[.]kt:[0-9]+' | head -10 | cut -c1-150 || true
+              fail=1
+            fi
+          }
+          sha256sum "$out"/debug/*.apk
+          node fixture.mjs > "$RUNNER_TEMP/server-$sdk" &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for s in {1..50}; do if grep -q READY "$RUNNER_TEMP/server-$sdk"; then break; fi; sleep .2; done
+          grep -q READY "$RUNNER_TEMP/server-$sdk"
+          adb -e reverse tcp:4443 tcp:4443
+          adb -e reverse --list | grep -q 'tcp:4443 tcp:4443'
+          test -n "$(adb -e shell getprop sys.boot_completed | tr -d '\r')"
+          test_zipple_method ZippleLabTest paidDelivery
+          adb -e shell am force-stop cm.naxa.zipple
+          cat "$RUNNER_TEMP/server-$sdk"
+          if grep -q UNEXPECTED_OPERATION "$RUNNER_TEMP/server-$sdk" || [ "$(grep -c QA_CHARGE "$RUNNER_TEMP/server-$sdk")" != 1 ]; then fail=1; fi
+          adb -e shell run-as cm.naxa.zipple cat files/stages || true
           exit "$fail"
+          SH
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
+        with:
+          ram-size: 3072M
+          heap-size: 384M
+          profile: pixel_2
+          api-level: 26
+          target: google_apis
+          arch: x86_64
+          disable-animations: false
+          script: bash launch.sh
