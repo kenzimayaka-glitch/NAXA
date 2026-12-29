@@ -1,0 +1,93 @@
+name: Collect 36 transport
+on:
+  push:
+    branches: ['ci/naxa-collect-036-transport-1defba49']
+    paths: ['.github/workflows/collect-036-transport.yml']
+permissions: {}
+jobs:
+  transport:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa-collect-036-transport-1defba49'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Read existing public Android tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          git init -q
+          git remote add origin https://github.com/audreymendomo23-netizen/FAMILLE-NAXA.git
+          git sparse-checkout init --no-cone
+          git sparse-checkout set --no-cone '/apps/android/naxa-collect/'
+          git fetch -q --filter=blob:none --no-tags --depth=1 origin fcb07f3127d1efcc81442b11c5bd1729ea3cabd3
+          test "$(git rev-parse FETCH_HEAD:apps/android/naxa-collect)" = "4b7b67191f1fc98ebaeb14d8b74098d0d5a6dd65"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git write-tree --prefix=apps/android/naxa-collect/)" = "4b7b67191f1fc98ebaeb14d8b74098d0d5a6dd65"
+          echo 'Collect tree fcb07f3127d1efcc81442b11c5bd1729ea3cabd3 4b7b67191f1fc98ebaeb14d8b74098d0d5a6dd65'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Compile Android
+        id: binary
+        working-directory: apps/android/naxa-collect
+        run: |
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          cat > "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/audrey-central.gradle" <<'GRADLE'
+          // QA-only fallback for a confirmed HTTP 429: same Maven Central artifacts, official alternate host.
+          gradle.settingsEvaluated { settings ->
+              def replaceCentral = { repositories ->
+                  repositories.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url?.host == 'repo.maven.apache.org' && repo.url.path.replaceAll('/+$', '') == '/maven2') {
+                          repo.url = java.net.URI.create(System.getenv('COLLECT_CENTRAL'))
+                      }
+                  }
+              }
+              replaceCentral(settings.pluginManagement.repositories)
+              replaceCentral(settings.dependencyResolutionManagement.repositories)
+          }
+          GRADLE
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]
+          ok=false
+          for origin in maven-central.storage-download.googleapis.com repo1.maven.org repo.maven.apache.org; do
+            export COLLECT_CENTRAL="https://$origin/maven2/"
+            echo "Collect build · Maven Central via $origin"
+
+            if gradle --quiet --max-workers=1 -Dorg.gradle.jvmargs="-Xmx6g -Xss4m" -Pkotlin.compiler.execution.strategy=in-process :app:testDebugUnitTest --tests cm.naxa.collect.ManagedTransportTest :app:assembleRelease >"$RUNNER_TEMP/build-collect" 2>&1; then ok=true; break; fi
+            grep -Eiq '429|Too Many Requests|Could not resolve' "$RUNNER_TEMP/build-collect" || break
+          done
+          if [[ "$ok" != true ]]; then
+            grep -Eo '([[:alnum:]_]+\.kt:[0-9]+:[0-9]+|[[:alnum:]]+Exception|[[:alnum:]]+Error|Could not resolve|Compilation error|Unresolved reference|No value passed|Type mismatch|HTTP 429|No space left)' "$RUNNER_TEMP/build-collect" | head -20 || true
+            grep -Eho '([[:alnum:]]+Test.kt:[0-9]+|[[:alnum:]]+Exception|[[:alnum:]]+Error)' app/build/test-results/testDebugUnitTest/*.xml | head -14 || true
+            exit 1
+          fi
+      - name: Managed TLS and unsigned package
+        working-directory: apps/android/naxa-collect
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+          import re
+          r=ET.parse(next(Path("app/build/test-results/testDebugUnitTest").glob("TEST-*ManagedTransportTest.xml"))).getroot()
+          assert [r.get(k) for k in ("tests","errors","failures","skipped")]==["3","0","0","0"]
+          assert {x.get('name') for x in r.findall("testcase")}=={"originsAndRoutes","wrongIdentityPurposeAndIssuer","mutualTlsOnLoopback"}
+          print("Collect JVM TLS 3/3")
+          cfg,=Path("app/build/generated/source/buildConfig/release").rglob("BuildConfig.java")
+          raw=cfg.read_text()
+          assert re.search(r'FIRST_JOIN\s*=\s*true;',raw)
+          for k in ("JOIN_HOST","JOIN_SPKI","NOTICE_HOST","NOTICE_SPKI","PILOT_PROJECT","PILOT_PUBLIC","PILOT_SITE","ORG_PROJECT","ORG_PUBLIC","ORG_SITE"):
+              assert re.search(r'\b'+k+r'\s*=\s*"";',raw)
+          print("Collect empty first join release")
+          PY
+          python3 tests/check_distribution.py app/build/outputs/apk/release/app-release-unsigned.apk --expect-unsigned
+          git diff --quiet -- app/src/main app/src/release database
+      - name: Clear disposable output
+        if: always()
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          rm -rf -- apps/android/naxa-collect/app/build "$RUNNER_TEMP/build-collect"
