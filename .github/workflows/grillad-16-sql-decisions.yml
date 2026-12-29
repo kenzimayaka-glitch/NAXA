@@ -1,0 +1,137 @@
+name: GrillaD · Deux décisions distinctes et refus de dépenses
+on:
+  push:
+    paths: ['.github/workflows/grillad-16-sql-decisions.yml']
+    branches: ['ci/grillad-15-immersif-20261229']
+permissions:
+  contents: read
+jobs:
+  decisions:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    if: github.repository_id == '1403444880' && github.ref == 'refs/heads/ci/grillad-15-immersif-20261229' && github.run_attempt == 1
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ff177f4bb017da4a1cfaa1af7ac19a4b7be8b3e0
+          persist-credentials: false
+          sparse-checkout: |
+            integration/FAMILLE-NAXA/supabase/drafts
+            integration/FAMILLE-NAXA/supabase/local-tests
+            sources/FAMILLE-NAXA/supabase/migrations
+            sources/FAMILLE-NAXA/supabase/local-tests
+      - name: Vérifier les objets publics et ne retenir que les fixtures
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, pathlib
+          expected={"supabase/local-tests/0002_bootstrap_local_auth.sql":"74c2ed79fd026a6456b8775a39acc7e671eb846c","supabase/drafts/0001_famille_core_proposed.sql":"644ea1147af242bf27e13ec95161f3c400b470b4","supabase/migrations/0002_famille_core_rls.sql":"bd4a63bfba53393a3bef8d3b67e4600f5663204c","supabase/drafts/0003_prompt_0_3_contextual_rls.sql":"36b5363a1d732c8c911d97d35035186547b5aa9e","supabase/drafts/grillad_business_v1.sql":"c433fc5c8f7575fe9ca8d52332fffb56ae58d3d6","supabase/drafts/grillad_attendance_v1.sql":"5ace1306d37410264e294381443407370ecfcd61","supabase/local-tests/grillad_attendance_v1_assertions.sql":"5d131f0ff371c68b881db2d0383bc6eb9c9c40dd"}
+          parts=[]
+          for idx,(path,h) in enumerate(expected.items()):
+              prefix='sources' if idx in (0,2) else 'integration'
+              raw=(pathlib.Path(prefix)/'FAMILLE-NAXA'/path).read_bytes()
+              if idx==0:raw=raw[:1147]
+              if hashlib.sha1(('blob %d\0'%len(raw)).encode()+raw).hexdigest()!=h:raise ValueError(path)
+              parts.append(raw.decode())
+          assert len(parts)==7
+          fixture=parts.pop().splitlines(True)
+          assert fixture[21].startswith('do $$') and 'set role authenticated' in fixture[18]
+          probe="""do $probe$
+          declare
+           o uuid:='a2000000-0000-0000-0000-000000000001';
+           s uuid:='a3000000-0000-0000-0000-000000000001';
+           j uuid; k uuid; v jsonb; n int;
+          begin
+           for n in 1..2 loop
+            j:=gen_random_uuid(); k:=gen_random_uuid();
+            perform public.grillad_attendance_capture(o,s,gen_random_uuid(),'arrival',now()-make_interval(secs=>300-100*n),0,0,10,encode(decode('ffd8ff0'||n||'00000000000000000000000000ffd9','hex'),'base64'));
+            perform public.grillad_attendance_capture(o,s,j,'departure',now()-make_interval(secs=>240-100*n),0,0,10,encode(decode('ffd8ff1'||n||'00000000000000000000000000ffd9','hex'),'base64'));
+            perform public.grillad_action(o,s,k,'attendance_request',jsonb_build_object('departure',j,'seconds',10*n,'reason','  Pause '||n||'  '));
+            perform set_config('grillad.test.d'||n,j::text,true);
+            perform set_config('grillad.test.r'||n,k::text,true);
+           end loop;
+           v:=public.grillad_attendance_status(o,s);
+           for n in 1..2 loop
+            if not exists(select 1 from jsonb_array_elements(v->'corrections') x where x->>'id'=current_setting('grillad.test.r'||n)
+              and x->>'departure'=current_setting('grillad.test.d'||n) and x->>'reason'='Pause '||n and x->>'status'='pending' and (x->>'proposed_seconds')::int=10*n)
+            then raise exception 'pending reason mismatch';end if;
+           end loop;
+          end $probe$;
+          -- OWNER
+          do $decide$
+          declare
+           o uuid:='a2000000-0000-0000-0000-000000000001';s uuid:='a3000000-0000-0000-0000-000000000001';
+           k uuid; n int; outcome text; v jsonb; payload jsonb; event_id uuid; exp uuid:=gen_random_uuid();invalid bigint;
+          begin
+           for n in reverse 2..1 loop
+            k:=current_setting('grillad.test.r'||n)::uuid;
+            outcome:=case n when 1 then 'approved' else 'rejected' end;
+            payload:=jsonb_build_object('request',k,'decision',outcome,'reason','  Verdict '||n||'  ');
+            event_id:=gen_random_uuid();
+            v:=public.grillad_action(o,s,event_id,'attendance_decide',payload);
+            if v->>'status' is distinct from outcome then raise exception 'decision mismatch'; end if;
+            if n=2 then
+             if public.grillad_action(o,s,event_id,'attendance_decide',payload) is distinct from v then raise exception 'rejection replay'; end if;
+             begin
+              perform public.grillad_action(o,s,gen_random_uuid(),'attendance_decide',payload||'{"decision":"approved"}'::jsonb);
+              raise exception 'reversal accepted';
+             exception when invalid_parameter_value then
+              if sqlerrm<>'GRILLAD_CORRECTION_CLOSED' then raise;end if;
+             end;
+            end if;
+           end loop;
+           perform public.grillad_action(o,s,gen_random_uuid(),'open_cash','{"opening":100}');
+           foreach invalid in array array[-1::bigint,0,1000000001] loop
+            begin
+             perform public.grillad_action(o,s,exp,'expense',jsonb_build_object('label','Essai','value',invalid));
+             raise exception 'invalid amount accepted';
+            exception when invalid_parameter_value then
+             if sqlerrm<>'GRILLAD_EXPENSE' then raise;end if;
+            end;
+           end loop;
+           perform public.grillad_action(o,s,exp,'expense','{"label":"Essai","value":237}');
+           begin
+            perform public.grillad_action(o,s,gen_random_uuid(),'cancel_expense',jsonb_build_object('expense',exp,'reason','   '));
+            raise exception 'blank reversal accepted';
+           exception when invalid_parameter_value then
+            if sqlerrm<>'GRILLAD_REASON' then raise;end if;
+           end;
+           v:=public.grillad_snapshot(o,s,(now() at time zone 'Africa/Douala')::date,(now() at time zone 'Africa/Douala')::date);
+           if jsonb_array_length(v->'expenses') is distinct from 1 or (v#>>'{finance,charges}')::int is distinct from 237 then raise exception 'unexpected charges';end if;
+          end $decide$;
+          -- RELOAD
+          do $readback$
+          declare o uuid:='a2000000-0000-0000-0000-000000000001';s uuid:='a3000000-0000-0000-0000-000000000001';v jsonb;n int;
+          begin
+           v:=public.grillad_attendance_status(o,s);
+           if jsonb_array_length(v->'corrections') is distinct from 2 then raise exception 'cardinality';end if;
+           for n in 1..2 loop
+            if not exists(select 1 from jsonb_array_elements(v->'corrections') x where x->>'id'=current_setting('grillad.test.r'||n)
+              and x->>'departure'=current_setting('grillad.test.d'||n) and x->>'reason'='Pause '||n and x->>'decision_reason'='Verdict '||n
+              and x->>'decided_by'='a1000000-0000-0000-0000-000000000002' and x->>'decided_at' is not null
+              and x->>'status'=case n when 1 then 'approved' else 'rejected' end)
+             then raise exception 'crossed decisions';end if;
+            if not exists(select 1 from jsonb_array_elements(v->'history') x where x->>'id'=current_setting('grillad.test.d'||n)
+              and (x->>'duration_seconds')::int=60 and (x->>'effective_duration_seconds')::int=case n when 1 then 10 else 60 end)
+             then raise exception 'duration mismatch';end if;
+           end loop;
+          end $readback$;
+          rollback;"""
+          probe=probe.replace('-- OWNER',''.join(fixture[47:51])).replace('-- RELOAD','reset role;\n'+''.join(fixture[18:21]))
+          out='\n'.join(parts+[''.join(fixture[:21]),probe])+'\n'
+          pathlib.Path('new.sql').write_text(out)
+          print('GD_INPUT 25e12a0a0187132b30def4e8745beb0572f67b6a 7',hashlib.sha256(out.encode()).hexdigest())
+          PY
+      - name: Interroger les fonctions SQL sur une base éphémère sans réseau
+        run: |
+          set -euo pipefail
+          id=$(docker run --rm -d --network none -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17 -c listen_addresses='')
+          trap 'docker rm -f "$id" >/dev/null' EXIT
+          for i in {1..45}; do
+            if docker exec "$id" pg_isready -U postgres -q && docker exec "$id" sh -c 'test "$(cat /proc/1/comm)" = postgres'; then break; fi
+            sleep 1
+          done
+          docker exec "$id" psql -U postgres -Atqc 'show server_version'
+          docker exec -i "$id" psql -Xq -U postgres -v ON_ERROR_STOP=1 < new.sql >/dev/null 2>err || { grep -E 'ERROR:|FATAL:|LINE [0-9]+:' err | cut -c1-130 | tail -5; exit 1; }
+          echo 'GD_DECISIONS_OK pending=2 approved=1 rejected=1 effective=10,60 replay=stable reopening=denied'
+          echo 'GD_EXPENSE_OK rejected=3 blank_reason=denied rows=1 charges=237 rollback=done'
