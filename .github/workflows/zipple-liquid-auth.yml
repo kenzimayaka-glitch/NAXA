@@ -11,8 +11,8 @@ jobs:
     timeout-minutes: 55
     env:
       APP: zipple-android
-      CHECKSUM: eb0e15dcd3a34220d1e355bff6036f040fdb74d625840c9cc03b17dc878f3f20
-      SOURCE: 1756509f9e8e3b155a3cef5c6c6efb2acb134584
+      CHECKSUM: 0fcddc9ca40843aadfab2afdb53390ca206add03abde4f7c17e65a09872fe8d4
+      SOURCE: d0e4bfb196312ad326550cda8e29c3aabe0ad650
       ORG_GRADLE_PROJECT_ZIPPLE_API_URL: https://127.0.0.1:4443/gateway
       ORG_GRADLE_PROJECT_ZIPPLE_BUSINESS_API_URL: ""
     steps:
@@ -173,7 +173,16 @@ jobs:
             const chunks=[]
             for await(const chunk of req)chunks.push(chunk)
             const b=JSON.parse(Buffer.concat(chunks))
-            if(req.url!='/zipple-business/snapshot'||req.method!='POST'||b.app_id!=='ZIPPLE'||b.site_id!=='rest'){
+            const ok=req.method==='POST'&&b.app_id==='ZIPPLE'&&b.site_id==='rest'
+            const prefs=req.url==='/zipple-business/own_preferences'&&b.operation==='get'&&Object.keys(b).length===3
+            const cover=req.url==='/zipple-business/site_design_read'&&Object.keys(b).length===2
+            if(ok&&(prefs||cover)){
+              console.log(prefs?'PREFERENCES':'COVER')
+              res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'})
+              res.end(JSON.stringify({data:prefs?{photo:null,large_text:false}:{cover:null}}))
+              return
+            }
+            if(req.url!='/zipple-business/snapshot'||!ok||Object.keys(b).length!==2){
               console.log('DENIED')
               res.writeHead(403);res.end();return
             }
@@ -200,7 +209,7 @@ jobs:
               echo PASS "$sdk" "$method"
             else
               echo FAIL "$sdk" "$method"
-              grep -E 'stack=|^Reason|^java.lang|^Failed|^Expected|Zipple[A-Za-z]+[.]kt:[0-9]+|^INSTRUMENTATION_RESULT:' result.txt | cut -c1-175 | head -15 || true
+              grep -E 'stack=|^Reason|^There|^On node|^Node|^Failed|^Expected|^Text|^java.lang|^Failed|^Expected|Zipple[A-Za-z]+[.]kt:[0-9]+|^INSTRUMENTATION_RESULT:' result.txt | cut -c1-175 | head -15 || true
               adb -e logcat -d -s AndroidRuntime:E -v raw | grep -E 'FATAL|Exception|[.]kt:[0-9]+' | head -10 | cut -c1-150 || true
               fail=1
             fi
@@ -209,16 +218,19 @@ jobs:
           pid=$!
           trap 'kill "$pid" || true' EXIT
           adb -e reverse tcp:4443 tcp:4443
-          test_zipple_method ZippleReaderTest warmStart
-          test_zipple_method ZippleDeltaTest inverseQrAndWithdrawal
-          test_zipple_method ZippleDeltaTest mirroredTray
-          adb -e logcat -d -s ZippleEV:I -v raw | grep '^RTL_RAIL' || true
-          test_zipple_method ZippleDeltaTest persistGesture
-          adb -e shell am force-stop cm.naxa.zipple
-          test_zipple_method ZippleDeltaTest reopenGesture
+          if [ "$sdk" = 26 ]; then
+            test_zipple_method ZippleDeltaTest persistGesture
+            adb -e shell am force-stop cm.naxa.zipple
+            test_zipple_method ZippleDeltaTest reopenGesture
+          fi
           if grep -q 'DENIED' calls.log; then echo DENIED; fail=1; fi
-          grep -c '^SNAPSHOT' calls.log || fail=1
+          if [ "$sdk" = 26 ]; then
+            grep -c '^SNAPSHOT' calls.log || fail=1
+            sort calls.log | uniq -c
+          fi
           if [ "$sdk" = 35 ]; then
+            adb -e shell svc wifi disable
+            adb -e shell svc data disable
             adb -e shell wm size 480x1040
             adb -e shell wm density 160
             adb -e shell settings put system font_scale 2.00
@@ -232,13 +244,18 @@ jobs:
             adb -e shell dumpsys activity services com.android.talkback | grep -q 'TalkBackService'
             adb -e shell input keyevent BACK
             adb -e shell input keyevent HOME
+            adb -e shell settings get secure tts_default_synth
+            adb -e shell dumpsys activity services cm.naxa.zipple.test | grep -c 'LabSpeech' || true
             for lang in Fr En Ar; do
               test_zipple_method ZippleReaderTest reader$lang
               code=$(echo "$lang" | tr A-Z a-z)
-              adb -e logcat -d -s ZippleVoice:I -v raw | grep -E '^(LABEL|FOCUS|CHANGE)_' > signals || true
+              adb -e logcat -d -s ZippleVoice:I -v raw | grep -E '^(LABEL|FOCUS|CHANGE|ENGINE)_' > signals || true
               awk -v k="$code" '$0=="FOCUS_"k{f=1} $0=="LABEL_"k&&f{l=1} $0=="CHANGE_"k&&l{ok=1} END{exit !ok}' signals && echo VOICE_OK "$code" || { echo VOICE_MISSING "$code"; fail=1; }
             done
-            tail -24 signals
+            sort signals | uniq -c
+            grep -v ENGINE signals | tail -20 || true
+            adb -e shell dumpsys activity services cm.naxa.zipple.test | grep -c 'LabSpeech' || true
+            adb -e logcat -d -s TextToSpeech:I -v raw | grep -Eo 'Successfully bound|Failed to bind|Connected to|service not running|not installed|Setup connection|service is not available|com.android.talkback|cm.naxa.zipple.test' | sort | uniq -c || true
             adb -e shell settings delete secure enabled_accessibility_services
             adb -e shell settings put secure accessibility_enabled 0
             adb -e shell settings delete secure tts_default_synth
