@@ -1,4 +1,4 @@
-name: Vigil · parcours de site et offres à 200 %
+name: Vigil · disponibilité privée du prédécesseur
 on:
   push:
     branches: [ci/vigil-android-22b01305]
@@ -8,12 +8,12 @@ permissions:
   actions: read
 jobs:
   build:
-    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/vigil-android-22b01305' && github.event_name == 'push'
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/vigil-android-22b01305' && github.event_name == 'push' && github.run_attempt == 1
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
+    timeout-minutes: 20
     env:
       SOURCE: 9b90c527cca33b105b293f8eda826450424503e3
-      CHECKSUM: 1da58a8c0d2cdb7eeef14571ee65f6e65036adc6a2fbdd56a6fa48e15c72a58c
+      CHECKSUM: 6c30b56f0fa8036fecb2a81e7bf9cd069c3b7304ce02655b469bd55da8f03cdf
       APP: vigil-android
     steps:
       - name: Préparer le canal éphémère du runner
@@ -66,7 +66,7 @@ jobs:
           f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
           key=X25519PrivateKey.from_private_bytes(f.read_bytes())
           f.unlink()
-          assert data[:32].hex()=='9f3385c9c6832165b852ad0a3de0e29bb486e08cf6eb9aae23f5d1bff108c760'
+          assert data[:32].hex()=='33aa8a7286adbf40e57920d02df6d7fd1ed888f54259715be2e20a81583be323'
           secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
           aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
           plain=AESGCM(aes).decrypt(data[32:44],data[44:],None)
@@ -84,84 +84,36 @@ jobs:
           (Path(os.environ["RUNNER_TEMP"])/"manifest.json").write_text(json.dumps(pkg["manifest"]))
           print('SOURCE_OK',len(pkg['manifest']))
           PY
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.14.3'
-          cache-disabled: true
-      - name: Compiler les contrôles ciblés de Vigil
-        id: compile
+      - name: Vérifier en lecture seule la référence de mise à niveau
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          set -eu
-          sudo chown "$(id -u):$(id -g)" /dev/kvm
-          sudo chmod 600 /dev/kvm
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;35.0.0' 'platform-tools' >/dev/null
-          cat > "$RUNNER_TEMP/central.gradle" <<'EOF'
-          settingsEvaluated { s ->
-              [s.pluginManagement.repositories, s.dependencyResolutionManagement.repositories].each { repos ->
-                  def mirror=repos.maven { url=uri('https://maven-central.storage-download.googleapis.com/maven2/') }
-                  repos.remove(mirror)
-                  repos.add(1,mirror)
-              }
-          }
-          allprojects { tasks.withType(Test).configureEach { systemProperty "robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2"; maxHeapSize="3g" } }
-          EOF
-          gradle -I "$RUNNER_TEMP/central.gradle" -p apps/android/naxa-security/standalone --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx5g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" :naxa-security:assembleDebug :naxa-security:assembleDebugAndroidTest >"$RUNNER_TEMP/build.log" 2>&1 || { grep -E '^e: |^Execution failed for task|^FAILURE' "$RUNNER_TEMP/build.log" | sed -E 's/^.*\/([^/]+\.kt:)/\1/' | cut -c1-180 | head -10; exit 1; }
-          cat > "$RUNNER_TEMP/check.sh" <<'EOF'
-          set -eu
-          device() { adb -s emulator-5554 "$@"; }
-          umask 077
-          probe=apps/android/naxa-security/qualification/site_offers.py
-          export RUNNER_TEMP="$RUNNER_TEMP/site-$1"
-          mkdir -p "$RUNNER_TEMP"
-          python3 "$probe" serve >"$RUNNER_TEMP/db.log" 2>&1 &
-          server=$!
-          trap 'kill "$server" 2>/dev/null || :; rm -rf -- "$RUNNER_TEMP/vigil-disposable" "$RUNNER_TEMP/db.log" "$RUNNER_TEMP/check"' EXIT
-          device reverse tcp:18763 tcp:18763
-          device install -t -r apps/android/naxa-security/build/outputs/apk/debug/*.apk
-          device install -t -r apps/android/naxa-security/build/outputs/apk/androidTest/debug/*.apk
-          device shell wm size 360x840
-          device shell wm density 160
-          device shell settings put system font_scale 2.0
-          sleep 1
-          test "$(device shell settings get system font_scale)" = "2.0"
-          device shell am instrument -w -r -e class cm.naxa.naxasecurity.VigilSiteOfferTest cm.naxa.naxasecurity.test/androidx.test.runner.AndroidJUnitRunner >"$RUNNER_TEMP/check"
-          grep -E '^(OK \(|Tests run:|INSTRUMENTATION_STATUS: test=|[[:space:]]*at cm.naxa.naxasecurity\.)' "$RUNNER_TEMP/check" | cut -c1-153 | head -20 || :
-          sed -nE 's/^INSTRUMENTATION_STATUS: stack=([A-Za-z.0-9_$]+).*/ERROR \1/p' "$RUNNER_TEMP/check"
-          device logcat -d -v raw -s VigilSite:I | grep -E '^OFFER_OK (fr|en|ar|ff-CM) (light|dark)$' > "$RUNNER_TEMP/markers" || :
-          sort -u "$RUNNER_TEMP/markers"
-          if grep -q '^INSTRUMENTATION_STATUS: test=oneSiteFromQuoteToRevocation' "$RUNNER_TEMP/check"; then
-              python3 "$probe" verify
-          fi
-          grep -Fq "OK (2 tests)" "$RUNNER_TEMP/check"
-          test "$(sort -u "$RUNNER_TEMP/markers" | wc -l)" -eq 8
-          echo CHECK ALL_SITE_OFFER_TESTS_API_"$1"
-          EOF
-      - name: Essais isolés API 35
-        id: launch35
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          avd-name: navig35
-          api-level: 35
-          arch: x86_64
-          target: default
-          profile: pixel_2
-          disable-animations: false
-          script: bash "$RUNNER_TEMP/check.sh" 35
-
-      - name: Essais isolés API 26
-        id: launch26
-        if: always() && steps.compile.outcome == 'success'
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          avd-name: navig26
-          api-level: 26
-          arch: x86_64
-          target: default
-          profile: pixel_2
-          disable-animations: false
-          script: bash "$RUNNER_TEMP/check.sh" 26
-
+          python3 - <<'PY'
+          import hashlib,json,os,sys,urllib.request,urllib.error
+          from pathlib import Path
+          cfg=json.loads(Path('origin.json').read_text())
+          def query(path):
+              r=urllib.request.Request('https://api.github.com/repos/'+os.environ['GITHUB_REPOSITORY']+'/'+path,
+                  headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github+json'})
+              with urllib.request.urlopen(r,timeout=25) as f:return json.load(f)
+          try:
+              assert cfg['previousVersion']==4 and cfg['nextVersion']==5
+              wf=query('contents/'+cfg['protectedWorkflow']+'?ref=main')
+              assert wf['sha']==cfg['protectedBlob']
+              print('CHECK HISTORICAL_WORKFLOW_UNCHANGED')
+              rel=query('releases/'+str(cfg['release']))
+              assert rel['draft'] is True and not rel['published_at']
+              print('CHECK DRAFT_PRIVATE')
+              items=[i for i in rel['assets'] if i['id']==cfg['id'] or i['name']==cfg['name']]
+              assert len(items)==1
+              row=items[0]
+              assert row['id']==cfg['id'] and row['name']==cfg['name'] and row['state']=='uploaded' and row['size']==cfg['size']
+              print('CHECK UNIQUE_ASSET_SIZE')
+              assert row['digest']=='sha256:'+cfg['sha256']
+              print('CHECK METADATA_SHA256')
+          except urllib.error.HTTPError as e:sys.exit('HTTP_STATUS_'+str(e.code))
+          except Exception as e:sys.exit('FAIL_CLOSED_'+type(e).__name__)
+          PY
+      - name: Retirer les références privées
+        if: always()
+        run: rm -f -- "$RUNNER_TEMP/one-use.key" "$RUNNER_TEMP/manifest.json" origin.json recipient.txt
