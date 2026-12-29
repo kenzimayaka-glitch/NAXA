@@ -74,7 +74,8 @@ class ServicesReaderTest {
                 val config=android.content.res.Configuration(app.resources.configuration).apply {setLocale(java.util.Locale.FRENCH)}
                 androidx.compose.runtime.CompositionLocalProvider(
                     androidx.compose.ui.platform.LocalConfiguration provides config,
-                    androidx.compose.ui.platform.LocalContext provides app.createConfigurationContext(config)
+                    androidx.compose.ui.platform.LocalContext provides workspaceContext(app,config),
+                    androidx.activity.compose.LocalActivityResultRegistryOwner provides app
                 ){
                     NaxaServicesTheme(light=true){
                         Surface(Modifier.fillMaxSize()){
@@ -150,6 +151,7 @@ class ServicesReaderTest {
              .any{it.resolveInfo.serviceInfo.packageName=="com.android.talkback"})
         val app=inst.startActivitySync(Intent(context,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
         check(app.resources.configuration.fontScale>=1.99f)
+        check((app as MainActivity).launchTicket?.active!=true)
         note("bound "+lang)
         SystemClock.sleep(3100)
         if(lang=="card"){
