@@ -75,6 +75,39 @@ class ServicesReaderTest {
         }
         error("unreachable action")
     }
+    private fun option(text:String, expected:Boolean, stage:String) {
+        val until=SystemClock.elapsedRealtime()+5200
+        var last=""
+        while(SystemClock.elapsedRealtime()<until){
+            var n=lookup(ui.rootInActiveWindow,text)
+            var depth=0
+            var visibleTick=false
+            var reportsState=false
+            var match=false
+            var reported=false
+            last=""
+            while(n!=null && n.packageName?.toString()==context.packageName && depth<3){
+                visibleTick=visibleTick || n.text?.contains("✓")==true || n.contentDescription?.contains("✓")==true
+                val clickable=n.isClickable
+                last+=" level="+depth+" clickable="+clickable+" selected="+n.isSelected+" checkable="+n.isCheckable+" checked="+n.isChecked
+                if(clickable){
+                    reportsState=n.isCheckable||n.isSelected
+                    reported=n.isSelected||(n.isCheckable&&n.isChecked)
+                    match=reported==expected
+                    break
+                }
+                n=n.parent
+                depth++
+            }
+            if(match && reportsState && visibleTick==expected){
+                note(stage+" tick="+visibleTick+last)
+                return
+            }
+            SystemClock.sleep(240)
+        }
+        note(stage+" failed"+last)
+        error("choice mismatch "+stage)
+    }
     @Test fun entry(){
         check(BuildConfig.AUTH_FUNCTION_URL.isBlank())
         val lang=InstrumentationRegistry.getArguments().getString("lang")!!
@@ -140,15 +173,12 @@ class ServicesReaderTest {
                 reach("الضفائر")
                 focus("الضفائر","ar_0")
                 click("الضفائر","ar_0")
-                val n=find("الضفائر","choice")
-                check(n.isSelected || n.parent?.isSelected==true){"no accessible selection"}
-                note("selected through reader")
+                option("الضفائر",true,"first")
+                option("قص الشعر",false,"other")
                 focus("قص الشعر","ar_1")
                 click("قص الشعر","ar_1")
-                val x=find("قص الشعر","choice")
-                check(x.isSelected || x.parent?.isSelected==true)
-                val old=find("الضفائر","previous")
-                check(!old.isSelected && old.parent?.isSelected!=true)
+                option("قص الشعر",true,"second")
+                option("الضفائر",false,"previous")
                 note("previous choice unselected")
             }
             else->error("language")

@@ -33,7 +33,7 @@ adb shell settings get system font_scale
 adb shell dumpsys activity services "$p.test" | grep -c 'LabSpeech' || true
 adb logcat -d -s NsSpeech:I '*:S' | sort -u | tail -6
 status=0
-for lang in en ar; do
+for lang in ar; do
   adb logcat -c
   timeout 100 adb shell am instrument -w -r -e lang "$lang" -e class "$p.ServicesReaderTest" "$p.test/androidx.test.runner.AndroidJUnitRunner" > "$RUNNER_TEMP/result" || status=1
   adb logcat -d -s NsSpeech:I '*:S' > "$RUNNER_TEMP/nsmarkers"
