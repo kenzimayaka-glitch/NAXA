@@ -75,7 +75,22 @@ jobs:
               assert len(data)==size and hashlib.sha1(("blob %d\0"%size).encode()+data).hexdigest()==sha
               out.parent.mkdir(parents=True,exist_ok=True)
               out.write_bytes(data)
-          print(pkg["ref"],len(pkg["files"]),"fichiers vérifiés")
+          delta={"base":"5c7a9ad9e78dd69f47e129ae407241c095563eae","source":"fe27e12610f05b4dd4895242877c6e178939b864","files":[{"path":"apps/android/bootik/src/main/java/cm/naxa/bootik/BootikConnectedScreen.kt","before":"143b19ebd943856c07195d2cf48059af0f0eaf3f","gitBlob":"324686f24edf59743cbe3ccae040dcdb33b6e039","size":36961},{"path":"apps/android/bootik/src/main/java/cm/naxa/bootik/BootikFinancePanel.kt","before":"3531de17d08ce7f89f67a9a3236e56d1d071ca95","gitBlob":"b86de87354ff3b6fa6f1444dae1ed26ef9e11a1e","size":23025},{"path":"apps/android/bootik/src/main/java/cm/naxa/bootik/BootikFirstUse.kt","before":"806ea15f253df8808f4ba4f60ae94d0b7d745fd3","gitBlob":"b0a8d2332a721c547232a011f6af86ddbf0c79b9","size":9516}]}
+          assert delta["base"]=="5c7a9ad9e78dd69f47e129ae407241c095563eae"
+          for edit in delta["files"]:
+              path=edit["path"]
+              if path=="apps/android/bootik/src/main/java/cm/naxa/bootik/BootikConnectedScreen.kt":
+                  data=SecretBox(secret).decrypt(get("git/blobs/3af2b52ebc4f5b4ac438c7773d6efa7d58063aff"))
+                  Path(path).write_bytes(data)
+              content=Path(path).read_bytes()
+              assert len(content)==edit["size"] and hashlib.sha1(("blob %d\0"%len(content)).encode()+content).hexdigest()==edit["gitBlob"]
+          docs=json.loads(SecretBox(secret).decrypt(get("git/blobs/ca3a76f6e1099c62ba7fbea2ff0c7aee54674b4f")))
+          for path,encoded in docs.items():
+              assert path.startswith("docs/bootik-n0/") and ".." not in Path(path).parts
+              dest=Path(path)
+              dest.parent.mkdir(parents=True,exist_ok=True)
+              dest.write_bytes(base64.b64decode(encoded,validate=True))
+          print(delta["source"],len(pkg["files"]),"fichiers vérifiés")
           PY
       - uses: actions/setup-java@v5
         with:
@@ -88,6 +103,7 @@ jobs:
       - name: Rôles, erreurs et retours · JVM Release
         run: |
           set -eu
+          python3 docs/bootik-n0/ret360/verifier_registre.py
           root=apps/android/bootik
           mkdir -p "$root/src/test/java/cm/naxa/bootik"
           cat > "$root/src/test/java/cm/naxa/bootik/BootikDeltaTest.kt" <<'KT'
@@ -143,6 +159,34 @@ jobs:
            }
            private fun waitFor(m:SemanticsMatcher){
              ui.waitUntil(12000){ui.onAllNodes(m).fetchSemanticsNodes().isNotEmpty()}
+           }
+           @Test @Config(sdk=[35],qualifiers="en-rGB-w320dp-h640dp")
+           fun accessAtDoubleScale(){
+             val activity=Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+             activity.getSharedPreferences("bootik_login_locale",0).edit().putString("locale","en").putBoolean("wholesale",false).commit()
+             val db=androidx.room.Room.inMemoryDatabaseBuilder(activity,cm.naxa.bootik.data.BootikLocalDatabase::class.java).build()
+             val local=BootikApi("https://fixture.invalid",fixtureRequest={_,_,_->error("No service")})
+             activity.setContent{
+               val density=androidx.compose.ui.platform.LocalDensity.current
+               CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(density.density,2f)){
+                 BootikTheme(false){BootikConnectedScreen(local,db.scoped()){}}
+               }
+             }
+             waitFor(hasTestTag("login-submit"))
+             for(id in listOf("login-submit","login-help","login-first","login-recovery")){
+                val action=node(id)
+                action.performScrollTo().assertIsDisplayed()
+                ui.waitForIdle()
+                val h=action.fetchSemanticsNode().boundsInRoot.height/ui.density.density
+                println("VISIBLE_HEIGHT "+id+" "+h)
+                check(h>=47.99f)
+             }
+             press(node("login-recovery"))
+             label("Recover access").assertExists()
+             node("login-password").assertDoesNotExist()
+             press(node("login-recovery"))
+             node("login-password").assertExists()
+             db.close()
            }
            @Test fun arabicFirstAccessAndReturn(){
              var completed=0
@@ -221,7 +265,8 @@ jobs:
              val activity=Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
              activity.getSharedPreferences("bootik_login_locale",0).edit().putString("locale","ar").commit()
              val db=androidx.room.Room.inMemoryDatabaseBuilder(activity,cm.naxa.bootik.data.BootikLocalDatabase::class.java).build()
-             val local=BootikApi("https://fixture.invalid",fixtureRequest={action,body,token->
+             val local=BootikApi("https://fixture.invalid",fixtureRequest=fixture@{action,body,token->
+               if(action=="logout"){check(token=="test".repeat(8));return@fixture JSONObject()}
                check(action=="login"&&token==null&&!body.has("role")&&!body.has("universe"))
                val now=System.currentTimeMillis()
                JSONObject().put("app_id","BOOTIK").put("organization_id","lab").put("member_id","member")
@@ -242,6 +287,9 @@ jobs:
              label("حفظ الرمز الشخصي").assertIsNotEnabled()
              label("تسجيل الخروج").assertExists()
              ui.onAllNodes(hasSetTextAction()).assertCountEquals(2)
+             press(label("تسجيل الخروج"))
+             waitFor(hasText("تم إلغاء الجلسة"))
+             node("login-password").assertExists()
              db.close()
            }
           }
