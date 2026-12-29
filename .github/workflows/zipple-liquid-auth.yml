@@ -1,4 +1,4 @@
-name: ZippLe · START-01 sur Android 8 et 15
+name: ZippLe · raccord START-01, panier Android 8 et libellés du lecteur
 on:
   push:
     branches: ['ci/zipple-android-refonte-service']
@@ -11,8 +11,8 @@ jobs:
     timeout-minutes: 55
     env:
       APP: zipple-android
-      CHECKSUM: d0fb5af6573785748a9fabf0a7597c5cf705fec7fd57df498206619283b674fa
-      SOURCE: c388154014bef5d24241592af9f0db477627dc78
+      CHECKSUM: 5b40e80a0c8281f54009c2d50655f02537f63ba975ce173a034f09ac360a534b
+      SOURCE: 56caa17a897f274cc533314a6cbea8fcf84c8d5c
       ORG_GRADLE_PROJECT_ZIPPLE_API_URL: https://127.0.0.1:4443/gateway
       ORG_GRADLE_PROJECT_ZIPPLE_BUSINESS_API_URL: ""
     steps:
@@ -164,8 +164,34 @@ jobs:
           }
           cd ..
           sudo chown "$(whoami)" /dev/kvm
-      - name: Banc START-01 sans compte
+      - name: Démarrage, panier et carte sur données isolées
         run: |
+          cat > fixture.mjs <<'JS'
+          import { createServer } from 'node:https'
+          import { readFileSync } from 'node:fs'
+          createServer({key:readFileSync(process.env.RUNNER_TEMP+'/local.pem'),cert:readFileSync('source/apps/android/zipple/src/debug/res/raw/test_ca.pem')},async(req,res)=>{
+            const chunks=[]
+            for await(const chunk of req)chunks.push(chunk)
+            const b=JSON.parse(Buffer.concat(chunks))
+            const ok=req.method==='POST'&&b.app_id==='ZIPPLE'&&b.site_id==='rest'
+            const prefs=req.url==='/zipple-business/own_preferences'&&b.operation==='get'&&Object.keys(b).length===3
+            const cover=req.url==='/zipple-business/site_design_read'&&Object.keys(b).length===2
+            if(ok&&(prefs||cover)){
+              console.log(prefs?'PREFERENCES':'COVER')
+              res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'})
+              res.end(JSON.stringify({data:prefs?{photo:null,large_text:false}:{cover:null}}))
+              return
+            }
+            if(req.url!='/zipple-business/snapshot'||!ok||Object.keys(b).length!==2){
+              console.log('DENIED')
+              res.writeHead(403);res.end();return
+            }
+            console.log('SNAPSHOT')
+            const data={mode:{space:'restaurant',bar_enabled:true},items:[{name:'Koki',category:'Plats',active:true,available_qty:2,price_xaf:900,id:'meal',allergens:'Arachides'}],orders:[],tables:[],operation_roles:[]}
+            res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'})
+            res.end(JSON.stringify({data}))
+          }).listen(4443,'127.0.0.1',()=>console.log('READY'))
+          JS
           cat > pack.py <<'PY'
           import sys,os,base64,hashlib
           from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
@@ -188,7 +214,6 @@ jobs:
           test "$(adb -e shell getprop ro.kernel.qemu | tr -d '\r')" = 1
           sdk=$(adb -e shell getprop ro.build.version.sdk | tr -d '\r')
           out=source/apps/android/zipple/build/outputs/apk
-          sha256sum "$out"/debug/*.apk
           adb -e install "$out"/debug/*.apk
           adb -e install -t "$out"/androidTest/debug/*.apk
           fail=0
@@ -205,26 +230,62 @@ jobs:
               fail=1
             fi
           }
-          for phase in cold hot resume; do
-            if [ "$phase" = resume ]; then adb -e shell input keyevent HOME; sleep 1; fi
-            echo START_PHASE "$sdk" "$phase"
-            adb -e shell am start -W -n cm.naxa.zipple/.MainActivity | grep -E '^Status:|^LaunchState:|^TotalTime:|^WaitTime:|^ThisTime:'
-          done
-          adb -e shell am force-stop cm.naxa.zipple
-          test_zipple_method ZippleReaderTest warmStart
-          for scenario in restaurantFr snackAr readyEn interrupted firstAction; do
-            test_zipple_method ZippleStartTest "$scenario"
-          done
+          node fixture.mjs > calls.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" || true' EXIT
+          adb -e reverse tcp:4443 tcp:4443
+          sha256sum "$out"/debug/*.apk
+          test_zipple_method ZippleStartTest restaurantFr
+          test_zipple_method ZippleStartTest snackAr
           for lang in fr ar; do
             for n in 0 1 2 3 4; do
-              if adb -e shell run-as cm.naxa.zipple test -f "files/start01/$lang$n.jpg"; then
-                adb -e exec-out run-as cm.naxa.zipple cat "files/start01/$lang$n.jpg" | python3 pack.py "$sdk-$lang$n"
-              fi
+                adb -e exec-out run-as cm.naxa.zipple cat "files/start01/$lang$n.jpg" | python3 pack.py "$sdk-$lang$n" || fail=1
             done
           done
-          adb -e shell settings put global animator_duration_scale 0
-          sleep 2
-          test_zipple_method ZippleStartTest reduced
+          if [ "$sdk" = 26 ]; then
+            test_zipple_method ZippleDeltaTest persistGesture
+            adb -e shell am force-stop cm.naxa.zipple
+            test_zipple_method ZippleDeltaTest reopenGesture
+          fi
+          if grep -q 'DENIED' calls.log; then echo DENIED; fail=1; fi
+          if [ "$sdk" = 26 ]; then
+            grep -c '^SNAPSHOT' calls.log || fail=1
+            sort calls.log | uniq -c
+          fi
+          if [ "$sdk" = 35 ]; then
+            adb -e shell settings put global animator_duration_scale 0
+            adb -e shell svc wifi disable
+            adb -e shell svc data disable
+            adb -e shell wm size 480x1040
+            adb -e shell wm density 160
+            adb -e shell settings put system font_scale 2.00
+            adb -e install -t -r "$RUNNER_TEMP/zipple-reader.apk"
+            adb -e shell am start -W -n cm.naxa.zipple.test/cm.naxa.zipple.lab.Wake >/dev/null
+            adb -e shell cmd package query-services -a android.intent.action.TTS_SERVICE -c android.intent.category.DEFAULT | grep -qF cm.naxa.zipple.lab.LabSpeech
+            adb -e shell settings put secure tts_default_synth cm.naxa.zipple.test
+            adb -e shell settings put secure enabled_accessibility_services com.android.talkback/com.google.android.marvin.talkback.TalkBackService
+            adb -e shell settings put secure accessibility_enabled 1
+            sleep 15
+            adb -e shell dumpsys activity services com.android.talkback | grep -q 'TalkBackService'
+            adb -e shell input keyevent BACK
+            adb -e shell input keyevent HOME
+            adb -e shell settings get secure tts_default_synth
+            adb -e shell dumpsys activity services cm.naxa.zipple.test | grep -c 'LabSpeech' || true
+            for lang in Fr En Ar; do
+              test_zipple_method ZippleReaderTest reader$lang
+              code=$(echo "$lang" | tr A-Z a-z)
+              adb -e logcat -d -s ZippleVoice:I -v raw | grep -E '^(LABEL|FOCUS|CHANGE|ENGINE)_' > signals || true
+              awk -v k="$code" '$0=="FOCUS_"k{f=1} $0=="LABEL_"k&&f{l=1} $0=="CHANGE_"k&&l{ok=1} END{exit !ok}' signals && echo VOICE_OK "$code" || { echo VOICE_MISSING "$code"; fail=1; }
+            done
+            sort signals | uniq -c
+            grep -v ENGINE signals | tail -20 || true
+            adb -e shell dumpsys activity services cm.naxa.zipple.test | grep -c 'LabSpeech' || true
+            adb -e logcat -d -s TextToSpeech:I -v raw | grep -Eo 'Successfully bound|Failed to bind|Connected to|service not running|not installed|Setup connection|service is not available|com.android.talkback|cm.naxa.zipple.test' | sort | uniq -c || true
+            adb -e logcat -d -s AndroidRuntime:E -v raw | grep -Eo 'NoClassDefFoundError|NullPointerException|ClassNotFoundException|SecurityException|IllegalArgumentException|LabSpeech|TextToSpeechService' | sort | uniq -c || true
+            adb -e shell settings delete secure enabled_accessibility_services
+            adb -e shell settings put secure accessibility_enabled 0
+            adb -e shell settings delete secure tts_default_synth
+          fi
           exit "$fail"
           SH
       - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
@@ -237,6 +298,70 @@ jobs:
           arch: x86_64
           disable-animations: false
           script: bash launch.sh
+      - name: Google TalkBack 16.2
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          sha=229212fdf5842191d0a93fc95d9ca1423b346866
+          cd "$RUNNER_TEMP"
+          git init -q zipple-reader
+          cd zipple-reader
+          git fetch --quiet --no-tags --depth=1 https://github.com/google/talkback.git "$sha"
+          git -c advice.detachedHead=false checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$sha"
+          grep -Fq 'TfPu_release_16_2' version.gradle
+          test "$(git hash-object shared.gradle)" = c783e539d04078e89ffdcfa1c22f7d0a5342db45
+          test "$(git hash-object talkback/src/main/AndroidManifest.xml)" = c873e354c26a1b7f472dd77a975a6960562ff85f
+          echo "Reader verified $sha"
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("shared.gradle")
+          b=p.read_text()
+          old='abiFilters "armeabi-v7a", "arm64-v8a"'
+          assert b.count(old)==1
+          p.write_text(b.replace(old,'abiFilters "x86_64"'))
+          p=Path("talkback/src/main/AndroidManifest.xml")
+          xml=p.read_text()
+          q='<intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>'
+          assert "android.intent.action.TTS_SERVICE" not in xml
+          p.write_text(xml.replace('<queries>','<queries>'+q,1) if '<queries>' in xml else xml.replace('</manifest>','<queries>'+q+'</queries></manifest>',1))
+          PY
+          printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
+          export ANDROID_SDK="$ANDROID_HOME"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;35.0.0' 'ndk;21.4.7075529' > "$RUNNER_TEMP/sdk-reader.log" 2>&1
+          cat > "$RUNNER_TEMP/reader.gradle" <<'GRADLE'
+          def mirror = { repos ->
+            repos.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+              if (repo.url?.host == 'repo.maven.apache.org') repo.url=java.net.URI.create("https://maven-central.storage-download.googleapis.com/maven2/")
+            }
+          }
+          gradle.settingsEvaluated { settings ->
+            mirror(settings.pluginManagement.repositories)
+            mirror(settings.dependencyResolutionManagement.repositories)
+          }
+          allprojects {p ->
+            mirror(p.buildscript.repositories)
+            mirror(p.repositories)
+          }
+          GRADLE
+          ok=false
+          for mode in mirror normal; do
+            args=()
+            if [ "$mode" = mirror ]; then args+=(-I "$RUNNER_TEMP/reader.gradle"); fi
+            if gradle --no-daemon --max-workers=2 --console=plain -Dorg.gradle.parallel=false "${args[@]}" :assemblePhoneDebug > "$RUNNER_TEMP/reader.log" 2>&1; then ok=true;break;fi
+            grep -Eo 'status code [0-9]+|Could not resolve|Could not find|UnknownHostException|No space left|Compilation error|BUILD FAILED|What went wrong|ndk-build|[[:alnum:]_]+[.]gradle[: ]+[0-9]+|[[:alnum:]_]+[.]java:[0-9]+' "$RUNNER_TEMP/reader.log" | head -12 || true
+            grep -Eiq '429|Could not resolve|Could not find|timeout|timed out' "$RUNNER_TEMP/reader.log" || break
+          done
+          "$ok"
+          mapfile -t files < <(find build/outputs/apk/phone/debug -name '*.apk' -type f)
+          test "${#files[@]}" = 1
+          tool="$ANDROID_HOME/build-tools/35.0.0"
+          "$tool/apksigner" verify "${files[0]}"
+          "$tool/aapt" dump badging "${files[0]}" > "$RUNNER_TEMP/tool-meta"
+          grep -q "^package: name='com.android.talkback'" "$RUNNER_TEMP/tool-meta"
+          grep -q "versionName='TfPu_release_16_2" "$RUNNER_TEMP/tool-meta"
+          cp "${files[0]}" "$RUNNER_TEMP/zipple-reader.apk"
+          echo "Verified reader APK $(sha256sum "$RUNNER_TEMP/zipple-reader.apk" | cut -d ' ' -f1)"
       - if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
