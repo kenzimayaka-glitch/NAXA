@@ -112,12 +112,18 @@ export function experiment(keys,now) {
       Number.isSafeInteger(b) && b>0 && b<=5000)
     return [op,event,a,'deposit',b,'XAF']
   }
+  function result(row){
+    requireIt(row && row.stamp===stamp())
+    const until=Math.min(row.created+180000,session(row.sid).untilMs)
+    const state=row.state==='PENDING' && now()>=until?'EXPIRED':row.state
+    return {ref:row.ref,state,reviewUntil:state==='PENDING'?until:null}
+  }
   function insert(sid,body){
     const [op,event,,,amount]=body,stored=JSON.stringify(body)
     const old=get('SELECT * FROM queue WHERE actor=? AND site=? AND event=?',f.operator,f.site,event)
     if(old){
       requireIt(old.sid===sid && old.payload===stored && old.stamp===stamp())
-      return {ref:old.ref,state:old.state}
+      return result(old)
     }
     const since=now()-DAY
     for(const [where,key,max,count] of [['actor',f.operator,8000,5],['site',f.site,12000,8]]){
@@ -127,13 +133,12 @@ export function experiment(keys,now) {
     const ref=random()
     run('INSERT INTO queue VALUES (?,?,?,?,?,?,?,?,?,?)',ref,f.operator,f.site,sid,event,
         stamp(),stored,amount,now(),'PENDING')
-    return {ref,state:'PENDING'}
+    return result(get('SELECT * FROM queue WHERE ref=?',ref))
   }
   function review(ref,decision){
     requireIt(intended(ref) && ['ACCEPT','REJECT','HANDOFF'].includes(decision))
     const row=get('SELECT * FROM queue WHERE ref=?',ref)
-    requireIt(row && row.stamp===stamp() && row.state==='PENDING' && now()<row.created+180000)
-    session(row.sid)
+    requireIt(result(row).state==='PENDING')
     const body=JSON.parse(row.payload)
     requireIt(['ORDER','NOTE'].includes(body[0]))
     reviewer(body[0])
@@ -177,7 +182,7 @@ export function experiment(keys,now) {
       if(body[0]==='HOME')return {mode:'SUBMISSION_ONLY'}
       if(body[0]==='LIST')return {prices:catalogue,currency:'XAF'}
       if(body[0]==='QUOTE')return {quote:body[3],currency:'XAF'}
-      if(body[0]==='STATE')return {state:get("SELECT CASE WHEN state='PENDING' AND created+180000<=? THEN 'EXPIRED' ELSE state END AS state FROM queue WHERE ref=?",now(),body[1]).state}
+      if(body[0]==='STATE')return result(get('SELECT * FROM queue WHERE ref=?',body[1]))
       return insert(sid,body)
     }
     requireIt(type==='REVIEW')
@@ -189,7 +194,11 @@ export function experiment(keys,now) {
     return decision==='HANDOFF'?{state,publicQuote:body.slice(2)}:{state}
   }
   function finish(endpoint,reply){
-    if(!reply || !intended(reply.id)){trace('DENY_INVALID');return null}
+    if(!reply || !intended(reply.id)){
+      try{rate()}catch{trace('DENY_RATE');return null}
+      trace('DENY_INVALID')
+      return null
+    }
     db.exec('BEGIN IMMEDIATE')
     try{
       const row=get('DELETE FROM challenge WHERE id=? RETURNING b',reply.id)
