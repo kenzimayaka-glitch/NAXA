@@ -1,0 +1,115 @@
+name: My NAXA | Pilotes cloisonnés p2a
+on:
+  push:
+    branches: [ci/my-naxa-remise-20261228]
+    paths: ['.github/workflows/mn-hub-test-p2a.yml']
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.event_name == 'push' && github.ref == 'refs/heads/ci/my-naxa-remise-20261228'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Préparer le canal éphémère
+        id: transfer
+        run: |
+          umask 077
+          openssl genpkey -algorithm X25519 -out "$RUNNER_TEMP/receiver.pem"
+          openssl pkey -in "$RUNNER_TEMP/receiver.pem" -pubout -outform der | tail -c 32 | od -An -tx1 | tr -d ' \n' > "$RUNNER_TEMP/public.txt"
+          echo "pub=$(cat "$RUNNER_TEMP/public.txt")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mn-qa-${{ steps.transfer.outputs.pub }}
+          path: ${{ runner.temp }}/public.txt
+          retention-days: 1
+      - name: Vérifier la capsule privée et la base
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          /usr/bin/python3 - <<'PY'
+          import base64,os,time,hashlib,urllib.request,urllib.error,zlib,pathlib,json
+          from cryptography.hazmat.primitives import hashes,serialization
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          f=pathlib.Path(os.environ['RUNNER_TEMP'])/'receiver.pem'
+          k=serialization.load_pem_private_key(f.read_bytes(),password=None)
+          f.unlink()
+          run=os.environ['GITHUB_RUN_ID']
+          req=urllib.request.Request('https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/mn-web-'+run+'.sealed?ref=ci%2Fmy-naxa-remise-20261228',headers={'Authorization':'Bearer '+os.environ.pop('GH_TOKEN'),'Accept':'application/vnd.github.raw+json'})
+          for i in range(50):
+              try:
+                  with urllib.request.urlopen(req,timeout=12) as r: parts=r.read().decode().strip().split('.')
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+              time.sleep(7)
+          else:raise SystemExit('capsule missing')
+          pins=["82eaeb238a33605f8e1dce0cdf240feadbb6f841792f6a127e6535d0d3fa622c","0ab9d2083c32670b580fa2b2e1f137168ddac18ce4957eba74ac188cadf07f96"]
+          assert len(parts)==len(pins)
+          seen={}
+          for i,p in enumerate(parts):
+              ctx=('mn-web-'+run+'-'+str(i)).encode()
+              key=HKDF(hashes.SHA256(),32,None,ctx).derive(k.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('e9e80955e85a4ce288df73189769cf343117b15e98862e2a3c8ac94e79043f0e'))))
+              raw=base64.b64decode(p)
+              d=AESGCM(key).decrypt(raw[:12],raw[12:],ctx)
+              assert hashlib.sha256(d).hexdigest()==pins[i]
+              for n,h,s,offset in json.loads(zlib.decompress(d)):
+                  path=pathlib.Path(n)
+                  assert not path.is_absolute() and '..' not in path.parts and path.parts[0] in ('app','old')
+                  path.parent.mkdir(parents=True,exist_ok=True)
+                  with path.open('ab' if offset else 'xb') as wr:wr.write(base64.b64decode(s,validate=True))
+                  seen[n]=h
+          for path,h in seen.items():
+              d=pathlib.Path(path).read_bytes()
+              assert hashlib.sha1(b'blob '+str(len(d)).encode()+bytes([0])+d).hexdigest()==h,(list(seen).index(path),len(d))
+          print('MN_ blobs',len(seen))
+          PY
+      - name: Contrôler les partitions et préparer les événements de laboratoire
+        run: |
+          set -eu
+          cd app
+          /usr/bin/python3 -B adapters.py > "$RUNNER_TEMP/test-pilot.txt" 2>&1 || { grep -Eo 'MN_[a-zA-Z_0-9 ]+|line [0-9]+|[a-zA-Z]+Error|Refused' "$RUNNER_TEMP/test-pilot.txt" | tail -10 | sed 's/^/MN_FAILED /'; exit 1; }
+          node --experimental-global-webcrypto contracts.mjs >> "$RUNNER_TEMP/test-pilot.txt" 2>&1 || { grep -Eo 'MN_[a-zA-Z_0-9 ]+|[.]mjs:[0-9]+|[a-zA-Z]+Error|DRIVE_[A-Z_]+' "$RUNNER_TEMP/test-pilot.txt" | tail -10 | sed 's/^/MN_FAILED /'; exit 1; }
+          grep '^MN_' "$RUNNER_TEMP/test-pilot.txt"
+          echo MN_NATIVE_PACKETS_OK
+      - name: Assembler les deux cibles sans réseau applicatif
+        id: mnapp
+        run: |
+          set -eu
+          gradle --no-daemon -p app/mobile --max-workers=2 -Dorg.gradle.jvmargs=-Xmx3g assembleDebug > "$RUNNER_TEMP/gradle.log" 2>&1 || { grep -Eo '[a-zA-Z_]+[.]kt:[0-9]+(:[0-9]+)?|Unresolved reference [a-zA-Z_]+|[A-Za-z]+[.]java:[0-9]+|[A-Za-z]+Exception|Could not resolve|failed linking|error: [A-Za-z ]+|BUILD FAILED|line: [0-9]+' "$RUNNER_TEMP/gradle.log" | tail -18 | sed 's/^/MN_BUILD_FAIL /'; exit 1; }
+          echo MN_BUILD_OK
+          sudo chown "$USER" /dev/kvm
+          test -w /dev/kvm
+      - name: My NAXA API 26
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 26
+          arch: x86
+          target: google_apis
+          emulator-port: 5554
+          disable-animations: false
+          script: bash app/bench.sh 26
+      - name: My NAXA API 35
+        if: ${{ !cancelled() && steps.mnapp.outcome == 'success' }}
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          arch: x86_64
+          target: default
+          emulator-port: 5554
+          disable-animations: false
+          script: bash app/bench.sh 35
+      - name: Nettoyage du banc
+        if: always()
+        run: rm -rf app "$RUNNER_TEMP/receiver.pem" "$RUNNER_TEMP/gradle.log" "$RUNNER_TEMP/unit.log" "$RUNNER_TEMP"/test-*.txt
