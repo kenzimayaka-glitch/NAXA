@@ -1,0 +1,748 @@
+name: Agricolte 0.2.4 · reprise des installations et remise du code 12
+on:
+  workflow_dispatch:
+    inputs:
+      approved_sha:
+        description: Commit Jobly main approuvé pour cette exécution unique
+        type: string
+        required: true
+      recipient:
+        description: Clé publique X25519 éphémère de remise, en hexadécimal
+        type: string
+        required: true
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: agricolte-distribution-024
+  cancel-in-progress: false
+jobs:
+  install:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner && github.run_attempt == 1 && inputs.approved_sha == github.sha
+    environment: production
+    runs-on: ubuntu-24.04
+    env:
+      APP: agricolte-archives
+      SIGNED_DIGEST: '74d032a69a9fb759e6a95bbf3d40c791b89e465d472aa8b9449646f2b879c881'
+    name: Installation / agricolte
+    timeout-minutes: 50
+    steps:
+      - name: Contrôler le destinataire avant toute transmission
+        env:
+          PUBLIC_KEY: ${{ inputs.recipient }}
+        run: |
+          python3 - <<'PY'
+          import os,re,hashlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          key=os.environ['PUBLIC_KEY']
+          assert re.fullmatch('[0-9a-f]{64}',key)
+          raw=bytes.fromhex(key)
+          if hashlib.sha256(raw).hexdigest()!='09f1cdda7b0485dbb65f5d683fe8a58a3d204bf2fda7e5710752bc31c8aa1316':raise SystemExit('Destinataire non reconnu')
+          X25519PrivateKey.generate().exchange(X25519PublicKey.from_public_bytes(raw))
+          print("AGRI_RECIPIENT_SHA256",hashlib.sha256(raw).hexdigest())
+          PY
+      - name: Vérifier la provenance des paquets chiffrés
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GROUP: agricolte
+        run: |
+          import hashlib,os,sys,subprocess,json,io,zipfile,pathlib
+          os.umask(0o077)
+          images={'agricolte':('52571127218','ff7e312c107c2d0eb46325a04d1d106ef8397032')}
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'parcels'
+          root.mkdir(mode=0o700)
+          def api(path):
+              for _ in range(3):
+                  p=subprocess.run(['gh','api','repos/kenzimayaka-glitch/NAXA/actions/'+path],capture_output=True,timeout=85)
+                  if p.returncode==0:return p.stdout
+              raise SystemExit('Transfert GitHub impossible')
+          try:
+              for name in os.environ['GROUP'].split(','):
+                  run,sha=images[name]
+                  path='runs/'+run
+                  meta=json.loads(api(path))
+                  if (meta['id'],meta['workflow_id'],meta['run_attempt'],meta['status'],meta['conclusion'])!=(52571127218,471740298,1,'completed','failure'):raise SystemExit('Exécution d’origine inattendue')
+                  if meta['repository']['id']!=1403444880 or meta['head_repository']['id']!=1403444880 or any(meta[k]['login']!='kenzimayaka-glitch' for k in ('actor','triggering_actor')):raise SystemExit('Origine non autorisée')
+                  result=json.loads(api(path+'/jobs?filter=latest&per_page=100'))
+                  jobs={j['id']:j for j in result['jobs']}
+                  if result['total_count']!=3 or set(jobs)!={162663216039,162666641817,162666786098}:raise SystemExit('Lot inattendu')
+                  for j in jobs.values():
+                      if j['run_id']!=int(run) or j['head_sha']!=sha or j['status']!='completed' or j['run_attempt']!=1:raise SystemExit('Provenance du travail refusée')
+                  build,sign,install=(jobs[i] for i in (162663216039,162666641817,162666786098))
+                  if (build['name'],build['conclusion'],sign['name'])!=('build','success','Signature / agricolte'):raise SystemExit('Source non validée')
+                  if (install['name'],install['conclusion'])!=('Installation / agricolte','failure') or [s['name'] for s in install['steps'] if s['conclusion']=='failure']!=['Vérifier les deux versions archivées et leur certificat']:raise SystemExit('Échec initial différent')
+                  if meta['head_sha']!=sha or meta['head_branch']!='main' or meta['path']!='.github/workflows/agricolte-distribution-024.yml' or meta['event']!='workflow_dispatch' or sign['conclusion']!='success' or meta['head_repository']['full_name']!='kenzimayaka-glitch/NAXA':raise SystemExit('Origine refusée')
+                  hits=[x for x in json.loads(api(path+'/artifacts?per_page=100'))['artifacts'] if not x['expired'] and x['name']=='protected-'+name+'-'+run]
+                  if len(hits)!=1 or hits[0]['size_in_bytes']>300000000:raise SystemExit('Paquet absent ou périmé')
+                  if (hits[0]['id'],hits[0]['size_in_bytes'],hits[0]['digest'])!=(18166287023,19071507,'sha256:cbf730d352e526f7af07719789075bbd5a2d32210548f630ddbb18e831acb348'):raise SystemExit('Enveloppe inattendue')
+                  data=api('artifacts/'+str(hits[0]['id'])+'/zip')
+                  if 'sha256:'+hashlib.sha256(data).hexdigest()!=hits[0]['digest']:raise SystemExit('Intégrité non établie')
+                  with zipfile.ZipFile(io.BytesIO(data)) as z:
+                      if z.namelist()!=['release.cms'] or z.infolist()[0].file_size>300000000:raise SystemExit('Archive inattendue')
+                      (root/(name+'.cms')).write_bytes(z.read('release.cms'))
+                  print('ARCHIVE_OK',name)
+          except Exception:raise SystemExit('Contrôle de provenance non concluant')
+      - name: Contrôler les signatures sans accéder aux clés de signature
+        shell: python
+        env:
+          GROUP: agricolte
+          TRANSFER: ${{ secrets.ANDROID_TRANSPORT_KEY_B64 }}
+          CERT: ${{ secrets.ANDROID_TRANSPORT_CERT_B64 }}
+          REFERENCE: ${{ secrets.ANDROID_RELEASE_PINS_B64 }}
+        run: |
+          import hashlib,os,sys,subprocess as sp,pathlib,base64,json,re
+          os.umask(0o077)
+          home=pathlib.Path(os.environ["RUNNER_TEMP"])
+          root=home/'parcels'
+          target=home/'verified'
+          target.mkdir(mode=0o700)
+          def run(args, data=None):
+              p=sp.run(args,input=data,capture_output=True,timeout=100,pass_fds=(fd,) if '-decrypt' in args else ())
+              if p.returncode:raise SystemExit('Contrôle Android refusé')
+              return p.stdout
+          try:
+              pins=json.loads(base64.b64decode(os.environ.pop('REFERENCE'),validate=True))
+              cert=base64.b64decode(os.environ.pop('CERT'),validate=True)
+              key=base64.b64decode(os.environ.pop('TRANSFER'),validate=True)
+              (root/'cert').write_bytes(cert)
+              fd=os.memfd_create("cms-input")
+              os.write(fd,key)
+              del key
+              run(['openssl','x509','-in',root/'cert','-checkend','0','-noout'])
+              sdk=pathlib.Path(os.environ['ANDROID_HOME'])/'build-tools'
+              tools=max([d for d in sdk.iterdir() if re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+',d.name) and (d/'apksigner').is_file()],key=lambda d:tuple(map(int,d.name.split('.'))))
+              for app in os.environ['GROUP'].split(','):
+                  apk=target/(app+'.apk')
+                  run(['openssl','cms','-decrypt','-binary','-inform','DER','-in',root/(app+'.cms'),'-inkey','/proc/self/fd/'+str(fd),'-recip',root/'cert','-out',apk])
+                  if hashlib.sha256(apk.read_bytes()).hexdigest()!=os.environ['SIGNED_DIGEST']:raise SystemExit("Paquet modifié depuis signature")
+                  badging=run([tools/'aapt','dump','badging',apk])
+                  package=re.search(rb"(?m)^package: name='([a-zA-Z0-9_.]+)'",badging)
+                  if not package or package[1].decode()!=pins[app]['package'] or b'application-debuggable' in badging or b'application-testOnly' in badging:raise SystemExit('Package invalide')
+                  if b"versionCode='12'" not in badging or b"versionName='0.2.4'" not in badging:raise SystemExit("Version inattendue")
+                  print("PASS version",'0.2.4',"code",12)
+                  pem=run([tools/'apksigner','verify','--print-certs-pem',apk])
+                  if pem.count(b'-----BEGIN CERTIFICATE-----')!=1:raise SystemExit('Certificat non unique')
+                  der=run(['openssl','x509','-outform','DER'],pem)
+                  run(['openssl','x509','-inform','DER','-checkend','2592000','-noout'],der)
+                  if hashlib.sha1(der).hexdigest()!=pins[app]['cert1'] or hashlib.sha256(der).hexdigest()!=pins[app]['cert256']:raise SystemExit('Signataire différent')
+
+
+                  print('AGRI_SIGNED_BYTES',apk.stat().st_size)
+                  print('SIGNER_OK',app,hashlib.sha256(der).hexdigest(),'APK_FINAL',hashlib.sha256(apk.read_bytes()).hexdigest())
+          except Exception:raise SystemExit('Contrôle des paquets impossible')
+          finally:
+              if 'fd' in globals():os.close(fd)
+              (root/'cert').unlink(missing_ok=True)
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Vérifier les deux versions archivées et leur certificat
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=ci%2Fagricolte-navigation-20261227'
+          for i in range(150):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          data=b''.join(base64.b64decode(read("git/blobs/"+sha)['content']) for sha in ids)
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+          plain=AESGCM(aes).decrypt(data[32:44],data[44:],None)
+          import subprocess,re
+          raw=zlib.decompress(plain)
+          assert len(raw)<84000000
+          archives=json.loads(raw)
+          index={"v5.apk":("b63a13bdda39c2d35cbc88d39442ca4dfb9f2eec4172e599eee7c9dc351dea25","0.2.3","5"),"v6.apk":("d9f855f763ed03bc97bbedecc56cb4f099be2bd9114d0289b0eed2ac1dbd1ab7","0.2.4","6")}
+          assert set(archives)==set(index)
+          root=Path(os.environ["RUNNER_TEMP"])/"previous"
+          root.mkdir(mode=0o700)
+          sdk=Path(os.environ["ANDROID_HOME"])/"build-tools"
+          tools=max((p for p in sdk.iterdir() if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",p.name)),key=lambda x:tuple(map(int,x.name.split('.'))))
+          for name,(digest,version,code) in index.items():
+              data=base64.b64decode(archives[name],validate=True)
+              assert hashlib.sha256(data).hexdigest()==digest
+              apk=root/name
+              apk.write_bytes(data)
+              info=subprocess.run([tools/"aapt","dump","badging",apk],capture_output=True,check=True).stdout
+              assert b"package: name='cm.naxa.kultiva'" in info
+              assert ("versionName='"+version+"'").encode() in info and ("versionCode='"+code+"'").encode() in info
+              pem=subprocess.run([tools/"apksigner","verify","--print-certs-pem",apk],capture_output=True,check=True,timeout=60).stdout
+              if pem.count(b"-----BEGIN CERTIFICATE-----")!=1 or pem.count(b"-----END CERTIFICATE-----")!=1:raise SystemExit("Certificat d’archive non unique")
+              der=subprocess.run(["openssl","x509","-outform","DER"],input=pem,capture_output=True,check=True,timeout=20).stdout
+              if hashlib.sha256(der).hexdigest()!="294d42e850badb2e6c3bac77daafe6ff12ab4999d5e75eb9ee50b0e05e852ce7":raise SystemExit("Empreinte d’archive inattendue")
+              print("AGRI_ARCHIVE_VERIFIED",version,code,digest)
+          PY
+      - name: Tester hors ligne sur un émulateur vierge API 35
+        shell: bash
+        run: |
+          #!/usr/bin/env bash
+          set +x
+          exec 3>&1 >/dev/null 2>&1
+          set -eu -o pipefail
+          umask 077
+          export LC_ALL=C
+          shopt -s nullglob
+          root=${RUNNER_TEMP:?}
+          input="$root/verified"
+          [[ -d $input && ! -L $input ]]
+          files=("$input"/*.apk)
+          (("${#files[@]}" > 0)) || exit 2
+          for file in "${files[@]}"; do
+            [[ -f $file && ! -L $file && ${file##*/} =~ ^[a-z][a-z0-9-]{0,63}\.apk$ ]] || exit 2
+          done
+          work=$(mktemp -d "$root/smoke.XXXXXXXX")
+          cd "$work"
+          mkdir home avds
+          stage=SDK
+          finish() {
+            local errors=$?
+            trap - EXIT
+            set +e
+            for file in "${files[@]}"; do
+              slug=${file##*/}; slug=${slug%.apk}
+              state=$stage
+              if [[ -f "$work/$slug.status" ]]; then read -r state <"$work/$slug.status"; fi
+              case "$state" in OK) ;; SDK|KVM|OFFLINE|BOOT|SIGNATURE|PACKAGE|INSTALL|LAUNCHER|START|PROCESS|CRASH|UNINSTALL|CHECK|TIMEOUT) errors=1;; *) state=CHECK; errors=1;; esac
+              printf 'CODE %s %s\n' "$slug" "$state" >&3
+            done
+            for old in v5 v6; do
+              if grep -qx OK "$work/upgrade-$old.status"; then
+                printf 'AGRI_UPGRADE_%s OK\n' "$old" >&3
+              else
+                errors=1
+              fi
+            done
+            for path in v5 v6 fresh; do
+              if [[ -f "$work/$path.frames" ]] && grep -qxE '[0-9]{1,8} [0-9]{1,8} [0-9]{1,8}' "$work/$path.frames"; then
+                read -r start frames late <"$work/$path.frames"
+                if [[ $start =~ ^[0-9]+$ && $frames =~ ^[0-9]+$ && $late =~ ^[0-9]+$ ]] && ((start > 0 && frames > 0 && late <= frames)); then
+                  printf 'AGRI_ANDROID_START_MS_FRAMES_JANK %s %u %u %u\n' "$path" "$start" "$frames" "$late" >&3
+                else
+                  errors=1
+                fi
+              else
+                errors=1
+              fi
+            done
+            cd "$root"
+            rm -rf -- "$work"
+            exit "$errors"
+          }
+          trap finish EXIT
+          sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}
+          [[ -d $sdk && $sdk == /* ]]
+          export HOME="$work/home" ANDROID_USER_HOME="$work/home/.android" ANDROID_AVD_HOME="$work/avds"
+          export ANDROID_SDK_ROOT="$sdk" ANDROID_HOME="$sdk"
+          mkdir -p "$ANDROID_USER_HOME"
+          sdkbin="$sdk/cmdline-tools/latest/bin"
+          image='system-images;android-35;google_apis;x86_64'
+          need=()
+          if [[ ! -f "$sdk/system-images/android-35/google_apis/x86_64/system.img" ]]; then need+=("$image"); fi
+          printf 'AGRI_UPGRADE_TARGET 35\n' >&3
+          [[ -x "$sdk/emulator/emulator" ]] || need+=(emulator)
+          [[ -x "$sdk/platform-tools/adb" ]] || need+=(platform-tools)
+          if (("${#need[@]}")); then
+            timeout -k 10s 6m "$sdkbin/sdkmanager" --sdk_root="$sdk" "${need[@]}" </dev/null
+          fi
+          tools=$(find "$sdk/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          [[ -x $tools/apksigner && -x $tools/aapt ]]
+          timeout 90 "$sdkbin/avdmanager" create avd -n smoketest -k "$image" -p "$work/avds/smoketest.avd" <<<no
+          stage=KVM
+          [[ -c /dev/kvm && $EUID -ne 0 ]]
+          groups=$(id -G | tr ' ' ',')
+          if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+            [[ $(stat -c %G /dev/kvm) == kvm ]]
+            groups="$groups,$(stat -c %g /dev/kvm)"
+          fi
+          device() { timeout -k 3s 70s "$sdk/platform-tools/adb" -s emulator-5554 "$@"; }
+          ready() {
+            local serial
+            serial=$(device shell getprop sys.boot_completed | tr -d '\r') || return 1
+            [[ "$serial" == 1 ]]
+          }
+          run_one() {
+            local apk=$1 slug=$2 pkg launcher first last code=OK out
+            timeout 40 "$tools/apksigner" verify "$apk" || { printf 'SIGNATURE\n' >"$slug.status"; return; }
+            timeout 30 "$tools/aapt" dump badging "$apk" >badging || { printf 'PACKAGE\n' >"$slug.status"; return; }
+            pkg=$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" badging)
+            if [[ ! $pkg =~ ^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$ ]] || grep -q '^application-debuggable' badging; then
+              printf 'PACKAGE\n' >"$slug.status"; return
+            fi
+            if device shell pm path "$pkg" | grep -q '^package:'; then printf 'INSTALL\n' >"$slug.status"; return; fi
+            if ! device install --no-streaming "$apk" >install || ! grep -q '^Success' install; then
+              code=INSTALL
+            else
+              launcher=$(device shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p "$pkg" | tr -d '\r' | tail -1) || launcher=''
+              if [[ $launcher != "$pkg/"* || ! ${launcher#*/} =~ ^[a-zA-Z0-9_.]+$ ]]; then
+                code=LAUNCHER
+              elif ! device logcat -b crash -b events -c; then
+                code=CHECK
+              elif ! device shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$launcher" >launch || ! grep -q '^Status: ok' launch; then
+                code=START
+              else
+                first=$(device shell pidof "$pkg" | tr -d '\r') || first=''
+                sleep 8
+                last=$(device shell pidof "$pkg" | tr -d '\r') || last=''
+                if [[ ! $first =~ ^[0-9]+$ || $first != "$last" ]]; then code=PROCESS; fi
+                if ! device logcat -d -b crash >crashes || ! device logcat -d -b events -s am_anr:I am_crash:I >events; then
+                  code=CHECK
+                elif grep -Fq "$pkg" crashes events; then
+                  code=CRASH
+                fi
+              fi
+            fi
+            if [[ $code == OK ]]; then
+              device shell am force-stop "$pkg"
+              launch_checked "$apk" fresh
+            fi
+            if [[ $code != INSTALL ]]; then
+              if ! device uninstall "$pkg" >removed || ! grep -q '^Success' removed; then code=UNINSTALL; fi
+            else
+              device uninstall "$pkg" || :
+            fi
+            printf '%s\n' "$code" >"$slug.status"
+          }
+          launch_checked() {
+            local pkg=cm.naxa.kultiva pid before expected="$1" remote
+            device logcat -b crash -b events -c
+            device shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$pkg/.MainActivity" >launch
+            grep -q '^Status: ok' launch
+            sleep 6
+            pid=$(device shell pidof "$pkg" | tr -d '\r')
+            [[ $pid =~ ^[0-9]+$ ]]
+            device shell dumpsys window >window
+            grep -Eq 'mCurrentFocus=.*cm.naxa.kultiva/.*MainActivity' window
+            if [[ $# == 2 ]]; then
+              local initial dims w h
+              initial=$(tr -d '\r' <launch | awk '$1=="TotalTime:"{print $2}')
+              [[ $initial =~ ^[0-9]+$ ]]
+              dims=$(device shell wm size | tr -d '\r' | awk '/size:/{d=$NF} END{print d}')
+              [[ $dims =~ ^([0-9]{3,4})x([0-9]{3,4})$ ]]
+              w=${BASH_REMATCH[1]}; h=${BASH_REMATCH[2]}
+              device shell dumpsys gfxinfo "$pkg" reset >/dev/null
+              for cycle in 1 2; do
+                device shell input touchscreen swipe "$((w/2))" "$((h*7/10))" "$((w/2))" "$((h*3/10))" 600
+                sleep 1
+                device shell input touchscreen swipe "$((w/2))" "$((h*3/10))" "$((w/2))" "$((h*7/10))" 600
+                sleep 1
+              done
+              device shell dumpsys gfxinfo "$pkg" | tr -d '\r' >metrics
+              awk -v start="$initial" '/^Total frames rendered: [0-9]+/{n=$4} /^Janky frames: [0-9]+/{j=$3} END{if(n+0<=0 || j !~ /^[0-9]+$/ || j+0>n+0)exit 1;print start,n,j}' metrics >"$2.frames"
+              device shell dumpsys window >window
+              grep -Eq 'mCurrentFocus=.*cm.naxa.kultiva/.*MainActivity' window
+            fi
+            remote=$(device shell pm path "$pkg" | tr -d '\r' | sed -n 's/^package://p')
+            [[ "$remote" == /data/app/*/base.apk ]]
+            device pull "$remote" observed.apk
+            cmp -s "$expected" observed.apk
+            rm -f observed.apk
+            device logcat -d -b crash >crashes
+            device logcat -d -b events -s am_anr:I am_crash:I >events
+            if grep -Fq "$pkg" crashes events; then return 1; fi
+            [[ $(device shell pidof "$pkg" | tr -d '\r') == "$pid" ]]
+            device shell am force-stop "$pkg"
+          }
+          footprint() {
+            device shell dumpsys package cm.naxa.kultiva | tr -d '\r' >package.txt
+            grep -E '^[[:space:]]*(userId|appId|firstInstallTime)=' package.txt | sort -u >"$1"
+            grep -Eq '(appId|userId)=[0-9]+' "$1"
+            grep -q 'firstInstallTime=' "$1"
+          }
+          upgrade_one() {
+            local pkg=cm.naxa.kultiva legacy="$1" candidate="$2"
+            [[ $(device shell getprop ro.kernel.qemu | tr -d '\r') == 1 ]]
+            [[ $(device shell settings get global airplane_mode_on | tr -d '\r') == 1 ]]
+            device install --no-streaming "$legacy" >install
+            grep -q '^Success' install
+            launch_checked "$legacy"
+            footprint before
+            device install --no-streaming -r "$candidate" >replacement
+            grep -q '^Success' replacement
+            footprint after
+            cmp -s before after
+            launch_checked "$candidate" "$old"
+            device uninstall "$pkg" >removed
+            grep -q '^Success' removed
+          }
+          offline() {
+            set -eu -o pipefail
+            umask 077
+            local input=$1 tools=$2 file slug
+            sdk=$ANDROID_HOME
+            [[ $(id -u) != 0 && $(ip -o link show | wc -l) == 1 ]]
+            [[ -z $(ip route) && -z $(ip -6 route show default) ]]
+            "$sdk/platform-tools/adb" start-server
+            "$sdk/emulator/emulator" -avd smoketest -port 5554 -accel on -no-window -no-snapshot -no-boot-anim -noaudio -gpu swiftshader_indirect -camera-back none -camera-front none -cores 2 -memory 3072 </dev/null &
+            child=$!
+            trap 'device emu kill || :; kill "$child" || :; "$ANDROID_HOME/platform-tools/adb" kill-server || :' EXIT
+            timeout 180 "$sdk/platform-tools/adb" -s emulator-5554 wait-for-device
+            for ((n=0;n<90;n++)); do kill -0 "$child"; if ready; then break; fi; sleep 3; done
+            ready
+            [[ $(device shell getprop ro.build.version.sdk | tr -d '\r') == 35 ]]
+            [[ $(device shell getprop ro.kernel.qemu | tr -d '\r') == 1 ]]
+            device shell cmd connectivity airplane-mode enable
+            device shell svc wifi disable
+            device shell svc data disable
+            device shell svc power stayon true
+            device shell wm dismiss-keyguard
+            [[ $(device shell settings get global airplane_mode_on | tr -d '\r') == 1 ]]
+            for old in v5 v6; do
+              upgrade_one "$input/../previous/$old.apk" "$input/agricolte.apk"
+              echo OK >"upgrade-$old.status"
+            done
+            for file in "$input"/*.apk; do
+              slug=${file##*/}; slug=${slug%.apk}
+              printf 'TIMEOUT\n' >"$slug.status"
+              [[ $(device shell settings get global airplane_mode_on | tr -d '\r') == 1 ]]
+              run_one "$file" "$slug"
+            done
+          }
+          declare -f device ready run_one launch_checked footprint upgrade_one offline >worker
+          printf '%s\n' 'offline "$@"' >>worker
+          stage=OFFLINE
+          # Only loopback exists inside the isolated network namespace. Drop privileges before starting ADB.
+          sudo -n /usr/bin/unshare --net -- /usr/sbin/ip link set lo up
+          stage=BOOT
+          sudo -n /usr/bin/unshare --net -- /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin /bin/bash -c '
+            set -eu
+            /usr/sbin/ip link set lo up
+            exec /usr/bin/setpriv --reuid="$1" --regid="$2" --groups="$3" --no-new-privs /usr/bin/env -i PATH="$4" HOME="$5" ANDROID_HOME="$6" ANDROID_SDK_ROOT="$6" ANDROID_AVD_HOME="$7" ANDROID_USER_HOME="$8" JAVA_HOME="$9" LC_ALL=C /usr/bin/timeout -k 20s 25m /bin/bash ./worker "${10}" "${11}"
+          ' _ "$(id -u)" "$(id -g)" "$groups" "$PATH" "$HOME" "$sdk" "$ANDROID_AVD_HOME" "$ANDROID_USER_HOME" "${JAVA_HOME:-}" "$input" "$tools" 3>&-
+      - name: Tester hors ligne sur un émulateur vierge API 26
+        shell: bash
+        run: |
+          #!/usr/bin/env bash
+          set +x
+          exec 3>&1 >/dev/null 2>&1
+          set -eu -o pipefail
+          umask 077
+          export LC_ALL=C
+          shopt -s nullglob
+          root=${RUNNER_TEMP:?}
+          input="$root/verified"
+          [[ -d $input && ! -L $input ]]
+          files=("$input"/*.apk)
+          (("${#files[@]}" > 0)) || exit 2
+          for file in "${files[@]}"; do
+            [[ -f $file && ! -L $file && ${file##*/} =~ ^[a-z][a-z0-9-]{0,63}\.apk$ ]] || exit 2
+          done
+          work=$(mktemp -d "$root/smoke.XXXXXXXX")
+          cd "$work"
+          mkdir home avds
+          stage=SDK
+          finish() {
+            local errors=$?
+            trap - EXIT
+            set +e
+            for file in "${files[@]}"; do
+              slug=${file##*/}; slug=${slug%.apk}
+              state=$stage
+              if [[ -f "$work/$slug.status" ]]; then read -r state <"$work/$slug.status"; fi
+              case "$state" in OK) ;; SDK|KVM|OFFLINE|BOOT|SIGNATURE|PACKAGE|INSTALL|LAUNCHER|START|PROCESS|CRASH|UNINSTALL|CHECK|TIMEOUT) errors=1;; *) state=CHECK; errors=1;; esac
+              printf 'CODE %s %s\n' "$slug" "$state" >&3
+            done
+            for old in v5 v6; do
+              if grep -qx OK "$work/upgrade-$old.status"; then
+                printf 'AGRI_UPGRADE_%s OK\n' "$old" >&3
+              else
+                errors=1
+              fi
+            done
+            for path in v5 v6 fresh; do
+              if [[ -f "$work/$path.frames" ]] && grep -qxE '[0-9]{1,8} [0-9]{1,8} [0-9]{1,8}' "$work/$path.frames"; then
+                read -r start frames late <"$work/$path.frames"
+                if [[ $start =~ ^[0-9]+$ && $frames =~ ^[0-9]+$ && $late =~ ^[0-9]+$ ]] && ((start > 0 && frames > 0 && late <= frames)); then
+                  printf 'AGRI_ANDROID_START_MS_FRAMES_JANK %s %u %u %u\n' "$path" "$start" "$frames" "$late" >&3
+                else
+                  errors=1
+                fi
+              else
+                errors=1
+              fi
+            done
+            cd "$root"
+            rm -rf -- "$work"
+            exit "$errors"
+          }
+          trap finish EXIT
+          sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}
+          [[ -d $sdk && $sdk == /* ]]
+          export HOME="$work/home" ANDROID_USER_HOME="$work/home/.android" ANDROID_AVD_HOME="$work/avds"
+          export ANDROID_SDK_ROOT="$sdk" ANDROID_HOME="$sdk"
+          mkdir -p "$ANDROID_USER_HOME"
+          sdkbin="$sdk/cmdline-tools/latest/bin"
+          image='system-images;android-26;google_apis;x86'
+          need=()
+          if [[ ! -f "$sdk/system-images/android-26/google_apis/x86/system.img" ]]; then need+=("$image"); fi
+          printf 'AGRI_UPGRADE_TARGET 26\n' >&3
+          [[ -x "$sdk/emulator/emulator" ]] || need+=(emulator)
+          [[ -x "$sdk/platform-tools/adb" ]] || need+=(platform-tools)
+          if (("${#need[@]}")); then
+            timeout -k 10s 6m "$sdkbin/sdkmanager" --sdk_root="$sdk" "${need[@]}" </dev/null
+          fi
+          tools=$(find "$sdk/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          [[ -x $tools/apksigner && -x $tools/aapt ]]
+          timeout 90 "$sdkbin/avdmanager" create avd -n smoketest -k "$image" -p "$work/avds/smoketest.avd" <<<no
+          stage=KVM
+          [[ -c /dev/kvm && $EUID -ne 0 ]]
+          groups=$(id -G | tr ' ' ',')
+          if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+            [[ $(stat -c %G /dev/kvm) == kvm ]]
+            groups="$groups,$(stat -c %g /dev/kvm)"
+          fi
+          device() { timeout -k 3s 70s "$sdk/platform-tools/adb" -s emulator-5554 "$@"; }
+          ready() {
+            local serial
+            serial=$(device shell getprop sys.boot_completed | tr -d '\r') || return 1
+            [[ "$serial" == 1 ]]
+          }
+          no_incident() {
+            device logcat -d -b crash >before_crashes || return 1
+            device logcat -d -b events -s am_anr:I am_crash:I >before_events || return 1
+            if grep -Fq 'cm.naxa.kultiva' before_crashes before_events; then return 1; fi
+          }
+          run_one() {
+            local apk=$1 slug=$2 pkg launcher first last code=OK out
+            timeout 40 "$tools/apksigner" verify "$apk" || { printf 'SIGNATURE\n' >"$slug.status"; return; }
+            timeout 30 "$tools/aapt" dump badging "$apk" >badging || { printf 'PACKAGE\n' >"$slug.status"; return; }
+            pkg=$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" badging)
+            if [[ ! $pkg =~ ^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$ ]] || grep -q '^application-debuggable' badging; then
+              printf 'PACKAGE\n' >"$slug.status"; return
+            fi
+            if device shell pm path "$pkg" | grep -q '^package:'; then printf 'INSTALL\n' >"$slug.status"; return; fi
+            if ! device install --no-streaming "$apk" >install || ! grep -q '^Success' install; then
+              code=INSTALL
+            else
+              launcher=$(device shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p "$pkg" | tr -d '\r' | tail -1) || launcher=''
+              if [[ $launcher != "$pkg/"* || ! ${launcher#*/} =~ ^[a-zA-Z0-9_.]+$ ]]; then
+                code=LAUNCHER
+              elif ! no_incident; then
+                code=CHECK
+              elif ! device shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$launcher" >launch || ! grep -q '^Status: ok' launch; then
+                code=START
+              else
+                first=$(device shell pidof "$pkg" | tr -d '\r') || first=''
+                sleep 8
+                last=$(device shell pidof "$pkg" | tr -d '\r') || last=''
+                if [[ ! $first =~ ^[0-9]+$ || $first != "$last" ]]; then code=PROCESS; fi
+                if ! device logcat -d -b crash >crashes || ! device logcat -d -b events -s am_anr:I am_crash:I >events; then
+                  code=CHECK
+                elif grep -Fq "$pkg" crashes events; then
+                  code=CRASH
+                fi
+              fi
+            fi
+            if [[ $code == OK ]]; then
+              device shell am force-stop "$pkg"
+              launch_checked "$apk" fresh
+            fi
+            if [[ $code != INSTALL ]]; then
+              if ! device uninstall "$pkg" >removed || ! grep -q '^Success' removed; then code=UNINSTALL; fi
+            else
+              device uninstall "$pkg" || :
+            fi
+            printf '%s\n' "$code" >"$slug.status"
+          }
+          launch_checked() {
+            local pkg=cm.naxa.kultiva pid before expected="$1" remote
+            no_incident
+            device shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$pkg/.MainActivity" >launch
+            grep -q '^Status: ok' launch
+            sleep 6
+            pid=$(device shell pidof "$pkg" | tr -d '\r')
+            [[ $pid =~ ^[0-9]+$ ]]
+            device shell dumpsys window >window
+            grep -Eq 'mCurrentFocus=.*cm.naxa.kultiva/.*MainActivity' window
+            if [[ $# == 2 ]]; then
+              local initial dims w h
+              initial=$(tr -d '\r' <launch | awk '$1=="TotalTime:"{print $2}')
+              [[ $initial =~ ^[0-9]+$ ]]
+              dims=$(device shell wm size | tr -d '\r' | awk '/size:/{d=$NF} END{print d}')
+              [[ $dims =~ ^([0-9]{3,4})x([0-9]{3,4})$ ]]
+              w=${BASH_REMATCH[1]}; h=${BASH_REMATCH[2]}
+              device shell dumpsys gfxinfo "$pkg" reset >/dev/null
+              for cycle in 1 2; do
+                device shell input touchscreen swipe "$((w/2))" "$((h*7/10))" "$((w/2))" "$((h*3/10))" 600
+                sleep 1
+                device shell input touchscreen swipe "$((w/2))" "$((h*3/10))" "$((w/2))" "$((h*7/10))" 600
+                sleep 1
+              done
+              device shell dumpsys gfxinfo "$pkg" | tr -d '\r' >metrics
+              awk -v start="$initial" '/^Total frames rendered: [0-9]+/{n=$4} /^Janky frames: [0-9]+/{j=$3} END{if(n+0<=0 || j !~ /^[0-9]+$/ || j+0>n+0)exit 1;print start,n,j}' metrics >"$2.frames"
+              device shell dumpsys window >window
+              grep -Eq 'mCurrentFocus=.*cm.naxa.kultiva/.*MainActivity' window
+            fi
+            remote=$(device shell pm path "$pkg" | tr -d '\r' | sed -n 's/^package://p')
+            [[ "$remote" == /data/app/*/base.apk ]]
+            device pull "$remote" observed.apk
+            cmp -s "$expected" observed.apk
+            rm -f observed.apk
+            device logcat -d -b crash >crashes
+            device logcat -d -b events -s am_anr:I am_crash:I >events
+            if grep -Fq "$pkg" crashes events; then return 1; fi
+            [[ $(device shell pidof "$pkg" | tr -d '\r') == "$pid" ]]
+            device shell am force-stop "$pkg"
+          }
+          footprint() {
+            device shell dumpsys package cm.naxa.kultiva | tr -d '\r' >package.txt
+            grep -E '^[[:space:]]*(userId|appId|firstInstallTime)=' package.txt | sort -u >"$1"
+            grep -Eq '(appId|userId)=[0-9]+' "$1"
+            grep -q 'firstInstallTime=' "$1"
+          }
+          upgrade_one() {
+            local pkg=cm.naxa.kultiva legacy="$1" candidate="$2"
+            [[ $(device shell getprop ro.kernel.qemu | tr -d '\r') == 1 ]]
+            [[ $(device shell settings get global airplane_mode_on | tr -d '\r') == 1 ]]
+            device install --no-streaming "$legacy" >install
+            grep -q '^Success' install
+            launch_checked "$legacy"
+            footprint before
+            device install --no-streaming -r "$candidate" >replacement
+            grep -q '^Success' replacement
+            footprint after
+            cmp -s before after
+            launch_checked "$candidate" "$old"
+            device uninstall "$pkg" >removed
+            grep -q '^Success' removed
+          }
+          offline() {
+            set -eu -o pipefail
+            umask 077
+            local input=$1 tools=$2 file slug
+            sdk=$ANDROID_HOME
+            [[ $(id -u) != 0 && $(ip -o link show | wc -l) == 1 ]]
+            [[ -z $(ip route) && -z $(ip -6 route show default) ]]
+            "$sdk/platform-tools/adb" start-server
+            "$sdk/emulator/emulator" -avd smoketest -port 5554 -accel on -no-window -no-snapshot -no-boot-anim -noaudio -gpu swiftshader_indirect -camera-back none -camera-front none -cores 2 -memory 3072 </dev/null &
+            child=$!
+            trap 'device emu kill || :; kill "$child" || :; "$ANDROID_HOME/platform-tools/adb" kill-server || :' EXIT
+            timeout 180 "$sdk/platform-tools/adb" -s emulator-5554 wait-for-device
+            for ((n=0;n<90;n++)); do kill -0 "$child"; if ready; then break; fi; sleep 3; done
+            ready
+            [[ $(device shell getprop ro.build.version.sdk | tr -d '\r') == 26 ]]
+            [[ $(device shell getprop ro.kernel.qemu | tr -d '\r') == 1 ]]
+            device shell settings put global airplane_mode_on 1
+            device shell settings put global wifi_on 0
+            device shell settings put global mobile_data 0
+            previous=$(device shell settings get global boot_count | tr -d '\r')
+            [[ $previous =~ ^[0-9]+$ ]]
+            device reboot
+            sleep 10
+            timeout 160s "$sdk/platform-tools/adb" -s emulator-5554 wait-for-device
+            for ((n=0;n<90;n++)); do kill -0 "$child"; if ready; then break; fi; sleep 2; done
+            ready
+            current=$(device shell settings get global boot_count | tr -d '\r')
+            [[ $current =~ ^[0-9]+$ && $current -gt $previous ]]
+            [[ $(device shell getprop ro.kernel.qemu | tr -d '\r') == 1 ]]
+            [[ $(device shell getprop ro.build.version.sdk | tr -d '\r') == 26 ]]
+            device shell input keyevent KEYCODE_WAKEUP
+            device shell input keyevent 82
+            device shell settings put system screen_off_timeout 1800000
+            device emu gsm data off
+            sleep 8
+            [[ $(device shell settings get global wifi_on | tr -d '\r') == 0 ]]
+            device shell dumpsys connectivity | tr -d '\r' | awk '/Active default network:/{a++; if($NF!="none")bad++} /state: CONNECTED/{bad++} END{exit(a!=1||bad>0)}'
+            for fam in -4 -6; do
+                device shell ip "$fam" route show table main | tr -d '\r' | awk '$1=="default"||$1=="Error:"||$1=="RTNETLINK"{bad++} END{exit(bad>0)}'
+            done
+            [[ $(device shell settings get global airplane_mode_on | tr -d '\r') == 1 ]]
+            for old in v5 v6; do
+              upgrade_one "$input/../previous/$old.apk" "$input/agricolte.apk"
+              echo OK >"upgrade-$old.status"
+            done
+            for file in "$input"/*.apk; do
+              slug=${file##*/}; slug=${slug%.apk}
+              printf 'TIMEOUT\n' >"$slug.status"
+              [[ $(device shell settings get global airplane_mode_on | tr -d '\r') == 1 ]]
+              run_one "$file" "$slug"
+            done
+          }
+          declare -f device ready no_incident run_one launch_checked footprint upgrade_one offline >worker
+          printf '%s\n' 'offline "$@"' >>worker
+          stage=OFFLINE
+          # Only loopback exists inside the isolated network namespace. Drop privileges before starting ADB.
+          sudo -n /usr/bin/unshare --net -- /usr/sbin/ip link set lo up
+          stage=BOOT
+          sudo -n /usr/bin/unshare --net -- /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin /bin/bash -c '
+            set -eu
+            /usr/sbin/ip link set lo up
+            exec /usr/bin/setpriv --reuid="$1" --regid="$2" --groups="$3" --no-new-privs /usr/bin/env -i PATH="$4" HOME="$5" ANDROID_HOME="$6" ANDROID_SDK_ROOT="$6" ANDROID_AVD_HOME="$7" ANDROID_USER_HOME="$8" JAVA_HOME="$9" LC_ALL=C /usr/bin/timeout -k 20s 25m /bin/bash ./worker "${10}" "${11}"
+          ' _ "$(id -u)" "$(id -g)" "$groups" "$PATH" "$HOME" "$sdk" "$ANDROID_AVD_HOME" "$ANDROID_USER_HOME" "${JAVA_HOME:-}" "$input" "$tools" 3>&-
+      - name: Chiffrer la remise uniquement après les trois installations
+        env:
+          PUBLIC_KEY: ${{ inputs.recipient }}
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          import os,hashlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives import hashes,serialization
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          home=Path(os.environ['RUNNER_TEMP'])
+          apk=home/'verified'/'agricolte.apk'
+          raw=apk.read_bytes()
+          if hashlib.sha256(raw).hexdigest()!=os.environ['SIGNED_DIGEST']:
+              raise SystemExit("Paquet modifié depuis installation")
+          priv=X25519PrivateKey.generate()
+          pub=priv.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)
+          peer=X25519PublicKey.from_public_bytes(bytes.fromhex(os.environ["PUBLIC_KEY"]))
+          label=b"agricolte-024:"+os.environ["GITHUB_RUN_ID"].encode("ascii")
+          key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=label).derive(priv.exchange(peer))
+          nonce=os.urandom(12)
+          data=pub+nonce+AESGCM(key).encrypt(nonce,raw,label)
+          (home/'delivery.bin').write_bytes(data)
+          print('AGRI_DELIVERY_SHA256',hashlib.sha256(data).hexdigest(),'APK_SHA256',hashlib.sha256(raw).hexdigest())
+          PY
+      - name: Remettre la version signée et contrôlée sous enveloppe privée
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: delivery-agricolte
+          path: ${{ runner.temp }}/delivery.bin
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+      - name: Effacer les copies temporaires
+        if: always()
+        shell: bash
+        run: rm -rf -- "$RUNNER_TEMP/parcels" "$RUNNER_TEMP/verified" "$RUNNER_TEMP/previous" "$RUNNER_TEMP/delivery.bin" "$RUNNER_TEMP/one-use.key"
