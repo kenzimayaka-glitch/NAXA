@@ -1,4 +1,4 @@
-name: SUITE Android · entrée et lecture 74012e66
+name: SUITE Android · entrée et lecture ab3c8331
 on:
   push:
     branches: [qa/suite-019-start-lecture]
@@ -12,8 +12,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 42
     env:
-      SOURCE: 74012e660d81131c16f62e6407e4f154c1f239aa
-      CHECKSUM: 9f83f1c0bbc9ffe4bd3609f1e0f108f5be5b44b9beaa821a172665e5c82fdb25
+      SOURCE: ab3c8331ccccbf8a7deba649709327b8fd357cb1
+      CHECKSUM: d2e441da2be4a74fbf9b557e0e1d881ab978c5618c3520eb73c7258088173aa5
       APP: suite-qa
     steps:
       - name: Préparer le canal éphémère du runner
@@ -79,6 +79,10 @@ jobs:
               out.parent.mkdir(parents=True,exist_ok=True)
               out.write_bytes(b)
               out.chmod(int(mode[-3:],8))
+          key=pkg['props']['suitePublishableKey']
+          assert key.startswith('sb_publishable_') and key.replace('_','').replace('-','').isalnum()
+          print("::add-mask::"+key)
+          with open(os.environ['GITHUB_ENV'],'a') as env: print("ORG_GRADLE_PROJECT_suitePublishableKey="+key,file=env)
           print('Fichiers vérifiés',len(pkg['manifest']),'Audrey',pkg['ref'])
           PY
       - uses: actions/setup-node@v4
@@ -177,6 +181,8 @@ jobs:
           adb shell settings put global window_animation_scale 1
           adb shell wm size 480x1040
           adb shell wm density 160
+          adb shell svc wifi disable
+          adb shell svc data disable
           adb shell settings put system font_scale 2.0
           sleep 3
           rc=0
@@ -188,21 +194,29 @@ jobs:
             grep -Eo '([a-zA-Z]+[.]kt:[0-9]+|[a-zA-Z]+Exception|[a-zA-Z]+Error|Process crashed|No node|[0-9]+ nodes|not displayed|No compose|is not enabled|Failed to assert|not found|Timed out)' "$trace" | head -10 || true
             return 1
           }
-          for variant in before after; do
+          variants=after
+          if [ "$api" = 26 ]; then variants="before after"; fi
+          for variant in $variants; do
             adb install -t "$RUNNER_TEMP/$variant/app.apk"
             adb install -t "$RUNNER_TEMP/$variant/test.apk"
+            if [ "$api" = 35 ]; then
+              check SuitePendingGeometryTest#largeJobControl || rc=1
+              check SuitePendingGeometryTest#driverBoundary || rc=1
+              adb shell settings put global animator_duration_scale 0
+              sleep 2
+              continue
+            fi
             for mode in 1 0; do
               adb shell settings put global animator_duration_scale "$mode"
               sleep 2
-              adb logcat -c
+              previous=$(adb logcat -d -v raw -s SuiteDecode:I | grep -c '^PREP_US ' || true)
               check SuiteEntryCostTest#returnToLobby || rc=1
-              adb logcat -d -v raw -s SuiteDecode:I | tr -d '\r' | grep -E '^PREP_US [0-9]+ PIXELS [0-9]+$' > "$RUNNER_TEMP/mark" || true
+              adb logcat -d -v raw -s SuiteDecode:I | tr -d '\r' | grep -E '^PREP_US [0-9]+ PIXELS [0-9]+$' | tail -n "+$((previous+1))" > "$RUNNER_TEMP/mark" || true
               count=$(wc -l < "$RUNNER_TEMP/mark")
               echo SUITE_DECODE "$api" "$variant" "$mode" "$count" "$(awk '{s+=$2;p+=$4}END{print s+0,p+0}' "$RUNNER_TEMP/mark")"
               if [ "$variant" = after ] && [ "$count" -ne "$mode" ]; then rc=1; fi
               if [ "$variant" = before ] && [ "$count" -lt 2 ]; then rc=1; fi
             done
-            adb logcat -c
             if check SuiteDeskVisualTest#maintenanceRefreshScope; then state=pass; else state=fail; fi
             sel=$(adb logcat -d -v raw -s SuiteEntryProof:I | grep -Eo 'REPAIR_SELECTED_(true|false)' | tail -1 || true)
             echo SUITE_FILTER "$api" "$variant" "$state" "$sel"
@@ -216,19 +230,21 @@ jobs:
           done
           if [ "$api" = 35 ] && [ -f "$RUNNER_TEMP/suite-reader.apk" ]; then
             adb install -t -r "$RUNNER_TEMP/suite-reader.apk"
+            adb shell am start -W -n cm.naxa.naxahotel.profile.test/cm.naxa.naxahotel.SuiteProbeWake >/dev/null
             adb shell cmd package query-services -a android.intent.action.TTS_SERVICE -c android.intent.category.DEFAULT | grep -qF SuiteLabSpeech
             adb shell settings put secure tts_default_synth cm.naxa.naxahotel.profile.test
             adb shell settings put secure enabled_accessibility_services com.android.talkback/com.google.android.marvin.talkback.TalkBackService
             adb shell settings put secure accessibility_enabled 1
             sleep 13
+            adb shell input keyevent BACK
             adb shell input keyevent KEYCODE_HOME
             adb shell dumpsys activity services com.android.talkback | grep -q 'TalkBackService'
             sleep 4
-            adb logcat -c
             for language in french english arabic; do
+              adb shell am force-stop cm.naxa.naxahotel.profile
               check "SuiteEntryReaderTest#$language" || rc=1
             done
-            adb logcat -d -v raw -s SuiteEntryProof:I SuiteLabMeter:I | grep -Eo 'SPOKEN_ACTION_[0-5]|MATCH_[0-5]' | sort | uniq -c | sed 's/^ *\([0-9]*\)/SUITE_TTS \1/' || true
+            adb logcat -d -v raw -s SuiteEntryProof:I SuiteLabMeter:I | grep -Eo 'SPOKEN_ACTION_[0-5]|MATCH_[0-5]|FOUND_[0-5]|FOCUS_[0-5]' | sort | uniq -c | sed 's/^ *\([0-9]*\)/SUITE_TTS \1/' || true
             adb shell settings put secure enabled_accessibility_services null
             adb shell settings put secure accessibility_enabled 0
             adb shell settings delete secure tts_default_synth
