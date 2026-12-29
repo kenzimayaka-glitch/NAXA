@@ -1,4 +1,4 @@
-name: SUITE · Contrats PostgreSQL code 12 75c64b9f
+name: SUITE · Android code 12 f1fc7cda
 on:
   push:
     branches: [qa/suite-012-cumul]
@@ -12,8 +12,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 42
     env:
-      SOURCE: 75c64b9f305133bcb3fad4730c4833997130ff1c
-      CHECKSUM: 35b0717755641d27d79308d6629749447a186b580674d7bfc61c7c37fa26c539
+      SOURCE: f1fc7cda79a29550b1195aecb23b809a877cd912
+      CHECKSUM: 7003274a0c4cd686c2629fafc808d5a8898e5ee09cdf895c4580113244efd0fc
       APP: suite-qa
     steps:
       - name: Préparer le canal éphémère du runner
@@ -92,13 +92,228 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Contrats des prestataires · données synthétiques uniquement
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          cache-disabled: true
+      - name: Préparer la Release vérifiée
+        id: build
         run: |
           set -eu
-          trace="$RUNNER_TEMP/providers"
-          result=0
-          node --test --test-reporter=tap tools/suite/provider-boundary12.test.mjs > "$trace" 2>&1 || result=$?
-          grep -Eo '^(ok|not ok) [1-3] - P26[.][1-3]|^# (tests|pass|fail|skipped) [0-9]+' "$trace" | sed 's/^/SUITE_CONTRACT /'
-          test "$result" = 0
-          grep -qx '# pass 3' "$trace"
-          grep -qx '# skipped 0' "$trace"
+          rm -f "$RUNNER_TEMP/suite-strings-private.json"
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          cat > "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/suite-central.gradle" <<'GRADLE'
+          settingsEvaluated { settings ->
+            [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories].each { repos ->
+              repos.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                if (repo.url.host == "repo.maven.apache.org") repo.url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
+              }
+            }
+          }
+          GRADLE
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "platforms;android-36" "build-tools;35.0.0" >/dev/null
+      - name: Compiler uniquement la variante de mesure SUITE
+        run: |
+          set -euo pipefail
+          root=apps/android/naxa-hotel
+          if ! gradle -p "$root/standalone" --no-daemon --max-workers=2 --configure-on-demand --stacktrace -Dorg.gradle.jvmargs="-Xmx5g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" -PsuiteProfile=true :naxa-hotel:assembleProfile :naxa-hotel:assembleProfileAndroidTest > "$RUNNER_TEMP/profile.log" 2>&1; then
+            echo SUITE_COMPILE_FAILED
+            grep -Eo '(status code [0-9]+|[a-zA-Z]+Exception|[a-zA-Z0-9_]+\.kt:[0-9]+:[0-9]+|Unresolved reference|not found|Could not resolve|Compilation error|Type mismatch|Cannot infer type|Conflicting overloads)' "$RUNNER_TEMP/profile.log" | head -35 || true
+            python3 - <<'PY'
+          from pathlib import Path
+          import os,re
+          lines=(Path(os.environ['RUNNER_TEMP'])/'profile.log').read_text(errors='replace').splitlines()
+          hits=[l for l in lines if re.search("Caused by:|^e: |^ERROR:|^Error:|Execution failed|Too many|cannot fit|^> |Unexpected error|^D8:",l)]
+          for l in hits[-36:]:
+              # Never print code, config values or complete exception messages.
+              print('SUITE_BUILD',re.findall(r'(?:[A-Za-z0-9]+(?:Exception|Error)|[A-Za-z0-9]+\.kt:\d+:\d+|[A-Za-z0-9]+\.class|(?:[A-Za-z]+:)?[a-zA-Z]+(?:Dex|Kotlin|Resources|Classes|AndroidTest)\w*|Cannot fit|too many|Too many|No space|OutOfMemory|Method too large|already defined|defined multiple times|Unresolved reference|Syntax error|Argument type mismatch|return type|[A-Za-z]+\\$[A-Za-z]+|D8|R8|invocation|Invalid|Unexpected|missing|non-null|array|java\\.lang\\.\\w+|index|local variable|[0-9]{1,4}\\b|Unsupported|NullPointer|registers|stack size|branch target|Duplicate|expected|the same signature|Cannot infer|Overload resolution ambiguity|incompatible|Type mismatch|cannot access|Cannot access|overrides nothing|conflicting|exhaustive|No value passed|ambiguous|suspend function|Cannot choose|Composable|OptIn)' ,l)[:10])
+          PY
+            exit 1
+          fi
+          cp "$root"/build/outputs/apk/profile/*.apk "$RUNNER_TEMP/app.apk"
+          cp "$root"/build/outputs/apk/androidTest/profile/*.apk "$RUNNER_TEMP/test.apk"
+          echo SUITE_PROFILE $(sha256sum "$RUNNER_TEMP/app.apk"|cut -c1-64)
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          cat > "$RUNNER_TEMP/scenarios.sh" <<'SH'
+          set -euo pipefail
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 26
+          trap 'echo SUITE_STEP_FAILED "$LINENO" "$?"' ERR
+          adb_exe="$(command -v adb)"
+          adb(){ timeout -k 4 80 "$adb_exe" "$@"; }
+          echo SUITE_EMULATOR_26
+          for i in {1..30}; do
+            if adb shell pm path android 2>/dev/null | grep -q package:; then break; fi
+            sleep 1
+          done
+          adb shell settings put global airplane_mode_on 1
+          adb shell am broadcast -a android.intent.action.AIRPLANE_MODE --ez state true > "$RUNNER_TEMP/air" 2>&1 || true
+          for radio in wifi data; do
+            rc=0
+            adb shell svc "$radio" disable > "$RUNNER_TEMP/radio" 2>&1 || rc=$?
+            echo SUITE_RADIO_COMMAND "$radio" "$rc"
+          done
+          for i in {1..30}; do
+            adb shell dumpsys connectivity > "$RUNNER_TEMP/nets"
+            if grep -Eiq 'Active default network: (none|null|-1)' "$RUNNER_TEMP/nets"; then break; fi
+            sleep 1
+          done
+          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
+          if ! grep -Eiq 'Active default network: (none|null|-1)' "$RUNNER_TEMP/nets"; then
+            grep -Ei 'Active default network|networkagentinfo.*connected' "$RUNNER_TEMP/nets" | grep -Eio 'Active default network: [a-zA-Z0-9-]+|[A-Z]+ \(.*?\) CONNECTED' | cut -c1-36 | head -3 || true
+            exit 1
+          fi
+          echo SUITE_NO_DEFAULT_NETWORK
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+          adb shell wm size 480x1040
+          adb shell wm density 160
+          adb shell settings put system font_scale 2.0
+          echo SUITE_FONT "$(adb shell settings get system font_scale)"
+          adb install -t "$RUNNER_TEMP/app.apk"
+          adb install -t "$RUNNER_TEMP/test.apk"
+          failed=0
+          extra=()
+          check(){
+            trace="$RUNNER_TEMP/$1"
+            echo SUITE_BEGIN "$1"
+            adb logcat -c
+            timeout -k 4 105 "$adb_exe" shell am instrument -w -e disableAnalytics true "${extra[@]}" -e class "cm.naxa.naxahotel.$1" cm.naxa.naxahotel.profile.test/androidx.test.runner.AndroidJUnitRunner > "$trace" 2>&1 || true
+            if grep -Eq "^OK \\($2 tests?\\)" "$trace"; then
+              echo SUITE_SCENARIOS "$1" "$2" PASS
+            else
+              failed=1
+              echo SUITE_SCENARIOS "$1" FAIL
+              adb logcat -d -b crash -v raw | grep -Eo '([A-Za-z]+(Error|Exception)|[A-Za-z]+[.](kt|java):[0-9]+)' | head -40 || true
+              adb shell dumpsys window windows | grep 'mCurrentFocus=' | grep -Eo 'com[.](android|google)[.][[:alnum:]_.]+|Confirm[A-Za-z]+|Application Error|AppErrorDialog|PermissionController|StatusBar|Keyguard' | head -4 || true
+              grep -Eo '([0-9]+\) [a-zA-Z0-9]+|Tests run: [0-9]+, +Failures: [0-9]+|[a-zA-Z]+(Error|Exception)|[a-zA-Z0-9]+\.kt:[0-9]+|Process crashed|[a-zA-Z]+Timeout)' "$trace" | head -55 || true
+            fi
+          }
+          adb logcat -c
+          check SuiteEvidenceTest#maintenanceSafPreviewAndLostAcknowledgement 1
+          check SuiteEvidenceTest#revokedFileAndNonAssignedReviewer 1
+          adb logcat -d -b crash -v raw | grep -Eo '([A-Za-z]+(Error|Exception)|[A-Za-z]+[.](kt|java):[0-9]+)' | head -36 || true
+          pin="$(python3 -c 'import secrets;print("".join(secrets.choice("123456789") for _ in range(6)))')"
+          echo SUITE_LOCK_START
+          adb shell locksettings set-pin "$pin" > "$RUNNER_TEMP/lock-result" 2>&1 || echo SUITE_LOCK_EXIT "$?"
+          grep -Eiq 'set to|set successfully|Pin set' "$RUNNER_TEMP/lock-result" || { echo SUITE_PIN_CHECK; grep -Eo '[a-zA-Z]+Exception|not found|unknown command' "$RUNNER_TEMP/lock-result" | head -2 || true; }
+          if grep -Eiq 'exception|unknown command|error:' "$RUNNER_TEMP/lock-result"; then echo SUITE_PIN_SETUP_FAILED; exit 1; fi
+          extra=(-e suitePin "$pin")
+          check SuiteOfflineDeskTest#coldLocalGateAndTwoBookings 1
+          check SuiteOfflineDeskTest#archiveForColdLauncher 1
+          for lang in fr en ar; do
+            adb shell am force-stop cm.naxa.naxahotel.profile
+            test -z "$(adb shell pidof cm.naxa.naxahotel.profile || true)"
+            echo "SUITE_LANG $lang"
+            if test "$lang" = en; then
+              adb shell settings put global animator_duration_scale 1
+              adb shell settings put global transition_animation_scale 1
+            fi
+            extra=(-e suitePin "$pin" -e suiteLang "$lang")
+            check SuiteOfflineLaunchTest 1
+            if ! grep -Eq "^OK \(1 test\)" "$RUNNER_TEMP/SuiteOfflineLaunchTest"; then break; fi
+          done
+          if ! test -s "$RUNNER_TEMP/suite-reader.apk"; then echo SUITE_READER_NOT_BUILT; exit 1; fi
+          extra=()
+          adb shell settings put global animator_duration_scale 1
+          adb shell settings put global transition_animation_scale 1
+          adb install -t "$RUNNER_TEMP/suite-reader.apk"
+          echo SUITE_READER_INIT
+          timeout -k 3 22 "$adb_exe" shell am start -W -n cm.naxa.naxahotel.profile.test/cm.naxa.naxahotel.SuiteProbeWake >/dev/null || echo SUITE_WAKE_EXIT "$?"
+          adb shell settings put secure tts_default_synth cm.naxa.naxahotel.profile.test
+          echo SUITE_READER_ENABLE
+          adb shell settings put secure enabled_accessibility_services com.android.talkback/com.google.android.marvin.talkback.TalkBackService
+          adb shell settings put secure accessibility_enabled 1
+          sleep 15
+          echo SUITE_READER_READY_CHECK
+          adb shell input keyevent BACK
+          adb shell input keyevent KEYCODE_HOME
+          sleep 5
+          adb shell dumpsys activity services com.android.talkback > "$RUNNER_TEMP/reader-state"
+          grep -q TalkBackService "$RUNNER_TEMP/reader-state"
+          for method in speechFrench speechEnglish speechArabic; do
+            adb logcat -c
+            check "SuiteEvidenceTest#$method" 1
+            adb logcat -v raw -d -s SuiteDeltaReader:I SuiteLabMeter:I | grep -E '^(SPOKEN_ACTION_[0-9]+|FOCUS_[0-9]+|FOUND_[0-9]+|MATCH_[0-9]+|ENGINE_CREATED|READER_REQUEST)$' | sort | uniq -c | sed 's/^/SUITE_READER /' || true
+          done
+          adb shell settings put secure accessibility_enabled 0
+          adb shell settings delete secure enabled_accessibility_services >/dev/null
+          exit "$failed"
+          SH
+      - name: Préparer TalkBack 16.2 pour la mesure API 26
+        id: speech
+        continue-on-error: true
+        run: |
+          set -eu
+          unset ORG_GRADLE_PROJECT_suitePublishableKey
+          cd "$RUNNER_TEMP"
+          mkdir reader
+          cd reader
+          git init -q
+          ref=229212fdf5842191d0a93fc95d9ca1423b346866
+          git fetch -q --no-tags --depth=1 https://github.com/google/talkback.git "$ref"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$ref"
+          grep -Fq TfPu_release_16_2 version.gradle
+          test "$(git hash-object shared.gradle)" = c783e539d04078e89ffdcfa1c22f7d0a5342db45
+          test "$(git hash-object talkback/src/main/AndroidManifest.xml)" = c873e354c26a1b7f472dd77a975a6960562ff85f
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('shared.gradle')
+          s=p.read_text()
+          old='abiFilters "armeabi-v7a", "arm64-v8a"'
+          assert s.count(old)==1
+          p.write_text(s.replace(old,'abiFilters "x86_64"'))
+          p=Path('talkback/src/main/AndroidManifest.xml')
+          s=p.read_text()
+          tag='<intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>'
+          assert 'android.intent.action.TTS_SERVICE' not in s
+          p.write_text(s.replace('<queries>','<queries>'+tag,1) if '<queries>' in s else s.replace('</manifest>','<queries>'+tag+'</queries></manifest>',1))
+          PY
+          export ANDROID_SDK="$ANDROID_HOME"
+          printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;21.4.7075529" > "$RUNNER_TEMP/sdk-reader.log" 2>&1
+          cat > "$RUNNER_TEMP/reader.gradle" <<'GRADLE'
+          def mirror = { repos ->
+            repos.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+              if (repo.url?.host == 'repo.maven.apache.org') repo.url=java.net.URI.create("https://maven-central.storage-download.googleapis.com/maven2/")
+            }
+          }
+          gradle.settingsEvaluated { settings ->
+            mirror(settings.pluginManagement.repositories)
+            mirror(settings.dependencyResolutionManagement.repositories)
+          }
+          allprojects {p ->
+            mirror(p.buildscript.repositories)
+            mirror(p.repositories)
+          }
+          GRADLE
+          if ! gradle --no-daemon --max-workers=2 --console=plain -Dorg.gradle.parallel=false -I "$RUNNER_TEMP/reader.gradle" :assemblePhoneDebug > "$RUNNER_TEMP/read.log" 2>&1; then
+            grep -Eo 'status code [0-9]+|Could not resolve|No space left|Compilation error|BUILD FAILED|[A-Za-z]+Exception' "$RUNNER_TEMP/read.log" | head -10 || true
+            exit 1
+          fi
+          mapfile -t apks < <(find build/outputs/apk/phone/debug -name '*.apk' -type f)
+          test "${#apks[@]}" = 1
+          tool="$ANDROID_HOME/build-tools/35.0.0"
+          "$tool/apksigner" verify "${apks[0]}"
+          "$tool/aapt" dump badging "${apks[0]}" > "$RUNNER_TEMP/reader-info"
+          grep -q "^package: name='com.android.talkback'" "$RUNNER_TEMP/reader-info"
+          grep -q "versionName='TfPu_release_16_2" "$RUNNER_TEMP/reader-info"
+          echo SUITE_READER_MIN "$(grep -oE "^sdkVersion:'[0-9]+'" "$RUNNER_TEMP/reader-info")"
+          cp "${apks[0]}" "$RUNNER_TEMP/suite-reader.apk"
+          echo SUITE_READER_SHA "$(sha256sum "$RUNNER_TEMP/suite-reader.apk" | cut -c1-64)"
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 26
+          profile: pixel_6
+          target: google_apis
+          arch: x86_64
+          emulator-options: -no-window -gpu swangle -noaudio -no-boot-anim -no-snapshot -camera-back none -memory 3072 -feature -Vulkan
+          disable-animations: true
+          script: bash "$RUNNER_TEMP/scenarios.sh"
