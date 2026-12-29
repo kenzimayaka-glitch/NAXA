@@ -1,4 +1,4 @@
-name: SUITE Android · entrée et lecture ab3c8331
+name: SUITE Android · entrée et lecture b32f9474
 on:
   push:
     branches: [qa/suite-019-start-lecture]
@@ -12,8 +12,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 42
     env:
-      SOURCE: ab3c8331ccccbf8a7deba649709327b8fd357cb1
-      CHECKSUM: d2e441da2be4a74fbf9b557e0e1d881ab978c5618c3520eb73c7258088173aa5
+      SOURCE: b32f9474cd166222d9146c28f6ad7c43c16836b8
+      CHECKSUM: c1c9a043a1624d4fce2d7913bb64242833f0e8ad39e7bc9fbba4fd4a7e0dd766
       APP: suite-qa
     steps:
       - name: Préparer le canal éphémère du runner
@@ -114,25 +114,7 @@ jobs:
           GRADLE
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "platforms;android-36" "build-tools;35.0.0" >/dev/null
           root=apps/android/naxa-hotel
-          src="$root/src/main/java/cm/naxa/naxahotel"
-          mkdir -p "$RUNNER_TEMP/after"
-          cp "$src"/*.kt "$RUNNER_TEMP/after/"
-          for variant in before after; do
-            if [ "$variant" = before ]; then
-              cp control/*.kt "$src/"
-            else
-              cp "$RUNNER_TEMP"/after/*.kt "$src/"
-            fi
-            python3 - "$src/SuiteArrival.kt" <<'PY'
-          import sys,pathlib
-          p=pathlib.Path(sys.argv[1])
-          s=p.read_text()
-          start='val source=android.graphics.BitmapFactory.decodeResource(res,R.drawable.suite_family)'
-          end='android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap()'
-          assert s.count(start)==s.count(end)==1
-          s=s.replace(start,'val stamp=android.os.SystemClock.elapsedRealtimeNanos();'+start)
-          p.write_text(s.replace(end,end+'.also{android.util.Log.i("SuiteDecode","PREP_US "+((android.os.SystemClock.elapsedRealtimeNanos()-stamp)/1000L)+" PIXELS "+rgba.size)}'))
-          PY
+          for variant in after; do
           if ! gradle -p apps/android/naxa-hotel/standalone --stacktrace --no-daemon --max-workers=2 --configure-on-demand -Dorg.gradle.jvmargs="-Xmx5g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" -PsuiteProfile=true :naxa-hotel:assembleProfile :naxa-hotel:assembleProfileAndroidTest > "$RUNNER_TEMP/build-suite.log" 2>&1; then
             python3 - "$RUNNER_TEMP/build-suite.log" <<'PY'
           import re,sys
@@ -172,7 +154,8 @@ jobs:
             sleep 2
           done
           adb shell pidof com.android.systemui | grep -q '[0-9]'
-          if [ "$api" = 26 ]; then adb shell wm size 900x1950; adb shell wm density 350; fi
+          echo SUITE_BOOT "$api"
+          sleep 12
           adb shell input keyevent 82
           sleep 6
           adb shell settings put secure show_ime_with_hard_keyboard 1
@@ -180,55 +163,75 @@ jobs:
           adb shell settings put global transition_animation_scale 1
           adb shell settings put global window_animation_scale 1
           adb shell wm size 480x1040
+          sleep 3
           adb shell wm density 160
-          adb shell svc wifi disable
-          adb shell svc data disable
+          sleep 4
+          echo SUITE_SCREEN "$api"
+          if [ "$api" = 26 ]; then
+            adb shell settings put global airplane_mode_on 1
+            adb shell am broadcast -a android.intent.action.AIRPLANE_MODE --ez state true >/dev/null
+          else
+            adb shell svc wifi disable
+            adb shell svc data disable
+          fi
+          echo SUITE_OFFLINE "$api"
           adb shell settings put system font_scale 2.0
           sleep 3
           rc=0
           check(){
             trace="$RUNNER_TEMP/trace-$api-$variant-$1"
-            timeout 170 adb shell am instrument -w -e class "cm.naxa.naxahotel.$1" cm.naxa.naxahotel.profile.test/androidx.test.runner.AndroidJUnitRunner > "$trace" 2>&1 || true
+            timeout 170 adb shell am instrument -w -e disableAnalytics true -e class "cm.naxa.naxahotel.$1" cm.naxa.naxahotel.profile.test/androidx.test.runner.AndroidJUnitRunner > "$trace" 2>&1 || true
             if grep -qF 'OK (1 test)' "$trace"; then echo SUITE_OK "$api" "$variant" "$1"; return 0; fi
             echo SUITE_CASE_ERROR "$api" "$variant" "$1"
             grep -Eo '([a-zA-Z]+[.]kt:[0-9]+|[a-zA-Z]+Exception|[a-zA-Z]+Error|Process crashed|No node|[0-9]+ nodes|not displayed|No compose|is not enabled|Failed to assert|not found|Timed out)' "$trace" | head -10 || true
             return 1
           }
-          variants=after
-          if [ "$api" = 26 ]; then variants="before after"; fi
-          for variant in $variants; do
-            adb install -t "$RUNNER_TEMP/$variant/app.apk"
-            adb install -t "$RUNNER_TEMP/$variant/test.apk"
-            if [ "$api" = 35 ]; then
-              check SuitePendingGeometryTest#largeJobControl || rc=1
-              check SuitePendingGeometryTest#driverBoundary || rc=1
-              adb shell settings put global animator_duration_scale 0
-              sleep 2
-              continue
-            fi
-            for mode in 1 0; do
-              adb shell settings put global animator_duration_scale "$mode"
-              sleep 2
-              previous=$(adb logcat -d -v raw -s SuiteDecode:I | grep -c '^PREP_US ' || true)
-              check SuiteEntryCostTest#returnToLobby || rc=1
-              adb logcat -d -v raw -s SuiteDecode:I | tr -d '\r' | grep -E '^PREP_US [0-9]+ PIXELS [0-9]+$' | tail -n "+$((previous+1))" > "$RUNNER_TEMP/mark" || true
-              count=$(wc -l < "$RUNNER_TEMP/mark")
-              echo SUITE_DECODE "$api" "$variant" "$mode" "$count" "$(awk '{s+=$2;p+=$4}END{print s+0,p+0}' "$RUNNER_TEMP/mark")"
-              if [ "$variant" = after ] && [ "$count" -ne "$mode" ]; then rc=1; fi
-              if [ "$variant" = before ] && [ "$count" -lt 2 ]; then rc=1; fi
-            done
-            if check SuiteDeskVisualTest#maintenanceRefreshScope; then state=pass; else state=fail; fi
-            sel=$(adb logcat -d -v raw -s SuiteEntryProof:I | grep -Eo 'REPAIR_SELECTED_(true|false)' | tail -1 || true)
-            echo SUITE_FILTER "$api" "$variant" "$state" "$sel"
-            if [ "$variant" = before ]; then
-              test "$sel" = REPAIR_SELECTED_false && test "$state" = fail || rc=1
-              adb uninstall cm.naxa.naxahotel.profile.test
-              adb uninstall cm.naxa.naxahotel.profile
+          variant=after
+          adb install -t "$RUNNER_TEMP/after/app.apk"
+          adb install -t "$RUNNER_TEMP/after/test.apk"
+          pkg=cm.naxa.naxahotel.profile
+          adb shell am force-stop "$pkg"
+          for state in cold resume warm; do
+            opts="-f 0x10200000"
+            if [ "$state" = warm ]; then opts="-f 0x10008000"; fi
+            adb shell am start -W $opts -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$pkg/cm.naxa.naxahotel.MainActivity" > "$RUNNER_TEMP/time"
+            grep -q 'Status: ok' "$RUNNER_TEMP/time"
+            echo SUITE_PROCESS "$api" "$state" "$(grep -Eo '(WaitTime|TotalTime|ThisTime): [0-9]+' "$RUNNER_TEMP/time"|xargs)"
+            sleep 2
+            if [ "$state" = cold ]; then
+              pid=$(adb shell pidof "$pkg"|tr -d '\r')
+              test -n "$pid"
+              adb shell input keyevent KEYCODE_HOME
+            elif [ "$state" = resume ]; then
+              test "$pid" = "$(adb shell pidof "$pkg"|tr -d '\r')"
+              adb shell input keyevent KEYCODE_HOME
             else
-              test "$sel" = REPAIR_SELECTED_true && test "$state" = pass || rc=1
+              test "$pid" = "$(adb shell pidof "$pkg"|tr -d '\r')" || rc=1
             fi
+            sleep 2
           done
+          adb shell am force-stop "$pkg"
+          check SuiteRealStartTest#realEntry || rc=1
+          for testcase in frenchDay arabicNight immediateReady contact pause; do
+            check "SuiteStartTest#$testcase" || rc=1
+          done
+          adb shell settings put global animator_duration_scale 0
+          sleep 2
+          check SuiteStartTest#reduced || rc=1
+          adb logcat -d -v raw -s SuiteEntryProof:I | tr -d '\r' | grep -E '^SUITE_(FRAME [0-8] [0-9a-f]{64}|TEMPO [0-9]+)$' || rc=1
+          folder="$RUNNER_TEMP/frames/$api"
+          mkdir -p "$folder"
+          adb pull /sdcard/Android/data/cm.naxa.naxahotel.profile/files/suite-start/. "$folder/" >/dev/null || rc=1
+          echo SUITE_SAMPLES "$api" "$(find "$folder" -name '*.png'|wc -l)"
+          test "$(find "$folder" -name '*.png'|wc -l)" -eq 16 || rc=1
+          if [ "$api" = 26 ]; then
+            check SuiteDeskVisualTest#maintenanceRefreshScope || rc=1
+          fi
+          if [ "$api" = 35 ]; then
+            check SuitePendingGeometryTest#largeJobControl || rc=1
+          fi
           if [ "$api" = 35 ] && [ -f "$RUNNER_TEMP/suite-reader.apk" ]; then
+            adb shell settings put global animator_duration_scale 1
             adb install -t -r "$RUNNER_TEMP/suite-reader.apk"
             adb shell am start -W -n cm.naxa.naxahotel.profile.test/cm.naxa.naxahotel.SuiteProbeWake >/dev/null
             adb shell cmd package query-services -a android.intent.action.TTS_SERVICE -c android.intent.category.DEFAULT | grep -qF SuiteLabSpeech
@@ -244,7 +247,7 @@ jobs:
               adb shell am force-stop cm.naxa.naxahotel.profile
               check "SuiteEntryReaderTest#$language" || rc=1
             done
-            adb logcat -d -v raw -s SuiteEntryProof:I SuiteLabMeter:I | grep -Eo 'SPOKEN_ACTION_[0-5]|MATCH_[0-5]|FOUND_[0-5]|FOCUS_[0-5]' | sort | uniq -c | sed 's/^ *\([0-9]*\)/SUITE_TTS \1/' || true
+            adb logcat -d -v raw -s SuiteEntryProof:I SuiteLabMeter:I | grep -Eo 'READER_REQUEST|OTHER_REQUEST|NO_READER|LOCALE_[0-2]|SPOKEN_ACTION_[0-5]|MATCH_[0-5]|FOUND_[0-5]|FOCUS_[0-5]' | sort | uniq -c | sed 's/^ *\([0-9]*\)/SUITE_TTS \1/' || true
             adb shell settings put secure enabled_accessibility_services null
             adb shell settings put secure accessibility_enabled 0
             adb shell settings delete secure tts_default_synth
@@ -339,6 +342,38 @@ jobs:
           disable-animations: false
           emulator-options: -no-window -gpu swangle -noaudio -no-boot-anim -no-snapshot -camera-back none -memory 3072 -feature -Vulkan
           script: bash "$RUNNER_TEMP/check-liquid" 35
+      - name: Sceller les vues synthétiques avec le destinataire éphémère
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          cd "$RUNNER_TEMP"
+          python3 -I - <<'PY'
+          import os,zipfile,io,pathlib,hashlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives import serialization as s,hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          private=X25519PrivateKey.generate()
+          public=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw)
+          remote=bytes.fromhex("1daf314e4daeec00396f0901ab518454ca40b36d733b953c8f24ec2c2e515c14")
+          key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'suite-views').derive(private.exchange(X25519PublicKey.from_public_bytes(remote)))
+          content=io.BytesIO()
+          with zipfile.ZipFile(content,"w",compression=zipfile.ZIP_DEFLATED) as z:
+              for p in sorted(pathlib.Path('frames').glob('*/*.png')):
+                  z.write(p,str(p.relative_to("frames")))
+              assert z.namelist()
+          nonce=os.urandom(12)
+          data=content.getvalue()
+          assert all(p.name.split(".")[-1]=="png" for p in pathlib.Path("frames").glob("*/*"))
+          print("SUITE_VIEWS_DIGEST",hashlib.sha256(data).hexdigest(),len(data))
+          pathlib.Path("views.bin").write_bytes(public+nonce+AESGCM(key).encrypt(nonce,data,os.environ['GITHUB_RUN_ID'].encode()))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        with:
+          name: suite-start-private
+          path: ${{ runner.temp }}/views.bin
+          retention-days: 1
+          if-no-files-found: error
       - name: Retirer les entrées de recette
         if: always()
         run: rm -rf -- "$RUNNER_TEMP/before" "$RUNNER_TEMP/after" "$RUNNER_TEMP/suite-reader" "$RUNNER_TEMP/suite-reader.apk" "$RUNNER_TEMP/one-use.key" "$RUNNER_TEMP"/trace-* "$RUNNER_TEMP/build-suite.log"
