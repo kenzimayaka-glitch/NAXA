@@ -151,24 +151,30 @@ jobs:
             if adb shell pm path android 2>/dev/null | grep -q package:; then break; fi
             sleep 1
           done
-          adb shell settings put global airplane_mode_on 1
-          adb shell am broadcast -a android.intent.action.AIRPLANE_MODE --ez state true > "$RUNNER_TEMP/air" 2>&1 || true
-          for radio in wifi data; do
-            rc=0
-            adb shell svc "$radio" disable > "$RUNNER_TEMP/radio" 2>&1 || rc=$?
-            echo SUITE_RADIO_COMMAND "$radio" "$rc"
-          done
-          for i in {1..30}; do
-            adb shell dumpsys connectivity > "$RUNNER_TEMP/nets"
-            if grep -Eiq 'Active default network: (none|null|-1)' "$RUNNER_TEMP/nets"; then break; fi
-            sleep 1
-          done
-          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
-          if ! grep -Eiq 'Active default network: (none|null|-1)' "$RUNNER_TEMP/nets"; then
-            grep -Ei 'Active default network|networkagentinfo.*connected' "$RUNNER_TEMP/nets" | grep -Eio 'Active default network: [a-zA-Z0-9-]+|[A-Z]+ \(.*?\) CONNECTED' | cut -c1-36 | head -3 || true
-            exit 1
-          fi
-          echo SUITE_NO_DEFAULT_NETWORK
+          adb shell settings put system screen_off_timeout 1800000
+          offline(){
+            for attempt in 1 2 3 4; do
+              adb emu gsm data off > "$RUNNER_TEMP/gsm" 2>&1 || true
+              adb shell settings put global airplane_mode_on 1
+              adb shell am broadcast -a android.intent.action.AIRPLANE_MODE --ez state true > "$RUNNER_TEMP/air" 2>&1 || true
+              adb shell settings put global mobile_data 0
+              adb shell settings put global wifi_on 0
+              adb shell svc data disable > "$RUNNER_TEMP/radio" 2>&1 || true
+              adb shell svc wifi disable > "$RUNNER_TEMP/radio" 2>&1 || true
+              sleep 4
+              adb shell dumpsys connectivity > "$RUNNER_TEMP/nets"
+              if grep -Eiq 'Active default network: (none|null|-1)' "$RUNNER_TEMP/nets" && test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1; then
+                echo SUITE_NO_DEFAULT_NETWORK
+                return 0
+              fi
+              adb shell dumpsys wifi | grep -Eo 'Wi-Fi is (enabled|disabled)' | head -1 || true
+              sleep 2
+            done
+            echo SUITE_NETWORK_UNAVAILABLE_FOR_PROOF
+            return 1
+          }
+          sleep 6
+          offline || true
           adb shell settings put global window_animation_scale 0
           adb shell settings put global transition_animation_scale 0
           adb shell settings put global animator_duration_scale 0
@@ -197,6 +203,7 @@ jobs:
           check SuiteEvidenceTest#maintenanceSafPreviewAndLostAcknowledgement 1
           check SuiteEvidenceTest#revokedFileAndNonAssignedReviewer 1
           adb logcat -d -b crash -v raw | grep -Eo '([A-Za-z]+(Error|Exception)|[A-Za-z]+[.](kt|java):[0-9]+)' | head -36 || true
+          if offline; then
           pin="$(python3 -c 'import secrets;print("".join(secrets.choice("123456789") for _ in range(6)))')"
           echo SUITE_LOCK_START
           adb shell locksettings set-pin "$pin" > "$RUNNER_TEMP/lock-result" 2>&1 || echo SUITE_LOCK_EXIT "$?"
@@ -206,6 +213,7 @@ jobs:
           check SuiteOfflineDeskTest#coldLocalGateAndTwoBookings 1
           check SuiteOfflineDeskTest#archiveForColdLauncher 1
           for lang in fr en ar; do
+            offline || { failed=1; break; }
             adb shell am force-stop cm.naxa.naxahotel.profile
             test -z "$(adb shell pidof cm.naxa.naxahotel.profile || true)"
             echo "SUITE_LANG $lang"
@@ -217,6 +225,10 @@ jobs:
             check SuiteOfflineLaunchTest 1
             if ! grep -Eq "^OK \(1 test\)" "$RUNNER_TEMP/SuiteOfflineLaunchTest"; then break; fi
           done
+          offline || failed=1
+          else
+            failed=1
+          fi
           if ! test -s "$RUNNER_TEMP/suite-reader.apk"; then echo SUITE_READER_NOT_BUILT; exit 1; fi
           extra=()
           adb shell settings put global animator_duration_scale 1
