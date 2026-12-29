@@ -1,0 +1,83 @@
+name: My NAXA | Admission Collect aa
+on:
+  push:
+    branches: [ci/my-naxa-remise-20261228]
+    paths: ['.github/workflows/mn-collect35-aa.yml']
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.event_name == 'push' && github.ref == 'refs/heads/ci/my-naxa-remise-20261228'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Préparer le canal éphémère
+        id: transfer
+        run: |
+          umask 077
+          openssl genpkey -algorithm X25519 -out "$RUNNER_TEMP/receiver.pem"
+          openssl pkey -in "$RUNNER_TEMP/receiver.pem" -pubout -outform der | tail -c 32 | od -An -tx1 | tr -d ' \n' > "$RUNNER_TEMP/public.txt"
+          echo "pub=$(cat "$RUNNER_TEMP/public.txt")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mn-qa-${{ steps.transfer.outputs.pub }}
+          path: ${{ runner.temp }}/public.txt
+          retention-days: 1
+      - name: Vérifier la capsule privée et la base
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          /usr/bin/python3 - <<'PY'
+          import base64,os,time,hashlib,urllib.request,urllib.error,zlib,pathlib,json
+          from cryptography.hazmat.primitives import hashes,serialization
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          f=pathlib.Path(os.environ['RUNNER_TEMP'])/'receiver.pem'
+          k=serialization.load_pem_private_key(f.read_bytes(),password=None)
+          f.unlink()
+          run=os.environ['GITHUB_RUN_ID']
+          req=urllib.request.Request('https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/mn-web-'+run+'.sealed?ref=ci%2Fmy-naxa-remise-20261228',headers={'Authorization':'Bearer '+os.environ.pop('GH_TOKEN'),'Accept':'application/vnd.github.raw+json'})
+          for i in range(50):
+              try:
+                  with urllib.request.urlopen(req,timeout=12) as r: parts=r.read().decode().strip().split('.')
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+              time.sleep(7)
+          else:raise SystemExit('capsule missing')
+          pins=["275f0aab865df0ef5243ce7d2d1669f072f6cf002e8caca3613d4006dc6da813"]
+          assert len(parts)==len(pins)
+          seen={}
+          for i,p in enumerate(parts):
+              ctx=('mn-web-'+run+'-'+str(i)).encode()
+              key=HKDF(hashes.SHA256(),32,None,ctx).derive(k.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('4cb0d6155046b1a9fc5e404cf3fe4c20b33a740d30aad90572c1156e683b6051'))))
+              raw=base64.b64decode(p)
+              d=AESGCM(key).decrypt(raw[:12],raw[12:],ctx)
+              assert hashlib.sha256(d).hexdigest()==pins[i]
+              for n,h,s,offset in json.loads(zlib.decompress(d)):
+                  path=pathlib.Path(n)
+                  assert not path.is_absolute() and '..' not in path.parts and path.parts[0] in ('app','old')
+                  path.parent.mkdir(parents=True,exist_ok=True)
+                  with path.open('ab' if offset else 'xb') as wr:wr.write(base64.b64decode(s,validate=True))
+                  seen[n]=h
+          for path,h in seen.items():
+              d=pathlib.Path(path).read_bytes()
+              assert hashlib.sha1(b'blob '+str(len(d)).encode()+bytes([0])+d).hexdigest()==h,(list(seen).index(path),len(d))
+          print('MN_ blobs',len(seen))
+          PY
+      - name: Contrat hors ligne et refus croisés
+        run: |
+          set -eu
+          umask 077
+          cd app
+          /usr/bin/python3 -B -u verify.py >"$RUNNER_TEMP/verdict" 2>&1 || {
+            grep -Eo '^MC35_[A-Za-z0-9_]+|[a-z]+[.]py", line [0-9]+|[A-Za-z]+Error|Refused' "$RUNNER_TEMP/verdict" | tail -12 | sed 's/^/MC35_FAIL /'
+            exit 1
+          }
+          grep '^MC35_[A-Z0-9_]*$' "$RUNNER_TEMP/verdict"
+          grep -q '^MC35_OK_SYNTHETIC_ONLY$' "$RUNNER_TEMP/verdict"
+      - name: Nettoyage
+        if: always()
+        run: rm -rf app "$RUNNER_TEMP/verdict" "$RUNNER_TEMP/receiver.pem" "$RUNNER_TEMP/public.txt"
