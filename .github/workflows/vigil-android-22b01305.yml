@@ -1,124 +1,404 @@
-name: Vigil · Témoin vocal système sans application · API 35
+name: Vigil · Retour API 26 AOSP après accès par le parent cliquable bbc3e68f · d327c0
 on:
   push:
     branches: [ci/vigil-android-22b01305]
     paths: ['.github/workflows/vigil-android-22b01305.yml']
 permissions:
   contents: read
-
+  actions: read
 jobs:
   build:
     if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/vigil-android-22b01305' && github.event_name == 'push'
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 55
+    env:
+      SOURCE: bbc3e68f8adf4a3b9caa5ebb949b64455db80e54
+      CHECKSUM: d327c02b87d390fa2f8e2f4e775952cb4152da246592df2b0f46357a20b27b6a
+      APP: vigil-android
     steps:
-      - name: Préparer un témoin système sans APK
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Recevoir uniquement les entrées de recette d’Audrey et vérifier leurs empreintes Git
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=ci%2Fvigil-android-22b01305'
+          for i in range(120):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          data=base64.b64decode(ids['sealed'],validate=True)
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+          plain=AESGCM(aes).decrypt(data[32:44],data[44:],None)
+          assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
+          pkg=json.loads(zlib.decompress(plain))
+          assert pkg['ref']==os.environ["SOURCE"]
+          for p,(mode,digest,size) in pkg['manifest'].items():
+              assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
+              b=base64.b64decode(pkg['files'][p])
+              assert len(b)==size and hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest, p
+              out=Path(p)
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+              out.chmod(int(mode[-3:],8))
+          (Path(os.environ["RUNNER_TEMP"])/"manifest.json").write_text(json.dumps(pkg["manifest"]))
+          print('SOURCE_OK',len(pkg['manifest']))
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Compiler les contrôles ciblés de Vigil
+        id: compile
         run: |
           set -eu
           sudo chown "$(id -u):$(id -g)" /dev/kvm
           sudo chmod 600 /dev/kvm
-          cat > "$RUNNER_TEMP/speech.py" <<'PY'
-          import subprocess as s, sys,os,json,time,re
-          adb=['adb','-s','emulator-5554']
-          def shell(*a):
-              return s.check_output(adb+['shell',*map(str,a)],timeout=20).decode(errors='replace')
-          assert shell('getprop','ro.kernel.qemu').strip()=='1' or shell('getprop','ro.boot.qemu').strip()=='1'
-          assert shell('getprop','ro.build.version.sdk').strip()=='35'
-          name='Vigil Test Digitizer'
-          dev=s.Popen(adb+['shell','-T','uinput','-'],stdin=s.PIPE,stdout=s.PIPE,stderr=s.STDOUT)
-          def send(**v):
-              dev.stdin.write((json.dumps(dict(id=51,**v))+'\n').encode());dev.stdin.flush()
-          def delay(ms): send(command='delay',duration=ms)
-          def ev(*events): send(command='inject',events=list(events))
-          cfg=[dict(type=k,data=v) for k,v in [(100,[1,3]),(101,[330,325]),(103,[0,1,47,48,53,54,57,58]),(110,[1])]]
-          info=[dict(code=k,info=dict(minimum=0,maximum=n,fuzz=0,flat=0,resolution=0)) for k,n in [(0,1079),(1,1919),(47,9),(48,255),(53,1079),(54,1919),(57,65535),(58,255)]]
-          def tap(x,y,seq):
-              ev(3,47,0,3,57,seq,3,53,x,3,54,y,3,48,6,3,58,110,1,330,1,1,325,1,3,0,x,3,1,y,0,0,0)
-              delay(65)
-              ev(3,47,0,3,57,-1,1,330,0,1,325,0,0,0,0)
-          try:
-              send(command='register',type='uinput',name=name,vid=6353,pid=17,bus='usb',configuration=cfg,abs_info=info)
-              registered=False
-              for i in range(20):
-                  if dev.poll()!=None:break
-                  try:
-                      if name in shell('dumpsys','input'):
-                          registered=True
-                          break
-                  except s.CalledProcessError: pass
-                  time.sleep(.3)
-              if not registered or dev.poll()!=None:
-                  print("FAIL DIGITIZER",dev.poll(),flush=True)
-                  if dev.poll()!=None:
-                      out=dev.stdout.read().decode(errors="replace")
-                      print("CHECK UINPUT",re.findall(r'(?i)permission denied|unknown command|invalid [a-z_]+|not found|bad [a-z_]+|error [a-z_]+|malformed [a-z_]+|missing [a-z_]+|unsupported [a-z_]+|unknown [a-z_]+',out)[:8])
-                  sys.exit(2)
-              print("CHECK DIGITIZER ACTIVE",flush=True)
-              time.sleep(4)
-              import xml.etree.ElementTree as ET
-              shell("wm","size","1080x1920")
-              shell("wm","density","480")
-              shell('am','start','-W','-a','android.settings.SETTINGS')
-              time.sleep(4)
-              tree=ET.fromstring(shell('uiautomator','dump','/data/local/tmp/layout.xml','1>/dev/null','&&','cat','/data/local/tmp/layout.xml','&&','rm','/data/local/tmp/layout.xml'))
-              pts=[]
-              for n in tree.iter("node"):
-                  if n.get("package")!="com.android.settings" or n.get("clickable")!="true":continue
-                  l,t,r,b=map(int,re.findall(r'\d+',n.get('bounds')))
-                  if r-l>=800 and t>320 and b<1710 and b-t>145 and b-t<400:pts.append((310,(t+b)//2))
-              assert len(pts)>=3
-              shell("settings","put","secure","enabled_accessibility_services","com.google.android.marvin.talkback/com.google.android.marvin.talkback.TalkBackService")
-              shell('settings','put','secure','accessibility_enabled',1)
-              time.sleep(10)
-              print('CHECK SETTINGS LANGUAGE',bool(shell('getprop','persist.sys.locale').strip().startswith('fr')),flush=True)
-              def state():
-                  assert 'com.android.settings/' in next(l for l in shell('dumpsys','window').splitlines() if 'mCurrentFocus' in l)
-                  a=shell('dumpsys','accessibility')
-                  assert re.search('touchExplorationEnabled[=:] ?true',a,re.I) and 'talkback' in a.lower()
-              def counts():
-                  for attempt in range(6):
-                      try:
-                          speech=s.check_output(adb+['logcat','-d','-b','events'],timeout=15)
-                          break
-                      except (s.CalledProcessError,s.TimeoutExpired):
-                          if attempt==5:raise
-                          time.sleep(1)
-                  return speech.count(b'tts_speak_success'),speech.count(b'tts_speak_failure')
-              for attempt in range(3):
-                  line=next((l for l in shell('dumpsys','window').splitlines() if 'mCurrentFocus' in l),"")
-                  print("CHECK SETTINGS OWNER",attempt,"com.android.settings/" in line,"talkback" in line.lower(),"launcher" in line.lower(),flush=True)
-                  if 'com.android.settings/' in line: break
-                  shell("am","start","-W","-a","android.settings.SETTINGS")
-                  time.sleep(7)
-              state()
-              time.sleep(12)
-              start=counts()
-              print('CHECK SETTINGS BEFORE',*start,flush=True)
-              time.sleep(6)
-              quiet=counts()
-              print('CHECK SETTINGS IDLE',*quiet,flush=True)
-              assert quiet==start
-              for seq,(x,y) in enumerate(pts[:3]*2,1):
-                  state()
-                  tap(x,y,seq)
-                  time.sleep(6)
-                  state()
-                  print('CHECK SETTINGS FOCUS',seq,x,y,*counts(),flush=True)
-              good,bad=counts()
-              print('CHECK SETTINGS DIFFERENCE',good-start[0],bad-start[1],flush=True)
-              assert good-start[0]>=3 and bad==start[1]
-          finally:
-              try:dev.stdin.close()
-              except BrokenPipeError:pass
-              try:dev.wait(timeout=3)
-              except s.TimeoutExpired: dev.terminate()
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;35.0.0' 'platform-tools' >/dev/null
+          cat > "$RUNNER_TEMP/central.gradle" <<'EOF'
+          settingsEvaluated { s ->
+              [s.pluginManagement.repositories, s.dependencyResolutionManagement.repositories].each { repos ->
+                  def mirror=repos.maven { url=uri('https://maven-central.storage-download.googleapis.com/maven2/') }
+                  repos.remove(mirror)
+                  repos.add(1,mirror)
+              }
+          }
+          allprojects { tasks.withType(Test).configureEach { systemProperty "robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2"; maxHeapSize="3g" } }
+          EOF
+          cp apps/android/naxa-security/build.gradle.kts "$RUNNER_TEMP/clean.kts"
+          module=apps/android/naxa-security
+          cat >> "$module/build.gradle.kts" <<'EOF'
+
+          android.buildTypes.getByName("release") {
+              applicationIdSuffix = ".bench"
+              isDebuggable = false
+              signingConfig = android.signingConfigs.getByName("debug")
+          }
+          EOF
+          mkdir "$RUNNER_TEMP/after" "$RUNNER_TEMP/extra"
+          for source in $(find reference/apps -type f); do
+            file=${source#reference/}
+            cp "$file" "$RUNNER_TEMP/after/$(basename "$file")"
+            cp "$source" "$file"
+          done
+          gradle -I "$RUNNER_TEMP/central.gradle" -p apps/android/naxa-security/standalone --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx5g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" :naxa-security:assembleRelease >"$RUNNER_TEMP/baseline.log" 2>&1 || { grep -E '^e: |^Execution failed for task|^FAILURE' "$RUNNER_TEMP/baseline.log" | cut -c1-175 | head -10; exit 1; }
+          cp apps/android/naxa-security/build/outputs/apk/release/*.apk "$RUNNER_TEMP/baseline.apk"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$RUNNER_TEMP/baseline.apk" >"$RUNNER_TEMP/identity"
+          grep -F "name='cm.naxa.naxasecurity.bench'" "$RUNNER_TEMP/identity" >/dev/null
+          if grep -E 'application-debuggable|application-testOnly' "$RUNNER_TEMP/identity"; then exit 1; fi
+          echo "CHECK NONDEBUG baseline"
+          for source in $(find reference/apps -type f); do
+            file=${source#reference/}
+            cp "$RUNNER_TEMP/after/$(basename "$file")" "$file"
+          done
+          cp "$module/build.gradle.kts" "$RUNNER_TEMP/bench.kts"
+          cp "$RUNNER_TEMP/clean.kts" "$module/build.gradle.kts"
+          python3 - <<'PY'
+          import os,json,hashlib
+          from pathlib import Path
+          for path,(_,sha,size) in json.loads((Path(os.environ['RUNNER_TEMP'])/'manifest.json').read_text()).items():
+              b=Path(path).read_bytes()
+              assert len(b)==size and hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==sha
+          print("CHECK SOURCE RESTORED")
           PY
-      - name: Contrôler le moteur vocal sur les réglages natifs
+          cp "$RUNNER_TEMP/bench.kts" "$module/build.gradle.kts"
+          gradle -I "$RUNNER_TEMP/central.gradle" -p apps/android/naxa-security/standalone --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx5g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" :naxa-security:assembleRelease >"$RUNNER_TEMP/candidate.log" 2>&1 || { grep -E '^e: |^Execution failed for task|^FAILURE' "$RUNNER_TEMP/candidate.log" | cut -c1-175 | head -10; exit 1; }
+          cp apps/android/naxa-security/build/outputs/apk/release/*.apk "$RUNNER_TEMP/candidate.apk"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$RUNNER_TEMP/candidate.apk" >"$RUNNER_TEMP/identity"
+          grep -F "name='cm.naxa.naxasecurity.bench'" "$RUNNER_TEMP/identity" >/dev/null
+          if grep -E 'application-debuggable|application-testOnly' "$RUNNER_TEMP/identity"; then exit 1; fi
+          echo "CHECK NONDEBUG candidate"
+          work="$RUNNER_TEMP/test26"
+          mkdir -p "$work/classes" "$work/dex"
+          cd "$work"
+          cat > AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="cm.naxa.vigilrouteprobe">
+              <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
+              <application android:allowBackup="false" android:label="Vigil QA" android:testOnly="true"/>
+              <instrumentation android:name=".Probe" android:targetPackage="cm.naxa.vigilrouteprobe"/>
+          </manifest>
+          EOF
+          cat > Probe.java <<'EOF'
+          package cm.naxa.vigilrouteprobe;
+          import android.app.Instrumentation;
+          import android.app.UiAutomation;
+          import android.os.*;
+          import android.view.accessibility.AccessibilityNodeInfo;
+          import android.graphics.Rect;
+          public final class Probe extends Instrumentation {
+              String operation;
+              private static final String PKG="cm.naxa.naxasecurity.bench";
+              private static final String[] LABELS={"Accès directs","Ouvrir · Centre des incidents","B3.27","Retour","35 écrans","7 écrans","Onglet Accueil"};
+              public void onCreate(Bundle args){super.onCreate(args);operation=args.getString("op");start();}
+              boolean matches(CharSequence value,int idx){
+                  if(value==null)return false;
+                  String s=value.toString();
+                  if(idx==2)return s.contains(LABELS[idx]);
+                  for(String line:s.split("\n"))if(line.equals(LABELS[idx]))return true;
+                  return false;
+              }
+              AccessibilityNodeInfo find(AccessibilityNodeInfo n,int ix){
+                  if(n==null)return null;
+                  if(n.isVisibleToUser()&&(matches(n.getText(),ix)||matches(n.getContentDescription(),ix)))return n;
+                  for(int k=0;k<n.getChildCount();k++){
+                      AccessibilityNodeInfo m=find(n.getChild(k),ix);
+                      if(m!=null)return m;
+                  }
+                  return null;
+              }
+              public void onStart(){
+                  Bundle result=new Bundle();
+                  result.putString("probe","miss");
+                  try{
+                      if(Build.VERSION.SDK_INT!=26 || !"goldfish".equals(Build.HARDWARE) && !"ranchu".equals(Build.HARDWARE))throw new IllegalStateException();
+                      UiAutomation ua=getUiAutomation();
+                      for(int j=0;j<12;j++){
+                          SystemClock.sleep(200);
+                          AccessibilityNodeInfo root=ua.getRootInActiveWindow();
+                          if(root==null||!PKG.contentEquals(root.getPackageName()))continue;
+                          int idx=Integer.parseInt(operation);
+                          AccessibilityNodeInfo hit=find(root,idx);
+                          if(hit==null)continue;
+                          if(idx<2){
+                              if(find(root,2)!=null)break;
+                              if(idx==0&&find(root,1)!=null)break;
+                              while(hit!=null&&!hit.isClickable())hit=hit.getParent();
+                              if(hit==null||!hit.isEnabled()||!PKG.contentEquals(hit.getPackageName()))continue;
+                              if(!hit.performAction(AccessibilityNodeInfo.ACTION_CLICK))break;
+                          }
+                          Rect r=new Rect();hit.getBoundsInScreen(r);
+                          result.putString("probe","ok "+idx+" "+r.centerX()+" "+r.centerY());
+                          break;
+                      }
+                  }catch(Throwable e){result.putString("probe","failure "+e.getClass().getSimpleName());}
+                  finish(0,result);
+              }
+          }
+          EOF
+          jarfile="$ANDROID_HOME/platforms/android-36/android.jar"
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          javac -encoding UTF-8 -source 8 -target 8 -cp "$jarfile" -d classes Probe.java
+          "$tools/d8" --lib "$jarfile" --min-api 26 --output dex classes/cm/naxa/vigilrouteprobe/Probe.class
+          "$tools/aapt2" link -o base.apk -I "$jarfile" --manifest AndroidManifest.xml
+          (cd dex && zip -q ../base.apk classes.dex)
+          "$tools/zipalign" -f 4 base.apk aligned.apk
+          "$tools/apksigner" sign --ks "$HOME/.android/debug.keystore" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android --out "$RUNNER_TEMP/probe.apk" aligned.apk
+          cd "$GITHUB_WORKSPACE"
+          cat > "$RUNNER_TEMP/measure.py" <<'PY'
+          import os,subprocess as p,re,time,xml.etree.ElementTree as ET
+          from pathlib import Path
+          pkg='cm.naxa.naxasecurity.bench'
+          root=Path(os.environ['RUNNER_TEMP'])
+          def adb(*a):
+              r=p.run(['adb','-s','emulator-5554',*map(str,a)],stdout=p.PIPE,stderr=p.STDOUT,timeout=90)
+              assert r.returncode==0
+              return r.stdout.decode(errors='replace')
+          def sh(*a):return adb('shell',*a)
+          def ui():
+              for i in range(6):
+                  try:return ET.fromstring(sh('uiautomator','dump','/data/local/tmp/vigil.xml','1>/dev/null','&&','cat','/data/local/tmp/vigil.xml','&&','rm','/data/local/tmp/vigil.xml'))
+                  except Exception: time.sleep(.65)
+              raise AssertionError('ui')
+          def pos(label,tree=None):
+              for i in range(6):
+                  if tree is None:tree=ui()
+                  for n in tree.iter("node"):
+                      if label in (n.get('text','')+'\n'+n.get('content-desc','')).splitlines():
+                          x,y,w,h=map(int,re.findall(r'\d+',n.get('bounds')))
+                          return (x+w)//2,(y+h)//2
+                  tree=None
+                  time.sleep(.6)
+              raise AssertionError(label)
+          def tap(pt):
+              sh('input','tap',*pt)
+              time.sleep(.76)
+          def visible(label):
+              for i in range(5):
+                  if any(label in n.get("text","") or label in n.get("content-desc","") for n in ui().iter("node")):return
+              node=ui()
+              print("FAIL VIEW",label,*(int(any(test in n.get("text","") or test in n.get("content-desc","") for n in node.iter("node"))) for test in ["B3.27","Onglet Accueil","7 écrans","35 écrans","Retour","Accès directs"]),flush=True)
+              print("FAIL FOCUS",pkg in next((l for l in sh("dumpsys","window").splitlines() if "mCurrentFocus" in l),""), "CRASH",pkg in adb("logcat","-b","crash","-d"),flush=True)
+              raise AssertionError(label)
+          assert sh('getprop','ro.kernel.qemu').strip()=='1' or sh('getprop','ro.boot.qemu').strip()=='1'
+          sh("wm","size","1080x1920")
+          sh("wm","density","480")
+          api=int(sh("getprop","ro.build.version.sdk"))
+          assert api==26
+          sh("svc","power","stayon","true")
+          sh("settings","put","system","screen_off_timeout",1800000)
+          sh("input","keyevent",224)
+          sh("wm","dismiss-keyguard","||","true")
+          time.sleep(6)
+          def foreground():
+              for attempt in range(6):
+                  line=next((l for l in sh("dumpsys","window","windows").splitlines() if "mCurrentFocus" in l),"")
+                  if pkg in line:return
+                  print("CHECK INTERRUPTION",attempt,*(k in line for k in ["Application Not Responding","SystemUI","Launcher","android/","Keyguard","com.google.android","Error","null"]),flush=True)
+                  node=ui()
+                  print("CHECK OWNER",*[any(n.get('package','')==p for n in node.iter('node')) for p in ['android','com.android.launcher3','com.android.systemui','com.android.packageinstaller','com.android.settings',pkg]],'CRASH',pkg in adb("logcat","-b","crash","-d"),"ALIVE",bool(sh("pidof",pkg,"||","true").strip()),flush=True)
+                  waits=[n for n in node.iter("node") if n.get("resource-id","")=="android:id/aerr_wait"]
+                  if waits and "Application Not Responding" in line:
+                      x,y,w,h=map(int,re.findall(r'\d+',waits[0].get('bounds')))
+                      tap(((x+w)//2,(y+h)//2))
+                  time.sleep(1.5)
+              raise AssertionError("foreground")
+          if api==35:
+              sh("cmd","overlay","enable-exclusive","--category","com.android.internal.systemui.navbar.gestural")
+              assert sh("settings","get","secure","navigation_mode").strip()=="2"
+          for k in ["window_animation_scale","transition_animation_scale","animator_duration_scale"]: sh("settings","put","global",k,"1.0")
+          sh('settings','put','system','font_scale','1.0')
+          if api==35:sh('cmd','uimode','night','no')
+          sf=sh('dumpsys','SurfaceFlinger')
+          renderer=next((l for l in sf.splitlines() if "GLES:" in l),"")
+          print("CHECK BANK",api,"SWIFTSHADER", "swiftshader" in renderer.lower(),"ANGLE", "ANGLE" in renderer,"GLES",bool(renderer),flush=True)
+          period=sh('dumpsys','SurfaceFlinger','--latency').splitlines()
+          print('CHECK PERIOD NS',period[0] if period and period[0].isdigit() else -1,flush=True)
+          assert 'Success' in adb('install','-t','--no-streaming',root/'probe.apk')
+          def probe(ix):
+              result=sh("am","instrument","-w","-r","-e","op",ix,"cm.naxa.vigilrouteprobe/.Probe")
+              match=re.search(r"probe=ok (\d+) (\d+) (\d+)",result)
+              print("CHECK PROBE",ix,match.group() if match else "miss",flush=True)
+              assert match and int(match[1])==ix
+              return (int(match[2]),int(match[3]))
+          for turn,ver in enumerate(['candidate','baseline','baseline','candidate'],1):
+              print('CHECK NAVIGATION',ver,flush=True)
+              assert 'Success' in adb('install','-r','-t','--no-streaming',root/(ver+'.apk'))
+              assert 'Success' in sh('pm','clear',pkg)
+              adb('logcat','-b','crash','-c')
+              def start():
+                  sh('am','force-stop',pkg)
+                  time.sleep(.8)
+                  assert not sh('pidof',pkg,'||','true').strip()
+                  launched=sh('am','start','-W','-n',pkg+'/cm.naxa.naxasecurity.MainActivity')
+                  assert 'Status: ok' in launched
+                  stamp=re.search(r'TotalTime:\s*(-?[0-9]+)',launched)
+                  print('LAUNCH',api,turn,ver,int(stamp.group(1)) if stamp else -1)
+                  if not stamp or int(stamp.group(1))<=0: print('CHECK TOTALTIME MISSING',turn,ver,flush=True)
+                  time.sleep(2.5)
+              start()
+              pos('Onglet Accueil')
+              start()
+              foreground()
+              def reset():
+                  sh('dumpsys','gfxinfo',pkg,'reset')
+              def phase(label):
+                  data=sh('dumpsys','gfxinfo',pkg,'framestats')
+                  vals=[int(re.search(k+r':\s*(\d+)',data).group(1)) for k in ['Total frames rendered','Janky frames','90th percentile','95th percentile']]
+                  frames=[]
+                  for line in data.splitlines():
+                      if line.startswith('Flags,'): cols=line.strip(',').split(',')
+                      if re.match('^0,[0-9]+,',line):
+                          d=dict(zip(cols,map(int,line.strip(',').split(','))))
+                          if d.get('FrameCompleted',0)>d.get('IntendedVsync',0): frames.append(d)
+                  def stamp(a,b):
+                      vals=sorted((d[b]-d[a])/1e6 for d in frames if a in d and b in d and 0<d[b]-d[a]<5000000000)
+                      return round(vals[int((len(vals)-1)*.95)],1) if vals else -1
+                  assert vals[0]>0 and pkg not in adb("logcat","-b","crash","-d")
+                  print("LOAD",api,turn,ver,i,label,len(frames),*[sum(d[b]-d[a]>16666667 for d in frames if a in d and b in d and 0<d[b]-d[a]<5000000000) for a,b in [('Vsync','SyncQueued'),('SyncQueued','SyncStart'),('SyncStart','SwapBuffers'),('SwapBuffers','FrameCompleted')]],flush=True)
+                  print('PHASE',api,turn,ver,i,label,*vals,len(frames),*[stamp(a,b) for a,b in [('IntendedVsync','Vsync'),('Vsync','SyncQueued'),('SyncQueued','SyncStart'),('SyncStart','SwapBuffers'),('SwapBuffers','FrameCompleted'),('IntendedVsync','FrameCompleted')]],flush=True)
+                  reset()
+              def enter():
+                  foreground()
+                  if ver=='candidate':
+                      probe(0)
+                      time.sleep(1.35)
+                  reset()
+                  probe(1)
+                  time.sleep(1.6)
+                  foreground()
+                  tree=ui()
+                  tests=["B3.27","Retour","35 écrans","7 écrans","Ouvrir · Centre des incidents","Accès directs"]
+                  print("CHECK ROUTE",*(int(any(t in (n.get("text","")+" "+n.get("content-desc","")) for n in tree.iter("node"))) for t in tests),flush=True)
+                  visible('B3.27')
+                  pt=pos("Retour")
+                  print("CHECK BACK POINT",*pt,flush=True)
+                  return pt
+              ways=['key','touch']+(['gesture'] if api==35 else [])
+              for i in range(1,4):
+                  for method in (ways if i%2 else ways[::-1]):
+                      pt=enter()
+                      phase('open-'+method)
+                      if method=='key': sh('input','keyevent',4)
+                      elif method=='touch': sh('input','touchscreen','swipe',*pt,*pt,75)
+                      else:
+                          if i==1:
+                              sh('input','motionevent','DOWN',1078,1000,'&&','input','motionevent','MOVE',944,1000,'&&','input','motionevent','MOVE',1076,1000,'&&','input','motionevent','CANCEL',1076,1000)
+                              time.sleep(1)
+                              visible('B3.27')
+                          sh('input','swipe',1078,1000,385,1000,350)
+                      time.sleep(1.2)
+                      foreground()
+                      visible('35 écrans')
+                      phase(method)
+              enter()
+              def heap():
+                  m=re.search(r'Dalvik Heap\s+([^\n]+)',sh('dumpsys','meminfo',pkg))
+                  return int(m.group(1).split()[-2]) if m and m.group(1).split()[-2].isdigit() else -1
+              before=heap()
+              pid=sh('pidof',pkg).strip()
+              try: started=sh('atrace','--async_start','-b',8192,'-a',pkg,'gfx','view','dalvik')
+              except Exception: started=None
+              sh('input','keyevent',4)
+              time.sleep(1.2)
+              try: trace=sh('atrace','--async_stop') if started is not None else ''
+              except Exception: trace=''
+              lines=[l for l in trace.splitlines() if '|'+pid+'|' in l]
+              print('DIAG',api,turn,ver,before,heap(),len(lines),*[sum(k in l for l in lines) for k in ('Choreographer#doFrame','recompose','Recomposer','GC','performTraversals','DrawFrame')])
+              del trace,lines
+              visible('35 écrans')
+              sh('am','force-stop',pkg)
+          PY
+      - name: Parcours et mesures sur API 26
+        id: second_api
+        if: always() && steps.compile.outcome == 'success'
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 35
-          arch: x86_64
-          target: google_apis
+          avd-name: vigil26
+          api-level: 26
+          arch: x86
+          target: default
           profile: pixel_2
           disable-animations: false
-          script: python3 -u "$RUNNER_TEMP/speech.py"
+          script: python3 -u "$RUNNER_TEMP/measure.py"
