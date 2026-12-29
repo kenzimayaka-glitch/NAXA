@@ -51,10 +51,18 @@ def prepare():
     new=new.replace(x,y)
    pkg['edits'].append([p,old,new,False])
   pkg['expect'][p]=d['hash']
+ import runpy
+ for item in pkg['edits'][len(read('qa-ns-ui039/changes.json')['edits']):]:edit(first,*item)
+ fix=read('qa-ns-states039/delta.json')
+ assert fix['base']==pkg['ref'] and fix['ref']=='ad12dfe11354eb8e9ad416d4ba63f1b2cbe8e0bc'
+ pkg['edits'].extend(runpy.run_path('qa-ns-states039/apply.py')['patch'](first,fix))
+ pkg['ref']=fix['ref']
+ pkg['note']='NAXA Services 0.3.9 code 14 / ad12dfe1 / Android'
+ pkg['expect'].update(fix['expect'])
  return zlib.compress(encode(pkg),9)
 def verify(data):
  pkg=json.loads(zlib.decompress(data))
- assert pkg['ref']=='7377e4609b9e7e75efa60d32a085845715db8f68' and not pkg['files']
+ assert pkg['ref']=='ad12dfe11354eb8e9ad416d4ba63f1b2cbe8e0bc' and not pkg['files']
  reference=read('qa-ns-freeze039/deltas.json')
  assert len(reference)==len(pkg['expect'])==77
  assert set(pkg['binary'])==set(["apps/android/naxa-services/src/main/res/drawable/services_brand.png","apps/android/naxa-services/src/main/res/drawable/services_launcher.png","apps/android/naxa-services/src/main/res/mipmap-mdpi/ic_services.png","apps/android/naxa-services/src/main/res/mipmap-hdpi/ic_services.png","apps/android/naxa-services/src/main/res/mipmap-xhdpi/ic_services.png","apps/android/naxa-services/src/main/res/mipmap-xxhdpi/ic_services.png","apps/android/naxa-services/src/main/res/mipmap-xxxhdpi/ic_services.png","apps/android/naxa-services/src/main/res/drawable/naxa_master.png","apps/android/naxa-services/src/main/res/drawable-nodpi/services_start_family.webp","apps/android/naxa-services/src/main/res/drawable-nodpi/services_start_jour.webp","apps/android/naxa-services/src/main/res/drawable-nodpi/services_start_nuit.webp"])
