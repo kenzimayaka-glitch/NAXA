@@ -97,7 +97,49 @@ jobs:
               put(p,b)
           print('COMPAT Git inputs verified',len(pins))
           PY
-      - name: Cluster jetable et contrôle de la transaction
+      - name: PostgreSQL 17 · dérive des colonnes et droit MAINTAIN
         run: |
+          set -euo pipefail
           cd source/docs/loyable/qualification
-          bash compat20/verify.sh
+          img=postgres:17-bookworm
+          docker pull --quiet "$img"
+          docker image inspect "$img" --format '{{index .RepoDigests 0}}'
+          box=$(docker run --network none --rm -d -e POSTGRES_HOST_AUTH_METHOD=trust "$img" -c listen_addresses='')
+          trap 'docker stop -t 2 "$box" >/dev/null' EXIT
+          for i in {1..50}; do
+            if docker exec "$box" test -e /var/lib/postgresql/data/postmaster.pid && docker exec "$box" grep -qx '1' /var/lib/postgresql/data/postmaster.pid && docker exec "$box" pg_isready -U postgres; then break; fi
+            sleep 1
+          done
+          db() { docker exec -i -e PGOPTIONS='-c plpgsql.check_asserts=on -c client_min_messages=warning' "$box" psql -qXAt -U postgres -v ON_ERROR_STOP=1 "$@"; }
+          [[ "$(db -c 'show server_version_num')" == 17???? ]]
+          echo "COMPAT PostgreSQL $(db -c 'show server_version')"
+          db < portefeuille20/bootstrap.sql
+          for i in n1-auth n2 n3 n4 n5 n6; do db < "$i/schema.sql"; done
+          db -c "select c.relname,encode(sha256(convert_to(string_agg(a.attname || '=' || format_type(a.atttypid,a.atttypmod),',' order by a.attname::text collate \"C\"),'UTF8')),'hex') as fingerprint from pg_class c join pg_attribute a on a.attrelid=c.oid and a.attnum>0 and not a.attisdropped where c.relnamespace='public'::regnamespace and c.relname=any(array['ly_auth_accounts','ly_auth_devices','ly_auth_orgs','ly_auth_sites','ly_bill_reminder','ly_bill_subscription','ly_n5_conversation','ly_n5_maintenance_request','ly_n5_mission','ly_n5_provider','ly_n6_camera','ly_n6_camera_session','ly_n6_gateway','ly_n6_media','ly_n6_recording','ly_property_lease','ly_property_unit']) group by c.relname order by c.relname" | sed 's/^/RC4_TABLE /'
+          db < compat20/baseline.sql > ref.json
+          python3 compat20/assemble.py ref.json delta.sql
+          db <<'SQL'
+          alter default privileges in schema public grant all on tables to anon,authenticated,service_role;
+          alter default privileges in schema public grant execute on functions to anon,authenticated,service_role;
+          begin;
+          create table public.probe(id int);
+          do $$ begin assert has_table_privilege('service_role','public.probe','MAINTAIN'); end $$;
+          rollback;
+          SQL
+          sed '/^do \$audit\$/i grant maintain on public.ly_n6_mission_link to service_role;' delta.sql > excess.sql
+          if db <excess.sql >reject.log 2>&1; then exit 80; fi
+          grep -q 'Excess technical access: ly_n6_mission_link' reject.log || { tail -n 3 reject.log; exit 81; }
+          [[ "$(db -c "select to_regclass('public.ly_n6_mission_link') is null")" == t ]]
+          echo "COMPAT inherited MAINTAIN reproduced, injected excess rejected, rollback verified"
+          db < delta.sql
+          db <<'SQL'
+          do $$ declare t text; r text;
+          begin
+           foreach t in array array['ly_n5_mission_day','ly_n5_provider_day','ly_n5_maintenance_export_log','ly_n6_video_receipt','ly_n6_mission_link'] loop
+             foreach r in array array['anon','authenticated','service_role'] loop
+               assert not has_table_privilege(r,'public.'||t,'MAINTAIN');
+             end loop;
+           end loop;
+          end $$;
+          SQL
+          echo "COMPAT PostgreSQL 17 effective MAINTAIN absent for all 15 role/table pairs"
