@@ -10,43 +10,135 @@ jobs:
     if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa-rh-ui-20261227'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    env:
+      SOURCE: '67a81a7d98c814979a5c7f21821d42c62f449689'
+      DIGEST: '70e20b85ea97dcd9dfb67dc58f5952dd36bb213605ddeaeaf34cce7e83acac29,49aec06dc938725861904df3cd7cc31ed22b1aedac47225c0ba80152a617154c,d48997871163ae504061f786a4988662e17d04c55869fd0b11a026e992cd0ade,a3c683e4f7cf01d61a91d585ccca5111113bedfaff4abe2b1b5079a666b96cdb,f110a4fabb2081f40194e16004ebb3e0a22d93bb64b18f396844dac1d8992176'
+      APP: naxa-rh
+      HARNESS: '67a81a7d98c814979a5c7f21821d42c62f449689'
     steps:
-      - name: Archive immuable du candidat · lecture éphémère
+      - name: Clé éphémère de cette exécution
+        id: recipient
+        run: |
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          key=X25519PrivateKey.generate()
+          (Path(os.environ['RUNNER_TEMP'])/'rh-recipient.key').write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as out: print('pub='+pub,file=out)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rh-ui-recipient-${{ steps.recipient.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Récupérer le candidat Audrey chiffré et vérifier chaque blob
         env:
-          REF: '67a81a7d98c814979a5c7f21821d42c62f449689'
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
           umask 077
-          gh api "repos/audreymendomo23-netizen/FAMILLE-NAXA/zipball/$REF" > "$RUNNER_TEMP/source.zip"
-          test "$(unzip -z "$RUNNER_TEMP/source.zip" | tail -1)" = "$REF"
-          unzip -qq "$RUNNER_TEMP/source.zip" '*/apps/android/naxa-rh/src/main/*' '*/apps/android/naxa-rh/qualification/lab/session22/*' '*/apps/android/naxa-rh/*gradle.kts' '*/apps/android/naxa-rh/gradle.properties'
-          rm "$RUNNER_TEMP/source.zip"
-          mv */apps/android/naxa-rh candidate
-          cd candidate
-          python3 qualification/lab/session22/prepare.py
+          python3 - <<'PY'
+          import base64,hashlib,json,os,time,urllib.request,urllib.error,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey,X25519PrivateKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          run=os.environ['GITHUB_RUN_ID']
+          aad=('naxa-rh-ui:'+run).encode()
+          url='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/ci-rh-ui-'+run+'.sealed?ref=ci%2Fnaxa-rh-ui-20261227'
+          def part(index):
+              req=urllib.request.Request(url.replace('.sealed','-'+str(index)+'.sealed'),headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Cache-Control':'no-cache'})
+              for i in range(100):
+                  try:
+                      with urllib.request.urlopen(req,timeout=20) as f:
+                          frames=json.loads(base64.b64decode(json.load(f)['content']))
+                      return frames[0]
+                  except urllib.error.HTTPError as e:
+                      if e.code not in (404,502,503,504): raise
+                  except (TimeoutError,urllib.error.URLError): pass
+                  time.sleep(7)
+              else: raise SystemExit('Aucune entrée chiffrée')
+          frames=[part(i) for i in range(5)]
+          path=Path(os.environ['RUNNER_TEMP'])/'rh-recipient.key'
+          key=X25519PrivateKey.from_private_bytes(path.read_bytes())
+          path.unlink()
+          files={}
+          hashes0=os.environ['DIGEST'].split(',')
+          assert len(hashes0)==len(frames)
+          for index,frame in enumerate(frames):
+              data=base64.b64decode(frame,validate=True)
+              shared=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+              aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'gh-ci-naxa-rh-ui').derive(shared)
+              buf=AESGCM(aes).decrypt(data[32:44],data[44:],aad+str(index).encode())
+              assert hashlib.sha256(buf).hexdigest()==hashes0[index]
+              part=json.loads(zlib.decompress(buf))
+              assert not files.keys() & part.keys()
+              files.update(part)
+          assert len(files)==109
+          for p,(mode,h,content) in files.items():
+              assert '..' not in Path(p).parts and '.git' not in Path(p).parts and mode in ('100644','100755')
+              assert p.startswith('apps/android/naxa-rh/')
+              b=base64.b64decode(content,validate=True)
+              assert hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==h
+              out=Path('candidate',p);out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b);out.chmod(int(mode[-3:],8))
+          print('Audrey',os.environ['SOURCE'],len(files),'blobs verified',os.environ['HARNESS'])
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.11.1'
+          gradle-version: '8.14.3'
           cache-disabled: true
-      - name: Construction de recette
-        working-directory: candidate
+      - name: Préparer le miroir Maven Central
         run: |
-          gradle --no-daemon -PNAXA_RH_ORG_PROJECT=aaaaaaaaaaaaaaaaaaaa -PNAXA_RH_ORG_PUBLIC=sb_publishable_aaaaaaaaaaaaaaaaaaaa assembleDebug assembleDebugAndroidTest > build.txt 2>&1 || { grep -E '(^e:|failed|^FAILURE)' build.txt | head -20; exit 1; }
+          set -euo pipefail
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          cat > "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/central.gradle" <<'GRADLE'
+          gradle.settingsEvaluated { settings ->
+              [settings.pluginManagement.repositories,settings.dependencyResolutionManagement.repositories].each { rs ->
+                  rs.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url?.host == 'repo.maven.apache.org' && repo.url.path.replaceAll('/+$', '') == '/maven2') {
+                          repo.url = java.net.URI.create('https://maven-central.storage-download.googleapis.com/maven2/')
+                      }
+                  }
+              }
+          }
+          GRADLE
+      - name: Construction de recette
+        working-directory: candidate/apps/android/naxa-rh
+        run: |
+          python3 qualification/lab/session22/prepare.py
+          gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -PNAXA_RH_ORG_PROJECT=aaaaaaaaaaaaaaaaaaaa -PNAXA_RH_ORG_PUBLIC=sb_publishable_aaaaaaaaaaaaaaaaaaaa assembleDebug assembleDebugAndroidTest > build.txt 2>&1 || { grep -E '(^e:|failed|^FAILURE)' build.txt | head -20; exit 1; }
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Session API 26
-        uses: reactivecircus/android-emulator-runner@v2
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
           api-level: 26
-          arch: x86_64
+          arch: x86
           disable-animations: true
-          script: cd candidate && bash qualification/lab/session22/run.sh
+          script: cd candidate/apps/android/naxa-rh && bash qualification/lab/session22/run.sh
       - name: Session API 35
-        uses: reactivecircus/android-emulator-runner@v2
+        if: ${{ !cancelled() && hashFiles('candidate/apps/android/naxa-rh/build/outputs/apk/debug/*.apk') != '' }}
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
           api-level: 35
           arch: x86_64
           disable-animations: true
-          script: cd candidate && bash qualification/lab/session22/run.sh
+          script: cd candidate/apps/android/naxa-rh && bash qualification/lab/session22/run.sh
+      - name: Fermer le banc jetable
+        if: always()
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          rm -rf -- "$RUNNER_TEMP/rh-reader" "$RUNNER_TEMP/rh-reader.apk" "$RUNNER_TEMP/rh-recipient.key" "$GITHUB_WORKSPACE/candidate"
+          rm -f -- subject.apk surface.apk reader motion "$RUNNER_TEMP/build.txt" "$RUNNER_TEMP/reader.log"
