@@ -1,0 +1,250 @@
+name: Services 039 · Installation privée 13 vers 14
+on:
+  push:
+    branches: [qa/services-039-ime-reader-20261229]
+    paths: ['.github/workflows/ns-039-upgrade-ebc956e9.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  installed:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/qa/services-039-ime-reader-20261229'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 47
+    env:
+      APP: ns-039-private-upgrade
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: Services-039-Private
+          run-id: 52505177146
+          github-token: ${{ github.token }}
+      - name: Confirm encrypted payloads on this run and verify both original APKs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=qa%2Fservices-039-ime-reader-20261229'
+          for i in range(90):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          from io import BytesIO
+          import zipfile
+          assert not ids.get('source')
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          def open_sealed(buf):
+              secret=key.exchange(X25519PublicKey.from_public_bytes(buf[:32]))
+              aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+              return AESGCM(aes).decrypt(buf[32:44],buf[44:],None)
+          keys=open_sealed(base64.b64decode(read("git/blobs/"+ids["wrapped"])["content"]))
+          assert len(keys)==64
+          cipher=b''.join(base64.b64decode(read("git/blobs/"+sha)["content"]) for sha in ids["old_blobs"])
+          assert hashlib.sha256(cipher).hexdigest()=="4ca0dd9c76654df3b0d8f3208bf34f3de0b0acc272bfeff8c7355e1bad214389"
+          old=AESGCM(keys[:32]).decrypt(cipher[:12],cipher[12:],None)
+          assert hashlib.sha256(old).hexdigest()=='b2587de51e3cd94f3c40cb0d0678ec6f302cd46be0d07c1cca3b4892ef039545'
+          Path("previous.apk").write_bytes(old)
+          blob=Path("Services-039.bin").read_bytes()
+          assert hashlib.sha256(blob).hexdigest()=='e006f69a57641acb6514fb28d8f8654559e1e51e22e4def2a71cdf73fb833412'
+          name='NAXA-Services-0.3.9-14.apk'
+          with zipfile.ZipFile(BytesIO(AESGCM(keys[32:]).decrypt(blob[32:44],blob[44:],None))) as z:
+              apk=z.read(name)
+              assert hashlib.sha256(apk).hexdigest()=='ec73f31eff489f8051f7791c45c165d35b2bc294999a1917c74a70974b08e4df'
+              Path(name).write_bytes(apk)
+          PY
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          for apk in previous.apk NAXA-Services-0.3.9-14.apk; do
+            sha256sum "$apk"
+            "$tools/apksigner" verify --verbose --print-certs "$apk" > certs
+            grep 'Verified using v2 scheme .*true' certs
+            grep 'Verified using v3 scheme .*true' certs
+            grep -Fx "Signer #1 certificate SHA-256 digest: ad8cdf74f2adb15c0eb6d9384247a8b02f867cca3fda4627afe5b73a2ef4e16d" certs
+            test "$(grep -c '^Signer #[0-9]\+ certificate SHA-256 digest:' certs)" = 1
+            "$tools/zipalign" -c -P 16 4 "$apk"
+          done
+      - name: Isolated launcher API 26 and 35
+        timeout-minutes: 31
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test -e /dev/kvm
+          test -z "${ANDROID_SERIAL:-}"
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+          cat > locale_check.py <<'PY'
+          import re,sys,subprocess,time,xml.etree.ElementTree as E
+          def dev(*a):
+              return subprocess.check_output(['adb','-s','emulator-5554','shell',*map(str,a)],timeout=22)
+          def read():
+              dev('uiautomator','dump','/data/local/tmp/services.xml')
+              return E.fromstring(dev('cat','/data/local/tmp/services.xml'))
+          def find(words):
+              for i in range(5):
+                  try:
+                      nodes=[n for n in read().iter("node") if n.get("package")=="cm.naxa.naxaservices"]
+                      for n in nodes:
+                          if any(n.get(k) in words for k in ['content-desc','text']):
+                              a,b,c,d=map(int,re.findall(r'\d+',n.get('bounds')))
+                              if c>a and d>b:return ((a+c)//2,(b+d)//2)
+                  except Exception: pass
+                  time.sleep(2)
+              raise SystemExit("Language control absent "+sys.argv[1])
+          if sys.argv[1]=='choose':
+              dev("input","tap",*find(("Français","FR")))
+              time.sleep(1)
+              dev("input","tap",*find(("English",)))
+              time.sleep(3)
+          if sys.argv[1]=='fresh':find(("Français","FR"))
+          else:find(("English","EN"))
+          print("PASS locale",sys.argv[1])
+          PY
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avds"
+          mkdir -p "$ANDROID_AVD_HOME"
+          sdkmanager emulator
+          for sdk in 26 35; do
+            img="system-images;android-$sdk;google_apis;x86_64"
+            sdkmanager "$img"
+            for mode in fresh update; do
+            echo no | avdmanager create avd --name "services$sdk" --package "$img" --device pixel
+            AVDFILE=$(find "$RUNNER_TEMP/avds" "$HOME" -name "services$sdk.ini" -print -quit 2>/dev/null || true)
+            test -n "$AVDFILE"
+            export ANDROID_AVD_HOME="$(dirname "$AVDFILE")"
+            emulator -list-avds | grep "services$sdk"
+            emulator -avd "services$sdk" -port 5554 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -cores 2 -memory 2048 -camera-back none -camera-front none > "$RUNNER_TEMP/emu$sdk.log" 2>&1 &
+            PID=$!
+            trap 'kill "$PID" || true' EXIT
+            device(){ adb -s emulator-5554 "$@"; }
+            sleep 12
+            kill -0 "$PID" || { tail -30 "$RUNNER_TEMP/emu$sdk.log"; exit 1; }
+            timeout 150 adb -s emulator-5554 wait-for-device || { tail -30 "$RUNNER_TEMP/emu$sdk.log"; exit 1; }
+            for i in {1..150}; do if device shell getprop sys.boot_completed | grep -q 1; then break; fi; sleep 2; done
+            test "$(device shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+            test "$(device shell getprop ro.build.version.sdk | tr -d '\r')" = "$sdk"
+            echo "BOOT API$sdk"
+            device shell input keyevent 82
+            sleep 6
+          echo "Offline synthetic emulator API$sdk"
+          device emu gsm data off
+          device shell svc wifi disable || echo "wifi command status $?; require independent state"
+          if test "$sdk" = 35; then device shell svc data disable || echo "data command status $?; require independent state"; fi
+          for c in {1..20}; do
+            device shell dumpsys connectivity > "$RUNNER_TEMP/network" || exit 1
+            if grep -Eqi 'Active default network: *(none|null|-1)( |$)' "$RUNNER_TEMP/network"; then break; fi
+            sleep 1
+          done
+          grep -i 'Active default network:' "$RUNNER_TEMP/network" | cut -c 1-72
+          grep -Eqi 'Active default network: *(none|null|-1)( |$)' "$RUNNER_TEMP/network"
+          echo "PASS isolated API$sdk"
+            app=cm.naxa.naxaservices
+            target=NAXA-Services-0.3.9-14.apk
+            guard(){
+              local got
+              got=$("$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$1" | sed -n "s/^package: name='\\([^']*\\)' versionCode='\\([0-9]*\\)'.*/\\1@\\2/p")
+              test "$got" = "${3:-$app}@$2"
+            }
+            guard "$target" 14
+            if guard "$target" 14 cm.naxa.invalid; then exit 1; fi
+            echo "PASS rejected wrong package"
+            if guard previous.apk 14; then exit 1; fi
+            echo "PASS rejected wrong release"
+            if [ "$mode" = update ]; then
+              guard previous.apk 13
+              device install previous.apk | grep Success
+              device shell am start -W -n "$app/.MainActivity" | grep 'Status: ok'
+              sleep 7
+              python3 locale_check.py choose
+              device shell am force-stop "$app"
+              device shell am start -W -n "$app/.MainActivity" | grep 'Status: ok'
+              sleep 5
+              python3 locale_check.py before
+              device shell am force-stop "$app"
+              marker="/sdcard/Android/media/$app/receipt-synthetic.txt"
+              device shell mkdir -p "/sdcard/Android/media/$app"
+              printf "NS Services synthetic receipt SDK%s" "$sdk" > "$RUNNER_TEMP/marker"
+              device push "$RUNNER_TEMP/marker" "$marker" >/dev/null
+              uid0=$(device shell dumpsys package "$app" | grep -m1 -E 'userId=|appId=' | tr -d '\r' || true)
+              test -n "$uid0"
+              device install -r "$target" | grep Success
+              device shell dumpsys package "$app" > "$RUNNER_TEMP/app"
+              grep -Fq "$uid0" "$RUNNER_TEMP/app"
+              device pull "$marker" "$RUNNER_TEMP/readback" >/dev/null
+              cmp "$RUNNER_TEMP/marker" "$RUNNER_TEMP/readback"
+              echo "PASS UPDATE API$sdk 13 to 14 uid and synthetic external data"
+            else
+              test -z "$(device shell pm path "$app" | tr -d '\r' || true)"
+              device install "$target" | grep Success
+              device shell dumpsys package "$app" > "$RUNNER_TEMP/app"
+              echo "PASS FRESH API$sdk"
+            fi
+            grep -q 'versionCode=14 ' "$RUNNER_TEMP/app"
+            base=$(device shell pm path "$app" | tr -d '\r' | sed -n 's/^package://p')
+            device pull "$base" "$RUNNER_TEMP/installed.apk" >/dev/null
+            cmp "$RUNNER_TEMP/installed.apk" NAXA-Services-0.3.9-14.apk
+            device shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "$app" | grep MainActivity
+            echo "PASS API$sdk $mode installed bytes"
+            device shell input keyevent 3
+            sleep 4
+            read w h <<< "$(device shell wm size | tr -d '\r' | sed -n 's/Physical size: \([0-9]*\)x\([0-9]*\)/\1 \2/p')"
+            for try in 1 2 3 4; do
+              device shell input swipe $((w/2)) $((h*79/100)) $((w/2)) $((h*24/100)) 430
+              sleep 3
+              device shell uiautomator dump /data/local/tmp/grid.xml >/dev/null 2>&1 || continue
+              device shell cat /data/local/tmp/grid.xml > "$RUNNER_TEMP/grid.xml"
+              if grep -iq 'naxa services' "$RUNNER_TEMP/grid.xml"; then echo "PASS DRAWER API$sdk"; break; fi
+            done
+            device shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$app/.MainActivity" > "$RUNNER_TEMP/open"
+            grep -q 'Status: ok' "$RUNNER_TEMP/open"
+            sleep 6
+            device shell dumpsys activity activities > "$RUNNER_TEMP/routes"
+            grep -Ei 'resumed.*cm.naxa.naxaservices/.*MainActivity' "$RUNNER_TEMP/routes" | head -1
+            device shell pidof "$app" >/dev/null
+            python3 locale_check.py "$mode"
+            echo "PASS LAUNCH API$sdk $mode"
+            device emu kill
+            wait "$PID" || true
+            trap - EXIT
+            avdmanager delete avd --name "services$sdk" || true
+            done
+            sdkmanager --uninstall "$img" || true
+          done
