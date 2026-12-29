@@ -111,63 +111,132 @@ jobs:
             grep -oE "(:app:[a-zA-Z0-9_]+|[A-Za-z]+Error|[A-Za-z]+Exception|[a-zA-Z0-9_]+\.xml:[0-9]+|daemon disappeared|BUILD FAILED|Could not resolve|Could not GET|Could not find|Read timed out|Connection reset|Too Many Requests|No space left|unable to create|not found|Plugin .id|Could not download|Unsupported class|connection refused|401 Unauthorized|403 Forbidden|5[0-9]{2} (Bad|Service|Internal)|incompatible with attribute|resource linking failed)" "$RUNNER_TEMP/build.log" | tail -40 | sed "s/^/BTP_DIAG /" || true
             exit 1
           }
-      - name: KVM
-        if: always() && steps.compile.outcome == 'success'
-        id: kvm
-        run: sudo chmod 666 /dev/kvm
-      - name: Empreinte commune du paquet de test
+      - name: API 26 · AVD sans route réseau
+        shell: bash
         run: |
-          echo "BTP_DEBUG $(sha256sum "$RUNNER_TEMP/candidate/app/build/outputs/apk/debug/app-debug.apk" | cut -d ' ' -f1)"
-      - name: Vérifier l’image Android 26 officielle après la préparation du SDK
-        id: sysimage
-        if: always() && steps.kvm.outcome == 'success'
-        run: |
-          set -eu
-          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
-          command -v sdkmanager >/dev/null || { echo BTP_SDK_UNAVAILABLE; exit 1; }
-          for spec in 26/google_apis 26/default; do
-            target=${spec#*/}
-            api=${spec%/*}
-            echo "BTP_SDK preparing=$api/$target"
-            if timeout 6m sdkmanager --install "system-images;android-$api;$target;x86_64" --channel=0 > "$RUNNER_TEMP/sdk35.log" 2>&1 && test -s "$ANDROID_HOME/system-images/android-$api/$target/x86_64/system.img"; then
-              echo "target=$target" >> "$GITHUB_OUTPUT"
-              echo "api=$api" >> "$GITHUB_OUTPUT"
-              echo "BTP_IMAGE_OK $api/$target"
-              exit 0
-            fi
-            tr '\r' '\n' < "$RUNNER_TEMP/sdk35.log" | grep -ioE 'ZipFile unknown archive|Unexpected end|Connection reset|Read timed out|HTTP (429|5[0-9][0-9])|checksum|No space left on device|Failed to (read|find|install|download)|Not in GZIP format|Error opening zip|license not accepted|Warning: [a-zA-Z ]{2,68}|Exception|[0-9]{3} Forbidden' | tail -8 || true
+          set -euo pipefail
+          umask 077
+          target=26
+          input="$RUNNER_TEMP"
+          work=$(mktemp -d "$RUNNER_TEMP/offline.XXXXXXXX")
+          cd "$work"
+          mkdir home avds
+          trap 'rc=$?; test ! -f diag || tail -1 diag; exit "$rc"' EXIT
+          echo SDK >diag
+          exec 3>&1
+          sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}
+          [[ -d $sdk && $sdk == /* ]]
+          export HOME="$work/home" ANDROID_USER_HOME="$work/home/.android" ANDROID_AVD_HOME="$work/avds"
+          export ANDROID_SDK_ROOT="$sdk" ANDROID_HOME="$sdk"
+          mkdir -p "$ANDROID_USER_HOME"
+          sdkbin="$sdk/cmdline-tools/latest/bin"
+          image=''
+          for level in "$target"; do
+            for type in default google_apis; do
+              if [[ -f "$sdk/system-images/android-$level/$type/x86_64/system.img" ]]; then
+                image="system-images;android-$level;$type;x86_64"
+                break 2
+              fi
+            done
           done
-          exit 1
-      - uses: reactivecircus/android-emulator-runner@v2
-        if: always() && steps.sysimage.outcome == 'success'
-        with:
-          avd-name: btp26
-          api-level: ${{ steps.sysimage.outputs.api }}
-          target: ${{ steps.sysimage.outputs.target }}
-          profile: pixel_2
-          arch: x86_64
-          disable-animations: false
-          script: |
-            adb install -t "$RUNNER_TEMP/candidate/app/build/outputs/apk/debug/app-debug.apk"
-            adb install -t "$RUNNER_TEMP/candidate/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
-            adb shell settings put secure show_ime_with_hard_keyboard 1
-            adb shell settings put global airplane_mode_on 1
-            adb shell settings put global wifi_on 0
-            adb shell settings put global mobile_data 0
-            adb reboot
-            sleep 12
-            timeout 180 adb wait-for-device
-            timeout 220 bash -c 'until adb shell getprop sys.boot_completed | grep -q 1; do sleep 3; done'
-            adb shell input keyevent KEYCODE_WAKEUP
-            adb shell input keyevent 82
-            adb shell settings put system screen_off_timeout 1800000
-            adb emu gsm data off
-            sleep 10
-            adb shell settings get global airplane_mode_on | grep -q 1
-            adb shell settings get global wifi_on | grep -q 0
-            adb shell dumpsys connectivity | tr -d '\r' | awk '/Active default network:/{a++; if($NF!="none")bad++} /state: CONNECTED/{bad++} END{exit(a!=1||bad>0)}'
-            echo BTP_API26_OFFLINE_OK
-            timeout -k 10s 10m adb shell am instrument -w -e class cm.naxa.btp.DriveBtpTest cm.naxa.btp.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/drive.log"
+          need=()
+          if [[ -z $image ]]; then image="system-images;android-$target;google_apis;x86_64"; need+=("$image"); fi
+          [[ -x "$sdk/emulator/emulator" ]] || need+=(emulator)
+          [[ -x "$sdk/platform-tools/adb" ]] || need+=(platform-tools)
+          if (("${#need[@]}")); then
+            timeout -k 10s 6m "$sdkbin/sdkmanager" --sdk_root="$sdk" "${need[@]}" </dev/null
+          fi
+          tools=$(find "$sdk/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          [[ -x $tools/apksigner && -x $tools/aapt ]]
+          timeout 90 "$sdkbin/avdmanager" create avd -n smoketest -k "$image" -p "$work/avds/smoketest.avd" <<<no
+          stage=KVM
+          [[ -c /dev/kvm && $EUID -ne 0 ]]
+          groups=$(id -G | tr ' ' ',')
+          if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+            [[ $(stat -c %G /dev/kvm) == kvm ]]
+            groups="$groups,$(stat -c %g /dev/kvm)"
+          fi
+          device() { timeout -k 3s 70s "$sdk/platform-tools/adb" -s emulator-5554 "$@"; }
+          ready() {
+            local serial
+            serial=$(device shell getprop sys.boot_completed | tr -d '\r') || return 1
+            [[ "$serial" == 1 ]]
+          }
+          echo AVD >diag
+          offline() {
+            set -eu -o pipefail
+            umask 077
+            local input=$1 tools=$2 target=$3 file slug actual
+            sdk=$ANDROID_HOME
+            [[ $(id -u) != 0 && $(ip -o link show | wc -l) == 1 ]]
+            [[ -z $(ip route) && -z $(ip -6 route show default) ]]
+            "$sdk/platform-tools/adb" start-server
+            "$sdk/emulator/emulator" -avd smoketest -port 5554 -accel on -no-window -no-snapshot -no-boot-anim -noaudio -gpu swiftshader_indirect -camera-back none -camera-front none -cores 2 -memory 3072 </dev/null &
+            child=$!
+            trap 'device emu kill || :; kill "$child" || :; "$ANDROID_HOME/platform-tools/adb" kill-server || :' EXIT
+            timeout 180 "$sdk/platform-tools/adb" -s emulator-5554 wait-for-device
+            for ((n=0;n<90;n++)); do kill -0 "$child"; if ready; then break; fi; sleep 3; done
+            ready
+            actual=$(device shell getprop ro.build.version.sdk | tr -d '\r')
+            [[ $actual == "$target" ]]
+            if [[ $target == 26 ]]; then
+              echo BOOT_CONFIG >diag
+              device shell settings put global airplane_mode_on 1
+              device shell settings put global wifi_on 0
+              device shell settings put global mobile_data 0
+              previous=$(device shell settings get global boot_count | tr -d '\r')
+              [[ $previous =~ ^[0-9]+$ ]]
+              echo BOOT_RESTART >diag
+              device reboot
+              sleep 10
+              timeout 180 "$sdk/platform-tools/adb" -s emulator-5554 wait-for-device
+              for ((n=0;n<90;n++)); do kill -0 "$child"; if ready; then break; fi; sleep 3; done
+              ready
+              [[ $(device shell getprop ro.kernel.qemu | tr -d '\r') == 1 ]]
+              [[ $(device shell getprop ro.build.version.sdk | tr -d '\r') == 26 ]]
+              current=$(device shell settings get global boot_count | tr -d '\r')
+              [[ $current =~ ^[0-9]+$ && $current -gt $previous ]]
+              echo BOOT_WAKE >diag
+              device shell input keyevent KEYCODE_WAKEUP
+              device shell input keyevent 82
+              device shell settings put system screen_off_timeout 1800000
+              device emu gsm data off
+              sleep 8
+              echo BOOT_NETWORK >diag
+              [[ $(device shell settings get global wifi_on | tr -d '\r') == 0 ]]
+              [[ $(device shell settings get global mobile_data | tr -d '\r') == 0 ]]
+              device shell dumpsys connectivity | tr -d '\r' | awk '/Active default network:/{a++; if($NF!="none")bad++} /state: CONNECTED/{bad++} END{exit(a!=1||bad>0)}'
+              for fam in -4 -6; do
+                device shell ip "$fam" route show table main | tr -d '\r' | awk '$1=="default"||$1=="Error:"||$1=="RTNETLINK"{bad++} END{exit(bad>0)}'
+              done
+            else
+              device shell cmd connectivity airplane-mode enable
+              device shell svc wifi disable
+              device shell svc data disable
+              device shell svc power stayon true
+              device shell wm dismiss-keyguard
+            fi
+            [[ $(device shell settings get global airplane_mode_on | tr -d '\r') == 1 ]]
+            echo VERIFIED_OFFLINE >diag
+            device shell settings put secure show_ime_with_hard_keyboard 1
+            device install --no-streaming -t "$input/candidate/app/build/outputs/apk/debug/app-debug.apk" | grep 'Success'
+            device install --no-streaming -t "$input/candidate/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk" | grep 'Success'
+            echo INSTRUMENTATION >diag
+            timeout -k 10s 12m "$sdk/platform-tools/adb" -s emulator-5554 shell am instrument -w -e class cm.naxa.btp.DriveBtpTest cm.naxa.btp.test/androidx.test.runner.AndroidJUnitRunner > "$input/drive.log"
+            echo BTP_API26_OFFLINE_OK >diag
+          }
+          declare -f device ready offline >worker
+          printf '%s\n' 'offline "$@"' >>worker
+          stage=OFFLINE
+          # Only loopback exists inside the isolated network namespace. Drop privileges before starting ADB.
+          sudo -n /usr/bin/unshare --net -- /usr/sbin/ip link set lo up
+          stage=BOOT
+          echo BOOT >diag
+          sudo -n /usr/bin/unshare --net -- /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin /bin/bash -c '
+            set -eu
+            /usr/sbin/ip link set lo up
+            exec /usr/bin/setpriv --reuid="$1" --regid="$2" --groups="$3" --no-new-privs /usr/bin/env -i PATH="$4" HOME="$5" ANDROID_HOME="$6" ANDROID_SDK_ROOT="$6" ANDROID_AVD_HOME="$7" ANDROID_USER_HOME="$8" JAVA_HOME="$9" LC_ALL=C /usr/bin/timeout -k 20s 25m /bin/bash ./worker "${10}" "${11}" "${12}"
+          ' _ "$(id -u)" "$(id -g)" "$groups" "$PATH" "$HOME" "$sdk" "$ANDROID_AVD_HOME" "$ANDROID_USER_HOME" "${JAVA_HOME:-}" "$input" "$tools" "$target" 3>&-
       - name: Résultats sans données
         if: always() && steps.compile.outcome == 'success'
         shell: python
