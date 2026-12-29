@@ -1,4 +1,4 @@
-name: WideMeet · Fenêtres de production locales · voix de synthèse
+name: WideMeet · Code 7 · arabe, animation, reconnexion
 on:
   push:
     branches: ['qa/widemeet-delta-19895421']
@@ -8,10 +8,16 @@ permissions:
 jobs:
   delta:
     runs-on: ubuntu-24.04
-    timeout-minutes: 16
+    timeout-minutes: 40
     env:
-      SOURCE: 5994b693c55eed39480960ac10409fd92cce7f6d
+      SOURCE: dedafbf847d5fb51ab1824f061a068631c65a493
+      LAB: dedafbf847d5fb51ab1824f061a068631c65a493
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: f3974bebef8e5e99999a02d6387d034375924ede
+          persist-credentials: false
+          sparse-checkout: integration/FAMILLE-NAXA
       - name: Créer une clé de réception à usage unique
         id: key
         run: |
@@ -38,7 +44,7 @@ jobs:
           keyfile=pathlib.Path(os.environ['RUNNER_TEMP'])/'receiver.pem'
           private=serialization.load_pem_private_key(keyfile.read_bytes(),password=None)
           keyfile.unlink()
-          key=HKDF(hashes.SHA256(),32,None,b'wm-delta').derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('70c2c06a91ae0e5688226d1474d74f8a3b10799f93bc6a73ae57f4199e79867b'))))
+          key=HKDF(hashes.SHA256(),32,None,b'wm-delta').derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('562d78a0bed111b7b37f0913ae4f103189814e12bb192f1683c6cfdf1eea0511'))))
           req=urllib.request.Request('https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/wm-delta.capsule?ref=qa%2Fwidemeet-delta-19895421',headers={'Authorization':'Bearer '+os.environ.pop('GH_TOKEN'),'Accept':'application/vnd.github.raw+json'})
           for attempt in range(42):
               try:
@@ -50,49 +56,163 @@ jobs:
                   time.sleep(10)
           else:raise SystemExit('No capsule')
           manifest=data['manifest']
-          assert hashlib.sha256(manifest.encode()).hexdigest()=='5ec6d4006ea89d88ec42c78de1499ec58c513b0674caa8412682b5bf36e6d437'
+          assert hashlib.sha256(manifest.encode()).hexdigest()=='d02664dfe5da8e3b3201491eda397b9138728b16a0f65947689455869a6734cf'
           files={}
           for i,part in enumerate(data['parts']):
               blob=base64.b64decode(part)
               payload=AESGCM(key).decrypt(blob[:12],blob[12:],str(i).encode())
               files.update(json.loads(zlib.decompress(payload)))
           expected=json.loads(manifest)
-          assert files.keys()==expected.keys()
+          assert files.keys() <= expected.keys() and len(expected)==129
           os.umask(0o077)
           for path,h in expected.items():
-              raw=base64.b64decode(files[path])
+              raw=base64.b64decode(files[path]) if path in files else (pathlib.Path("integration/FAMILLE-NAXA")/path).read_bytes()
               assert hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\x00'+raw).hexdigest()==h
               out=pathlib.Path(path)
               assert not out.is_absolute() and '..' not in out.parts
               out.parent.mkdir(parents=True,exist_ok=True)
               out.write_bytes(raw)
-          print('Verified files',len(files))
+          endpoint=pathlib.Path('scripts/widemeet/host/lab/entry.url').read_text()
+          assert endpoint.startswith('https://') and endpoint.endswith('/functions/v1/widemeet-auth') and not any(x.isspace() for x in endpoint)
+          with open(os.environ['GITHUB_ENV'],'a') as env:env.write("ORG_GRADLE_PROJECT_WM_AUTH_FUNCTION_URL="+endpoint+"\n")
+          print("WM_OFFLINE_DEBUG")
+          print('Verified files',len(expected))
           PY
-      - name: Mesurer six segments sans aucun envoi
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        if: ${{ !cancelled() && steps.receive.outcome == 'success' }}
+        with:
+          java-version: '17'
+          distribution: temurin
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        if: ${{ !cancelled() && steps.receive.outcome == 'success' }}
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - id: compile
+        name: Compiler seulement la recette locale d’accès
+        working-directory: apps/android/widemeet/standalone
         run: |
           set -euo pipefail
-          umask 077
-          d="$RUNNER_TEMP"
-          sudo apt-get update -qq >/dev/null
-          sudo apt-get install -y -qq espeak-ng ffmpeg >/dev/null
-          python3 -m venv "$d/asr"
-          export PY="$d/asr/bin/python" MODEL="$d/model"
-          "$PY" -m pip install -q -r scripts/widemeet/asr-requirements.txt
-          mkdir "$MODEL"
-          for file in config.json model.bin tokenizer.json vocabulary.txt; do
-            curl --retry 2 -fsSL "https://huggingface.co/Systran/faster-whisper-small/resolve/536b0662742c02347bc0e980a01041f333bce120/$file" -o "$MODEL/$file"
-          done
-          for mode in --bounded; do
-          for sample in --holdout --reference; do
-          echo "WM_SAMPLE_SET $mode $sample"
-          node scripts/widemeet/host/lab/voice-quality.mjs --native "$sample" "$mode" >"$d/result.log" 2>&1 || {
-            grep -E '^WM_(SAMPLE|STAGE|REUSE) [a-zA-Z0-9_ ]+$' "$d/result.log" || true
-            grep -oE 'voice-quality\.mjs:[0-9]+|^(AssertionError|TypeError|Error|RangeError)' "$d/result.log" | sed 's/^/WM_DIAG /' || true
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 600 /dev/kvm
+          timeout 15m gradle --no-daemon -PWM_AUTH_FUNCTION_URL=https://127.0.0.1:1/functions/v1/widemeet-auth --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process -PWM_MEDIA_ENABLED=true -PWM_CONNECT_ENABLED=true -PWM_PUSH_ENABLED=true -PWM_MAIL_ENABLED=true -PWM_CHAT_MEDIA_ENABLED=true -PWM_SUPPORT_RECOVERY_ENABLED=true -PWM_RECOVERY_ENABLED=true -PWM_REPORTS_ENABLED=true -PWM_EXTERNAL_ENABLED=true -PWM_NOTICES_ENABLED=true -PWM_PRESENCE_ENABLED=true -PWM_RECORDING_STORAGE_ENABLED=true -PWM_SERIES_ENABLED=true -PWM_MINUTES_ENABLED=true :widemeet:assembleDebug :widemeet:assembleDebugAndroidTest :widemeet:testDebugUnitTest --tests 'cm.naxa.widemeet.MediaReadmissionTest' > "$RUNNER_TEMP/g" 2>&1 || {
+            echo WM_BUILD_FAILURE
+            python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          import re
+          for p in Path('../build/test-results').rglob('TEST-cm.naxa.widemeet.MediaReadmissionTest.xml'):
+              for c in ET.parse(p).getroot().findall('testcase'):
+                  for f in c.findall('failure'):
+                      print('WM_UNIT_ERROR',c.get('name'),f.get('type'),re.findall(r'MediaReadmissionTest.kt:\d+',f.text or '')[:5])
+          PY
+            grep -oE '[A-Za-z0-9_]+\.kt:[0-9:]+( [A-Za-z ]+)?|^Execution failed for task [^ ]+' "$RUNNER_TEMP/g" | head -20 | sed 's/^/WM_COMPILE /' || true
             exit 1
           }
-          grep -E '^WM_SAMPLE [0-9 A-Z]+$' "$d/result.log"
-          grep -E '^WM_(CORPUS|VAD|DISPUTES) [A-Z0-9_ ]+$' "$d/result.log"
-          done
-          done
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          p,=Path('../build/test-results').rglob('TEST-cm.naxa.widemeet.MediaReadmissionTest.xml')
+          root=ET.parse(p).getroot()
+          assert root.get('tests')=='7' and all(root.get(k)=='0' for k in ('failures','errors','skipped'))
+          print('WM_READMISSION_OK 7')
+          PY
+      - name: Accès sur émulateur API 35
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          ram-size: 2048M
+          disable-animations: false
+          avd-name: wm35
+          script: |
+            adb -s emulator-5554 shell svc data disable
+            adb -s emulator-5554 shell svc wifi disable
+            adb -s emulator-5554 shell settings put secure show_ime_with_hard_keyboard 1
+            adb -s emulator-5554 shell settings put global animator_duration_scale 1
+            adb -s emulator-5554 install apps/android/widemeet/build/outputs/apk/debug/*-debug.apk
+            adb -s emulator-5554 install apps/android/widemeet/build/outputs/apk/androidTest/debug/*-debug-androidTest.apk
+            timeout 200 adb -s emulator-5554 shell am instrument -w -r -e class 'cm.naxa.widemeet.ArabicEntryTest,cm.naxa.widemeet.TwoBrandsTest' cm.naxa.widemeet.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/cold-35"
+      - name: Mesures API 35
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
+        run: |
+          python3 - <<'PY'
+          import os,re,pathlib
+          s=(pathlib.Path(os.environ['RUNNER_TEMP'])/'cold-35').read_text()
+          for body,code in re.findall(r'(.*?)INSTRUMENTATION_STATUS_CODE: (-?\d+)',s,re.S):
+              if code=='1':continue
+              print("WM_CASE",35,code,re.findall(r'INSTRUMENTATION_STATUS: test=([a-zA-Z]+)',body),re.findall(r'[a-zA-Z]+Test.kt:\d+',body)[:3],re.findall(r'AssertionError|IllegalStateException|TimeoutException|NoMatchingViewException|IllegalArgumentException|AssertionFailedError',body)[:1])
+          assert 'OK (3 tests)' in s and s.count('INSTRUMENTATION_STATUS_CODE: 0')==3
+          PY
+      - name: Accès sur émulateur API 26
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 26
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          ram-size: 2048M
+          disable-animations: false
+          avd-name: wm26
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -dns-server 127.0.0.1
+          script: |
+            adb -s emulator-5554 shell settings put secure show_ime_with_hard_keyboard 1
+            adb -s emulator-5554 shell settings put global animator_duration_scale 1
+            adb -s emulator-5554 install apps/android/widemeet/build/outputs/apk/debug/*-debug.apk
+            adb -s emulator-5554 install apps/android/widemeet/build/outputs/apk/androidTest/debug/*-debug-androidTest.apk
+            timeout 200 adb -s emulator-5554 shell am instrument -w -r -e class 'cm.naxa.widemeet.ArabicEntryTest,cm.naxa.widemeet.TwoBrandsTest' cm.naxa.widemeet.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/cold-26"
+      - name: Mesures API 26
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
+        run: |
+          python3 - <<'PY'
+          import os,re,pathlib
+          s=(pathlib.Path(os.environ['RUNNER_TEMP'])/'cold-26').read_text()
+          for body,code in re.findall(r'(.*?)INSTRUMENTATION_STATUS_CODE: (-?\d+)',s,re.S):
+              if code=='1':continue
+              print("WM_CASE",26,code,re.findall(r'INSTRUMENTATION_STATUS: test=([a-zA-Z]+)',body),re.findall(r'[a-zA-Z]+Test.kt:\d+',body)[:3],re.findall(r'AssertionError|IllegalStateException|TimeoutException|NoMatchingViewException|IllegalArgumentException|AssertionFailedError',body)[:1])
+          assert 'OK (3 tests)' in s and s.count('INSTRUMENTATION_STATUS_CODE: 0')==3
+          PY
+      - id: preflight
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
+        name: Précontrôle de la Release 0.1.6 code 7 non signée
+        working-directory: apps/android/widemeet/standalone
+        run: |
+          set -euo pipefail
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 600 /dev/kvm
+          timeout 15m gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process -PWM_MEDIA_ENABLED=true -PWM_CONNECT_ENABLED=true -PWM_PUSH_ENABLED=true -PWM_MAIL_ENABLED=true -PWM_CHAT_MEDIA_ENABLED=true -PWM_SUPPORT_RECOVERY_ENABLED=true -PWM_RECOVERY_ENABLED=true -PWM_REPORTS_ENABLED=true -PWM_EXTERNAL_ENABLED=true -PWM_NOTICES_ENABLED=true -PWM_PRESENCE_ENABLED=true -PWM_RECORDING_STORAGE_ENABLED=true -PWM_SERIES_ENABLED=true -PWM_MINUTES_ENABLED=true :widemeet:assembleRelease > "$RUNNER_TEMP/g" 2>&1 || {
+            echo WM_BUILD_FAILURE
+            grep -oE '[A-Za-z0-9_]+\.kt:[0-9:]+( [A-Za-z ]+)?|^Execution failed for task [^ ]+' "$RUNNER_TEMP/g" | head -20 | sed 's/^/WM_COMPILE /' || true
+            exit 1
+          }
+          python3 - <<'PY'
+          import os,zipfile,hashlib,subprocess,re
+          from pathlib import Path
+          sdk=Path(os.environ['ANDROID_HOME'])/'build-tools'
+          tools=next(t for t in sorted(sdk.iterdir(),reverse=True) if (t/'apksigner').exists() and (t/'aapt').exists())
+          apk,=Path('../build/outputs/apk/release').glob('*-unsigned.apk')
+          with zipfile.ZipFile(apk) as z:
+              entries=z.namelist()
+              endpoint=os.environ['ORG_GRADLE_PROJECT_WM_AUTH_FUNCTION_URL'].encode()
+              assert any(endpoint in z.read(n) for n in entries if n.endswith('.dex'))
+              print('WM_ENDPOINT_IN_DEX')
+              assert len(entries)==len(set(entries))
+              assert {'AndroidManifest.xml','classes.dex'}<=set(entries)
+              assert not any(re.search(r'(?i)(^META-INF/[^/]+\.(SF|RSA|DSA|EC)$|\.(jks|keystore|p12|pfx|pem|key)$|(^|/)(\.env|google-services\.json|service-account\.json|key\.properties)$)',name) for name in entries)
+          info=subprocess.check_output([tools/'aapt','dump','badging',apk],stderr=subprocess.DEVNULL).decode()
+          assert "package: name='cm.naxa.widemeet' versionCode='7' versionName='0.1.6'" in info
+          assert "sdkVersion:'26'" in info and "targetSdkVersion:'35'" in info
+          assert "launchable-activity: name='cm.naxa.widemeet.MainActivity'" in info
+          assert 'application-debuggable' not in info and 'application-testOnly' not in info
+          for abi in ['arm64-v8a','armeabi-v7a']: assert any(l.startswith('native-code:') and "'"+abi+"'" in l for l in info.splitlines())
+          p=subprocess.run([tools/'apksigner','verify',apk],capture_output=True)
+          assert p.returncode==1 and b'DOES NOT VERIFY' in p.stdout+p.stderr
+          print("WM_UNSIGNED_ONLY 0.1.6 code=7 min=26 target=35 ABI=2 bytes="+str(apk.stat().st_size)+" sha256="+hashlib.sha256(apk.read_bytes()).hexdigest())
+          PY
+          rm -rf ../build/outputs/apk/release
       - if: always()
-        run: rm -rf scripts packages "$RUNNER_TEMP/receiver.pem" "$RUNNER_TEMP/result.log" "$RUNNER_TEMP/model" "$RUNNER_TEMP/asr" "$RUNNER_TEMP/changed"
+        run: rm -rf apps packages integration scripts "$RUNNER_TEMP/g" "$RUNNER_TEMP"/cold-* "$RUNNER_TEMP/receiver.pem"
