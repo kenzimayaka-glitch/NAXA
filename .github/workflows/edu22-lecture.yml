@@ -12,10 +12,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     env:
-      SOURCE: "34121ed77412d996503de685536e595257ef192a"
+      SOURCE: "0b5c60a541d0dd8a0fe54fd9424f3c06b238da9a"
       LANE: ea
       PGDATABASE: campus237_cases_ci
-      PACK: "ed51ea63cca550faa5e2aff460bfafdeba6b455e0e02bff865d264aab991529b"
+      PACK: "7dc4ec2aa1fc13f6bc2551dfb0c7fdbc9b9dc77d95566ddb1c63fbf261ebf35c"
     steps:
       - name: Préparer une réception à usage unique
         id: delivery
@@ -110,7 +110,7 @@ jobs:
               dest=output/name
               dest.parent.mkdir(parents=True,exist_ok=True)
               dest.write_bytes(content)
-          assert len(payload['entries'])==362
+          assert len(payload['entries'])==366
           print("EDU_INTEGRITY",env['SOURCE'],env['PACK'],len(payload['entries']))
           PY
       - uses: actions/setup-node@v4
@@ -188,7 +188,7 @@ jobs:
               dex=b'\x00'.join(z.read(n) for n in files)
               assert set(re.findall(rb'https://[a-z]{20}\.supabase\.co(?=\x00)',dex))==urls
               assert set(re.findall(rb'sb_publishable_[A-Za-z0-9_-]{12,256}(?=\x00)',dex))==keys
-              bad=[b'edu.invalid',b'syntheticfixture',b'edu-lab-toggle',b'edu-demo-add',b'duo_synthetic_outbox_v1.db',b'00000000-0000-4000-8000-000000000001',b'Lcm/naxa/campus237/test/LabSpeech;',b'WakeLabService',b'EduReaderTest',b'EduWorkshopChangeTest',b'http://10.0.2.2',b'https://10.0.2.2']
+              bad=[b'Lcm/naxa/campus237/LabQueue;',b'edu.invalid',b'syntheticfixture',b'edu-lab-toggle',b'edu-demo-add',b'duo_synthetic_outbox_v1.db',b'00000000-0000-4000-8000-000000000001',b'Lcm/naxa/campus237/test/LabSpeech;',b'WakeLabService',b'EduReaderTest',b'EduWorkshopChangeTest',b'http://10.0.2.2',b'https://10.0.2.2']
               flags={s.decode():dex.count(s) for s in bad if s in dex}
               paths=[]
               for f in [root/'src/main',root/'src/release',pathlib.Path('packages/duo-android/src/main'),pathlib.Path('packages/core-android/src/main')]:
@@ -196,6 +196,9 @@ jobs:
                       if p.suffix in ['.kt','.java','.xml'] and re.search(rb'(localhost|127\.0\.0\.1|10\.0\.2\.2|edu\.invalid|syntheticfixture|duo_synthetic_outbox_v1)',p.read_bytes(),re.I): paths.append(str(p))
               local={a.decode():dex.count(a) for a in [b'localhost',b'127.0.0.1',b'10.0.2.2']}
               assert not any(n.endswith(('.mp4','.mov','.mkv','.mp3','.wav','.webm')) for n in names)
+              assert not any(local.values()),'Unexpected local origin'
+              assert not any('edu_lab_network' in n for n in names)
+              assert len([n for n in names if n.startswith('res/') and '/edu_start_' in n and n.endswith('.webp')])==3
               manifest=dict(source=os.environ['SOURCE'],pack=os.environ['PACK'],package='cm.naxa.campus237',version='0.7.2',versionCode=22,minSdk=26,targetSdk=35,bytes=apk.stat().st_size,sha256=hashlib.sha256(apk.read_bytes()).hexdigest(),manifestSha256=hashlib.sha256(z.read('AndroidManifest.xml')).hexdigest(),dex=len(files),abis=sorted(set(n.split('/')[1] for n in names if n.startswith('lib/') and n.endswith('.so'))),permissions=sorted(set(re.findall(r"uses-permission(?:-sdk-\d+)?: name='([^']+)'",badging))),unsigned=True,aligned=True,cleartext=False,backup=False,debuggable=False,historicalClientVerified=True,baseline=18034873784,forbidden=flags,appLocalOrigins=paths,sdkOrLibraryTextOccurrences=local)
           out=pathlib.Path('../proof')
           out.mkdir(exist_ok=True)
@@ -210,6 +213,90 @@ jobs:
           path: proof/manifest.json
           retention-days: 7
           if-no-files-found: warn
-      - name: Effacer le dossier de travail du runner
+      - name: Compiler la variante de recette sans identité de production
+        id: compilation
+        if: ${{ !cancelled() && steps.verified.outcome == 'success' }}
+        working-directory: audrey
+        env:
+          NAXA_EDU_PORTAL_URL: https://edu.invalid
+          NAXA_EDU_SUPABASE_URL: https://edu.invalid
+          NAXA_EDU_PUBLISHABLE_KEY: sb_publishable_syntheticfixture
+        run: |
+          set -euo pipefail
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 600 /dev/kvm
+          gradle --no-daemon --configure-on-demand --max-workers=2 :campus237:assembleDebug :campus237:assembleDebugAndroidTest
+          find apps/android/campus237/build/intermediates/merged_manifests -name AndroidManifest.xml | head -1 | xargs grep -oE 'android.permission.[A-Z_]+' | sort -u
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump permissions apps/android/campus237/build/outputs/apk/debug/*.apk | grep "^uses-permission"
+          cat >"$RUNNER_TEMP/auth.sh" <<'SH'
+          set -euo pipefail
+          api="$1"
+          out="proof/$api"
+          mkdir -p "$out"
+          pkg=cm.naxa.campus237
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "$api"
+          echo "EDU_APK $api $(sha256sum audrey/apps/android/campus237/build/outputs/apk/debug/*.apk | cut -d' ' -f1) $(sha256sum audrey/apps/android/campus237/build/outputs/apk/androidTest/debug/*.apk | cut -d' ' -f1)"
+          adb install -t audrey/apps/android/campus237/build/outputs/apk/debug/*.apk
+          adb install -t audrey/apps/android/campus237/build/outputs/apk/androidTest/debug/*.apk
+          failed=0
+          instrument(){
+            adb shell am instrument -w -e locale "$lang" -e class "$pkg.$1" "$pkg.test/androidx.test.runner.AndroidJUnitRunner" >"$RUNNER_TEMP/report-$api"
+            grep -E '^(OK |Tests run:|[0-9]+\)|[[:space:]]*at cm.naxa.campus237.|java.lang.AssertionError|androidx.compose.ui.test.junit4.|java.util.concurrent.TimeoutException|FAILURES|java.lang.[A-Za-z]+(Error|Exception):|INSTRUMENTATION_|Process crashed|androidx.test|androidx.compose.ui.test.ComposeTimeoutException|Reason:|Failed to assert|Expected exactly)' "$RUNNER_TEMP/report-$api" | cut -c1-190 | head -24 || true
+            if grep -q "^OK ($2 tests\{0,1\})" "$RUNNER_TEMP/report-$api"; then echo "EDU_VALID $api $lang $1"; else failed=1; fi
+          }
+          lang=alpha
+          theme=no
+          minimal=no
+          adb shell wm size 720x1480
+          adb shell wm density 270
+          adb shell settings put global animator_duration_scale 1
+          adb shell settings put system font_scale 1.0
+          instrument 'EduAtlasAlphaTest#groupAndFinance' 1
+          adb logcat -d -v raw -s EduAlpha:I | tr -d '\r' | grep -E '^PAIR_[0-9_]+$' | tee "$out/pairs.txt" || true
+          if [ "$(wc -l < "$out/pairs.txt")" -ne 4 ];then failed=1;fi
+          instrument 'EduRegionalChangeTest#debugQueue' 1
+          for lang in ar ff;do
+            instrument 'EduRegionalChangeTest#profileGesture' 1
+            instrument 'EduRegionalChangeTest#scopeAndBack' 1
+          done
+          adb shell run-as "$pkg" ls files/edu-locale | tr -d '\r' > "$RUNNER_TEMP/shots"
+          while read -r n; do
+            if [[ "$n" =~ ^[a-z0-9_-]+\.png$ ]]; then adb exec-out run-as "$pkg" cat "files/edu-locale/$n" > "$out/$n"; fi
+          done < "$RUNNER_TEMP/shots"
+          API=$api python3 - <<'PY'
+          import hashlib,pathlib,os
+          files=list(pathlib.Path("proof/"+os.environ.get("API","35")).rglob("*.png"))
+          digests=[]
+          for f in sorted(files):
+            b=f.read_bytes()
+            assert b[:4]==b'\x89PNG' and b[-8:-4]==b'IEND'
+            digests.append(hashlib.sha256(b).hexdigest()+"  "+f.name)
+          print("EDU_CAPTURES",len(files),len(set(x[:64] for x in digests)))
+          pathlib.Path("proof/"+os.environ["API"]+"/sha256.txt").write_text("\n".join(digests)+"\n")
+          assert len(files)>=14
+          PY
+          test "$failed" = 0
+          SH
+      - name: Edu · Gestes API 35
+        if: ${{ !cancelled() && steps.compilation.outcome == 'success' }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: default
+          profile: pixel_6
+          avd-name: eduAuth35
+          disk-size: 4096M
+          emulator-boot-timeout: 420
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-front emulated -camera-back none
+          disable-animations: false
+          script: bash "$RUNNER_TEMP/auth.sh" 35
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: edu22-start
+          path: proof/
+          retention-days: 7
+      - name: Fermer la recette
         if: always()
         run: rm -f -- "$RUNNER_TEMP/recipient.key" && rm -rf -- "$GITHUB_WORKSPACE/audrey"
