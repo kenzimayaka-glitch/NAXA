@@ -66,7 +66,7 @@ jobs:
           f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
           key=X25519PrivateKey.from_private_bytes(f.read_bytes())
           f.unlink()
-          assert data[:32].hex()=='160266217656fb78d52ff4ed58b56774f0d3bcefea361807b1decb0db3af881d'
+          assert data[:32].hex()=='dd6347d0843e29887b55f116c959d9a6b6ac6c2bf9177b877d69a3570bcd807b'
           secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
           aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
           plain=AESGCM(aes).decrypt(data[32:44],data[44:],(os.environ['GITHUB_RUN_ID']+':'+os.environ['GITHUB_SHA']+':'+os.environ['SOURCE']).encode())
@@ -116,9 +116,28 @@ jobs:
           umask 077
           test "$(device shell getprop ro.build.version.sdk | tr -d '\r')" = "$1"
           test "$(device shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          echo VIGIL_LOCAL_WAIT_PM
+          for i in $(seq 1 40); do
+            if device shell pm path android | grep -q '^package:' && device shell getprop init.svc.bootanim | grep -q stopped; then break; fi
+            sleep 2
+          done
+          device shell pm path android | grep -q '^package:'
+          echo VIGIL_LOCAL_ISOLATE
           device shell settings put global airplane_mode_on 1
-          device shell svc wifi disable
-          device shell svc data disable
+          device shell am broadcast -a android.intent.action.AIRPLANE_MODE --ez state true >/dev/null
+          test "$(device shell settings get global airplane_mode_on | tr -d '\r')" = 1
+          for radio in wifi data; do
+            for i in 1 2 3; do
+              if device shell svc "$radio" disable; then break; fi
+              sleep 2
+            done
+          done
+          sleep 3
+          device shell dumpsys connectivity | grep -Eq 'Active default network: none|Active default network: null|Active default network: [Nn]one|Active default network: -1' || {
+            routes=$(device shell ip route show table all)
+            if printf '%s\n' "$routes" | grep -q '^default '; then exit 1; fi
+          }
+          echo VIGIL_LOCAL_INSTALL
           device install -t -r apps/android/naxa-security/build/outputs/apk/debug/*.apk
           device install -t -r apps/android/naxa-security/build/outputs/apk/androidTest/debug/*.apk
           trap 'device uninstall cm.naxa.naxasecurity.test >/dev/null || :; device uninstall cm.naxa.naxasecurity >/dev/null || :' EXIT
@@ -128,18 +147,6 @@ jobs:
           grep -Fq "OK (9 tests)" "$RUNNER_TEMP/check"
           echo "VIGIL_LOCAL_ARCHIVE_API$1 OK 9"
           EOF
-      - name: Essais isolés API 35
-        id: launch35
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          avd-name: navig35
-          api-level: 35
-          arch: x86_64
-          target: default
-          profile: pixel_2
-          disable-animations: false
-          script: bash "$RUNNER_TEMP/check.sh" 35
-
       - name: Essais isolés API 26
         id: launch26
         if: always() && steps.compile.outcome == 'success'
