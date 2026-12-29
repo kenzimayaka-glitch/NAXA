@@ -1,4 +1,4 @@
-name: WideMeet · Pauses autorisées et silence · contrôle local
+name: WideMeet · profil de débit isolé
 on:
   push:
     branches: ['qa/widemeet-delta-19895421']
@@ -8,9 +8,9 @@ permissions:
 jobs:
   delta:
     runs-on: ubuntu-24.04
-    timeout-minutes: 16
+    timeout-minutes: 21
     env:
-      SOURCE: 85e4f657c65383f01fa9c61d8542371857d074f4
+      SOURCE: 0eec0d5f7708018e6dae69442320ff35ea60e093
     steps:
       - name: Créer une clé de réception à usage unique
         id: key
@@ -38,8 +38,8 @@ jobs:
           keyfile=pathlib.Path(os.environ['RUNNER_TEMP'])/'receiver.pem'
           private=serialization.load_pem_private_key(keyfile.read_bytes(),password=None)
           keyfile.unlink()
-          key=HKDF(hashes.SHA256(),32,None,b'wm-delta').derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('966a68b521ecfe3f554aa9be48676d68063316f763355769b70d16859254382b'))))
-          req=urllib.request.Request('https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/wm-delta.capsule?ref=qa%2Fwidemeet-delta-19895421',headers={'Authorization':'Bearer '+os.environ.pop('GH_TOKEN'),'Accept':'application/vnd.github.raw+json'})
+          key=HKDF(hashes.SHA256(),32,None,b'wm-delta').derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('eac09d7d71fad180b81588bad889329d0229278cc5ece0799701b9be681efc12'))))
+          req=urllib.request.Request('https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/wm-s01.capsule?ref=qa%2Fwidemeet-delta-19895421',headers={'Authorization':'Bearer '+os.environ.pop('GH_TOKEN'),'Accept':'application/vnd.github.raw+json'})
           for attempt in range(42):
               try:
                   with urllib.request.urlopen(req,timeout=15) as response:
@@ -49,63 +49,44 @@ jobs:
                   if e.code!=404:raise
                   time.sleep(10)
           else:raise SystemExit('No capsule')
+          with urllib.request.urlopen(urllib.request.Request(req.full_url.replace('wm-s01.capsule','wm-s01art.capsule'),headers=dict(req.header_items())),timeout=30) as more:
+              data["parts"].extend(json.loads(more.read()))
           manifest=data['manifest']
-          assert hashlib.sha256(manifest.encode()).hexdigest()=='4f4cf9ff2ccb6f88b6e572f653632bbdcc6d3823f866d1683b0e124737fec765'
+          assert hashlib.sha256(manifest.encode()).hexdigest()=='6f394085048f1f913a2da140d655be7b10f06e82cc88673e56e5f4c642b49dee'
           files={}
           for i,part in enumerate(data['parts']):
               blob=base64.b64decode(part)
               payload=AESGCM(key).decrypt(blob[:12],blob[12:],str(i).encode())
               files.update(json.loads(zlib.decompress(payload)))
           expected=json.loads(manifest)
-          assert files.keys()==expected.keys()
+          assert files.keys() == expected.keys() and len(expected)==8
           os.umask(0o077)
           for path,h in expected.items():
-              raw=base64.b64decode(files[path])
+              raw=base64.b64decode(files[path]) if path in files else (pathlib.Path("integration/FAMILLE-NAXA")/path).read_bytes()
               assert hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\x00'+raw).hexdigest()==h
               out=pathlib.Path(path)
               assert not out.is_absolute() and '..' not in out.parts
               out.parent.mkdir(parents=True,exist_ok=True)
               out.write_bytes(raw)
-          print('Verified files',len(files))
+          print('Verified files',len(expected))
           PY
-      - name: Mesurer six segments sans aucun envoi
+      - name: Outillage de laboratoire
         run: |
           set -euo pipefail
-          umask 077
-          d="$RUNNER_TEMP"
-          sudo apt-get update -qq >/dev/null
-          sudo apt-get install -y -qq espeak-ng ffmpeg >/dev/null
-          python3 -m venv "$d/asr"
-          export PY="$d/asr/bin/python" MODEL="$d/model"
-          "$PY" -m pip install -q -r scripts/widemeet/asr-requirements.txt
-          mkdir "$MODEL"
-          for file in config.json model.bin tokenizer.json vocabulary.txt; do
-            curl --retry 2 -fsSL "https://huggingface.co/Systran/faster-whisper-small/resolve/536b0662742c02347bc0e980a01041f333bce120/$file" -o "$MODEL/$file"
-          done
-          python3 - <<'PY'
-          from pathlib import Path
-          import hashlib
-          p=Path('scripts/widemeet/local-asr.py')
-          s=p.read_text()
-          assert s.count('"speech_pad_ms": 1000')==1
-          p.write_text(s.replace('"speech_pad_ms": 1000','"speech_pad_ms": 8000'))
-          print('WM_CONTEXT_DIGEST',hashlib.sha256(p.read_bytes()).hexdigest())
-          PY
-          ffmpeg -nostdin -v error -f lavfi -i anullsrc=channel_layout=mono:sample_rate=16000 -t 8 "$d/window.wav"
-          "$PY" scripts/widemeet/local-asr.py "$MODEL" "$d/window.wav" cue </dev/null 2>/dev/null | python3 -c "import json,sys; d=json.load(sys.stdin); assert d['segments']==[] and d['duration_ms']==8000;print('WM_SILENCE_NO_TEXT')"
-          rm -f "$d/window.wav"
-          for mode in --cue; do
-          for sample in --holdout --reference --meaning; do
-          echo "WM_SAMPLE_SET $mode $sample"
-          node scripts/widemeet/host/lab/voice-quality.mjs --native "$sample" "$mode" >"$d/result.log" 2>&1 || {
-            grep -E '^WM_(SAMPLE|STAGE|REUSE) [a-zA-Z0-9_ ]+$' "$d/result.log" || true
-            grep -oE 'voice-quality\.mjs:[0-9]+|^(AssertionError|TypeError|Error|RangeError)' "$d/result.log" | sed 's/^/WM_DIAG /' || true
-            exit 1
-          }
-          grep -x WM_WITHDRAWN_BEFORE_TRANSLATION "$d/result.log"
-          grep -E '^WM_SAMPLE [0-9 A-Z]+$' "$d/result.log"
-          grep -E '^WM_(CORPUS|VAD|DISPUTES) [A-Z0-9_ ]+$' "$d/result.log"
-          done
-          done
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get -qq update > /dev/null
+            sudo apt-get -qq install -y --no-install-recommends ffmpeg > /dev/null
+          fi
+          ffmpeg -version | sed -n '1p'
+      - name: Temps de calcul sur signal synthétique
+        run: |
+          set -euo pipefail
+          cd offline
+          python3 -u cpu.py 2> "$RUNNER_TEMP/check-error" || { grep -Eo 'line [0-9]+|[a-zA-Z]*Error|TimeoutExpired' "$RUNNER_TEMP/check-error" | head -4 | sed 's/^/WM_FAIL /'; exit 1; }
+      - name: Pression de file sur fenêtres cadencées
+        run: |
+          set -euo pipefail
+          cd offline
+          node lab.mjs 2> "$RUNNER_TEMP/check-error" || { grep -Eo 'lab.mjs:[0-9]+|[a-zA-Z]*Error' "$RUNNER_TEMP/check-error" | head -4 | sed 's/^/WM_FAIL /'; exit 1; }
       - if: always()
-        run: rm -rf scripts packages "$RUNNER_TEMP/receiver.pem" "$RUNNER_TEMP/result.log" "$RUNNER_TEMP/model" "$RUNNER_TEMP/asr" "$RUNNER_TEMP/changed"
+        run: rm -rf offline "$RUNNER_TEMP/check-error" "$RUNNER_TEMP/receiver.pem"
