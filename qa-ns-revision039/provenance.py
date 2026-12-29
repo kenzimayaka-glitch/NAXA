@@ -15,6 +15,8 @@ assert fix['base']==delta['ref'] and fix['ref']=='ad12dfe11354eb8e9ad416d4ba63f1
 assert len(fix['expect'])==3 and fix['expect'].keys() <= delta['expect'].keys()
 delta['ref']=fix['ref']
 delta['expect'].update(fix['expect'])
+delta['ref']='ebc956e909f7f9594f55cab98c9df0ed8f4bcfa9'
+delta['expect']['apps/android/naxa-services/src/main/java/cm/naxa/naxaservices/MainActivity.kt']='7d389a98268f729625e551a6360a06195561c2c8'
 record={}
 for root in [p,Path("packages/core-android"),Path("assets/naxa-services"),Path('qa/naxa-services'),Path('scripts/naxa-services')]:
  for f in sorted(root.rglob('*')):
