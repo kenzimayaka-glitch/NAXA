@@ -1,0 +1,270 @@
+name: RH · Installation et mise à niveau 16 vers 18
+on:
+  push:
+    branches: [ci/naxa-rh-ui-20261227]
+    paths: ['.github/workflows/naxa-rh-update18.yml']
+permissions:
+  contents: read
+jobs:
+  installation:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa-rh-ui-20261227'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - api: 26
+            arch: x86
+          - api: 35
+            arch: x86_64
+    env:
+      API: ${{ matrix.api }}
+      OLD: eeac0d5744884142d301c3dd1e1f772f1cf86cc4c8e823d0ed57a783bf4f100d
+      NEW: a9f33c9d5b5c72faa0c8100ef3f050e5504ad81f4ac924d69a679191371908f7
+      CERT: bee82674983e2b0e35aec0e86353cb5bb927602cf84f34bae5b303f1aaab0b51
+    steps:
+      - id: recipient
+        shell: python
+        run: |
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          import os,pathlib
+          os.umask(0o077)
+          key=X25519PrivateKey.generate()
+          pathlib.Path('receiver').write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          pathlib.Path('receiver.pub').write_text(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:print('pub='+pub,file=f)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: rh-update-${{ matrix.api }}-${{ steps.recipient.outputs.pub }}
+          path: receiver.pub
+          retention-days: 1
+      - name: Réception des deux versions chiffrées
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          import os,json,time,base64,subprocess,hashlib,re,pathlib
+          from pathlib import Path
+          def read(path):
+              p=subprocess.run(['gh','api','repos/kenzimayaka-glitch/NAXA/'+path],capture_output=True,timeout=40)
+              if p.returncode:return None
+              return base64.b64decode(json.loads(p.stdout)['content'])
+          run=os.environ['GITHUB_RUN_ID']
+          api=os.environ['API']
+          for _ in range(160):
+              data=read('contents/ci-rh-ui-'+run+'.sealed?ref=ci%2Fnaxa-rh-ui-20261227')
+              if data:break
+              time.sleep(6)
+          envelope=json.loads(data)[api]
+          key=X25519PrivateKey.from_private_bytes(Path('receiver').read_bytes())
+          Path('receiver').unlink()
+          frame=base64.b64decode(envelope)
+          shared=key.exchange(X25519PublicKey.from_public_bytes(frame[:32]))
+          aes=AESGCM(HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'rh-install18').derive(shared))
+          k,lists=json.loads(aes.decrypt(frame[32:44],frame[44:],(run+':'+api).encode()))
+          transport=AESGCM(bytes.fromhex(k))
+          for v,sha,items in zip([16,18],[os.environ['OLD'],os.environ['NEW']],lists,strict=True):
+              assert 1<len(items)<32
+              apk=bytearray()
+              for i,oid in enumerate(items):
+                  assert re.fullmatch('[0-9a-f]{40}',oid)
+                  block=read('git/blobs/'+oid)
+                  assert hashlib.sha1(b'blob %d\x00'%len(block)+block).hexdigest()==oid
+                  apk.extend(transport.decrypt(block[:12],block[12:],(sha+':'+str(i)).encode()))
+              assert hashlib.sha256(apk).hexdigest()==sha
+              Path(str(v)+'.apk').write_bytes(apk)
+              print('RH_HASH_OK',v,sha)
+      - name: Paquet et certificat avant installation
+        run: |
+          set -euo pipefail
+          trap 'echo "RH input check failed line $LINENO"' ERR
+          test -c /dev/kvm
+          sudo chmod 666 /dev/kvm
+          bt=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          for v in 16 18; do
+            "$bt/apksigner" verify --min-sdk-version "$API" --max-sdk-version "$API" --print-certs-pem "$v.apk" > signer.txt
+            test "$(grep -c 'BEGIN CERTIFICATE' signer.txt)" -eq 1
+            test "$(openssl x509 -in signer.txt -outform DER | sha256sum | cut -d' ' -f1)" = "$CERT"
+            echo RH_SIGNER_OK "$v"
+            "$bt/aapt" dump badging "$v.apk" > metadata.txt
+            grep -Fq "package: name='cm.naxa.rh' versionCode='$v' versionName='0.9.$((v-9))'" metadata.txt
+          done
+          echo RH_IDENTITIES_OK
+          mkdir -p opc/classes opc/dex
+          cat > opc/DisplayProbe.java <<'JAVA'
+          package cm.naxa.rhcheck;
+          import android.app.*;
+          import android.os.*;
+          import android.view.accessibility.AccessibilityNodeInfo;
+          public final class DisplayProbe extends Instrumentation {
+            String mode;
+            public void onCreate(Bundle args){super.onCreate(args);mode=args.getString("mode");start();}
+            AccessibilityNodeInfo find(AccessibilityNodeInfo n,String label,int depth){
+              if(n==null||depth>44||!"cm.naxa.rh".contentEquals(String.valueOf(n.getPackageName()))||n.isPassword()||n.isEditable())return null;
+              if(n.isVisibleToUser() && (label.equals(String.valueOf(n.getText())) || label.equals(String.valueOf(n.getContentDescription()))))return n;
+              for(int i=0;i<n.getChildCount();i++){
+                AccessibilityNodeInfo match=find(n.getChild(i),label,depth+1);
+                if(match!=null)return match;
+              }
+              return null;
+            }
+            boolean scroll(AccessibilityNodeInfo n, int d){
+              if(n==null||d>44||!"cm.naxa.rh".equals(String.valueOf(n.getPackageName()))||n.isPassword()||n.isEditable())return false;
+              if(n.isScrollable()&&n.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD))return true;
+              for(int i=0;i<n.getChildCount();i++)if(scroll(n.getChild(i),d+1))return true;
+              return false;
+            }
+            boolean action(String label,boolean click){
+              for(int i=0;i<32;i++){
+                AccessibilityNodeInfo n=find(getUiAutomation().getRootInActiveWindow(),label,0);
+                if(n!=null){
+                  if(!click)return true;
+                  for(int a=0;a<5 && n!=null;a++,n=n.getParent()){
+                    if(n.isEnabled()&&n.isClickable()&&n.performAction(AccessibilityNodeInfo.ACTION_CLICK)){
+                      SystemClock.sleep(750);
+                      return true;
+                    }
+                  }
+                }
+                if(i==6&&label.equals("Dark"))scroll(getUiAutomation().getRootInActiveWindow(),0);
+                SystemClock.sleep(300);
+              }
+              return false;
+            }
+            public void onStart(){
+              Bundle out=new Bundle();
+              String s="unavailable";
+              try{
+                if(mode.equals("choose")){
+                  s="menu";
+                  if(!action("Langue et thème",true))throw new IllegalStateException();
+                  s="language";
+                  if(!action("English",true))throw new IllegalStateException();
+                  s="dark";
+                  if(!action("Dark",true))throw new IllegalStateException();
+                  s="save";
+                  if(!action("Done",true)||!action("Language and theme",false))throw new IllegalStateException();
+                }else if(mode.equals("retained")){
+                  s="language";
+                  if(!action("Language and theme",false))throw new IllegalStateException();
+                  s="theme";
+                  if(!action("Switch to light theme",false))throw new IllegalStateException();
+                }else{
+                  s="initial";
+                  if(!action("Langue et thème",false))throw new IllegalStateException();
+                }
+                s="ok";
+              } catch(Throwable ignored){}
+              out.putString("rh18",s);
+              finish(s.equals("ok")?Activity.RESULT_OK:Activity.RESULT_CANCELED,out);
+            }
+          }
+          JAVA
+          cat > opc/AndroidManifest.xml <<'XML'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="cm.naxa.rhcheck">
+            <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
+            <application android:allowBackup="false"/>
+            <instrumentation android:name=".DisplayProbe" android:targetPackage="cm.naxa.rhcheck"/>
+          </manifest>
+          XML
+          sdk=$(find "$ANDROID_HOME/platforms" -name android.jar | sort -V | tail -1)
+          javac --release 8 -encoding UTF-8 -cp "$sdk" -d opc/classes opc/DisplayProbe.java
+          "$bt/d8" --min-api 26 --lib "$sdk" --output opc/dex opc/classes/cm/naxa/rhcheck/DisplayProbe.class
+          "$bt/aapt2" link -I "$sdk" --manifest opc/AndroidManifest.xml -o opc/read.apk
+          (cd opc/dex && zip -q -0 ../read.apk classes.dex)
+          "$bt/zipalign" -f 4 opc/read.apk opc/read-aligned.apk
+          # Independent self-targeting test instrumentation only. Never touches the application APK.
+          export TMPPIN=$(openssl rand -hex 20)
+          keytool -genkeypair -alias lab -keystore opc/lab.jks -storepass:env TMPPIN -keypass:env TMPPIN -dname "CN=Local Test" -keyalg RSA -validity 2 >/dev/null 2>&1
+          "$bt/apksigner" sign --ks opc/lab.jks --ks-pass env:TMPPIN --key-pass env:TMPPIN --out opc/check.apk opc/read-aligned.apk
+          rm -f opc/lab.jks
+          unset TMPPIN
+          cat > check.sh <<'EOF'
+          set -Eeuo pipefail
+          adb() { timeout 80s "$ANDROID_HOME/platform-tools/adb" -s emulator-5554 "$@"; }
+          trap 'echo "RH stage failed line $LINENO"' ERR
+          [[ "$(adb get-serialno)" =~ ^emulator-[0-9]+$ ]]
+          [[ "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" == 1 || "$(adb shell getprop ro.boot.qemu | tr -d '\r')" == 1 ]]
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "$API"
+          app=cm.naxa.rh
+          witness() {
+            adb shell am instrument -w -e mode "$1" cm.naxa.rhcheck/.DisplayProbe | tr -d '\r' > witness.txt
+            grep -q 'rh18=ok' witness.txt || { grep -oE 'rh18=[a-z]+' witness.txt || true; exit 1; }
+            echo RH_PREF_OK "$API" "$1"
+          }
+          check() {
+            path=$(adb shell pm path "$app" | tr -d '\r' | sed -n 's/^package://p')
+            [[ "$path" == /data/app/*/base.apk ]]
+            pin="$NEW"
+            if [[ "$1" = 16 ]]; then pin="$OLD"; fi
+            test "$(adb exec-out cat "$path" | sha256sum | cut -d' ' -f1)" = "$pin"
+            echo RH_INSTALLED_BYTES_OK "$API" "$1"
+            adb shell dumpsys package "$app" > pkg.txt
+            grep -q "versionCode=$1 " pkg.txt
+            grep -Fq "versionName=0.9.$(($1-9))" pkg.txt
+            echo RH_START "$1"
+            adb shell am start -W -n "$app/.MainActivity" > launch.txt
+            grep -q 'Status: ok' launch.txt
+            sleep 4
+            adb shell pidof "$app" >/dev/null
+            adb shell dumpsys activity activities > activities.txt
+            grep -E '(mResumedActivity|topResumedActivity|ResumedActivity).*cm.naxa.rh/.*MainActivity' activities.txt >/dev/null
+          }
+          empty=$(adb shell pm list packages "$app" | tr -d '\r')
+          test -z "$empty"
+          echo RH_EMPTY_OK
+          adb install --no-streaming opc/check.apk | grep Success
+          if [[ "$1" == fresh ]]; then
+            adb install --no-streaming 18.apk | grep Success
+            check 18
+            witness initial
+            echo RH_CLEAN_INSTALL_18_OK "$API"
+            exit 0
+          fi
+          adb install --no-streaming 16.apk | grep Success
+          check 16
+          witness choose
+          uid1=$(grep -m1 -Eo '(userId|appId)=[0-9]+' pkg.txt)
+          first=$(grep -m1 -Eo 'firstInstallTime=.*' pkg.txt)
+          echo RH_INSTALLED_16 "$API"
+          adb shell am force-stop "$app"
+          echo RH_REPLACE_BEGIN
+          adb install --no-streaming -r 18.apk | grep Success
+          echo RH_REPLACE_FINISHED
+          check 18
+          test "$uid1" = "$(grep -m1 -Eo '(userId|appId)=[0-9]+' pkg.txt)"
+          test "$first" = "$(grep -m1 -Eo 'firstInstallTime=.*' pkg.txt)"
+          witness retained
+          echo RH_UPDATE_18_OK "$API"
+          adb shell am force-stop "$app"
+          check 18
+          witness retained
+          echo RH_RELAUNCH_18_OK "$API"
+          EOF
+      - name: Installation et mise à jour sur émulateur éphémère
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: ${{ matrix.api }}
+          arch: ${{ matrix.arch }}
+          profile: pixel_2
+          disk-size: 3072M
+          avd-name: migration
+          script: bash check.sh update
+      - name: Installation directe sur second émulateur vierge
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: ${{ matrix.api }}
+          arch: ${{ matrix.arch }}
+          profile: pixel_2
+          avd-name: fresh
+          disk-size: 3072M
+          script: bash check.sh fresh
+      - if: always()
+        run: rm -rf opc witness.txt 16.apk 18.apk receiver signer.txt metadata.txt activities.txt launch.txt pkg.txt
