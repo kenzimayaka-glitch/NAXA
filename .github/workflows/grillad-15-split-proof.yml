@@ -1,0 +1,110 @@
+name: GrillaD · Contre-épreuves de séparation
+on:
+  push:
+    branches: ['ci/grillad-15-immersif-20261229']
+    paths: ['.github/workflows/grillad-15-split-proof.yml']
+permissions: {}
+jobs:
+  public-guards:
+    if: github.repository_id == '1403444880' && github.ref == 'refs/heads/ci/grillad-15-immersif-20261229' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - name: Contrôler le refus avant toute construction
+        run: |
+          set -eu
+          python3 - <<'PY'
+          import os,subprocess,hashlib,pathlib,urllib.request
+          base="https://raw.githubusercontent.com/audreymendomo23-netizen/FAMILLE-NAXA/8f49603c261a6c075f9a99e410f4d09b947e8bcb/scripts/grillad/"
+          pins={"gradle-ci.sh":"1d204200937ef15db4659bec8538c967fd157c9f","device-gradle-ci.sh":"5cb07c63753bf6655f0cb8f3ef1370e4704e92a5","firebase-gradle-ci.sh":"b7d4124967c6c5e9e46647446a1ac49d76bb74a5","local-real-setup.sh":"b298e95a46b96ac7e1998416f48d767cbb9df611","android-connected-recipe.sh":"14d4b52c337e647c8a446906f8c7ce6658e19e9d","android-device-smoke.sh":"3a104f92db374d2246a1131268aab3dcd511538b","android-distribution-smoke.sh":"1ff1bd4fd766d6f90321d2c7e4047916237ac040","cloudflare-pages-build.mjs":"ac6f09a09310e15302bb5c7b1c5aa3b1e6877cf7"}
+          assert os.environ['GITHUB_REPOSITORY']=='kenzimayaka-glitch/NAXA'
+          folder=pathlib.Path("scripts/grillad")
+          folder.mkdir(parents=True)
+          for name,pin in pins.items():
+              with urllib.request.urlopen(base+name,timeout=20) as response:
+                  assert response.url==base+name
+                  b=response.read()
+              assert hashlib.sha1(b'blob '+str(len(b)).encode()+b'\0'+b).hexdigest()==pin
+              (folder/name).write_bytes(b)
+          print('GD_PUBLIC_BLOBS',len(pins),'8f49603c261a6c075f9a99e410f4d09b947e8bcb')
+          for name,code in zip(pins,[2,2,2,1,1,1,2]):
+              p=subprocess.run(['bash',str(folder/name)],capture_output=True,timeout=5)
+              assert (p.returncode,p.stdout,p.stderr)==(code,b'',b''), name
+              print("GD_REFUSED",name,code)
+          PY
+          node --input-type=module <<'JS'
+          import { validate } from './scripts/grillad/cloudflare-pages-build.mjs';
+          import assert from 'node:assert/strict';
+          const ctx=Object.fromEntries(['GITHUB_ACTIONS','GITHUB_REF','GITHUB_REPOSITORY'].map(k=>[k,process.env[k]]))
+          assert.equal(ctx.GITHUB_ACTIONS,'true')
+          assert.doesNotThrow(()=>validate({...ctx,VITE_GRILLAD_DEMO:'1'}))
+          assert.doesNotThrow(()=>validate({...ctx,VITE_GRILLAD_API_URL:'https://synthetic-test.supabase.co/functions/v1/grillad'}))
+          assert.throws(()=>validate({...ctx,VITE_GRILLAD_HOSTED_REPLAY:'1'}),/GRILLAD_REPLAY_CI_ONLY/)
+          assert.throws(()=>validate({...ctx,GRILLAD_RELEASE:'1'}),/GRILLAD_RELEASE_BLOCKED/)
+          console.log("GD_VALIDATE 2 allowed 2 refused offline")
+          JS
+  isolated-tools:
+    if: github.repository_id == '1403444880' && github.ref == 'refs/heads/ci/grillad-15-immersif-20261229' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Isolation de la portée JVM
+        run: |
+          set -eu
+          cat > Scope.java <<'JAVA'
+          public class Scope {
+            record Result(String revision, String scope, int variant) {}
+            public static void main(String[] args) {
+              var a = new Result("A", "unit", 1);
+              var results = new java.util.HashSet<Result>();
+              if(!results.add(a) || results.add(a) || results.contains(new Result("B","unit",1)) ||
+                 results.contains(new Result("A","other",1)) || results.contains(new Result("A","unit",2))) throw new AssertionError();
+              System.out.println("GD_JAVA "+Runtime.version().feature()+" replay and scope rejected");
+            }
+          }
+          JAVA
+          "$JAVA_HOME_17_X64/bin/javac" --release 17 Scope.java
+          "$JAVA_HOME_17_X64/bin/java" Scope
+          test ! -c /dev/kvm || echo GD_KVM_DEVICE_PRESENT
+      - name: PostgreSQL 17 sans réseau et transaction annulée
+        run: |
+          set -eu
+          docker run --rm -i --network=none --user=postgres --entrypoint bash postgres:17 -eu -c '
+            data=$(mktemp -d)
+            initdb -D "$data" --auth-local=peer --auth-host=reject >/dev/null
+            pg_ctl -D "$data" -o "-k /tmp -h \"\"" -w start >/dev/null
+            psql -h /tmp -X -v ON_ERROR_STOP=1 -d postgres
+          ' <<'SQL'
+          CREATE TEMP TABLE sample(rev text, suite text, variant int, PRIMARY KEY(rev,suite,variant));
+          BEGIN;
+          INSERT INTO sample VALUES ('A','x',1), ('B','x',1), ('A','x',2);
+          INSERT INTO sample VALUES ('A','x',1) ON CONFLICT DO NOTHING;
+          SELECT 1/(count(*)=3)::int FROM sample;
+          ROLLBACK;
+          SELECT 1/(count(*)=0)::int FROM sample;
+          SELECT 'GD_SQL '||current_setting('server_version')||' duplicate rejected and rollback complete';
+          SQL
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Chromium hors ligne sur document synthétique
+        run: |
+          set -eu
+          npm install --ignore-scripts --no-audit --no-fund --no-save playwright-core@1.51.1
+          export CHROME_BIN="$(command -v google-chrome)"
+          node --input-type=module <<'JS'
+          import {chromium} from 'playwright-core'
+          import assert from 'node:assert/strict'
+          assert.equal(process.versions.node.split('.')[0],'22')
+          const b=await chromium.launch({executablePath:process.env.CHROME_BIN})
+          try {
+            const one=await b.newContext({offline:true})
+            const two=await b.newContext({offline:true})
+            const page=await one.newPage()
+            await page.setContent('<html dir="rtl" lang="ar"><button>لغة</button></html>')
+            assert.equal(await page.getByRole('button',{name:'لغة'}).count(),1)
+            assert.equal(await page.evaluate(()=>getComputedStyle(document.documentElement).direction),'rtl')
+            assert.equal(two.pages().length,0)
+            console.log("GD_CHROMIUM",b.version(),"node",process.version,"isolated contexts and RTL")
+          } finally {await b.close()}
+          JS
