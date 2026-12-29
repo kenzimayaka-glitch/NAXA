@@ -1,0 +1,202 @@
+name: Vigil · rapport distant de laboratoire
+on:
+  push:
+    branches: [ci/vigil-android-22b01305]
+    paths: ['.github/workflows/vigil-android-22b01305.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/vigil-android-22b01305' && github.event_name == 'push' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      SOURCE: 55d72b3dd31857dd509f220033a7e7b667bcb85c
+      CHECKSUM: a0d3b33aed418abaa035354ba9249ddefe3fc6a33d9ba925ac346141d36f623a
+      APP: vigil-android
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Recevoir uniquement les entrées de recette d’Audrey et vérifier leurs empreintes Git
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=ci%2Fvigil-android-22b01305'
+          for i in range(120):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  ids['sealed']+=json.loads(base64.b64decode(read(dest.replace('.json?', '.json.part?'))['content']))['sealed']
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          data=base64.b64decode(ids['sealed'],validate=True)
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          assert data[:32].hex()=='fe1461f2700f9d236425e8d93c73e9e650360e0d4b89e418d55ea6e7194bc421'
+          secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+          (Path(os.environ["RUNNER_TEMP"])/"channel").write_bytes(aes)
+          plain=AESGCM(aes).decrypt(data[32:44],data[44:],(os.environ['GITHUB_RUN_ID']+':'+os.environ['GITHUB_SHA']+':'+os.environ['SOURCE']).encode())
+          assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
+          pkg=json.loads(zlib.decompress(plain))
+          assert pkg['ref']==os.environ["SOURCE"]
+          for p,(mode,digest,size) in pkg['manifest'].items():
+              assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
+              b=base64.b64decode(pkg['files'][p])
+              assert len(b)==size and hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest, p
+              out=Path(p)
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+              out.chmod(int(mode[-3:],8))
+          (Path(os.environ["RUNNER_TEMP"])/"manifest.json").write_text(json.dumps(pkg["manifest"]))
+          print('SOURCE_OK',len(pkg['manifest']))
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Compiler les contrôles ciblés de Vigil
+        id: compile
+        run: |
+          set -eu
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 600 /dev/kvm
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;35.0.0' 'platform-tools' >/dev/null
+          cat > "$RUNNER_TEMP/central.gradle" <<'EOF'
+          settingsEvaluated { s ->
+              [s.pluginManagement.repositories, s.dependencyResolutionManagement.repositories].each { repos ->
+                  def mirror=repos.maven { url=uri('https://maven-central.storage-download.googleapis.com/maven2/') }
+                  repos.remove(mirror)
+                  repos.add(1,mirror)
+              }
+          }
+          allprojects { tasks.withType(Test).configureEach { systemProperty "robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2"; maxHeapSize="3g" } }
+          EOF
+          gradle -I "$RUNNER_TEMP/central.gradle" -p apps/android/naxa-security/standalone --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx5g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" :naxa-security:assembleDebug :naxa-security:assembleDebugAndroidTest >"$RUNNER_TEMP/build.log" 2>&1 || { sed -nE 's/^e: .*\/([^/]+\.kt:[0-9]+).*/COMPILE_ERROR \1/p' "$RUNNER_TEMP/build.log" | head -12; exit 1;  }
+          cat > "$RUNNER_TEMP/test.sh" <<'END'
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          device(){ adb -s emulator-5554 "$@"; }
+          test "$(device shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          pkg=cm.naxa.naxasecurity
+          ! device shell pm path "$pkg" | grep -q '^package:'
+          device install -t apps/android/naxa-security/build/outputs/apk/debug/*.apk
+          device install -t apps/android/naxa-security/build/outputs/apk/androidTest/debug/*.apk
+          trap 'device uninstall "$pkg.test" >/dev/null; device uninstall "$pkg" >/dev/null' EXIT
+          cd "$RUNNER_TEMP"
+          if [ "$1" = exportReport ]; then
+            umask 077
+            head -c 32 /dev/urandom > cred
+          else
+            device shell -T run-as "$pkg" sh -c "'cat > cache/report.vgr'" < restored
+          fi
+          device shell -T run-as "$pkg" sh -c "'cat > cache/credential'" < cred
+          device shell am instrument -w -r -e class "$pkg.VigilRemoteReportTest#$1" "$pkg.test/androidx.test.runner.AndroidJUnitRunner" > result
+          grep -Eo 'OK \(1 test\)|Vigil[A-Za-z]+.kt:[0-9]+|stack=[A-Za-z.0-9_$]+' result | head -12 || :
+          grep -q 'OK (1 test)' result
+          if [ "$1" = exportReport ]; then
+            device exec-out run-as "$pkg" cat cache/report.vgr > original
+            python3 - <<'PY'
+          from pathlib import Path
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          import hashlib,os
+          data=Path('original').read_bytes()
+          assert data[:4]==b'VGR1'
+          iv=os.urandom(12)
+          Path('out.bin').write_bytes(iv+AESGCM(Path('channel').read_bytes()).encrypt(iv,data,(os.environ['GITHUB_RUN_ID']+':out').encode()))
+          Path('digest').write_bytes(hashlib.sha256(data).digest())
+          print("VIGIL_EXPORT",len(data),hashlib.sha256(data).hexdigest())
+          Path('original').unlink()
+          PY
+          else
+            echo VIGIL_RESTORED
+          fi
+          END
+      - name: Installation A
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          avd-name: vgexp
+          api-level: 35
+          arch: x86_64
+          target: default
+          script: bash "$RUNNER_TEMP/test.sh" exportReport
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sealed-vigil-${{ github.run_id }}
+          path: ${{ runner.temp }}/out.bin
+          retention-days: 1
+      - name: Réception privée
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP"
+          rm -f out.bin
+          python3 - <<'PY'
+          import os,urllib.request,urllib.error,base64,time,json,hashlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          run=os.environ['GITHUB_RUN_ID']
+          path='https://api.github.com/repos/'+os.environ['GITHUB_REPOSITORY']+'/contents/.github/ci-audrey/'+run+'-return.json?ref=ci%2Fvigil-android-22b01305'
+          for i in range(180):
+              try:
+                  req=urllib.request.Request(path,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN']})
+                  with urllib.request.urlopen(req,timeout=15) as r: b=base64.b64decode(base64.b64decode(json.load(r)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(7)
+          else: raise SystemExit('timeout')
+          data=AESGCM(Path('channel').read_bytes()).decrypt(b[:12],b[12:],(run+':in').encode())
+          assert hashlib.sha256(data).digest()==Path('digest').read_bytes()
+          Path('restored').write_bytes(data)
+          print("VIGIL_IMPORT",len(data),hashlib.sha256(data).hexdigest())
+          PY
+      - name: Installation B
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          avd-name: vgimp
+          api-level: 35
+          arch: x86_64
+          target: default
+          script: bash "$RUNNER_TEMP/test.sh" restoreReport
+      - name: Retrait
+        if: always()
+        run: rm -f "$RUNNER_TEMP"/{cred,channel,digest,out.bin,original,restored,result,one-use.key,manifest.json,build.log} recipient.txt
