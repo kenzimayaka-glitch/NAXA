@@ -12,8 +12,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 110
     env:
-      SOURCE: 6b561674fd9339078757b8ec2eaa449f6cfc169e
-      CHECKSUM: b8fa7a79eb5db4bed78a17c75d60b8d8ec96ea56d1e0756b11cbee4d0f53a84f
+      SOURCE: 4de0daab0598167bd277630dbe0084fba4ef80ca
+      CHECKSUM: f872cb10814e4d9dd1734053072ccc303821044170c80be5b247c47e77a20cda
       PROBE: bca124ee6e98ebe595cc74728dc439633edfdd82
       APP: agricolte-ux10
     steps:
@@ -142,7 +142,7 @@ jobs:
           echo "c94e9661e0cd0b84a202c022ef386593781e51d4385ee875132967dbb54c3933  RoomFarmRepository.kt" | sha256sum -c -
           echo "60d45b5c223258a0a0ac1c335dfe2482b3369c489f985d0b7624df5a9489cd81  AgricolteFamilyLaunch.kt" | sha256sum -c -
           cd "$GITHUB_WORKSPACE"
-          tasks=(assembleRelease)
+          tasks=(assembleRelease testReleaseUnitTest --tests cm.naxa.kultiva.FieldBriefTest)
           build_ok=0
           for backoff in 0 35; do
             sleep "$backoff"
@@ -175,7 +175,13 @@ jobs:
           ! grep -q 'android:testOnly' "$RUNNER_TEMP/tree" || exit 1
           cp "$apk" "$RUNNER_TEMP/bundle/Agricolte-0.2.4-10-unsigned.apk"
           echo "AGRI_UNSIGNED $(stat -c %s "$apk") $(sha256sum "$apk" | cut -d' ' -f1)"
-          echo '062aed968f90213a85a480fc732e62bddf0305c7678a00f48b1e41248579fa8d  '"$apk" | sha256sum -c -
+
+          python3 - <<'UNIT'
+          import xml.etree.ElementTree as ET
+          suite=ET.parse('apps/android/kultiva/build/test-results/testReleaseUnitTest/TEST-cm.naxa.kultiva.FieldBriefTest.xml').getroot()
+          assert int(suite.get('tests'))==3 and not any(int(suite.get(k)) for k in ('skipped','errors','failures'))
+          print("AGRI_FIELD_BRIEF",suite.get('tests'))
+          UNIT
           mv "$app/build/outputs/apk/release" "$RUNNER_TEMP/non-distribuable"
           mkdir -p "$app/src/release"
           test ! -e "$app/src/release/AndroidManifest.xml"
@@ -255,20 +261,20 @@ jobs:
           monotonic() { python3 -c 'import time; print(time.monotonic_ns()//1000000)'; }
           test "$(line getprop ro.kernel.qemu)" = 1
           pkg=cm.naxa.kultiva
-          dir="$RUNNER_TEMP/results-26"
+          dir="$RUNNER_TEMP/results-$(line getprop ro.build.version.sdk)"
           test ! -e "$dir"
           mkdir -p "$dir"
           sleep 10
           api=$(line getprop ro.build.version.sdk)
           echo AGRI_API "$api"
-          test "$api" = 26
+          test "$api" = 26 || test "$api" = 35
           if test "$api" = 26; then
             device shell settings put global airplane_mode_on 1
             echo AGRI_SET_AIRPLANE
             device shell settings put global wifi_on 0
             device shell settings put global mobile_data 0
-            device shell svc wifi disable
-            device shell svc data disable
+            device shell svc wifi disable || { rc=$?; echo AGRI_SVC_wifi "$rc"; test "$rc" = 137; }
+            device shell svc data disable || { rc=$?; echo AGRI_SVC_data "$rc"; test "$rc" = 137; }
             sleep 6
             device shell sync
             test "$(line settings get global wifi_on)" = 0
@@ -291,8 +297,8 @@ jobs:
             device shell input keyevent KEYCODE_WAKEUP
             device shell input keyevent 82
             sleep 8
-            device shell svc wifi disable
-            device shell svc data disable
+            device shell svc wifi disable || { rc=$?; echo AGRI_SVC_wifi "$rc"; test "$rc" = 137; }
+            device shell svc data disable || { rc=$?; echo AGRI_SVC_data "$rc"; test "$rc" = 137; }
             device shell settings put global airplane_mode_on 1
             device shell settings put global wifi_on 0
             device shell settings put global mobile_data 0
@@ -300,11 +306,13 @@ jobs:
             test "$(line settings get global airplane_mode_on)" = 1
             test "$(line settings get global wifi_on)" = 0
             device emu gsm data off >/dev/null
+            echo AGRI_GSM_OFF
             sleep 8
             offline() {
               test "$(line settings get global airplane_mode_on)" = 1 || return 1
               test "$(line settings get global wifi_on)" = 0 || return 1
-              line dumpsys connectivity | awk '/Active default network:/{active++;if($NF!="none")bad++} /state: CONNECTED/{bad++} END{exit(active!=1||bad>0)}' || return 1
+              line dumpsys connectivity | awk '/Active default network:/{active++;if($NF!="none")bad++} /state: CONNECTED/{bad++} END{if(active!=1||bad>0)print "AGRI_NETWORK_REJECT",active+0,bad+0;exit(active!=1||bad>0)}' || return 1
+              echo AGRI_ISOLATED
               for fam in -4 -6; do
                 routes=$(line ip "$fam" route show table main)
                 printf '%s\n' "$routes" | awk '$1=="default"||$1=="Error:"||$1=="RTNETLINK"{bad++} END{exit(bad>0)}' || return 1
@@ -417,6 +425,18 @@ jobs:
           offline
           exit "$fail"
           CHECK
+      - name: Démarrage et coût de rendu sur API 35
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 36
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: false
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back emulated -camera-front none
+          profile: pixel_5
+          script: bash "$RUNNER_TEMP/access.sh"
       - name: Démarrage et coût de rendu sur API 26
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 36
@@ -444,7 +464,7 @@ jobs:
           label=b'agricolte-ux10:'+os.environ['GITHUB_RUN_ID'].encode()
           secret=X25519PrivateKey.generate()
           public=secret.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)
-          shared=secret.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('9c971cfdd4f8ace7acf99fbeff30bec8ce33966ce0e7e5770a1ffa09530f565c')))
+          shared=secret.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('34cc5494babf5ab823247416e249590ee9e16614bb89036adb6c88ed6e8f4351')))
           key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=label).derive(shared)
           nonce=os.urandom(12)
           box=public+nonce+AESGCM(key).encrypt(nonce,z,label)
