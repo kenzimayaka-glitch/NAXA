@@ -1,0 +1,206 @@
+name: Finance 0.21 vers 0.31 · originaux privés
+on:
+  push:
+    branches: [ci/naxa-finance-upgrade-031]
+    paths: [.github/workflows/finance-031-upgrade.yml]
+permissions:
+  contents: read
+jobs:
+  receipts:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa-finance-upgrade-031' && github.actor == 'kenzimayaka-glitch' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    steps:
+      - name: Destinataire éphémère
+        id: key
+        shell: python
+        run: |
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          import pathlib,os
+          os.umask(0o077)
+          k=X25519PrivateKey.generate()
+          pathlib.Path(os.environ['RUNNER_TEMP'],'recipient.key').write_bytes(k.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=k.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          pathlib.Path('public.txt').write_text(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as out: print('pub='+pub,file=out)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: finance-031-recipient-${{ steps.key.outputs.pub }}
+          path: public.txt
+          retention-days: 1
+      - name: Réception et identités binaires
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import os,sys,base64,hashlib,re,time,urllib.request,concurrent.futures,subprocess
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          os.umask(0o077)
+          sys.tracebacklimit=0
+          root=Path(os.environ['RUNNER_TEMP'])
+          path=root/'recipient.key'
+          key=X25519PrivateKey.from_private_bytes(path.read_bytes())
+          path.unlink()
+          def download(name,attempts):
+              for _ in range(attempts):
+                  url='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/finance-031-packets/'+name+'?ref=ci%2Fnaxa-finance-upgrade-031&t='+str(time.time_ns())
+                  req=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github.raw+json','Cache-Control':'no-cache'})
+                  try:
+                      with urllib.request.urlopen(req,timeout=20) as r:return r.read(8500000)
+                  except OSError:time.sleep(6)
+              raise SystemExit('No receipt')
+          names=download('index',122).decode().splitlines()
+          assert len(names) in range(10,130) and len(set(names))==len(names)
+          def get(name):
+              assert re.fullmatch('v(21|31)-[0-9]{3}',name)
+              label=('finance-upgrade:'+os.environ['GITHUB_RUN_ID']+':'+name).encode()
+              x=download(name,5)
+              aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=label).derive(key.exchange(X25519PublicKey.from_public_bytes(x[:32])))
+              return AESGCM(aes).decrypt(x[32:44],x[44:],label)
+          for version,expected in [(21,'a696db2744c578660bf6d13264557f787863c642c13fb53cb30ab51aba182237'),(31,'2d46a61a139cf00f8c17c27522bf981ecfd35e3a4e45123aab053deebca053fb')]:
+              with concurrent.futures.ThreadPoolExecutor(5) as pool:
+                  buf=b''.join(pool.map(get,sorted(x for x in names if x.startswith('v'+str(version)))))
+              assert hashlib.sha256(buf).hexdigest()==expected
+              (root/(str(version)+'.apk')).write_bytes(buf)
+              print('Received',version,len(buf),expected)
+      - name: Contrôle des deux schémas, du certificat et de l’alignement
+        shell: python
+        run: |
+          import os,sys,subprocess,re,hashlib
+          from pathlib import Path
+          sys.tracebacklimit=0
+          t=max([p for p in (Path(os.environ['ANDROID_HOME'])/'build-tools').iterdir() if re.fullmatch('[0-9]+[.][0-9]+[.][0-9]+',p.name)],key=lambda p:tuple(map(int,p.name.split('.'))))
+          for version in ('21','31'):
+              apk=Path(os.environ['RUNNER_TEMP'],version+'.apk')
+              def call(tool,*args):
+                  p=subprocess.run([t/tool,*args,apk],capture_output=True,timeout=60)
+                  if p.returncode:raise SystemExit('Failed '+tool)
+                  return p.stdout.decode(errors='replace')
+              out=call('apksigner','verify','--verbose','--print-certs')
+              for v in (2,3):assert re.search('(?m)^Verified using v'+str(v)+' scheme.*: true\\s*$',out)
+              assert re.search('(?m)^Number of signers: 1\\s*$',out)
+              pem=call('apksigner','verify','--print-certs-pem')
+              assert pem.count('BEGIN CERTIFICATE')==1
+              der=subprocess.run(['openssl','x509','-outform','DER'],input=pem.encode(),capture_output=True,check=True).stdout
+              cert=hashlib.sha256(der).hexdigest()
+              assert cert=='bf466e564929e349de80e889dc774a18ca724d6b2da1866d16f2acf8d6ed0559'
+              call('zipalign','-c','4')
+              details=call('aapt','dump','badging')
+              assert "package: name='cm.naxa.finance' versionCode='"+version+"' versionName='0."+version+"'" in details
+              assert 'application-debuggable' not in details and 'application-testOnly' not in details
+              print('APK_OK',version,'v2 v3 zipalign4',cert)
+      - name: Préparer les seuls émulateurs
+        id: prepared
+        run: |
+          sudo chmod 666 /dev/kvm
+          cat > "$RUNNER_TEMP/verify.sh" <<'VERIFY'
+          #!/bin/bash
+          set -euo pipefail
+          umask 077
+          api=$1
+          pkg=cm.naxa.finance
+          a(){ "$ANDROID_HOME/platform-tools/adb" -s emulator-5554 "$@"; }
+          shell(){ a shell "$@" | tr -d '\r'; }
+          test "$(shell getprop ro.kernel.qemu)" = 1
+          test "$(shell getprop ro.build.version.sdk)" = "$api"
+          cd "$RUNNER_TEMP"
+          echo "Verified emulator $api"
+          shell settings put global airplane_mode_on 1
+          if [ "$api" -ge 30 ]; then shell cmd connectivity airplane-mode enable >/dev/null; else shell am broadcast -a android.intent.action.AIRPLANE_MODE --ez state true >/dev/null; fi
+          shell svc wifi disable
+          shell svc data disable
+          shell svc power stayon true
+          shell wm dismiss-keyguard
+          sleep 2
+          test "$(shell settings get global airplane_mode_on)" = 1
+          test -z "$(shell ip route | grep '^default ' || true)"
+          test -z "$(shell ip -6 route | grep '^default ' || true)"
+          if shell pm path "$pkg" | grep -q '^package:'; then exit 10; fi
+          state(){
+           shell dumpsys package "$pkg" > "state-$api"
+           grep -Eq "^ *versionCode=$1( |$)" "state-$api"
+           grep -Eq "^ *versionName=0[.]$1[[:space:]]*$" "state-$api"
+           local src="$(shell pm path "$pkg" | head -1 | sed 's/^package://')"
+           test -n "$src"
+           a pull "$src" "$RUNNER_TEMP/base-$api.apk" >/dev/null 2>&1
+           cmp "$1.apk" "base-$api.apk"
+           rm "base-$api.apk"
+           echo "API$api installed binary identical $1"
+          }
+          start(){
+           local launch pid
+           launch="$(shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p "$pkg" | tail -1)"
+           [[ $launch == "$pkg/"* ]]
+           shell logcat -b crash -b events -c
+           shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$launch" > "launch-$api"
+           grep -q 'Status: ok' "launch-$api"
+           sleep 2
+           pid="$(shell pidof "$pkg")"
+           [[ $pid =~ ^[0-9]+$ ]]
+           sleep 8
+           test "$pid" = "$(shell pidof "$pkg")"
+           shell logcat -d -b crash > "crash-$api"
+           shell logcat -d -b events -s am_anr:I am_crash:I > "events-$api"
+           if grep -Fq "$pkg" "crash-$api" "events-$api";then exit 11;fi
+           echo "API$api launcher stable $1"
+          }
+          identity(){
+           sed -n -E 's/^ *(userId|appId)=([0-9]+).*$/uid=\2/p;s/^ *(firstInstallTime=.*)$/\1/p;s/.*ceDataInode=([0-9]+).*/data=\1/p' "state-$api" | sort -u
+          }
+          a install --no-streaming 21.apk > "install-$api"
+          grep -q 'Success' "install-$api"
+          state 21
+          start 21
+          shell am force-stop "$pkg"
+          identity > "before-$api"
+          grep -q '^uid=' "before-$api"
+          grep -q '^firstInstallTime=' "before-$api"
+          probe="/sdcard/Android/data/$pkg/files/qa-031.txt"
+          token="$(openssl rand -hex 16)"
+          have=0
+          if shell mkdir -p "$(dirname "$probe")" >/dev/null 2>&1 && shell "echo '$token' > '$probe'" >/dev/null 2>&1 && test "$(shell cat "$probe")" = "$token"; then have=1; fi
+          a install --no-streaming -r 31.apk > "upgrade-$api"
+          grep -q 'Success' "upgrade-$api"
+          state 31
+          identity > "after-$api"
+          cmp -s "before-$api" "after-$api"
+          echo "API$api uid and first install time retained"
+          if grep -Eq '^data=[1-9]' "after-$api"; then echo "API$api ceDataInode retained"; fi
+          start 31
+          shell am force-stop "$pkg"
+          start 31
+          if test "$have" = 1; then
+           test "$(shell cat "$probe")" = "$token"
+           echo "API$api synthetic external marker retained"
+          else echo "API$api external marker unavailable"; fi
+          echo "UPGRADE_FINANCE_OK API$api"
+          VERIFY
+          echo 'go=yes' >> "$GITHUB_OUTPUT"
+      - name: Mise à niveau isolée API 26
+        if: ${{ !cancelled() && steps.prepared.outputs.go == 'yes' }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 26
+          arch: x86_64
+          target: google_apis
+          emulator-port: 5554
+          disable-animations: true
+          script: bash "$RUNNER_TEMP/verify.sh" 26
+      - name: Mise à niveau isolée API 35
+        if: ${{ !cancelled() && steps.prepared.outputs.go == 'yes' }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          emulator-port: 5554
+          disable-animations: true
+          script: bash "$RUNNER_TEMP/verify.sh" 35
+      - name: Purge
+        if: always()
+        run: rm -f "$RUNNER_TEMP/recipient.key" "$RUNNER_TEMP/"*.apk "$RUNNER_TEMP/verify.sh"
