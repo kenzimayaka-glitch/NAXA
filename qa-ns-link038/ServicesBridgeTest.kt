@@ -109,14 +109,13 @@ class ServicesBridgeTest {
     check(trusted.poster()==url)
     check(cardFrame(posterBitmap(url))==null)
  }
+ @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
  @Test fun webPngToAndroidOrder()=runBlocking {
     val client=Client()
     val card=client.join()
     val view=client.web("refresh")
     val bytes=java.util.Base64.getDecoder().decode(view.getString("qr").substringAfter("base64,"))
-    val png=javax.imageio.ImageIO.read(bytes.inputStream())
-    val pixels=png.getRGB(0,0,png.width,png.height,null,0,png.width)
-    val bitmap=android.graphics.Bitmap.createBitmap(pixels,png.width,png.height,android.graphics.Bitmap.Config.ARGB_8888)
+    val bitmap=checkNotNull(android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.size))
     val scanned=checkNotNull(cardFrame(bitmap))
     check(scanned==card)
     val a=CardBridge(session("a"),site,program,Client()::post)
