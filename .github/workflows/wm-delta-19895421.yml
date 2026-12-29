@@ -1,4 +1,4 @@
-name: WideMeet · code 8 · interactions et interruption dyn8
+name: WideMeet · Code 8 · mesure cadencée et démarrage à froid
 on:
   push:
     branches: ['qa/widemeet-delta-19895421']
@@ -8,16 +8,10 @@ permissions:
 jobs:
   delta:
     runs-on: ubuntu-24.04
-    timeout-minutes: 49
+    timeout-minutes: 30
     env:
       SOURCE: 31914faba44863117e65a1ef355cda0599f542b8
-      LAB: 31914faba44863117e65a1ef355cda0599f542b8
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: f3974bebef8e5e99999a02d6387d034375924ede
-          persist-credentials: false
-          sparse-checkout: integration/FAMILLE-NAXA
       - name: Créer une clé de réception à usage unique
         id: key
         run: |
@@ -44,7 +38,7 @@ jobs:
           keyfile=pathlib.Path(os.environ['RUNNER_TEMP'])/'receiver.pem'
           private=serialization.load_pem_private_key(keyfile.read_bytes(),password=None)
           keyfile.unlink()
-          key=HKDF(hashes.SHA256(),32,None,b'wm-delta').derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('797a7dd39aa69d3c27156190f3f0922e15e879810058fb1fa8836a301598aa48'))))
+          key=HKDF(hashes.SHA256(),32,None,b'wm-delta').derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('267b31bfb82ef4cb30b89ba7986f60507093c1496eae572f5898bb7219a77049'))))
           req=urllib.request.Request('https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/wm-delta.capsule?ref=qa%2Fwidemeet-delta-19895421',headers={'Authorization':'Bearer '+os.environ.pop('GH_TOKEN'),'Accept':'application/vnd.github.raw+json'})
           for attempt in range(42):
               try:
@@ -56,147 +50,48 @@ jobs:
                   time.sleep(10)
           else:raise SystemExit('No capsule')
           manifest=data['manifest']
-          assert hashlib.sha256(manifest.encode()).hexdigest()=='1b4ccd98be615d01d315fec31b5cf00a1460e498b97dc02dfa2a37b020c8d55f'
+          assert hashlib.sha256(manifest.encode()).hexdigest()=='477a4c3cd45013c027598e43ec6bfd3cefaae9d0492367ee80ea4d7cd39e5b5e'
           files={}
           for i,part in enumerate(data['parts']):
               blob=base64.b64decode(part)
               payload=AESGCM(key).decrypt(blob[:12],blob[12:],str(i).encode())
               files.update(json.loads(zlib.decompress(payload)))
           expected=json.loads(manifest)
-          assert files.keys() <= expected.keys() and len(expected)==138
+          assert files.keys()==expected.keys()
           os.umask(0o077)
           for path,h in expected.items():
-              raw=base64.b64decode(files[path]) if path in files else (pathlib.Path("integration/FAMILLE-NAXA")/path).read_bytes()
+              raw=base64.b64decode(files[path])
               assert hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\x00'+raw).hexdigest()==h
               out=pathlib.Path(path)
               assert not out.is_absolute() and '..' not in out.parts
               out.parent.mkdir(parents=True,exist_ok=True)
               out.write_bytes(raw)
-          endpoint=pathlib.Path('scripts/widemeet/host/lab/entry.url').read_text()
-          assert endpoint.startswith('https://') and endpoint.endswith('/functions/v1/widemeet-auth') and not any(x.isspace() for x in endpoint)
-          with open(os.environ['GITHUB_ENV'],'a') as env:env.write("ORG_GRADLE_PROJECT_WM_AUTH_FUNCTION_URL="+endpoint+"\n")
-          print("WM_OFFLINE_DEBUG")
-          print('Verified files',len(expected))
+          print('Verified files',len(files))
           PY
-      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
-        if: ${{ !cancelled() && steps.receive.outcome == 'success' }}
-        with:
-          java-version: '17'
-          distribution: temurin
-      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
-        if: ${{ !cancelled() && steps.receive.outcome == 'success' }}
-        with:
-          gradle-version: '8.14.3'
-          cache-disabled: true
-      - id: compile
-        name: Compiler uniquement le banc dynamique
-        working-directory: apps/android/widemeet/standalone
+      - name: Mesurer les délais de la chaîne locale
         run: |
           set -euo pipefail
-          sudo chown "$(id -u):$(id -g)" /dev/kvm
-          sudo chmod 600 /dev/kvm
-          timeout 15m gradle --no-daemon -PWM_AUTH_FUNCTION_URL=https://127.0.0.1:1/functions/v1/widemeet-auth --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process -PWM_MEDIA_ENABLED=true -PWM_CONNECT_ENABLED=true -PWM_PUSH_ENABLED=true -PWM_MAIL_ENABLED=true -PWM_CHAT_MEDIA_ENABLED=true -PWM_SUPPORT_RECOVERY_ENABLED=true -PWM_RECOVERY_ENABLED=true -PWM_REPORTS_ENABLED=true -PWM_EXTERNAL_ENABLED=true -PWM_NOTICES_ENABLED=true -PWM_PRESENCE_ENABLED=true -PWM_RECORDING_STORAGE_ENABLED=true -PWM_SERIES_ENABLED=true -PWM_MINUTES_ENABLED=true :widemeet:assembleDebug :widemeet:assembleDebugAndroidTest > "$RUNNER_TEMP/g" 2>&1 || {
-            echo WM_BUILD_FAILURE
-            grep -oE '[A-Za-z0-9_]+\.kt:[0-9:]+( [A-Za-z ]+)?|^Execution failed for task [^ ]+' "$RUNNER_TEMP/g" | head -20 | sed 's/^/WM_COMPILE /' || true
+          echo WM_NCPU $(nproc)
+          if [ "$(nproc)" -lt 4 ];then echo WM_BENCH_UNAVAILABLE; exit 1;fi
+          umask 077
+          d="$RUNNER_TEMP"
+          sudo apt-get update -qq >/dev/null
+          sudo apt-get install -y -qq espeak-ng ffmpeg >/dev/null
+          python3 -m venv "$d/asr"
+          export PY="$d/asr/bin/python" MODEL="$d/model"
+          "$PY" -m pip install -q -r scripts/widemeet/asr-requirements.txt
+          mkdir "$MODEL"
+          rev=08e178d48790749d25932bbc082711ddcfdfbc4f
+          echo WM_MODEL_REV "$rev"
+          for file in config.json model.bin tokenizer.json vocabulary.txt; do
+            curl --retry 2 -fsSL "https://huggingface.co/Systran/faster-whisper-medium/resolve/$rev/$file" -o "$MODEL/$file"
+          done
+          export WM_LIVE_ASR_MODEL="$MODEL"
+          node scripts/widemeet/host/lab/timing.mjs > "$d/result.log" 2>&1 || {
+            grep -E '^WM_[A-Z_]+[0-9 ]*$' "$d/result.log" || true
+            grep -oE 'timing\.mjs:[0-9]+|^(AssertionError|TypeError|Error|RangeError)' "$d/result.log" | sed 's/^/WM_DIAG /' || true
             exit 1
           }
-      - name: Interactions sur émulateur API 35
-        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 35
-          arch: x86_64
-          target: google_apis
-          profile: pixel_6
-          ram-size: 2048M
-          disable-animations: false
-          avd-name: wm35
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -dns-server 127.0.0.1
-          script: |
-            adb -s emulator-5554 shell svc data disable
-            adb -s emulator-5554 shell svc wifi disable
-            adb -s emulator-5554 shell settings put secure show_ime_with_hard_keyboard 1
-            adb -s emulator-5554 shell settings put global animator_duration_scale 1
-            adb -s emulator-5554 install apps/android/widemeet/build/outputs/apk/debug/*-debug.apk
-            adb -s emulator-5554 install apps/android/widemeet/build/outputs/apk/androidTest/debug/*-debug-androidTest.apk
-            adb -s emulator-5554 shell wm dismiss-keyguard
-            timeout 380 adb -s emulator-5554 shell am instrument -w -r -e wm_lab local -e class 'cm.naxa.widemeet.InteractionDeltaTest' cm.naxa.widemeet.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/cold-35-batch0"
-      - name: Mesures API 35
-        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
-        run: |
-          python3 - <<'PY'
-          import os,re,pathlib
-          def read(k):
-              return (pathlib.Path(os.environ['RUNNER_TEMP'])/('cold-35-'+k)).read_text()
-          ok=True
-          events=[]
-          for tag,n in [('batch0',6)]:
-              s=read(tag)
-              for body,code in re.findall(r'(.*?)INSTRUMENTATION_STATUS_CODE: (-?\d+)',s,re.S):
-                  if code=='1':continue
-                  events.append([tag,code,re.findall(r'INSTRUMENTATION_STATUS: test=([a-zA-Z]+)',body),re.findall(r'[a-zA-Z]+(?:Test|Panel|Activity|Preferences|Interaction).kt:\d+',body)[:4],re.findall(r'[A-Za-z]+(?:Error|Exception)\b|No node|Expected exactly|Failed to|Check failed|[0-9]+ nodes|Failed asserting|TextLayout|Assertion failed|Unexpected',body)[:4]])
-                  print("WM_CASE",35,code,re.findall(r'INSTRUMENTATION_STATUS: test=([a-zA-Z]+)',body),re.findall(r'[a-zA-Z]+(?:Test|Panel|Activity|Preferences|Interaction).kt:\d+',body)[:4],re.findall(r'[A-Za-z]+(?:Error|Exception)\b|No node|Expected exactly|Failed to|Check failed|[0-9]+ nodes',body)[:3])
-              print('WM_TOTAL',tag,n,s.count('INSTRUMENTATION_STATUS_CODE: 0'),('INSTRUMENTATION_CODE: -1' in s))
-              ok &= ('OK ('+str(n)+(' test)' if n==1 else ' tests)')) in s and s.count('INSTRUMENTATION_STATUS_CODE: 0')==n
-          import json
-          (pathlib.Path(os.environ['RUNNER_TEMP'])/'verdict-35.json').write_text(json.dumps(dict(events=events,ok=ok)))
-          assert ok
-          PY
-      - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
-        with:
-          name: wm-verdict-35
-          path: ${{ runner.temp }}/verdict-35.json
-          retention-days: 1
-
-      - name: Interactions sur émulateur API 26
-        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 26
-          arch: x86
-          target: google_apis
-          profile: pixel_2
-          ram-size: 2048M
-          disable-animations: false
-          avd-name: wm26
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -dns-server 127.0.0.1
-          script: |
-            adb -s emulator-5554 shell svc data disable
-            adb -s emulator-5554 shell svc wifi disable
-            adb -s emulator-5554 shell settings put secure show_ime_with_hard_keyboard 1
-            adb -s emulator-5554 shell settings put global animator_duration_scale 1
-            adb -s emulator-5554 install apps/android/widemeet/build/outputs/apk/debug/*-debug.apk
-            adb -s emulator-5554 install apps/android/widemeet/build/outputs/apk/androidTest/debug/*-debug-androidTest.apk
-            adb -s emulator-5554 shell wm dismiss-keyguard
-            timeout 380 adb -s emulator-5554 shell am instrument -w -r -e wm_lab local -e class 'cm.naxa.widemeet.InteractionDeltaTest' cm.naxa.widemeet.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/cold-26-batch0"
-      - name: Mesures API 26
-        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
-        run: |
-          python3 - <<'PY'
-          import os,re,pathlib
-          def read(k):
-              return (pathlib.Path(os.environ['RUNNER_TEMP'])/('cold-26-'+k)).read_text()
-          ok=True
-          events=[]
-          for tag,n in [('batch0',6)]:
-              s=read(tag)
-              for body,code in re.findall(r'(.*?)INSTRUMENTATION_STATUS_CODE: (-?\d+)',s,re.S):
-                  if code=='1':continue
-                  events.append([tag,code,re.findall(r'INSTRUMENTATION_STATUS: test=([a-zA-Z]+)',body),re.findall(r'[a-zA-Z]+(?:Test|Panel|Activity|Preferences|Interaction).kt:\d+',body)[:4],re.findall(r'[A-Za-z]+(?:Error|Exception)\b|No node|Expected exactly|Failed to|Check failed|[0-9]+ nodes|Failed asserting|TextLayout|Assertion failed|Unexpected',body)[:4]])
-                  print("WM_CASE",26,code,re.findall(r'INSTRUMENTATION_STATUS: test=([a-zA-Z]+)',body),re.findall(r'[a-zA-Z]+(?:Test|Panel|Activity|Preferences|Interaction).kt:\d+',body)[:4],re.findall(r'[A-Za-z]+(?:Error|Exception)\b|No node|Expected exactly|Failed to|Check failed|[0-9]+ nodes',body)[:3])
-              print('WM_TOTAL',tag,n,s.count('INSTRUMENTATION_STATUS_CODE: 0'),('INSTRUMENTATION_CODE: -1' in s))
-              ok &= ('OK ('+str(n)+(' test)' if n==1 else ' tests)')) in s and s.count('INSTRUMENTATION_STATUS_CODE: 0')==n
-          import json
-          (pathlib.Path(os.environ['RUNNER_TEMP'])/'verdict-26.json').write_text(json.dumps(dict(events=events,ok=ok)))
-          assert ok
-          PY
-      - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
-        with:
-          name: wm-verdict-26
-          path: ${{ runner.temp }}/verdict-26.json
-          retention-days: 1
-
+          grep -E '^WM_[A-Z_]+[0-9 ]*$' "$d/result.log"
       - if: always()
-        run: rm -rf apps packages integration scripts "$RUNNER_TEMP/g" "$RUNNER_TEMP"/cold-* "$RUNNER_TEMP/receiver.pem"
+        run: rm -rf scripts packages "$RUNNER_TEMP/receiver.pem" "$RUNNER_TEMP/result.log" "$RUNNER_TEMP/model" "$RUNNER_TEMP/asr"
