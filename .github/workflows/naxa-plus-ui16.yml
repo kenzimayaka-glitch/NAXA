@@ -1,0 +1,143 @@
+name: NAXA Plus UI 16 stats 8
+on:
+  push:
+    branches: [ci/naxa-plus-ui16-20261229]
+    paths: [.github/workflows/naxa-plus-ui16.yml]
+permissions:
+  contents: read
+jobs:
+  entry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa-plus-ui16-20261229' && github.run_attempt == 1
+    env:
+      APP: naxaplus16
+      SOURCE: ac96791b72923fcc9ee233fdb462247d3f526edf
+      CHECKSUM: c5a065c26cdc1caa4893092d9e141cd359ef0bad0b9ef5a1c3483533b8b996c24606ff899e86fe9a21655727df7a969ca51115a3ce0838f19fd2fd901ea61248
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 -m pip install --user PyNaCl==1.5.0
+          python3 - <<'PY'
+          from nacl.public import PrivateKey
+          from pathlib import Path
+          import os
+          private=PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(bytes(private))
+          pub=bytes(private.public_key).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - uses: actions/checkout@v4
+        with:
+          ref: 19579ba43f11a0666ca7c0b6004f37a438b77807
+          path: inventory
+          persist-credentials: false
+          sparse-checkout: sources/NAXA
+      - name: Contrôler les empreintes de chaque entrée privée avant compilation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from nacl.public import Box,PrivateKey,PublicKey
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          print('SHA CI',os.environ['GITHUB_SHA'])
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=ci%2Fnaxa-plus-ui16-20261229'
+          for i in range(90):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          data=b''.join(base64.b64decode(read("git/blobs/"+sha)['content']) for sha in ids)
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=PrivateKey(f.read_bytes())
+          f.unlink()
+          plain=Box(key,PublicKey(data[:32])).decrypt(data[32:])
+          assert hashlib.sha512(plain).hexdigest()==os.environ["CHECKSUM"]
+          pkg=json.loads(plain)
+          assert pkg['ref']==os.environ["SOURCE"]
+
+          for p,(mode,digest,size) in pkg['manifest'].items():
+              assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
+              source=Path('inventory/sources/NAXA')/pkg.get('cache',{}).get(p,p)
+              b=base64.b64decode(pkg['files'][p]) if p in pkg['files'] else source.read_bytes()
+              assert len(b)==size and hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest, p
+              out=Path(p)
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+              out.chmod(int(mode[-3:],8))
+          print('Fichiers vérifiés',len(pkg['manifest']),'Audrey',pkg['ref'])
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Assemble lab only
+        run: |
+          mkdir -p proof
+          cd android
+          gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process -PNAXA_PARALLEL_ALPHA=true -PNAXA_BASE_URL=https://naxa.invalid -PSUPABASE_URL=https://supabase.invalid -PSUPABASE_ANON_KEY=lab-only :app:assembleDebug :app:assembleDebugAndroidTest
+          sha256sum app/build/outputs/apk/debug/*.apk | tee ../proof/sha.txt
+      - name: KVM et données synthétiques
+        run: |
+          sha256sum android/app/build/outputs/apk/debug/*.apk > proof/apk.sha
+          sudo chmod 666 /dev/kvm
+          cat > run-tests.sh <<'SCRIPT'
+          set -eu
+          adb install -t $(find android/app/build/outputs/apk/debug -name '*.apk' | head -1)
+          adb install -t $(find android/app/build/outputs/apk/androidTest/debug -name '*.apk' | head -1)
+          adb shell wm dismiss-keyguard
+          adb shell settings put global animator_duration_scale 1.0
+          adb shell settings put secure show_ime_with_hard_keyboard 1
+          sleep 6
+          status=0
+          for group in StatisticsPacingDeviceTest StatisticsMotionDeviceTest; do
+            adb shell am force-stop cm.naxa.app.alpha4
+            adb shell am instrument -w -e class cm.naxa.app.$group -e naxaPublicMotion guest -e naxaStatsMotion synthetic cm.naxa.app.alpha4.test/androidx.test.runner.AndroidJUnitRunner | tee proof/$group.txt
+            grep -F 'OK (1 test)' proof/$group.txt || status=1
+          done
+          adb exec-out run-as cm.naxa.app.alpha4 tar -cf - files/statistics-motion > "$RUNNER_TEMP/frames.tar"
+          tar -xf "$RUNNER_TEMP/frames.tar" -C proof --strip-components=1
+          test -s proof/statistics-motion/synthetic/temporal/timeline.tsv
+          grep -q native_control proof/statistics-motion/synthetic/realtime/frames.tsv
+          find proof -name '*.png' | wc -l
+          exit "$status"
+          SCRIPT
+      - uses: reactivecircus/android-emulator-runner@v2
+        if: ${{ !cancelled() && hashFiles('run-tests.sh') != '' }}
+        with:
+          api-level: 35
+          cores: 2
+          disable-animations: false
+          ram-size: 3072M
+          target: google_apis
+          profile: pixel_2
+          arch: x86_64
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -feature -Vulkan -no-snapshot -camera-back none
+          script: bash run-tests.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: naxa-plus-ui16-stats
+          path: proof
+          retention-days: 3
