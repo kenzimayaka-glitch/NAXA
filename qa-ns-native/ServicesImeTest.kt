@@ -94,6 +94,7 @@ class ServicesExtraTest {
     }
 
     private fun activateWindowInfo(){
+        check(BuildConfig.AUTH_FUNCTION_URL.isBlank() && BuildConfig.SUPABASE_ANON_KEY.isBlank())
         val a=inst.uiAutomation
         a.serviceInfo=a.serviceInfo.apply{flags=flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS}
         checkFor("login"){seen("login-identifier")}
@@ -137,8 +138,23 @@ class ServicesExtraTest {
         node("ns-password-confirm").performTextInput(pending)
         checkFor("confirm-keyboard"){keyboard()!=null}
         SystemClock.sleep(650)
-        node("ns-password-submit").performScrollTo().assertIsDisplayed().performClick()
-        checkFor("post-submit"){keyboard()==null && inset()==0}
+        ui.waitForIdle()
+        val button=node("ns-password-submit").performScrollTo().assertIsDisplayed()
+        ui.waitForIdle()
+        SystemClock.sleep(500)
+        val bounds=button.fetchSemanticsNode().boundsInWindow
+        val top=checkNotNull(keyboard()).top
+        note("submit area="+bounds.top.toInt()+".."+bounds.bottom.toInt()+" ime-top="+top)
+        check(bounds.bottom<=top+2 && bounds.height>=90){"submit clipped"}
+        check(length("ns-password-confirm")==pending.length && length("ns-password-new")==pending.length){"input length"}
+        check(!button.fetchSemanticsNode().config.contains(SemanticsProperties.Disabled)){"submit disabled"}
+        button.performTouchInput{click()}
+        ui.waitForIdle()
+        SystemClock.sleep(600)
+        note("dispatched calls="+calls+" busy="+busy+" keyboard="+(keyboard()!=null)+" inset="+inset()+
+            " focused="+node("ns-password-confirm").fetchSemanticsNode().config[SemanticsProperties.Focused])
+        check(calls==1 && busy){"submit did not reach local listener"}
+        checkFor("post-submit"){ui.waitForIdle();keyboard()==null && inset()==0}
         check(calls==1 && busy)
         check(!seen("login-password"))
         node("ns-password-confirm").assertIsNotFocused()

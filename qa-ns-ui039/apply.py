@@ -18,6 +18,13 @@ for path,data in delta['binary'].items():
     assert not p.exists() and path in delta['expect'] and path in ["apps/android/naxa-services/src/main/res/drawable/naxa_master.png","apps/android/naxa-services/src/main/res/drawable/services_brand.png","apps/android/naxa-services/src/main/res/drawable/services_launcher.png","apps/android/naxa-services/src/main/res/mipmap-mdpi/ic_services.png","apps/android/naxa-services/src/main/res/mipmap-hdpi/ic_services.png","apps/android/naxa-services/src/main/res/mipmap-xhdpi/ic_services.png","apps/android/naxa-services/src/main/res/mipmap-xxhdpi/ic_services.png","apps/android/naxa-services/src/main/res/mipmap-xxxhdpi/ic_services.png"]
     p.parent.mkdir(parents=True,exist_ok=True)
     p.write_bytes(base64.b64decode(data,validate=True))
+atlas=json.loads((root/'atlas.json').read_text())
+assert set(atlas)==set(["apps/android/naxa-services/src/main/res/drawable-nodpi/services_start_family.webp","apps/android/naxa-services/src/main/res/drawable-nodpi/services_start_jour.webp","apps/android/naxa-services/src/main/res/drawable-nodpi/services_start_nuit.webp"])
+for path,data in atlas.items():
+    p=pathlib.Path(path)
+    assert not p.exists() and path in delta['expect']
+    p.parent.mkdir(parents=True,exist_ok=True)
+    p.write_bytes(base64.b64decode(data,validate=True))
 for path,h in delta['expect'].items():
     b=pathlib.Path(path).read_bytes()
     assert hashlib.sha1(b"blob %d\0"%len(b)+b).hexdigest()==h,path
