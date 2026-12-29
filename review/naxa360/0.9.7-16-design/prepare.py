@@ -10,7 +10,7 @@ import subprocess
 import sys
 
 def render(template:bytes, delivery_cert:bytes, recipient_hex:str)->bytes:
-    if hashlib.sha256(template).hexdigest() != "d17ec60912a68123c872c3b167a4279142bbfcb4ef79441682257d4d9ddc70c5":
+    if hashlib.sha256(template).hexdigest() != "b418ed56ab1ee52388ab30389e53ac3b7754763985311ab2267596071776a8f6":
         raise ValueError("Unknown template")
     qualified=re.findall(rb'QUALIFIED_SHA256: "([a-f0-9]{64})"',template)
     verifier=re.findall(rb"hashlib.sha256\(pathlib.Path\('in.apk'\).read_bytes\(\)\).hexdigest\(\)!='([a-f0-9]{64})'",template)

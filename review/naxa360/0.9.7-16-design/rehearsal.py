@@ -40,7 +40,7 @@ with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as work:
     sender=X25519PrivateKey.generate()
     def key(peer,other,aad):
         return HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=aad).derive(peer.exchange(other.public_key()))
-    aad=('naxa360-16/'+os.environ['GITHUB_RUN_ID']+'/79e2f882885eca569da6561eb90368e27f089d96/'+hashlib.sha256(test).hexdigest()).encode()
+    aad=('naxa360-16/'+os.environ['GITHUB_RUN_ID']+'/0216978485f5de1849ce493576358857cec68213/'+hashlib.sha256(test).hexdigest()).encode()
     nonce=os.urandom(12)
     encrypted=AESGCM(key(sender,receiver,aad)).encrypt(nonce,test,aad)
     decrypt=AESGCM(key(receiver,sender,aad)).decrypt
