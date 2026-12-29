@@ -1,0 +1,81 @@
+name: My NAXA isolated STAFF 360 b
+on:
+  push:
+    branches: [ci/my-naxa-remise-20261228]
+    paths: ['.github/workflows/mn-staff-360-b.yml']
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.event_name == 'push' && github.ref == 'refs/heads/ci/my-naxa-remise-20261228'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.18.0'
+      - name: Préparer le canal éphémère
+        id: transfer
+        run: |
+          umask 077
+          openssl genpkey -algorithm X25519 -out "$RUNNER_TEMP/receiver.pem"
+          openssl pkey -in "$RUNNER_TEMP/receiver.pem" -pubout -outform der | tail -c 32 | od -An -tx1 | tr -d ' \n' > "$RUNNER_TEMP/public.txt"
+          echo "pub=$(cat "$RUNNER_TEMP/public.txt")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mn-qa-${{ steps.transfer.outputs.pub }}
+          path: ${{ runner.temp }}/public.txt
+          retention-days: 1
+      - name: Vérifier la capsule privée et la base
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          /usr/bin/python3 - <<'PY'
+          import base64,os,time,hashlib,urllib.request,urllib.error,zlib,pathlib,json
+          from cryptography.hazmat.primitives import hashes,serialization
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          f=pathlib.Path(os.environ['RUNNER_TEMP'])/'receiver.pem'
+          k=serialization.load_pem_private_key(f.read_bytes(),password=None)
+          f.unlink()
+          run=os.environ['GITHUB_RUN_ID']
+          req=urllib.request.Request('https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/mn-web-'+run+'.sealed?ref=ci%2Fmy-naxa-remise-20261228',headers={'Authorization':'Bearer '+os.environ.pop('GH_TOKEN'),'Accept':'application/vnd.github.raw+json'})
+          for i in range(50):
+              try:
+                  with urllib.request.urlopen(req,timeout=12) as r: parts=r.read().decode().strip().split('.')
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+              time.sleep(7)
+          else:raise SystemExit('capsule missing')
+          pins=["21c0c5a41c7e188cce63497d86db7fbb653b8033034c4b49cf23270cc1327bf0","1490496e4e9fcf32d5f606890c7eba4faba1986e69f3f3268f8e000b2ac0da3e","6391636cd54a38c738637a81cd1ad8acc7d8d631faeb4ca7ff1408b774a0f963","1354f03bac0c81e85ae2bab26347c83dad820eb470e27a2a6433b9e8d526648e","475bacfddc736ff16293bcdd20c02cb1d607f01337d9f160e5192dba4cab2e4c","2f15cad910545b21e4e24722e3b3b36aa2e3aeacb04fb79575ae4e97d8e18c90","e8acc7683f5ce8d8d85d97cc96dad25f8e1dfd49b544725b859c56d2b1b95bf6"]
+          assert len(parts)==len(pins)
+          for i,p in enumerate(parts):
+              ctx=('mn-web-'+run+'-'+str(i)).encode()
+              key=HKDF(hashes.SHA256(),32,None,ctx).derive(k.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('6674271356ffa0dfdb897914cb06858de6398f5e1eb3d8586cd06286c7228f0a'))))
+              raw=base64.b64decode(p)
+              d=AESGCM(key).decrypt(raw[:12],raw[12:],ctx)
+              assert hashlib.sha256(d).hexdigest()==pins[i]
+              for n,s in json.loads(zlib.decompress(d)).items():
+                  path=pathlib.Path(n)
+                  assert not path.is_absolute() and '..' not in path.parts and not path.exists()
+                  path.parent.mkdir(parents=True,exist_ok=True)
+                  path.write_text(s)
+          PY
+          python3 verify.py baseline
+          git apply --check control360.patch
+          git apply control360.patch
+          python3 verify.py candidate
+      - name: Vérifier le parcours, le refus et le retour arrière
+        run: |
+          umask 077
+          f="$RUNNER_TEMP/test.log"
+          rc=0
+          bash bench.sh > "$f" 2>&1 || rc=1
+          grep '^MN_' "$f" || true
+          if [ "$rc" != 0 ]; then
+            grep -Eo '(bench.mjs|stage.mjs|index.ts):[0-9]+|[A-Za-z]+Error|ERR_[A-Z_]+|Could not resolve [a-zA-Z0-9./_-]+' "$f" | tail -12 || true
+          fi
+          exit "$rc"
