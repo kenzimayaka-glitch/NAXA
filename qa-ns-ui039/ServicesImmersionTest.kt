@@ -100,6 +100,7 @@ class ServicesImmersionTest {
         ui.waitForIdle()
         tag("access-stay").performClick()
         ui.mainClock.advanceTimeBy(400)
+        if(Build.VERSION.SDK_INT==26) tag("terms-native-ar").assertIsDisplayed()
         draw("large")
         tag("access-stay").assertIsOn()
         tag("access-account").performScrollTo().assertIsDisplayed()
@@ -128,11 +129,15 @@ class ServicesImmersionTest {
                     styles.forEachIndexed { i,style->
                         Row(Modifier.fillMaxWidth()) {
                             Text(i.toString(),Modifier.width(30.dp))
-                            Text(example,style=style,modifier=Modifier.weight(1f),onTextLayout={ result ->
+                            Text(example,style=arabicStyle(style),modifier=Modifier.weight(1f),onTextLayout={ result ->
                                 assertEquals(androidx.compose.ui.text.style.ResolvedTextDirection.Rtl,result.getParagraphDirection(0))
                             })
                         }
                     }
+                    // Keep the untreated 30sp negative control alongside the eight real theme samples.
+                    Text("30 "+example,style=ref.copy(lineHeight=30.sp),onTextLayout={ result ->
+                        println("UNTREATED_30SP_API"+Build.VERSION.SDK_INT+"="+result.getParagraphDirection(0))
+                    })
                     androidx.compose.ui.viewinterop.AndroidView(factory={ctx->
                         android.widget.TextView(ctx).apply{
                             textLocale=Locale.forLanguageTag("ar")
