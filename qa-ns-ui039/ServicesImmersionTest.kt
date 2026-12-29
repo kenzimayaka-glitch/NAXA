@@ -118,6 +118,7 @@ class ServicesImmersionTest {
             androidx.compose.material3.Surface(Modifier.fillMaxSize()){
                 Column {
                     Text(example,style=androidx.compose.material3.MaterialTheme.typography.headlineMedium)
+                    Text(example,style=androidx.compose.ui.text.TextStyle(fontSize=24.sp,textDirection=androidx.compose.ui.text.style.TextDirection.Rtl,letterSpacing=0.sp,fontFamily=androidx.compose.ui.text.font.FontFamily.Default))
                     repeat(6){ Text(example+" · "+it,style=androidx.compose.material3.MaterialTheme.typography.titleLarge) }
                     androidx.compose.ui.viewinterop.AndroidView(factory={ctx->
                         android.widget.TextView(ctx).apply{
@@ -131,7 +132,7 @@ class ServicesImmersionTest {
                 }
             }
         }}
-        ui.onNodeWithText(example).assertExists()
+        ui.onAllNodesWithText(example).assertCountEquals(2)
         draw("reference")
     }
     @Test @GraphicsMode(GraphicsMode.Mode.NATIVE) fun checkedSemanticsAndSubmission(){
@@ -204,7 +205,8 @@ class ServicesImmersionTest {
             ui.mainClock.advanceTimeBy(500)
             val top=tag("access-header").fetchSemanticsNode().boundsInRoot
             val mark=tag("services-brand").fetchSemanticsNode().boundsInRoot
-            tag("activation-open").assertIsDisplayed().performClick()
+            tag("activation-open").assertIsDisplayed().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+            ui.mainClock.advanceTimeByFrame()
             ui.mainClock.advanceTimeBy(112)
             tag("access-wave").assertExists()
             draw("wave")
@@ -220,17 +222,18 @@ class ServicesImmersionTest {
         val tabs=workspaceTabs(setOf(AppRoute.AGENDA,AppRoute.PRESSING,AppRoute.CASH))
         var selection by mutableStateOf(AppRoute.DASHBOARD)
         ui.setContent { Surface("fr",true,false){
-            Column(Modifier.fillMaxSize()){
+            androidx.compose.material3.Surface(Modifier.fillMaxSize()){ Column(Modifier.fillMaxSize()){
                 Column(Modifier.weight(1f)){
                     WorkspaceChoices(listOf("Jour","Mois"),"Jour",{it},{})
                     TargetRing(6200,10500)
                     TicketProgress("ready")
                 }
                 WorkspaceBar(tabs,selection,false){selection=it}
-            }
+            }}
         } }
         ui.mainClock.advanceTimeBy(640)
         draw("navigation")
+        tag("ns-nav-AGENDA").assertContentDescriptionEquals("Agenda")
         tag("ns-nav-DASHBOARD").assertIsSelected()
         tag("ns-nav-AGENDA").performClick()
         tag("ns-nav-AGENDA").assertIsSelected()
@@ -289,5 +292,28 @@ class ServicesImmersionTest {
         ui.runOnIdle{ assertEquals(1,calls);assertTrue(verified) }
         tag("login-submit").assertIsNotEnabled()
         tag("activation-code").assertDoesNotExist()
+    }
+
+    @Test fun businessDayMidnightAndDirection() {
+        val rollover=java.time.Instant.parse("2028-02-29T23:03:00Z").toEpochMilli()
+        assertEquals("01/03 00:03",businessTimestamp(rollover,false))
+        assertEquals("\u206601/03/2028 00:03\u2069",businessTimestamp(rollover,true,true))
+        assertEquals("29/02/2028 23:59",businessTimestamp(rollover-240000,false,true))
+        assertEquals("2028-03-01 00:03",AppointmentTime.format(rollover))
+    }
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE) fun documentReturnKeepsInputAndNoConsent(){
+        var calls=0
+        ui.setContent { Surface("fr"){LoginScreen(false,null,"fr",{_,_,_->calls++},{},{},true,{})} }
+        tag("login-identifier").performTextInput("SYNTHETIC")
+        for(link in listOf("access-doc-0","access-doc-1")){
+            tag(link).performScrollTo().performClick()
+            ui.mainClock.advanceTimeBy(520)
+            tag("access-document").assertIsDisplayed()
+            tag("access-doc-close").assertIsDisplayed().performClick()
+            ui.mainClock.advanceTimeBy(520)
+            tag("login-identifier").assertTextContains("SYNTHETIC")
+            tag("access-stay").assertIsOff()
+        }
+        ui.runOnIdle { assertEquals(0,calls) }
     }
 }
