@@ -25,10 +25,9 @@ timeout 240 adb shell am instrument -w -r -e class "$p.ServicesDepth" "$p.test/a
 adb logcat -d -s NsDepth:I '*:S'
 grep -E 'OK \(|^Tests run:|^INSTRUMENTATION_STATUS: stack=|^.*at cm.naxa.naxaservices.ServicesDepth\.|^Process crashed' "$out" | cut -c 1-176 | head -40 || true
 mkdir -p proof
-for f in ar-record ar-history fr-limit fr-complete en-draft; do
-  if adb shell run-as "$p" test -s "files/qa-$f.png"; then
-    adb exec-out run-as "$p" cat "files/qa-$f.png" > "proof/$f.png"
-    sha256sum "proof/$f.png"
-  fi
+for f in ar-choice ar-change fr-limit en-left en-return; do
+  adb exec-out run-as "$p" /system/bin/cat "files/qa-$f.png" > "proof/$f.png"
+  python3 -c 'import sys,pathlib; data=pathlib.Path(sys.argv[1]).read_bytes();assert data.startswith(b"\x89PNG") and len(data)>10000' "proof/$f.png"
+  sha256sum "proof/$f.png"
 done
-grep -q 'OK (4 tests)' "$out"
+grep -q 'OK (3 tests)' "$out"

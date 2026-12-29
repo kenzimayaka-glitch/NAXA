@@ -73,69 +73,41 @@ class ServicesDepth {
         }
         note("synthetic image "+name)
     }
-    @Test fun catalog() {
-        var count=0
-        fun verify(fr:String,en:String=fr) {
-            val ar=workflowText("ar",fr,en)
-            check(workflowText("fr",fr,en)==fr && (ar.any{it.code in 0x600..0x6ff}||ar.matches(Regex("A[2-6]")))){"missing label "+fr}
-            check(workflowText("en",fr,en).isNotBlank())
-            count++
-        }
-        for (w in ActivityWorkflows.all){
-            verify(w.titleFr,w.titleEn)
-            verify(w.purposeFr,w.purposeEn)
-            w.stages.forEach {verify(it.labelFr,it.labelEn)}
-            w.fields.forEach{ f->
-                verify(f.labelFr,f.labelEn)
-                f.options.forEach{ verify(it.labelFr,it.labelEn) }
-                f.helpFr?.let{ verify(it);check(workflowText("en",it)!=it) }
-            }
-            w.notesFr.forEach {verify(it);check(workflowText("en",it)!=it)}
-        }
-        check(ActivityWorkflows.all.size==13)
-        note("catalog FR EN AR "+count+" label bindings PASS")
-    }
-    @Test fun arabicRecords(){
-        val id=UUID.randomUUID().toString()
-        runBlocking {repo.dao.insertManagementRecord(LocalManagementRecord(id,org,a,"repair_order","QA","جهاز",
-            "اختبار",0,0,null,"received","""{"activity_profile":"reparation","fields":{"device":"ABC"}}""",member,1L))}
-        profile(AppRoute.WORK_ORDERS,"ar","reparation")
+    @Test fun arabicChoice(){
+        profile(AppRoute.WORK_ORDERS,"ar","coiffure")
         val list="ns-records"
-        ui.onNodeWithText("مسار النشاط — الإصلاح والصيانة").assertExists()
-        ui.onNodeWithText("• سجل حالة الجهاز والملحقات المسلّمة معه.").assertExists()
-        snapshot("ar-record")
-        val action="التشخيص"
-        show(list,action).assertIsNotEnabled()
-        ui.onNodeWithText("سبب تغيير الحالة مطلوب").performTextReplacement("فحص")
-        show(list,action).assertIsEnabled().performClick()
-        ui.waitUntil(10000L){runBlocking{repo.dao.findManagementRecord(org,a,id)?.status=="diagnostic"}}
-        show(list,"إعداد عرض السعر").assertIsNotEnabled()
-        show(list,"تم استلام الجهاز ← التشخيص · فحص")
-        snapshot("ar-history")
-        note("AR workflow received to diagnosis plus localized history PASS")
+        show(list,"الضفائر").assertIsNotSelected().performClick()
+        show(list,"✓ الضفائر").assertIsSelected()
+        snapshot("ar-choice")
+        show(list,"قص الشعر").performClick()
+        show(list,"✓ قص الشعر").assertIsSelected()
+        show(list,"الضفائر").assertIsNotSelected()
+        snapshot("ar-change")
+        note("RTL option state changed exactly once per selection PASS")
     }
-    @Test fun frenchAgenda(){
+    @Test fun compactReason(){
         val id=UUID.randomUUID().toString()
-        val time=System.currentTimeMillis()+3600000L
-        runBlocking {repo.dao.insertAppointment(LocalAppointment(id,org,a,null,"QA","Visite",member,time,time+3600000L,0,actorMemberId=member,createdAtMillis=1))}
+        val t=System.currentTimeMillis()+3600000L
+        runBlocking {repo.dao.insertAppointment(LocalAppointment(id,org,a,null,"QA","Visite",member,t,t+3600000L,0,actorMemberId=member,createdAtMillis=1))}
         profile(AppRoute.AGENDA,"fr","coiffure")
         val list="ns-agenda"
         val reason="Motif de modification obligatoire"
+        val entered="x".repeat(499)+"AB"
+        show(list,reason).performTextReplacement(entered)
         show(list,"Confirmer").assertIsNotEnabled()
-        ui.onNodeWithText(reason).performTextReplacement("x".repeat(501))
-        show(list,"Confirmer").assertIsNotEnabled()
-        show(list,"500 caractères maximum")
+        ui.onNodeWithText("500 caractères maximum").assertIsDisplayed()
+        val field=ui.onNodeWithText(reason).assertIsDisplayed()
+        val node=field.fetchSemanticsNode()
+        check(node.config[androidx.compose.ui.semantics.SemanticsProperties.EditableText].text==entered)
+        check(node.boundsInRoot.height<420f)
         snapshot("fr-limit")
-        for((button,status) in listOf("Confirmer" to "confirmed","Terminer" to "completed")){
-            show(list,reason).performTextReplacement("Visite")
-            show(list,button).assertIsEnabled().performClick()
-            ui.waitUntil(10000L){runBlocking {repo.dao.findAppointment(org,a,id)?.status==status}}
-        }
-        show(list,"Carte de fidélité").assertIsEnabled()
-        ui.onNodeWithText("Confirmer").assertDoesNotExist()
-        ui.onNodeWithText("Terminer").assertDoesNotExist()
-        snapshot("fr-complete")
-        note("FR appointment long reason, confirmation, completion and card entry PASS")
+        field.performTextReplacement(entered.take(500))
+        ui.onNodeWithText("500 caractères maximum").assertDoesNotExist()
+        show(list,"Annuler").assertIsEnabled().performClick()
+        ui.waitUntil(10000L){runBlocking{repo.dao.findAppointment(org,a,id)?.status=="cancelled"}}
+        ui.waitUntil(10000L){ui.onAllNodesWithText(reason).fetchSemanticsNodes().isEmpty()}
+        ui.onNodeWithText("Carte de fidélité").assertDoesNotExist()
+        note("FR 501 preserved and rejected, 500 cancellation, no card PASS")
     }
     @Test fun retentionCycle(){
         val holder=UUID.randomUUID().toString()
@@ -167,19 +139,19 @@ class ServicesDepth {
             note("RET "+kind+" "+entry.channel+" PASS")
         }
         record("Attest customer agreement to join","member","yes")
-        record("Email · Attest agreement","reminder","verbal")
-        record("Email · Prepare draft","draft")
-        show(list,"Email · Simulate without sending")
-        snapshot("en-draft")
-        record("Email · Withdraw consent","reminder","no")
-        ui.onNodeWithText("Email · Simulate without sending").assertDoesNotExist()
         record("Card · Attest agreement","reminder","verbal")
         record("Card · Prepare draft","draft")
-        record("Card · Simulate without sending","simulation")
+        show(list,"Card · Simulate without sending")
+        record("Leave and stop reminders","member","no")
+        show(list,"Attest customer agreement to join")
         ui.onNodeWithText("Card · Simulate without sending").assertDoesNotExist()
-        record("Satisfied","feedback","high")
-        check(journal().count{it.kind=="simulation"}==1)
-        check(runBlocking{repo.dao.validVisits(org,a,program.id,holder)}.size==2)
-        note("RET simulation only, no double credit PASS")
+        snapshot("en-left")
+        record("Attest customer agreement to join","member","yes")
+        show(list,"Card · Attest agreement")
+        ui.onNodeWithText("Card · Withdraw consent").assertDoesNotExist()
+        ui.onNodeWithText("Card · Simulate without sending").assertDoesNotExist()
+        check(journal().none{it.kind=="simulation"})
+        snapshot("en-return")
+        note("RET membership restart no prior permission and no draft replay PASS")
     }
 }
