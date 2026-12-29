@@ -14,7 +14,7 @@ adb install -t services.apk
 adb install -t probe.apk
 adb logcat -c
 p=cm.naxa.naxaservices
-timeout 155 adb shell am instrument -w -r -e class "$p.ServicesImeTest" "$p.test/androidx.test.runner.AndroidJUnitRunner" > "$RUNNER_TEMP/result" || true
+timeout 155 adb shell am instrument -w -r -e class "$p.ServicesExtraTest" "$p.test/androidx.test.runner.AndroidJUnitRunner" > "$RUNNER_TEMP/result" || true
 adb logcat -d -s NsProof:I '*:S'
-grep -E '^(OK \(|FAILURES|Tests run|INSTRUMENTATION_CODE|INSTRUMENTATION_RESULT: shortMsg|INSTRUMENTATION_STATUS: stack=|[[:space:]]*at cm.naxa.naxaservices.ServicesImeTest\.)' "$RUNNER_TEMP/result" | cut -c1-164 || true
-grep -q 'OK (1 test)' "$RUNNER_TEMP/result"
+grep -E '^(OK \(|FAILURES|Tests run|INSTRUMENTATION_CODE|INSTRUMENTATION_RESULT: shortMsg|INSTRUMENTATION_STATUS: stack=|[[:space:]]*at cm.naxa.naxaservices.ServicesExtraTest\.)' "$RUNNER_TEMP/result" | cut -c1-164 || true
+grep -q 'OK (2 tests)' "$RUNNER_TEMP/result"

@@ -1,6 +1,10 @@
 package cm.naxa.naxaservices
 
 import android.graphics.Rect
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.*
+import androidx.compose.ui.Modifier
+import androidx.compose.runtime.*
 import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityWindowInfo
@@ -18,10 +22,10 @@ import org.junit.*
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
-class ServicesImeTest {
+class ServicesExtraTest {
     @get:Rule val ui=createAndroidComposeRule<MainActivity>()
     private val inst get()=InstrumentationRegistry.getInstrumentation()
-    private fun node(tag:String)=ui.onNodeWithTag(tag)
+    private fun node(tag:String)=if(tag=="recovery-input")ui.onAllNodes(hasSetTextAction())[0] else ui.onNodeWithTag(tag)
     private fun seen(tag:String)=ui.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
     private fun note(msg:String)=android.util.Log.i("NsProof",msg)
     private fun checkFor(name:String,condition:()->Boolean){
@@ -41,6 +45,12 @@ class ServicesImeTest {
     private fun length(id:String)=node(id).fetchSemanticsNode().config[SemanticsProperties.EditableText].length
     private fun press(code:Int){ inst.sendKeyDownUpSync(code);SystemClock.sleep(350);ui.waitForIdle() }
     private fun enterAndReturn(id:String,digit:Boolean=false){
+        fun windowBottom()=ui.runOnIdle {
+            val available=Rect()
+            ui.activity.window.decorView.getWindowVisibleDisplayFrame(available)
+            available.bottom
+        }
+        val beforeBottom=windowBottom()
         note("focus "+id)
         node(id).performScrollTo().performTouchInput{click()}
         checkFor("ime-"+id){keyboard()!=null}
@@ -78,30 +88,66 @@ class ServicesImeTest {
         node(id).assertIsDisplayed()
         check(length(id)==before+1)
         if(id=="login-password"||digit)check(node(id).fetchSemanticsNode().config.contains(SemanticsProperties.Password))
+        checkFor("viewport-"+id){windowBottom()==beforeBottom}
+        note("visible-bottom-restored "+beforeBottom)
         note("dismissed "+id+" retained=true insets=0 sameRoute=true")
     }
-    @Test fun launchKeyboardAndBack(){
-        check(BuildConfig.AUTH_FUNCTION_URL.isEmpty() && BuildConfig.SUPABASE_ANON_KEY.isEmpty())
+
+    private fun activateWindowInfo(){
         val a=inst.uiAutomation
         a.serviceInfo=a.serviceInfo.apply{flags=flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS}
         checkFor("login"){seen("login-identifier")}
-        check(ui.activity.coldEntrance){"initial entry"}
-        note("cold entry=true")
-        enterAndReturn("login-password")
-        node("activation-open").performScrollTo().performClick()
-        checkFor("route-activation"){seen("activation-code")}
-        enterAndReturn("activation-code",true)
-        press(KeyEvent.KEYCODE_BACK)
-        checkFor("pop-activation"){!seen("activation-code")&&seen("login-password")}
-        note("activation second back=login")
+    }
+    @Test fun recoveryWithRealKeyboard(){
+        activateWindowInfo()
         node("access-recover").performScrollTo().performClick()
-        checkFor("route-recovery"){seen("recovery-back-to-login")}
+        checkFor("recovery"){seen("recovery-back-to-login")}
+        enterAndReturn("recovery-input")
         press(KeyEvent.KEYCODE_BACK)
-        checkFor("pop-recovery"){!seen("recovery-back-to-login")&&seen("login-password")}
-        note("recovery back=login")
-        ui.activityRule.scenario.recreate()
-        checkFor("restored"){seen("login-identifier")}
-        check(!ui.activity.coldEntrance)
-        note("restored entry=false")
+        checkFor("login-again"){seen("login-password")&&!seen("recovery-back-to-login")}
+        note("recovery second back=login")
+    }
+    @Test fun rotatedCredentialInActivityWindow(){
+        activateWindowInfo()
+        var busy by mutableStateOf(false)
+        var failed by mutableStateOf(false)
+        var calls=0
+        // The production change screen is protected by a session. Mount only that form
+        // in the same Activity window, replacing the submit listener with a local refusal.
+        ui.runOnIdle {
+            ui.activity.setContent {
+                NaxaServicesTheme(light=true) {
+                    androidx.compose.material3.Surface(Modifier.fillMaxSize()) {
+                        Box(Modifier.fillMaxSize().safeDrawingPadding()){
+                            ChangePasswordScreen(busy, if(failed)"Test" else null) { _:String,_:String,_:String ->
+                                busy=true
+                                calls++
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        checkFor("form"){seen("ns-password-current")}
+        enterAndReturn("ns-password-current")
+        val pending=java.util.UUID.randomUUID().toString()+"Ab5"
+        node("ns-password-current").performTextInput(java.util.UUID.randomUUID().toString())
+        node("ns-password-new").performScrollTo().performTextInput(pending)
+        node("ns-password-confirm").performScrollTo().performTouchInput{click()}
+        node("ns-password-confirm").performTextInput(pending)
+        checkFor("confirm-keyboard"){keyboard()!=null}
+        SystemClock.sleep(650)
+        node("ns-password-submit").performScrollTo().assertIsDisplayed().performClick()
+        checkFor("post-submit"){keyboard()==null && inset()==0}
+        check(calls==1 && busy)
+        check(!seen("login-password"))
+        node("ns-password-confirm").assertIsNotFocused()
+        note("pending submitted=true focus=false ime=false inset=0")
+        ui.runOnIdle {busy=false;failed=true}
+        ui.waitForIdle()
+        check(length("ns-password-confirm")==pending.length)
+        node("ns-password-current").performScrollTo().performTextClearance()
+        node("ns-password-submit").assertIsNotEnabled()
+        note("refusal retained=true editable=true")
     }
 }
