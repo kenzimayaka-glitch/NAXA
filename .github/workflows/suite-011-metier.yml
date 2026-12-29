@@ -13,7 +13,7 @@ jobs:
     timeout-minutes: 42
     env:
       SOURCE: 0d599ca5ae21e8069c3712c4399f85dc9234e489
-      CHECKSUM: 02e4c207c1eb76c09c17d3b1930736dab581fb146238989de1f2547e0a324885
+      CHECKSUM: e7c9edbbd18a58b5b0d41be8cb908a4d81c9bf76a9ba29c2e7bc88b7774b1421
       APP: suite-qa
     steps:
       - name: Préparer le canal éphémère du runner
@@ -116,104 +116,154 @@ jobs:
           }
           GRADLE
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "platforms;android-36" "build-tools;35.0.0" >/dev/null
-      - name: Compiler uniquement la variante de mesure SUITE
+      - name: Release cumulative isolée sans profil et sans signature
         run: |
           set -euo pipefail
           root=apps/android/naxa-hotel
-          if ! gradle -p "$root/standalone" --no-daemon --max-workers=2 --configure-on-demand --stacktrace -Dorg.gradle.jvmargs="-Xmx5g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" -PsuiteProfile=true :naxa-hotel:assembleProfile :naxa-hotel:assembleProfileAndroidTest > "$RUNNER_TEMP/profile.log" 2>&1; then
-            echo SUITE_COMPILE_FAILED
-            grep -Eo '(status code [0-9]+|[a-zA-Z]+Exception|[a-zA-Z0-9_]+\.kt:[0-9]+:[0-9]+|Unresolved reference|not found|Could not resolve|Compilation error|Type mismatch|Cannot infer type|Conflicting overloads)' "$RUNNER_TEMP/profile.log" | head -35 || true
-            python3 - <<'PY'
-          from pathlib import Path
-          import os,re
-          lines=(Path(os.environ['RUNNER_TEMP'])/'profile.log').read_text(errors='replace').splitlines()
-          hits=[l for l in lines if re.search("Caused by:|^e: |^ERROR:|^Error:|Execution failed|Too many|cannot fit|^> |Unexpected error|^D8:",l)]
-          for l in hits[-36:]:
-              # Never print code, config values or complete exception messages.
-              print('SUITE_BUILD',re.findall(r'(?:[A-Za-z0-9]+(?:Exception|Error)|[A-Za-z0-9]+\.kt:\d+:\d+|[A-Za-z0-9]+\.class|(?:[A-Za-z]+:)?[a-zA-Z]+(?:Dex|Kotlin|Resources|Classes|AndroidTest)\w*|Cannot fit|too many|Too many|No space|OutOfMemory|Method too large|already defined|defined multiple times|Unresolved reference|Syntax error|Argument type mismatch|return type|[A-Za-z]+\\$[A-Za-z]+|D8|R8|invocation|Invalid|Unexpected|missing|non-null|array|java\\.lang\\.\\w+|index|local variable|[0-9]{1,4}\\b|Unsupported|NullPointer|registers|stack size|branch target|Duplicate|expected|the same signature|Cannot infer|Overload resolution ambiguity|incompatible)' ,l)[:10])
-          PY
+          tool="$ANDROID_HOME/build-tools/35.0.0"
+          # No profile property and no distribution keystore. Use the same input digests.
+          if ! gradle -p "$root/standalone" --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx5g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" :naxa-hotel:assembleRelease > "$RUNNER_TEMP/release.log" 2>&1; then
+            echo SUITE_RELEASE_FAILED
+            grep -Eo '(status code [0-9]+|[a-zA-Z]+Exception|[a-zA-Z0-9_]+\.kt:[0-9]+|Unresolved reference|not found|Could not resolve|Compilation error)' "$RUNNER_TEMP/release.log"|sort -u|head -15 || true
             exit 1
           fi
-          cp "$root"/build/outputs/apk/profile/*.apk "$RUNNER_TEMP/app.apk"
-          cp "$root"/build/outputs/apk/androidTest/profile/*.apk "$RUNNER_TEMP/test.apk"
-          echo SUITE_PROFILE $(sha256sum "$RUNNER_TEMP/app.apk"|cut -c1-64)
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-          cat > "$RUNNER_TEMP/scenarios.sh" <<'SH'
+          set -- "$root"/build/outputs/apk/release/*.apk
+          test "$#" -eq 1
+          apk="$1"
+          test -f "$apk"
+          [[ "$apk" == *-unsigned.apk ]]
+          mkdir "$RUNNER_TEMP/release"
+          cp "$apk" "$RUNNER_TEMP/release/SUITE-0.1.9-11-unsigned.apk"
+          cp "$RUNNER_TEMP/provenance.json" "$RUNNER_TEMP/release/inputs.json"
+          "$tool/aapt" dump badging "$apk" > "$RUNNER_TEMP/release/badging.txt"
+          "$tool/aapt" dump xmltree "$apk" AndroidManifest.xml > "$RUNNER_TEMP/release/manifest.txt"
+          "$tool/zipalign" -c -P 16 4 "$apk"
+          if "$tool/apksigner" verify --min-sdk-version 26 "$apk" > "$RUNNER_TEMP/not-signed.log" 2>&1; then exit 1; fi
+          grep -Eiq 'does not verify|missing meta-inf|no signatures|no jar signatures|no signers' "$RUNNER_TEMP/not-signed.log"
+          "$tool/aapt" dump resources "$apk" > "$RUNNER_TEMP/drawables"
+          echo SUITE_UNSIGN_CHECK_OK
+          python3 - <<'PY'
+          from pathlib import Path
+          import json,hashlib,os,zipfile,re,struct
+          root=Path(os.environ['RUNNER_TEMP'])
+          p=root/'release'
+          apk=next(p.glob('*.apk'))
+          def sha(x): return hashlib.sha256(x.read_bytes()).hexdigest()
+          inputs=json.loads((p/'inputs.json').read_text())
+          for path,(_,blob,size) in inputs.items():
+              data=Path(path).read_bytes()
+              assert len(data)==size and hashlib.sha1(('blob %d\0'%size).encode()+data).hexdigest()==blob
+          b=(p/'badging.txt').read_text()
+          m=(p/'manifest.txt').read_text()
+          assert "package: name='cm.naxa.naxahotel' versionCode='11' versionName='0.1.9'" in b
+          assert "sdkVersion:'26'" in b and "targetSdkVersion:'35'" in b
+          assert "launchable-activity: name='cm.naxa.naxahotel.MainActivity'" in b
+          assert 'application-debuggable' not in b and 'application-testOnly' not in b
+          print('SUITE_IDENTITY_OK')
+          assert 'cm.naxa.duo.offline.DuoTaskApplication' in m
+          for flag in ['allowBackup','usesCleartextTraffic']:
+              assert re.search('android:'+flag+r'.*?=\(type 0x12\)0x0\b',m)
+          assert 'android.permission.INTERNET' in m and 'android.permission.POST_NOTIFICATIONS' in m
+          assert all(x not in m for x in ['SuiteLabSpeech','SuiteProbeWake','cm.naxa.naxahotel.profile','android.permission.SEND_SMS','android.permission.READ_CONTACTS'])
+          print('SUITE_MANIFEST_OK')
+          data=apk.read_bytes()
+          assert b'APK Sig Block 42' not in data
+          with zipfile.ZipFile(apk) as z:
+              assert z.testzip() is None
+              names=z.namelist()
+              assert len(names)==len(set(names)) and not any(re.search(r'(?i)^META-INF/.*\.(SF|RSA|DSA|EC)$',n) for n in names)
+              assert not any(re.search(r'(?i)(\.(mp4|mov|webm|mp3|wav|p12|jks|keystore|pem|key|crt)$|suite_training|suite_probe)',n) for n in names)
+              dex=b''.join(z.read(n) for n in names if n.endswith('.dex'))
+              assert os.environ['ORG_GRADLE_PROJECT_suitePublishableKey'].encode() in dex
+              assert all(n.encode() not in dex for n in ('SuiteProbeWake','SuiteLabSpeech','SuiteReleaseGapTest','SuiteStartTest','SuiteMobile11Test','SuiteFloor11Test','SuiteLinenTest','SuiteStayAmendTest'))
+              assert all(name in dex for name in (b'Lcm/naxa/naxahotel/MainActivity;',b'SuiteLinenKt',b'ProfessionalStaysKt',b'floorRooms',b'pro-multiple',b'linen-stock'))
+              expected=('suite_start_jour','suite_start_nuit','suite_start_family')
+              table=(root/'drawables').read_text(errors="replace")
+              webp={hashlib.sha256(z.read(n)).digest() for n in names if n.endswith('.webp') or n.startswith("res/") and z.read(n)[:4]==b'RIFF'}
+              for key in expected:
+                  assert ':drawable/'+key in table
+                  src=Path('apps/android/naxa-hotel/src/main/res/drawable-nodpi')/(key+'.webp')
+                  assert hashlib.sha256(src.read_bytes()).digest() in webp
+              print("SUITE_ATLAS_AND_FIELDS",len(expected))
+              (p/'AndroidManifest.xml').write_bytes(z.read('AndroidManifest.xml'))
+          print('SUITE_RESOURCES_OK')
+          (p/'MISE_A_NIVEAU.md').write_text(f"""# SUITE by Naxa · Passage du code 9 au code 11
+
+          Paquet Android cm.naxa.naxahotel, version visible 0.1.9.
+          Ce kit non signé est réservé au pilote de signature. Ne pas le distribuer.
+          SHA-256 de la Release sans signature dans ce dossier
+          {sha(apk)}
+
+          Le point de départ pour l’installation est la livraison officielle signée 0.1.8 (9).
+          SHA-256 du prédécesseur signé
+          385c1d98f59078be0e67134723c75d2e8b477670cd592046d95ffc7a9fa44fd4
+          Certificat de distribution exigé en SHA-256
+          0D584D38E473FDDEF241344C215BAB5BACF6E040D4C7206E2460B1D609EC2E8C
+
+          1. Attendre l’attribution explicite du créneau central. Vérifier SHA256SUMS et la révision du fichier release.json. Arrêt si la clé historique ou l’autorisation manque.
+          2. Employer le circuit Jobly protégé. Contrôler le certificat exact avant et après signature, les signatures v2 et v3, le paquet, le code 11 et l’alignement. Calculer la somme SHA-256 du fichier signé.
+          3. Sur API 26 et 35 isolées, installer le même APK signé vierge. Sur un second état installer le prédécesseur signé, choisir une langue et un thème puis mettre à niveau sans désinstaller ou effacer les données. Contrôler la conservation des préférences, l’accès protégé et le retour, sans utilisation de compte réel.
+          4. Relire après archivage la somme de la copie signée et consigner les résultats du binaire exact. Ces opérations restent à réaliser.
+
+          Ce candidat remplace le gel de préparation du code 10 pour la qualification seulement. Aucun déploiement métier inclus.
+          """)
+          record=dict(appId='cm.naxa.naxahotel',versionCode=11,versionName='0.1.9',minSdk=26,targetSdk=35,compileSdk=36,
+              variant='release',signed=False,distribution=False,apk=apk.name,apkSha256=sha(apk),size=apk.stat().st_size,
+              repository='audreymendomo23-netizen/FAMILLE-NAXA',appSource='0d599ca5ae21e8069c3712c4399f85dc9234e489',
+              qualificationSource=os.environ['SOURCE'],ciCommit=os.environ['GITHUB_SHA'],runId=os.environ['GITHUB_RUN_ID'],
+              jdk=17,gradle='8.13',buildTools='35.0.0',inputsSha256=sha(p/'inputs.json'),inputCount=len(inputs),
+              checks=['zipalign -c -P 16 4','unsigned','no backup','no cleartext','no lab service or training certificate','identity','cold-start resources'])
+          (p/'release.json').write_text(json.dumps(record,sort_keys=True,indent=2)+'\n')
+          checks=''.join(sha(f)+'  '+f.name+'\n' for f in sorted(p.iterdir()) if f.is_file())
+          (p/'SHA256SUMS').write_text(checks)
+          out=root/'private.zip'
+          with zipfile.ZipFile(out,'w',compression=zipfile.ZIP_DEFLATED) as z:
+              for f in sorted(p.iterdir()):z.write(f,f.name)
+          print('SUITE_RELEASE',sha(apk),apk.stat().st_size)
+          print('SUITE_PROVENANCE',record['inputsSha256'],len(inputs),sha(p/'AndroidManifest.xml'))
+          print('SUITE_ARCHIVE',sha(out),out.stat().st_size)
+          PY
+      - name: Transfert privé vers la bibliothèque du propriétaire
+        id: remit
+        shell: bash
+        run: |
           set -euo pipefail
-          adb shell svc wifi disable
-          adb shell svc data disable
-          adb shell settings put global window_animation_scale 0
-          adb shell settings put global transition_animation_scale 0
-          adb shell settings put global animator_duration_scale 0
-          adb shell wm size 480x1040
-          adb shell wm density 160
-          adb shell settings put system font_scale 1.45
-          adb install -t "$RUNNER_TEMP/app.apk"
-          adb install -t "$RUNNER_TEMP/test.apk"
-          export PATH="$(pg_config --bindir):$PATH"
-          export SUITE_PG_ROOT="$RUNNER_TEMP/db-client"
-          mkdir -p "$SUITE_PG_ROOT"
-          npm install --prefix "$SUITE_PG_ROOT" --ignore-scripts --no-audit --no-fund pg@8.16.3 >/dev/null
-          d="$RUNNER_TEMP/desk-pg"
-          initdb -D "$d" -U postgres --locale=C.UTF-8 -A trust > /dev/null
-          pg_ctl -D "$d" -o "-p 55461 -k $RUNNER_TEMP -h 127.0.0.1" -l "$RUNNER_TEMP/pglog" -w start
-          trap 'pg_ctl -D "$d" -m immediate -w stop >/dev/null' EXIT
-          createdb -h 127.0.0.1 -p 55461 -U postgres suite_desk_test
-          export SUITE_DESK_TEST_URL=postgresql://postgres@127.0.0.1:55461/suite_desk_test
-          export SUITE_DESK_CHANGES=yes
-          export SUITE_UI_BRIDGE=yes
-          openssl req -nodes -newkey rsa:2048 -x509 -keyout "$RUNNER_TEMP/loop.key" -out "$RUNNER_TEMP/loop.crt" -days 1 -subj '/CN=127.0.0.1' -addext 'subjectAltName=IP:127.0.0.1' >/dev/null 2>&1
-          adb reverse tcp:19428 tcp:19428
-          failed=0
-          check(){
-            trace="$RUNNER_TEMP/$1"
-            timeout 265 adb shell am instrument -w -e disableAnalytics true -e class "cm.naxa.naxahotel.$1#lostReplyResumesFromJournalWithoutMovingTwice,cm.naxa.naxahotel.$1#reasonAndStockConflict" cm.naxa.naxahotel.profile.test/androidx.test.runner.AndroidJUnitRunner > "$trace" 2>&1 || true
-            if grep -Eq "^OK \\($2 tests?\\)" "$trace"; then
-              echo SUITE_SCENARIOS "$1" "$2" PASS
-            else
-              failed=1
-              echo SUITE_SCENARIOS "$1" FAIL
-              grep -Eo '([0-9]+\) [a-zA-Z0-9]+|Tests run: [0-9]+, +Failures: [0-9]+|[a-zA-Z]+(Error|Exception)|[a-zA-Z0-9]+\.kt:[0-9]+|Process crashed|[a-zA-Z]+Timeout)' "$trace" | head -55 || true
-            fi
-          }
-          check SuiteLinenTest 2
-          export SUITE_BRIDGE_CODE11=yes
-          node --test --test-reporter=tap tools/suite/desk.test.mjs > "$RUNNER_TEMP/tap" 2>&1 &
-          srv=$!
-          for i in {1..45}; do
-            if test -s "$RUNNER_TEMP/bridge-input"; then break; fi
-            if ! kill -0 "$srv" 2>/dev/null; then break; fi
-            sleep 1
-          done
-          trace="$RUNNER_TEMP/mobile"
-          if test -s "$RUNNER_TEMP/bridge-input"; then
-            timeout 160 adb shell am instrument -w -e disableAnalytics true -e suite11 "$(cat "$RUNNER_TEMP/bridge-input")" -e class "cm.naxa.naxahotel.SuiteMobile11Test" cm.naxa.naxahotel.profile.test/androidx.test.runner.AndroidJUnitRunner > "$trace" 2>&1 || true
-            if grep -Eq '^OK \(1 test\)' "$trace"; then
-              echo SUITE_MOBILE_PASS
-            else
-              failed=1
-              grep -Eo '([0-9]+\) [a-zA-Z0-9]+|Tests run: [0-9]+, +Failures: [0-9]+|[a-zA-Z]+(Error|Exception)|[a-zA-Z0-9]+\.kt:[0-9]+|Process crashed|[a-zA-Z]+Timeout)' "$trace" | head -45 || true
-              kill "$srv" 2>/dev/null || true
-            fi
-          else
-            echo SUITE_BRIDGE_SETUP_FAILED
-            failed=1
-            kill "$srv" 2>/dev/null || true
+          export AZCOPY_DISABLE_SYSLOG=true
+          export AZCOPY_DISABLE_VERSION_CHECK=true
+          cd "$RUNNER_TEMP"
+          trap 'rm -f dest.bin' EXIT
+          if ! command -v azcopy >/dev/null; then
+            sudo apt-get update -qq >/dev/null
+            sudo apt-get install -y -qq azcopy >/dev/null
           fi
-          wait "$srv" || failed=1
-          grep -Eo 'SUITE_NATIVE_HTTP [a-z-]+ [0-9]+|SUITE_NATIVE_LEDGER_OK|[a-z.0-9]+\.mjs:[0-9]+|SQLSTATE [A-Z0-9]+|[A-Za-z]+Error|# pass [0-9]+' "$RUNNER_TEMP/tap" | head -55 || true
-          grep -q 'SUITE_NATIVE_LEDGER_OK' "$RUNNER_TEMP/tap" || failed=1
-          rm -f "$RUNNER_TEMP/bridge-input" "$RUNNER_TEMP/loop.key"
-          exit "$failed"
-          SH
-      - uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 35
-          profile: pixel_6
-          target: default
-          arch: x86_64
-          emulator-options: -no-window -gpu swangle -noaudio -no-boot-anim -no-snapshot -camera-back none -memory 3072 -feature -Vulkan
-          disable-animations: true
-          script: bash "$RUNNER_TEMP/scenarios.sh"
+          python3 -I - <<'PY'
+          import os,sys,hashlib,zlib,json,tempfile,contextlib,urllib.parse
+          from pathlib import Path
+          try:
+              raw=Path('dest.bin').read_bytes()
+              d=json.loads(zlib.decompress(raw))
+              with tempfile.TemporaryDirectory() as tmp:
+                  root=Path(tmp)
+                  for name in ['library_upload.py','library_hosted_apps.py','library_file_transfer.py']:
+                      (root/name).write_text(d['scripts'][name])
+                  sys.path.insert(0,tmp)
+                  from library_upload import PreparedUpload,UploadRequest,SignedUrlUploader
+                  batch=[]
+                  for ix,(spec,path) in enumerate(zip(d['dest'],('private.zip',),strict=True)):
+                      target=urllib.parse.urlsplit(spec['upload_url'])
+                      assert target.scheme=='https' and target.hostname=='oaisdmntprdenmarkeast.blob.core.windows.net' and spec['method']=='PUT'
+                      local=Path(path).resolve()
+                      spec['file_size_bytes']=local.stat().st_size
+                      req=UploadRequest(ix,local,'create_library_file',None,None,None,None,None,local.stat().st_size,spec['mime_type'],'other',False)
+                      batch.append(PreparedUpload(req,spec,'upload_url'))
+                  with open(os.devnull,'w') as sink,contextlib.redirect_stdout(sink),contextlib.redirect_stderr(sink):
+                      ok=SignedUrlUploader().upload(tuple(batch),root)
+                  print('SUITE_REMIT',len(ok),sorted(ok))
+                  assert ok=={0}
+          except Exception as ex:
+              print("SUITE_PRIVATE_TRANSFER",type(ex).__name__,sys.exc_info()[2].tb_lineno)
+              raise SystemExit(1)
+          PY
+      - name: Nettoyage du banc SUITE
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/prior.json" "$RUNNER_TEMP/private.zip" "$RUNNER_TEMP/dest.bin" "$RUNNER_TEMP/release" "$RUNNER_TEMP/provenance.json" "$RUNNER_TEMP/release.log" "$RUNNER_TEMP/not-signed.log" "$RUNNER_TEMP/one-use.key" "$RUNNER_TEMP/drawables"
