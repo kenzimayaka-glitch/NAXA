@@ -119,7 +119,20 @@ class ServicesImmersionTest {
                 Column {
                     Text(example,style=androidx.compose.material3.MaterialTheme.typography.headlineMedium)
                     Text(example,style=androidx.compose.ui.text.TextStyle(fontSize=24.sp,textDirection=androidx.compose.ui.text.style.TextDirection.Rtl,letterSpacing=0.sp,fontFamily=androidx.compose.ui.text.font.FontFamily.Default))
-                    repeat(6){ Text(example+" · "+it,style=androidx.compose.material3.MaterialTheme.typography.titleLarge) }
+                    val ref=androidx.compose.ui.text.TextStyle(fontSize=20.sp,textDirection=androidx.compose.ui.text.style.TextDirection.Rtl,letterSpacing=0.sp,fontFamily=androidx.compose.ui.text.font.FontFamily.Default)
+                    val styles=listOf(ref,ref.copy(fontWeight=androidx.compose.ui.text.font.FontWeight.Bold),
+                        ref.copy(lineHeight=30.sp),ref.copy(fontSize=15.sp),ref.copy(fontSize=15.sp,fontWeight=androidx.compose.ui.text.font.FontWeight.Normal),
+                        androidx.compose.material3.MaterialTheme.typography.bodyMedium,
+                        androidx.compose.material3.MaterialTheme.typography.labelLarge,
+                        ref.copy(textDirection=androidx.compose.ui.text.style.TextDirection.ContentOrRtl))
+                    styles.forEachIndexed { i,style->
+                        Row(Modifier.fillMaxWidth()) {
+                            Text(i.toString(),Modifier.width(30.dp))
+                            Text(example,style=style,modifier=Modifier.weight(1f),onTextLayout={ result ->
+                                assertEquals(androidx.compose.ui.text.style.ResolvedTextDirection.Rtl,result.getParagraphDirection(0))
+                            })
+                        }
+                    }
                     androidx.compose.ui.viewinterop.AndroidView(factory={ctx->
                         android.widget.TextView(ctx).apply{
                             textLocale=Locale.forLanguageTag("ar")
@@ -132,7 +145,7 @@ class ServicesImmersionTest {
                 }
             }
         }}
-        ui.onAllNodesWithText(example).assertCountEquals(2)
+        ui.onAllNodesWithText(example).assertCountEquals(10)
         draw("reference")
     }
     @Test @GraphicsMode(GraphicsMode.Mode.NATIVE) fun checkedSemanticsAndSubmission(){
