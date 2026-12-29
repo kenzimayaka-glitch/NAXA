@@ -1,4 +1,4 @@
-name: BootiK · Préflight 13 non signé et certificat public 12
+name: BootiK · installation et mise à niveau du signé privé
 on:
   push:
     branches: ['qa/bootik-acces-20261228']
@@ -18,10 +18,9 @@ jobs:
       - name: Préparer une clé temporaire propre à cet émulateur
         id: recipient
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y python3-nacl
+          python3 -c 'import nacl' || python3 -m pip install --quiet PyNaCl==1.5.0
           umask 077
-          /usr/bin/python3 - <<'PY'
+          python3 - <<'PY'
           from nacl.public import PrivateKey
           import os,pathlib
           key=PrivateKey.generate()
@@ -30,17 +29,22 @@ jobs:
           pathlib.Path("recipient.txt").write_text(public)
           with open(os.environ["GITHUB_OUTPUT"],"a") as out: print("key="+public,file=out)
           PY
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: bk-${{ matrix.api }}-${{ steps.recipient.outputs.key }}
           path: recipient.txt
           retention-days: 1
-      - name: Vérifier et ouvrir les sources Audrey du candidat hors ligne
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: bootik-13-signe-chiffre
+          github-token: ${{ github.token }}
+          run-id: 52486093637
+      - name: Contrôler les deux paquets signés
         env:
           GH_TOKEN: ${{ github.token }}
           API: ${{ matrix.api }}
         run: |
-          /usr/bin/python3 - <<'PY'
+          python3 - <<'PY'
           from nacl.public import PrivateKey,PublicKey,Box
           from nacl.secret import SecretBox
           from pathlib import Path
@@ -63,124 +67,160 @@ jobs:
           keyfile.unlink()
           envelope=bytes.fromhex(info[os.environ["API"]])
           secret=Box(key,PublicKey(envelope[:32])).decrypt(envelope[32:])
-          assert len(secret)==96
-          outkey=Path(os.environ["RUNNER_TEMP"])/"once.bin"
-          outkey.touch(mode=0o600)
-          outkey.write_bytes(secret[32:64])
-          baseline=SecretBox(secret[64:])
-          chunks=["1c4ac001193de72ce5bdd1db46ac161f338303be","46588036ec15e2e251f7c2cf9a7664c25c8890c6","38d58e531a1a9ed0448f4cd56688a29a4130c7ec","e4e1cd7ba55c2e846ce322dbe3487b3b1abe2e91","0108a7b47c6373b289b07a8f17cc0eac522f65f0","b0027bb02ae4df5407d96417e20e2f1e2ea80f24","cc9188bd79703983a634c207975ec6faa0e9cf9a","7b16a15a29443bca2661b3ede7c186ae0c627d6c","ebadb58bb28a9af9840f8a7c589d3d6732f1b5e5","a31171bbcc0ec91e8e55175ad763d5ebc5079c7c","29ad2f270b3388658bc765ec331340231f80ed34","c7794d9e066365518db7614a861a7c0d4f31eb05","7308dab2088be0c46b80a057d87ec97780929b98","8fe3abacca8f1ba5b218c4c8f3b4df5383f7dc77","75c088183380363153b79257e44f7a34b9032f16","6ff95de0afc464ff2deded62b3be727a32c80ec2","184691d637a1c3ba527fcfc42354a4f4e57ebf6d","1256c0ac4331237f0b40523771f73f4e7c87cf6a","099fe002425e0cc96929b616397156992cd91e5e","ff39d29f79e10c754d6e9cfab870fe08ae0ec5b0","728703192977dcb201b2aff6593a6e1de5ba1330","2742b6b5c15f48dd05daf00890f1ac6f303549f0","f2dfc4a5a57531425fb5ecc059827a48ce628f65","ed7ca842f057ddcf55a07aa235f931911c1d1a8a","fc7e3ac4eff5673d5088294a71dc367224e7ee16","02a2ef951f521cdfa3e70d9b769c16aa6070af51","5164fb1dabb9f2aa5af77e3745fa90310dbebcef"]
-          Path("code12.apk").write_bytes(b"".join(baseline.decrypt(get("git/blobs/"+sha),i.to_bytes(24,"little")) for i,sha in enumerate(chunks)))
-          secret=secret[:32]
-          payload=b"".join(get("git/blobs/"+sha) for sha in info["parts"])
-          plain=SecretBox(secret).decrypt(payload)
-          assert hashlib.sha512(plain).hexdigest()=="55485e0127dfe6cb9f01e546d7c656058391864d49faa51bfec052f4b8616620ab00c57b7db21a2172e3c038c5736fa24fddfa1ef331b2b010be21339af9828f"
-          pkg=json.loads(plain)
-          assert pkg["ref"]=="5c7a9ad9e78dd69f47e129ae407241c095563eae"
-          assert set(pkg["files"])==set(pkg["manifest"])
-          for path,(mode,sha,size) in pkg["manifest"].items():
-              out=Path(path)
-              assert not out.is_absolute() and ".." not in out.parts and path.startswith(("apps/android/bootik/","packages/contracts/bootik/","packages/core-android/"))
-              data=base64.b64decode(pkg["files"][path])
-              assert len(data)==size and hashlib.sha1(("blob %d\0"%size).encode()+data).hexdigest()==sha
-              out.parent.mkdir(parents=True,exist_ok=True)
-              out.write_bytes(data)
+          assert len(secret)==64
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          blob=Path("final.bin").read_bytes()
+          apk=AESGCM(secret[:32]).decrypt(blob[:12],blob[12:],b"signed:5c7a9ad9e78dd69f47e129ae407241c095563eae")
+          assert hashlib.sha256(apk).hexdigest()=="1154bc12c38077f8bc7bd563331f7449f85533a1d95d063262cfb2e7fcfda852"
+          Path("signed.apk").write_bytes(apk)
           for name,sha in {"manifest.json":"73f87137f71c5d4e80907a40b2e778597cb35fc3","verify.py":"579584bffd26de0b281e219f55dea343c011bc59"}.items():
               content=get("git/blobs/"+sha)
               assert hashlib.sha1(("blob %d\0"%len(content)).encode()+content).hexdigest()==sha
               Path(name).write_bytes(content)
-          print(pkg["ref"],len(pkg["files"]),"fichiers vérifiés")
+          baseline=SecretBox(secret[32:])
+          chunks=["1c4ac001193de72ce5bdd1db46ac161f338303be","46588036ec15e2e251f7c2cf9a7664c25c8890c6","38d58e531a1a9ed0448f4cd56688a29a4130c7ec","e4e1cd7ba55c2e846ce322dbe3487b3b1abe2e91","0108a7b47c6373b289b07a8f17cc0eac522f65f0","b0027bb02ae4df5407d96417e20e2f1e2ea80f24","cc9188bd79703983a634c207975ec6faa0e9cf9a","7b16a15a29443bca2661b3ede7c186ae0c627d6c","ebadb58bb28a9af9840f8a7c589d3d6732f1b5e5","a31171bbcc0ec91e8e55175ad763d5ebc5079c7c","29ad2f270b3388658bc765ec331340231f80ed34","c7794d9e066365518db7614a861a7c0d4f31eb05","7308dab2088be0c46b80a057d87ec97780929b98","8fe3abacca8f1ba5b218c4c8f3b4df5383f7dc77","75c088183380363153b79257e44f7a34b9032f16","6ff95de0afc464ff2deded62b3be727a32c80ec2","184691d637a1c3ba527fcfc42354a4f4e57ebf6d","1256c0ac4331237f0b40523771f73f4e7c87cf6a","099fe002425e0cc96929b616397156992cd91e5e","ff39d29f79e10c754d6e9cfab870fe08ae0ec5b0","728703192977dcb201b2aff6593a6e1de5ba1330","2742b6b5c15f48dd05daf00890f1ac6f303549f0","f2dfc4a5a57531425fb5ecc059827a48ce628f65","ed7ca842f057ddcf55a07aa235f931911c1d1a8a","fc7e3ac4eff5673d5088294a71dc367224e7ee16","02a2ef951f521cdfa3e70d9b769c16aa6070af51","5164fb1dabb9f2aa5af77e3745fa90310dbebcef"]
+          Path("code12.apk").write_bytes(b"".join(baseline.decrypt(get("git/blobs/"+sha),i.to_bytes(24,"little")) for i,sha in enumerate(chunks)))
           PY
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.14.3'
-          cache-disabled: true
-      - name: Contrôler le manifeste et la distribution historique
-        run: |
-          set -euo pipefail
+          echo "a3267aa54eabde6006553a8eb2847d05e3dbc8b07a5fcb155f78f9933fc6f12a  code12.apk" | sha256sum -c -
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          for file in code12.apk signed.apk; do
+            "$tools/zipalign" -c -P 16 4 "$file"
+            "$tools/apksigner" verify --verbose --print-certs "$file" > certificate
+            grep -Fx "Signer #1 certificate SHA-256 digest: 62b72c21af8adc47831bbaa36a5847f11d00587323560c5c87b9428545f26d1d" certificate
+          done
           export PATH="$ANDROID_HOME/build-tools/35.0.0:$PATH"
-          test "$(git hash-object code12.apk)" = bdb17002be3ad1511321789811d514a7fbaca16d
-          echo 'a3267aa54eabde6006553a8eb2847d05e3dbc8b07a5fcb155f78f9933fc6f12a  code12.apk' | sha256sum -c -
-          python3 verify.py sources .
-          apksigner verify --verbose --print-certs code12.apk > "$RUNNER_TEMP/cert.txt"
-          grep -Fx 'Signer #1 certificate SHA-256 digest: 62b72c21af8adc47831bbaa36a5847f11d00587323560c5c87b9428545f26d1d' "$RUNNER_TEMP/cert.txt"
-          aapt dump badging code12.apk > "$RUNNER_TEMP/old.txt"
-          grep -E '^(package:|sdkVersion:|targetSdkVersion:|launchable-activity:)' "$RUNNER_TEMP/old.txt"
-      - name: Assembler uniquement la Release native
-        env:
-          BOOTIK_FIREBASE_PROJECT: ${{ vars.BOOTIK_FIREBASE_PROJECT || secrets.BOOTIK_FIREBASE_PROJECT }}
-          BOOTIK_FIREBASE_SENDER: ${{ vars.BOOTIK_FIREBASE_SENDER || secrets.BOOTIK_FIREBASE_SENDER }}
-          BOOTIK_FIREBASE_APP_ID: ${{ vars.BOOTIK_FIREBASE_APP_ID || secrets.BOOTIK_FIREBASE_APP_ID }}
-          BOOTIK_FIREBASE_API_KEY: ${{ vars.BOOTIK_FIREBASE_API_KEY || secrets.BOOTIK_FIREBASE_API_KEY }}
-          BOOTIK_PUSH_PUBLIC_JWT: ${{ vars.LOYABLE_PUBLIC_KEY }}
-          BOOTIK_PUSH_URL: "https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/bootik-order-push"
+          python3 verify.py after code12.apk signed.apk
+      - id: ready
         run: |
+          set -eu
+          sudo chmod 666 /dev/kvm
+          cat > upgrade.sh <<'SH'
           set -euo pipefail
-          test -n "$BOOTIK_FIREBASE_API_KEY"
-          test -n "$BOOTIK_PUSH_PUBLIC_JWT"
-          gradle --no-daemon -p apps/android/bootik/qualification --configure-on-demand -Dorg.gradle.jvmargs=-Xmx5g --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process -PbootikB2bDocumentPreview=true -PbootikFirebasePilot=false -PbootikFirebaseOrders=true :bootik:assembleRelease
-      - name: Vérifier absence de signature, activation des options et isolation des tests
-        run: |
-          set -euo pipefail
-          export PATH="$ANDROID_HOME/build-tools/35.0.0:$PATH"
-          apk=apps/android/bootik/build/outputs/apk/release/bootik-release-unsigned.apk
-          python3 verify.py before code12.apk "$apk"
-          if apksigner verify "$apk" > "$RUNNER_TEMP/signature.txt" 2>&1; then exit 1; fi
-          aapt dump badging "$apk" > "$RUNNER_TEMP/new.txt"
-          grep -E '^(package:|sdkVersion:|targetSdkVersion:|launchable-activity:)' "$RUNNER_TEMP/new.txt"
-          aapt2 dump resources "$apk" > "$RUNNER_TEMP/ids.txt"
-          python3 - "$apk" <<'PY'
-          import sys,pathlib,hashlib,json,os,zipfile,re
-          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-          path=pathlib.Path(sys.argv[1])
-          r=pathlib.Path(os.environ["RUNNER_TEMP"])
-          cfg=list(pathlib.Path("apps/android/bootik/build/generated").rglob("release/cm/naxa/bootik/BuildConfig.java"))
-          assert len(cfg)==1
-          b=cfg[0].read_text()
-          for f,v in [("FIREBASE_ORDERS","true"),("B2B_DOCUMENT_PREVIEW","true"),("FIREBASE_PILOT","false")]:
-              assert "BOOTIK_"+f+" = "+v+";" in b
-          with zipfile.ZipFile(path) as z:
-              names=z.namelist()
-              assert not any(re.fullmatch(r'(?i)META-INF/[^/]+[.](SF|RSA|DSA|EC)',n) for n in names)
-              assert not any(n.endswith((".mp4",".mov",".mp3",".wav")) for n in names)
-              kit=json.loads(pathlib.Path("manifest.json").read_text())
-              assert kit["ref"]=="5c7a9ad9e78dd69f47e129ae407241c095563eae" and len(kit["inputs"])==142
-              for f in kit["qualification"]["start01"]["resources"]:
-                  name=pathlib.Path(f).name
-                  art=pathlib.Path(f).read_bytes()
-                  resource=pathlib.Path(f).stem
-                  entries=(r/"ids.txt").read_text().splitlines()
-                  indexes=[i for i,l in enumerate(entries) if "drawable/"+resource in l]
-                  matches=[x.filename for x in z.infolist() if x.file_size==len(art) and z.read(x)==art]
-                  print("RESOURCE",resource,len(art),hashlib.sha256(art).hexdigest(),matches,"ids",len(indexes))
-                  assert len(matches)==1 and indexes,resource
-                  assert any(matches[0] in " ".join(entries[i:i+6]) for i in indexes),resource
-              dex=[z.read(n) for n in names if re.fullmatch(r"classes[0-9]*[.]dex",n)]
-              for m in (b"127.0.0.1:443",b"fixture.invalid",b"/bootik/StartDisplay;",b"/bootik/LaunchEntry;",b"/bootik/FamilyJourney;",b"/bootik/ReaderJourney;",b"/bootik/test/LabSpeech;",b"androidx/test/runner/AndroidJUnitRunner;"):
-                  assert all(m not in d for d in dex),m
-              for m in (b"/functions/v1/bootik-gateway",b"/functions/v1/bootik-order-push",b"bootik-819ae",b"start01-family"):
-                  assert any(m in d for d in dex),m
-          perm=lambda t:set(re.findall(r"uses-permission: name='([^']+)'",(r/t).read_text()))
-          assert not perm("new.txt")-perm("old.txt"),sorted(perm("new.txt")-perm("old.txt"))
-          assert "cm.naxa.bootik.MainActivity" in (r/"new.txt").read_text()
-          key=r/"once.bin"
-          nonce=os.urandom(12)
-          cipher=AESGCM(key.read_bytes())
-          key.unlink()
-          data=path.read_bytes()
-          assert len(data)==15296778 and hashlib.sha256(data).hexdigest()=="eb2b00075b5188cea2353de15e516742e7a90aa964abb720b9b8dd2955a4b0ca", "STOP: release mismatch"
-          sealed=nonce+cipher.encrypt(nonce,data,None)
-          assert cipher.decrypt(sealed[:12],sealed[12:],None)==data
-          pathlib.Path("sealed.bin").write_bytes(sealed)
-          print("RELEASE_CHECK",len(data),hashlib.sha256(data).hexdigest(),hashlib.sha256(sealed).hexdigest())
-          print("RELEASE_UNSIGNED orders=true preview=true pilot=false assets=3 new_permissions=0 fixtures=0")
+          trap 'echo "CHECK_FAILED at $LINENO api=$1"' ERR
+          pkg=cm.naxa.bootik
+          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          api=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
+          test "$1" = "$api"
+          case "$api" in 26|35) ;; *) exit 2;; esac
+          for retry in {1..6}; do
+            timeout 18 adb wait-for-device || continue
+            if test "$(adb shell id -u 2>/dev/null | tr -d '\r')" = 0; then break; fi
+            timeout 20 adb root || true
+            sleep 4
+          done
+          timeout 40 adb wait-for-device
+          test "$(adb shell id -u | tr -d '\r')" = 0
+          offline() {
+            adb shell 'if ip route get 192.0.2.1 >/dev/null 2>&1 || ip -6 route get 2001:db8::1 >/dev/null 2>&1; then exit 9; fi'
+          }
+          adb shell svc wifi disable || true
+          adb shell svc data disable || true
+          adb shell 'if ip link show eth0 >/dev/null 2>&1; then ip link set eth0 down; fi'
+          sleep 3
+          offline
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard || true
+          adb shell wm size 480x1040 || true
+          adb shell wm density 160 || true
+          sleep 2
+          getmeta(){
+            adb shell dumpsys package "$pkg" | tr -d '\r' > pkg.txt
+            grep -F "versionCode=$1 " pkg.txt
+            uid=$(adb shell "stat -c %u /data/user/0/$pkg" | tr -d '\r')
+            [[ "$uid" =~ ^[0-9]+$ ]] && test "$uid" -ge 10000 || exit 8
+            stamp=$(awk -F= '/firstInstallTime=/{print $2;exit}' pkg.txt)
+            test -n "$stamp"
+            test -n "$uid"
+          }
+          screen() {
+            for n in 1 2 3 4; do
+              if timeout 25 adb shell uiautomator dump /sdcard/bootik-qa.xml >/dev/null && adb exec-out cat /sdcard/bootik-qa.xml > qa.xml && grep -qF "$pkg" qa.xml && grep -Eq "$1" qa.xml; then return; fi
+              sleep 2
+            done
+            echo "Ecran attendu absent $1"
+            exit 4
+          }
+          launch(){
+            offline
+            adb shell am force-stop "$pkg"
+            adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$pkg/.MainActivity" | tr -d '\r' > timing.txt
+            grep -Fx "Status: ok" timing.txt
+            grep -F "TotalTime:" timing.txt || true
+            sleep 6
+            adb shell pidof "$pkg"
+            adb shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity|ResumedActivity:' | grep -F "$pkg/"
+            screen "$1"
+            offline
+          }
+          checkinstalled() {
+            installed=$(adb shell pm path "$pkg" | tr -d '\r' | sed -n 's/^package://p' | head -n1)
+            test -n "$installed"
+            adb exec-out cat "$installed" | sha256sum | cut -d' ' -f1 > installed.txt
+            test "$(cat installed.txt)" = "$(sha256sum "$1" | cut -d' ' -f1)"
+          }
+          adb install code12.apk
+          getmeta 12
+          checkinstalled code12.apk
+          oldUid=$uid
+          oldStamp=$stamp
+          launch 'Connexion|Identifiant'
+          point=$(python3 - <<'PY'
+          from xml.etree import ElementTree as ET
+          import re
+          nodes=list(ET.parse("qa.xml").iter("node"))
+          target=next(n for n in nodes if n.get("content-desc")=="English" or n.get("text")=="EN")
+          a,b,c,d=map(int,re.findall("[0-9]+",target.get("bounds")))
+          print((a+c)//2,(b+d)//2)
           PY
-      - uses: actions/upload-artifact@v4
+          )
+          adb shell input tap $point
+          sleep 1
+          screen 'Sign in|Password'
+          adb shell am force-stop "$pkg"
+          marker="/data/user/0/$pkg/qa-upgrade-$GITHUB_RUN_ID"
+          adb shell "echo '$GITHUB_RUN_ID' > '$marker'"
+          adb shell "grep -q '>en<' /data/user/0/$pkg/shared_prefs/bootik_login_locale.xml"
+          echo "BASELINE api=$api uid=$uid code=12 preference=EN sentinel=ready"
+          offline
+          adb install -r signed.apk
+          getmeta 13
+          checkinstalled signed.apk
+          test "$oldUid" = "$uid"
+          test "$oldStamp" = "$stamp"
+          launch 'Retailer'
+          grep -qF 'Distributor' qa.xml
+          test "$(adb shell cat "$marker" | tr -d '\r')" = "$GITHUB_RUN_ID"
+          adb shell "grep -q '>en<' /data/user/0/$pkg/shared_prefs/bootik_login_locale.xml"
+          echo "UPGRADE api=$api uid=$uid code=13 timestamp=preserved preference=EN profiles=2 data=preserved offline=yes"
+          adb uninstall "$pkg"
+          offline
+          adb install signed.apk
+          getmeta 13
+          checkinstalled signed.apk
+          test "$(adb shell "if [ -e '$marker' ]; then echo yes; else echo no; fi" | tr -d '\r')" = no
+          launch 'Détaillant'
+          grep -qF 'Distributeur' qa.xml
+          if adb logcat -b crash -d -v raw | grep -F "Process: $pkg" > /dev/null; then exit 1; fi
+          echo "CLEAN api=$api uid=$uid code=13 preference=FR profiles=2 data=fresh offline=yes"
+          SH
+          bash -n upgrade.sh
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        if: "!cancelled() && steps.ready.outcome == 'success'"
         with:
-          name: bootik-13-release-scelle
-          path: sealed.bin
-          if-no-files-found: error
-          retention-days: 14
+          api-level: 26
+          avd-name: bootik26
+          arch: x86_64
+          emulator-boot-timeout: 260
+          emulator-options: -no-window -noaudio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -dns-server 127.0.0.1
+          disable-animations: false
+          script: bash upgrade.sh 26
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        if: "!cancelled() && steps.ready.outcome == 'success'"
+        with:
+          api-level: 35
+          avd-name: bootik35
+          arch: x86_64
+          emulator-boot-timeout: 260
+          emulator-options: -no-window -noaudio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -dns-server 127.0.0.1
+          disable-animations: false
+          script: bash upgrade.sh 35
