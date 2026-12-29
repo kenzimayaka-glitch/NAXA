@@ -1,0 +1,248 @@
+name: NAXA Plus 17 · retour, coffre, paramètres et déconnexion
+on:
+  push:
+    branches: [ci/naxa-plus-session-6052caf4]
+    paths: [.github/workflows/np17-session-6052caf4.yml]
+permissions:
+  contents: read
+jobs:
+  entry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 39
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa-plus-session-6052caf4' && github.run_attempt == 1 && github.event.before == '583f6d4f364d52ba387649e9fb8750696373654d'
+    env:
+      APP: naxaplus17
+      SOURCE: a7ed1f767645cfbf78e67ddcc1ff27164c2a82c0
+      CHECKSUM: 9e9049167e93037635fa5178134494a29ef7a287ed442f86a9b67679de884ea6767800d1ce4d88d4c406fcf00c39709e4f4ced3c2769fb1a04490acb0914521b
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 -m pip install --user PyNaCl==1.5.0
+          python3 - <<'PY'
+          from nacl.public import PrivateKey
+          from pathlib import Path
+          import os
+          private=PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(bytes(private))
+          pub=bytes(private.public_key).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - uses: actions/checkout@v4
+        with:
+          ref: 19579ba43f11a0666ca7c0b6004f37a438b77807
+          path: inventory
+          persist-credentials: false
+          sparse-checkout: sources/NAXA
+      - name: Contrôler les empreintes de chaque entrée publique figée avant compilation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from nacl.public import Box,PrivateKey,PublicKey
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          print('SHA CI',os.environ['GITHUB_SHA'])
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=ci%2Fnaxa-plus-session-6052caf4'
+          for i in range(90):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          data=b''.join(base64.b64decode(read("git/blobs/"+sha)['content']) for sha in ids)
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=PrivateKey(f.read_bytes())
+          f.unlink()
+          plain=zlib.decompress(Box(key,PublicKey(data[:32])).decrypt(data[32:]))
+          assert hashlib.sha512(plain).hexdigest()==os.environ["CHECKSUM"]
+          pkg=json.loads(plain)
+          assert pkg['ref']==os.environ["SOURCE"] and pkg['lab']=='000a3f92af4da48664eb04790aeddc7c0ed546cd'
+
+          Path('proof').mkdir(exist_ok=True)
+          prod=[]
+          for p,(mode,digest,size) in pkg['manifest'].items():
+              assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
+              source=Path('inventory/sources/NAXA')/pkg.get('cache',{}).get(p,p)
+              b=base64.b64decode(pkg['files'][p]) if p in pkg['files'] else source.read_bytes()
+              assert len(b)==size and hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest, p
+              if p.startswith(('docs/','src/','scripts/')) or '/visualTest/' in p or any(x in p for x in ('/debug/','/journeyTest/','/test/')):
+                  out=Path('isolated')/p
+              else:
+                  out=Path(p)
+                  prod.append(f"{digest}\t{size}\t{p}")
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+              out.chmod(int(mode[-3:],8))
+          assert len(prod)==324 and prod==sorted(prod,key=lambda row:row.split('\t')[2])
+          Path("proof/release.tsv").write_text('\n'.join(prod)+'\n')
+          print('Fichiers vérifiés',len(pkg['manifest']),'Audrey',pkg['ref'])
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Vérifier le SDK et le moteur de l’émulateur avant assemblage
+        run: |
+          set -eu
+          df -h /tmp
+          sdk="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdk" --licenses >/dev/null
+          for package in emulator 'system-images;android-35;default;x86_64' 'system-images;android-26;default;x86_64'; do
+            echo "SDK $package"
+            if ! "$sdk" --install "$package" --channel=0 > "$RUNNER_TEMP/sdk-preflight.log" 2>&1; then
+              tail -c 570 "$RUNNER_TEMP/sdk-preflight.log"
+              exit 1
+            fi
+          done
+          test -x "$ANDROID_HOME/emulator/emulator"
+          grep "^Pkg.Revision" "$ANDROID_HOME/emulator/source.properties"
+          stat -c 'system image %s bytes' "$ANDROID_HOME/system-images/android-35/default/x86_64/system.img"
+          test -s "$ANDROID_HOME/system-images/android-35/default/x86_64/system.img"
+      - name: Assemblage de laboratoire uniquement
+        id: buildapp
+        run: |
+          set -euo pipefail
+          sha256sum proof/release.tsv
+          cp android/{build.gradle.kts,gradle.properties,settings.gradle.kts} isolated/android/
+          cp android/app/build.gradle.kts isolated/android/app/
+          cp -r android/app/src/main isolated/android/app/src/
+          cp wrangler.jsonc isolated/
+          test ! -e isolated/android/app/google-services.json
+          base=isolated/docs/audits/20261229-appuis-17/cloture
+          mkdir -p isolated/android/app/src/androidTest/java/cm/naxa/app
+          cp "$base"/officine/session/Session17Test.kt isolated/android/app/src/androidTest/java/cm/naxa/app/
+          # TLS restricted to the loopback fixture in the disposable debug source set.
+          umask 077
+          here=$(mktemp -d /tmp/naxa-report-XXXXXXXX)
+          printf '%s' "$here" > "$RUNNER_TEMP/tb-dir"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=127.0.0.1' -addext 'subjectAltName=IP:127.0.0.1' -keyout "$here/local.pem" -out "$here/public.pem" 2>/dev/null
+          dbg=isolated/android/app/src/debug
+          mkdir -p "$dbg/res/raw" "$dbg/res/xml"
+          cp "$here/public.pem" "$dbg/res/raw/lab.pem"
+          printf '%s\n' '<network-security-config><base-config cleartextTrafficPermitted="false"><trust-anchors><certificates src="@raw/lab"/></trust-anchors></base-config></network-security-config>' > "$dbg/res/xml/lab_trust.xml"
+          sed -i 's|<application$|<application android:networkSecurityConfig="@xml/lab_trust"|' "$dbg/AndroidManifest.xml"
+          grep -q '@xml/lab_trust' "$dbg/AndroidManifest.xml"
+          cat > "$RUNNER_TEMP/gradle-lab.sh" <<'SH'
+          #!/bin/bash
+          set -eu
+          gradle -p isolated/android --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process -PNAXA_PARALLEL_ALPHA=true -PNAXA_VISUAL_TESTS=true -PNAXA_BASE_URL=https://127.0.0.1:3443 -PSUPABASE_URL=https://127.0.0.1:3443 -PSUPABASE_ANON_KEY=lab-only "$@"
+          SH
+          bash "$RUNNER_TEMP/gradle-lab.sh" :app:assembleDebug :app:assembleDebugAndroidTest
+          sha256sum isolated/android/app/build/outputs/apk/{debug/app-debug,androidTest/debug/app-debug-androidTest}.apk
+      - name: Préparer les sessions fictives
+        id: reader
+        if: ${{ !cancelled() && steps.buildapp.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/check-reader.sh" <<'SCRIPT'
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          here=$(cat "$RUNNER_TEMP/tb-dir")
+          test -s "$here/local.pem"
+          python3 -I isolated/docs/audits/20261229-appuis-17/cloture/officine/session/session.py "$here" &
+          localpid=$!
+          function shutdown_office() {
+            adb reverse --remove tcp:3443 || true
+            kill "$localpid" || true
+            rm -f "$here/ready" "$here/revoked"
+          }
+          trap shutdown_office EXIT
+          for x in {1..30};do test -f "$here/ready" && break; sleep .2; done
+          test -f "$here/ready"
+          adb reverse tcp:3443 tcp:3443
+          adb shell wm size 540x1740
+          adb shell wm density 160
+          adb shell settings put system font_scale 1.00
+          adb shell cmd uimode night no
+          adb shell svc wifi disable
+          adb shell svc data disable
+          adb install -t -r isolated/android/app/build/outputs/apk/debug/app-debug.apk
+          adb install -t -r isolated/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+
+          failed=0
+          adb shell pm clear cm.naxa.app.alpha4 >/dev/null
+          for phase in temporary empty persist resume revoked staffSeed staff admin livreur medical_exams partner unknown; do
+            adb shell am force-stop cm.naxa.app.alpha4
+            adb logcat -c
+            echo "STAGE $phase"
+            if [ "$phase" = revoked ]; then
+              (
+              for n in {1..90}; do
+                if adb shell run-as cm.naxa.app.alpha4 ls files/revoke >/dev/null 2>&1; then
+                  touch "$here/revoked"
+                  adb shell run-as cm.naxa.app.alpha4 touch files/armed
+                  break
+                fi
+                sleep .5
+              done
+              ) &
+            fi
+            timeout 135 adb shell am instrument -w -e class 'cm.naxa.app.Session17Test#session' -e stage "$phase" -e disableAnalytics true cm.naxa.app.alpha4.test/androidx.test.runner.AndroidJUnitRunner >"$RUNNER_TEMP/restart" 2>&1 || failed=1
+            if ! grep -F 'OK (1 test)' "$RUNNER_TEMP/restart"; then
+              grep -E 'Exception|AssertionError|[.]kt:|Failure|INSTRUMENTATION_RESULT' "$RUNNER_TEMP/restart" | head -10 | cut -c1-170 || true
+              adb logcat -b main -d -v raw -s NP17Proof:I '*:S' | grep '^SEARCH ' | tail -2 || true
+              adb logcat -b crash -d -v raw | grep -E 'Exception|Session17Test.kt:' | head -4 | cut -c1-130 || true
+              failed=1
+            fi
+          done
+          python3 - "$here/calls.json" <<'PY'
+          import sys,json
+          s=json.load(open(sys.argv[1]))
+          print('SESSION17',s)
+          for name in ['persist','admin','livreur','medical_exams','partner','unknown']:
+              assert s.get('logout_'+name)==1,name
+          assert s.get("revoked")==1 and s.get("staff_logout")==1 and s.get("staff_read",0)>=3
+          assert s.get("read_temporary",0)>=3 and s.get("read_persist",0)>=3
+          PY
+          exit "$failed"
+          SCRIPT
+      - name: KVM
+        if: ${{ !cancelled() && steps.reader.outcome == 'success' }}
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: NAXA+ API 35
+        if: ${{ !cancelled() && steps.reader.outcome == 'success' }}
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          arch: x86_64
+          target: default
+          emulator-port: 5554
+          disable-animations: true
+          script: |
+            ANDROID_SERIAL=emulator-5554 bash "$RUNNER_TEMP/check-reader.sh"
+
+      - name: NAXA+ API 26
+        if: ${{ !cancelled() && steps.reader.outcome == 'success' }}
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 26
+          arch: x86_64
+          target: default
+          emulator-port: 5556
+          disable-animations: true
+          script: |
+            ANDROID_SERIAL=emulator-5556 bash "$RUNNER_TEMP/check-reader.sh"
+
