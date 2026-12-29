@@ -91,12 +91,16 @@ class ServicesImmersionTest {
         assertEquals("ar",locale)
         draw("ar")
     }
-    @Test fun enlargedAccessAndRecovery(){
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE) fun enlargedAccessAndRecovery(){
         var recover by mutableStateOf(false)
         ui.setContent { Surface("ar",true,false){
             LoginScreen(false,null,"ar",{_,_,_->},{recover=true},{},false,{},recovering=recover,onRecoveryBack={recover=false})
         }}
-        tag("access-stay").assertIsOff().performScrollTo().performClick()
+        tag("access-stay").assertIsOff().performScrollTo()
+        ui.waitForIdle()
+        tag("access-stay").performClick()
+        ui.mainClock.advanceTimeBy(400)
+        draw("large")
         tag("access-stay").assertIsOn()
         tag("access-account").performScrollTo().assertIsDisplayed()
         tag("access-recover").performScrollTo().performClick()
@@ -107,6 +111,37 @@ class ServicesImmersionTest {
         ui.mainClock.advanceTimeBy(480)
         tag("access-stay").assertIsOn()
         tag("login-password").performScrollTo().assertIsDisplayed()
+    }
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE) fun platformArabicControl(){
+        val example="مرحبا بك في التطبيق"
+        ui.setContent { Surface("ar") {
+            androidx.compose.material3.Surface(Modifier.fillMaxSize()){
+                Column {
+                    Text(example)
+                    androidx.compose.ui.viewinterop.AndroidView(factory={ctx->
+                        android.widget.TextView(ctx).apply{
+                            textLocale=Locale.forLanguageTag("ar")
+                            textDirection=android.view.View.TEXT_DIRECTION_RTL
+                            text=example
+                            setTextColor(android.graphics.Color.BLACK)
+                        }
+                    },modifier=Modifier.fillMaxWidth())
+                }
+            }
+        }}
+        ui.onNodeWithText(example).assertExists()
+        draw("reference")
+    }
+    @Test fun checkedSemanticsAndSubmission(){
+        var expectation=false
+        ui.setContent { Surface{ LoginScreen(false,null,"fr",{_,_,stay->expectation=stay},{},{},true,{}) } }
+        val state=tag("access-stay")
+        state.assertIsOff().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        state.assertIsOn()
+        tag("login-identifier").performTextInput("SYNTHETIC")
+        tag("login-password").performTextInput(java.util.UUID.randomUUID().toString())
+        tag("login-submit").performScrollTo().performClick()
+        ui.runOnIdle { assertTrue(expectation) }
     }
     @Test fun datesStayChronological(){
         val instant=AppointmentTime.parse("٢٠٢٨-٠٢-٢٩ ٠٨:٠٥")!!
