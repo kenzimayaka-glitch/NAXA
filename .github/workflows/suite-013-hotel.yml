@@ -1,4 +1,4 @@
-name: SUITE · Android · 005a67a8
+name: SUITE · PostgreSQL · 5f0cbbc8
 on:
   push:
     branches: [qa/suite-013-hotel]
@@ -12,8 +12,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 42
     env:
-      SOURCE: 005a67a8d518959cce2aaf1129939e359a25e0e0
-      CHECKSUM: c954f76258386ff2a6d2e06ec6dd040c94ad27f51347bf2128e0d53911411751
+      SOURCE: 5f0cbbc86ef049dad7f708cf79c1990eb4f19e1a
+      CHECKSUM: 4ba581bdcede01d6fe1b6a76a522b52c004522b75b81f01e6f13ec2800973e90
       APP: suite-hotel
     steps:
       - name: Préparer le canal éphémère du runner
@@ -92,79 +92,30 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.13'
-          cache-disabled: true
-      - name: Préparer la Release vérifiée
-        id: build
-        run: |
-          set -eu
-          rm -f "$RUNNER_TEMP/suite-strings-private.json"
-          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
-          cat > "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/suite-central.gradle" <<'GRADLE'
-          settingsEvaluated { settings ->
-            [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories].each { repos ->
-              repos.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
-                if (repo.url.host == "repo.maven.apache.org") repo.url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
-              }
-            }
-          }
-          GRADLE
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "platforms;android-36" "build-tools;35.0.0" >/dev/null
-      - name: Compiler la variante Android de qualification
+      - name: Hôtel fictif · contrôles PostgreSQL et contrats SUITE
         run: |
           set -euo pipefail
-          root=apps/android/naxa-hotel
-          if ! gradle -p "$root/standalone" --no-daemon --max-workers=2 --configure-on-demand --stacktrace -Dorg.gradle.jvmargs="-Xmx5g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" -PsuiteProfile=true :naxa-hotel:assembleProfile :naxa-hotel:assembleProfileAndroidTest > "$RUNNER_TEMP/profile.log" 2>&1; then
-            echo SUITE_COMPILE_FAILED
-            grep -Eo '(status code [0-9]+|[a-zA-Z]+Exception|[a-zA-Z0-9_]+\.kt:[0-9]+:[0-9]+|Unresolved reference|not found|Could not resolve|Compilation error|Type mismatch|Cannot infer type|Conflicting overloads|overrides nothing|Cannot access|return type|No value passed|cannot be called)' "$RUNNER_TEMP/profile.log" | head -42 | sed 's/^/SUITE_BUILD /' || true
-            exit 1
-          fi
-          cp "$root"/build/outputs/apk/profile/*.apk "$RUNNER_TEMP/app.apk"
-          cp "$root"/build/outputs/apk/androidTest/profile/*.apk "$RUNNER_TEMP/test.apk"
-          echo SUITE_PROFILE $(sha256sum "$RUNNER_TEMP/app.apk"|cut -c1-64)
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-          cat > "$RUNNER_TEMP/scenarios.sh" <<'SH'
-          set -euo pipefail
-          adb shell svc wifi disable
-          adb shell svc data disable
-          adb shell settings put global window_animation_scale 0
-          adb shell settings put global transition_animation_scale 0
-          adb shell settings put global animator_duration_scale 0
-          adb shell wm size 480x1040
-          adb shell wm density 160
-          adb shell settings put system font_scale 2.0
-          adb install -t "$RUNNER_TEMP/app.apk"
-          adb install -t "$RUNNER_TEMP/test.apk"
+          unset ORG_GRADLE_PROJECT_suitePublishableKey
+          export PATH="$(pg_config --bindir):$PATH"
+          export SUITE_PG_ROOT="$RUNNER_TEMP/db-client"
+          mkdir -p "$SUITE_PG_ROOT"
+          npm install --prefix "$SUITE_PG_ROOT" --ignore-scripts --no-audit --no-fund pg@8.16.3 >/dev/null
+          d="$RUNNER_TEMP/desk-pg"
+          initdb -D "$d" -U postgres --locale=C.UTF-8 -A trust > /dev/null
+          pg_ctl -D "$d" -o "-p 55461 -k $RUNNER_TEMP -h 127.0.0.1" -l "$RUNNER_TEMP/pglog" -w start
+          trap 'pg_ctl -D "$d" -m immediate -w stop >/dev/null' EXIT
+          createdb -h 127.0.0.1 -p 55461 -U postgres suite_desk_test
+          export SUITE_DESK_TEST_URL=postgresql://postgres@127.0.0.1:55461/suite_desk_test
           failed=0
-          extra=()
-          check(){
-            trace="$RUNNER_TEMP/$1"
-            timeout -k 4 180 adb shell am instrument -w -e disableAnalytics true "${extra[@]}" -e class "cm.naxa.naxahotel.$1" cm.naxa.naxahotel.profile.test/androidx.test.runner.AndroidJUnitRunner > "$trace" 2>&1 || true
-            if grep -Eq "^OK \($2 tests?\)" "$trace"; then
-              echo SUITE_SCENARIOS "$1" "$2" PASS
-            else
-              failed=1
-              echo SUITE_SCENARIOS "$1" FAIL
-              grep -Eo '([0-9]+\) [a-zA-Z0-9]+|Tests run: [0-9]+, +Failures: [0-9]+|[a-zA-Z]+(Error|Exception)|[a-zA-Z0-9]+\.kt:[0-9]+|Process crashed|[a-zA-Z]+Timeout)' "$trace" | head -55 || true
-            fi
+          test_set(){
+            trace="$RUNNER_TEMP/tap-$1"
+            echo SUITE_CASE "$1"
+            shift
+            expected="$1"
+            shift
+            node --test --test-reporter=tap "$@" tools/suite/desk.test.mjs > "$trace" 2>&1 || failed=1
+            grep -Eo '^((not )?ok [0-9]+ - [a-zA-Z0-9. -]{1,52}|# (pass|fail|tests|skipped) [0-9]+|# SUITE_DB_SQLSTATE [A-Z0-9]+)|[[:alnum:]_-]+\.mjs:[0-9]+|[a-zA-Z]+(Error|Exception)|ERR_[A-Z_]+|expected [0-9,]+ received [0-9]+' "$trace" | head -70 | sed 's/^/SUITE_TEST /' || true
+            grep -q "^# pass $expected$" "$trace" || failed=1
           }
-          check SuiteDiningFolioTest#missingReceiptRequiresNewReadAndExplicitSameKeyRetry 1
+          SUITE_PORTAL13=yes SUITE_RELAY13=yes test_set Receipts 1 --test-name-pattern='^P13\.[6] '
           exit "$failed"
-          SH
-      - uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 35
-          profile: pixel_6
-          target: default
-          arch: x86_64
-          emulator-options: -no-window -gpu swangle -noaudio -no-boot-anim -no-snapshot -camera-back none -memory 3072 -feature -Vulkan
-          disable-animations: true
-          script: bash "$RUNNER_TEMP/scenarios.sh"
