@@ -1,4 +1,4 @@
-name: Vigil · Release configurée des rapports localisés
+name: Vigil · B5.28 · site actif, lecture et géométrie
 on:
   push:
     branches: [ci/vigil-android-22b01305]
@@ -13,17 +13,9 @@ jobs:
     timeout-minutes: 55
     env:
       SOURCE: c5ceca7a54c27558a18cffbab8dd5bea3b0a5eda
-      CHECKSUM: 92acbe433a6f791833d52210b37173d065bf12f570db34aa6165f90da7c59c55
+      CHECKSUM: e5b92a14c830ee8c2334f692519c6376a6fc4d41166d875c33d6a630b48a3c36
       APP: vigil-android
     steps:
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.14.3'
-          cache-disabled: true
       - name: Préparer le canal éphémère du runner
         id: delivery
         run: |
@@ -49,7 +41,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          umask 077
           python3 - <<'PY'
           import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
           from pathlib import Path
@@ -75,23 +66,13 @@ jobs:
           f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
           key=X25519PrivateKey.from_private_bytes(f.read_bytes())
           f.unlink()
-          assert data[:32].hex()=='658cbec1b3a66a39dc54ce069d9f2f4ec5e600bc62f6efdfa4d99376f5b50d52'
+          assert data[:32].hex()=='20d826054037c6f3a2f6ec6c7fc202daf9a61ea488f0c245406eca9700670564'
           secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
           aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
           plain=AESGCM(aes).decrypt(data[32:44],data[44:],None)
-          import re
-          props=json.loads(plain[1088051:])
-          plain=plain[:1088051]
           assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
-          assert set(props)=={'securityPublishableKey','securityMediaOrigin'}
-          assert re.fullmatch(r'sb_publishable_[A-Za-z0-9_-]{1,200}',props['securityPublishableKey'])
-          assert re.fullmatch(r'https://[a-z0-9]{20}\.supabase\.co',props['securityMediaOrigin'])
           pkg=json.loads(zlib.decompress(plain))
           assert pkg['ref']==os.environ["SOURCE"]
-          assert hashlib.sha256(json.dumps(pkg['manifest'],sort_keys=True,separators=(',',':')).encode()).hexdigest()=='387af26a600b780e885a65089336d9c2fac30551befe521fb8454e3422ee7356'
-          assert sum(r[2] for r in pkg['manifest'].values())==1579311
-          assert set(pkg['files'])==set(pkg['manifest'])
-          print('CHECK EXACT_MANIFEST')
           for p,(mode,digest,size) in pkg['manifest'].items():
               assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
               b=base64.b64decode(pkg['files'][p])
@@ -101,19 +82,22 @@ jobs:
               out.write_bytes(b)
               out.chmod(int(mode[-3:],8))
           (Path(os.environ["RUNNER_TEMP"])/"manifest.json").write_text(json.dumps(pkg["manifest"]))
-          assert len(pkg["manifest"])==105
-          assert not any('/debug/' in p or '/androidTest/' in p for p in pkg["manifest"])
-          src=Path('apps/android/naxa-security/src/main/java/cm/naxa/naxasecurity/SecurityNativeApi.kt').read_text()
-          assert src.count('const val HOST="'+props['securityMediaOrigin']+'"')==1
-          assert 'BuildConfig.SECURITY_MEDIA_ORIGIN==HOST' in src
-          (Path(os.environ['RUNNER_TEMP'])/'vigil-props').write_text(json.dumps(props))
-          print('CHECK PROPS_FORMAT_HOST')
           print('SOURCE_OK',len(pkg['manifest']))
           PY
-      - name: Compiler une seule Release non signée de Vigil
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Compiler les contrôles ciblés de Vigil
         id: compile
         run: |
           set -eu
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 600 /dev/kvm
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;35.0.0' 'platform-tools' >/dev/null
           cat > "$RUNNER_TEMP/central.gradle" <<'EOF'
           settingsEvaluated { s ->
@@ -125,94 +109,160 @@ jobs:
           }
           allprojects { tasks.withType(Test).configureEach { systemProperty "robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2"; maxHeapSize="3g" } }
           EOF
-          umask 077
-          module=apps/android/naxa-security
-          entry="$module/src/main/java/cm/naxa/naxasecurity/MainActivity.kt"
-          build() {
-            python3 - <<'PY'
-          import os, pathlib, json, subprocess
-          tmp=pathlib.Path(os.environ['RUNNER_TEMP'])
-          props=json.loads((tmp/'vigil-props').read_text())
-          env=dict(os.environ)
-          for k,v in props.items():
-              env['ORG_GRADLE_PROJECT_'+k]=v
-          env['GRADLE_USER_HOME']=str(tmp/'isolated-gradle')
-          args=['gradle','-I',str(tmp/'central.gradle'),'-p','apps/android/naxa-security/standalone','--no-daemon','--no-build-cache','--no-configuration-cache','--max-workers=2','-Dorg.gradle.jvmargs=-Xmx5g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8',':naxa-security:assembleRelease']
-          result=subprocess.run(args,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-          if result.returncode!=0: raise SystemExit('GRADLE_RELEASE_FAILED')
-          generated=list(pathlib.Path('apps/android/naxa-security/build/generated').rglob('BuildConfig.java'))
-          assert any(all('"'+v+'"' in path.read_text() for v in props.values()) for path in generated)
-          print("CHECK GENERATED_FIELDS")
-          PY
-            cp "$module"/build/outputs/apk/release/*.apk "$RUNNER_TEMP/$1.apk"
-            "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$RUNNER_TEMP/$1.apk" >"$RUNNER_TEMP/id"
-            grep -F "name='cm.naxa.naxasecurity$2' versionCode='5' versionName='0.1.4'" "$RUNNER_TEMP/id" >/dev/null
-            grep -F "launchable-activity: name='cm.naxa.naxasecurity.MainActivity'" "$RUNNER_TEMP/id" >/dev/null
-            if grep -Eq 'application-debuggable|application-testOnly' "$RUNNER_TEMP/id"; then exit 1; fi
-            echo "CHECK PACKAGE $1"
-          }
-          build unsigned ""
-          cd "$RUNNER_TEMP"
-          tools="$ANDROID_HOME/build-tools/35.0.0"
-          if "$tools/apksigner" verify unsigned.apk >verify.log 2>&1; then echo UNEXPECTED_SIGNATURE; exit 1; fi
-          echo CHECK NO_SIGNATURE
-          "$tools/aapt" dump xmltree unsigned.apk AndroidManifest.xml >tree
-          "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest print unsigned.apk > app-manifest.xml
-          grep -oE 'usesCleartextTraffic="(true|false)"|android.permission.(CAMERA|RECORD_AUDIO)|networkSecurityConfig|<instrumentation' app-manifest.xml | sort -u || :
-          grep -q 'usesCleartextTraffic="false"' app-manifest.xml || { echo CLEARTEXT_INVALID; exit 1; }
-          if grep -Eq 'networkSecurityConfig|android.permission.RECORD_AUDIO|<instrumentation' app-manifest.xml; then echo UNEXPECTED_AUDIO_OR_TEST; exit 1; fi
-          if grep -q 'android.permission.CAMERA' app-manifest.xml; then
-            grep -q 'ScanOptions.QR_CODE' "$GITHUB_WORKSPACE/$module/src/main/java/cm/naxa/naxasecurity/SecurityNativePresenceQr.kt"
-            grep -q 'ScanOptions.QR_CODE' "$GITHUB_WORKSPACE/$module/src/main/java/cm/naxa/naxasecurity/SecurityNativeVisitorPass.kt"
-            echo CHECK CAMERA_DECLARED_QR
-          fi
-          python3 - <<'PY'
-          import zipfile, re, hashlib, struct, pathlib, json
-          b=pathlib.Path('unsigned.apk').read_bytes()
-          assert b'APK Sig Block 42' not in b
-          m=json.loads(pathlib.Path('manifest.json').read_text())
-          assert not any('/src/debug/' in k or 'androidTest' in k for k in m)
-          props=json.loads(pathlib.Path("vigil-props").read_text())
-          matches=set()
-          defs=set()
-          with zipfile.ZipFile('unsigned.apk') as z:
-              assert len(z.namelist())==len(set(z.namelist())) and not z.testzip()
-              print("CHECK ZIP_CRC",flush=True)
-              assert not any(re.search(r'(?i)(META-INF/.*\.(RSA|DSA|EC|SF)$|vigil_network_test|\.mp4$|\.mov$|\.mp3$)',name) for name in z.namelist())
-              for name in z.namelist():
-                  raw=z.read(name)
-                  for marker in (b'vigil-android-test.invalid',b'127.0.0.1:18763',b'vigil_network_test'):
-                      assert marker not in raw and marker.decode().encode('utf-16le') not in raw
-                  rx=r'https?://(?:127\.|0\.0\.0\.0|10\.0\.2\.2|localhost|\[::1\])'
-                  assert not re.search(rx.encode(),raw,re.I) and not re.search(rx,raw.decode('utf-16le','ignore'),re.I)
-                  if not re.fullmatch(r'classes\d*\.dex',name):continue
-                  for label,value in props.items():
-                      if value.encode()+bytes([0]) in raw:matches.add(label)
-                  u=lambda i:struct.unpack_from('<I',raw,i)[0]
-                  for i in range(u(96)):
-                      off=u(u(60)+4*u(u(68)+4*u(u(100)+32*i)))
-                      while raw[off]&128:off+=1
-                      tag=raw[off+1:raw.index(0,off+1)]
-                      if tag.startswith(b'Lcm/naxa/naxasecurity/'):defs.add(tag)
-          assert b'Lcm/naxa/naxasecurity/MainActivity;' in defs
-          assert b'Lcm/naxa/naxasecurity/VigilTransport;' in defs
-          assert not any(re.search(b'VigilReadFixture|VigilDebugCommands|RehearsalPanel|VigilWallTest|VigilSpeechTest|VigilLab;',d) for d in defs)
-          assert len(matches)==2 and matches==set(props)
-          assert not any(b'VigilDeviceLanguageTest' in d for d in defs)
-          assert b'Lcm/naxa/naxasecurity/VigilReportRowsKt;' in defs
-          assert not any(b'LegacyReportRows' in tag or b'VigilReportLocaleTest' in tag for tag in defs)
-          print('CHECK REPORT_COMPONENT')
-          print('CHECK RELEASE_FIELDS')
-          print('CHECK UNSIGNED',len(b),hashlib.sha256(b).hexdigest(),'CLASS_COUNT',len(defs),'INPUTS',len(m))
-          print('CHECK RELEASE_ISOLATION')
-          PY
-      - name: Nettoyage des entrées et sorties privées
-        if: always()
-        run: |
+          gradle -I "$RUNNER_TEMP/central.gradle" -p apps/android/naxa-security/standalone --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx5g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" :naxa-security:assembleDebug :naxa-security:assembleDebugAndroidTest >"$RUNNER_TEMP/build.log" 2>&1 || { grep -E '^e: |^Execution failed for task|^FAILURE' "$RUNNER_TEMP/build.log" | sed -E 's/^.*\/([^/]+\.kt:)/\1/' | cut -c1-180 | head -10; exit 1; }
+          cat > "$RUNNER_TEMP/check.sh" <<'EOF'
           set -eu
-          cd "$GITHUB_WORKSPACE"
-          test "$RUNNER_ENVIRONMENT" = github-hosted
-          rm -f -- "$RUNNER_TEMP"/{one-use.key,vigil-props,manifest.json,central.gradle,unsigned.apk,verify.log,app-manifest.xml,id,tree} recipient.txt vigil-synthetic.bin
-          rm -rf -- "$RUNNER_TEMP/isolated-gradle" apps/android/naxa-security packages/core-android
-          test ! -e "$RUNNER_TEMP/vigil-props" && test ! -e "$RUNNER_TEMP/unsigned.apk" && test ! -e apps/android/naxa-security
-          echo CHECK PRIVATE_CLEANUP
+          device() { adb -s emulator-5554 "$@"; }
+          device install -t -r apps/android/naxa-security/build/outputs/apk/debug/*.apk
+          device install -t -r apps/android/naxa-security/build/outputs/apk/androidTest/debug/*.apk
+          device shell wm size 480x1530
+          device shell wm density 160
+          device shell settings put system font_scale 2.0
+          device shell settings put global animator_duration_scale 1
+          sleep 2
+          device shell am instrument -w -r -e class cm.naxa.naxasecurity.VigilPeriodTest cm.naxa.naxasecurity.test/androidx.test.runner.AndroidJUnitRunner >"$RUNNER_TEMP/wall"
+          grep -E '^(OK \(|Tests run:|[[:space:]]*at cm.naxa.naxasecurity.VigilPeriodTest|INSTRUMENTATION_STATUS: stack=)' "$RUNNER_TEMP/wall" | cut -c1-125 || :
+          device logcat -d -v raw 'VigilNewQA:I' '*:S' | grep -E '^(GEOMETRY_OK|PERIOD_OK) [0-9]+( true| false)?$' || :
+          if test "$(device shell getprop ro.build.version.sdk | tr -d '\r')" = 26; then
+            grep -Fq "OK (3 tests)" "$RUNNER_TEMP/wall"
+            exit 0
+          fi
+          device shell settings put global animator_duration_scale 0
+          device shell wm size 480x1530
+          device shell wm density 160
+          device shell settings put system font_scale 2.0
+          device install -t -r "$RUNNER_TEMP/vigil-reader.apk"
+          device logcat -c
+          device shell am start -W -n cm.naxa.naxasecurity.test/.Wake >/dev/null
+          device shell cmd package query-services -a android.intent.action.TTS_SERVICE -c android.intent.category.DEFAULT | grep -qF cm.naxa.naxasecurity.test.VigilSilentVoice
+          device shell settings put secure tts_default_synth cm.naxa.naxasecurity.test
+          device shell settings put secure enabled_accessibility_services com.android.talkback/com.google.android.marvin.talkback.TalkBackService
+          device shell settings put secure accessibility_enabled 1
+          sleep 15
+          device shell dumpsys activity services com.android.talkback | grep -q 'TalkBackService'
+          device shell input keyevent BACK
+          device shell input keyevent HOME
+          for retry in $(seq 1 24); do
+            if device logcat -d -v raw 'VigilNewQA:I' '*:S' | grep -q 'CHECK TB BOUND'; then echo VOICE_BOUND; break; fi
+            sleep 2
+          done
+          device logcat -d -v raw 'VigilNewQA:I' '*:S' | grep -q 'CHECK TB BOUND' || { device logcat -d -v raw 'AndroidRuntime:E' '*:S' | grep -Eo '[A-Za-z]+Exception|[A-Za-z]+Error' | sort | uniq -c || :; exit 1; }
+          sleep 5
+          device logcat -v raw 'VigilNewQA:I' '*:S' >"$RUNNER_TEMP/voice-only" &
+          pid=$!
+          for lang in ar fr en ff-CM; do
+            echo "LANG $lang"
+            device shell am instrument -w -r -e lang "$lang" -e class cm.naxa.naxasecurity.VigilPanelSpeechTest cm.naxa.naxasecurity.test/androidx.test.runner.AndroidJUnitRunner >>"$RUNNER_TEMP/test"
+          done
+          sleep 1
+          kill "$pid" || :
+          grep -E '^(CHECK TB |PANEL_READER )' "$RUNNER_TEMP/voice-only" >"$RUNNER_TEMP/signals" || :
+          device shell dumpsys activity services cm.naxa.naxasecurity.test | grep -q VigilSilentVoice && echo VOICE_CONNECTED_AFTER || :
+          device logcat -d -v raw 'TextToSpeech:I' '*:S' | grep -Eo 'Successfully bound|Connected to TTS engine|Failed to bind|Set up connection|[a-zA-Z]+Exception' | sort | uniq -c || :
+          device shell settings delete secure enabled_accessibility_services
+          device shell settings put secure accessibility_enabled 0
+          device shell settings delete secure tts_default_synth
+          grep -E '^(PANEL_READER (REQUEST|FOCUS|DONE|FAIL)|CHECK TB PANEL) [a-zA-Z0-9 .-]+$' "$RUNNER_TEMP/signals" || :
+          grep -E '^(OK \(|Tests run:|[[:space:]]*at cm.naxa.naxasecurity.VigilPanelSpeechTest)' "$RUNNER_TEMP/test" | cut -c1-125 || :
+          test "$(grep -Fc "OK (1 test)" "$RUNNER_TEMP/test")" = 4
+          python3 - "$RUNNER_TEMP/signals" <<'PY'
+          import sys
+          lines=open(sys.argv[1]).read().splitlines()
+          for tag in ('ar','fr','en','ff-CM'):
+              for i in ["B5.28"]:
+                  pos=lambda event:lines.index(f'PANEL_READER {event} {tag} {i}')
+                  assert pos('REQUEST')<pos('FOCUS')<pos('DONE')
+                  assert f'CHECK TB PANEL {tag} {i}' in lines[pos('REQUEST')+1:pos('DONE')]
+                  print('VERIFIED_PANEL',tag,i)
+          PY
+          grep -Fq "OK (3 tests)" "$RUNNER_TEMP/wall"
+          echo CHECK REPORT_ACCESS
+          EOF
+      - name: Essais isolés API 26
+        id: access26
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          avd-name: navig26
+          api-level: 26
+          arch: x86_64
+          target: default
+          profile: pixel_2
+          disable-animations: false
+          script: bash "$RUNNER_TEMP/check.sh"
+      - name: Google TalkBack 16.2
+        if: always() && steps.compile.outcome == 'success'
+        id: reader
+        run: |
+          set -euo pipefail
+          sha=229212fdf5842191d0a93fc95d9ca1423b346866
+          cd "$RUNNER_TEMP"
+          git init -q vigil-reader
+          cd vigil-reader
+          git fetch --quiet --no-tags --depth=1 https://github.com/google/talkback.git "$sha"
+          git -c advice.detachedHead=false checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$sha"
+          grep -Fq 'TfPu_release_16_2' version.gradle
+          test "$(git hash-object shared.gradle)" = c783e539d04078e89ffdcfa1c22f7d0a5342db45
+          test "$(git hash-object talkback/src/main/AndroidManifest.xml)" = c873e354c26a1b7f472dd77a975a6960562ff85f
+          echo "Reader verified $sha"
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("shared.gradle")
+          b=p.read_text()
+          old='abiFilters "armeabi-v7a", "arm64-v8a"'
+          assert b.count(old)==1
+          p.write_text(b.replace(old,'abiFilters "x86_64"'))
+          p=Path("talkback/src/main/AndroidManifest.xml")
+          xml=p.read_text()
+          q='<intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>'
+          assert "android.intent.action.TTS_SERVICE" not in xml
+          p.write_text(xml.replace('<queries>','<queries>'+q,1) if '<queries>' in xml else xml.replace('</manifest>','<queries>'+q+'</queries></manifest>',1))
+          PY
+          printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
+          export ANDROID_SDK="$ANDROID_HOME"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;35.0.0' 'ndk;21.4.7075529' > "$RUNNER_TEMP/sdk-reader.log" 2>&1
+          cat > "$RUNNER_TEMP/reader.gradle" <<'GRADLE'
+          def mirror = { repos ->
+            repos.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+              if (repo.url?.host == 'repo.maven.apache.org') repo.url=java.net.URI.create("https://maven-central.storage-download.googleapis.com/maven2/")
+            }
+          }
+          gradle.settingsEvaluated { settings ->
+            mirror(settings.pluginManagement.repositories)
+            mirror(settings.dependencyResolutionManagement.repositories)
+          }
+          allprojects {p ->
+            mirror(p.buildscript.repositories)
+            mirror(p.repositories)
+          }
+          GRADLE
+          ok=false
+          for mode in mirror normal; do
+            args=()
+            if [ "$mode" = mirror ]; then args+=(-I "$RUNNER_TEMP/reader.gradle"); fi
+            if gradle --no-daemon --max-workers=2 --console=plain -Dorg.gradle.parallel=false "${args[@]}" :assemblePhoneDebug > "$RUNNER_TEMP/reader.log" 2>&1; then ok=true;break;fi
+            grep -Eo 'status code [0-9]+|Could not resolve|Could not find|UnknownHostException|No space left|Compilation error|BUILD FAILED|What went wrong|ndk-build|[[:alnum:]_]+[.]gradle[: ]+[0-9]+|[[:alnum:]_]+[.]java:[0-9]+' "$RUNNER_TEMP/reader.log" | head -12 || true
+            grep -Eiq '429|Could not resolve|Could not find|timeout|timed out' "$RUNNER_TEMP/reader.log" || break
+          done
+          "$ok"
+          mapfile -t files < <(find build/outputs/apk/phone/debug -name '*.apk' -type f)
+          test "${#files[@]}" = 1
+          tool="$ANDROID_HOME/build-tools/35.0.0"
+          "$tool/apksigner" verify "${files[0]}"
+          "$tool/aapt" dump badging "${files[0]}" > "$RUNNER_TEMP/tool-meta"
+          grep -q "^package: name='com.android.talkback'" "$RUNNER_TEMP/tool-meta"
+          grep -q "versionName='TfPu_release_16_2" "$RUNNER_TEMP/tool-meta"
+          cp "${files[0]}" "$RUNNER_TEMP/vigil-reader.apk"
+          echo "Verified reader APK $(sha256sum "$RUNNER_TEMP/vigil-reader.apk" | cut -d ' ' -f1)"
+      - name: Essais isolés API 35
+        id: access35
+        if: always() && steps.reader.outcome == 'success'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          avd-name: navig35
+          api-level: 35
+          arch: x86_64
+          target: default
+          profile: pixel_2
+          disable-animations: true
+          script: bash "$RUNNER_TEMP/check.sh"
