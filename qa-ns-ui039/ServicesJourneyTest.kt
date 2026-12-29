@@ -128,6 +128,7 @@ class ServicesJourneyTest {
         tag("ns-profile-list").performScrollToNode(hasText(link))
         visible(link).performScrollTo().assertHeightIsAtLeast(48.dp).performClick()
         tag("loyalty-back").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+        visible("لا نقاط للمسح وحده").assertIsDisplayed()
         val bounds=tag("loyalty-list").getUnclippedBoundsInRoot()
         assertTrue(bounds.top>=47.dp && bounds.bottom<=683.dp)
         draw("loyalty-ar")
@@ -151,6 +152,7 @@ class ServicesJourneyTest {
         tag("loyalty-list").performScrollToNode(hasTestTag("metric-spend"))
         tag("metric-spend").performScrollTo().assertHeightIsAtLeast(48.dp).assertIsNotSelected().performClick().assertIsSelected()
         visible("Amount spent").assertIsDisplayed()
+        tag("metric-visits").assertIsNotSelected()
         draw("metric-en")
         assertEquals("points",runBlocking {repo.dao.findLoyaltyProgram("lab","pressing","points")!!.metricCode})
     }
@@ -162,6 +164,7 @@ class ServicesJourneyTest {
         } } }
         visible("Aucun site accessible").assertIsDisplayed()
         tag("loyalty-list").assertDoesNotExist()
+        tag("loyalty-unavailable").assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion,LiveRegionMode.Polite))
         draw("no-site")
         ui.runOnIdle { user=session("fr","cashier") }
         visible("réservée au promoteur").assertIsDisplayed()
@@ -180,6 +183,7 @@ class ServicesJourneyTest {
         tag("ns-profile-list").performScrollToNode(hasTestTag("profile-history-empty"))
         tag("profile-history-empty").assertIsDisplayed()
         visible("Loyalty program").assertDoesNotExist()
+        visible("FAQ and support").assertExists()
         draw("profile-empty")
         tag("ns-profile-list").performScrollToNode(hasText("Notification centre"))
         visible("Accounts, devices and access").assertDoesNotExist()
@@ -227,6 +231,10 @@ class ServicesJourneyTest {
         ui.runOnIdle {sources=item}
         visible("Confirmer").assertDoesNotExist()
         visible("OP-TEST").assertExists()
+        ui.onNode(hasSetTextAction()).performTextClearance()
+        visible("Vue actualisée").assertDoesNotExist()
+        visible("OP-TEST").assertDoesNotExist()
+        visible(refresh).assertIsNotEnabled()
         ui.runOnIdle {assertEquals(2,calls)}
     }
     @Test fun consentAndWithdrawalLocalLedgerAndMotion(){
@@ -270,6 +278,12 @@ class ServicesJourneyTest {
         visible("Leave and stop").performScrollTo().performClick()
         waitFor("Attest customer agreement")
         draw("ret-withdrawn")
+        visible("Membership and returns").performScrollTo().performClick()
+        visible("Membership and returns").assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription,"Collapsed"))
+        visible("Attest customer agreement").assertDoesNotExist()
+        visible("Membership and returns").performClick()
+        waitFor("Attest customer agreement")
+        visible("Card · Withdraw").assertDoesNotExist()
         val journal=runBlocking {repo.dao.retentionJournal("lab",site,p.id,holder)}
         assertEquals(listOf("member:yes","reminder:verbal","reminder:no","member:no"),journal.map{it.kind+":"+it.value})
     }
@@ -299,6 +313,7 @@ class ServicesJourneyTest {
         tag("activation-code").assertDoesNotExist()
         tag("login-identifier").assertTextContains("TEST")
         tag("login-submit").assertExists()
+        tag("login-password").assertIsNotFocused()
     }
 
     @Test fun serviceWorkspaceNoSales(){
@@ -318,6 +333,7 @@ class ServicesJourneyTest {
             ui.runOnIdle {assertEquals(name,route.name)}
         }
         tag("ns-active-organization").assertIsDisplayed()
+        tag("ns-header-actions").assertHeightIsAtLeast(48.dp)
         draw("workspace")
         tab("AGENDA")
         tag("ns-new-booking").performScrollTo().assertIsEnabled()
@@ -356,6 +372,7 @@ class ServicesJourneyTest {
         tag("customer-filter").performScrollTo().performTextInput(" zz-no-match ")
         tag("customer-filter").performImeAction()
         tag("customer-filter").assertIsNotFocused()
+        tag("customer-count").assertIsFocused()
         visible("No matching customer").assertIsDisplayed()
         draw("customer-none")
         tag("customer-filter").performTextReplacement("deLTa")
@@ -369,6 +386,7 @@ class ServicesJourneyTest {
         visible("Select for follow-up").performClick()
         ui.mainClock.advanceTimeBy(480)
         visible("Selected customer · Delta Demo").assertIsDisplayed()
+        ui.onNodeWithText("Customer follow-up").assertExists()
         draw("customer-followup")
         assertTrue(runBlocking {repo.dao.observeCustomerFollowUps("lab",site).first()}.isEmpty())
     }
@@ -387,6 +405,7 @@ class ServicesJourneyTest {
         choose("day")
         ui.waitUntil(10000){ui.onAllNodes(hasTestTag("report-month") and isEnabled()).fetchSemanticsNodes().isNotEmpty()}
         tag("report-year").assertIsNotSelected()
+        ui.onNodeWithText("اليوم",substring=true).assertIsSelected()
         draw("reports-ar")
     }
 
@@ -425,6 +444,7 @@ class ServicesJourneyTest {
         ui.mainClock.advanceTimeBy(500)
         tag("reader-status").assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion,LiveRegionMode.Polite))
         tag("reader-status").assertTextContains(if(lang=="ar") "لم يتم رصد TalkBack" else "TalkBack non détecté")
+        tag("reader-status").assertIsDisplayed()
         tag("reader-settings").performScrollTo().assertHasClickAction().assertHeightIsAtLeast(48.dp)
         assertEquals(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS,talkBackSettings().action)
         val host=view
@@ -452,7 +472,8 @@ class ServicesJourneyTest {
                 {error("logout")},null,{},prefs,"ar",{},{},"pressing",{},false,0,{},{})
         } }
         tag("ns-nav-CASH").assertDoesNotExist()
-        tag("ns-header-actions").assertHeightIsAtLeast(48.dp).performClick()
+        tag("ns-header-drawer").assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
+        tag("ns-header-actions").assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp).performClick()
         ui.mainClock.advanceTimeBy(480)
         readerPanel("ar")
         ui.runOnIdle {assertEquals(AppRoute.AGENDA,route)}
@@ -470,6 +491,7 @@ class ServicesJourneyTest {
             ui.onNodeWithText(name).performScrollTo().assertHeightIsAtLeast(48.dp).performClick()
             ui.waitForIdle()
             ui.onNodeWithText(name).assertIsSelected()
+            if(code!="fr")ui.onNodeWithText("Français").assertIsNotSelected()
             ui.runOnIdle {assertEquals(code,locale)}
             draw("appearance-"+code)
         }
