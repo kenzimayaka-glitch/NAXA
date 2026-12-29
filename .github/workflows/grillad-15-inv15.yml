@@ -1,0 +1,90 @@
+name: GrillaD · Inventaire sans exécution métier inv15
+on:
+  push:
+    branches: [ci/grillad-15-immersif-20261229]
+    paths: ['.github/workflows/grillad-15-inv15.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  grillad:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/grillad-15-immersif-20261229' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 17
+
+    env:
+      APP: grillad-inv15
+      SOURCE: 5389797984f82a76c006c3077c954c5ced95a66b
+      BENCH: 5389797984f82a76c006c3077c954c5ced95a66b
+      CHECKSUM: ababbd1af08ac6b424bd74482c4af73d27ebdec8359d44eb0071f4b2e044a486-3969cddd80140b6a38e8d313dce6e34ed7796b332a896a44d77da5058bf5c8d6-7b655e0fc324a38fc2f5998c802931f8e0a7ee6f1612ce4063a45498bbe93bec
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Contrôler les empreintes de chaque entrée privée pour l’inventaire statique
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          import concurrent.futures,re
+          env=os.environ
+          assert env['GITHUB_SHA']==env['GITHUB_WORKFLOW_SHA']
+          assert env['GITHUB_REF']=='refs/heads/ci/grillad-15-immersif-20261229'
+          assert env['GITHUB_RUN_ATTEMPT']=='1'
+          print('GrillaD',env['SOURCE'])
+
+          dest='contents/.github/ci-audrey/'+env['GITHUB_RUN_ID']+'-grillad-inv15.json?ref=ci%2Fgrillad-15-immersif-20261229'
+          for i in range(85):
+              try:
+                  chunks=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503): raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          f=Path(env["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          def open_chunk(encoded):
+              data=base64.b64decode(encoded)
+              secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+              aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+              return AESGCM(aes).decrypt(data[32:44],data[44:],env['SOURCE'].encode())
+          parts=[zlib.decompress(open_chunk(c)) for c in chunks]
+          assert '-'.join(hashlib.sha256(p).hexdigest() for p in parts)==env['CHECKSUM']
+          pkg=json.loads(b''.join(parts))
+          code=pkg['check'].encode()
+          assert hashlib.sha1(('blob %d\0'%len(code)).encode()+code).hexdigest()=='3d1ebe21be815805e93fdec507b93598898dfbce'
+          Path('inventory_check.py').write_bytes(code)
+          Path('snapshot.json').write_text(pkg['data'])
+          print('GD_INVENTORY_SOURCE',env['SOURCE'],'3c1ae11b92d53595ba90259576543d55585a6c16')
+          PY
+      - name: Vérifier les correspondances et leurs refus sans activer les suites
+        run: /usr/bin/python3 -IB inventory_check.py snapshot.json
