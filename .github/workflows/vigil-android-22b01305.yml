@@ -1,4 +1,4 @@
-name: Vigil · TalkBack et offres en quatre langues
+name: Vigil · cohérence de la référence configurée
 on:
   push:
     branches: [ci/vigil-android-22b01305]
@@ -10,10 +10,10 @@ jobs:
   build:
     if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/vigil-android-22b01305' && github.event_name == 'push' && github.run_attempt == 1
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
+    timeout-minutes: 20
     env:
       SOURCE: 9b90c527cca33b105b293f8eda826450424503e3
-      CHECKSUM: 2800a535f670629f1ada1ce9c45bddb68b83c9fce5f0800afbe52ed3d080d4c0
+      CHECKSUM: f05d0dcd6f1a392e79ca4e14c691c32ddb2ea00a7614553fe7f28e74d2d56624
       APP: vigil-android
     steps:
       - name: Préparer le canal éphémère du runner
@@ -66,7 +66,7 @@ jobs:
           f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
           key=X25519PrivateKey.from_private_bytes(f.read_bytes())
           f.unlink()
-          assert data[:32].hex()=='7d09dbd0feaeb4730ef7dd9a0e1b8f2de4c389e134185df81a6a76ccdd999072'
+          assert data[:32].hex()=='134030de85b03e3c3b8bff2b6a87fe4a4c50df966209d71be50284b0ef936043'
           secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
           aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
           plain=AESGCM(aes).decrypt(data[32:44],data[44:],None)
@@ -84,166 +84,17 @@ jobs:
           (Path(os.environ["RUNNER_TEMP"])/"manifest.json").write_text(json.dumps(pkg["manifest"]))
           print('SOURCE_OK',len(pkg['manifest']))
           PY
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.14.3'
-          cache-disabled: true
-      - name: Compiler les contrôles ciblés de Vigil
-        id: compile
+      - name: Vérifier le manifeste et les refus en laboratoire
         run: |
           set -eu
-          sudo chown "$(id -u):$(id -g)" /dev/kvm
-          sudo chmod 600 /dev/kvm
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;35.0.0' 'platform-tools' >/dev/null
-          cat > "$RUNNER_TEMP/central.gradle" <<'EOF'
-          settingsEvaluated { s ->
-              [s.pluginManagement.repositories, s.dependencyResolutionManagement.repositories].each { repos ->
-                  def mirror=repos.maven { url=uri('https://maven-central.storage-download.googleapis.com/maven2/') }
-                  repos.remove(mirror)
-                  repos.add(1,mirror)
-              }
-          }
-          allprojects { tasks.withType(Test).configureEach { systemProperty "robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2"; maxHeapSize="3g" } }
-          EOF
-          gradle -I "$RUNNER_TEMP/central.gradle" -p apps/android/naxa-security/standalone --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx5g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" :naxa-security:assembleDebug :naxa-security:assembleDebugAndroidTest >"$RUNNER_TEMP/build.log" 2>&1 || { grep -E '^e: |^Execution failed for task|^FAILURE' "$RUNNER_TEMP/build.log" | sed -E 's/^.*\/([^/]+\.kt:)/\1/' | cut -c1-180 | head -10; exit 1; }
-          cat > "$RUNNER_TEMP/check.sh" <<'EOF'
-          set -eu
-          device() { adb -s emulator-5554 "$@"; }
-          device install -t -r apps/android/naxa-security/build/outputs/apk/debug/*.apk
-          device install -t -r apps/android/naxa-security/build/outputs/apk/androidTest/debug/*.apk
-          device shell wm size 480x1530
-          device shell wm density 160
-          device shell settings put system font_scale 2.0
-          device shell settings put global animator_duration_scale 1
-          sleep 2
-          device shell settings put global animator_duration_scale 0
-          device shell wm size 480x1530
-          device shell wm density 160
-          device shell settings put system font_scale 2.0
-          device install -t -r "$RUNNER_TEMP/vigil-reader.apk"
-          device logcat -c
-          device shell am start -W -n cm.naxa.naxasecurity.test/.Wake >/dev/null
-          device shell cmd package query-services -a android.intent.action.TTS_SERVICE -c android.intent.category.DEFAULT | grep -qF cm.naxa.naxasecurity.test.VigilSilentVoice
-          device shell settings put secure tts_default_synth cm.naxa.naxasecurity.test
-          device shell settings put secure enabled_accessibility_services com.android.talkback/com.google.android.marvin.talkback.TalkBackService
-          device shell settings put secure accessibility_enabled 1
-          sleep 15
-          device shell dumpsys activity services com.android.talkback | grep -q 'TalkBackService'
-          device shell input keyevent BACK
-          device shell input keyevent HOME
-          for retry in $(seq 1 24); do
-            if device logcat -d -v raw 'VigilNewQA:I' '*:S' | grep -q 'CHECK TB BOUND'; then echo VOICE_BOUND; break; fi
-            sleep 2
-          done
-          device logcat -d -v raw 'VigilNewQA:I' '*:S' | grep -q 'CHECK TB BOUND' || { device logcat -d -v raw 'AndroidRuntime:E' '*:S' | grep -Eo '[A-Za-z]+Exception|[A-Za-z]+Error' | sort | uniq -c || :; exit 1; }
-          sleep 5
-          device logcat -v raw 'VigilNewQA:I' '*:S' >"$RUNNER_TEMP/voice-only" &
-          pid=$!
-          for lang in ar fr en ff-CM; do
-            echo "LANG $lang"
-            device shell am instrument -w -r -e lang "$lang" -e class cm.naxa.naxasecurity.VigilPanelSpeechTest cm.naxa.naxasecurity.test/androidx.test.runner.AndroidJUnitRunner >>"$RUNNER_TEMP/test"
-          done
-          sleep 1
-          kill "$pid" || :
-          grep -E '^(CHECK TB |PANEL_READER )' "$RUNNER_TEMP/voice-only" >"$RUNNER_TEMP/signals" || :
-          device shell dumpsys activity services cm.naxa.naxasecurity.test | grep -q VigilSilentVoice && echo VOICE_CONNECTED_AFTER || :
-          device logcat -d -v raw 'TextToSpeech:I' '*:S' | grep -Eo 'Successfully bound|Connected to TTS engine|Failed to bind|Set up connection|[a-zA-Z]+Exception' | sort | uniq -c || :
-          device shell settings delete secure enabled_accessibility_services
-          device shell settings put secure accessibility_enabled 0
-          device shell settings delete secure tts_default_synth
-          grep -E '^(PANEL_READER (REQUEST|FOCUS|DONE|FAIL)|CHECK TB PANEL) [a-zA-Z0-9 .-]+$' "$RUNNER_TEMP/signals" || :
-          grep -E '^(OK \(|Tests run:|[[:space:]]*at cm.naxa.naxasecurity.VigilPanelSpeechTest)' "$RUNNER_TEMP/test" | cut -c1-125 || :
-          test "$(grep -Fc "OK (1 test)" "$RUNNER_TEMP/test")" = 4
-          python3 - "$RUNNER_TEMP/signals" <<'PY'
-          import sys
-          lines=open(sys.argv[1]).read().splitlines()
-          for tag in ('ar','fr','en','ff-CM'):
-              for i in ["B1.18","B1.21"]:
-                  pos=lambda event:lines.index(f'PANEL_READER {event} {tag} {i}')
-                  assert pos('REQUEST')<pos('FOCUS')<pos('DONE')
-                  assert f'CHECK TB PANEL {tag} {i}' in lines[pos('REQUEST')+1:pos('DONE')]
-                  print('VERIFIED_PANEL',tag,i)
-          PY
-          echo CHECK OFFER_ACCESS
-          EOF
-      - name: Google TalkBack 16.2
-        if: always() && steps.compile.outcome == 'success'
-        id: reader
-        run: |
-          set -euo pipefail
-          sha=229212fdf5842191d0a93fc95d9ca1423b346866
-          cd "$RUNNER_TEMP"
-          git init -q vigil-reader
-          cd vigil-reader
-          git fetch --quiet --no-tags --depth=1 https://github.com/google/talkback.git "$sha"
-          git -c advice.detachedHead=false checkout -q --detach FETCH_HEAD
-          test "$(git rev-parse HEAD)" = "$sha"
-          grep -Fq 'TfPu_release_16_2' version.gradle
-          test "$(git hash-object shared.gradle)" = c783e539d04078e89ffdcfa1c22f7d0a5342db45
-          test "$(git hash-object talkback/src/main/AndroidManifest.xml)" = c873e354c26a1b7f472dd77a975a6960562ff85f
-          echo "Reader verified $sha"
-          python3 - <<'PY'
-          from pathlib import Path
-          p=Path("shared.gradle")
-          b=p.read_text()
-          old='abiFilters "armeabi-v7a", "arm64-v8a"'
-          assert b.count(old)==1
-          p.write_text(b.replace(old,'abiFilters "x86_64"'))
-          p=Path("talkback/src/main/AndroidManifest.xml")
-          xml=p.read_text()
-          q='<intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>'
-          assert "android.intent.action.TTS_SERVICE" not in xml
-          p.write_text(xml.replace('<queries>','<queries>'+q,1) if '<queries>' in xml else xml.replace('</manifest>','<queries>'+q+'</queries></manifest>',1))
-          PY
-          printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
-          export ANDROID_SDK="$ANDROID_HOME"
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;35.0.0' 'ndk;21.4.7075529' > "$RUNNER_TEMP/sdk-reader.log" 2>&1
-          cat > "$RUNNER_TEMP/reader.gradle" <<'GRADLE'
-          def mirror = { repos ->
-            repos.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
-              if (repo.url?.host == 'repo.maven.apache.org') repo.url=java.net.URI.create("https://maven-central.storage-download.googleapis.com/maven2/")
-            }
-          }
-          gradle.settingsEvaluated { settings ->
-            mirror(settings.pluginManagement.repositories)
-            mirror(settings.dependencyResolutionManagement.repositories)
-          }
-          allprojects {p ->
-            mirror(p.buildscript.repositories)
-            mirror(p.repositories)
-          }
-          GRADLE
-          ok=false
-          for mode in mirror normal; do
-            args=()
-            if [ "$mode" = mirror ]; then args+=(-I "$RUNNER_TEMP/reader.gradle"); fi
-            if gradle --no-daemon --max-workers=2 --console=plain -Dorg.gradle.parallel=false "${args[@]}" :assemblePhoneDebug > "$RUNNER_TEMP/reader.log" 2>&1; then ok=true;break;fi
-            grep -Eo 'status code [0-9]+|Could not resolve|Could not find|UnknownHostException|No space left|Compilation error|BUILD FAILED|What went wrong|ndk-build|[[:alnum:]_]+[.]gradle[: ]+[0-9]+|[[:alnum:]_]+[.]java:[0-9]+' "$RUNNER_TEMP/reader.log" | head -12 || true
-            grep -Eiq '429|Could not resolve|Could not find|timeout|timed out' "$RUNNER_TEMP/reader.log" || break
-          done
-          "$ok"
-          mapfile -t files < <(find build/outputs/apk/phone/debug -name '*.apk' -type f)
-          test "${#files[@]}" = 1
-          tool="$ANDROID_HOME/build-tools/35.0.0"
-          "$tool/apksigner" verify "${files[0]}"
-          "$tool/aapt" dump badging "${files[0]}" > "$RUNNER_TEMP/tool-meta"
-          grep -q "^package: name='com.android.talkback'" "$RUNNER_TEMP/tool-meta"
-          grep -q "versionName='TfPu_release_16_2" "$RUNNER_TEMP/tool-meta"
-          cp "${files[0]}" "$RUNNER_TEMP/vigil-reader.apk"
-          echo "Verified reader APK $(sha256sum "$RUNNER_TEMP/vigil-reader.apk" | cut -d ' ' -f1)"
-      - name: Essais isolés API 35
-        id: access35
-        if: always() && steps.reader.outcome == 'success'
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          avd-name: navig35
-          api-level: 35
-          arch: x86_64
-          target: default
-          profile: pixel_2
-          disable-animations: true
-          script: bash "$RUNNER_TEMP/check.sh"
+          umask 077
+          if ! python3 -B test_candidate.py >"$RUNNER_TEMP/result" 2>"$RUNNER_TEMP/trace"; then
+            grep -Eo 'line [0-9]+|^([A-Za-z._]+Error|gate.Refused)' "$RUNNER_TEMP/trace" | tail -10 || :
+            exit 1
+          fi
+          grep -Fx 'CHECK REVIEW_BINDINGS' "$RUNNER_TEMP/result"
+          grep -Fx 'CHECK CONFIG_REFUSALS 16' "$RUNNER_TEMP/result"
+          grep -Fx 'CHECK NO_REAL_RECEIPT' "$RUNNER_TEMP/result"
+      - name: Supprimer les entrées
+        if: always()
+        run: rm -f -- "$RUNNER_TEMP/one-use.key" "$RUNNER_TEMP/manifest.json" "$RUNNER_TEMP/result" "$RUNNER_TEMP/trace" recipient.txt candidate.py test_candidate.py handoff.inactive.json manifest.json gate.py strict.py
