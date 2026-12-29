@@ -1,0 +1,130 @@
+name: Edu · Catalogue institutionnel Android
+on:
+  push:
+    branches: ['work/edu-drive-institution-29']
+    paths: ['.github/workflows/edu-institution-drive.yml']
+permissions:
+  contents: read
+jobs:
+  archive:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/work/edu-drive-institution-29'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      SOURCE: '7b93abff73997fed0ef5ba8d792d03ad4458b2c7'
+      PGPORT: '5432'
+      PGHOST: 127.0.0.1
+      PGUSER: postgres
+      EDU_ARCHIVE_LAB: disposable
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: edu_source
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 15
+    steps:
+      - name: Sources publiques Audrey à la révision exacte
+        run: |
+          set -euo pipefail
+          git init -q
+          git remote add origin https://github.com/audreymendomo23-netizen/FAMILLE-NAXA.git
+          git -c protocol.version=2 fetch --no-tags --filter=blob:none --depth=1 origin "$SOURCE"
+          test "$(git rev-parse FETCH_HEAD)" = "$SOURCE"
+          git checkout FETCH_HEAD -- settings.gradle.kts build.gradle.kts gradle.properties packages/core-android packages/duo-android/src packages/core-web/src/operations packages/core-web/src/billing apps/android/campus237 apps/web/campus237/{src,server,test/edu-institutional-drive.lab.mjs} supabase/drafts/campus_books_industrial_candidate.sql
+          echo "EDU_SOURCE $SOURCE"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.17.0'
+      - name: Portail et deux bases jetables
+        run: |
+          set -eo pipefail
+          npm install --ignore-scripts --no-audit --no-fund --no-save --no-package-lock pg@8.16.3 pdf-lib@1.17.1
+          createdb edu_copy
+          psql -X -v ON_ERROR_STOP=1 -d edu_source -f supabase/drafts/campus_books_industrial_candidate.sql >/dev/null
+          node apps/web/campus237/test/edu-institutional-drive.lab.mjs --serve >"$RUNNER_TEMP/lab.log" 2>&1 &
+          for i in {1..60}; do
+            if grep -q '^EDU_ARCHIVE_READY' "$RUNNER_TEMP/lab.log"; then cat "$RUNNER_TEMP/lab.log"; exit 0; fi
+            if ! kill -0 "$!" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/lab.log"
+          exit 1
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-disabled: true
+          gradle-version: "8.7"
+      - name: Configurer le miroir Maven Central de Google pour ce runner
+        run: |
+          set -euo pipefail
+          base=https://maven-central.storage-download.googleapis.com/maven2/
+          curl -fsSL --max-time 20 --retry 2 "${base}org/jetbrains/kotlin/kotlin-reflect/1.9.22/kotlin-reflect-1.9.22.pom" -o /dev/null
+          init="${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          mkdir -p "$init"
+          cat >"$init/naxa-central.gradle" <<'GROOVY'
+          settingsEvaluated { s ->
+              [s.pluginManagement.repositories,s.dependencyResolutionManagement.repositories].each { repos ->
+                  repos.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url.host in ['repo.maven.apache.org','repo1.maven.org']) {
+                          repo.url = java.net.URI.create("https://maven-central.storage-download.googleapis.com/maven2/")
+                      }
+                  }
+              }
+          }
+          GROOVY
+      - name: Compilation Android isolée
+        env:
+          NAXA_EDU_PORTAL_URL: https://edu.invalid
+          NAXA_EDU_SUPABASE_URL: https://edu.invalid
+          NAXA_EDU_PUBLISHABLE_KEY: sb_publishable_syntheticfixture
+        run: |
+          set -euo pipefail
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 600 /dev/kvm
+          gradle --no-daemon --configure-on-demand --max-workers=2 :campus237:assembleDebug :campus237:assembleDebugAndroidTest
+          cat >"$RUNNER_TEMP/edu.sh" <<'SH'
+          set -euo pipefail
+          adb reverse tcp:18096 tcp:18096
+          adb install apps/android/campus237/build/outputs/apk/debug/*debug.apk
+          adb install apps/android/campus237/build/outputs/apk/androidTest/debug/*androidTest.apk
+          adb shell am instrument -w -e class cm.naxa.campus237.EduInstitutionalArchiveTest cm.naxa.campus237.test/androidx.test.runner.AndroidJUnitRunner | tr -d '\r' | tee "$RUNNER_TEMP/result$1"
+          grep -Fx 'OK (5 tests)' "$RUNNER_TEMP/result$1"
+          echo "EDU_ANDROID_API_$1 PASS"
+          SH
+      - name: Android 35 · sauvegarde, exclusion, restauration et annulation
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: default
+          profile: pixel_2
+          avd-name: eduArchive35
+          disk-size: 4096M
+          emulator-boot-timeout: 420
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-front none -camera-back none
+          disable-animations: true
+          script: bash "$RUNNER_TEMP/edu.sh" 35
+      - name: Android 26 · sauvegarde, exclusion, restauration et annulation
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 26
+          arch: x86
+          target: default
+          profile: pixel_2
+          avd-name: eduArchive26
+          disk-size: 4096M
+          emulator-boot-timeout: 420
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-front none -camera-back none
+          disable-animations: true
+          script: bash "$RUNNER_TEMP/edu.sh" 26
+      - name: Diagnostic limité
+        if: failure()
+        run: tail -25 "$RUNNER_TEMP/lab.log" || true
