@@ -23,6 +23,28 @@ import org.robolectric.annotation.GraphicsMode
 import java.io.File
 import java.util.Locale
 
+
+// Test-only fallback for Robolectric 4.14.1's ShadowAndroidBidi (constant LTR through 27).
+// Retain Android's signed direction requests and the per-character embedding levels.
+@org.robolectric.annotation.Implements(className="android.text.AndroidBidi",isInAndroidSdk=false,maxSdk=27)
+class UnicodeBidiForOreo {
+    companion object {
+        @JvmStatic @org.robolectric.annotation.Implementation(maxSdk=27)
+        fun bidi(direction:Int, chars:CharArray, levels:ByteArray, count:Int, haveInfo:Boolean):Int {
+            require(count in 0..chars.size && levels.size>=count)
+            val flags=when(direction){
+                -1->java.text.Bidi.DIRECTION_RIGHT_TO_LEFT
+                -2->java.text.Bidi.DIRECTION_DEFAULT_RIGHT_TO_LEFT
+                2->java.text.Bidi.DIRECTION_DEFAULT_LEFT_TO_RIGHT
+                else->java.text.Bidi.DIRECTION_LEFT_TO_RIGHT
+            }
+            val analysis=java.text.Bidi(String(chars,0,count),flags)
+            repeat(count){levels[it]=analysis.getLevelAt(it).toByte()}
+            return if(analysis.baseIsLeftToRight()) android.text.Layout.DIR_LEFT_TO_RIGHT else android.text.Layout.DIR_RIGHT_TO_LEFT
+        }
+    }
+}
+
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[26,35], application=android.app.Application::class, qualifiers="fr-rFR-w360dp-h740dp")
 class ServicesImmersionTest {
@@ -113,6 +135,7 @@ class ServicesImmersionTest {
         tag("access-stay").assertIsOn()
         tag("login-password").performScrollTo().assertIsDisplayed()
     }
+    @Config(shadows=[UnicodeBidiForOreo::class])
     @Test @GraphicsMode(GraphicsMode.Mode.NATIVE) fun platformArabicControl(){
         val example="مرحبا بك في التطبيق"
         ui.setContent { Surface("ar") {
@@ -341,5 +364,22 @@ class ServicesImmersionTest {
             tag("access-stay").assertIsOff()
         }
         ui.runOnIdle { assertEquals(0,calls) }
+    }
+
+    @Config(shadows=[UnicodeBidiForOreo::class])
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE) fun mixedDirectionContract(){
+        fun paragraph(value:String,heuristic:android.text.TextDirectionHeuristic=android.text.TextDirectionHeuristics.FIRSTSTRONG_LTR):android.text.Layout {
+            val paint=android.text.TextPaint().apply{textSize=20f}
+            return android.text.StaticLayout.Builder.obtain(value,0,value.length,paint,820).setTextDirection(heuristic).build()
+        }
+        val ar="مرحبا NS-0123456789AB"
+        val mixed=paragraph(ar)
+        assertEquals(-1,mixed.getParagraphDirection(0))
+        assertTrue(mixed.isRtlCharAt(1))
+        assertFalse(mixed.isRtlCharAt(ar.indexOf('N')))
+        assertEquals(1,paragraph("Bonjour").getParagraphDirection(0))
+        assertEquals(1,paragraph("NS-0123456789AB").getParagraphDirection(0))
+        assertEquals(-1,paragraph("2028",android.text.TextDirectionHeuristics.FIRSTSTRONG_RTL).getParagraphDirection(0))
+        assertEquals(1,paragraph("2028",android.text.TextDirectionHeuristics.FIRSTSTRONG_LTR).getParagraphDirection(0))
     }
 }
