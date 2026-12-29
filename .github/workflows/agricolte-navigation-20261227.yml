@@ -10,10 +10,10 @@ jobs:
   navigation:
     if: github.repository == 'kenzimayaka-glitch/NAXA'
     runs-on: ubuntu-24.04
-    timeout-minutes: 85
+    timeout-minutes: 110
     env:
-      SOURCE: e09456999c8c1a56d0dd4c8b6232d6b91b29bb92
-      CHECKSUM: 5162f24fd73333c921369ac210a7a7c0d2e71db3c22d734780a24b393e8f0d77
+      SOURCE: e17971fd72f686e5c81110707d883744e988d424
+      CHECKSUM: 1dfcf2bfee7f2fa0241c422293caaaf3219d36ff5bc03a777f930f4d326d2aed
       APP: agricolte-ux9
     steps:
       - name: Préparer le canal éphémère du runner
@@ -71,7 +71,7 @@ jobs:
           assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
           pkg=json.loads(zlib.decompress(plain))
           assert pkg['ref']==os.environ["SOURCE"]
-          assert len(pkg["manifest"])==325 and all(x.startswith("apps/android/kultiva/") for x in pkg["manifest"])
+          assert len(pkg["manifest"])==331 and all(x.startswith("apps/android/kultiva/") for x in pkg["manifest"])
           for p,(mode,digest,size) in pkg['manifest'].items():
               assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
               b=base64.b64decode(pkg['files'][p])
@@ -272,6 +272,12 @@ jobs:
           device shell am start -W -n "$pkg/.MainActivity" >open
           awk '/^TotalTime:/{print "AGRI_START",$2+0}' open
           sleep 3
+          device shell input keyevent KEYCODE_HOME
+          sleep 2
+          device shell am start -W -n "$pkg/.MainActivity" >resume
+          awk '/^TotalTime:|^WaitTime:|^LaunchState:/{print "AGRI_RESUME",$1,$2}' resume
+          device shell am start -W --activity-single-top -n "$pkg/.MainActivity" >warm
+          awk '/^TotalTime:|^WaitTime:|^LaunchState:/{print "AGRI_WARM",$1,$2}' warm
           device shell am force-stop "$pkg"
           testcase(){
             local label="$1" expected="$2" names="$3" result=0
@@ -289,6 +295,50 @@ jobs:
             return 1
           }
           device shell settings put system font_scale 1.0
+          device shell input keyevent KEYCODE_HOME
+          sleep 2
+          device shell settings put system font_scale 1.0
+          device shell input keyevent KEYCODE_HOME
+          sleep 2
+          testcase actual '1 test' "$pkg.ActualFieldEntryTest" || fail=1
+          device logcat -d -s AGR_START_PROBE:I | grep -Eo 'fieldMs=[0-9]+ first=(true|false)' | tail -1 | sed 's/^/AGRI_ENTRY /' || true
+          for phase in day night; do
+            night=no
+            lang=fr
+            rtl=no
+            if test "$phase" = night; then night=yes; lang=en; rtl=yes; fi
+            device shell input keyevent KEYCODE_HOME
+            sleep 1
+            device shell screenrecord --size 720x1520 --bit-rate 1600000 --time-limit 45 "/sdcard/start-$phase.mp4" >"film-$phase.log" 2>&1 &
+            capture=$!
+            sleep 1
+            testcase "family-$phase" '1 test' "$pkg.FamilyLaunchTest#familyAndLanding" -e night "$night" -e language "$lang" -e rtl "$rtl" || fail=1
+            device shell 'kill -2 $(pidof screenrecord)' >/dev/null 2>&1 || true
+            wait "$capture" || true
+            if device pull "/sdcard/start-$phase.mp4" "$evidence/start-$phase.mp4" >/dev/null 2>&1; then
+              if grep -aq moov "$evidence/start-$phase.mp4" && grep -aq mdat "$evidence/start-$phase.mp4"; then
+                echo AGRI_START_CLIP "$phase" "$(stat -c %s "$evidence/start-$phase.mp4")"
+              else fail=1; fi
+            else echo AGRI_START_CLIP_MISSING "$phase"; fail=1; fi
+          done
+          testcase 'exit' '3 tests' "$pkg.FamilyLaunchTest#interruptedNeverReplays,$pkg.FamilyLaunchTest#destinationReadyDoesNotWaitForAFrame,$pkg.FamilyLaunchTest#genuineTapReachesDestinationDuringReveal" || fail=1
+          device shell settings put global animator_duration_scale 0
+          device shell settings put global transition_animation_scale 0
+          sleep 1
+          testcase 'still' '1 test' "$pkg.FamilyLaunchTest#familyAndLanding" -e reduced yes -e language fr || fail=1
+          device exec-out run-as "$pkg" tar -cf - files/references >"$evidence/start.tar"
+          python3 - "$evidence/start.tar" <<'START' || fail=1
+          import sys,tarfile,hashlib
+          with tarfile.open(sys.argv[1]) as t:
+              frames=[m for m in t if m.name.endswith('.png')]
+              print("AGRI_START_FRAMES",len(frames))
+              for m in frames: assert t.extractfile(m).read(8)==bytes.fromhex('89504e470d0a1a0a')
+              raise SystemExit(int(len(frames)!=20))
+          START
+          device shell settings put global animator_duration_scale 1
+          device shell settings put global transition_animation_scale 1
+          device shell am force-stop "$pkg"
+          device shell pm clear "$pkg" >/dev/null
           device shell input keyevent KEYCODE_HOME
           sleep 2
           testcase changes '4 tests' "$pkg.FieldExperienceTest,$pkg.PlanEvidenceTest" || fail=1
@@ -367,7 +417,7 @@ jobs:
           CHECK
       - name: Parcours et captures sur API 35
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        timeout-minutes: 28
+        timeout-minutes: 36
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
@@ -379,7 +429,7 @@ jobs:
           script: bash "$RUNNER_TEMP/access.sh"
       - name: Parcours et captures sur API 26
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        timeout-minutes: 28
+        timeout-minutes: 36
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 26
@@ -404,7 +454,7 @@ jobs:
           label=b'agricolte-ux9:'+os.environ['GITHUB_RUN_ID'].encode()
           secret=X25519PrivateKey.generate()
           public=secret.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)
-          shared=secret.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('f18349390605e46a70604962a8093a7d21dcc7b97646b59cd892418d688bbb4d')))
+          shared=secret.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('627498aa8c63e96875a5378e4aaa90e665fd16b3026b928bc8e66f27f7a52129')))
           key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=label).derive(shared)
           nonce=os.urandom(12)
           box=public+nonce+AESGCM(key).encrypt(nonce,z,label)
