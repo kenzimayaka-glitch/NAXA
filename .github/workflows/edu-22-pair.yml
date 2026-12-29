@@ -1,4 +1,4 @@
-name: Edu · Classe, révocation, photo et reprise locale 22
+name: Edu · Mesures release isolées Edu 22
 on:
   push:
     branches: ['work/edu-22-lab']
@@ -11,10 +11,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 38
     env:
-      SOURCE: "05306bef665a65e0dc797bae2f8bf425fd63442c"
+      SOURCE: "832e730baa55f6806aaeaa927bebaad0acf3b3ce"
       LANE: ea
       PGDATABASE: campus237_cases_ci
-      PACK: "ae7aacca7420998dcbb268488427f58f12b50cd33b6aa1b37979b0feac0b50d8"
+      PACK: "c8617564eb629986b3f3b8a35c76ec0f8a4d1f7574b3ac65b8a8ed078b9d3b66"
     steps:
       - name: Préparer une réception à usage unique
         id: delivery
@@ -100,7 +100,7 @@ jobs:
               dest=output/name
               dest.parent.mkdir(parents=True,exist_ok=True)
               dest.write_bytes(content)
-          assert len(payload['entries'])==340
+          assert len(payload['entries'])==341
           print("EDU_INTEGRITY",env['SOURCE'],env['PACK'],len(payload['entries']))
           PY
       - uses: actions/setup-java@v4
@@ -140,31 +140,43 @@ jobs:
           set -euo pipefail
           sudo chown "$(id -u):$(id -g)" /dev/kvm
           sudo chmod 600 /dev/kvm
-          gradle --no-daemon --configure-on-demand --max-workers=2 :campus237:assembleDebug :campus237:assembleDebugAndroidTest
+          cat >>apps/android/campus237/build.gradle.kts <<'KTS'
+
+          // Disposable non-distributable release test target, no official keys.
+          android {
+              testBuildType = "release"
+              buildTypes.getByName("release") {
+                  applicationIdSuffix = ".perf"
+                  isDebuggable = false
+                  signingConfig = signingConfigs.getByName("debug")
+              }
+          }
+          KTS
+          gradle --no-daemon --configure-on-demand --max-workers=2 :campus237:assembleRelease :campus237:assembleReleaseAndroidTest
           find apps/android/campus237/build/intermediates/merged_manifests -name AndroidManifest.xml | head -1 | xargs grep -oE 'android.permission.[A-Z_]+' | sort -u
-          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump permissions apps/android/campus237/build/outputs/apk/debug/*.apk | grep "^uses-permission"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump permissions apps/android/campus237/build/outputs/apk/release/*.apk | grep "^uses-permission"
           cat >"$RUNNER_TEMP/auth.sh" <<'SH'
           set -euo pipefail
           api="$1"
           out="proof/$api"
           mkdir -p "$out"
-          pkg=cm.naxa.campus237
+          pkg=cm.naxa.campus237.perf
           test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "$api"
-          adb install -t audrey/apps/android/campus237/build/outputs/apk/debug/*.apk
-          adb install -t audrey/apps/android/campus237/build/outputs/apk/androidTest/debug/*.apk
+          adb install -t audrey/apps/android/campus237/build/outputs/apk/release/*.apk
+          adb install -t audrey/apps/android/campus237/build/outputs/apk/androidTest/release/*.apk
           if [ "$api" -ge 33 ]; then adb shell pm grant "$pkg" android.permission.POST_NOTIFICATIONS; fi
           failed=0
           instrument(){
-            adb shell am instrument -w -e class "$pkg.$1" "$pkg.test/androidx.test.runner.AndroidJUnitRunner" >"$RUNNER_TEMP/report-$api"
+            adb shell am instrument -w -e class "cm.naxa.campus237.$1" "$pkg.test/androidx.test.runner.AndroidJUnitRunner" >"$RUNNER_TEMP/report-$api"
             grep -E '^(OK |Tests run:|[0-9]+\)|[[:space:]]*at cm.naxa.campus237.|FAILURES|java.lang.[A-Za-z]+(Error|Exception):|INSTRUMENTATION_|Process crashed|androidx.compose.ui.test.ComposeTimeoutException)' "$RUNNER_TEMP/report-$api" | cut -c1-180 | head -24 || true
             if grep -q "^OK ($2 tests\{0,1\})" "$RUNNER_TEMP/report-$api"; then echo "EDU_VALID $api $1"; else failed=1; fi
           }
-          instrument 'EduResidualTest#masterclassBackAndFrameTimings' 1
-          adb exec-out run-as "$pkg" cat files/motion/frame-ns.csv > "$out/frame-ns.csv"
-          for i in {0..10};do adb exec-out run-as "$pkg" cat "files/motion/step-$i.png" > "$out/step-$i.png";done
+          instrument 'WorkshopReleasePerfTest#profileWithoutCapture' 1
+          adb logcat -d -s EduPerf:I | grep -oE 'EDU_RELEASE round=[0-9 ._a-z=]+' | tee "$out/measurements"
+          test "$(wc -l < "$out/measurements")" -eq 3
           test "$failed" = 0
           SH
-      - name: Atelier, confidentialité et changement de période API 35
+      - name: Mesurer la surface release de laboratoire API 35
         if: ${{ !cancelled() && steps.compilation.outcome == 'success' }}
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -178,29 +190,6 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-front emulated -camera-back none
           disable-animations: false
           script: bash "$RUNNER_TEMP/auth.sh" 35
-      - name: Mesures FrameMetrics et séquence du geste instrumenté
-        if: ${{ !cancelled() && steps.compilation.outcome == 'success' }}
-        run: |
-          python3 -m pip install -q --target "$RUNNER_TEMP/tools" imageio-ffmpeg==0.6.0
-          PYTHONPATH="$RUNNER_TEMP/tools" python3 - <<'PY'
-          import statistics,hashlib,subprocess,pathlib,imageio_ffmpeg
-          for api in ('35',):
-            root=pathlib.Path('proof')/api
-            frames=[(root/f'step-{i}.png').read_bytes() for i in range(11)]
-            assert all(b.startswith(b'\x89PNG') and b[-8:-4]==b'IEND' for b in frames)
-            unique=len({hashlib.sha256(b).hexdigest() for b in frames})
-            assert unique>=8,unique
-            values=sorted(int(x)/1e6 for x in (root/'frame-ns.csv').read_text().split(','))
-            assert len(values)>=8
-            print('EDU_MOTION',api,'distinct',unique,'frames',len(values),'median_ms',round(statistics.median(values),2),'p95_ms',round(values[int(.95*(len(values)-1))],2),'over16_67ms',sum(x>1000/60 for x in values))
-            subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(),'-loglevel','error','-framerate','8','-i',str(root/'step-%d.png'),'-an','-c:v','libx264','-vf','pad=ceil(iw/2)*2:ceil(ih/2)*2','-pix_fmt','yuv420p',str(root/'gesture.mp4')],check=True)
-          PY
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: edu-22-gesture-modal35
-          path: proof/
-          retention-days: 7
       - name: Fermer la recette
         if: always()
         run: rm -f -- "$RUNNER_TEMP/recipient.key" && rm -rf -- "$GITHUB_WORKSPACE/audrey"
