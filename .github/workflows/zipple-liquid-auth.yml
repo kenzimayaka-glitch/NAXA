@@ -1,4 +1,4 @@
-name: ZippLe · portée du barème et portions à 200 % · API 26 et 35
+name: ZippLe · panier final, prix et reprise · API 26 et 35
 on:
   push:
     branches: ['ci/zipple-android-refonte-service']
@@ -11,8 +11,8 @@ jobs:
     timeout-minutes: 36
     env:
       APP: zipple-android
-      CHECKSUM: 5f981f6427858977413fbf1dd2352fa3d3533a210c4e3062bbfcfaa299010021
-      SOURCE: 6d336bdcf31d95c8e2da75258c123d758f10850e
+      CHECKSUM: b903fd2898b7ecc00a307e6406e3f5ca7c20af89967eb2bced3a746bbc9af757
+      SOURCE: 3e26664c6076d4468a78c3dc13b15f40d646ddd9
       ORG_GRADLE_PROJECT_ZIPPLE_API_URL: https://127.0.0.1:4443/gateway
       ORG_GRADLE_PROJECT_ZIPPLE_BUSINESS_API_URL: ""
     services:
@@ -102,11 +102,7 @@ jobs:
           for k,sha in pkg['slices']:
               b=base64.b64decode(read('git/blobs/'+sha)['content'])
               parts.append(zlib.decompress(AESGCM(bytes.fromhex(k)).decrypt(b[:12],b[12:],b'zipple-clock')))
-          pkg['delta']=json.loads(b''.join(parts[:8]))
-          pkg['delta'].update(json.loads(zlib.decompress(base64.b64decode(pkg['packed']))))
-          pkg['delta'].update(json.loads(b''.join(parts[8:12])))
-          pkg['delta'].update(json.loads(b''.join(parts[12:28])))
-          pkg['delta'].update(json.loads(b''.join(parts[28:])))
+          pkg['delta']={**json.loads(b''.join(parts[:22])),**json.loads(b''.join(parts[22:38])),**json.loads(b''.join(parts[38:]))}
           assert set(pkg['delta'])<=set(pkg['manifest'])
           aliases={"apps/android/zipple/src/main/assets/dsf/DSF_Normal_VEROUILLE-09-03-2021.xlsx":"integration/NAXA/android/app/src/main/assets/dsf/DSF_Normal_VEROUILLE-09-03-2021.xlsx","apps/android/zipple/src/main/assets/dsf/DSF_SMT_VEROUILLE-09-03-2021.xlsx":"integration/NAXA/android/app/src/main/assets/dsf/DSF_SMT_VEROUILLE-09-03-2021.xlsx","apps/android/zipple/src/main/res/drawable-nodpi/naxa_startup_brand.png":"integration/FAMILLE-NAXA/apps/web/naxa-portal/media/naxa-logo.png"}
           for path,digest in pkg['manifest'].items():
@@ -116,7 +112,7 @@ jobs:
                   data=base64.b64decode(read('git/blobs/'+sha)['content'])
                   b=AESGCM(bytes.fromhex(k)).decrypt(data[:12],data[12:],b'zipple-profile')
               else:
-                  b=pkg['delta'][path].encode() if path in pkg['delta'] else (Path('base')/aliases.get(path,'integration/FAMILLE-NAXA/'+path)).read_bytes()
+                  b=base64.b64decode(pkg['delta'][path]) if path.endswith('.webp') else pkg['delta'][path].encode() if path in pkg['delta'] else (Path('base')/aliases.get(path,'integration/FAMILLE-NAXA/'+path)).read_bytes()
               assert hashlib.sha1(b'blob %d\0'%len(b)+b).hexdigest()==digest,path
               out=Path('source')/path
               out.parent.mkdir(parents=True,exist_ok=True)
@@ -241,6 +237,8 @@ jobs:
           psql -Xq -v ON_ERROR_STOP=1 -f n2-n5/bulk4-commerce.sql
           psql -Xq -v ON_ERROR_STOP=1 -f n2-n5/retention.sql
           cd n2-n5
+          psql -Xq -v ON_ERROR_STOP=1 -f prix-v6.sql
+          psql -Xq -v ON_ERROR_STOP=1 -f prix-personnel.sql
           npm install --no-audit --no-fund --ignore-scripts --save-exact pg@8.16.3
           psql -Xq -v ON_ERROR_STOP=1 -f retention.browser.sql
           cd "$GITHUB_WORKSPACE"
@@ -250,9 +248,9 @@ jobs:
           sleep 8
           test "$(adb -e shell getprop ro.kernel.qemu | tr -d '\r')" = 1
           sdk=$(adb -e shell getprop ro.build.version.sdk | tr -d '\r')
-          node source/docs/apps/zipple/n2-n5/retention-ranges.mjs "$sdk" source/apps/android/zipple/src/debug/res/raw/test_ca.pem > calls.log 2>&1 &
+          node source/docs/apps/zipple/n2-n5/retention-price.mjs "$sdk" source/apps/android/zipple/src/debug/res/raw/test_ca.pem > calls.log 2>&1 &
           pid=$!
-          trap 'kill "$pid" || true; grep -E "^(READY|CONFIRMED_POLICY|VERIFIED_POLICY|FAILED|RESPONSE|SQL|Error|error:)" calls.log | cut -c1-110 || true' EXIT
+          trap 'kill "$pid" || true; grep -E "^(READY|CONFIRMED_PRICE_REFUSAL|VERIFIED_PRICE_REPLAY|FAILED|RESPONSE|SQL|Error|error:)" calls.log | cut -c1-110 || true' EXIT
           out=source/apps/android/zipple/build/outputs/apk
           adb -e install "$out"/debug/*.apk
           adb -e install "$out"/androidTest/debug/*.apk
@@ -266,10 +264,10 @@ jobs:
              fi
              echo PASS "$sdk" "$1"
           }
-          check distinguishPortions
-          check configuredRange
-          grep -q '^CONFIRMED_POLICY' calls.log
-          grep -q '^VERIFIED_POLICY' calls.log
+          check finalPlateReview
+          check staffPriceBoundary
+          grep -q '^CONFIRMED_PRICE_REFUSAL' calls.log
+          grep -q '^VERIFIED_PRICE_REPLAY' calls.log
           ! grep -q '^FAILED' calls.log
           SH
       - uses: reactivecircus/android-emulator-runner@v2
@@ -280,7 +278,7 @@ jobs:
           api-level: 26
           target: google_apis
           arch: x86_64
-          disable-animations: true
+          disable-animations: false
           script: bash launch.sh
       - if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
         uses: reactivecircus/android-emulator-runner@v2
@@ -291,7 +289,7 @@ jobs:
           api-level: 35
           target: google_apis
           arch: x86_64
-          disable-animations: true
+          disable-animations: false
           script: bash launch.sh
       - if: always()
         run: rm -f "$RUNNER_TEMP/delivery" "$RUNNER_TEMP/local.pem" "$RUNNER_TEMP/one-use.key" result.txt
