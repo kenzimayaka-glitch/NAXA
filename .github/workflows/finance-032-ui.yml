@@ -1,4 +1,4 @@
-name: Finance 0.32 · d81e5dd1 · I
+name: Finance 0.32 · efd4b3dc · J
 on:
   push:
     branches: [ci/naxa-finance-3df53aad]
@@ -11,8 +11,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
-      SOURCE: d81e5dd1b7b6fa413b2958ac8d2db143439b87ef
-      DIGEST: becb9be914c423b635bcca3a7871190809211756570025c3e616a7b719308e28
+      SOURCE: efd4b3dcd6d645fc61a95960247bb0d3d6b6f74a
+      DIGEST: e07b51086f6b0a00d82587c8380081f9377c7973fbcb770aefac254c2c6fa15b
     steps:
       - uses: actions/checkout@v4
         with:
@@ -60,7 +60,9 @@ jobs:
           while time.monotonic()<end:
               req=urllib.request.Request(url+'&t='+str(time.time_ns()),headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Cache-Control':'no-cache','Accept':'application/vnd.github.raw+json'})
               try:
-                  with urllib.request.urlopen(req,timeout=12) as r: data=base64.b64decode(r.read(8000000).strip(),validate=True)
+                  with urllib.request.urlopen(req,timeout=12) as r: first=r.read(900000).strip()
+                  req.full_url=req.full_url.replace("finance-capsule.txt","finance-capsule-b.txt")
+                  with urllib.request.urlopen(req,timeout=12) as r: data=base64.b64decode(first+r.read(900000).strip(),validate=True)
                   break
               except (OSError,ValueError):
                   time.sleep(9)
@@ -83,7 +85,7 @@ jobs:
                   Path(name).rename(root/name)
               assert not any(p.is_symlink() for p in root.rglob('*'))
               with zipfile.ZipFile(io.BytesIO(buf)) as z:
-                  assert len(z.namelist())==len(set(z.namelist()))==176
+                  assert len(z.namelist())==len(set(z.namelist()))==179
                   assert sum(f.file_size for f in z.infolist())<50000000
                   for f in z.infolist():
                       p=Path(f.filename)
@@ -119,7 +121,7 @@ jobs:
               }
           }
           GRADLE
-      - name: Finance · Lecteur et commandes sous Android
+      - name: Finance · Séries, sources et accès Android
         id: build
         run: |
           set -eu
@@ -162,9 +164,99 @@ jobs:
           fi
           EOF
           umask 077
-          sudo chmod 666 /dev/kvm
           cat apps/android/naxa-finance/tests/host-access.gradle.kts >> apps/android/naxa-finance/app/build.gradle.kts
-          bash "$RUNNER_TEMP/finance.sh" assembleDebug assembleDebugAndroidTest
+          echo 'dependencies { debugImplementation("androidx.compose.ui:ui-test-manifest") }' >> apps/android/naxa-finance/app/build.gradle.kts
+          mkdir -p "$RUNNER_TEMP/finance-visual"
+          sudo chmod 666 /dev/kvm
+          mkdir -p "$RUNNER_TEMP/finance-visual"
+          cat > "$RUNNER_TEMP/journal.sh" <<'LAB'
+          #!/bin/bash
+          set -eu
+          api="$1"
+          a(){ adb -s emulator-5554 "$@"; }
+          test "$(a shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$(a shell getprop ro.build.version.sdk | tr -d '\r')" = "$api"
+          echo "Emulator API $api"
+          a shell settings put secure show_ime_with_hard_keyboard 1
+          a shell settings put global window_animation_scale 0
+          a shell settings put global transition_animation_scale 0
+          a shell wm size 720x1520
+          a shell wm density 320
+          app=cm.naxa.finance
+          cd "$GITHUB_WORKSPACE/apps/android/naxa-finance/app/build/outputs/apk"
+          a install -t debug/app-debug.apk >/dev/null
+          a install -t androidTest/debug/app-debug-androidTest.apk >/dev/null
+          failed=0
+          echo "APK $api $(sha256sum debug/app-debug.apk | cut -d ' ' -f1)"
+          a shell svc wifi disable
+          a shell svc data disable
+          a shell am force-stop "$app"
+          for state in cold resume; do
+            if [ "$state" = resume ]; then a shell input keyevent HOME; sleep 1; fi
+            a shell am start -W -n "$app/.MainActivity" | tr -d '\r' | awk -v a="$api" -v s="$state" '/^(WaitTime|TotalTime): [0-9]+$/ {print "Timing",a,s,$1,$2}'
+          done
+          a shell am force-stop "$app"
+          tests="FinanceFamilyDeviceTest#realEntry FinanceFamilyDeviceTest#coldLight FinanceFamilyDeviceTest#coldDarkRtl FinanceFamilyDeviceTest#immediateReady FinanceFamilyDeviceTest#firstTouch FinanceFamilyDeviceTest#interrupted FinanceFamilyDeviceTest#noArt FinanceFamilyDeviceTest#reducedLaunch"
+          for test in $tests; do
+            if [ "$api" = 26 ] && [[ "$test" = *touchExplorationMovesUserFocus || "$test" = *personalSettings || "$test" = *draftAndWelcome || "$test" = *reportAndUndo ]]; then continue; fi
+            scale=1
+            if [[ "$test" = *touchExplorationMovesUserFocus ]]; then
+              test "$api" = 35
+              service=com.google.android.marvin.talkback/com.google.android.marvin.talkback.TalkBackService
+              previous=$(a shell settings get secure enabled_accessibility_services | tr -d '\r')
+              if [[ "$previous" != null && -n "$previous" ]] || ! a shell pm list packages | tr -d '\r' | grep -qx 'package:com.google.android.marvin.talkback'; then
+                echo 'TalkBack not independently configurable'
+                failed=1
+                continue
+              fi
+              a shell cmd connectivity airplane-mode enable
+              test "$(a shell settings get global airplane_mode_on | tr -d '\r')" = 1
+              a shell settings put secure enabled_accessibility_services "$service"
+              a shell settings put secure accessibility_enabled 1
+              sleep 10
+              a shell input keyevent 3
+              sleep 1
+            fi
+            if [[ "$test" = *reducedLaunch || "$test" = *immediateSeries || "$test" = *reducedAndKeyboard || "$test" = *reducedMotionCompletesWithoutIntermediateFrames ]]; then scale=0; fi
+            a shell settings put global animator_duration_scale "$scale"
+            sleep 1
+            log="$RUNNER_TEMP/journal-$api.log"
+            if ! timeout 210 adb -s emulator-5554 shell am instrument -w -r -e class "$app.$test" "$app.test/androidx.test.runner.AndroidJUnitRunner" >"$log" 2>&1 || ! grep -q 'OK (1 test)' "$log"; then
+              failed=1
+              echo "Failure $api $test"
+              python3 - "$log" <<'PY'
+          import sys,re
+          d=open(sys.argv[1],errors='replace').read()
+          for a,n in re.findall(r'([a-zA-Z0-9_]{1,64}[.]kt):([0-9]+)',d)[:15]: print("Frame",a,n)
+          for err in sorted(set(re.findall(r'\b([a-zA-Z]{3,55}(?:Error|Exception))\b',d))):print("Exception",err)
+          for x in ['HEADER_MOVED','MISSING_WAVE','not displayed','Failed to assert','not enabled','Could not find','no matching','Expected exactly','No compose','Process crashed','INSTRUMENTATION_FAILED','NoActivity','not focused','No views','No root','timeout','timed out','IllegalState','Attempt to invoke','No node','unmerged','no tests','No tests','FAILURES','Check failed','cannot be cast','Test failed to run']:
+              if x in d: print("Marker",x)
+          PY
+            else
+              echo "Passed $api $test"
+            fi
+            rm -f "$log"
+            if [[ "$test" = *touchExplorationMovesUserFocus ]]; then
+              focus=$(a exec-out run-as "$app" cat files/reader.txt 2>/dev/null || true)
+              if [[ "$focus" =~ ^[1-9][0-9]*$ ]]; then echo "TalkBack focus events $focus"; fi
+              a shell settings delete secure enabled_accessibility_services >/dev/null
+              a shell settings put secure accessibility_enabled 0
+            fi
+          done
+          f=$(a exec-out run-as "$app" cat files/resume-ms 2>/dev/null || true)
+          if [[ "$f" =~ ^[0-9]+$ ]]; then echo "Timing $api lifecycle $f"; fi
+          if a shell pm list packages | grep -q 'com.google.android.marvin.talkback'; then echo "TalkBack package present $api"; else echo "TalkBack package absent $api"; fi
+          for dir in metrics liquid; do
+            for file in $(a shell run-as "$app" ls files/$dir 2>/dev/null | tr -d '\r'); do
+              if [[ "$file" =~ ^api[0-9]+_[a-zA-Z_0-9]+[.]png$ ]]; then
+                a exec-out run-as "$app" cat "files/$dir/$file" > "$RUNNER_TEMP/finance-visual/$file"
+              fi
+            done
+          done
+          exit "$failed"
+          LAB
+          trap 'if [ -f apps/android/naxa-finance/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk ] && [ -f apps/android/naxa-finance/app/build/outputs/apk/debug/app-debug.apk ]; then echo ready=yes >> "$GITHUB_OUTPUT"; fi' EXIT
+          bash "$RUNNER_TEMP/finance.sh" assembleDebug assembleDebugAndroidTest compileReleaseKotlin
           cat > "$RUNNER_TEMP/reader-tests.sh" <<'CHECK'
           #!/bin/bash
           set -euo pipefail
@@ -176,14 +268,34 @@ jobs:
               echo "Passed 35 $test"
             else
               echo "Failure 35 $test"
-              grep -Eo 'FinanceSilentDeviceTest.kt:[0-9]+|[[:alnum:]]+Exception|[[:alnum:]]+Error|utterance|theme|reader|focus|noNode|INSTRUMENTATION_FAILED' "$log" | sort -u | head -12 || true
+              grep -Eo 'FinanceSilentDeviceTest.kt:[0-9]+|[[:alnum:]]+Exception|[[:alnum:]]+Error|neighbor|utterance|theme|reader|focus|noNode|INSTRUMENTATION_FAILED' "$log" | sort -u | head -12 || true
               failed=1
             fi
           done
           exit "$failed"
           CHECK
-      - name: Entrée dans la simulation
-        run: bash "$RUNNER_TEMP/finance.sh" testDebugUnitTest --tests cm.naxa.finance.FinanceTrialRouteHostTest
+      - name: Android API 35 · Lecture et interaction
+        if: ${{ !cancelled() && steps.build.outputs.ready == 'yes' }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          emulator-port: 5554
+          arch: x86_64
+          disable-animations: false
+          script: bash "$RUNNER_TEMP/journal.sh" 35
+
+      - name: Android API 26 · Lecture et interaction
+        if: ${{ !cancelled() && steps.build.outputs.ready == 'yes' }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 26
+          target: google_apis
+          emulator-port: 5554
+          arch: x86_64
+          disable-animations: false
+          script: bash "$RUNNER_TEMP/journal.sh" 26
+
       - name: Google TalkBack 16.2
         id: reader
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -249,7 +361,7 @@ jobs:
           grep -q "versionName='TfPu_release_16_2" "$RUNNER_TEMP/tool-meta"
           cp "${files[0]}" "$RUNNER_TEMP/finance-reader.apk"
           echo "Verified reader APK $(sha256sum "$RUNNER_TEMP/finance-reader.apk" | cut -d ' ' -f1)"
-      - name: Finance API 35
+      - name: Finance TalkBack API 35
         if: ${{ !cancelled() && steps.reader.outcome == 'success' }}
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
@@ -287,28 +399,38 @@ jobs:
             adb -s emulator-5554 shell settings delete secure enabled_accessibility_services
             adb -s emulator-5554 shell settings put secure accessibility_enabled 0
             adb -s emulator-5554 shell settings delete secure tts_default_synth
-      - name: Compter les preuves métier
-        if: always()
+      - name: Sceller les rendus synthétiques
+        if: ${{ !cancelled() }}
         shell: python
         run: |
-          import pathlib,xml.etree.ElementTree as ET,re
-          root=pathlib.Path('apps/android/naxa-finance/app/build/test-results/testDebugUnitTest')
-          cases=[c for f in root.rglob('TEST-*.xml') for c in ET.parse(f).iter('testcase')]
-          names={c.get("classname","").split(".")[-1] for c in cases}
-          expected=set(["FinanceTrialRouteHostTest"])
-          bad=0
-          for n in sorted(names & expected):
-              group=[c for c in cases if c.get("classname","").endswith("."+n)]
-              failed=[c for c in group if any(c.find(k) is not None for k in ("failure","error","skipped"))]
-              print("JVM",n,len(group),"failed or skipped",len(failed))
-              bad+=len(failed)
-              for c in failed:
-                  print("Failure",n,re.sub("[^a-zA-Z0-9_]","",c.get("name",""))[:80])
-                  for e in re.findall(r"([a-zA-Z]{3,48}(?:Exception|Error))",ET.tostring(c,encoding="unicode"))[:4]: print("Type",e)
-                  for f,k in re.findall(r'([A-Za-z0-9_]+[.]kt):(\d+)',ET.tostring(c,encoding="unicode"))[:6]: print("Frame",f,k)
-          assert names==expected and len(cases)==1 and not bad
-
-      - name: Nettoyer le banc de lecture
-        if: always()
-        run: |
-          rm -rf -- "$RUNNER_TEMP/finance-reader" "$RUNNER_TEMP/finance-reader.apk" "$RUNNER_TEMP/reader.log" "$RUNNER_TEMP/reader-tests.sh" "$RUNNER_TEMP/finance-build.log" "$GITHUB_WORKSPACE/apps/android/naxa-finance"
+          from pathlib import Path
+          import base64,hashlib,zipfile,zlib,json,io,os
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes
+          root=Path(os.environ['RUNNER_TEMP'])/'finance-visual'
+          files=sorted(root.glob('*.png'))
+          buf=io.BytesIO()
+          with zipfile.ZipFile(buf,'w') as z:
+              for p in files:
+                  b=p.read_bytes()
+                  assert b.startswith(bytes.fromhex('89504e470d0a1a0a'))
+                  z.writestr(p.name,b)
+                  p.unlink()
+          assert files
+          key=X25519PrivateKey.generate()
+          pub=X25519PublicKey.from_public_bytes(bytes.fromhex('77d0c769ddcbeeb09ae7962c104eb83529be58fed460be8e4c943624ad17095f'))
+          label=os.environ['SOURCE'].encode()
+          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=label).derive(key.exchange(pub))
+          n=os.urandom(12)
+          b=key.public_key().public_bytes_raw()+n+AESGCM(aes).encrypt(n,buf.getvalue(),label)
+          Path('rendus.bin').write_bytes(b)
+          print('Rendus',len(files),'SHA256',hashlib.sha256(b).hexdigest())
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: finance-032-rendus
+          path: rendus.bin
+          if-no-files-found: error
+          retention-days: 1
