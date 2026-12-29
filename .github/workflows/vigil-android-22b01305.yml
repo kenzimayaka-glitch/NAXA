@@ -1,4 +1,4 @@
-name: Vigil · Activation TalkBack et piles 799f9aa7 · 164c46
+name: Vigil · Référence non signée 799f9aa7 · ca5efd
 on:
   push:
     branches: [ci/vigil-android-22b01305]
@@ -13,7 +13,7 @@ jobs:
     timeout-minutes: 55
     env:
       SOURCE: 799f9aa7a57c00aad7eb10244e503d61d96e5829
-      CHECKSUM: 164c466f1f9bac592985894768d3433206838af489a7116e3a982213d0617ea1
+      CHECKSUM: ca5efda634f418ec3d1fd498dd690b931213806e4113d7259ff4cb556895b489
       APP: vigil-android
     steps:
       - name: Préparer le canal éphémère du runner
@@ -79,6 +79,14 @@ jobs:
               out.parent.mkdir(parents=True,exist_ok=True)
               out.write_bytes(b)
               out.chmod(int(mode[-3:],8))
+          props=pkg['props']
+          assert set(props)=={'securityPublishableKey','securityMediaOrigin'}
+          import re
+          assert re.fullmatch(r"https://[a-z0-9]+\.supabase\.co",props['securityMediaOrigin'])
+          assert re.fullmatch('sb_publishable_[a-zA-Z0-9_-]+',props['securityPublishableKey'])
+          target=Path(os.environ['RUNNER_TEMP'])/'vigil-props'
+          target.write_text(json.dumps(props))
+          target.chmod(0o600)
           print('SOURCE_OK',len(pkg['manifest']))
           PY
       - uses: actions/setup-java@v4
@@ -89,8 +97,7 @@ jobs:
         with:
           gradle-version: '8.14.3'
           cache-disabled: true
-      - name: Compiler les contrôles ciblés de Vigil
-        id: compile
+      - name: Construire la référence non signée de Vigil
         run: |
           set -eu
           sudo chown "$(id -u):$(id -g)" /dev/kvm
@@ -106,179 +113,32 @@ jobs:
           }
           allprojects { tasks.withType(Test).configureEach { systemProperty "robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2"; maxHeapSize="3g" } }
           EOF
-
-
-          gradle -I "$RUNNER_TEMP/central.gradle" -p apps/android/naxa-security/standalone --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx5g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" :naxa-security:assembleDebug :naxa-security:assembleDebugAndroidTest >"$RUNNER_TEMP/build.log" 2>&1 || { grep -E '^e: |^Execution failed for task|^FAILURE' "$RUNNER_TEMP/build.log" | cut -c1-180 | head -10; exit 1; }
-          cat > "$RUNNER_TEMP/check.sh" <<'EOF'
-          set -eu
-          adb -s emulator-5554 shell settings put global animator_duration_scale 1
-          adb -s emulator-5554 shell settings put secure show_ime_with_hard_keyboard 1
-          adb -s emulator-5554 shell wm size 1080x1920
-          adb -s emulator-5554 shell wm density 480
-          adb -s emulator-5554 install -r -t "$PWD"/apps/android/naxa-security/build/outputs/apk/debug/*.apk
-          adb -s emulator-5554 install -t "$PWD"/apps/android/naxa-security/build/outputs/apk/androidTest/debug/*.apk
-          check() {
-            adb -s emulator-5554 shell pm clear cm.naxa.naxasecurity | grep Success
-            adb -s emulator-5554 shell am instrument -w -r -e class "$1" cm.naxa.naxasecurity.test/androidx.test.runner.AndroidJUnitRunner >"$RUNNER_TEMP/tests"
-            adb -s emulator-5554 logcat -d -v raw 'VigilRoutesQA:I' '*:S' | grep -E '^(ROUTES |ROUTE_FAIL )' | tail -12 || true
-            grep -E '^(OK \(|Tests run:|INSTRUMENTATION_STATUS: test=|[[:space:]]*at cm.naxa.naxasecurity.(Vigil|Security)[A-Za-z]+Test)' "$RUNNER_TEMP/tests" | cut -c1-145 | head -45 || true
-            grep -Eo '^INSTRUMENTATION_STATUS: stack=[A-Za-z0-9.]+|^java.lang.[A-Za-z]+[A-Za-z.]+' "$RUNNER_TEMP/tests" | head -15 || true
-            grep -q "OK ($2 test" "$RUNNER_TEMP/tests" || failed=1
+          (
+          export ORG_GRADLE_PROJECT_securityPublishableKey="$(jq -r '.securityPublishableKey' "$RUNNER_TEMP/vigil-props")"
+          export ORG_GRADLE_PROJECT_securityMediaOrigin="$(jq -r '.securityMediaOrigin' "$RUNNER_TEMP/vigil-props")"
+          gradle -I "$RUNNER_TEMP/central.gradle" -p apps/android/naxa-security/standalone --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx5g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" :naxa-security:assembleRelease >"$RUNNER_TEMP/release.log" 2>&1 || {
+            grep -E '^e: .*\.kt[s]?:[0-9]+' "$RUNNER_TEMP/release.log" | cut -c1-165 | tail -18 || true
+            exit 1
           }
-          failed=0
-          check "cm.naxa.naxasecurity.SecurityNativeCatalogueNavigationTest#rootSwitchKeepsTheRightSectionAndSearchWithoutOpeningDetails" 1
-          check "cm.naxa.naxasecurity.SecurityNativeCatalogueNavigationTest#fiveTabsKeepIndependentDetailsAndFiltersAcrossRecreation" 1
-          adb -s emulator-5554 shell settings put secure enabled_accessibility_services com.google.android.marvin.talkback/com.google.android.marvin.talkback.TalkBackService
-          adb -s emulator-5554 shell settings put secure accessibility_enabled 1
-          sleep 6
-          verify_access() {
-            adb -s emulator-5554 shell dumpsys accessibility > "$RUNNER_TEMP/access"
-            grep -qi 'talkback' "$RUNNER_TEMP/access"
-            grep -Eiq 'touchExplorationEnabled[=:] ?true' "$RUNNER_TEMP/access"
-            echo 'CHECK TALKBACK EXPLORATION ACTIVE'
-          }
-          verify_access
-          python3 - <<'PY' || failed=1
-          import os,subprocess as p,re,time,xml.etree.ElementTree as ET
+          )
+      - name: Contrôler le paquet Release non signé en privé
+        run: |
+          python3 - <<'PY'
           from pathlib import Path
-          pkg='cm.naxa.naxasecurity'
-          root=Path(os.environ['RUNNER_TEMP'])
-          def adb(*a):
-              r=p.run(['adb','-s','emulator-5554',*map(str,a)],stdout=p.PIPE,stderr=p.STDOUT,timeout=90)
-              assert r.returncode==0
-              return r.stdout.decode(errors='replace')
-          def sh(*a):return adb('shell',*a)
-          def ui():
-              for i in range(6):
-                  try:return ET.fromstring(sh('uiautomator','dump','/data/local/tmp/vigil.xml','1>/dev/null','&&','cat','/data/local/tmp/vigil.xml','&&','rm','/data/local/tmp/vigil.xml'))
-                  except Exception: time.sleep(.65)
-              raise AssertionError('ui')
-          def access():
-              bound=sh("dumpsys","accessibility")
-              assert "talkback" in bound.lower() and re.search("touchExplorationEnabled[=:] ?true",bound,re.I)
-              assert pkg in next(line for line in sh('dumpsys','window').splitlines() if "mCurrentFocus" in line)
-          assert sh('getprop','ro.kernel.qemu').strip()=='1' or sh('getprop','ro.boot.qemu').strip()=='1'
-          sh('am','force-stop',pkg)
-          assert 'Status: ok' in sh('am','start','-W','-n',pkg+'/cm.naxa.naxasecurity.MainActivity')
-          time.sleep(5)
-          def tabs():
-              t=ui()
-              found={}
-              for n in t.iter("node"):
-                  for name in ("Accueil","Surveillance","Alertes","Gestion","Profil"):
-                      if 'Onglet '+name in (n.get("content-desc","")+'\n'+n.get('text','')).splitlines():
-                          found[name]=tuple(map(int,re.findall(r"\d+",n.get('bounds'))))
-              assert len(found)==5
-              bounds=sorted(found.values())
-              print('CHECK TAB BOUNDS',*bounds,flush=True)
-              assert bounds[2]==found["Alertes"]
-              assert all(x>=0 and y>=0 and w<=1080 and h<=1920 and w-x>=144 and h-y>=144 for x,y,w,h in bounds)
-              assert all(left[2]<=right[0] for left,right in zip(bounds,bounds[1:]))
-              return found,t
-          first,t=tabs()
-          def found(tree,amount):
-              return any(str(amount)+" écrans" in n.get("text","") or str(amount)+" écrans" in n.get("content-desc","") for n in tree.iter("node"))
-          assert found(t,7)
-          for ix,(name,qty) in enumerate((("Alertes",35),("Surveillance",31),("Accueil",7))):
-              x,y,w,h=first[name]
-              a,b=(w+x)//2,(h+y)//2
-              time.sleep(1)
-              access()
-              adb("logcat","-b","events","-c")
-              sh("input","swipe",a-16,b,a,b,440)
-              time.sleep(2.5)
-              speech=adb("logcat","-d","-b","events")
-              ok=speech.count("tts_speak_success")
-              err=speech.count("tts_speak_failure")
-              print("CHECK EXPLORE",ix,ok,err,flush=True)
-              assert ok>0 and err==0
-              access()
-              sh("input","tap",516,740,"&&","input","tap",516,740)
-              time.sleep(3)
-              access()
-              actual,t=tabs()
-              assert actual==first and found(t,qty)
-              print("CHECK ACTIVATED",ix,qty,flush=True)
+          from zipfile import ZipFile
+          import hashlib
+          packages=list(Path('apps/android/naxa-security/build/outputs/apk/release').glob('*unsigned.apk'))
+          assert len(packages)==1
+          with ZipFile(packages[0]) as apk:
+              dex=[apk.read(n) for n in apk.namelist() if n.startswith('classes') and n.endswith('.dex')]
+              import os,json
+              conf=Path(os.environ['RUNNER_TEMP'])/'vigil-props'
+              assert all(any(val.encode() in d for d in dex) for val in json.loads(conf.read_text()).values())
+              assert any(b'/functions/v1/vigil-media' in d for d in dex)
+              conf.unlink()
+              print('Configuration HTTPS et accès public embarqués')
+              assert dex and not any('vigil_network_test' in n for n in apk.namelist())
+              assert all(not any(t in d for d in dex) for t in (b'sec_vigil_transaction',b'127.0.0.1:18763',b'vigil_lab_retry',b'VigilDebugCommandsKt',b'RehearsalPanelKt',b'vigil-test-card.mp4',b'exercise_write',b'exercise_read',b'vigil-android-test.invalid'))
+              assert all(any(t in d for d in dex) for t in (b'sec_case_action',b'sec_support_action',b'vigil_case_receipts',b'vigil_patrol_receipts',b'sec_fire_acknowledgments',b'sec_ack_fire',b'sec_site_members',b'access-talkback',b'priority=eq.P1',b'sec_memberships',b'sec_site_memberships',b'sec_alarm_events',b'p1-ack',b'revoke-confirm'))
+          print('CHECK UNSIGNED SHA256',packages[0].stat().st_size,hashlib.sha256(packages[0].read_bytes()).hexdigest())
           PY
-          adb -s emulator-5554 shell settings put system font_scale 2
-          adb -s emulator-5554 shell cmd uimode night yes
-          for scale in window_animation_scale transition_animation_scale animator_duration_scale; do adb -s emulator-5554 shell settings put global "$scale" 0; done
-          sleep 3
-          check "cm.naxa.naxasecurity.VigilCompactNavigationTest" 1
-          verify_access
-          python3 - <<'PY' || failed=1
-          import os,subprocess as p,re,time,xml.etree.ElementTree as ET
-          from pathlib import Path
-          pkg='cm.naxa.naxasecurity'
-          root=Path(os.environ['RUNNER_TEMP'])
-          def adb(*a):
-              r=p.run(['adb','-s','emulator-5554',*map(str,a)],stdout=p.PIPE,stderr=p.STDOUT,timeout=90)
-              assert r.returncode==0
-              return r.stdout.decode(errors='replace')
-          def sh(*a):return adb('shell',*a)
-          def ui():
-              for i in range(6):
-                  try:return ET.fromstring(sh('uiautomator','dump','/data/local/tmp/vigil.xml','1>/dev/null','&&','cat','/data/local/tmp/vigil.xml','&&','rm','/data/local/tmp/vigil.xml'))
-                  except Exception: time.sleep(.65)
-              raise AssertionError('ui')
-          def access():
-              bound=sh("dumpsys","accessibility")
-              assert "talkback" in bound.lower() and re.search("touchExplorationEnabled[=:] ?true",bound,re.I)
-              assert pkg in next(line for line in sh('dumpsys','window').splitlines() if "mCurrentFocus" in line)
-          assert sh('getprop','ro.kernel.qemu').strip()=='1' or sh('getprop','ro.boot.qemu').strip()=='1'
-          sh('am','force-stop',pkg)
-          assert 'Status: ok' in sh('am','start','-W','-n',pkg+'/cm.naxa.naxasecurity.MainActivity')
-          time.sleep(5)
-          def tabs():
-              t=ui()
-              found={}
-              for n in t.iter("node"):
-                  for name in ("Accueil","Surveillance","Alertes","Gestion","Profil"):
-                      if 'Onglet '+name in (n.get("content-desc","")+'\n'+n.get('text','')).splitlines():
-                          found[name]=tuple(map(int,re.findall(r"\d+",n.get('bounds'))))
-              assert len(found)==5
-              bounds=sorted(found.values())
-              print('CHECK TAB BOUNDS',*bounds,flush=True)
-              assert bounds[2]==found["Alertes"]
-              assert all(x>=0 and y>=0 and w<=1080 and h<=1920 and w-x>=144 and h-y>=144 for x,y,w,h in bounds)
-              assert all(left[2]<=right[0] for left,right in zip(bounds,bounds[1:]))
-              return found,t
-          first,t=tabs()
-          def found(tree,amount):
-              return any(str(amount)+" écrans" in n.get("text","") or str(amount)+" écrans" in n.get("content-desc","") for n in tree.iter("node"))
-          assert found(t,7)
-          for ix,(name,qty) in enumerate((("Alertes",35),("Surveillance",31),("Accueil",7))):
-              x,y,w,h=first[name]
-              a,b=(w+x)//2,(h+y)//2
-              time.sleep(1)
-              access()
-              adb("logcat","-b","events","-c")
-              sh("input","swipe",a-16,b,a,b,440)
-              time.sleep(2.5)
-              speech=adb("logcat","-d","-b","events")
-              ok=speech.count("tts_speak_success")
-              err=speech.count("tts_speak_failure")
-              print("CHECK EXPLORE",ix,ok,err,flush=True)
-              assert ok>0 and err==0
-              access()
-              sh("input","tap",516,740,"&&","input","tap",516,740)
-              time.sleep(3)
-              access()
-              actual,t=tabs()
-              assert actual==first and found(t,qty)
-              print("CHECK ACTIVATED",ix,qty,flush=True)
-          PY
-          verify_access
-          exit "$failed"
-          EOF
-      - name: Essais isolés API 35
-        if: always() && steps.compile.outcome == 'success'
-        id: first_api
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 35
-          arch: x86_64
-          target: google_apis
-          profile: pixel_2
-          disable-animations: false
-          script: bash "$RUNNER_TEMP/check.sh"
