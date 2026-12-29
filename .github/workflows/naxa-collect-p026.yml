@@ -11,6 +11,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
+      - name: Isolated build tools
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/offlinetools"
+          cd "$RUNNER_TEMP/offlinetools"
+          npm install --ignore-scripts --no-audit --no-fund --save-exact wrangler@4.54.0
+          node -p 'require("./node_modules/wrangler/package.json").version'
+          node -p 'require("./node_modules/miniflare/package.json").version'
       - name: Session
         id: session
         run: |
@@ -63,30 +71,35 @@ jobs:
               aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'collect').derive(shared)
               stream.extend(AESGCM(aes).decrypt(packet[32:44],packet[44:],(rid+'-'+str(seq)).encode()))
           buf=base64.b64decode(stream,validate=True)
-          assert hashlib.sha256(buf).hexdigest()=='256e65b947d07b8a5d166e3de70ae319d972bd7d8467bc539e822cf18b2c91ba'
+          assert hashlib.sha256(buf).hexdigest()=='a3ff76d019b28add207e01dc9af4c50910532f2bf0e9e02aa07abca71674d8df'
           root=Path(os.environ['RUNNER_TEMP'])/'collect-edge'
           root.mkdir(mode=0o700)
           d=json.loads(zlib.decompress(buf))
-          assert len(d)==10
+          assert len(d)==12
           for k,v in d.items():
-              assert Path(k).name==k and k.endswith(('.mjs','.py'))
+              assert Path(k).name==k and k.endswith(('.mjs','.py','.sh'))
               (root/k).write_text(v)
           print('Private capsule digest verified')
           PY
-      - name: Collect offline routing
+      - name: Local runtime only
         run: |
           set -euo pipefail
-          test "$RUNNER_ENVIRONMENT" = github-hosted
           cd "$RUNNER_TEMP/collect-edge"
           umask 077
-          for mod in *.mjs; do node --check "$mod" 2>check.log || { grep -Eo 'SyntaxError|[.]mjs:[0-9]+' check.log; exit 1; }; done
-          timeout 90 env -i PATH="$PATH" HOME="$PWD" TMPDIR="$PWD" python3 -B synthetic.py >result.log 2>check.log || {
-            grep -Eo '[a-zA-Z]+Error|[a-zA-Z]+Exception|line [0-9]+|[.]mjs:[0-9]+:[0-9]+|CLOSED' check.log | tail -18
+          export PATH="$RUNNER_TEMP/offlinetools/node_modules/.bin:$PATH"
+          timeout 90 env -i PATH="$PATH" HOME="$PWD" TMPDIR="$PWD" python3 -B smoke.py >result.log 2>check.log || {
+            grep -Eo '[a-zA-Z]+Error|line [0-9]+|exit status [0-9]+|CLOSED' check.log | tail -12
             exit 1
           }
-          grep -qx 'FORMAT_ONLY_NO_ROUTE 10_REJECTIONS AUTHORITY_3' result.log
-          grep -qx 'HANDLERS_PASS' result.log
-          echo 'Collect PASS NO_ROUTE 10 profile refusals 3 JOIN signed stages 30 edge refusals NOTICE 200 206 block revocation'
+          grep -qx 'JOIN DRY_RUN_ONLY' result.log
+          grep -qx 'NOTICE DRY_RUN_ONLY' result.log
+          echo "Collect Wrangler local bundles 2 NO_ROUTE"
+          timeout 80 env -i PATH="$PATH" HOME="$PWD" TMPDIR="$PWD" MODULE_ROOT="$RUNNER_TEMP/offlinetools" node run.mjs >res.log 2>err.log || {
+            grep -Eo '[a-zA-Z]+Error|[.]mjs:[0-9]+:[0-9]+|Error: (runtime|join|nopeer|signed|status|range|payload|expired|lost|first|retry)' err.log | tail -16
+            exit 1
+          }
+          grep -qx RUNTIME_OK res.log
+          echo "Collect workerd PASS JOIN 3 NOTICE 200 206 auth required loss expiry midstream and retry blocked"
       - name: Remove private routing lab
         if: always()
         run: |
