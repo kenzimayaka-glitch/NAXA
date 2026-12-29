@@ -1,0 +1,139 @@
+name: Audrey · Loyable · ui-190
+on:
+  push:
+    branches: [qa/loyable-v7-26-c07811-b0ebe25]
+    paths: ['.github/workflows/loyable-android-ui-190.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  journeys:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/qa/loyable-v7-26-c07811-b0ebe25' && github.run_attempt == 1 && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      APP: loyable-c20-190
+      CONTRACT: f79695fce90bd859b2a9ef149675077b78c216b84f3159419dfa666b3248248b
+      SOURCE: 954ed0178fe32e54b9767a723fd7a2e745c92ef1
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Contrôler les empreintes de chaque entrée privée avant compilation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          print('CONTRACT',os.environ['CONTRACT'])
+          print('SHA CI',os.environ['GITHUB_SHA'])
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=qa%2Floyable-v7-26-c07811-b0ebe25'
+          for i in range(90):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          checks=["fd394118b39d82489f022a1de730f794fd5852ab665df2cb58ff6eea51fa918f","b60c2738bb57ffb5055c7114c8e0c2dc0e2e4f551dc7cd6d932aba2e80b92498","51861054f6e8873ff412e0997c6ea6218cbadfc0a7807843d1b59e48df5191f4","72afc147c1e2c06fdc9d6a2e67124b6eba83268adb8ec2c6fc9d375ab4fdcc8a","06b4be3b8e1e5d60122cb6e8a1f2038a2bffc55b8c9a325baf24f4e406e47165","853c1c7b18afb6a219e92084dc8e19057463853f7f866ea465d043d62de245ab","0ca381514043cd499fd47e9b57596cabd6c32a7a8b707c9350e2e5c42fddb96b","c690e61432b69000d25bae29b80c0bc3d6794e94e7e82cfd6851ae80f904ad70","acf9f38cdddf7d33b37d460f98e8ad4468e9fbf74a596a2faf27fc8639a86f7c","f79695fce90bd859b2a9ef149675077b78c216b84f3159419dfa666b3248248b"]
+          assert len(ids)==len(checks)
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          root=Path('source')
+          def put(p,b):
+              assert p.startswith(('old/apps/android/loyable/','apps/android/loyable/','apps/android/loyable-navigation3/','docs/loyable/qualification/')) and '..' not in Path(p).parts
+              target=root/p
+              target.parent.mkdir(parents=True,exist_ok=True)
+              with open(target,'xb') as out:out.write(b)
+          chunks=[]
+          for i,(sha,digest) in enumerate(zip(ids,checks)):
+              data=base64.b64decode(read("git/blobs/"+sha)['content'])
+              secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+              aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+              plain=AESGCM(aes).decrypt(data[32:44],data[44:],None)
+              assert hashlib.sha256(plain).hexdigest()==digest
+              chunks.append(zlib.decompress(plain))
+          manifest,overlay=[],{}
+          part,files=json.loads(b''.join(chunks[0:9]))
+          assert not (files.keys() & overlay.keys()) and not (part and manifest)
+          overlay.update(files)
+          manifest.extend(part)
+          part,files=json.loads(b''.join(chunks[9:10]))
+          assert not (files.keys() & overlay.keys()) and not (part and manifest)
+          overlay.update(files)
+          manifest.extend(part)
+          print('PINNED_INPUT_OK',len(manifest),len(checks))
+          assert not manifest
+          for p,v in overlay.items():
+              data=base64.b64decode(v) if p.endswith(('.jpg','.webp')) else v.encode()
+              if p=='apps/android/loyable/src/main/assets/images/editorial/cuisine-bleue.jpg':assert hashlib.sha1(('blob %d\0'%len(data)).encode()+data).hexdigest()=='25eb59a8a15347842c85d70f6cf4ae0e4a7ca1a1'
+              put(p,data)
+          print('SOURCE_VERIFIED',os.environ['SOURCE'],len(overlay),len(manifest))
+          PY
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Exercices N1 à N6 en cluster jetable sans réseau
+        id: scenario
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          cd source/docs/loyable/qualification
+          export PATH="$(pg_config --bindir):$PATH"
+          dir="$(mktemp -d /tmp/loyable.XXXXXXXX)"
+          export PGHOST="$dir" PGUSER="$(id -un)" PGDATABASE=postgres
+          initdb -A trust -D "$dir/data" --no-locale --encoding=UTF8 > /dev/null
+          pg_ctl -D "$dir/data" -l "$dir/db.log" -o "-c listen_addresses='' -k $dir" -w start
+          trap 'pg_ctl -D "$dir/data" -m immediate stop' EXIT
+          export PGOPTIONS="-c plpgsql.check_asserts=on -c client_min_messages=notice"
+          export PGDATABASE=postgres
+          psql -X -Atqc 'show server_version'
+          status=0
+          run_case(){
+            name="$1"; shift
+            if "$@" >"$dir/$name.log" 2>&1; then
+              echo "CASE_OK $name"
+              grep -Eo '[A-Z][A-Z0-9_]{4,}_OK|# (pass|fail) [0-9]+' "$dir/$name.log" || true
+            else
+              status=1
+              echo "CASE_FAILED $name"
+              grep -E 'ERROR:|CONTEXT:|Error:|^not ok|^  error:|^  code:|Unexpected source|^    at |assertion failed|FATAL' "$dir/$name.log" | head -25 | cut -c1-180 || true
+            fi
+          }
+          sed 's| "$here/portefeuille.sql"||' portefeuille20/run.sh > portefeuille20/schema-only.sh
+          grep -q 'contrats.sql"; do' portefeuille20/schema-only.sh
+          run_case pin bash portefeuille20/schema-only.sh "$PWD"
+          run_case video psql -q -X -v ON_ERROR_STOP=1 -f portefeuille20/audit-video.sql -f portefeuille20/security.sql
+          exit "$status"
+      - name: Exiger la réussite des scénarios serveur
+        if: ${{ !cancelled() }}
+        run: test "${{ steps.scenario.outcome }}" = success
