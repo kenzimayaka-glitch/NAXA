@@ -1,0 +1,127 @@
+name: Kiosko 19 · caisse, retours et DSF en base isolée
+on:
+  push:
+    branches: ['ci/kiosko16-android-20261228']
+    paths: ['.github/workflows/kiosko16-android-20261228.yml']
+permissions:
+  contents: read
+  actions: read
+env:
+  CANDIDATE: 52ef829aa296e65e1e59a4dcd01540c4f993b149
+  KIOSKO_PUBLISHABLE_KEY: sb_publishable_fixture
+  KIOSKO_FIREBASE_API_KEY: AIzaSyntheticFixtureOnlyNotAnApiKey12345
+jobs:
+  qa:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Clé éphémère de réception
+        id: key
+        run: |
+          umask 077
+          openssl genpkey -algorithm X25519 -out "$RUNNER_TEMP/receiver.pem"
+          openssl pkey -in "$RUNNER_TEMP/receiver.pem" -pubout -outform der | tail -c 32 | od -An -tx1 | tr -d ' \n' > "$RUNNER_TEMP/receiver-public.txt"
+          echo "pub=$(cat "$RUNNER_TEMP/receiver-public.txt")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: kiosko-code16-${{ steps.key.outputs.pub }}
+          path: ${{ runner.temp }}/receiver-public.txt
+          retention-days: 1
+      - name: Transfert chiffré à usage unique et contrôle des 6 fichiers du candidat Git
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          /usr/bin/python3 - <<'PY'
+          import base64,hashlib,io,json,os,pathlib,tarfile,time,urllib.request,urllib.error,re
+          from cryptography.hazmat.primitives import serialization,hashes
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'receiver.pem'
+          private=serialization.load_pem_private_key(p.read_bytes(),password=None)
+          p.unlink()
+          run=os.environ['GITHUB_RUN_ID']; token=os.environ.pop('GH_TOKEN')
+          hdr={'Authorization':'Bearer '+token,'Accept':'application/vnd.github.raw+json'}
+          def receive(i):
+              u='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/kiosko-code16-'+run+'-'+str(i)+'.sealed?ref=ci%2Fkiosko16-android-20261228'
+              for j in range(100):
+                  try:
+                      with urllib.request.urlopen(urllib.request.Request(u,headers=hdr),timeout=18) as r:return r.read().strip()
+                  except urllib.error.HTTPError as e:
+                      if e.code not in (404,502,503):raise
+                      time.sleep(6)
+              raise SystemExit('Capsule unavailable')
+          wire=base64.b64decode(b''.join(receive(i) for i in range(1)),validate=True)
+          ctx=('kiosko-code16-v1:'+run+':'+os.environ['CANDIDATE']).encode()
+          key=HKDF(hashes.SHA256(),32,None,ctx).derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('8388aa3e1d191e8969c2570815975111918ae9ceaa9c80ce4ad81c5902a31972'))))
+          raw=AESGCM(key).decrypt(wire[:12],wire[12:],ctx)
+          assert hashlib.sha256(raw).hexdigest()=='5c8001d51a88e3f68b2e467618fc6e2e8efaf222a635d4d5904737cbbf38e105'
+          raw_header,body=raw.split(b'\n',1)
+          manifest=json.loads(raw_header)
+          assert len(manifest)==6
+          offset=0
+          for name,(git,sha,size) in manifest.items():
+              assert name.startswith('docs/apps/kiosko/lab-dsf19/')
+              path=pathlib.Path(name)
+              assert not path.is_absolute() and '..' not in path.parts and not path.exists()
+              b=body[offset:offset+size]
+              offset+=size
+              assert len(b)==size and hashlib.sha256(b).hexdigest()==sha
+              assert hashlib.sha1(b'blob '+str(len(b)).encode()+b'\0'+b).hexdigest()==git
+              path.parent.mkdir(exist_ok=True,parents=True);path.write_bytes(b)
+              path.chmod(0o700 if name.endswith('.sh') else 0o600)
+          assert len(body)==offset
+          print('KIOSKO_SOURCE_CUMULATIVE_OK',os.environ['CANDIDATE'],len(manifest))
+          PY
+      - name: Sources fiscales synthétiques PostgreSQL
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/captures"
+          if ! python3 -I -B docs/apps/kiosko/lab-dsf19/checkout.py > "$RUNNER_TEMP/captures/checkout.json" 2> "$RUNNER_TEMP/pg.err"; then
+            grep -Eo 'line [0-9]+|[A-Za-z]+Error|[A-Za-z]+Exception|syntax error|does not exist|scope_denied|invalid_period|permission denied|ambiguous|unique constraint|invalid_[a-z_]+|cart_return_required|version_conflict|already_returned|price_changed|event_conflict|cash_mismatch|column [a-z_]+|LINE [0-9]+|duplicate key|not exist|aborted|[0-9A-Z]{5}:' "$RUNNER_TEMP/pg.err" | head -20 || true
+            exit 1
+          fi
+          echo PASS_AUTHENTICATED_CART_DSF
+      - name: Conserver le contrôle de la caisse
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP"
+          python3 - <<'PY'
+          import json,pathlib,os,io,zipfile,hashlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from cryptography.hazmat.primitives import hashes,serialization as s
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          b=io.BytesIO()
+          with zipfile.ZipFile(b,'w') as z:
+              for p in pathlib.Path('captures').rglob('*.png'):
+                  if p.read_bytes()[:4]==b'\x89PNG':z.write(p)
+              for p in pathlib.Path('captures').rglob('*.instr'):z.write(p)
+              for p in pathlib.Path('captures').rglob('*.json'):z.write(p)
+              for p in pathlib.Path('captures/films').glob('*.mp4'):
+                  if p.read_bytes()[4:8]==b'ftyp':z.write(p)
+          key=X25519PrivateKey.generate()
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw)
+          label=('ks16-'+os.environ['GITHUB_RUN_ID']).encode()
+          shared=key.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('172711af9aa549ff10adf54efa7017e5795c508b90055e58ab128f7df85d4070')))
+          aes=HKDF(hashes.SHA256(),32,None,label).derive(shared)
+          iv=os.urandom(12)
+          pathlib.Path('ux.sealed').write_bytes(pub+iv+AESGCM(aes).encrypt(iv,b.getvalue(),label))
+          for name in z.namelist():
+              p=pathlib.Path(name)
+              if p.suffix=='.mp4' or p.name.startswith('Liquid-'):
+                  print('WITNESS',name,p.stat().st_size,hashlib.sha256(p.read_bytes()).hexdigest())
+          print('SYNTHETIC ZIP',len(z.namelist()),hashlib.sha256(b.getvalue()).hexdigest())
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: kiosko16-ux
+          path: ${{ runner.temp }}/ux.sealed
+          retention-days: 7
+      - name: Supprimer les sorties privées du banc
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/fcm-api-key" "$RUNNER_TEMP/kiosko-code16-build.log" "$RUNNER_TEMP/kiosko-old16-build.log" "$RUNNER_TEMP/kiosko-upgrade-seed.log" "$RUNNER_TEMP/kiosko-upgrade-verify.log" /tmp/kiosko-attestation.json
+          find apps/android/kiosko/build/outputs/apk old16/apps/android/kiosko/build/outputs/apk -name '*.apk' -delete 2>/dev/null || true
