@@ -1,4 +1,4 @@
-name: NAXA TV · UI26-47 b35f6edd6
+name: NAXA TV · UI26-50 b35f6edd6
 on:
   push:
     branches: [work/naxa-tv]
@@ -7,10 +7,8 @@ permissions:
   contents: read
 jobs:
   home:
-    permissions:
-      contents: write
     runs-on: ubuntu-24.04
-    timeout-minutes: 32
+    timeout-minutes: 36
     steps:
       - name: Réception de la révision Android sans secrets de production
         run: |
@@ -65,8 +63,9 @@ jobs:
               shared=private.exchange(X25519PublicKey.from_public_bytes(data[:32]))
               key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=context).derive(shared)
               raw=AESGCM(key).decrypt(data[32:44],data[44:],context)
-              assert hashlib.sha256(raw).hexdigest()==["1f0da4b670bac50da98ae7e98f2b550b5a41083a5c2812cacfdecf7f6863c0ce"][i]
+              assert hashlib.sha256(raw).hexdigest()==["9beb9b692bdbf93eb5d35e6c87a505cf57dbf52893aa36f369df26a4e7ee290e"][i]
               files.update(json.loads(zlib.decompress(raw)))
+          print("Banc Audrey e3fc0e256f814b3c9ef65347a724c9175517f901")
           print("Audrey b35f6edd64d0eb6f3f55b5fcd7ffd840a9b5bf4d")
           logo=Path('reference/docs/apps/naxa-tv/IMG-20261224-WA4689.jpg').read_bytes()
           assert hashlib.sha1(b'blob %d\0'%len(logo)+logo).hexdigest()=='eea9fa4e1d0b531c4176c6c951024ad9d4c06752'
@@ -106,72 +105,97 @@ jobs:
         with:
           gradle-version: '8.14.3'
           cache-disabled: true
-      - name: Assembler le module non signé hors configuration de service
-        working-directory: tv
+      - name: Préparer uniquement la machine virtuelle hébergée
         run: |
           set -euo pipefail
           test "$RUNNER_ENVIRONMENT" = github-hosted
-          test -z "${TV_URL:-}${TV_PUBLIC_KEY:-}${TV_IDENTITY_V25:-}${TV_GOOGLE_CLIENT_ID:-}"
+          test -c /dev/kvm
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 600 /dev/kvm
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg mtools x11-utils xvfb tesseract-ocr xauth xdotool libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 libpulse0 python3-pil
+          python3 -m pip install -q pexpect
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$PATH"
+          for api in 35 26; do
+            arch=x86_64
+          echo "image $api x86_64"
+          timeout 360 sdkmanager "system-images;android-$api;default;$arch" emulator > "$RUNNER_TEMP/sdk-report"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/banc-$api"
+          mkdir -p "$ANDROID_AVD_HOME"
+
+          echo no | avdmanager create avd -n tv23 -p "$ANDROID_AVD_HOME/tv23.avd" -k "system-images;android-$api;default;$arch" -d pixel_6 --force
+          cat >> "$ANDROID_AVD_HOME/tv23.avd/config.ini" <<'CFG'
+          hw.ramSize=3072
+          hw.lcd.width=720
+          hw.lcd.height=1520
+          hw.lcd.density=280
+          skin.dynamic=yes
+          showDeviceFrame=no
+          hw.keyboard=yes
+          hw.sdCard=yes
+          disk.dataPartition.size=4G
+          hw.camera.back=none
+          hw.camera.front=none
+          CFG
+          if [ "$api" = 26 ]; then
+            sed -i 's/hw.lcd.height=1520/hw.lcd.height=1280/g;s/hw.keyboard=yes/hw.keyboard=no/g' "$ANDROID_AVD_HOME/tv23.avd/config.ini"
+          fi
+          mksdcard 512M "$RUNNER_TEMP/tvcard-$api.img"
+          echo 'NAXA_TEST' > "$RUNNER_TEMP/check.txt"
+          mcopy -i "$RUNNER_TEMP/tvcard-$api.img" "$RUNNER_TEMP/check.txt" ::check.txt
+          done
+          echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
+      - name: Assembler la cible de recette et son instrumentation
+        working-directory: tv
+        run: |
           sed -i 's|mavenCentral()|maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2") }; mavenCentral()|g' settings.gradle.kts
-          gradle --no-daemon --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process :app:assembleRelease
-          tools=$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -1)
-          file=app/build/outputs/apk/release/app-release-unsigned.apk
-          test -s "$file"
-          "$tools/aapt" dump badging "$file" > "$RUNNER_TEMP/manifest"
-          grep -E "^package: name='cm.naxa.tv' versionCode='26' versionName='0.3.23'|^sdkVersion:|^targetSdkVersion:|^launchable-activity:" "$RUNNER_TEMP/manifest"
-          grep -Fq "package: name='cm.naxa.tv' versionCode='26' versionName='0.3.23'" "$RUNNER_TEMP/manifest"
-          grep -Fq "sdkVersion:'26'" "$RUNNER_TEMP/manifest"
-          grep -Fq "targetSdkVersion:'36'" "$RUNNER_TEMP/manifest"
-          grep -Fq "launchable-activity: name='cm.naxa.tv.MainActivity'" "$RUNNER_TEMP/manifest"
-          if grep -q 'application-debuggable' "$RUNNER_TEMP/manifest"; then exit 3; fi
-          "$tools/zipalign" -c 4 "$file"
-          if "$tools/apksigner" verify "$file" > "$RUNNER_TEMP/verifier" 2>&1; then exit 4; fi
-          python3 - "$file" <<'PY'
-          import sys,zipfile,pathlib
-          p=pathlib.Path(sys.argv[1])
-          assert b'APK Sig Block 42' not in p.read_bytes()
-          with zipfile.ZipFile(p) as f:
-              assert not f.testzip()
-              files=f.namelist()
-              assert not any(n.startswith('META-INF/') and n.upper().endswith(('.RSA','.DSA','.EC','.SF')) for n in files)
-              classes=b''.join(f.read(p) for p in files if p.endswith('.dex'))
-              assert all(n in classes for n in (b'Lcm/naxa/tv/MainActivity;',b'home-panorama',b'account-scene',b'zap-search',b'play-search'))
-              assert not any(n in classes for n in (b'cm/naxa/tv/SceneProbe',b'cm/naxa/tv/HostedWindow',b'cm/naxa/tv/HostedCheckActivity'))
-              print("TV_BUILD_UNSIGNED",p.stat().st_size)
-          PY
-          cp "$file" "$RUNNER_TEMP/NAXA-TV-26-UI-b35f6edd64d0-unsigned.apk"
-          sha256sum "$file"
-      - name: Archiver en brouillon privé sans publication ni création de tag
-        env:
-          GH_TOKEN: ${{ github.token }}
+          mkdir -p app/src/androidTest/assets
+
+          python3 -m py_compile tests/immersive26/*.py
+          python3 tests/immersive26/prepare-start.py
+          gradle --no-daemon --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Mesurer le lanceur Android 8 sans service externe
+        id: virtual26
+        working-directory: tv
         run: |
           set -euo pipefail
-          python3 - <<'PY'
-          import os,hashlib,json,pathlib,urllib.request as u,urllib.parse as parse,re
-          repo=os.environ['GITHUB_REPOSITORY']
-          assert repo=='kenzimayaka-glitch/NAXA' and os.environ['GITHUB_REF']=='refs/heads/work/naxa-tv'
-          source='b35f6edd64d0eb6f3f55b5fcd7ffd840a9b5bf4d'
-          path=pathlib.Path(os.environ['RUNNER_TEMP'])/'NAXA-TV-26-UI-b35f6edd64d0-unsigned.apk'
-          digest=hashlib.sha256(path.read_bytes()).hexdigest()
-          base='https://api.github.com/repos/'+repo+'/releases'
-          headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github+json'}
-          def req(url,data=None,typ='application/json'):
-              return json.load(u.urlopen(u.Request(url,data=data,headers={**headers,'Content-Type':typ}),timeout=150))
-          tag='tv-ui-review-'+source[:12]+'-'+os.environ['GITHUB_RUN_ID']
-          r=req(base,json.dumps(dict(draft=True,prerelease=True,tag_name=tag,target_commitish=os.environ['GITHUB_SHA'],name='NAXA TV · revue UI privée · non signée '+source[:12],body='Android · 0.3.23 (26) · revue interne hors services. Non installable. Ne pas publier.\n\nAudrey '+source+'\n\nSHA-256 '+digest)).encode())
-          assert r['draft'] and r['published_at'] is None
-          print('TV_PRIVATE_DRAFT',r['id'],r['html_url'],flush=True)
-          upload=r['upload_url'].split('{')[0]
-          assert upload.startswith('https://uploads.github.com/repos/'+repo+'/releases/')
-          a=req(upload+'?name='+parse.quote(path.name),path.read_bytes(),'application/vnd.android.package-archive')
-          assert a['state']=='uploaded' and a['size']==path.stat().st_size
-          reread=req(base+'/'+str(r['id']))
-          assert reread['draft'] and reread['published_at'] is None and len(reread['assets'])==1
-          class Redirect(u.HTTPRedirectHandler):
-              def redirect_request(self,req,fp,code,msg,hdrs,url):
-                  assert url.startswith('https://')
-                  return u.Request(url)
-          with u.build_opener(Redirect).open(u.Request(base+'/assets/'+str(a['id']),headers={**headers,'Accept':'application/octet-stream'}),timeout=120) as stream:
-              assert hashlib.sha256(stream.read()).hexdigest()==digest
-          print("TV_PRIVATE_VERIFIED",a['id'],a['size'],digest,a['browser_download_url'])
-          PY
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/banc-26"
+          cp "$RUNNER_TEMP/tvcard-26.img" "$RUNNER_TEMP/tvcard.img"
+          echo 'TV_DEBUG_DIGEST'
+          sha256sum app/build/outputs/apk/debug/app-debug.apk
+          mcopy -i "$RUNNER_TEMP/tvcard.img" app/build/outputs/apk/debug/app-debug.apk ::Naxa.apk
+          trap 'rm -rf "$RUNNER_TEMP/virtual-sdk"' EXIT
+          xvfb-run -a -s "-screen 0 1000x1550x24" python3 tests/immersive26/api26.py
+      - name: Fenêtre native du banc synthétique sans audio
+        if: always() && steps.virtual26.outcome != 'skipped'
+        uses: actions/upload-artifact@v4
+        with:
+          name: TV-UI26-synthetic-window
+          path: tv/proof/api26-window.mp4
+          retention-days: 7
+      - name: Tester le delta Compose et le lanceur sur Android 15
+        if: always() && steps.virtual26.outcome != 'skipped'
+        working-directory: tv
+        run: |
+          set -euo pipefail
+          rc=0
+          for api in 35; do
+            echo "API=$api"
+            export ANDROID_AVD_HOME="$RUNNER_TEMP/banc-$api"
+            cp "$RUNNER_TEMP/tvcard-$api.img" "$RUNNER_TEMP/tvcard.img"
+            mcopy -i "$RUNNER_TEMP/tvcard.img" app/build/outputs/apk/debug/app-debug.apk ::app.apk
+            mcopy -i "$RUNNER_TEMP/tvcard.img" app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk ::test.apk
+            python3 -I tests/immersive26/api35.py "$api" 44 45 46 > "$RUNNER_TEMP/report-$api" 2>&1 || rc=1
+            grep -E '^(TV_|TVSHOT |PASSED_GROUPS |I/TvHosted|E/TvHosted|GROUP |ANDROID_VERSION|MISSING_FRAME|.*TestRunner.*MosaicDeviceTest|.*TestRunner.*ZapPanel|.*TestRunner.*ProfileScene|.*TestRunner.*GameShelf|.*TestRunner.*LibraryHome|.*TestRunner.*GuideProfile|.*TestRunner.*AccessDisplay|.*TestRunner.*HomeVisuals|.*TestRunner.*AssertionError|Traceback|[ ]+File |AssertionError|.*Error:|.*exceptions.EOF:|.*exceptions.TIMEOUT:)' "$RUNNER_TEMP/report-$api" || true
+            mkdir -p proof/api35
+            mcopy -i "$RUNNER_TEMP/tvcard.img" '::scenes/*.png' proof/api35/ || true
+            rm -rf "$RUNNER_TEMP/virtual-sdk"
+          done
+          exit "$rc"
+      - name: Captures du banc Android 15
+        if: always() && steps.virtual26.outcome != 'skipped'
+        uses: actions/upload-artifact@v4
+        with:
+          name: TV-UI35-synthetic-window
+          path: tv/proof/api35/*.png
+          retention-days: 7
