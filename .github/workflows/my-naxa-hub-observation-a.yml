@@ -1,0 +1,893 @@
+name: My NAXA · intégrité de la relecture
+on:
+  push:
+    branches: [ci/my-naxa-final-038-20261229]
+    paths: ['.github/workflows/my-naxa-hub-observation-a.yml']
+permissions: {}
+jobs:
+  proof:
+    if: github.ref == 'refs/heads/ci/my-naxa-final-038-20261229' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Vérifier les entrées publiques c0ed2810f470b085655c94e3e1f1738b729bd953
+        run: |
+          set -eu
+          printf '%s' "$(cat <<'PUBLIC_END'
+          package cm.naxa.mynaxa
+          
+          import cm.naxa.session.*
+          import org.json.JSONObject
+          import java.util.concurrent.ConcurrentHashMap
+          import java.util.concurrent.atomic.AtomicBoolean
+          
+          internal enum class ClientProduct(val code: String, val label: String) {
+              BOOTIK("bootik","BootiK"), ZIPPLE("zipple","ZippLe"),
+              GRILLAD("grillad","GrillaD"), LOYABLE("loyable","Loyable");
+          
+              fun login(request: String): String {
+                  require(valid360Id(request))
+                  val hex = request.replace("-","")
+                  return when (this) {
+                      BOOTIK -> "bk-" + hex
+                      ZIPPLE -> "zp-" + hex
+                      GRILLAD -> "gr-" + hex.take(20)
+                      LOYABLE -> "LY-" + hex.take(12).uppercase()
+                  }
+              }
+          }
+          
+          internal fun Scope.canReview(product: ClientProduct): Boolean {
+              val id = codes[product.code] ?: return false
+              return valid360Id(id) && StaffLinkPolicy.eligible(product.code, role, codes, apps, planned, ::directoryKey)
+          }
+          
+          internal data class ClientReview(val product: ClientProduct, val request: String?,
+              val status: String? = null, val alias: Boolean = true, val resetListed: Boolean = false,
+              val login: String? = null, val organization: String? = null) {
+              override fun toString() = "ClientReview(redacted)"
+          }
+          
+          internal fun readClient(product: ClientProduct, reference: String?, aal: String,
+              send: (String, JSONObject) -> Any): ClientReview {
+              require(reference == null || valid360Id(reference))
+              require(aal == "aal1" || aal == "aal2")
+              if (product == ClientProduct.LOYABLE) {
+                  // This adapter uses a separate RPC. AAL2 still requires a fresh STAFF admin dashboard.
+                  if (aal == "aal1") check(send(LOYABLE_ALLOWED, JSONObject()) == true)
+                  if (reference == null) return ClientReview(product, null)
+                  val row = send(LOYABLE_STATUS, JSONObject().put("p_id",reference)) as JSONObject
+                  val state = row.get("state") as String
+                  when (state) {
+                      "not_found" -> check(row.length() == 1)
+                      "review_required" -> check(row.length() == 2 && row.get("request_id") == reference)
+                      "complete" -> {
+                          val org = row.get("organization_id") as String
+                          val login = row.get("login_id") as String
+                          check(row.length() == 4 && row.get("account_id") == reference &&
+                              valid360Id(org) && login == product.login(reference))
+                          return ClientReview(product,reference,state,login=login,organization=org)
+                      }
+                      else -> error("UNCONFIRMED")
+                  }
+                  return ClientReview(product,reference,state)
+              }
+          
+              val caps = send(CLIENT_PROVISION, JSONObject().put("action","capabilities")) as JSONObject
+              check(caps.get("ok") == true)
+              val entry = caps.getJSONArray("applications").objects().single {
+                  directoryKey((it.get("code") as String).trim()) == product.code
+              }
+              check(entry.get("code") == product.code)
+              check(caps.getJSONArray("blocked_applications").objects().none {
+                  directoryKey((it.get("code") as String).trim()) == product.code
+              })
+              val resets = caps.getJSONArray("reset_applications")
+              val listed = (0 until resets.length()).map { resets.get(it) as String }
+              check(listed.distinct().size == listed.size)
+              val alias = if (product == ClientProduct.GRILLAD) {
+                  val mode = entry.get("identity") as String
+                  check(entry.length() == 2 && mode in setOf("phone","alias"))
+                  mode == "alias"
+              } else {
+                  check(entry.length() == 1)
+                  true
+              }
+              val capability = ClientReview(product,reference,alias=alias,resetListed=product.code in listed)
+              if (reference == null) return capability
+              val query = JSONObject().put("action","status").put("app",product.code).put("request_id",reference)
+              checkClientStatusBody(query)
+              val row = send(CLIENT_PROVISION, query) as JSONObject
+              check(row.length() == 2 && row.get("ok") == true)
+              val status = row.get("status") as String
+              check(status in setOf("not_found","reserved","complete") ||
+                  product == ClientProduct.GRILLAD && status == "review")
+              return capability.copy(status=status)
+          }
+          
+          internal val bootikChoices = mapOf(
+              "retailer" to listOf("boutique","superette","poissonnerie","boulangerie","shopping","alimentation",
+                  "cave","quincaillerie","parfumerie","boucherie","ferme","depot_gaz","supermarche","brocante"),
+              "distributor" to listOf("boissons_brasseries","gaz_energie","alimentaire_fmcg","frais_surgeles",
+                  "hygiene_entretien","beaute_soins","importateur_marques","agro_intrants")
+          )
+          internal val grilladChoices = listOf("grillad_access_month","grillad_access_year",
+              "grillad_premium_month","grillad_premium_year")
+          
+          internal data class ClientDraft(val product: ClientProduct, val request: String,
+              val organization: String = "", val site: String = "", val owner: String = "",
+              val activity: String = "", val universe: String = "", val profile: String = "",
+              val phone: String = "", val plan: String = "", val note: String = "", val verified: Boolean = false,
+              val consent: Boolean = false) {
+              override fun toString() = "ClientDraft(redacted)"
+          
+              fun payload(): JSONObject {
+                  fun field(s: String, min: Int = 2) = s.trim().also {
+                      require(it.length in min..160 && it.none { ch -> ch.isISOControl() })
+                  }
+                  require(valid360Id(request) && verified && consent)
+                  val value = JSONObject().put("app",product.code).put("request_id",request)
+                      .put("organization",field(organization)).put("identity_verified",true).put("customer_consent",true)
+                  if (product == ClientProduct.LOYABLE) {
+                      require(owner.trim().length <= 120 && note.trim().length <= 400)
+                      val record = "Identité vérifiée et consentement confirmé par l’administrateur." +
+                          if (note.isBlank()) "" else " " + note.trim()
+                      require(record.length <= 500 && record.none { it.isISOControl() })
+                      return value.put("kind","owner").put("name",field(owner,1)).put("identity_note",record)
+                  }
+                  value.put("action","create").put("site",field(site))
+                  when (product) {
+                      ClientProduct.BOOTIK -> {
+                          require(profile in bootikChoices[universe].orEmpty())
+                          value.put("owner",field(owner)).put("activity",field(activity))
+                              .put("universe",universe).put("profile",profile)
+                      }
+                      ClientProduct.GRILLAD -> {
+                          require(phone.matches(Regex("[+][1-9][0-9]{7,14}")) && plan in grilladChoices)
+                          value.put("phone",phone).put("plan",plan)
+                              .put("identity_note","Identité, numéro et consentement confirmés par l’administrateur.")
+                      }
+                      else -> Unit
+                  }
+                  return value
+              }
+          }
+          
+          // No live implementation. The read-only HTTP allowlist also rejects all four creation bodies.
+          internal fun interface ClientBench {
+              fun issue(path: String, body: JSONObject): JSONObject
+          }
+          
+          internal class ClientDelivery(val review: ClientReview, val login: String,
+              private var value: CharArray?, val deadline: Long) {
+              private val used = AtomicBoolean()
+              fun claim() = used.compareAndSet(false,true)
+              private var permitted = false
+              @Synchronized fun unlock() { check(used.get() && value != null); permitted = true }
+              @Synchronized fun shownValue(): String {
+                  check(permitted)
+                  return String(checkNotNull(value))
+              }
+              @Synchronized fun clear() { value?.fill('0'); value = null }
+              override fun toString() = "ClientDelivery(redacted)"
+          }
+          
+          internal class ClientReviewDesk(val scope: Scope, private val time: ServerTime, private val until: Long,
+              private val bench: ClientBench?, private val read: (ClientProduct,String?) -> ClientReview) {
+              private val running = AtomicBoolean()
+              private val attempted = ConcurrentHashMap<ClientProduct,String>()
+              private val lastRead = ConcurrentHashMap<ClientProduct,String>()
+              fun products(filter: String?) = ClientProduct.values().filter {
+                  scope.canReview(it) && (filter == null || scope.codes[it.code] == filter)
+              }
+              fun prior(product: ClientProduct) = attempted[product] ?: lastRead[product]
+              fun mayIssue(cap: ClientReview) = BuildConfig.DEBUG && bench != null && scope.canReview(cap.product) &&
+                  cap.alias && cap.request == null && !attempted.containsKey(cap.product)
+              fun remaining(item: ClientDelivery) = minOf(until,item.deadline) - time.elapsed()
+              private fun <T> runOnce(product: ClientProduct, task: () -> T): T {
+                  if (!running.compareAndSet(false,true)) throw StaffApi.Failure("UNAVAILABLE")
+                  try {
+                      check(scope.canReview(product) && time.elapsed() < until)
+                      return task().also { check(time.elapsed() < until) }
+                  } catch (e: StaffApi.Failure) { throw e }
+                  catch (_: Exception) { throw StaffApi.Failure("UNAVAILABLE") }
+                  finally { running.set(false) }
+              }
+              fun inspect(product: ClientProduct, reference: String? = null) = runOnce(product) {
+                  if (reference != null) {
+                      require(valid360Id(reference))
+                      lastRead[product] = reference
+                  }
+                  read(product,reference)
+              }
+          
+              fun issue(draft: ClientDraft): ClientDelivery = runOnce(draft.product) {
+                  val product = draft.product
+                  val request = draft.request
+                  val body = draft.payload()
+                  check(BuildConfig.DEBUG)
+                  val adapter = checkNotNull(bench)
+                  check(!attempted.containsKey(product) && request !in attempted.values)
+                  val before = read(product,request)
+                  check(before.status == "not_found" && before.alias)
+                  val path = if (product == ClientProduct.LOYABLE) "/functions/v1/naxa-control-loyable-owner" else CLIENT_PROVISION
+                  attempted[product] = request // Never resubmit after a timeout, lost reply or malformed receipt.
+                  val receipt = adapter.issue(path,body)
+                  val deadline = minOf(until,time.elapsed() + 30_000L)
+                  val login = product.login(request)
+                  check(receipt.get("ok") == true && receipt.get("request_id") == request &&
+                      receipt.get("login_id") == login && receipt.get("require_password_change") == true)
+                  when (product) {
+                      ClientProduct.BOOTIK -> check(receipt.length() == 6 && receipt.get("status") == "onboarding_required")
+                      ClientProduct.ZIPPLE -> check(receipt.length() == 6 && receipt.get("status") == "staged")
+                      ClientProduct.GRILLAD -> check(receipt.length() == 7 && receipt.get("status") == "billing_only" &&
+                          valid360Id(receipt.get("organization_id") as String))
+                      ClientProduct.LOYABLE -> check(receipt.length() == 5)
+                  }
+                  val secret = receipt.remove("temporary_password") as String
+                  require(secret.length in 12..128 && secret.none { it.isWhitespace() || it.isISOControl() })
+                  val current = read(product,request)
+                  check(current.status == "complete" && current.alias && time.elapsed() < deadline)
+                  ClientDelivery(current,login,secret.toCharArray(),deadline)
+              }
+          
+              fun confirm(item: ClientDelivery): Unit = runOnce(item.review.product) {
+                  try {
+                      val state = item.review
+                      check(bench != null && item.claim() && remaining(item) > 0 &&
+                          attempted[state.product] == state.request && state.status == "complete" &&
+                          read(state.product,state.request) == state && remaining(item) > 0)
+                      item.unlock()
+                  } catch (e: Exception) { item.clear(); throw e }
+              }
+          }
+          PUBLIC_END
+          )" > ClientReview.kt
+          printf '\n' >> ClientReview.kt
+          test "$(git hash-object ClientReview.kt)" = 9c19e2ec78056eb9f6636930d2ef516991890547 || exit 2
+          printf '%s' "$(cat <<'PUBLIC_END'
+          package cm.naxa.mynaxa
+          
+          import cm.naxa.session.*
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.time.Instant
+          import java.util.concurrent.ConcurrentHashMap
+          import java.util.concurrent.atomic.AtomicBoolean
+          
+          internal fun Scope.mayManage360(): Boolean {
+              val id = codes["naxa360"] ?: return false
+              return valid360Id(id) && StaffLinkPolicy.eligible("naxa360", role, codes, apps, planned, ::directoryKey)
+          }
+          
+          internal data class Order360(val id: String, val label: String, val organization: String,
+              val sites: Map<String, String>, val existing: Boolean) {
+              override fun toString() = "Order360(redacted)"
+          }
+          internal data class Ref360(val order: String, val request: String) {
+              init { require(valid360Id(order) && valid360Id(request)) }
+              override fun toString() = "Ref360(redacted)"
+          }
+          internal data class State360(val ref: Ref360, val login: String, val sites: Set<String>, val status: String) {
+              override fun toString() = "State360(redacted)"
+          }
+          internal class Delivery360(val state: State360, val code: String, val deadline: Long) {
+              override fun toString() = "Delivery360(redacted)"
+          }
+          internal class Outcome360(val state: State360, val delivery: Delivery360? = null)
+          
+          private fun base360(action: String, ref: Ref360? = null) = JSONObject()
+              .put("action",action).put("app","naxa360").put("version",1).apply {
+                  if (ref != null) put("order_id",ref.order).put("request_id",ref.request)
+              }
+          private fun validate360(data: JSONObject) {
+              check(data.get("ok") == true && data.get("app") == "naxa360" && data.get("version") == 1)
+          }
+          internal fun orders360(data: JSONObject): List<Order360> {
+              validate360(data)
+              check(data.length() == 4)
+              fun label(row: JSONObject, key: String) = (row.get(key) as String).also {
+                  check(it.isNotBlank() && it.none { c -> c.isISOControl() || c in '\u202a'..'\u202e' || c in '\u2066'..'\u2069' })
+              }
+              val ids = mutableSetOf<String>()
+              return data.getJSONArray("orders").objects().map { row ->
+                  val id = row.get("order_id") as String
+                  check(row.length() == 5 && valid360Id(id) && ids.add(id))
+                  val sites = linkedMapOf<String,String>()
+                  for (site in row.getJSONArray("sites").objects()) {
+                      val key = site.get("site_id") as String
+                      check(site.length() == 2 && valid360Id(key) && sites.put(key,label(site,"label")) == null)
+                  }
+                  Order360(id,label(row,"label"),label(row,"organization"),sites,row.get("existing") as Boolean)
+              }
+          }
+          
+          private fun state360(row: JSONObject, ref: Ref360, secret: Boolean = false): State360 {
+              validate360(row)
+              check(row.length() == (if (secret) 11 else 8) &&
+                  row.get("request_id") == ref.request && row.get("order_id") == ref.order)
+              val login = row.get("login_id") as String
+              val status = row.get("status") as String
+              check(status in setOf("issued","active","revoked","locked","expired","pending","review"))
+              check(login.isEmpty() || login.matches(Regex("n360-[a-z0-9]{2,27}")))
+              if (status=="issued") check(login.isNotEmpty())
+              return State360(ref,login,ids360(row),status)
+          }
+          
+          /** One journal per authorized STAFF workspace. Never store a code or replay an ambiguous creation. */
+          internal class N360Desk(private val time: ServerTime, private val sessionEnd: Long,
+              private val send: (JSONObject) -> JSONObject) {
+              private val busy = AtomicBoolean()
+              private val references = ConcurrentHashMap<String,Ref360>()
+              private val continuity = OrderContinuity()
+              private val selections = ConcurrentHashMap<Ref360,Set<String>>()
+              private val issuedNames = ConcurrentHashMap<Ref360,String>()
+              private val originals = ConcurrentHashMap<Ref360,Boolean>()
+              private val revoking = ConcurrentHashMap.newKeySet<Ref360>()
+              fun prior(order: String) = references[order]
+              fun remaining(d: Delivery360): Long = minOf(sessionEnd,d.deadline) - time.elapsed()
+              private fun exchange(body: JSONObject): JSONObject {
+                  check360Body(body)
+                  return send(body)
+              }
+              private fun <T> operation(block: () -> T): T {
+                  if (!busy.compareAndSet(false,true)) throw StaffApi.Failure("UNAVAILABLE")
+                  try {
+                      check(time.elapsed() < sessionEnd)
+                      return block().also { check(time.elapsed() < sessionEnd) }
+                  } catch (e: StaffApi.Failure) { throw e }
+                  catch (_: Exception) { throw StaffApi.Failure("UNAVAILABLE") }
+                  finally { busy.set(false) }
+              }
+              private fun orders() = orders360(exchange(base360("capabilities")))
+              fun available() = operation { orders() }
+              private fun read(ref: Ref360): State360 {
+                  val value = state360(exchange(base360("status",ref)),ref)
+                  selections[ref]?.let { check(it == value.sites) }
+                  issuedNames[ref]?.let { check(value.login == it) }
+                  if (originals[ref] == false && value.status != "pending") check(value.login.isNotEmpty())
+                  if (originals[ref] == true) check(value.login.isEmpty())
+                  originals[ref]?.let {
+                      continuity.observe(ref.order,ref.request,it,value.sites,value.login,value.status)
+                  }
+                  return value
+              }
+              fun review(order: Order360, ref: Ref360) = operation {
+                  check(ref.order == order.id)
+                  check(references[order.id]?.let { it == ref } != false)
+                  check(references.values.none { it.request == ref.request && it.order != order.id })
+                  check(originals[ref]?.let { it == order.existing } != false)
+                  val fresh = read(ref)
+                  check(fresh.sites.all { it in order.sites })
+                  if (order.existing) check(fresh.login.isEmpty())
+                  else if (fresh.status != "pending") check(fresh.login.isNotEmpty())
+                  continuity.observe(ref.order,ref.request,order.existing,fresh.sites,fresh.login,fresh.status)
+                  originals[ref] = order.existing
+                  val prior = references.putIfAbsent(order.id, ref)
+                  check(prior == null || prior == ref)
+                  fresh
+              }
+              fun create(order: Order360, ref: Ref360, chosen: Set<String>, verified: Boolean,
+                         consent: Boolean, confirmedEmpty: Boolean): Outcome360 = operation {
+                  val sites = chosen.toSet()
+                  check(verified && consent && (sites.isNotEmpty() || confirmedEmpty))
+                  check(ref.order == order.id && sites.all { it in order.sites })
+                  check(!references.containsKey(ref.order) && references.values.none { it.request == ref.request })
+                  check(orders().single { it.id == order.id } == order)
+                  val body = base360("create",ref).put("identity_verified",true).put("customer_consent",true)
+                      .put("site_ids",JSONArray(sites.sorted()))
+                  references[ref.order] = ref
+                  selections[ref] = sites
+                  originals[ref] = order.existing
+                  val sent = time.elapsed()
+                  val reply = try { exchange(body) } catch (e: StaffApi.Failure) {
+                      if (e.code !in setOf("RATE_LIMIT","UNAVAILABLE")) throw e
+                      return@operation Outcome360(read(ref))
+                  }
+                  val needsCode = !order.existing && reply.opt("status") == "issued"
+                  val first = state360(reply,ref,needsCode)
+                  check(first.sites == sites)
+                  if (order.existing) check(first.login.isEmpty())
+                  else if (first.status != "pending") check(first.login.isNotEmpty())
+                  if (first.login.isNotEmpty()) issuedNames[ref] = first.login
+                  val delivery = if (needsCode) {
+                      val code = reply.remove("activation_code") as String
+                      check(code.matches(Regex("[0-9]{6}")))
+                      fun utc(name: String) = Instant.parse((reply.get(name) as String).also {
+                          check(it.endsWith("Z") || it.endsWith("+00:00"))
+                      })
+                      val server = utc("server_now")
+                      val expiry = utc("activation_expires_at")
+                      check(expiry > server && expiry <= server.plusSeconds(600))
+                      val until = minOf(sessionEnd, time.toElapsed(expiry.toEpochMilli()),
+                          sent + (expiry.toEpochMilli() - server.toEpochMilli()))
+                      check(until > time.elapsed())
+                      Delivery360(first,code,until)
+                  } else null
+                  val fresh = read(ref)
+                  Outcome360(fresh,delivery?.takeIf { first == fresh && remaining(it)>0 })
+              }
+          
+              fun revoke(state: State360, confirmed: Boolean): State360 = operation {
+                  val ref = state.ref
+                  check(confirmed && state.status in setOf("active","issued") && read(ref) == state)
+                  check(revoking.add(ref))
+                  val receipt = try {
+                      state360(exchange(base360("revoke",ref)),ref)
+                  } catch (e: StaffApi.Failure) {
+                      if (e.code !in setOf("UNAVAILABLE","RATE_LIMIT")) throw e
+                      null
+                  }
+                  val fresh = read(ref)
+                  check(fresh == state.copy(status="revoked") && (receipt == null || receipt == fresh))
+                  fresh
+              }
+          }
+          PUBLIC_END
+          )" > N360Provision.kt
+          printf '\n' >> N360Provision.kt
+          test "$(git hash-object N360Provision.kt)" = 6699b41b9e81abc145c4b241f58cd82835751d27 || exit 2
+          printf '%s' "$(cat <<'PUBLIC_END'
+          package cm.naxa.mynaxa
+          
+          import cm.naxa.session.checkServicesBody
+          import cm.naxa.session.uuid
+          import org.json.JSONObject
+          import java.util.concurrent.atomic.AtomicReference
+          
+          // The registry and the adapter use distinct, fixed product codes. Never grant via an alias.
+          internal fun Scope.mayCreateServices(): Boolean {
+              val id = codes["naxa_services"] ?: return false
+              return uuid(id) && StaffLinkPolicy.eligible("naxa_services", role, codes, apps, planned, ::directoryKey)
+          }
+          
+          internal class ServicesDraft(val id: String, private val owner: String, private val organization: String,
+              private val verified: Boolean, private val consent: Boolean) {
+              fun body(): JSONObject = servicesQuery(id).put("action","create")
+                  .put("owner",owner.trim()).put("organization",organization.trim())
+                  .put("identity_verified",verified).put("customer_consent",consent).also(::checkServicesBody)
+              override fun toString() = "ServicesDraft(redacted)"
+          }
+          
+          internal fun servicesQuery(id: String): JSONObject = JSONObject().put("action","status")
+              .put("app","naxa-services").put("services_activation_version",1).put("request_id",id).also(::checkServicesBody)
+          
+          internal class ServicesReceipt(val login: String, val code: String, val until: java.time.Instant) {
+              override fun toString() = "ServicesReceipt(redacted)"
+          }
+          
+          internal enum class ServicesPhase { PENDING, RESERVED, REVIEW, NOT_FOUND, CONFIRMED, ENDED }
+          internal class ServicesTrace(val id: String, val phase: ServicesPhase, val login: String? = null)
+          internal class ServicesJournal {
+              val trace = AtomicReference<ServicesTrace?>(null)
+              val running = java.util.concurrent.atomic.AtomicBoolean(false)
+              private val continuity = ServiceContinuity()
+              fun bind(id: String, login: String?, ended: Boolean = false) = continuity.accepts(id,login,ended)
+              fun reconcile(fresh: ServicesTrace): ServicesTrace {
+                  val safe = if (bind(fresh.id,fresh.login,fresh.phase == ServicesPhase.ENDED))
+                      fresh else ServicesTrace(fresh.id,ServicesPhase.REVIEW)
+                  if (safe.phase != ServicesPhase.NOT_FOUND || trace.get() != null) trace.set(safe)
+                  return safe
+              }
+              private val submitted = mutableSetOf<String>()
+              fun start(id: String) {
+                  check(trace.get() == null && submitted.add(id))
+                  trace.set(ServicesTrace(id,ServicesPhase.PENDING))
+              }
+              fun close(id: String) {
+                  val value = trace.get() ?: return
+                  if (!running.get() && value.id == id && value.phase in setOf(ServicesPhase.CONFIRMED,ServicesPhase.ENDED))
+                      trace.compareAndSet(value,null)
+              }
+          }
+          
+          internal fun servicesAvailable(response: JSONObject): Boolean {
+              check(response.get("ok") == true)
+              val apps = response.getJSONArray("applications").objects()
+              val blocked = if (!response.has("blocked_applications")) emptyList()
+                  else response.getJSONArray("blocked_applications").objects()
+              return StaffLinkPolicy.shortServices(
+                  apps.map { (it.get("code") as String) to it.opt("services_activation_version") },
+                  blocked.map { it.get("code") as String })
+          }
+          
+          private val servicesId = Regex("NS-[0-9A-F]{12}")
+          
+          internal fun servicesReceipt(id: String, answer: JSONObject, now: java.time.Instant): ServicesReceipt? = runCatching {
+              val digits=answer.remove("activation_code")
+              check(answer.length() == 6 && answer.get("require_activation") == true && answer.get("ok") == true &&
+                  answer.get("request_id") == id && answer.get("status") == "onboarding_required")
+              val login = answer.get("login_id") as String
+              val code = digits as String
+              val until = java.time.Instant.parse(answer.get("activation_expires_at") as String)
+              check(servicesId.matches(login) && Regex("[0-9]{6}").matches(code))
+              check(until.isAfter(now) && !until.isAfter(now.plusSeconds(600)))
+              ServicesReceipt(login,code,until)
+          }.getOrNull()
+          
+          internal fun servicesTrace(id: String, answer: JSONObject): ServicesTrace {
+              check(answer.get("ok") == true)
+              if (answer.get("status") in setOf("onboarding_required","activation_unavailable")) {
+                  val login = answer.get("login_id") as String
+                  check(answer.length() == 3 && servicesId.matches(login))
+                  return ServicesTrace(id,when(answer.get("status")) {
+                      "onboarding_required" -> ServicesPhase.CONFIRMED
+                      else -> ServicesPhase.ENDED
+                  },login)
+              }
+              check(answer.length() == 2)
+              return ServicesTrace(id, when(answer.get("status")) {
+                  "reserved" -> ServicesPhase.RESERVED
+                  "not_found" -> ServicesPhase.NOT_FOUND
+                  "reconciliation_required" -> ServicesPhase.REVIEW
+                  else -> error("UNCONFIRMED")
+              })
+          }
+          PUBLIC_END
+          )" > ServicesProvision.kt
+          printf '\n' >> ServicesProvision.kt
+          test "$(git hash-object ServicesProvision.kt)" = 0720192506444a2d13cca26deec53d2b38837e6b || exit 2
+          printf '%s' "$(cat <<'PUBLIC_END'
+          package cm.naxa.mynaxa
+          
+          /** Workspace-local checks. No registration, no network and no persisted proof of authority. */
+          internal object StaffLinkPolicy {
+              private val clientPanel = setOf("grillad", "bootik", "loyable", "zipple")
+              fun supportsReview(product: String) = product in clientPanel
+              fun eligible(product: String, role: String, codes: Map<String,String>, active: Map<String,String>,
+                           planned: Map<String,String>, canonical: (String) -> String): Boolean {
+                  if (role != "administrator" || !(supportsReview(product) || product == "naxa360" ||
+                      product == "naxa_services")) return false
+                  val id = codes[product] ?: return false
+                  return id.isNotBlank() && active[id] == "active" &&
+                      planned.keys.none { it.equals(id,ignoreCase=true) } &&
+                      active.keys.count { it.equals(id,ignoreCase=true) } == 1 &&
+                      codes.values.count { it.equals(id,ignoreCase=true) } == 1 &&
+                      codes.keys.count { canonical(it.trim()) == product } == 1
+              }
+              // Only the v1 spelling is valid on the wire. An alias cannot override a block.
+              fun shortServices(offers: List<Pair<String,Any?>>, blocked: List<String>): Boolean {
+                  fun related(code: String) = code.trim().replace('_','-').equals("naxa-services",true)
+                  val matched = offers.singleOrNull { related(it.first) } ?: return false
+                  return matched.first == "naxa-services" && matched.second == 1 && blocked.none(::related)
+              }
+          }
+          
+          /** Binds only identifiers, never an activation credential. Conflicts cannot release a receipt. */
+          internal class ServiceContinuity {
+              private val identities = mutableMapOf<String,String>()
+              private val withdrawn = mutableSetOf<String>()
+              private val conflict = mutableSetOf<String>()
+              @Synchronized fun accepts(request: String, login: String?, ended: Boolean): Boolean {
+                  val seen = identities[request]
+                  if (request in conflict || (seen != null && login != null && seen != login)) {
+                      conflict.add(request)
+                      return false
+                  }
+                  if (seen != null && login == null || ended && login == null) return false
+                  if (request in withdrawn && !ended) return false
+                  if (login != null) identities[request] = login
+                  if (ended) withdrawn.add(request)
+                  return true
+              }
+          }
+          
+          /** One ticket per approved order. A status lookup cannot move it to another order/site or alias. */
+          internal class OrderContinuity {
+              private class Bound(val order: String, val existing: Boolean, val sites: Set<String>,
+                                  var login: String, var withdrawn: Boolean)
+              private val byRequest = mutableMapOf<String,Bound>()
+              @Synchronized fun observe(order: String, request: String, existing: Boolean,
+                                        sites: Set<String>, login: String, phase: String) {
+                  require(!existing || login.isEmpty())
+                  require(existing || phase == "pending" || login.isNotEmpty())
+                  val prior = byRequest[request]
+                  if (prior == null) {
+                      check(byRequest.values.none { it.order == order })
+                      byRequest[request] = Bound(order,existing,sites.toSet(),login,phase=="revoked")
+                  } else {
+                      check(prior.order==order && prior.existing==existing && prior.sites==sites)
+                      check(prior.login.isEmpty() || prior.login==login)
+                      check(!prior.withdrawn || phase=="revoked")
+                      if (login.isNotEmpty()) prior.login = login
+                      if (phase=="revoked") prior.withdrawn = true
+                  }
+              }
+          }
+          PUBLIC_END
+          )" > StaffLinkPolicy.kt
+          printf '\n' >> StaffLinkPolicy.kt
+          test "$(git hash-object StaffLinkPolicy.kt)" = 68d50abbc90080483858dbc00b477a9bbb765c0f || exit 2
+          printf '%s' "$(cat <<'PUBLIC_END'
+          package cm.naxa.mynaxa
+          
+          import cm.naxa.session.*
+          import org.json.*
+          import java.util.UUID
+          import java.time.Instant
+          
+          internal data class Scope(val role:String, val codes:Map<String,String>, val apps:Map<String,String>, val planned:Map<String,String> = emptyMap())
+          internal object BuildConfig { const val DEBUG = false }
+          internal fun JSONArray.objects(): List<JSONObject> = List(length()) { getJSONObject(it) }
+          internal fun directoryKey(code: String) = when (val id = code.lowercase().replace('-', '_')) {
+              "kultiva" -> "agricolte"
+              "naxa_edu", "campus_237" -> "campus237"
+              "naxa_plus", "naxa+" -> "naxa"
+              "naxa_360" -> "naxa360"
+              "suite_by_naxa" -> "naxa_hotel"
+              "vigil_by_naxa" -> "naxa_security"
+              else -> id
+          }
+          
+          
+          internal class StaffAccess(val time:ServerTime, val gateway:(JSONObject)->JSONObject) {
+              fun servicesCall(body:JSONObject):JSONObject { checkServicesBody(body); return gateway(body) }
+          }
+          internal class StaffApi(private val session:StaffAccess, private val scope:Scope) {
+              class Failure(val code:String):RuntimeException()
+              val book=ServicesJournal()
+              private fun <T> serviceAction(fn:(StaffAccess,ServicesJournal)->T):T {
+                  check(scope.mayCreateServices());return fn(session,book)
+              }
+              private fun readyForServices(session: StaffAccess) = servicesAvailable(
+                  session.servicesCall(JSONObject().put("action","capabilities")))
+              fun createServices(draft: ServicesDraft): ServicesReceipt? = serviceAction { session, journal ->
+                  val body = draft.body()
+                  check(readyForServices(session))
+                  journal.start(draft.id)
+                  val receipt = servicesReceipt(draft.id, session.servicesCall(body), session.time.instant())
+                  if (receipt != null) check(journal.bind(draft.id,receipt.login))
+                  val trace = servicesTrace(draft.id, session.servicesCall(servicesQuery(draft.id)))
+                  val consistent = journal.bind(draft.id,trace.login,trace.phase == ServicesPhase.ENDED)
+                  if (consistent && trace.phase == ServicesPhase.CONFIRMED && receipt != null && receipt.until.isAfter(session.time.instant()) && receipt.login == trace.login) {
+                      journal.trace.set(trace)
+                      receipt
+                  } else {
+                      journal.trace.set(ServicesTrace(draft.id, ServicesPhase.REVIEW))
+                      null
+                  }
+              }
+          
+              fun reviewServices(id: String): ServicesTrace = serviceAction { session, journal ->
+                  val query = servicesQuery(id)
+                  check(journal.trace.get()?.id?.let { it == id } != false)
+                  check(readyForServices(session))
+                  val fresh = servicesTrace(id, session.servicesCall(query))
+                  journal.reconcile(fresh)
+              }
+          
+          
+          }
+          
+          private fun id()=UUID.randomUUID().toString()
+          private fun refuse(fn:()->Any?) {check(runCatching {fn()}.isFailure)}
+          private fun requireMarker(value:Boolean, marker:String) {check(value);println("MN_OK "+marker)}
+          private fun who(code:String):Scope {
+              val uuid=id()
+              return Scope("administrator",mapOf(code to uuid),mapOf(uuid to "active"))
+          }
+          fun main(){
+              val clock=ServerTime()
+              val staff=who("naxa360")
+              val uid=staff.codes.getValue("naxa360")
+              val sid=who("naxa_services")
+              check(staff.mayManage360() && !staff.mayCreateServices() && sid.mayCreateServices() && !sid.mayManage360())
+              for (role in listOf("technical","finance","commercial","support","brand_ambassador")) {
+                  check(!staff.copy(role=role).mayManage360() && !sid.copy(role=role).mayCreateServices())
+              }
+              check(!staff.copy(codes=staff.codes+("naxa_rh" to uid.uppercase())).mayManage360())
+              check(!staff.copy(planned=mapOf(uid to "planned")).mayManage360())
+              check(!staff.copy(codes=staff.codes+("naxa-360 " to id())).mayManage360())
+              for (k in listOf("naxa","naxa_rh","naxa_logistics","naxa_collect")){
+                  val s=who(k)
+                  check(!s.mayManage360() && !s.mayCreateServices() && ClientProduct.values().none { s.canReview(it) })
+              }
+              requireMarker(true,"rights_no_cross_admission")
+              val orderId=id()
+              val ref=Ref360(orderId,id())
+              val one=id();val two=id()
+              val order=Order360(orderId,"Lab","Lab",mapOf(one to "A",two to "B"),false)
+              var name="n360-lab"
+              var sites=setOf(one)
+              var phase="issued"
+              var writes=0
+              val desk=N360Desk(clock,500000L) { request ->
+                  check(request.getString("action") in setOf("status","revoke"))
+                  if(request.getString("action")=="revoke"){writes++;phase="revoked"}
+                  JSONObject().put("ok",true).put("app","naxa360").put("version",1).put("status",phase)
+                      .put("request_id",request.get("request_id")).put("order_id",request.get("order_id"))
+                      .put("login_id",name).put("site_ids",JSONArray(sites))
+              }
+              val first=desk.review(order,ref)
+              sites=setOf(two);refuse{desk.review(order,ref)}
+              sites=setOf(one,two);refuse{desk.review(order,ref)}
+              sites=setOf(one);name="n360-other";refuse{desk.review(order,ref)}
+              name=first.login
+              val other=id()
+              refuse{desk.review(order.copy(id=other),ref.copy(order=other))}
+              refuse{desk.review(order,ref.copy(request=id()))}
+              requireMarker(desk.review(order,ref)==first,"360_resume_anchor")
+              check(desk.revoke(first,true).status=="revoked")
+              phase="issued";refuse{desk.review(order,ref)}
+              refuse{desk.revoke(first,true)}
+              requireMarker(writes==1,"360_terminal_revoke")
+              val q=id()
+              val login="NS-"+"A".repeat(12)
+              var changed=login
+              var count=0
+              var ended=false
+              val cap=JSONObject().put("ok",true).put("applications",JSONArray().put(JSONObject().put("code","naxa-services").put("services_activation_version",1)))
+              fun alternate(s:String)=JSONArray().put(JSONObject().put("code",s))
+              check(!servicesAvailable(JSONObject(cap.toString()).put("blocked_applications",alternate("naxa_services"))))
+              check(!servicesAvailable(JSONObject(cap.toString()).also{it.getJSONArray("applications").put(JSONObject().put("code"," NAXA-SERVICES"))}))
+              val api=StaffApi(StaffAccess(clock) { body ->
+                  when(body.get("action")) {
+                      "capabilities" -> cap
+                      "create" -> {
+                          count++
+                          JSONObject().put("ok",true).put("status","onboarding_required").put("request_id",q)
+                              .put("login_id",login).put("require_activation",true)
+                              .put("activation_code",java.security.SecureRandom().nextInt(1000000).toString().padStart(6,'0'))
+                              .put("activation_expires_at",clock.instant().plusSeconds(550).toString())
+                      }
+                      else -> JSONObject().put("ok",true).put("status",if(ended)"activation_unavailable" else "onboarding_required").put("login_id",changed)
+                  }
+              },sid)
+              val draft=ServicesDraft(q,"Pilot","Lab",true,true)
+              check(api.createServices(draft)?.login==login)
+              check(api.reviewServices(q).phase==ServicesPhase.CONFIRMED)
+              ended=true;check(api.reviewServices(q).phase==ServicesPhase.ENDED)
+              ended=false;check(api.reviewServices(q).phase==ServicesPhase.REVIEW)
+              refuse{api.createServices(draft)}
+              requireMarker(count==1,"services_issue_once_and_end")
+              val second=id()
+              val review=StaffApi(StaffAccess(clock) { body ->
+                  if(body.get("action")=="capabilities") cap else JSONObject().put("ok",true)
+                      .put("status","onboarding_required").put("login_id",changed)
+              },sid)
+              check(review.reviewServices(second).phase==ServicesPhase.CONFIRMED)
+              changed="NS-"+"B".repeat(12)
+              check(review.reviewServices(second).phase==ServicesPhase.REVIEW)
+              changed=login
+              requireMarker(review.reviewServices(second).login==null,"services_conflict_quarantine")
+              val prod=ClientProduct.GRILLAD
+              val gr=who(prod.code)
+              var mode="phone"
+              var block=JSONArray()
+              val reader=ClientReviewDesk(gr,clock,10000L,null){ product,request ->
+                  readClient(product,request,"aal1"){ _,body ->
+                      if(body.get("action")=="capabilities")JSONObject().put("ok",true)
+                        .put("applications",JSONArray().put(JSONObject().put("code","grillad").put("identity",mode)))
+                        .put("blocked_applications",block).put("reset_applications",JSONArray())
+                      else JSONObject().put("ok",true).put("status","review")
+                  }
+              }
+              check(!reader.inspect(prod).alias)
+              mode="alias"
+              val access=reader.inspect(prod)
+              check(access.alias && !reader.mayIssue(access) && reader.inspect(prod,id()).status=="review")
+              block=alternate("GRILLAD ");refuse{reader.inspect(prod)}
+              requireMarker(reader.products(null)==listOf(prod),"grillad_read_only_alias_block")
+              clock.ticks=500001L
+              refuse{desk.review(order,ref)}
+              refuse{reader.inspect(prod)}
+              requireMarker(true,"session_expiry")
+          }
+          PUBLIC_END
+          )" > Harness.kt
+          printf '\n' >> Harness.kt
+          test "$(git hash-object Harness.kt)" = b9a41ae3de3684b775a6ff2b271f0c8f5409220a || exit 2
+          printf '%s' "$(cat <<'PUBLIC_END'
+          package cm.naxa.session
+          import org.json.JSONObject
+          import java.time.Instant
+          internal class ServerTime {
+              var ticks=100L
+              fun elapsed()=ticks
+              fun instant():Instant=Instant.ofEpochMilli(1800000000000L+ticks)
+              fun toElapsed(ms:Long)=ms-1800000000000L
+          }
+          fun uuid(s: String) = Regex("(?i)[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}").matches(s)
+          internal const val CLIENT_PROVISION = "/functions/v1/naxa-control-client-provision"
+          
+          internal fun checkServicesBody(body: JSONObject) {
+              val action = body.get("action")
+              if (action == "capabilities") {
+                  require(body.length() == 1)
+                  return
+              }
+              require(body.get("app") == "naxa-services" && body.get("services_activation_version") == 1)
+              val id = body.get("request_id") as String
+              require(uuid(id) && id == id.lowercase() && id != "00000000-0000-0000-0000-000000000000")
+              if (action == "status") {
+                  require(body.length() == 4)
+                  return
+              }
+              require(action == "create" && body.length() == 8 && body.get("identity_verified") == true &&
+                  body.get("customer_consent") == true)
+              for ((key, limit) in listOf("owner" to 120, "organization" to 160)) {
+                  val v = body.get(key) as String
+                  require(v.length in 2..limit && v == v.trim() && v.none { it.isISOControl() })
+              }
+          }
+          
+          internal const val CONTROL_360 = "/functions/v1/naxa-control-360"
+          internal fun valid360Id(value: String) =
+              uuid(value) && value == value.lowercase() && value != "00000000-0000-0000-0000-000000000000"
+          
+          internal fun ids360(body: JSONObject): Set<String> {
+              val array = body.getJSONArray("site_ids")
+              val ids = List(array.length()) { array.get(it) as String }
+              require(ids.all(::valid360Id) && ids.distinct().size == ids.size)
+              return ids.toSet()
+          }
+          
+          internal fun check360Body(body: JSONObject) {
+              require(body.get("app") == "naxa360" && body.get("version") == 1)
+              val action = body.get("action")
+              if (action == "capabilities") {
+                  require(body.length() == 3)
+                  return
+              }
+              require(valid360Id(body.get("order_id") as String) && valid360Id(body.get("request_id") as String))
+              if (action == "status" || action == "revoke") {
+                  require(body.length() == 5)
+                  return
+              }
+              require(action == "create" && body.length() == 8 && body.get("identity_verified") == true &&
+                  body.get("customer_consent") == true)
+              ids360(body)
+          }
+          
+          internal const val LOYABLE_ALLOWED = "/rest/v1/rpc/naxa_control_loyable_password_allowed"
+          internal const val LOYABLE_STATUS = "/rest/v1/rpc/naxa_control_loyable_owner_status"
+          
+          // These adapters expose read-only reconciliation on the Android network transport.
+          internal fun checkClientStatusBody(body: JSONObject) {
+              require(body.length() == 3 && body.get("action") == "status")
+              require((body.get("app") as String) in setOf("bootik","zipple","grillad"))
+              require(valid360Id(body.get("request_id") as String))
+          }
+          PUBLIC_END
+          )" > Support.kt
+          printf '\n' >> Support.kt
+          test "$(git hash-object Support.kt)" = a419c17728c01c7fc20839b0c5cc1101cd165ffc || exit 2
+          printf '%s' "$(cat <<'PUBLIC_END'
+          import hashlib,http.client,urllib.parse
+          reference="8c3e745c29e9b92f14a79f8ae93b426d806bb4341178e1399333e2d36950a8ee"
+          candidate="2e8e11b25d7e035fcd9ccf79d4036c81955e646fc6f5e86ae8aa71a3eda68010"
+          for alias,sub in [('PROD',''),('ROLLBACK','e2362440.'),('PREVIEW','c9af0bef.')]:
+              host=sub+'naxa-control.pages.dev'
+              conn=http.client.HTTPSConnection(host,timeout=16)
+              try:
+                  conn.request("GET","/control-release.json",headers={"Cache-Control":"no-cache","Accept-Encoding":"identity"})
+                  r=conn.getresponse()
+                  if r.status==200:
+                      sha=hashlib.sha256(r.read(500001)).hexdigest()
+                      flag="REFERENCE" if sha==reference else "CANDIDATE" if sha==candidate else "UNKNOWN"
+                  elif r.status in (301,302,303,307,308):
+                      url=urllib.parse.urlsplit(r.getheader("Location",""))
+                      flag="ACCESS" if (url.hostname or "").endswith(".cloudflareaccess.com") or url.path.startswith("/cdn-cgi/access/") else "REDIRECT"
+                  else:
+                      flag="STOP"
+                  print("MN_PAGES",alias,r.status,flag)
+              except Exception:
+                  print("MN_PAGES",alias,"UNAVAILABLE")
+              finally:conn.close()
+          PUBLIC_END
+          )" > reception.py
+          printf '\n' >> reception.py
+          test "$(git hash-object reception.py)" = a09e1f14eb169f0320fbf25328dd6644e1e3b766 || exit 2
+          echo MN_SOURCE_OK
+      - name: Lecture sans session et sans redirection
+        run: python3 -BI reception.py
+      - name: Contrats Kotlin avec transports fictifs
+        run: |
+          set -eu
+          command -v kotlinc
+          url=https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar
+          curl -fsS "$url" -o json.jar
+          test "$(curl -fsS "$url.sha1" | cut -c1-40)" = "$(sha1sum json.jar | cut -c1-40)"
+          echo MN_JVM_READY
+          kotlinc *.kt -cp json.jar -include-runtime -d bench.jar
+          java -cp bench.jar:json.jar cm.naxa.mynaxa.HarnessKt
