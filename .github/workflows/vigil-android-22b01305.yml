@@ -10,10 +10,10 @@ jobs:
   build:
     if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/vigil-android-22b01305' && github.event_name == 'push' && github.run_attempt == 1
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 55
     env:
-      SOURCE: b666e516bd5399dc36558352cc02548d4889f1df
-      CHECKSUM: 8f6a5b491b22979d73c08e705acfa9db76d9edfddb02305de8e2ffff52ded913
+      SOURCE: 12fa0a34764ad596f1f06cee7f2402be8f0df7d9
+      CHECKSUM: ce4406b4dc9a690325b36581c9194d1c1587a96a4f47a5fa6b8175969c0337f7
       APP: vigil-android
     steps:
       - name: Préparer le canal éphémère du runner
@@ -66,7 +66,7 @@ jobs:
           f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
           key=X25519PrivateKey.from_private_bytes(f.read_bytes())
           f.unlink()
-          assert data[:32].hex()=='7b84547e2fc612649e7ccd55689ad14a8c75aaee205317d58a7f6f585c44b37f'
+          assert data[:32].hex()=='1d95750432ad1043a2be6599ba2cef5b61576ab228866cb722ecc5893abd0c4a'
           secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
           aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
           plain=AESGCM(aes).decrypt(data[32:44],data[44:],(os.environ['GITHUB_RUN_ID']+':'+os.environ['GITHUB_SHA']+':'+os.environ['SOURCE']).encode())
@@ -84,24 +84,71 @@ jobs:
           (Path(os.environ["RUNNER_TEMP"])/"manifest.json").write_text(json.dumps(pkg["manifest"]))
           print('SOURCE_OK',len(pkg['manifest']))
           PY
-      - name: Dossiers et délégations sur PostgreSQL 17 sans réseau
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Compiler les contrôles ciblés de Vigil
+        id: compile
         run: |
+          set -eu
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 600 /dev/kvm
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;35.0.0' 'platform-tools' >/dev/null
+          cat > "$RUNNER_TEMP/central.gradle" <<'EOF'
+          settingsEvaluated { s ->
+              [s.pluginManagement.repositories, s.dependencyResolutionManagement.repositories].each { repos ->
+                  def mirror=repos.maven { url=uri('https://maven-central.storage-download.googleapis.com/maven2/') }
+                  repos.remove(mirror)
+                  repos.add(1,mirror)
+              }
+          }
+          allprojects { tasks.withType(Test).configureEach { systemProperty "robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2"; maxHeapSize="3g" } }
+          EOF
+          gradle -I "$RUNNER_TEMP/central.gradle" -p apps/android/naxa-security/standalone --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx5g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" :naxa-security:assembleDebug :naxa-security:assembleDebugAndroidTest >"$RUNNER_TEMP/build.log" 2>&1 || { sed -nE 's/^e: .*\/([^/]+\.kt:[0-9]+).*/COMPILE_ERROR \1/p' "$RUNNER_TEMP/build.log" | head -12; exit 1;  }
+          cat > "$RUNNER_TEMP/test.sh" <<'END'
           set -euo pipefail
-          db="vigil-$GITHUB_RUN_ID"
-          trap 'docker rm -f "$db" >/dev/null 2>&1 || true; rm -f "$RUNNER_TEMP/check" "$RUNNER_TEMP/manifest.json"' EXIT
-          docker run --rm --network none --name "$db" -e POSTGRES_DB=vigil_guard_lab -e POSTGRES_HOST_AUTH_METHOD=trust -d postgres:17 >/dev/null
-          for i in {1..60}; do
-            docker exec "$db" pg_isready -U postgres -d vigil_guard_lab -h 127.0.0.1 >/dev/null 2>&1 && break
-            sleep 1
-          done
-          cd docs/naxa-security/contracts
-          for f in db-fixture.sql backend-candidate.sql operations-candidate.sql module-requests-candidate.sql module-review-candidate.sql attendance-candidate.sql service-execution-candidate.sql field-operations-candidate.sql gateway-ingest-candidate.sql safety-source-candidate.sql trust-services-candidate.sql case-report-candidate.sql guard-bulk-05653364/guard-matrix.sql; do
-            if ! docker exec -i "$db" psql -X -qAt -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -d vigil_guard_lab -U postgres < "$f" >"$RUNNER_TEMP/check" 2>&1; then
-              echo "VIGIL_SQL_FAIL $(basename "$f")"
-              grep -Eo 'ERROR:  [A-Z0-9]{5}|LAB [a-z]+[ 0-9]*|line [0-9]+|[.]sec_[a-z_]{2,50}' "$RUNNER_TEMP/check" | head -10 || :
-              exit 1
-            fi
-          done
-          n="$(docker exec "$db" psql -XAt -U postgres -d vigil_guard_lab -c 'select (select count(*) from public.sec_incident_notes)+(select count(*) from public.sec_incidents)+(select count(*) from auth.users)+(select count(*) from public.sec_service_action_log)')"
-          test "$n" = 0
-          echo "VIGIL_SQL_OK cases=3840 moves=84 assignments=40 critical_ack=16 retries=140 rejected=3700 rollback=0"
+          cd "$GITHUB_WORKSPACE"
+          device(){ adb -s emulator-5554 "$@"; }
+          test "$(device shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          pkg=cm.naxa.naxasecurity
+          ! device shell pm path "$pkg" | grep -q '^package:'
+          device install -t apps/android/naxa-security/build/outputs/apk/debug/*.apk
+          device install -t apps/android/naxa-security/build/outputs/apk/androidTest/debug/*.apk
+          rm -f "$RUNNER_TEMP/bridge.sqlite"
+          python3 apps/android/naxa-security/server/guard/pilot.py "$RUNNER_TEMP/bridge.sqlite" >"$RUNNER_TEMP/bridge.log" 2>&1 &
+          bridge=$!
+          device reverse tcp:18763 tcp:18763
+          trap 'kill "$bridge";device reverse --remove tcp:18763;device uninstall "$pkg.test" >/dev/null; device uninstall "$pkg" >/dev/null' EXIT
+          cd "$RUNNER_TEMP"
+          device shell am instrument -w -r -e class "$pkg.VigilGuardCopyTest,$pkg.VigilGuardPilotTest#guardedSiteLifecycle,$pkg.VigilGuardLedgerTest#ledgerAndDutyPanels" "$pkg.test/androidx.test.runner.AndroidJUnitRunner" > result
+          grep -E '^INSTRUMENTATION_STATUS: test=[a-zA-Z]+$' result | sort -u | sed 's/^.*test=/TEST_/' || :
+          grep -Eo 'OK \(5 tests\)|Vigil[A-Za-z]+.kt:[0-9]+|stack=[A-Za-z.0-9_$]+' result | head -48 || :
+          grep -Eo 'pilot.py", line [0-9]+' bridge.log | head -5 || :
+          grep -q 'OK (5 tests)' result
+          python3 "$GITHUB_WORKSPACE/apps/android/naxa-security/server/guard/pilot.py" "$RUNNER_TEMP/bridge.sqlite" verify
+          END
+      - name: Site fictif API 26
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          avd-name: vglabels26
+          api-level: 26
+          arch: x86_64
+          target: default
+          script: bash "$RUNNER_TEMP/test.sh"
+      - name: Site fictif API 35
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          avd-name: vglabels35
+          api-level: 35
+          arch: x86_64
+          target: default
+          script: bash "$RUNNER_TEMP/test.sh"
+      - name: Retrait
+        if: always()
+        run: rm -f "$RUNNER_TEMP"/{result,one-use.key,manifest.json,build.log,test.sh,bridge.log,lab.err,verify.sqlite,quota.sqlite,bridge.sqlite}
