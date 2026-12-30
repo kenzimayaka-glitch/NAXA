@@ -1,0 +1,121 @@
+name: GrillaD · Atelier · Service intégré b19
+on:
+  push:
+    branches: [ci/grillad-15-immersif-20261229]
+    paths: ['.github/workflows/grillad-braise-vendeurs.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  grillad:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/grillad-15-immersif-20261229' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 19
+
+    env:
+      APP: grillad-b19
+      SOURCE: 0ec22e6e61cfb3aa92da7c9a4a9785dd8621ef93
+      BENCH: 0ec22e6e61cfb3aa92da7c9a4a9785dd8621ef93
+      CHECKSUM: 52925bbb7bd6167779cff8ba584965175980c2ae35dd6aa8c17c258ca304069c-c8766a6304dd7937750af9439c0cfcf621108840763237b70e7cadc7668e73c7-3ffa849646551ceee8b9a3eef2856efd4ab6100f49a5e05f7af8573b688063d1-3159b6b437e8c3be030e3b9a54b59a90d791ecb44b4c555ce65c30c8e9c655a6-a1ba6d1aeff338277ebb44ee88afc0a4ce2b5a88fd253ef7aa51a7c00a57d518-b945e47f360ff753527b3d26e763cb23baf14b8068bea8916afd230aeb0c9691-521ef4c787b92c1b04617a8c914fbd8dc8ea6a1ce5697936ef8921303d6e0da4
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - uses: actions/checkout@v4
+        with:
+          ref: ff177f4bb017da4a1cfaa1af7ac19a4b7be8b3e0
+          path: inventory
+          persist-credentials: false
+          sparse-checkout: |
+            integration/FAMILLE-NAXA/supabase/drafts
+            integration/FAMILLE-NAXA/supabase/local-tests
+      - name: Contrôler les empreintes de chaque entrée publique avant exécution
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          import concurrent.futures,re
+          env=os.environ
+          assert env['GITHUB_SHA']==env['GITHUB_WORKFLOW_SHA']
+          assert env['GITHUB_REF']=='refs/heads/ci/grillad-15-immersif-20261229'
+          assert env['GITHUB_RUN_ATTEMPT']=='1'
+          print('GrillaD',env['SOURCE'])
+
+          dest='contents/.github/ci-audrey/'+env['GITHUB_RUN_ID']+'-grillad-b19.json?ref=ci%2Fgrillad-15-immersif-20261229'
+          for i in range(85):
+              try:
+                  chunks=json.loads(base64.b64decode(read(dest)['content']))+json.loads(base64.b64decode(read(dest.replace('.json?','.json.part.json?'))['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503): raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          f=Path(env["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          def open_chunk(encoded):
+              data=base64.b64decode(encoded)
+              secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+              aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+              return AESGCM(aes).decrypt(data[32:44],data[44:],env['SOURCE'].encode())
+          parts=[zlib.decompress(open_chunk(c)) for c in chunks]
+          assert '-'.join(hashlib.sha256(p).hexdigest() for p in parts)==env['CHECKSUM']
+          pkg=json.loads(b''.join(parts))
+          assert pkg['ref']==env['SOURCE']
+          for p,digest in pkg['manifest'].items():
+              assert p.startswith(('supabase/drafts/','supabase/local-tests/','supabase/migrations/'))
+              assert '..' not in Path(p).parts and not p.endswith(('.jar','.apk','.aar','.so'))
+              b=pkg['files'][p].encode() if p in pkg['files'] else base64.b64decode(pkg['bin'][p]) if p in pkg['bin'] else (Path('inventory/integration/FAMILLE-NAXA')/p).read_bytes()
+              assert hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest, p
+              out=Path('source')/p
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+          assert len(pkg['manifest'])==37
+          Path('source/supabase/probe.py').write_text(pkg['probe'])
+          print("GD_MANIFEST",len(pkg['manifest']),hashlib.sha256(pkg['probe'].encode()).hexdigest())
+          PY
+      - name: Pilote deux sites
+        run: |
+          set -euo pipefail
+          cd source
+          echo GD_BLOB $(git hash-object supabase/probe.py)
+          id=$(docker run --rm -d --network none -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17 -c listen_addresses='')
+          trap 'docker rm -f "$id" >/dev/null' EXIT
+          for i in {1..45}; do
+            if docker exec "$id" pg_isready -U postgres -q && docker exec "$id" sh -c 'test "$(cat /proc/1/comm)" = postgres'; then break; fi
+            sleep 1
+          done
+          docker cp supabase "$id:/work"
+          if ! docker exec "$id" psql -XqAt -U postgres -v ON_ERROR_STOP=1 -f /work/local-tests/grillad_retention_setup.sql -f /work/drafts/grillad_sale_composition_v1.sql >/dev/null 2>diag; then
+            echo GD_SETUP_FAILED
+            grep -E 'ERROR:|FATAL:|CONTEXT:' diag | cut -c1-175 | tail -6
+            exit 1
+          fi
+          timeout 95 python3 supabase/probe.py "$id"
