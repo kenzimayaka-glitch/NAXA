@@ -1,0 +1,328 @@
+name: GrillaD - Achats G07
+on:
+  push:
+    branches: [ci/grillad-15-immersif-20261229]
+    paths: ['.github/workflows/grillad-achats-18.yml']
+permissions:
+  contents: read
+jobs:
+  android:
+    if: github.repository_id == '1403444880' && github.ref == 'refs/heads/ci/grillad-15-immersif-20261229' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [26, 35]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 21e17c15ccac4c116fb7dbdb777c525d80d50247
+          persist-credentials: false
+          sparse-checkout: |
+            integration/FAMILLE-NAXA/apps/android/grillad/src/main/java/cm/naxa/grillad
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+          cache-disabled: true
+      - name: Isolated purchase screen
+        run: |
+          set -euo pipefail
+          sudo chmod 666 /dev/kvm
+          echo 'android.useAndroidX=true' >gradle.properties
+          mkdir -p src/main/java src/androidTest/java
+          cp integration/FAMILLE-NAXA/apps/android/grillad/src/main/java/cm/naxa/grillad/GrilladPalette.kt src/main/java/
+          cat >settings.gradle <<'END_FILE'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name='probe'
+          END_FILE
+          cat >build.gradle <<'END_FILE'
+          plugins {
+           id 'com.android.application' version '8.7.3'
+           id 'org.jetbrains.kotlin.android' version '2.0.21'
+           id 'org.jetbrains.kotlin.plugin.compose' version '2.0.21'
+          }
+          android {
+           namespace 'cm.naxa.grillad'
+           compileSdk 35
+           defaultConfig { applicationId 'test.grillad.purchaseprobe'; minSdk 26; targetSdk 35; testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner' }
+           compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+           kotlinOptions { jvmTarget='17' }
+           buildFeatures { compose true }
+          }
+          dependencies {
+           implementation platform('androidx.compose:compose-bom:2024.10.01')
+           implementation 'androidx.compose.material3:material3'
+           implementation 'androidx.activity:activity-compose:1.9.3'
+           debugImplementation 'androidx.compose.ui:ui-test-manifest'
+           androidTestImplementation platform('androidx.compose:compose-bom:2024.10.01')
+           androidTestImplementation 'androidx.compose.ui:ui-test-junit4'
+           androidTestImplementation 'androidx.test:runner:1.6.2'
+           androidTestImplementation 'androidx.test.ext:junit:1.2.1'
+          }
+          END_FILE
+          cat >src/main/AndroidManifest.xml <<'END_FILE'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:allowBackup="false"/></manifest>
+          END_FILE
+          cat >src/main/java/GrilladPurchases.kt <<'END_FILE'
+          package cm.naxa.grillad
+          
+          import androidx.compose.foundation.layout.*
+          import androidx.compose.foundation.text.KeyboardOptions
+          import androidx.compose.material3.*
+          import androidx.compose.runtime.*
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.platform.testTag
+          import androidx.compose.ui.semantics.*
+          import androidx.compose.ui.text.input.KeyboardType
+          import androidx.compose.ui.unit.dp
+          import org.json.JSONObject
+          
+          private val purchaseDecimal = Regex("[0-9]{1,9}([.][0-9]{1,3})?")
+          internal fun purchaseQuantity(text:String):Double? {
+           val plain=buildString {
+            for(c in text.trim()) when {
+             c==',' || c=='٫' -> append('.')
+             c.isDigit() -> append(c.digitToInt())
+             else -> append(c)
+            }
+           }
+           return plain.takeIf(purchaseDecimal::matches)?.toDoubleOrNull()?.takeIf{it>0}
+          }
+          
+          private fun String.validPurchaseField(limit:Int,required:Boolean=true):Boolean {
+           val v=trim()
+           return (!required||v.isNotEmpty()) && v.codePointCount(0,v.length)<=limit
+          }
+          
+          // The server already limits the list to the selected site and period, newest first.
+          internal fun purchaseHistory(items:List<JSONObject>,query:String,oldestFirst:Boolean):List<JSONObject>{
+           val needle=grilladSearchKey(query)
+           val filtered=if(needle.isEmpty())items else items.filter{row->
+            listOf("input_name","supplier","receipt_reference").any{field->
+             !row.isNull(field)&&grilladSearchKey(row.optString(field)).contains(needle)
+            }
+           }
+           return if(oldestFirst)filtered.asReversed() else filtered
+          }
+          
+          @Composable private fun purchaseLabel(fr:String,en:String,ff:String,ar:String)=when(LocalGrilladLanguage.current){
+           "en"->en
+           "ff-CM"->ff
+           "ar"->ar
+           else->fr
+          }
+          
+          @Composable internal fun GrilladPurchases(data:JSONObject,enabled:Boolean,tr:(String)->String={it},onSave:(String,JSONObject)->Unit){
+           var supplier by remember{mutableStateOf("")}
+           var input by remember{mutableStateOf("")}
+           var unit by remember{mutableStateOf("")}
+           var quantity by remember{mutableStateOf("")}
+           var amount by remember{mutableStateOf("")}
+           var ref by remember{mutableStateOf("")}
+           var query by remember{mutableStateOf("")}
+           var oldest by remember{mutableStateOf(false)}
+           var entryOpen by remember{mutableStateOf(false)}
+           GrilladSecondaryHero("Achats",tr("Achats et intrants reçus"),tr("Registre documentaire : aucun mouvement de caisse ni coût de vente automatique."))
+           GrilladActionPanel(tr("Nouvelle réception"),entryOpen,{entryOpen=!entryOpen},enabled=enabled){
+            GrilladRecord{
+             val q=purchaseQuantity(quantity)
+             val a=amount.trim().toLongOrNull()?.takeIf{it in 1..1000000000}
+             val valid=supplier.validPurchaseField(160)&&input.validPurchaseField(160)&&unit.validPurchaseField(40)&&ref.validPurchaseField(160,false)
+             OutlinedTextField(supplier,{supplier=it},label={Text(tr("Fournisseur"))},modifier=Modifier.fillMaxWidth().testTag("purchase.supplier"),enabled=enabled,isError=!supplier.validPurchaseField(160,false))
+             OutlinedTextField(input,{input=it},label={Text(tr("Intrant reçu"))},modifier=Modifier.fillMaxWidth().testTag("purchase.input"),enabled=enabled,isError=!input.validPurchaseField(160,false))
+             OutlinedTextField(unit,{unit=it},label={Text(tr("Unité d’achat"))},modifier=Modifier.fillMaxWidth().testTag("purchase.unit"),enabled=enabled,isError=!unit.validPurchaseField(40,false))
+             OutlinedTextField(quantity,{quantity=it},label={Text(tr("Quantité reçue"))},modifier=Modifier.fillMaxWidth().testTag("purchase.quantity"),enabled=enabled,
+              isError=quantity.isNotEmpty()&&q==null,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal))
+             if(quantity.isNotEmpty()&&q==null)Text(purchaseLabel("Quantité attendue de 0,001 à 999 999 999,999.","Enter a quantity from 0.001 to 999,999,999.999.","Keewal iwde e 0,001 haa 999 999 999,999.","أدخل كمية من ٠٫٠٠١ إلى ٩٩٩٬٩٩٩٬٩٩٩٫٩٩٩."),Modifier.semantics{liveRegion=LiveRegionMode.Polite},color=MaterialTheme.colorScheme.error)
+             OutlinedTextField(amount,{amount=it},label={Text(tr("Montant achat FCFA"))},modifier=Modifier.fillMaxWidth().testTag("purchase.amount"),enabled=enabled,
+              isError=amount.isNotEmpty()&&a==null,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number))
+             if(amount.isNotEmpty()&&a==null)Text("1 – 1 000 000 000 FCFA",Modifier.semantics{liveRegion=LiveRegionMode.Polite},color=MaterialTheme.colorScheme.error)
+             OutlinedTextField(ref,{ref=it},label={Text(tr("Référence achat"))},modifier=Modifier.fillMaxWidth().testTag("purchase.reference"),enabled=enabled,isError=!ref.validPurchaseField(160,false))
+             Button({
+              if(enabled&&valid&&q!=null&&a!=null)onSave("record_purchase",obj("supplier" to supplier.trim(),"input_name" to input.trim(),"unit" to unit.trim(),"quantity" to q,"amount" to a,"receipt_reference" to ref.trim()))
+             },enabled=enabled&&valid&&q!=null&&a!=null,modifier=Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("purchase.record")){Text(tr("Enregistrer la réception"))}
+            }
+           }
+           GrilladSectionTitle(tr("Historique des achats"),compact=true)
+           val items=rows(data.optJSONArray("purchases"))
+           if(items.isEmpty()){
+            GrilladInfoCard(tr("Historique des achats"),tr("Aucun achat enregistré."),Modifier.fillMaxWidth())
+            return
+           }
+           val shown=purchaseHistory(items,query,oldest)
+           val search=purchaseLabel("Rechercher un achat","Find a purchase","Ɗaɓɓu soottugol","البحث في المشتريات")
+           OutlinedTextField(query,{query=it},singleLine=true,modifier=Modifier.fillMaxWidth().testTag("purchase.search"),label={Text(search)},
+            supportingText={Text(listOf("Fournisseur","Intrant reçu","Référence achat").joinToString(" · "){tr(it)})})
+           if(query.isNotEmpty())TextButton({query=""},modifier=Modifier.heightIn(min=48.dp).testTag("purchase.clear")){Text(tr("Effacer"))}
+           if(items.size>1){
+            val order=if(oldest)purchaseLabel("Plus anciens d’abord","Oldest first","Ɓurɗi neeɓde ardata","الأقدم أولاً")
+             else purchaseLabel("Plus récents d’abord","Newest first","Ɓurɗi hesɗude ardata","الأحدث أولاً")
+            OutlinedButton({oldest=!oldest},modifier=Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("purchase.order")){
+             Text(order,Modifier.weight(1f))
+             Text(if(oldest)"↑" else "↓")
+            }
+           }
+           if(shown.isEmpty()) Text(tr("Aucun résultat."),Modifier.testTag("purchase.empty").semantics{liveRegion=LiveRegionMode.Polite})
+           shown.forEach{x->key(x.optString("id")){
+            var why by remember{mutableStateOf("")}
+            GrilladRecord{
+             GrilladSecondaryRow("Achats",x.optString("input_name"),x.optString("supplier"))
+             Text("\u2066"+grilladDisplayTimestamp(x.optString("received_at"))+"\u2069",style=MaterialTheme.typography.bodyMedium)
+             if(!x.isNull("receipt_reference")&&x.optString("receipt_reference").isNotBlank()){
+              Text(tr("Référence achat")+" · \u2068"+x.getString("receipt_reference")+"\u2069",style=MaterialTheme.typography.titleSmall)
+             }
+             GrilladOperationAmount(tr("Montant"),if(x.isNull("amount"))"—" else x.optString("amount")+" F")
+             GrilladAdaptiveMetrics(listOf(tr("Quantité reçue") to (if(x.isNull("quantity"))"—" else x.optString("quantity")+" "+x.optString("unit")),tr("Coût indicatif") to (if(x.isNull("unit_cost_estimate"))"—" else x.optString("unit_cost_estimate"))))
+             if(!x.isNull("cancelled_at"))GrilladStatusBanner(tr("Annulé")+" · "+x.optString("cancel_reason"),warning=true)
+             else{
+              OutlinedTextField(why,{why=it},label={Text(tr("Motif d’annulation achat"))},modifier=Modifier.fillMaxWidth().testTag("purchase.reason"),enabled=enabled,isError=!why.validPurchaseField(300,false))
+              TextButton({if(enabled&&!x.isNull("id")&&x.optString("id").isNotBlank()&&why.validPurchaseField(300))onSave("cancel_purchase",obj("purchase" to x.getString("id"),"reason" to why.trim()))},
+               enabled=enabled&&!x.isNull("id")&&x.optString("id").isNotBlank()&&why.validPurchaseField(300),modifier=Modifier.heightIn(min=48.dp).testTag("purchase.cancel")){Text(tr("Annuler l’achat"))}
+             }
+            }
+           }}
+          }
+          
+          END_FILE
+          cat >src/main/java/Fixture.kt <<'END_FILE'
+          package cm.naxa.grillad
+          import java.text.Normalizer
+          import java.util.Locale
+          import androidx.compose.foundation.layout.*
+          import androidx.compose.runtime.*
+          import androidx.compose.material3.*
+          import androidx.compose.ui.Modifier
+          import org.json.*
+          val LocalGrilladLanguage=compositionLocalOf{"fr"}
+          fun grilladSearchKey(value:String):String=Normalizer.normalize(value.trim(),Normalizer.Form.NFD).replace(Regex("\\p{M}+"),"").lowercase(Locale.ROOT)
+          fun obj(vararg pairs:Pair<String,Any?>)=JSONObject().apply{pairs.forEach{ put(it.first,it.second?:JSONObject.NULL) }}
+          fun rows(a:JSONArray?)=if(a==null)emptyList() else (0 until a.length()).mapNotNull{a.optJSONObject(it)}
+          @Composable fun GrilladRecord(content:@Composable ColumnScope.()->Unit)=Column(Modifier.fillMaxWidth(),content=content)
+          @Composable fun GrilladSecondaryHero(a:String,b:String,c:String){Text(b);Text(c)}
+          @Composable fun GrilladSectionTitle(a:String,compact:Boolean){Text(a)}
+          @Composable fun GrilladInfoCard(a:String,b:String,c:Modifier){Text(b,c)}
+          @Composable fun GrilladSecondaryRow(a:String,b:String,c:String){Text(b);Text(c)}
+          @Composable fun GrilladAdaptiveMetrics(pairs:List<Pair<String,String>>){pairs.forEach{Text(it.second)}}
+          @Composable fun GrilladStatusBanner(a:String,warning:Boolean){Text(a)}
+          @Composable fun GrilladOperationAmount(a:String,b:String){Text(b)}
+          @Composable fun GrilladActionPanel(label:String,expanded:Boolean,onToggle:()->Unit,enabled:Boolean,content:@Composable ColumnScope.()->Unit){
+           Column{OutlinedButton(onToggle,enabled=enabled){Text(label)};if(expanded)content()}
+          }
+          
+          END_FILE
+          cat >src/androidTest/java/RegisterTest.kt <<'END_FILE'
+          package cm.naxa.grillad
+          import androidx.compose.ui.test.junit4.createComposeRule
+          import androidx.compose.ui.test.*
+          import androidx.compose.foundation.*
+          import androidx.compose.foundation.layout.*
+          import androidx.compose.runtime.*
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.platform.*
+          import androidx.compose.ui.unit.*
+          import androidx.compose.material3.*
+          import org.json.*
+          import org.junit.*
+          
+          class RegisterTest{
+           @get:Rule val rule=createComposeRule()
+           private val writes=mutableListOf<Pair<String,JSONObject>>()
+           private val enabled=mutableStateOf(true)
+           private val language=mutableStateOf("fr")
+           private val data=obj("purchases" to JSONArray()
+            .put(obj("id" to "A","supplier" to "Marché Est","input_name" to "Épices","unit" to "kg","receipt_reference" to "AB-57","amount" to 6000,"quantity" to 2.5,"received_at" to "2026-12-03T23:30:00Z"))
+            .put(obj("id" to "B","supplier" to "Marché Est","input_name" to "Sel","unit" to "kg","receipt_reference" to "AB-32","cancel_reason" to "Doublon","cancelled_at" to "2026-12-03T19:05:09Z","received_at" to "2026-12-03T18:20:00Z")))
+           private fun display(){
+            rule.setContent{
+             val lang=language.value
+             val rtl=lang=="ar"
+             val density=LocalDensity.current
+             CompositionLocalProvider(LocalGrilladLanguage provides lang,LocalLayoutDirection provides (if(rtl)LayoutDirection.Rtl else LayoutDirection.Ltr),LocalDensity provides Density(density.density,if(rtl||lang=="ff-CM")2f else 1f)){
+              MaterialTheme(colorScheme=if(rtl||lang=="en")GrilladEmberDark else GrilladEmberLight){
+               Surface{Column(Modifier.width(320.dp).verticalScroll(rememberScrollState())){GrilladPurchases(data,enabled.value){op,payload->writes.add(op to payload)}}}
+              }
+             }
+            }
+           }
+           private fun tag(s:String)=rule.onNodeWithTag("purchase."+s)
+           private fun type(s:String,t:String){tag(s).performScrollTo().performTextReplacement(t)}
+           private fun hit(s:String){tag(s).performScrollTo().assertIsDisplayed().performClick()}
+           private fun label(s:String)=rule.onNodeWithText(s,substring=true)
+           @Test fun receipt(){
+            display()
+            rule.onNodeWithText("Nouvelle réception").performScrollTo().performClick()
+            type("supplier","Coop");type("input","Sel");type("unit","kg");type("amount","3200")
+            for(q in listOf("0","-1","NaN","1e5","1,0001","1000000000")){
+             type("quantity",q);tag("record").assertIsNotEnabled()
+            }
+            type("quantity","2,125");type("amount","1000000001");tag("record").assertIsNotEnabled()
+            type("amount","3200");type("reference","A".repeat(161));tag("record").assertIsNotEnabled()
+            type("reference","FF-007")
+            rule.runOnIdle{check(writes.isEmpty());enabled.value=false}
+            tag("record").assertIsNotEnabled()
+            rule.runOnIdle{enabled.value=true}
+            hit("record")
+            rule.runOnIdle{
+             val (op,v)=writes.single()
+             check(op=="record_purchase"&&v.getDouble("quantity")==2.125&&v.getLong("amount")==3200&&v.getString("receipt_reference")=="FF-007")
+             check(v.getString("supplier")=="Coop"&&v.getString("input_name")=="Sel"&&v.getString("unit")=="kg")
+            }
+           }
+           @Test fun findAndReverse(){
+            display()
+            val a=label("AB-57");val b=label("AB-32")
+            fun top(n:SemanticsNodeInteraction)=n.fetchSemanticsNode().positionInRoot.y
+            check(top(a)<top(b));hit("order");check(top(a)>top(b))
+            type("search","marche");a.assertExists();b.assertExists()
+            type("search","epices");a.performScrollTo().assertIsDisplayed();b.assertDoesNotExist()
+            label("04/12/2026 · 00:30").assertExists()
+            type("search","ZZ");tag("empty").performScrollTo().assertIsDisplayed()
+            hit("clear");a.assertExists();b.assertExists()
+            type("search","ab-32");label("Doublon").assertExists();tag("cancel").assertDoesNotExist()
+            rule.runOnIdle{check(writes.isEmpty())}
+           }
+           @Test fun cancel(){
+            display()
+            type("reason","  ");tag("cancel").assertIsNotEnabled()
+            type("reason","a".repeat(301));tag("cancel").assertIsNotEnabled()
+            type("reason"," Erreur ")
+            rule.runOnIdle{enabled.value=false};tag("reason").assertIsNotEnabled();tag("cancel").assertIsNotEnabled()
+            rule.runOnIdle{enabled.value=true};hit("cancel")
+            rule.runOnIdle{val (op,v)=writes.single();check(op=="cancel_purchase"&&v.getString("purchase")=="A"&&v.getString("reason")=="Erreur")}
+           }
+           @Test fun localeAndScale(){
+            display()
+            for((lang,title) in listOf("fr" to "Rechercher un achat","en" to "Find a purchase","ff-CM" to "Ɗaɓɓu soottugol","ar" to "البحث في المشتريات")){
+             rule.runOnIdle{language.value=lang}
+             label(title).performScrollTo().assertIsDisplayed()
+             tag("order").performScrollTo().assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+             type("search","ab-57");label("AB-57").performScrollTo().assertIsDisplayed();hit("clear")
+            }
+            check(purchaseQuantity("٢٫٥")==2.5&&purchaseQuantity("0.001")==0.001&&purchaseQuantity("999999999.999")==999999999.999)
+           }
+          }
+          END_FILE
+          cat >smoke.sh <<'END_FILE'
+          set -euo pipefail
+          adb install build/outputs/apk/debug/*.apk >/dev/null
+          adb install build/outputs/apk/androidTest/debug/*.apk >/dev/null
+          adb shell am instrument -w -r test.grillad.purchaseprobe.test/androidx.test.runner.AndroidJUnitRunner >report
+          grep -E '^(INSTRUMENTATION_STATUS: (test=|stack=)|INSTRUMENTATION_STATUS_CODE:|OK |Tests run:|.*RegisterTest.kt:)' report | cut -c1-175
+          grep -F 'OK (4 tests)' report
+          END_FILE
+          sed -n '/^internal fun grilladDisplayTimestamp(/,/^}.getOrDefault/p' integration/FAMILLE-NAXA/apps/android/grillad/src/main/java/cm/naxa/grillad/GrilladStatePresentation.kt >>src/main/java/Fixture.kt
+          echo GD_BLOB $(git hash-object src/main/java/GrilladPurchases.kt)
+          gradle --no-daemon --console plain assembleDebug assembleDebugAndroidTest
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: bash smoke.sh
