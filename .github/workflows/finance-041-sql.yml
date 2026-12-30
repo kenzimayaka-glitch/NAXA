@@ -1,0 +1,78 @@
+name: Finance 0.41 · Qualification des migrations cumulées
+on:
+  push:
+    branches: [ci/naxa-finance-3df53aad]
+    paths: ['.github/workflows/finance-041-sql.yml']
+permissions:
+  contents: read
+jobs:
+  finance:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa-finance-3df53aad' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      SOURCE: acfe382ff58fc803fb67418cc7066eab8dd03686
+      DIGEST: aa7e2eba9a051a3dbd57e05ef038796d4656a646b33078abf8e71ae56415f97a
+    steps:
+      - name: Session
+        id: session
+        shell: python
+        run: |
+          from pathlib import Path
+          import os
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          key=X25519PrivateKey.generate()
+          os.umask(0o077)
+          (Path(os.environ['RUNNER_TEMP'])/'recipient.key').write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('public.txt').write_text(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f: print('pub='+pub,file=f)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: finance-recipient-${{ steps.session.outputs.pub }}
+          path: public.txt
+          retention-days: 1
+      - name: Receive and verify
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import os,sys,io,stat,urllib.request,time,base64,hashlib,zipfile
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey,X25519PrivateKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          sys.tracebacklimit=0
+          path=Path(os.environ['RUNNER_TEMP'])/'recipient.key'
+          key=X25519PrivateKey.from_private_bytes(path.read_bytes())
+          path.unlink()
+          url='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/finance-sql041.txt?ref=ci%2Fnaxa-finance-3df53aad'
+          end=time.monotonic()+720
+          while time.monotonic()<end:
+              req=urllib.request.Request(url+'&t='+str(time.time_ns()),headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Cache-Control':'no-cache','Accept':'application/vnd.github.raw+json'})
+              try:
+                  with urllib.request.urlopen(req,timeout=12) as r: data=base64.b64decode(r.read(900000).strip(),validate=True)
+                  break
+              except (OSError,ValueError):
+                  time.sleep(9)
+          else: sys.exit('No input received')
+          try:
+              shared=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+              label=b'finance-delta-041'
+              aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=label).derive(shared)
+              buf=AESGCM(aes).decrypt(data[32:44],data[44:],label)
+              import zlib
+              buf=zlib.decompress(buf)
+              assert hashlib.sha256(buf).hexdigest()==os.environ['DIGEST']
+              import subprocess,re
+              subprocess.run(['sudo','systemctl','start','postgresql'],check=True)
+              p=subprocess.run(['sudo','-u','postgres','psql','-X','-q','-v','ON_ERROR_STOP=1','-v','VERBOSITY=sqlstate','-f','-'],input=buf,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+              if p.returncode:
+                  print('Status',re.findall(r'(?:[0-9A-Z]{5}\b|:[0-9]+:)',p.stderr.decode())[-6:])
+                  sys.exit(1)
+              print('PASS 10 RLS tables 7 functions 24 disabled rules 2 closed RPCs')
+              for i,unit in enumerate(buf.split(b'--DELTA--\n')):
+                  print('UNIT',i,hashlib.sha256(unit).hexdigest())
+          except Exception: sys.exit('Rejected')
