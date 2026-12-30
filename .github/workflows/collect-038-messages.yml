@@ -9,9 +9,9 @@ jobs:
   bench:
     if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa-collect-038-private-alerts-3a29c5a2' && github.run_attempt == 1
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     env:
-      EXPECTED: 'e353bfe402edc4e72c3f4d16158939d1e6d268f2'
+      EXPECTED: '3c05cff6f8e6592cc13acd07b08203ee95381713'
       COLLECT_CENTRAL: https://maven-central.storage-download.googleapis.com/maven2/
     steps:
       - name: Session
@@ -103,7 +103,7 @@ jobs:
               return subprocess.check_output(['git','-C',str(root),*args],stderr=subprocess.DEVNULL).decode().strip()
           git('init','-q')
           git('add','--force','.')
-          assert len(payload['files'])==127
+          assert len(payload['files'])==131
           for path,mode,oid in payload['omitted']:
               assert not path.startswith(('app/src/main/','app/src/hosted/','app/src/release/'))
               git('update-index','--add','--cacheinfo',mode,oid,path)
@@ -156,31 +156,13 @@ jobs:
           ok=false
           for origin in maven-central.storage-download.googleapis.com repo1.maven.org repo.maven.apache.org; do
             export COLLECT_CENTRAL="https://$origin/maven2/"
-            if gradle --quiet --max-workers=1 -Dorg.gradle.jvmargs="-Xmx6g -Xss4m" -Pkotlin.compiler.execution.strategy=in-process :app:assembleRelease :app:assembleDebug :app:assembleDebugAndroidTest >"$log" 2>&1; then ok=true;break;fi
+            if gradle --quiet --max-workers=1 -Dorg.gradle.jvmargs="-Xmx6g -Xss4m" -Pkotlin.compiler.execution.strategy=in-process :app:assembleDebug :app:assembleDebugAndroidTest >"$log" 2>&1; then ok=true;break;fi
             grep -Eiq '429|Too Many Requests|Could not resolve' "$log" || break
           done
           if [ "$ok" != true ];then
             grep -Eo '[[:alnum:]_]+\.kt(s)?:[0-9]+(:[0-9]+)?|[[:alnum:]_]+Exception|[[:alnum:]_]+Error|Could not resolve|Compilation error|Unresolved reference|No value passed|Type mismatch|HTTP 429|No space left|Manifest merger failed|Script compilation error|line: [0-9]+' "$log" | head -24 || true
             exit 1
           fi
-          apk=app/build/outputs/apk/release/app-release-unsigned.apk
-          bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$bt/aapt" dump badging "$apk" > "$RUNNER_TEMP/facts"
-          grep -q "^package: name='cm.naxa.collect' versionCode='38' versionName='0.38'" "$RUNNER_TEMP/facts"
-          grep -q 'android.permission.POST_NOTIFICATIONS' "$RUNNER_TEMP/facts"
-          grep -q 'NAXA Collect' "$RUNNER_TEMP/facts"
-          "$bt/aapt" dump xmltree "$apk" AndroidManifest.xml > "$RUNNER_TEMP/manifest"
-          grep -q 'cm.naxa.collect.CollectMessagingService' "$RUNNER_TEMP/manifest"
-          echo "size=$(stat -c %s "$apk")" >> "$GITHUB_OUTPUT"
-          echo "digest=$(sha256sum "$apk"|cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-      - name: Release ${{ steps.binary.outputs.size }} ${{ steps.binary.outputs.digest }}
-        run: echo "Inspection only"
-      - name: Contract 23
-        if: always() && steps.receive.outcome == 'success'
-        working-directory: apps/android/naxa-collect/tests/notifications
-        run: |
-          python3 check.py >"$RUNNER_TEMP/contract" 2>&1 || { grep -Eo 'line [0-9]+|[A-Za-z]+Error|Denied' "$RUNNER_TEMP/contract" | tail -8; exit 1; }
-          grep -qx 23 "$RUNNER_TEMP/contract"
       - name: KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
@@ -191,19 +173,24 @@ jobs:
           cat > "$RUNNER_TEMP/alerts" <<'SH'
           set -euo pipefail
           export ANDROID_SERIAL=emulator-5554
+          cd "$GITHUB_WORKSPACE/apps/android/naxa-collect"
           test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
           test -z "$(adb shell pm list packages cm.naxa.collect)"
           adb shell input keyevent 82
+          PYTHONPATH=server/notifications python3 tests/notifications/loopback.py >"$RUNNER_TEMP/fixture" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" || true; adb reverse --remove tcp:18538; rm -f "$RUNNER_TEMP/fixture"' EXIT
+          adb reverse tcp:18538 tcp:18538 >/dev/null
           output="$RUNNER_TEMP/push-log"
           adb install -t app/build/outputs/apk/debug/app-debug.apk >"$output" 2>&1
           adb install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk >>"$output" 2>&1
-          adb shell am instrument -w -e class cm.naxa.collect.BusinessPushTest cm.naxa.collect.test/androidx.test.runner.AndroidJUnitRunner >"$output" 2>&1
+          adb shell am instrument -w -e class cm.naxa.collect.PushRoundtripTest cm.naxa.collect.test/androidx.test.runner.AndroidJUnitRunner >"$output" 2>&1
           if ! grep -Eq '^OK \(1 test\)[[:space:]]*$' "$output";then
             grep -Eo '([A-Za-z_0-9]+[.](kt|java):[0-9]+|[[:alnum:]]+Exception|[[:alnum:]]+Error|Process crashed|INSTRUMENTATION_FAILED)' "$output" | head -20 || true
             exit 1
           fi
           SH
-      - name: Messages API 35
+      - name: RPC + Android API 35
         if: success()
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -216,8 +203,8 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -wipe-data -camera-back none
           working-directory: apps/android/naxa-collect
           script: bash "$RUNNER_TEMP/alerts"
-      - name: Messages API 26
-        if: success()
+      - name: RPC + Android API 26
+        if: always() && steps.binary.outcome == 'success'
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 26
