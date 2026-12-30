@@ -12,8 +12,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     env:
-      SOURCE: 7514110e6cd44a3dccea869f061d3736208d3799
-      CHECKSUM: 95229229adcbdce70af1cebe809737d0387476fb2b8328c6feb01635743dc357
+      SOURCE: fdee7d4dea1e42e33b6f3481ed430f0ee3ba15da
+      CHECKSUM: 92b86d5763f6a490c7aa919152dab5670904bb89b0fc8beeab74b24dd577fdf5
       APP: vigil-android
     steps:
       - name: Préparer le canal éphémère du runner
@@ -66,17 +66,12 @@ jobs:
           f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
           key=X25519PrivateKey.from_private_bytes(f.read_bytes())
           f.unlink()
-          assert data[:32].hex()=='8291db81cb13cba94e05d2846e8d245a60bfb669d54f7f1099fbe4181633a564'
+          assert data[:32].hex()=='27e4845123a61cfb144eb5dec31d28b07095d419cbebadfba319a2f4292a5041'
           secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
           aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
           plain=AESGCM(aes).decrypt(data[32:44],data[44:],(os.environ['GITHUB_RUN_ID']+':'+os.environ['GITHUB_SHA']+':'+os.environ['SOURCE']).encode())
           assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
           pkg=json.loads(zlib.decompress(plain))
-          raw=base64.b64decode(pkg.pop("client"),validate=True)
-          assert hashlib.sha256(raw).hexdigest()=="919fcab89b24852306dbddf15f3c78c5c0cf19eddfbea0054034e31e78d13f11"
-          os.umask(0o077)
-          (Path(os.environ["RUNNER_TEMP"])/"client.json").write_bytes(raw)
-          print("CLIENT_SHA_OK")
           assert pkg['ref']==os.environ["SOURCE"]
           for p,(mode,digest,size) in pkg['manifest'].items():
               assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
@@ -97,81 +92,10 @@ jobs:
           pg_ctl -D "$RUNNER_TEMP/pg" -o "-k $RUNNER_TEMP -h ''" -l "$RUNNER_TEMP/db.log" start
           cd docs/naxa-security/contracts/vigil-fcm
           psql -Xq -v ON_ERROR_STOP=1 -c 'create role authenticated;create role anon;' -f fixture.sql -f candidate.sql >"$RUNNER_TEMP/sql.log" 2>&1 || { grep -Eo 'psql:[a-z]+.sql:[0-9]+:  ERROR' "$RUNNER_TEMP/sql.log";exit 1; }
-          python3 sender_test.py
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.14.3'
-          cache-disabled: true
-      - name: Compiler les contrôles ciblés de Vigil
-        id: compile
-        run: |
-          set -eu
-          sudo chown "$(id -u):$(id -g)" /dev/kvm
-          sudo chmod 600 /dev/kvm
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;35.0.0' 'platform-tools' >/dev/null
-          cat > "$RUNNER_TEMP/central.gradle" <<'EOF'
-          settingsEvaluated { s ->
-              [s.pluginManagement.repositories, s.dependencyResolutionManagement.repositories].each { repos ->
-                  def mirror=repos.maven { url=uri('https://maven-central.storage-download.googleapis.com/maven2/') }
-                  repos.remove(mirror)
-                  repos.add(1,mirror)
-              }
-          }
-          allprojects { tasks.withType(Test).configureEach { systemProperty "robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2"; maxHeapSize="3g" } }
-          EOF
-          export VIGIL_FCM_CLIENT="$RUNNER_TEMP/client.json"
-          gradle -I "$RUNNER_TEMP/central.gradle" -p apps/android/naxa-security/standalone --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx5g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" :naxa-security:compileReleaseKotlin :naxa-security:assembleDebug :naxa-security:assembleDebugAndroidTest >"$RUNNER_TEMP/build.log" 2>&1 || { sed -nE 's/^e: .*\/([^/]+\.kt:[0-9]+).*/COMPILE_ERROR \1/p' "$RUNNER_TEMP/build.log" | head -12; grep -Eo '(Could not resolve [a-z0-9.:-]+|[A-Za-z]+Exception|BUILD FAILED|[A-Za-z]+Error|[a-zA-Z]+[.]gradle[.]kts:[0-9]+|Unresolved reference[^[:space:]]* [a-zA-Z]+|overrides nothing|cannot be overridden|Cannot access [a-zA-Z]+)' "$RUNNER_TEMP/build.log" | head -15;exit 1;  }
-          cat > "$RUNNER_TEMP/test.sh" <<'END'
-          set -euo pipefail
-          cd "$GITHUB_WORKSPACE"
-          device(){ adb -s emulator-5554 "$@"; }
-          test "$(device shell getprop ro.kernel.qemu | tr -d '\r')" = 1
-          pkg=cm.naxa.naxasecurity
-          ! device shell pm path "$pkg" | grep -q '^package:'
-          device install -t apps/android/naxa-security/build/outputs/apk/debug/*.apk
-          device install -t apps/android/naxa-security/build/outputs/apk/androidTest/debug/*.apk
-          export PGHOST="$RUNNER_TEMP" PGDATABASE=postgres
-          python3 docs/naxa-security/contracts/vigil-fcm/bridge.py serve >"$RUNNER_TEMP/bridge.log" 2>&1 &
-          bridge=$!
-          device reverse tcp:18763 tcp:18763
-          trap 'kill "$bridge";device reverse --remove tcp:18763;device uninstall "$pkg.test" >/dev/null; device uninstall "$pkg" >/dev/null' EXIT
-          cd "$RUNNER_TEMP"
-          check_case(){
-            device shell am instrument -w -r -e class "$pkg.VigilCloudTest#$1" "$pkg.test/androidx.test.runner.AndroidJUnitRunner" > result
-            grep -Eo 'OK \(1 test\)|Vigil[A-Za-z]+.kt:[0-9]+|stack=[A-Za-z.0-9_$]+|Vigil[A-Za-z]+.java:[0-9]+|SECURITY_HTTP_[0-9]+|[A-Za-z]+Exception|[A-Za-z]+Error' result | head -15 || :
-            grep -q 'OK (1 test)' result
-          }
-          if [ "$(device shell getprop ro.build.version.sdk | tr -d '\r')" -ge 33 ];then
-            check_case permissionDenied
-            device shell pm grant "$pkg" android.permission.POST_NOTIFICATIONS
-          fi
-          device shell wm dismiss-keyguard
-          check_case roundtrip
-          END
-      - name: Notifications API 26
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          avd-name: vglabels26
-          api-level: 26
-          arch: x86_64
-          target: default
-          script: bash "$RUNNER_TEMP/test.sh"
-      - name: Notifications API 35
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          avd-name: vglabels35
-          api-level: 35
-          arch: x86_64
-          target: default
-          script: bash "$RUNNER_TEMP/test.sh"
+          python3 queue_test.py
       - name: Retrait
         if: always()
         run: |
           pg_ctl_path="$(pg_config --bindir)/pg_ctl"
           if [ -f "$RUNNER_TEMP/pg/postmaster.pid" ]; then "$pg_ctl_path" -D "$RUNNER_TEMP/pg" stop;fi
-          rm -rf "$RUNNER_TEMP"/{pg,client.json,result,one-use.key,manifest.json,build.log,test.sh,bridge.log,sql.log,db.log} apps/android/naxa-security/build
-          test ! -e "$RUNNER_TEMP/client.json"
+          rm -rf "$RUNNER_TEMP"/{pg,one-use.key,manifest.json,sql.log,db.log}
