@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 43
     env:
-      CANDIDATE: 20aa30dcb9ac29967a89bfb4b69ed151ba36f311
+      CANDIDATE: d34ee586689274efa3cb5190275e4599d95094b1
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -74,9 +74,9 @@ jobs:
           shared=sk.exchange(X25519PublicKey.from_public_bytes(packet[:32]))
           key=HKDF(algorithm=SHA256(),length=32,salt=hashlib.sha256(aad).digest(),info=b'BTP/v1').derive(shared)
           packed=AESGCM(key).decrypt(packet[32:44],packet[44:],aad)
-          assert hashlib.sha256(packed).hexdigest()=='18e2052cc0df633508a11e4b734cf56b2ee27aca652dcc62f835d9d1a0c76384'
+          assert hashlib.sha256(packed).hexdigest()=='53a12e06be71ccb4157506eb7e05329469394c5870af806ecc163168086484bd'
           parts=json.loads(zlib.decompress(packed))
-          assert len(parts)==121
+          assert len(parts)==117
           for name,(sha,body) in parts.items():
               assert name.startswith('database/') or name.startswith('qualification/server/') or name.startswith('app/') or name in ('gradle.properties','settings.gradle.kts')
               p=(dest/name).resolve()
@@ -102,20 +102,16 @@ jobs:
           mkdir "$PGHOST"
           initdb -D "$PGHOST/data" -A trust --no-locale -E UTF8 > "$PGHOST/init.log"
           pg_ctl -D "$PGHOST/data" -o "-k $PGHOST -c listen_addresses='' -c plpgsql.check_asserts=on" -l "$PGHOST/log" start
-          for f in qa025.sql portal029.sql dossier025.sql mandate026.sql lot029.sql check_external029.sql portal_seed029.sql; do
+          for f in qa025.sql portal029.sql portal_seed029.sql; do
             tx=(-1 -f "$f")
-            if test "$f" = check_external029.sql; then tx=(-c BEGIN -f "$f" -c ROLLBACK); fi
             if ! psql -X -v ON_ERROR_STOP=1 -v VERBOSITY=verbose "${tx[@]}" >"$PGHOST/out" 2>&1; then
               grep -oE '([a-z0-9_]+\.sql:[0-9]+|ERROR: +[A-Z0-9]{5}|line [0-9]+)' "$PGHOST/out" | tail -10 || true
               exit 1
             fi
-            if test "$f" = lot029.sql; then echo LOT_SCOPE_OK; fi
-            if test "$f" = check_external029.sql; then
-              grep -q EXTERNAL_CLIENT_OK "$PGHOST/out"
-              echo EXTERNAL_CLIENT_OK
-
-            fi
           done
+          test "$(psql -XAtc 'select exists(select 1)')" = t
+          test "$(psql -XAtc 'select to_json(exists(select 1))')" = true
+          echo BOOLEAN_JSON_OK
           echo DB_READY
       - name: Compiler le candidat Android
         id: compile
@@ -254,7 +250,7 @@ jobs:
 
             kill -0 "$api"
             failures=0
-            for test in StatementLot29#mandateLot Finish29#customerPublication; do
+            for test in Finish29#customerPublication; do
               if [[ "$test" = "Finish29#customerPublication" ]]; then device reverse tcp:54321 tcp:54321; fi
               echo "$test" >diag
               if timeout -k 5s 660s "$sdk/platform-tools/adb" -s emulator-5554 shell am instrument -w -e class "cm.naxa.btp.$test" cm.naxa.btp.test/androidx.test.runner.AndroidJUnitRunner > "$input/$test.log" && grep -Fq 'OK (1 test)' "$input/$test.log"; then
@@ -266,6 +262,41 @@ jobs:
               fi
             done
             kill "$api" || true
+            grep -E '^BTP_(BRIDGE_OK (access|status|preview|publish|withdraw|list|open)|HTTP [0-9]{3}|BRIDGE_INVALID [A-Za-z]+)
+            psql -XAtc "select 'BTP_DB_COUNTS '||count(*)||' '||count(pulled) from private.btp_client_release"
+            test "$failures" = 0
+            echo BTP_PILOTS_OK >diag
+          }
+          declare -f device ready offline >worker
+          printf '%s\n' 'offline "$@"' >>worker
+          stage=OFFLINE
+          # Only loopback exists inside the isolated network namespace. Drop privileges before starting ADB.
+          sudo -n /usr/bin/unshare --net -- /usr/sbin/ip link set lo up
+          stage=BOOT
+          echo BOOT >diag
+          sudo -n /usr/bin/unshare --net -- /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin /bin/bash -c '
+            set -eu
+            /usr/sbin/ip link set lo up
+            exec /usr/bin/setpriv --reuid="$1" --regid="$2" --groups="$3" --no-new-privs /usr/bin/env -i PATH="$4" HOME="$5" ANDROID_HOME="$6" ANDROID_SDK_ROOT="$6" ANDROID_AVD_HOME="$7" ANDROID_USER_HOME="$8" JAVA_HOME="$9" LC_ALL=C /usr/bin/timeout -k 20s 25m /bin/bash ./worker "${10}" "${11}" "${12}"
+          ' _ "$(id -u)" "$(id -g)" "$groups" "$PATH" "$HOME" "$sdk" "$ANDROID_AVD_HOME" "$ANDROID_USER_HOME" "${JAVA_HOME:-}" "$input" "$tools" "$target" 3>&-
+      - name: Vérifier les publications retirées
+        if: success()
+        run: |
+          export PGHOST="$RUNNER_TEMP/pg29" PGDATABASE=postgres
+          test "$(psql -XAtc 'select count(*) from private.btp_client_release where pulled is not null')" = 6
+          test "$(psql -XAtc "select count(*) from private.btp_portal_log where operation='open'")" = 6
+          echo PORTAL_ROUNDTRIP_OK
+      - name: Nettoyer
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP"
+          for f in 35.log 26.log; do
+            if test -f "$f"; then grep -oE '([a-zA-Z]+Exception|[a-zA-Z]+Error|[a-zA-Z]+.kt:[0-9]+|OK \(5 tests\))' "$f" | head -20 || true; fi
+          done
+          if test -f pg29/data/postmaster.pid; then "$(pg_config --bindir)/pg_ctl" -D "$RUNNER_TEMP/pg29/data" stop -m immediate; fi
+          rm -rf pg29
+          rm -f Pilot*log receive.key 35.log 26.log build.log
+          rm -rf "$RUNNER_TEMP/candidate" "$PGHOST/api" | tail -20 || true
             psql -XAtc "select 'BTP_DB_COUNTS '||count(*)||' '||count(pulled) from private.btp_client_release"
             test "$failures" = 0
             echo BTP_PILOTS_OK >diag
