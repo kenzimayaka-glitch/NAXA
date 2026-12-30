@@ -1,4 +1,4 @@
-name: TV · Finition 27 7855bf69ab
+name: TV · Finition 27 110083e7c2
 on:
   push:
     branches: [work/naxa-tv]
@@ -40,7 +40,7 @@ jobs:
           from cryptography.hazmat.primitives.kdf.hkdf import HKDF
           from cryptography.hazmat.primitives.ciphers.aead import AESGCM
           run=os.environ['GITHUB_RUN_ID']
-          context=b'7855bf69ab3d2151dcf06101c16f546ab53db6af'
+          context=b'110083e7c2b99bd5752ae3bd7f52afb839af5907'
           def get(path):
               url='https://api.github.com/repos/'+os.environ['GITHUB_REPOSITORY']+'/contents/'+path+'?ref=work%2Fnaxa-tv'
               req=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github.raw+json','Cache-Control':'no-cache'})
@@ -55,12 +55,12 @@ jobs:
           shared=key.exchange(X25519PublicKey.from_public_bytes(payload[:32]))
           cipher=AESGCM(HKDF(hashes.SHA256(),32,None,context).derive(shared))
           pack=cipher.decrypt(payload[32:44],payload[44:],context)
-          assert hashlib.sha256(pack).hexdigest()=='2a11ace8b5e4b34f900062cfc59c401265e3c68e8933a2b2c9aff72eafdd1a8a'
+          assert hashlib.sha256(pack).hexdigest()=='9f4ab09402f68cf7132f230db3547ca20b1600a0adca05c147e89ba3522f099c'
           obj=json.loads(zlib.decompress(pack))
           assert obj['sha'].encode()==context and set(obj['files'])==set(obj['manifest'])
           tv=Path('tv')
           for name,value in obj['files'].items():
-              assert name.startswith(('apps/naxa-tv/','docs/apps/naxa-tv/recensement/','docs/apps/naxa-tv/continuite/admission-27/'))
+              assert name.startswith(('apps/naxa-tv/','docs/apps/naxa-tv/recensement/'))
               path=tv/name.removeprefix('apps/naxa-tv/')
               assert path.resolve().is_relative_to(tv.resolve()) and not path.exists()
               data=base64.b64decode(value) if name.startswith('docs/') or name.endswith(('.jpg','.png','.webp')) else value.encode()
@@ -77,33 +77,68 @@ jobs:
         with:
           gradle-version: '8.14.3'
           cache-disabled: true
-      - name: Android TV · profil de revue sans signature
+      - name: Android TV · copies de recette et modèles locaux
         id: apk
         working-directory: tv
         run: |
           test "$RUNNER_ENVIRONMENT" = github-hosted
+          test -c /dev/kvm
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 600 /dev/kvm
+          sed -i 's|mavenCentral()|maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2") }; mavenCentral()|g' settings.gradle.kts
+          command -v ffmpeg || { sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg; }
+          command -v espeak || { sudo apt-get update -qq && sudo apt-get install -y -qq espeak; }
+          corpus=app/src/androidTest/assets
+          mkdir -p "$corpus"
+          for l in fr; do
+            if [ "$l" = fr ]; then
+              numbers="un deux trois quatre cinq. un deux trois quatre cinq."
+              spec=fr-0.22
+            else
+              numbers="one two three four five. one two three four five."
+              spec=en-us-0.15
+            fi
+            espeak -v "$l" -s 130 -w "$RUNNER_TEMP/$l.wav" "$numbers"
+            ffmpeg -v error -f lavfi -i color=c=0x111b35:size=320x180:rate=10 -stream_loop 29 -i "$RUNNER_TEMP/$l.wav" -map 0:v -map 1:a -shortest -c:v libx264 -c:a aac -ar 16000 -ac 1 "$corpus/voice-$l.mp4"
+            curl --fail --silent --show-error --max-time 450 --retry 1 "https://alphacephei.com/vosk/models/vosk-model-small-$spec.zip" -o "$corpus/voice-$l.zip" &
+            if [ "$l" = fr ]; then p1=$!; else p2=$!; fi
+          done
+          wait "$p1"
+          echo "cabf6180e177eb9b3a9a9d43a437bd5e549f3a7d09525e5d69a3fed787be12ad  $corpus/voice-fr.zip" | sha256sum -c -
+          gradle --no-daemon --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process :app:assembleDebug :app:assembleDebugAndroidTest > "$RUNNER_TEMP/build" 2>&1 || { grep -E '^e:|error:|^FAILURE|^\* What|^>|^Execution failed|Could not resolve|Could not GET' "$RUNNER_TEMP/build" | tail -55; exit 1; }
+          sha256sum app/build/outputs/apk/{debug/app-debug,androidTest/debug/app-debug-androidTest}.apk
+          cat > ../check.sh <<'END'
           set -euo pipefail
-          echo "TV27_PRIVATE_PROFILE_AUTOMATIC=disabled"
-          gate=docs/apps/naxa-tv/continuite/admission-27
-          export PYTHONDONTWRITEBYTECODE=1
-          mkdir -p "$RUNNER_TEMP/export/apps/naxa-tv"
-          cp -a docs "$RUNNER_TEMP/export/"
-          cp -a app settings.gradle.kts gradle.properties guide "$RUNNER_TEMP/export/apps/naxa-tv/"
-          python3 "$gate/check-inputs.py" "$RUNNER_TEMP/export"
-          (cd "$gate"; python3 -m unittest -v test_configured27.Gates.test_cumulative)
-          echo TV27_REVISION_MATCH
-          gradle --no-daemon --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process :app:assembleRelease > "$RUNNER_TEMP/review" 2>&1 || { grep -E '^e:|error:|^FAILURE|^\* What|^>|^Execution failed|Could not resolve|Could not GET' "$RUNNER_TEMP/review" | tail -30; exit 1; }
-          apk=app/build/outputs/apk/release/app-release-unsigned.apk
-          tools="$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -type d -name '[0-9]*' | sort -V | tail -1)"
-          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/manifest"
-          grep -E "^package:|^sdkVersion:|^targetSdkVersion:|^native-code:" "$RUNNER_TEMP/manifest"
-          grep -q "name='cm.naxa.tv' versionCode='27' versionName='0.3.24'" "$RUNNER_TEMP/manifest"
-          grep -q "^sdkVersion:'26'" "$RUNNER_TEMP/manifest"
-          grep -q "^targetSdkVersion:'36'" "$RUNNER_TEMP/manifest"
-          if grep -q 'application-debuggable' "$RUNNER_TEMP/manifest"; then exit 1; fi
-          "$tools/zipalign" -c -P 16 4 "$apk"
-          if "$tools/apksigner" verify "$apk" >/dev/null 2>&1; then exit 1; fi
-          stat -c 'TV27_REVIEW_BYTES %s' "$apk"
-          python3 "$gate/release-boundary.py" "$apk"
-          if python3 "$gate/configured27.py" "$apk"; then exit 1; fi
-          echo TV27_REVIEW_UNSIGNED_CONFIGURATION_DENIED
+          cd tv
+          device=emulator-5554
+          function emulatorOnly() { adb -s "$device" "$@"; }
+          test "$(emulatorOnly shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          emulatorOnly shell getprop ro.build.version.sdk
+          emulatorOnly install -t app/build/outputs/apk/debug/app-debug.apk
+          emulatorOnly install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          failures=0
+          emulatorOnly shell wm size 720x1520
+          emulatorOnly shell wm density 280
+          emulatorOnly shell settings put global animator_duration_scale 0
+          targets=(VoiceFlow27Test#fromSpeech)
+          for t in "${targets[@]}"; do
+            echo "TV_DELTA $t"
+            emulatorOnly shell am force-stop cm.naxa.tv
+            emulatorOnly shell am instrument -w -r -e class "cm.naxa.tv.$t" cm.naxa.tv.test/androidx.test.runner.AndroidJUnitRunner | tr -d '\r' | tee "$RUNNER_TEMP/report"
+            emulatorOnly logcat -d -s TvHosted:I | grep FIN27 | sort -u || true
+            expected="OK (1 test)"
+            if [ "$t" = Words27Test ]; then expected="OK (6 tests)"; fi
+            grep -Fq "$expected" "$RUNNER_TEMP/report" || failures=1
+          done
+          exit "$failures"
+          END
+      - name: Pilotes TV · API 26
+        if: always() && steps.apk.outcome == 'success'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 26
+          arch: x86_64
+          target: default
+          disable-animations: true
+          emulator-options: -no-window -no-snapshot -gpu swiftshader -memory 3072 -noaudio -no-boot-anim -camera-back none
+          script: bash check.sh
