@@ -12,8 +12,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 65
     env:
-      SOURCE: 58a520d59156fe9e2a58da6d646c4e9496485767
-      CHECKSUM: 6a0d6d4044e56551e02ad121b0c53180b99f8cfd2c003dd8b524d7ecede4f33c
+      SOURCE: 2ec7fa5ec7e47280d51ceca18825d0a333ee8ddc
+      CHECKSUM: b3f9c204679d5c627ffdf6c8438564b576f86f73f6a0aa06b3924e2557f93d91
       APP: agricolte-bulk
     steps:
       - name: Préparer le canal éphémère du runner
@@ -72,7 +72,7 @@ jobs:
           assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
           pkg=json.loads(zlib.decompress(plain))
           assert pkg['ref']==os.environ["SOURCE"]
-          assert len(pkg["manifest"])==172 and all(x.startswith("apps/android/kultiva/") for x in pkg["manifest"])
+          assert len(pkg["manifest"])==193 and all(x.startswith("apps/android/kultiva/") for x in pkg["manifest"])
           for p,(mode,digest,size) in pkg['manifest'].items():
               assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
               b=base64.b64decode(pkg['files'][p])
@@ -97,6 +97,14 @@ jobs:
           set -eu
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' 'platform-tools' >/dev/null
           app=apps/android/kultiva
+          bash "$app/prepare-hero.sh" > "$RUNNER_TEMP/image-proof"
+          bash "$app/prepare-fonts.sh" > "$RUNNER_TEMP/font-proof"
+          evidence=apps/web/kultiva/scientific-data/evidence.json
+          mkdir -p "$(dirname "$evidence")"
+          curl --fail --silent --show-error --retry 3 --max-time 90 --proto '=https' "https://raw.githubusercontent.com/audreymendomo23-netizen/FAMILLE-NAXA/$SOURCE/$evidence" -o "$evidence"
+          echo "6b12a18f56da6b14f419581ed381babc0ba03350964dbf1fddb07b3d63792d34  $evidence" | sha256sum --check --status
+          test "$(git hash-object "$evidence")" = 5ca2044f7333f1e6600f23caf6c9f4741ce77d9e
+          echo AGRI_ASSETS "$(sha256sum "$app/src/main/assets/agricolte_hero.jpg" | cut -d' ' -f1)" "$(wc -c < "$evidence")"
           cat > "$RUNNER_TEMP/central.gradle" <<'GRADLE'
           settingsEvaluated { settings ->
               [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories].each { repos ->
@@ -122,8 +130,27 @@ jobs:
                   signingConfig = signingConfigs.getByName("debug")
               }
           }
+          tasks.register("agricolteInventory") {
+              doLast {
+                  val deps = configurations.getByName("releaseRuntimeClasspath").resolvedConfiguration.resolvedArtifacts
+                  val hashes = deps.map { dep ->
+                      val digest = MessageDigest.getInstance("SHA-256")
+                      dep.file.inputStream().buffered().use { input ->
+                          val buffer = ByteArray(65536)
+                          while (true) {
+                              val count = input.read(buffer)
+                              if (count < 0) break
+                              digest.update(buffer, 0, count)
+                          }
+                      }
+                      dep.moduleVersion.id.toString()+"@"+dep.file.name+" "+digest.digest().joinToString("") { "%02x".format(it) }
+                  }.sorted()
+                  check(hashes.isNotEmpty())
+                  file("build/agricolte-release-inventory.txt").writeText(hashes.joinToString("\n")+"\n")
+              }
+          }
           GRADLE
-          tasks=(assembleReleaseAndroidTest assembleRelease)
+          tasks=(assembleReleaseAndroidTest assembleRelease agricolteInventory testReleaseUnitTest)
           build_ok=0
           for backoff in 0 35; do
             sleep "$backoff"
@@ -136,9 +163,21 @@ jobs:
             echo AGRI_BUILD_THROTTLED
           done
           test "$build_ok" = 1 || {
-            grep -Eo '[a-zA-Z]+Exception|[a-zA-Z]+Error|[a-zA-Z]+\.kt:[0-9]+:[0-9]+|[a-z.]+\.kts:[0-9]+|> Task :[a-zA-Z]+ FAILED|Could not (resolve|download|find)|Unresolved reference|status code [0-9]+|No matching client|Missing class|requires opt-in|Cannot infer type|Compilation error|Argument type mismatch|not found|Manifest merger failed' "$RUNNER_TEMP/build.log" | sort | uniq -c | head -30 || true
+            grep -Eo '[a-zA-Z]+Test > [a-zA-Z0-9_]+ FAILED|[a-zA-Z]+Exception|[a-zA-Z]+Error|[a-zA-Z]+\.kt:[0-9]+:[0-9]+|[a-z.]+\.kts:[0-9]+|> Task :[a-zA-Z]+ FAILED|Could not (resolve|download|find)|Unresolved reference|status code [0-9]+|No matching client|Missing class|requires opt-in|Cannot infer type|Compilation error|Argument type mismatch|not found|Manifest merger failed' "$RUNNER_TEMP/build.log" | sort | uniq -c | head -30 || true
             exit 1
           }
+          python3 - <<'PY'
+          import hashlib,pathlib,re,xml.etree.ElementTree as et
+          build=pathlib.Path("apps/android/kultiva/build")
+          report=(build/"agricolte-release-inventory.txt").read_bytes()
+          print("AGRI_DEPENDENCIES",len(report.splitlines()),hashlib.sha256(report).hexdigest())
+          expected={"CoachEvidence":2,"CoachReview":3,"DoctorDossierRegistry":6,"DoctorQuality":1,"HostedNotebook":3,"HostedSession":19,"MarketEvidence":3,"NativeCL02Parity":2,"NativeCareFile":4,"NativeDeliveryRecall":1,"NativeExchange":1,"NativeLabProtocol":2,"NativeP14P30":2,"NativeStudio":2,"NativeStudyRecords":6,"NativeSurveillance":4,"PartnerCommunication":8,"PartnerDirectory":4,"PartnerOutbox":4,"TwinChecks":4}
+          for name,count in expected.items():
+              path=build/("test-results/testReleaseUnitTest/TEST-cm.naxa.kultiva."+name+"Test.xml")
+              row=et.parse(path).getroot()
+              assert int(row.get("tests"))==count and all(row.get(k)=="0" for k in ["failures","errors","skipped"])
+              print("AGRI_JVM",name,count)
+          PY
           apk=$(find "$app/build/outputs/apk/release" -name '*.apk' -print -quit)
           testapk=$(find "$app/build/outputs/apk/androidTest/release" -name '*.apk' -print -quit)
           tools="$ANDROID_HOME/build-tools/36.0.0"
@@ -269,6 +308,7 @@ jobs:
             local group=$1
             offline
             line am instrument -r -w -e agricolteIsolated true -e class "cm.naxa.kultiva.LanguageJourneyTest#$group" "$pkg.test/androidx.test.runner.AndroidJUnitRunner" > result
+            grep -Eo 'AGR_FRAME=(AR|EN|FR)_[0-9]{1,2}_[0-9]+_[0-9]+_[0-9]+_[0-9,-]*' result || true
             grep -Eo 'AGR_VIEW=(AR|EN|FR)_[0-9]{1,2}_(protected|[a-f0-9]{64}_[0-9,-]*)' result || true
             python3 - "$RUNNER_TEMP/preview-$api" <<'PY'
           from pathlib import Path
@@ -293,11 +333,11 @@ jobs:
           check_group arabic
           check_group english
           check_group french
-          check_group notebook
+          if test "$api" = 35; then check_group modules; fi
+          device shell settings put system font_scale 2.0
           device shell am force-stop "$pkg"
-          if line pidof "$pkg" | grep -q '[0-9]'; then exit 1; fi
-          echo AGRI_PROCESS_STOPPED "$api"
-          check_group restart
+          check_group enlarged
+          device shell settings put system font_scale 1.0
           test "$failed" = 0
           CHECK
           bash -n "$RUNNER_TEMP/access.sh"
