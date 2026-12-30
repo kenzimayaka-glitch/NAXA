@@ -1,0 +1,111 @@
+name: Collect 039 · institutional qualification
+on:
+  push:
+    branches: ['ci/naxa-collect-039-institution-0a11aa2d']
+    paths: ['.github/workflows/collect-039-institution.yml']
+permissions:
+  contents: read
+jobs:
+  bench:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa-collect-039-institution-0a11aa2d' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      EXPECTED: 'd92e404fd93fa2580fead03f6a2a222253668ce3'
+      COLLECT_CENTRAL: https://maven-central.storage-download.googleapis.com/maven2/
+    steps:
+      - name: Session
+        id: session
+        run: |
+          umask 077
+          python3 - <<'PY'
+          import os,pathlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          key=X25519PrivateKey.generate()
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'collect.key'
+          p.write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          with open(os.environ['GITHUB_OUTPUT'],'a') as out: print('pub='+pub,file=out)
+          pathlib.Path('session.txt').write_text(pub)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: collect-key-${{ steps.session.outputs.pub }}
+          path: session.txt
+          retention-days: 1
+      - name: Receive and authenticate tree
+        id: receive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 - <<'PY'
+          import base64,os,hashlib,json,re,time,urllib.request,urllib.error,zlib,subprocess
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes,serialization
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          rid=os.environ['GITHUB_RUN_ID']
+          repo='kenzimayaka-glitch/NAXA'
+          assert os.environ['GITHUB_REPOSITORY']==repo and os.environ['RUNNER_ENVIRONMENT']=='github-hosted'
+          tree=os.environ['EXPECTED']
+          token=os.environ.pop('GH_TOKEN')
+          def api(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+repo+"/"+path,headers={'Authorization':'Bearer '+token,'Cache-Control':'no-cache'})
+              with urllib.request.urlopen(req,timeout=25) as r:
+                  return json.load(r)
+          where='contents/collect-recipient-'+rid+'.json?ref='+os.environ['GITHUB_REF_NAME'].replace('/','%2F')
+          secret=Path(os.environ['RUNNER_TEMP'])/'collect.key'
+          priv=X25519PrivateKey.from_private_bytes(secret.read_bytes())
+          secret.unlink()
+          pub=priv.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)
+          for i in range(150):
+              try:
+                  meta=json.loads(base64.b64decode(api(where)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code!=404: raise
+              time.sleep(4)
+          else:raise SystemExit('No envelope')
+          assert meta['run']==rid and meta['tree']==tree and meta['recipient']==hashlib.sha256(pub).hexdigest()
+          assert 0<len(meta['chunks'])<12
+          body=bytearray()
+          counter=0
+          for sha in meta['chunks']:
+              assert re.fullmatch('[a-f0-9]{40}',sha)
+              data=base64.b64decode(api('git/blobs/'+sha)['content'])
+              assert hashlib.sha1(b'blob '+str(len(data)).encode()+bytes(1)+data).hexdigest()==sha
+              for line in data.splitlines():
+                  packet=base64.b64decode(line,validate=True)
+                  shared=priv.exchange(X25519PublicKey.from_public_bytes(packet[:32]))
+                  aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'collect-session-v1').derive(shared)
+                  aad=(rid+'|'+tree+'|'+str(counter)).encode()
+                  body.extend(zlib.decompress(AESGCM(aes).decrypt(packet[32:44],packet[44:],aad)))
+                  counter+=1
+                  assert len(body)<9000000
+          assert counter==meta['count']
+          payload=json.loads(body)
+          assert [hashlib.sha256((name+'\n'+source).encode()).hexdigest() for name,source in payload.items()]==["f540d02a08b2fc46bc6c945117cd87eb2937e5ec37d26ca0c828806a58241e38","a1457d4640480909dbbd35e656de0fbea1148828e83ec6fe8964541607d1e04f","1ea53d0bf600e3eb43da3db8b30ca8e7b0a63e0b2e049fc9f78919305aa2fab5","2a56513836d413a7763bdf90f0e96baa3ec93a4da8b6267819d4e6772da40ba6","abef2777ad09efb4233208219e14eb8644108d04d45fbdce939a48203b611612","e8000c76b62fc4caecc582bb75f862dcbb60287a2f194baff8f2861a1e91120b","8a5840fa8e17d59f030991f546c28b5b0ef489ce27d6a672951f8c288733c379","b113bdb67c2b0e2fccc142ae38048846b5247d41f2df3e77e96059a4a6a86c6a","4bef2897d037e7b50bcab1a0912425bde892cb6daf114fe41b56676b57c68966","65a067cee8a6d58b42f71f07db6eeea577766259c61dac908eb0423c6bc38902","67dc4197c50c644eff9c25b7fd237ef33a132a6e7882df6841c71616517ef6ac","4bbe6c86d4125d0a6a97b61fe71c6d39e12ac7ae98b3b6dfe13447b7e0a64053","0cdd43a2c282fea6ea70e14408cfd366b9693c9a42ab50953e4311240eff5e00"]
+          for name,source in payload.items():
+              p=Path('isolated')/name
+              p.parent.mkdir(parents=True,exist_ok=True)
+              p.write_text(source)
+          PY
+      - name: Isolated PostgreSQL and mutual TLS
+        run: |
+          docker run --rm --name collect-pg --network none -d -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17 > /dev/null
+          for i in {1..60}; do docker exec collect-pg pg_isready -U postgres >/dev/null && break; sleep 1; done
+          command -v kotlinc
+          cd isolated
+          if ! PYTHONPATH="$PWD/ports" python3 -u tests/institutional/pilot.py >"$RUNNER_TEMP/proof" 2>&1; then
+            grep -Eo '(^S[0-9]+ .+|SQLSTATE [A-Z0-9]+|line [0-9]+|[A-Za-z]+Error|[A-Za-z]+Exception|Refused|Verify.kt:[0-9]+:[0-9]+|ERROR:  [0-9A-Z]{5}: [a-zA-Z ]+)' "$RUNNER_TEMP/proof" | tail -28 || true
+            exit 1
+          fi
+          grep -E '^S[0-9]+ ' "$RUNNER_TEMP/proof"
+      - if: always()
+        run: |
+          docker rm -f collect-pg >/dev/null 2>&1 || true
+          rm -rf isolated "$RUNNER_TEMP/proof" "$RUNNER_TEMP/collect.key"
