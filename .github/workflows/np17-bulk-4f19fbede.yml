@@ -9,11 +9,11 @@ jobs:
   entry:
     runs-on: ubuntu-latest
     timeout-minutes: 32
-    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa-plus-bulk-4f19fbede' && github.run_attempt == 1 && github.event.before == '583f6d4f364d52ba387649e9fb8750696373654d'
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa-plus-bulk-4f19fbede' && github.run_attempt == 1 && github.event.before == '1b6583cebcaf67f884ccaaf3e9e3782c59f20f6a'
     env:
       APP: naxaplus17
-      SOURCE: 67a157dbda063cac2560e65d020aeb61f24a59c1
-      CHECKSUM: b0e1dd493b52d63fe434ae84bb7d76b36682e3f5ce2b26760f4db104fa1ddf73942b0feee5cfa52105278e1adf8c5f5942befb15b194a543f66ff50df8ff6627
+      SOURCE: 680c1e6ca4f8ce1ca8a8d641ef4abff29df89d67
+      CHECKSUM: b0e9993f486d7f4d54ab6bec8d6ee8918806666abb9e46dc0c0fc4271886b5738f9936ea7666efd771dfdac7a47b6c1543f4f3ee366b1b1c6f0656778a5b1e2e
     steps:
       - name: Préparer le canal éphémère du runner
         id: delivery
@@ -71,7 +71,7 @@ jobs:
           plain=zlib.decompress(Box(key,PublicKey(data[:32])).decrypt(data[32:]))
           assert hashlib.sha512(plain).hexdigest()==os.environ["CHECKSUM"]
           pkg=json.loads(plain)
-          assert pkg['ref']==os.environ["SOURCE"] and pkg['lab']=='d67cfc0b7e4588bc1632bc6f23627429b2b337cd'
+          assert pkg['ref']==os.environ["SOURCE"] and pkg['lab']=='e5b107420592d53d9e95aa67042833d265af4050'
 
           Path('proof').mkdir(exist_ok=True)
           prod=[]
@@ -104,14 +104,14 @@ jobs:
         id: buildapp
         run: |
           set -euo pipefail
-          echo 'bd65dc343bb0980eef4ee0beefb692b9760bf6c8982b343bf3810a3b7fd2eaa1  proof/release.tsv' | sha256sum -c -
+          echo '2634b2dda68aa81744af78d87ae8a0ef9fa15681be2430fd0989c323b23c95f9  proof/release.tsv' | sha256sum -c -
           cp android/{build.gradle.kts,gradle.properties,settings.gradle.kts} isolated/android/
           cp android/app/build.gradle.kts isolated/android/app/
           cp -r android/app/src/main isolated/android/app/src/
           cp wrangler.jsonc isolated/
           test ! -e isolated/android/app/google-services.json
           base=isolated/docs/audits/20261230-bulk-17
-          cp "$base"/Pilot17Test.kt isolated/android/app/src/journeyTest/java/cm/naxa/app/
+          cp "$base"/Pilot17Test.kt isolated/android/app/src/journeyTest/java/cm/naxa/app/ConnectedServiceReportTest.kt
           umask 077
           lab=$(mktemp -d /tmp/naxa-report-XXXXXXXX)
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=127.0.0.1' -addext 'subjectAltName=IP:127.0.0.1' -keyout "$lab/local.pem" -out "$lab/public.pem" 2>/dev/null
@@ -123,7 +123,7 @@ jobs:
           trap 'kill "$server" || true; test ! -f "$lab/calls.json" || cp "$lab/calls.json" proof/calls.json; rm -f "$lab/local.pem"' EXIT
           for x in {1..40}; do test -f "$lab/ready" && break; sleep .25; done
           test -f "$lab/ready"
-          gradle -p isolated/android --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process -PNAXA_PARALLEL_ALPHA=true -PNAXA_VISUAL_TESTS=true -PNAXA_JOURNEY_LAB=true -PNAXA_REPORT_LAB_DIR="$lab" -PNAXA_BASE_URL=https://127.0.0.1:3443 -PSUPABASE_URL=https://127.0.0.1:3443 -PSUPABASE_ANON_KEY=lab-only :app:testDebugUnitTest --tests 'cm.naxa.app.Pilot17Test'
+          gradle -p isolated/android --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process -PNAXA_PARALLEL_ALPHA=true -PNAXA_VISUAL_TESTS=true -PNAXA_JOURNEY_LAB=true -PNAXA_REPORT_LAB_DIR="$lab" -PNAXA_BASE_URL=https://127.0.0.1:3443 -PSUPABASE_URL=https://127.0.0.1:3443 -PSUPABASE_ANON_KEY=lab-only :app:testDebugUnitTest --tests 'cm.naxa.app.ConnectedServiceReportTest'
       - name: Relecture
         if: always()
         run: |
@@ -144,9 +144,90 @@ jobs:
           path=Path('proof/calls.json')
           events=json.loads(path.read_text()) if path.exists() else {}
           print('PILOT EVENTS',events)
-          assert len(cases)==22 and all(cases)
+          assert len(cases)==30 and all(cases)
           assert not events.get('forbidden')
           for k in ('simulated_sale','counted','submitted','lost_document_ack','download','duplicate','foreign','rotation','refresh_rejected','rotated_outage','ledger_page_20'):
               assert events.get(k)==2,(k,events.get(k))
+          assert events.get('unavailable_commandes_fournisseurs')==6 and events.get('unavailable_stocks',0)>=12
           assert events.get('upload')==4 and events.get('credentials_denied')==6
           PY
+      - name: Contrôle Release sans signature
+        if: ${{ !cancelled() && steps.buildapp.outcome == 'success' }}
+        env:
+          NAXA_BASE_URL: https://naxa-plus.naxa-home.workers.dev
+        run: |
+          set -euo pipefail
+          mkdir -p proof
+          python3 - <<'PY'
+          import json,base64,os
+          v=json.load(open("wrangler.jsonc"))["vars"]
+          url=v["NEXT_PUBLIC_SUPABASE_URL"]
+          key=v["NEXT_PUBLIC_SUPABASE_ANON_KEY"]
+          project=v["FIREBASE_PROJECT_ID"]
+          assert url=="https://eouwtuusnsuxaejsxknf.supabase.co", "Wrong NAXA production project"
+          if not key.startswith("sb_publishable_"):
+              payload=key.split(".")[1]
+              claims=json.loads(base64.urlsafe_b64decode(payload+"="*(-len(payload)%4)))
+              assert claims["role"]=="anon" and claims["ref"]=="eouwtuusnsuxaejsxknf", "Not the public anonymous key"
+          assert project==json.load(open("android/app/google-services.json"))["project_info"]["project_id"]
+          import re
+          assert all(re.fullmatch(r"[A-Za-z0-9:/._-]+",x) for x in (url,key,project))
+          with open(os.environ["RUNNER_TEMP"]+"/public-settings","a") as out:
+              out.write("SUPABASE_URL="+url+"\nSUPABASE_ANON_KEY="+key+"\nFIREBASE_PROJECT_ID="+project+"\n")
+          PY
+
+          set -a
+          source "$RUNNER_TEMP/public-settings"
+          set +a
+          gradle -p android --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process :app:lintRelease :app:assembleRelease
+          apk=android/app/build/outputs/apk/release/app-release-unsigned.apk
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$tools/aapt" dump badging "$apk" > meta
+          grep "^package: name='cm.naxa.app' versionCode='17' versionName='1.0.8'" meta | tee proof/variant.txt
+          grep "^targetSdkVersion:'35'" meta | tee -a proof/variant.txt
+          if grep -q 'application-debuggable' meta; then exit 1; fi
+          "$tools/zipalign" -c -P 16 4 "$apk"
+          if "$tools/apksigner" verify "$apk" 2>/dev/null; then exit 1; fi
+          sha256sum "$apk" >> proof/variant.txt
+          echo "zipalign OK, debuggable false, unsigned" >> proof/variant.txt
+          grep -E 'errors?, [0-9]+ warnings?' android/app/build/reports/lint-results-release.txt | tail -1 >> proof/variant.txt || true
+          grep "^sdkVersion:'26'" meta >> proof/variant.txt
+          "$tools/aapt" dump xmltree "$apk" AndroidManifest.xml > proof/manifest.txt
+          grep -F 'cm.naxa.app.MainActivity' proof/manifest.txt >/dev/null
+          grep -F 'android.intent.category.LAUNCHER' proof/manifest.txt >/dev/null
+          if grep -E 'alpha4|lab_trust|127\.0\.0\.1|androidx.test|10\.0\.2\.2' proof/manifest.txt; then exit 1; fi
+          python3 - <<'PY'
+          from pathlib import Path
+          import zipfile,hashlib
+          p=Path("android/app/build/outputs/apk/release/app-release-unsigned.apk")
+          with zipfile.ZipFile(p) as z:
+              assert z.testzip() is None and len(z.namelist())==len(set(z.namelist()))
+              assert not any(n.endswith(('.SF','.RSA','.DSA','.EC','lab.pem','lab_trust.xml')) for n in z.namelist())
+              dex=[n for n in z.namelist() if n.endswith(".dex")]
+              for n in dex:
+                  data=z.read(n)
+                  assert not any(s in data for s in (b"lab-only",b"bench16SkipArt", b"NP16Cold", b"EntryRole16Test", b"EntryControl16Test",b"cm.naxa.app.alpha4",b"ReadOnlyInventory16Test",b"demoInventaire16",b"PrivateNotice17Test",b"LabAndroidStorage",b"Pilot17Test",b"ConnectedServiceReportTest",b"CountAccess17Test",b"EntryReader17Test",b"RoleGate17Test",b"fixture-local"))
+              with open('proof/content-release.tsv','w') as t:
+                  for n in sorted(z.namelist()):
+                      if n!='META-INF/MANIFEST.MF':
+                          print(hashlib.sha256(z.read(n)).hexdigest(),n,sep='\t',file=t)
+              print("APK bytes",p.stat().st_size,"dex",len(dex),"no lab markers",file=open("proof/variant.txt","a"))
+          PY
+          cat proof/variant.txt
+          awk -F '\t' '$2 ~ /^classes[0-9]*[.]dex$/ {print "CONTENU17",$1,$2}' proof/content-release.tsv
+          awk -F '\t' '$2 !~ /^classes[0-9]*[.]dex$/' proof/content-release.tsv | sha256sum | sed 's/^/RESSOURCES17 /'
+          wc -l proof/content-release.tsv
+          python3 - <<'PY'
+          from pathlib import Path
+          import zipfile
+          with zipfile.ZipFile('android/app/build/outputs/apk/release/app-release-unsigned.apk') as z:
+              data = [z.read(n) for n in z.namelist() if n.endswith('.dex')]
+              for marker in (b'private.notice.v1', b'cm.naxa.app.PRIVATE_NOTICE.', b'explicit_version_choice_v2', b'cm.naxa.app.VERSION_DOWNLOAD'):
+                  assert any(marker in d for d in data)
+              print('DEX17 four notice markers present')
+          for l in Path('android/app/build/reports/lint-results-release.txt').read_text().splitlines():
+              if ': Warning:' in l and any(('/'+f+'.kt:') in l for f in ('MainActivity','FcmRegistrationRepository','PrivateNoticeActions','NaxaReleaseConsent','NaxaFirebaseMessagingService','AuthRepository','SecureTokenStore','AlertCopy','InventoryPages','NativePlan','NativePersonal','StoreLanguage','NaxaJourneyUx')):
+                  print('LINT17',l.split(': Warning:')[0].split('/')[-1],l.rsplit('[',1)[-1][:60])
+          PY
+          grep -E 'assets/dexopt|classes[0-9]*[.]dex' proof/content-release.tsv | sed 's/^/DELTA17 /'
+          sha256sum proof/*.tsv proof/manifest.txt
