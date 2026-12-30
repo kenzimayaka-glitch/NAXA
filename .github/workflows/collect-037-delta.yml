@@ -1,0 +1,102 @@
+name: Collect 037 · qualification
+on:
+  push:
+    branches: ['ci/naxa-collect-037-delta-ac9e127a']
+    paths: ['.github/workflows/collect-037-delta.yml']
+permissions:
+  contents: read
+jobs:
+  bench:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa-collect-037-delta-ac9e127a' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      EXPECTED: 'ac9e127a10bfb2b805ed428ae3f99956daf3c683'
+      COLLECT_CENTRAL: https://maven-central.storage-download.googleapis.com/maven2/
+    steps:
+      - name: Session
+        id: session
+        run: |
+          umask 077
+          python3 - <<'PY'
+          import os,pathlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          key=X25519PrivateKey.generate()
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'collect.key'
+          p.write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          with open(os.environ['GITHUB_OUTPUT'],'a') as out: print('pub='+pub,file=out)
+          pathlib.Path('session.txt').write_text(pub)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: collect-key-${{ steps.session.outputs.pub }}
+          path: session.txt
+          retention-days: 1
+      - name: Receive and authenticate tree
+        id: receive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 - <<'PY'
+          import base64,os,hashlib,json,re,time,urllib.request,urllib.error,zlib,subprocess
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes,serialization
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          rid=os.environ['GITHUB_RUN_ID']
+          repo='kenzimayaka-glitch/NAXA'
+          assert os.environ['GITHUB_REPOSITORY']==repo and os.environ['RUNNER_ENVIRONMENT']=='github-hosted'
+          tree=os.environ['EXPECTED']
+          token=os.environ.pop('GH_TOKEN')
+          def api(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+repo+"/"+path,headers={'Authorization':'Bearer '+token,'Cache-Control':'no-cache'})
+              with urllib.request.urlopen(req,timeout=25) as r:
+                  return json.load(r)
+          where='contents/collect-recipient-'+rid+'.json?ref='+os.environ['GITHUB_REF_NAME'].replace('/','%2F')
+          secret=Path(os.environ['RUNNER_TEMP'])/'collect.key'
+          priv=X25519PrivateKey.from_private_bytes(secret.read_bytes())
+          secret.unlink()
+          pub=priv.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)
+          for i in range(150):
+              try:
+                  meta=json.loads(base64.b64decode(api(where)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code!=404: raise
+              time.sleep(4)
+          else:raise SystemExit('No envelope')
+          assert meta['run']==rid and meta['tree']==tree and meta['recipient']==hashlib.sha256(pub).hexdigest()
+          assert 0<len(meta['chunks'])<12
+          body=bytearray()
+          counter=0
+          for sha in meta['chunks']:
+              assert re.fullmatch('[a-f0-9]{40}',sha)
+              data=base64.b64decode(api('git/blobs/'+sha)['content'])
+              assert hashlib.sha1(b'blob '+str(len(data)).encode()+bytes(1)+data).hexdigest()==sha
+              for line in data.splitlines():
+                  packet=base64.b64decode(line,validate=True)
+                  shared=priv.exchange(X25519PublicKey.from_public_bytes(packet[:32]))
+                  aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'collect-session-v1').derive(shared)
+                  aad=(rid+'|'+tree+'|'+str(counter)).encode()
+                  body.extend(zlib.decompress(AESGCM(aes).decrypt(packet[32:44],packet[44:],aad)))
+                  counter+=1
+                  assert len(body)<9000000
+          assert counter==meta['count']
+          assert hashlib.sha256(body).hexdigest()=='523c4dcbe50abbdbfc8e614bee25125cee3dbef27c5f8215203b3782a0b2651a'
+          (Path(os.environ['RUNNER_TEMP'])/'Delta.kt').write_bytes(body)
+          PY
+      - name: Kotlin
+        run: |
+          cd "$RUNNER_TEMP"
+          trap 'rm -f Delta.kt delta.jar diagnostics' EXIT
+          kotlinc Delta.kt -include-runtime -d delta.jar >diagnostics 2>&1
+          java -jar delta.jar >diagnostics 2>&1
+          grep -qxF '12 labels + 5 origin combinations OK' diagnostics
+          echo "12 labels + 5 origin combinations OK"
+      - if: always()
+        run: rm -f "$RUNNER_TEMP/collect.key" "$RUNNER_TEMP/Delta.kt"
