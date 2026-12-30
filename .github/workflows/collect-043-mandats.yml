@@ -1,4 +1,4 @@
-name: Collect 047 · affectations et formulaires en coffre isolé
+name: Collect 047 · contre-épreuve isolée du retour
 on:
   push:
     branches: ['ci/naxa-collect-043-mandats-fdf54ce1']
@@ -9,7 +9,7 @@ jobs:
   bench:
     if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa-collect-043-mandats-fdf54ce1' && github.run_attempt == 1
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
     env:
       EXPECTED: '92345bc6d220f4ca595b723933f1ef6a2a5ee5cf'
       COLLECT_CENTRAL: https://maven-central.storage-download.googleapis.com/maven2/
@@ -114,10 +114,19 @@ jobs:
           assert git('write-tree','--missing-ok')==tree
           (Path(os.environ['RUNNER_TEMP'])/'proof.key').write_bytes(bytes.fromhex(payload['evidence']))
           extra=payload['overlay'].encode()
-          assert hashlib.sha256(extra).hexdigest()=='895425b9b09ddda411c017a314bf319a31a4b4d16d4543741799b1298d0f56d1'
-          harness=root/'app/src/androidTest/java/VariantReview.kt'
+          assert hashlib.sha256(extra).hexdigest()=='79ede374bebf9953815b43be5fc91a6a3563b4224b2bc8f382ba5cb0875a489a'
+          harness=root/'app/src/androidTest/java/Matrix047.kt'
           harness.parent.mkdir(parents=True,exist_ok=True)
           with harness.open('xb') as out:out.write(extra)
+          diff=payload['diff'].encode()
+          assert hashlib.sha256(diff).hexdigest()=='0cf1039db9338e13c90cdbddad4a2e8d1f1317fb8d4ac5fd6cf98a5edd12703e'
+          patch=Path(os.environ['RUNNER_TEMP'])/'proof-change.diff'
+          patch.write_bytes(diff)
+          git('apply','-p4',str(patch))
+          git('add','--force','app/src/main/java/AssignedWorkspace.kt')
+          patch.unlink()
+          assert git('rev-parse',':app/src/main/java/AssignedWorkspace.kt')=='ce8c97ce563ff08192ca20472798d13bf64f079d'
+          print('ISOLATED_PROPOSAL',git('write-tree','--missing-ok'))
           print('Inputs verified',tree,hashlib.sha256(extra).hexdigest())
           PY
       - uses: actions/setup-java@v4
@@ -180,7 +189,7 @@ jobs:
           echo "Prepare $api"
           adb shell input keyevent 82
           if [[ "$api" == 35 ]];then
-            adb shell wm size 780x1180
+            adb shell wm size 700x1060
             adb shell wm density 160
             adb shell svc wifi disable
             adb shell svc data disable
@@ -195,12 +204,17 @@ jobs:
           adb install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk >/dev/null
           out="$RUNNER_TEMP/result"
           bad=0
-          for test in roles editors guest journal registers;do
+          for test in interpolation classic;do
             if [[ "$api" == 26 && "$test" == interpolation ]];then continue;fi
             for lang in fr ar en;do
               if [[ "$test" == interpolation && "$lang" == en ]];then continue;fi
+              if [[ "$test" == classic && "$lang" != en ]];then continue;fi
+              if [[ "$api" == 35 && "$test" == classic ]];then
+                for setting in animator_duration_scale transition_animation_scale window_animation_scale;do adb shell settings put global "$setting" 0;done
+                sleep 2
+              fi
               echo "CHECK $api $lang $test"
-              adb shell am instrument -w -e language "$lang" -e class "cm.naxa.collect.VariantReview#$test" cm.naxa.collect.test/androidx.test.runner.AndroidJUnitRunner >"$out" 2>&1
+              adb shell am instrument -w -e language "$lang" -e class "cm.naxa.collect.Matrix047#$test" cm.naxa.collect.test/androidx.test.runner.AndroidJUnitRunner >"$out" 2>&1
               if ! grep -E '^OK \(1 tests?\)' "$out";then
                 grep -Eo '[A-Za-z0-9]+\.kt:[0-9]+|[a-zA-Z]+Exception|[A-Za-z]+Error|Failed to [a-z]+|No node found|is not displayed|Process crashed|[0-9]+ nodes|did not satisfy|expected exactly' "$out" | head -14 || true
                 bad=1
@@ -235,7 +249,8 @@ jobs:
           err=0
           for d in sorted(root.iterdir()):
               if not d.is_dir(): continue
-              for family,n in [('P',75),('R',56),('G',10),('J',15),('K',115),('H',1)]:
+              for family,n in [('B',11),('C',2)]:
+                  if family=='C' and d.name!='en':continue
                   if family=='B' and (d.name=='en' or sys.argv[2]=='26'):continue
                   frames=sorted(d.glob(family+'*.png'))
                   print('CENSUS',sys.argv[2],d.name,family,len(frames),n)
@@ -248,6 +263,16 @@ jobs:
                       replay=[delta(imgs[a],imgs[b]) for a,b in [(1,5),(2,4),(0,6)]]
                       moves=[delta(imgs[a],imgs[b]) for a,b in [(1,2),(2,3),(7,8),(8,9)]]
                       print('PROGRESSION',d.name,distances,replay,moves)
+                      # Compare the revealed portion to the final list and test a nonzero displacement.
+                      width,height=imgs[0].size
+                      for i,p in [(1,.16),(2,.4),(3,.72),(7,.24),(8,.56),(9,.88)]:
+                          revealed=int((width-80)*p)-12
+                          x=width-80-revealed if d.name=='ar' else 80
+                          region=(x,55,x+revealed,height-80)
+                          contrast=delta(imgs[0].crop(region),imgs[10].crop(region))
+                          residual=delta(imgs[i].crop(region),imgs[10].crop(region))
+                          print('REVEAL',d.name,i,contrast,residual)
+                          if residual>.3:err+=1
                       if min(moves)<=0 or max(replay)>=min(moves):err+=1
                   for i in range(0,len(frames),12):
                       group=frames[i:i+12]
@@ -260,7 +285,7 @@ jobs:
                           if max(ImageStat.Stat(full).stddev)<2:err+=1
                           sheet.paste(full.resize((w,h),Image.Resampling.LANCZOS),(w*(j%4),h*(j//4)))
                       tmp=io.BytesIO()
-                      sheet.save(tmp,format='WEBP',quality=68,method=4)
+                      sheet.save(tmp,format='WEBP',quality=77,method=4)
                       name=d.name+'-'+family+str(i//12)
                       print('MAP',sys.argv[2],name,*[f.stem for f in group])
                       deliver(name,tmp.getvalue())
@@ -298,4 +323,4 @@ jobs:
         if: always()
         run: |
           rm -rf "$RUNNER_TEMP"/{collect-reader,collect-reader.apk,reader.log,pixels-26,pixels-35,voice-log,voice-count}
-          rm -rf apps/android/naxa-collect packages/assistant-gateway "$RUNNER_TEMP"/{proof.key,collect.key,proof-*,server-log,prepare,pilot-log,review-log,build-collect,collect-*.db}
+          rm -rf apps/android/naxa-collect packages/assistant-gateway "$RUNNER_TEMP"/{proof.key,proof-change.diff,collect.key,proof-*,server-log,prepare,pilot-log,review-log,build-collect,collect-*.db}
