@@ -1,0 +1,100 @@
+name: GrillaD · qualification émetteur institutionnel fictif
+on:
+  push:
+    branches: ['ci/grillad-15-immersif-20261229']
+    paths: ['.github/workflows/grillad-institutional-pilot-temp.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  isolated:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/grillad-15-immersif-20261229' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - id: receiver
+        name: Préparer un récepteur éphémère
+        run: |
+          umask 077
+          python - <<'PY'
+          import os,pathlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives.serialization import Encoding,PrivateFormat,PublicFormat,NoEncryption
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'grillad-issuer-private'
+          root.mkdir(mode=0o700,exist_ok=False)
+          k=X25519PrivateKey.generate()
+          (root/'receiver.key').write_bytes(k.private_bytes(Encoding.Raw,PrivateFormat.Raw,NoEncryption()))
+          pub=k.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw).hex()
+          (root/'receiver.pub').write_text(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f: print('key='+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: grissuer-${{ steps.receiver.outputs.key }}
+          path: ${{ runner.temp }}/grillad-issuer-private/receiver.pub
+          retention-days: 1
+      - name: Vérifier six objets exacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          python - <<'PY'
+          import os,pathlib,json,base64,hashlib,zlib,urllib.request,urllib.error,time
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'grillad-issuer-private'
+          run=os.environ['GITHUB_RUN_ID']
+          pub=(root/'receiver.pub').read_text()
+          key=X25519PrivateKey.from_private_bytes((root/'receiver.key').read_bytes())
+          def get(path):
+              req=urllib.request.Request('https://api.github.com/repos/kenzimayaka-glitch/NAXA/'+path,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github+json'})
+              with urllib.request.urlopen(req,timeout=20) as f:return json.load(f)
+          path='contents/.github/grillad/issuer-'+run+'.json?ref=ci%2Fgrillad-15-immersif-20261229'
+          for i in range(80):
+              try:manifest=json.loads(base64.b64decode(get(path)['content']));break
+              except urllib.error.HTTPError as e:
+                  if e.code!=404:raise
+                  time.sleep(5)
+          else:raise RuntimeError('manifest absent')
+          assert manifest['recipient']==pub and manifest['run']==run and len(manifest['blobs'])==1
+          b=base64.b64decode(get('git/blobs/'+manifest['blobs'][0])['content'])
+          p=AESGCM(hashlib.sha256(key.exchange(X25519PublicKey.from_public_bytes(b[:32]))).digest()).decrypt(b[32:44],b[44:],('grillad-issuer:'+run).encode())
+          assert hashlib.sha256(p).hexdigest()=='f8a7fbe5a61b775dfd28e914c934e75a3406c4ffa1e2f69afa17284ae88cdbf5'
+          m=json.loads(zlib.decompress(p))
+          assert m['source']=='ca0c76ac57e3f34e90273438374335c3791ee6db'
+          expected={"supabase/functions/grillad/employee-delegation.mjs":"c5d0b0079ac5c1e3991d2ad58823b53a22f4d624","supabase/functions/grillad/employee-grants.mjs":"aabca475be510906e9c3b3b321d3910dcc3dcccc","docs/grillad/android-1.0.4/qualification-22/institutional-employee-contract-candidate.mjs":"5520a00d8f5a38112d036d97108c71e3fdc73b96","docs/grillad/android-1.0.4/qualification-22/institutional-employee-contract-test.mjs":"ed019ebbbfd12a3dfaf00d6dc616c5e7c3424f37","docs/grillad/android-1.0.4/qualification-22/employee-mandate-base.sql.fixture":"6403bb1fc1fdbc2e435bfc21ec06e4b1b16601af","docs/grillad/android-1.0.4/qualification-22/employee-mandate-candidate.sql":"f6996fda523d58217496226149ecaa03eb86251d"}
+          seen=set()
+          for f in m['files']:
+              rel=f['path'];assert rel in expected and rel not in seen
+              seen.add(rel);raw=base64.b64decode(f['content'])
+              assert hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()==f['sha']==expected[rel]
+              p=root/rel;p.parent.mkdir(parents=True,exist_ok=True,mode=0o700);p.write_bytes(raw)
+          assert seen==set(expected)
+          (root/'receiver.key').unlink()
+          print('PROOF six exact source blobs, source ca0c76ac57e3f34e90273438374335c3791ee6db')
+          PY
+      - name: Installer et isoler PostgreSQL de recette
+        run: |
+          docker pull postgres:17
+          docker run --rm --name "grillad-issuer-lab-$GITHUB_RUN_ID" --network none -e POSTGRES_HOST_AUTH_METHOD=trust -d postgres:17 >/dev/null
+          for i in $(seq 1 45); do
+            if docker exec "grillad-issuer-lab-$GITHUB_RUN_ID" pg_isready -U postgres >/dev/null; then exit 0; fi
+            sleep 1
+          done
+          exit 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Exécuter le delta institutionnel isolé
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/grillad-issuer-private"
+          d="$root/docs/grillad/android-1.0.4/qualification-22"
+          docker exec -i "grillad-issuer-lab-$GITHUB_RUN_ID" psql -q -U postgres -v ON_ERROR_STOP=1 < "$d/employee-mandate-base.sql.fixture" >/dev/null
+          docker exec -i "grillad-issuer-lab-$GITHUB_RUN_ID" psql -q -U postgres -v ON_ERROR_STOP=1 < "$d/employee-mandate-candidate.sql" >/dev/null
+          GRILLAD_LAB_CONTAINER="grillad-issuer-lab-$GITHUB_RUN_ID" node "$d/institutional-employee-contract-test.mjs"
+      - name: Détruire le banc et la copie privée
+        if: always()
+        run: |
+          docker rm -f "grillad-issuer-lab-$GITHUB_RUN_ID" >/dev/null 2>&1 || true
+          rm -rf -- "$RUNNER_TEMP/grillad-issuer-private"
