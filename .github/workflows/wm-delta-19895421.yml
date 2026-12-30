@@ -1,4 +1,4 @@
-name: WideMeet · intervalles de traduction
+name: WideMeet · rendu des sous-titres et barres système
 on:
   push:
     branches: ['qa/widemeet-delta-19895421']
@@ -10,8 +10,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 49
     env:
-      SOURCE: 0390a0120b78f82619dd8e8a4696e0f0c5691d5b
-      LAB: 0390a0120b78f82619dd8e8a4696e0f0c5691d5b
+      SOURCE: eaf493c9523e69d589b75782dc7e30dfac1182e8
+      LAB: eaf493c9523e69d589b75782dc7e30dfac1182e8
     steps:
       - name: Créer une clé de réception à usage unique
         id: key
@@ -39,7 +39,7 @@ jobs:
           keyfile=pathlib.Path(os.environ['RUNNER_TEMP'])/'receiver.pem'
           private=serialization.load_pem_private_key(keyfile.read_bytes(),password=None)
           keyfile.unlink()
-          name='wm-cue-16.capsule'
+          name='wm-render-16.capsule'
           root='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/'
           headers={'Authorization':'Bearer '+os.environ.pop('GH_TOKEN'),'Accept':'application/vnd.github.raw+json'}
           def read(path):
@@ -54,9 +54,9 @@ jobs:
                   time.sleep(8)
           else:raise SystemExit('Expired')
           manifest=envelope['manifest']
-          assert hashlib.sha256(manifest.encode()).hexdigest()=='66ec90e63f4adad8aabb36cdc47a615ca78bb3bfa3743e6e41764f498fbf2315'
+          assert hashlib.sha256(manifest.encode()).hexdigest()=='ab4ddc07a2ada5c607cfffca41c8b5860d4a34fdd49933d79ee49d132d25a154'
           expected=json.loads(manifest)
-          assert len(expected)==3
+          assert len(expected)==98
           os.umask(0o077)
           seen=set()
           for k in range(envelope['size']):
@@ -78,12 +78,74 @@ jobs:
               assert hashlib.sha1(b'blob '+str(len(raw)).encode()+bytes([0])+raw).hexdigest()==h
           print("Verified files",len(seen))
           PY
-      - name: Vérifier les intervalles sur silence synthétique
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        if: ${{ !cancelled() && steps.receive.outcome == 'success' }}
+        with:
+          java-version: '17'
+          distribution: temurin
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        if: ${{ !cancelled() && steps.receive.outcome == 'success' }}
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - id: compile
+        name: Compiler les contrôles des archives
+        working-directory: apps/android/widemeet/standalone
         run: |
-          if ! command -v ffmpeg >/dev/null; then sudo apt-get update -qq && sudo apt-get install -qq -y ffmpeg; fi
-          WM_CUE_LAB=yes node --test packages/media-core/widemeet-overlap.test.mjs > "$RUNNER_TEMP/check" 2>&1 || failed=yes
-          grep -E '^# (tests|pass|fail|skipped|cancelled)|^    (not )?ok [0-9]+ - [a-z]+$|^ +[a-zA-Z0-9_.-]+\.mjs:[0-9:]+' "$RUNNER_TEMP/check" || true
-          test -z "${failed:-}"
-          grep -qx '# pass 10' "$RUNNER_TEMP/check"
+          set -euo pipefail
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 600 /dev/kvm
+          timeout 15m gradle --no-daemon -PWM_AUTH_FUNCTION_URL=https://127.0.0.1:1/functions/v1/widemeet-auth --max-workers=1 -Dorg.gradle.internal.repository.initial.backoff=3000 -Dorg.gradle.internal.repository.max.retries=3 --stacktrace --console=plain -Dorg.gradle.jvmargs=-Xmx4200m -Pkotlin.compiler.execution.strategy=in-process -PWM_MEDIA_ENABLED=true -PWM_CONNECT_ENABLED=true -PWM_PUSH_ENABLED=true -PWM_MAIL_ENABLED=true -PWM_CHAT_MEDIA_ENABLED=true -PWM_SUPPORT_RECOVERY_ENABLED=true -PWM_RECOVERY_ENABLED=true -PWM_REPORTS_ENABLED=true -PWM_EXTERNAL_ENABLED=true -PWM_NOTICES_ENABLED=true -PWM_PRESENCE_ENABLED=true -PWM_RECORDING_STORAGE_ENABLED=true -PWM_SERIES_ENABLED=true -PWM_MINUTES_ENABLED=true :widemeet:assembleDebug :widemeet:assembleDebugAndroidTest > "$RUNNER_TEMP/g" 2>&1 || {
+            echo WM_BUILD_FAILURE
+            grep -Eo '(^> Task :widemeet:[a-zA-Z0-9]+|[a-zA-Z0-9_]+\.kt[s]?:[0-9:]+|[A-Za-z]+(Exception|Error)|[Cc]ould not resolve|[Tt]imed out|[Dd]aemon disappeared|[Nn]o space left|[Ss]tatus code [0-9]+|[Uu]nresolved reference|[Cc]onflicting overloads|[Oo]ut of memory|Java heap space|[Ff]ailed to transform|[Ff]ailed to apply|[Cc]annot access|[Dd]uplicate class|[Mm]anifest merger failed)' "$RUNNER_TEMP/g" | sort | uniq -c | tail -35 | sed 's/^/WM_STAGE /' || true
+            grep -E '^> Task :widemeet:' "$RUNNER_TEMP/g" | tail -6 | grep -Eo 'widemeet:[A-Za-z0-9]+' | sed 's/^/WM_TASK /' || true
+            grep -E '^(oom|oom_kill|oom_group_kill) ' /sys/fs/cgroup/memory.events | sed 's/^/WM_OOM /' || true
+            grep -oE '[A-Za-z0-9_]+\.kt:[0-9:]+( [A-Za-z ]+)?|^Execution failed for task [^ ]+' "$RUNNER_TEMP/g" | head -20 | sed 's/^/WM_COMPILE /' || true
+            exit 1
+          }
+      - name: Interactions sur émulateur API 35
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          ram-size: 2048M
+          disable-animations: false
+          avd-name: wm35
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -dns-server 127.0.0.1
+          script: |
+            adb -s emulator-5554 shell svc data disable
+            adb -s emulator-5554 shell svc wifi disable
+            adb -s emulator-5554 shell settings put secure show_ime_with_hard_keyboard 1
+            adb -s emulator-5554 shell settings put global animator_duration_scale 1
+            adb -s emulator-5554 install apps/android/widemeet/build/outputs/apk/debug/*-debug.apk
+            adb -s emulator-5554 install apps/android/widemeet/build/outputs/apk/androidTest/debug/*-debug-androidTest.apk
+            timeout 240 adb -s emulator-5554 shell am instrument -w -r -e wm_lab local -e class cm.naxa.widemeet.RenderDeltaTest,cm.naxa.widemeet.CaptionDeltaTest cm.naxa.widemeet.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/test.log"
+            grep -Eo 'RenderDeltaTest.kt:[0-9]+|[a-zA-Z]+Exception|[a-zA-Z]+Error|OK ([0-9]+ tests)' "$RUNNER_TEMP/test.log" | head -12 || true
+            grep -q 'OK (2 tests)' "$RUNNER_TEMP/test.log"
+            echo WM_RENDER_35_PASS
+      - name: Interactions sur émulateur API 26
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 26
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          ram-size: 2048M
+          disable-animations: false
+          avd-name: wm26
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -dns-server 127.0.0.1
+          script: |
+            sleep 8
+            adb -s emulator-5554 shell svc data disable
+            adb -s emulator-5554 shell settings put secure show_ime_with_hard_keyboard 1
+            adb -s emulator-5554 shell settings put global animator_duration_scale 1
+            adb -s emulator-5554 install apps/android/widemeet/build/outputs/apk/debug/*-debug.apk
+            adb -s emulator-5554 install apps/android/widemeet/build/outputs/apk/androidTest/debug/*-debug-androidTest.apk
+            timeout 240 adb -s emulator-5554 shell am instrument -w -r -e wm_lab local -e class cm.naxa.widemeet.RenderDeltaTest,cm.naxa.widemeet.CaptionDeltaTest cm.naxa.widemeet.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/test.log"
+            grep -Eo 'RenderDeltaTest.kt:[0-9]+|[a-zA-Z]+Exception|[a-zA-Z]+Error|OK ([0-9]+ tests)' "$RUNNER_TEMP/test.log" | head -12 || true
+            grep -q 'OK (2 tests)' "$RUNNER_TEMP/test.log"
+            echo WM_RENDER_26_PASS
       - if: always()
-        run: rm -rf packages "$RUNNER_TEMP/check" "$RUNNER_TEMP/receiver.pem"
+        run: rm -rf apps packages "$RUNNER_TEMP"/{receiver.pem,g,test.log}
