@@ -3,7 +3,8 @@ on:
   push:
     branches: ['qa/logistics-android-62e77a47']
     paths: ['.github/workflows/logistics-sql-051.yml']
-permissions: {}
+permissions:
+  contents: read
 jobs:
   migration:
     runs-on: ubuntu-latest
@@ -15,20 +16,58 @@ jobs:
           docker run -d --name pg --network none -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17 >/dev/null
           for i in {1..60}; do docker exec pg pg_isready -U postgres && break; sleep 1; done
           docker exec pg pg_isready -U postgres
+      - name: Recipient
+        id: session
+        shell: python
+        run: |
+          import os,pathlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          k=X25519PrivateKey.generate()
+          os.umask(0o077)
+          pathlib.Path(os.environ['RUNNER_TEMP'],'rx.key').write_bytes(k.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=k.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f: print('pub='+pub,file=f)
+          pathlib.Path('revision.txt').write_text('53902d0bcbf7fc60ac8e621780b830151887d6ef')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ steps.session.outputs.pub }}
+          path: revision.txt
+          retention-days: 1
       - name: Logistics delta · rollback, commit, boundaries
+        env:
+          TOKEN: ${{ github.token }}
         shell: python
         run: |
           import subprocess,hashlib,json,urllib.request,re,time
-          base='https://raw.githubusercontent.com/audreymendomo23-netizen/FAMILLE-NAXA/53902d0bcbf7fc60ac8e621780b830151887d6ef/apps/android/naxa-logistics/database/'
           blobs={"001_drafts.sql":"e3395628969e187feec5fffd9d8b11c9bf588a2c","004_book.sql":"3e390e1dac754d88749a664a2011f4a106b66f00","006_missions.sql":"529f9db00bc27df5b2e0644e4965843bd49ccef4","007_stock.sql":"7d1423e50a235f8c367a3171932099c001d81861","012_operations.sql":"5c1b4b08cf2b919e6db4119edcfaf84dc391c59a","015_gate_batch.sql":"f84f77b36eb99787a758e244cbb396748270f93d","016_travel_inbox.sql":"916152cafd89fec91a71fd4b4e6adaa5bd89ac85","018_passenger_choice.sql":"74a7e553905d8e8b73289cb24d6c193bf6f58d6e","024_group_change.sql":"d45f515eb5696c6e77af0ab14c3c86c3f32da2dd","025_carrier_documents.sql":"abdceec76afde629398b5ca9e06467cc838f6d50","026_holder_transfer.sql":"74001d988a2400d3836b889b50e2e1b7a6b431c5","027_terminal_scope.sql":"3692f35ed86539bcb2280066b8d39d10cdce4f6c","028_offline_capacity.sql":"619ba7a91a6b331a07317dc00a59cbf4204190a4","030_billing_projection.sql":"b61b508b56c0fc2987c866b597d70fba3e197a99","031_mynaxa_bridge.sql":"47750a50fda6fa38f9889ba57e5faf4edd31ad80","032_mynaxa_provision.sql":"8b99aa78e3349fbf91d3efed5debfce8f1b3e1b9","033_mynaxa_health.sql":"fd26e49e8449f8f0f755de2a6a937dcb758d1aa7","034_notifications.sql":"7fa6c4f33b6b198a0ac16d7a981f253fd0920991"}
+          import os,pathlib,base64,gzip
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives import hashes,serialization as s
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          path=pathlib.Path(os.environ['RUNNER_TEMP'],'rx.key')
+          k=X25519PrivateKey.from_private_bytes(path.read_bytes())
+          path.unlink()
+          pub=k.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw)
+          run=os.environ['GITHUB_RUN_ID']
+          url='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/logistics-sql-'+run+'.sealed?ref=qa%2Flogistics-android-62e77a47'
+          headers={'Authorization':'Bearer '+os.environ.pop('TOKEN'),'Accept':'application/vnd.github.raw+json'}
+          for attempt in range(55):
+              try:
+                  with urllib.request.urlopen(urllib.request.Request(url,headers=headers),timeout=10) as response:
+                      payload=base64.b64decode(response.read())
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code!=404:raise
+                  time.sleep(5)
+          else:raise RuntimeError('missing')
+          ctx=('sql/53902d0bcbf7fc60ac8e621780b830151887d6ef/'+run).encode()
+          shared=k.exchange(X25519PublicKey.from_public_bytes(payload[:32]))
+          key=HKDF(algorithm=hashes.SHA256(),length=32,salt=pub,info=ctx).derive(shared)
+          fileset=json.loads(AESGCM(key).decrypt(payload[32:44],payload[44:],ctx))
           def read(key):
-              for t in range(4):
-                  try:
-                      with urllib.request.urlopen(base+key,timeout=15) as r: b=r.read()
-                      break
-                  except Exception:
-                      if t==3:raise RuntimeError('download '+key) from None
-                      time.sleep(3)
+              b=gzip.decompress(base64.b64decode(fileset[key].split()[1]))
               assert hashlib.sha1(b'blob '+str(len(b)).encode()+b'\0'+b).hexdigest()==blobs[key],key
               return b.decode()
           def sql(body):
@@ -65,4 +104,4 @@ jobs:
           print('DELTA_OK')
       - name: Dispose
         if: always()
-        run: docker rm -fv pg
+        run: rm -f "$RUNNER_TEMP/rx.key" && docker rm -fv pg
