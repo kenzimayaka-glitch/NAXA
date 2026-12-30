@@ -1,4 +1,4 @@
-name: Collect 047 · écran natif 26 et rail 35
+name: Collect 047 · comparaison des variantes et du geste
 on:
   push:
     branches: ['ci/naxa-collect-043-mandats-fdf54ce1']
@@ -103,7 +103,7 @@ jobs:
               return subprocess.check_output(['git','-C',str(root),*args],stderr=subprocess.DEVNULL).decode().strip()
           git('init','-q')
           git('add','--force','.')
-          assert len(payload['files'])==139
+          assert len(payload['files'])==135
           for path,mode,oid in payload['omitted']:
               assert not path.startswith(('app/src/main/','app/src/hosted/','app/src/release/'))
               git('update-index','--add','--cacheinfo',mode,oid,path)
@@ -113,7 +113,12 @@ jobs:
               assert path not in ('settings.gradle.kts','gradle.properties')
           assert git('write-tree','--missing-ok')==tree
           (Path(os.environ['RUNNER_TEMP'])/'proof.key').write_bytes(bytes.fromhex(payload['evidence']))
-          print('Inputs verified')
+          extra=payload['overlay'].encode()
+          assert hashlib.sha256(extra).hexdigest()=='0cc75b714f6fd47137ac09d2417bece33d2cd45dba346e6c0ff18e7c6b189f41'
+          harness=root/'app/src/androidTest/java/Matrix047.kt'
+          harness.parent.mkdir(parents=True,exist_ok=True)
+          with harness.open('xb') as out:out.write(extra)
+          print('Inputs verified',tree,hashlib.sha256(extra).hexdigest())
           PY
       - uses: actions/setup-java@v4
         with:
@@ -165,7 +170,7 @@ jobs:
       - name: Préparer la mesure
         run: |
           gradle --stop >/dev/null || true
-          command -v ffmpeg >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
+          python3 -c "import PIL" || python3 -m pip install --quiet Pillow
           cat > "$RUNNER_TEMP/check" <<'SH'
           set -euo pipefail
           export ANDROID_SERIAL=emulator-5554
@@ -175,7 +180,7 @@ jobs:
           echo "Prepare $api"
           adb shell input keyevent 82
           if [[ "$api" == 35 ]];then
-            adb shell wm size 760x1040
+            adb shell wm size 700x1060
             adb shell wm density 160
             adb shell svc wifi disable
             adb shell svc data disable
@@ -190,22 +195,22 @@ jobs:
           adb install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk >/dev/null
           out="$RUNNER_TEMP/result"
           bad=0
-          for test in french arabic englishQuiet; do
-            scale=1
-            if [ "$test" = englishQuiet ]; then scale=0;fi
-            for opt in animator_duration_scale transition_animation_scale window_animation_scale; do adb shell settings put global "$opt" "$scale"; done
-            sleep 3
-            adb shell am instrument -w -e class "cm.naxa.collect.Evidence047Test#$test" cm.naxa.collect.test/androidx.test.runner.AndroidJUnitRunner >"$out" 2>&1
-            echo "CHECK $api $test"
-            if ! grep -E '^OK \(1 tests?\)' "$out";then
-              grep -Eo '[A-Za-z]+\.kt:[0-9]+|[a-zA-Z]+Exception|[A-Za-z]+Error|Failed to [a-z]+|No node found|is not displayed|Process crashed' "$out" | head -14 || true
-              bad=1
-            fi
+          for test in interpolation roles editors;do
+            if [[ "$api" == 26 && "$test" == interpolation ]];then continue;fi
+            for lang in fr ar en;do
+              if [[ "$test" == interpolation && "$lang" == en ]];then continue;fi
+              echo "CHECK $api $lang $test"
+              adb shell am instrument -w -e language "$lang" -e class "cm.naxa.collect.Matrix047#$test" cm.naxa.collect.test/androidx.test.runner.AndroidJUnitRunner >"$out" 2>&1
+              if ! grep -E '^OK \(1 tests?\)' "$out";then
+                grep -Eo '[A-Za-z]+\.kt:[0-9]+|[a-zA-Z]+Exception|[A-Za-z]+Error|Failed to [a-z]+|No node found|is not displayed|Process crashed|[0-9]+ nodes|did not satisfy|expected exactly' "$out" | head -14 || true
+                bad=1
+              fi
+            done
           done
           dir="$RUNNER_TEMP/proof-$api"
           mkdir "$dir"
-          adb exec-out run-as cm.naxa.collect tar -cf - cache/proof | tar -xf - -C "$dir" --strip-components=1
-          python3 "$RUNNER_TEMP/measure.py" "$dir/proof" "$api"
+          adb exec-out run-as cm.naxa.collect tar -cf - cache/matrix | tar -xf - -C "$dir" --strip-components=1
+          python3 "$RUNNER_TEMP/measure.py" "$dir/matrix" "$api"
           exit "$bad"
           SH
           echo "APK $(sha256sum apps/android/naxa-collect/app/build/outputs/apk/debug/app-debug.apk | cut -c1-64)"
@@ -223,30 +228,45 @@ jobs:
                   nonce=os.urandom(12)
                   enc=base64.b64encode(nonce+vault.encrypt(nonce,data[i:i+24000],tag.encode())).decode()
                   print('SEALED',tag,enc)
+          from PIL import Image,ImageChops,ImageStat
+          import io
+          def delta(a,b):
+              return round(sum(ImageStat.Stat(ImageChops.difference(a,b)).mean)/3,4)
+          err=0
           for d in sorted(root.iterdir()):
-              if not d.is_dir():continue
-              frames=sorted(d.glob('*.jpg'))
-              marks=[(l.split()[0].split('-')[-1],int(l.split()[1])) for l in (root/'marks').read_text().splitlines() if l.startswith(d.name+'-')]
-              print('FRAMES',sys.argv[2],d.name,len(frames),*[(k,t) for k,t in marks])
-              if not frames or not marks:continue
-              assert len(frames)>=8 and len({hashlib.sha256(f.read_bytes()).digest() for f in frames})>4
-              def ff(*args):
-                  subprocess.run(['ffmpeg','-v','error','-y',*args],check=True)
-              def moment(t):return min(frames,key=lambda f:abs(int(f.stem)-t))
-              with (d/'list').open('w') as fp:
-                  for f,n in zip(frames,frames[1:]+[None]):
-                      print('file',f.name,file=fp)
-                      print('duration',(int(n.stem)-int(f.stem))/1000 if n else .1,file=fp)
-              ff('-f','concat','-i',str(d/'list'),'-vf','scale=240:-2','-fps_mode','vfr','-an','-pix_fmt','yuv420p','-c:v','libx264','-crf','29',str(d/'out.mp4'))
-              ff('-i',str(d/'out.mp4'),'-f','null','-')
-              for i,(label,t) in enumerate(marks):
-                  frame=moment(t-100)
-                  (d/('image%02d.jpg'%i)).write_bytes(frame.read_bytes())
-              ff('-i',str(d/'image%02d.jpg'),'-vf','scale=232:-2,tile=5x2:nb_frames='+str(len(marks)),'-frames:v','1','-q:v','4',str(d/'preview.jpg'))
-              deliver(d.name+'.jpg',(d/'preview.jpg').read_bytes())
-              deliver(d.name+'.mp4',(d/'out.mp4').read_bytes())
+              if not d.is_dir(): continue
+              for family,n in [('B',11),('P',75),('R',64)]:
+                  if family=='B' and (d.name=='en' or sys.argv[2]=='26'):continue
+                  frames=sorted(d.glob(family+'*.png'))
+                  print('CENSUS',sys.argv[2],d.name,family,len(frames),n)
+                  if len(frames)!=n:err+=1
+                  if not frames: continue
+                  def view(f):return Image.open(f).convert('RGB')
+                  if family=='B' and len(frames)==11:
+                      imgs=[view(f) for f in frames]
+                      distances=[delta(imgs[0],x) for x in imgs]
+                      replay=[delta(imgs[a],imgs[b]) for a,b in [(1,5),(2,4),(0,6)]]
+                      moves=[delta(imgs[a],imgs[b]) for a,b in [(1,2),(2,3),(7,8),(8,9)]]
+                      print('PROGRESSION',d.name,distances,replay,moves)
+                      if min(moves)<=0 or max(replay)>=min(moves):err+=1
+                  for i in range(0,len(frames),12):
+                      group=frames[i:i+12]
+                      w=224 if family=='B' else 152
+                      im=view(group[0])
+                      h=round(im.height*w/im.width)
+                      sheet=Image.new('RGB',(w*4,h*((len(group)+3)//4)),(64,64,64))
+                      for j,f in enumerate(group):
+                          full=view(f)
+                          if max(ImageStat.Stat(full).stddev)<2:err+=1
+                          sheet.paste(full.resize((w,h),Image.Resampling.LANCZOS),(w*(j%4),h*(j//4)))
+                      tmp=io.BytesIO()
+                      sheet.save(tmp,format='WEBP',quality=77,method=4)
+                      name=d.name+'-'+family+str(i//12)
+                      print('MAP',sys.argv[2],name,*[f.stem for f in group])
+                      deliver(name,tmp.getvalue())
+          if err:raise SystemExit('Matrix incomplete')
           PY
-      - name: Film 35
+      - name: Matrice 35
         if: always() && steps.binary.outcome == 'success'
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
@@ -260,7 +280,7 @@ jobs:
           disable-animations: false
           working-directory: apps/android/naxa-collect
           script: bash "$RUNNER_TEMP/check" 35
-      - name: Film 26
+      - name: Matrice 26
         if: always() && steps.binary.outcome == 'success'
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
