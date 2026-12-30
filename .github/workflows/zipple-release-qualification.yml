@@ -1,0 +1,102 @@
+name: ZippLe · qualification du raccordement 107
+on:
+  push:
+    branches: ['ci/zipple-android-refonte-service']
+    paths: ['.github/workflows/zipple-release-qualification.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  isolated:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - id: recipient
+        run: |
+          umask 077
+          python - <<'PY'
+          import os,pathlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives.serialization import Encoding,PrivateFormat,PublicFormat,NoEncryption
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'zipple-release-private'
+          p.mkdir(mode=0o700,exist_ok=False)
+          key=X25519PrivateKey.generate()
+          (p/'receiver.key').write_bytes(key.private_bytes(Encoding.Raw,PrivateFormat.Raw,NoEncryption()))
+          pub=key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw).hex()
+          (p/'receiver.pub').write_text(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f: f.write('key='+pub+'\n')
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: zprelease-${{ steps.recipient.outputs.key }}
+          path: ${{ runner.temp }}/zipple-release-private/receiver.pub
+          retention-days: 1
+      - name: Receive and authenticate exact private collaboration fixtures
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          python - <<'PY'
+          import os,json,base64,hashlib,time,pathlib,urllib.request,urllib.error,zlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'zipple-release-private'
+          key=X25519PrivateKey.from_private_bytes((root/'receiver.key').read_bytes())
+          pub=(root/'receiver.pub').read_text()
+          assert os.environ['GITHUB_REF']=='refs/heads/ci/zipple-android-refonte-service'
+          event=json.loads(pathlib.Path(os.environ['GITHUB_EVENT_PATH']).read_text())['repository']
+          assert event['full_name']=='kenzimayaka-glitch/NAXA' and event['private'] is False
+          run=os.environ['GITHUB_RUN_ID']
+          def get(path):
+              req=urllib.request.Request('https://api.github.com/repos/kenzimayaka-glitch/NAXA/'+path,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github+json'})
+              with urllib.request.urlopen(req,timeout=20) as response: return json.load(response)
+          path='contents/.github/zipple/release-'+run+'.json?ref=ci%2Fzipple-android-refonte-service'
+          for _ in range(120):
+              try:
+                  manifest=json.loads(base64.b64decode(get(path)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,429): raise
+                  time.sleep(5)
+          else: raise SystemExit('No one-use encrypted transfer')
+          assert manifest['recipient']==pub and manifest['run']==run and manifest['source']=='3d3c476539ce7dc98fdb4d17147cebbc34002588'
+          refs=manifest['blobs']; assert 1<=len(refs)<=80 and len(refs)==len(set(refs))
+          expected={"docs/apps/zipple/n2-n5/business-gateway.mjs":"3d110beabf6fd3820615cf4cf19c20e08e3c93db","docs/apps/zipple/n2-n5/edge-coordinated-107/legacy-v9.mjs":"ecd0717ca0b99f0df9a428239bd2273993f0f6df","docs/apps/zipple/n2-n5/edge-coordinated-107/profile.mjs":"2181902b2b4a6101fa45a35b1b576bd9bcb75032","docs/apps/zipple/n2-n5/edge-coordinated-107/security-read.mjs":"ba77579ce273869dc5529d8970abf38de7cc1d58","docs/apps/zipple/n2-n5/edge-coordinated-107/briefing.mjs":"f6ed2e8f1a3b8182dde2f82852f02b38b3b43669","docs/apps/zipple/n2-n5/edge-coordinated-107/profile.test.mjs":"f3c7b91baaa49628b0bf30b461aff55d03844f51","docs/apps/zipple/n2-n5/edge-coordinated-107/index.mjs":"8587b9a5dd04cd66419cdb8fc321dd18a0a06b24","docs/apps/zipple/n2-n5/edge-coordinated-107/release.mjs":"d4838a3fb9e390d15db3c0d4a17d2e70cd7e3513","docs/apps/zipple/n2-n5/edge-coordinated-107/release-entry.mjs":"cd30309d71920fdfb68330053b322ec49f61943f","docs/apps/zipple/n2-n5/edge-coordinated-107/release.test.mjs":"eef7b5cd0bee39168a129b7be498d9e8918b7ff7"}
+          parts={}
+          for sha in refs:
+              b=base64.b64decode(get('git/blobs/'+sha)['content'])
+              assert hashlib.sha1(b'blob %d\0'%len(b)+b).hexdigest()==sha
+              aes=hashlib.sha256(key.exchange(X25519PublicKey.from_public_bytes(b[:32]))).digest()
+              data=json.loads(zlib.decompress(AESGCM(aes).decrypt(b[32:44],b[44:],('zipple-release:'+run).encode())))
+              assert data['source']=='3d3c476539ce7dc98fdb4d17147cebbc34002588'
+              for piece in data['pieces']:
+                  path=piece['path'];i=piece['index'];n=piece['total']
+                  assert path in expected and 0<=i<n<=10
+                  v=parts.setdefault(path,{})
+                  assert i not in v
+                  v[i]=(n,piece['text'])
+          assert set(parts)==set(expected)
+          for n,sha in expected.items():
+              v=parts[n];total=v[0][0];assert set(v)==set(range(total)) and all(x[0]==total for x in v.values())
+              raw=''.join(v[i][1] for i in range(total)).encode()
+              assert hashlib.sha1(b'blob %d\0'%len(raw)+raw).hexdigest()==sha
+              p=root/pathlib.PurePosixPath(n);assert p.resolve().is_relative_to(root.resolve())
+              p.parent.mkdir(mode=0o700,parents=True,exist_ok=True);p.write_bytes(raw)
+          (root/'receiver.key').unlink()
+          print('PROOF',manifest['source'],len(expected),'private objects verified')
+          PY
+      - name: Verify isolated router contracts
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/zipple-release-private"
+          cd "$root/docs/apps/zipple/n2-n5"
+          if node --test edge-coordinated-107/profile.test.mjs edge-coordinated-107/release.test.mjs >"$root/router.log" 2>&1; then
+            grep -E '^(ok |# tests |# pass |# fail )' "$root/router.log"
+          else
+            grep -E '^(not ok |# tests |# pass |# fail |  error:|  code:|  expected:|  actual:)' "$root/router.log" || true
+            exit 1
+          fi
+      - name: Clear private staged input
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/zipple-release-private"
