@@ -1,0 +1,82 @@
+name: BootiK · qualification ciblée du catalogue de réception
+on:
+  push:
+    branches: [qa/bootik-receive-fixed-catalog-20261230]
+    paths: ['.github/workflows/bootik-receive-fixed-catalog-20261230.yml']
+permissions:
+  contents: read
+jobs:
+  projection:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/qa/bootik-receive-fixed-catalog-20261230'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Créer un canal éphémère de recette
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          k=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(k.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=k.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-bootik-receive-fixed-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Recevoir l'entrée unique sous enveloppe
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-bootik-receive-fixed.json?ref=qa%2Fbootik-receive-fixed-catalog-20261230'
+          url='https://api.github.com/repos/'+os.environ['GITHUB_REPOSITORY']+'/'+dest
+          for i in range(55):
+              try:
+                  req=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN']})
+                  with urllib.request.urlopen(req,timeout=15) as r: data=base64.b64decode(json.loads(base64.b64decode(json.load(r)['content']))['ciphertext'])
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503): raise
+                  time.sleep(5)
+          else: raise SystemExit('Entrée chiffrée absente')
+          f=Path(os.environ['RUNNER_TEMP'])/'one-use.key'
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+          plain=AESGCM(aes).decrypt(data[32:44],data[44:],None)
+          assert hashlib.sha256(plain).hexdigest()=='a0a53eb5c9ce7a9c4c95c119736dd574213c751d17e7275d5df18aca2c6b6f68'
+          pkg=json.loads(zlib.decompress(plain))
+          for k in ['migration','fixture','check']: Path(k+'.sql').write_text(pkg[k])
+          print('Source de référence vérifiée sous enveloppe.')
+          PY
+      - name: PostgreSQL isolé · catalogue borné
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir=$(mktemp -d)
+          sudo chown 999:999 "$dir"
+          sudo chmod 755 "$dir"
+          name="bootik-fixed-$GITHUB_RUN_ID"
+          docker run -d --network none --name "$name" -u postgres --entrypoint bash -v "$dir:/socket" postgres:17 -ec 'initdb -D /tmp/cluster --auth-local=trust --auth-host=reject >/dev/null; exec postgres -D /tmp/cluster -k /socket -c listen_addresses=""' >/dev/null
+          trap 'docker rm -f "$name" >/dev/null; rm -f fixture.sql migration.sql check.sql' EXIT
+          export PGHOST="$dir" PGUSER=postgres PGDATABASE=bootik_fixed_test
+          for i in $(seq 1 40); do pg_isready -d postgres >/dev/null && break; sleep 1; done
+          createdb "$PGDATABASE"
+          psql -X -v ON_ERROR_STOP=1 -q -f fixture.sql -f migration.sql -f check.sql > "$RUNNER_TEMP/bootik-check.log" 2>&1 || { grep -E 'ERROR|FATAL|permission denied' "$RUNNER_TEMP/bootik-check.log" | cut -c1-180; exit 1; }
+          grep BOOTIK_FIXED_WRAPPER_OK "$RUNNER_TEMP/bootik-check.log"
