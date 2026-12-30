@@ -1,4 +1,4 @@
-name: NAXA Plus 17 · Parcours Android isolés
+name: NAXA Plus 17 · Qualification de la distribution sans signature
 on:
   push:
     branches: [ci/np17-immersif-3012-c9fd06c8]
@@ -9,11 +9,11 @@ jobs:
   entry:
     runs-on: ubuntu-latest
     timeout-minutes: 65
-    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/np17-immersif-3012-c9fd06c8' && github.run_attempt == 1 && github.event.before == '636a78f90aa67b7742f16be9028a1825acd1b7a2'
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/np17-immersif-3012-c9fd06c8' && github.run_attempt == 1 && github.event.before == '806fa94263eb5c21d8a14426dbd9dce7b1e52c27'
     env:
       APP: naxaplus17
       SOURCE: 24fce8130ddae765959fdcb231b4a17f394136fc
-      CHECKSUM: c304cf88a902f86d2b5022dd73e00f6c2ad8d583737ecbdd903fb19a14bb3fdbf04a55055fd3d72f7eafd50aff5e1ff2776f35f3c9b04278fa317e8ed6fa790c
+      CHECKSUM: ee18c6bd6d9fab206c921d14976d29fa5dea04f38845e88f9e021620d818e277d8779f0a77bc33a6c3ae0fb0e6172dee4646f14aa792ba304b2a894086507a64
     steps:
       - name: Préparer le canal éphémère du runner
         id: delivery
@@ -86,7 +86,12 @@ jobs:
               if p.startswith(('docs/','android/app/src/debug/','android/app/src/androidTest/','android/app/src/test/')):continue
               prod.append((p,digest,size))
           Path("proof/source.json").write_text(json.dumps(dict(source=pkg['ref'],lab=pkg['lab'],inputs=prod)))
-          print('Entrées vérifiées',len(prod),len(pkg['manifest'])-len(prod))
+          assert len(prod)==len(pkg['manifest'])==338
+          assert not any('/debug/' in x[0] or '/androidTest/' in x[0] or '/test/' in x[0] or 'pilot.py' in x[0] or x[0].startswith(('docs/', 'public/')) for x in prod)
+          for folder in ('test','debug','androidTest','visualTest','journeyTest'):
+              assert not Path("android/app/src",folder).exists()
+          Path("proof/release.tsv").write_text('\n'.join('%s\t%s\t%s'%(h,b,p) for p,h,b in sorted(prod))+'\n')
+          print('Entrées vérifiées',len(prod),0)
           PY
       - uses: actions/setup-java@v4
         with:
@@ -96,126 +101,252 @@ jobs:
         with:
           gradle-version: '8.14.3'
           cache-disabled: true
-      - name: Préparer les seuls instruments du pilote
+      - name: Contrôle Release sans signature
+        if: ${{ !cancelled() && hashFiles('android/app/build.gradle.kts') != '' }}
+        env:
+          NAXA_BASE_URL: https://naxa-plus.naxa-home.workers.dev
         run: |
-          mkdir -p android/app/src/androidTest/java/cm/naxa/app
-          cp docs/audits/20261230-ui-cumulative/RealRoutes17Test.kt android/app/src/androidTest/java/cm/naxa/app/
-          python3 -m py_compile docs/audits/20261230-ui-cumulative/pilot.py
-          mv android/app/google-services.json "$RUNNER_TEMP/public-config.json"
-      - name: Assemble lab only
-        working-directory: android
-        run: |
-          mkdir -p app/src/debug/res/{raw,xml}
-          openssl req -x509 -newkey rsa:2048 -nodes -keyout "$RUNNER_TEMP/qa.key" -out app/src/debug/res/raw/lab.pem -days 1 -subj '/CN=127.0.0.1' -addext 'subjectAltName=IP:127.0.0.1' >/dev/null 2>&1
-          sed -i 's|<application$|<application android:networkSecurityConfig="@xml/lab_trust"|' app/src/debug/AndroidManifest.xml
-          echo '<network-security-config><domain-config cleartextTrafficPermitted="false"><domain>127.0.0.1</domain><trust-anchors><certificates src="@raw/lab"/></trust-anchors></domain-config></network-security-config>' > app/src/debug/res/xml/lab_trust.xml
-          gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process -PNAXA_PARALLEL_ALPHA=true -PNAXA_BASE_URL=https://127.0.0.1:3000 -PSUPABASE_URL=https://127.0.0.1:3000 -PSUPABASE_ANON_KEY=lab-only :app:assembleDebug :app:assembleDebugAndroidTest
-      - name: Préparer le banc éphémère
-        run: |
-          sudo chmod 666 /dev/kvm
-          sha256sum android/app/build/outputs/apk/debug/*.apk android/app/build/outputs/apk/androidTest/debug/*.apk | tee proof/apk.sha256
-          cat > run-tests.sh <<'RUN'
           set -euo pipefail
-          pkg=cm.naxa.app.alpha4
-          out=$PWD/proof/$1
-          mkdir -p "$out"
-          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "$1"
-          adb install -t "$(find android/app/build/outputs/apk/debug -name '*.apk'|head -1)"
-          adb install -t "$(find android/app/build/outputs/apk/androidTest/debug -name '*.apk'|head -1)"
-          adb shell wm size 720x1560
-          adb shell wm density 320
-          adb shell settings put system font_scale 1.0
-          adb shell settings put global window_animation_scale 1
-          adb shell settings put global transition_animation_scale 1
-          adb shell settings put global animator_duration_scale 1
-          adb shell input keyevent 82
-          adb reverse tcp:3000 tcp:3000
-          home=$PWD
-          challenge=$(python3 -c "import secrets;print(100000+secrets.randbelow(900000))")
-          (cd "$out" && exec python3 -u "$home/docs/audits/20261230-ui-cumulative/pilot.py" "$home/android/app/src/debug/res/raw/lab.pem" "$RUNNER_TEMP/qa.key" "$challenge" --captions-limited) &
-          server=$!
-          cleanup(){
-            touch "$out/stop"
-            wait "$server" || true
-            adb reverse --remove tcp:3000 || true
-          }
-          trap cleanup EXIT
-          sleep 1
-          kill -0 "$server"
-          failures=0
-          for stage in comptable-limitedperiod
-          do
-            role=${stage%%-*}
-            mode=${stage#*-}
-            adb shell am force-stop "$pkg"
-            adb shell pm clear "$pkg" | grep -q Success
-            case "$mode" in
-              large*|calendar*|big*) scale=2.0; motion=0 ;;
-              extended*) scale=1.3; motion=1 ;;
-              *) scale=1.0; motion=1 ;;
-            esac
-            case "$mode" in
-              *ar|midnight*) night=yes ;;
-              *) night=no ;;
-            esac
-            adb shell settings put system font_scale "$scale"
-            adb shell settings put global animator_duration_scale "$motion"
-            adb shell settings put global transition_animation_scale "$motion"
-            adb shell settings put global window_animation_scale "$motion"
-            adb shell cmd uimode night "$night" || true
-            case "$mode" in
-              bigkey*) adb shell settings put secure show_ime_with_hard_keyboard 1 ;;
-              *) adb shell settings put secure show_ime_with_hard_keyboard 0 ;;
-            esac
-            adb shell input keyevent 82
-            dir="$out/$stage"
-            mkdir -p "$dir"
-            echo "Profil $stage"
-            rm_marker="$dir/stopwatch"
-            (
-              case "$mode" in
-                access|agent|reset|nocam|protected|team|options|guardedvisit|guardedsecurity|guardedbill|bigguardedbillar|extendedguardedbillen|guardedstaff|guardedeyes|extendedsetupen|bigsetupar) exit 0 ;;
-              esac
-              for x in {1..125}; do
-                if [ -f "$rm_marker" ]; then exit 0; fi
-                if adb exec-out run-as "$pkg" cat files/naxa-observe/steps.txt 2>/dev/null | grep -Fq "movie $role"; then
-                  exec adb shell screenrecord --size 540x1170 --bit-rate 950000 --time-limit 161 "/sdcard/np17-$stage.mp4" >/dev/null
-                fi
-                sleep .5
-              done
-            ) &
-            movie=$!
-            timeout 420 adb shell am instrument -w -e profile "$role" -e case "$mode" -e challenge "$challenge" -e class cm.naxa.app.RealRoutes17Test "$pkg.test/androidx.test.runner.AndroidJUnitRunner" >"$dir/test.txt" 2>&1 || true
-            touch "$rm_marker"
-            adb shell pkill -INT screenrecord || true
-            wait "$movie" || true
-            if adb shell test -s "/sdcard/np17-$stage.mp4"; then
-              adb pull "/sdcard/np17-$stage.mp4" "$dir/$stage.mp4"
-            fi
-            adb exec-out run-as "$pkg" tar -cf - files/naxa-observe 2>/dev/null | tar -xf - -C "$dir" --strip-components=2 || true
-            find "$dir" -name '*.png' | wc -l
-            if ! grep -Fq 'OK (1 test)' "$dir/test.txt" || ! grep -Eq " (done $role|tour-complete)$" "$dir/steps.txt"; then
-              echo "À revoir pour $role"
-              failures=$((failures+1))
-              grep -Eo 'RealRoutes17Test.kt:[0-9]+|[a-zA-Z]+(Error|Exception)' "$dir/test.txt" | head -8 || true
-              if [ "$failures" -ge 3 ] && [ ! -e "$dir/steps.txt" ]; then break; fi
-            fi
-          done
-          test "$failures" = 0
-          RUN
-      - uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 26
-          avd-name: npui26
-          cores: 2
-          disable-animations: false
-          ram-size: 3072M
-          target: google_apis
-          profile: pixel_2
-          arch: x86_64
-          emulator-options: -no-window -no-audio -no-boot-anim -gpu off -feature -Vulkan -no-snapshot -camera-back none
-          script: timeout 2480 bash run-tests.sh 26
-      - name: Sceller les relevés du seul pilote
+          mkdir -p proof
+          python3 - <<'PY'
+          import json,base64,os
+          v=json.load(open("wrangler.jsonc"))["vars"]
+          url=v["NEXT_PUBLIC_SUPABASE_URL"]
+          key=v["NEXT_PUBLIC_SUPABASE_ANON_KEY"]
+          project=v["FIREBASE_PROJECT_ID"]
+          assert url=="https://eouwtuusnsuxaejsxknf.supabase.co", "Wrong NAXA production project"
+          if not key.startswith("sb_publishable_"):
+              payload=key.split(".")[1]
+              claims=json.loads(base64.urlsafe_b64decode(payload+"="*(-len(payload)%4)))
+              assert claims["role"]=="anon" and claims["ref"]=="eouwtuusnsuxaejsxknf", "Not the public anonymous key"
+          assert project==json.load(open("android/app/google-services.json"))["project_info"]["project_id"]
+          import re
+          assert all(re.fullmatch(r"[A-Za-z0-9:/._-]+",x) for x in (url,key,project))
+          with open(os.environ["RUNNER_TEMP"]+"/public-settings","a") as out:
+              out.write("SUPABASE_URL="+url+"\nSUPABASE_ANON_KEY="+key+"\nFIREBASE_PROJECT_ID="+project+"\n")
+          PY
+
+          set -a
+          source "$RUNNER_TEMP/public-settings"
+          set +a
+          gradle -p android --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process :app:lintRelease :app:assembleRelease :app:dependencies --configuration releaseRuntimeClasspath --console=plain | tee "$RUNNER_TEMP/np17-release.log" | sed '/^> Task :app:dependencies/,$d'
+          python3 - "$RUNNER_TEMP/np17-release.log" <<'RUNTIME'
+          import re,sys
+          from pathlib import Path
+          versions=set()
+          seen=False
+          for line in Path(sys.argv[1]).read_text().splitlines():
+              if line.startswith("releaseRuntimeClasspath -"): seen=True
+              if not seen: continue
+              if line.startswith('> Task ') or line.startswith("BUILD "): break
+              match=re.match(r'^[| +\\-]+([A-Za-z0-9_.-]+):([A-Za-z0-9_.-]+)(?::([^\s(]+))?(?: -> ([^\s(]+))?',line)
+              if not match: continue
+              group,module,requested,bound=match.groups()
+              resolved=bound or requested
+              if not resolved or '(c)' in line: continue
+              if not re.fullmatch('[A-Za-z0-9_.:+-]+',resolved): continue
+              versions.add((group,module,resolved))
+          out=Path("proof/runtime.tsv")
+          out.write_text(''.join('\t'.join(t)+'\n' for t in sorted(versions)))
+          print("Dépendances Release recensées",len(versions))
+          RUNTIME
+          apk=android/app/build/outputs/apk/release/app-release-unsigned.apk
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$tools/aapt" dump badging "$apk" > meta
+          cp android/app/build/reports/lint-results-release.txt proof/lint.txt
+          grep "^package: name='cm.naxa.app' versionCode='17' versionName='1.0.8'" meta | tee proof/variant.txt
+          grep "^targetSdkVersion:'35'" meta | tee -a proof/variant.txt
+          if grep -q 'application-debuggable' meta; then exit 1; fi
+          "$tools/zipalign" -c -P 16 4 "$apk"
+          if "$tools/apksigner" verify "$apk" 2>/dev/null; then exit 1; fi
+          sha256sum "$apk" >> proof/variant.txt
+          echo "zipalign OK, debuggable false, unsigned" >> proof/variant.txt
+          grep -E 'errors?, [0-9]+ warnings?' android/app/build/reports/lint-results-release.txt | tail -1 >> proof/variant.txt || true
+          grep "^sdkVersion:'26'" meta >> proof/variant.txt
+          "$tools/aapt" dump xmltree "$apk" AndroidManifest.xml > proof/manifest.txt
+          grep -F 'cm.naxa.app.MainActivity' proof/manifest.txt >/dev/null
+          grep -F 'android.intent.category.LAUNCHER' proof/manifest.txt >/dev/null
+          if grep -E 'alpha4|lab_trust|127\.0\.0\.1|androidx.test|10\.0\.2\.2' proof/manifest.txt; then exit 1; fi
+          python3 - <<'PY'
+          from pathlib import Path
+          import zipfile,hashlib
+          p=Path("android/app/build/outputs/apk/release/app-release-unsigned.apk")
+          with zipfile.ZipFile(p) as z:
+              assert z.testzip() is None and len(z.namelist())==len(set(z.namelist()))
+              faq=Path('android/app/src/main/res/raw/naxa_faq.json').read_bytes()
+              items=[n for n in z.namelist() if n.startswith("res/") and n.endswith(".json") and z.read(n)==faq]
+              assert len(items)==1
+              print("FAQ17",items[0],hashlib.sha256(faq).hexdigest(),file=open('proof/variant.txt','a'))
+              assert not any(n.endswith(('.SF','.RSA','.DSA','.EC','lab.pem','lab_trust.xml')) for n in z.namelist())
+              dex=[n for n in z.namelist() if n.endswith(".dex")]
+              for n in dex:
+                  data=z.read(n)
+                  assert not any(s in data for s in (b"lab-only",b"bench16SkipArt", b"NP16Cold", b"EntryRole16Test", b"EntryControl16Test",b"cm.naxa.app.alpha4",b"ReadOnlyInventory16Test",b"demoInventaire16",b"PrivateNotice17Test",b"LabAndroidStorage",b"Pilot17Test",b"ConnectedServiceReportTest",b"CountAccess17Test",b"EntryReader17Test",b"RoleGate17Test",b"fixture-local",b"RealRoutes17Test",b"TestAbilityRunner",b"approval-fixture",b"atelier@example.invalid",b"CentreReading17Test",b"ProductFrame17Test",b"PublicCatalogFrame17Test",b"OriginalPolicy17Test",b"RealRoutes17Test",b"naxa-observe",b"ATELIER-25",b"fixture-placeholder",b"Officine Atelier",b"CONV ATELIER",b"Gourde Atelier",b"ApprovalReturn17Test"))
+              with open('proof/content-release.tsv','w') as t:
+                  for n in sorted(z.namelist()):
+                      if n!='META-INF/MANIFEST.MF':
+                          print(hashlib.sha256(z.read(n)).hexdigest(),n,sep='\t',file=t)
+              print("APK bytes",p.stat().st_size,"dex",len(dex),"no lab markers",file=open("proof/variant.txt","a"))
+          PY
+          cat proof/variant.txt
+          awk -F '\t' '$2 ~ /^classes[0-9]*[.]dex$/ {print "CONTENU17",$1,$2}' proof/content-release.tsv
+          awk -F '\t' '$2 !~ /^classes[0-9]*[.]dex$/' proof/content-release.tsv | sha256sum | sed 's/^/RESSOURCES17 /'
+          wc -l proof/content-release.tsv
+          python3 - <<'PY'
+          from pathlib import Path
+          import zipfile
+          with zipfile.ZipFile('android/app/build/outputs/apk/release/app-release-unsigned.apk') as z:
+              data = [z.read(n) for n in z.namelist() if n.endswith('.dex')]
+              for marker in (b'private.notice.v1', b'cm.naxa.app.PRIVATE_NOTICE.', b'explicit_version_choice_v2', b'cm.naxa.app.VERSION_DOWNLOAD'):
+                  assert any(marker in d for d in data)
+              print('DEX17 four notice markers present')
+          for l in Path('android/app/build/reports/lint-results-release.txt').read_text().splitlines():
+              if ': Warning:' in l and any(('/'+f+'.kt:') in l for f in ('MainActivity','FcmRegistrationRepository','PrivateNoticeActions','NaxaReleaseConsent','NaxaFirebaseMessagingService','AuthRepository','SecureTokenStore','AlertCopy','NativeCashWithdrawal','InventoryPages','NativePlan','NativePersonal','StoreLanguage','NaxaJourneyUx')):
+                  print('LINT17',l.split(': Warning:')[0].split('/')[-1],l.rsplit('[',1)[-1][:60])
+          PY
+          grep -E 'assets/dexopt|classes[0-9]*[.]dex' proof/content-release.tsv | sed 's/^/DELTA17 /'
+          sha256sum proof/release.tsv proof/content-release.tsv proof/manifest.txt proof/variant.txt | tee proof/hashes.txt
+          grep -F "android.intent.action.MAIN" proof/manifest.txt >/dev/null
+          grep -E 'android:(allowBackup|usesCleartextTraffic|supportsRtl|enableOnBackInvokedCallback|dataExtractionRules|windowSoftInputMode)' proof/manifest.txt > proof/protections.txt
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          controls=Path('proof/protections.txt').read_text().splitlines()
+          for key,expected in [('allowBackup',False),('usesCleartextTraffic',False),('supportsRtl',True),('enableOnBackInvokedCallback',True)]:
+              found=[s for s in controls if 'android:'+key+'(' in s]
+              assert found,key
+              assert any(bool(int(v,16))==expected for line in found for v in re.findall(r'0x([0-9a-fA-F]+)$',line)),key
+          assert any('android:dataExtractionRules' in s for s in controls)
+          assert any('android:windowSoftInputMode' in s for s in controls)
+          PY
+          cat > proof/controle.py <<'RELECTURE'
+          """Read-only checks for the NAXA+ 17 release handoff. No signing or publication."""
+          import hashlib
+          import pathlib
+          import re
+          import subprocess
+          import sys
+          import zipfile
+          
+          ROOT = pathlib.Path(__file__).resolve().parent
+          SOURCE = "24fce8130ddae765959fdcb231b4a17f394136fc"
+          CERT = "7a63082628aaeceee3d0965adb678939f5ef2c5de18d666172d3e300736c52b0"
+          
+          
+          def verify(ok, cause):
+              if not ok:
+                  raise SystemExit(cause)
+          
+          
+          def run(*cmd):
+              return subprocess.check_output(cmd, text=True, stderr=subprocess.STDOUT)
+          
+          
+          PRIOR = "5f141e96c3d17c23220f20ff3f71c44b3330b2d0274af79e39e0d7e6c2e2dc09"
+          UNSIGNED = "@UNSIGNED@"
+          TABLE = "2b6711e0d04c226c9063688d24ae6de99c018e540d6f3808e52b7d6264a6d63e"
+          CONTENT = "@ENTRIES@"
+          
+          
+          def sha(path):
+              with path.open("rb") as stream:
+                  h = hashlib.sha256()
+                  for data in iter(lambda: stream.read(1024*1024), b""):
+                      h.update(data)
+                  return h.hexdigest()
+          
+          
+          def frozen():
+              inventory = ROOT / "content-release.tsv"
+              verify(sha(inventory) == CONTENT, "Inventaire du contenu modifié")
+              rows = [row.split("\t", 1) for row in inventory.read_text(encoding="utf-8").splitlines()]
+              digest = {name: checksum for checksum, name in rows}
+              verify(len(rows) == len(digest) == 640, "Entrées de contenu manquantes ou dupliquées")
+              for key in ("AndroidManifest.xml", "classes.dex", "resources.arsc"):
+                  verify(key in digest, key)
+              return digest
+          
+          
+          def check_sources():
+              verify(sha(ROOT / "release.tsv") == TABLE, "Inventaire des sources modifié")
+              frozen()
+              items = (ROOT / "release.tsv").read_text(encoding="utf-8").splitlines()
+              verify(len(items) == 338, "Manifeste incomplet")
+              seen = set()
+              for item in items:
+                  sha, size, path = item.split("\t")
+                  verify(path not in seen and not any(bad in path for bad in ("/debug/", "/androidTest/", "/visualTest/")), path)
+                  seen.add(path)
+                  target = pathlib.Path(path)
+                  verify(target.is_file() and not target.is_symlink() and target.resolve().is_relative_to(pathlib.Path.cwd()), path)
+                  verify(not target.is_absolute() and ".." not in target.parts, path)
+                  data = target.read_bytes()
+                  verify(len(data) == int(size), path)
+                  verify(hashlib.sha1(("blob %d\0" % len(data)).encode() + data).hexdigest() == sha, path)
+              print("338 sources vérifiées", SOURCE)
+          
+          
+          def inspect(file, signed, previous=False):
+              apk = pathlib.Path(file).resolve(strict=True)
+              badging = run("aapt", "dump", "badging", str(apk))
+              expected = PRIOR if previous else None if signed else UNSIGNED
+              if expected:
+                  verify(sha(apk) == expected, "Empreinte du fichier hors gel")
+              code, version = (16,"1.0.7") if previous else (17,"1.0.8")
+              for field in ("name='cm.naxa.app'", f"versionCode='{code}'", f"versionName='{version}'"):
+                  verify(field in badging.splitlines()[0], field)
+              verify("application-debuggable" not in badging, "Paquet débogable")
+              verify("sdkVersion:'26'" in badging, "minSdk")
+              verify("targetSdkVersion:'35'" in badging, "targetSdk")
+              run("zipalign", "-c", "-P", "16", "4", str(apk))
+              if signed:
+                  proof = run("apksigner", "verify", "--verbose", "--print-certs", str(apk))
+                  ids = re.findall(r"Signer #\d+ certificate SHA-256 digest: ([a-fA-F0-9]+)", proof)
+                  verify([s.lower() for s in ids] == [CERT], "Certificat inattendu")
+                  for scheme in ("v2", "v3"):
+                      verify(re.search(r"Verified using " + scheme + r" scheme[^\n]*: true", proof), scheme)
+              else:
+                  result = subprocess.run(["apksigner", "verify", str(apk)], capture_output=True)
+                  verify(result.returncode != 0, "Le candidat est déjà signé")
+              with zipfile.ZipFile(apk) as z:
+                  verify(z.testzip() is None and len(z.namelist()) == len(set(z.namelist())), "Archive incorrecte")
+                  files = {name: hashlib.sha256(z.read(name)).hexdigest() for name in z.namelist()
+                           if not re.fullmatch(r"META-INF/(MANIFEST\.MF|[^/]+\.(SF|RSA|DSA|EC))", name)}
+              if not previous:
+                  verify(files == frozen(), "Contenu en dehors du gel")
+              print(apk.name, apk.stat().st_size, sha(apk))
+              return files
+          
+          
+          if __name__ == "__main__":
+              verify(len(sys.argv) in (1, 2, 3, 4), "Usage: python3 controle.py [17-non-signe.apk [17-signe.apk [16-original.apk]]]")
+              check_sources()
+              if len(sys.argv) >= 2:
+                  original = inspect(sys.argv[1], False)
+                  if len(sys.argv) >= 3:
+                      verify(original == inspect(sys.argv[2], True), "Contenu modifié")
+                      print("Identité, signature et contenu vérifiés")
+          
+                      if len(sys.argv) == 4:
+                          inspect(sys.argv[3], True, previous=True)
+                          print("Origine 16 contrôlée. Aucun essai de mise à niveau par cet outil.")
+          RELECTURE
+          python3 - "$apk" <<'FREEZE'
+          import sys,hashlib
+          from pathlib import Path
+          f=Path("proof/controle.py")
+          code=f.read_text()
+          for key,p in (("@UNSIGNED@",Path(sys.argv[1])),("@ENTRIES@",Path("proof/content-release.tsv"))):
+              assert code.count(key)==1
+              code=code.replace(key,hashlib.sha256(p.read_bytes()).hexdigest())
+          f.write_text(code)
+          FREEZE
+          PATH="$tools:$PATH" python3 proof/controle.py "$apk" | tee proof/kit-validation.txt
+          sha512sum proof/controle.py >> proof/kit-validation.txt
+          sha256sum proof/controle.py >> proof/kit-validation.txt
+          wc -l proof/release.tsv
+          echo "Distribution vérifiée sans signature, sans publication."
+      - name: Sceller les relevés de la version à signer
         if: ${{ always() && hashFiles('proof/source.json') != '' }}
         run: |
           python3 - <<'PY'
