@@ -1,4 +1,4 @@
-name: ZippLe · règlement composite fictif
+name: ZippLe · OCR et consentement RTL
 on:
   push:
     branches: ['ci/zipple-android-refonte-service']
@@ -24,7 +24,7 @@ jobs:
       PGPASSWORD: isolated-fixture
       PGDATABASE: connect_qa
       APP: zipple-android
-      CHECKSUM: 72613986dfc5a437ac285e7eb56ada49586b82aefb4beb1d7126ed485eb683e0
+      CHECKSUM: 0841da6d5d1af8261f811115e0d6c3e00a1a253d63d94717c773a6587e62b9ca
       SOURCE: 3f92368885282f0fa7c94621195e8ea083a376e0
       ORG_GRADLE_PROJECT_ZIPPLE_API_URL: https://127.0.0.1:4443/gateway
       ORG_GRADLE_PROJECT_ZIPPLE_BUSINESS_API_URL: https://127.0.0.1:4443/zipple-business
@@ -148,9 +148,15 @@ jobs:
           entries['apps/web/zipple/public/zipple-dining/index.json']='41f25ee6c3e1ff8403c3f8665eb0c03e2c3ffd0c'
           bundle=hashlib.sha256(''.join(entries[p]+'  '+p+'\n' for p in sorted(entries)).encode()).hexdigest()
           print('MANIFEST',len(entries),bundle)
+          path=Path('source/apps/android/zipple/src/main/java/cm/naxa/zipple/ZippleBriefingPanel.kt')
+          path.write_text(pkg['trial'])
+          b=path.read_bytes()
+          entries[str(path.relative_to("source"))]=hashlib.sha1(b'blob %d\0'%len(b)+b).hexdigest()
+          print('TRIAL',entries[str(path.relative_to("source"))],hashlib.sha256(''.join(entries[p]+'  '+p+'\n' for p in sorted(entries)).encode()).hexdigest())
           if pkg['lab']:
               lab=Path('source/apps/android/zipple/src/androidTest/java/cm/naxa/zipple/ZippleLabTest.kt')
               lab.write_text(pkg['lab'])
+              lab.with_name("Before.kt").write_text(pkg['prior'])
               nonce=Path('source/apps/android/zipple/src/androidTest/assets/nonce.txt')
               nonce.parent.mkdir(parents=True,exist_ok=True)
               nonce.write_text(os.urandom(32).hex())
@@ -161,16 +167,101 @@ jobs:
       - name: Contrats
         run: |
           node --check fixture.mjs
-          (cd docs/apps/zipple && bash ../../../socle.sh)
-          failed=0
-          for spec in restaurant:mixed snack_bar:mixed; do
-            export MODE=${spec%:*}
-            export PGDATABASE=connect_qa_$MODE
-            createdb -T connect_qa "$PGDATABASE"
-            PGOPTIONS="-c zipple.mode=$MODE" psql -Xq -v ON_ERROR_STOP=1 -f seed.sql
-            node fixture.mjs "${spec#*:}" || failed=1
-            dropdb "$PGDATABASE"
-          done
-          exit "$failed"
+          test -f source/apps/android/zipple/build.gradle.kts
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Compiler et tester ZippLe
+        id: compile
+        run: |
+          cd source
+          python3 -B apps/android/zipple/qa/stage-navigation.py
+          set -eo pipefail
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          status=$(curl -sL --max-time 12 -o /dev/null -w '%{http_code}' https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-reflect/1.9.22/kotlin-reflect-1.9.22.pom || true)
+          echo "Maven Central HTTP $status"
+          if [ "$status" != 200 ]; then
+            mkdir -p "$HOME/.gradle/init.d"
+            cat > "$HOME/.gradle/init.d/central.gradle" <<'GRADLE'
+          beforeSettings { s ->
+              [s.pluginManagement.repositories, s.dependencyResolutionManagement.repositories].each { repos ->
+                  repos.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).all { repo ->
+                      if (repo.url.host == 'repo.maven.apache.org') {
+                          repo.url = URI.create("https://maven-central.storage-download.googleapis.com/maven2/")
+                      }
+                  }
+              }
+          }
+          GRADLE
+          fi
+          # Trust a single ephemeral loopback certificate in this disposable debug variant only.
+          debug=apps/android/zipple/src/debug
+          mkdir -p "$debug/res/raw" "$debug/res/xml"
+          openssl req -new -x509 -nodes -newkey rsa:2048 -days 1 -subj /CN=127.0.0.1 -addext "subjectAltName=IP:127.0.0.1" -keyout "$RUNNER_TEMP/local.pem" -out "$debug/res/raw/test_ca.pem" 2>/dev/null
+          echo '<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:networkSecurityConfig="@xml/loopback_test"/></manifest>' > "$debug/AndroidManifest.xml"
+          echo '<network-security-config><domain-config><domain>127.0.0.1</domain><trust-anchors><certificates src="@raw/test_ca"/></trust-anchors></domain-config></network-security-config>' > "$debug/res/xml/loopback_test.xml"
+          gradle --no-daemon --max-workers=2 --configure-on-demand :zipple:assembleDebug :zipple:assembleDebugAndroidTest > "$RUNNER_TEMP/build.log" 2>&1 || {
+            grep -E '^(e: |FAILURE:|\* What went wrong|Execution failed|> |.* FAILED$|.*: Error:)' "$RUNNER_TEMP/build.log" | cut -c1-235 | tail -30
+            exit 1
+          }
+          cd ..
+          sudo chown "$(whoami)" /dev/kvm
+      - name: Justificatif et commandes accessibles
+        run: |
+          cat > launch.sh <<'SH'
+          set -euo pipefail
+          sleep 6
+          test "$(adb -e shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          sdk=$(adb -e shell getprop ro.build.version.sdk | tr -d '\r')
+          out=source/apps/android/zipple/build/outputs/apk
+          adb -e install "$out"/debug/*.apk
+          adb -e install -t "$out"/androidTest/debug/*.apk
+          fail=0
+          function test_zipple_method() {
+            local cls=$1
+            local method=$2
+            adb -e shell am instrument -w -r -e class "cm.naxa.zipple.$cls#$method" cm.naxa.zipple.test/androidx.test.runner.AndroidJUnitRunner > result.txt
+            if grep -Fq 'OK (1 test)' result.txt; then
+              echo PASS "$sdk" "$method"
+            else
+              echo FAIL "$sdk" "$method"
+              grep -E 'stack=|^Reason|^There|^On node|^Node|^Failed|^Expected|^Text|^java.lang|^Failed|^Expected|Zipple[A-Za-z]+[.]kt:[0-9]+|^INSTRUMENTATION_RESULT:' result.txt | cut -c1-175 | head -15 || true
+              adb -e logcat -d -s AndroidRuntime:E -v raw | grep -E 'FATAL|Exception|[.]kt:[0-9]+' | head -10 | cut -c1-150 || true
+              fail=1
+            fi
+          }
+          sha256sum "$out"/debug/*.apk
+
+          test_zipple_method ZippleLabTest invoice
+          test_zipple_method ZippleLabTest consent
+          exit "$fail"
+          SH
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        if: steps.compile.outcome == 'success'
+        with:
+          ram-size: 3072M
+          heap-size: 384M
+          profile: pixel_2
+          api-level: 26
+          target: default
+          arch: x86_64
+          disable-animations: false
+          script: bash launch.sh
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        if: always() && steps.compile.outcome == 'success'
+        with:
+          ram-size: 3072M
+          heap-size: 384M
+          profile: pixel_2
+          api-level: 35
+          target: default
+          arch: x86_64
+          disable-animations: false
+          script: bash launch.sh
       - if: always()
         run: rm -f "$RUNNER_TEMP/one-use.key" "$RUNNER_TEMP/local.pem"
