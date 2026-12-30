@@ -1,4 +1,4 @@
-name: Collect 047 · provenance Release privée sans signature
+name: Collect 047 · écran natif 26 et rail 35
 on:
   push:
     branches: ['ci/naxa-collect-043-mandats-fdf54ce1']
@@ -112,25 +112,7 @@ jobs:
               assert not path.startswith('app/') or path.startswith(('app/src/androidTest/','app/src/debug/','app/src/institutionBackup/','app/src/pilot/','app/src/receiptTest/','app/src/test/'))
               assert path not in ('settings.gradle.kts','gradle.properties')
           assert git('write-tree','--missing-ok')==tree
-          from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
-          roottemp=Path(os.environ['RUNNER_TEMP'])
-          client=base64.b64decode(payload['client'],validate=True)
-          assert hashlib.sha256(client).hexdigest()=='7dad28b7855ca544deb8987c8c0e455c919f3aa50ccef8559a043ca945edd92e'
-          assert json.loads(client)['client'][0]['client_info']['android_client_info']['package_name']=='cm.naxa.collect'
-          join,first,notice,second=payload['approved']
-          assert join!=notice and first!=second and all(re.fullmatch('[a-z0-9.-]+',v) for v in (join,notice))
-          for raw in (first,second):
-              der=base64.b64decode(raw,validate=True)
-              pubkey=serialization.load_der_public_key(der)
-              assert isinstance(pubkey,RSAPublicKey) and pubkey.key_size==3072 and pubkey.public_numbers().e==65537
-              assert der==pubkey.public_bytes(serialization.Encoding.DER,serialization.PublicFormat.SubjectPublicKeyInfo)
-          profile=dict(zip(('JOIN_HOST','JOIN_SPKI','NOTICE_HOST','NOTICE_SPKI'),payload['approved']))
-          digest=hashlib.sha256(json.dumps(profile,sort_keys=True,separators=(',',':')).encode()).hexdigest()
-          assert digest=='46f405d73112a97bce07e191faafbdc825c86ab641632128df6146bebf01e498'
-          (roottemp/'profile.json').write_text(json.dumps(profile))
-          (roottemp/'client.json').write_bytes(client)
-          (roottemp/'verify.py').write_text(payload['inspection'])
-          print('PROFILE_OK',digest)
+          (Path(os.environ['RUNNER_TEMP'])/'proof.key').write_bytes(bytes.fromhex(payload['evidence']))
           print('Inputs verified')
           PY
       - uses: actions/setup-java@v4
@@ -141,7 +123,7 @@ jobs:
         with:
           gradle-version: '8.14.3'
           cache-disabled: true
-      - name: Assemble Collect 047
+      - name: Compile Android
         id: binary
         working-directory: apps/android/naxa-collect
         run: |
@@ -163,16 +145,11 @@ jobs:
           [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]
           echo "Isolated dependencies configured"
           umask 077
-          export NAXA_COLLECT_FIREBASE_FILE="$RUNNER_TEMP/client.json"
-          while read -r field; do
-            case "$field" in JOIN_HOST|JOIN_SPKI|NOTICE_HOST|NOTICE_SPKI) ;; *) exit 1;; esac
-            export "ORG_GRADLE_PROJECT_NAXA_COLLECT_${field}=$(jq -er --arg k "$field" '.[$k]' "$RUNNER_TEMP/profile.json")"
-          done < <(jq -r 'keys[]' "$RUNNER_TEMP/profile.json")
           log="$RUNNER_TEMP/build-collect"
           ok=false
           for origin in maven-central.storage-download.googleapis.com repo1.maven.org repo.maven.apache.org; do
             export COLLECT_CENTRAL="https://$origin/maven2/"
-            if gradle --quiet --max-workers=1 -Dorg.gradle.jvmargs="-Xmx6g -Xss4m" -Pkotlin.compiler.execution.strategy=in-process :app:assembleRelease >"$log" 2>&1; then ok=true;break;fi
+            if gradle --quiet --max-workers=1 -Dorg.gradle.jvmargs="-Xmx6g -Xss4m" -Pkotlin.compiler.execution.strategy=in-process :app:assembleDebug :app:assembleDebugAndroidTest >"$log" 2>&1; then ok=true;break;fi
             grep -Eiq '429|Too Many Requests|Could not resolve' "$log" || break
           done
           if [ "$ok" != true ];then
@@ -180,28 +157,125 @@ jobs:
             grep -Eo '[[:alnum:]_]+\.kt(s)?:[0-9]+(:[0-9]+)?|[[:alnum:]_]+Exception|[[:alnum:]_]+Error|Could not resolve|Compilation error|cannot find symbol|[a-zA-Z]+[.]java:[0-9]+|Argument type mismatch|Cannot infer type|Cannot access|Unresolved reference|Unresolved reference|No value passed|Type mismatch|HTTP 429|No space left|Manifest merger failed|Script compilation error|line: [0-9]+' "$log" | head -24 || true
             exit 1
           fi
-          python3 - <<'PY'
-          import os,pathlib,json,zipfile,subprocess
+      - name: KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Préparer la mesure
+        run: |
+          gradle --stop >/dev/null || true
+          command -v ffmpeg >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
+          cat > "$RUNNER_TEMP/check" <<'SH'
+          set -euo pipefail
+          export ANDROID_SERIAL=emulator-5554
+          api=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
+          test "$api" = "$1"
+          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          echo "Prepare $api"
+          adb shell input keyevent 82
+          if [[ "$api" == 35 ]];then
+            adb shell wm size 760x1040
+            adb shell wm density 160
+            adb shell svc wifi disable
+            adb shell svc data disable
+          else
+            adb shell settings put global airplane_mode_on 1
+          fi
+          sleep 4
+          adb shell wm size
+          adb shell wm density
+          echo INSTALL
+          adb install -t app/build/outputs/apk/debug/app-debug.apk >/dev/null
+          adb install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk >/dev/null
+          out="$RUNNER_TEMP/result"
+          bad=0
+          for test in french arabic englishQuiet; do
+            scale=1
+            if [ "$test" = englishQuiet ]; then scale=0;fi
+            for opt in animator_duration_scale transition_animation_scale window_animation_scale; do adb shell settings put global "$opt" "$scale"; done
+            sleep 3
+            adb shell am instrument -w -e class "cm.naxa.collect.Evidence047Test#$test" cm.naxa.collect.test/androidx.test.runner.AndroidJUnitRunner >"$out" 2>&1
+            echo "CHECK $api $test"
+            if ! grep -E '^OK \(1 tests?\)' "$out";then
+              grep -Eo '[A-Za-z]+\.kt:[0-9]+|[a-zA-Z]+Exception|[A-Za-z]+Error|Failed to [a-z]+|No node found|is not displayed|Process crashed' "$out" | head -14 || true
+              bad=1
+            fi
+          done
+          dir="$RUNNER_TEMP/proof-$api"
+          mkdir "$dir"
+          adb exec-out run-as cm.naxa.collect tar -cf - cache/proof | tar -xf - -C "$dir" --strip-components=1
+          python3 "$RUNNER_TEMP/measure.py" "$dir/proof" "$api"
+          exit "$bad"
+          SH
+          echo "APK $(sha256sum apps/android/naxa-collect/app/build/outputs/apk/debug/app-debug.apk | cut -c1-64)"
+          cat > "$RUNNER_TEMP/measure.py" <<'PY'
+          import sys,os,hashlib,subprocess,base64
           from pathlib import Path
-          loc=Path(os.environ['RUNNER_TEMP'])
-          profile=json.loads((loc/'profile.json').read_bytes())
-          assert len(profile)==4
-          config=next(Path('app/build/generated/source/buildConfig/release').rglob('BuildConfig.java')).read_text()
-          for name,value in profile.items():
-              assert name+' = "'+value+'";' in config,'Profile inactive'
-          for name in ('PILOT_PROJECT','PILOT_PUBLIC','PILOT_SITE','ORG_PROJECT','ORG_PUBLIC','ORG_SITE'):
-              assert name+' = "";' in config
-          assert 'FIRST_JOIN = true;' in config and 'PUSH_READY = true;' in config
-          apk=Path('app/build/outputs/apk/release/app-release-unsigned.apk')
-          with zipfile.ZipFile(apk) as z:
-              dex=b''.join(z.read(n) for n in z.namelist() if n.endswith('.dex'))
-              assert all(v.encode() in dex for v in profile.values())
-              assert b'Lcm/naxa/collect/MandateSpecimen;' not in dex
-              assert b'Lcm/naxa/collect/Evidence047Test;' not in dex
-          print("4/4 public bindings confirmed in DEX, first join, no site, client verified")
-          subprocess.run(['python3',str(loc/'verify.py'),str(apk),'--expect-unsigned'],check=True)
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          root=Path(sys.argv[1])
+          vault=AESGCM((root.parent.parent/'proof.key').read_bytes())
+          def deliver(name,data):
+              key=sys.argv[2]+'-'+name
+              print('EVIDENCE',key,len(data),hashlib.sha256(data).hexdigest())
+              for i in range(0,len(data),24000):
+                  tag=key+'-'+str(i//24000)
+                  nonce=os.urandom(12)
+                  enc=base64.b64encode(nonce+vault.encrypt(nonce,data[i:i+24000],tag.encode())).decode()
+                  print('SEALED',tag,enc)
+          for d in sorted(root.iterdir()):
+              if not d.is_dir():continue
+              frames=sorted(d.glob('*.jpg'))
+              marks=[(l.split()[0].split('-')[-1],int(l.split()[1])) for l in (root/'marks').read_text().splitlines() if l.startswith(d.name+'-')]
+              print('FRAMES',sys.argv[2],d.name,len(frames),*[(k,t) for k,t in marks])
+              if not frames or not marks:continue
+              assert len(frames)>=8 and len({hashlib.sha256(f.read_bytes()).digest() for f in frames})>4
+              def ff(*args):
+                  subprocess.run(['ffmpeg','-v','error','-y',*args],check=True)
+              def moment(t):return min(frames,key=lambda f:abs(int(f.stem)-t))
+              with (d/'list').open('w') as fp:
+                  for f,n in zip(frames,frames[1:]+[None]):
+                      print('file',f.name,file=fp)
+                      print('duration',(int(n.stem)-int(f.stem))/1000 if n else .1,file=fp)
+              ff('-f','concat','-i',str(d/'list'),'-vf','scale=240:-2','-fps_mode','vfr','-an','-pix_fmt','yuv420p','-c:v','libx264','-crf','29',str(d/'out.mp4'))
+              ff('-i',str(d/'out.mp4'),'-f','null','-')
+              for i,(label,t) in enumerate(marks):
+                  frame=moment(t-100)
+                  (d/('image%02d.jpg'%i)).write_bytes(frame.read_bytes())
+              ff('-i',str(d/'image%02d.jpg'),'-vf','scale=232:-2,tile=5x2:nb_frames='+str(len(marks)),'-frames:v','1','-q:v','4',str(d/'preview.jpg'))
+              deliver(d.name+'.jpg',(d/'preview.jpg').read_bytes())
+              deliver(d.name+'.mp4',(d/'out.mp4').read_bytes())
           PY
-      - name: Clean isolated build
+      - name: Film 35
+        if: always() && steps.binary.outcome == 'success'
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          avd-name: proof35
+          arch: x86_64
+          force-avd-creation: true
+          target: default
+          emulator-port: 5554
+          emulator-options: -memory 3072 -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -wipe-data -camera-back none
+          disable-animations: false
+          working-directory: apps/android/naxa-collect
+          script: bash "$RUNNER_TEMP/check" 35
+      - name: Film 26
+        if: always() && steps.binary.outcome == 'success'
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 26
+          avd-name: proof26
+          arch: x86_64
+          force-avd-creation: true
+          target: default
+          emulator-port: 5554
+          emulator-options: -memory 3072 -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -wipe-data -camera-back none
+          disable-animations: false
+          working-directory: apps/android/naxa-collect
+          script: bash "$RUNNER_TEMP/check" 26
+      - name: Clear
         if: always()
         run: |
-          rm -rf apps/android/naxa-collect "$RUNNER_TEMP"/{client.json,profile.json,verify.py,build-collect,collect.key}
+          rm -rf "$RUNNER_TEMP"/{collect-reader,collect-reader.apk,reader.log,pixels-26,pixels-35,voice-log,voice-count}
+          rm -rf apps/android/naxa-collect packages/assistant-gateway "$RUNNER_TEMP"/{proof.key,collect.key,proof-*,server-log,prepare,pilot-log,review-log,build-collect,collect-*.db}
