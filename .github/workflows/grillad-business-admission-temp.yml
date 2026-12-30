@@ -1,0 +1,79 @@
+name: GrillaD · compétence métier privée isolés
+on:
+  push:
+    branches: ['ci/grillad-15-immersif-20261229']
+    paths: ['.github/workflows/grillad-business-admission-temp.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  isolated:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/grillad-15-immersif-20261229' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - id: receiver
+        name: Préparer récepteur privé éphémère
+        run: |
+          umask 077
+          python - <<'PY'
+          import os,pathlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives.serialization import Encoding,PrivateFormat,PublicFormat,NoEncryption
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'grillad-business-private'
+          root.mkdir(mode=0o700,exist_ok=False)
+          k=X25519PrivateKey.generate()
+          (root/'receiver.key').write_bytes(k.private_bytes(Encoding.Raw,PrivateFormat.Raw,NoEncryption()))
+          pub=k.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw).hex()
+          (root/'receiver.pub').write_text(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f: print('key='+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: grbusiness-${{ steps.receiver.outputs.key }}
+          path: ${{ runner.temp }}/grillad-business-private/receiver.pub
+          retention-days: 1
+      - name: Vérifier deux entrées exactes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          python - <<'PY'
+          import os,pathlib,json,base64,hashlib,zlib,urllib.request,urllib.error,time
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'grillad-business-private'
+          run=os.environ['GITHUB_RUN_ID'];pub=(root/'receiver.pub').read_text()
+          key=X25519PrivateKey.from_private_bytes((root/'receiver.key').read_bytes())
+          def get(path):
+              req=urllib.request.Request('https://api.github.com/repos/kenzimayaka-glitch/NAXA/'+path,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github+json'})
+              with urllib.request.urlopen(req,timeout=20) as f:return json.load(f)
+          path='contents/.github/grillad/business-'+run+'.json?ref=ci%2Fgrillad-15-immersif-20261229'
+          for i in range(100):
+              try:manifest=json.loads(base64.b64decode(get(path)['content']));break
+              except urllib.error.HTTPError as e:
+                  if e.code!=404:raise
+                  time.sleep(5)
+          else:raise RuntimeError('manifest absent')
+          assert manifest['recipient']==pub and manifest['run']==run and len(manifest['blobs'])==2
+          expected={"docs/grillad/android-1.0.4/qualification-22/institutional-business-admission-candidate.mjs":"3bd0f743c8f5f2a91f3cbb28b6b94b9f53f40a82","docs/grillad/android-1.0.4/qualification-22/institutional-business-admission-test.mjs":"6f449ba0c6e7d3f96b2c8abc622f58a030cb046b"}
+          seen=set()
+          for h in manifest['blobs']:
+              enc=base64.b64decode(get('git/blobs/'+h)['content'])
+              raw=AESGCM(hashlib.sha256(key.exchange(X25519PublicKey.from_public_bytes(enc[:32]))).digest()).decrypt(enc[32:44],enc[44:],('grillad-business:'+run).encode())
+              f=json.loads(zlib.decompress(raw));assert f['source']=='278f497c7099fe1638e8c094e79668b7d9883689'
+              rel=f['path'];assert rel in expected and rel not in seen;seen.add(rel)
+              data=base64.b64decode(f['content'])
+              assert hashlib.sha1(b'blob '+str(len(data)).encode()+b'\0'+data).hexdigest()==f['sha']==expected[rel]
+              path=root/rel;path.parent.mkdir(parents=True,exist_ok=True,mode=0o700);path.write_bytes(data)
+          assert seen==set(expected)
+          (root/'receiver.key').unlink()
+          print('PROOF two exact source blobs, source 278f497c7099fe1638e8c094e79668b7d9883689')
+          PY
+      - name: Qualifier uniquement le nouveau contrat métier
+        run: |
+          set -euo pipefail
+          node "$RUNNER_TEMP/grillad-business-private/docs/grillad/android-1.0.4/qualification-22/institutional-business-admission-test.mjs"
+      - name: Effacer les copies privées
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/grillad-business-private"
