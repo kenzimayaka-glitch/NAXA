@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 43
     env:
-      CANDIDATE: c92fa132b6d0a99736d1f8d67c0e117288e30dc2
+      CANDIDATE: 20aa30dcb9ac29967a89bfb4b69ed151ba36f311
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -74,9 +74,9 @@ jobs:
           shared=sk.exchange(X25519PublicKey.from_public_bytes(packet[:32]))
           key=HKDF(algorithm=SHA256(),length=32,salt=hashlib.sha256(aad).digest(),info=b'BTP/v1').derive(shared)
           packed=AESGCM(key).decrypt(packet[32:44],packet[44:],aad)
-          assert hashlib.sha256(packed).hexdigest()=='367b1e2222afb9330fba3b8f9e720be55c4b0916c07d5aec049f85c726bf2638'
+          assert hashlib.sha256(packed).hexdigest()=='18e2052cc0df633508a11e4b734cf56b2ee27aca652dcc62f835d9d1a0c76384'
           parts=json.loads(zlib.decompress(packed))
-          assert len(parts)==119
+          assert len(parts)==121
           for name,(sha,body) in parts.items():
               assert name.startswith('database/') or name.startswith('qualification/server/') or name.startswith('app/') or name in ('gradle.properties','settings.gradle.kts')
               p=(dest/name).resolve()
@@ -102,22 +102,21 @@ jobs:
           mkdir "$PGHOST"
           initdb -D "$PGHOST/data" -A trust --no-locale -E UTF8 > "$PGHOST/init.log"
           pg_ctl -D "$PGHOST/data" -o "-k $PGHOST -c listen_addresses='' -c plpgsql.check_asserts=on" -l "$PGHOST/log" start
-          for f in qa025.sql portal029.sql portal_seed029.sql; do
-            if ! psql -X -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -1 -f "$f" >"$PGHOST/out" 2>&1; then
+          for f in qa025.sql portal029.sql dossier025.sql mandate026.sql lot029.sql check_external029.sql portal_seed029.sql; do
+            tx=(-1 -f "$f")
+            if test "$f" = check_external029.sql; then tx=(-c BEGIN -f "$f" -c ROLLBACK); fi
+            if ! psql -X -v ON_ERROR_STOP=1 -v VERBOSITY=verbose "${tx[@]}" >"$PGHOST/out" 2>&1; then
               grep -oE '([a-z0-9_]+\.sql:[0-9]+|ERROR: +[A-Z0-9]{5}|line [0-9]+)' "$PGHOST/out" | tail -10 || true
               exit 1
             fi
+            if test "$f" = lot029.sql; then echo LOT_SCOPE_OK; fi
+            if test "$f" = check_external029.sql; then
+              grep -q EXTERNAL_CLIENT_OK "$PGHOST/out"
+              echo EXTERNAL_CLIENT_OK
+
+            fi
           done
           echo DB_READY
-      - name: Éditions proposées hors distribution
-        if: always()
-        shell: bash
-        run: |
-          set -euo pipefail
-          export PGHOST="$RUNNER_TEMP/pg29" PGDATABASE=postgres
-          cd "$RUNNER_TEMP/candidate"
-          psql -Xq -v ON_ERROR_STOP=1 -f qualification/server/terms_history029.sql > "$PGHOST/identity" 2>&1
-          python3 qualification/server/terms_review029.py 2>"$PGHOST/review" || { grep -oE 'line [0-9]+|[a-zA-Z]+Error' "$PGHOST/review"; exit 1; }
       - name: Compiler le candidat Android
         id: compile
         run: |
@@ -252,10 +251,11 @@ jobs:
             export PGHOST="$input/pg29" PGDATABASE=postgres
             python3 "$input/candidate/qualification/server/portal_lab029.py" >"$PGHOST/api" 2>&1 &
             api=$!
-            device reverse tcp:54321 tcp:54321
+
             kill -0 "$api"
             failures=0
-            for test in Finish29#dailyCalendar Finish29#customerPublication; do
+            for test in StatementLot29#mandateLot Finish29#customerPublication; do
+              if [[ "$test" = "Finish29#customerPublication" ]]; then device reverse tcp:54321 tcp:54321; fi
               echo "$test" >diag
               if timeout -k 5s 660s "$sdk/platform-tools/adb" -s emulator-5554 shell am instrument -w -e class "cm.naxa.btp.$test" cm.naxa.btp.test/androidx.test.runner.AndroidJUnitRunner > "$input/$test.log" && grep -Fq 'OK (1 test)' "$input/$test.log"; then
                 echo "BTP_OK $test"
@@ -266,6 +266,7 @@ jobs:
               fi
             done
             kill "$api" || true
+            psql -XAtc "select 'BTP_DB_COUNTS '||count(*)||' '||count(pulled) from private.btp_client_release"
             test "$failures" = 0
             echo BTP_PILOTS_OK >diag
           }
