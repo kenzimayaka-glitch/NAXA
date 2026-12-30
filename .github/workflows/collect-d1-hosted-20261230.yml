@@ -1,4 +1,4 @@
-name: Collect private D1 producer handoff
+name: Collect permanent private service
 on:
   push:
     branches:
@@ -17,6 +17,9 @@ jobs:
     runs-on: ubuntu-latest
     environment: production
     timeout-minutes: 20
+    outputs:
+      installed: ${{ steps.deploy.outputs.installed }}
+      verification: ${{ steps.deploy.outputs.verification }}
     steps:
       - name: Ephemeral public key
         id: key
@@ -46,7 +49,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          SOURCE_SHA: 719c4406ea66453651589e5155f06ae4e862be23
+          SOURCE_SHA: e5fa3a9d9a229912fae6e9d692980d1630908ac4
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/collect-d1-hosted"
@@ -73,7 +76,7 @@ jobs:
           shared=k.exchange(x25519.X25519PublicKey.from_public_bytes(base64.b64decode(envelope["sender"])))
           secret=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=aad).derive(shared)
           contents=json.loads(AESGCM(secret).decrypt(base64.b64decode(envelope["nonce"]),base64.b64decode(envelope["ciphertext"]),aad))
-          expected={"collect-port.sql":"229c8b37cd3d5776f896018dde22d967895f61b2","collect-port.mjs":"148af2a98b74fca724258a47f44593887413e1d0","collect-ingress-d1.mjs":"d3ec351af4668a16806afb4baab6d84c397ef395","collect_producer.py":"102748415b4ddd14c2245bf1be93091411c40048","collect_port_pilot.py":"e5f6499100f9c854892d990f46c02dcc7388a9db","local-port.mjs":"134a78ed1b285bab1e276a6d9ac26d2650323508","local-port.py":"b1e5bb3c942a6268ceaa900678aa253495a5f345","deploy-collect-ports.py":"5de30f3d013576a5746c37e8622a3983616029f0","notice.py":"ad29bab843eb1d3b1b6c9fcd29b927587ef9e27c","test_notice.py":"71cd9a3fdadd9b5724fe0486a14c7e7d219f97de","wrangler.toml":"1e2a5bf6f468cca9a5e2c847ad24422b31465099","bench.py":"a6ef821b50a178e2d83569240f521802faa9047f","authority.py":"dead78cd03f85c08f2cb2fe4c0a15e052636f30b"}
+          expected={"permanent-ingress.mjs":"5cab69c1e964459db6331b8f5a3e933f58ce9e48","collect-permanent.mjs":"31fd26f66616468a84122aa9e4c8285c310a71a7","collect-permanent.sql":"764a95a389f6ebef025afbfdd2f3742dc0812b96","permanent-test.mjs":"959df47852b07f60603f96cdfbdeefedad8da9f0","deploy-permanent.py":"a575263b95fc6eb5e3d21fcd94530ef318383181","wrangler.toml":"1e2a5bf6f468cca9a5e2c847ad24422b31465099","collect-port.sql":"229c8b37cd3d5776f896018dde22d967895f61b2"}
           assert set(contents)==set(expected)
           for name,body in contents.items():
               data=base64.b64decode(body,validate=True)
@@ -81,28 +84,127 @@ jobs:
               open(name,"wb").write(data)
           print("All pinned Git source blobs verified")
           PY
-      - name: Check exact D1 release payload syntax
+      - name: Verify scoped modules
         shell: bash
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/collect-d1-hosted"
-          node --check collect-ingress-d1.mjs
-          node --check collect-port.mjs
-          python3 -B -c "import ast; ast.parse(open('deploy-collect-ports.py').read())"
-      - name: Publish dedicated Collect D1 and qualify synthetic mTLS pilot
+          python3 -B -c "import ast; ast.parse(open('deploy-permanent.py').read())"
+          node --check permanent-ingress.mjs
+          node --check collect-permanent.mjs
+      - name: Collect install
+        id: deploy
         shell: bash
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.COLLECT_CLOUDFLARE_API_TOKEN }}
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/collect-d1-hosted"
-          # Errors are reduced to safe classes and line numbers before leaving the runner.
-          if ! python3 -B -u deploy-collect-ports.py >execution.log 2>&1; then
-            grep -E '^(GUARD |PORTS |SCHEMA |CLEAN |ROLLBACK |J1 |J2 |N1 |N2 |DETACHED )' execution.log || true
-            grep -Eo '(line [0-9]+|[A-Za-z]+Error|[A-Za-z]+Exception|HTTP [0-9]+|codes \[[0-9, ]+\]|Unexpected [a-zA-Z ]+|Other bindings present)' execution.log | tail -18 || true
+          if ! python3 -B -u deploy-permanent.py install >execution.log 2>&1; then
+            grep -E '^(GUARD |PORTS |CLEAN |ROLLBACK |ATTEST )' execution.log || true
+            grep -Eo '(line [0-9]+|[A-Za-z]+Error|[A-Za-z]+Exception|HTTP [0-9]+|codes \[[0-9, ]+\])' execution.log | tail -18 || true
             exit 1
           fi
-          grep -E '^(GUARD |PORTS |SCHEMA |CLEAN |J1 |J2 |N1 |N2 |DETACHED )' execution.log
+          grep -E '^(GUARD |PORTS |CLEAN |ATTEST )' execution.log
+          grep -q '^CLEAN PASS ' execution.log
+      - name: Remove ephemeral material
+        if: always()
+        shell: bash
+        run: rm -rf -- "$RUNNER_TEMP/collect-d1-hosted"
+  verify:
+    needs: unit
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 20
+    steps:
+      - name: Ephemeral public key
+        id: key
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir "$RUNNER_TEMP/collect-d1-hosted"
+          cd "$RUNNER_TEMP/collect-d1-hosted"
+          python3 -B - <<'PY'
+          import os,base64
+          from cryptography.hazmat.primitives.asymmetric import x25519
+          from cryptography.hazmat.primitives import serialization as ser
+          k=x25519.X25519PrivateKey.generate()
+          open("key","wb").write(k.private_bytes(ser.Encoding.Raw,ser.PrivateFormat.Raw,ser.NoEncryption()))
+          p=base64.urlsafe_b64encode(k.public_key().public_bytes(ser.Encoding.Raw,ser.PublicFormat.Raw)).decode().rstrip("=")
+          open("public.txt","w").write(p)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f:f.write("pub="+p+"\n")
+          PY
+      - name: Publish only the ephemeral public key
+        uses: actions/upload-artifact@v4
+        with:
+          name: collect-d1-verify-${{ github.run_id }}-${{ steps.key.outputs.pub }}
+          path: ${{ runner.temp }}/collect-d1-hosted/public.txt
+          retention-days: 1
+      - name: Receive and authenticate pinned sources
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: e5fa3a9d9a229912fae6e9d692980d1630908ac4
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/collect-d1-hosted"
+          python3 -B - <<'PY'
+          import os,time,json,base64,urllib.request,urllib.error,hashlib
+          from cryptography.hazmat.primitives.asymmetric import x25519
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          run=os.environ["GITHUB_RUN_ID"];source=os.environ["SOURCE_SHA"];repo=os.environ["GITHUB_REPOSITORY"]
+          url=f"https://api.github.com/repos/{repo}/contents/qualification/collect-d1-verify-{run}.json?ref=qualification%2Fcollect-d1-hosted-payload-20261230"
+          req=urllib.request.Request(url,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"],"Accept":"application/vnd.github+json","User-Agent":"naxa-collect-ci"})
+          envelope=None
+          for _ in range(150):
+              try:
+                  with urllib.request.urlopen(req,timeout=5) as response:
+                      envelope=json.loads(base64.b64decode(json.load(response)["content"]));break
+              except urllib.error.HTTPError as e:
+                  if e.code!=404:raise
+              time.sleep(2)
+          assert envelope is not None and envelope["run"]==run and envelope["source"]==source
+          aad=("collect-d1-verify:"+run+":"+source).encode()
+          k=x25519.X25519PrivateKey.from_private_bytes(open("key","rb").read())
+          shared=k.exchange(x25519.X25519PublicKey.from_public_bytes(base64.b64decode(envelope["sender"])))
+          secret=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=aad).derive(shared)
+          contents=json.loads(AESGCM(secret).decrypt(base64.b64decode(envelope["nonce"]),base64.b64decode(envelope["ciphertext"]),aad))
+          expected={"permanent-ingress.mjs":"5cab69c1e964459db6331b8f5a3e933f58ce9e48","collect-permanent.mjs":"31fd26f66616468a84122aa9e4c8285c310a71a7","collect-permanent.sql":"764a95a389f6ebef025afbfdd2f3742dc0812b96","permanent-test.mjs":"959df47852b07f60603f96cdfbdeefedad8da9f0","deploy-permanent.py":"a575263b95fc6eb5e3d21fcd94530ef318383181","wrangler.toml":"1e2a5bf6f468cca9a5e2c847ad24422b31465099","collect-port.sql":"229c8b37cd3d5776f896018dde22d967895f61b2"}
+          assert set(contents)==set(expected)
+          for name,body in contents.items():
+              data=base64.b64decode(body,validate=True)
+              assert hashlib.sha1(b"blob "+str(len(data)).encode()+b"\0"+data).hexdigest()==expected[name]
+              open(name,"wb").write(data)
+          print("All pinned Git source blobs verified")
+          PY
+      - name: Verify scoped modules
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/collect-d1-hosted"
+          python3 -B -c "import ast; ast.parse(open('deploy-permanent.py').read())"
+          node --check permanent-ingress.mjs
+          node --check collect-permanent.mjs
+      - name: Collect attest
+        id: deploy
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.COLLECT_CLOUDFLARE_API_TOKEN }}
+          INSTALLED: ${{ needs.unit.outputs.installed }}
+          VERIFICATION: ${{ needs.unit.outputs.verification }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/collect-d1-hosted"
+          if ! python3 -B -u deploy-permanent.py attest >execution.log 2>&1; then
+            grep -E '^(GUARD |PORTS |CLEAN |ROLLBACK |ATTEST )' execution.log || true
+            grep -Eo '(line [0-9]+|[A-Za-z]+Error|[A-Za-z]+Exception|HTTP [0-9]+|codes \[[0-9, ]+\])' execution.log | tail -18 || true
+            exit 1
+          fi
+          grep -E '^(GUARD |PORTS |CLEAN |ATTEST )' execution.log
           grep -q '^CLEAN PASS ' execution.log
       - name: Remove ephemeral material
         if: always()
