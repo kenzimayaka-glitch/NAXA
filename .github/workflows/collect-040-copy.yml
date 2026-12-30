@@ -1,4 +1,4 @@
-name: Collect 041 · assigned workspaces
+name: Collect 042 · evidence detail
 on:
   push:
     branches: ['ci/naxa-collect-040-editorial-d2f44322']
@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      EXPECTED: 'ac1cb326e513b99f97c72f7a77b9096cc0f381da'
+      EXPECTED: 'b3b8233fa2d8c6687c95b1296eeebc209fc86ed1'
       COLLECT_CENTRAL: https://maven-central.storage-download.googleapis.com/maven2/
     steps:
       - name: Session
@@ -103,7 +103,7 @@ jobs:
               return subprocess.check_output(['git','-C',str(root),*args],stderr=subprocess.DEVNULL).decode().strip()
           git('init','-q')
           git('add','--force','.')
-          assert len(payload['files'])==138
+          assert len(payload['files'])==140
           for path,mode,oid in payload['omitted']:
               assert not path.startswith(('app/src/main/','app/src/hosted/','app/src/release/'))
               git('update-index','--add','--cacheinfo',mode,oid,path)
@@ -114,6 +114,21 @@ jobs:
           assert git('write-tree','--missing-ok')==tree
           print('Inputs verified')
           PY
+      - name: Isolated data
+        working-directory: apps/android/naxa-collect
+        run: |
+          docker run --rm --name collect-pg --network none -d -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57 > /dev/null
+          for i in {1..60}; do docker exec collect-pg pg_isready -U postgres >/dev/null && break; sleep 1; done
+          if ! python3 -u tests/institutional/evidence.py init >"$RUNNER_TEMP/prepare" 2>&1; then
+            grep -Eo 'SQLSTATE [A-Z0-9]+|[A-Za-z]+Error|line [0-9]+' "$RUNNER_TEMP/prepare" | head -18 || true
+            exit 1
+          fi
+          grep -q '^READY' "$RUNNER_TEMP/prepare"
+          if ! python3 -u tests/institutional/evidence.py check >"$RUNNER_TEMP/prepare" 2>&1; then
+            grep -Eo 'SQLSTATE [A-Z0-9]+|[A-Za-z]+Error|line [0-9]+|^E0[123]' "$RUNNER_TEMP/prepare" | head -18 || true
+            exit 1
+          fi
+          grep -E '^E0[123]' "$RUNNER_TEMP/prepare"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -173,14 +188,22 @@ jobs:
           output="$RUNNER_TEMP/review-log"
           adb install -t app/build/outputs/apk/debug/app-debug.apk >"$output" 2>&1
           adb install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk >>"$output" 2>&1
-          adb shell am instrument -w -e class cm.naxa.collect.WorkSpaceTest#recordVisibilityAndLayout cm.naxa.collect.test/androidx.test.runner.AndroidJUnitRunner >"$output" 2>&1
+          server="$RUNNER_TEMP/pilot-log"
+          python3 -u tests/institutional/evidence.py serve >"$server" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; adb reverse --remove tcp:54321 || true; grep -Eo "^E0[45]|SQLSTATE [A-Z0-9]+|[A-Za-z]+Error|line [0-9]+" "$server" | head -22 || true' EXIT
+          for i in {1..50};do grep -q '^READY' "$server" && break; sleep 1;done
+          grep -q '^READY' "$server"
+          adb reverse tcp:54321 tcp:54321
+          adb shell am instrument -w -e class cm.naxa.collect.WorkSpaceTest#assignedEvidenceDetail cm.naxa.collect.test/androidx.test.runner.AndroidJUnitRunner >"$output" 2>&1
           if ! grep -Eq '^OK \(1 tests?\)[[:space:]]*$' "$output";then
-            grep -Eo '([A-Za-z_0-9]+[.](kt|java):[0-9]+|[[:alnum:]]+Exception|[[:alnum:]]+Error|Process crashed|INSTRUMENTATION_FAILED|[a-zA-Z]+\(cm.naxa.collect.WorkSpaceTest\))' "$output" | head -150 || true
+            grep -Eo '([A-Za-z_0-9]+[.](kt|java):[0-9]+|[[:alnum:]]+Exception|[[:alnum:]]+Error|Process crashed|INSTRUMENTATION_FAILED|[a-zA-Z]+\(cm.naxa.collect.WorkSpaceTest\))' "$output" | head -80 || true
             exit 1
           fi
+          grep -q "^E05" "$server"
           echo VERIFIED_1
           SH
-      - name: Workspaces API 35
+      - name: Evidence API 35
         if: success()
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -193,7 +216,7 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -wipe-data -camera-back none
           working-directory: apps/android/naxa-collect
           script: bash "$RUNNER_TEMP/review-check"
-      - name: Workspaces API 26
+      - name: Evidence API 26
         if: always() && steps.binary.outcome == 'success'
         uses: reactivecircus/android-emulator-runner@v2
         with:
