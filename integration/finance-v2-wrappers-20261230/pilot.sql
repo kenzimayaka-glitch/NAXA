@@ -9,8 +9,8 @@ CREATE ROLE service_role NOLOGIN;
 CREATE SCHEMA auth;
 CREATE TABLE auth.users(id uuid,deleted_at timestamptz,is_anonymous boolean,email_confirmed_at timestamptz,phone_confirmed_at timestamptz,banned_until timestamptz);
 CREATE TABLE auth.sessions(id uuid,user_id uuid,not_after timestamptz);
-CREATE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql STABLE AS $ SELECT coalesce(nullif(current_setting('lab.finance_claims',true),''),'{}')::jsonb $;
-CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $ SELECT nullif(auth.jwt()->>'sub','')::uuid $;
+CREATE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql STABLE AS $$ SELECT coalesce(nullif(current_setting('lab.finance_claims',true),''),'{}')::jsonb $$;
+CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$ SELECT nullif(auth.jwt()->>'sub','')::uuid $$;
 CREATE OR REPLACE FUNCTION private.naxa_six_actor()
  RETURNS uuid
  LANGUAGE sql
