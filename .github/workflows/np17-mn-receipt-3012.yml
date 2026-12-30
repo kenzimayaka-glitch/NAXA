@@ -1,0 +1,64 @@
+name: NAXA+ · MN07 lecture bornée
+on:
+  push:
+    branches: [ci/naxa-plus-mn-receipt-3012]
+    paths: ['.github/workflows/np17-mn-receipt-3012.yml']
+permissions:
+  contents: read
+jobs:
+  receipt:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa-plus-mn-receipt-3012' && github.run_attempt == 1 && github.event.before == '583f6d4f364d52ba387649e9fb8750696373654d'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Canal éphémère
+        id: delivery
+        run: |
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          k=X25519PrivateKey.generate()
+          (Path(os.environ['RUNNER_TEMP'])/'one-use.key').write_bytes(k.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=k.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:print('pub='+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-mnreceipt-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Sources chiffrées et recette de transport isolée
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request('https://api.github.com/repos/'+os.environ['GITHUB_REPOSITORY']+'/'+path,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN']})
+              return json.load(urllib.request.urlopen(req,timeout=30))
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-np17-mn.json?ref=ci%2Fnaxa-plus-mn-receipt-3012'
+          for _ in range(100):
+              try:ids=json.loads(base64.b64decode(read(dest)['content']));break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else:raise SystemExit('Entrée absente')
+          sealed=b''.join(base64.b64decode(read('git/blobs/'+sha)['content']) for sha in ids)
+          f=Path(os.environ['RUNNER_TEMP'])/'one-use.key'
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes());f.unlink()
+          a=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(key.exchange(X25519PublicKey.from_public_bytes(sealed[:32])))
+          data=zlib.decompress(AESGCM(a).decrypt(sealed[32:44],sealed[44:],None))
+          assert hashlib.sha256(data).hexdigest()=='c7bea795be193b9f8a259d1f39c4c0d9891cbe0b37240fbbf243042e0ed57ca1'
+          files=json.loads(data);assert set(files)=={'receipt.mjs','receipt-rpc.test.mjs'}
+          for name,content in files.items():Path(name).write_text(content)
+          PY
+          node --test receipt-rpc.test.mjs
