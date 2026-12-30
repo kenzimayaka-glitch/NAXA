@@ -1,0 +1,55 @@
+name: Contrôle de propriété SQL en transaction isolée
+on:
+  push:
+    branches: ['qa/bootik-acces-20261228']
+    paths: ['.github/workflows/sql-owner-transaction-fixture.yml']
+permissions:
+  contents: read
+jobs:
+  isolated:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: PostgreSQL 17 jetable
+        run: |
+          set -euo pipefail
+          docker run --rm -d --name property-fixture -e POSTGRES_PASSWORD=fixture postgres:17 >/dev/null
+          trap 'docker rm -f property-fixture >/dev/null 2>&1 || true' EXIT
+          for i in $(seq 1 30); do docker exec property-fixture pg_isready -U postgres && break; sleep 1; done
+          docker exec -i property-fixture psql -U postgres -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE ROLE fixture_grantor NOLOGIN CREATEROLE;
+          CREATE ROLE fixture_runtime NOLOGIN NOBYPASSRLS;
+          CREATE ROLE fixture_migrator NOLOGIN NOCREATEROLE NOBYPASSRLS;
+          CREATE ROLE fixture_client NOLOGIN;
+          CREATE ROLE fixture_service NOLOGIN;
+          GRANT fixture_runtime TO fixture_grantor WITH ADMIN OPTION;
+          SET ROLE fixture_grantor;
+          GRANT fixture_runtime TO fixture_migrator WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;
+          RESET ROLE;
+          CREATE SCHEMA fixture_private AUTHORIZATION fixture_migrator;
+          SET ROLE fixture_migrator;
+          GRANT USAGE ON SCHEMA fixture_private TO fixture_runtime;
+          BEGIN;
+          CREATE TEMP TABLE before_members AS SELECT roleid, member, grantor, admin_option, inherit_option, set_option FROM pg_auth_members WHERE roleid = 'fixture_runtime'::regrole AND member = 'fixture_migrator'::regrole;
+          CREATE TEMP TABLE before_schema AS SELECT nspacl::text AS acl FROM pg_namespace WHERE nspname = 'fixture_private';
+          DO $guard$ BEGIN
+            IF pg_has_role(current_user,'fixture_runtime','SET') OR has_schema_privilege('fixture_runtime','fixture_private','CREATE') THEN RAISE EXCEPTION 'baseline unexpected'; END IF;
+          END $guard$;
+          GRANT fixture_runtime TO fixture_migrator WITH SET TRUE, INHERIT FALSE, ADMIN FALSE GRANTED BY fixture_migrator;
+          GRANT CREATE ON SCHEMA fixture_private TO fixture_runtime;
+          CREATE FUNCTION fixture_private.proof() RETURNS integer LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS 'SELECT 1';
+          REVOKE ALL ON FUNCTION fixture_private.proof() FROM PUBLIC,fixture_client,fixture_service;
+          GRANT EXECUTE ON FUNCTION fixture_private.proof() TO fixture_service;
+          ALTER FUNCTION fixture_private.proof() OWNER TO fixture_runtime;
+          REVOKE CREATE ON SCHEMA fixture_private FROM fixture_runtime;
+          REVOKE fixture_runtime FROM fixture_migrator GRANTED BY fixture_migrator;
+          DO $guard$ BEGIN
+            IF pg_has_role(current_user,'fixture_runtime','SET') OR has_schema_privilege('fixture_runtime','fixture_private','CREATE') THEN RAISE EXCEPTION 'privilege not restored'; END IF;
+            IF EXISTS ((SELECT * FROM before_members EXCEPT SELECT roleid, member, grantor, admin_option, inherit_option, set_option FROM pg_auth_members WHERE roleid='fixture_runtime'::regrole AND member='fixture_migrator'::regrole) UNION ALL (SELECT roleid, member, grantor, admin_option, inherit_option, set_option FROM pg_auth_members WHERE roleid='fixture_runtime'::regrole AND member='fixture_migrator'::regrole EXCEPT SELECT * FROM before_members)) THEN RAISE EXCEPTION 'membership differs'; END IF;
+            IF (SELECT acl FROM before_schema) IS DISTINCT FROM (SELECT nspacl::text FROM pg_namespace WHERE nspname='fixture_private') THEN RAISE EXCEPTION 'schema acl differs'; END IF;
+            IF (SELECT proowner FROM pg_proc WHERE oid='fixture_private.proof()'::regprocedure) <> 'fixture_runtime'::regrole THEN RAISE EXCEPTION 'owner differs'; END IF;
+            IF has_function_privilege('fixture_client','fixture_private.proof()','EXECUTE') OR NOT has_function_privilege('fixture_service','fixture_private.proof()','EXECUTE') THEN RAISE EXCEPTION 'ACL differs'; END IF;
+          END $guard$;
+          COMMIT;
+          SELECT 'PASS ownership, client denial, service permission and restoration' AS result;
+          SQL
