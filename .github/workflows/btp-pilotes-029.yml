@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 43
     env:
-      CANDIDATE: 2816e7f01e28d58fc048b0823c6e67953204240a
+      CANDIDATE: c92fa132b6d0a99736d1f8d67c0e117288e30dc2
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -74,9 +74,9 @@ jobs:
           shared=sk.exchange(X25519PublicKey.from_public_bytes(packet[:32]))
           key=HKDF(algorithm=SHA256(),length=32,salt=hashlib.sha256(aad).digest(),info=b'BTP/v1').derive(shared)
           packed=AESGCM(key).decrypt(packet[32:44],packet[44:],aad)
-          assert hashlib.sha256(packed).hexdigest()=='75f55812fd496eb46d256d9669a9b8207bfb97bfcac225cf2f56e4df3f8acc23'
+          assert hashlib.sha256(packed).hexdigest()=='367b1e2222afb9330fba3b8f9e720be55c4b0916c07d5aec049f85c726bf2638'
           parts=json.loads(zlib.decompress(packed))
-          assert len(parts)==3
+          assert len(parts)==119
           for name,(sha,body) in parts.items():
               assert name.startswith('database/') or name.startswith('qualification/server/') or name.startswith('app/') or name in ('gradle.properties','settings.gradle.kts')
               p=(dest/name).resolve()
@@ -91,39 +91,203 @@ jobs:
           (dest/name).parent.mkdir(exist_ok=True,parents=True)
           (dest/name).write_bytes(logo)
           print('BTP_PILOT_SOURCE', os.environ['CANDIDATE'], len(parts))
-      - name: PostgreSQL BTP isolé
+      - name: Base fictive du portail
         shell: bash
         run: |
           set -euo pipefail
           umask 077
           cd "$RUNNER_TEMP/candidate/qualification/server"
           export PATH="$(pg_config --bindir):$PATH"
-          db=$(mktemp -d)
-          export PGHOST="$db" PGDATABASE=postgres
-          initdb -D "$db/data" -A trust --no-locale -E UTF8 > "$db/init.log"
-          pg_ctl -D "$db/data" -o "-k $db -c listen_addresses='' -c plpgsql.check_asserts=on" -l "$db/log" start
-          trap 'pg_ctl -D "$db/data" stop -m immediate >/dev/null; rm -rf "$db"' EXIT
-          for f in qa025.sql portal029.sql check_portal029.sql; do
-            if ! psql -X -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -1 -f "$f" >"$db/out" 2>&1; then
-              grep -oE '([a-z0-9_]+\.sql:[0-9]+|ERROR: +[A-Z0-9]{5}|line [0-9]+|CAPACITY_OK|PORTAL_OK)' "$db/out" | tail -10 || true
+          export PGHOST="$RUNNER_TEMP/pg29" PGDATABASE=postgres
+          mkdir "$PGHOST"
+          initdb -D "$PGHOST/data" -A trust --no-locale -E UTF8 > "$PGHOST/init.log"
+          pg_ctl -D "$PGHOST/data" -o "-k $PGHOST -c listen_addresses='' -c plpgsql.check_asserts=on" -l "$PGHOST/log" start
+          for f in qa025.sql portal029.sql portal_seed029.sql; do
+            if ! psql -X -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -1 -f "$f" >"$PGHOST/out" 2>&1; then
+              grep -oE '([a-z0-9_]+\.sql:[0-9]+|ERROR: +[A-Z0-9]{5}|line [0-9]+)' "$PGHOST/out" | tail -10 || true
               exit 1
             fi
           done
-          grep -oE 'CAPACITY_OK|PORTAL_OK' "$db/out"
-          q="insert into private.btp_access values(gen_random_uuid(),'10000000-0000-4000-8000-000000000002',true,now()+interval '1 hour')"
-          psql -X -v ON_ERROR_STOP=1 -c "begin; $q; select pg_advisory_xact_lock(123); select pg_sleep(3); commit" > "$db/a" 2>&1 &
-          a=$!
-          for i in {1..40}; do
-            locks=$(psql -XAtc "select count(*) from pg_locks where locktype='advisory' and objid=123 and granted")
-            if test "$locks" = 1; then break; fi
-            sleep .05
+          echo DB_READY
+      - name: Éditions proposées hors distribution
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PGHOST="$RUNNER_TEMP/pg29" PGDATABASE=postgres
+          cd "$RUNNER_TEMP/candidate"
+          psql -Xq -v ON_ERROR_STOP=1 -f qualification/server/terms_history029.sql > "$PGHOST/identity" 2>&1
+          python3 qualification/server/terms_review029.py 2>"$PGHOST/review" || { grep -oE 'line [0-9]+|[a-zA-Z]+Error' "$PGHOST/review"; exit 1; }
+      - name: Compiler le candidat Android
+        id: compile
+        run: |
+          cd "$RUNNER_TEMP/candidate"
+          mkdir -p app/src/debug/assets
+          printf '%s' '{"key":"isolated","site":"00000000-0000-4000-8000-000000000024"}' > app/src/debug/assets/runner.json
+          compiled=false
+          for attempt in 1 2 3; do
+            if gradle --no-daemon --max-workers=2 --stacktrace :app:assembleDebug :app:assembleDebugAndroidTest > "$RUNNER_TEMP/build.log" 2>&1; then compiled=true; break; fi
+            if [[ "$attempt" == 3 ]] || ! grep -qE "429|Too Many Requests" "$RUNNER_TEMP/build.log"; then break; fi
+            echo "BTP_RETRY_429 $attempt"
+            sleep $((70*attempt))
           done
-          test "$locks" = 1
-          if psql -X -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -c "$q" > "$db/b" 2>&1; then exit 1; fi
-          wait "$a"
-          grep -q PT409 "$db/b"
-          test "$(psql -XAtc "select members from private.btp_count_capacity('10000000-0000-4000-8000-000000000001')")" = 2
-          echo LAST_SEAT_OK
+          [[ "$compiled" == true ]] || {
+            grep -oE "(:app:[a-zA-Z0-9]+ FAILED|[a-zA-Z]+Exception|[A-Za-z]+Test > [a-zA-Z]+ FAILED)" "$RUNNER_TEMP/build.log" | head -8 || true
+            grep -oE '[A-Za-z0-9_]+\.kt(s)?:[0-9]+:[0-9]+' "$RUNNER_TEMP/build.log" | head -40 || true
+            grep -oE 'Unresolved reference|Experimental[^ ]*|needs opt-in|needs to be marked|Cannot infer|Type mismatch|Argument type mismatch|This API is experimental|None of the following|Overload resolution ambiguity|No value passed' "$RUNNER_TEMP/build.log" | head -24 || true
+            grep -oE "(:app:[a-zA-Z0-9_]+|[A-Za-z]+Error|[A-Za-z]+Exception|[a-zA-Z0-9_]+\.xml:[0-9]+|daemon disappeared|BUILD FAILED|Could not resolve|Could not GET|Could not find|Read timed out|Connection reset|Too Many Requests|No space left|unable to create|not found|Plugin .id|Could not download|Unsupported class|connection refused|401 Unauthorized|403 Forbidden|5[0-9]{2} (Bad|Service|Internal)|incompatible with attribute|resource linking failed)" "$RUNNER_TEMP/build.log" | tail -40 | sed "s/^/BTP_DIAG /" || true
+            exit 1
+          }
+      - name: API 35 · AVD sans route réseau
+        if: always() && steps.compile.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          target=35
+          input="$RUNNER_TEMP"
+          work=$(mktemp -d "$RUNNER_TEMP/offline.XXXXXXXX")
+          cd "$work"
+          mkdir home avds
+          trap 'rc=$?; test ! -f diag || tail -1 diag; cd "$input"; rm -rf -- "$work"; exit "$rc"' EXIT
+          echo SDK >diag
+          exec 3>&1
+          sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}
+          [[ -d $sdk && $sdk == /* ]]
+          export HOME="$work/home" ANDROID_USER_HOME="$work/home/.android" ANDROID_AVD_HOME="$work/avds"
+          export ANDROID_SDK_ROOT="$sdk" ANDROID_HOME="$sdk"
+          mkdir -p "$ANDROID_USER_HOME"
+          sdkbin="$sdk/cmdline-tools/latest/bin"
+          image=''
+          for level in "$target"; do
+            for type in default google_apis; do
+              if [[ -f "$sdk/system-images/android-$level/$type/x86_64/system.img" ]]; then
+                image="system-images;android-$level;$type;x86_64"
+                break 2
+              fi
+            done
+          done
+          need=()
+          if [[ -z $image ]]; then image="system-images;android-$target;google_apis;x86_64"; need+=("$image"); fi
+          [[ -x "$sdk/emulator/emulator" ]] || need+=(emulator)
+          [[ -x "$sdk/platform-tools/adb" ]] || need+=(platform-tools)
+          if (("${#need[@]}")); then
+            for i in 1 2 3; do timeout -k 10s 6m "$sdkbin/sdkmanager" --sdk_root="$sdk" "${need[@]}" </dev/null && break; sleep 8; done
+          fi
+          tools=$(find "$sdk/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          [[ -x $tools/apksigner && -x $tools/aapt ]]
+          timeout 90 "$sdkbin/avdmanager" create avd -n smoketest -k "$image" -p "$work/avds/smoketest.avd" <<<no
+          stage=KVM
+          [[ -c /dev/kvm && $EUID -ne 0 ]]
+          groups=$(id -G | tr ' ' ',')
+          if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+            [[ $(stat -c %G /dev/kvm) == kvm ]]
+            groups="$groups,$(stat -c %g /dev/kvm)"
+          fi
+          device() { timeout -k 3s 70s "$sdk/platform-tools/adb" -s emulator-5554 "$@"; }
+          ready() {
+            local serial
+            serial=$(device shell getprop sys.boot_completed | tr -d '\r') || return 1
+            [[ "$serial" == 1 ]]
+          }
+          echo AVD >diag
+          offline() {
+            set -eu -o pipefail
+            umask 077
+            local input=$1 tools=$2 target=$3 file slug actual
+            sdk=$ANDROID_HOME
+            [[ $(id -u) != 0 && $(ip -o link show | wc -l) == 1 ]]
+            [[ -z $(ip route) && -z $(ip -6 route show default) ]]
+            "$sdk/platform-tools/adb" start-server
+            "$sdk/emulator/emulator" -avd smoketest -port 5554 -accel on -no-window -no-snapshot -no-boot-anim -noaudio -gpu swiftshader_indirect -camera-back none -camera-front none -cores 2 -memory 3072 </dev/null &
+            child=$!
+            trap 'device emu kill || :; kill "$child" || :; "$ANDROID_HOME/platform-tools/adb" kill-server || :' EXIT
+            timeout 180 "$sdk/platform-tools/adb" -s emulator-5554 wait-for-device
+            for ((n=0;n<90;n++)); do kill -0 "$child"; if ready; then break; fi; sleep 3; done
+            ready
+            actual=$(device shell getprop ro.build.version.sdk | tr -d '\r')
+            [[ $actual == "$target" ]]
+            if [[ $target == 26 ]]; then
+              echo BOOT_CONFIG >diag
+              device shell settings put global airplane_mode_on 1
+              device shell settings put global wifi_on 0
+              device shell settings put global mobile_data 0
+              previous=$(device shell settings get global boot_count | tr -d '\r')
+              [[ $previous =~ ^[0-9]+$ ]]
+              echo BOOT_RESTART >diag
+              device reboot
+              sleep 10
+              timeout 180 "$sdk/platform-tools/adb" -s emulator-5554 wait-for-device
+              for ((n=0;n<90;n++)); do kill -0 "$child"; if ready; then break; fi; sleep 3; done
+              ready
+              [[ $(device shell getprop ro.kernel.qemu | tr -d '\r') == 1 ]]
+              [[ $(device shell getprop ro.build.version.sdk | tr -d '\r') == 26 ]]
+              current=$(device shell settings get global boot_count | tr -d '\r')
+              [[ $current =~ ^[0-9]+$ && $current -gt $previous ]]
+              echo BOOT_WAKE >diag
+              device shell input keyevent KEYCODE_WAKEUP
+              device shell input keyevent 82
+              device shell settings put system screen_off_timeout 1800000
+              device emu gsm data off
+              sleep 8
+              echo BOOT_NETWORK >diag
+              [[ $(device shell settings get global wifi_on | tr -d '\r') == 0 ]]
+              [[ $(device shell settings get global mobile_data | tr -d '\r') == 0 ]]
+              device shell dumpsys connectivity | tr -d '\r' | awk '/Active default network:/{a++; if($NF!="none")bad++} /state: CONNECTED/{bad++} END{exit(a!=1||bad>0)}'
+              for fam in -4 -6; do
+                device shell ip "$fam" route show table main | tr -d '\r' | awk '$1=="default"||$1=="Error:"||$1=="RTNETLINK"{bad++} END{exit(bad>0)}'
+              done
+            else
+              device shell cmd connectivity airplane-mode enable
+              device shell svc wifi disable
+              device shell svc data disable
+              device shell svc power stayon true
+              device shell wm dismiss-keyguard
+            fi
+            [[ $(device shell settings get global airplane_mode_on | tr -d '\r') == 1 ]]
+            echo VERIFIED_OFFLINE >diag
+            device shell settings put secure show_ime_with_hard_keyboard 1
+            device install --no-streaming -t "$input/candidate/app/build/outputs/apk/debug/app-debug.apk" | grep 'Success'
+            device install --no-streaming -t "$input/candidate/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk" | grep 'Success'
+            export PGHOST="$input/pg29" PGDATABASE=postgres
+            python3 "$input/candidate/qualification/server/portal_lab029.py" >"$PGHOST/api" 2>&1 &
+            api=$!
+            device reverse tcp:54321 tcp:54321
+            kill -0 "$api"
+            failures=0
+            for test in Finish29#dailyCalendar Finish29#customerPublication; do
+              echo "$test" >diag
+              if timeout -k 5s 660s "$sdk/platform-tools/adb" -s emulator-5554 shell am instrument -w -e class "cm.naxa.btp.$test" cm.naxa.btp.test/androidx.test.runner.AndroidJUnitRunner > "$input/$test.log" && grep -Fq 'OK (1 test)' "$input/$test.log"; then
+                echo "BTP_OK $test"
+              else
+                echo "BTP_FAILED $test"
+                grep -oE '(OVERFLOW29_[0-9]+_[a-z]+_[a-z]+|[[:alnum:]]+Exception|[[:alnum:]]+Error|[A-Za-z0-9_]+.kt:[0-9]+|[A-Za-z0-9_]+.java:[0-9]+|P[0-9]{3}|timed out)' "$input/$test.log" | head -24 || true
+                failures=1
+              fi
+            done
+            kill "$api" || true
+            test "$failures" = 0
+            echo BTP_PILOTS_OK >diag
+          }
+          declare -f device ready offline >worker
+          printf '%s\n' 'offline "$@"' >>worker
+          stage=OFFLINE
+          # Only loopback exists inside the isolated network namespace. Drop privileges before starting ADB.
+          sudo -n /usr/bin/unshare --net -- /usr/sbin/ip link set lo up
+          stage=BOOT
+          echo BOOT >diag
+          sudo -n /usr/bin/unshare --net -- /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin /bin/bash -c '
+            set -eu
+            /usr/sbin/ip link set lo up
+            exec /usr/bin/setpriv --reuid="$1" --regid="$2" --groups="$3" --no-new-privs /usr/bin/env -i PATH="$4" HOME="$5" ANDROID_HOME="$6" ANDROID_SDK_ROOT="$6" ANDROID_AVD_HOME="$7" ANDROID_USER_HOME="$8" JAVA_HOME="$9" LC_ALL=C /usr/bin/timeout -k 20s 25m /bin/bash ./worker "${10}" "${11}" "${12}"
+          ' _ "$(id -u)" "$(id -g)" "$groups" "$PATH" "$HOME" "$sdk" "$ANDROID_AVD_HOME" "$ANDROID_USER_HOME" "${JAVA_HOME:-}" "$input" "$tools" "$target" 3>&-
+      - name: Vérifier les publications retirées
+        if: success()
+        run: |
+          export PGHOST="$RUNNER_TEMP/pg29" PGDATABASE=postgres
+          test "$(psql -XAtc 'select count(*) from private.btp_client_release where pulled is not null')" = 6
+          test "$(psql -XAtc "select count(*) from private.btp_portal_log where operation='open'")" = 6
+          echo PORTAL_ROUNDTRIP_OK
       - name: Nettoyer
         if: always()
         run: |
@@ -131,5 +295,7 @@ jobs:
           for f in 35.log 26.log; do
             if test -f "$f"; then grep -oE '([a-zA-Z]+Exception|[a-zA-Z]+Error|[a-zA-Z]+.kt:[0-9]+|OK \(5 tests\))' "$f" | head -20 || true; fi
           done
+          if test -f pg29/data/postmaster.pid; then "$(pg_config --bindir)/pg_ctl" -D "$RUNNER_TEMP/pg29/data" stop -m immediate; fi
+          rm -rf pg29
           rm -f Pilot*log receive.key 35.log 26.log build.log
           rm -rf "$RUNNER_TEMP/candidate"
