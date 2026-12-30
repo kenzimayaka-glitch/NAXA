@@ -1,0 +1,568 @@
+name: My NAXA · fermeture du contrat Services
+on:
+  push:
+    branches: [ci/my-naxa-final-038-20261229]
+    paths: ['.github/workflows/mn-services-admission.yml']
+permissions: {}
+jobs:
+  proof:
+    if: github.ref == 'refs/heads/ci/my-naxa-final-038-20261229' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - name: Services STAFF f034cb253d309b2f049cf0b985a12b71d3bd3735
+        run: |
+          set -eu
+          mkdir -p before after
+          cat > Provision.kt <<'END_KT'
+          package cm.naxa.mynaxa
+          
+          import cm.naxa.session.checkServicesBody
+          import cm.naxa.session.uuid
+          import org.json.JSONObject
+          import java.util.concurrent.atomic.AtomicReference
+          
+          // The registry and the adapter use distinct, fixed product codes. Never grant via an alias.
+          internal fun Scope.mayCreateServices(): Boolean {
+              val id = codes["naxa_services"] ?: return false
+              return uuid(id) && StaffLinkPolicy.eligible("naxa_services", role, codes, apps, planned, ::directoryKey)
+          }
+          
+          internal class ServicesDraft(val id: String, private val owner: String, private val organization: String,
+              private val verified: Boolean, private val consent: Boolean) {
+              fun body(): JSONObject = servicesQuery(id).put("action","create")
+                  .put("owner",owner.trim()).put("organization",organization.trim())
+                  .put("identity_verified",verified).put("customer_consent",consent).also(::checkServicesBody)
+              override fun toString() = "ServicesDraft(redacted)"
+          }
+          
+          internal fun servicesQuery(id: String): JSONObject = JSONObject().put("action","status")
+              .put("app","naxa-services").put("services_activation_version",1).put("request_id",id).also(::checkServicesBody)
+          
+          internal class ServicesReceipt(val login: String, val code: String, val until: java.time.Instant) {
+              override fun toString() = "ServicesReceipt(redacted)"
+          }
+          
+          internal enum class ServicesPhase { PENDING, RESERVED, REVIEW, NOT_FOUND, CONFIRMED, ENDED }
+          internal class ServicesTrace(val id: String, val phase: ServicesPhase, val login: String? = null)
+          internal class ServicesJournal {
+              val trace = AtomicReference<ServicesTrace?>(null)
+              val running = java.util.concurrent.atomic.AtomicBoolean(false)
+              private val continuity = ServiceContinuity()
+              fun bind(id: String, login: String?, ended: Boolean = false) = continuity.accepts(id,login,ended)
+              fun reconcile(fresh: ServicesTrace): ServicesTrace {
+                  val safe = if (bind(fresh.id,fresh.login,fresh.phase == ServicesPhase.ENDED))
+                      fresh else ServicesTrace(fresh.id,ServicesPhase.REVIEW)
+                  if (safe.phase != ServicesPhase.NOT_FOUND || trace.get() != null) trace.set(safe)
+                  return safe
+              }
+              private val submitted = mutableSetOf<String>()
+              fun start(id: String) {
+                  check(trace.get() == null && submitted.add(id))
+                  trace.set(ServicesTrace(id,ServicesPhase.PENDING))
+              }
+              fun close(id: String) {
+                  val value = trace.get() ?: return
+                  if (!running.get() && value.id == id && value.phase in setOf(ServicesPhase.CONFIRMED,ServicesPhase.ENDED))
+                      trace.compareAndSet(value,null)
+              }
+          }
+          
+          internal fun servicesAvailable(response: JSONObject): Boolean {
+              check(response.get("ok") == true)
+              val apps = response.getJSONArray("applications").objects()
+              val blocked = if (!response.has("blocked_applications")) emptyList()
+                  else response.getJSONArray("blocked_applications").objects()
+              return StaffLinkPolicy.shortServices(
+                  apps.map { (it.get("code") as String) to it.opt("services_activation_version") },
+                  blocked.map { it.get("code") as String })
+          }
+          
+          private val servicesId = Regex("NS-[0-9A-F]{12}")
+          
+          internal fun servicesReceipt(id: String, answer: JSONObject, now: java.time.Instant): ServicesReceipt? = runCatching {
+              val digits=answer.remove("activation_code")
+              check(answer.length() == 6 && answer.get("require_activation") == true && answer.get("ok") == true &&
+                  answer.get("request_id") == id && answer.get("status") == "onboarding_required")
+              val login = answer.get("login_id") as String
+              val code = digits as String
+              val until = java.time.Instant.parse(answer.get("activation_expires_at") as String)
+              check(servicesId.matches(login) && Regex("[0-9]{6}").matches(code))
+              check(until.isAfter(now) && !until.isAfter(now.plusSeconds(600)))
+              ServicesReceipt(login,code,until)
+          }.getOrNull()
+          
+          internal fun servicesTrace(id: String, answer: JSONObject): ServicesTrace {
+              check(answer.get("ok") == true)
+              if (answer.get("status") in setOf("onboarding_required","activation_unavailable")) {
+                  val login = answer.get("login_id") as String
+                  check(answer.length() == 3 && servicesId.matches(login))
+                  return ServicesTrace(id,when(answer.get("status")) {
+                      "onboarding_required" -> ServicesPhase.CONFIRMED
+                      else -> ServicesPhase.ENDED
+                  },login)
+              }
+              check(answer.length() == 2)
+              return ServicesTrace(id, when(answer.get("status")) {
+                  "reserved" -> ServicesPhase.RESERVED
+                  "not_found" -> ServicesPhase.NOT_FOUND
+                  "reconciliation_required" -> ServicesPhase.REVIEW
+                  else -> error("UNCONFIRMED")
+              })
+          }
+          END_KT
+          mkdir -p before after
+          cat > Policy.kt <<'END_KT'
+          package cm.naxa.mynaxa
+          
+          /** Workspace-local checks. No registration, no network and no persisted proof of authority. */
+          internal object StaffLinkPolicy {
+              private val clientPanel = setOf("grillad", "bootik", "loyable", "zipple")
+              fun supportsReview(product: String) = product in clientPanel
+              fun eligible(product: String, role: String, codes: Map<String,String>, active: Map<String,String>,
+                           planned: Map<String,String>, canonical: (String) -> String): Boolean {
+                  if (role != "administrator" || !(supportsReview(product) || product == "naxa360" ||
+                      product == "naxa_services")) return false
+                  val id = codes[product] ?: return false
+                  return id.isNotBlank() && active[id] == "active" &&
+                      planned.keys.none { it.equals(id,ignoreCase=true) } &&
+                      active.keys.count { it.equals(id,ignoreCase=true) } == 1 &&
+                      codes.values.count { it.equals(id,ignoreCase=true) } == 1 &&
+                      codes.keys.count { canonical(it.trim()) == product } == 1
+              }
+              // Only the v1 spelling is valid on the wire. An alias cannot override a block.
+              fun shortServices(offers: List<Pair<String,Any?>>, blocked: List<String>): Boolean {
+                  fun related(code: String) = code.trim().replace('_','-').equals("naxa-services",true)
+                  val matched = offers.singleOrNull { related(it.first) } ?: return false
+                  return matched.first == "naxa-services" && matched.second == 1 && blocked.none(::related)
+              }
+          }
+          
+          /** Binds only identifiers, never an activation credential. Conflicts cannot release a receipt. */
+          internal class ServiceContinuity {
+              private val identities = mutableMapOf<String,String>()
+              private val withdrawn = mutableSetOf<String>()
+              private val conflict = mutableSetOf<String>()
+              @Synchronized fun accepts(request: String, login: String?, ended: Boolean): Boolean {
+                  val seen = identities[request]
+                  if (request in conflict || (seen != null && login != null && seen != login)) {
+                      conflict.add(request)
+                      return false
+                  }
+                  if (seen != null && login == null || ended && login == null) return false
+                  if (request in withdrawn && !ended) return false
+                  if (login != null) identities[request] = login
+                  if (ended) withdrawn.add(request)
+                  return true
+              }
+          }
+          
+          /** One ticket per approved order. A status lookup cannot move it to another order/site or alias. */
+          internal class OrderContinuity {
+              private class Bound(val order: String, val existing: Boolean, val sites: Set<String>,
+                                  var login: String, var withdrawn: Boolean)
+              private val byRequest = mutableMapOf<String,Bound>()
+              @Synchronized fun observe(order: String, request: String, existing: Boolean,
+                                        sites: Set<String>, login: String, phase: String) {
+                  require(!existing || login.isEmpty())
+                  require(existing || phase == "pending" || login.isNotEmpty())
+                  val prior = byRequest[request]
+                  if (prior == null) {
+                      check(byRequest.values.none { it.order == order })
+                      byRequest[request] = Bound(order,existing,sites.toSet(),login,phase=="revoked")
+                  } else {
+                      check(prior.order==order && prior.existing==existing && prior.sites==sites)
+                      check(prior.login.isEmpty() || prior.login==login)
+                      check(!prior.withdrawn || phase=="revoked")
+                      if (login.isNotEmpty()) prior.login = login
+                      if (phase=="revoked") prior.withdrawn = true
+                  }
+              }
+          }
+          END_KT
+          mkdir -p before after
+          cat > Transport.kt <<'END_KT'
+          package cm.naxa.session
+          import org.json.JSONObject
+          import java.time.Instant
+          internal class ServerTime {
+              var ticks=100L
+              fun elapsed()=ticks
+              fun instant():Instant=Instant.ofEpochMilli(1800000000000L+ticks)
+              fun toElapsed(ms:Long)=ms-1800000000000L
+          }
+          fun uuid(s: String) = Regex("(?i)[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}").matches(s)
+          internal const val CLIENT_PROVISION = "/functions/v1/naxa-control-client-provision"
+          
+          internal fun checkServicesBody(body: JSONObject) {
+              val action = body.get("action")
+              if (action == "capabilities") {
+                  require(body.length() == 1)
+                  return
+              }
+              require(body.get("app") == "naxa-services" && body.get("services_activation_version") == 1)
+              val id = body.get("request_id") as String
+              require(uuid(id) && id == id.lowercase() && id != "00000000-0000-0000-0000-000000000000")
+              if (action == "status") {
+                  require(body.length() == 4)
+                  return
+              }
+              require(action == "create" && body.length() == 8 && body.get("identity_verified") == true &&
+                  body.get("customer_consent") == true)
+              for ((key, limit) in listOf("owner" to 120, "organization" to 160)) {
+                  val v = body.get(key) as String
+                  require(v.length in 2..limit && v == v.trim() && v.none { it.isISOControl() })
+              }
+          }
+          END_KT
+          mkdir -p before after
+          cat > before/Harness.kt <<'END_KT'
+          package cm.naxa.mynaxa
+          
+          import cm.naxa.session.*
+          import org.json.*
+          import java.util.UUID
+          import java.util.concurrent.atomic.AtomicReference
+          import java.io.IOException
+          import java.time.Instant
+          
+          internal data class Scope(val role:String, val codes:Map<String,String>, val apps:Map<String,String>, val planned:Map<String,String> = emptyMap())
+          internal object BuildConfig { const val DEBUG = false }
+          internal fun JSONArray.objects(): List<JSONObject> = List(length()) { getJSONObject(it) }
+          internal fun directoryKey(code: String) = when (val id = code.lowercase().replace('-', '_')) {
+              "kultiva" -> "agricolte"
+              "naxa_edu", "campus_237" -> "campus237"
+              "naxa_plus", "naxa+" -> "naxa"
+              "naxa_360" -> "naxa360"
+              "suite_by_naxa" -> "naxa_hotel"
+              "vigil_by_naxa" -> "naxa_security"
+              else -> id
+          }
+          
+          
+          
+          internal class StaffAccess {
+              val time=ServerTime()
+              val untilMillis=9999L
+              val scope=Scope("administrator",mapOf("naxa_services" to id),mapOf(id to "active"))
+              val access=AtomicReference("synthetic")
+              var offer="open"
+              var withdrawn=false
+              var checks=0
+              var calls=0
+              var writes=0
+              var reads=0
+              fun checkLive(token:String) { check(token==access.get()) }
+              fun revalidate(){ checks++; check(!withdrawn) }
+              fun call(path:String,body:JSONObject,token:String):JSONObject {
+                  check(path==CLIENT_PROVISION && token==access.get())
+                  if(body.getString("action")=="capabilities"){
+                      calls++
+                      val a=JSONObject().put("code","naxa-services")
+                      if(offer!="legacy")a.put("services_activation_version",1)
+                      if(offer=="revoked")withdrawn=true
+                      val blocked=JSONArray()
+                      if(offer=="blocked")blocked.put(JSONObject().put("code","naxa_services"))
+                      return JSONObject().put("ok",true).put("applications",JSONArray().put(a)).put("blocked_applications",blocked)
+                  }
+                  if(body.getString("action")=="status"){ reads++; return JSONObject().put("ok",true).put("status","not_found") }
+                  writes++;error("no write allowed")
+              }
+              fun servicesCall(body: JSONObject): JSONObject {
+                  check(scope.mayCreateServices())
+                  checkServicesBody(body)
+                  val token = access.get()
+                  revalidate()
+                  checkLive(token)
+                  val result = try {
+                      call(CLIENT_PROVISION, body, token)
+                  } catch (e: Exception) {
+                      if (e !is java.io.IOException && e.message != "RATE_LIMIT") throw e
+                      revalidate()
+                      checkLive(token)
+                      throw StaffApi.Failure(if (e.message == "RATE_LIMIT") "RATE_LIMIT" else "UNAVAILABLE")
+                  }
+                  revalidate()
+                  checkLive(token)
+                  return result as JSONObject
+              }
+          }
+          internal class StaffApi(val source:StaffAccess) {
+              class Failure(val code:String): Exception(code)
+              class Workspace(val session:StaffAccess){val services=ServicesJournal()}
+              val current=AtomicReference<Workspace?>(Workspace(source))
+              var revoked=0
+              fun revocation(w:Workspace):()->Boolean = {check(w.session===source);revoked++;true}
+              private inline fun <T> protect(block: () -> T): T = try {
+                  block()
+              } catch (e: Failure) {
+                  throw e
+              } catch (e: IOException) {
+                  throw Failure("UNAVAILABLE")
+              } catch (e: Exception) {
+                  throw Failure(if (e.message == "RATE_LIMIT") "RATE_LIMIT" else "DENIED")
+              }
+              private inline fun <T> authorized(block: (StaffAccess) -> T): T = protect {
+                  val state = current.get() as? Workspace ?: throw Failure("EXPIRED")
+                  try {
+                      val value = block(state.session)
+                      if (current.get() !== state) throw Failure("EXPIRED")
+                      value
+                  } catch (e: Exception) {
+                      // Recoverable transport errors are emitted by StaffAccess.rpc only after fresh authorization.
+                      if (e is Failure && e.code in setOf("UNAVAILABLE", "RATE_LIMIT", "CONTROL_GPS_REQUIRED", "CONTROL_GPS_IMMUTABLE")) throw e
+                      // An uncertain authorization cannot leave a previous role or account usable.
+                      if (current.compareAndSet(state, null)) revocation(state).invoke()
+                      throw e
+                  }
+              }
+          
+              private inline fun <T> serviceAction(block: (StaffAccess, ServicesJournal) -> T): T = authorized { session ->
+                  val workspace = current.get() as? Workspace ?: throw Failure("EXPIRED")
+                  check(workspace.session === session && session.scope.mayCreateServices())
+                  val journal = workspace.services
+                  if (!journal.running.compareAndSet(false,true)) throw Failure("UNAVAILABLE")
+                  try { block(session,journal) } finally { journal.running.set(false) }
+              }
+          
+              private fun readyForServices(session: StaffAccess) = servicesAvailable(
+                  session.servicesCall(JSONObject().put("action","capabilities")))
+          
+              fun remains(receipt: ServicesReceipt): Long {
+                  val session=(current.get() as? Workspace)?.session ?: return 0L
+                  return minOf(session.untilMillis, session.time.toElapsed(receipt.until.toEpochMilli()))-session.time.elapsed()
+              }
+              fun servicesEnabled(): Boolean = serviceAction { session, _ -> readyForServices(session) }
+              fun lastServicesTrace(): ServicesTrace? = (current.get() as? Workspace)?.services?.trace?.get()
+          
+              fun createServices(draft: ServicesDraft): ServicesReceipt? = serviceAction { session, journal ->
+                  val body = draft.body()
+                  check(readyForServices(session))
+                  journal.start(draft.id)
+                  val receipt = servicesReceipt(draft.id, session.servicesCall(body), session.time.instant())
+                  if (receipt != null) check(journal.bind(draft.id,receipt.login))
+                  val trace = servicesTrace(draft.id, session.servicesCall(servicesQuery(draft.id)))
+                  val consistent = journal.bind(draft.id,trace.login,trace.phase == ServicesPhase.ENDED)
+                  if (consistent && trace.phase == ServicesPhase.CONFIRMED && receipt != null && receipt.until.isAfter(session.time.instant()) && receipt.login == trace.login) {
+                      journal.trace.set(trace)
+                      receipt
+                  } else {
+                      journal.trace.set(ServicesTrace(draft.id, ServicesPhase.REVIEW))
+                      null
+                  }
+              }
+          
+              fun reviewServices(id: String): ServicesTrace = serviceAction { session, journal ->
+                  val query = servicesQuery(id)
+                  check(journal.trace.get()?.id?.let { it == id } != false)
+                  check(readyForServices(session))
+                  val fresh = servicesTrace(id, session.servicesCall(query))
+                  journal.reconcile(fresh)
+              }
+          
+              fun closeServices(id: String) { (current.get() as? Workspace)?.services?.close(id) }
+          
+          }
+          private const val id="10000000-0000-4000-8000-000000000001"
+          fun main(args:Array<String>){
+              val before=args.single()=="before"
+              for(offer in listOf("legacy","blocked","revoked"))for(create in listOf(true,false)){
+                  val session=StaffAccess()
+                  val api=StaffApi(session)
+                  check(api.servicesEnabled())
+                  session.offer=offer
+                  val failure=runCatching{if(create)api.createServices(ServicesDraft(id,"Fiction","Organisation de recette",true,true)) else api.reviewServices(id)}.exceptionOrNull()
+                  check(session.writes==0 && session.reads==0 && session.calls==2 && session.checks==4)
+                  check(failure is StaffApi.Failure)
+                  if(before || offer=="revoked"){
+                      check(api.current.get()==null && api.revoked==1 && failure.code=="DENIED")
+                  } else {
+                      check(api.revoked==0 && api.current.get()!=null && failure.code=="UNAVAILABLE")
+                      check(api.lastServicesTrace()==null)
+                      session.offer="open"
+                      check(api.reviewServices(id).phase==ServicesPhase.NOT_FOUND && session.reads==1 && session.writes==0)
+                  }
+                  println("MN_OK "+args.single()+" "+offer+" "+(if(create)"create" else "review"))
+              }
+          }
+          END_KT
+          mkdir -p before after
+          cat > after/Harness.kt <<'END_KT'
+          package cm.naxa.mynaxa
+          
+          import cm.naxa.session.*
+          import org.json.*
+          import java.util.UUID
+          import java.util.concurrent.atomic.AtomicReference
+          import java.io.IOException
+          import java.time.Instant
+          
+          internal data class Scope(val role:String, val codes:Map<String,String>, val apps:Map<String,String>, val planned:Map<String,String> = emptyMap())
+          internal object BuildConfig { const val DEBUG = false }
+          internal fun JSONArray.objects(): List<JSONObject> = List(length()) { getJSONObject(it) }
+          internal fun directoryKey(code: String) = when (val id = code.lowercase().replace('-', '_')) {
+              "kultiva" -> "agricolte"
+              "naxa_edu", "campus_237" -> "campus237"
+              "naxa_plus", "naxa+" -> "naxa"
+              "naxa_360" -> "naxa360"
+              "suite_by_naxa" -> "naxa_hotel"
+              "vigil_by_naxa" -> "naxa_security"
+              else -> id
+          }
+          
+          
+          
+          internal class StaffAccess {
+              val time=ServerTime()
+              val untilMillis=9999L
+              val scope=Scope("administrator",mapOf("naxa_services" to id),mapOf(id to "active"))
+              val access=AtomicReference("synthetic")
+              var offer="open"
+              var withdrawn=false
+              var checks=0
+              var calls=0
+              var writes=0
+              var reads=0
+              fun checkLive(token:String) { check(token==access.get()) }
+              fun revalidate(){ checks++; check(!withdrawn) }
+              fun call(path:String,body:JSONObject,token:String):JSONObject {
+                  check(path==CLIENT_PROVISION && token==access.get())
+                  if(body.getString("action")=="capabilities"){
+                      calls++
+                      val a=JSONObject().put("code","naxa-services")
+                      if(offer!="legacy")a.put("services_activation_version",1)
+                      if(offer=="revoked")withdrawn=true
+                      val blocked=JSONArray()
+                      if(offer=="blocked")blocked.put(JSONObject().put("code","naxa_services"))
+                      return JSONObject().put("ok",true).put("applications",JSONArray().put(a)).put("blocked_applications",blocked)
+                  }
+                  if(body.getString("action")=="status"){ reads++; return JSONObject().put("ok",true).put("status","not_found") }
+                  writes++;error("no write allowed")
+              }
+              fun servicesCall(body: JSONObject): JSONObject {
+                  check(scope.mayCreateServices())
+                  checkServicesBody(body)
+                  val token = access.get()
+                  revalidate()
+                  checkLive(token)
+                  val result = try {
+                      call(CLIENT_PROVISION, body, token)
+                  } catch (e: Exception) {
+                      if (e !is java.io.IOException && e.message != "RATE_LIMIT") throw e
+                      revalidate()
+                      checkLive(token)
+                      throw StaffApi.Failure(if (e.message == "RATE_LIMIT") "RATE_LIMIT" else "UNAVAILABLE")
+                  }
+                  revalidate()
+                  checkLive(token)
+                  return result as JSONObject
+              }
+          }
+          internal class StaffApi(val source:StaffAccess) {
+              class Failure(val code:String): Exception(code)
+              class Workspace(val session:StaffAccess){val services=ServicesJournal()}
+              val current=AtomicReference<Workspace?>(Workspace(source))
+              var revoked=0
+              fun revocation(w:Workspace):()->Boolean = {check(w.session===source);revoked++;true}
+              private inline fun <T> protect(block: () -> T): T = try {
+                  block()
+              } catch (e: Failure) {
+                  throw e
+              } catch (e: IOException) {
+                  throw Failure("UNAVAILABLE")
+              } catch (e: Exception) {
+                  throw Failure(if (e.message == "RATE_LIMIT") "RATE_LIMIT" else "DENIED")
+              }
+              private inline fun <T> authorized(block: (StaffAccess) -> T): T = protect {
+                  val state = current.get() as? Workspace ?: throw Failure("EXPIRED")
+                  try {
+                      val value = block(state.session)
+                      if (current.get() !== state) throw Failure("EXPIRED")
+                      value
+                  } catch (e: Exception) {
+                      // Recoverable transport errors are emitted by StaffAccess.rpc only after fresh authorization.
+                      if (e is Failure && e.code in setOf("UNAVAILABLE", "RATE_LIMIT", "CONTROL_GPS_REQUIRED", "CONTROL_GPS_IMMUTABLE")) throw e
+                      // An uncertain authorization cannot leave a previous role or account usable.
+                      if (current.compareAndSet(state, null)) revocation(state).invoke()
+                      throw e
+                  }
+              }
+          
+              private inline fun <T> serviceAction(block: (StaffAccess, ServicesJournal) -> T): T = authorized { session ->
+                  val workspace = current.get() as? Workspace ?: throw Failure("EXPIRED")
+                  check(workspace.session === session && session.scope.mayCreateServices())
+                  val journal = workspace.services
+                  if (!journal.running.compareAndSet(false,true)) throw Failure("UNAVAILABLE")
+                  try { block(session,journal) } finally { journal.running.set(false) }
+              }
+          
+              private fun readyForServices(session: StaffAccess) = servicesAvailable(
+                  session.servicesCall(JSONObject().put("action","capabilities")))
+          
+              fun remains(receipt: ServicesReceipt): Long {
+                  val session=(current.get() as? Workspace)?.session ?: return 0L
+                  return minOf(session.untilMillis, session.time.toElapsed(receipt.until.toEpochMilli()))-session.time.elapsed()
+              }
+              fun servicesEnabled(): Boolean = serviceAction { session, _ -> readyForServices(session) }
+              fun lastServicesTrace(): ServicesTrace? = (current.get() as? Workspace)?.services?.trace?.get()
+          
+              fun createServices(draft: ServicesDraft): ServicesReceipt? = serviceAction { session, journal ->
+                  val body = draft.body()
+                  // The STAFF session was revalidated. A closed product gate only blocks this operation.
+                  if (!readyForServices(session)) throw Failure("UNAVAILABLE")
+                  journal.start(draft.id)
+                  val receipt = servicesReceipt(draft.id, session.servicesCall(body), session.time.instant())
+                  if (receipt != null) check(journal.bind(draft.id,receipt.login))
+                  val trace = servicesTrace(draft.id, session.servicesCall(servicesQuery(draft.id)))
+                  val consistent = journal.bind(draft.id,trace.login,trace.phase == ServicesPhase.ENDED)
+                  if (consistent && trace.phase == ServicesPhase.CONFIRMED && receipt != null && receipt.until.isAfter(session.time.instant()) && receipt.login == trace.login) {
+                      journal.trace.set(trace)
+                      receipt
+                  } else {
+                      journal.trace.set(ServicesTrace(draft.id, ServicesPhase.REVIEW))
+                      null
+                  }
+              }
+          
+              fun reviewServices(id: String): ServicesTrace = serviceAction { session, journal ->
+                  val query = servicesQuery(id)
+                  check(journal.trace.get()?.id?.let { it == id } != false)
+                  // The STAFF session was revalidated. A closed product gate only blocks this operation.
+                  if (!readyForServices(session)) throw Failure("UNAVAILABLE")
+                  val fresh = servicesTrace(id, session.servicesCall(query))
+                  journal.reconcile(fresh)
+              }
+          
+              fun closeServices(id: String) { (current.get() as? Workspace)?.services?.close(id) }
+          
+          }
+          private const val id="10000000-0000-4000-8000-000000000001"
+          fun main(args:Array<String>){
+              val before=args.single()=="before"
+              for(offer in listOf("legacy","blocked","revoked"))for(create in listOf(true,false)){
+                  val session=StaffAccess()
+                  val api=StaffApi(session)
+                  check(api.servicesEnabled())
+                  session.offer=offer
+                  val failure=runCatching{if(create)api.createServices(ServicesDraft(id,"Fiction","Organisation de recette",true,true)) else api.reviewServices(id)}.exceptionOrNull()
+                  check(session.writes==0 && session.reads==0 && session.calls==2 && session.checks==4)
+                  check(failure is StaffApi.Failure)
+                  if(before || offer=="revoked"){
+                      check(api.current.get()==null && api.revoked==1 && failure.code=="DENIED")
+                  } else {
+                      check(api.revoked==0 && api.current.get()!=null && failure.code=="UNAVAILABLE")
+                      check(api.lastServicesTrace()==null)
+                      session.offer="open"
+                      check(api.reviewServices(id).phase==ServicesPhase.NOT_FOUND && session.reads==1 && session.writes==0)
+                  }
+                  println("MN_OK "+args.single()+" "+offer+" "+(if(create)"create" else "review"))
+              }
+          }
+          END_KT
+          url=https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar
+          curl -fsS "$url" -o json.jar
+          test "$(curl -fsS "$url.sha1" | cut -c1-40)" = "$(sha1sum json.jar | cut -c1-40)"
+          for phase in before after; do
+            kotlinc *.kt "$phase"/Harness.kt -cp json.jar -include-runtime -d bench.jar
+            java -cp bench.jar:json.jar cm.naxa.mynaxa.HarnessKt "$phase"
+          done
