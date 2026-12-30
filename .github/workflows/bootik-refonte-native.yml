@@ -1,0 +1,193 @@
+name: BootiK · avantVisuel
+on:
+  push:
+    branches: ['qa/bootik-acces-20261228']
+    paths: ['.github/workflows/bootik-refonte-native.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  isolated:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - id: recipient
+        run: |
+          umask 077
+          python3 -c 'import cryptography' || python3 -m pip install cryptography
+          python3 - <<'PY'
+          import os,pathlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives.serialization import Encoding,PublicFormat,PrivateFormat,NoEncryption
+          key=X25519PrivateKey.generate()
+          (pathlib.Path(os.environ["RUNNER_TEMP"])/"bk-rec.key").write_bytes(key.private_bytes(Encoding.Raw,PrivateFormat.Raw,NoEncryption()))
+          pub=key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw).hex()
+          pathlib.Path("recipient.txt").write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as out: print("key="+pub,file=out)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: bk17-${{ steps.recipient.outputs.key }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Vérifier les objets du lot isolé
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from pathlib import Path
+          import os,base64,hashlib,json,urllib.request,urllib.error,time
+          def get(path):
+              req=urllib.request.Request('https://api.github.com/repos/kenzimayaka-glitch/NAXA/'+path,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN']})
+              with urllib.request.urlopen(req,timeout=35) as response:
+                  return base64.b64decode(json.load(response)['content'])
+          path=Path(os.environ['RUNNER_TEMP'])/'bk-rec.key'
+          key=X25519PrivateKey.from_private_bytes(path.read_bytes())
+          path.unlink()
+          for i in range(95):
+              try:
+                  parts=json.loads(get('contents/.github/bootik/refonte-'+os.environ['GITHUB_RUN_ID']+'.json?ref=qa%2Fbootik-acces-20261228'))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code!=404: raise
+                  time.sleep(6)
+          def open_chunk(h):
+              b=get('git/blobs/'+h)
+              aes=hashlib.sha256(key.exchange(X25519PublicKey.from_public_bytes(b[:32]))).digest()
+              return AESGCM(aes).decrypt(b[32:44],b[44:],b"bootik17")
+          import zlib
+          data=json.loads(zlib.decompress(b"".join(open_chunk(h) for h in parts)))
+          assert data["sha"]=="baa4c899fd0b3abf9b222e4b9ee7589e81269db2"
+          for name,(sha,size) in data['m'].items():
+              p=Path(name)
+              assert not p.is_absolute() and '..' not in p.parts and name.startswith(('docs/bootik-n0/','apps/android/bootik/','apps/server/bootik/','packages/contracts/bootik/','packages/core-android/','supabase/drafts/bootik_'))
+              body=base64.b64decode(data["files"][name])
+              assert len(body)==size and hashlib.sha1(("blob %d\0"%size).encode()+body).hexdigest()==sha
+              p.parent.mkdir(parents=True,exist_ok=True)
+              p.write_bytes(body)
+          assert len(data['m'])==177
+          print("PROOF",data['sha'],len(data['m']),"verified")
+          PY
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Compiler le profil de recette sans secret
+        run: |
+          set -euo pipefail
+          mkdir -p apps/android/bootik/src/androidTest/java/cm/naxa/bootik
+          cp docs/bootik-n0/ret360/pilotes17/Bulk17Test.kt apps/android/bootik/src/androidTest/java/cm/naxa/bootik/Bulk17Test.kt
+          echo 'dependencies { add("androidTestImplementation","androidx.test.uiautomator:uiautomator:2.3.0"); add("releaseImplementation", "androidx.compose.ui:ui-test-manifest") }' >> apps/android/bootik/build.gradle.kts
+          echo 'android.testBuildType = "release"' >> apps/android/bootik/build.gradle.kts
+          echo 'android.buildTypes.getByName("release") { signingConfig = android.signingConfigs.getByName("debug") }' >> apps/android/bootik/build.gradle.kts
+          gradle -PbootikB2bDocumentPreview=true -PbootikFirebasePilot=false -PbootikFirebaseOrders=false -PbootikApiUrl=https://127.0.0.1:443/no-network -p apps/android/bootik/qualification --configure-on-demand -Dorg.gradle.jvmargs=-Xmx5g --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process :bootik:assembleRelease :bootik:assembleReleaseAndroidTest
+          cp apps/android/bootik/build/outputs/apk/androidTest/release/*.apk /tmp/test.apk
+          cp apps/android/bootik/build/outputs/apk/release/*.apk /tmp/app.apk
+          gradle --stop
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          cat > isolate.sh <<'SH'
+          set -euo pipefail
+          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          for attempt in 1 2 3 4; do
+            adb wait-for-device
+            if adb root; then break; fi
+            sleep 3
+          done
+          adb wait-for-device
+          test "$(adb shell id -u | tr -d '\r')" = 0
+          adb shell 'iptables -I OUTPUT 1 ! -o lo -j DROP && ip6tables -I OUTPUT 1 ! -o lo -j DROP'
+          adb shell settings put secure show_ime_with_hard_keyboard 0
+          adb shell wm size 720x1600
+          adb shell wm density 320
+          adb shell settings put system font_scale 1.0
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard || true
+          adb install -t /tmp/app.apk
+          adb install -t /tmp/test.apk
+          adb shell settings put global animator_duration_scale 1
+          bad=0
+          level=$1
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "$level"
+          shift
+          for c in "$@"; do
+            adb shell 'iptables -C OUTPUT ! -o lo -j DROP && ip6tables -C OUTPUT ! -o lo -j DROP'
+            adb shell am force-stop cm.naxa.bootik
+            adb shell pm clear cm.naxa.bootik | grep Success
+            echo PROOF "$level" "$c"
+            echo "Banc API Android"
+            timeout 340 adb shell am instrument -w -e class "cm.naxa.bootik.$c" cm.naxa.bootik.test/androidx.test.runner.AndroidJUnitRunner | tee result.txt || bad=1
+            grep -Eq 'OK \([1-9][0-9]* tests?\)' result.txt || bad=1
+            mkdir -p proof
+            adb pull /sdcard/Android/data/cm.naxa.bootik/files/refonte/. proof/ 2>/dev/null || true
+            adb logcat -d -s Refonte17:I -v raw | grep -E '^(PNG|SECURE|TARGET|MOTION|REPERE) ' || true
+            adb logcat -c
+          done
+
+          exit "$bad"
+          SH
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        if: ${{ !cancelled() && hashFiles('isolate.sh') != '' }}
+        with:
+          emulator-boot-timeout: 260
+          api-level: 35
+          arch: x86_64
+          emulator-options: -no-window -noaudio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -dns-server 127.0.0.1
+          disable-animations: false
+          script: bash isolate.sh 35 RefontePilotTest
+
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        if: ${{ !cancelled() && hashFiles('isolate.sh') != '' }}
+        with:
+          emulator-boot-timeout: 260
+          api-level: 26
+          arch: x86_64
+          avd-name: bk26
+          emulator-options: -no-window -noaudio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -dns-server 127.0.0.1
+          disable-animations: false
+          script: bash isolate.sh 26 RefontePilotTest
+
+      - name: Captures protégées du pilote
+        if: ${{ always() && hashFiles('proof/**') != '' }}
+        run: |
+          python3 -c 'import PIL' || pip install Pillow
+          python3 - <<'PY'
+          import pathlib,zipfile,io,base64,hashlib,os
+          from PIL import Image
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.serialization import Encoding,PublicFormat
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          pub=X25519PublicKey.from_public_bytes(bytes.fromhex("e8226c15bdb5dcd290fbcf9458eb6807da22c5ee466e63c28766fa15ecc76116"))
+          def seal(data):
+              k=X25519PrivateKey.generate()
+              nonce=os.urandom(12)
+              return k.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)+nonce+AESGCM(hashlib.sha256(k.exchange(pub)).digest()).encrypt(nonce,data,b"bootik")
+          buffer=io.BytesIO()
+          with zipfile.ZipFile(buffer,'w',zipfile.ZIP_DEFLATED) as z:
+              for p in sorted(pathlib.Path("proof").glob("*")):
+                  if p.suffix not in [".png",".mp4",".jpg"]:continue
+                  z.write(p,p.name)
+                  print("PROOF",p.name,len(p.read_bytes()),hashlib.sha256(p.read_bytes()).hexdigest())
+                  if p.suffix==".png":
+                      im=Image.open(p).convert("RGB")
+                      im.thumbnail((224,500))
+                      thumb=io.BytesIO()
+                      im.save(thumb,"JPEG",quality=74)
+                      print("SEALED",p.name,base64.b64encode(seal(thumb.getvalue())).decode())
+          enc=seal(buffer.getvalue())
+          pathlib.Path("bootik.enc").write_bytes(enc)
+          print('ARCHIVE',len(enc),hashlib.sha256(enc).hexdigest())
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: ${{ always() && hashFiles('bootik.enc') != '' }}
+        with:
+          name: bootik-captures-${{ github.run_id }}
+          path: bootik.enc
+          retention-days: 7
