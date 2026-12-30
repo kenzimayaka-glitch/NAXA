@@ -15,9 +15,9 @@ create table public.zp_purchases(id uuid,org_id uuid,site_id uuid,ingredient_id 
 create table public.zp_work_items(id uuid,org_id uuid,site_id uuid,assignee_id uuid,kind text,title text,detail text,category text,state text,due_at timestamptz);
 create table public.zp_workspace_requests(member_id uuid,org_id uuid,site_id uuid,request_id uuid,action text,payload jsonb,outcome jsonb);
 create table public.zp_customer_followups(id uuid,org_id uuid,site_id uuid,customer_id uuid,member_id uuid,request_id uuid,title text,channel text,due_on date,completed_at timestamptz);
-create function public.zp_actor(text,uuid) returns public.zp_members language plpgsql as $ begin raise exception 'DENIED';end $;
-create function public.zp_business_actor(text,uuid) returns public.zp_members language plpgsql as $ begin raise exception 'DENIED';end $;
-create function public.zp_workspace_snapshot(text,uuid,text) returns jsonb language plpgsql as $ begin raise exception 'DENIED';end $;
+create function public.zp_actor(text,uuid) returns public.zp_members language plpgsql as $lab$ begin raise exception 'DENIED';end $lab$;
+create function public.zp_business_actor(text,uuid) returns public.zp_members language plpgsql as $lab$ begin raise exception 'DENIED';end $lab$;
+create function public.zp_workspace_snapshot(text,uuid,text) returns jsonb language plpgsql as $lab$ begin raise exception 'DENIED';end $lab$;
 SQL
 cd "$GITHUB_WORKSPACE/candidate/.github/zipple-sql107"
 python3 - <<'PY'
