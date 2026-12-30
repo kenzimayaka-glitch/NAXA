@@ -3,6 +3,7 @@ from socketserver import TCPServer, StreamRequestHandler
 from gateway import *
 from test_gateway import Directory
 from test_broker import Lab,pins,now,ref
+from dataclasses import replace
 from io import BytesIO
 
 scope=None

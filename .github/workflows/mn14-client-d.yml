@@ -1,0 +1,94 @@
+name: MN14 client 52503a23
+on:
+  push:
+    branches: ['ci/my-naxa-fcm14-20261230']
+    paths: ['.github/workflows/mn14-client-d.yml']
+permissions:
+  contents: read
+jobs:
+  client:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            lab
+            relay
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          repository: kenzimayaka-glitch/NAXA-Android-Recette
+          ref: 4ac29484cbae5073abcd2ac63eaa120bdbd16c82
+          path: pinned
+          sparse-checkout: |
+            laboratoire/my-naxa/extensions-14/engine.py
+            laboratoire/my-naxa/extensions-14/registry.json
+          sparse-checkout-cone-mode: false
+      - name: Hôte Android fictif, composants neufs seuls
+        run: |
+          set -euo pipefail
+          git archive --format=tar HEAD lab | tar xf -
+          mv lab android
+          python3 - <<'PY'
+          import pathlib,zlib,struct
+          def chunk(t,b):
+              return struct.pack('>I',len(b))+t+b+struct.pack('>I',zlib.crc32(t+b))
+          raw=b'\x00\x19\x47\x67'
+          data=b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',1,1,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(raw))+chunk(b'IEND',b'')
+          pathlib.Path('android/src/main/res/drawable/my_naxa_official.png').write_bytes(data)
+          PY
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Compilation sans identifiant fournisseur
+        id: mnapp
+        run: |
+          set -eu
+          unset MY_NAXA_FIREBASE_FILE
+          gradle --no-daemon -p android --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -PMY_NAXA_AUTH_ORIGIN=https://fixture.invalid -PMY_NAXA_PUBLISHABLE_KEY=sb_publishable_fixture assembleDebug assembleDebugAndroidTest > "$RUNNER_TEMP/build.log" 2>&1 || { grep -E '(^e: |^FAILURE|^Build file|^Script compilation|^Execution failed|^ +>|^> |^ERROR:|[Ee]rror:|^  Line )' "$RUNNER_TEMP/build.log" | grep -v -Ei 'token|key=|secret' | tail -28 | cut -c1-220; exit 1; }
+          sudo chown "$USER" /dev/kvm
+          cat > bench.sh <<'TEST'
+          set -eu
+          cd android/build/outputs/apk
+          pk=cm.naxa.mynaxa.nativeqa
+          adb install -t debug/*-debug.apk
+          adb install -t androidTest/debug/*-debug-androidTest.apk
+          adb shell pm grant "$pk" android.permission.POST_NOTIFICATIONS
+          adb reverse tcp:18714 tcp:18714
+          cd "$GITHUB_WORKSPACE"
+          cp pinned/laboratoire/my-naxa/extensions-14/{engine.py,registry.json} relay/
+          cd relay
+          sha256sum -c <<'CHECK'
+          c7db21c27018940c9fee86e8fa50e83a51fc8ceb74824c84daeb25d620eebde9  engine.py
+          d6759fc1412b67d24e02ccf9e2d166055029551206bc2a666530245911e1d254  registry.json
+          84c98edca1b039cd89ceeefcc303bb53a02003e6137aab57c39748df85650798  broker.py
+          6da8b8bc83b57152583bd66fecff9f120e2c1b63c65e495d64af388c4270419b  test_broker.py
+          bdfb5a7052fef2be09cc4474484849f423280e65f861ba0f1c268a905bc6867b  gateway.py
+          d03fc3a09875764fd92b751ec002f7f78e708e24f911efcf29951999df45fcb6  test_gateway.py
+          c82638f22a8553910643f20587bea093adb35a046988c48ac30c549ebe46a95e  lab_exchange.py
+          CHECK
+          python3 -B lab_exchange.py > "$RUNNER_TEMP/lab.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" || true; adb reverse --remove tcp:18714' EXIT
+          sleep 1
+          kill -0 $pid
+          adb shell am instrument -w -e class "cm.naxa.mynaxa.NoticeExchangeTest" "$pk.test/androidx.test.runner.AndroidJUnitRunner" > "$RUNNER_TEMP/result"
+          grep -F 'OK (1 test)' "$RUNNER_TEMP/result" || { head -28 "$RUNNER_TEMP/result"; grep -E 'Error|File "' "$RUNNER_TEMP/lab.log" | tail -8; exit 1; }
+          echo MN14_EXCHANGE_35_OK
+          TEST
+      - name: Échange Android 35 et serveur fictif
+        if: ${{ !cancelled() && steps.mnapp.outcome == 'success' }}
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          arch: x86_64
+          target: default
+          disable-animations: true
+          script: bash bench.sh 35
