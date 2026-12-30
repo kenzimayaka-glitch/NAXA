@@ -1,0 +1,343 @@
+name: Agricolte · Deux exploitations hors ligne
+on:
+  push:
+    branches: [ci/agricolte-bulk-20261230]
+    paths: ['.github/workflows/agricolte-bulk.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  navigation:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.event_name == 'push' && github.ref == 'refs/heads/ci/agricolte-bulk-20261230' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    env:
+      SOURCE: 24fd37d3407c31977eb4629f563e778ee9b52e56
+      CHECKSUM: 436fe80ee3b4a777233557d4601c8b14871359dac92136e7443677fff981effd
+      APP: agricolte-bulk
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Recevoir les sources et le module commun privé et vérifier leurs empreintes Git
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=ci%2Fagricolte-bulk-20261230'
+          for i in range(90):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          data=b''.join(base64.b64decode(read("git/blobs/"+sha)['content']) for sha in ids)
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+          (Path(os.environ["RUNNER_TEMP"])/"relay.key").write_bytes(HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'agricolte-relay-1').derive(secret))
+          plain=AESGCM(aes).decrypt(data[32:44],data[44:],None)
+          assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
+          pkg=json.loads(zlib.decompress(plain))
+          assert pkg['ref']==os.environ["SOURCE"]
+          assert len(pkg["manifest"])==170 and all(x.startswith("apps/android/kultiva/") for x in pkg["manifest"])
+          for p,(mode,digest,size) in pkg['manifest'].items():
+              assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
+              b=base64.b64decode(pkg['files'][p])
+              assert len(b)==size and hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest, p
+              out=Path(p)
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+              out.chmod(int(mode[-3:],8))
+          print('AGRI_PACK',len(pkg['manifest']),len(plain),hashlib.sha256(plain).hexdigest())
+          PY
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          gradle-version: '8.13'
+          cache-disabled: true
+      - id: build
+        name: Compiler uniquement le laboratoire sans clé officielle
+        run: |
+          set -eu
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' 'platform-tools' >/dev/null
+          app=apps/android/kultiva
+          cat > "$RUNNER_TEMP/central.gradle" <<'GRADLE'
+          settingsEvaluated { settings ->
+              [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories].each { repos ->
+                  def central = repos.findByName('MavenRepo')
+                  def portal = repos.findByName('Gradle Central Plugin Repository')
+                  if (central != null) repos.remove(central)
+                  if (portal != null) repos.remove(portal)
+                  repos.maven { url = uri('https://maven-central.storage-download.googleapis.com/maven2/') }
+                  if (central != null) repos.mavenCentral()
+                  if (portal != null) repos.gradlePluginPortal()
+              }
+          }
+          GRADLE
+          umask 077
+          mkdir -p "$app/src/release"
+          test ! -e "$app/src/release/AndroidManifest.xml"
+          echo '<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:testOnly="true"><activity android:name="androidx.activity.ComponentActivity" android:exported="false" android:theme="@android:style/Theme.Material.Light.NoActionBar"/></application></manifest>' > "$app/src/release/AndroidManifest.xml"
+          cat >> "$app/build.gradle.kts" <<'GRADLE'
+          
+          android {
+              testBuildType = "release"
+              buildTypes.getByName("release") {
+                  signingConfig = signingConfigs.getByName("debug")
+              }
+          }
+          GRADLE
+          tasks=(assembleReleaseAndroidTest assembleRelease)
+          build_ok=0
+          for backoff in 0 35; do
+            sleep "$backoff"
+            if timeout -k 20s 22m gradle -I "$RUNNER_TEMP/central.gradle" --no-daemon -Dorg.gradle.internal.repository.max.retries=2 -Dorg.gradle.internal.repository.initial.backoff=3000 --max-workers=2 -Dorg.gradle.jvmargs="-Xmx6g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" -p apps/android/kultiva --stacktrace "${tasks[@]}" >"$RUNNER_TEMP/build.log" 2>&1; then
+              build_ok=1
+              break
+            fi
+            grep -Eq 'status code 429|status code 50[234]|timed out|Connection reset' "$RUNNER_TEMP/build.log" || break
+            grep -Eo 'https://[[:alnum:].-]+/' "$RUNNER_TEMP/build.log" | grep -E '^https://(repo.maven.apache.org|plugins.gradle.org|dl.google.com|repo1.maven.org|services.gradle.org)/$' | sort | uniq -c | head -8 || true
+            echo AGRI_BUILD_THROTTLED
+          done
+          test "$build_ok" = 1 || {
+            grep -Eo '[a-zA-Z]+Exception|[a-zA-Z]+Error|[a-zA-Z]+\.kt:[0-9]+:[0-9]+|[a-z.]+\.kts:[0-9]+|> Task :[a-zA-Z]+ FAILED|Could not (resolve|download|find)|Unresolved reference|status code [0-9]+|No matching client|Missing class|requires opt-in|Cannot infer type|Compilation error|Argument type mismatch|not found|Manifest merger failed' "$RUNNER_TEMP/build.log" | sort | uniq -c | head -30 || true
+            exit 1
+          }
+          apk=$(find "$app/build/outputs/apk/release" -name '*.apk' -print -quit)
+          testapk=$(find "$app/build/outputs/apk/androidTest/release" -name '*.apk' -print -quit)
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          mkdir -p "$RUNNER_TEMP/bundle"
+          "$tools/zipalign" -c -P 16 4 "$apk"
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/info"
+          grep -q "^package: name='cm.naxa.kultiva' versionCode='13' versionName='0.2.4'" "$RUNNER_TEMP/info"
+          ! grep -q 'application-debuggable' "$RUNNER_TEMP/info" || exit 1
+          cp "$apk" "$RUNNER_TEMP/lab.apk"
+          cp "$testapk" "$RUNNER_TEMP/test.apk"
+          echo AGRI_RELEASE_LAB "$(sha256sum "$apk"|cut -d' ' -f1)" "$(sha256sum "$testapk"|cut -d' ' -f1)"
+          test -c /dev/kvm
+          if ! test -w /dev/kvm; then sudo chgrp "$(id -g)" /dev/kvm; sudo chmod g+rw /dev/kvm; fi
+          test -w /dev/kvm
+          cat > "$RUNNER_TEMP/access.sh" <<'CHECK'
+          set -Eeuo pipefail
+          trap 'echo "AGRI_ERROR_LINE $LINENO"' ERR
+          serial=$(adb get-serialno)
+          [[ "$serial" =~ ^emulator-[0-9]+$ ]]
+          device() { timeout -k 5s 180s adb -s "$serial" "$@"; }
+          line() { device shell "$@" | tr -d '\r'; }
+          monotonic() { python3 -c 'import time; print(time.monotonic_ns()//1000000)'; }
+          test "$(line getprop ro.kernel.qemu)" = 1
+          pkg=cm.naxa.kultiva
+          dir="$RUNNER_TEMP/results-$phase-$(line getprop ro.build.version.sdk)"
+          test ! -e "$dir"
+          mkdir -p "$dir"
+          sleep 10
+          api=$(line getprop ro.build.version.sdk)
+          echo AGRI_API "$api"
+          test "$api" = 26 || test "$api" = 35
+          if test "$api" = 26; then
+            device shell settings put global airplane_mode_on 1
+            echo AGRI_SET_AIRPLANE
+            device shell settings put global wifi_on 0
+            device shell settings put global mobile_data 0
+            device shell svc wifi disable || { rc=$?; echo AGRI_SVC_wifi "$rc"; test "$rc" = 137; }
+            device shell svc data disable || { rc=$?; echo AGRI_SVC_data "$rc"; test "$rc" = 137; }
+            sleep 6
+            device shell sync
+            test "$(line settings get global wifi_on)" = 0
+            echo AGRI_SET_RADIOS
+            test "$(line settings get global airplane_mode_on)" = 1
+            before=$(line settings get global boot_count)
+            test "$(line getprop ro.kernel.qemu)" = 1
+            echo AGRI_RESTART
+            device reboot || echo AGRI_ADB_RECONNECT
+            sleep 10
+            timeout 160s adb -s "$serial" wait-for-device
+            for i in {1..90}; do
+              if test "$(line getprop sys.boot_completed)" = 1; then break; fi
+              sleep 2
+            done
+            test "$(line getprop sys.boot_completed)" = 1
+            test "$(line getprop ro.kernel.qemu)" = 1
+            after=$(line settings get global boot_count)
+            [[ "$after" =~ ^[0-9]+$ && "$after" -gt "$before" ]]
+            device shell input keyevent KEYCODE_WAKEUP
+            device shell input keyevent 82
+            sleep 8
+            device shell svc wifi disable || { rc=$?; echo AGRI_SVC_wifi "$rc"; test "$rc" = 137; }
+            device shell svc data disable || { rc=$?; echo AGRI_SVC_data "$rc"; test "$rc" = 137; }
+            device shell settings put global airplane_mode_on 1
+            device shell settings put global wifi_on 0
+            device shell settings put global mobile_data 0
+            sleep 4
+            test "$(line settings get global airplane_mode_on)" = 1
+            test "$(line settings get global wifi_on)" = 0
+            device emu gsm data off >/dev/null
+            echo AGRI_GSM_OFF
+            sleep 8
+            offline() {
+              test "$(line settings get global airplane_mode_on)" = 1 || return 1
+              test "$(line settings get global wifi_on)" = 0 || return 1
+              line dumpsys connectivity | awk '/Active default network:/{active++;if($NF!="none")bad++} /state: CONNECTED/{bad++} END{if(active!=1||bad>0)print "AGRI_NETWORK_REJECT",active+0,bad+0;exit(active!=1||bad>0)}' || return 1
+              echo AGRI_ISOLATED
+              for fam in -4 -6; do
+                routes=$(line ip "$fam" route show table main)
+                printf '%s\n' "$routes" | awk '$1=="default"||$1=="Error:"||$1=="RTNETLINK"{bad++} END{exit(bad>0)}' || return 1
+              done
+              echo AGRI_NO_DEFAULT_NETWORK
+            }
+            offline
+            echo AGRI_OFFLINE_BOOT_OK
+          else
+            device shell cmd connectivity airplane-mode enable
+          fi
+          if test "$api" = 35; then
+            device shell svc wifi disable
+            offline() {
+              test "$(line settings get global airplane_mode_on)" = 1 || return 1
+              test "$(line settings get global wifi_on)" = 0 || return 1
+            }
+          fi
+          test "$(line settings get global airplane_mode_on)" = 1
+          offline
+          device shell wm size 720x1520
+          device shell wm density 320
+          if test "$api" -ge 29; then device shell cmd uimode night no; fi
+          device shell settings put global animator_duration_scale 1
+          device shell settings put global transition_animation_scale 1
+          device shell input keyevent KEYCODE_WAKEUP
+          device shell input keyevent 82
+          device shell input keyevent KEYCODE_HOME
+          evidence="$RUNNER_TEMP/bundle/$phase-api$api"
+          mkdir -p "$evidence"
+          cd "$dir"
+          fail=0
+          if line pm path "$pkg" | grep -q "^package:"; then exit 1; fi
+          echo AGRI_FRESH "$phase"
+          device install --no-streaming -t "$RUNNER_TEMP/lab.apk" > install
+          grep -q Success install
+          device install --no-streaming -t "$RUNNER_TEMP/test.apk" > install
+          grep -q Success install
+          for target in "$pkg" "$pkg.test"; do
+            remote=$(line pm path "$target" | sed -n 's/^package://p')
+            [[ "$remote" =~ ^/data/app/.*/base.apk$ ]]
+            device pull "$remote" "$dir/copied" >/dev/null 2>&1
+            if test "$target" = "$pkg"; then cmp "$RUNNER_TEMP/lab.apk" "$dir/copied"; else cmp "$RUNNER_TEMP/test.apk" "$dir/copied"; fi
+          done
+          offline
+          device shell settings put system screen_off_timeout 1800000
+          set +x
+          line dumpsys account | awk '/^ *Accounts: [0-9]+ *$/{seen++;count+=$2} END{if(seen && count==0) print "AGRI_AVD_NO_ACCOUNTS"; else print "AGRI_AVD_NO_AUTH_ESTABLISHED"}'
+          check_group() {
+            local group=$1 total=$2
+            offline
+            line am instrument -r -w -e agricolteIsolated true -e class "cm.naxa.kultiva.$group" "$pkg.test/androidx.test.runner.AndroidJUnitRunner" > result
+            if ! grep -Eq "OK \\($total tests?\\)" result; then
+              echo AGRI_FAILED "$api" "$group"
+              grep -Eo '[a-zA-Z]+Exception|[a-zA-Z]+Error|[A-Za-z0-9]+\.kt:[0-9]+|No node|No matching|Process crashed|Tests run: [0-9]+|Failures: [0-9]+|[A-Z_]{5,40}
+      - name: Pilotes A et B · API 35
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 36
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          avd-name: agriexport
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: false
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back emulated -camera-front none
+          profile: pixel_5
+          script: phase=out bash "$RUNNER_TEMP/access.sh"
+      - name: Pilotes A et B · API 26
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 36
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          avd-name: agrinotice26
+          api-level: 26
+          arch: x86_64
+          target: google_apis
+          disable-animations: false
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back emulated -camera-front none
+          profile: pixel_5
+          script: phase=out bash "$RUNNER_TEMP/access.sh"
+      - name: Nettoyer les entrées privées
+        if: always()
+        run: rm -rf apps/android/kultiva "$RUNNER_TEMP/lab.apk" "$RUNNER_TEMP/test.apk" "$RUNNER_TEMP/build.log" result | head -26 || true
+              return 1
+            fi
+            offline
+            echo AGRI_OK "$api" "$group" "$total"
+          }
+          check_group BulkWriteTest 1
+          device shell am force-stop "$pkg"
+          if line pidof "$pkg" | grep -q '[0-9]'; then exit 1; fi
+          echo AGRI_PROCESS_STOPPED "$api"
+          check_group BulkResumeTest 1
+          check_group BulkMarketTest 3
+          check_group FarmMarketLanguageDeviceTest#partialDeliveryAndCancelledRemainderKeepOriginalAmounts 1
+          CHECK
+      - name: Pilotes A et B · API 35
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 36
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          avd-name: agriexport
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: false
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back emulated -camera-front none
+          profile: pixel_5
+          script: phase=out bash "$RUNNER_TEMP/access.sh"
+      - name: Pilotes A et B · API 26
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 36
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          avd-name: agrinotice26
+          api-level: 26
+          arch: x86_64
+          target: google_apis
+          disable-animations: false
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back emulated -camera-front none
+          profile: pixel_5
+          script: phase=out bash "$RUNNER_TEMP/access.sh"
+      - name: Nettoyer les entrées privées
+        if: always()
+        run: rm -rf apps/android/kultiva "$RUNNER_TEMP/lab.apk" "$RUNNER_TEMP/test.apk" "$RUNNER_TEMP/build.log"
