@@ -1,0 +1,103 @@
+name: Collect D1 protected hosted pilot
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/collect-d1-hosted-20261230.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: collect-d1-production-pilot
+  cancel-in-progress: false
+jobs:
+  unit:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 20
+    steps:
+      - name: Ephemeral public key
+        id: key
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir "$RUNNER_TEMP/collect-d1-hosted"
+          cd "$RUNNER_TEMP/collect-d1-hosted"
+          python3 -B - <<'PY'
+          import os,base64
+          from cryptography.hazmat.primitives.asymmetric import x25519
+          from cryptography.hazmat.primitives import serialization as ser
+          k=x25519.X25519PrivateKey.generate()
+          open("key","wb").write(k.private_bytes(ser.Encoding.Raw,ser.PrivateFormat.Raw,ser.NoEncryption()))
+          p=base64.urlsafe_b64encode(k.public_key().public_bytes(ser.Encoding.Raw,ser.PublicFormat.Raw)).decode().rstrip("=")
+          open("public.txt","w").write(p)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f:f.write("pub="+p+"\n")
+          PY
+      - name: Publish only the ephemeral public key
+        uses: actions/upload-artifact@v4
+        with:
+          name: collect-d1-hosted-${{ github.run_id }}-${{ steps.key.outputs.pub }}
+          path: ${{ runner.temp }}/collect-d1-hosted/public.txt
+          retention-days: 1
+      - name: Receive and authenticate pinned sources
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: f3fc620e139b54a75020da1093b0a211f395b970
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/collect-d1-hosted"
+          python3 -B - <<'PY'
+          import os,time,json,base64,urllib.request,urllib.error,hashlib
+          from cryptography.hazmat.primitives.asymmetric import x25519
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          run=os.environ["GITHUB_RUN_ID"];source=os.environ["SOURCE_SHA"];repo=os.environ["GITHUB_REPOSITORY"]
+          url=f"https://api.github.com/repos/{repo}/contents/qualification/collect-d1-hosted-{run}.json?ref=qualification%2Fcollect-d1-hosted-payload-20261230"
+          req=urllib.request.Request(url,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"],"Accept":"application/vnd.github+json","User-Agent":"naxa-collect-ci"})
+          envelope=None
+          for _ in range(150):
+              try:
+                  with urllib.request.urlopen(req,timeout=5) as response:
+                      envelope=json.loads(base64.b64decode(json.load(response)["content"]));break
+              except urllib.error.HTTPError as e:
+                  if e.code!=404:raise
+              time.sleep(2)
+          assert envelope is not None and envelope["run"]==run and envelope["source"]==source
+          aad=("collect-d1-hosted:"+run+":"+source).encode()
+          k=x25519.X25519PrivateKey.from_private_bytes(open("key","rb").read())
+          shared=k.exchange(x25519.X25519PublicKey.from_public_bytes(base64.b64decode(envelope["sender"])))
+          secret=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=aad).derive(shared)
+          contents=json.loads(AESGCM(secret).decrypt(base64.b64decode(envelope["nonce"]),base64.b64decode(envelope["ciphertext"]),aad))
+          expected={"collect-ingress-d1.mjs":"69b17edaa423d2d8c35c0e967370e5691c928d3d","collect-ingress-d1.sql":"7e093ccceb83b3ffa93cf0aace78757cad8a18fa","wrangler.toml":"1e2a5bf6f468cca9a5e2c847ad24422b31465099","deploy-collect-ingress-d1-pilot.py":"e62bc9f6343252141366fa14699a9ac874d2cb19"}
+          assert set(contents)==set(expected)
+          for name,body in contents.items():
+              data=base64.b64decode(body,validate=True)
+              assert hashlib.sha1(b"blob "+str(len(data)).encode()+b"\0"+data).hexdigest()==expected[name]
+              open(name,"wb").write(data)
+          print("Four pinned Git source blobs verified")
+          PY
+      - name: Check exact D1 release payload syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/collect-d1-hosted"
+          node --check collect-ingress-d1.mjs
+          python3 -B -c "import ast; ast.parse(open('deploy-collect-ingress-d1-pilot.py').read())"
+      - name: Publish dedicated Collect D1 and qualify synthetic mTLS pilot
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/collect-d1-hosted"
+          python3 -B deploy-collect-ingress-d1-pilot.py
+      - name: Remove ephemeral material
+        if: always()
+        shell: bash
+        run: rm -rf -- "$RUNNER_TEMP/collect-d1-hosted"
