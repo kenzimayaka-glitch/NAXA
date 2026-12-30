@@ -1,0 +1,253 @@
+name: RH · Entreprise isolée
+on:
+  push:
+    branches: [ci/naxa-rh-ui-20261227]
+    paths: ['.github/workflows/naxa-rh-company22.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa-rh-ui-20261227'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      SOURCE: '7bd437642255ed24b6c2c74f204ae79a50ba44bf'
+      DIGEST: '78e6f262c5c32bc9174ca66df9a9a16c519ffc815f9560fd85c8a6dba7db24f8,1e3170a766e1c019b93fc28caf69a9dea555b2b37b2bca8a1423bb3edec16751,a3c683e4f7cf01d61a91d585ccca5111113bedfaff4abe2b1b5079a666b96cdb,4a15aebc2ec4e5547fe3251048f5ca70b78b2cb1bca081d889286adb10301408,8773c5130b71902c1a6c85c4a5801f4b2366e67caa23903b296ece82a14b40f1'
+      APP: naxa-rh
+      HARNESS: '7bd437642255ed24b6c2c74f204ae79a50ba44bf'
+    steps:
+      - name: Clé éphémère de cette exécution
+        id: recipient
+        run: |
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          key=X25519PrivateKey.generate()
+          (Path(os.environ['RUNNER_TEMP'])/'rh-recipient.key').write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as out: print('pub='+pub,file=out)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rh-ui-recipient-${{ steps.recipient.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Récupérer le candidat Audrey chiffré et vérifier chaque blob
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          import base64,hashlib,json,os,time,urllib.request,urllib.error,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey,X25519PrivateKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          run=os.environ['GITHUB_RUN_ID']
+          aad=('naxa-rh-ui:'+run).encode()
+          url='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/ci-rh-ui-'+run+'.sealed?ref=ci%2Fnaxa-rh-ui-20261227'
+          def part(index):
+              req=urllib.request.Request(url.replace('.sealed','-'+str(index)+'.sealed'),headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Cache-Control':'no-cache'})
+              for i in range(100):
+                  try:
+                      with urllib.request.urlopen(req,timeout=20) as f:
+                          frames=json.loads(base64.b64decode(json.load(f)['content']))
+                      return frames[0]
+                  except urllib.error.HTTPError as e:
+                      if e.code not in (404,502,503,504): raise
+                  except (TimeoutError,urllib.error.URLError): pass
+                  time.sleep(7)
+              else: raise SystemExit('Aucune entrée chiffrée')
+          frames=[part(i) for i in range(5)]
+          path=Path(os.environ['RUNNER_TEMP'])/'rh-recipient.key'
+          key=X25519PrivateKey.from_private_bytes(path.read_bytes())
+          path.unlink()
+          files={}
+          hashes0=os.environ['DIGEST'].split(',')
+          assert len(hashes0)==len(frames)
+          for index,frame in enumerate(frames):
+              data=base64.b64decode(frame,validate=True)
+              shared=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+              aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'gh-ci-naxa-rh-ui').derive(shared)
+              buf=AESGCM(aes).decrypt(data[32:44],data[44:],aad+str(index).encode())
+              assert hashlib.sha256(buf).hexdigest()==hashes0[index]
+              part=json.loads(zlib.decompress(buf))
+              assert not files.keys() & part.keys()
+              files.update(part)
+          assert len(files)==117
+          for p,(mode,h,content) in files.items():
+              assert '..' not in Path(p).parts and '.git' not in Path(p).parts and mode in ('100644','100755')
+              assert p.startswith('apps/android/naxa-rh/') or p=='packages/assistant-gateway/gateway.mjs'
+              b=base64.b64decode(content,validate=True)
+              assert hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==h
+              out=Path('candidate',p);out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b);out.chmod(int(mode[-3:],8))
+          print('Audrey',os.environ['SOURCE'],len(files),'blobs verified',os.environ['HARNESS'])
+          PY
+      - name: RH56 · Projection PostgreSQL isolée vers Android
+        working-directory: candidate/apps/android/naxa-rh
+        run: |
+          set -euo pipefail
+          export PATH="$(pg_config --bindir):$PATH"
+          export PGHOST="$(mktemp -d "$RUNNER_TEMP/rh21.XXXXXX")"
+          export PGDATA="$PGHOST/data"
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          initdb -A trust -D "$PGDATA" --no-locale -E UTF8 >/dev/null
+          pg_ctl -D "$PGDATA" -o "-c listen_addresses='' -k $PGHOST" -l "$PGHOST/db.log" -w start
+          trap 'pg_ctl -D "$PGDATA" -m fast -w stop && rm -rf -- "$PGHOST"' EXIT
+          createdb rh17_lab
+          export PGOPTIONS='-c rh.test=disposable'
+          sed '/^-- employer22/,$d' qualification/release/bridge22.sql > rh56_projection.sql
+          mkdir -p src/androidTest/assets
+          psql -XqAtw -d rh17_lab -f qualification/lab/company22/sync.sql > src/androidTest/assets/rh56.ndjson 2> "$PGHOST/diag"
+          test "$(wc -l < src/androidTest/assets/rh56.ndjson)" -eq 6
+          echo 'RH PASS PostgreSQL 6 snapshots disposable rollback'
+          dropdb rh17_lab
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Préparer le miroir Maven Central
+        run: |
+          set -euo pipefail
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          cat > "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/central.gradle" <<'GRADLE'
+          gradle.settingsEvaluated { settings ->
+              [settings.pluginManagement.repositories,settings.dependencyResolutionManagement.repositories].each { rs ->
+                  rs.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url?.host == 'repo.maven.apache.org' && repo.url.path.replaceAll('/+$', '') == '/maven2') {
+                          repo.url = java.net.URI.create('https://maven-central.storage-download.googleapis.com/maven2/')
+                      }
+                  }
+              }
+          }
+          GRADLE
+      - name: Construire le candidat et le banc synthétique
+        working-directory: candidate/apps/android/naxa-rh
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chmod 666 /dev/kvm
+          gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g --console=plain assembleDebug assembleDebugAndroidTest > "$RUNNER_TEMP/build.txt" 2>&1 || {
+            python3 - <<'PY'
+          import re,os,pathlib
+          for line in (pathlib.Path(os.environ['RUNNER_TEMP'])/'build.txt').read_text().splitlines():
+              if line.strip().startswith(('e:','ERROR:','Execution failed','FAILURE','* What')) or 'error:' in line:
+                  print('RH diagnostic', re.findall(r'[A-Za-z]+[.](?:kt|java|xml):[0-9]+(?::[0-9]+)?',line),re.findall(r'(?:Unresolved reference|Cannot infer type|Cannot access|None of the following|No value passed|Unresolved|Argument type mismatch|type mismatch|not found|already defined|cannot find symbol|cannot be applied|Android resource linking failed)',line,re.I))
+                  print("RH build",re.findall(r'\w+[.]kt[s]?:[0-9]+(?::[0-9]+)?',line),[k for k in ['mismatch','unresolved','argument','composable','plugin','failed','syntax','access','overload','missing','resource','manifest'] if k in line.lower()])
+          PY
+            exit 1
+          }
+          cp "$(find build/outputs/apk/debug -name '*.apk' -print -quit)" "$GITHUB_WORKSPACE/subject.apk"
+          cp "$(find build/outputs/apk/androidTest/debug -name '*.apk' -print -quit)" "$GITHUB_WORKSPACE/surface.apk"
+          cd "$GITHUB_WORKSPACE"
+          sha256sum subject.apk surface.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify subject.apk
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging subject.apk > "$RUNNER_TEMP/rh-test-meta"
+          grep "^package: name='cm.naxa.rh' versionCode='22' versionName='0.9.13'" "$RUNNER_TEMP/rh-test-meta"
+          mkdir -p frames
+          cat > control.sh <<'EOF'
+          set -euo pipefail
+          sdk=$1
+          port=5554
+          if [ "$sdk" = 26 ]; then port=5556; fi
+          adb() { timeout 900s "$ANDROID_HOME/platform-tools/adb" -s "emulator-$port" "$@"; }
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "$sdk"
+          [[ "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" == 1 || "$(adb shell getprop ro.boot.qemu | tr -d '\r')" == 1 ]]
+          for animation in animator_duration_scale window_animation_scale transition_animation_scale; do
+            adb shell settings put global "$animation" 1.0
+            test "$(adb shell settings get global "$animation" | tr -d '\r')" = 1.0
+          done
+          echo RH_ISOLATED_AVD_${sdk}
+          adb install --no-streaming subject.apk | grep Success
+          adb install --no-streaming surface.apk | grep Success
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          if [ "$sdk" = 35 ]; then
+            adb shell svc wifi disable
+            adb shell svc data disable
+          fi
+          echo RH_CHECK_PROFILE
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          files=list(Path("candidate/apps/android/naxa-rh/build/generated").rglob("BuildConfig.java"))
+          app=[p for p in files if p.as_posix().endswith("/cm/naxa/rh/BuildConfig.java")]
+          assert len(app)==1
+          config=app[0].read_text()
+          for name in ("API_ORIGIN","ORG_PROJECT","ORG_PUBLIC","ORG_SITE","JOBLY_ORIGIN"):
+              assert re.search(r'\b'+name+r'\s*=\s*""\s*;',config)
+          print("RH no remote endpoint configured")
+          PY
+          echo "RH API $sdk · préparation terminée"
+          adb shell wm size 480x1040
+          adb shell wm density 160
+          adb shell settings put system font_scale 2.00
+          test "$(adb shell settings get system font_scale | cut -c1)" = 2
+          cat > verdict.py <<'PY'
+          from pathlib import Path
+          import sys,re
+          name=sys.argv[1]
+          size=int(sys.argv[2])
+          s=Path(name).read_text()
+          for block in s.split('INSTRUMENTATION_STATUS_CODE: '):
+              if 'INSTRUMENTATION_STATUS: stack=' in block:
+                  print('RH failure',re.findall(r'Test[.]kt:[0-9]+',block)[:5],re.findall(r'INSTRUMENTATION_STATUS: test=(\w+)',block),
+                        re.findall(r'(?:overflow|truncated|title-count|missing|click|lost|focus|silent)-[a-z0-9-]+|counter|contrast|AssertionError|IllegalStateException|SecurityException|IndexOutOfBoundsException|NullPointerException|NoSuchElementException|TimeoutException|ClassNotFoundException|NoClassDefFoundError|IllegalArgumentException|Failed to assert|Expected exactly|Activity never becomes|No compose hierarchies',block)[:4])
+                  print('RH trace',re.findall(r'\bat (?:android[x]?|java|kotlin|cm\.naxa\.rh)\.[a-zA-Z0-9_.$]+\([a-zA-Z0-9_.$]+:[0-9]+\)',block)[:14])
+          codes=re.findall(r'INSTRUMENTATION_STATUS: test=(\w+).*?INSTRUMENTATION_STATUS_CODE: (-?[0-9]+)',s,re.S)
+          print('RH',name,[v for v in codes if v[1]!='1'])
+          print('RH passed',sum(c=='0' for _,c in codes),'expected',size,'crash','Process crashed' in s)
+          assert sum(c=='0' for _,c in codes)==size and ('OK (%d test'%size) in s
+          PY
+          result=0
+          echo "RH API $sdk"
+          run_case() {
+            adb shell am instrument -w -r -e class "$1" cm.naxa.rh.test/androidx.test.runner.AndroidJUnitRunner > "$2"
+            python3 verdict.py "$2" "$3" || result=1
+          }
+          adb shell input keyevent 82
+          run_case 'cm.naxa.rh.Company22Test#sitesFrench,cm.naxa.rh.Company22Test#sitesEnglish,cm.naxa.rh.Company22Test#sitesArabic,cm.naxa.rh.Company22Test#syncFrench,cm.naxa.rh.Company22Test#syncEnglish,cm.naxa.rh.Company22Test#syncArabic,cm.naxa.rh.Company22Test#managerFrench,cm.naxa.rh.Company22Test#managerEnglish,cm.naxa.rh.Company22Test#managerArabic,cm.naxa.rh.Company22Test#minorUnits' company 10
+          exit "$result"
+          EOF
+      - name: Android 35 · contrats à 200 %
+        if: ${{ !cancelled() && hashFiles('control.sh') != '' }}
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          arch: x86_64
+          disable-animations: false
+          profile: pixel_2
+          avd-name: rh35
+          disk-size: 3072M
+          emulator-port: 5554
+          script: bash control.sh 35
+
+      - name: Android 26 · contrats à 200 %
+        if: ${{ !cancelled() && hashFiles('control.sh') != '' }}
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 26
+          arch: x86
+          disable-animations: false
+          profile: pixel_2
+          avd-name: rh26
+          disk-size: 3072M
+          emulator-port: 5556
+          script: bash control.sh 26
+
+      - name: Fermer le banc jetable
+        if: always()
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          rm -rf -- "$RUNNER_TEMP/rh-reader" "$RUNNER_TEMP/rh-reader.apk" "$RUNNER_TEMP/rh-recipient.key" "$GITHUB_WORKSPACE/candidate"
+          rm -f -- subject.apk surface.apk reader motion "$RUNNER_TEMP/build.txt" "$RUNNER_TEMP/reader.log"
