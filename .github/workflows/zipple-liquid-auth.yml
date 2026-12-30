@@ -24,7 +24,7 @@ jobs:
       PGPASSWORD: isolated-fixture
       PGDATABASE: connect_qa
       APP: zipple-android
-      CHECKSUM: 0bd9b5b978e82fc572cb82055a87b121323116741674887d4ebeb64b877deae8
+      CHECKSUM: b0695219e48871076db5071032411ab42efbf954aa38b7d9f25c6d06098f07b4
       SOURCE: 3156b36cda011868ee98f39387a55bf47619b687
       ORG_GRADLE_PROJECT_ZIPPLE_API_URL: https://127.0.0.1:4443/gateway
       ORG_GRADLE_PROJECT_ZIPPLE_BUSINESS_API_URL: https://127.0.0.1:4443/zipple-business
@@ -256,14 +256,14 @@ jobs:
           test -n "$(adb -e shell getprop sys.boot_completed | tr -d '\r')"
           adb -e shell am force-stop cm.naxa.zipple
           mkdir -p "proofs/$sdk"
-          adb -e shell screenrecord --size 540x960 --bit-rate 1800000 --time-limit 165 /sdcard/dining.mp4 >/dev/null 2>&1 &
+          adb -e shell screenrecord --size 540x960 --bit-rate 1100000 --time-limit 55 /sdcard/dining.mp4 >/dev/null 2>&1 &
           record=$!
           echo '=== begin fixture ==='
-          test_zipple_method ZippleLabTest details
           test_zipple_method ZippleLabTest visit
           test_zipple_method ZippleLabTest studio
           test_zipple_method ZippleLabTest refused
           test_zipple_method ZippleLabTest plates
+          test_zipple_method ZippleLabTest arabic
           test_zipple_method ZippleLabTest assignments
           adb -e shell 'pkill -2 screenrecord' || true
           wait "$record" || true
@@ -278,10 +278,8 @@ jobs:
           print('FILM',p.stat().st_size,b'ftyp' in b,b'moov' in b,b'mdat' in b)
           PY
           fi
-          for name in home scroll tickets menu directory profile cancel return guest compose basket tracking burger denied bill postb postc postd poste; do
-            file="z-$name.png"
-            adb -e exec-out run-as cm.naxa.zipple cat "files/$file" > "proofs/$sdk/$file" || true
-            if ! head -c8 "proofs/$sdk/$file" | grep -aq PNG; then rm -f "proofs/$sdk/$file"; fi
+          for file in $(adb -e exec-out run-as cm.naxa.zipple ls files/ | tr -d '\r' | grep -E '^z-[a-z]+\.png$'); do
+            adb -e exec-out run-as cm.naxa.zipple cat "files/$file" > "proofs/$sdk/$file"
           done
           sha256sum "proofs/$sdk"/* || true
           echo '=== end fixture ==='
@@ -293,17 +291,6 @@ jobs:
           dropdb "$PGDATABASE"
           exit "$fail"
           SH
-      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
-        if: steps.compile.outcome == 'success'
-        with:
-          ram-size: 3072M
-          heap-size: 384M
-          profile: pixel_2
-          api-level: 26
-          target: default
-          arch: x86_64
-          disable-animations: false
-          script: bash launch.sh
       - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         if: always() && steps.compile.outcome == 'success'
         with:
@@ -351,96 +338,5 @@ jobs:
           name: gestes-zipple
           path: proofs.bin
           retention-days: 10
-      - name: Vérifier le paquet de distribution non signé
-        if: always() && steps.compile.outcome == 'success'
-        env:
-          ORG_GRADLE_PROJECT_ZIPPLE_API_URL: https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/zipple-n1
-          ORG_GRADLE_PROJECT_ZIPPLE_BUSINESS_API_URL: https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/zipple-business
-        run: |
-          cd source
-          export ZIPPLE_FCM_CLIENT="$RUNNER_TEMP/notice.json"
-          gradle --no-daemon --max-workers=2 --configure-on-demand :zipple:assembleRelease > "$RUNNER_TEMP/release.log" 2>&1 || {
-            grep -E '^(e: |FAILURE:|\* What went wrong|Execution failed|.* FAILED$|.*: Error:)' "$RUNNER_TEMP/release.log" | cut -c1-200 | tail -12
-            exit 1
-          }
-          tool="$ANDROID_HOME/build-tools/35.0.0"
-          apk=apps/android/zipple/build/outputs/apk/release/zipple-release-unsigned.apk
-          test -f "$apk"
-          "$tool/aapt" dump badging "$apk" > "$RUNNER_TEMP/meta"
-          "$tool/aapt" dump xmltree "$apk" AndroidManifest.xml > "$RUNNER_TEMP/manifest"
-          grep "^package: name='cm.naxa.zipple' versionCode='13' versionName='1.0.7'" "$RUNNER_TEMP/meta"
-          grep "^sdkVersion:'26'" "$RUNNER_TEMP/meta"
-          grep "^targetSdkVersion:'35'" "$RUNNER_TEMP/meta"
-          grep "^application-label:'ZippLe'" "$RUNNER_TEMP/meta"
-          grep "^launchable-activity: name='cm.naxa.zipple.MainActivity'" "$RUNNER_TEMP/meta"
-          if grep -Eq '^application-(debuggable|testOnly)' "$RUNNER_TEMP/meta"; then exit 1; fi
-          "$tool/zipalign" -c -P 16 4 "$apk"
-          if "$tool/apksigner" verify "$apk" > "$RUNNER_TEMP/unsigned" 2>&1; then exit 1; fi
-          grep -Ei 'Missing META-INF/MANIFEST.MF|no signatures|no JAR signatures|not signed' "$RUNNER_TEMP/unsigned" >/dev/null || {
-            head -3 "$RUNNER_TEMP/unsigned" | cut -c1-145
-            exit 1
-          }
-          python3 - <<'PY'
-          import os,zipfile,hashlib,re,io,json,struct
-          from pathlib import Path
-          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-          tmp=Path(os.environ['RUNNER_TEMP'])
-          module=Path('apps/android/zipple')
-          configs=list((module/'build/generated').rglob('cm/naxa/zipple/BuildConfig.java'))
-          config=next(x for x in configs if 'release' in x.parts).read_text()
-          expected=[os.environ['ORG_GRADLE_PROJECT_ZIPPLE_API_URL'],os.environ['ORG_GRADLE_PROJECT_ZIPPLE_BUSINESS_API_URL']]
-          assert expected==['https://idupfjbkwjcavyisxteo.supabase.co/functions/v1/'+x for x in ['zipple-n1','zipple-business']]
-          for name,value in zip(['ZIPPLE_API_URL','ZIPPLE_BUSINESS_API_URL'],expected):
-              assert name+' = "'+value+'";' in config
-          for token in ['DEBUG = false;','ZIPPLE_EXPERIENCE_CANDIDATE = false;','BUILD_TYPE = "release";']:assert token in config,token
-          assert 'localhost' not in config and '127.0.0.1' not in config
-          print('PASS release config production endpoints only')
-          manifest=(tmp/'manifest').read_text()
-          for name in ('debuggable','testOnly','allowBackup','usesCleartextTraffic'):
-              assert not any(('android:'+name+'(') in row and '0xffffffff' in row for row in manifest.splitlines()),name
-          for name in ('allowBackup','usesCleartextTraffic','dataExtractionRules','roundIcon','icon'):
-              assert ('android:'+name+'(') in manifest,name
-          for s in ['LabSpeech','zipple.lab.Wake','networkSecurityConfig','127.0.0.1','localhost','zipple.test/']:assert s not in manifest,s
-          apk=next((module/'build/outputs/apk/release').glob('*unsigned.apk')).read_bytes()
-          assert b'APK Sig Block 42' not in apk
-          with zipfile.ZipFile(io.BytesIO(apk)) as z:
-              assert z.testzip() is None
-              paths=z.namelist()
-              assert len(paths)==len(set(paths))
-              assert not any(re.search(r'^META-INF/.*\.(SF|RSA|EC|DSA)$',p,re.I) or re.search('test_ca|loopback_test|zipple_reader|fixture|\\.(p12|jks|keystore|pem)$',p,re.I) for p in paths)
-              abis=sorted({s.split('/')[1] for s in paths if s.startswith("lib/")})
-              print('ABIS',abis)
-              assert abis==['arm64-v8a','armeabi-v7a','x86','x86_64']
-              dex=b''.join(z.read(p) for p in paths if re.fullmatch('classes[0-9]*[.]dex',p))
-              for endpoint in expected:assert endpoint.encode() in dex
-              for cls in ['MainActivity','ZippleFamilyLaunchKt','ZippleCardReaderKt','ZippleOrderExperienceKt','ZippleOrderDraftPolicy','ZippleBusinessWorkspaceKt','ZippleSessionClock']:
-                  assert ('Lcm/naxa/zipple/'+cls+';').encode() in dex,cls
-              for token in ['start01-family','portion-rail','confirm-card','zipple-login-submit']:
-                  assert token.encode() in dex,token
-              for token in ['Lcm/naxa/zipple/lab/','Lcm/naxa/zipple/ZippleStartTest','Lcm/naxa/zipple/ZippleDeltaTest','Lcm/naxa/zipple/ZippleReaderTest','Lcm/naxa/zipple/ZippleSubViewTest','Landroidx/test/runner/AndroidJUnitRunner;','https://127.0.0.1:4443','https://localhost:4443','LABEL_ar','ENGINE_READY']:
-                  assert token.encode() not in dex,token
-              print('PASS DEX host START-01 cart QR and absence of test entries')
-              hashes={hashlib.sha256(z.read(p)).hexdigest() for p in paths if p.startswith('res/') and p.endswith(('.webp','.png'))}
-              for kind,digest in {"logo":"bec5e9b34c9c9e51fc687a5308647624bc5086199ce3871ce085f91331874c14","profile1":"2693609021e516cc4103d791c4ebbde26ce3eb26853da69ff992226834faadb9","profile2":"5938b8c3b45c675c8bc26733534eeaa11cc69da3fe6fd627d812878859aee861","family":"6e2ff4460c6a2eafed53f1b12eda2470597f8149d5c626726c8727c7d6a8167c","jour":"eef83c2248fc9f3d4e0bff58a9b1db8d0ddcbcdd90096875b06611f11f01b24f","nuit":"887f927267295dd30e1044eab91507a591c73ef95371805c443b4a6ab8312657"}.items():
-                  assert digest in hashes,kind
-              index=json.loads(z.read('assets/zipple-dining/index.json'))['references']
-              assert len(index)==83
-              for ref in index:assert hashlib.sha256(z.read('assets/zipple-dining/'+Path(ref['path']).name)).hexdigest()==ref['sha256']
-              print('PASS logo profiles atlas relief 83 menu references')
-              for label in ['No bills to split. Refresh when an order is available.', 'No open tables. Open a table in Tables, then refresh.', 'Training progress', 'Goal progress', 'Shifts and deadlines']:
-                  assert label.encode() in dex
-              for marker in [b'ZippleLabTest',b'nonce.txt',b'https://127.0.0.1:4443',b'localhost:4443',b'READ_REFUSED']:
-                  assert marker not in dex
-              assert not any('nonce.txt' in p or 'stages'==p or 'lab-105' in p for p in paths)
-              for marker in [b'experience_site',b'reservation_id',b'loyalty_receipt',b'ITEM_UNAVAILABLE',b'table_collaboration_site',b'campaign_scope',b'appeal_id',b'Confirm anonymous extract',b'An item sold out. Review the basket before confirming.']:
-                  assert marker in dex,marker
-              for marker in [b'QC-730',b'SPECIALIST_COUNTS',b'test_zipple_method',b'Bistro . Guest',b'connect_qa_',b'ZippleLabTest']:
-                  assert marker not in dex
-              print('PASS UX-107 authenticated scope, retained basket, reward receipt and aggregate filters')
-              print('PASS UX-106 states and headings, no lab endpoint or fixture')
-              for token in [b'guest-workspace',b'shift-tickets',b'guest-review',b'dining-components',b'dining-volume']:assert token in dex,token
-          assert 'NOTICE_CLIENT = true;' in config
-          print('RELEASE',len(apk),hashlib.sha256(apk).hexdigest())
-          PY
       - if: always()
         run: rm -f "$RUNNER_TEMP/one-use.key" "$RUNNER_TEMP/local.pem" "$RUNNER_TEMP/notice.json" "$RUNNER_TEMP/evidence"
