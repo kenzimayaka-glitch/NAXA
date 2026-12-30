@@ -1,0 +1,50 @@
+name: BTP · Contrôle de la remise 029
+on:
+  push:
+    branches: [qa/btp-preflight-029-fc507611]
+    paths: ['.github/workflows/btp-029-preflight.yml']
+permissions:
+  contents: read
+jobs:
+  handoff:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          sparse-checkout: ci/btp/preflight-029
+      - name: Valider le modèle et la nouvelle taille du transfert sans profil ni signature
+        shell: python
+        run: |
+          import os, pathlib, hashlib, json, tempfile, runpy, base64, yaml, subprocess
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          folder=pathlib.Path('ci/btp/preflight-029').resolve()
+          for name,expected in zip(['distribution-029.yml.in','pilot.py','release-files.json'],["5ead45ee3c1bc645552b48fd97af5ea343b79831c6c3bd4133b5f5eb33fb5f48","6c67f023455d9aca355db6b6da01a465ff09e941c063da908b0614fbd624eb6b","150a92e6278fed0e56b3b08e216daa2d4589d0ecce9ab9833c13faf11ed73963"]):
+              assert hashlib.sha256((folder/name).read_bytes()).hexdigest()==expected
+          script=runpy.run_path(str(folder/'pilot.py'))
+          assert script['candidate']=='fc5076114964f7dd6cb75ad816ec12598f4218b5' and len(script['inputs'])==106
+          source=(folder/'distribution-029.yml.in').read_text()
+          assert source.count('@CAPSULE_SHA256@')==source.count('@RECIPIENT_X25519@')==1
+          assert 'range(1,16)' in source and 'len(parts)==107' in source
+          jobs=yaml.safe_load(source)['jobs']
+          assert list(jobs)==['build','sign_naxa_btp','install_naxa_btp']
+          for job in jobs.values():
+              assert job['environment']=='production' and 'refs/heads/main' in job['if']
+              for step in job['steps']:
+                  if 'run' not in step:continue
+                  if step.get('shell')=='python': compile(step['run'],'step','exec')
+                  else: subprocess.run(['bash','-n'],input=step['run'].encode(),check=True)
+          with tempfile.TemporaryDirectory() as temp:
+              os.chdir(temp)
+              payload=os.urandom(10874680)
+              receiver=X25519PrivateKey.generate()
+              aad=b'fixture-'+script['candidate'].encode()
+              script['seal_prior'](payload,aad,script['pub'](receiver))
+              paths=sorted(pathlib.Path('.').glob('*.b64'))
+              assert len(paths)==16 and all(x.stat().st_size<1000000 for x in paths)
+              packet=b''.join(base64.b64decode(x.read_bytes(),validate=True) for x in paths)
+              key=script['derive'](receiver,packet[:32],aad,b'BTP/prior/028')
+              assert AESGCM(key).decrypt(packet[32:44],packet[44:],aad)==payload
+              print("BTP_029_TEMPLATE_OK 106+profile+logo · synthetic 10874680 bytes · 16 chunks · round trip OK")
