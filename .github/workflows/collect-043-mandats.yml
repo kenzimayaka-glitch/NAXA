@@ -1,4 +1,4 @@
-name: Collect 043 · consultation et navigation
+name: Collect 044 · gestes et lecture
 on:
   push:
     branches: ['ci/naxa-collect-043-mandats-fdf54ce1']
@@ -9,9 +9,9 @@ jobs:
   bench:
     if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa-collect-043-mandats-fdf54ce1' && github.run_attempt == 1
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 55
     env:
-      EXPECTED: 'e7d91132e7fb03a3f34f7f68f7c271992cf9edcc'
+      EXPECTED: 'ae601d9e334613be98bb0cd298f4b7ab164aca73'
       COLLECT_CENTRAL: https://maven-central.storage-download.googleapis.com/maven2/
     steps:
       - name: Session
@@ -103,7 +103,7 @@ jobs:
               return subprocess.check_output(['git','-C',str(root),*args],stderr=subprocess.DEVNULL).decode().strip()
           git('init','-q')
           git('add','--force','.')
-          assert len(payload['files'])==133
+          assert len(payload['files'])==137
           for path,mode,oid in payload['omitted']:
               assert not path.startswith(('app/src/main/','app/src/hosted/','app/src/release/'))
               git('update-index','--add','--cacheinfo',mode,oid,path)
@@ -162,6 +162,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       - name: Check script
         run: |
+          command -v ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
           cat > "$RUNNER_TEMP/review-check" <<'SH'
           set -euo pipefail
           export ANDROID_SERIAL=emulator-5554
@@ -173,14 +174,42 @@ jobs:
           output="$RUNNER_TEMP/review-log"
           adb install -t app/build/outputs/apk/debug/app-debug.apk >"$output" 2>&1
           adb install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk >>"$output" 2>&1
-          adb shell am instrument -w -e class cm.naxa.collect.MandateViewTest#datedStatementReplacedByStale,cm.naxa.collect.MandateViewTest#arabicUpdatesAndPeriodFilter cm.naxa.collect.test/androidx.test.runner.AndroidJUnitRunner >"$output" 2>&1
+          api=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
+          adb shell wm size 480x1040
+          adb shell wm density 160
+          adb shell settings put global animator_duration_scale 1
+          adb shell svc wifi disable
+          adb shell svc data disable
+          sleep 2
+          adb shell am instrument -w -e class cm.naxa.collect.MandateMotionTest#changeAndReturn,cm.naxa.collect.MandateMotionTest#withdrawnWhileAway,cm.naxa.collect.MandateMotionTest#arabicDraftAndReceipts cm.naxa.collect.test/androidx.test.runner.AndroidJUnitRunner >"$output" 2>&1
           grep -Eo '[a-zA-Z]+\(cm.naxa.collect.Mandate[A-Za-z]+Test\)|[0-9]+ tests?|No compose hierarchies|Expected exactly|Failed to assert|No node found|Timed out|Failed to perform|is not displayed|IndexOutOfBoundsException|[[:alnum:]_]+Error' "$output" | head -24 || true
           grep -Eo 'ROLE_OK_[A-Z]+|SPECIMEN_ONLY [0-9a-f]{64} [0-9a-f]{64}' "$output" || true
-          if ! grep -Eq '^OK \(2 tests?\)[[:space:]]*$' "$output";then
+          if ! grep -Eq '^OK \(3 tests?\)[[:space:]]*$' "$output";then
             grep -Eo '([A-Za-z_0-9]+[.](kt|java):[0-9]+|[[:alnum:]]+Exception|[[:alnum:]]+Error|Process crashed|INSTRUMENTATION_FAILED|[a-zA-Z]+\(cm.naxa.collect.Mandate[A-Za-z]+Test\))' "$output" | head -80 || true
             exit 1
           fi
           grep -E "^OK" "$output"
+          movie="$RUNNER_TEMP/pixels-$api"
+          mkdir "$movie"
+          adb exec-out run-as cm.naxa.collect tar -cf - -C cache motion | tar -xf - -C "$movie"
+          cd "$movie/motion"
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib
+          frames=sorted(Path('.').glob('*.jpg'))
+          hashes={hashlib.sha256(p.read_bytes()).digest() for p in frames}
+          assert len(hashes)>=4 and len(frames)>=8
+          with open('timing.txt','w') as trace:
+              for a,b in zip(frames,frames[1:]):
+                  print('file',a.name,file=trace)
+                  print('duration',(int(b.stem)-int(a.stem))/1000,file=trace)
+              print('file',frames[-1].name,file=trace)
+          print("FRAMES",len(frames),len(hashes),int(frames[-1].stem)-int(frames[0].stem))
+          PY
+          ffmpeg -loglevel error -f concat -safe 1 -i timing.txt -an -vsync vfr -c:v libx264 -pix_fmt yuv420p -crf 20 clip.mp4
+          ffmpeg -v error -xerror -i clip.mp4 -f null -
+          test "$(ffprobe -v error -select_streams a -show_entries stream=codec_type -of csv=p=0 clip.mp4 | wc -l)" = 0
+          echo FILM "$api" "$(stat -c %s clip.mp4)" "$(sha256sum clip.mp4|cut -d' ' -f1)"
           SH
       - name: Mandate API 35
         if: success()
@@ -189,7 +218,7 @@ jobs:
           api-level: 35
           arch: x86_64
           target: default
-          disable-animations: true
+          disable-animations: false
           force-avd-creation: true
           avd-name: collect35
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -wipe-data -camera-back none
@@ -202,7 +231,7 @@ jobs:
           api-level: 26
           arch: x86_64
           target: default
-          disable-animations: true
+          disable-animations: false
           force-avd-creation: true
           avd-name: collect26
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -wipe-data -camera-back none
@@ -235,7 +264,122 @@ jobs:
                       assert b'Lcm/naxa/collect/MandateSpecimen;' not in archive.read(name)
           print("SPECIMEN_EXCLUDED")
           PY
+      - name: Google TalkBack 16.2
+        id: reader
+        if: always() && steps.binary.outcome == 'success'
+        run: |
+          set -euo pipefail
+          gradle --stop > /dev/null || true
+          sha=229212fdf5842191d0a93fc95d9ca1423b346866
+          cd "$RUNNER_TEMP"
+          git init -q collect-reader
+          cd collect-reader
+          git fetch --quiet --no-tags --depth=1 https://github.com/google/talkback.git "$sha"
+          git -c advice.detachedHead=false checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$sha"
+          grep -Fq 'TfPu_release_16_2' version.gradle
+          test "$(git hash-object shared.gradle)" = c783e539d04078e89ffdcfa1c22f7d0a5342db45
+          test "$(git hash-object talkback/src/main/AndroidManifest.xml)" = c873e354c26a1b7f472dd77a975a6960562ff85f
+          echo "Reader verified $sha"
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("shared.gradle")
+          b=p.read_text()
+          old='abiFilters "armeabi-v7a", "arm64-v8a"'
+          assert b.count(old)==1
+          p.write_text(b.replace(old,'abiFilters "x86_64"'))
+          p=Path("talkback/src/main/AndroidManifest.xml")
+          xml=p.read_text()
+          q='<intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>'
+          assert "android.intent.action.TTS_SERVICE" not in xml
+          p.write_text(xml.replace('<queries>','<queries>'+q,1) if '<queries>' in xml else xml.replace('</manifest>','<queries>'+q+'</queries></manifest>',1))
+          PY
+          printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
+          export ANDROID_SDK="$ANDROID_HOME"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;35.0.0' 'ndk;21.4.7075529' > "$RUNNER_TEMP/sdk-reader.log" 2>&1
+          cat > "$RUNNER_TEMP/reader.gradle" <<'GRADLE'
+          def mirror = { repos ->
+            repos.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+              if (repo.url?.host == 'repo.maven.apache.org') repo.url=java.net.URI.create("https://maven-central.storage-download.googleapis.com/maven2/")
+            }
+          }
+          gradle.settingsEvaluated { settings ->
+            mirror(settings.pluginManagement.repositories)
+            mirror(settings.dependencyResolutionManagement.repositories)
+          }
+          allprojects {p ->
+            mirror(p.buildscript.repositories)
+            mirror(p.repositories)
+          }
+          GRADLE
+          ok=false
+          for mode in mirror normal; do
+            args=()
+            if [ "$mode" = mirror ]; then args+=(-I "$RUNNER_TEMP/reader.gradle"); fi
+            if gradle --no-daemon --max-workers=2 --console=plain -Dorg.gradle.parallel=false "${args[@]}" :assemblePhoneDebug > "$RUNNER_TEMP/reader.log" 2>&1; then ok=true;break;fi
+            grep -Eo 'status code [0-9]+|Could not resolve|Could not find|UnknownHostException|No space left|Compilation error|BUILD FAILED|What went wrong|ndk-build|[[:alnum:]_]+[.]gradle[: ]+[0-9]+|[[:alnum:]_]+[.]java:[0-9]+' "$RUNNER_TEMP/reader.log" | head -12 || true
+            grep -Eiq '429|Could not resolve|Could not find|timeout|timed out' "$RUNNER_TEMP/reader.log" || break
+          done
+          "$ok"
+          mapfile -t files < <(find build/outputs/apk/phone/debug -name '*.apk' -type f)
+          test "${#files[@]}" = 1
+          tool="$ANDROID_HOME/build-tools/35.0.0"
+          "$tool/apksigner" verify "${files[0]}"
+          "$tool/aapt" dump badging "${files[0]}" > "$RUNNER_TEMP/tool-meta"
+          grep -q "^package: name='com.android.talkback'" "$RUNNER_TEMP/tool-meta"
+          grep -q "versionName='TfPu_release_16_2" "$RUNNER_TEMP/tool-meta"
+          cp "${files[0]}" "$RUNNER_TEMP/collect-reader.apk"
+          echo "Verified reader APK $(sha256sum "$RUNNER_TEMP/collect-reader.apk" | cut -d ' ' -f1)"
+      - name: Mandate speech API 35
+        if: always() && steps.reader.outcome == 'success'
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          avd-name: collectReader
+          force-avd-creation: true
+          api-level: 35
+          arch: x86_64
+          target: default
+          emulator-port: 5554
+          disable-animations: true
+          working-directory: apps/android/naxa-collect
+          script: |
+            test "$RUNNER_ENVIRONMENT" = github-hosted
+            test "$(adb -s emulator-5554 shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+            test "$(adb -s emulator-5554 shell getprop ro.build.version.sdk | tr -d '\r')" = 35
+            adb -s emulator-5554 shell svc wifi disable
+            adb -s emulator-5554 shell svc data disable
+            adb -s emulator-5554 shell wm size 480x1040
+            adb -s emulator-5554 shell wm density 160
+            adb -s emulator-5554 shell settings put system font_scale 2.00
+            adb -s emulator-5554 shell cmd uimode night no
+            adb -s emulator-5554 install -t -r app/build/outputs/apk/debug/app-debug.apk
+            adb -s emulator-5554 install -t -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+            adb -s emulator-5554 install -t -r "$RUNNER_TEMP/collect-reader.apk"
+            adb -s emulator-5554 shell am start -W -n cm.naxa.collect.test/.PrepareReader >/dev/null
+            adb -s emulator-5554 shell cmd package query-services -a android.intent.action.TTS_SERVICE -c android.intent.category.DEFAULT | grep -qF cm.naxa.collect.test.ReaderProbe
+            adb -s emulator-5554 shell settings put secure tts_default_synth cm.naxa.collect.test
+            adb -s emulator-5554 shell settings put secure enabled_accessibility_services com.android.talkback/com.google.android.marvin.talkback.TalkBackService
+            adb -s emulator-5554 shell settings put secure accessibility_enabled 1
+            sleep 15
+            adb -s emulator-5554 shell dumpsys activity services com.android.talkback | grep -q 'TalkBackService'
+            adb -s emulator-5554 shell input keyevent BACK
+            adb -s emulator-5554 shell input keyevent HOME
+            adb -s emulator-5554 shell settings get system font_scale
+            adb -s emulator-5554 logcat -c
+            adb -s emulator-5554 shell am instrument -w -e class cm.naxa.collect.MandateSpeechTest cm.naxa.collect.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/voice-log" 2>&1
+            adb -s emulator-5554 logcat -d -v raw -s CollectSpeech:I > "$RUNNER_TEMP/voice-count"
+            grep -E '^(TAB|OPEN|START)_(EN|FR|AR)            adb -s emulator-5554 shell settings delete secure enabled_accessibility_services
+            adb -s emulator-5554 shell settings put secure accessibility_enabled 0
+            adb -s emulator-5554 shell settings delete secure tts_default_synth
+ "$RUNNER_TEMP/voice-count" || true
+            grep -Eo '([A-Za-z_0-9]+[.](kt|java):[0-9]+|[[:alnum:]]+Exception|[[:alnum:]]+Error|Process crashed|INSTRUMENTATION_FAILED|[a-zA-Z]+\(cm.naxa.collect.Mandate[A-Za-z]+Test\))' "$RUNNER_TEMP/voice-log" | head -25 || true
+            grep -E '^OK \(3 tests\)' "$RUNNER_TEMP/voice-log"
+            python3 -c 'import sys,re; s=open(sys.argv[1]).read(); assert all(re.search("START_"+k+".*?TAB_"+k+".*?OPEN_"+k,s,re.S) for k in ("FR","EN","AR"))' "$RUNNER_TEMP/voice-count"
+            adb -s emulator-5554 shell settings delete secure enabled_accessibility_services
+            adb -s emulator-5554 shell settings put secure accessibility_enabled 0
+            adb -s emulator-5554 shell settings delete secure tts_default_synth
       - name: Clear
         if: always()
         run: |
+          rm -rf "$RUNNER_TEMP"/{collect-reader,collect-reader.apk,reader.log,pixels-26,pixels-35,voice-log,voice-count}
           rm -rf apps/android/naxa-collect packages/assistant-gateway "$RUNNER_TEMP"/{collect.key,server-log,prepare,pilot-log,review-log,build-collect,collect-*.db}
