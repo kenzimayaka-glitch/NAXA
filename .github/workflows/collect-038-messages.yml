@@ -1,0 +1,234 @@
+name: Collect 038 · messaging
+on:
+  push:
+    branches: ['ci/naxa-collect-038-private-alerts-3a29c5a2']
+    paths: ['.github/workflows/collect-038-messages.yml']
+permissions:
+  contents: read
+jobs:
+  bench:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa-collect-038-private-alerts-3a29c5a2' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      EXPECTED: 'e353bfe402edc4e72c3f4d16158939d1e6d268f2'
+      COLLECT_CENTRAL: https://maven-central.storage-download.googleapis.com/maven2/
+    steps:
+      - name: Session
+        id: session
+        run: |
+          umask 077
+          python3 - <<'PY'
+          import os,pathlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          key=X25519PrivateKey.generate()
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'collect.key'
+          p.write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          with open(os.environ['GITHUB_OUTPUT'],'a') as out: print('pub='+pub,file=out)
+          pathlib.Path('session.txt').write_text(pub)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: collect-key-${{ steps.session.outputs.pub }}
+          path: session.txt
+          retention-days: 1
+      - name: Receive and authenticate tree
+        id: receive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 - <<'PY'
+          import base64,os,hashlib,json,re,time,urllib.request,urllib.error,zlib,subprocess
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes,serialization
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          rid=os.environ['GITHUB_RUN_ID']
+          repo='kenzimayaka-glitch/NAXA'
+          assert os.environ['GITHUB_REPOSITORY']==repo and os.environ['RUNNER_ENVIRONMENT']=='github-hosted'
+          tree=os.environ['EXPECTED']
+          token=os.environ.pop('GH_TOKEN')
+          def api(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+repo+"/"+path,headers={'Authorization':'Bearer '+token,'Cache-Control':'no-cache'})
+              with urllib.request.urlopen(req,timeout=25) as r:
+                  return json.load(r)
+          where='contents/collect-recipient-'+rid+'.json?ref='+os.environ['GITHUB_REF_NAME'].replace('/','%2F')
+          secret=Path(os.environ['RUNNER_TEMP'])/'collect.key'
+          priv=X25519PrivateKey.from_private_bytes(secret.read_bytes())
+          secret.unlink()
+          pub=priv.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)
+          for i in range(150):
+              try:
+                  meta=json.loads(base64.b64decode(api(where)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code!=404: raise
+              time.sleep(4)
+          else:raise SystemExit('No envelope')
+          assert meta['run']==rid and meta['tree']==tree and meta['recipient']==hashlib.sha256(pub).hexdigest()
+          assert 0<len(meta['chunks'])<12
+          body=bytearray()
+          counter=0
+          for sha in meta['chunks']:
+              assert re.fullmatch('[a-f0-9]{40}',sha)
+              data=base64.b64decode(api('git/blobs/'+sha)['content'])
+              assert hashlib.sha1(b'blob '+str(len(data)).encode()+bytes(1)+data).hexdigest()==sha
+              for line in data.splitlines():
+                  packet=base64.b64decode(line,validate=True)
+                  shared=priv.exchange(X25519PublicKey.from_public_bytes(packet[:32]))
+                  aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'collect-session-v1').derive(shared)
+                  aad=(rid+'|'+tree+'|'+str(counter)).encode()
+                  body.extend(zlib.decompress(AESGCM(aes).decrypt(packet[32:44],packet[44:],aad)))
+                  counter+=1
+                  assert len(body)<9000000
+          assert counter==meta['count']
+          payload=json.loads(body)
+          root=Path('apps/android/naxa-collect')
+          root.mkdir(parents=True)
+          for name,mode,oid,b64 in payload['files']:
+              assert re.fullmatch('[-A-Za-z0-9./_+@]+',name) and all(t not in ('','.','..','.git') for t in name.split('/'))
+              assert mode in ('100644','100755')
+              source=base64.b64decode(b64,validate=True)
+              assert hashlib.sha1(b'blob '+str(len(source)).encode()+bytes(1)+source).hexdigest()==oid
+              p=root/name
+              p.parent.mkdir(parents=True,exist_ok=True)
+              with p.open('xb') as fd: fd.write(source)
+              p.chmod(int(mode,8)&0o777)
+          def git(*args):
+              return subprocess.check_output(['git','-C',str(root),*args],stderr=subprocess.DEVNULL).decode().strip()
+          git('init','-q')
+          git('add','--force','.')
+          assert len(payload['files'])==127
+          for path,mode,oid in payload['omitted']:
+              assert not path.startswith(('app/src/main/','app/src/hosted/','app/src/release/'))
+              git('update-index','--add','--cacheinfo',mode,oid,path)
+          # Only excluded files are represented by index entries. Require every Release object on disk.
+          for path,mode,oid in payload['omitted']:
+              assert not path.startswith('app/') or path.startswith(('app/src/androidTest/','app/src/debug/','app/src/institutionBackup/','app/src/pilot/','app/src/receiptTest/','app/src/test/'))
+              assert path not in ('settings.gradle.kts','gradle.properties')
+          assert git('write-tree','--missing-ok')==tree
+          private=Path(os.environ['RUNNER_TEMP'])
+          client=base64.b64decode(payload['config'],validate=True)
+          assert hashlib.sha256(client).hexdigest()=='7dad28b7855ca544deb8987c8c0e455c919f3aa50ccef8559a043ca945edd92e'
+          assert json.loads(client)['client'][0]['client_info']['android_client_info']['package_name']=='cm.naxa.collect'
+          (private/'collect.json').write_bytes(client)
+          for k,filename in [('engine','engine.py'),('registry','registry.json')]:
+              (root/'tests/notifications'/filename).write_text(payload[k])
+          print('Inputs verified')
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Compile Android
+        id: binary
+        working-directory: apps/android/naxa-collect
+        run: |
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          cat > "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/audrey-central.gradle" <<'GRADLE'
+          // QA-only fallback for a confirmed HTTP 429: same Maven Central artifacts, official alternate host.
+          gradle.settingsEvaluated { settings ->
+              def replaceCentral = { repositories ->
+                  repositories.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url?.host == 'repo.maven.apache.org' && repo.url.path.replaceAll('/+$', '') == '/maven2') {
+                          repo.url = java.net.URI.create(System.getenv('COLLECT_CENTRAL'))
+                      }
+                  }
+              }
+              replaceCentral(settings.pluginManagement.repositories)
+              replaceCentral(settings.dependencyResolutionManagement.repositories)
+          }
+          GRADLE
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]
+          echo "Isolated dependencies configured"
+          export NAXA_COLLECT_FIREBASE_FILE="$RUNNER_TEMP/collect.json"
+          umask 077
+          log="$RUNNER_TEMP/build-collect"
+          ok=false
+          for origin in maven-central.storage-download.googleapis.com repo1.maven.org repo.maven.apache.org; do
+            export COLLECT_CENTRAL="https://$origin/maven2/"
+            if gradle --quiet --max-workers=1 -Dorg.gradle.jvmargs="-Xmx6g -Xss4m" -Pkotlin.compiler.execution.strategy=in-process :app:assembleRelease :app:assembleDebug :app:assembleDebugAndroidTest >"$log" 2>&1; then ok=true;break;fi
+            grep -Eiq '429|Too Many Requests|Could not resolve' "$log" || break
+          done
+          if [ "$ok" != true ];then
+            grep -Eo '[[:alnum:]_]+\.kt(s)?:[0-9]+(:[0-9]+)?|[[:alnum:]_]+Exception|[[:alnum:]_]+Error|Could not resolve|Compilation error|Unresolved reference|No value passed|Type mismatch|HTTP 429|No space left|Manifest merger failed|Script compilation error|line: [0-9]+' "$log" | head -24 || true
+            exit 1
+          fi
+          apk=app/build/outputs/apk/release/app-release-unsigned.apk
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$bt/aapt" dump badging "$apk" > "$RUNNER_TEMP/facts"
+          grep -q "^package: name='cm.naxa.collect' versionCode='38' versionName='0.38'" "$RUNNER_TEMP/facts"
+          grep -q 'android.permission.POST_NOTIFICATIONS' "$RUNNER_TEMP/facts"
+          grep -q 'NAXA Collect' "$RUNNER_TEMP/facts"
+          "$bt/aapt" dump xmltree "$apk" AndroidManifest.xml > "$RUNNER_TEMP/manifest"
+          grep -q 'cm.naxa.collect.CollectMessagingService' "$RUNNER_TEMP/manifest"
+          echo "size=$(stat -c %s "$apk")" >> "$GITHUB_OUTPUT"
+          echo "digest=$(sha256sum "$apk"|cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Release ${{ steps.binary.outputs.size }} ${{ steps.binary.outputs.digest }}
+        run: echo "Inspection only"
+      - name: Contract 23
+        if: always() && steps.receive.outcome == 'success'
+        working-directory: apps/android/naxa-collect/tests/notifications
+        run: |
+          python3 check.py >"$RUNNER_TEMP/contract" 2>&1 || { grep -Eo 'line [0-9]+|[A-Za-z]+Error|Denied' "$RUNNER_TEMP/contract" | tail -8; exit 1; }
+          grep -qx 23 "$RUNNER_TEMP/contract"
+      - name: KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Check script
+        run: |
+          cat > "$RUNNER_TEMP/alerts" <<'SH'
+          set -euo pipefail
+          export ANDROID_SERIAL=emulator-5554
+          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test -z "$(adb shell pm list packages cm.naxa.collect)"
+          adb shell input keyevent 82
+          output="$RUNNER_TEMP/push-log"
+          adb install -t app/build/outputs/apk/debug/app-debug.apk >"$output" 2>&1
+          adb install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk >>"$output" 2>&1
+          adb shell am instrument -w -e class cm.naxa.collect.BusinessPushTest cm.naxa.collect.test/androidx.test.runner.AndroidJUnitRunner >"$output" 2>&1
+          if ! grep -Eq '^OK \(1 test\)[[:space:]]*$' "$output";then
+            grep -Eo '([A-Za-z_0-9]+[.](kt|java):[0-9]+|[[:alnum:]]+Exception|[[:alnum:]]+Error|Process crashed|INSTRUMENTATION_FAILED)' "$output" | head -20 || true
+            exit 1
+          fi
+          SH
+      - name: Messages API 35
+        if: success()
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: default
+          disable-animations: true
+          force-avd-creation: true
+          avd-name: collect35
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -wipe-data -camera-back none
+          working-directory: apps/android/naxa-collect
+          script: bash "$RUNNER_TEMP/alerts"
+      - name: Messages API 26
+        if: success()
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 26
+          arch: x86_64
+          target: default
+          disable-animations: true
+          force-avd-creation: true
+          avd-name: collect26
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -wipe-data -camera-back none
+          working-directory: apps/android/naxa-collect
+          script: bash "$RUNNER_TEMP/alerts"
+      - name: Clear
+        if: always()
+        run: rm -rf apps/android/naxa-collect "$RUNNER_TEMP"/{collect.key,collect.json,contract,manifest,push-log,build-collect,facts}
