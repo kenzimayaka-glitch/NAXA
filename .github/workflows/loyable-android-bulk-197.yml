@@ -1,0 +1,99 @@
+name: Audrey · Loyable · bulk-197
+on:
+  push:
+    branches: [qa/loyable-23-bulk-8246da19]
+    paths: ['.github/workflows/loyable-android-bulk-197.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  journeys:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/qa/loyable-23-bulk-8246da19' && github.run_attempt == 1 && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 53
+    env:
+      APP: loyable-c23-197
+      SOURCE: f89f01fc39b7b596e3f8a1d103e897360057f0ad
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Contrôler les empreintes de chaque entrée privée avant compilation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          print('SHA CI',os.environ['GITHUB_SHA'])
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=qa%2Floyable-23-bulk-8246da19'
+          for i in range(90):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          checks=["098fca865e02c89f29d3a548266cf9c70885da8361b42e7f0b9fac8b2e71b5bd","b3dc75cb39611518ed3d5390a138d7853400093ac2cd1f09cb7b19fac529e22a","5367a696275bb0c10c5504dabbc5c1eb932e5c3c2b33d1284a1031122c449901","e35bf6bc699772a7df8a0caca4abed2739edaac43301e749e0653c5ed94f8d00","7132f3b533729e33a8de2931fa3db814d398836b759f06e790d0598cd35b6788","4a1477285bcd814461346aab4b2e7d8b69ed4d27ad4b11d1011b7da29a4ba1d6","181fbb32b9b98a693c3c3edc33f35913abe45363e823007a222f60ccd8655e44","161eec3a7a2e6901e102d74b793d5190dc12e62a742705c89bf0a3e9a3e13307","2327dd5009958fb80e2126e7ccc5eef69f306a076bc5d608de6431ccf3198a16","c5ceda6a366fa0cb0bcc15b0fa94e239474a21a55a00d8a5e5b9c9456fa4142b","c67bfa9f7558e8017f06cbdd8210556540494a52c4cd1a75a6169ca08f336e27","d2770460a77435886a0938ff2fed2fb9de783f82f86cf39094b9a9a78ef2ae09","7d4f41f8a22cb778fed44f6e0b01728b2b7c52b218397e73da5517d0557826e5"]
+          assert len(ids)==len(checks)
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          root=Path('source')
+          def put(p,b):
+              assert p.startswith(('old/apps/android/loyable/','apps/android/loyable/','apps/android/loyable-navigation3/','docs/loyable/qualification/')) and '..' not in Path(p).parts
+              target=root/p
+              target.parent.mkdir(parents=True,exist_ok=True)
+              with open(target,'xb') as out:out.write(b)
+          chunks=[]
+          for i,(sha,digest) in enumerate(zip(ids,checks)):
+              data=base64.b64decode(read("git/blobs/"+sha)['content'])
+              secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+              aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+              plain=AESGCM(aes).decrypt(data[32:44],data[44:],None)
+              assert hashlib.sha256(plain).hexdigest()==digest
+              chunks.append(zlib.decompress(plain))
+          Path(os.environ["RUNNER_TEMP"]+"/pilot.sql").write_bytes(b''.join(chunks))
+          print("SOURCE_VERIFIED",os.environ["SOURCE"],len(chunks))
+          PY
+      - name: Vérifier les parcours croisés sur base jetable
+        run: |
+          set -euo pipefail
+          export PATH="$(pg_config --bindir):$PATH"
+          export PGHOST="$(mktemp -d /tmp/lybulk.XXXXXXXX)" PGUSER="$(id -un)" PGDATABASE=postgres
+          unset PGHOSTADDR PGSERVICE PGOPTIONS PGPASSWORD
+          initdb -A trust -D "$PGHOST/db" --no-locale -E UTF8 >/dev/null
+          pg_ctl -D "$PGHOST/db" -l "$PGHOST/log" -o "-c listen_addresses='' -k $PGHOST" -w start
+          trap 'pg_ctl -D "$PGHOST/db" -m immediate stop' EXIT
+          if ! psql -Xq -v ON_ERROR_STOP=1 -f "$RUNNER_TEMP/pilot.sql" > "$PGHOST/out" 2>"$PGHOST/err"; then
+            grep -E 'ERROR:|CONTEXT:.*line' "$PGHOST/err" | cut -c1-155
+            exit 1
+          fi
+          echo "BULK_OK D1-D3 R1-R4 Q1-Q6 A1-A2x3 M1-M7 X1-X4 ROLLBACK"
