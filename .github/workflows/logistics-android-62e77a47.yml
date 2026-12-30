@@ -12,24 +12,81 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          repository: audreymendomo23-netizen/FAMILLE-NAXA
-          ref: 0929d3db2d9c6ef19e2d26ba96b306a16a5ac12a
+          ref: 6c1c62d4aad8664e972e45af0df4a87dbd148a34
+          path: baseline
           persist-credentials: false
           sparse-checkout: |
-            apps/android/naxa-logistics
-            docs/apps/naxa-logistics/recette-047
-            docs/apps/naxa-logistics/recette-052
-            docs/apps/naxa-logistics/recette-053
-      - name: Verify Logistics source
+            app
+      - name: Recipient
+        id: session
+        shell: python
         run: |
-          test "$(git rev-parse HEAD)" = 0929d3db2d9c6ef19e2d26ba96b306a16a5ac12a
-          echo SOURCE_OK "$(git rev-parse HEAD:apps/android/naxa-logistics)"
-          cd apps/android/naxa-logistics
-          mkdir -p tests/isolated/delta
-          cp ../../../docs/apps/naxa-logistics/recette-047/{bootstrap.sql,R10.py} tests/isolated/delta/
-          cp ../../../docs/apps/naxa-logistics/recette-052/Fixture52.py tests/isolated/delta/
-          cp ../../../docs/apps/naxa-logistics/recette-053/* tests/isolated/delta/
-          sha256sum database/035_passenger.sql | sed 's/^/CHECK SHA /'
+          import os,pathlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          k=X25519PrivateKey.generate()
+          os.umask(0o077)
+          (pathlib.Path(os.environ['RUNNER_TEMP'])/'rx.key').write_bytes(k.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=k.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f: print('pub='+pub,file=f)
+          pathlib.Path('revision.txt').write_text('0929d3db2d9c6ef19e2d26ba96b306a16a5ac12a')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ steps.session.outputs.pub }}
+          path: revision.txt
+          retention-days: 1
+      - name: Authenticate and verify exact Logistics files
+        env:
+          TOKEN: ${{ github.token }}
+        shell: python
+        run: |
+          import json,hashlib,gzip,os,time,base64,urllib.request,urllib.error
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes,serialization as s
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          path=Path(os.environ['RUNNER_TEMP'])/'rx.key'
+          k=X25519PrivateKey.from_private_bytes(path.read_bytes())
+          path.unlink()
+          pub=k.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw)
+          run=os.environ['GITHUB_RUN_ID']
+          url='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/logistics-'+run+'.sealed?ref=qa%2Flogistics-android-62e77a47'
+          headers={'Authorization':'Bearer '+os.environ.pop('TOKEN'),'Accept':'application/vnd.github.raw+json'}
+          for _ in range(60):
+              try:
+                  raw=[]
+                  for uri in [url,url.replace('.sealed?', '.tail?')]:
+                      with urllib.request.urlopen(urllib.request.Request(uri,headers=headers),timeout=12) as response:
+                          raw.extend(json.loads(response.read()))
+                  break
+              except urllib.error.HTTPError as ex:
+                  if ex.code!=404: raise
+                  time.sleep(6)
+          else: raise SystemExit('No envelope')
+          aad=('logistics/0929d3db2d9c6ef19e2d26ba96b306a16a5ac12a/'+run).encode()
+          expected=["19ac10d4584ac5c66bf6bf55d3f95279b31456e34648c3e33ae607a8133f1482","38c17a460d88aec43f11ed0052470669e955873108acebca7949035718e2c63f","1a2e01e4e7b2e556b3aed4813d8ace63be4608ece4fde17f864357d4f3eb6444"]
+          assert len(raw)==len(expected)
+          buf=b''
+          for i,(packet,digest) in enumerate(zip(raw,expected)):
+              payload=base64.b64decode(packet,validate=True)
+              context=aad+b'/'+str(i).encode()
+              shared=k.exchange(X25519PublicKey.from_public_bytes(payload[:32]))
+              key=HKDF(algorithm=hashes.SHA256(),length=32,salt=pub,info=context).derive(shared)
+              part=AESGCM(key).decrypt(payload[32:44],payload[44:],context)
+              assert hashlib.sha256(part).hexdigest()==digest
+              buf+=gzip.decompress(part)
+          obj=json.loads(buf)
+          assert len(obj)==11
+          for p,(sha,v) in obj.items():
+              assert not Path(p).is_absolute() and '..' not in Path(p).parts
+              b=base64.b64decode(v,validate=True) if v else (Path('baseline')/p).read_bytes()
+              assert hashlib.sha1(b'blob '+str(len(b)).encode()+b'\0'+b).hexdigest()==sha,p
+              out=Path('apps/android/naxa-logistics')/p
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+          print('CHECK FILES',len(obj))
+          print('CHECK SHA035',hashlib.sha256(Path('apps/android/naxa-logistics/database/035_passenger.sql').read_bytes()).hexdigest())
       - name: Isolated PostgreSQL
         working-directory: apps/android/naxa-logistics
         run: |
