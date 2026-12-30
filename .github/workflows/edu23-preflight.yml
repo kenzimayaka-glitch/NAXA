@@ -1,0 +1,319 @@
+name: NAXA Edu · Qualification du manifeste
+run-name: "Edu 0.7.3 · Code 23 · Session et archives"
+on:
+  push:
+    branches: [work/edu23-release]
+    paths: ['.github/workflows/edu23-preflight.yml']
+permissions:
+  contents: read
+  actions: read
+env:
+  SOURCE: "3facfaf1f6d4cd3a452974cdcc3f3972e28491c6"
+jobs:
+  verify:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/work/edu23-release'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: ea
+            title: Edu Android
+            pack: "d1c2aa3bc6ef0e9fd75686d14911b500d675148917f09470616c89376547a8f0"
+            cache: "ff177f4bb017da4a1cfaa1af7ac19a4b7be8b3e0"
+            dirs: |
+              integration/FAMILLE-NAXA/apps/android/campus237/src
+              integration/FAMILLE-NAXA/apps/android/bootik/src/main/res/font
+              integration/FAMILLE-NAXA/packages/duo-android
+              integration/FAMILLE-NAXA/packages/core-android/src
+            app: naxa-edu
+            apk: apps/android/campus237/build/outputs/apk/release
+            module: ":campus237"
+            gradle: "8.7"
+            api: 35
+            tests: cm.naxa.campus237.EduSessionTest
+    name: ${{ matrix.title }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      LANE: ${{ matrix.lane }}
+      PACK: ${{ matrix.pack }}
+      PGPORT: '5432'
+      PGHOST: 127.0.0.1
+      PGUSER: postgres
+      EDU_ARCHIVE_LAB: disposable
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: edu_source
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 15
+    steps:
+      # The Jobly revisions are read-only caches. Every output byte must match an Audrey blob.
+      - name: Préparer une réception à usage unique
+        id: delivery
+        run: |
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          k=X25519PrivateKey.generate()
+          (Path(os.environ['RUNNER_TEMP'])/'recipient.key').write_bytes(k.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=k.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:print('pub='+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: delivery-${{ matrix.lane }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Vérifier la révision et chaque fichier source Audrey
+        id: verified
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, os, urllib.request, urllib.error, time, base64, json, zlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from pathlib import Path
+          env=os.environ
+          lane=env['LANE']
+          context=(':'.join([env['GITHUB_RUN_ID'],lane,env['SOURCE'],env['PACK']])).encode()
+          prefix='# receipt '+env['GITHUB_RUN_ID']+' '+lane+' '
+          url='https://api.github.com/repos/'+env['GITHUB_REPOSITORY']+'/contents/review/edu23/receipt-0.txt?ref=work%2Fedu23-release'
+          request=urllib.request.Request(url,headers={'Authorization':'Bearer '+env['GH_TOKEN'],'Accept':'application/vnd.github.raw+json','Cache-Control':'no-cache'})
+          for attempt in range(120):
+              try:
+                  pieces=[]
+                  for part in [0,1]:
+                      u=url.replace('receipt-0.txt','receipt-'+str(part)+'.txt')
+                      rq=urllib.request.Request(u,headers={'Authorization':'Bearer '+env['GH_TOKEN'],'Accept':'application/vnd.github.raw+json','Cache-Control':'no-cache'})
+                      with urllib.request.urlopen(rq,timeout=20) as response: text=response.read().decode()
+                      pieces.append(''.join(s[len(prefix):] for s in text.splitlines() if s.startswith(prefix)))
+                  if all(pieces):
+                      record=''.join(pieces)
+                      break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,429,500,502,503,504):raise
+              except (TimeoutError,urllib.error.URLError):pass
+              time.sleep(6)
+          else:raise SystemExit('Reception Audrey timeout')
+          data=base64.b64decode(record,validate=True)
+          secret=Path(env['RUNNER_TEMP'])/'recipient.key'
+          private=X25519PrivateKey.from_private_bytes(secret.read_bytes())
+          secret.unlink()
+          shared=private.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=context).derive(shared)
+          raw=AESGCM(key).decrypt(data[32:44],data[44:],context)
+          if hashlib.sha256(raw).hexdigest()!=env['PACK']:raise SystemExit('Unexpected input')
+          payload=json.loads(zlib.decompress(raw))
+          if payload['source']!=env['SOURCE'] or not payload['entries']:raise SystemExit('Wrong source')
+          cache=Path('objects')
+          if lane.startswith('e'):cache=cache/'integration'/'FAMILLE-NAXA'
+          output=Path('audrey')
+          output.mkdir()
+          for name,(digest,base,body) in payload['entries'].items():
+              for path in (name,base):
+                  if path and (Path(path).is_absolute() or '..' in Path(path).parts or '.git' in Path(path).parts):raise SystemExit('Path denied')
+              if base and name.startswith('apps/android/campus237/src/main/res/drawable-nodpi/edu_start_'):
+                  assert name==base and name.endswith('.webp')
+                  content=base64.b64decode(body,validate=True)
+              elif base:
+                  if len(digest)!=40 or not all(c in '0123456789abcdef' for c in digest):raise SystemExit('invalid object')
+                  endpoint='https://api.github.com/repos/'+env['GITHUB_REPOSITORY']+'/git/blobs/'+digest
+                  for retry in range(4):
+                      try:
+                          with urllib.request.urlopen(urllib.request.Request(endpoint,headers={'Authorization':'Bearer '+env['GH_TOKEN'],'Accept':'application/vnd.github+json'}),timeout=40) as resp:
+                              obj=json.load(resp)
+                          if obj['sha']!=digest or obj['encoding']!='base64':raise SystemExit('Blob mismatch')
+                          content=base64.b64decode(obj['content'])
+                          break
+                      except urllib.error.HTTPError as err:
+                          if retry==3 or err.code not in [429,500,502,503,504]:raise
+                          time.sleep(5)
+              else:content=body.encode()
+              git=hashlib.sha1(b'blob '+str(len(content)).encode()+b'\0'+content).hexdigest()
+              if digest!=git:raise SystemExit('Mismatch for '+name)
+              dest=output/name
+              dest.parent.mkdir(parents=True,exist_ok=True)
+              dest.write_bytes(content)
+          assert len(payload['entries'])==418
+          if lane in ['ta','tw','ea']:
+              import re
+              # Keep the same public Android configuration as the signed code 18.
+              import subprocess,io,zipfile
+              baseline=subprocess.check_output(['gh','api','repos/'+env['GITHUB_REPOSITORY']+'/actions/artifacts/18034873784/zip'])
+              assert hashlib.sha256(baseline).hexdigest()=='815f1ba0872426af568c05df18f3df3ab6312aef285ca760e9fc058c769d01b4'
+              with zipfile.ZipFile(io.BytesIO(baseline)) as archive:
+                  dex=b'\x00'.join(archive.read(n) for n in archive.namelist() if n.endswith('.dex'))
+              origins=set(re.findall(rb'https://[a-z]{20}\.supabase\.co(?=\x00)',dex))
+              keys=set(re.findall(rb'sb_publishable_[A-Za-z0-9_-]{12,256}(?=\x00)',dex))
+              assert len(origins)==len(keys)==1,'Baseline configuration unavailable'
+              origin=origins.pop().decode()
+              client=dict(NAXA_EDU_SUPABASE_URL=origin,NAXA_EDU_PORTAL_URL=origin,NAXA_EDU_PUBLISHABLE_KEY=keys.pop().decode())
+              tv=lane.startswith('t')
+              urls=['TV_URL'] if tv else ['NAXA_EDU_SUPABASE_URL','NAXA_EDU_PORTAL_URL']
+              field='TV_PUBLIC_KEY' if tv else 'NAXA_EDU_PUBLISHABLE_KEY'
+              assert set(client)==set(urls+[field])
+              assert all(re.fullmatch(r'https://[a-z]{20}\.supabase\.co',client[u]) for u in urls)
+              assert len(set(client[u] for u in urls))==1
+              assert re.fullmatch('sb_publishable_[a-zA-Z0-9_-]{12,256}',client[field])
+              print('::add-mask::'+client[field])
+              os.umask(0o077)
+              (Path(env['RUNNER_TEMP'])/'qualification-client.json').write_text(json.dumps(client))
+          print('AUDREY VERIFIED',env['SOURCE'],lane,len(payload['entries']),'blobs')
+          with open(env['GITHUB_STEP_SUMMARY'],'a') as out:print('Audrey',env['SOURCE'],lane,len(payload['entries']),'fichiers conformes',file=out)
+          PY
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.17.0'
+      - name: Portail et deux bases jetables
+        working-directory: audrey
+        run: |
+          set -eo pipefail
+          npm install --ignore-scripts --no-audit --no-fund --no-save --no-package-lock pg@8.16.3 pdf-lib@1.17.1
+          createdb edu_copy
+          psql -X -v ON_ERROR_STOP=1 -d edu_source -f supabase/drafts/campus_books_industrial_candidate.sql >/dev/null
+          node apps/web/campus237/test/edu-institutional-drive.lab.mjs --serve >"$RUNNER_TEMP/lab.log" 2>&1 &
+          for i in {1..60}; do
+            if grep -q '^EDU_ARCHIVE_READY' "$RUNNER_TEMP/lab.log"; then cat "$RUNNER_TEMP/lab.log"; exit 0; fi
+            if ! kill -0 "$!" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/lab.log"
+          exit 1
+      - uses: actions/setup-java@v4
+        if: endsWith(matrix.lane,'a')
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        if: endsWith(matrix.lane,'a')
+        with:
+          cache-disabled: true
+          gradle-version: ${{ matrix.gradle }}
+      - name: Configurer le miroir Maven Central de Google pour ce runner
+        if: endsWith(matrix.lane,'a')
+        run: |
+          set -euo pipefail
+          base=https://maven-central.storage-download.googleapis.com/maven2/
+          curl -fsSL --max-time 20 --retry 2 "${base}org/jetbrains/kotlin/kotlin-reflect/1.9.22/kotlin-reflect-1.9.22.pom" -o /dev/null
+          init="${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          mkdir -p "$init"
+          cat >"$init/naxa-central.gradle" <<'GROOVY'
+          settingsEvaluated { s ->
+              [s.pluginManagement.repositories,s.dependencyResolutionManagement.repositories].each { repos ->
+                  repos.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url.host in ['repo.maven.apache.org','repo1.maven.org']) {
+                          repo.url = java.net.URI.create("https://maven-central.storage-download.googleapis.com/maven2/")
+                      }
+                  }
+              }
+          }
+          GROOVY
+      - name: Construire la version distribuable avec les paramètres publics vérifiés
+        if: endsWith(matrix.lane,'a')
+        working-directory: audrey
+        run: |
+          python3 - <<'PY'
+          import json,os,subprocess,zipfile,pathlib,hashlib
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'qualification-client.json'
+          settings=json.loads(p.read_text())
+          p.unlink()
+          gradle=['gradle','--no-daemon','--configure-on-demand','--max-workers=2']
+          target='${{ matrix.module }}'
+          subprocess.run(gradle+[target+':assembleRelease'],env=dict(os.environ,**settings),check=True)
+          apk,=pathlib.Path('${{ matrix.apk }}').glob('*unsigned.apk')
+          with zipfile.ZipFile(apk) as z:
+              files=[n for n in z.namelist() if n.endswith('.dex')]
+              if os.environ['LANE']=='ta':
+                  guide=z.read('assets/guide.json')
+                  assert len(json.loads(guide)['entries'])>9000
+                  print('APK_GUIDE_SHA256',hashlib.sha256(guide).hexdigest())
+              print("EDU_MANIFEST",hashlib.sha256(z.read("AndroidManifest.xml")).hexdigest())
+              assert not any(n.endswith((".mp4",".mov",".mkv",".mp3",".wav",".webm")) for n in z.namelist())
+              resources=[hashlib.sha256(z.read(n)).hexdigest() for n in z.namelist() if n.startswith("res/")]
+              assert all(resources.count(h)==1 for h in ["6e2ff4460c6a2eafed53f1b12eda2470597f8149d5c626726c8727c7d6a8167c","eef83c2248fc9f3d4e0bff58a9b1db8d0ddcbcdd90096875b06611f11f01b24f","887f927267295dd30e1044eab91507a591c73ef95371805c443b4a6ab8312657"])
+              values={v.encode() for v in settings.values()}
+              for n in files:
+                  x=z.read(n)
+                  assert not any(s in x for s in (b'localhost',b'127.0.0.1',b'10.0.2.2',b'edu.invalid',b'syntheticfixture',b'edu-demo-add',b'edu-lab-toggle',b'WakeLabService',b'SessionLabActivity',b'duo_synthetic_outbox_v1.db',b'00000000-0000-4000-8000-000000000001',b'Lcm/naxa/campus237/LabQueue;'))
+                  values={v for v in values if v not in x}
+          assert not values,'Profil de connexion incomplet dans le candidat'
+          print('CLIENT_CONFIG_EMBEDDED')
+          import re
+          tools=max([d for d in (pathlib.Path(os.environ['ANDROID_HOME'])/'build-tools').iterdir() if re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+',d.name) and (d/'aapt').exists()],key=lambda x:tuple(int(i) for i in x.name.split('.')))
+          info=subprocess.check_output([tools/'aapt','dump','badging',apk])
+          assert b"package: name='cm.naxa.campus237' versionCode='23' versionName='0.7.3'" in info
+          assert b'application-debuggable' not in info
+          subprocess.run([tools/'zipalign','-c','4',apk],check=True)
+          print('EDU_PACKAGE cm.naxa.campus237 23 0.7.3 release-aligned',apk.stat().st_size)
+          tasks=[target+':assembleDebug',target+':assembleDebugAndroidTest']
+          if os.environ['LANE']=='ta':
+              tasks.extend([target+':testDebugUnitTest','--tests','cm.naxa.tv.GuideTest'])
+          subprocess.run(gradle+tasks,check=True)
+          PY
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 600 /dev/kvm
+      - name: Préparer les contrôles du cumul natifs
+        run: |
+          cat > "$RUNNER_TEMP/consolidated.sh" <<'SH'
+          set -euo pipefail
+          api="$(adb shell getprop ro.build.version.sdk | tr -d '\r')"
+          test "$api" = "$1"
+          cd audrey
+          adb reverse tcp:18096 tcp:18096
+          adb install apps/android/campus237/build/outputs/apk/debug/*debug.apk
+          adb install apps/android/campus237/build/outputs/apk/androidTest/debug/*androidTest.apk
+          adb shell am instrument -w -e class cm.naxa.campus237.EduInstitutionalArchiveTest cm.naxa.campus237.test/androidx.test.runner.AndroidJUnitRunner | tr -d '\r' | tee "$RUNNER_TEMP/result$1"
+          grep -Fx 'OK (5 tests)' "$RUNNER_TEMP/result$1"
+          echo "EDU_ANDROID_API_$1 PASS"
+          passed=0
+          for profile in school visitor; do
+            for stage in volatile absent persist resume revoke; do
+              echo "SESSION_API_$1 $profile $stage"
+              adb shell am force-stop cm.naxa.campus237
+              adb shell am instrument -w -e class cm.naxa.campus237.EduSessionTest -e profile "$profile" -e stage "$stage" cm.naxa.campus237.test/androidx.test.runner.AndroidJUnitRunner | tr -d '\r' | tee "$RUNNER_TEMP/result$1"
+              grep -Fx 'OK (1 test)' "$RUNNER_TEMP/result$1"
+              passed=$((passed+1))
+            done
+          done
+          test "$passed" = 10
+          echo "EDU_ANDROID_API_$1 PASS"
+          SH
+      - name: Parcours sur émulateur Android
+        if: endsWith(matrix.lane,'a')
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          arch: x86_64
+          target: default
+          profile: pixel_6
+          disk-size: 4096M
+          emulator-boot-timeout: 420
+          disable-animations: true
+          script: bash "$RUNNER_TEMP/consolidated.sh" 35
+      - name: Contrôler les mêmes parcours sur API 26
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 26
+          arch: x86
+          target: default
+          avd-name: eduOreo
+          profile: pixel
+          emulator-boot-timeout: 420
+          disable-animations: true
+          script: bash "$RUNNER_TEMP/consolidated.sh" 26
+      - name: Nettoyer la clé éphémère
+        if: always()
+        run: rm -f "$RUNNER_TEMP/recipient.key" "$RUNNER_TEMP/qualification-client.json"
