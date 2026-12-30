@@ -1,0 +1,99 @@
+name: RH · adaptateurs hébergés (encrypted)
+on:
+  push:
+    branches: [ci/rh-employer-private-20261230]
+    paths: ['.github/workflows/rh-employer-private.yml']
+permissions:
+  contents: read
+jobs:
+  pilot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Prepare ephemeral receiver
+        id: key
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, base64
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives.serialization import Encoding, PrivateFormat, PublicFormat, NoEncryption
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'rh-employer-receiver'
+          p.mkdir(mode=0o700)
+          key=X25519PrivateKey.generate()
+          f=p/'private'
+          f.write_bytes(key.private_bytes(Encoding.Raw,PrivateFormat.Raw,NoEncryption()))
+          f.chmod(0o600)
+          pub=base64.urlsafe_b64encode(key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)).decode().rstrip('=')
+          (p/'ready').write_text('ephemeral-receiver')
+          with open(os.environ['GITHUB_OUTPUT'],'a') as out: out.write('name=key-'+pub+'\n')
+          PY
+      - name: Register public-only receiver identifier
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.key.outputs.name }}
+          path: ${{ runner.temp }}/rh-employer-receiver/ready
+          retention-days: 1
+      - name: Receive one encrypted source bundle and qualify isolated journey
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          d="$(mktemp -d)"
+          trap 'pg_ctl -D "$d/db" -m immediate stop >/dev/null 2>&1 || true; rm -rf "$d" "$RUNNER_TEMP/rh-employer-receiver"' EXIT
+          mkdir "$d/src"
+          export RECEIVER_SRC="$d/src"
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,time,pathlib,base64,hashlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes
+          runner=pathlib.Path(os.environ['RUNNER_TEMP'])/'rh-employer-receiver'
+          key=X25519PrivateKey.from_private_bytes((runner/'private').read_bytes())
+          run=os.environ['GITHUB_RUN_ID']
+          dec=lambda s:base64.b64decode(s,validate=True)
+          expected={"base.sql":"5733b669369d63d35264abb160ab8830c0293255559fe7d1fb1cea6ab95657ea","test.sql":"032656052a8e13ed5ebcd9595cb01e61a96c7ffc446bb40a1e366e3db4e1e8d9"}
+          for name,sha in expected.items():
+              url='https://api.github.com/repos/'+os.environ['GITHUB_REPOSITORY']+'/contents/qa-payload/rh-employer-'+run+'-'+name+'.json?ref=ci/rh-employer-private-20261230'
+              req=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ['GITHUB_TOKEN'],'Accept':'application/vnd.github+json'})
+              for _ in range(72):
+                  try:
+                      with urllib.request.urlopen(req,timeout=10) as r: remote=json.load(r)
+                      break
+                  except urllib.error.HTTPError as err:
+                      if err.code!=404: raise
+                      time.sleep(5)
+              else: raise RuntimeError('No encrypted transfer received')
+              packet=json.loads(base64.b64decode(remote['content']))
+              aad=('rh-employer-pilot:'+run+':'+name).encode()
+              shared=key.exchange(X25519PublicKey.from_public_bytes(dec(packet['sender'])))
+              secret=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=aad).derive(shared)
+              data=AESGCM(secret).decrypt(dec(packet['nonce']),dec(packet['cipher']),aad)
+              assert hashlib.sha256(data).hexdigest()==sha
+              (pathlib.Path(os.environ['RECEIVER_SRC'])/name).write_bytes(data)
+          (runner/'private').unlink()
+          print('TWO PINNED INPUTS VERIFIED')
+          PY
+          pg="$(find /usr/lib/postgresql -type f -name initdb -print -quit 2>/dev/null || true)"
+          if [ -z "$pg" ]; then sudo apt-get update -qq && sudo apt-get install -y postgresql >/dev/null; pg="$(find /usr/lib/postgresql -type f -name initdb -print -quit)"; fi
+          export PATH="$(dirname "$pg"):$PATH"
+          export PGHOST="$d/socket" PGPORT=54481
+          mkdir -p "$PGHOST"
+          initdb --auth=trust --no-locale -D "$d/db" >/dev/null
+          pg_ctl -D "$d/db" -l "$d/pg.log" -o "-c listen_addresses= -k $PGHOST -p $PGPORT" -w start >/dev/null
+          createdb rh17_lab
+          cd "$d/src"
+          export PGOPTIONS='-c rh.test=disposable'
+          cat base.sql test.sql > batch.sql
+          if ! psql -XqAtw -v ON_ERROR_STOP=1 -d rh17_lab -f batch.sql > "$d/verdict" 2> "$d/diagnosis"; then
+            python3 - "$d/diagnosis" <<'PY'
+          import re,sys
+          for line in open(sys.argv[1]):
+            if 'ERROR:' in line or 'CONTEXT:' in line or 'line ' in line:
+              print('RH issue',re.findall(r"(?:[a-z][a-z_0-9.]+[.]sql:\d+|line \d+|[a-z_0-9.]+(?=\()|(?:ERROR: +)(?:[a-zA-Z0-9_ ]{1,65})|[a-zA-Z0-9_ ]+(?:does not exist|violates|ambiguous|already exists))",line)[:5])
+          PY
+            exit 1
+          fi
+          grep '^RH ADAPTERS PASS' "$d/verdict"
