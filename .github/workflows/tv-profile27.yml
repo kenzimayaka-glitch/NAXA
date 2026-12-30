@@ -1,0 +1,97 @@
+name: TV · Profil 27 fc0f4c1272
+on:
+  push:
+    branches: [work/naxa-tv]
+    paths: ['docs/tv-profile27/run.txt']
+permissions:
+  contents: read
+jobs:
+  home:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/work/naxa-tv'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Réception de la révision Android sans secrets de production
+        run: |
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          k=X25519PrivateKey.generate()
+          Path('recipient.key').write_bytes(k.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          Path('pub.txt').write_text(k.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex())
+          PY
+          echo "PUB=$(cat pub.txt)" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.PUB }}
+          path: pub.txt
+          retention-days: 1
+      - name: Contrôle des empreintes et récupération temporaire
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os, time, json, zlib, hashlib, base64, urllib.request
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          run=os.environ['GITHUB_RUN_ID']
+          context=b'fc0f4c12722efbaf1aece4788f5354140f6062a2'
+          def get(path):
+              url='https://api.github.com/repos/'+os.environ['GITHUB_REPOSITORY']+'/contents/'+path+'?ref=work%2Fnaxa-tv'
+              req=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github.raw+json','Cache-Control':'no-cache'})
+              return urllib.request.urlopen(req,timeout=20).read().decode()
+          for attempt in range(85):
+              if get("docs/tv-profile27/run.txt").strip()==run:break
+              time.sleep(5)
+          else:raise SystemExit("TV input not received")
+          payload=base64.b64decode(''.join(get("docs/tv-profile27/%d.b64"%i).strip() for i in range(5)),validate=True)
+          key=X25519PrivateKey.from_private_bytes(Path("recipient.key").read_bytes())
+          Path('recipient.key').unlink()
+          shared=key.exchange(X25519PublicKey.from_public_bytes(payload[:32]))
+          cipher=AESGCM(HKDF(hashes.SHA256(),32,None,context).derive(shared))
+          pack=cipher.decrypt(payload[32:44],payload[44:],context)
+          assert hashlib.sha256(pack).hexdigest()=='bc11d54a933b486457e1c54ee29b205086f7c680252333fd1b155e09a3c7365b'
+          obj=json.loads(zlib.decompress(pack))
+          assert obj['qa']=='30042285422e3f4bc0c3a28f67d5cf8d10bcde07' and obj['sha'].encode()==context and set(obj['files'])==set(obj['manifest'])
+          tv=Path('tv')
+          for name,value in obj['files'].items():
+              assert name.startswith(('apps/naxa-tv/','docs/apps/naxa-tv/recensement/','docs/apps/naxa-tv/continuite/admission-27/'))
+              path=tv/name
+              assert path.resolve().is_relative_to(tv.resolve()) and not path.exists()
+              data=base64.b64decode(value) if name.startswith('docs/apps/naxa-tv/recensement/') or name.endswith(('.jpg','.png','.webp')) else value.encode()
+              assert hashlib.sha1(b'blob %d\0'%len(data)+data).hexdigest()==obj['manifest'][name]
+              path.parent.mkdir(parents=True,exist_ok=True)
+              path.write_bytes(data)
+          print("TV_INPUTS_OK",obj['sha'],len(obj['files']))
+          PY
+      - name: Contrôler la source et les exclusions du profil TV sans paramètres de production
+        working-directory: tv
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          qa=docs/apps/naxa-tv/continuite/admission-27
+          python3 "$qa/check-inputs.py" .
+          sha256sum "$qa/inputs.json"
+          python3 "$qa/test_configured27.py" -v
+          python3 - <<'PY'
+          from pathlib import Path
+          import subprocess,sys
+          root=Path("docs/apps/naxa-tv/continuite/admission-27")
+          def reject(path,why):
+              old=path.read_bytes() if path.exists() else None
+              try:
+                  path.write_bytes((old or b'')+b' ')
+                  r=subprocess.run([sys.executable,str(root/'check-inputs.py'),'.'],capture_output=True)
+                  assert r.returncode!=0 and why in r.stderr,r.returncode
+              finally:
+                  if old is not None:path.write_bytes(old)
+                  else:path.unlink()
+          reject(root/"inputs.json",b"Manifest mismatch")
+          reject(Path("apps/naxa-tv/app/src/main/java/cm/naxa/tv/ProgressArchive.kt"),b"Unexpected blob")
+          reject(Path("apps/naxa-tv/app/src/main/extra.tmp"),b"Unexpected production source")
+          print("TV27_NEGATIVE manifest=1 changed=1 extra=1")
+          PY
