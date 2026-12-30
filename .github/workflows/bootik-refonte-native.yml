@@ -1,4 +1,4 @@
-name: BootiK · avantVisuel
+name: BootiK · atelier18
 on:
   push:
     branches: ['qa/bootik-acces-20261228']
@@ -9,7 +9,7 @@ permissions:
 jobs:
   isolated:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 46
     steps:
       - id: recipient
         run: |
@@ -59,7 +59,7 @@ jobs:
               return AESGCM(aes).decrypt(b[32:44],b[44:],b"bootik17")
           import zlib
           data=json.loads(zlib.decompress(b"".join(open_chunk(h) for h in parts)))
-          assert data["sha"]=="baa4c899fd0b3abf9b222e4b9ee7589e81269db2"
+          assert data["sha"]=="2b306eb49f28dc4f2c375ecec5f1e08aed5882d6"
           for name,(sha,size) in data['m'].items():
               p=Path(name)
               assert not p.is_absolute() and '..' not in p.parts and name.startswith(('docs/bootik-n0/','apps/android/bootik/','apps/server/bootik/','packages/contracts/bootik/','packages/core-android/','supabase/drafts/bootik_'))
@@ -67,7 +67,7 @@ jobs:
               assert len(body)==size and hashlib.sha1(("blob %d\0"%size).encode()+body).hexdigest()==sha
               p.parent.mkdir(parents=True,exist_ok=True)
               p.write_bytes(body)
-          assert len(data['m'])==177
+          assert len(data['m'])==183
           print("PROOF",data['sha'],len(data['m']),"verified")
           PY
       - uses: actions/setup-java@v5
@@ -123,9 +123,31 @@ jobs:
             adb shell pm clear cm.naxa.bootik | grep Success
             echo PROOF "$level" "$c"
             echo "Banc API Android"
-            timeout 340 adb shell am instrument -w -e class "cm.naxa.bootik.$c" cm.naxa.bootik.test/androidx.test.runner.AndroidJUnitRunner | tee result.txt || bad=1
+            adb logcat -c
+            movie=""
+            if [[ "$c" == RefontePilotTest* ]]; then
+              (
+                for tick in $(seq 1 140); do
+                  adb logcat -d -v raw -s Refonte17:I | grep -q "^PNG $level home " && break
+                  test ! -f "done-$level" || exit 0
+                  sleep .5
+                done
+                if adb logcat -d -v raw -s Refonte17:I | grep -q "^PNG $level home "; then
+                  adb shell "screenrecord --size 720x1600 --bit-rate 1800000 --time-limit 70 /sdcard/refonte-$level.mp4 >/dev/null 2>&1 & echo \$! > /data/local/tmp/bk-rec-$level; wait"
+                fi
+              ) &
+              movie=$!
+            fi
+            timeout 500 adb shell am instrument -w -e class "cm.naxa.bootik.$c" cm.naxa.bootik.test/androidx.test.runner.AndroidJUnitRunner | tee result.txt || bad=1
             grep -Eq 'OK \([1-9][0-9]* tests?\)' result.txt || bad=1
             mkdir -p proof
+            if test -n "$movie"; then
+              touch "done-$level"
+              pid=$(adb shell "cat /data/local/tmp/bk-rec-$level 2>/dev/null" | tr -d '\r' || true)
+              if [[ "$pid" =~ ^[0-9]+$ ]] && [[ "$(adb shell cat /proc/$pid/comm 2>/dev/null | tr -d '\r')" == screenrecord ]]; then adb shell kill -INT "$pid" || true; fi
+              wait "$movie" || true
+              adb pull "/sdcard/refonte-$level.mp4" proof/ || true
+            fi
             adb pull /sdcard/Android/data/cm.naxa.bootik/files/refonte/. proof/ 2>/dev/null || true
             adb logcat -d -s Refonte17:I -v raw | grep -E '^(PNG|SECURE|TARGET|MOTION|REPERE) ' || true
             adb logcat -c
@@ -141,7 +163,7 @@ jobs:
           arch: x86_64
           emulator-options: -no-window -noaudio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -dns-server 127.0.0.1
           disable-animations: false
-          script: bash isolate.sh 35 RefontePilotTest
+          script: bash isolate.sh 35 RefontePilotTest MetricRefonteTest TradeRefonteTest Field17Test BootikLogisticsPanelTest RefonteSurfacesTest
 
       - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         if: ${{ !cancelled() && hashFiles('isolate.sh') != '' }}
@@ -152,7 +174,7 @@ jobs:
           avd-name: bk26
           emulator-options: -no-window -noaudio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -dns-server 127.0.0.1
           disable-animations: false
-          script: bash isolate.sh 26 RefontePilotTest
+          script: bash isolate.sh 26 RefontePilotTest MetricRefonteTest TradeRefonteTest Field17Test BootikLogisticsPanelTest RefonteSurfacesTest
 
       - name: Captures protégées du pilote
         if: ${{ always() && hashFiles('proof/**') != '' }}
@@ -171,16 +193,39 @@ jobs:
               return k.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)+nonce+AESGCM(hashlib.sha256(k.exchange(pub)).digest()).encrypt(nonce,data,b"bootik")
           buffer=io.BytesIO()
           with zipfile.ZipFile(buffer,'w',zipfile.ZIP_DEFLATED) as z:
+              board=Image.new("RGB",(1100,1584),"white")
+              from PIL import ImageDraw
+              order=[]
               for p in sorted(pathlib.Path("proof").glob("*")):
                   if p.suffix not in [".png",".mp4",".jpg"]:continue
                   z.write(p,p.name)
                   print("PROOF",p.name,len(p.read_bytes()),hashlib.sha256(p.read_bytes()).hexdigest())
+                  if p.suffix==".jpg":
+                      im=Image.open(p).convert("RGB")
+                      im.thumbnail((98,218))
+                      pos=len(order)%60
+                      x=(pos%10)*110
+                      y=(pos//10)*264
+                      board.paste(im,(x,y))
+                      ImageDraw.Draw(board).text((x,y+219),str(len(order)),fill="black")
+                      order.append(p.name)
+                      if len(order)%60==0:
+                          o=io.BytesIO()
+                          board.save(o,"JPEG",quality=60)
+                          z.writestr("planche-"+str(len(order)//60)+".jpg",o.getvalue())
+                          board=Image.new("RGB",(1100,1584),"white")
                   if p.suffix==".png":
                       im=Image.open(p).convert("RGB")
                       im.thumbnail((224,500))
                       thumb=io.BytesIO()
                       im.save(thumb,"JPEG",quality=74)
                       print("SEALED",p.name,base64.b64encode(seal(thumb.getvalue())).decode())
+              if order:
+                  z.writestr("ordre.txt","\n".join(order))
+                  if len(order)%60:
+                      o=io.BytesIO()
+                      board.save(o,"JPEG",quality=60)
+                      z.writestr("planche-fin.jpg",o.getvalue())
           enc=seal(buffer.getvalue())
           pathlib.Path("bootik.enc").write_bytes(enc)
           print('ARCHIVE',len(enc),hashlib.sha256(enc).hexdigest())
