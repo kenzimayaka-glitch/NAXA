@@ -1,0 +1,109 @@
+name: NAXA+ · Support — bascule contrôlée approuvée
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/np17-support-3012.yml']
+permissions:
+  contents: read
+concurrency:
+  group: naxa-cloudflare-production
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && github.event.before == '9b3d06dde7315ff485bd93a0ca95e4c58c4e679a'
+    environment: production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Bascule du correctif Support seul et retour automatique
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          python3 -u - <<'PY'
+          import os,re,json,requests,time
+          account=os.environ['CLOUDFLARE_ACCOUNT_ID']
+          assert re.fullmatch('[0-9a-fA-F]{32}',account)
+          endpoint='https://api.cloudflare.com/client/v4/accounts/'+account+'/workers/scripts/naxa-plus/'
+          origin='https://naxa-plus.naxa-home.workers.dev'
+          def api(path,method='GET',body=None):
+              assert method=='GET' or method=='POST' and path=='deployments'
+              r=requests.request(method,endpoint+path,headers={'Authorization':'Bearer '+os.environ['CLOUDFLARE_API_TOKEN']},json=body,timeout=25,allow_redirects=False)
+              if not r.ok or not r.json()['success']:raise RuntimeError((method,path,r.status_code))
+              return r.json()['result']
+          def active():
+              a=api('deployments')['deployments'][0]['versions']
+              assert len(a)==1 and a[0]['percentage']==100
+              return a[0]['version_id']
+          def settings():
+              return {x['name']:x for x in api('settings')['bindings']}
+          def schedules():
+              return sorted(x['cron'] for x in api('schedules')['schedules'])
+          def read(base,method,path):
+              r=requests.request(method,base+path,headers={'X-Naxa-Session':'close'} if method=='POST' else {},timeout=20,allow_redirects=False)
+              print('Contrôle',base.split('//')[1],method,path,r.status_code)
+              if r.status_code==403 and 'error code: 1010' in r.text:raise RuntimeError('Aperçu filtré par Cloudflare; aucune bascule')
+              return r
+          def support(base,status):
+              g=read(base,'GET','/api/support-agent/session')
+              p=read(base,'POST','/api/support-agent/session')
+              if g.status_code!=401 or p.status_code!=status:return False
+              if status==401:
+                  try:return p.json().get('success') is False and 'no-store' in p.headers.get('cache-control','').lower()
+                  except ValueError:return False
+              return True
+          def smoke(base,prod):
+              # Asset links explicitly binds the production hostname. Do not require its route
+              # on the isolated version URL; still verify it on the production host.
+              paths=['/api/v1/auth/professional-activation','/api/pharmacies/gardes']
+              if prod:paths.append('/.well-known/assetlinks.json')
+              return all(read(base,'GET',p).status_code==200 for p in paths)
+          def deploy(v):
+              api('deployments','POST',{'strategy':'percentage','versions':[{'version_id':v,'percentage':100}]})
+          before=active()
+          assert before.startswith('3fd67321')
+          candidates=[v for v in api('versions')['items'] if v['id'].startswith('6064e8de') and v.get('annotations',{}).get('workers/tag')=='support-4d17d15f-52759414265']
+          assert len(candidates)==1
+          new=candidates[0]['id']
+          assert api('versions/'+new)['annotations']['workers/tag']=='support-4d17d15f-52759414265'
+          baseline=settings();timers=schedules()
+          assert 'NAXA_PROFESSIONAL_ACTIVATION_V2' in baseline
+          assert baseline['NEXT_PUBLIC_SUPABASE_URL'].get('text')=='https://eouwtuusnsuxaejsxknf.supabase.co'
+          assert support(origin,405) and smoke(origin,True)
+          # Owner approved controlled production verification of this exact compiled candidate.
+          # Protected preview remains untouched; no authentication bypass or setting modification.
+          assert timers==sorted(['*/5 * * * *','* * * * *'])
+          print('Candidat exact autorisé',new,'version initiale',before)
+          assert active()==before and settings()==baseline and schedules()==timers
+          def waitcheck(test, attempts=5):
+              for i in range(attempts):
+                  try:
+                      if test():return True
+                  except (requests.RequestException,ValueError,RuntimeError,AssertionError):pass
+                  if i+1<attempts:time.sleep(4)
+              return False
+          def active_retry():
+              for i in range(3):
+                  try:return active()
+                  except (requests.RequestException,ValueError,RuntimeError,AssertionError):
+                      if i==2:raise
+                      time.sleep(2)
+          def qualify(v,status):
+              return active()==v and support(origin,status) and smoke(origin,True) and settings()==baseline and schedules()==timers
+          try:
+              deploy(new)
+              assert waitcheck(lambda:qualify(new,401),attempts=3), 'Contrôle production non concluant'
+              print('Support actif et contrôlé',new,'ancienne version',before)
+          except BaseException:
+              now=active_retry()
+              if now==new:
+                  deploy(before)
+                  assert waitcheck(lambda:qualify(before,405)), 'Retour non confirmé : intervention requise'
+                  print('Retour confirmé',before)
+              elif now==before:
+                  assert waitcheck(lambda:qualify(before,405)), 'Version initiale non confirmée'
+                  print('Production initiale conservée',before)
+              else:
+                  print('Version concurrente détectée : aucune écriture supplémentaire')
+              raise
+          PY
