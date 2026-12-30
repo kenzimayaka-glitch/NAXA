@@ -1,4 +1,4 @@
-name: Finance 0.44 · Consultation et dossier
+name: Finance 0.44 · Contrôle du dossier et des annexes
 on:
   push:
     branches: [ci/naxa-finance-3df53aad]
@@ -11,8 +11,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
-      SOURCE: b892e77d814f94368ec8dfdeb8f9d2c15a5a83c4
-      DIGEST: 6964a094dff3da736aa6e2b351a44643f15abbad8f6a069959958194995044fe
+      SOURCE: 841f3cca2a00666b648aa1b4b23c0d662fe3b23a
+      DIGEST: 87e25f62bb505db01936cfc8d1e43414ad54383760c174c5115e0857177be547
     steps:
       - uses: actions/checkout@v4
         with:
@@ -85,7 +85,7 @@ jobs:
                   Path(name).rename(root/name)
               assert not any(p.is_symlink() for p in root.rglob('*'))
               with zipfile.ZipFile(io.BytesIO(buf)) as z:
-                  assert len(z.namelist())==len(set(z.namelist()))==194
+                  assert len(z.namelist())==len(set(z.namelist()))==195
                   assert sum(f.file_size for f in z.infolist())<50000000
                   for f in z.infolist():
                       p=Path(f.filename)
@@ -218,9 +218,9 @@ jobs:
           rm -f "$RUNNER_TEMP/network-$api"
           echo "Configuration $api isolated"
           if [ "$api" = 35 ]; then
-            tests="FinanceWriterTest#editorAr FinanceCumulativeTest#persistence FinanceWriterTest#retention FinanceCumulativeTest#readerArReduced"
+            tests="FinanceDossier44Test#smtArReduced"
           else
-            tests="FinanceWriterTest#editorFrReduced FinanceCumulativeTest#readerFr"
+            tests="FinanceDossier44Test#normalFr"
           fi
           for test in $tests; do
             a shell am force-stop "$app"
@@ -246,6 +246,19 @@ jobs:
           PY
             else
               echo "Passed $api $test"
+            fi
+            if [[ "$test" = FinanceDossier44Test* ]]; then
+              mkdir -p "$RUNNER_TEMP/finance-frames"
+              for v in model totals before refusal saved; do
+                dst="$RUNNER_TEMP/finance-frames/$api-$v.png"
+                if ! adb -s emulator-5554 exec-out run-as "$app" cat "cache/finance-sheet-$v.png" >"$dst" 2>/dev/null || ! file "$dst" | grep -q 'PNG image'; then
+                  rm -f "$dst"
+                  echo "Marker missing $api $v"
+                  failed=1
+                else
+                  echo "Gate frame $api $v $(sha256sum "$dst" | cut -c1-64)"
+                fi
+              done
             fi
             rm -f "$log"
           done
@@ -279,6 +292,39 @@ jobs:
           disable-animations: false
           script: bash "$RUNNER_TEMP/journal.sh" 26
 
+      - name: Chiffrer uniquement les vues synthétiques
+        if: ${{ !cancelled() && steps.build.outputs.ready == 'yes' }}
+        id: images
+        shell: python
+        run: |
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives import hashes,serialization
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          import hashlib,os,io,zipfile,re
+          root=Path(os.environ['RUNNER_TEMP'])
+          buf=io.BytesIO()
+          with zipfile.ZipFile(buf,'w') as z:
+              for p in sorted((root/'finance-frames').glob('*.png')):
+                  assert re.fullmatch('(26|35)-(model|totals|before|refusal|saved).png',p.name)
+                  assert not p.is_symlink() and p.read_bytes().startswith(b'\x89PNG') and p.stat().st_size<=2500000
+                  z.write(p,p.name)
+          key=X25519PrivateKey.generate()
+          label=os.environ["SOURCE"].encode()
+          pub=bytes.fromhex('7a27145cfe5f8a8f77d995d58eea5738e939fb7633cb9550e88dbee4d0651013')
+          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=label).derive(key.exchange(X25519PublicKey.from_public_bytes(pub)))
+          nonce=os.urandom(12)
+          blob=key.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)+nonce+AESGCM(aes).encrypt(nonce,buf.getvalue(),label)
+          (root/'finance-frames.enc').write_bytes(blob)
+          print('Gate envelope',hashlib.sha256(blob).hexdigest())
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.images.outcome == 'success' }}
+        with:
+          name: finance-frames-044
+          path: ${{ runner.temp }}/finance-frames.enc
+          retention-days: 1
+          if-no-files-found: error
       - name: Finance · Release non signée profil 031
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
@@ -322,9 +368,9 @@ jobs:
               print("Gate public profile in DEX OK")
               for name in ("FinanceCentralReadSession","FinanceTariffV2","OrganisationDossierKt","FinanceScope","SheetDeskKt","PlanGuideKt","WorkingSheetKt","FinanceSessions","FinanceNavigation","FinanceMessaging"):
                   assert any(("Lcm/naxa/finance/"+name+";").encode() in block for block in dex)
-              for name in (b"reader_context_v2",b"sources_read_v2",b"navigation_v2",b"scope_v2",b"dossier_v2",b"centralReader",b"bundleRead",b"scopeHealth",b"bundleSave",b"scopePlan",b"scopeLimit",b"scopePrice",b"budgetChart-",b"navigationDenied",b"readSources"):
+              for name in (b"reader_context_v2",b"sources_read_v2",b"navigation_v2",b"scope_v2",b"dossier_v2",b"centralReader",b"bundleRead",b"scopeHealth",b"bundleSave",b"scopePlan",b"scopeLimit",b"scopePrice",b"budgetChart-",b"navigationDenied",b"readSources",b"archiveRequired",b"termsRetention"):
                   assert any(name in block for block in dex)
-              for name in (b"FinanceWriterTest",b"FinanceCumulativeTest",b"FinanceBreakdown43Test",b"FinanceNavigation43Test",b"FinanceVisibilityTest",b"LAB!A",b"Internal statement XAF",b"MockWebServer"):
+              for name in (b"FinanceDossier44Test",b"FinanceWriterTest",b"FinanceCumulativeTest",b"FinanceBreakdown43Test",b"FinanceNavigation43Test",b"FinanceVisibilityTest",b"LAB!A",b"Internal statement XAF",b"MockWebServer"):
                   assert not any(name in block for block in dex)
               print("Gate institutional routes and no fixture OK")
               table=z.read("resources.arsc")
@@ -347,4 +393,4 @@ jobs:
           PY
       - name: Effacer les entrées temporaires et les binaires
         if: always()
-        run: rm -rf -- apps/android/naxa-finance "$RUNNER_TEMP/recipient.key" "$RUNNER_TEMP"/journal-*.log
+        run: rm -rf -- apps/android/naxa-finance "$RUNNER_TEMP/finance-frames" "$RUNNER_TEMP/finance-frames.enc" "$RUNNER_TEMP/recipient.key" "$RUNNER_TEMP"/journal-*.log
