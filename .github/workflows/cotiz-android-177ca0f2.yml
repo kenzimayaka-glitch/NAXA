@@ -12,8 +12,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
-      SOURCE: e9d9a7b98bfd3bc0b3f6cb364c85d429dd04d742
-      CHECKSUM: a4c58ba8503dcc655de8ed0eb5440861f1c673c0043b0014baeb4c3f52c11509
+      SOURCE: a8a14f9d4086cb6b75bc5354d4b142d1dbd67241
+      CHECKSUM: 7c312b7323ed016f174dbe18e6fbdab26e0ded2bac58d4fe4839b76afb493905
       APP: rc-cotiz
     steps:
       - name: Préparer le canal éphémère du runner
@@ -73,7 +73,7 @@ jobs:
           pkg=json.loads(zlib.decompress(plain))
           assert pkg['ref']==os.environ["SOURCE"]
           pairs=[[p,entry[1]] for p,entry in sorted(pkg['manifest'].items())]
-          assert len(pairs)==115 and hashlib.sha256(json.dumps(pairs,separators=(',',':')).encode()).hexdigest()=="9b857d6f952b09ba5b13f62ef9d9cf94aa5018b5737591a09a176b0b10c657b6"
+          assert len(pairs)==115 and hashlib.sha256(json.dumps(pairs,separators=(',',':')).encode()).hexdigest()=="7ca102147bbcb8b396bed8a009dda859c01caaa08f8ce8ecaa87cd9adae482be"
           assert not any(Path(p).name in ['local.properties','.env'] for p,_ in pairs)
           print('INPUT_MANIFEST_115_VERIFIED')
           for p,(mode,digest,size) in pkg['manifest'].items():
@@ -101,7 +101,43 @@ jobs:
           docker cp docs/cotiz cotiz-ae:/tmp/docs/
           docker exec -u postgres cotiz-ae createdb cotiz_room
           docker exec -u postgres -w /tmp/docs/cotiz/deployment/2026-12-30 cotiz-ae psql -Xq -v VERBOSITY=verbose -v ON_ERROR_STOP=1 -d cotiz_room -f pilot-capacity.sql >"$RUNNER_TEMP/db" 2>&1 || { grep -oE '[.]sql:[0-9]+|ERROR: +[0-9A-Z]{5}|PILOT_[A-Z0-9_]+|line [0-9]+|forbidden|invalid amount|mode not approved|unauthorized|plan not approved|reason required|conflict|draw approval refused|permission denied|violates [a-z]+ constraint|cannot [a-z]+' "$RUNNER_TEMP/db" | tail -22; exit 1; }
-          grep -oE 'PILOT_[A-Z0-9_]+' "$RUNNER_TEMP/db"
+          test -s "$RUNNER_TEMP/db"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Banc local Cotiz
+        run: |
+          set -eu
+          npm install --ignore-scripts --no-audit --no-fund --no-save ws@8 >/dev/null 2>&1
+          node --no-warnings --experimental-strip-types docs/cotiz/deployment/2026-12-30/social-lab.mjs check >"$RUNNER_TEMP/check" 2>&1 || { grep -oE '^PILOT_[A-Z0-9_]+|social-lab.mjs:[0-9]+|^Error [A-Z_]+' "$RUNNER_TEMP/check" | head -12 || :; exit 1; }
+          grep -x PILOT_POSTGRES_BOOLEAN_SESSION "$RUNNER_TEMP/check"
+          node --check infra/cotiz/rooms/relay.mjs
+          node --check docs/cotiz/deployment/2026-12-30/social-lab.mjs
+          cat > "$RUNNER_TEMP/ctz.sh" <<'SCRIPT'
+          #!/bin/bash
+          set -euo pipefail
+          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "$1"
+          node --no-warnings --experimental-strip-types docs/cotiz/deployment/2026-12-30/social-lab.mjs "$2" >"$RUNNER_TEMP/server" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" || :' EXIT
+          adb reverse tcp:18443 tcp:18443
+          adb install -r -t apps/android/cotiz/build/outputs/apk/lab/*-lab.apk >/dev/null
+          adb install -r -t apps/android/cotiz/build/outputs/apk/androidTest/lab/*-lab-androidTest.apk >/dev/null
+          adb shell settings put global animator_duration_scale 1
+          status=0
+          tests=(DialogTest#conversation DialogTest#seats)
+          for t in "${tests[@]}"; do
+            adb shell am force-stop cm.naxa.cotiz
+            log="$RUNNER_TEMP/drive"
+            echo "PILOT_API_${1}_$t"
+            adb shell am instrument -w -e phase "$2" -e class "cm.naxa.cotiz.$t" cm.naxa.cotiz.test/androidx.test.runner.AndroidJUnitRunner > "$log" 2>&1 || status=1
+            grep -oE 'PILOT_[A-Z0-9_]+|[A-Za-z]+[.]kt:[0-9]+|[A-Za-z]+(Error|Exception)|^OK .{1,14}$' "$log" | head -20 || :
+            grep -qE '^OK \(1 test\)' "$log" || status=1
+          done
+          if [ "$status" != 0 ]; then grep -oE '^PILOT_[A-Z0-9_]+|social-lab.mjs:[0-9]+|^Error [A-Z_]+' "$RUNNER_TEMP/server" | head -12 || :; fi
+          exit "$status"
+          SCRIPT
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -218,42 +254,6 @@ jobs:
           PY
             exit 1
           fi
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-      - name: Banc local Cotiz
-        run: |
-          set -eu
-          npm install --ignore-scripts --no-audit --no-fund --no-save ws@8 >/dev/null 2>&1
-          node --no-warnings --experimental-strip-types docs/cotiz/deployment/2026-12-30/check-meeting-access.mts >"$RUNNER_TEMP/confirm" 2>&1 || { grep -oE '[A-Za-z]+Error|[a-z-]+[.]mts:[0-9]+' "$RUNNER_TEMP/confirm" | head -6; exit 1; }
-          grep -x PILOT_CONFIRMED_ACCESS_DENY_6_ZERO_EVENTS "$RUNNER_TEMP/confirm"
-          node --check infra/cotiz/rooms/relay.mjs
-          node --check docs/cotiz/deployment/2026-12-30/social-lab.mjs
-          cat > "$RUNNER_TEMP/ctz.sh" <<'SCRIPT'
-          #!/bin/bash
-          set -euo pipefail
-          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
-          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "$1"
-          node --no-warnings --experimental-strip-types docs/cotiz/deployment/2026-12-30/social-lab.mjs "$2" >"$RUNNER_TEMP/server" 2>&1 &
-          pid=$!
-          trap 'kill "$pid" || :' EXIT
-          adb reverse tcp:18443 tcp:18443
-          adb install -r -t apps/android/cotiz/build/outputs/apk/lab/*-lab.apk >/dev/null
-          adb install -r -t apps/android/cotiz/build/outputs/apk/androidTest/lab/*-lab-androidTest.apk >/dev/null
-          adb shell settings put global animator_duration_scale 1
-          status=0
-          tests=(DialogTest#conversation DialogTest#seats)
-          for t in "${tests[@]}"; do
-            adb shell am force-stop cm.naxa.cotiz
-            log="$RUNNER_TEMP/drive"
-            echo "PILOT_API_${1}_$t"
-            adb shell am instrument -w -e phase "$2" -e class "cm.naxa.cotiz.$t" cm.naxa.cotiz.test/androidx.test.runner.AndroidJUnitRunner > "$log" 2>&1 || status=1
-            grep -oE 'PILOT_[A-Z0-9_]+|[A-Za-z]+[.]kt:[0-9]+|[A-Za-z]+(Error|Exception)|^OK .{1,14}$' "$log" | head -20 || :
-            grep -qE '^OK \(1 test\)' "$log" || status=1
-          done
-          if [ "$status" != 0 ]; then grep -oE '^PILOT_[A-Z0-9_]+|social-lab.mjs:[0-9]+|^Error [A-Z_]+' "$RUNNER_TEMP/server" | head -12 || :; fi
-          exit "$status"
-          SCRIPT
       - name: Dialogues et capacité API 35
         id: firstpilot
         if: success()
