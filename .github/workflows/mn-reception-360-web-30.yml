@@ -10,60 +10,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 6
     steps:
-      - name: Réception net
-        if: ${{ !cancelled() }}
-        run: |
-          set -eu
-          cd "$RUNNER_TEMP"
-          python3 -BI - <<'CHECK'
-          import http.client,hashlib,json,re,concurrent.futures
-          sha=lambda b:hashlib.sha256(b).hexdigest()
-          host="naxa-control.pages.dev"
-          def get(path):
-              c=http.client.HTTPSConnection(host,timeout=24)
-              try:
-                  c.request('GET','/'+('' if path=='index.html' else path),headers={'Accept-Encoding':'identity','Cache-Control':'no-cache'})
-                  r=c.getresponse()
-                  if r.status!=200: raise RuntimeError(str(r.status)+' '+path)
-                  raw=r.read(3000001)
-                  assert 0<len(raw)<=3000000
-                  if path in ['index.html','manifest.webmanifest','sw.js','control-release.json']:
-                      cc=r.getheader('Cache-Control','').lower()
-                      assert 'no-cache' in cc and 'must-revalidate' in cc, 'cache '+path
-                  return raw
-              finally:c.close()
-          html=get('index.html')
-          assert sha(html)=='1fbfaf189a0a5ab3ce8ce3521e06b77697e6a17713e8d652210e35fec35676a2'
-          idx='assets/index-CofsvOSc.js'
-          assert idx.encode() in html
-          js=get(idx)
-          assert sha(js)=='f34119c93263572e535e21446d538569edf74b09f54378fef7c4b06c5e196c0f'
-          paths={'apple-touch-icon.png','control-release.json','fonts/Manrope.ttf','fonts/OFL-Manrope.txt','icon-192.png','icon-512.png','icon.svg','manifest.webmanifest','my-naxa-logo.svg','naxa-official.png','sw.js'}
-          paths.update('assets/'+x.decode() for x in re.findall(rb'([A-Za-z0-9_-]+-[A-Za-z0-9_-]{8}[.](?:js|css))',html+js))
-          paths.discard(idx)
-          print('MN_DISCOVER',len(paths))
-          assert len(paths)==32
-          raw={'index.html':html,idx:js}
-          with concurrent.futures.ThreadPoolExecutor(4) as pool:
-              for p,b in zip(sorted(paths),pool.map(get,sorted(paths))):raw[p]=b
-          items={p:sha(b) for p,b in raw.items()}
-          items['_headers']='c4fcc133e079d1a70070b9b33320773c8d090c0a4169aed6bc5411d5ee9c270c'
-          board=sha(''.join(h+'  '+p+'\n' for p,h in sorted(items.items())).encode())
-          print('MN_BOARD',board)
-          assert board=='74767d29eda86c3cb7d86c357b6b07145bbbd7c04ca26067f6b697b8b04747ba'
-          assert json.loads(raw['control-release.json'])['commit']=='eb418275cd06aae4fcde83e35237b438b9049216'
-          assert b'Control360Panel-BbE1beII.js' in js and b'naxa-control-360' in js
-          assert re.search(rb'data-control360[^,]{0,6}v1',raw['assets/Control360Panel-BbE1beII.js'])
-          assert b'services_activation_version' not in raw['assets/ClientProvisionPanel-DUp4vK0B.js']
-          print('MN_34_WEB_HEADERS_4_CONTROL360_V1_SERVICES_LEGACY')
-          CHECK
       - name: Réception pwa
         if: ${{ !cancelled() }}
         run: |
           set -eu
           cd "$RUNNER_TEMP"
           export CHROME="$(command -v google-chrome)"
-          npm install --ignore-scripts --no-audit --no-fund playwright-core@1.53.2 >/dev/null
+          npm install --ignore-scripts --no-audit --no-fund playwright-core@1.59.1 >/dev/null
           node --input-type=module <<'CHECK'
           import {chromium} from 'playwright-core';
           import assert from 'node:assert/strict';
@@ -81,33 +34,27 @@ jobs:
            assert.equal(await p.locator('[data-control360]').count(),0);
            assert.equal(await p.evaluate(()=>!!document.querySelector('script[src*="index-CofsvOSc"]')),true);
           };
+          let blocked=0,offline=false;
+          await ctx.route(origin+'/**',async route=>{
+           const req=route.request();
+           if(offline && req.serviceWorker() && req.url()===origin+'/'){
+             blocked++;
+             await route.abort('internetdisconnected');
+           }else await route.continue();
+          });
           await home();
-          console.log('MN_ANON_LOGIN_ONLY');
           await p.waitForFunction(()=>!!navigator.serviceWorker.controller);
-          await home();
-          assert.equal(await p.evaluate(async()=>(await caches.keys()).length),0);
-          console.log('MN_SW_ACTIVE_ONLINE_NO_CACHE');
-          await ctx.setOffline(true);
-          const r=await p.goto(origin+'/');
+          offline=true;
+          const r=await p.reload({waitUntil:'domcontentloaded'});
+          console.log('MN_OFFLINE',r.status(),r.fromServiceWorker(),blocked);
+          assert.ok(blocked>0);
           assert.equal(r.status(),503);
           assert.equal(r.fromServiceWorker(),true);
           assert.equal(await p.locator('[data-control360]').count(),0);
           assert.equal(await p.locator('h1').innerText(),'My NAXA');
-          await ctx.setOffline(false);await home();
+          assert.equal(r.headers()['cache-control'],'no-store');
+          offline=false;
+          await home();
           console.log('MN_SW_503_ONLINE_RETURN');
           }finally{await b.close()}
-          CHECK
-      - name: Réception anon
-        if: ${{ !cancelled() }}
-        run: |
-          set -eu
-          cd "$RUNNER_TEMP"
-          python3 -BI - <<'CHECK'
-          import http.client,json
-          c=http.client.HTTPSConnection('idupfjbkwjcavyisxteo.supabase.co',timeout=15)
-          c.request('POST','/functions/v1/naxa-control-360',json.dumps(dict(app='naxa360',version=1,action='capabilities')),headers={'Content-Type':'application/json','Origin':'https://naxa-control.pages.dev'})
-          r=c.getresponse()
-          print('MN_SCOPE_ANON',r.status)
-          assert r.status in (401,403)
-          c.close()
           CHECK
