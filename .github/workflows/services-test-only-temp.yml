@@ -1,0 +1,89 @@
+name: Services · parcours TEST isolé
+on:
+  push:
+    branches: ['qa/services-test-only-admission-20261231']
+    paths: ['.github/workflows/services-test-only-temp.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  proof:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/qa/services-test-only-admission-20261231' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - id: recipient
+        name: Récepteur éphémère
+        run: |
+          umask 077
+          python - <<'PY'
+          import pathlib,os
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives.serialization import Encoding,PrivateFormat,PublicFormat,NoEncryption
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'svc-testonly-isolated'
+          root.mkdir(mode=0o700)
+          k=X25519PrivateKey.generate()
+          (root/'recipient.key').write_bytes(k.private_bytes(Encoding.Raw,PrivateFormat.Raw,NoEncryption()))
+          pub=k.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw).hex()
+          (root/'recipient.pub').write_text(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f: print('key='+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: svctestonly-${{ steps.recipient.outputs.key }}
+          path: ${{ runner.temp }}/svc-testonly-isolated/recipient.pub
+          retention-days: 1
+      - name: Vérifier chaque objet source exact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          python - <<'PY'
+          import pathlib,hashlib,base64,json,os,urllib.request,urllib.error,time,zlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'svc-testonly-isolated'
+          key=X25519PrivateKey.from_private_bytes((root/'recipient.key').read_bytes())
+          pub=(root/'recipient.pub').read_text()
+          run=os.environ['GITHUB_RUN_ID']
+          expected=json.loads('{"index.html":"98f4c22546ca540bdf905cfbb717de87411d1a1d","simulation.js":"57f68790fe1407bbbe7fff04bb092e9d44b0b741","qualification.test.mjs":"83340171e72cb690f877a3d3eaa89956f023b5f8"}')
+          def get(p):
+              req=urllib.request.Request('https://api.github.com/repos/kenzimayaka-glitch/NAXA/'+p,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github+json'})
+              with urllib.request.urlopen(req,timeout=20) as f:return json.load(f)
+          path='contents/.github/services/testonly-'+run+'.json?ref=qa%2Fservices-test-only-admission-20261231'
+          for _ in range(100):
+              try:m=json.loads(base64.b64decode(get(path)['content']));break
+              except urllib.error.HTTPError as e:
+                  if e.code!=404:raise
+                  time.sleep(5)
+          else:raise RuntimeError('No exact run-bound manifest')
+          assert m['run']==run and m['recipient']==pub and set(m['blobs'])==set(expected)
+          for dest,sha in expected.items():
+              b=base64.b64decode(get('git/blobs/'+m['blobs'][dest])['content'])
+              shared=key.exchange(X25519PublicKey.from_public_bytes(b[:32]))
+              raw=zlib.decompress(AESGCM(hashlib.sha256(shared).digest()).decrypt(b[32:44],b[44:],('svc-testonly:'+run+':'+dest).encode()))
+              assert hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()==sha
+              p=root/dest;p.parent.mkdir(mode=0o700,parents=True,exist_ok=True);p.write_bytes(raw)
+          (root/'recipient.key').unlink()
+          print('TEST_ONLY_PROOF '+str(len(expected))+' exact objects; standalone simulation only')
+          PY
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.18.0'
+      - name: Qualifier uniquement le prototype TEST autonome
+        shell: bash
+        run: |
+          set -eu
+          umask 077
+          root="$RUNNER_TEMP/svc-testonly-isolated"
+          cd "$root"
+          npm install --ignore-scripts --no-save --no-package-lock --no-audit --no-fund jsdom@26.1.0 > "$RUNNER_TEMP/svc-testonly-install.log" 2>&1
+          node --test qualification.test.mjs > "$RUNNER_TEMP/svc-testonly-tests.log" 2>&1
+          grep -E '^ok [123] |^# (tests|pass|fail) ' "$RUNNER_TEMP/svc-testonly-tests.log"
+          grep -qx '# pass 3' "$RUNNER_TEMP/svc-testonly-tests.log"
+          grep -qx '# fail 0' "$RUNNER_TEMP/svc-testonly-tests.log"
+          echo TEST_ONLY_ISOLATION_AND_SIMULATED_TRACE_ALL_OK
+      - name: Nettoyage du banc uniquement
+        if: always()
+        run: |
+          rm -rf -- "$RUNNER_TEMP/svc-testonly-isolated" "$RUNNER_TEMP/svc-testonly-install.log" "$RUNNER_TEMP/svc-testonly-tests.log"
