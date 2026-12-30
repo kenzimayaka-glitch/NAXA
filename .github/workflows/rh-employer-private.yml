@@ -1,0 +1,52 @@
+name: RH isolated employer registry qualification
+on:
+  push:
+    branches: [ci/rh-employer-private-20261230]
+    paths: [.github/workflows/rh-employer-private.yml]
+permissions:
+  contents: read
+jobs:
+  qualification:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Verify exact public source and build isolated test
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init source
+          cd source
+          git remote add origin https://github.com/audreymendomo23-netizen/FAMILLE-NAXA.git
+          git config core.sparseCheckout true
+          git sparse-checkout set apps/android/naxa-rh/qualification
+          git fetch --depth=1 --filter=blob:none origin 934ac34488401f696f4f4dbc450f81f5d4b4a710
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "934ac34488401f696f4f4dbc450f81f5d4b4a710"
+          cd apps/android/naxa-rh
+          python qualification/lab/finish22/setup.py
+          python - <<'PY'
+          from pathlib import Path
+          src=Path('batch.sql').read_text()
+          marker="-- Runs under setup.py's disposable"
+          assert src.count(marker)==1
+          status=Path('qualification/release/bridge22.sql').read_text().split('-- employer22.people is authoritative')[0]
+          Path('qualification/release/rh_status22_for_employer_lab.sql').write_text(status)
+          Path('employer-batch.sql').write_text(src.split(marker)[0]+Path('qualification/lab/finish22/employer_registry_cases.sql').read_text())
+          PY
+          sha256sum qualification/release/rh_employer_registry22.sql qualification/lab/finish22/employer_registry_cases.sql
+      - name: Execute new qualification in socket-only PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd source/apps/android/naxa-rh
+          pg_bin="$(find /usr/lib/postgresql -name initdb -type f | sort -V | tail -1 | xargs dirname)"
+          test -x "$pg_bin/initdb"
+          export PATH="$pg_bin:$PATH"
+          pgroot="$(mktemp -d)"
+          mkdir "$pgroot/socket"
+          initdb --no-locale -D "$pgroot/data" >/dev/null
+          pg_ctl -D "$pgroot/data" -l "$pgroot/postgres.log" -o "-k $pgroot/socket -c listen_addresses='' -p 55441" start >/dev/null
+          trap 'pg_ctl -D "$pgroot/data" -m immediate stop >/dev/null || true; rm -rf "$pgroot"' EXIT
+          export PGHOST="$pgroot/socket" PGPORT=55441 PGOPTIONS="-c rh.test=disposable"
+          createdb rh17_lab
+          psql -Xa -v ON_ERROR_STOP=1 -d rh17_lab -f employer-batch.sql
