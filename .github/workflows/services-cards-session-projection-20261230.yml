@@ -1,0 +1,61 @@
+name: Services · projection de fidélité isolée
+on:
+  push:
+    branches: [qa/services-cards-session-projection-20261230]
+    paths: ['.github/workflows/services-cards-session-projection-20261230.yml']
+permissions:
+  contents: read
+jobs:
+  projection:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Vérifier le seul ajout de projection sur source épinglée
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --max-time 20 'https://raw.githubusercontent.com/audreymendomo23-netizen/FAMILLE-NAXA/ce39146df117312e49f0e8ad160d07774aa621f5/supabase/functions/naxa-services-auth/index.ts' -o source.ts
+          python3 - <<'PY'
+          import hashlib
+          p=open('source.ts','rb').read()
+          assert hashlib.sha1(b'blob '+str(len(p)).encode()+b'\0'+p).hexdigest()=='ce55f5ecabab1586dcd8a5ea1a994e82a0bd740f'
+          s=p.decode()
+          a=s.index('async function cardPrograms('); b=s.index('async function sessionPayload(',a)
+          helper=s[a:b].replace('Record<string,unknown>','any').replace(':any','').replace(':string[]','').replace(' as any','')
+          assert 'const programs=await cardPrograms(authData,account,member,sites);' in s
+          assert 'connected_card_programs: programs,' in s
+          open('projection.mjs','w').write("""import assert from 'node:assert/strict';
+          let calls=0; let result; let failed=false;
+          const anonHeaders=x=>x;
+          const rest=async(path,req)=>{
+            calls++; assert.equal(path,'rpc/ns_cards_staff_v1');
+            assert.equal(req.method,'POST');
+            assert.equal(JSON.parse(req.body).payload.action,'grants');
+            if(failed)throw Error('simulated unavailable');
+            return result;
+          };
+          """+helper+"""
+          const site='00000000-0000-4000-8000-000000000001', other='00000000-0000-4000-8000-000000000002';
+          const program='00000000-0000-4000-8000-000000000003';
+          const auth={access_token:'synthetic'}, account={password_change_required:false};
+          const member={role_code:'promoter',org_id:'synthetic-org'};
+          const grant={site,program,code:'points',unrelated:'not returned'};
+          result={connected_card_programs:[grant]};
+          assert.deepEqual(await cardPrograms(auth,account,member,[site]),[{site,program,code:'points'}]);
+          assert.equal(calls,1);
+          assert.deepEqual(await cardPrograms(auth,account,{...member,role_code:'staff'},[site]),[]);
+          assert.deepEqual(await cardPrograms(auth,{password_change_required:true},member,[site]),[]);
+          assert.deepEqual(await cardPrograms({},account,member,[site]),[]);
+          assert.deepEqual(await cardPrograms(auth,account,member,[]),[]);
+          assert.equal(calls,1);
+          for(const invalid of [[{...grant,site:other}],[{...grant,code:'unsupported'}],[{...grant,program:'invalid'}],[grant,grant]]){
+            result={connected_card_programs:invalid};
+            assert.deepEqual(await cardPrograms(auth,account,member,[site]),[]);
+          }
+          result={}; assert.deepEqual(await cardPrograms(auth,account,member,[site]),[]);
+          failed=true; assert.deepEqual(await cardPrograms(auth,account,member,[site]),[]);
+          console.log('Projection Services: 11 cas synthétiques réussis. Aucune identité réelle, aucun réseau métier.');
+          """)
+          PY
+          node projection.mjs
+          rm -f source.ts projection.mjs
