@@ -1,4 +1,4 @@
-name: Agricolte · Deux exploitations hors ligne
+name: Agricolte · Langues et parcours du carnet
 on:
   push:
     branches: [ci/agricolte-bulk-20261230]
@@ -12,8 +12,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 65
     env:
-      SOURCE: ceb5b7b56746c6ebb5c9231325d8e79c84c68cf9
-      CHECKSUM: 97d79c3ad50d1639771f73e0bc2cd35c8db18ee0bb765ffe06e7513281d128ab
+      SOURCE: 58a520d59156fe9e2a58da6d646c4e9496485767
+      CHECKSUM: 6a0d6d4044e56551e02ad121b0c53180b99f8cfd2c003dd8b524d7ecede4f33c
       APP: agricolte-bulk
     steps:
       - name: Préparer le canal éphémère du runner
@@ -72,7 +72,7 @@ jobs:
           assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
           pkg=json.loads(zlib.decompress(plain))
           assert pkg['ref']==os.environ["SOURCE"]
-          assert len(pkg["manifest"])==170 and all(x.startswith("apps/android/kultiva/") for x in pkg["manifest"])
+          assert len(pkg["manifest"])==172 and all(x.startswith("apps/android/kultiva/") for x in pkg["manifest"])
           for p,(mode,digest,size) in pkg['manifest'].items():
               assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
               b=base64.b64decode(pkg['files'][p])
@@ -145,7 +145,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/bundle"
           "$tools/zipalign" -c -P 16 4 "$apk"
           "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/info"
-          grep -q "^package: name='cm.naxa.kultiva' versionCode='13' versionName='0.2.4'" "$RUNNER_TEMP/info"
+          grep -q "^package: name='cm.naxa.kultiva' versionCode='14' versionName='0.2.4'" "$RUNNER_TEMP/info"
           ! grep -q 'application-debuggable' "$RUNNER_TEMP/info" || exit 1
           cp "$apk" "$RUNNER_TEMP/lab.apk"
           cp "$testapk" "$RUNNER_TEMP/test.apk"
@@ -264,28 +264,44 @@ jobs:
           set +x
           line dumpsys account | awk '/^ *Accounts: [0-9]+ *$/{seen++;count+=$2} END{if(seen && count==0) print "AGRI_AVD_NO_ACCOUNTS"; else print "AGRI_AVD_NO_AUTH_ESTABLISHED"}'
           failed=0
+          mkdir -p "$RUNNER_TEMP/preview-$api"
           check_group() {
-            local group=$1 total=$2
+            local group=$1
             offline
-            line am instrument -r -w -e agricolteIsolated true -e class "cm.naxa.kultiva.$group" "$pkg.test/androidx.test.runner.AndroidJUnitRunner" > result
-            if ! grep -Eq "OK \\($total tests?\\)" result; then
+            line am instrument -r -w -e agricolteIsolated true -e class "cm.naxa.kultiva.LanguageJourneyTest#$group" "$pkg.test/androidx.test.runner.AndroidJUnitRunner" > result
+            grep -Eo 'AGR_VIEW=(AR|EN|FR)_[0-9]{1,2}_(protected|[a-f0-9]{64}_[0-9,-]*)' result || true
+            python3 - "$RUNNER_TEMP/preview-$api" <<'PY'
+          from pathlib import Path
+          import re,sys,hashlib,base64
+          s=Path("result").read_text()
+          for key,h in re.findall(r'AGR_VIEW=((?:AR|EN|FR)_\d+)_([0-9a-f]{64})_',s):
+              parts=re.findall(r'AGR_TILE='+key+r'_(\d+)_([a-zA-Z0-9+/=]+)',s)
+              data=base64.b64decode("".join(v for i,v in sorted(parts,key=lambda p:int(p[0]))))
+              if hashlib.sha256(data).hexdigest()==h:(Path(sys.argv[1])/(key+".jpg")).write_bytes(data)
+          PY
+            if ! grep -Eq "OK \(1 test[s]?\)" result; then
               echo AGRI_FAILED "$api" "$group"
-              grep -Eo '[a-zA-Z]+Exception|[a-zA-Z]+Error|[A-Za-z0-9]+\.kt:[0-9]+|No node|No matching|Process crashed|Tests run: [0-9]+|Failures: [0-9]+|[A-Z_]{5,40}$' result | head -26 || true
-              grep -Eo 'Expected exactly [0-9]+|Found [0-9]+|did not find|is not displayed|is not enabled|does not exist|could not be found|expected:<-?[0-9.]+> but was:<-?[0-9.]+>|(replacementOriginsRequireNewConsent|sameAmountDifferentFarms|largeTextOriginAndLossOfAccess|planChangeAndReport|privateScreensNoCapture|photosAndRecords|fieldAndComparison|orderAndMessages|scopedRoleChangeWhileReading|distinctReviewFramesAndLimits|launchReadOnlyToAuthorizedThenWithdraw)' result | sort -u | head -12 || true
+              grep -Eo 'AGR_STEP=(AR|EN|FR)_[0-9]{1,2}' result | tail -1 || true
+              grep -Eo '[a-zA-Z]+Exception|[a-zA-Z]+Error|[A-Za-z0-9]+\.kt:[0-9]+|No node|No matching|Process crashed|Tests run: [0-9]+|Failures: [0-9]+|Expected exactly [0-9]+|Found [0-9]+|did not find|is not displayed|is not enabled|does not exist|could not be found|expected:<-?[0-9.]+> but was:<-?[0-9.]+>' result | head -24 || true
               failed=1
-              return 0
+            else
+              echo AGRI_OK "$api" "$group"
             fi
+            rm -f result
             offline
-            grep -Eo 'BULK_FRAME=(true|false)-(true|false)-(true|false)-[a-f0-9]{64}' result || true
-            echo AGRI_OK "$api" "$group" "$total"
           }
-          check_group BulkMarketTest#replacementOriginsRequireNewConsent 1
-          check_group BulkLanguageTest#orderAndMessages 1
-          if test "$api" = 26; then check_group BulkLanguageTest#photosAndRecords 1; fi
+          check_group arabic
+          check_group english
+          check_group french
+          check_group notebook
+          device shell am force-stop "$pkg"
+          if line pidof "$pkg" | grep -q '[0-9]'; then exit 1; fi
+          echo AGRI_PROCESS_STOPPED "$api"
+          check_group restart
           test "$failed" = 0
           CHECK
           bash -n "$RUNNER_TEMP/access.sh"
-      - name: Pilotes A et B · API 35
+      - name: Carnet et navigation · API 35
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 36
         uses: reactivecircus/android-emulator-runner@v2
@@ -298,7 +314,7 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back emulated -camera-front none
           profile: pixel_5
           script: phase=out bash "$RUNNER_TEMP/access.sh"
-      - name: Pilotes A et B · API 26
+      - name: Carnet et navigation · API 26
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 36
         uses: reactivecircus/android-emulator-runner@v2
@@ -311,6 +327,30 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back emulated -camera-front none
           profile: pixel_5
           script: phase=out bash "$RUNNER_TEMP/access.sh"
+      - name: Fermer les planches synthétiques
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import io,zipfile,os,shutil
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          tmp=Path(os.environ["RUNNER_TEMP"])
+          for folder in tmp.glob("preview-*"):
+              buf=io.BytesIO()
+              with zipfile.ZipFile(buf,"w") as z:
+                  for p in sorted(folder.glob("*.jpg")):z.write(p,folder.name+"-"+p.name)
+              iv=os.urandom(12)
+              (tmp/(folder.name+".sealed")).write_bytes(iv+AESGCM((tmp/"relay.key").read_bytes()).encrypt(iv,buf.getvalue(),os.environ["SOURCE"].encode()))
+              shutil.rmtree(folder)
+          (tmp/"relay.key").unlink(missing_ok=True)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        with:
+          name: agricolte-visual
+          path: ${{ runner.temp }}/preview-*.sealed
+          if-no-files-found: error
+          retention-days: 1
       - name: Nettoyer les entrées privées
         if: always()
         run: rm -rf apps/android/kultiva "$RUNNER_TEMP/lab.apk" "$RUNNER_TEMP/test.apk" "$RUNNER_TEMP/build.log"
