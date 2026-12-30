@@ -1,0 +1,75 @@
+name: GrillaD · mandats par action et point
+on:
+  push:
+    branches: ['ci/grillad-15-immersif-20261229']
+    paths: ['.github/workflows/grillad-mandate-proof.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  isolated:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - id: recipient
+        run: |
+          umask 077
+          python - <<'PY'
+          import os,pathlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives.serialization import Encoding,PrivateFormat,PublicFormat,NoEncryption
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])
+          key=X25519PrivateKey.generate()
+          (p/'zp-key').write_bytes(key.private_bytes(Encoding.Raw,PrivateFormat.Raw,NoEncryption()))
+          (p/'zp-public').write_text(key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw).hex())
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f: f.write('key='+ (p/'zp-public').read_text()+'\n')
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: grmandate-${{ steps.recipient.outputs.key }}
+          path: ${{ runner.temp }}/zp-public
+          retention-days: 1
+      - name: Authentifier la révision et trois objets de recette
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          python - <<'PY'
+          import os,json,base64,hashlib,time,pathlib,urllib.request,urllib.error
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          key=X25519PrivateKey.from_private_bytes((root/'zp-key').read_bytes())
+          def get(path):
+              req=urllib.request.Request('https://api.github.com/repos/kenzimayaka-glitch/NAXA/'+path,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github+json'})
+              with urllib.request.urlopen(req,timeout=12) as response: return json.load(response)
+          path='contents/.github/grillad/mandate-'+os.environ['GITHUB_RUN_ID']+'.json?ref=ci%2Fgrillad-15-immersif-20261229'
+          for _ in range(90):
+              try:
+                  manifest=json.loads(base64.b64decode(get(path)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,429): raise
+                  time.sleep(5)
+          else: raise SystemExit('Encrypted envelope missing')
+          obj=get('git/blobs/'+manifest['blob'])
+          b=base64.b64decode(obj['content'])
+          k=hashlib.sha256(key.exchange(X25519PublicKey.from_public_bytes(b[:32]))).digest()
+          data=json.loads(AESGCM(k).decrypt(b[32:44],b[44:],('grillad-mandate:'+os.environ['GITHUB_RUN_ID']).encode()))
+          assert data['source']=='3eb7485b98c3ff0ec7629e86c137804d37ede93b'
+          expected={"candidate":"f6996fda523d58217496226149ecaa03eb86251d","base":"6403bb1fc1fdbc2e435bfc21ec06e4b1b16601af","test":"74b93bf71ba5c4384278c7f753fe454e720f1e90"}
+          assert set(data['files'])==set(expected)
+          for n,sha in expected.items():
+              raw=base64.b64decode(data['files'][n]); assert hashlib.sha1(b'blob %d\0'%len(raw)+raw).hexdigest()==sha
+              (root/(n+('.sql' if n in ('base','candidate','test') else '.mjs'))).write_bytes(raw)
+          (root/'zp-key').unlink()
+          print('PROOF',data['source'],len(expected),'verified')
+          PY
+      - name: Recette PostgreSQL 17 jetable
+        run: |
+          set -euo pipefail
+          docker run --rm -d --name gr-mandate-fixture -e POSTGRES_PASSWORD=fixture postgres:17 >/dev/null
+          trap 'docker rm -f gr-mandate-fixture >/dev/null 2>&1 || true; rm -f "$RUNNER_TEMP"/base.sql "$RUNNER_TEMP"/candidate.sql "$RUNNER_TEMP"/test.sql' EXIT
+          for i in $(seq 1 30); do docker exec gr-mandate-fixture pg_isready -U postgres && break; sleep 1; done
+          for f in base candidate test; do docker exec -i gr-mandate-fixture psql -Xq -U postgres -v ON_ERROR_STOP=1 < "$RUNNER_TEMP/$f.sql"; done
+          echo 'DONE gate fixture'
