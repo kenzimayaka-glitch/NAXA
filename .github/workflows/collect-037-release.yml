@@ -1,0 +1,185 @@
+name: Collect 037 · Release
+on:
+  push:
+    branches: ['ci/naxa-collect-037-delta-ac9e127a']
+    paths: ['.github/workflows/collect-037-release.yml']
+permissions:
+  contents: read
+jobs:
+  bench:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa-collect-037-delta-ac9e127a' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      EXPECTED: '41abc44c5d18b53a2ff56224534b625117c202bf'
+      COLLECT_CENTRAL: https://maven-central.storage-download.googleapis.com/maven2/
+    steps:
+      - name: Session
+        id: session
+        run: |
+          umask 077
+          python3 - <<'PY'
+          import os,pathlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          key=X25519PrivateKey.generate()
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'collect.key'
+          p.write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          with open(os.environ['GITHUB_OUTPUT'],'a') as out: print('pub='+pub,file=out)
+          pathlib.Path('session.txt').write_text(pub)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: collect-key-${{ steps.session.outputs.pub }}
+          path: session.txt
+          retention-days: 1
+      - name: Receive and authenticate tree
+        id: receive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 - <<'PY'
+          import base64,os,hashlib,json,re,time,urllib.request,urllib.error,zlib,subprocess
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes,serialization
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          rid=os.environ['GITHUB_RUN_ID']
+          repo='kenzimayaka-glitch/NAXA'
+          assert os.environ['GITHUB_REPOSITORY']==repo and os.environ['RUNNER_ENVIRONMENT']=='github-hosted'
+          tree=os.environ['EXPECTED']
+          token=os.environ.pop('GH_TOKEN')
+          def api(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+repo+"/"+path,headers={'Authorization':'Bearer '+token,'Cache-Control':'no-cache'})
+              with urllib.request.urlopen(req,timeout=25) as r:
+                  return json.load(r)
+          where='contents/collect-recipient-'+rid+'.json?ref='+os.environ['GITHUB_REF_NAME'].replace('/','%2F')
+          secret=Path(os.environ['RUNNER_TEMP'])/'collect.key'
+          priv=X25519PrivateKey.from_private_bytes(secret.read_bytes())
+          secret.unlink()
+          pub=priv.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)
+          for i in range(150):
+              try:
+                  meta=json.loads(base64.b64decode(api(where)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code!=404: raise
+              time.sleep(4)
+          else:raise SystemExit('No envelope')
+          assert meta['run']==rid and meta['tree']==tree and meta['recipient']==hashlib.sha256(pub).hexdigest()
+          assert 0<len(meta['chunks'])<12
+          body=bytearray()
+          counter=0
+          for sha in meta['chunks']:
+              assert re.fullmatch('[a-f0-9]{40}',sha)
+              data=base64.b64decode(api('git/blobs/'+sha)['content'])
+              assert hashlib.sha1(b'blob '+str(len(data)).encode()+bytes(1)+data).hexdigest()==sha
+              for line in data.splitlines():
+                  packet=base64.b64decode(line,validate=True)
+                  shared=priv.exchange(X25519PublicKey.from_public_bytes(packet[:32]))
+                  aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'collect-session-v1').derive(shared)
+                  aad=(rid+'|'+tree+'|'+str(counter)).encode()
+                  body.extend(zlib.decompress(AESGCM(aes).decrypt(packet[32:44],packet[44:],aad)))
+                  counter+=1
+                  assert len(body)<9000000
+          assert counter==meta['count']
+          payload=json.loads(body)
+          root=Path('apps/android/naxa-collect')
+          root.mkdir(parents=True)
+          for name,mode,oid,b64 in payload['files']:
+              assert re.fullmatch('[-A-Za-z0-9./_+@]+',name) and all(t not in ('','.','..','.git') for t in name.split('/'))
+              assert mode in ('100644','100755')
+              source=base64.b64decode(b64,validate=True)
+              assert hashlib.sha1(b'blob '+str(len(source)).encode()+bytes(1)+source).hexdigest()==oid
+              p=root/name
+              p.parent.mkdir(parents=True,exist_ok=True)
+              with p.open('xb') as fd: fd.write(source)
+              p.chmod(int(mode,8)&0o777)
+          def git(*args):
+              return subprocess.check_output(['git','-C',str(root),*args],stderr=subprocess.DEVNULL).decode().strip()
+          git('init','-q')
+          git('add','--force','.')
+          assert len(payload['files'])==118
+          for path,mode,oid in payload['omitted']:
+              assert not path.startswith(('app/src/main/','app/src/hosted/','app/src/release/'))
+              git('update-index','--add','--cacheinfo',mode,oid,path)
+          assert git('write-tree')==tree
+          print('Release sources verified')
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Compile Android
+        id: binary
+        env:
+          ORG_GRADLE_PROJECT_NAXA_COLLECT_JOIN_HOST: ${{ vars.NAXA_COLLECT_JOIN_HOST }}
+          ORG_GRADLE_PROJECT_NAXA_COLLECT_JOIN_SPKI: ${{ vars.NAXA_COLLECT_JOIN_SPKI }}
+          ORG_GRADLE_PROJECT_NAXA_COLLECT_NOTICE_HOST: ${{ vars.NAXA_COLLECT_NOTICE_HOST }}
+          ORG_GRADLE_PROJECT_NAXA_COLLECT_NOTICE_SPKI: ${{ vars.NAXA_COLLECT_NOTICE_SPKI }}
+        working-directory: apps/android/naxa-collect
+        run: |
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          cat > "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/audrey-central.gradle" <<'GRADLE'
+          // QA-only fallback for a confirmed HTTP 429: same Maven Central artifacts, official alternate host.
+          gradle.settingsEvaluated { settings ->
+              def replaceCentral = { repositories ->
+                  repositories.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url?.host == 'repo.maven.apache.org' && repo.url.path.replaceAll('/+$', '') == '/maven2') {
+                          repo.url = java.net.URI.create(System.getenv('COLLECT_CENTRAL'))
+                      }
+                  }
+              }
+              replaceCentral(settings.pluginManagement.repositories)
+              replaceCentral(settings.dependencyResolutionManagement.repositories)
+          }
+          GRADLE
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]
+          echo "Isolated dependencies configured"
+          set -euo pipefail
+          n=0
+          for v in ORG_GRADLE_PROJECT_NAXA_COLLECT_JOIN_HOST ORG_GRADLE_PROJECT_NAXA_COLLECT_JOIN_SPKI ORG_GRADLE_PROJECT_NAXA_COLLECT_NOTICE_HOST ORG_GRADLE_PROJECT_NAXA_COLLECT_NOTICE_SPKI; do
+            if [[ -n "${!v}" ]]; then n=$((n+1)); fi
+          done
+          echo "profile=$n" >> "$GITHUB_OUTPUT"
+          if [[ "$n" != 4 ]]; then
+            unset ORG_GRADLE_PROJECT_NAXA_COLLECT_JOIN_HOST ORG_GRADLE_PROJECT_NAXA_COLLECT_JOIN_SPKI ORG_GRADLE_PROJECT_NAXA_COLLECT_NOTICE_HOST ORG_GRADLE_PROJECT_NAXA_COLLECT_NOTICE_SPKI
+          fi
+          gradle --quiet --max-workers=1 -Dorg.gradle.jvmargs="-Xmx6g -Xss4m" -Pkotlin.compiler.execution.strategy=in-process :app:assembleRelease >"$RUNNER_TEMP/build-collect" 2>&1 || {
+            grep -Eo '(:[0-9]+:[0-9]+|HTTP [0-9]{3}|status code [0-9]{3}|OutOfMemoryError|Could not resolve)' "$RUNNER_TEMP/build-collect" | head -15 || true
+            exit 1
+          }
+          apk=app/build/outputs/apk/release/app-release-unsigned.apk
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$bt/aapt" dump badging "$apk" > "$RUNNER_TEMP/facts"
+          grep -q "^package: name='cm.naxa.collect' versionCode='37' versionName='0.37'" "$RUNNER_TEMP/facts"
+          ! grep -q '^application-debuggable' "$RUNNER_TEMP/facts" || exit 1
+          if "$bt/apksigner" verify "$apk" >/dev/null 2>&1; then exit 1; fi
+          python3 - "$apk" "$n" <<'PY'
+          import sys,zipfile,os
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              assert z.testzip() is None
+              data=b''.join(z.read(f) for f in z.namelist() if f.endswith('.dex'))
+              assert data and not any(x in data for x in [b'10.0.2.2',b'collect_lab_finance',b'RemoteDepositTest'])
+              if sys.argv[2]=='4':
+                  for name in ['JOIN_HOST','JOIN_SPKI','NOTICE_HOST','NOTICE_SPKI']:
+                      assert os.environ['ORG_GRADLE_PROJECT_NAXA_COLLECT_'+name].encode() in data
+          PY
+          echo "size=$(stat -c %s "$apk")" >> "$GITHUB_OUTPUT"
+          echo "digest=$(sha256sum "$apk" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Profile ${{ steps.binary.outputs.profile }} of 4
+        if: always()
+        run: echo "Only repository variables available to this branch"
+      - name: Release ${{ steps.binary.outputs.size }} ${{ steps.binary.outputs.digest }}
+        run: echo "Unsigned inspection only"
+      - name: Cleanup
+        if: always()
+        run: rm -rf apps/android/naxa-collect "$RUNNER_TEMP/build-collect" "$RUNNER_TEMP/collect.key" "$RUNNER_TEMP/facts"
