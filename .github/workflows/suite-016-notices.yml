@@ -1,4 +1,4 @@
-name: SUITE · notices server a4bfae44
+name: SUITE · notices android 8fdae4cc
 on:
   push:
     branches: [qa/suite-016-notices]
@@ -12,8 +12,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 42
     env:
-      SOURCE: a4bfae449c33db09b688f2d3b1710350298ad6a7
-      CHECKSUM: f616e50f0497b4fefe3d79dde9bb76e3c53a2794c2afcdc319679b556f6d661a
+      SOURCE: 8fdae4cce41bd9dba8bb27d3e8a5db72d47e27d2
+      CHECKSUM: 7fb987846231d5b944d8e90868a01a5f0ea937a96e109739030a86e7e1d45fe5
       APP: suite-notices
     steps:
       - name: Préparer le canal éphémère du runner
@@ -83,23 +83,129 @@ jobs:
           (base/'prior.json').write_text(json.dumps(pkg['predecessor']))
           (base/'dest.bin').write_bytes(zlib.compress(json.dumps(pkg['transfer']).encode()))
           (base/'provenance.json').write_text(json.dumps(pkg["manifest"],sort_keys=True,indent=2))
+          client=base64.b64decode(pkg["props"]["config"])
+          assert hashlib.sha256(client).hexdigest()=="da237cacff56302a978e0114b9c0ad5ffc17f85f70c70ae0a001f1583a52a78b"
+          config=base/"client.json"
+          config.write_bytes(client)
+          config.chmod(0o600)
+          with open(os.environ['GITHUB_ENV'],'a') as env:print("ORG_GRADLE_PROJECT_suiteFirebaseConfig="+str(config),file=env)
+          key=pkg['props']['suitePublishableKey']
+          assert key.startswith('sb_publishable_') and key.replace('_','').replace('-','').isalnum()
+          print("::add-mask::"+key)
+          with open(os.environ['GITHUB_ENV'],'a') as env: print("ORG_GRADLE_PROJECT_suitePublishableKey="+key,file=env)
           print('Fichiers vérifiés',len(pkg['manifest']),'Audrey',pkg['ref'])
           PY
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: SUITE · droits et remise isolée
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          cache-disabled: true
+      - name: Préparer le banc isolé Android
+        id: build
+        run: |
+          set -eu
+          rm -f "$RUNNER_TEMP/suite-strings-private.json"
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          cat > "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/suite-central.gradle" <<'GRADLE'
+          settingsEvaluated { settings ->
+            [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories].each { repos ->
+              repos.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                if (repo.url.host == "repo.maven.apache.org") repo.url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
+              }
+            }
+          }
+          GRADLE
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "platforms;android-36" "build-tools;35.0.0" >/dev/null
+      - name: Compiler la variante Android de qualification
         run: |
           set -euo pipefail
-          npm install --no-audit --no-fund --ignore-scripts pg@8.16.3 > "$RUNNER_TEMP/npm.log" 2>&1
-          export PATH="$(pg_config --bindir):$PATH"
-          export PGHOST="$RUNNER_TEMP" PGDATABASE=postgres
-          initdb -D "$RUNNER_TEMP/db" --auth-local=trust --auth-host=reject > /dev/null
-          pg_ctl -D "$RUNNER_TEMP/db" -o "-k $PGHOST -c listen_addresses=''" -l "$RUNNER_TEMP/private.log" start
-          trap 'pg_ctl -D "$RUNNER_TEMP/db" stop -m immediate' EXIT
-          node --check apps/web/naxa-hotel/server/suite-edge.mjs
-          if ! node tools/suite/notices.test.mjs > "$RUNNER_TEMP/report" 2>&1; then
-            grep -Eo 'SUITE_.*OK.*|[a-z\.-]+\.mjs:[0-9]+|[A-Za-z]+Error:|code: .[A-Z0-9]{5}.' "$RUNNER_TEMP/report" | head -12
+          root=apps/android/naxa-hotel
+          sed -i '/applicationIdSuffix="\.profile"/d' "$root/build.gradle.kts"
+          if ! gradle -p "$root/standalone" --no-daemon --max-workers=2 --configure-on-demand --stacktrace -Dorg.gradle.jvmargs="-Xmx5g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" -PsuiteProfile=true :naxa-hotel:assembleProfile :naxa-hotel:assembleProfileAndroidTest > "$RUNNER_TEMP/profile.log" 2>&1; then
+            echo SUITE_COMPILE_FAILED
+            grep -Eo '(build.gradle.kts:[0-9]+|Missing private SUITE Android configuration|Unexpected SUITE configuration|Could not find|[a-z.]+:[a-z0-9-]+:[0-9]+[.][0-9]+[.][0-9]+|status code [0-9]+|[a-zA-Z]+Exception|[a-zA-Z0-9_]+\.kt:[0-9]+:[0-9]+|Unresolved reference|not found|Could not resolve|Compilation error|Type mismatch|Cannot infer type|Conflicting overloads|overrides nothing|Cannot access|return type|No value passed|cannot be called)' "$RUNNER_TEMP/profile.log" | head -42 | sed 's/^/SUITE_BUILD /' || true
             exit 1
           fi
-          grep '^SUITE_' "$RUNNER_TEMP/report"
+          rm -f "$RUNNER_TEMP/client.json"
+          cp "$root"/build/outputs/apk/profile/*.apk "$RUNNER_TEMP/app.apk"
+          cp "$root"/build/outputs/apk/androidTest/profile/*.apk "$RUNNER_TEMP/test.apk"
+          echo SUITE_PROFILE $(sha256sum "$RUNNER_TEMP/app.apk"|cut -c1-64)
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          cat > "$RUNNER_TEMP/scenarios.sh" <<'SH'
+          set -euo pipefail
+          if [ "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" -ge 30 ]; then
+            adb shell cmd connectivity airplane-mode enable
+            adb shell svc wifi disable
+            adb shell svc data disable
+          else
+            adb shell settings put global airplane_mode_on 1
+          fi
+          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
+          echo SUITE_DEVICE "$(adb shell getprop ro.build.version.sdk)"
+
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+          adb shell wm size 480x1040
+          adb shell wm density 160
+          adb shell settings put system font_scale 1.0
+          adb install -t "$RUNNER_TEMP/app.apk"
+          adb install -t "$RUNNER_TEMP/test.apk"
+          failed=0
+          extra=()
+          check(){
+            trace="$RUNNER_TEMP/$1"
+            timeout -k 4 180 adb shell am instrument -w -e disableAnalytics true "${extra[@]}" -e class "cm.naxa.naxahotel.$1" cm.naxa.naxahotel.test/androidx.test.runner.AndroidJUnitRunner > "$trace" 2>&1 || true
+            if grep -Eq "^OK \($2 tests?\)" "$trace"; then
+              echo SUITE_SCENARIOS "$1" "$2" PASS
+            else
+              failed=1
+              echo SUITE_SCENARIOS "$1" FAIL
+              grep -Eo '(SERVICE_NOT_AVAILABLE|FIS_AUTH_ERROR|BAD_CONFIG|PHONE_REGISTRATION_ERROR|AUTHENTICATION_FAILED|INVALID_SENDER|Too many server requests|FirebaseInstallationsException|[0-9]+\) [a-zA-Z0-9]+|Tests run: [0-9]+, +Failures: [0-9]+|[a-zA-Z]+(Error|Exception)|[a-zA-Z0-9_]+\.java:[0-9]+|[a-zA-Z0-9]+\.kt:[0-9]+|Process crashed|[a-zA-Z]+Timeout)' "$trace" | head -55 || true
+            fi
+          }
+          if [ "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" -ge 33 ]; then
+            adb shell pm grant cm.naxa.naxahotel android.permission.POST_NOTIFICATIONS
+          fi
+          for delta in withoutConsent arrivalAndRead categoryAndExpiry withdrawn; do
+            check "Notice16Test#$delta" 1
+          done
+          if [ "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 35 ]; then
+            adb shell cmd connectivity airplane-mode disable
+            adb shell svc data enable
+            adb shell svc wifi enable
+            sleep 8
+            before=$failed
+            check SyntheticRegistration16Test 1
+            if [ "$failed" != "$before" ]; then echo SUITE_PROVIDER_NOT_VERIFIED; fi
+            failed=$before
+            adb shell pm clear cm.naxa.naxahotel >/dev/null
+          fi
+          exit "$failed"
+          SH
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          profile: pixel_6
+          target: google_apis
+          arch: x86_64
+          emulator-options: -no-window -gpu swangle -noaudio -no-boot-anim -no-snapshot -camera-back none -memory 3072 -feature -Vulkan
+          disable-animations: true
+          script: bash "$RUNNER_TEMP/scenarios.sh"
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 26
+          profile: pixel_6
+          target: google_apis
+          arch: x86_64
+          emulator-options: -no-window -gpu swangle -noaudio -no-boot-anim -no-snapshot -camera-back none -memory 3072 -feature -Vulkan
+          disable-animations: true
+          script: bash "$RUNNER_TEMP/scenarios.sh"
