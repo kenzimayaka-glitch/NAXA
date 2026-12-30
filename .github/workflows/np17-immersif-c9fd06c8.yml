@@ -1,0 +1,356 @@
+name: NAXA Plus 17 · Parcours Android isolés
+on:
+  push:
+    branches: [ci/np17-immersif-3012-c9fd06c8]
+    paths: [.github/workflows/np17-immersif-c9fd06c8.yml]
+permissions:
+  contents: read
+jobs:
+  entry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/np17-immersif-3012-c9fd06c8' && github.run_attempt == 1 && github.event.before == '7da994c8200badc1145e7e6a6689d47cbcfb1520'
+    env:
+      APP: naxaplus17
+      SOURCE: 695ec5d7aa45c946b52231367b500171f6d7b467
+      CHECKSUM: dd5b442adcf324dd619d3a495180b4d2be27a8c147dc77a37b8afdc106c7d1c27f6965f471d0622951020fdcded75b2a4a7d02a7c41cb0d45e37da7904ee3a9e
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 -m pip install --user PyNaCl==1.5.0 cryptography
+          python3 - <<'PY'
+          from nacl.public import PrivateKey
+          from pathlib import Path
+          import os
+          private=PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(bytes(private))
+          pub=bytes(private.public_key).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - uses: actions/checkout@v4
+        with:
+          ref: 19579ba43f11a0666ca7c0b6004f37a438b77807
+          path: inventory
+          persist-credentials: false
+          sparse-checkout: sources/NAXA
+      - name: Contrôler les empreintes de chaque entrée publique figée avant compilation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from nacl.public import Box,PrivateKey,PublicKey
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          print('SHA CI',os.environ['GITHUB_SHA'])
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=ci%2Fnp17-immersif-3012-c9fd06c8'
+          for i in range(90):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          data=b''.join(base64.b64decode(read("git/blobs/"+sha)['content']) for sha in ids)
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=PrivateKey(f.read_bytes())
+          f.unlink()
+          plain=zlib.decompress(Box(key,PublicKey(data[:32])).decrypt(data[32:]))
+          assert hashlib.sha512(plain).hexdigest()==os.environ["CHECKSUM"]
+          pkg=json.loads(plain)
+          assert pkg['ref']==os.environ["SOURCE"] and pkg['lab']=='1cbf4f0e78ca9aeb2994d1f499c85efc3986fb40'
+
+          Path('proof').mkdir(exist_ok=True)
+          prod=[]
+          for p,(mode,digest,size) in pkg['manifest'].items():
+              assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
+              source=Path('inventory/sources/NAXA')/pkg.get('cache',{}).get(p,p)
+              b=base64.b64decode(pkg['files'][p]) if p in pkg['files'] else source.read_bytes()
+              assert len(b)==size and hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest, p
+              out=Path(p)
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+              if p.startswith(('docs/','android/app/src/debug/','android/app/src/androidTest/','android/app/src/test/')):continue
+              prod.append((p,digest,size))
+          Path("proof/source.json").write_text(json.dumps(dict(source=pkg['ref'],lab=pkg['lab'],inputs=prod)))
+          print('Entrées vérifiées',len(prod),len(pkg['manifest'])-len(prod))
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Préparer les seuls instruments du pilote
+        run: |
+          mkdir -p android/app/src/androidTest/java/cm/naxa/app
+          cp docs/audits/20261230-ui-cumulative/RealRoutes17Test.kt android/app/src/androidTest/java/cm/naxa/app/
+          python3 -m py_compile docs/audits/20261230-ui-cumulative/pilot.py
+          mv android/app/google-services.json "$RUNNER_TEMP/public-config.json"
+      - name: Assemble lab only
+        working-directory: android
+        run: |
+          mkdir -p app/src/debug/res/{raw,xml}
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout "$RUNNER_TEMP/qa.key" -out app/src/debug/res/raw/lab.pem -days 1 -subj '/CN=127.0.0.1' -addext 'subjectAltName=IP:127.0.0.1' >/dev/null 2>&1
+          sed -i 's|<application$|<application android:networkSecurityConfig="@xml/lab_trust"|' app/src/debug/AndroidManifest.xml
+          echo '<network-security-config><domain-config cleartextTrafficPermitted="false"><domain>127.0.0.1</domain><trust-anchors><certificates src="@raw/lab"/></trust-anchors></domain-config></network-security-config>' > app/src/debug/res/xml/lab_trust.xml
+          gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process -PNAXA_PARALLEL_ALPHA=true -PNAXA_BASE_URL=https://127.0.0.1:3000 -PSUPABASE_URL=https://127.0.0.1:3000 -PSUPABASE_ANON_KEY=lab-only :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Préparer le banc éphémère
+        run: |
+          sudo chmod 666 /dev/kvm
+          sha256sum android/app/build/outputs/apk/debug/*.apk android/app/build/outputs/apk/androidTest/debug/*.apk | tee proof/apk.sha256
+          cat > run-tests26.sh <<'RUN'
+          set -euo pipefail
+          pkg=cm.naxa.app.alpha4
+          out=$PWD/proof/$1
+          mkdir -p "$out"
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "$1"
+          adb install -t "$(find android/app/build/outputs/apk/debug -name '*.apk'|head -1)"
+          adb install -t "$(find android/app/build/outputs/apk/androidTest/debug -name '*.apk'|head -1)"
+          adb shell wm size 720x1560
+          adb shell wm density 320
+          adb shell settings put system font_scale 1.0
+          adb shell settings put global window_animation_scale 1
+          adb shell settings put global transition_animation_scale 1
+          adb shell settings put global animator_duration_scale 1
+          adb shell input keyevent 82
+          adb reverse tcp:3000 tcp:3000
+          home=$PWD
+          challenge=$(python3 -c "import secrets;print(100000+secrets.randbelow(900000))")
+          (cd "$out" && exec python3 -u "$home/docs/audits/20261230-ui-cumulative/pilot.py" "$home/android/app/src/debug/res/raw/lab.pem" "$RUNNER_TEMP/qa.key" "$challenge" --captions-limited) &
+          server=$!
+          cleanup(){
+            touch "$out/stop"
+            wait "$server" || true
+            adb reverse --remove tcp:3000 || true
+          }
+          trap cleanup EXIT
+          sleep 1
+          kill -0 "$server"
+          failures=0
+          for stage in client-favoritechange reset-extendedblank comptable-limitedperiod client-byorder caisse-paper
+          do
+            role=${stage%%-*}
+            mode=${stage#*-}
+            adb shell am force-stop "$pkg"
+            adb shell pm clear "$pkg" | grep -q Success
+            case "$mode" in
+              large*|calendar*|big*) scale=2.0; motion=0 ;;
+              medium*) scale=1.5; motion=1 ;;
+              extended*) scale=1.3; motion=1 ;;
+              *) scale=1.0; motion=1 ;;
+            esac
+            case "$mode" in
+              *ar|midnight*) night=yes ;;
+              *) night=no ;;
+            esac
+            adb shell settings put system font_scale "$scale"
+            adb shell settings put global animator_duration_scale "$motion"
+            adb shell settings put global transition_animation_scale "$motion"
+            adb shell settings put global window_animation_scale "$motion"
+            adb shell cmd uimode night "$night" || true
+            case "$mode" in
+              bigkey*) adb shell settings put secure show_ime_with_hard_keyboard 1 ;;
+              *) adb shell settings put secure show_ime_with_hard_keyboard 0 ;;
+            esac
+            adb shell input keyevent 82
+            dir="$out/$stage"
+            mkdir -p "$dir"
+            echo "Profil $stage"
+            rm_marker="$dir/stopwatch"
+            (
+              case "$mode" in
+                access|agent|reset|nocam|protected|team|options|guardedvisit|guardedsecurity|guardedbill|bigguardedbillar|extendedguardedbillen|guardedstaff|guardedeyes|extendedsetupen|bigsetupar) exit 0 ;;
+              esac
+              for x in {1..125}; do
+                if [ -f "$rm_marker" ]; then exit 0; fi
+                if adb exec-out run-as "$pkg" cat files/naxa-observe/steps.txt 2>/dev/null | grep -Fq "movie $role"; then
+                  exec adb shell screenrecord --size 540x1170 --bit-rate 950000 --time-limit 161 "/sdcard/np17-$stage.mp4" >/dev/null
+                fi
+                sleep .5
+              done
+            ) &
+            movie=$!
+            timeout 420 adb shell am instrument -w -e profile "$role" -e case "$mode" -e challenge "$challenge" -e class cm.naxa.app.RealRoutes17Test "$pkg.test/androidx.test.runner.AndroidJUnitRunner" >"$dir/test.txt" 2>&1 || true
+            touch "$rm_marker"
+            adb shell pkill -INT screenrecord || true
+            wait "$movie" || true
+            if adb shell test -s "/sdcard/np17-$stage.mp4"; then
+              adb pull "/sdcard/np17-$stage.mp4" "$dir/$stage.mp4"
+            fi
+            adb exec-out run-as "$pkg" tar -cf - files/naxa-observe 2>/dev/null | tar -xf - -C "$dir" --strip-components=2 || true
+            find "$dir" -name '*.png' | wc -l
+            if ! grep -Fq 'OK (1 test)' "$dir/test.txt" || ! grep -Eq " (done $role|tour-complete)$" "$dir/steps.txt"; then
+              echo "À revoir pour $role"
+              failures=$((failures+1))
+              grep -Eo 'RealRoutes17Test.kt:[0-9]+|[a-zA-Z]+(Error|Exception)' "$dir/test.txt" | head -8 || true
+              if [ "$failures" -ge 3 ] && [ ! -e "$dir/steps.txt" ]; then break; fi
+            fi
+          done
+          test "$failures" = 0
+          RUN
+          cat > run-tests.sh <<'RUN'
+          set -euo pipefail
+          pkg=cm.naxa.app.alpha4
+          out=$PWD/proof/$1
+          mkdir -p "$out"
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "$1"
+          adb install -t "$(find android/app/build/outputs/apk/debug -name '*.apk'|head -1)"
+          adb install -t "$(find android/app/build/outputs/apk/androidTest/debug -name '*.apk'|head -1)"
+          adb shell wm size 720x1560
+          adb shell wm density 320
+          adb shell settings put system font_scale 1.0
+          adb shell settings put global window_animation_scale 1
+          adb shell settings put global transition_animation_scale 1
+          adb shell settings put global animator_duration_scale 1
+          adb shell input keyevent 82
+          adb reverse tcp:3000 tcp:3000
+          home=$PWD
+          challenge=$(python3 -c "import secrets;print(100000+secrets.randbelow(900000))")
+          (cd "$out" && exec python3 -u "$home/docs/audits/20261230-ui-cumulative/pilot.py" "$home/android/app/src/debug/res/raw/lab.pem" "$RUNNER_TEMP/qa.key" "$challenge" --captions-history) &
+          server=$!
+          cleanup(){
+            touch "$out/stop"
+            wait "$server" || true
+            adb reverse --remove tcp:3000 || true
+          }
+          trap cleanup EXIT
+          sleep 1
+          kill -0 "$server"
+          failures=0
+          for stage in client-extendedfavoriteen client-bigfavoritear landing-guardedeyes landing-extendedsetupen landing-bigsetupar directeur-personallinks client-extendedbyorderar comptable-historytotal comptable-extendedperioden comptable-bigperiodar caisse-extendedpaperen caisse-bigpaperar
+          do
+            role=${stage%%-*}
+            mode=${stage#*-}
+            adb shell am force-stop "$pkg"
+            adb shell pm clear "$pkg" | grep -q Success
+            case "$mode" in
+              large*|calendar*|big*) scale=2.0; motion=0 ;;
+              medium*) scale=1.5; motion=1 ;;
+              extended*) scale=1.3; motion=1 ;;
+              *) scale=1.0; motion=1 ;;
+            esac
+            case "$mode" in
+              *ar|midnight*) night=yes ;;
+              *) night=no ;;
+            esac
+            adb shell settings put system font_scale "$scale"
+            adb shell settings put global animator_duration_scale "$motion"
+            adb shell settings put global transition_animation_scale "$motion"
+            adb shell settings put global window_animation_scale "$motion"
+            adb shell cmd uimode night "$night" || true
+            case "$mode" in
+              bigkey*) adb shell settings put secure show_ime_with_hard_keyboard 1 ;;
+              *) adb shell settings put secure show_ime_with_hard_keyboard 0 ;;
+            esac
+            case "$mode" in
+              bigkey*|edges|extendededgesar|searchback|extendedsearchbackar|edgeoffer|extendededgear)
+                if [ "$(adb shell settings get secure navigation_mode | tr -d '\r')" != 2 ]; then
+                  adb shell cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.gestural || true
+                fi ;;
+            esac
+            adb shell input keyevent 82
+            dir="$out/$stage"
+            mkdir -p "$dir"
+            echo "Profil $stage"
+            rm_marker="$dir/stopwatch"
+            (
+              case "$mode" in
+                access|agent|reset|nocam|protected|team|options|guardedvisit|guardedsecurity|guardedbill|bigguardedbillar|extendedguardedbillen|guardedstaff|guardedeyes|extendedsetupen|bigsetupar) exit 0 ;;
+              esac
+              for x in {1..125}; do
+                if [ -f "$rm_marker" ]; then exit 0; fi
+                if adb exec-out run-as "$pkg" cat files/naxa-observe/steps.txt 2>/dev/null | grep -Fq "movie $role"; then
+                  exec adb shell screenrecord --size 540x1170 --bit-rate 950000 --time-limit 161 "/sdcard/np17-$stage.mp4" >/dev/null
+                fi
+                sleep .5
+              done
+            ) &
+            movie=$!
+            timeout 420 adb shell am instrument -w -e profile "$role" -e case "$mode" -e challenge "$challenge" -e class cm.naxa.app.RealRoutes17Test "$pkg.test/androidx.test.runner.AndroidJUnitRunner" >"$dir/test.txt" 2>&1 || true
+            touch "$rm_marker"
+            adb shell pkill -INT screenrecord || true
+            wait "$movie" || true
+            if adb shell test -s "/sdcard/np17-$stage.mp4"; then
+              adb pull "/sdcard/np17-$stage.mp4" "$dir/$stage.mp4"
+            fi
+            adb exec-out run-as "$pkg" tar -cf - files/naxa-observe 2>/dev/null | tar -xf - -C "$dir" --strip-components=2 || true
+            find "$dir" -name '*.png' | wc -l
+            if ! grep -Fq 'OK (1 test)' "$dir/test.txt" || ! grep -Eq " (done $role|tour-complete)$" "$dir/steps.txt"; then
+              echo "À revoir pour $role"
+              failures=$((failures+1))
+              grep -Eo 'RealRoutes17Test.kt:[0-9]+|[a-zA-Z]+(Error|Exception)' "$dir/test.txt" | head -8 || true
+              if [ "$failures" -ge 3 ] && [ ! -e "$dir/steps.txt" ]; then break; fi
+            fi
+          done
+          test "$failures" = 0
+          RUN
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 26
+          avd-name: npui26
+          cores: 2
+          disable-animations: false
+          ram-size: 3072M
+          target: google_apis
+          profile: pixel_2
+          arch: x86_64
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu off -feature -Vulkan -no-snapshot -camera-back none
+          script: timeout 2480 bash run-tests26.sh 26
+      - uses: reactivecircus/android-emulator-runner@v2
+        if: ${{ !cancelled() && hashFiles('run-tests.sh') != '' }}
+        with:
+          api-level: 35
+          avd-name: npui35
+          cores: 2
+          disable-animations: false
+          ram-size: 3072M
+          target: google_apis
+          profile: pixel_2
+          arch: x86_64
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu off -feature -Vulkan -no-snapshot -camera-back none
+          script: timeout 2480 bash run-tests.sh 35
+      - name: Sceller les relevés du seul pilote
+        if: ${{ always() && hashFiles('proof/source.json') != '' }}
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import io,zipfile,os,hashlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives import hashes,serialization
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          m=io.BytesIO()
+          files=[p for p in sorted(Path('proof').rglob('*')) if p.is_file() and not p.is_symlink() and p.suffix in ('.tsv','.json','.txt','.png','.mp4','.sha256','.csv','.xml','.webp')]
+          with zipfile.ZipFile(m,'w',zipfile.ZIP_DEFLATED,compresslevel=3) as z:
+              for p in files:z.write(p)
+          ep=X25519PrivateKey.generate()
+          shared=ep.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('40716cc3bfdbce9842cf36c897dff04d2f28af5e790c6bfea9a4abd22fd4350e')))
+          key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'np17-visuals').derive(shared)
+          nonce=os.urandom(12)
+          sealed=ep.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)+nonce+AESGCM(key).encrypt(nonce,m.getvalue(),None)
+          Path("sealed.bin").write_bytes(sealed)
+          print("Visuels",sum(p.suffix=='.png' for p in files),"Vidéos",sum(p.suffix=='.mp4' for p in files),"Empreinte",hashlib.sha256(sealed).hexdigest(),len(sealed))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && hashFiles('sealed.bin') != '' }}
+        with:
+          name: np17-visual-${{ github.run_id }}
+          path: sealed.bin
+          compression-level: 0
+          retention-days: 1
