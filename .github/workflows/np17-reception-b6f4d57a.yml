@@ -1,0 +1,114 @@
+name: NAXA Plus 17 · réception et révocation SSR
+on:
+  push:
+    branches: [ci/naxa-plus-reception-b6f4d57a]
+    paths: [.github/workflows/np17-reception-b6f4d57a.yml]
+permissions:
+  contents: read
+jobs:
+  mount:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa-plus-reception-b6f4d57a' && github.run_attempt == 1 && github.event.before == '583f6d4f364d52ba387649e9fb8750696373654d'
+    steps:
+      - name: Préparer un destinataire temporaire
+        id: target
+        run: |
+          set -eu
+          umask 077
+          python3 -m pip install --user PyNaCl==1.5.0
+          python3 - <<'PY'
+          from nacl.public import PrivateKey
+          from pathlib import Path
+          import os
+          private=PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(bytes(private))
+          pub=bytes(private.public_key).hex()
+          Path("recipient.txt").write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f:print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-np17-${{ steps.target.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Vérifier les sources
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time
+          from pathlib import Path
+          from nacl.public import Box,PrivateKey,PublicKey
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=20) as r:return json.load(r)
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-np17.json?ref=ci%2Fnaxa-plus-reception-b6f4d57a'
+          for i in range(40):
+              try:
+                  sha=json.loads(base64.b64decode(read(dest)['content']))[0]
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(4)
+          else: raise SystemExit('Entrée absente')
+          data=base64.b64decode(read("git/blobs/"+sha)['content'])
+          path=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=PrivateKey(path.read_bytes())
+          path.unlink()
+          plain=Box(key,PublicKey(data[:32])).decrypt(data[32:])
+          assert hashlib.sha512(plain).digest()==base64.b64decode("FGCIyRdE4g0ruu/v+m/5RDH3UTJKnIrmPAxZ24weec3Rya0xBSlMVaI8Di+vHZ8eU/xwIE57MyU82oGfSfVy0g==")
+          pkg=json.loads(plain)
+          for name,(oid,s) in pkg.items():
+              path=Path(name)
+              assert not path.is_absolute() and '..' not in path.parts
+              raw=base64.b64decode(s)
+              assert hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\x00'+raw).hexdigest()==oid
+              path.parent.mkdir(parents=True,exist_ok=True)
+              path.write_bytes(raw)
+          print('SSR17 revision 2123964cb80f4b818c20bc9f8de375ddfbe7b02f checked',len(pkg),'blobs')
+          PY
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Contrat applicatif de relecture
+        run: node interface.mjs
+      - name: Deux routes Next du produit, compilation isolée
+        if: "!cancelled() && hashFiles('reception.mjs') != ''"
+        run: |
+          set -euo pipefail
+          export NEXT_TELEMETRY_DISABLED=1
+          echo '{"name":"np17local","version":"0.0.1","private":true}' > package.json
+          echo '{"compilerOptions":{"strict":false,"skipLibCheck":true,"target":"ES2022","paths":{"@/*":["./src/*"]}}}' >tsconfig.json
+          npm install --ignore-scripts --no-audit --no-fund --save-exact next@16.4.6 react@18.3.1 react-dom@18.3.1 @types/node@20.14.0 @types/react@18.3.3 @types/react-dom@18.3.0 typescript@5.6.2 @supabase/ssr@0.5.2 @supabase/supabase-js@2.45.4
+          npm ls @supabase/auth-js
+          node_modules/.bin/next build --webpack
+      - name: Banc local GoTrue et PostgreSQL
+        id: localstack
+        if: "!cancelled() && hashFiles('.next/BUILD_ID') != ''"
+        run: |
+          set -eu
+          umask 077
+          mkdir np17local
+          cd np17local
+          npx --yes supabase@2.39.2 init
+          grep '^project_id = "np17local"' supabase/config.toml
+          npx --yes supabase@2.39.2 start -x realtime,storage-api,imgproxy,inbucket,postgres-meta,studio,edge-runtime,logflare,vector,supavisor >"$RUNNER_TEMP/local.log" 2>&1 || {
+            grep -Ei 'failed|error|not found|unhealthy|denied|timeout|invalid' "$RUNNER_TEMP/local.log" | grep -Eiv 'key|token|secret|bearer|password|jwt|postgresql:' | cut -c1-115 | tail -8 || true
+            exit 1
+          }
+          npx --yes supabase@2.39.2 status -o json >"$RUNNER_TEMP/np-local.json"
+          cd ..
+          cat fixture.sql 20261117224500_naxa_rate_limit_allow_password_reset_scope.sql | docker exec -i supabase_db_np17local psql -v ON_ERROR_STOP=1 -U postgres -d postgres
+          docker exec supabase_db_np17local psql -U postgres -d postgres -c "notify pgrst, 'reload schema'"
+      - name: Observer deux sessions sans exposer leurs cookies
+        if: "!cancelled() && steps.localstack.outcome == 'success'"
+        run: node reception.mjs
+      - name: Arrêter uniquement la base jetable
+        if: always()
+        run: |
+          if [ -f np17local/supabase/config.toml ]; then
+            cd np17local
+            npx --yes supabase@2.39.2 stop --no-backup >"$RUNNER_TEMP/stop.log" 2>&1
+            test -z "$(docker ps -aq --filter name=supabase_db_np17local)"
+          fi
