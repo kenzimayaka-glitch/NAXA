@@ -18,7 +18,7 @@ do $test$
 declare
  a uuid:=gen_random_uuid(); s uuid:=gen_random_uuid(); i uuid:=gen_random_uuid();
 begin
- if (select count(*) from fingerprint f join pg_proc p using(oid) where f.fp=md5(pg_get_functiondef(p.oid)) and f.proacl is not distinct from p.proacl)<>2 then raise exception 'shared object changed';end if;
+ if (select count(*) from fingerprint f join pg_proc p using(oid) where f.fp=md5(pg_get_functiondef(f.oid)) and f.proacl is not distinct from p.proacl)<>2 then raise exception 'shared object changed';end if;
  insert into private.btp_access values(a,s,true,now()+interval '1 day');
  perform set_config('lab.actor',a::text,true);
  perform set_config('lab.valid','no',true);
