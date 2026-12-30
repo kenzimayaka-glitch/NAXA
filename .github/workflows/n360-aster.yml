@@ -1,0 +1,116 @@
+name: NAXA 360 · Réception permanente isolée
+on:
+  push:
+    branches: [ci/naxa360-aster-22]
+    paths: ['.github/workflows/n360-aster.yml']
+permissions:
+  contents: read
+jobs:
+  aster:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa360-aster-22' && github.event_name == 'push' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      SOURCE: '0f514077eef8c73bc02664cdd66a041bb0313306'
+      PACKED: 'd8cd1ec7c01354ea0f3afd9339e42c7dfa3defdb54ed4c707fed65b56e0d510f'
+      APP: n360suite
+    steps:
+      - name: Create one-use receiver
+        id: key
+        run: |
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          import pathlib,os
+          temp=pathlib.Path(os.environ["RUNNER_TEMP"])
+          key=X25519PrivateKey.generate()
+          (temp/"receiver.key").write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          (temp/"receiver.pub").write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: receiver-naxa360-${{ steps.key.outputs.pub }}
+          path: ${{ runner.temp }}/receiver.pub
+          retention-days: 1
+      - name: Authenticate and unpack NAXA 360 only
+        id: source360
+        run: |
+          umask 077
+          python3 - <<'PY'
+          import base64,hashlib,json,os,pathlib,time,urllib.request,urllib.error,zlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          keyfile=pathlib.Path(os.environ["RUNNER_TEMP"])/"receiver.key"
+          try:
+              receiver=X25519PrivateKey.from_private_bytes(keyfile.read_bytes())
+          finally:
+              keyfile.unlink(missing_ok=True)
+          run=os.environ['GITHUB_RUN_ID']
+          aad=('naxa360/'+run+'/'+os.environ['SOURCE']+'/'+os.environ['PACKED']).encode()
+          parts=[]
+          for suffix in ('',):
+              url='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/.github/naxa360/'+run+suffix+'.sealed?ref=ci%2Fnaxa360-aster-22'
+              raw='https://raw.githubusercontent.com/kenzimayaka-glitch/NAXA/refs/heads/ci/naxa360-aster-22/.github/naxa360/'+run+suffix+'.sealed'
+              for attempt in range(42):
+                  kind='api' if attempt%2==0 else 'raw'
+                  target=(url+'&poll=' if kind=='api' else raw+'?poll=')+str(attempt)
+                  req=urllib.request.Request(target,headers={'Cache-Control':'no-cache','Accept':'application/vnd.github.raw+json' if kind=='api' else '*/*'})
+                  try:
+                      with urllib.request.urlopen(req,timeout=12) as f:
+                          print('Receipt',kind,'HTTP',f.status,flush=True)
+                          data=f.read()
+                      break
+                  except urllib.error.HTTPError as e:
+                      print('Receipt',kind,'HTTP',e.code,flush=True)
+                  except (TimeoutError,urllib.error.URLError):
+                      print('Receipt',kind,'unreachable',flush=True)
+                  time.sleep(7)
+              else: raise SystemExit('Timed out waiting for encrypted input')
+              parts.append(data)
+          data=b''.join(parts)
+          try:
+              secret=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=aad).derive(receiver.exchange(X25519PublicKey.from_public_bytes(data[:32])))
+              packed=AESGCM(secret).decrypt(data[32:44],data[44:],aad)
+          finally:
+              del receiver
+              if 'secret' in globals(): del secret
+          if hashlib.sha256(packed).hexdigest()!=os.environ['PACKED']: raise SystemExit('Payload mismatch')
+          root=pathlib.Path(os.environ['APP'])
+          docs=json.loads(zlib.decompress(packed))
+          wanted={"staff.sql":"83c10e3c46cdd7244c6b7799a5c6e15b042ae4c0","staff.py":"7e0f79238f74e6837d268de030fbc2962adb8b0f","fixture.sql":"1a8385c41bd56cfb5b51bff0b5148284880eb4ec","candidate.sql":"acc584dcb5909352be77225a788524c52d0f3669","routes.sql":"f94bd11f4cc087548077193305d70982c41aa8b7","exercise.py":"27e5116cec04081fd6b8928d4b937b7ec581c757"}
+          if set(docs)!=set(wanted): raise SystemExit("Missing input")
+          root.mkdir()
+          for name,s in docs.items():
+              b=s.encode()
+              if hashlib.sha1(b"blob "+str(len(b)).encode()+bytes([0])+b).hexdigest()!=wanted[name]: raise SystemExit("Source mismatch")
+              (root/name).write_bytes(b)
+          PY
+      - name: Remove receiver material
+        if: always()
+        run: rm -f "$RUNNER_TEMP/receiver.key" "$RUNNER_TEMP/receiver.pub"
+      - name: Admission et fonctions liées en base jetable
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          export PATH="$(pg_config --bindir):$PATH"
+          export PGHOST="$(mktemp -d /tmp/aster.XXXXXXXX)"
+          export PGDATA="$PGHOST/data"
+          initdb -D "$PGDATA" --auth-local=trust --auth-host=reject --encoding=UTF8 --locale=C > init.log
+          pg_ctl -D "$PGDATA" -o "-k $PGHOST -c listen_addresses=''" -l "$PGHOST/postgres.log" -w start
+          trap 'pg_ctl -D "$PGDATA" -m fast -w stop || true; rm -rf "$PGHOST"' EXIT
+          createdb n360_ephemeral
+          cd "$GITHUB_WORKSPACE/$APP"
+          if ! python3 staff.py > results.log 2>&1; then
+            grep -Eo 'LIAISON_[A-Z_]+|staff.py", line [0-9]+|[A-Za-z]+Error|ERROR:  [0-9A-Z]+|syntax error at or near|ambiguous|LINE [0-9]+|violates [a-z]+ constraint|does not exist|permission denied|insufficient privilege|column reference|invalid input syntax|returned no rows|not rejected|PL/pgSQL function [A-Za-z_]+\([^)]*\) line [0-9]+' results.log || true
+            exit 1
+          fi
+          grep '^LIAISON_' results.log
+          grep -q '^LIAISON_STAFF_FINAL_REVOKED_OK' results.log
+      - name: Purge
+        if: always()
+        run: rm -rf "$APP"
