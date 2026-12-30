@@ -1,0 +1,139 @@
+name: SUITE · release15 · 6004f3bc
+on:
+  push:
+    branches: [qa/suite-015-admission]
+    paths: ['.github/workflows/suite-015-admission.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/qa/suite-015-admission' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 42
+    env:
+      SOURCE: 6004f3bc6196053ed83895e1d75b6f7be6860bcf
+      CHECKSUM: cc8971261eb8c8ec0bcd2dcd0adf69a453827981415f440763769841eca20026
+      APP: suite-admission
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Recevoir uniquement les entrées de recette d’Audrey et vérifier leurs empreintes Git
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=qa%2Fsuite-015-admission'
+          for i in range(90):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          data=b''.join(base64.b64decode(read("git/blobs/"+sha)['content']) for sha in ids)
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=X25519PrivateKey.from_private_bytes(f.read_bytes())
+          f.unlink()
+          secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
+          plain=AESGCM(aes).decrypt(data[32:44],data[44:],None)
+          assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
+          pkg=json.loads(zlib.decompress(plain))
+          assert pkg['ref']==os.environ["SOURCE"]
+          for p,(mode,digest,size) in pkg['manifest'].items():
+              assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
+              b=base64.b64decode(pkg['files'][p])
+              assert len(b)==size and hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest, p
+              out=Path(p)
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+              out.chmod(int(mode[-3:],8))
+          base=Path(os.environ['RUNNER_TEMP'])
+          (base/'prior.json').write_text(json.dumps(pkg['predecessor']))
+          (base/'dest.bin').write_bytes(zlib.compress(json.dumps(pkg['transfer']).encode()))
+          (base/'provenance.json').write_text(json.dumps(pkg["manifest"],sort_keys=True,indent=2))
+          key=pkg['props']['suitePublishableKey']
+          assert key.startswith('sb_publishable_') and key.replace('_','').replace('-','').isalnum()
+          print("::add-mask::"+key)
+          with open(os.environ['GITHUB_ENV'],'a') as env: print("ORG_GRADLE_PROJECT_suitePublishableKey="+key,file=env)
+          print('Fichiers vérifiés',len(pkg['manifest']),'Audrey',pkg['ref'])
+          PY
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          cache-disabled: true
+      - name: Préparer le banc isolé Android
+        id: build
+        run: |
+          set -eu
+          rm -f "$RUNNER_TEMP/suite-strings-private.json"
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          cat > "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/suite-central.gradle" <<'GRADLE'
+          settingsEvaluated { settings ->
+            [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories].each { repos ->
+              repos.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                if (repo.url.host == "repo.maven.apache.org") repo.url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
+              }
+            }
+          }
+          GRADLE
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "platforms;android-36" "build-tools;35.0.0" >/dev/null
+      - name: Contrôler la Release cumulative non signée
+        run: |
+          set -euo pipefail
+          root=apps/android/naxa-hotel
+          if ! gradle -p "$root/standalone" --no-daemon --max-workers=2 --configure-on-demand -Dorg.gradle.jvmargs="-Xmx5g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" :naxa-hotel:assembleRelease > "$RUNNER_TEMP/build.log" 2>&1; then
+            grep -Eo '([A-Za-z]+\.kt:[0-9]+|Task :[^ ]+ FAILED)' "$RUNNER_TEMP/build.log" | tail -10
+            exit 1
+          fi
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          apk=$(find "$root" -path '*/outputs/apk/release/*-unsigned.apk')
+          test -s "$apk"
+          "$bt/zipalign" -c -P 16 4 "$apk"
+          "$bt/aapt" dump badging "$apk" > "$RUNNER_TEMP/info"
+          grep -q "^package: name='cm.naxa.naxahotel' versionCode='15' versionName='0.1.13'" "$RUNNER_TEMP/info"
+          grep -q "^sdkVersion:'26'" "$RUNNER_TEMP/info"
+          grep -q "^targetSdkVersion:'35'" "$RUNNER_TEMP/info"
+          ! grep -q '^application-debuggable' "$RUNNER_TEMP/info" || exit 1
+          if "$bt/apksigner" verify "$apk" > "$RUNNER_TEMP/check" 2>&1; then exit 1; fi
+          grep -Ei 'no signatures|missing META-INF|no jar signatures|No APK Signature Scheme' "$RUNNER_TEMP/check" >/dev/null
+          echo "SUITE_RELEASE unsigned aligned 0.1.13 15 min26 target35 $(stat -c%s "$apk") $(sha256sum "$apk"|cut -c1-64)"
+          echo "SUITE_INPUTS $(sha256sum "$RUNNER_TEMP/provenance.json"|cut -c1-64)"
