@@ -13,6 +13,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.*
 import kotlinx.coroutines.*
 
+internal val LocalNoticeVerified = compositionLocalOf { false }
+
 internal fun noticePage(screen: String?, pages: List<DeskPage>): DeskPage? {
     val choices = when(screen) {
         "affectations" -> listOf(DeskPage.ACCESS,DeskPage.SCOPE)
@@ -29,6 +31,7 @@ internal fun noticePage(screen: String?, pages: List<DeskPage>): DeskPage? {
 @Composable
 internal fun StaffNoticeOptions(api: StaffApi, en: Boolean, visible: Boolean,
     close: () -> Unit, pages: List<DeskPage>, navigate: (DeskPage) -> Unit) {
+    val verified = LocalNoticeVerified.current
     val app = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     val session = api.expiresAt
@@ -45,9 +48,9 @@ internal fun StaffNoticeOptions(api: StaffApi, en: Boolean, visible: Boolean,
     if (c != null) {
         val pending by c.pending.collectAsState()
         val latestPages by rememberUpdatedState(pages)
-        LaunchedEffect(c,pending,visible) {
+        LaunchedEffect(c,pending,visible,verified,busy) {
             val id = pending ?: return@LaunchedEffect
-            if (visible || busy || !c.ready()) return@LaunchedEffect
+            if (!verified || visible || busy || !c.ready()) return@LaunchedEffect
             val screen = withContext(Dispatchers.IO) { runCatching { c.open(id) }.getOrNull() }
             if (c.pending.compareAndSet(id,null) && c.ready() && api.expiresAt==session)
                 noticePage(screen,latestPages)?.let(navigate)
@@ -81,11 +84,13 @@ internal fun StaffNoticeOptions(api: StaffApi, en: Boolean, visible: Boolean,
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(en.copyIn("Uniquement pour cette session et les rubriques choisies.",
                     "For this session and the selected topics only.","لهذه الجلسة والمواضيع المحددة فقط."))
-                if (!StaffFirebase.configured || failure || (c!=null && !busy && !c.ready()))
+                if (!StaffFirebase.configured) Text(en.copyIn("Service non configuré sur cette version.",
+                    "Service not configured for this build.","الخدمة غير مهيأة في هذا الإصدار."))
+                else if (failure || (c!=null && !busy && !c.ready()))
                     Text(en.copyIn("Notifications indisponibles. Vérifiez vos autorisations.",
                         "Notifications unavailable. Check permissions.","الإشعارات غير متاحة. تحقق من الأذونات."),
                         color=MaterialTheme.colorScheme.error)
-                StaffNotices.categories.forEach { (key,names) ->
+                StaffNotices.categories.filterKeys { noticePage(StaffNotices.screens[it],pages)!=null }.forEach { (key,names) ->
                     Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
                         Checkbox(if (c!=null && !busy) c.accepts(key) else key in choices,
                             { choices = if(it) choices+key else choices-key },
