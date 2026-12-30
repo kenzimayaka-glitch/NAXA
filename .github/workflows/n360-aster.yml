@@ -1,0 +1,172 @@
+name: NAXA 360 · Reconstitution S · 22 sans signature
+on:
+  push:
+    branches: [ci/naxa360-aster-22]
+    paths: ['.github/workflows/n360-aster.yml']
+permissions:
+  contents: read
+jobs:
+  aster:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa360-aster-22' && github.event_name == 'push' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    env:
+      SOURCE: '09119b6bfda7810c3a6ef4685ce151c8b4eea9f0'
+      PACKED: '32166fc8d51eeb7d03fa174717daa3e57831963c797b42e3ff913ab388cd018f'
+      TREE: 'fca65a373bc361266c09dfdce23a6065b6acc5e6'
+      APP: apps/android/naxa360
+      GRADLE_OPTS: '-Dorg.gradle.jvmargs=-Xmx4096m'
+    steps:
+      - name: Create one-use receiver
+        id: key
+        run: |
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          import pathlib,os
+          temp=pathlib.Path(os.environ["RUNNER_TEMP"])
+          key=X25519PrivateKey.generate()
+          (temp/"receiver.key").write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          (temp/"receiver.pub").write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: receiver-naxa360-${{ steps.key.outputs.pub }}
+          path: ${{ runner.temp }}/receiver.pub
+          retention-days: 1
+      - name: Authenticate and unpack NAXA 360 only
+        id: source360
+        env:
+          REPO_READ: ${{ github.token }}
+        run: |
+          umask 077
+          python3 - <<'PY'
+          import base64,hashlib,json,os,pathlib,time,urllib.request,urllib.error,zlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          keyfile=pathlib.Path(os.environ["RUNNER_TEMP"])/"receiver.key"
+          try:
+              receiver=X25519PrivateKey.from_private_bytes(keyfile.read_bytes())
+          finally:
+              keyfile.unlink(missing_ok=True)
+          run=os.environ['GITHUB_RUN_ID']
+          aad=('naxa360/'+run+'/'+os.environ['SOURCE']+'/'+os.environ['PACKED']).encode()
+          parts=[]
+          for suffix in ('','-b'):
+              url='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/.github/naxa360/'+run+suffix+'.sealed?ref=ci%2Fnaxa360-aster-22'
+              raw='https://raw.githubusercontent.com/kenzimayaka-glitch/NAXA/refs/heads/ci/naxa360-aster-22/.github/naxa360/'+run+suffix+'.sealed'
+              for attempt in range(42):
+                  kind='api' if attempt%2==0 else 'raw'
+                  target=(url+'&poll=' if kind=='api' else raw+'?poll=')+str(attempt)
+                  req=urllib.request.Request(target,headers={'Cache-Control':'no-cache','Accept':'application/vnd.github.raw+json' if kind=='api' else '*/*'})
+                  if kind=='api': req.add_header('Authorization','Bearer '+os.environ['REPO_READ'])
+                  try:
+                      with urllib.request.urlopen(req,timeout=12) as f:
+                          print('Receipt',kind,'HTTP',f.status,flush=True)
+                          data=f.read()
+                      break
+                  except urllib.error.HTTPError as e:
+                      print('Receipt',kind,'HTTP',e.code,flush=True)
+                  except (TimeoutError,urllib.error.URLError):
+                      print('Receipt',kind,'unreachable',flush=True)
+                  time.sleep(7)
+              else: raise SystemExit('Timed out waiting for encrypted input')
+              parts.append(data)
+          data=b''.join(parts)
+          try:
+              secret=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=aad).derive(receiver.exchange(X25519PublicKey.from_public_bytes(data[:32])))
+              packed=AESGCM(secret).decrypt(data[32:44],data[44:],aad)
+          finally:
+              del receiver
+              if 'secret' in globals(): del secret
+          if hashlib.sha256(packed).hexdigest()!=os.environ['PACKED']: raise SystemExit('Payload mismatch')
+          root=pathlib.Path(os.environ['APP'])
+          import re
+          rows,fixtures,profile=json.loads(zlib.decompress(packed))
+          assert hashlib.sha256(json.dumps(profile,separators=(',',':')).encode()).hexdigest()=='64f619b57ae88f10fd4ee3108fbf080d86b9181037f183115d3784f6be7f2f96'
+          assert set(profile)=={'NAXA360_ORG_PROJECT','NAXA360_ORG_PUBLIC'}
+          assert re.fullmatch(r'[a-z0-9]{20}',profile['NAXA360_ORG_PROJECT'])
+          assert re.fullmatch(r'sb_publishable_[A-Za-z0-9_-]{16,180}',profile['NAXA360_ORG_PUBLIC'])
+          with os.fdopen(os.open(pathlib.Path(os.environ['RUNNER_TEMP'])/'org-profile',os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600),'w') as f:
+              for k,v in profile.items():print(k+'='+v,file=f)
+          print("PROFILE_16_MATCH_NO_FIXED_SITE")
+          assert len(packed)==1520427 and set(fixtures)=={"contract.sql"} and fixtures["contract.sql"][0]=="c1932cd8ba0232c7caaa802802005e0a1ddd415a"
+          del fixtures
+          assert len(rows)==322
+          for name,mode,contents in rows:
+              p=pathlib.Path(name)
+              if p.is_absolute() or '..' in p.parts or '.git' in p.parts or mode not in (420,493): raise SystemExit('Bad input')
+              dest=root/p
+              dest.parent.mkdir(exist_ok=True,parents=True)
+              with dest.open('xb') as f: f.write(base64.b64decode(contents))
+              dest.chmod(mode)
+          PY
+          cd "$APP"
+          git init -q
+          git add -f -- .
+          test "$(git write-tree)" = "$TREE"
+      - name: Remove receiver material
+        if: always()
+        run: rm -f "$RUNNER_TEMP/receiver.key" "$RUNNER_TEMP/receiver.pub"
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Prepare API 36
+        run: |
+          set -euo pipefail
+          cd "$APP"
+          if [[ ! -f "$ANDROID_HOME/platforms/android-36/android.jar" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' > "$RUNNER_TEMP/jvm.log" 2>&1
+          fi
+      - name: Contrôle du profil hérité et des composants
+        id: compile
+        run: |
+          set -euo pipefail
+          cd "$APP"
+          log="$RUNNER_TEMP/build.log"
+          set -a
+          source "$RUNNER_TEMP/org-profile"
+          set +a
+          rm "$RUNNER_TEMP/org-profile"
+          export ORG_GRADLE_PROJECT_NAXA360_ORG_PROJECT="$NAXA360_ORG_PROJECT" ORG_GRADLE_PROJECT_NAXA360_ORG_PUBLIC="$NAXA360_ORG_PUBLIC"
+          gradle --no-daemon --console=plain --max-workers=2 assembleRelease > "$log" 2>&1 || {
+            grep -Eo "[a-zA-Z0-9_$]+[.]class|[a-zA-Z0-9_$]+[.]kt:[0-9]+:[0-9]+|[a-zA-Z]+Error|[a-zA-Z]+Exception|[a-zA-Z]+ FAILED" "$log" | head -30 || true
+            grep -Eo '([[:alnum:]]+\.kt:[0-9]+:[0-9]+|No value passed|Unresolved reference|Argument type mismatch|Conflicting overloads|Cannot infer|Expecting|Ambiguous|[[:alpha:]]+Exception|Execution failed for task .[a-zA-Z:]+|Could not resolve|No matching variant|[[:alnum:]]+Error|daemon disappeared|[Oo]pt-in|experimental|[a-zA-Z]+ FAILED)' "$log" | tail -30 || true
+            grep -Eo '(Caused by: [a-zA-Z0-9_.]+|[Ee]xceeds [0-9]+|[a-zA-Z0-9]+\.java:[0-9]+|[Mm]ethod too large|[Ll]imit exceeded|[a-zA-Z][a-zA-Z0-9]+ cannot be applied|defined multiple times|Unexpected error|Reference to [a-zA-Z]+ is ambiguous|[Uu]nexpected opcode|[Ss]tack map|[Ii]nvalid stack|NullPointerException)' "$log" | head -24 || true
+            exit 1
+          }
+          test -n "$NAXA360_ORG_PROJECT"
+          apk="$(find build/outputs/apk/release/ -name '*.apk' -print -quit)"
+          python3 ci/release_check.py "$apk"
+          sha256sum "$apk"
+          stat -c 'BYTES %s' "$apk"
+          "$(find "$ANDROID_HOME/build-tools" -name zipalign | sort -V | tail -1)" -c 4 "$apk"
+          echo ALIGNED
+          python3 - "$apk" <<'PY'
+          import os,sys,zipfile,re
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              dex=b"".join(z.read(n) for n in z.namelist() if n.endswith(".dex"))
+          assert set(re.findall(rb"(sb_publishable_[A-Za-z0-9_-]+)\x00",dex))=={os.environ["NAXA360_ORG_PUBLIC"].encode()}
+          assert b"sessionlaboratoryabc" not in dex and b"sb_publishable_synthetic" not in dex
+          assert b"Lcm/naxa/naxa360/ReportReviewKt;" in dex
+          assert all(b"naxa360_"+part+b"_v1" in dex for part in (b"submit_proof",b"review_report",b"my_report"))
+          print("OFFICIAL_CLIENT_ONLY REPORT_PORTS_PRESENT")
+          PY
+          test "$(stat -c %s "$apk")" = "10017737"
+          test "$(sha256sum "$apk" | cut -d' ' -f1)" = "7cb7f4188702f397636d70f2a69fde66a4a951537d4f1ef5e0685c6d2c280429"
+          echo EXACT_22_READY
+      - name: Effacement
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/org-profile" "$RUNNER_TEMP/build.log"
+          rm -rf "$APP"
