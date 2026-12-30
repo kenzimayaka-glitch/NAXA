@@ -1,4 +1,4 @@
-name: Finance 0.44 · Retour depuis le clavier puis fermeture du formulaire
+name: Finance 0.44 · Caisse attribuée, rapports sans vue et Release cumulative
 on:
   push:
     branches: [ci/naxa-finance-3df53aad]
@@ -11,8 +11,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
-      SOURCE: 89b6df05ea34ce2304becc22539c275b6a1cba47
-      DIGEST: b49fd2afa5875c62ea3bbfbb84676563add2202093f3f9fc06006da8df6753c5
+      SOURCE: e2488b16f011cad9be7c31ddcea31108994995f6
+      DIGEST: cc7fe99ff9721973f9b5490f6bfab75d32806fa1fc80d00b4e48dc1f0134f8d4
     steps:
       - uses: actions/checkout@v4
         with:
@@ -85,7 +85,7 @@ jobs:
                   Path(name).rename(root/name)
               assert not any(p.is_symlink() for p in root.rglob('*'))
               with zipfile.ZipFile(io.BytesIO(buf)) as z:
-                  assert len(z.namelist())==len(set(z.namelist()))==191
+                  assert len(z.namelist())==len(set(z.namelist()))==193
                   assert sum(f.file_size for f in z.infolist())<50000000
                   for f in z.infolist():
                       p=Path(f.filename)
@@ -218,9 +218,9 @@ jobs:
           rm -f "$RUNNER_TEMP/network-$api"
           echo "Configuration $api isolated"
           if [ "$api" = 35 ]; then
-            tests="FinancePanel44Test#cabinetAr FinancePanel44Test#guestEnReduced"
+            tests="FinanceTreasury44Test#cashierArReduced FinanceTreasury44Test#missingAssignments"
           else
-            tests="FinancePanel44Test#guestFr"
+            tests="FinanceTreasury44Test#cashierEn"
           fi
           for test in $tests; do
             a shell am force-stop "$app"
@@ -279,6 +279,72 @@ jobs:
           disable-animations: false
           script: bash "$RUNNER_TEMP/journal.sh" 26
 
+      - name: Finance · Release non signée profil 031
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          set -eu
+          export FINANCE_ANDROID=1
+          export FINANCE_FIREBASE_CLIENT="$GITHUB_WORKSPACE/apps/android/naxa-finance/private/client.json"
+          python3 - <<'PY'
+          import json,pathlib,hashlib,os
+          root=pathlib.Path("apps/android/naxa-finance")
+          data=json.loads((root/"private/mobile.json").read_text())
+          assert set(data)=={"project","bootstrap","publishable"}
+          assert hashlib.sha256((root/"private/client.json").read_bytes()).hexdigest()=="76dbb06130710c4b3ab39fd1dcff7e685bc43b06474b5a65e8374abf1eb1797b"
+          with (root/"gradle.properties").open("a") as f:
+              for prop,k in [('PROJECT','project'),('PUBLISHABLE_KEY','publishable'),('SITE','bootstrap')]:
+                  print(chr(10)+"NAXA_FINANCE_ORG_"+prop+"="+data[k],file=f)
+          print("Gate profile and Firebase input OK")
+          PY
+          bash "$RUNNER_TEMP/finance.sh" :app:assembleRelease
+          python3 - <<'PY'
+          import json,pathlib,os,re,sys,zipfile,hashlib,subprocess
+          root=pathlib.Path("apps/android/naxa-finance")
+          path=root/"app/build/outputs/apk/release/app-release-unsigned.apk"
+          tools=sorted((pathlib.Path(os.environ['ANDROID_HOME'])/'build-tools').glob('*/aapt'))[-1].parent
+          def read(*args):
+              return subprocess.check_output([str(tools/"aapt"),"dump",*args],stderr=subprocess.DEVNULL).decode()
+          app=read("badging",str(path))
+          assert "package: name='cm.naxa.finance' versionCode='44' versionName='0.44'" in app
+          assert "sdkVersion:'26'" in app and "targetSdkVersion:'36'" in app
+          manifest=read("xmltree",str(path),"AndroidManifest.xml")
+          assert re.search(r'android:allowBackup\([^)]*\)=\(type 0x12\)0x0\b',manifest)
+          assert "android:debuggable" not in manifest and "android:testOnly" not in manifest
+          assert "android.permission.REQUEST_INSTALL_PACKAGES" in manifest and "android.permission.POST_NOTIFICATIONS" in manifest
+          assert "cm.naxa.finance.FinanceMessaging" in manifest and "cm.naxa.finance.MainActivity" in manifest
+          print("Gate identity manifest SDK OK")
+          with zipfile.ZipFile(path) as z:
+              assert not z.testzip()
+              assert not any(n.lower().endswith((".xlsx",".xlsm",".pem",".jks",".keystore",".p12",".sql",".json.orig","mobile.json","client.json","google-services.json","ci_network.xml",".sf",".rsa")) for n in z.namelist())
+              dex=[z.read(n) for n in z.namelist() if re.fullmatch("classes[0-9]*[.]dex",n)]
+              profile=json.loads((root/"private/mobile.json").read_text())
+              assert all(any(v.encode() in block for block in dex) for v in profile.values())
+              print("Gate public profile in DEX OK")
+              for name in ("FinanceCentralReadSession","FinanceTariffV2","OrganisationDossierKt","FinanceScope","SheetDeskKt","PlanGuideKt","WorkingSheetKt","FinanceSessions","FinanceNavigation","FinanceMessaging"):
+                  assert any(("Lcm/naxa/finance/"+name+";").encode() in block for block in dex)
+              for name in (b"reader_context_v2",b"sources_read_v2",b"navigation_v2",b"scope_v2",b"dossier_v2",b"centralReader",b"bundleRead",b"scopeHealth",b"bundleSave",b"scopePlan",b"scopeLimit",b"scopePrice",b"budgetChart-",b"navigationDenied",b"readSources",b"archiveRequired",b"termsRetention",b"cashTill",b"reportsUnassigned",b"cashUnassigned"):
+                  assert any(name in block for block in dex)
+              for name in (b"FinanceTreasury44Test",b"FinancePanel44Test",b"FinanceDossier44Test",b"FinanceWriterTest",b"FinanceCumulativeTest",b"FinanceBreakdown43Test",b"FinanceNavigation43Test",b"FinanceVisibilityTest",b"LAB!A",b"Internal statement XAF",b"MockWebServer"):
+                  assert not any(name in block for block in dex)
+              print("Gate institutional routes and no fixture OK")
+              table=z.read("resources.arsc")
+              fb=json.loads((root/"private/client.json").read_text())
+              assert all(any(str(v).encode(enc) in table for enc in ('utf-8','utf-16le')) for v in (fb["project_info"]["project_number"],fb["project_info"]["project_id"],fb["client"][0]["client_info"]["mobilesdk_app_id"]))
+              resources=subprocess.check_output([str(tools/"aapt2"),"dump","resources",str(path)],stderr=subprocess.DEVNULL).decode()
+              blocks=re.split(r'(?m)^\s*resource 0x[a-f0-9A-F]+\s+',resources)
+              originals=list((root/"app/src/main/res/drawable-nodpi").glob("*"))
+              assert len(originals)==6
+              for f in originals:
+                  assert f.suffix in (".png",".webp")
+                  b=next((block for block in blocks if re.match(r'(?:[^\s:]+:)?drawable/'+re.escape(f.stem)+r'\b',block)),None)
+                  assert b, "drawable"
+                  refs=re.findall(r'(res/[^\s()]+\.(?:png|webp))',b)
+                  assert refs and all(n in z.namelist() and z.read(n).startswith((b"\x89PNG",b"RIFF")) for n in refs)
+                  print("Gate drawable and content OK",f.stem)
+              print("Gate packaged client and brand assets OK")
+          subprocess.run([str(tools/"zipalign"),"-c","4",str(path)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+          print("Gate unsigned aligned",path.stat().st_size,hashlib.sha256(path.read_bytes()).hexdigest())
+          PY
       - name: Effacer les entrées temporaires et les binaires
         if: always()
         run: rm -rf -- apps/android/naxa-finance "$RUNNER_TEMP/finance-frames" "$RUNNER_TEMP/finance-frames.enc" "$RUNNER_TEMP/recipient.key" "$RUNNER_TEMP"/journal-*.log
