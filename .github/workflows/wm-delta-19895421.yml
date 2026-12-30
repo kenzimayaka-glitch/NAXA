@@ -1,4 +1,4 @@
-name: WideMeet · route de relecture fictive
+name: WideMeet · Pauses autorisées et silence · contrôle local
 on:
   push:
     branches: ['qa/widemeet-delta-19895421']
@@ -8,10 +8,9 @@ permissions:
 jobs:
   delta:
     runs-on: ubuntu-24.04
-    timeout-minutes: 49
+    timeout-minutes: 16
     env:
-      SOURCE: 2b0de9e7f13b008217136abc8de2787044022b65
-      LAB: 2b0de9e7f13b008217136abc8de2787044022b65
+      SOURCE: 85e4f657c65383f01fa9c61d8542371857d074f4
     steps:
       - name: Créer une clé de réception à usage unique
         id: key
@@ -39,50 +38,74 @@ jobs:
           keyfile=pathlib.Path(os.environ['RUNNER_TEMP'])/'receiver.pem'
           private=serialization.load_pem_private_key(keyfile.read_bytes(),password=None)
           keyfile.unlink()
-          name='wm-ai-16.capsule'
-          root='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/'
-          headers={'Authorization':'Bearer '+os.environ.pop('GH_TOKEN'),'Accept':'application/vnd.github.raw+json'}
-          def read(path):
-              with urllib.request.urlopen(urllib.request.Request(root+path+'?ref=qa%2Fwidemeet-delta-19895421',headers=headers),timeout=30) as res:
-                  return json.loads(res.read())
-          for attempt in range(52):
+          key=HKDF(hashes.SHA256(),32,None,b'wm-delta').derive(private.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('966a68b521ecfe3f554aa9be48676d68063316f763355769b70d16859254382b'))))
+          req=urllib.request.Request('https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/wm-delta.capsule?ref=qa%2Fwidemeet-delta-19895421',headers={'Authorization':'Bearer '+os.environ.pop('GH_TOKEN'),'Accept':'application/vnd.github.raw+json'})
+          for attempt in range(42):
               try:
-                  envelope=read(name)
+                  with urllib.request.urlopen(req,timeout=15) as response:
+                      data=json.loads(response.read())
                   break
-              except urllib.error.HTTPError as err:
-                  if err.code!=404:raise
-                  time.sleep(8)
-          else:raise SystemExit('Expired')
-          manifest=envelope['manifest']
-          assert hashlib.sha256(manifest.encode()).hexdigest()=='171609aa95a921d11bcf20fac6695206124d0ac0a2e1db060eef30f6ebacf69c'
+              except urllib.error.HTTPError as e:
+                  if e.code!=404:raise
+                  time.sleep(10)
+          else:raise SystemExit('No capsule')
+          manifest=data['manifest']
+          assert hashlib.sha256(manifest.encode()).hexdigest()=='4f4cf9ff2ccb6f88b6e572f653632bbdcc6d3823f866d1683b0e124737fec765'
+          files={}
+          for i,part in enumerate(data['parts']):
+              blob=base64.b64decode(part)
+              payload=AESGCM(key).decrypt(blob[:12],blob[12:],str(i).encode())
+              files.update(json.loads(zlib.decompress(payload)))
           expected=json.loads(manifest)
-          assert len(expected)==10
+          assert files.keys()==expected.keys()
           os.umask(0o077)
-          seen=set()
-          for k in range(envelope['size']):
-              part=read(name+str(k))
-              for i,entry in enumerate(part):
-                  block=base64.b64decode(entry)
-                  key=HKDF(hashes.SHA256(),32,None,b'wm-archive-v1').derive(private.exchange(X25519PublicKey.from_public_bytes(block[:32])))
-                  payload=AESGCM(key).decrypt(block[32:44],block[44:],(str(k)+'-'+str(i)).encode())
-                  for path,b in json.loads(zlib.decompress(payload)).items():
-                      assert path in expected
-                      seen.add(path)
-                      file=pathlib.Path(path)
-                      assert not file.is_absolute() and '..' not in file.parts
-                      file.parent.mkdir(parents=True,exist_ok=True)
-                      with file.open('ab') as out:out.write(base64.b64decode(b))
-          assert seen==expected.keys()
           for path,h in expected.items():
-              raw=pathlib.Path(path).read_bytes()
-              assert hashlib.sha1(b'blob '+str(len(raw)).encode()+bytes([0])+raw).hexdigest()==h
-          print("Verified files",len(seen))
+              raw=base64.b64decode(files[path])
+              assert hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\x00'+raw).hexdigest()==h
+              out=pathlib.Path(path)
+              assert not out.is_absolute() and '..' not in out.parts
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(raw)
+          print('Verified files',len(files))
           PY
-      - name: Vérifier la route interne
+      - name: Mesurer six segments sans aucun envoi
         run: |
-          node --experimental-strip-types scripts/widemeet/review-route.test.mjs > "$RUNNER_TEMP/result" 2>&1 || failed=yes
-          grep -Eo '^WM_ROUTE_HTTP_OK|review-route.test.mjs:[0-9]+|[A-Za-z]+Error|[0-9]+ !== [0-9]+' "$RUNNER_TEMP/result" | head -10 || true
-          test -z "${failed:-}"
-          grep -qx WM_ROUTE_HTTP_OK "$RUNNER_TEMP/result"
+          set -euo pipefail
+          umask 077
+          d="$RUNNER_TEMP"
+          sudo apt-get update -qq >/dev/null
+          sudo apt-get install -y -qq espeak-ng ffmpeg >/dev/null
+          python3 -m venv "$d/asr"
+          export PY="$d/asr/bin/python" MODEL="$d/model"
+          "$PY" -m pip install -q -r scripts/widemeet/asr-requirements.txt
+          mkdir "$MODEL"
+          for file in config.json model.bin tokenizer.json vocabulary.txt; do
+            curl --retry 2 -fsSL "https://huggingface.co/Systran/faster-whisper-small/resolve/536b0662742c02347bc0e980a01041f333bce120/$file" -o "$MODEL/$file"
+          done
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib
+          p=Path('scripts/widemeet/local-asr.py')
+          s=p.read_text()
+          assert s.count('"speech_pad_ms": 1000')==1
+          p.write_text(s.replace('"speech_pad_ms": 1000','"speech_pad_ms": 8000'))
+          print('WM_CONTEXT_DIGEST',hashlib.sha256(p.read_bytes()).hexdigest())
+          PY
+          ffmpeg -nostdin -v error -f lavfi -i anullsrc=channel_layout=mono:sample_rate=16000 -t 8 "$d/window.wav"
+          "$PY" scripts/widemeet/local-asr.py "$MODEL" "$d/window.wav" cue </dev/null 2>/dev/null | python3 -c "import json,sys; d=json.load(sys.stdin); assert d['segments']==[] and d['duration_ms']==8000;print('WM_SILENCE_NO_TEXT')"
+          rm -f "$d/window.wav"
+          for mode in --cue; do
+          for sample in --holdout --reference --meaning; do
+          echo "WM_SAMPLE_SET $mode $sample"
+          node scripts/widemeet/host/lab/voice-quality.mjs --native "$sample" "$mode" >"$d/result.log" 2>&1 || {
+            grep -E '^WM_(SAMPLE|STAGE|REUSE) [a-zA-Z0-9_ ]+$' "$d/result.log" || true
+            grep -oE 'voice-quality\.mjs:[0-9]+|^(AssertionError|TypeError|Error|RangeError)' "$d/result.log" | sed 's/^/WM_DIAG /' || true
+            exit 1
+          }
+          grep -x WM_WITHDRAWN_BEFORE_TRANSLATION "$d/result.log"
+          grep -E '^WM_SAMPLE [0-9 A-Z]+$' "$d/result.log"
+          grep -E '^WM_(CORPUS|VAD|DISPUTES) [A-Z0-9_ ]+$' "$d/result.log"
+          done
+          done
       - if: always()
-        run: rm -rf docs packages scripts "$RUNNER_TEMP/result" "$RUNNER_TEMP/receiver.pem"
+        run: rm -rf scripts packages "$RUNNER_TEMP/receiver.pem" "$RUNNER_TEMP/result.log" "$RUNNER_TEMP/model" "$RUNNER_TEMP/asr" "$RUNNER_TEMP/changed"
