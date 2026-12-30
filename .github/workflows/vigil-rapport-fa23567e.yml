@@ -1,4 +1,4 @@
-name: Vigil · rapports isolés
+name: Vigil · liaison isolée
 on:
   push:
     branches: [ci/vigil-rapport-fa23567e]
@@ -10,10 +10,10 @@ jobs:
   build:
     if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/vigil-rapport-fa23567e' && github.event_name == 'push' && github.run_attempt == 1
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
+    timeout-minutes: 12
     env:
-      SOURCE: ba2ff86f1fdfeae3586f0ca94c2790f0c5645b84
-      CHECKSUM: 0bdf89bdb2d36235aac3f455a6e6671d11bc898d302f24a9ccc98b67794dbebf
+      SOURCE: 60f589cb86479752692b22a0a399c765587de996
+      CHECKSUM: 01b3b9bf11ba9449f2eabf055b80a52925dcb115e637127119a6ede01e47efbe
       APP: vigil-android
     steps:
       - name: Préparer le canal éphémère du runner
@@ -66,7 +66,7 @@ jobs:
           f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
           key=X25519PrivateKey.from_private_bytes(f.read_bytes())
           f.unlink()
-          assert data[:32].hex()=='1dc8f3c914820ec1918aee8a8991bae74dc07d37a24b7c882e446cba4eae574a'
+          assert data[:32].hex()=='4f3dc8d379d079430d2ad7c13ab7822cd5f28ebb3f7257c7a22951724c0f0e21'
           secret=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
           aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(secret)
           plain=AESGCM(aes).decrypt(data[32:44],data[44:],(os.environ['GITHUB_RUN_ID']+':'+os.environ['GITHUB_SHA']+':'+os.environ['SOURCE']).encode())
@@ -84,65 +84,19 @@ jobs:
           (Path(os.environ["RUNNER_TEMP"])/"manifest.json").write_text(json.dumps(pkg["manifest"]))
           print('SOURCE_OK',len(pkg['manifest']))
           PY
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.14.3'
-          cache-disabled: true
-      - name: Compiler les contrôles ciblés de Vigil
-        id: compile
+      - name: Identité, offre et rapport sur PostgreSQL 17 sans réseau
         run: |
-          set -eu
-          sudo chown "$(id -u):$(id -g)" /dev/kvm
-          sudo chmod 600 /dev/kvm
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;35.0.0' 'platform-tools' >/dev/null
-          cat > "$RUNNER_TEMP/central.gradle" <<'EOF'
-          settingsEvaluated { s ->
-              [s.pluginManagement.repositories, s.dependencyResolutionManagement.repositories].each { repos ->
-                  def mirror=repos.maven { url=uri('https://maven-central.storage-download.googleapis.com/maven2/') }
-                  repos.remove(mirror)
-                  repos.add(1,mirror)
-              }
-          }
-          allprojects { tasks.withType(Test).configureEach { systemProperty "robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2"; maxHeapSize="3g" } }
-          EOF
-          gradle -I "$RUNNER_TEMP/central.gradle" -p apps/android/naxa-security/standalone --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx5g -XX:ActiveProcessorCount=3 -Dfile.encoding=UTF-8" :naxa-security:assembleDebug :naxa-security:assembleDebugAndroidTest >"$RUNNER_TEMP/build.log" 2>&1 || { sed -nE 's/^e: .*\/([^/]+\.kt:[0-9]+).*/COMPILE_ERROR \1/p' "$RUNNER_TEMP/build.log" | head -12; exit 1;  }
-          cat > "$RUNNER_TEMP/test.sh" <<'END'
           set -euo pipefail
-          cd "$GITHUB_WORKSPACE"
-          device(){ adb -s emulator-5554 "$@"; }
-          test "$(device shell getprop ro.kernel.qemu | tr -d '\r')" = 1
-          pkg=cm.naxa.naxasecurity
-          ! device shell pm path "$pkg" | grep -q '^package:'
-          device install -t apps/android/naxa-security/build/outputs/apk/debug/*.apk
-          device install -t apps/android/naxa-security/build/outputs/apk/androidTest/debug/*.apk
-          trap 'device uninstall "$pkg.test" >/dev/null; device uninstall "$pkg" >/dev/null' EXIT
-          cd "$RUNNER_TEMP"
-          device shell am instrument -w -r -e class "$pkg.VigilReportProofTest" "$pkg.test/androidx.test.runner.AndroidJUnitRunner" > result
-          grep -E '^INSTRUMENTATION_STATUS: test=[a-zA-Z]+$' result | sort -u | sed 's/^.*test=/TEST_/' || :
-          grep -Eo 'OK \(10 tests\)|Vigil[A-Za-z]+.kt:[0-9]+|stack=[A-Za-z.0-9_$]+' result | head -48 || :
-          grep -q 'OK (10 tests)' result
-          END
-      - name: Rapports privés API 26
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          avd-name: vglabels26
-          api-level: 26
-          arch: x86_64
-          target: default
-          script: bash "$RUNNER_TEMP/test.sh"
-      - name: Rapports privés API 35
-        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          avd-name: vglabels35
-          api-level: 35
-          arch: x86_64
-          target: default
-          script: bash "$RUNNER_TEMP/test.sh"
-      - name: Retrait
-        if: always()
-        run: rm -f "$RUNNER_TEMP"/{result,one-use.key,manifest.json,build.log,test.sh,bridge.log,lab.err,verify.sqlite,quota.sqlite,bridge.sqlite}
+          db="vigil-$GITHUB_RUN_ID"
+          trap 'docker rm -f "$db" >/dev/null 2>&1 || true; rm -f "$RUNNER_TEMP/check" "$RUNNER_TEMP/manifest.json"' EXIT
+          docker run --rm --network none --name "$db" -e POSTGRES_DB=vigil_guard_lab -e POSTGRES_HOST_AUTH_METHOD=trust -d postgres:17 >/dev/null
+          for i in {1..60}; do
+            docker exec "$db" pg_isready -U postgres -d vigil_guard_lab -h 127.0.0.1 >/dev/null 2>&1 && break
+            sleep 1
+          done
+          if ! python3 docs/naxa-security/contracts/vigil-rapport-fa23567e/joint.py > "$RUNNER_TEMP/check" 2>&1; then
+            grep -E '^VIGIL_SQL_FAILURE [a-zA-Z0-9_.-]+ [ A-Za-z0-9_.]+$' "$RUNNER_TEMP/check" | head -3 || :
+            grep -Eo '[a-zA-Z]+[.]py", line [0-9]+|^[a-zA-Z]+Error|^AssertionError' "$RUNNER_TEMP/check" | head -10 || :
+            exit 1
+          fi
+          grep -E '^VIGIL_JOINT_OK [a-z0-9_= ]+$' "$RUNNER_TEMP/check"
