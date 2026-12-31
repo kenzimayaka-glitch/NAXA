@@ -1,0 +1,56 @@
+name: GrillaD · Provenance du lecteur système Google
+on:
+  push:
+    branches: [ci/grillad-15-immersif-20261229]
+    paths: ['.github/workflows/grillad-lecteur26-lab.yml']
+permissions: {}
+jobs:
+  diagnostic:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/grillad-15-immersif-20261229' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Provenance du lecteur système Google
+        run: |
+          set -euo pipefail
+          umask 077
+          work=$(mktemp -d "$RUNNER_TEMP/reader.XXXXXXXX")
+          cleanup(){ rm -rf -- "$work"; test ! -e "$work"; echo LAB_PURGED; }
+          trap cleanup EXIT
+          cd "$work"
+          echo "LAB_KVM $(test -r /dev/kvm && test -w /dev/kvm && echo ready || echo not_direct)"
+          echo "LAB_SDK $(command -v sdkmanager)"
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/[3-9]* | grep -E '/[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          sdkmanager --list | grep -E '^ *system-images;android-(26|3[012345]);google_apis(_playstore)?;x86(_64)? ' | cut -c1-83 | sed 's/^/LAB_AVAILABLE /' || true
+          inspect(){
+            local sdk="$1" type="$2" abi="$3"
+            local id="system-images;android-$sdk;$type;$abi"
+            local base="$ANDROID_HOME/system-images/android-$sdk/$type/$abi"
+            echo "LAB_IMAGE $id"
+            sdkmanager --install "$id" > "$work/log" 2>&1 || { echo LAB_SDK_ERROR; tail -c 260 "$work/log"; return 1; }
+            grep -E '^(Pkg\.Revision|AndroidVersion\.ApiLevel|SystemImage\.Abi|SystemImage\.TagId|Pkg\.Desc)' "$base/source.properties" | sed 's/^/LAB_PROPERTY /'
+            file "$base/system.img" | sed 's/^/LAB_FORMAT /'
+            ls -1 "$base"/*.img | sed 's/^/LAB_CONTAINER /'
+            for img in "$base/system.img" "$base/product.img" "$base/system_ext.img"; do
+              test -e "$img" || continue
+              for p in / /system /product /system/product /system_ext /system/system_ext; do
+                for d in app priv-app; do
+                  root="$p/$d"
+                  names=$(debugfs -R "ls -p $root" "$img" 2>/dev/null | cut -d/ -f6 | grep -iE 'talkback|marvin|accessibilitysuite|androidaccessibility' || true)
+                  for app in $names; do
+                    echo "LAB_FOUND $root/$app"
+                    for apk in $(debugfs -R "ls -p $root/$app" "$img" 2>/dev/null | cut -d/ -f6 | grep -E '\.apk$'); do
+                      out="$work/original.apk"
+                      debugfs -R "dump $root/$app/$apk $out" "$img" 2>/dev/null
+                      echo "LAB_APK $(sha256sum "$out" | cut -d' ' -f1) $apk"
+                      "$bt/aapt" dump badging "$out" | grep -E "^(package:|sdkVersion:|targetSdkVersion:|native-code:)" | cut -c1-215 | sed 's/^/LAB_BADGE /'
+                      unzip -Z1 "$out" | awk '/^classes[0-9]*\.dex$/{n++} /^lib\//{c++} END{print "LAB_DEX",n+0,"LIB",c+0}'
+                      "$bt/apksigner" verify --verbose --print-certs "$out" 2>&1 | grep -E '^((Verified using v|Signer #1 certificate SHA-256 digest:|DOES NOT VERIFY|ERROR:))' | cut -c1-132 | sed 's/^/LAB_CERT /' || true
+                      rm -f -- "$out"
+                    done
+                  done
+                done
+              done
+            done
+          }
+          inspect 35 google_apis_playstore x86_64
