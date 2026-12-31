@@ -1,5 +1,15 @@
 # NAXA Collect — continuité et contre-audit
 
+## 31/12/2026 — 18h39 Yaoundé · APK Collect 0.48 signé et déposé
+
+**🟢 Compilation Release connectée et signature officielle vérifiées.** Candidat Android `2e0bb47104b07895f3d6356b7b759dc222f9049b`, arbre produit `efe51aff445d20ed9f62c918806edb27699b9c43`. Les 136 blobs Android de construction ont été relus et vérifiés par leurs SHA Git, puis une nouvelle archive d'entrée de 1 540 864 octets, SHA-256 `b2ea25854d14a22ced73b0f56353c7cad27dd2e572cea28f4c83191819558506`, transférée sous enveloppe chiffrée. Aucun changement des sources.
+
+- [Compilation Jobly 53008795321](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/53008795321/job/164133213092) : empreinte historique du profil confirmée ; les quatre paramètres JOIN/NOTICE figurent dans les DEX.
+- [Signature Jobly 53009947511](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/53009947511/job/164136978448) : paquet `cm.naxa.collect`, version 0.48/code 48 ; certificat historique SHA-256 `edd24d6f2d638d471cfee2d303810985ee42581c2c7996307940a766850a1f9b`.
+- Fichier `NAXA Collect-0.48-code48.apk`, 11 734 842 octets, SHA-256 `e7e1634e17694fc6e3730e657ad358833b42e8909bea16fbbe6874aa5ed0c425`. Dépôt privé dans le dossier individuel NAXA Collect ; taille, empreinte et partage relus. L'ancien run attendant l'archive invalidée ne constitue pas le build livré.
+- Recettes réseau/terminal, mise à niveau et FCM distincts du raccordement JOIN/NOTICE ; le profil Firebase exact n'est pas injecté dans ce build. Aucune qualification physique ou homologation commerciale exhaustive déduite de la signature.
+
+
 ## 31/12/2026 — 18h17 Yaoundé · Profil JOIN/NOTICE rétabli
 
 **🟢 Configuration de compilation : 4/4 paramètres présents sur Jobly.** Les deux hôtes étaient déjà enregistrés. Les deux clés **publiques** RSA 3072 au format DER/SPKI ont été retrouvées dans la preuve de la [vérification indépendante du déploiement officiel](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/52815208724/job/163487354233), validées syntaxiquement et cryptographiquement, puis enregistrées dans les secrets du dépôt Jobly `NAXA` sous les noms `NAXA_COLLECT_JOIN_SPKI` et `NAXA_COLLECT_NOTICE_SPKI`. Les quatre noms JOIN/NOTICE ont été relus dans la liste des paramètres immédiatement après l'écriture.
