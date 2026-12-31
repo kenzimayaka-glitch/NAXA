@@ -1,4 +1,4 @@
-name: GrillaD · Google APIs Android 8 TCG
+name: GrillaD · Android 8 isolé et stabilisé
 on:
   push:
     branches: [ci/grillad-15-immersif-20261229]
@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - name: Google APIs Android 8 TCG
+      - name: Android 8 isolé et stabilisé
         run: |
           set -euo pipefail
           umask 077
@@ -169,7 +169,10 @@ jobs:
           adb start-server
           phone(){ timeout 60 adb -s emulator-5554 "$@"; }
           remove_lab(){
+            code=$?
+            trap - ERR
             set +e
+            echo "LAB_CLEANUP exit=$code"
             if phone get-state 2>/dev/null | grep -q device; then
               if [ -e "$work/active" ]; then
                 phone shell settings put secure accessibility_enabled 0
@@ -187,11 +190,12 @@ jobs:
             fi
             cd "$RUNNER_TEMP"
             cleanup
+            return "$code"
           }
           trap remove_lab EXIT
           trap 'echo LAB_STOP_LINE "$LINENO"' ERR
           export ANDROID_I_WANT_MY_TCG=yes
-          emu=("$ANDROID_HOME/emulator/emulator" -avd mobile26 -port 5554 -accel off -cores 2 -gpu swiftshader_indirect -no-window -no-snapshot -noaudio -no-boot-anim -no-metrics -skin 480x800)
+          emu=("$ANDROID_HOME/emulator/emulator" -avd mobile26 -port 5554 -accel off -cores 2 -memory 3072 -gpu swiftshader_indirect -no-window -no-snapshot -noaudio -no-boot-anim -no-metrics -skin 480x800)
           "${emu[@]}" >emulator.log 2>&1 &
           proc=$!
           for i in $(seq 1 245); do
@@ -205,28 +209,51 @@ jobs:
           abi=$(phone shell getprop ro.product.cpu.abilist | tr -d '\r')
           echo "LAB_TARGET_ABI $abi"
           echo "$abi" | grep -qw x86_64
-          phone shell svc wifi disable
-          phone shell svc data disable
-          phone shell input keyevent 82
+          echo LAB_SETTLE
+          sleep 28
+          phone shell cat /proc/meminfo | grep -E 'MemAvailable|MemTotal'
+          echo LAB_RADIO
+          phone shell settings put global airplane_mode_on 1
+          phone shell am broadcast -a android.intent.action.AIRPLANE_MODE --ez state true || echo LAB_AIRPLANE_EVENT_FAILED
+          sleep 8
+          for flag in wifi data; do
+            echo "LAB_RADIO $flag"
+            phone shell svc "$flag" disable || echo "LAB_RADIO_STATUS $flag $?"
+          done
+          sleep 6
+          echo LAB_OFFLINE
+          test "$(phone shell settings get global airplane_mode_on | tr -d '\r')" = 1
+          phone shell dumpsys connectivity >connectivity
+          grep -E 'Active default network|active default network|NetworkAgentInfo.*CONNECTED' connectivity | cut -c1-105 | head -5 || true
+          if grep -Eq 'NetworkAgentInfo.*[[:space:]]CONNECTED/' connectivity; then echo LAB_ONLINE; exit 9; fi
+          echo LAB_DISMISS
+          phone shell input keyevent 82 || echo LAB_DISMISS_FAILED
+          echo LAB_PRECHECK
           if phone shell pm list packages | grep -Fxq "package:$app"; then echo LAB_PREEXISTING; exit 5; fi
           phone shell pm path com.google.android.tts | sed 's/^/LAB_TTS /'
-          test "$(phone shell settings get secure enabled_accessibility_services | tr -d '\r')" = null
+          existing=$(phone shell settings get secure enabled_accessibility_services | tr -d '\r')
+          case "$existing" in ''|null) echo LAB_VIRGIN;; *) echo LAB_NOT_VIRGIN; exit 6;; esac
           echo "LAB_INSTALL normal debug-free API26"
-          timeout 90 adb -s emulator-5554 install "$reader" 2>&1 | tee result
+          timeout 200 adb -s emulator-5554 install "$reader" 2>&1 | tee result
           grep -q Success result
           touch installed
-          phone shell dumpsys package "$app" | grep -E 'versionCode=|versionName=|primaryCpuAbi=|secondaryCpuAbi=|userId=|pkgFlags=' | cut -c1-145 | sed 's/^/LAB_INSTALLED /'
-          uid=$(phone shell dumpsys package "$app" | sed -n 's/^ *userId=\([0-9]*\).*/\1/p' | head -1)
+          phone shell dumpsys package "$app" > pkgdata
+          grep -E 'versionCode=|versionName=|primaryCpuAbi=|secondaryCpuAbi=|userId=|pkgFlags=' pkgdata | cut -c1-145 | sed 's/^/LAB_INSTALLED /'
+          uid=$(cat pkgdata | sed -n 's/^ *userId=\([0-9]*\).*/\1/p' | head -1)
           test -n "$uid"
           echo "LAB_UID $uid"
           phone shell settings get secure tts_default_synth | sed 's/^/LAB_TTS_DEFAULT /'
           phone logcat -b events -c
+          echo LAB_ACTIVATE
           touch active
           phone shell settings put secure enabled_accessibility_services "$svc"
           phone shell settings put secure accessibility_enabled 1
-          sleep 35
+          sleep 50
           phone shell dumpsys accessibility | grep -iE 'bound services|TalkBackService|TouchExplorationEnabled|label=TalkBack' | cut -c1-165 | sed 's/^/LAB_SERVICE /' || true
           phone shell settings get secure touch_exploration_enabled | sed 's/^/LAB_EXPLORE /'
+          set +e
+          trap - ERR
+          echo LAB_NAV
           phone shell input keyevent BACK
           phone shell input keyevent HOME
           phone shell am start -W -a android.settings.SETTINGS | grep -E '^Status:|Activity:' | sed 's/^/LAB_SCREEN /'
@@ -236,5 +263,7 @@ jobs:
           grep -Ei 'tts_(v2_)?speak_(success|failure)' events | cut -c1-170 | sed 's/^/LAB_VOICE /' | head -n 16 || true
           phone logcat -b main -d -v tag | grep -Ei "TextToSpeech|TalkBackService" | tail -10 | cut -c1-150 | sed "s/^/LAB_SPEECH_DIAG /" || true
           phone logcat -b crash -d -v tag | grep -Ei 'FATAL EXCEPTION|NoClassDefFound|UnsatisfiedLinkError|java.lang.*Exception|com.google.android.marvin.talkback' | head -10 | cut -c1-151 | sed 's/^/LAB_DIAG /' || true
+          set -e
           grep -Eq "tts_(v2_)?speak_success.*\\[com.google.android.tts,$uid," events
+          grep -q '^ *versionName=15.0.0.639625893' pkgdata
           echo LAB_SPEECH_OK
