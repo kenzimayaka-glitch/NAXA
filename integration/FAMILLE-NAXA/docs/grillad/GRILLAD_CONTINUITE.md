@@ -133,3 +133,7 @@ REC-01 à REC-39 du cahier V1.5 maintenues. Compléments transversaux à constru
 - Reste : rendre disponible la révision exacte dans un circuit privé autorisé, exécuter les sept suites requises, compiler la Release, utiliser le certificat officiel et vérifier le fichier déposé.
 
 La livraison d’un APK signé n’est pas une preuve d’homologation fonctionnelle intégrale, de test physique ou de mise en production des réserves restantes. Préserver les acquis, les versions et les identités historiques ; ne pas répéter un contrôle vert sans régression constatée. Les statuts métier/UI/UX ci-dessus restent distincts de la livraison du binaire.
+
+## Arbitrage de reprise du 31/12/2026 à 19h17 WAT
+
+Le propriétaire souhaite récupérer le candidat Release le plus avancé pour la reprise ultérieure, sans attendre l'homologation complète. Les sept qualifications commerciales restent à prouver et doivent être distinguées de la remise pour reprise : aucun résultat non exécuté n'est déclaré réussi. L'identité de la révision, le certificat officiel, l'intégrité du binaire et la confidentialité du circuit de remise doivent être vérifiés. Le garde de signature historique demeure inchangé ; aucune signature ni publication de GrillaD n'est revendiquée dans cet arbitrage.
