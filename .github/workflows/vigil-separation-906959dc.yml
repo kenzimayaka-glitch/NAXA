@@ -1,173 +1,328 @@
-name: Vigil role boundaries
+name: Vigil native roles on synthetic state
 on:
   push:
     branches: [ci/vigil-separation-906959dc-20261231]
     paths: ['.github/workflows/vigil-separation-906959dc.yml']
 permissions: {}
 jobs:
-  check:
+  control:
     if: github.repository == 'kenzimayaka-glitch/NAXA' && github.event_name == 'push' && github.ref == 'refs/heads/ci/vigil-separation-906959dc-20261231' && github.run_attempt == 1
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 4
     steps:
-      - name: Public Vigil contracts and disposable role checks
+      - name: Kotlin client only, fake values in memory
         shell: bash
         run: |
           set -euo pipefail
           umask 077
-          work=$(mktemp -d /tmp/vigil-roles-XXXXXXXX)
-          cd "$work"
-          export PGHOST="$work" PGDATABASE=vigil_role_lab PGPORT=55471
-          export PATH="$(pg_config --bindir):$PATH"
-          cleanup() {
-            if test -s db/postmaster.pid; then pg_ctl -D db -m fast -w stop >/dev/null; fi
-            cd /
-            rm -rf -- "$work"
-            test ! -e "$work"
-            echo VIGIL_TEMP_REMOVED
+          dir=$(mktemp -d /tmp/vigil-kotlin-XXXXXXXX)
+          cd "$dir"
+          trap 'cd /; rm -rf -- "$dir"; test ! -e "$dir"; echo VIGIL_KOTLIN_REMOVED' EXIT
+          command -v kotlinc >/dev/null || { echo VIGIL_KOTLIN_ABSENT; exit 1; }
+          echo VIGIL_KOTLIN_PRESENT
+          # Public source snapshot: audreymendomo23-netizen/FAMILLE-NAXA at 906959dc424c2ad34551e78e1934e3e29ff7026d.
+          cat > VigilDestinationPolicy.kt <<'KOTLIN'
+          package cm.naxa.naxasecurity
+          
+          // Common entry policy for catalogue, search, shortcuts, drawer and restored destinations.
+          // This filter never replaces the RPC checks, including team, subscription and object scope.
+          private val ownerAreas=setOf("B1.12","B6.15","B6.16")
+          private val managementAreas=setOf(
+              "B4.15","B4.21","B4.22","B5.01","B5.02","B5.03","B5.04","B5.05","B5.06",
+              "B5.14","B5.15","B5.19","B5.20","B5.21","B5.22","B5.23","B5.24","B5.26",
+              "B5.27","B5.28","B5.30","B5.32"
+          )
+          private val backOffice=setOf("B5.01","B5.02","B5.03","B5.04","B5.20","B5.21","B5.22","B5.23","B5.24","B5.26","B5.27")
+          private val operationalAreas=setOf("B4.14","B4.16","B4.17","B4.18","B4.19",
+              "B5.07","B5.08","B5.09","B5.10","B5.11","B5.12","B5.13","B5.16","B5.17")
+          internal fun SecurityNativeState.permitsDestination(id:String):Boolean {
+              if(id !in ownerAreas && id !in managementAreas && id !in operationalAreas && id!="B5.31" && id!="B3.02")return true
+              val chosen=site?:return false
+              val active=session?:return false
+              if(chosen !in active.sites || !SecurityNativeContract.usable(active.expiresAt,active.authorityNow()))return false
+              return when(id) {
+                  in ownerAreas -> chosen.professional?.role=="owner"
+                  in backOffice -> chosen.canSupervise && currentOffer()?.erp==true
+                  in managementAreas -> chosen.canSupervise
+                  "B3.02","B5.31" -> chosen.canSupervise && currentOffer()?.multi==true
+                  else -> chosen.canSupervise || chosen.professional?.role=="operator"
+              }
           }
-          trap cleanup EXIT
-          base='https://raw.githubusercontent.com/audreymendomo23-netizen/FAMILLE-NAXA/906959dc424c2ad34551e78e1934e3e29ff7026d/docs/naxa-security/contracts'
-          while read -r part expected; do
-            curl -fsS --max-time 18 --proto '=https' "$base/$part-candidate.sql" -o "$part.sql"
-            test "$(git hash-object "$part.sql")" = "$expected"
-          done <<'PUBLIC'
-          backend 3f437d637cd6efdf9c5f30917a12f580e71e8599
-          operations 71c4a2b4548f8f3a395c73fa0d4a71113461714e
-          module-requests c3148f4d468433c5b4a85ea0cda7561c3390c50e
-          module-review 3db59475d4e4801c2a4bc156bc2c917490849d9f
-          attendance dc6dcf91437cf90a0eb99d6158ec960199e2b136
-          service-execution e5da38324813b2a6986a0c612c598b00bb36a706
-          field-operations 86449e75045b26fe94463aec1ea7cb81257b76e7
-          gateway-ingest 65b696e73e032039122654bb813f213ddce19432
-          safety-source 1eeaa519521efa5112d62303e5377dbfce1e3b24
-          trust-services 858b68e4d5d584910b38f8a8f4e5275f37e9cb79
-          case-report 67d4b5bc5badbc224714638d87e9b901791ef045
-          billing-status 10b3736a4dfda865bb7965b8b4849be5df160c05
-          erp-execution d19d5fafaa7802179555596b91d5914821f7ce54
-          livecare 82365ea4d607ff41fd97de1c5126110c16a2ac88
-          audit-access 5dcb9006c573e9e943451af33c6595a504e82315
-          PUBLIC
-          echo VIGIL_PUBLIC_PIN_OK_15
-          initdb -D db --auth-local=trust --auth-host=reject --encoding=UTF8 --locale=C >init.log 2>&1
-          printf "listen_addresses = ''\nunix_socket_directories = '%s'\nunix_socket_permissions = 0700\nport=55471\n" "$work" >>db/postgresql.conf
-          pg_ctl -D db -l "$work/server.log" -w start >/dev/null
-          createdb "$PGDATABASE"
-          cat > test.py <<'PY'
-          """Disposable Vigil role test, only public contracts. No institutional authentication."""
-          import os, subprocess, pathlib, re, sys, uuid, json
-          assert os.environ['GITHUB_REPOSITORY']=='kenzimayaka-glitch/NAXA'
-          assert os.environ['GITHUB_REF']=='refs/heads/ci/vigil-separation-906959dc-20261231'
-          assert os.environ['GITHUB_RUN_ATTEMPT']=='1'
-          assert os.environ["PGHOST"].startswith('/tmp/vigil-roles-')
-          assert os.environ["PGDATABASE"]=='vigil_role_lab'
-          def query(code,phase):
-              r=subprocess.run(["psql","-XqAt","-v","ON_ERROR_STOP=1","-v","VERBOSITY=verbose"],input=code,text=True,capture_output=True,timeout=40)
-              if r.returncode:
-                  print("VIGIL_FAIL",phase,*re.findall(r'ERROR:  [0-9A-Z]{5}|CHECK_[A-Z0-9_]+|line [0-9]+',r.stderr)[:5])
-                  sys.exit(1)
-              return r.stdout.strip()
+          KOTLIN
+          cat > VigilSiteMember.kt <<'KOTLIN'
+          package cm.naxa.naxasecurity
           
-          assert query("select inet_server_addr() is null and current_setting('listen_addresses')='' and to_regnamespace('auth') is null;","empty")=="t"
-          query("""create role anon nologin;
-          create role authenticated nologin;
-          create role service_role nologin;
-          create schema auth;
-          create schema sec_private;
-          grant usage on schema auth,sec_private to authenticated;
-          create table auth.users(id uuid primary key);
-          create function auth.uid() returns uuid language sql stable as $$select current_setting('vigil.lab_actor')::uuid$$;
-          ""","bootstrap")
-          for name in sys.argv[1:]:
-              query(pathlib.Path(name+".sql").read_text(),name)
-          print("VIGIL_ROLE_SCHEMA_OK",len(sys.argv)-1)
+          import kotlinx.coroutines.Dispatchers
+          import kotlinx.coroutines.withContext
+          import org.json.JSONArray
+          import org.json.JSONObject
           
-          def key(i):
-              return "'"+str(uuid.UUID(int=i))+"'"
-          o,s,t,b,c=[key(i) for i in [11,12,13,21,22]]
-          owner,manager,worker,viewer,peer,foreign=[key(i) for i in range(1,7)]
-          setup=f"""
-          begin;
-          insert into auth.users select ('00000000-0000-0000-0000-00000000000'||n)::uuid from generate_series(1,6) n;
-          insert into public.sec_organizations(id,name) values ({o},'Warehouse'),({b},'Annex');
-          insert into public.sec_sites(id,organization_id,name) values ({s},{o},'North'),({t},{o},'South'),({c},{b},'West');
-          insert into public.sec_memberships values
-           ({o},{owner},'owner',true),({o},{manager},'manager',true),({o},{worker},'operator',true),
-           ({o},{viewer},'viewer',true),({o},{peer},'owner',true),({b},{foreign},'manager',true),({b},{manager},'owner',true);
-          insert into public.sec_site_memberships values
-           ({o},{s},{owner},true),({o},{s},{manager},true),({o},{s},{worker},true),({o},{s},{viewer},true),
-           ({o},{s},{peer},true),({o},{t},{worker},true),({b},{c},{foreign},true),({b},{c},{manager},true);
-          """
-          def identity(actor):
-              return f"reset role;set local vigil.lab_actor={actor};set local role authenticated;"
-          def check(condition,label):
-              return f"if ({condition}) is not true then raise exception 'CHECK_{label}';end if;\n"
-          def block(body):
-              return "do $$ declare v jsonb;begin "+body+" end $$;\n"
-          def deny(call,expect,label):
-              return f"begin perform {call};raise exception 'CHECK_{label}';exception when sqlstate '{expect}' then null;end;\n"
-          def op(event,org=o,site=s,target=worker,enabled=False,operation='site_member'):
-              detail=json.dumps(dict(enabled=enabled,reason="Roster"))
-              return f"public.sec_service_action({org},{site},{key(event)},'{operation}',{target},'{detail}')"
-          def bill(org=o,site=s):
-              return f"public.sec_billing_status({org},{site})"
-          def members(org=o,site=s):
-              return f"public.sec_site_members({org},{site})"
+          internal data class VigilSiteMember(val user:String,val role:String,val active:Boolean)
           
-          sql=setup
-          for actor,role in [(owner,"owner"),(manager,"manager"),(worker,"operator"),(viewer,"viewer")]:
-              body=check(f"sec_private.field_role({o},{s})='{role}'","FIELD")
-              body+=check(f"jsonb_array_length({members()})="+("5" if actor==owner else "0"),"ROSTER")
-              if actor==viewer:
-                  body+=deny(bill(),"42501","VIEWER")
-              else:
-                  body+="v:="+bill()+";"
-                  body+=check(f"v->>'actor_id'={actor} and v->>'site_id'={s} and v->>'status'='not_subscribed' and v->>'can_allocate'='"+("true" if actor==owner else "false")+"' and v->>'covered'='false'","BILL")
-              if actor!=owner:
-                  body+=deny(op(41),"42501","ONLY_OWNER")
-              sql+=identity(actor)+block(body)
-          sql+=identity(manager)+block(
-              check(f"{bill(b,c)}->>'can_allocate'='true' and {bill()}->>'can_allocate'='false'","DUAL_ROLE")+
-              check(f"jsonb_array_length({members(b,c)})=2","SECOND_ORG")+
-              deny(op(42,site=t),"42501","SITE")+
-              deny(op(43,org=b,site=s),"42501","ORG")+
-              deny(op(44,operation="subscription"),"42501","ALLOCATION")+
-              check("(select count(*)=1 from public.sec_access_audit where outcome='denied' and operation='site_members_read')","DENIED_LOG"))
-          sql+=identity(owner)+block(
-              deny(op(45,target=owner),"22023","SELF")+
-              deny(op(46,target=peer),"42501","PEER")+
-              deny(op(47,target=foreign),"42501","EXTERNAL")+
-              deny(op(48,site=t),"42501","OTHER_SITE")+
-              "v:="+op(51)+";"+
-              check(f"v->>'state'='revoked' and v->>'target_id'={worker} and v->>'actor_id'={owner} and v={op(51)}","REVOKE")+
-              deny(op(51,enabled=True),"23505","CONFLICT")+
-              check("(select count(*)=1 from public.sec_site_admin_log) and (select count(*)=1 from public.sec_service_action_log)","ONE_ROW"))
-          sql+=identity(worker)+block(
-              deny(bill(),"42501","WITHDRAWN")+
-              check(f"sec_private.field_role({o},{s}) is null and sec_private.field_role({o},{t})='operator'","OTHER_SITE_HELD")+
-              check(f"(select count(*)=1 and bool_and(id={t}::uuid) from public.sec_sites)","SITE_RLS"))
-          sql+=identity(manager)+block(deny(op(51),"42501","OTHER_REPLAY")+
-              check("not exists(select from public.sec_site_admin_log) and not exists(select from public.sec_service_action_log)","NO_ADMIN_HISTORY"))
-          sql+=identity(owner)+block(
-              "v:="+op(52,enabled=True)+";"+check("v->>'state'='assigned'","RESTORE")+
-              check(f"{op(51)}->>'state'='revoked'","OLD_RECEIPT"))
-          sql+=identity(worker)+block(check(f"sec_private.field_role({o},{s})='operator' and (select count(*)=2 from public.sec_sites)","STILL_ASSIGNED"))
-          sql+=f"reset role;update public.sec_memberships set role='manager' where organization_id={o} and user_id={owner};"
-          sql+=identity(owner)+block(deny(op(52,enabled=True),"42501","LOST_OWNER")+
-              check(f"{bill()}->>'can_allocate'='false' and {members()}='[]'::jsonb and not exists(select from public.sec_site_admin_log)","LOST_ACCESS"))
-          sql+="reset role;"+block(check("""(select count(*)=2 from public.sec_site_admin_log)
-           and (select count(*)=2 from public.sec_service_action_log)
-           and (select count(*)=3 from public.sec_access_audit where operation='site_members_read' and outcome='denied')
-           and (select count(*)=2 from public.sec_access_audit where operation='site_members_read' and outcome='authorized')
-           and not exists(select from public.sec_subscriptions) and not exists(select from public.sec_payment_receipts)""","LEDGER"))
-          query(sql+"rollback;","roles")
-          assert query("select not exists(select from auth.users) and not exists(select from public.sec_access_audit) and not exists(select from public.sec_site_admin_log) and not exists(select from public.sec_service_action_log);","rollback")=="t"
-          print("VIGIL_SEPARATION_OK actors=6 orgs=2 sites=3 dual_role=1 roles=4 writes=2 replay=2 denied_calls="+str(sql.count("exception when sqlstate"))+" logged_reads=5 rollback=1")
-          PY
-          if ! python3 -I test.py backend operations module-requests module-review attendance service-execution field-operations gateway-ingest safety-source trust-services case-report billing-status erp-execution livecare audit-access >summary 2>errors; then
-            grep -E '^VIGIL_FAIL [a-z0-9_-]+( ERROR:  [A-Z0-9]{5}| CHECK_[A-Z0-9_]+| line [0-9]+)*$' summary || :
-            grep -Eo 'line [0-9]+|^[A-Za-z]+Error' errors | head -6 || :
+          internal suspend fun SecurityNativeApi.siteMembers(session:SecurityNativeSession,site:SecurityNativeSite):List<VigilSiteMember> =
+              withContext(Dispatchers.IO) {
+                  checkScope(session,site)
+                  val scope=JSONObject().put("p_org",site.organization).put("p_site",site.id)
+                  val result=JSONArray(call("/rest/v1/rpc/sec_site_members",session.token,scope))
+                  checkScope(session,site)
+                  val rows=(0 until result.length()).map { i ->
+                      val row=result.getJSONObject(i)
+                      if(row.has("organization_id")) check(row.getString("organization_id")==site.organization)
+                      if(row.has("site_id")) check(row.getString("site_id")==site.id)
+                      val role=row.getString("role")
+                      check(role.matches(Regex("[a-zA-Z0-9_-]{1,48}")))
+                      check(row.opt("site_active") is Boolean)
+                      VigilSiteMember(SecurityNativeContract.uuid(row.getString("user_id")),role,row.getBoolean("site_active"))
+                  }
+                  check(rows.distinctBy { it.user }.size==rows.size)
+                  rows
+              }
+          
+          // The roster RPC is owner-only. Consult just the current actor under RLS.
+          // The action still decides on the server using the current site and role.
+          internal suspend fun SecurityNativeApi.ownActiveRole(session: SecurityNativeSession, site: SecurityNativeSite): String = withContext(Dispatchers.IO) {
+              val scope = "organization_id=eq." + SecurityNativeContract.uuid(site.organization) + "&site_id=eq." + SecurityNativeContract.uuid(site.id)
+              val user = SecurityNativeContract.uuid(session.user)
+              fun own(table: String, filter: String, fields: String): JSONObject {
+                  SecurityNativeApi.checkScope(session, site)
+                  val query = "/rest/v1/" + table + "?" + filter + "&user_id=eq." + user +
+                      "&active=eq.true&select=organization_id,user_id,active," + fields + "&limit=2"
+                  val rows = JSONArray(SecurityNativeApi.call(query, session.token))
+                  SecurityNativeApi.checkScope(session, site)
+                  check(rows.length() == 1)
+                  return rows.getJSONObject(0).also { row ->
+                      check(row.getString("organization_id") == site.organization &&
+                          row.getString("user_id") == user && row.opt("active") == true)
+                  }
+              }
+              val organization = "organization_id=eq." + SecurityNativeContract.uuid(site.organization)
+              val actor = own("sec_memberships", organization, "role")
+              check(own("sec_site_memberships", scope, "site_id").getString("site_id") == site.id)
+              actor.getString("role").also { check(it.matches(Regex("[a-zA-Z0-9_-]{1,48}"))) }
+          }
+          KOTLIN
+          cat > PolicyFixture.kt <<'KOTLIN'
+          package cm.naxa.naxasecurity
+          import java.util.UUID
+          import java.time.OffsetDateTime
+          import org.json.JSONObject
+          
+          internal object BuildConfig { const val DEBUG=false }
+          internal class VigilServerClock(var now:Long=10) { fun latest()=now; fun earliest()=now }
+          internal data class VigilProfessional(val role:String,val teams:Set<String>)
+          internal data class SecurityNativeSite(val id:String,val organization:String,val name:String,
+           internal val professional:VigilProfessional?=null)
+          internal class SecurityNativeSession(val token:String,val user:String,val expiresAt:Long,val sites:List<SecurityNativeSite>,
+           internal val clock:VigilServerClock?=null) {
+           internal var renewal:String?=null
+           // The parameterless time source is exclusively for existing Debug fixtures.
+           fun authorityNow():Long=clock?.latest() ?: if(BuildConfig.DEBUG) System.currentTimeMillis() else Long.MAX_VALUE
+           fun serverNow():Long=clock?.earliest() ?: if(BuildConfig.DEBUG) System.currentTimeMillis() else error("Time unavailable")
+           fun validUntil(end:Long):Boolean=authorityNow()<minOf(end,expiresAt)
+           fun mediaEnd(grant:Long, view:Long):Long=minOf(expiresAt,grant,view)
+           fun remaining(end:Long):Long {
+            val stop=minOf(end,expiresAt)
+            val now=authorityNow()
+            return if(stop<=now) 0L else stop-now
+           }
+          }
+          
+          internal val SecurityNativeSite.canSupervise: Boolean
+              get() = when (professional?.role) {
+                  "owner", "manager" -> true
+                  null -> BuildConfig.DEBUG // old local instrumentation fixtures only
+                  else -> false
+              }
+          
+          
+          internal object SecurityNativeContract {
+           fun uuid(value:String):String {require(Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$").matches(value));return UUID.fromString(value).toString()}
+           fun usable(expires:Long,now:Long)=expires>now
+          }
+          internal object SecurityNativeApi {
+           internal fun checkScope(s:SecurityNativeSession,site:SecurityNativeSite){check(SecurityNativeContract.usable(s.expiresAt,s.authorityNow())&&site in s.sites)}
+              var calls=0
+              var feed:(String,JSONObject?)->List<JSONObject> = { _,_->error("no transport") }
+              fun call(path:String, token:String, args:JSONObject?=null):List<JSONObject> {
+                  calls++; check(token=="lab")
+                  return feed(path,args)
+              }
+          }
+          internal class SecurityNativeState(var session:SecurityNativeSession?,var site:SecurityNativeSite?) {
+              var generation=1
+              var offerRead=1L
+              var offer:VigilSiteOffer?=null
+          }
+          internal data class VigilSiteOffer(
+              val generation:Int, val organization:String, val siteId:String, val actor:String,
+              val end:Long, val erp:Boolean, val multi:Boolean
+          )
+          
+          internal fun SecurityNativeState.currentOffer():VigilSiteOffer? {
+              val active=session?:return null
+              val current=site?:return null
+              return offer?.takeIf { it.generation==generation && current.organization==it.organization &&
+                  current.id==it.siteId && active.user==it.actor && active.validUntil(it.end) &&
+                  current in active.sites && current.professional?.role in setOf("owner","manager") }
+          }
+          
+          internal fun SecurityNativeState.applySiteOffer(active:SecurityNativeSession, current:SecurityNativeSite,
+                                                          expected:Int, ticket:Long, data:JSONObject?) {
+              if(ticket!=offerRead || generation!=expected || session!==active || site!=current)return
+              offer=null
+              if(data==null || current.professional?.role !in setOf("owner","manager") || current !in active.sites)return
+              if(data.optString("actor_id")!=active.user || data.optString("organization_id")!=current.organization ||
+                  data.optString("site_id")!=current.id || data.opt("local_protection_unchanged")!=true ||
+                  data.optString("status")!="active" || data.opt("covered")!=true)return
+              val plan=data.optString("current_plan")
+              val multi=plan=="Business" || plan=="Professional"
+              val erp=plan=="Professional"
+              if(!multi || data.opt("multisite_entitled")!=multi || data.opt("erp_entitled")!=erp)return
+              val end=runCatching{OffsetDateTime.parse(data.getString("current_ends_at")).toInstant().toEpochMilli()}.getOrNull()?:return
+              if(active.validUntil(end))offer=VigilSiteOffer(expected,current.organization,current.id,active.user,end,erp,multi)
+          }
+          KOTLIN
+          cat > Values.kt <<'KOTLIN'
+          package org.json
+          class JSONArray(val rows:List<JSONObject>){
+              fun length()=rows.size
+              fun getJSONObject(i:Int)=rows[i]
+          }
+          class JSONObject {
+              val data=mutableMapOf<String,Any>()
+              fun put(name:String,value:Any)=apply{data[name]=value}
+              fun has(name:String)=data.containsKey(name)
+              fun opt(name:String)=data[name]
+              fun optString(name:String)=data[name] as? String ?: ""
+              fun getString(name:String)=data.getValue(name) as String
+              fun getBoolean(name:String)=data.getValue(name) as Boolean
+          }
+          KOTLIN
+          cat > Sync.kt <<'KOTLIN'
+          package kotlinx.coroutines
+          object Dispatchers { object IO }
+          suspend fun <T> withContext(io:Dispatchers.IO, block:()->T):T = block()
+          KOTLIN
+          cat > Pilot.kt <<'KOTLIN'
+          package cm.naxa.naxasecurity
+          import org.json.JSONObject
+          import java.util.UUID
+          private fun key(id:Long)=UUID(0,id).toString()
+          private val actor=key(1)
+          private val a=SecurityNativeSite(key(4),key(2),"East",VigilProfessional("owner",setOf(key(7))))
+          private val b=SecurityNativeSite(key(5),key(3),"West",VigilProfessional("manager",setOf(key(8))))
+          private val clock=VigilServerClock()
+          private fun session(sites:List<SecurityNativeSite>)=SecurityNativeSession("lab",actor,1000,sites,clock)
+          private val s=session(listOf(a,b))
+          private val api=SecurityNativeApi
+          private fun row(x:SecurityNativeSite)=JSONObject().put("user_id",actor).put("organization_id",x.organization)
+              .put("active",true).put("site_id",x.id).put("role",x.professional!!.role)
+          private fun plan(x:SecurityNativeSite)=row(x).put("actor_id",actor).put("local_protection_unchanged",true)
+              .put("status","active").put("covered",true).put("current_plan","Professional")
+              .put("erp_entitled",true).put("multisite_entitled",true).put("current_ends_at","2090-01-01T00:00:00Z")
+          private val reserved=listOf("B1.12","B6.15","B6.16")
+          private val plans=listOf("B5.02","B5.31","B3.02")
+          private fun own(x:SecurityNativeSite){
+              api.feed={path,body->
+                  check(body==null)
+                  check(path.contains("organization_id=eq."+x.organization))
+                  check(path.contains("&user_id=eq."+actor+"&active=eq.true&"))
+                  check(path.endsWith("&limit=2"))
+                  when {
+                      path.startsWith("/rest/v1/sec_memberships?")->check(!path.contains("site_id="))
+                      path.startsWith("/rest/v1/sec_site_memberships?")->check(path.contains("site_id=eq."+x.id))
+                      else->error("unrelated operation")
+                  }
+                  listOf(row(x))
+              }
+          }
+          suspend fun main(){
+              val state=SecurityNativeState(s,a)
+              var gated=0
+              for(x in listOf(a,b)){
+                  own(x)
+                  check(api.ownActiveRole(s,x)==x.professional!!.role)
+                  state.site=x
+                  for(id in reserved){check(state.permitsDestination(id)==(x==a));gated++}
+                  check(state.permitsDestination("B5.28"))
+                  check(plans.none(state::permitsDestination))
+                  state.applySiteOffer(s,x,1,1L,plan(x))
+                  check(plans.all(state::permitsDestination))
+              }
+              check(api.calls==4)
+              state.site=a
+              check(plans.none(state::permitsDestination))
+              state.applySiteOffer(s,b,1,1L,plan(b))
+              check(plans.none(state::permitsDestination))
+              state.site=b
+              state.generation++
+              state.offerRead++
+              check(plans.none(state::permitsDestination))
+              state.applySiteOffer(s,b,1,1L,plan(b))
+              check(plans.none(state::permitsDestination))
+              val downgraded=a.copy(professional=VigilProfessional("manager",setOf(key(7))))
+              state.site=downgraded
+              check((reserved+plans+"B5.28").none(state::permitsDestination))
+              state.session=session(listOf(downgraded))
+              check(state.permitsDestination("B5.28") && (reserved+plans).none(state::permitsDestination))
+              val before=api.calls
+              check(runCatching{api.ownActiveRole(state.session!!,a)}.isFailure)
+              check(api.calls==before)
+              println("VIGIL_DUAL_OK own_calls=4 owner_controls="+gated+" stale_site=1 late_reply=1 downgraded=1")
+              var denied=0
+              for(level in listOf("sec_memberships","sec_site_memberships")){
+                  for(fault in listOf("empty","two","organization","user","inactive","invalid")){
+                      api.feed={path,_->
+                          val one=row(b)
+                          if(!path.startsWith("/rest/v1/"+level+"?"))listOf(one)
+                          else when(fault){
+                              "empty"->emptyList()
+                              "two"->listOf(one,one)
+                              "organization"->listOf(one.put("organization_id",a.organization))
+                              "user"->listOf(one.put("user_id",key(9)))
+                              "inactive"->listOf(one.put("active",false))
+                              else->if(level=="sec_memberships") listOf(one.put("role","invalid role")) else listOf(one.put("site_id",a.id))
+                          }
+                      }
+                      check(runCatching{api.ownActiveRole(s,b)}.isFailure)
+                      denied++
+                  }
+              }
+              println("VIGIL_OWN_OK refusals="+denied)
+              fun member()=row(a).put("site_active",true)
+              fun roster(rows:List<JSONObject>){
+                  api.feed={path,body->
+                      check(path=="/rest/v1/rpc/sec_site_members")
+                      check(body!!.getString("p_org")==a.organization && body.getString("p_site")==a.id)
+                      rows
+                  }
+              }
+              roster(listOf(member(),member().put("user_id",key(10)).put("role","manager").put("site_active",false)))
+              val entries=api.siteMembers(s,a)
+              check(entries.size==2 && entries[0].active && !entries[1].active)
+              val samples=listOf(listOf(member(),member()),listOf(member().put("organization_id",b.organization)),
+                  listOf(member().put("site_id",b.id)),listOf(member().put("site_active","true")),
+                  listOf(member().put("user_id","invalid")),listOf(member().put("role","bad role")))
+              for(values in samples){roster(values);check(runCatching{api.siteMembers(s,a)}.isFailure)}
+              api.feed={_,_->clock.now=1000;listOf(member())}
+              check(runCatching{api.siteMembers(s,a)}.isFailure)
+              val after=api.calls
+              check(runCatching{api.ownActiveRole(s,a)}.isFailure && api.calls==after)
+              check((reserved+plans+"B5.28").none(state::permitsDestination))
+              println("VIGIL_LIST_OK typed_rows=2 invalid_lists=6 expired_during_read=1 no_late_request=1")
+          }
+          KOTLIN
+          test "$(git hash-object VigilDestinationPolicy.kt)" = "8cbeea94124864a1924d563655a05b9c005b1e40"
+          test "$(git hash-object VigilSiteMember.kt)" = "34c920bfaf2ed6a65dd44dde61e0891179f6cbac"
+          echo VIGIL_KOTLIN_MATCH_2
+          if ! kotlinc *.kt -include-runtime -d check.jar >compile.log 2>&1; then
+            grep -Eo '[a-zA-Z]+[.]kt:[0-9]+:[0-9]+: error:.{0,70}' compile.log | head -6 || :
             exit 1
           fi
-          grep -Fx 'VIGIL_ROLE_SCHEMA_OK 15' summary
-          grep -E '^VIGIL_SEPARATION_OK [a-z0-9_= ]+$' summary
+          if ! java -jar check.jar >results 2>diagnostic; then
+            grep -Eo '[a-zA-Z]+[.]kt:[0-9]+' diagnostic | head -8 || :
+            exit 1
+          fi
+          grep -Fx 'VIGIL_DUAL_OK own_calls=4 owner_controls=6 stale_site=1 late_reply=1 downgraded=1' results
+          grep -Fx 'VIGIL_OWN_OK refusals=12' results
+          grep -Fx 'VIGIL_LIST_OK typed_rows=2 invalid_lists=6 expired_during_read=1 no_late_request=1' results
