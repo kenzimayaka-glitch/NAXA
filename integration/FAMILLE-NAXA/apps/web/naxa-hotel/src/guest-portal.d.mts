@@ -1,1 +1,0 @@
-export function hotelPortal(input?:{hotel:unknown;internal:unknown[];external:unknown[];asOf:number}):{status:'public_catalogue';entries:Array<{id:string;offers?:unknown[];destination?:string}>}|{status:'unavailable';reason:string};
