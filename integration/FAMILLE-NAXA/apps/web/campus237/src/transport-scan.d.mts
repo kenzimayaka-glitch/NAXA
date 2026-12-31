@@ -1,1 +1,0 @@
-export function transportScan(input?:{trip:unknown;assignment:unknown;actor:unknown;event:unknown;previous?:unknown;seenIds:unknown[]}):{status:'ready_for_server_transaction'|'offline_pending';eventId:string;delayed:boolean}|{status:'rejected';reason:string};
