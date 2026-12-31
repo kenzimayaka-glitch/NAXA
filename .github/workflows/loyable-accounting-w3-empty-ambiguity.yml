@@ -1,0 +1,87 @@
+name: Loyable empty qualified assertion preflight
+"on":
+  push:
+    branches: ['qa/loyable-accounting-w3-20261231']
+    paths: ['.github/workflows/loyable-accounting-w3-empty-ambiguity.yml']
+permissions:
+  contents: read
+jobs:
+  qualification-probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Empty official PG17.12 container, synthetic assertion predicate only
+        shell: bash
+        run: |
+          set -euo pipefail
+          image=docker.io/library/postgres@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
+          docker pull "$image"
+          digest="$(docker image inspect --format '{{index .RepoDigests 0}}' "$image")"
+          [[ "$digest" =~ ^(docker.io/library/)?postgres@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57$ ]]
+          name="empty-metadata-$GITHUB_RUN_ID"
+          cleanup() {
+            docker rm -fv "$name" >/dev/null 2>&1 || true
+            if ! docker container inspect "$name" >/dev/null 2>&1; then echo EMPTY_CONTAINER_REMOVED; else return 1; fi
+          }
+          trap cleanup EXIT
+          code="$(cat <<'ISOLATED'
+          umask 077
+          root="$(mktemp -d /tmp/empty-metadata.XXXXXXXX)"
+          cleanup_inner() {
+            if [ -f "$root/db/postmaster.pid" ]; then pg_ctl -D "$root/db" -m immediate -w stop >/dev/null; fi
+            rm -rf "$root"
+            test ! -e "$root" && echo EMPTY_CLUSTER_REMOVED
+          }
+          trap cleanup_inner EXIT
+          test "$(postgres --version)" = "postgres (PostgreSQL) 17.12 (Debian 17.12-1.pgdg13+1)"
+          initdb -A trust -D "$root/db" --no-locale -E UTF8 >/dev/null
+          pg_ctl -D "$root/db" -l "$root/log" -o "-c listen_addresses='' -c unix_socket_permissions=0700 -k $root" -w start >/dev/null
+          export PGHOST="$root" PGUSER=postgres PGDATABASE="empty_metadata_$JOB_RUN_ID"
+          createdb "$PGDATABASE"
+          test "$(psql -qXAt -v ON_ERROR_STOP=1 -c 'show server_version_num')" = 170012
+          test "$(psql -qXAt -v ON_ERROR_STOP=1 -c 'select inet_server_addr() is null')" = t
+          test -z "$(psql -qXAt -v ON_ERROR_STOP=1 -c 'show listen_addresses')"
+          test "$(stat -c %a "$root/.s.PGSQL.5432")" = 700
+          echo EMPTY_PG1712_SOCKET_ONLY_OK
+          psql -X -v ON_ERROR_STOP=1 <<'SQL'
+          BEGIN;
+          SET LOCAL plpgsql.check_asserts=on;
+          CREATE TABLE public.probe_payment(id integer PRIMARY KEY, due_id integer NOT NULL);
+          CREATE TABLE public.probe_declaration(id integer PRIMARY KEY, due_id integer NOT NULL);
+          DO $tests$
+          <<scenario_fixture>>
+          DECLARE
+            due_id integer:=41;
+            decl_id integer:=42;
+          BEGIN
+            ASSERT NOT EXISTS(SELECT 1 FROM public.probe_payment AS pay WHERE pay.due_id=scenario_fixture.due_id),'empty target clear';
+            INSERT INTO public.probe_payment(id,due_id) VALUES(1,99);
+            ASSERT NOT EXISTS(SELECT 1 FROM public.probe_payment AS pay WHERE pay.due_id=scenario_fixture.due_id),'other target does not match';
+            INSERT INTO public.probe_payment(id,due_id) VALUES(2,41);
+            ASSERT EXISTS(SELECT 1 FROM public.probe_payment AS pay WHERE pay.due_id=scenario_fixture.due_id),'matching payment detected';
+            DELETE FROM public.probe_payment AS pay WHERE pay.due_id=scenario_fixture.due_id;
+            ASSERT NOT EXISTS(SELECT 1 FROM public.probe_payment AS pay WHERE pay.due_id=scenario_fixture.due_id),'target payment absent after delete';
+            ASSERT (SELECT count(*) FROM public.probe_payment)=1,'other payment preserved';
+            INSERT INTO public.probe_declaration(id,due_id) VALUES(42,99);
+            ASSERT (SELECT count(*) FROM public.probe_declaration WHERE id=decl_id)=1,'distinct variable resolves despite unused same-name column';
+            BEGIN
+              PERFORM 1 FROM public.probe_payment WHERE due_id=due_id;
+              RAISE EXCEPTION 'original ambiguity not rejected';
+            EXCEPTION WHEN ambiguous_column THEN
+              RAISE NOTICE 'ORIGINAL_AMBIGUITY_REJECTED';
+            END;
+          END $tests$;
+          ROLLBACK;
+          SQL
+          test "$(psql -qXAt -v ON_ERROR_STOP=1 -c "select to_regclass('public.probe_payment') is null and to_regclass('public.probe_declaration') is null")" = t
+          echo EMPTY_AMBIGUITY_QUALIFICATION_ADVERSE_CASES_OK
+          echo EMPTY_ROLLBACK_VERIFIED
+          ISOLATED
+          )"
+          docker create --name "$name" --network none --user postgres --read-only \
+            --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777 --env "JOB_RUN_ID=$GITHUB_RUN_ID" \
+            --entrypoint /bin/sh "$image" -ec "$code" >/dev/null
+          test "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$name")" = none
+          test "$(docker inspect --format '{{.Config.User}}' "$name")" = postgres
+          echo EMPTY_NETWORK_NONE_NONROOT_OK
+          docker start -a "$name"
