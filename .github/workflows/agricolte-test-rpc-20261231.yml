@@ -1,0 +1,97 @@
+name: Agricolte · Liaison RPC locale fermée
+on:
+  push:
+    branches: ['ci/agricolte-bulk-20261230']
+    paths: ['.github/workflows/agricolte-test-rpc-20261231.yml']
+permissions: {}
+jobs:
+  isolated:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/agricolte-bulk-20261230' && github.event.repository.private == false && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Vérifier le routage local de services fictifs sans socket
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          cd "$work"
+          curl --fail --silent --show-error --proto '=https' --max-time 90 -o workerd.tgz 'https://registry.npmjs.org/@cloudflare/workerd-linux-64/-/workerd-linux-64-1.20260722.1.tgz'
+          python3 - <<'PY'
+          import base64,hashlib
+          assert "sha512-"+base64.b64encode(hashlib.sha512(open("workerd.tgz","rb").read()).digest()).decode()=="sha512-jvZ3k9fxcnEn04s80CgIYxQfpOyAiz/8qC42DP8EBa9tR27qWyg9wmm31zIobVlrgBZn/+8NfdP73avRGcQOjQ=="
+          PY
+          tar -xOzf workerd.tgz package/bin/workerd > workerd
+          chmod 0555 workerd
+          echo 'ec335fb3d5b961da1858f9be1d938608e3798532a0480c0de92a6bb00ec7749a  workerd' | sha256sum -c -
+          rm workerd.tgz
+          image='node@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202'
+          docker pull --quiet "$image" >/dev/null
+          cat > closed.mjs <<'JS'
+          import {WorkerEntrypoint} from "cloudflare:workers"
+          // Only an inert synthetic probe. No HTTP handler, AI binding, credential, or external dependency.
+          export class AgricolteReviewTest extends WorkerEntrypoint {
+            async rankKnownSignals(...args) {
+              if (args.length !== 0) return {v:1,status:"invalid_request"}
+              return {v:1,status:"closed"}
+            }
+          }
+          JS
+          cat > caller.mjs <<'JS'
+          export default {
+            async test(ctrl, env) {
+              const service=env.AGRICOLTE_REVIEW_TEST
+              if (!service || Object.keys(env).length!==1) throw Error("unexpected fixture binding")
+              function isReply(r,expected) {
+                if (r?.v!==1||r.status!==expected||Object.keys(r).sort().join(",")!=="status,v") throw Error("wrong RPC response")
+              }
+              isReply(await service.rankKnownSignals(),"closed")
+              console.log("AGRI_RPC_CLOSED")
+              isReply(await service.rankKnownSignals({approved:true,freeOnly:true}),"invalid_request")
+              isReply(await service.rankKnownSignals("synthetic","crop_review"),"invalid_request")
+              console.log("AGRI_RPC_NO_CALLER_PARAMETERS")
+              isReply(await service.rankKnownSignals(),"closed")
+              console.log("AGRI_RPC_STILL_CLOSED")
+            }
+          }
+          JS
+          cat > isolated.mjs <<'JS'
+          export default {
+            async test(ctrl, env) {
+              if (env.AGRICOLTE_REVIEW_TEST!==undefined||Object.keys(env).length) throw Error("unexpected binding")
+              console.log("AGRI_RPC_UNBOUND")
+            }
+          }
+          JS
+          cat > local.capnp <<'CAP'
+          using Workerd = import "/workerd/workerd.capnp";
+          const config :Workerd.Config = (
+            services = [
+              (name = "agri-closed", worker = (
+                compatibilityDate = "2025-04-01",
+                modules = [(name = "closed.mjs", esModule = embed "closed.mjs")]
+              )),
+              (name = "agri-caller", worker = (
+                compatibilityDate = "2025-04-01",
+                modules = [(name = "caller.mjs", esModule = embed "caller.mjs")],
+                bindings = [(name = "AGRICOLTE_REVIEW_TEST", service = (name = "agri-closed", entrypoint = "AgricolteReviewTest"))]
+              )),
+              (name = "agri-isolated", worker = (
+                compatibilityDate = "2025-04-01",
+                modules = [(name = "isolated.mjs", esModule = embed "isolated.mjs")]
+              ))
+            ],
+            sockets = []
+          );
+          CAP
+          if grep -E 'fetch[ (]|\.run\(|\.env|^export default' closed.mjs; then exit 1; fi
+          echo AGRI_RPC_NO_HTTP_OR_MODEL_IN_SOURCE
+          sha256sum closed.mjs local.capnp
+          docker run --rm --pull never --network none --cap-drop ALL --security-opt no-new-privileges --read-only --user "$(id -u):$(id -g)" --tmpfs "/tmp:rw,noexec,nosuid,size=128m,uid=$(id -u),gid=$(id -g),mode=0700" --env HOME=/tmp --mount "type=bind,source=$work,target=/fixture,readonly" --workdir /fixture "$image" /fixture/workerd test local.capnp 2>&1 | tee "$RUNNER_TEMP/agri-rpc-$GITHUB_RUN_ID.txt"
+          for marker in AGRI_RPC_CLOSED AGRI_RPC_NO_CALLER_PARAMETERS AGRI_RPC_STILL_CLOSED AGRI_RPC_UNBOUND; do
+            grep -Fq "$marker" "$RUNNER_TEMP/agri-rpc-$GITHUB_RUN_ID.txt"
+          done
+          rm "$RUNNER_TEMP/agri-rpc-$GITHUB_RUN_ID.txt"
+          echo AGRI_RPC_LOCAL_OK
