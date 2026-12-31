@@ -1,0 +1,150 @@
+name: Public workerd SQLite preflight
+on:
+  push:
+    branches: [ci/agricolte-bulk-20261230]
+    paths: ['.github/workflows/public-workerd-preflight.yml']
+permissions: {}
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Fetch only pinned public runtime and official image
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/workerd-public"
+          mkdir -p "$dir"
+          cd "$dir"
+          cat > runtime-lock.json <<'EOF'
+          {"name":"@cloudflare/workerd-linux-64","version":"1.20260722.1","url":"https://registry.npmjs.org/@cloudflare/workerd-linux-64/-/workerd-linux-64-1.20260722.1.tgz","integrity":"sha512-jvZ3k9fxcnEn04s80CgIYxQfpOyAiz/8qC42DP8EBa9tR27qWyg9wmm31zIobVlrgBZn/+8NfdP73avRGcQOjQ=="}
+          EOF
+          curl --fail --silent --show-error --proto '=https' --max-time 90 -o runtime.tgz 'https://registry.npmjs.org/@cloudflare/workerd-linux-64/-/workerd-linux-64-1.20260722.1.tgz'
+          python3 - <<'PY'
+          import hashlib,base64,json
+          lock=json.load(open('runtime-lock.json'))
+          assert 'sha512-'+base64.b64encode(hashlib.sha512(open('runtime.tgz','rb').read()).digest()).decode()==lock['integrity']
+          print('PUBLIC_WORKERD_PACKAGE_PIN_OK',lock['version'],lock['integrity'])
+          PY
+          tar -xOzf runtime.tgz package/bin/workerd > workerd
+          chmod 0555 workerd
+          sha256sum workerd
+          docker pull node@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202
+      - name: Generic SQLite DO test fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/workerd-public"
+          cat > worker.js <<'EOF'
+          export class Counter {
+            constructor(state) {
+              this.storage = state.storage;
+              this.sql = state.storage.sql;
+              this.sql.exec("CREATE TABLE IF NOT EXISTS public_counter (id TEXT PRIMARY KEY, n INTEGER NOT NULL)");
+            }
+            async fetch(request) {
+              const mode = new URL(request.url).pathname;
+              if (mode === "/read") return Response.json(this.sql.exec("SELECT id,n FROM public_counter ORDER BY id").toArray());
+              if (mode === "/rollback") {
+                try {
+                  this.storage.transactionSync(() => {
+                    this.sql.exec("INSERT INTO public_counter VALUES (?, ?)", "rollback", 1);
+                    throw new Error("expected rollback");
+                  });
+                  throw new Error("rollback callback did not throw");
+                } catch (e) {
+                  if (e.message !== "expected rollback") throw e;
+                }
+                await this.storage.sync();
+                return Response.json({rolledBack: true});
+              }
+              if (mode === "/commit") {
+                this.storage.transactionSync(() => this.sql.exec("INSERT INTO public_counter VALUES (?, ?)", "committed", 7));
+                await this.storage.sync();
+                return Response.json({committed: true});
+              }
+              return new Response("invalid", {status: 404});
+            }
+          }
+          export default {fetch(request, env) { return env.COUNTER.get(env.COUNTER.idFromName("synthetic")).fetch(request); }};
+          EOF
+          cat > config.capnp <<'EOF'
+          using Workerd = import "/workerd/workerd.capnp";
+          const config :Workerd.Config = (
+            services = [(name = "main", worker = .w), (name = "disk", disk = (path = "/tmp/do", writable = true))],
+            sockets = [(name = "http", address = "127.0.0.1:18787", http = (), service = "main")]
+          );
+          const w :Workerd.Worker = (
+            modules = [(name = "worker.js", esModule = embed "worker.js")],
+            compatibilityDate = "2026-07-01",
+            bindings = [(name = "COUNTER", durableObjectNamespace = "Counter")],
+            durableObjectNamespaces = [(className = "Counter", uniqueKey = "generic-preflight", enableSql = true)],
+            durableObjectStorage = (localDisk = "disk")
+          );
+          EOF
+          cat > test.mjs <<'EOF'
+          import assert from 'node:assert/strict';
+          import os from 'node:os';
+          import {spawn, execFileSync} from 'node:child_process';
+          import {mkdirSync} from 'node:fs';
+          import {setTimeout as delay} from 'node:timers/promises';
+          assert.notEqual(process.getuid(),0);
+          assert.deepEqual(Object.keys(os.networkInterfaces()),['lo']);
+          assert.match(process.version,/^v24\./);
+          console.log('PUBLIC_WORKERD_ISOLATED_LOOPBACK_NONROOT');
+          const v=execFileSync('/fixture/workerd',['--version'],{encoding:'utf8'}).trim();
+          assert.match(v,/2026-07-22|1\.20260722\.1/);
+          console.log('PUBLIC_WORKERD_VERSION_OK',v);
+          mkdirSync('/tmp/do',{recursive:true});
+          let child;
+          async function get(path) {
+            const r=await fetch('http://127.0.0.1:18787'+path,{signal:AbortSignal.timeout(2000)});
+            assert.equal(r.status,200);
+            return r.json();
+          }
+          async function start() {
+            child=spawn('/fixture/workerd',['serve','/fixture/config.capnp'],{cwd:'/fixture',stdio:['ignore','inherit','inherit']});
+            for(let i=0;i<50;i++){ if(child.exitCode!==null) throw Error('workerd exited'); try {await get('/read');return;}catch{await delay(100);} }
+            throw Error('workerd not ready');
+          }
+          async function stop() {if(!child)return;const c=child;child=undefined;if(c.exitCode===null&&c.signalCode===null){c.kill('SIGTERM');await new Promise(r=>c.once('exit',r));}}
+          try {
+            await start();
+            assert.deepEqual(await get('/read'),[]);
+            assert.deepEqual(await get('/commit'),{committed:true});
+            assert.deepEqual(await get('/rollback'),{rolledBack:true});
+            assert.deepEqual(await get('/read'),[{id:'committed',n:7}]);
+            console.log('PUBLIC_WORKERD_ATOMIC_ROLLBACK_OK');
+            await stop();
+            await start();
+            assert.deepEqual(await get('/read'),[{id:'committed',n:7}]);
+            console.log('PUBLIC_WORKERD_SQLITE_RESTART_OK');
+          } finally {await stop();}
+          EOF
+      - name: Inspect confinement before running public fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/workerd-public"
+          cid="$(docker create --network none --read-only --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp:rw,uid=1000,gid=1000,mode=0700,size=128m --mount "type=bind,source=$dir,target=/fixture,readonly" node@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 node /fixture/test.mjs)"
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          docker inspect "$cid" > "$RUNNER_TEMP/workerd-inspect.json"
+          python3 - <<'PY'
+          import os,json
+          c=json.load(open(os.environ['RUNNER_TEMP']+'/workerd-inspect.json'))[0]
+          assert c['HostConfig']['NetworkMode']=='none'
+          assert c['HostConfig']['ReadonlyRootfs'] is True
+          assert c['Config']['User']=='1000:1000'
+          assert not c['HostConfig']['Privileged']
+          assert len(c['Mounts'])==1 and c['Mounts'][0]['Destination']=='/fixture' and not c['Mounts'][0]['RW']
+          print('PUBLIC_WORKERD_CONTAINER_GUARD_OK')
+          PY
+          timeout 70s docker start -a "$cid"
+          test "$(docker inspect --format '{{.State.ExitCode}}' "$cid")" = 0
+      - name: Clean temporary fixture
+        if: always()
+        shell: bash
+        run: |
+          rm -rf "$RUNNER_TEMP/workerd-public" "$RUNNER_TEMP/workerd-inspect.json"
+          test ! -e "$RUNNER_TEMP/workerd-public"
+          echo PUBLIC_WORKERD_TEMP_CLEAN
