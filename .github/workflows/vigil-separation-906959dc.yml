@@ -1,0 +1,173 @@
+name: Vigil role boundaries
+on:
+  push:
+    branches: [ci/vigil-separation-906959dc-20261231]
+    paths: ['.github/workflows/vigil-separation-906959dc.yml']
+permissions: {}
+jobs:
+  check:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.event_name == 'push' && github.ref == 'refs/heads/ci/vigil-separation-906959dc-20261231' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Public Vigil contracts and disposable role checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work=$(mktemp -d /tmp/vigil-roles-XXXXXXXX)
+          cd "$work"
+          export PGHOST="$work" PGDATABASE=vigil_role_lab PGPORT=55471
+          export PATH="$(pg_config --bindir):$PATH"
+          cleanup() {
+            if test -s db/postmaster.pid; then pg_ctl -D db -m fast -w stop >/dev/null; fi
+            cd /
+            rm -rf -- "$work"
+            test ! -e "$work"
+            echo VIGIL_TEMP_REMOVED
+          }
+          trap cleanup EXIT
+          base='https://raw.githubusercontent.com/audreymendomo23-netizen/FAMILLE-NAXA/906959dc424c2ad34551e78e1934e3e29ff7026d/docs/naxa-security/contracts'
+          while read -r part expected; do
+            curl -fsS --max-time 18 --proto '=https' "$base/$part-candidate.sql" -o "$part.sql"
+            test "$(git hash-object "$part.sql")" = "$expected"
+          done <<'PUBLIC'
+          backend 3f437d637cd6efdf9c5f30917a12f580e71e8599
+          operations 71c4a2b4548f8f3a395c73fa0d4a71113461714e
+          module-requests c3148f4d468433c5b4a85ea0cda7561c3390c50e
+          module-review 3db59475d4e4801c2a4bc156bc2c917490849d9f
+          attendance dc6dcf91437cf90a0eb99d6158ec960199e2b136
+          service-execution e5da38324813b2a6986a0c612c598b00bb36a706
+          field-operations 86449e75045b26fe94463aec1ea7cb81257b76e7
+          gateway-ingest 65b696e73e032039122654bb813f213ddce19432
+          safety-source 1eeaa519521efa5112d62303e5377dbfce1e3b24
+          trust-services 858b68e4d5d584910b38f8a8f4e5275f37e9cb79
+          case-report 67d4b5bc5badbc224714638d87e9b901791ef045
+          billing-status 10b3736a4dfda865bb7965b8b4849be5df160c05
+          erp-execution d19d5fafaa7802179555596b91d5914821f7ce54
+          livecare 82365ea4d607ff41fd97de1c5126110c16a2ac88
+          audit-access 5dcb9006c573e9e943451af33c6595a504e82315
+          PUBLIC
+          echo VIGIL_PUBLIC_PIN_OK_15
+          initdb -D db --auth-local=trust --auth-host=reject --encoding=UTF8 --locale=C >init.log 2>&1
+          printf "listen_addresses = ''\nunix_socket_directories = '%s'\nunix_socket_permissions = 0700\nport=55471\n" "$work" >>db/postgresql.conf
+          pg_ctl -D db -l "$work/server.log" -w start >/dev/null
+          createdb "$PGDATABASE"
+          cat > test.py <<'PY'
+          """Disposable Vigil role test, only public contracts. No institutional authentication."""
+          import os, subprocess, pathlib, re, sys, uuid, json
+          assert os.environ['GITHUB_REPOSITORY']=='kenzimayaka-glitch/NAXA'
+          assert os.environ['GITHUB_REF']=='refs/heads/ci/vigil-separation-906959dc-20261231'
+          assert os.environ['GITHUB_RUN_ATTEMPT']=='1'
+          assert os.environ["PGHOST"].startswith('/tmp/vigil-roles-')
+          assert os.environ["PGDATABASE"]=='vigil_role_lab'
+          def query(code,phase):
+              r=subprocess.run(["psql","-XqAt","-v","ON_ERROR_STOP=1","-v","VERBOSITY=verbose"],input=code,text=True,capture_output=True,timeout=40)
+              if r.returncode:
+                  print("VIGIL_FAIL",phase,*re.findall(r'ERROR:  [0-9A-Z]{5}|CHECK_[A-Z0-9_]+|line [0-9]+',r.stderr)[:5])
+                  sys.exit(1)
+              return r.stdout.strip()
+          
+          assert query("select inet_server_addr() is null and current_setting('listen_addresses')='' and to_regnamespace('auth') is null;","empty")=="t"
+          query("""create role anon nologin;
+          create role authenticated nologin;
+          create role service_role nologin;
+          create schema auth;
+          create schema sec_private;
+          grant usage on schema auth,sec_private to authenticated;
+          create table auth.users(id uuid primary key);
+          create function auth.uid() returns uuid language sql stable as $$select current_setting('vigil.lab_actor')::uuid$$;
+          ""","bootstrap")
+          for name in sys.argv[1:]:
+              query(pathlib.Path(name+".sql").read_text(),name)
+          print("VIGIL_ROLE_SCHEMA_OK",len(sys.argv)-1)
+          
+          def key(i):
+              return "'"+str(uuid.UUID(int=i))+"'"
+          o,s,t,b,c=[key(i) for i in [11,12,13,21,22]]
+          owner,manager,worker,viewer,peer,foreign=[key(i) for i in range(1,7)]
+          setup=f"""
+          begin;
+          insert into auth.users select ('00000000-0000-0000-0000-00000000000'||n)::uuid from generate_series(1,6) n;
+          insert into public.sec_organizations(id,name) values ({o},'Warehouse'),({b},'Annex');
+          insert into public.sec_sites(id,organization_id,name) values ({s},{o},'North'),({t},{o},'South'),({c},{b},'West');
+          insert into public.sec_memberships values
+           ({o},{owner},'owner',true),({o},{manager},'manager',true),({o},{worker},'operator',true),
+           ({o},{viewer},'viewer',true),({o},{peer},'owner',true),({b},{foreign},'manager',true),({b},{manager},'owner',true);
+          insert into public.sec_site_memberships values
+           ({o},{s},{owner},true),({o},{s},{manager},true),({o},{s},{worker},true),({o},{s},{viewer},true),
+           ({o},{s},{peer},true),({o},{t},{worker},true),({b},{c},{foreign},true),({b},{c},{manager},true);
+          """
+          def identity(actor):
+              return f"reset role;set local vigil.lab_actor={actor};set local role authenticated;"
+          def check(condition,label):
+              return f"if ({condition}) is not true then raise exception 'CHECK_{label}';end if;\n"
+          def block(body):
+              return "do $$ declare v jsonb;begin "+body+" end $$;\n"
+          def deny(call,expect,label):
+              return f"begin perform {call};raise exception 'CHECK_{label}';exception when sqlstate '{expect}' then null;end;\n"
+          def op(event,org=o,site=s,target=worker,enabled=False,operation='site_member'):
+              detail=json.dumps(dict(enabled=enabled,reason="Roster"))
+              return f"public.sec_service_action({org},{site},{key(event)},'{operation}',{target},'{detail}')"
+          def bill(org=o,site=s):
+              return f"public.sec_billing_status({org},{site})"
+          def members(org=o,site=s):
+              return f"public.sec_site_members({org},{site})"
+          
+          sql=setup
+          for actor,role in [(owner,"owner"),(manager,"manager"),(worker,"operator"),(viewer,"viewer")]:
+              body=check(f"sec_private.field_role({o},{s})='{role}'","FIELD")
+              body+=check(f"jsonb_array_length({members()})="+("5" if actor==owner else "0"),"ROSTER")
+              if actor==viewer:
+                  body+=deny(bill(),"42501","VIEWER")
+              else:
+                  body+="v:="+bill()+";"
+                  body+=check(f"v->>'actor_id'={actor} and v->>'site_id'={s} and v->>'status'='not_subscribed' and v->>'can_allocate'='"+("true" if actor==owner else "false")+"' and v->>'covered'='false'","BILL")
+              if actor!=owner:
+                  body+=deny(op(41),"42501","ONLY_OWNER")
+              sql+=identity(actor)+block(body)
+          sql+=identity(manager)+block(
+              check(f"{bill(b,c)}->>'can_allocate'='true' and {bill()}->>'can_allocate'='false'","DUAL_ROLE")+
+              check(f"jsonb_array_length({members(b,c)})=2","SECOND_ORG")+
+              deny(op(42,site=t),"42501","SITE")+
+              deny(op(43,org=b,site=s),"42501","ORG")+
+              deny(op(44,operation="subscription"),"42501","ALLOCATION")+
+              check("(select count(*)=1 from public.sec_access_audit where outcome='denied' and operation='site_members_read')","DENIED_LOG"))
+          sql+=identity(owner)+block(
+              deny(op(45,target=owner),"22023","SELF")+
+              deny(op(46,target=peer),"42501","PEER")+
+              deny(op(47,target=foreign),"42501","EXTERNAL")+
+              deny(op(48,site=t),"42501","OTHER_SITE")+
+              "v:="+op(51)+";"+
+              check(f"v->>'state'='revoked' and v->>'target_id'={worker} and v->>'actor_id'={owner} and v={op(51)}","REVOKE")+
+              deny(op(51,enabled=True),"23505","CONFLICT")+
+              check("(select count(*)=1 from public.sec_site_admin_log) and (select count(*)=1 from public.sec_service_action_log)","ONE_ROW"))
+          sql+=identity(worker)+block(
+              deny(bill(),"42501","WITHDRAWN")+
+              check(f"sec_private.field_role({o},{s}) is null and sec_private.field_role({o},{t})='operator'","OTHER_SITE_HELD")+
+              check(f"(select count(*)=1 and bool_and(id={t}::uuid) from public.sec_sites)","SITE_RLS"))
+          sql+=identity(manager)+block(deny(op(51),"42501","OTHER_REPLAY")+
+              check("not exists(select from public.sec_site_admin_log) and not exists(select from public.sec_service_action_log)","NO_ADMIN_HISTORY"))
+          sql+=identity(owner)+block(
+              "v:="+op(52,enabled=True)+";"+check("v->>'state'='assigned'","RESTORE")+
+              check(f"{op(51)}->>'state'='revoked'","OLD_RECEIPT"))
+          sql+=identity(worker)+block(check(f"sec_private.field_role({o},{s})='operator' and (select count(*)=2 from public.sec_sites)","STILL_ASSIGNED"))
+          sql+=f"reset role;update public.sec_memberships set role='manager' where organization_id={o} and user_id={owner};"
+          sql+=identity(owner)+block(deny(op(52,enabled=True),"42501","LOST_OWNER")+
+              check(f"{bill()}->>'can_allocate'='false' and {members()}='[]'::jsonb and not exists(select from public.sec_site_admin_log)","LOST_ACCESS"))
+          sql+="reset role;"+block(check("""(select count(*)=2 from public.sec_site_admin_log)
+           and (select count(*)=2 from public.sec_service_action_log)
+           and (select count(*)=3 from public.sec_access_audit where operation='site_members_read' and outcome='denied')
+           and (select count(*)=2 from public.sec_access_audit where operation='site_members_read' and outcome='authorized')
+           and not exists(select from public.sec_subscriptions) and not exists(select from public.sec_payment_receipts)""","LEDGER"))
+          query(sql+"rollback;","roles")
+          assert query("select not exists(select from auth.users) and not exists(select from public.sec_access_audit) and not exists(select from public.sec_site_admin_log) and not exists(select from public.sec_service_action_log);","rollback")=="t"
+          print("VIGIL_SEPARATION_OK actors=6 orgs=2 sites=3 dual_role=1 roles=4 writes=2 replay=2 denied_calls="+str(sql.count("exception when sqlstate"))+" logged_reads=5 rollback=1")
+          PY
+          if ! python3 -I test.py backend operations module-requests module-review attendance service-execution field-operations gateway-ingest safety-source trust-services case-report billing-status erp-execution livecare audit-access >summary 2>errors; then
+            grep -E '^VIGIL_FAIL [a-z0-9_-]+( ERROR:  [A-Z0-9]{5}| CHECK_[A-Z0-9_]+| line [0-9]+)*$' summary || :
+            grep -Eo 'line [0-9]+|^[A-Za-z]+Error' errors | head -6 || :
+            exit 1
+          fi
+          grep -Fx 'VIGIL_ROLE_SCHEMA_OK 15' summary
+          grep -E '^VIGIL_SEPARATION_OK [a-z0-9_= ]+$' summary
