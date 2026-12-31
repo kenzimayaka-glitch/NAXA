@@ -97,3 +97,11 @@ CDC §40, prompt, audit notifications et matrices synchronisés. Une mise à jou
 
 ## 24/12 — généralisation à toutes les applications
 Le 24/12/2026 à 01 h 10–11, Mayak généralise la règle à toutes les applications NAXA (18 avec NAXA TV). [Politique transverse obligatoire](../../POLITIQUE_TRANSVERSALE_MISE_A_JOUR_NAXA.md). Chaque notification de nouvelle version contient impérativement le numéro de version, le poids exact de l'APK et ses ajouts/nouveautés, améliorations et corrections ; bouton Télécharger et Plus tard. Les notes complètes sont disponibles au dépliage/détail. Même mécanisme sécurisé et preuve, appId/certificat/version distincts par produit. Aucun code ni mise à jour réelle. NAXA TV : P001–P207/S001–S252 préservés.
+
+
+## Livraison Android — point de reprise du 31/12/2026 à 19h04 WAT
+
+- 🟡 Compilation Release code 27 acquise : [52999142372](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/52999142372), révision `c259ba08868fb63c49b0359cc1ecbb11893ad173`.
+- APK commercial non signé et non déposé à cette date ; dossier Drive vide. Google/OTP/SMTP et Cast ne sont pas revendiqués comme qualifiés. La signature de ce candidat n'a pas été lancée.
+
+La livraison d’un APK signé n’est pas une preuve d’homologation fonctionnelle intégrale, de test physique ou de mise en production des réserves restantes. Préserver les acquis, les versions et les identités historiques ; ne pas répéter un contrôle vert sans régression constatée. Les statuts métier/UI/UX ci-dessus restent distincts de la livraison du binaire.

@@ -124,3 +124,12 @@ REC-01 à REC-39 du cahier V1.5 maintenues. Compléments transversaux à constru
 - GRD-020 : prédiction des ventes, CA et quantités utiles à préparer, basée sur historique confirmé ; estimation séparée du réalisé, qualité et données insuffisantes, aucune action autonome. Réutiliser NS PerformanceEngine.kt (blob f125b2f310987b037e1ba489a858a781d1e1a2f2) et ZIPPLE pilotage.mjs (6327042f05024a1c7c548a4552ac07ce9a35777d), lus comme candidats ; simplifier et adapter au service GRILLAD.
 - GRD-021 : notifications centre interne, alertes et point journalier, scope/rôle, préférences et déduplication ; push à qualifier, canaux externes non imposés. Réutiliser NS daily-briefing.tsx (a07adeefa7574740f13455a6386c1d5fc2de9bd6) et socle notifications. Aucune livraison distante prouvée.
 - REC-34 à REC-39 ajoutées. B3 porte CA/rapports/point journalier, B4 notifications et droits du personnel, B6 vidéo/prévisions et Connect ; B1/B5 portent habilitations et souscription. Jauge inchangée : aucun code GRILLAD, build, recette ou déploiement dans cette passe documentaire. Les tarifs ACCÈS/PREMIUM et les cinq familles restent inchangés.
+
+
+## Livraison Android — point de reprise du 31/12/2026 à 19h04 WAT
+
+- 🔴 APK commercial non signé et non déposé à cette date ; révision cumulée attestée `b1c89a1e5991cd3d37e283c4a0c4499897e46827` disponible chez Audrey.
+- Tentative d’import privée [53013343429](https://github.com/kenzimayaka-glitch/GrillaD-Recette/actions/runs/53013343429) arrêtée avant copie : dépôt de recette devenu public. Le retour au privé requiert une confirmation d’identité GitHub, non terminée. Pas de modification des contrôles ni de validation artificielle.
+- Reste : rendre disponible la révision exacte dans un circuit privé autorisé, exécuter les sept suites requises, compiler la Release, utiliser le certificat officiel et vérifier le fichier déposé.
+
+La livraison d’un APK signé n’est pas une preuve d’homologation fonctionnelle intégrale, de test physique ou de mise en production des réserves restantes. Préserver les acquis, les versions et les identités historiques ; ne pas répéter un contrôle vert sans régression constatée. Les statuts métier/UI/UX ci-dessus restent distincts de la livraison du binaire.

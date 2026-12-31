@@ -1484,3 +1484,14 @@ Aucun déploiement, migration production, paiement réel, compte ou secret modif
 ### 10/12/2026 — Exécution parallèle de finition, passe 2
 Commit 8364fd84dd0074e57de4b8888bebff7ce313a9e7 : si le flag GRILLAD V2 est explicitement activé, configuration d'issuer indisponible ou requête legacy ne peut plus entraîner nouvelle provision ; capability retirée si issuer absent, refus 503 avant réservation/Auth. Flag désactivé et accès historiques inchangés. Test négatif ajouté. Campagnes 48584233525 et 48584233546 IN_PROGRESS. Ne constitue pas le raccordement complet des transports natifs BOOTIK/NS/GRILLAD. Aucun flag activé.
 Aucun déploiement, migration hébergée, paiement réel ou compte réel. Maintenir NO GO commercial jusqu'à qualification terminale des critères exacts.
+
+
+## Livraison Android — point de reprise du 31/12/2026 à 19h04 WAT
+
+- 🟢 APK Release signé avec le certificat officiel et sauvegardé : My NAXA — 0.3.8, code 12, interne ; 11856607 octets | SHA-256 a368fabd9126c539a73255fe47c1a161628f2badbff7aaa019f8ce109cc29189
+- SHA-256 APK : `a368fabd9126c539a73255fe47c1a161628f2badbff7aaa019f8ce109cc29189`
+- Certificat SHA-256 : `efab8f4986bb36824b4f45679ef995bdf01aa7c618e0c0ba4e960213de9206d6`
+- Source : 6aad644b67b06cdf12fa946483e007c75e12dfa0; build https://github.com/kenzimayaka-glitch/NAXA/actions/runs/52999142372 ; signature https://github.com/kenzimayaka-glitch/NAXA/actions/runs/53010468645
+- Stockage : dossier individuel **My NAXA** sous NAXA – APK commerciaux, accès privé.
+
+La livraison d’un APK signé n’est pas une preuve d’homologation fonctionnelle intégrale, de test physique ou de mise en production des réserves restantes. Préserver les acquis, les versions et les identités historiques ; ne pas répéter un contrôle vert sans régression constatée. Les statuts métier/UI/UX ci-dessus restent distincts de la livraison du binaire.

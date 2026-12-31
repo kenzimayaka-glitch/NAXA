@@ -48,3 +48,16 @@ Les tests ont confirmé le blocage après suspension de l’adhésion, de l’or
 
 ### 24/12/2026 — Proposition de logo générée [P]
 Le fichier [naxa-btp-logo.png](./naxa-btp-logo.png), PNG RGBA 1312 × 1199 (blob `d664011154a51f8cb32393f75f0d540f8e8482f4`), est la **proposition visuelle candidate**. B intégrant un plan architectural, ocre chantier et bleu ardoise. Contrôle visuel effectué sur fond blanc, texte et symbole lisibles. L'identité, le slogan et la charte restent à faire valider par Mayak ; le PNG n'est pas un SVG vectoriel et ne constitue pas un jeu de ressources de production complet. Prévoir après validation des déclinaisons sombre, monogramme adaptatif Android, monochrome et signature horizontale à géométrie cohérente. Aucun code, changement de données ni déploiement.
+
+
+## Livraison Android — point de reprise du 31/12/2026 à 19h04 WAT
+
+- 🟢 APK Release signé avec le certificat officiel et sauvegardé : NAXA BTP — ajout 31/12/2026 18h00 WAT ; NAXA BTP-0.29-code29.apk | 11710334 octets
+- SHA-256 APK : `78b50788322c439f55cdeb936b9e3ca5a81e84418c06b75565deff61c1273730`
+- Certificat SHA-256 : `a56c862edd5ef41f7bfc5c47fc07e254072a932959fbef29c1f6d19c7605cf7d`
+- Source Android : 48290e3f0cb49e8b64a309919b70e8fd6020a77b (Audrey)
+- Compilation : https://github.com/kenzimayaka-glitch/NAXA/actions/runs/53002887089
+- Signature : https://github.com/kenzimayaka-glitch/NAXA/actions/runs/53004264461
+- Stockage : dossier individuel **NAXA BTP** sous NAXA – APK commerciaux, accès privé.
+
+La livraison d’un APK signé n’est pas une preuve d’homologation fonctionnelle intégrale, de test physique ou de mise en production des réserves restantes. Préserver les acquis, les versions et les identités historiques ; ne pas répéter un contrôle vert sans régression constatée. Les statuts métier/UI/UX ci-dessus restent distincts de la livraison du binaire.

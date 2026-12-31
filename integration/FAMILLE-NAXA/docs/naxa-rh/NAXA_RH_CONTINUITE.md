@@ -56,3 +56,12 @@ Consolidation du diagnostic : dernier candidat binaire prouvé [8d0145ab / 50853
 
 ### 22/12/2026 à 17h48 — décision porteur : exactement cinq onglets et le troisième mis en avant
 [Prompt corrigé commit b504755f](https://github.com/audreymendomo23-netizen/FAMILLE-NAXA/commit/b504755f9fb4c9144cb3d262468b20f553177b73) : exactement cinq onglets inférieurs ; le troisième central Activité est une destination métier réelle, visuellement mise en avant mais ni FAB, ni action prise de service, ni sixième onglet. Taille tactile ≥48dp, contraste, sémantique TalkBack/état actif et libellé, thème clair/sombre, texte agrandi, courte animation 150–250ms stable sans déplacement, préférence mouvement réduit. Cette décision explicite supplante toutes réserves/propositions antérieures à quatre ou « cinq par défaut » UNIQUEMENT sur nombre et emphase centrale ; toutes destinations/tâches/droits existants demeurent. La fiche RH03 conserve ses onglets internes. Aucun autre détail changé, aucun code/CI/production ni coût.
+
+
+## Livraison Android — point de reprise du 31/12/2026 à 19h04 WAT
+
+- APK signé déjà conservé : `NAXA-RH-0.9.13-22-688b5f5b.apk` (10828798 octets).
+- SHA-256 du fichier Drive : `f6c37e6382fc90b7720882b34d171497f2365862ce66d3354a70f48c1048f2f2`.
+- Stockage : dossier individuel **NAXA RH** sous NAXA – APK commerciaux (accès privé). Identité officielle et historique de signature préservés ; aucune recompilation ni nouvelle signature revendiquée dans ce bilan.
+
+La livraison d’un APK signé n’est pas une preuve d’homologation fonctionnelle intégrale, de test physique ou de mise en production des réserves restantes. Préserver les acquis, les versions et les identités historiques ; ne pas répéter un contrôle vert sans régression constatée. Les statuts métier/UI/UX ci-dessus restent distincts de la livraison du binaire.

@@ -1360,3 +1360,16 @@ Aucun déploiement, migration production, paiement réel, compte ou secret modif
 ### 10/12/2026 — Exécution parallèle de finition, passe 2
 Commit 8065cee18b701e924efdc58d14439bc606bfa3a1 : gate de release exige désormais f01-fixed-rpc lié au SHA/run/tentative exacte. Test ajouté au fichier policy.test.mjs exécuté par le workflow existant ; refuse absence, SHA étranger, doublon, failure ; ne confère jamais autorisation publication. Campagne 48584242584 QUEUED au relevé. F02/F03, transport hébergé et intégrations restent ouverts.
 Aucun déploiement, migration hébergée, paiement réel ou compte réel. Maintenir NO GO commercial jusqu'à qualification terminale des critères exacts.
+
+
+## Livraison Android — point de reprise du 31/12/2026 à 19h04 WAT
+
+- 🟢 APK Release signé avec le certificat officiel et sauvegardé : BootiK-0.1.17-code18.apk | 15605197 octets
+- SHA-256 APK : `06437f67b78eb1c5697d31d6195eb1d3962e0da53c1fe1bda0dd9e80192ff69a`
+- Certificat SHA-256 : `62b72c21af8adc47831bbaa36a5847f11d00587323560c5c87b9428545f26d1d`
+- Source exacte : da134c4658acfe5bd792a6ad22cb82dc665d1059
+- Compilation : https://github.com/kenzimayaka-glitch/NAXA/actions/runs/52982892090
+- Stockage : dossier individuel **BootiK** sous NAXA – APK commerciaux, accès privé.
+- Signature : [preuve groupée 52997878843](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/52997878843).
+
+La livraison d’un APK signé n’est pas une preuve d’homologation fonctionnelle intégrale, de test physique ou de mise en production des réserves restantes. Préserver les acquis, les versions et les identités historiques ; ne pas répéter un contrôle vert sans régression constatée. Les statuts métier/UI/UX ci-dessus restent distincts de la livraison du binaire.

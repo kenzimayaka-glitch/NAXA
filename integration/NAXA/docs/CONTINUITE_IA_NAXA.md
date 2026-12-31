@@ -3287,3 +3287,16 @@ Ces deux migrations et leur preuve concernent exclusivement Replay et la branche
 ### 17 décembre 2026 — DSF : recettes applicative, technique et fonctionnelle
 
 [Campagne 50095484614](https://github.com/audreymendomo23-netizen/NAXA/actions/runs/50095484614) : **3/3 jobs verts**. UI Compose Android : enregistrement via le sélecteur Android des modèles Normal et SMT avec nom et MIME attendus, et ouverture de l’URL publique DGI sans pièce jointe ni donnée de compte. Technique : fichiers originaux embarqués vérifiés sur empreinte et 51/51 assertions. Fonctionnel : dossiers synthétiques Normal/SMT, préparation/relecture/export/autorisation et preuve manuelle sans dépôt. L’[entrée publique DGI](https://github.com/audreymendomo23-netizen/NAXA/actions/runs/50094611139/job/154449696586) a répondu en lecture seule. Les résultats portent sur le candidat et les modèles embarqués de 2021 ; ils ne certifient pas l’acceptation officielle du modèle pour un exercice ni le dépôt d’une DSF réelle. La télétransmission automatique reste désactivée.
+
+
+## Livraison Android — point de reprise du 31/12/2026 à 19h04 WAT
+
+- 🟢 APK Release signé avec le certificat officiel et sauvegardé : NAXA +-1.0.8-code17.apk | 115754255 octets
+- SHA-256 APK : `29ef7e50057eb1ebab6b602719a28765b500e22ea0b5694cd615a83edd848ca5`
+- Certificat SHA-256 : `7a63082628aaeceee3d0965adb678939f5ef2c5de18d666172d3e300736c52b0`
+- Source exacte : 909c04492123b506c06072d5b12fb691998afa54
+- Compilation : https://github.com/kenzimayaka-glitch/NAXA/actions/runs/52985529258
+- Stockage : dossier individuel **NAXA +** sous NAXA – APK commerciaux, accès privé.
+- Signature : [preuve groupée 52997878843](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/52997878843).
+
+La livraison d’un APK signé n’est pas une preuve d’homologation fonctionnelle intégrale, de test physique ou de mise en production des réserves restantes. Préserver les acquis, les versions et les identités historiques ; ne pas répéter un contrôle vert sans régression constatée. Les statuts métier/UI/UX ci-dessus restent distincts de la livraison du binaire.

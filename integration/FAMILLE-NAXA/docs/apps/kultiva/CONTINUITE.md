@@ -747,3 +747,16 @@ Mandat: check exclusif AGRICOLTE, périmètre Android seulement. Rôles de revue
 
 ### Inventaire des destinations Compose — 11/12/2026
 Lecture directe MainActivity.kt, NativeNavigationDesign.kt, FarmScreen.kt, MarketScreen.kt, NativeStudioScreen.kt et CDC v0.5, base documentaire 9c884f5eb9b663c853adf981f1cba328605e2021. 43 interfaces distinctes non-placeholder: 4 racines, 7 hubs supplémentaires (hub:farm duplique racine Exploitation, hub:market et hub:assistant ne constituent pas de nouvelles interfaces), 6 sections FarmScreen, 5 MarketScreen, 18 NativeStudioScreen, 1 FarmTwinScreen, 2 profil/sauvegarde. Notifications est une destination générique Module sans métier, non comptée; tâche = dialogue de démonstration, non compté. Le profil et certains contenus restent de démonstration ou partiels; 43 ne signifie ni 43 pages métier achevées ni 43 recettes vertes. CDC ne fixe aucun total d'écrans; proposition de planification 90 écrans distincts (47 nouveaux estimés), non validée par propriétaire ni cartographie exhaustive; ne pas traiter comme exigence acquise. CL02 0/76 qualifications intégrales inchangées. Rôles simulés architecte Android/UX et auditeur couverture fonctionnelle. Aucun changement fonctionnel, aucune compilation ou autre application. Prochaine action recommandée : cartographie exhaustive écran→exigences→route→actions→preuves et distinction complet/partiel/absent avant construction.
+
+
+## Livraison Android — point de reprise du 31/12/2026 à 19h04 WAT
+
+- 🟢 APK Release signé avec le certificat officiel et sauvegardé : Agricolte-0.2.4-code14.apk | 19889736 octets
+- SHA-256 APK : `e5bb910ecb092a256969435a1014476ea43300cd50be5ad52a59fd0aa5e20d58`
+- Certificat SHA-256 : `294d42e850badb2e6c3bac77daafe6ff12ab4999d5e75eb9ee50b0e05e852ce7`
+- Source exacte : a20f608b1a523ede44659ccfe6b7f0fc3210eb13
+- Compilation : https://github.com/kenzimayaka-glitch/NAXA/actions/runs/52985035661
+- Stockage : dossier individuel **Agricolte** sous NAXA – APK commerciaux, accès privé.
+- Signature : [preuve groupée 52997878843](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/52997878843).
+
+La livraison d’un APK signé n’est pas une preuve d’homologation fonctionnelle intégrale, de test physique ou de mise en production des réserves restantes. Préserver les acquis, les versions et les identités historiques ; ne pas répéter un contrôle vert sans régression constatée. Les statuts métier/UI/UX ci-dessus restent distincts de la livraison du binaire.

@@ -2273,3 +2273,16 @@ Aucun déploiement, migration hébergée, paiement réel ou compte réel. Mainte
 - Nouveau candidat `566a12f8` : [recette GoTrue par poste](https://github.com/audreymendomo23-netizen/FAMILLE-NAXA/actions/runs/50101911229), lecture par rôle sur deux sites et plusieurs postes, écriture autorisée au responsable de site et refus des écritures inter-sites ; environnement jetable, résultat à lire. [Nouvelle matrice 43](https://github.com/audreymendomo23-netizen/FAMILLE-NAXA/actions/runs/50101911288) et gates spécialisés déclenchés en parallèle.
 - B5-01, lecture seule : cinq passerelles actives différentes du candidat (Auth v52, Comptabilité v45, Parrainage v43, Promotions v44, Notifications v63). Le fichier de session commun des passerelles Auth et Parrainage concorde. Le candidat Auth ajoute notamment `ns_suspend_staff_b1` et la comptabilité référence `ns_can_manage_site` et `ns_inventory_items` : vérifier les contrats et prérequis SQL avant promotion. Aucune fusion ni déploiement effectué.
 - B1-06, lecture seule : le job `ns-attendance-inventory-observe-b1` est actif toutes les 15 min ; au relevé, 672 exécutions planifiées réussies sur sept jours. Cela prouve que l’observation est exécutée, pas qu’un nettoyage est autorisé ou réalisé. Le bundle Cleanup v4 correspond à la source ; le mode observation par défaut reste séparé du nettoyage contrôlé. Aucune suppression lancée.
+
+
+## Livraison Android — point de reprise du 31/12/2026 à 19h04 WAT
+
+- 🟢 APK Release signé avec le certificat officiel et sauvegardé : NAXA Services-0.3.10-code15.apk | 35546606 octets
+- SHA-256 APK : `f0a7982a78692821c890e838e4cbbce15e2df40ff0aefa7d8e54a2bc95a5da99`
+- Certificat SHA-256 : `ad8cdf74f2adb15c0eb6d9384247a8b02f867cca3fda4627afe5b73a2ef4e16d`
+- Source exacte : base 608da1175a7d33865202e18bb6f44628650fbcff + delta privé a186776c
+- Compilation : https://github.com/kenzimayaka-glitch/NAXA/actions/runs/52981764099
+- Stockage : dossier individuel **NAXA Services** sous NAXA – APK commerciaux, accès privé.
+- Signature : [preuve groupée 52997878843](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/52997878843).
+
+La livraison d’un APK signé n’est pas une preuve d’homologation fonctionnelle intégrale, de test physique ou de mise en production des réserves restantes. Préserver les acquis, les versions et les identités historiques ; ne pas répéter un contrôle vert sans régression constatée. Les statuts métier/UI/UX ci-dessus restent distincts de la livraison du binaire.

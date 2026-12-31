@@ -625,3 +625,15 @@ Raccordement de l'annuaire existant : poste des contacts, recherche par poste, f
 
 ## 28/11/2026 — V2-02 et V2-03 : reprise simultanée
 Run 46190690757 : trois replays rouges 141120547615/141120547719/141120548420 ; même timeout replay.mjs:1180, test attendait Comptable après avoir enregistré Responsable comptable dans l'annuaire. Correctif : vérifier la valeur actuelle et l'absence de l'ancienne, sans affaiblir l'assertion. Logs des trois replays : succès des scénarios V2-03 réactions, sondages, aperçu et lecture vidéo réelle Chromium, annonces et confirmation, audience et notifications avant le blocage Chat. Bulk 3 : fermeture des fiches et médias ouverts lors du changement de rubrique/fil, invalidation de fiche au rechargement, Android Compose et Web/PWA ; recette Chromium source et poste actualisé, navigation vers Annonces puis retour. Run précédent 46190529686 : B4 Android 141120039033 a échoué au contrôle positif de capture B6SecureWindowTest ; ne pas déduire une régression de FLAG_SECURE, ne pas affaiblir le test, attendre les jobs Android du candidat plus récent (Gate Android 141120547732 vert, B4/B6 Android non terminés au relevé). Aucune relance de SHA rouge, pas de déploiement, 16 actions inchangées. Les appels directs, présence et reçus complets restent des réserves V2-02 ; qualification Android spécifique V2-03 à prouver. 
+
+
+## Livraison Android — point de reprise du 31/12/2026 à 19h04 WAT
+
+- 🟢 APK Release signé avec le certificat officiel et sauvegardé : WideMeet — 0.1.15, code 16, configuration historique de production restaurée ; 58483724 octets | SHA-256 055004855661a15cb96afeedd248038b30a7a50b34ab1c392c0c1b9a32a3a000
+- SHA-256 APK : `055004855661a15cb96afeedd248038b30a7a50b34ab1c392c0c1b9a32a3a000`
+- Certificat SHA-256 : `cbdb4125a4d212c9395358eb0254c3692a7fac415b1e261bd5198d62072bd90c`
+- Source : 7aca7dca1c6320d73672ff64cf56bc490b50a13c ; build https://github.com/kenzimayaka-glitch/NAXA/actions/runs/53012065624 ; signature https://github.com/kenzimayaka-glitch/NAXA/actions/runs/53013113607
+- Stockage : dossier individuel **WideMeet** sous NAXA – APK commerciaux, accès privé.
+- Configuration historique de production restaurée pour la compilation ; preuves métier hébergées restantes distinctes.
+
+La livraison d’un APK signé n’est pas une preuve d’homologation fonctionnelle intégrale, de test physique ou de mise en production des réserves restantes. Préserver les acquis, les versions et les identités historiques ; ne pas répéter un contrôle vert sans régression constatée. Les statuts métier/UI/UX ci-dessus restent distincts de la livraison du binaire.

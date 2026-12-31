@@ -58,3 +58,15 @@
 
 ### 24/12/2026 — Proposition de logo générée [P]
 Le fichier [naxa-collect-logo.png](./naxa-collect-logo.png), PNG RGBA 1312 × 1199 (blob `0e6b3e94f90c1ce5a0031f0b1e1541f12964428d`), est la **proposition visuelle candidate**. C bicolore autour d'un reçu, identifiants visuels de collecte. Contrôle visuel effectué sur fond blanc, texte et symbole lisibles. L'identité, le slogan et la charte restent à faire valider par Mayak ; le PNG n'est pas un SVG vectoriel et ne constitue pas un jeu de ressources de production complet. Prévoir après validation des déclinaisons sombre, monogramme adaptatif Android, monochrome et signature horizontale à géométrie cohérente. Aucun code, changement de données ni déploiement.
+
+
+## Livraison Android — point de reprise du 31/12/2026 à 19h04 WAT
+
+- 🟢 APK Release signé avec le certificat officiel et sauvegardé : NAXA Collect — 0.48 code48 ; 11734842 octets | SHA-256 e7e1634e17694fc6e3730e657ad358833b42e8909bea16fbbe6874aa5ed0c425
+- SHA-256 APK : `e7e1634e17694fc6e3730e657ad358833b42e8909bea16fbbe6874aa5ed0c425`
+- Certificat SHA-256 : `edd24d6f2d638d471cfee2d303810985ee42581c2c7996307940a766850a1f9b`
+- Source : 2e0bb47104b07895f3d6356b7b759dc222f9049b ; profil JOIN/NOTICE 4/4 intégré, FCM et recette réseau distinctes.
+- Build https://github.com/kenzimayaka-glitch/NAXA/actions/runs/53008795321 ; signature https://github.com/kenzimayaka-glitch/NAXA/actions/runs/53009947511
+- Stockage : dossier individuel **NAXA Collect** sous NAXA – APK commerciaux, accès privé.
+
+La livraison d’un APK signé n’est pas une preuve d’homologation fonctionnelle intégrale, de test physique ou de mise en production des réserves restantes. Préserver les acquis, les versions et les identités historiques ; ne pas répéter un contrôle vert sans régression constatée. Les statuts métier/UI/UX ci-dessus restent distincts de la livraison du binaire.

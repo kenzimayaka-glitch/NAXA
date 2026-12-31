@@ -477,3 +477,16 @@ Cloudflare Pages, branche release/loyable-web-vp360-20261204, commit 110a05d7. T
 - OfflineSummaryCodec 7/7 en 1,354 s. Minimisation, limite de durée, rôles et sessions, solde négatif, dépassement, champs inattendus, relecture et expiration.
 - Ne pas ajouter ces 15 succès au compteur instrumenté. Le précédent 9/30 reste rattaché à 4c34faab. Parmi les 21 restants, huit ont maintenant une preuve JVM seule. Les 13 autres comprennent 7 parcours Drive UI, 2 stockages privés, 1 écran hors connexion, animation, lien et retour prédictif. Les 12 parcours connectés séparés exigent encore la pile de test isolée. La réception FCM et la restauration indépendante restent à établir.
 - Codex sans KVM. Relances sur API 28, arrêt du processus et redémarrage des services Android puis blocage du noyau avant instrumentation. Aucun succès supplémentaire sur appareil confirmé à ce point. Privilégier un appareil Android 14+ ou un environnement accéléré, avec la paire d’APK reconstruite pour 18bfb900. Ne pas utiliser les comptes de production.
+
+
+## Livraison Android — point de reprise du 31/12/2026 à 19h04 WAT
+
+- 🟢 APK Release signé avec le certificat officiel et sauvegardé : Loyable-0.1.24-code25.apk | 63729149 octets
+- SHA-256 APK : `5ddd6fec23636b2d116e034f6602499e993944c0354ecb9688d7be601bf5a707`
+- Certificat SHA-256 : `ee4ae58ceed87fdd9576f037f2bd3b2deadc0135051a2258000c31b77b86f493`
+- Source exacte : ef88f530c8e86ab4781f9773c1dcaeecefa4734f
+- Compilation : https://github.com/kenzimayaka-glitch/NAXA/actions/runs/52985270660
+- Stockage : dossier individuel **Loyable** sous NAXA – APK commerciaux, accès privé.
+- Signature : [preuve groupée 52997878843](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/52997878843).
+
+La livraison d’un APK signé n’est pas une preuve d’homologation fonctionnelle intégrale, de test physique ou de mise en production des réserves restantes. Préserver les acquis, les versions et les identités historiques ; ne pas répéter un contrôle vert sans régression constatée. Les statuts métier/UI/UX ci-dessus restent distincts de la livraison du binaire.

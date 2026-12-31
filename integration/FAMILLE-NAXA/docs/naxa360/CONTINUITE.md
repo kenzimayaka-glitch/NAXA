@@ -431,3 +431,12 @@ Commit ef5cb5ace3c744dcb14b63d58e5f432e2f8d176e (correction responsive et rappor
 
 ### 09/12/2026 — passe métier CRM-01/ORG-01/AUTO-07 : segmentation, territoire et onboarding
 Décision porteur : conserver le portail client et accélérer la construction métier. Rôle directeur Principal CRM & Customer Success Platform Architect, avec IAM et QA contradictoire. R : business_workspace transactionnel, publication indépendante, partyAccess, journal idempotent, UI Customer 360. C : politique de classification publiée par couples segment/territoire, affectation manuelle motivée, révision optimiste et historique ; politique onboarding versionnée par produit, étapes et délais relatifs UTC configurables, plan actif unique client/produit, soumission de preuve puis approbation indépendante ou retour, progression et échéances, affichage et commandes staff. Aucun changement automatique de propriétaire, aucun scoring sensible, aucune confirmation d'abonnement ou de paiement, aucune notification externe. Contrôle de fiche avant rejeu, refus alias, séparation portail ; six recettes composites domaine ajoutées. Les interfaces et commandes sont candidates, pas encore qualifiées CI/HTTP/Chromium. Pas de rétention ou d'usage canonique mesuré, pas de moteur d'affectation automatique ni service natif réel. PR #8 B9.8a distincte non fusionnée au dernier relevé ; run 48300630410 10/10 success confirmé. Prochain rôle Principal Data Integration Architect pour contractualisation des sources et raccordement effectif ; maintien NO GO. Aucun autre produit ni déploiement.
+
+
+## Livraison Android — point de reprise du 31/12/2026 à 19h04 WAT
+
+- APK signé déjà conservé : `NAXA-360-0.9.13-22.apk` (10038404 octets).
+- SHA-256 du fichier Drive : `6f06f2a36f66a1005c809864c70edcd180cbf79807efd976d7045ac87ebeb06c`.
+- Stockage : dossier individuel **NAXA 360** sous NAXA – APK commerciaux (accès privé). Identité officielle et historique de signature préservés ; aucune recompilation ni nouvelle signature revendiquée dans ce bilan.
+
+La livraison d’un APK signé n’est pas une preuve d’homologation fonctionnelle intégrale, de test physique ou de mise en production des réserves restantes. Préserver les acquis, les versions et les identités historiques ; ne pas répéter un contrôle vert sans régression constatée. Les statuts métier/UI/UX ci-dessus restent distincts de la livraison du binaire.

@@ -1304,3 +1304,14 @@ Reprise 84fe5ed0. Candidats intégrés sur main : 1431187e (contrôles B4/B5), d
 - assembleRelease et assembleDebugAndroidTest réussis en 9 min 38 s, 103 tâches (79 exécutées, 24 à jour), lintVitalRelease passé, pas de lintRelease exhaustif. Room a généré ScopedOutboxDb_Impl et ScopedOutboxDao_Impl. CotizContextTest exécuté par JUnit 4.13.2 sur les classes Gradle JVM, 1/1 réussi. Aucun test instrumenté exécuté sur appareil. Contrôle ZIP et identité des deux APK réussi.
 - SHA-256 release non signée : 9a68b674f1ad701fdd41cffd7f122ddd3d0c4067906d2008252fffaf5a148b5c. APK instrumentation : 9ee4c28ac9aefa4b99959487d5079774e8738669d62283612d023d3412792867. Artefacts de diagnostic uniquement. Ne pas publier. Passerelle et version CGU vides, paramètres PIN à zéro dans ce build. Contrôle release_config.py : rejet attendu, 10 cas synthétiques réussis.
 - Reprise : bash docs/cotiz/ci/run-qualification.sh sur runner indépendant configuré avec appareil, service PostgreSQL jetable et propriétés Gradle COTIZ validées. Ce script cible le contrôle de contexte, il ne certifie pas les parcours de bout en bout. Vérifier scanner, KYC, B2, gouvernance, médias, voix, FCM, paiement et droits réels, UI complète et accessibilité. Clé de signature non identifiée. Aucun déploiement ni migration persistante. Décision commerciale suspendue.
+
+
+## Livraison Android — point de reprise du 31/12/2026 à 19h04 WAT
+
+- 🟢 APK Release signé avec le certificat officiel et sauvegardé : CotiZ — 0.1.8, code 9, configuration de production partielle ; 13371801 octets | SHA-256 69fa8ae9aaa6e9f8ffccec43125850109278d0b9d3b0ee2f53bcc0defcca83d0
+- SHA-256 APK : `69fa8ae9aaa6e9f8ffccec43125850109278d0b9d3b0ee2f53bcc0defcca83d0`
+- Certificat SHA-256 : `0e1865f3d17fa93d3126b1a383278aa9a96feb9870e9c6f97e89f2bc36b583a9`
+- Source : 0a93ed37d7bc95c121ba141dfae3c078ed259532; build https://github.com/kenzimayaka-glitch/NAXA/actions/runs/53000134307 ; signature https://github.com/kenzimayaka-glitch/NAXA/actions/runs/53010468645
+- Stockage : dossier individuel **CotiZ** sous NAXA – APK commerciaux, accès privé.
+
+La livraison d’un APK signé n’est pas une preuve d’homologation fonctionnelle intégrale, de test physique ou de mise en production des réserves restantes. Préserver les acquis, les versions et les identités historiques ; ne pas répéter un contrôle vert sans régression constatée. Les statuts métier/UI/UX ci-dessus restent distincts de la livraison du binaire.

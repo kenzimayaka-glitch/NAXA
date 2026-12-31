@@ -396,3 +396,16 @@ HEAD 678ae10 : 19/19 jobs dédiés verts (46079485247, 46079485222, 46079485091)
 
 ## Correction du gate commun
 Sur c900b25, 5 workflows SECURITY verts (46079851603, 46079851679, 46079851620, 46079851601, 46079851643). Gate commun 46079851677 : serveur Playwright historique arrêté prématurément; générateur utilise @famille-kiosko-web au lieu de @famille/kiosko-web. Correction du filtre et activation des logs serveur. Ajout d'un job commun SECURITY Vite sur checkout indépendant non régénéré, 181 destinations x 3 largeurs. Le gate historique Next.js est maintenu et ne constitue pas une preuve SECURITY. RLS commune non modifiée. Recettes nouvelles à constater.
+
+
+## Livraison Android — point de reprise du 31/12/2026 à 19h04 WAT
+
+- 🟢 APK Release signé avec le certificat officiel et sauvegardé : Vigil by NAXA-0.1.4-code5.apk | 12929840 octets
+- SHA-256 APK : `df207c786206a2fa05c082086361d7d4c756471b4eaba5f02f49888d77a290cc`
+- Certificat SHA-256 : `364970e2214382222f03dd71d32ecb86fdb104c836b31b35554edce9235a0f6c`
+- Source exacte : 9dc920cffaedd30e545ffc393e127ad7329a8e84
+- Compilation : https://github.com/kenzimayaka-glitch/NAXA/actions/runs/52986120094
+- Stockage : dossier individuel **Vigil by NAXA** sous NAXA – APK commerciaux, accès privé.
+- Signature : [preuve groupée 52997878843](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/52997878843).
+
+La livraison d’un APK signé n’est pas une preuve d’homologation fonctionnelle intégrale, de test physique ou de mise en production des réserves restantes. Préserver les acquis, les versions et les identités historiques ; ne pas répéter un contrôle vert sans régression constatée. Les statuts métier/UI/UX ci-dessus restent distincts de la livraison du binaire.

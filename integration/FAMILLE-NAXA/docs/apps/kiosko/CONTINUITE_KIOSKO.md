@@ -464,3 +464,16 @@ Porte registre fonctionnel maintenue : 40 critères actifs ouverts, ne pas masqu
 - Reprise sur main 3dcc4b63c5024285d3e94bf6f0cf9773165484fb. Contrôles GitHub observés : 48513614389 SUCCESS 8/8 (ca361b98), 48513614150 SUCCESS Web (même SHA), 48513614171 18/18 jobs M01–M18 SUCCESS mais registre de fermeture FAILURE (149037868612) ; 48512589455 SUCCESS matrice et 48512589535 SUCCESS instrumenté (52531cd3), 48513372875 SUCCESS PostgreSQL (57bdb932, fixture import SECURITY). 48513364992/48513365045/48513365020 SUCCESS sur 6b7cf08f (avant dernière fixture). Ne pas propager ces résultats au nouveau commit.
 - Chromium 48513567805 et 48513614263 FAILURE. Log job 149037868547 : PASS récupération IndexedDB caisse/fournisseur et responsive ; timeout locator.selectOption sur région Agent / getByLabel('Ticket', exact:true), après envoi client. Hypothèse précise : label implicite enveloppant les options, nom accessible non stable, et attente de chargement asynchrone non explicite. Correction additive : noms accessibles stables des trois listes (établissement, ticket, état), attente du ticket réel et contrôle de la valeur sélectionnée, diagnostics de la console agent en cas d'échec ; aucune suppression d'assertion, aucun délai augmenté, aucun assouplissement de droits ni changement de règle métier. Cause définitive et recette UI restent à confirmer sur CI.
 - Registre maintenu sans promotion : {"S":8,"P":36,"L":16,"N":3}. Les 8 critères SMS restent suspendus, politique déclarative préservée. Reste BULK 5 : preuve Chromium support, média/partage écran et consentement réel, qualification matérielle et flux SECURITY réels, IA externe configurée et parité native, environnement hébergé. Aucun déploiement ni migration hébergée ni appel IA ni modification des applications donneuses.
+
+
+## Livraison Android — point de reprise du 31/12/2026 à 19h04 WAT
+
+- 🟢 APK Release signé avec le certificat officiel et sauvegardé : KiosKo-0.1.19-code20.apk | 15904827 octets
+- SHA-256 APK : `554193210c482890a44d6f95ff1c4ee0abb9c30b34d386eb5921b894a664a3a8`
+- Certificat SHA-256 : `ae528795d08e6615fa1f48bf341c75afbcc107f683ada0b66fdbea38a02648de`
+- Source exacte : de3c4b4f3e1616da4af3e94a9760eeb32e71f03f
+- Compilation : https://github.com/kenzimayaka-glitch/NAXA/actions/runs/52984574192
+- Stockage : dossier individuel **KiosKo** sous NAXA – APK commerciaux, accès privé.
+- Signature : [preuve groupée 52997878843](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/52997878843).
+
+La livraison d’un APK signé n’est pas une preuve d’homologation fonctionnelle intégrale, de test physique ou de mise en production des réserves restantes. Préserver les acquis, les versions et les identités historiques ; ne pas répéter un contrôle vert sans régression constatée. Les statuts métier/UI/UX ci-dessus restent distincts de la livraison du binaire.

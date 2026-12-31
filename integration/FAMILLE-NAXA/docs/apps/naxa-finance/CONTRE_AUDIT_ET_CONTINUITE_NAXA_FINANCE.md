@@ -6,3 +6,12 @@ Reprise: lire CDC V0.1 et prompt, puis matrice P/S; sur autorisation, construire
 
 ### 24/12/2026 — Proposition de logo générée [P]
 Le fichier [naxa-finance-logo.png](./naxa-finance-logo.png), PNG RGBA 1536 × 1024 (blob `4c1ef88b3e950d3d39756a86da0676966c7f3947`), est la **proposition visuelle candidate**. N géométrique à deux lignes de registre jade, mot-symbole NAXA Finance. Contrôle visuel effectué sur fond blanc, texte et symbole lisibles. L'identité, le slogan et la charte restent à faire valider par Mayak ; le PNG n'est pas un SVG vectoriel et ne constitue pas un jeu de ressources de production complet. Prévoir après validation des déclinaisons sombre, monogramme adaptatif Android, monochrome et signature horizontale à géométrie cohérente. Aucun code, changement de données ni déploiement.
+
+
+## Livraison Android — point de reprise du 31/12/2026 à 19h04 WAT
+
+- APK signé déjà conservé : `NAXA-Finance-0.44-44.apk` (55678881 octets).
+- SHA-256 du fichier Drive : `9b1e9fb55c83116f33a900ff379483734445e75322fc13f18dd28e598fdfd878`.
+- Stockage : dossier individuel **NAXA Finance** sous NAXA – APK commerciaux (accès privé). Identité officielle et historique de signature préservés ; aucune recompilation ni nouvelle signature revendiquée dans ce bilan.
+
+La livraison d’un APK signé n’est pas une preuve d’homologation fonctionnelle intégrale, de test physique ou de mise en production des réserves restantes. Préserver les acquis, les versions et les identités historiques ; ne pas répéter un contrôle vert sans régression constatée. Les statuts métier/UI/UX ci-dessus restent distincts de la livraison du binaire.
