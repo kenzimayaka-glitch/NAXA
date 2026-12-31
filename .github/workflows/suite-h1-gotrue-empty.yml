@@ -1,0 +1,61 @@
+name: SUITE H1 empty local GoTrue role preflight
+on:
+  push:
+    branches: [qa/suite-h1-gotrue-empty-preflight-20261231]
+    paths: ['.github/workflows/suite-h1-gotrue-empty.yml']
+permissions:
+  contents: read
+jobs:
+  empty:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/qa/suite-h1-gotrue-empty-preflight-20261231'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: supabase/setup-cli@afb1b15109756ea5cf9d8985a359d9095235ca2b
+        with:
+          version: 2.122.1
+      - name: Empty disposable PostgreSQL read-only preflight
+        run: |
+          set -eu
+          umask 077
+          export SUITE_PG_ROOT="$RUNNER_TEMP/suite-empty-pg"
+          npm install --silent --ignore-scripts --no-audit --no-fund --prefix "$SUITE_PG_ROOT" pg@8.16.3
+          mkdir "$RUNNER_TEMP/suite-gotrue-empty"
+          cd "$RUNNER_TEMP/suite-gotrue-empty"
+          supabase init > init.log 2>&1
+          trap 'cd "$RUNNER_TEMP/suite-gotrue-empty" && supabase stop --no-backup > stop.log 2>&1 || true' EXIT
+          supabase start -x studio,imgproxy,edge-runtime,logflare,vector,realtime,storage-api,postgres-meta,supavisor > start.log 2>&1
+          supabase status -o env > local.env 2>status.log
+          set -a
+          . ./local.env
+          set +a
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import {createRequire} from 'node:module';
+          const db=new URL(process.env.DB_URL);
+          assert.equal(db.hostname,'127.0.0.1');assert.equal(db.port,'54322');assert.equal(db.pathname,'/postgres');assert.equal(db.username,'postgres');
+          const pg=createRequire(process.env.SUITE_PG_ROOT+'/package.json')('pg');
+          const c=new pg.Client({connectionString:db.href});await c.connect();
+          try{
+            await c.query('BEGIN READ ONLY');
+            const r=(await c.query("select current_user='postgres' as postgres_login,current_setting('server_version_num')::int as version,rolsuper,rolcreaterole,rolinherit,rolbypassrls,current_setting('transaction_read_only')='on' as read_only from pg_roles where rolname=current_user")).rows[0];
+            assert.equal(r.read_only,true);assert.equal(r.postgres_login,true);
+            const empty=(await c.query("select to_regnamespace('famille_core') is null as no_family,to_regnamespace('suite_tariff') is null as no_tariff,not exists(select 1 from pg_roles where rolname='suite_site_runtime') as no_runtime")).rows[0];
+            assert.ok(Object.values(empty).every(Boolean));
+            const settings=(await c.query("select name,setting from pg_settings where name in ('createrole_self_grant','default_transaction_isolation') order by name")).rows;
+            const membership=(await c.query("select pg_has_role(current_user,'anon','MEMBER') as member_anon,pg_has_role(current_user,'authenticated','MEMBER') as member_authenticated")).rows[0];
+            console.log('SUITE_EMPTY_ATTESTATION',JSON.stringify({role:r,empty,settings,membership}));
+            await c.query('ROLLBACK');
+          }finally{await c.end()}
+          JS
+      - name: Cleanup
+        if: always()
+        run: |
+          if test -d "$RUNNER_TEMP/suite-gotrue-empty"; then
+            cd "$RUNNER_TEMP/suite-gotrue-empty"
+            supabase stop --no-backup > /dev/null 2>&1 || true
+          fi
+          rm -rf "$RUNNER_TEMP/suite-gotrue-empty" "$RUNNER_TEMP/suite-empty-pg"
