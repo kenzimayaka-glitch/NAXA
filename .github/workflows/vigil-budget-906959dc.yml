@@ -1,0 +1,347 @@
+name: Vigil contract reads
+on:
+  push:
+    branches: [ci/vigil-budget-906959dc-20261231]
+    paths: ['.github/workflows/vigil-budget-906959dc.yml']
+permissions: {}
+jobs:
+  android_reads:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/vigil-budget-906959dc-20261231' && github.event_name == 'push' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - name: Synthetic contract checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work=$(mktemp -d /tmp/vigil-contract-XXXXXXXX)
+          cd "$work"
+          cleanup() {
+            if test -s db/postmaster.pid; then pg_ctl -D db -m fast -w stop >/dev/null; fi
+            cd /
+            rm -rf -- "$work"
+            test ! -e "$work"
+            echo VIGIL_CLEAN
+          }
+          trap cleanup EXIT
+          # Public Android read methods from 906959dc424c2ad34551e78e1934e3e29ff7026d, with synthetic inputs
+          cat > Costs.kt <<'SOURCE'
+          package cm.naxa.naxasecurity
+          
+          internal fun maintenanceCost(input: String): Long? = input.trim()
+              .takeIf { it.matches(Regex("[0-9]{1,9}")) }
+              ?.toLongOrNull()?.takeIf { it in 0L..100_000_000L }
+          
+          internal fun validContractCosts(active: Long, committed: Long, rows: List<Pair<String,Long>>): Boolean {
+              if (active < 0 || active > committed || rows.size.toLong() != minOf(active, 100L)) return false
+              if (rows.distinctBy { it.first }.size != rows.size || rows.any { it.second !in 1L..1_000_000_000L }) return false
+              val visible = rows.sumOf { it.second }
+              return if (active <= 100) visible == committed else committed - visible >= active - rows.size
+          }
+          SOURCE
+          test "$(git hash-object Costs.kt)" = "7d6b64432c1f4fc27468d3126c7bf285bd3a3db7"
+          cat > Test.kt <<'SOURCE'
+          package cm.naxa.naxasecurity
+          import java.util.UUID
+          import java.time.LocalDate
+          private object Dispatchers { val IO=0 }
+          private suspend fun <T> withContext(i:Int,f:()->T)=f()
+          private class JSONArray(val rows:List<JSONObject>){
+           fun length()=rows.size
+           fun getJSONObject(i:Int)=rows[i]
+          }
+          private class JSONObject {
+           private val data=mutableMapOf<String,Any?>()
+           constructor()
+           constructor(input:JSONObject){data.putAll(input.data)}
+           fun put(k:String,v:Any?)=apply { data[k]=v }
+           fun opt(k:String)=data[k]
+           fun has(k:String)=data.containsKey(k)
+           fun isNull(k:String)=data[k]==null
+           fun optString(k:String)=data[k]?.toString()?:""
+           fun getLong(k:String)=(data.getValue(k) as Number).toLong()
+           fun getInt(k:String)=getLong(k).toInt()
+           fun getString(k:String)=data.getValue(k) as String
+           fun getJSONArray(k:String)=data.getValue(k) as JSONArray
+          }
+          private var now=100L
+          private data class SecurityNativeSite(val organization:String,val id:String)
+          private class SecurityNativeSession(val sites:List<SecurityNativeSite>,val user:String){
+           val token="fixture"
+           val expiresAt=101L
+           fun authorityNow()=now
+          }
+          private object SecurityNativeContract {
+           fun uuid(value:String):String {require(Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$").matches(value));return UUID.fromString(value).toString()}
+           fun usable(expires:Long,now:Long)=expires>now
+          }
+          internal data class MaintenanceCosts(
+              val from: LocalDate, val through: LocalDate, val days: Int,
+              val reviewed: Long, val actual: Long, val pending: Long, val estimate: Long
+          ) {
+              init {
+                  require(days in setOf(1,7,30) && from.plusDays(days-1L)==through)
+                  for ((count, total) in listOf(reviewed to actual, pending to estimate)) {
+                      require(count in 0..Long.MAX_VALUE/100_000_000L && total in 0L..count*100_000_000L)
+                  }
+              }
+          }
+          
+          
+          private object SecurityNativeApi {
+           lateinit var feed:(String,JSONObject)->JSONObject
+           fun call(path:String,ignored:String,request:JSONObject)=feed(path,request)
+           internal fun checkScope(s:SecurityNativeSession,site:SecurityNativeSite){check(SecurityNativeContract.usable(s.expiresAt,s.authorityNow())&&site in s.sites)}
+           suspend fun maintenanceCosts(s:SecurityNativeSession,site:SecurityNativeSite,days:Int):MaintenanceCosts=withContext(Dispatchers.IO) {
+            checkScope(s,site)
+            require(days in setOf(1,7,30))
+            val query=JSONObject().put("p_org",site.organization).put("p_site",site.id).put("p_days",days)
+            val result=JSONObject(call("/rest/v1/rpc/sec_maintenance_costs",s.token,query))
+            check(result.getString("organization_id")==site.organization && result.getString("site_id")==site.id &&
+              result.getString("actor_id")==s.user && result.getInt("days")==days &&
+              result.getString("basis")=="completed_at" && result.opt("payment_instruction")==false)
+            MaintenanceCosts(java.time.LocalDate.parse(result.getString("from_date")),java.time.LocalDate.parse(result.getString("through_date")),
+              days,result.getLong("reviewed_count"),result.getLong("reviewed_fcfa"),result.getLong("pending_count"),result.getLong("pending_fcfa"))
+           }
+           suspend fun contractBudget(s:SecurityNativeSession,site:SecurityNativeSite,contract:String):JSONObject=withContext(Dispatchers.IO){checkScope(s,site);val v=JSONObject(call("/rest/v1/rpc/sec_contract_budget",s.token,JSONObject().put("p_org",site.organization).put("p_site",site.id).put("p_contract",SecurityNativeContract.uuid(contract))));check(v.optString("organization_id")==site.organization&&v.optString("site_id")==site.id&&v.optString("actor_id")==s.user&&v.optString("contract_id")==contract&&v.opt("payment_instruction")==false&&v.getLong("committed_fcfa")>=0);check(if(v.isNull("budget_fcfa"))v.isNull("remaining_fcfa") else v.getLong("remaining_fcfa")==v.getLong("budget_fcfa")-v.getLong("committed_fcfa")&&v.getLong("remaining_fcfa")>=0);val a=v.getJSONArray("rows");check(a.length()<=100)
+             val costs=(0 until a.length()).map { i ->
+              val x=a.getJSONObject(i)
+              SecurityNativeContract.uuid(x.getString("cost_id")) to x.getLong("cost_fcfa")
+             }
+             check(validContractCosts(v.getLong("active_count"),v.getLong("committed_fcfa"),costs))
+             v}
+           suspend fun contractAssignments(s:SecurityNativeSession,site:SecurityNativeSite,team:String):List<JSONObject> = withContext(Dispatchers.IO){
+           checkScope(s,site);val v=JSONObject(call("/rest/v1/rpc/sec_contract_assignments",s.token,JSONObject().put("p_org",site.organization).put("p_site",site.id).put("p_team",SecurityNativeContract.uuid(team))));check(v.optString("organization_id")==site.organization&&v.optString("site_id")==site.id&&v.optString("actor_id")==s.user&&v.optString("team_id")==team&&v.opt("physical_access")==false);val a=v.getJSONArray("rows");check(a.length()<=100);(0 until a.length()).map{a.getJSONObject(it)}.also{rows->check(rows.all{it.optString("target_id")==team&&it.optString("organization_id")==site.organization&&it.optString("site_id")==site.id&&it.optString("assignment_state") in setOf("assigned","released")})}
+           }
+          
+          }
+          
+          private fun uid(i:Int)=UUID(0,i.toLong()).toString()
+          private val site=SecurityNativeSite(uid(1),uid(2))
+          private val session=SecurityNativeSession(listOf(site),uid(3))
+          private fun header()=JSONObject().put("organization_id",uid(1)).put("site_id",uid(2)).put("actor_id",uid(3))
+          private fun cost(n:Int)=JSONObject().put("cost_id",uid(n+20)).put("cost_fcfa",n).put("reason","Field")
+          private fun cap()=header().put("contract_id",uid(4)).put("payment_instruction",false).put("active_count",102)
+           .put("budget_fcfa",200000).put("committed_fcfa",5354).put("remaining_fcfa",194646)
+           .put("rows",JSONArray((1..101).filter{it!=3}.map{cost(it)}))
+          private fun teamRow()=header().put("target_id",uid(5)).put("assignment_id",uid(6)).put("contract_id",uid(4))
+           .put("assignment_state","assigned").put("physical_access",false).put("reason","Field")
+           .put("linked_shifts",4).put("open_shifts",2).put("completed_shifts",1).put("cancelled_shifts",1).put("scheduled_seconds",10800)
+          private fun team(vararg rows:JSONObject)=header().put("team_id",uid(5)).put("physical_access",false).put("rows",JSONArray(rows.toList()))
+          private fun maintenance()=header().put("days",7).put("basis","completed_at").put("payment_instruction",false)
+           .put("from_date","2028-02-26").put("through_date","2028-03-03").put("reviewed_count",2)
+           .put("reviewed_fcfa",1100).put("pending_count",1).put("pending_fcfa",900)
+          suspend fun main(){
+           val api=SecurityNativeApi
+           suspend fun read(kind:Int,reply:JSONObject,expire:Boolean=false):Boolean {
+             now=100
+             var called=false
+             api.feed={path,request->
+                check(path.endsWith(listOf("/sec_contract_budget","/sec_contract_assignments","/sec_maintenance_costs")[kind]))
+                check(request.getString("p_org")==uid(1)&&request.getString("p_site")==uid(2))
+                called=true
+                if(expire)now=101
+                reply
+             }
+             val r=runCatching{when(kind){
+               0->api.contractBudget(session,site,uid(4))
+               1->api.contractAssignments(session,site,uid(5))
+               else->api.maintenanceCosts(session,site,7)
+             }}
+             check(called)
+             return r.isSuccess
+           }
+           val empty=cap().put("active_count",0).put("committed_fcfa",0).put("budget_fcfa",null).put("remaining_fcfa",null).put("rows",JSONArray(emptyList()))
+           check(read(0,empty));check(read(0,cap()));check(read(1,team(teamRow())));check(read(1,team(teamRow().put("assignment_state","released"))));check(read(2,maintenance()))
+           val negatives=listOf(
+             0 to cap().put("budget_fcfa",0),0 to cap().put("payment_instruction",true),
+             1 to team(teamRow().put("site_id",uid(9))),1 to team(teamRow()).put("physical_access",true),
+             2 to maintenance().put("actor_id",uid(9)),2 to maintenance().put("through_date","2028-03-04"))
+           for((k,v) in negatives)check(!read(k,v))
+           val late=listOf(cap(),team(teamRow()),maintenance()).mapIndexed { i,v -> read(i,v,true) }.count{it}
+           val invalid=listOf(
+            0 to cap().put("active_count",102.5),0 to cap().put("budget_fcfa",null).put("remaining_fcfa",null),
+            0 to cap().put("rows",JSONArray((1..100).map{cost(it).put("reason",null)})),
+            1 to team(teamRow().put("assignment_id",null)),1 to team(teamRow(),teamRow()),
+            1 to team(teamRow().put("cancelled_shifts",-1)),1 to team(teamRow().put("open_shifts",3)),
+            1 to team(teamRow().put("scheduled_seconds",-1)),1 to team(teamRow().put("physical_access",true)),
+            2 to maintenance().put("reviewed_fcfa",1100.7),2 to maintenance().put("days",7.5))
+           val accepted=invalid.count{read(it.first,it.second)}
+           println("VIGIL_READS valid=5 controls=6 stale_accepted="+late+" invalid_accepted="+accepted)
+           check(late==0 && accepted==0)
+          }
+          SOURCE
+          if ! kotlinc Test.kt Costs.kt -include-runtime -d pilot.jar >build 2>&1; then
+            grep -Eo '[A-Za-z]+[.]kt:[0-9]+:[0-9]+: error:.{0,65}' build | head -6 || :
+            exit 1
+          fi
+          if ! java -jar pilot.jar >results 2>errors; then
+            grep -E '^VIGIL_READS [A-Za-z0-9_= ]+$' results || :
+            grep -Eo '[A-Za-z]+[.]kt:[0-9]+' errors | head -5 || :
+            exit 1
+          fi
+          grep -Fx 'VIGIL_READS valid=5 controls=6 stale_accepted=0 invalid_accepted=0' results
+
+  budget_and_shifts:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/vigil-budget-906959dc-20261231' && github.event_name == 'push' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - name: Synthetic contract checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work=$(mktemp -d /tmp/vigil-contract-XXXXXXXX)
+          cd "$work"
+          cleanup() {
+            if test -s db/postmaster.pid; then pg_ctl -D db -m fast -w stop >/dev/null; fi
+            cd /
+            rm -rf -- "$work"
+            test ! -e "$work"
+            echo VIGIL_CLEAN
+          }
+          trap cleanup EXIT
+          # Two published read functions, local dummy role and synthetic rows.
+          export PGHOST="$work" PGDATABASE=vigil_contract_lab PGPORT=55471
+          export PATH="$(pg_config --bindir):$PATH"
+          initdb -D db --auth-local=trust --auth-host=reject --encoding=UTF8 --locale=C >init.log 2>&1
+          printf "listen_addresses = ''\nunix_socket_directories = '%s'\nunix_socket_permissions = 0700\nport=55471\n" "$work" >>db/postgresql.conf
+          pg_ctl -D db -l "$work/server.log" -w start >/dev/null
+          createdb "$PGDATABASE"
+          cat > pilot.sql <<'SQL'
+          -- In-memory role input only, no shared identity, no data source outside this local cluster.
+          begin;
+          create schema auth;
+          create schema sec_private;
+          create function auth.uid() returns uuid language sql stable as $$select current_setting('lab.actor')::uuid$$;
+          create function sec_private.field_role(uuid,uuid) returns text language sql stable as $$
+           select current_setting('lab.kind') where $1=current_setting('lab.org')::uuid and $2=current_setting('lab.site')::uuid
+          $$;
+          create table public.sec_business_catalog(id uuid primary key,organization_id uuid,site_id uuid,kind text);
+          create table public.sec_business_catalog_events(id uuid primary key,organization_id uuid,site_id uuid,target_id uuid,operation text,receipt jsonb,created_at timestamptz);
+          create table public.sec_shifts(id uuid primary key,organization_id uuid,site_id uuid,state text,starts_at timestamptz,ends_at timestamptz);
+          create function public.sec_contract_assignments(p_org uuid,p_site uuid,p_team uuid) returns jsonb language plpgsql stable security invoker set search_path=pg_catalog as $ca$
+          declare v jsonb;begin
+           if coalesce(sec_private.field_role(p_org,p_site),'') not in ('owner','manager') or not exists(select 1 from public.sec_business_catalog where id=p_team and organization_id=p_org and site_id=p_site and kind='team') then raise exception 'assignment denied' using errcode='42501';end if;
+           select coalesce(jsonb_agg(e.receipt||jsonb_build_object('assignment_state',case when z.id is null then 'assigned' else 'released' end,'release_reason',z.receipt->>'reason','linked_shifts',coalesce(j.linked_shifts,0),'open_shifts',coalesce(j.open_shifts,0),'completed_shifts',coalesce(j.completed_shifts,0),'cancelled_shifts',coalesce(j.cancelled_shifts,0),'scheduled_seconds',coalesce(j.scheduled_seconds,0)) order by e.created_at desc,e.id),'[]'::jsonb) into v from (select * from public.sec_business_catalog_events where organization_id=p_org and site_id=p_site and target_id=p_team and operation='contract_assign' order by created_at desc,id limit 100)e left join public.sec_business_catalog_events z on z.organization_id=p_org and z.site_id=p_site and z.target_id=p_team and z.operation='contract_release' and z.receipt->>'assignment_id'=e.id::text left join lateral(select count(*) linked_shifts,count(*) filter(where s.state in ('planned','accepted')) open_shifts,count(*) filter(where s.state='completed') completed_shifts,count(*) filter(where s.state='cancelled') cancelled_shifts,sum(extract(epoch from s.ends_at-s.starts_at)::bigint) filter(where s.state<>'cancelled') scheduled_seconds from public.sec_business_catalog_events x join public.sec_shifts s on s.id=(x.receipt->>'shift_id')::uuid and s.organization_id=p_org and s.site_id=p_site where x.organization_id=p_org and x.site_id=p_site and x.operation='contract_shift_link' and x.receipt->>'assignment_id'=e.id::text) j on true;
+           return jsonb_build_object('organization_id',p_org,'site_id',p_site,'actor_id',auth.uid(),'team_id',p_team,'rows',v,'physical_access',false);
+          end $ca$;
+          create function public.sec_contract_budget(p_org uuid,p_site uuid,p_contract uuid) returns jsonb language plpgsql stable security invoker set search_path=pg_catalog as $budget$
+          declare cap bigint;used bigint;items jsonb;total bigint;begin
+           if coalesce(sec_private.field_role(p_org,p_site),'') not in ('owner','manager') or not exists(select 1 from public.sec_business_catalog where id=p_contract and organization_id=p_org and site_id=p_site and kind='contract') then raise exception 'budget denied' using errcode='42501';end if;
+           select (receipt->>'budget_fcfa')::bigint into cap from public.sec_business_catalog_events where organization_id=p_org and site_id=p_site and target_id=p_contract and operation='contract_budget_set' order by created_at desc,id desc limit 1;
+           select count(*),coalesce(sum((receipt->>'cost_fcfa')::bigint),0) into total,used from public.sec_business_catalog_events e where e.organization_id=p_org and e.site_id=p_site and e.target_id=p_contract and e.operation='contract_cost_commit' and not exists(select 1 from public.sec_business_catalog_events z where z.organization_id=p_org and z.site_id=p_site and z.target_id=p_contract and z.operation='contract_cost_release' and z.receipt->>'cost_id'=e.id::text);
+           select coalesce(jsonb_agg(to_jsonb(x) order by x.created_at desc,x.cost_id),'[]'::jsonb) into items from (select e.id cost_id,e.created_at,(e.receipt->>'cost_fcfa')::bigint cost_fcfa,e.receipt->>'reason' reason from public.sec_business_catalog_events e where e.organization_id=p_org and e.site_id=p_site and e.target_id=p_contract and e.operation='contract_cost_commit' and not exists(select 1 from public.sec_business_catalog_events z where z.organization_id=p_org and z.site_id=p_site and z.target_id=p_contract and z.operation='contract_cost_release' and z.receipt->>'cost_id'=e.id::text) order by e.created_at desc,e.id limit 100)x;
+           return jsonb_build_object('organization_id',p_org,'site_id',p_site,'actor_id',auth.uid(),'contract_id',p_contract,'budget_fcfa',cap,'committed_fcfa',used,'remaining_fcfa',cap-used,'active_count',total,'rows',items,'payment_instruction',false);
+          end $budget$;
+          
+          do $check$
+          declare
+           o uuid:=gen_random_uuid();s uuid:=gen_random_uuid();other uuid:=gen_random_uuid();
+           c uuid:=gen_random_uuid();t uuid:=gen_random_uuid();a uuid:=gen_random_uuid();person uuid:=gen_random_uuid();
+           r jsonb; k text; i integer;key_id uuid;expected bigint:=0; denied int:=0;
+          begin
+           if inet_server_addr() is not null or current_setting('listen_addresses')<>'' then raise exception 'CHECK_LOCAL';end if;
+           perform set_config('lab.actor',person::text,true),set_config('lab.org',o::text,true),set_config('lab.site',s::text,true),set_config('lab.kind','manager',true);
+           insert into sec_business_catalog values(c,o,s,'contract'),(t,o,s,'team');
+           r:=sec_contract_budget(o,s,c);
+           if r->'budget_fcfa'<>'null'::jsonb or r->'remaining_fcfa'<>'null'::jsonb or r->>'active_count'<>'0' then raise exception 'CHECK_EMPTY';end if;
+           insert into sec_business_catalog_events values(gen_random_uuid(),o,s,c,'contract_budget_set','{"budget_fcfa":200000}',now()-interval '1 day');
+           for i in 1..104 loop
+             key_id:=gen_random_uuid();
+             insert into sec_business_catalog_events values(key_id,o,s,c,'contract_cost_commit',jsonb_build_object('cost_fcfa',i,'reason','Lab'),now()-i*interval '1 minute');
+             if i in (3,103) then
+               insert into sec_business_catalog_events values(gen_random_uuid(),o,s,c,'contract_cost_release',jsonb_build_object('cost_id',key_id),now());
+             else expected:=expected+i;end if;
+           end loop;
+           insert into sec_business_catalog_events values
+           (gen_random_uuid(),o,other,c,'contract_cost_commit','{"cost_fcfa":9000}',now()),
+           (gen_random_uuid(),o,s,t,'contract_cost_commit','{"cost_fcfa":1000}',now()),
+           (a,o,s,t,'contract_assign',jsonb_build_object('assignment_id',a,'target_id',t,'contract_id',c,'site_id',s,'organization_id',o,'reason','Lab','physical_access',false),now());
+           for i in 1..5 loop
+            key_id:=gen_random_uuid();
+            insert into sec_shifts values(key_id,o,case when i=5 then other else s end,
+              (array['planned','accepted','completed','cancelled','planned'])[i],now(),now()+interval '1 hour');
+            insert into sec_business_catalog_events values(gen_random_uuid(),o,s,t,'contract_shift_link',jsonb_build_object('assignment_id',a,'shift_id',key_id),now());
+           end loop;
+           foreach k in array array['owner','manager','operator','viewer'] loop
+            perform set_config('lab.kind',k,true);
+            if k in ('owner','manager') then
+             r:=sec_contract_budget(o,s,c);
+             if (r->>'active_count'='102' and jsonb_array_length(r->'rows')=100 and
+              (r->>'committed_fcfa')::bigint=expected and (r->>'remaining_fcfa')::bigint=200000-expected and
+              r->'payment_instruction'='false'::jsonb and r->>'actor_id'=person::text and
+              r#>>'{rows,0,cost_fcfa}'='1' and r#>>'{rows,2,cost_fcfa}'='4' and r#>>'{rows,99,cost_fcfa}'='101') is not true then raise exception 'CHECK_SUM';end if;
+             r:=sec_contract_assignments(o,s,t);
+             if (r->'physical_access'='false'::jsonb and jsonb_array_length(r->'rows')=1 and
+              r#>>'{rows,0,assignment_state}'='assigned' and r#>>'{rows,0,linked_shifts}'='4' and
+              r#>>'{rows,0,open_shifts}'='2' and r#>>'{rows,0,completed_shifts}'='1' and
+              r#>>'{rows,0,cancelled_shifts}'='1' and r#>>'{rows,0,scheduled_seconds}'='10800') is not true then raise exception 'CHECK_WINDOW';end if;
+            else
+             begin perform sec_contract_budget(o,s,c);raise exception 'CHECK_ROLE_B';exception when insufficient_privilege then denied:=denied+1;end;
+             begin perform sec_contract_assignments(o,s,t);raise exception 'CHECK_ROLE_T';exception when insufficient_privilege then denied:=denied+1;end;
+            end if;
+            begin perform sec_contract_budget(o,other,c);raise exception 'CHECK_SITE';exception when insufficient_privilege then denied:=denied+1;end;
+            begin perform sec_contract_assignments(other,s,t);raise exception 'CHECK_ORG';exception when insufficient_privilege then denied:=denied+1;end;
+           end loop;
+           perform set_config('lab.kind','manager',true);
+           insert into sec_business_catalog_events values(gen_random_uuid(),o,s,t,'contract_release',jsonb_build_object('assignment_id',a,'reason','End'),now());
+           r:=sec_contract_assignments(o,s,t);
+           if r#>>'{rows,0,assignment_state}' is distinct from 'released' or r#>>'{rows,0,release_reason}' is distinct from 'End' or denied<>12 or expected<>5354 then raise exception 'CHECK_END';end if;
+          end $check$;
+          rollback;
+          select 'VIGIL_BUDGET_SQL_OK active=102 visible=100 total=5354 available=194646 denied=12 shifts=4 seconds=10800 released=1 rollback=1'
+          where to_regclass('public.sec_business_catalog') is null and to_regnamespace('auth') is null;
+          SQL
+          if ! psql -XqAt -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -f pilot.sql >results 2>errors; then
+            grep -Eo 'CHECK_[A-Z_]+|ERROR:  [A-Z0-9]{5}|pilot.sql:[0-9]+|line [0-9]+' errors | head -6 || :
+            exit 1
+          fi
+          grep -E '^VIGIL_BUDGET_SQL_OK [a-z0-9_= ]+$' results
+
+  shape_only:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/vigil-budget-906959dc-20261231' && github.event_name == 'push' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - name: Synthetic contract checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work=$(mktemp -d /tmp/vigil-contract-XXXXXXXX)
+          cd "$work"
+          cleanup() {
+            if test -s db/postmaster.pid; then pg_ctl -D db -m fast -w stop >/dev/null; fi
+            cd /
+            rm -rf -- "$work"
+            test ! -e "$work"
+            echo VIGIL_CLEAN
+          }
+          trap cleanup EXIT
+          python3 -I - <<'PY'
+          # Public shape comparison only. No identity service or simulated authority.
+          # Source Android 906959dc and decision proposal f8c1b5cc.
+          from itertools import combinations
+          fields={'site','decision','revision','until'}
+          decision={'site':'S','decision':'sample','revision':3,'until':120}
+          def coherent(old,new,t,requested):
+              if type(new)!=dict or set(new)!=fields or old!=new:return False
+              return new['site']==requested and type(new['decision'])==str and bool(new['decision']) and type(new['revision'])==int and type(new['until'])==int and t<new['until']
+          assert coherent(decision,dict(decision),119,'S')
+          assert not coherent(decision,decision,120,'S')
+          assert not coherent(decision,decision,119,'B')
+          assert not coherent(decision,None,119,'S')
+          for k in fields:
+              assert not coherent(decision,{x:y for x,y in decision.items() if x!=k},119,'S')
+              assert not coherent(decision,{**decision,k:0},119,'S')
+          for k in ['token','sites','role','subject','terminal']:
+              assert not coherent(decision,{**decision,k:'sample'},119,'S')
+          # The bounded response cannot be forwarded as an Android membership row.
+          client={'site_id','user_id','app_code','role','team_ids','name','organization_id'}
+          mapped={'site_id'}
+          assert len(client-mapped)==6
+          print('VIGIL_SHAPE_OK example=1 refusals=16 missing_android_fields=6')
+          PY
