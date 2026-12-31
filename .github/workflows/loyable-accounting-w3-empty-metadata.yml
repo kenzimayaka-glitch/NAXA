@@ -1,0 +1,130 @@
+name: Loyable empty metadata predicate preflight
+"on":
+  push:
+    branches: ['qa/loyable-accounting-w3-20261231']
+    paths: ['.github/workflows/loyable-accounting-w3-empty-metadata.yml']
+permissions:
+  contents: read
+jobs:
+  metadata-probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Empty official PG17.12 container, synthetic metadata predicate only
+        shell: bash
+        run: |
+          set -euo pipefail
+          image=docker.io/library/postgres@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
+          docker pull "$image"
+          digest="$(docker image inspect --format '{{index .RepoDigests 0}}' "$image")"
+          [[ "$digest" =~ ^(docker.io/library/)?postgres@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57$ ]]
+          name="empty-metadata-$GITHUB_RUN_ID"
+          cleanup() {
+            docker rm -fv "$name" >/dev/null 2>&1 || true
+            if ! docker container inspect "$name" >/dev/null 2>&1; then echo EMPTY_CONTAINER_REMOVED; else return 1; fi
+          }
+          trap cleanup EXIT
+          code="$(cat <<'ISOLATED'
+          umask 077
+          root="$(mktemp -d /tmp/empty-metadata.XXXXXXXX)"
+          cleanup_inner() {
+            if [ -f "$root/db/postmaster.pid" ]; then pg_ctl -D "$root/db" -m immediate -w stop >/dev/null; fi
+            rm -rf "$root"
+            test ! -e "$root" && echo EMPTY_CLUSTER_REMOVED
+          }
+          trap cleanup_inner EXIT
+          test "$(postgres --version)" = "postgres (PostgreSQL) 17.12 (Debian 17.12-1.pgdg13+1)"
+          initdb -A trust -D "$root/db" --no-locale -E UTF8 >/dev/null
+          pg_ctl -D "$root/db" -l "$root/log" -o "-c listen_addresses='' -c unix_socket_permissions=0700 -k $root" -w start >/dev/null
+          export PGHOST="$root" PGUSER=postgres PGDATABASE="empty_metadata_$JOB_RUN_ID"
+          createdb "$PGDATABASE"
+          test "$(psql -qXAt -v ON_ERROR_STOP=1 -c 'show server_version_num')" = 170012
+          test "$(psql -qXAt -v ON_ERROR_STOP=1 -c 'select inet_server_addr() is null')" = t
+          test -z "$(psql -qXAt -v ON_ERROR_STOP=1 -c 'show listen_addresses')"
+          test "$(stat -c %a "$root/.s.PGSQL.5432")" = 700
+          echo EMPTY_PG1712_SOCKET_ONLY_OK
+          psql -X -v ON_ERROR_STOP=1 <<'SQL'
+          BEGIN;
+          CREATE ROLE fixture_denied_a NOLOGIN;
+          CREATE ROLE fixture_denied_b NOLOGIN;
+          CREATE ROLE fixture_reader NOLOGIN;
+          CREATE TABLE public.empty_probe(id integer PRIMARY KEY, value text NOT NULL);
+          ALTER TABLE public.empty_probe ENABLE ROW LEVEL SECURITY;
+          REVOKE ALL ON public.empty_probe FROM PUBLIC,fixture_denied_a,fixture_denied_b;
+          GRANT SELECT ON public.empty_probe TO fixture_reader;
+          DO $probe$
+          DECLARE expected jsonb; rel oid; actual_cols jsonb; actual_constraints jsonb; bad jsonb;
+          BEGIN
+            FOR expected IN SELECT value FROM jsonb_array_elements('[{"name":"empty_probe","cols":[["id","integer",true],["value","text",true]],"constraints":[["p","PRIMARY KEY (id)"]]}]'::jsonb)
+            LOOP
+              SELECT c.oid INTO rel FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+              WHERE n.nspname='public' AND c.relname=(expected->>'name') AND c.relkind='r'
+              AND c.relrowsecurity AND NOT has_table_privilege('fixture_denied_a',c.oid,'SELECT')
+              AND NOT has_table_privilege('fixture_denied_b',c.oid,'SELECT')
+              AND has_table_privilege('fixture_reader',c.oid,'SELECT');
+              IF rel IS NULL THEN RAISE EXCEPTION 'probe table/ACL mismatch: %', (expected->>'name'); END IF;
+              SELECT jsonb_agg(jsonb_build_array(a.attname,format_type(a.atttypid,a.atttypmod),a.attnotnull) ORDER BY a.attnum)
+                INTO actual_cols FROM pg_attribute a WHERE a.attrelid=rel AND a.attnum>0 AND NOT a.attisdropped;
+              SELECT jsonb_agg(jsonb_build_array(p.contype,pg_get_constraintdef(p.oid))) INTO actual_constraints
+                FROM pg_constraint p WHERE p.conrelid=rel;
+              IF actual_cols IS DISTINCT FROM (expected->'cols') OR actual_constraints IS NULL OR
+                 jsonb_array_length(actual_constraints)<>jsonb_array_length(expected->'constraints') OR
+                 NOT (actual_constraints @> (expected->'constraints') AND actual_constraints <@ (expected->'constraints')) OR
+                 EXISTS (SELECT 1 FROM pg_constraint p WHERE p.conrelid=rel AND NOT p.convalidated) THEN
+                 RAISE EXCEPTION 'probe definition mismatch: %', (expected->>'name');
+              END IF;
+              bad=jsonb_set(expected,'{cols}','[["id","text",true],["value","text",true]]'::jsonb);
+              IF NOT (actual_cols IS DISTINCT FROM (bad->'cols')) THEN RAISE EXCEPTION 'wrong type not refused'; END IF;
+              bad=jsonb_set(expected,'{constraints}','[["p","PRIMARY KEY (value)"]]'::jsonb);
+              IF (actual_constraints @> (bad->'constraints') AND actual_constraints <@ (bad->'constraints')) THEN
+                RAISE EXCEPTION 'wrong same-count constraint not refused'; END IF;
+              bad=jsonb_set(expected,'{constraints}','[]'::jsonb);
+              IF jsonb_array_length(actual_constraints)=jsonb_array_length(bad->'constraints') THEN
+                RAISE EXCEPTION 'missing expected constraint not refused'; END IF;
+              IF NOT (NULL::jsonb IS DISTINCT FROM (expected->'cols')) THEN RAISE EXCEPTION 'null metadata not refused'; END IF;
+              ALTER TABLE public.empty_probe ADD CONSTRAINT empty_check CHECK (length(value)>0) NOT VALID;
+              IF NOT EXISTS (SELECT 1 FROM pg_constraint p WHERE p.conrelid=rel AND NOT p.convalidated) THEN
+                RAISE EXCEPTION 'unvalidated constraint not refused'; END IF;
+              ALTER TABLE public.empty_probe DROP CONSTRAINT empty_check;
+              GRANT SELECT ON public.empty_probe TO fixture_denied_a;
+              IF NOT has_table_privilege('fixture_denied_a',rel,'SELECT') THEN RAISE EXCEPTION 'unexpected ACL not detected'; END IF;
+              REVOKE SELECT ON public.empty_probe FROM fixture_denied_a;
+            END LOOP;
+            IF to_regprocedure('public.empty_helper(integer)') IS NOT NULL THEN RAISE EXCEPTION 'absent helper not rejected'; END IF;
+          END $probe$;
+          CREATE FUNCTION public.empty_helper(integer) RETURNS integer LANGUAGE sql SECURITY INVOKER AS 'SELECT $1';
+          REVOKE ALL ON FUNCTION public.empty_helper(integer) FROM PUBLIC,fixture_denied_a,fixture_denied_b;
+          GRANT EXECUTE ON FUNCTION public.empty_helper(integer) TO fixture_reader;
+          DO $helper$
+          DECLARE old_fp text; old_acl aclitem[]; old_owner oid;
+          BEGIN
+            IF to_regprocedure('public.empty_helper(integer)') IS NULL OR to_regclass('public.empty_helper') IS NOT NULL THEN
+              RAISE EXCEPTION 'function/table identity test failed'; END IF;
+            SELECT md5(pg_get_functiondef(p.oid)), p.proacl,p.proowner INTO old_fp,old_acl,old_owner
+            FROM pg_proc p WHERE p.oid='public.empty_helper(integer)'::regprocedure AND NOT p.prosecdef
+            AND NOT has_function_privilege('fixture_denied_a',p.oid,'EXECUTE') AND NOT has_function_privilege('fixture_denied_b',p.oid,'EXECUTE')
+            AND has_function_privilege('fixture_reader',p.oid,'EXECUTE');
+            IF old_fp IS NULL THEN RAISE EXCEPTION 'function metadata rejected'; END IF;
+            CREATE OR REPLACE FUNCTION public.empty_helper(integer) RETURNS integer LANGUAGE sql SECURITY INVOKER AS 'SELECT $1';
+            IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid='public.empty_helper(integer)'::regprocedure AND
+               p.proacl IS NOT DISTINCT FROM old_acl AND p.proowner=old_owner AND md5(pg_get_functiondef(p.oid))=old_fp) THEN
+              RAISE EXCEPTION 'same function fingerprint or ACL changed'; END IF;
+            CREATE OR REPLACE FUNCTION public.empty_helper(integer) RETURNS integer LANGUAGE sql SECURITY INVOKER AS 'SELECT $1 + 1';
+            IF EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid='public.empty_helper(integer)'::regprocedure AND md5(pg_get_functiondef(p.oid))=old_fp) THEN
+              RAISE EXCEPTION 'changed function fingerprint not rejected'; END IF;
+          END $helper$;
+          ROLLBACK;
+          SQL
+          test "$(psql -qXAt -v ON_ERROR_STOP=1 -c "select to_regclass('public.empty_probe') is null and to_regprocedure('public.empty_helper(integer)') is null and not exists(select 1 from pg_roles where rolname in ('fixture_denied_a','fixture_denied_b','fixture_reader'))")" = t
+          echo EMPTY_METADATA_MATCH_AND_DIVERGENCES_OK
+          echo EMPTY_FUNCTION_IDENTITY_FINGERPRINT_ACL_OK
+          echo EMPTY_ROLLBACK_VERIFIED
+          ISOLATED
+          )"
+          docker create --name "$name" --network none --user postgres --read-only \
+            --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777 --env "JOB_RUN_ID=$GITHUB_RUN_ID" \
+            --entrypoint /bin/sh "$image" -ec "$code" >/dev/null
+          test "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$name")" = none
+          test "$(docker inspect --format '{{.Config.User}}' "$name")" = postgres
+          echo EMPTY_NETWORK_NONE_NONROOT_OK
+          docker start -a "$name"
