@@ -1,4 +1,4 @@
-name: GrillaD · Examiner la distribution Google du SDK
+name: GrillaD · Contrôler le paquet TalkBack de la distribution
 on:
   push:
     branches: [ci/grillad-15-immersif-20261229]
@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - name: Examiner la distribution Google du SDK
+      - name: Contrôler le paquet TalkBack de la distribution
         run: |
           set -euo pipefail
           umask 077
@@ -30,13 +30,44 @@ jobs:
             echo "LAB_IMAGE $id"
             sdkmanager --install "$id" > "$work/log" 2>&1 || { echo LAB_SDK_ERROR; tail -c 260 "$work/log"; return 1; }
             grep -E '^(Pkg\.Revision|AndroidVersion\.ApiLevel|SystemImage\.Abi|SystemImage\.TagId|Pkg\.Desc)' "$base/source.properties" | sed 's/^/LAB_PROPERTY /'
+            test -e "$base/system.img" || return 1
             file "$base/system.img" | sed 's/^/LAB_FORMAT /'
             ls -1 "$base"/*.img | sed 's/^/LAB_CONTAINER /'
-            for img in "$base/system.img" "$base/product.img" "$base/system_ext.img"; do
+            python3 - "$base/system.img" <<'PY'
+          import os,sys,struct,shutil
+          f=open(sys.argv[1],"rb")
+          f.seek(512)
+          h=f.read(512)
+          if h[:8]!=b'EFI PART':
+              os.symlink(sys.argv[1],"os-direct.img")
+              sys.exit(0)
+          lba,n,size=struct.unpack_from('<QII',h,72)
+          for i in range(min(n,128)):
+              f.seek(lba*512+i*size)
+              a=f.read(size)
+              if a[:16]==bytes(16):continue
+              name=a[56:128].decode("utf-16le").rstrip(chr(0))
+              start,end=struct.unpack_from("<QQ",a,32)
+              limit=(end-start+1)*512
+              f.seek(start*512+1024)
+              signature=f.read(64)
+              print('LAB_PART',name,limit,signature[56:58].hex(),signature[:4].hex())
+              if signature[56:58]!=bytes.fromhex("53ef"):continue
+              with open("os-"+str(i)+".img","wb") as out:
+                  f.seek(start*512)
+                  while limit:
+                      block=f.read(min(2097152,limit))
+                      if not block:raise ValueError()
+                      if block.count(0)==len(block):out.seek(len(block),1)
+                      else:out.write(block)
+                      limit-=len(block)
+                  out.truncate()
+          PY
+            for img in os-*.img; do
               test -e "$img" || continue
               for p in / /system /product /system/product /system_ext /system/system_ext; do
                 for d in app priv-app; do
-                  root="$p/$d"
+                  root="$p/$d"; root=$(echo "$root" | tr -s /)
                   names=$(debugfs -R "ls -p $root" "$img" 2>/dev/null | cut -d/ -f6 | grep -iE 'talkback|marvin|accessibilitysuite|androidaccessibility' || true)
                   for app in $names; do
                     echo "LAB_FOUND $root/$app"
@@ -53,5 +84,6 @@ jobs:
                 done
               done
             done
+            rm -f -- os-*.img
           }
           inspect 35 google_apis_playstore x86_64
