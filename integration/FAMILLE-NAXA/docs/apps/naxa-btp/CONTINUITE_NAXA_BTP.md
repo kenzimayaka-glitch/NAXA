@@ -1,4 +1,28 @@
-# Continuité NAXA BTP — étude initiale [P]
+# Continuité NAXA BTP
+
+## 31/12/2026 — Rattachement institutionnel des chantiers
+
+**État à la reprise.** La migration Supabase `20261231162208_btp_institution_bindings_and_site_access` est appliquée dans FAMILLE-NAXA. Le pilote SQL a réussi avant et après installation. Au contrôle final, la base comptait zéro rattachement et zéro droit d’accès BTP. Aucune institution réelle n’a été activée. La validation Android reste à faire.
+
+### Fonctionnement côté serveur
+
+- `private.btp_institution_bindings` relie un chantier BTP à une organisation, à son établissement et à l’application `naxa_btp`. Le rattachement porte une référence de décision et une période de validité.
+- Pour un chantier rattaché, l’utilisateur doit déjà disposer d’un droit BTP et d’une adhésion active à cette organisation pour cette application. L’organisation, l’établissement, l’application et son activation pour l’organisation doivent être actifs. La première échéance entre le droit et le rattachement limite l’accès.
+- Treize fonctions BTP et la vue de notifications `private.btp_push_live` utilisent `private.btp_effective_access`. L’inventaire d’intégration inclut la table de rattachement. Les espaces sans rattachement conservent leurs règles antérieures.
+
+### Pilote fictif et contrôles
+
+Les essais ont utilisé une organisation, un établissement, un chantier et deux comptes fictifs. Le membre actif a obtenu l’accès. Le second compte, initialement extérieur, a été refusé malgré son droit BTP, puis accepté après son adhésion.
+
+Les tests ont confirmé le blocage après suspension de l’adhésion, de l’organisation ou de l’application pour cette organisation, désactivation de l’établissement, expiration et révocation. Le renouvellement a rétabli l’accès avant révocation. L’espace personnel témoin est resté accessible. Chaque essai s’est terminé par `ROLLBACK`. Le contrôle final a confirmé l’absence de l’organisation fictive.
+
+### Prochaine reprise
+
+1. Ne pas rejouer la migration sur FAMILLE-NAXA. Pour une nouvelle recette, utiliser un chantier de test avec des droits BTP préexistants. Faire enregistrer le rattachement par un administrateur de la base avec la décision et son échéance. Pour révoquer, renseigner `revoked_at` et conserver la ligne.
+2. Sur Android, vérifier la liste des chantiers, l’ouverture d’un dossier, l’écriture et les notifications avec un membre et un compte extérieur. Refaire les contrôles après révocation et après reconnexion. Confirmer que l’espace personnel reste accessible.
+
+## Étude initiale [P]
+
 24/12/2026. Mandat utilisateur : reproduire la méthode NAXA TV pour quatre nouvelles applications, BTP en troisième. Livrables documentaires : [CDC](CAHIER_DES_CHARGES_NAXA_BTP.md), [audit](AUDIT_REFERENCES_NAXA_BTP.md), [prompt](PROMPT_MAITRE_UI_UX_ANDROID_NAXA_BTP.md), [parcours](recensement/PARCOURS_NAXA_BTP_360.tsv), [surfaces](recensement/REGISTRE_INTERFACES_UI_UX_NAXA_BTP_360.tsv), [contre-audit](CONTRE_AUDIT_NAXA_BTP.md). 113 parcours P001–P113, 124 surfaces logiques S001–S124 dont 5 racines, 6 surfaces mutualisées et 113 surfaces métier, 17 modules. Ces surfaces sont documentaires, pas des pages codées. Toutes reliées aux parcours, aucun identifiant orphelin. Preuves et contraintes lues ; aucun code écrit, branche QA ou prod modifiée, coût ou déploiement. À valider avec Mayak : tarifs Accès/Premium et règles de limites, charte/nom/slogan/logo, rôles et V1 périmètre, Web/PWA éventuels. Avant code : qualifier briques réelles sur candidat Android, contrat d'intégration Finance/Logistics/RH et source canonique, validation locale compta/contrats/HSE et habilitations, droit des données/permissions, coût hébergement et sauvegarde hors site, besoins réels des entreprises. Après mandat : créer candidat cumulatif, test de chaque P, preuve S, recette hébergée et physique distinctes, correctifs/rejeu, aucun paiement/production sans accord.
 
 ### 24/12/2026 — Proposition de logo générée [P]
