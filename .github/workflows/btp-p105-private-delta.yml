@@ -1,0 +1,85 @@
+name: BTP · P105 · contrat prive hors reseau
+on:
+  push:
+    branches: [qa/btp-notices-029-199b6237]
+    paths: ['.github/workflows/btp-p105-private-delta.yml']
+permissions:
+  contents: read
+jobs:
+  delta:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CANDIDATE: 983f4ba17980a98c7a6baf4c98429247534b13e8
+      PAYLOAD_SHA: b6e3156942899c72b446ec448fbab5c5b69304924771e93d42e4ecb5262c95fd
+    steps:
+      - name: Recipient ephemere
+        id: receiver
+        shell: python
+        run: |
+          import os,pathlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives.serialization import Encoding,PrivateFormat,NoEncryption,PublicFormat
+          os.umask(0o077)
+          d=pathlib.Path(os.environ['RUNNER_TEMP'])
+          k=X25519PrivateKey.generate()
+          (d/'p105.key').write_bytes(k.private_bytes(Encoding.Raw,PrivateFormat.Raw,NoEncryption()))
+          p=k.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw).hex()
+          (d/'p105-recipient.txt').write_text(p)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f: print('public='+p,file=f)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: p105-recipient-${{ steps.receiver.outputs.public }}
+          path: ${{ runner.temp }}/p105-recipient.txt
+          retention-days: 1
+      - name: Reception des deux fichiers autorises
+        env:
+          READ_TOKEN: ${{ github.token }}
+        shell: python
+        run: |
+          import os,pathlib,base64,hashlib,json,time,urllib.request,urllib.error,urllib.parse
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.hashes import SHA256
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          os.umask(0o077)
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          endpoint='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/ci/btp/p105-port-envelope.b64?ref='+urllib.parse.quote('qa/btp-notices-relay-199b6237',safe='')
+          for _ in range(75):
+              try:
+                  obj=json.load(urllib.request.urlopen(urllib.request.Request(endpoint,headers={'Authorization':'Bearer '+os.environ['READ_TOKEN'],'Cache-Control':'no-cache'}),timeout=10))
+                  packet=base64.b64decode(base64.b64decode(obj["content"]),validate=True)
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503): raise
+              time.sleep(8)
+          else: raise RuntimeError('Capsule absente')
+          path=root/'p105.key'
+          sk=X25519PrivateKey.from_private_bytes(path.read_bytes())
+          path.unlink()
+          aad=(os.environ['GITHUB_RUN_ID']+'-'+os.environ['CANDIDATE']).encode()
+          shared=sk.exchange(X25519PublicKey.from_public_bytes(packet[:32]))
+          key=HKDF(algorithm=SHA256(),length=32,salt=hashlib.sha256(aad).digest(),info=b'BTP/v1').derive(shared)
+          raw=AESGCM(key).decrypt(packet[32:44],packet[44:],aad)
+          assert hashlib.sha256(raw).hexdigest()==os.environ['PAYLOAD_SHA']
+          a=json.loads(raw)
+          expected={'p105_private_port.py':'c7f40331a7b3916030b65db45c0a41e5a834bed9','test_p105_private_port.py':'ff322c9e91ade4919ccf0bbf70b13cf9e06b5ac2'}
+          assert set(a)==set(expected)
+          d=root/'p105-candidate'
+          d.mkdir()
+          for name,h in expected.items():
+              b=a[name].encode()
+              assert hashlib.sha1(b'blob '+str(len(b)).encode()+b'\0'+b).hexdigest()==h
+              (d/name).write_bytes(b)
+          print('BTP_P105_TWO_EXACT_BLOBS_OK')
+          print('BTP_P105_CAPSULE_SHA256 '+os.environ['PAYLOAD_SHA'])
+      - name: Neuf tests synthétiques sans réseau
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/p105-candidate"
+          trap 'cd "$RUNNER_TEMP"; rm -rf "$RUNNER_TEMP/p105-candidate" "$RUNNER_TEMP/p105-result"' EXIT
+          sudo -n unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" PYTHONNOUSERSITE=1 python3 -B -m unittest -v test_p105_private_port 2>&1 | tee "$RUNNER_TEMP/p105-result"
+          grep -E '^Ran 9 tests in ' "$RUNNER_TEMP/p105-result"
+          grep -x 'OK' "$RUNNER_TEMP/p105-result"
+          echo BTP_P105_9_SYNTHETIC_OFFLINE_OK
