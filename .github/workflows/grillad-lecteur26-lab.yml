@@ -1,4 +1,4 @@
-name: GrillaD · Android 8 isolé et stabilisé
+name: GrillaD · Installation locale sans streaming sur Android 8
 on:
   push:
     branches: [ci/grillad-15-immersif-20261229]
@@ -8,9 +8,9 @@ jobs:
   diagnostic:
     if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/grillad-15-immersif-20261229' && github.run_attempt == 1
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 32
     steps:
-      - name: Android 8 isolé et stabilisé
+      - name: Installation locale sans streaming sur Android 8
         run: |
           set -euo pipefail
           umask 077
@@ -212,18 +212,12 @@ jobs:
           echo LAB_SETTLE
           sleep 28
           phone shell cat /proc/meminfo | grep -E 'MemAvailable|MemTotal'
-          echo LAB_RADIO
-          phone shell settings put global airplane_mode_on 1
-          phone shell am broadcast -a android.intent.action.AIRPLANE_MODE --ez state true || echo LAB_AIRPLANE_EVENT_FAILED
+          echo LAB_DATA_OFF
+          phone shell svc data disable
           sleep 8
-          for flag in wifi data; do
-            echo "LAB_RADIO $flag"
-            phone shell svc "$flag" disable || echo "LAB_RADIO_STATUS $flag $?"
-          done
-          sleep 6
           echo LAB_OFFLINE
-          test "$(phone shell settings get global airplane_mode_on | tr -d '\r')" = 1
           phone shell dumpsys connectivity >connectivity
+          grep -qi 'Active default network: none' connectivity
           grep -E 'Active default network|active default network|NetworkAgentInfo.*CONNECTED' connectivity | cut -c1-105 | head -5 || true
           if grep -Eq 'NetworkAgentInfo.*[[:space:]]CONNECTED/' connectivity; then echo LAB_ONLINE; exit 9; fi
           echo LAB_DISMISS
@@ -234,9 +228,26 @@ jobs:
           existing=$(phone shell settings get secure enabled_accessibility_services | tr -d '\r')
           case "$existing" in ''|null) echo LAB_VIRGIN;; *) echo LAB_NOT_VIRGIN; exit 6;; esac
           echo "LAB_INSTALL normal debug-free API26"
-          timeout 200 adb -s emulator-5554 install "$reader" 2>&1 | tee result
-          grep -q Success result
           touch installed
+          timeout 1020 adb -s emulator-5554 install --no-streaming "$reader" >result 2>&1 &
+          worker=$!
+          for i in $(seq 1 51); do
+            if ! kill -0 "$worker" 2>/dev/null; then break; fi
+            sleep 20
+            if ((i%3==0)); then
+              echo "LAB_INSTALL_WAIT $i"
+              phone shell ps -A | grep -E 'dex2oat|installd' | cut -c1-130 || true
+              phone logcat -b main -b system -t 100 -v tag | grep -Ei 'dex2oat|PackageManager|[iI]nstalld|[Tt]alkback' | tail -6 | cut -c1-150 || true
+            fi
+          done
+          rc=0
+          wait "$worker" || rc=$?
+          head -c 370 result
+          echo "LAB_ADB_EXIT $rc"
+          phone logcat -b main -b system -d -v tag | grep -Ei 'dex2oat.*(talkback|complete|took)|PackageManager.*(talkback|fail)|PackageInstaller.*(fail|timeout)|installd.*(talkback|fail)' | tail -12 | cut -c1-215 || true
+          phone shell pm path "$app" | sed 's/^/LAB_APK_INSTALLED /'
+          test "$rc" = 0
+          grep -q Success result
           phone shell dumpsys package "$app" > pkgdata
           grep -E 'versionCode=|versionName=|primaryCpuAbi=|secondaryCpuAbi=|userId=|pkgFlags=' pkgdata | cut -c1-145 | sed 's/^/LAB_INSTALLED /'
           uid=$(cat pkgdata | sed -n 's/^ *userId=\([0-9]*\).*/\1/p' | head -1)
@@ -248,18 +259,21 @@ jobs:
           touch active
           phone shell settings put secure enabled_accessibility_services "$svc"
           phone shell settings put secure accessibility_enabled 1
-          sleep 50
+          sleep 75
           phone shell dumpsys accessibility | grep -iE 'bound services|TalkBackService|TouchExplorationEnabled|label=TalkBack' | cut -c1-165 | sed 's/^/LAB_SERVICE /' || true
           phone shell settings get secure touch_exploration_enabled | sed 's/^/LAB_EXPLORE /'
           set +e
           trap - ERR
           echo LAB_NAV
           phone shell input keyevent BACK
+          sleep 6
           phone shell input keyevent HOME
           phone shell am start -W -a android.settings.SETTINGS | grep -E '^Status:|Activity:' | sed 's/^/LAB_SCREEN /'
-          sleep 8
-          for n in 1 2 3 4; do phone shell input keyevent TAB; sleep 6; done
+          sleep 18
+          for n in 1 2 3 4; do phone shell input keyevent TAB; sleep 10; done
+          sleep 20
           phone logcat -b events -d -v epoch >events
+          phone shell dumpsys accessibility | grep -Ei "TalkBack|bound services|TouchExplorationEnabled" | cut -c1-175 | head -6 | sed "s/^/LAB_BOUND /"
           grep -Ei 'tts_(v2_)?speak_(success|failure)' events | cut -c1-170 | sed 's/^/LAB_VOICE /' | head -n 16 || true
           phone logcat -b main -d -v tag | grep -Ei "TextToSpeech|TalkBackService" | tail -10 | cut -c1-150 | sed "s/^/LAB_SPEECH_DIAG /" || true
           phone logcat -b crash -d -v tag | grep -Ei 'FATAL EXCEPTION|NoClassDefFound|UnsatisfiedLinkError|java.lang.*Exception|com.google.android.marvin.talkback' | head -10 | cut -c1-151 | sed 's/^/LAB_DIAG /' || true
