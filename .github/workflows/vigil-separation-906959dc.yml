@@ -49,63 +49,14 @@ jobs:
               }
           }
           KOTLIN
-          cat > VigilSiteMember.kt <<'KOTLIN'
-          package cm.naxa.naxasecurity
-          
-          import kotlinx.coroutines.Dispatchers
-          import kotlinx.coroutines.withContext
-          import org.json.JSONArray
-          import org.json.JSONObject
-          
-          internal data class VigilSiteMember(val user:String,val role:String,val active:Boolean)
-          
-          internal suspend fun SecurityNativeApi.siteMembers(session:SecurityNativeSession,site:SecurityNativeSite):List<VigilSiteMember> =
-              withContext(Dispatchers.IO) {
-                  checkScope(session,site)
-                  val scope=JSONObject().put("p_org",site.organization).put("p_site",site.id)
-                  val result=JSONArray(call("/rest/v1/rpc/sec_site_members",session.token,scope))
-                  checkScope(session,site)
-                  val rows=(0 until result.length()).map { i ->
-                      val row=result.getJSONObject(i)
-                      if(row.has("organization_id")) check(row.getString("organization_id")==site.organization)
-                      if(row.has("site_id")) check(row.getString("site_id")==site.id)
-                      val role=row.getString("role")
-                      check(role.matches(Regex("[a-zA-Z0-9_-]{1,48}")))
-                      check(row.opt("site_active") is Boolean)
-                      VigilSiteMember(SecurityNativeContract.uuid(row.getString("user_id")),role,row.getBoolean("site_active"))
-                  }
-                  check(rows.distinctBy { it.user }.size==rows.size)
-                  rows
-              }
-          
-          // The roster RPC is owner-only. Consult just the current actor under RLS.
-          // The action still decides on the server using the current site and role.
-          internal suspend fun SecurityNativeApi.ownActiveRole(session: SecurityNativeSession, site: SecurityNativeSite): String = withContext(Dispatchers.IO) {
-              val scope = "organization_id=eq." + SecurityNativeContract.uuid(site.organization) + "&site_id=eq." + SecurityNativeContract.uuid(site.id)
-              val user = SecurityNativeContract.uuid(session.user)
-              fun own(table: String, filter: String, fields: String): JSONObject {
-                  SecurityNativeApi.checkScope(session, site)
-                  val query = "/rest/v1/" + table + "?" + filter + "&user_id=eq." + user +
-                      "&active=eq.true&select=organization_id,user_id,active," + fields + "&limit=2"
-                  val rows = JSONArray(SecurityNativeApi.call(query, session.token))
-                  SecurityNativeApi.checkScope(session, site)
-                  check(rows.length() == 1)
-                  return rows.getJSONObject(0).also { row ->
-                      check(row.getString("organization_id") == site.organization &&
-                          row.getString("user_id") == user && row.opt("active") == true)
-                  }
-              }
-              val organization = "organization_id=eq." + SecurityNativeContract.uuid(site.organization)
-              val actor = own("sec_memberships", organization, "role")
-              check(own("sec_site_memberships", scope, "site_id").getString("site_id") == site.id)
-              actor.getString("role").also { check(it.matches(Regex("[a-zA-Z0-9_-]{1,48}"))) }
-          }
-          KOTLIN
           cat > PolicyFixture.kt <<'KOTLIN'
           package cm.naxa.naxasecurity
           import java.util.UUID
           import java.time.OffsetDateTime
           import org.json.JSONObject
+          import org.json.JSONArray
+          import kotlinx.coroutines.*
+          import java.util.concurrent.CancellationException
           
           internal object BuildConfig { const val DEBUG=false }
           internal class VigilServerClock(var now:Long=10) { fun latest()=now; fun earliest()=now }
@@ -141,6 +92,40 @@ jobs:
           }
           internal object SecurityNativeApi {
            internal fun checkScope(s:SecurityNativeSession,site:SecurityNativeSite){check(SecurityNativeContract.usable(s.expiresAt,s.authorityNow())&&site in s.sites)}
+           suspend fun refreshSites(s:SecurityNativeSession):List<SecurityNativeSite> = withContext(Dispatchers.IO) {
+            check(SecurityNativeContract.usable(s.expiresAt,s.authorityNow()))
+            if (BuildConfig.DEBUG && s.clock==null && s.sites.all { it.professional==null }) {
+             val a=JSONArray(call("/rest/v1/sec_sites?select=id,organization_id,name&limit=100",s.token))
+             return@withContext (0 until a.length()).map { i ->
+              val x=a.getJSONObject(i)
+              SecurityNativeSite(SecurityNativeContract.uuid(x.getString("id")),SecurityNativeContract.uuid(x.getString("organization_id")),x.getString("name"))
+             }.also { sites -> check(sites.distinctBy { it.id }.size==sites.size) }
+            }
+            professionalSites(s.token,s.user)
+           }
+           // The server intersects the My NAXA session with Vigil's own assignments.
+           // No product, account, role, team or site selector is accepted from the client.
+           private fun professionalSites(token:String,user:String):List<SecurityNativeSite> {
+            val body=call("/rest/v1/rpc/sec_professional_scope",token,JSONObject())
+            try {
+             val rows=JSONArray(body)
+             val sites=(0 until rows.length()).map { i ->
+              val row=rows.getJSONObject(i)
+              fun id(field:String)=SecurityNativeContract.uuid(row.getString(field))
+              check(row.getString("app_code")=="naxa_security" && id("user_id")==user)
+              val role=row.getString("role")
+              check(role in setOf("owner","manager","operator","viewer"))
+              val ids=row.getJSONArray("team_ids")
+              val teams=(0 until ids.length()).map { SecurityNativeContract.uuid(ids.getString(it)) }.toSet()
+              check(teams.size==ids.length())
+              val name=row.getString("name")
+              check(name.isNotBlank() && name.length<=200)
+              SecurityNativeSite(id("site_id"),id("organization_id"),name,VigilProfessional(role,teams))
+             }
+             check(sites.distinctBy { it.id }.size==sites.size)
+             return sites
+            } catch (_:Exception) { throw IllegalStateException("VIGIL_SCOPE_INVALID") }
+           }
               var calls=0
               var feed:(String,JSONObject?)->List<JSONObject> = { _,_->error("no transport") }
               fun call(path:String, token:String, args:JSONObject?=null):List<JSONObject> {
@@ -149,6 +134,7 @@ jobs:
               }
           }
           internal class SecurityNativeState(var session:SecurityNativeSession?,var site:SecurityNativeSite?) {
+              var notice=""
               var generation=1
               var offerRead=1L
               var offer:VigilSiteOffer?=null
@@ -181,12 +167,49 @@ jobs:
               val end=runCatching{OffsetDateTime.parse(data.getString("current_ends_at")).toInstant().toEpochMilli()}.getOrNull()?:return
               if(active.validUntil(end))offer=VigilSiteOffer(expected,current.organization,current.id,active.user,end,erp,multi)
           }
+          
+          
+          internal class VigilSiteRequired : IllegalStateException()
+          internal fun requireAssignedSite(sites: List<SecurityNativeSite>) {
+              if (sites.isEmpty()) throw VigilSiteRequired()
+          }
+          
+          internal suspend fun validateSiteSnapshot(
+              state: SecurityNativeState, expected: SecurityNativeSession, generation: Int,
+              disconnect: (SecurityNativeSession) -> Unit
+          ) {
+              fun current() = expected === state.session && generation == state.generation
+              if (!current()) return
+              val allowed = try {
+                  val fresh = SecurityNativeApi.refreshSites(expected).associateBy { it.organization to it.id }
+                  expected.sites.all { site ->
+                      val row = fresh[site.organization to site.id]
+                      row != null && row.professional == site.professional
+                  }
+              } catch (e: CancellationException) {
+                  throw e
+              } catch (e: Exception) {
+                  // A transient outage is not a revocation. It cannot extend the session,
+                  // add a site or authorize a server operation.
+                  val transient = e is java.io.IOException || e.message == "SECURITY_HTTP_429" ||
+                      e.message?.matches(Regex("SECURITY_HTTP_5[0-9]{2}")) == true
+                  if (expected.validUntil(expected.expiresAt) && transient) return
+                  false
+              }
+              if (current() && (!allowed || !expected.validUntil(expected.expiresAt))) {
+                  disconnect(expected)
+                  if (state.session == null) state.notice = changedAccessNotice
+              }
+          }
+          
+          internal const val changedAccessNotice = "Vos accès ont changé. Reconnectez-vous pour choisir un site autorisé."
           KOTLIN
           cat > Values.kt <<'KOTLIN'
           package org.json
-          class JSONArray(val rows:List<JSONObject>){
+          class JSONArray(val rows:List<*>){
               fun length()=rows.size
-              fun getJSONObject(i:Int)=rows[i]
+              fun getJSONObject(i:Int)=rows[i] as JSONObject
+              fun getString(i:Int)=rows[i] as String
           }
           class JSONObject {
               val data=mutableMapOf<String,Any>()
@@ -195,6 +218,7 @@ jobs:
               fun opt(name:String)=data[name]
               fun optString(name:String)=data[name] as? String ?: ""
               fun getString(name:String)=data.getValue(name) as String
+              fun getJSONArray(name:String)=data.getValue(name) as JSONArray
               fun getBoolean(name:String)=data.getValue(name) as Boolean
           }
           KOTLIN
@@ -206,6 +230,7 @@ jobs:
           cat > Pilot.kt <<'KOTLIN'
           package cm.naxa.naxasecurity
           import org.json.JSONObject
+          import org.json.JSONArray
           import java.util.UUID
           private fun key(id:Long)=UUID(0,id).toString()
           private val actor=key(1)
@@ -222,99 +247,72 @@ jobs:
               .put("erp_entitled",true).put("multisite_entitled",true).put("current_ends_at","2090-01-01T00:00:00Z")
           private val reserved=listOf("B1.12","B6.15","B6.16")
           private val plans=listOf("B5.02","B5.31","B3.02")
-          private fun own(x:SecurityNativeSite){
+          
+          private fun wire(x:SecurityNativeSite)=row(x).put("name",x.name).put("app_code","naxa_security")
+              .put("team_ids",JSONArray(x.professional!!.teams.toList()))
+          private fun feed(block:()->List<JSONObject>){
               api.feed={path,body->
-                  check(body==null)
-                  check(path.contains("organization_id=eq."+x.organization))
-                  check(path.contains("&user_id=eq."+actor+"&active=eq.true&"))
-                  check(path.endsWith("&limit=2"))
-                  when {
-                      path.startsWith("/rest/v1/sec_memberships?")->check(!path.contains("site_id="))
-                      path.startsWith("/rest/v1/sec_site_memberships?")->check(path.contains("site_id=eq."+x.id))
-                      else->error("unrelated operation")
-                  }
-                  listOf(row(x))
+                  check(path=="/rest/v1/rpc/sec_professional_scope" && body!!.data.isEmpty())
+                  block()
               }
           }
           suspend fun main(){
-              val state=SecurityNativeState(s,a)
-              var gated=0
-              for(x in listOf(a,b)){
-                  own(x)
-                  check(api.ownActiveRole(s,x)==x.professional!!.role)
-                  state.site=x
-                  for(id in reserved){check(state.permitsDestination(id)==(x==a));gated++}
-                  check(state.permitsDestination("B5.28"))
-                  check(plans.none(state::permitsDestination))
-                  state.applySiteOffer(s,x,1,1L,plan(x))
-                  check(plans.all(state::permitsDestination))
+              val state=SecurityNativeState(s,b)
+              var drops=0
+              suspend fun observe(){
+                  validateSiteSnapshot(state,s,state.generation){check(it===s);drops++;state.session=null}
               }
-              check(api.calls==4)
-              state.site=a
-              check(plans.none(state::permitsDestination))
-              state.applySiteOffer(s,b,1,1L,plan(b))
-              check(plans.none(state::permitsDestination))
+              feed { listOf(wire(b),wire(a)) }
+              val authorized=api.refreshSites(s)
+              requireAssignedSite(authorized)
+              check(authorized==listOf(b,a))
+              val extra=b.copy(id=key(18),professional=VigilProfessional("owner",setOf(key(9))))
+              feed {listOf(wire(a),wire(extra),wire(b))}
+              observe()
+              check(state.session===s && extra !in s.sites)
+              state.site=extra
+              check((reserved+plans+"B5.28").none(state::permitsDestination))
               state.site=b
-              state.generation++
-              state.offerRead++
-              check(plans.none(state::permitsDestination))
-              state.applySiteOffer(s,b,1,1L,plan(b))
-              check(plans.none(state::permitsDestination))
-              val downgraded=a.copy(professional=VigilProfessional("manager",setOf(key(7))))
-              state.site=downgraded
-              check((reserved+plans+"B5.28").none(state::permitsDestination))
-              state.session=session(listOf(downgraded))
-              check(state.permitsDestination("B5.28") && (reserved+plans).none(state::permitsDestination))
-              val before=api.calls
-              check(runCatching{api.ownActiveRole(state.session!!,a)}.isFailure)
-              check(api.calls==before)
-              println("VIGIL_DUAL_OK own_calls=4 owner_controls="+gated+" stale_site=1 late_reply=1 downgraded=1")
-              var denied=0
-              for(level in listOf("sec_memberships","sec_site_memberships")){
-                  for(fault in listOf("empty","two","organization","user","inactive","invalid")){
-                      api.feed={path,_->
-                          val one=row(b)
-                          if(!path.startsWith("/rest/v1/"+level+"?"))listOf(one)
-                          else when(fault){
-                              "empty"->emptyList()
-                              "two"->listOf(one,one)
-                              "organization"->listOf(one.put("organization_id",a.organization))
-                              "user"->listOf(one.put("user_id",key(9)))
-                              "inactive"->listOf(one.put("active",false))
-                              else->if(level=="sec_memberships") listOf(one.put("role","invalid role")) else listOf(one.put("site_id",a.id))
-                          }
+              for(fault in 1..12){
+                  state.session=s;state.notice=""
+                  feed {
+                      when(fault){
+                          1->listOf(wire(a),wire(b).put("role","owner"))
+                          2->listOf(wire(a).put("role","manager"),wire(b))
+                          3->listOf(wire(a),wire(b).put("team_ids",JSONArray(listOf(key(7)))))
+                          4->listOf(wire(a).put("organization_id",b.organization),wire(b))
+                          5->listOf(wire(b))
+                          6->listOf(wire(a),wire(b).put("app_code","other"))
+                          7->listOf(wire(a),wire(b).put("user_id",key(42)))
+                          8->listOf(wire(a),wire(b),wire(a))
+                          9->listOf(wire(a),wire(b).put("team_ids",JSONArray(listOf(key(8),key(8)))))
+                          10->listOf(wire(a).put("role","staff"),wire(b))
+                          11->listOf(wire(a),wire(b).put("id","no-site").put("site_id","no-site"))
+                          else->emptyList()
                       }
-                      check(runCatching{api.ownActiveRole(s,b)}.isFailure)
-                      denied++
                   }
+                  observe()
+                  check(drops==fault && state.session==null && state.notice==changedAccessNotice)
+                  check((reserved+plans+"B5.28").none(state::permitsDestination))
               }
-              println("VIGIL_OWN_OK refusals="+denied)
-              fun member()=row(a).put("site_active",true)
-              fun roster(rows:List<JSONObject>){
-                  api.feed={path,body->
-                      check(path=="/rest/v1/rpc/sec_site_members")
-                      check(body!!.getString("p_org")==a.organization && body.getString("p_site")==a.id)
-                      rows
-                  }
-              }
-              roster(listOf(member(),member().put("user_id",key(10)).put("role","manager").put("site_active",false)))
-              val entries=api.siteMembers(s,a)
-              check(entries.size==2 && entries[0].active && !entries[1].active)
-              val samples=listOf(listOf(member(),member()),listOf(member().put("organization_id",b.organization)),
-                  listOf(member().put("site_id",b.id)),listOf(member().put("site_active","true")),
-                  listOf(member().put("user_id","invalid")),listOf(member().put("role","bad role")))
-              for(values in samples){roster(values);check(runCatching{api.siteMembers(s,a)}.isFailure)}
-              api.feed={_,_->clock.now=1000;listOf(member())}
-              check(runCatching{api.siteMembers(s,a)}.isFailure)
-              val after=api.calls
-              check(runCatching{api.ownActiveRole(s,a)}.isFailure && api.calls==after)
-              check((reserved+plans+"B5.28").none(state::permitsDestination))
-              println("VIGIL_LIST_OK typed_rows=2 invalid_lists=6 expired_during_read=1 no_late_request=1")
+              val pending=api.refreshSites(s)
+              check(runCatching{requireAssignedSite(pending)}.exceptionOrNull() is VigilSiteRequired)
+              state.session=s
+              feed { state.generation++; emptyList() }
+              observe()
+              check(state.session===s && drops==12)
+              val next=SecurityNativeSession("lab",key(32),1000,listOf(b),clock)
+              feed { state.session=next; emptyList() }
+              observe()
+              check(state.session===next && drops==12)
+              val calls=api.calls
+              observe()
+              check(api.calls==calls)
+              println("VIGIL_SCOPE_OK dual_site=1 no_auto_grant=1 changed_or_invalid=12 empty_refused=1 stale_replies=2 stale_start=1")
           }
           KOTLIN
           test "$(git hash-object VigilDestinationPolicy.kt)" = "8cbeea94124864a1924d563655a05b9c005b1e40"
-          test "$(git hash-object VigilSiteMember.kt)" = "34c920bfaf2ed6a65dd44dde61e0891179f6cbac"
-          echo VIGIL_KOTLIN_MATCH_2
+          echo VIGIL_KOTLIN_MATCH_1
           if ! kotlinc *.kt -include-runtime -d check.jar >compile.log 2>&1; then
             grep -Eo '[a-zA-Z]+[.]kt:[0-9]+:[0-9]+: error:.{0,70}' compile.log | head -6 || :
             exit 1
@@ -323,6 +321,4 @@ jobs:
             grep -Eo '[a-zA-Z]+[.]kt:[0-9]+' diagnostic | head -8 || :
             exit 1
           fi
-          grep -Fx 'VIGIL_DUAL_OK own_calls=4 owner_controls=6 stale_site=1 late_reply=1 downgraded=1' results
-          grep -Fx 'VIGIL_OWN_OK refusals=12' results
-          grep -Fx 'VIGIL_LIST_OK typed_rows=2 invalid_lists=6 expired_during_read=1 no_late_request=1' results
+          grep -Fx 'VIGIL_SCOPE_OK dual_site=1 no_auto_grant=1 changed_or_invalid=12 empty_refused=1 stale_replies=2 stale_start=1' results
