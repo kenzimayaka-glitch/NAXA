@@ -1,4 +1,24 @@
-# NAXA COLLECT — continuité et contre-audit documentaire (24/12/2026)
+# NAXA Collect — continuité et contre-audit
+
+## 31/12/2026 — Audit Android 0.48, code 48
+
+**Livraison de production bloquée avant Gradle.** Le [contrôle du profil](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/53004393710) a trouvé 0 paramètre sur 4 dans le contexte de production. Le job de compilation a été ignoré. Le [lot de qualification](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/52983731145) avait compilé hors raccordement. Il ne constitue pas un APK de production.
+
+### Constats vérifiables
+
+- Le [contrôle historique de la 0.37](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/52652006857) indiquait déjà 0 sur 4. Le [contrat de préparation](https://github.com/kenzimayaka-glitch/NAXA-Android-Recette/blob/qualification/naxa-collect-036-p093-fcb07f31/collect/0.36-36/points-prives/WRANGLER.md) décrit deux hôtes et deux clés publiques de vérification. Les modèles de revue retrouvés ne fournissent pas de profil approuvé pour la 0.48.
+- Le [contrôle du service privé](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/52815208724/job/163487354233) rapporte un refus HTTP 403 pour JOIN et NOTICE avec annuaire vide. La réussite du test de refus ne valide ni une adhésion autorisée ni la réception d’une notification.
+- La branche `transfer-naxa-collect-52983731145` contient trois fragments chiffrés pour le destinataire éphémère de cette exécution. Le circuit supprime sa clé de réception. Une nouvelle exécution requiert un nouvel envoi depuis le lot original. Aucun lot source 48 réutilisable en clair n’a été identifié dans les emplacements consultés.
+
+### Circuit corrigé et reprise
+
+1. Obtenir les deux noms d’hôtes approuvés et les exports publics JOIN et NOTICE du coffre officiel. Dans l’environnement GitHub `production`, renseigner `NAXA_COLLECT_JOIN_HOST`, `NAXA_COLLECT_JOIN_SPKI`, `NAXA_COLLECT_NOTICE_HOST` et `NAXA_COLLECT_NOTICE_SPKI`. Utiliser les noms DNS seuls et les clés publiques RSA distinctes au format SPKI DER encodé en Base64. Vérifier leur provenance indépendamment du contrôle de format. Aucune clé privée dans le lot Android.
+2. Retrouver l’archive source 48 de 1 556 199 octets, SHA-256 `d6a045a72b946d555c8e113596e1e6494d3e27a3eaa57042f1b94d70821b58ee`. Lancer le [workflow protégé](https://github.com/kenzimayaka-glitch/NAXA/actions/workflows/collect-048-profile-check.yml) sur `main` et transmettre le lot au nouveau destinataire du run via le circuit de transfert existant.
+3. Le workflow transmet les quatre paramètres à Gradle et vérifie leur présence dans le DEX. Les contrôles de format et de présence ont été exercés sur des données synthétiques. Le chemin de compilation avec profil réel reste à valider.
+4. Contrôler le paquet `cm.naxa.collect`, le code 48 et la version 0.48. Tester sur appareil l’adhésion autorisée, la notification destinée au bon membre et le refus après révocation avant diffusion.
+
+## Étude documentaire du 24/12/2026
+
 **Aucun code, déploiement, CI, appareil, données réelles, approbation de prêt, paiement ou contact client.** 99 parcours, 181 surfaces logiques distinctes (pages/feuilles/racines selon rôle) et 13 familles en proposition. Vérification structurelle exécutée : 99 IDs P001–P099 uniques; 181 S001–S181 uniques, zéro liaison P→S inexistante, zéro surface orpheline, champs TSV homogènes (9 parcours et 10 surfaces). Pas 181 pages codées ni 99 scénarios exécutés. La matrice règle le périmètre de conception ; une nouvelle exigence après validation versionne CDC et prompt, conserve les identifiants existants et documente la différence. 
 ## Contre-audit
 1. Benchmark approfondi : Opes, Blucash, Telios, ndakti, Musoni (ACEP Cameroun), Oradian Edge/SEAP Nigeria, Temenos Enda Tunisie, Mifos, Craft Ujjivan et Mambu (10 offres) documentées par éditeurs ; aucune feature non documentée décrétée manquante. Comparaison 11 axes, aucun prix public comparable vérifié ni test de démo connecté. 
