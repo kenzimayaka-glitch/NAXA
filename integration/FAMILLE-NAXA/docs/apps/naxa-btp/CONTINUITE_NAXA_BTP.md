@@ -1,5 +1,16 @@
 # Continuité NAXA BTP
 
+## 31/12/2026 — Livraison Android 0.29, code 29
+
+Le [réessai Gradle](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/53002887089) a abouti avec le même lot que le [premier essai](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/53000339464). Le premier journal signale une erreur de résolution sans identifier la dépendance. La cause exacte reste inconnue. La migration institutionnelle est restée inchangée.
+
+La [signature officielle](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/53003761838) a vérifié le paquet `cm.naxa.btp`, le code 29, la version 0.29 et le certificat de la version 28. Le fichier `NAXA-BTP-0.29.apk` a été déposé dans le dossier Drive NAXA BTP. L’empreinte SHA-256 relue sur Drive correspond à celle de la sortie signée.
+
+- APK de 11 710 334 octets · `78b50788322c439f55cdeb936b9e3ca5a81e84418c06b75565deff61c1273730`
+- Certificat SHA-256 · `a56c862edd5ef41f7bfc5c47fc07e254072a932959fbef29c1f6d19c7605cf7d`
+
+Le workflow ponctuel de signature a été retiré après livraison. Restent à vérifier sur appareil la mise à niveau 28 vers 29 et les parcours institutionnels décrits ci-dessous.
+
 ## 31/12/2026 — Rattachement institutionnel des chantiers
 
 **État à la reprise.** La migration Supabase `20261231162208_btp_institution_bindings_and_site_access` est appliquée dans FAMILLE-NAXA. Le pilote SQL a réussi avant et après installation. Au contrôle final, la base comptait zéro rattachement et zéro droit d’accès BTP. Aucune institution réelle n’a été activée. La validation Android reste à faire.
