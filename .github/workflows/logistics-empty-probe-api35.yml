@@ -1,0 +1,435 @@
+name: Logistics · Sondes Android 15 à vide
+on:
+  push:
+    branches: [qa/logistics-android-62e77a47]
+    paths: ['.github/workflows/logistics-empty-probe-api35.yml']
+permissions: {}
+concurrency:
+  group: logistics-061-empty-api35
+  cancel-in-progress: false
+jobs:
+  probe:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/qa/logistics-android-62e77a47' && github.actor == 'kenzimayaka-glitch' && github.event.before == 'a61ccce70be21773f8aaabc6c916269ab1cc232b' && github.run_attempt == 1
+    runs-on: ubuntu-26.04
+    timeout-minutes: 55
+    steps:
+      - name: Vérifier le runner hébergé et sa capacité
+        shell: bash
+        run: |
+          set -eu
+          [[ "${{ runner.environment }}" == github-hosted && "$RUNNER_ARCH" == X64 && "$EUID" != 0 ]]
+          test "$(nproc)" -ge 2
+          awk '/^MemAvailable:/{exit ($2<6291456)}' /proc/meminfo
+          df -Pk "$RUNNER_TEMP" | awk 'NR==2{exit ($4<8388608)}'
+          printf 'CAPACITY_OK cpus=%s available_kib=%s free_kib=%s\n' "$(nproc)" "$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)" "$(df -Pk "$RUNNER_TEMP" | awk 'NR==2{print $4}')"
+      - name: Préparer Android sans accélération matérielle
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="$ANDROID_HOME"
+          test "$EUID" -ne 0
+          command -v bwrap >/dev/null
+          test ! -u "$(command -v bwrap)"
+          bwrap --unshare-net --die-with-parent --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp /bin/bash -ec 'test "$(id -u)" -ne 0 && test "$(ip -o link show | wc -l)" == 1 && test -z "$(ip route)" && test -z "$(ip -6 route show default)" && echo HOST_NAMESPACE_OK'
+          df -h "$RUNNER_TEMP"
+          need=()
+          for level in 35; do
+            if ! test -f "$sdk/system-images/android-$level/default/x86_64/system.img"; then need+=("system-images;android-$level;default;x86_64"); fi
+          done
+          [[ -x "$sdk/emulator/emulator" ]] || need+=(emulator)
+          [[ -x "$sdk/platform-tools/adb" ]] || need+=(platform-tools)
+          if ((${#need[@]})); then
+            timeout -k 10s 9m "$sdk/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk" "${need[@]}" </dev/null >"$RUNNER_TEMP/sdk.log" 2>&1
+          fi
+          for level in 35; do test -f "$sdk/system-images/android-$level/default/x86_64/system.img"; done
+          echo SDK_35_OK
+      - name: Mesurer un lancement système unique en réseau isolé
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$RUNNER_TEMP/empty35"
+          mkdir -p "$root"
+          sdk="$ANDROID_HOME"
+          export ANDROID_SDK_ROOT="$sdk" LC_ALL=C
+          test "$EUID" -ne 0
+          test ! -u "$(command -v bwrap)"
+          for file in "$sdk/system-images/android-35/default/x86_64/source.properties" "$sdk/emulator/source.properties" "$sdk/platform-tools/source.properties"; do
+            if [[ -f "$file" ]]; then grep -E '^Pkg\.(Revision|Path)[ =]' "$file" || true; fi
+          done
+          cat >"$root/measure.py" <<'PY'
+          def vi(blob,i):
+              v=0
+              for j in range(10):
+                  b=blob[i];i+=1
+                  v|=(b&127)<<(j*7)
+                  if b<128:return v,i
+              raise ValueError()
+          def fields(blob):
+              i=0
+              while i<len(blob):
+                  key,i=vi(blob,i);w=key&7
+                  if w==0:v,i=vi(blob,i)
+                  elif w in (1,2,5):
+                      if w==2:size,i=vi(blob,i)
+                      else:size=8 if w==1 else 4
+                      v=blob[i:i+size];i+=size
+                  else:raise ValueError()
+                  yield key>>3,v
+          def analyze(raw,pid,render):
+              frames=[];display={};ends={};rows=[];loss=0;count=0;compact=0
+              tids=set([pid]+render)
+              for k,chunk in fields(raw):
+                  if k!=1:continue
+                  packet=dict(fields(chunk))
+                  if 76 in packet:
+                      count+=1
+                      ts=packet.get(8)
+                      for key,data in fields(packet[76]):
+                          if key not in (2,4,5) or ts is None:continue
+                          a=dict(fields(data))
+                          if key==5:ends[a.get(1)]=ts
+                          if key==2 and a.get(4) in (1,2,3):display[a.get(2)]=(ts,a.get(1))
+                          if key==4 and a.get(4)==pid and a.get(6) in (1,2,3) and a.get(11)==1:
+                              name=a.get(5,b'').decode(errors='replace')
+                              if pkg+'/' in name and not re.search("splash|starting|snapshot|wallpaper",name,re.I):frames.append((ts,a.get(1),a.get(3)))
+                  if 1 in packet:
+                      for idx,data in fields(packet[1]):
+                          if idx==3 and data:loss+=1
+                          if idx==4:compact+=1
+                          if idx!=2:continue
+                          ev=dict(fields(data))
+                          ts=ev.get(1)
+                          if ts is None:continue
+                          if 4 in ev:
+                              x=dict(fields(ev[4]))
+                              if x.get(2) in tids:rows.append((ts,x.get(2),"OUT",x.get(4)))
+                              if x.get(6) in tids:rows.append((ts,x.get(6),"IN",0))
+                          if 20 in ev:
+                              x=dict(fields(ev[20]))
+                              if x.get(2) in tids:rows.append((ts,x.get(2),"WAKING",0))
+              mark("FT_EVENTS",count,"MATCHING_SURFACES",len(frames),"DISPLAYS",len(display))
+              mark("SCHED_RECORDS",len(rows),"LOST",loss,"COMPACT",compact)
+              correlated=[]
+              for ts,c,t in frames:
+                  if t in display and display[t][1] in ends and c in ends:
+                      present=ends[display[t][1]]
+                      if present>=ts:correlated.append((present,ts,ends[c]))
+              limit=None
+              if correlated:
+                  limit,begin,finish=min(correlated)
+                  mark("FT_SURFACE_TO_DISPLAY_MS",round((limit-begin)/1e6,3),"FIRST_MATCH_DISPLAY_BOOT_MS",round(limit/1e6,3))
+                  mark("FT_SURFACE_SPAN_MS",round((finish-begin)/1e6,3))
+              else:mark("FT_UNCORRELATED")
+              for tid,label in [(pid,"MAIN")]+[(x,"RENDER") for x in render[:1]]:
+                  running=waiting=None
+                  cpu=wait=spans=0
+                  for t,thread,action,state in sorted(rows,key=lambda r:r[0]):
+                      if thread!=tid or (limit and t>limit):continue
+                      if action=="IN":
+                          if waiting is not None:wait+=t-waiting
+                          running=t;waiting=None
+                      elif action=="OUT":
+                          if running is not None:cpu+=t-running;spans+=1
+                          running=None
+                          waiting=t if state in (0,256) else None
+                      elif waiting is None and running is None:waiting=t
+                  if spans:mark(label,"SCHED_CPU_MS",round(cpu/1e6,3),"WAKE_TO_RUN_MS",round(wait/1e6,3),"SPANS",spans,"WINDOW","TO_DISPLAY" if limit else "TRACE")
+                  else:mark(label+"_SCHED_UNAVAILABLE")
+          import os,re,subprocess,time,sys,hashlib
+          from pathlib import Path
+          def mark(*parts):
+              s=" ".join(map(str,parts))
+              if not re.fullmatch(r'[a-zA-Z0-9_:.= -]+',s):raise ValueError("unsafe")
+              with open("trace","a") as f:print("BOOT 35 %.2f"%time.monotonic(),s,file=f)
+          def adb(*a,data=None):
+              return subprocess.run([sys.argv[1],'-s','emulator-5554',*a],input=data,capture_output=True,timeout=300)
+          def get(*a):
+              p=adb(*a)
+              if p.returncode:mark("COMMAND_FAILED",p.returncode);raise RuntimeError()
+              return p.stdout.decode(errors="replace").strip()
+          def shell(*a):return get("shell",*a)
+          def require(ok,label):
+              if not ok:mark("FAIL_"+label);raise SystemExit(1)
+          def stat():
+              cg=Path('/sys/fs/cgroup')
+              for row in Path('/proc/self/cgroup').read_text().splitlines():
+                  if row.startswith('0::'):
+                      candidate=cg/row[3:].lstrip('/')
+                      if (candidate/'cpu.stat').is_file():cg=candidate
+              vm=Path('/proc/'+sys.argv[2]+'/stat').read_text().rsplit(')',1)[1].split()
+              cpu=list(map(int,Path('/proc/stat').read_text().splitlines()[0].split()[1:9]))
+              out={'ticks':sum(cpu),'idle':cpu[3]+cpu[4],'vm':int(vm[11])+int(vm[12]),'wall_ns':time.monotonic_ns()}
+              if (cg/'cpu.stat').is_file():
+                  for k,v in (s.split() for s in (cg/'cpu.stat').read_text().splitlines()):
+                      if k in ('usage_usec','nr_throttled','throttled_usec'):out[k]=int(v)
+              for pressure,tag in [(cg/'cpu.pressure','group'),(Path('/proc/pressure/cpu'),'host')]:
+                  if pressure.exists():
+                      for k,v in re.findall(r'(?m)^(some|full).*?total=(\d+)',pressure.read_text()):out[tag+'_'+k+'_us']=int(v)
+              return out
+          def delta(start,end):
+              d={k:end[k]-start[k] for k in start if k in end}
+              mark("HOST_WALL_MS",round(d["wall_ns"]/1e6,2),"BUSY_PCT",round(100*(1-d["idle"]/max(1,d["ticks"])),2))
+              mark("EMU_CPU_MS",round(d['vm']*1000/os.sysconf('SC_CLK_TCK'),2),"CPU_COUNT",len(os.sched_getaffinity(0)))
+              for k in sorted(d):
+                  if k not in ('ticks','idle','vm','wall_ns'):mark('DELTA_'+k.upper(),d[k])
+              require(d["ticks"]>0 and d["vm"]>0,"CPU")
+          def event_rows(events):
+              for line in events.splitlines():
+                  m=re.search(r"\b(am_proc_start|am_proc_bound|am_anr|am_crash|wm_activity_launch_time|wm_create_activity|wm_restart_activity|wm_resume_activity|wm_on_resume_called|wm_on_create_called)\s*:\s*\[([^\]]*)\]",line)
+                  if not m:continue
+                  t=re.search(r"^\s*\[?\s*(\d+\.\d+)",line)
+                  yield (float(t[1]) if t else None,m[1],[x.strip() for x in m[2].split(",")])
+          def fmtcomp(value):
+              return value.replace(pkg+"/.",pkg+"/"+pkg+".")
+          require(shell("id","-u")=="2000","SHELL")
+          multi=shell("getprop","ro.hw_timeout_multiplier")
+          require(not multi or multi.isdecimal(),"PROP")
+          mark("MULTIPLIER",multi or "ABSENT_DEFAULT_1","AOSP_IDLE_MS",10000*int(multi or '1'))
+          mark("FINGERPRINT_SHA256",hashlib.sha256(shell("getprop","ro.build.fingerprint").encode()).hexdigest())
+          mark("BUILD",re.sub('[^a-zA-Z0-9_.-]','_',shell("getprop","ro.build.id")),"GUEST_CPUS",shell("cat","/sys/devices/system/cpu/online"))
+          system=set(shell("pm","list","packages","-s").splitlines())
+          choice=None
+          for name in ("com.android.calculator2","com.android.deskclock","com.android.settings"):
+              if 'package:'+name not in system:continue
+              r=adb("shell","cmd","package","resolve-activity","--brief","-a","android.intent.action.MAIN","-c","android.intent.category.LAUNCHER","-p",name)
+              if r.returncode:continue
+              matched=re.findall(r'(?m)^('+re.escape(name)+r'/[A-Za-z0-9_.$]+)\s*$',r.stdout.decode(errors='replace'))
+              if len(matched)!=1:continue
+              alive=bool(adb("shell","pidof",name).stdout.strip())
+              if not choice or not alive:choice=(name,matched[0])
+              if not alive:break
+          require(choice,"SYSTEM_TARGET")
+          pkg,component=choice
+          mark("SYSTEM_TARGET",pkg)
+          get("logcat","-c","-b","events","-b","crash")
+          query=adb("shell","perfetto","--query")
+          ft=b'android.surfaceflinger.frametimeline' in query.stdout
+          sched=b'linux.ftrace' in query.stdout
+          mark("PERFETTO_QUERY_RC",query.returncode,"FRAMETIMELINE",int(ft),"FTRACE",int(sched))
+          remote='/data/misc/perfetto-traces/preflight35.pftrace'
+          duration=45000
+          enabled=False
+          require(query.returncode==0,"PERFETTO_QUERY")
+          if ft or sched:
+              config='buffers {size_kb: 24576 fill_policy: DISCARD}\nduration_ms: 45000\n'
+              if ft:config+='data_sources {config {name: "android.surfaceflinger.frametimeline"}}\n'
+              if sched:config+='data_sources {config { name: "linux.ftrace" ftrace_config { ftrace_events: "sched/sched_switch" ftrace_events: "sched/sched_waking" compact_sched { enabled: false } } } }\n'
+              rec=adb("shell","perfetto","--background-wait","--txt","-c","-","-o",remote,data=config.encode())
+              mark("PERFETTO_START_RC",rec.returncode)
+              require(rec.returncode==0,"TRACE_START")
+              enabled=True
+              started=time.monotonic()
+          pre=adb("shell","pidof",pkg)
+          pre_pid=pre.stdout.strip()
+          mark("PRE_PID",int(bool(pre_pid)))
+          mark("BEGIN_START")
+          start=stat()
+          run=adb("shell","am","start","-W","-a","android.intent.action.MAIN","-c","android.intent.category.LAUNCHER","-n",component)
+          finish=stat()
+          mark("END_START_RC",run.returncode)
+          delta(start,finish)
+          out=run.stdout.decode(errors='replace')
+          status=re.findall(r'(?m)^Status:[ \t]*([a-zA-Z]+)',out)
+          strict=run.returncode==0 and status==["ok"] and re.search(r"(?m)^Status: ok\s*$",out)
+          mark("STATUS",status[0].upper() if len(status)==1 else "ABSENT_OR_MULTIPLE")
+          for field in ("WaitTime","TotalTime","ThisTime"):
+              match=re.search(r"(?m)^"+field+r":\s*(\d+)\s*$",out)
+              mark(field.upper()+"_MS",match[1] if match else "ABSENT")
+          kind=re.search(r'(?m)^LaunchState:\s*(COLD|WARM|HOT)\s*$',out)
+          mark("TYPE",kind[1] if kind else "UNKNOWN")
+          act=re.search(r'(?m)^Activity:\s*([^\s]+)',out)
+          pidraw=adb("shell","pidof",pkg).stdout.strip()
+          pid=int(pidraw) if pidraw.isdigit() else None
+          resumed=any(re.search("mResumedActivity|topResumedActivity|ResumedActivity|Resumed:",line) and pkg+"/" in line for line in shell("dumpsys","activity","activities").splitlines())
+          mark("PID_PRESENT",int(bool(pid)),"RESUMED",int(resumed))
+          if not strict:time.sleep(30)
+          events=get("logcat","-b","events","-d","-v","threadtime","-v","monotonic","-v","usec")
+          crash=get("logcat","-d","-b","crash")
+          bad=bool(re.search("FATAL EXCEPTION|Fatal signal",crash) or any(pkg in line and re.search(r'\b(am_anr|am_crash)\b',line) for line in events.splitlines()))
+          mark("FATAL_OR_ANR",int(bad))
+          rows=list(event_rows(events))
+          component_seen=fmtcomp(act[1]) if act else fmtcomp(component)
+          starts=[];binds=[];launches=[];tokens=set()
+          for t,tag,a in rows:
+              if tag=="am_proc_start" and len(a)>=4 and a[1]==str(pid) and a[3]==pkg:starts.append(t)
+              if tag=="am_proc_bound" and len(a)>=3 and a[1]==str(pid) and a[2]==pkg:binds.append(t)
+              if tag in ("wm_create_activity","wm_restart_activity","wm_resume_activity") and len(a)>3 and fmtcomp(a[3])==component_seen:
+                  tokens.add((a[0],a[1]))
+                  if t is not None:mark(tag.upper()+"_MONO_MS",round(t*1000,3))
+              if tag=="wm_activity_launch_time" and len(a)==4 and fmtcomp(a[2])==component_seen and a[3].isdigit():launches.append((t,a))
+          mark("PROC_START_COUNT",len(starts),"BOUND_COUNT",len(binds),"WM_LAUNCH_COUNT",len(launches))
+          if len(starts)==1 and starts[0] is not None:mark("PROC_START_MONO_MS",round(starts[0]*1000,3))
+          if len(binds)==1 and binds[0] is not None:mark("PROC_BOUND_MONO_MS",round(binds[0]*1000,3))
+          wm_ok=len(launches)==1 and tuple(launches[0][1][:2]) in tokens
+          if len(launches)==1:
+              t,a=launches[0]
+              mark("WM_DRAW_MS",a[3],"TOKEN_CORRELATED",int(wm_ok))
+              if t is not None:mark("WM_LOG_MONO_MS",round(t*1000,3))
+              if t is not None and len(starts)==1 and starts[0] is not None:mark("PROC_TO_WM_LOG_MS",round(1000*(t-starts[0]),3))
+          threads=shell("ps","-AT","-o","PID,TID,NAME")
+          render=[int(a[1]) for line in threads.splitlines() if len(a:=line.split())>=3 and a[0]==str(pid) and a[1].isdigit() and a[2]=="RenderThread"]
+          mark("RENDER_THREADS",len(render))
+          if enabled:
+              time.sleep(max(0,started+duration/1000+2-time.monotonic()))
+              pull=adb("pull",remote,"sample.pftrace")
+              mark("PERFETTO_PULL_RC",pull.returncode)
+              if not pull.returncode:
+                  require(adb("shell","rm","-f",remote).returncode==0,"TRACE_CLEAN")
+                  raw=Path("sample.pftrace").read_bytes()
+                  mark("TRACE_BYTES",len(raw))
+                  try:analyze(raw,pid,render)
+                  except Exception as e:mark("PERFETTO_PARSE_LIMIT",type(e).__name__)
+                  Path("sample.pftrace").unlink()
+          require(strict,"STATUS")
+          require(act and act[1].startswith(pkg+"/") and pid and resumed and not bad,"TARGET")
+          require(wm_ok,"WM_CORRELATION")
+          mark("STRICT_SYSTEM_PROBE_OK")
+
+          PY
+          device() { timeout -k 3s 300s "$sdk/platform-tools/adb" -s emulator-5554 "$@"; }
+          ready() {
+            local serial
+            serial=$(device shell getprop sys.boot_completed | tr -d '\r') || return 1
+            [[ "$serial" == 1 ]]
+          }
+          mark() {
+            printf 'BOOT %s %s %s\n' "$(cat expect)" "$(cut -d' ' -f1 /proc/uptime)" "$*" >>trace
+          }
+          memory() {
+            local cg=/sys/fs/cgroup sub cur peak mx
+            sub=$(awk -F: '$1=="0"{print $3}' /proc/self/cgroup)
+            if [[ -n "$sub" && -r "$cg$sub/memory.events" ]]; then cg="$cg$sub"; fi
+            mark "HOST_$1 $(awk '/^MemTotal:|^MemAvailable:|^SwapFree:/{printf "%s%s ",$1,$2}' /proc/meminfo)"
+            if [[ -r "$cg/memory.events" ]]; then
+              cur=$(cat "$cg/memory.current")
+              peak=$(cat "$cg/memory.peak" 2>/dev/null || echo NA)
+              mx=$(cat "$cg/memory.max")
+              mark "CGROUP_$1 current=$cur peak=$peak max=$mx $(awk '{printf "%s=%s ",$1,$2}' "$cg/memory.events")"
+            fi
+          }
+          run_step() {
+            local tag=$1 rc=0
+            shift
+            mark "BEGIN $tag"
+            "$@" || rc=$?
+            mark "END $tag rc=$rc"
+            return "$rc"
+          }
+          end_worker() {
+            local rc=$?
+            trap - EXIT
+            set +e
+            mark "WORKER_END rc=$rc"
+            memory END
+            if kill -0 "$child" 2>/dev/null; then
+              mark "EMU_ALIVE $(awk '/^VmRSS:|^VmHWM:/{printf "%s%s ",$1,$2}' /proc/"$child"/status)"
+              if [[ -e online ]]; then
+                device shell cat /proc/meminfo >guestmem
+                mark "GUEST $(awk '/^MemAvailable:|^MemTotal:|^MemFree:/{printf "%s%s ",$1,$2}' guestmem)"
+                device shell getprop sys.boot_completed >guestready
+                if grep -Eq '^1[[:space:]]*$' guestready; then mark STILL_BOOTED; fi
+                if ((rc!=0)); then
+                  device logcat -d -b all >guestlog
+                  mark "GUEST_EVENTS lmk=$(grep -Eic 'lowmemorykiller: Killing|lowmemorykiller: Kill process|Out of memory: Kill' guestlog) crash=$(grep -Ec 'FATAL EXCEPTION|Fatal signal' guestlog)"
+                  mark "DEVICE_COMMAND_KILLED $(grep -Ec '(^|[^a-z])Killed([^a-z]|$)' worker.log)"
+                fi
+              fi
+              device emu kill
+              kill "$child" 2>/dev/null
+            else
+              wait "$child"
+              mark "EMU_ALREADY_EXITED rc=$?"
+            fi
+            "$sdk/platform-tools/adb" kill-server
+            exit "$rc"
+          }
+          offline() {
+            set -eu -o pipefail
+            umask 077
+            sdk=$ANDROID_HOME
+            mark NAMESPACE
+            [[ $(id -u) != 0 && $(ip -o link show | wc -l) == 1 ]]
+            [[ -z $(ip route) && -z $(ip -6 route show default) ]]
+            ip link show lo | grep -Eq "([,<])UP[,>]"
+            mark NO_ROUTES_NONROOT
+            run_step SERVER "$sdk/platform-tools/adb" start-server
+            export ANDROID_I_WANT_MY_TCG=yes
+            mark SOFTWARE_TCG
+            mark EMULATOR_LAUNCH
+            "$sdk/emulator/emulator" -avd smoketest -port 5554 -accel off -no-window -no-snapshot -no-boot-anim -noaudio -gpu swiftshader_indirect -camera-back none -camera-front none -cores 1 -memory 3072 </dev/null &
+            child=$!
+            trap end_worker EXIT
+            mark WAIT
+            for ((i=0;i<280;i++)); do
+              if ! kill -0 "$child" 2>/dev/null; then mark EMU_STOPPED; exit 1; fi
+              if [[ $(timeout 5 "$sdk/platform-tools/adb" -s emulator-5554 get-state 2>/dev/null) == device ]]; then break; fi
+              sleep 4
+            done
+            run_step WAIT timeout 15 "$sdk/platform-tools/adb" -s emulator-5554 wait-for-device
+            touch online
+            mark POLL_READY
+            for ((n=0;n<420;n++)); do kill -0 "$child"; if ready; then break; fi; sleep 5; done
+            run_step READY ready
+            mark SDK_CHECK
+            level=$(device shell getprop ro.build.version.sdk | tr -d '\r')
+            [[ "$level" == "$(cat expect)" ]]
+            mark SDK_OK
+            release=$(device shell getprop ro.build.version.release | tr -d '\r')
+            [[ "$level:$release" =~ ^(35:15(\.0)?)$ ]]
+            mark "RELEASE $release"
+            mark ISOLATED
+            [[ -z $(ip route) && -z $(ip -6 route show default) ]]
+            ready
+            kill -0 "$child"
+            mark READY_CONFIRMED
+            device shell input keyevent KEYCODE_WAKEUP
+            device shell wm dismiss-keyguard || device shell input keyevent 82
+            device shell input keyevent 82
+            run_step MEASURE python3 -I ./measure.py "$sdk/platform-tools/adb" "$child"
+            [[ -z $(ip route) && -z $(ip -6 route show default) ]]
+            kill -0 "$child"
+            mark MEASURE_END
+          }
+          for level in 35; do
+            work=$(mktemp -d "$root/smoke.XXXXXXXX")
+            cd "$work"
+            mkdir home avds
+            export HOME="$work/home" ANDROID_USER_HOME="$work/home/.android" ANDROID_AVD_HOME="$work/avds"
+            mkdir -p "$ANDROID_USER_HOME"
+            echo "$level" >expect
+            mark START
+            memory START
+            result=0
+            run_step AVD timeout 90 "$sdk/cmdline-tools/latest/bin/avdmanager" create avd -n smoketest -k "system-images;android-$level;default;x86_64" -p "$work/avds/smoketest.avd" <<<no >avd.log 2>&1 || result=$?
+            if ((result==0)); then
+              declare -f device ready mark memory run_step end_worker offline >worker
+              printf '%s\n' 'offline' >>worker
+              mark WORKER_START
+              cp "$root/measure.py" .
+              /usr/bin/env -i PATH="$PATH" HOME="$HOME" ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" ANDROID_USER_HOME="$ANDROID_USER_HOME" JAVA_HOME="${JAVA_HOME:-}" LC_ALL=C /usr/bin/timeout -k 20s 42m bwrap --unshare-net --die-with-parent --ro-bind / / --dev /dev --tmpfs /dev/shm --proc /proc --tmpfs /tmp --bind "$work" "$work" --chdir "$work" /bin/bash ./worker >worker.log 2>&1 || result=$?
+              if grep -Fq 'Operation not permitted' worker.log; then mark ISOLATION_DENIED; fi
+              if grep -qi 'acceleration is required\|requires hardware acceleration' worker.log; then mark ACCEL_REQUIRED; fi
+              if grep -q 'bwrap:' worker.log; then mark NAMESPACE_FAILED; fi
+              if grep -q 'Traceback' worker.log; then grep -Eo '^[A-Za-z]+Error:' worker.log | tail -1 | sed 's/^/HOST /' || true; fi
+            fi
+            mark "RESULT rc=$result"
+            memory AFTER
+            grep -E '^BOOT 35 [0-9.]+ [a-zA-Z0-9_:.= -]+$' trace
+            if ((result!=0)); then exit "$result"; fi
+            grep -q ' READY_CONFIRMED$' trace
+            grep -q ' STRICT_SYSTEM_PROBE_OK$' trace
+            grep -q ' MEASURE_END$' trace
+            cd "$root"
+            rm -rf -- "$work"
+          done
+          echo SYSTEM_ONLY_DONE
+      - name: Détruire AVD et traces locales
+        if: always()
+        shell: bash
+        run: |
+          set -eu
+          rm -rf -- "$RUNNER_TEMP/empty35" "$RUNNER_TEMP/sdk.log"
+          test ! -e "$RUNNER_TEMP/empty35"
+          test ! -e "$RUNNER_TEMP/sdk.log"
+          echo CLEANUP_DONE
