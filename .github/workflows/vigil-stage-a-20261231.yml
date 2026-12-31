@@ -1,0 +1,159 @@
+name: Vigil · Stage A fermé, recette isolée
+on:
+  push:
+    branches: [ci/vigil-hosted-stage-a-20261231]
+    paths: ['.github/workflows/vigil-stage-a-20261231.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/vigil-hosted-stage-a-20261231' && github.event_name == 'push' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      SOURCE: 6c8d0f824071026506bc34e210064b6a8ee9fd8a
+      CHECKSUM: cba2fe733182cb1e7ad16e8ab1757e8fc4b6534cc351b8437084941461f13b1d
+      SENDER: 3567308cfc423033243a90c2ad4c4eb338204997d4e39b3a5bf18f141967e614
+      APP: vigil-stage-a
+    steps:
+      - name: Préparer un destinataire éphémère
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          private=X25519PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"vigil-stage-a-one-use.key").write_bytes(private.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=private.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          (Path(os.environ["RUNNER_TEMP"])/"recipient.txt").write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-vigil-stage-a-${{ steps.delivery.outputs.pub }}
+          path: ${{ runner.temp }}/recipient.txt
+          retention-days: 1
+      - name: Réception chiffrée et manifeste fermé
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          pinned={"supabase/drafts/0001_famille_core_proposed.sql":["100644","644ea1147af242bf27e13ec95161f3c400b470b4",15413],"supabase/drafts/0004_prompt_0_3_central_admin_identity_audit.sql":["100644","0d508a81c0617bf23e2d639dad67dc07c43025c9",13491],"supabase/drafts/0004_prompt_0_4_account_lifecycle.sql":["100644","27f9102b46c5d499da816995f5adb82788f4f55b",15706],"docs/naxa-security/contracts/backend-candidate.sql":["100644","3f437d637cd6efdf9c5f30917a12f580e71e8599",4409],"docs/naxa-security/contracts/business-catalog-candidate.sql":["100644","ed2549af2b795aeb0a91ae64617c1640169a834e",27972],"docs/naxa-security/contracts/vigil-my-naxa/scope.sql":["100644","653ab7c9c5735656d6990ecb8503f65ef2cdfaf5",5058],"docs/naxa-security/contracts/vigil-vague3/hosted-stage-a-closed-helpers.sql.inactive":["100644","2ee63c778e76e6c653613a2f8ce1e8941715f93f",5394],"docs/naxa-security/contracts/vigil-vague3/stage_a_recipe.py":["100644","b734b83ef48f0121276a8302b8773d50c8b068a7",6494]}
+          assert len(pinned)==8
+          path='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-vigil-stage-a.json?ref=ci%2Fvigil-hosted-stage-a-20261231'
+          url="https://api.github.com/repos/kenzimayaka-glitch/NAXA/"+path
+          for _ in range(100):
+              try:
+                  req=urllib.request.Request(url,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+                  with urllib.request.urlopen(req,timeout=30) as response:
+                      remote=json.load(response)
+                  assert remote['type']=='file'
+                  obj=json.loads(base64.b64decode(remote['content']))
+                  assert set(obj)=={'sealed'}
+                  break
+              except urllib.error.HTTPError as exc:
+                  if exc.code not in (404,502,503): raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          data=base64.b64decode(obj['sealed'],validate=True)
+          keypath=Path(os.environ["RUNNER_TEMP"])/"vigil-stage-a-one-use.key"
+          private=X25519PrivateKey.from_private_bytes(keypath.read_bytes())
+          keypath.unlink()
+          assert data[:32].hex()==os.environ["SENDER"]
+          shared=private.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'github-actions-audrey-ci').derive(shared)
+          aad=(os.environ['GITHUB_RUN_ID']+':'+os.environ['GITHUB_SHA']+':'+os.environ['SOURCE']).encode()
+          plain=AESGCM(aes).decrypt(data[32:44],data[44:],aad)
+          assert hashlib.sha256(plain).hexdigest()==os.environ["CHECKSUM"]
+          assert len(plain)==29850
+          pkg=json.loads(zlib.decompress(plain))
+          assert pkg['ref']==os.environ["SOURCE"]
+          assert pkg['manifest']==pinned and set(pkg['files'])==set(pinned)
+          dest=Path(os.environ['RUNNER_TEMP'])/'vigil-stage-a-files'
+          dest.mkdir(mode=0o700)
+          for p,(mode,blob,size) in pinned.items():
+              assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode=='100644'
+              data=base64.b64decode(pkg['files'][p],validate=True)
+              assert len(data)==size and hashlib.sha1(('blob %d\0'%len(data)).encode()+data).hexdigest()==blob
+              output=dest/p
+              output.parent.mkdir(parents=True,exist_ok=True)
+              output.write_bytes(data)
+              output.chmod(0o600)
+          print('VIGIL_SOURCE_OK',len(pinned),flush=True)
+          PY
+      - name: Initdb privé, absence TCP vérifiée avant et après démarrage
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(id -u)" != 0
+          bin=/usr/lib/postgresql/16/bin
+          for program in initdb postgres pg_ctl psql; do test -x "$bin/$program"; done
+          root="$(mktemp -d /tmp/vigil-stage-a-socket2-XXXXXX)"
+          case "$root" in /tmp/vigil-stage-a-socket2-*) : ;; *) exit 1 ;; esac
+          data="$root/data"
+          socket="$root/socket"
+          mkdir -m 700 "$socket"
+          cleanup() {
+            status=$?
+            trap - EXIT
+            if test -f "$data/postmaster.pid"; then
+              "$bin/pg_ctl" -D "$data" -w -t 15 -m fast stop >/dev/null || exit 1
+            fi
+            test ! -f "$data/postmaster.pid" || exit 1
+            test ! -S "$socket/.s.PGSQL.55432" || exit 1
+            if test -d "$root"; then rm -rf -- "$root"; fi
+            test ! -e "$root" || exit 1
+            echo VIGIL_SOCKET2_CLEAN
+            exit "$status"
+          }
+          trap cleanup EXIT
+          unset PGHOST PGHOSTADDR PGPORT PGSERVICE PGUSER PGPASSWORD PGDATABASE PGOPTIONS PGDATA PGSERVICEFILE PGCLUSTER
+          "$bin/initdb" --pgdata="$data" --username=postgres --no-locale --encoding=UTF8 --auth-local=peer --auth-host=reject >/dev/null
+          printf 'local all postgres peer map=stage_a_owner\nlocal all all reject\n' > "$data/pg_hba.conf"
+          printf 'stage_a_owner %s postgres\n' "$(id -un)" > "$data/pg_ident.conf"
+          {
+            printf "listen_addresses = ''\n"
+            printf "unix_socket_directories = '%s'\n" "$socket"
+            printf "unix_socket_permissions = 0700\n"
+            printf "port = 55432\n"
+          } >> "$data/postgresql.conf"
+          test -z "$("$bin/postgres" -D "$data" -C listen_addresses)"
+          test "$("$bin/postgres" -D "$data" -C unix_socket_directories)" = "$socket"
+          test "$("$bin/postgres" -D "$data" -C port)" = 55432
+          echo VIGIL_SOCKET2_CONFIG_NO_TCP_BEFORE_START
+          "$bin/pg_ctl" -D "$data" -w -t 20 -l "$root/pg.log" start >/dev/null
+          test -S "$socket/.s.PGSQL.55432"
+          test -O "$socket/.s.PGSQL.55432"
+          test "$(stat -c '%a' "$socket")" = 700
+          test "$(stat -c '%a' "$socket/.s.PGSQL.55432")" = 700
+          ! grep -E 'listening on (IPv4|IPv6) address' "$root/pg.log"
+          grep -q 'listening on Unix socket' "$root/pg.log"
+          export PGHOST="$socket" PGPORT=55432 PGDATABASE=postgres PGUSER=postgres
+          test -z "$("$bin/psql" -XqAt -v ON_ERROR_STOP=1 -c 'SHOW listen_addresses')"
+          test "$("$bin/psql" -XqAt -v ON_ERROR_STOP=1 -c 'SHOW unix_socket_directories')" = "$socket"
+          result="$("$bin/psql" -XqAt -v ON_ERROR_STOP=1 -c "select inet_server_addr() is null and inet_client_addr() is null and current_setting('listen_addresses')='' and to_regnamespace('famille_core') is null and to_regclass('public.sec_sites') is null;")"
+          test "$result" = t
+          echo VIGIL_SOCKET2_OK UNIX_LOCAL_TCP_DISABLED_FRESH_SCHEMA
+          cd "$RUNNER_TEMP/vigil-stage-a-files"
+          export PGOPTIONS='-c client_min_messages=warning'
+          python3 docs/naxa-security/contracts/vigil-vague3/stage_a_recipe.py | tee "$RUNNER_TEMP/vigil-stage-a-status"
+          grep -Fxq -- 'VIGIL_A_OK exact_bodies=1 closed_helpers=1 no_grants=1 no_rpc=1 no_sites=1 collision_refused=1 reverse=1' "$RUNNER_TEMP/vigil-stage-a-status"
+      - name: Nettoyage du matériel éphémère
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/vigil-stage-a-one-use.key" "$RUNNER_TEMP/recipient.txt" "$RUNNER_TEMP/vigil-stage-a-status"
+          rm -rf "$RUNNER_TEMP/vigil-stage-a-files"
+          echo VIGIL_TEMP_CLEAN
