@@ -1,0 +1,187 @@
+name: SUITE H1 native Edge self-hosted Node client empty preflight
+on:
+  push:
+    branches: [qa/suite-h1-native-selfhost-node-empty-20261231]
+    paths: ['.github/workflows/suite-h1-native-selfhost-node-empty.yml']
+permissions:
+  contents: read
+jobs:
+  native-empty:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/qa/suite-h1-native-selfhost-node-empty-20261231'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: supabase/setup-cli@afb1b15109756ea5cf9d8985a359d9095235ca2b
+        with:
+          version: 2.122.1
+      - name: Native Edge Runtime isolated no-source probe
+        run: |
+          set -eu
+          umask 077
+          mkdir "$RUNNER_TEMP/suite-h1-native-preflight"
+          cd "$RUNNER_TEMP/suite-h1-native-preflight"
+          trap 'docker rm -f suite-h1-native-db-probe > /dev/null 2>&1 || true; cd "$RUNNER_TEMP/suite-h1-native-preflight" && supabase stop --no-backup > stop.log 2>&1 || true' EXIT
+          echo "SUITE_NATIVE_PREFLIGHT init BEGIN"
+          timeout 30s supabase init > init.log 2>&1
+          echo "SUITE_NATIVE_PREFLIGHT init OK"
+          python3 - <<'PY'
+          import pathlib,tomllib
+          p=pathlib.Path("supabase/config.toml")
+          s=p.read_text()
+          prior=tomllib.loads(s)
+          assert s.count("\n[auth]\n")==1 and not prior["auth"].get("jwt_issuer")
+          s=s.replace("\n[auth]\n","\n[auth]\njwt_issuer = \"http://kong:8000/auth/v1\"\n",1)
+          assert tomllib.loads(s)["auth"]["jwt_issuer"]=="http://kong:8000/auth/v1"
+          p.write_text(s)
+          print("SUITE_NATIVE_PREFLIGHT canonical_config OK")
+          PY
+          mkdir -p edge-probe
+          cat > edge-probe/index.ts <<'JS'
+          import pg from "npm:pg@8.16.3";
+          const reply=(status,auth,issuer,pg,diag)=>Response.json({auth,issuer,pg,...(diag?{diag}:{})},{status,headers:{"Cache-Control":"no-store, private"}});
+          const category=e=>{
+            const s=typeof e?.code==="string"?e.code:"";
+            if(["ENOTFOUND","EAI_AGAIN","ECONNREFUSED","ETIMEDOUT","EHOSTUNREACH","ENETUNREACH","EACCES","ECONNRESET","ERR_INVALID_URL","ERR_SOCKET_BAD_PORT"].includes(s))return s;
+            if(/^[0-9A-Z]{5}$/.test(s))return "SQLSTATE_"+s;
+            return "UNCLASSIFIED";
+          };
+          Deno.serve(async req=>{
+            if(new URL(req.url).pathname!=="/suite-h1-native-preflight")return reply(404,false,false,false);
+            let auth=false,issuer=false,connected=false,pool;
+            try{
+              const token=req.headers.get("authorization")?.match(/^Bearer ([A-Za-z0-9_.-]{20,8192})$/)?.[1];
+              if(!token)return reply(401,false,false,false);
+              const origin=Deno.env.get("SUPABASE_URL")?.replace(/\/$/,"");
+              const u=new URL(origin);
+              if(u.protocol!=="http:"||!["kong","supabase_kong_suite-h1-native-preflight","127.0.0.1"].includes(u.hostname)||!["8000","54321"].includes(u.port)||u.username||u.password||u.search||u.hash)return reply(503,false,false,false);
+              const res=await fetch(origin+"/auth/v1/user",{redirect:"error",headers:{apikey:Deno.env.get("SUPABASE_ANON_KEY"),authorization:"Bearer "+token}});
+              if(!res.ok)return reply(401,false,false,false);
+              const user=await res.json();
+              const claims=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(token.split(".")[1].replace(/-/g,"+").replace(/_/g,"/")),c=>c.charCodeAt(0))));
+              auth=claims.sub===user.id&&claims.role==="authenticated"&&claims.aud==="authenticated"&&claims.exp*1000>Date.now()&&user.is_anonymous===false&&claims.is_anonymous===false;
+              if(!auth)return reply(401,false,false,false);
+              issuer=claims.iss===origin+"/auth/v1";
+              if(!issuer)return reply(403,true,false,false);
+              let db;
+              try{db=new URL(Deno.env.get("SUPABASE_DB_URL"))}catch(e){return reply(503,true,true,false,{parse:false,category:category(e)})}
+              const diag={parse:true,protocol:["postgres:","postgresql:"].includes(db.protocol),host:["db","supabase_db_suite-h1-native-preflight","127.0.0.1"].includes(db.hostname),port:["5432","54322"].includes(db.port||"5432"),explicitPort:!!db.port,base:db.pathname==="/postgres",user:db.username==="postgres"};
+              if(!diag.protocol||!diag.host||!diag.port||!diag.base||!diag.user)return reply(503,true,true,false,{...diag,category:"DSN_GUARD"});
+              try{
+                pool=new pg.Pool({connectionString:db.href,max:1,connectionTimeoutMillis:5000,statement_timeout:5000});
+                connected=(await pool.query("select 1 as ok")).rows[0]?.ok===1;
+                return reply(connected?200:503,true,true,connected,{...diag,category:connected?"OK":"ROW_FORMAT"});
+              }catch(e){return reply(503,true,true,false,{...diag,category:category(e)})}
+            }catch(e){return reply(503,auth,issuer,connected,{category:category(e)})}finally{if(pool)try{await pool.end()}catch{}}
+          });
+          JS
+          classify() {
+            if grep -Eiq 'toomanyrequests|rate limit|429|pull access denied|manifest unknown' "$1"; then echo registry
+            elif grep -Eiq 'port is already allocated|address already in use' "$1"; then echo port
+            elif grep -Eiq 'unhealthy|health check|healthcheck' "$1"; then echo health
+            elif grep -Eiq 'timeout|timed out|deadline exceeded' "$1"; then echo timeout
+            elif grep -Eiq 'connection refused|no such host|network unreachable|TLS handshake' "$1"; then echo network
+            else echo unspecified; fi
+          }
+          start=$(date +%s);echo "SUITE_NATIVE_PREFLIGHT start BEGIN"
+          if timeout 300s supabase start -x studio,imgproxy,edge-runtime,logflare,vector,realtime,storage-api,postgres-meta,supavisor > start.log 2>&1; then
+            echo "SUITE_NATIVE_PREFLIGHT start OK $(( $(date +%s)-start ))s"
+          else
+            code=$?;echo "SUITE_NATIVE_PREFLIGHT start FAIL $code $(classify start.log) $(( $(date +%s)-start ))s";exit "$code"
+          fi
+          supabase status -o env > local.env 2>status.log
+          echo "SUITE_NATIVE_PREFLIGHT status OK"
+          set -a
+          . ./local.env
+          set +a
+          network=supabase_network_suite-h1-native-preflight
+          dbcontainer=supabase_db_suite-h1-native-preflight
+          kongcontainer=supabase_kong_suite-h1-native-preflight
+          test "$(docker network inspect --format '{{.Name}}' "$network")" = "$network"
+          docker inspect --format '{{json .NetworkSettings.Networks}}' "$dbcontainer" | python3 -c 'import json,sys; n=json.load(sys.stdin); assert "db" in n["supabase_network_suite-h1-native-preflight"]["Aliases"]; print("SUITE_NATIVE_PREFLIGHT local_db_alias true")'
+          docker inspect --format '{{json .NetworkSettings.Networks}}' "$kongcontainer" | python3 -c 'import json,sys; n=json.load(sys.stdin); assert "kong" in n["supabase_network_suite-h1-native-preflight"]["Aliases"]; print("SUITE_NATIVE_PREFLIGHT local_gateway_alias true")'
+          node_image=docker.io/library/node:24.24.0-bookworm-slim
+          timeout 180s docker pull "$node_image" > node-image.log 2>&1
+          node_digest=$(docker image inspect --format '{{.Id}}' "$node_image")
+          case "$node_digest" in sha256:*) ;; *) exit 1;; esac
+          echo "SUITE_NATIVE_PREFLIGHT node_client_image $node_image $node_digest"
+          docker run --rm --network none "$node_digest" node -e 'const a=require("node:assert/strict");a.equal(process.version,"v24.24.0");a.equal(typeof fetch,"function");a.equal(typeof AbortSignal.timeout,"function")'
+          echo "SUITE_NATIVE_PREFLIGHT node_client_ready true"
+          image=ghcr.io/supabase/edge-runtime:v1.77.8
+          timeout 180s docker pull "$image" > image.log 2>&1
+          digest=$(docker image inspect --format '{{.Id}}' "$image")
+          echo "SUITE_NATIVE_PREFLIGHT image $image $digest"
+          test "$digest" = "sha256:623f934294fa929e994af2678a8ddd0bb7cb1cb913dde8cf422d1a114397abc7"
+          docker run --rm --network none "$digest" start --help > runtime-help.log 2>&1
+          echo "SUITE_NATIVE_PREFLIGHT runtime_cli_ready true"
+          python3 - <<'PY'
+          import os,urllib.parse,pathlib
+          u=urllib.parse.urlsplit(os.environ['DB_URL'])
+          assert u.scheme in ('postgresql','postgres') and u.hostname=='127.0.0.1' and u.port==54322 and u.path=='/postgres' and u.username=='postgres' and not u.query and not u.fragment
+          # Official self-hosted runtime env; only generated local fixture
+          # credential is retained and hostname is the attested local DNS alias.
+          d=u._replace(netloc=u.netloc.rsplit('@',1)[0]+'@db:5432').geturl()
+          assert urllib.parse.urlsplit(d).hostname=='db'
+          values={'SUPABASE_URL':'http://kong:8000','SUPABASE_DB_URL':d,'SUPABASE_ANON_KEY':os.environ['ANON_KEY']}
+          assert all('\n' not in x and '\r' not in x for x in values.values())
+          pathlib.Path('runtime.env').write_text(''.join(k+'='+v+'\n' for k,v in values.items()))
+          client={k:os.environ[k] for k in ('ANON_KEY','SERVICE_ROLE_KEY')}
+          assert all('\n' not in x and '\r' not in x for x in client.values())
+          pathlib.Path('client.env').write_text(''.join(k+'='+v+'\n' for k,v in client.items()))
+          print('SUITE_NATIVE_PREFLIGHT local_runtime_env_ready true')
+          PY
+          docker run --rm --network "$network" --env-file "$PWD/client.env" "$node_digest" node --input-type=module -e 'import assert from "node:assert/strict";import net from "node:net";import dns from "node:dns/promises";await dns.lookup("db");await dns.lookup("kong");await new Promise((resolve,reject)=>{const s=net.createConnection({host:"db",port:5432});s.setTimeout(5000);s.once("connect",()=>{s.end();resolve()});s.once("timeout",()=>{s.destroy();reject(Error("timeout"))});s.once("error",reject)});const r=await fetch("http://kong:8000/auth/v1/health",{headers:{apikey:process.env.ANON_KEY},redirect:"error",signal:AbortSignal.timeout(5000)});assert.ok([200,401].includes(r.status));console.log("SUITE_NATIVE_PREFLIGHT node_network_ready true")'
+          chmod 755 edge-probe
+          chmod 644 edge-probe/index.ts
+          docker run -d --name suite-h1-native-db-probe --network "$network" --env-file "$PWD/runtime.env" -v "$PWD/edge-probe:/usr/services:ro" "$digest" start --main-service /usr/services > runtime-id.log
+          # No additional host port is published. Only the isolated Docker network is used.
+          test -z "$(docker port suite-h1-native-db-probe)"
+          echo "SUITE_NATIVE_PREFLIGHT no_external_port true"
+          cat > client.mjs <<'NODE'
+          import assert from 'node:assert/strict';
+          import {randomUUID} from 'node:crypto';
+          const api=new URL('http://kong:8000');assert.equal(api.origin,'http://kong:8000');
+          const anon=process.env.ANON_KEY,service=process.env.SERVICE_ROLE_KEY;assert.ok(anon&&service&&anon!==service);
+          const req=async(path,{method='GET',token,key=anon,body}={})=>{
+            const url=new URL(path,api);assert.equal(url.origin,api.origin);
+            return fetch(url,{method,headers:{apikey:key,...(token?{authorization:'Bearer '+token}:{}),...(body?{'content-type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),redirect:'error',signal:AbortSignal.timeout(30000)});
+          };
+          const probe=async token=>{
+            assert.ok(!token||/^[A-Za-z0-9_.-]{20,8192}$/.test(token));
+            const response=await fetch('http://suite-h1-native-db-probe:9000/suite-h1-native-preflight',{headers:token?{authorization:'Bearer '+token}:{},redirect:'error',signal:AbortSignal.timeout(20000)});
+            return {status:response.status,body:await response.text()};
+          };
+          let denied=null;
+          // Wait only for listener readiness, no authenticated retry.
+          for(let i=0;i<20&&!denied;i++){try{denied=await probe()}catch{await new Promise(r=>setTimeout(r,1000))}}
+          assert.ok(denied);console.log('SUITE_NATIVE_PREFLIGHT closed_http',denied.status);assert.equal(denied.status,401);
+          const email='suite-native-'+randomUUID()+'@example.invalid',password='Synthetic-'+randomUUID();
+          let a=await req('/auth/v1/admin/users',{method:'POST',token:service,key:service,body:{email,password,email_confirm:true}});
+          assert.equal(a.status,200);const u=await a.json();
+          a=await req('/auth/v1/token?grant_type=password',{method:'POST',body:{email,password}});
+          assert.equal(a.status,200);const login=await a.json();assert.equal(login.user.id,u.id);
+          const claim=JSON.parse(Buffer.from(login.access_token.split(".")[1],"base64url").toString());
+          const canonical=claim.iss==="http://kong:8000/auth/v1";console.log("SUITE_NATIVE_PREFLIGHT issuer_emitted_canonical",canonical);assert.ok(canonical);
+          a=await req('/auth/v1/user',{token:login.access_token});assert.equal(a.status,200);assert.equal((await a.json()).id,u.id);
+          const response=await probe(login.access_token);assert.ok(response);
+          let value;try{value=JSON.parse(response.body)}catch{value=null}
+          const valid=value&&['auth','issuer','pg'].every(k=>typeof value[k]==='boolean');
+          const diag={};for(const k of ['parse','protocol','host','port','explicitPort','base','user'])if(typeof value?.diag?.[k]==='boolean')diag[k]=value.diag[k];
+          const cat=value?.diag?.category;
+          if(typeof cat==='string'&&/^(OK|DSN_GUARD|ROW_FORMAT|UNCLASSIFIED|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|EACCES|ECONNRESET|ERR_INVALID_URL|ERR_SOCKET_BAD_PORT|SQLSTATE_[0-9A-Z]{5})$/.test(cat))diag.category=cat;
+          console.log('SUITE_NATIVE_PREFLIGHT result',JSON.stringify({status:response.status,auth:!!(valid&&value.auth),issuer:!!(valid&&value.issuer),pg:!!(valid&&value.pg),diag}));
+          assert.equal(response.status,200);assert.ok(valid&&value.auth&&value.issuer&&value.pg&&diag.category==='OK');
+          NODE
+          chmod 644 client.mjs
+          timeout 120s docker run --rm --name suite-h1-native-node-client --network "$network" --env-file "$PWD/client.env" -v "$PWD/client.mjs:/tmp/client.mjs:ro" "$node_digest" node /tmp/client.mjs
+      - name: Cleanup native empty probe
+        if: always()
+        run: |
+          docker rm -f suite-h1-native-node-client suite-h1-native-db-probe > /dev/null 2>&1 || true
+          if test -d "$RUNNER_TEMP/suite-h1-native-preflight"; then
+            cd "$RUNNER_TEMP/suite-h1-native-preflight"
+            supabase stop --no-backup > /dev/null 2>&1 || true
+          fi
+          rm -rf "$RUNNER_TEMP/suite-h1-native-preflight"
