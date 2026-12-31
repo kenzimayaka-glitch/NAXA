@@ -1,1 +1,0 @@
-alter type public.role_type add value if not exists 'promoteur'; alter type public.role_type add value if not exists 'caisse';
