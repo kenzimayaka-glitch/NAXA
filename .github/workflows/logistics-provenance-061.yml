@@ -1,0 +1,242 @@
+name: Logistics 0.61 · Diagnostic isolé de provenance 21 et 61
+on:
+  push:
+    branches: [qa/logistics-android-62e77a47]
+    paths: ['.github/workflows/logistics-provenance-061.yml']
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: logistics-061-provenance
+  cancel-in-progress: false
+jobs:
+  diagnostic:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/qa/logistics-android-62e77a47' && github.actor == 'kenzimayaka-glitch' && github.event.before == '8e42dc1b32606e74d85d0e0823a77d33da5763f7' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 23
+    steps:
+      - name: Contrôle du créneau et de la provenance Jobly
+        shell: python
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          import json, os, urllib.request
+          def api(route):
+              u='https://api.github.com/repos/kenzimayaka-glitch/NAXA/'+route
+              with urllib.request.urlopen(urllib.request.Request(u,headers={'Authorization':'Bearer '+os.environ['TOKEN']}),timeout=25) as r:
+                  return json.load(r)
+          assert os.environ['GITHUB_RUN_ATTEMPT']=='1'
+          commit=api('commits/qa/logistics-android-62e77a47')
+          assert commit['sha']==os.environ['GITHUB_SHA']
+          assert [p['sha'] for p in commit['parents']]==['8e42dc1b32606e74d85d0e0823a77d33da5763f7']
+          assert [(f['filename'],f['status']) for f in commit['files']]==[('.github/workflows/logistics-provenance-061.yml','added')]
+          source=api('actions/runs/52874921522')
+          assert source['head_sha']=='bf9c89e679f5bdd357a6d0dba6dc46ffb08dbb50' and source['head_branch']=='qa/logistics-android-62e77a47'
+          assert source['path']=='.github/workflows/logistics-android-62e77a47.yml'
+          assert source['head_repository']['full_name']==os.environ['GITHUB_REPOSITORY']
+          assert source['event']=='push' and source['conclusion']=='failure'
+          builds=api('actions/jobs/163689270360')
+          assert builds['run_id']==52874921522 and any(x['name']=='Targeted Android compilation' and x['conclusion']=='success' for x in builds['steps'])
+          test=api('actions/runs/52876933845')
+          assert test['head_sha']=='79451d2a44e47eebd4844c2ce7805d03b3a96a7b' and test['conclusion']=='success'
+          print('APPROVED_BUILD_AND_DELTA_OK b23bdad6d3a0cfa4ed46ce8ebdc5bf7a22f46cf0 98ae6b1afbf74ea500c3c0724158f5082fea3b699263091f6b2328129f1e6355')
+      - name: Recipient
+        id: session
+        shell: python
+        run: |
+          import os,pathlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          k=X25519PrivateKey.generate()
+          os.umask(0o077)
+          (pathlib.Path(os.environ['RUNNER_TEMP'])/'rx.key').write_bytes(k.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=k.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f: print('pub='+pub,file=f)
+          pathlib.Path('revision.txt').write_text('b23bdad6d3a0cfa4ed46ce8ebdc5bf7a22f46cf0')
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: recipient-${{ steps.session.outputs.pub }}
+          path: revision.txt
+          retention-days: 1
+      - name: Réception des deux APK épinglés et du manifeste de provenance
+        env:
+          TOKEN: ${{ github.token }}
+        shell: python
+        run: |
+          import json,hashlib,gzip,os,time,base64,urllib.request,urllib.error
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes,serialization as s
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          path=Path(os.environ['RUNNER_TEMP'])/'rx.key'
+          k=X25519PrivateKey.from_private_bytes(path.read_bytes())
+          path.unlink()
+          pub=k.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw)
+          run=os.environ['GITHUB_RUN_ID']
+          url='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/logistics-'+run+'-{}.sealed?ref=qa%2Flogistics-android-62e77a47'
+          headers={'Authorization':'Bearer '+os.environ.pop('TOKEN'),'Accept':'application/vnd.github.raw+json'}
+          def part(i):
+              req=urllib.request.Request(url.format(i),headers=headers)
+              with urllib.request.urlopen(req,timeout=25) as response:return json.loads(response.read())
+          for _ in range(135):
+              try:
+                  raw=part(0)
+                  break
+              except urllib.error.HTTPError as ex:
+                  if ex.code!=404:raise
+                  time.sleep(6)
+          else:raise SystemExit('SESSION_TIMEOUT')
+          for n in range(1,36):
+              raw.extend(part(n))
+          assert len(raw)==318
+          aad=('logistics/b23bdad6d3a0cfa4ed46ce8ebdc5bf7a22f46cf0/'+run).encode()
+          buf=bytearray()
+          for i,packet in enumerate(raw):
+              payload=base64.b64decode(packet,validate=True)
+              context=aad+b'/'+str(i).encode()
+              shared=k.exchange(X25519PublicKey.from_public_bytes(payload[:32]))
+              key=HKDF(algorithm=hashes.SHA256(),length=32,salt=pub,info=context).derive(shared)
+              buf.extend(AESGCM(key).decrypt(payload[32:44],payload[44:],context))
+          previous,candidate,manifest=json.loads(buf)
+          del k,key,buf
+          os.umask(0o077)
+          root=Path(os.environ['RUNNER_TEMP'])/'sealed'
+          root.mkdir(mode=0o700)
+          for name,encoded,digest,size in [('history.apk',previous,'3a7071c8febda75a435444a1ef7d5bdcb06ca9eb2c73391b38c55c50c1da59a5',9305448),('in.apk',candidate,'af99ecefc09a10ec29fd45387af2849f311d6175c781aa0bbd75ae71b248ae42',13999514)]:
+              data=base64.b64decode(encoded,validate=True)
+              assert len(data)==size and hashlib.sha256(data).hexdigest()==digest
+              (root/name).write_bytes(data)
+              print('INPUT_OK',name,size,digest)
+          assert hashlib.sha256(manifest.encode()).hexdigest()=='98ae6b1afbf74ea500c3c0724158f5082fea3b699263091f6b2328129f1e6355'
+          rows=manifest.splitlines()[1:]
+          assert len(rows)==137 and all(row.split('\t')[0]=='b23bdad6d3a0cfa4ed46ce8ebdc5bf7a22f46cf0' for row in rows)
+          print('MANIFEST_OK 137')
+      - name: Provenance hors secret · identités, profil, alignement, certificat et schémas
+        shell: python
+        run: |
+          import os,sys,pathlib,hashlib,subprocess,re,zipfile
+          failed=[]
+          def report(label,ok,code=None):
+              print('PROBE',label,'OK' if ok else 'FAIL',('rc='+str(code)) if code is not None else '',flush=True)
+              if not ok: failed.append(label)
+          def skip(label):
+              failed.append(label)
+              print('PROBE',label,'NOT_REACHED',flush=True)
+          def op(label,fn):
+              try:
+                  obj=fn()
+                  report(label,True)
+                  return obj
+              except Exception as e:
+                  report(label,False)
+                  print('ERROR_CLASS',label,type(e).__name__ if type(e).__name__ in ('IndexError','FileNotFoundError','ValueError','KeyError','TimeoutExpired','UnicodeDecodeError','PermissionError','BadZipFile','OSError') else 'Other')
+          def call(label,command,*args,rc=0):
+              p=op(label+'_EXEC',lambda:subprocess.run([tools/command,*args],capture_output=True,timeout=60))
+              if p is None:
+                  skip(label+'_RC')
+                  return None
+              report(label+'_RC',p.returncode==rc,p.returncode)
+              return p
+          def rowcheck(label,x,code):
+              if x is None or not x.stdout.splitlines():
+                  skip(label+'_ROW')
+                  return
+              row=op(label+'_ROW',lambda:x.stdout.splitlines()[0].decode())
+              if row is not None:
+                  report(label+'_PACKAGE',"name='cm.naxa.logistics'" in row)
+                  report(label+'_CODE',"versionCode='"+code+"'" in row)
+                  report(label+'_VERSION',"versionName='0."+code+"'" in row)
+                  if not ("versionCode='"+code+"'" in row and "versionName='0."+code+"'" in row):
+                      print('PUBLIC_VERSION',code,'code',re.findall(r"versionCode='([0-9]{1,9})'",row)[:1],'name',re.findall(r"versionName='([0-9.]{1,16})'",row)[:1])
+                  print('COUNTS',label,'package',len(re.findall("name='cm.naxa.logistics'",row)),'code',len(re.findall("versionCode=",row)),'version',len(re.findall("versionName=",row)))
+              report(label+'_NO_DEBUG',b'application-debuggable' not in x.stdout)
+              report(label+'_NO_TEST',b'application-testOnly' not in x.stdout)
+          os.chdir(pathlib.Path(os.environ['RUNNER_TEMP'])/'sealed')
+          pin={'package':'cm.naxa.logistics','cert256':'0d0d2690f1d3f7ec393eaf0aa24cb35927aec8a84c99de9a8c41e648d7272384'}
+          print('SCOPE PROTECTED_REFERENCE_NOT_READ PUBLIC_PINS_ONLY')
+          sdk=op('L133_SDK',lambda:pathlib.Path(os.environ['ANDROID_HOME'])/'build-tools')
+          tools=op('L134_TOOLCHAIN',lambda:max([p for p in sdk.iterdir() if re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+',p.name) and (p/'apksigner').is_file()],key=lambda p:tuple(map(int,p.name.split('.')))))
+          if tools is None:
+              skip('L137_159')
+              sys.exit(1)
+          print('TOOLS BuildTools',tools.name)
+          for name in ('zipalign','aapt','apksigner'):
+              report('TOOL_'+name,(tools/name).is_file() and os.access(tools/name,os.X_OK))
+              print('TOOLS',name,'distribution',tools.name,'sha256',hashlib.sha256((tools/name).read_bytes()).hexdigest())
+          for name in ('aapt','apksigner'):
+              v=op('TOOL_VERSION_'+name,lambda:subprocess.run([tools/name,'version'],capture_output=True,timeout=30))
+              if v:
+                  ver=re.search(rb'(?i)(?:^|v)([0-9]+(?:\.[0-9]+)+)(?:[-\s]|$)',v.stdout)
+                  print('TOOLS',name,'rc',v.returncode,'version',ver[1].decode() if ver else 'see-distribution')
+          details=call('L137','aapt','dump','badging','in.apk')
+          if details is not None:
+              package=re.search(rb"(?m)^package: name='([a-zA-Z0-9_.]+)'",details.stdout)
+              report('L138_MATCH',bool(package))
+              report('L139_PACKAGE',package is not None and package[1].decode()==pin['package'])
+              report('L139_NO_DEBUG',b'application-debuggable' not in details.stdout)
+              report('L139_NO_TEST',b'application-testOnly' not in details.stdout)
+          else:skip('L138_139')
+          def archive():
+              with zipfile.ZipFile('in.apk') as z:
+                  report('L141_EXCLUSIONS',not any(re.search(r'(?i)(?:^META-INF/[^/]+\.(?:SF|RSA|DSA|EC)$|\.(?:jks|keystore|p12|pfx|pem|key)$|(?:^|/)(?:\.env|google-services\.json|service-account\.json|key\.properties)$)',n) for n in z.namelist()))
+                  dex=b''.join(z.read(p) for p in z.namelist() if p.endswith('.dex'))
+                  report('PROFILE_61_EXCLUSIONS',not any(x in dex for x in (b'127.0.0.1:54321',b'localhost:54321',b'FLOTTE-01',b'loopback-only',b'Review54Activity',b'Review57',b'PILOT-P073')))
+                  report('PROFILE_61_MARKERS',all(x in dex for x in (b'logistics_journey',b'journey-open',b'jr-book',b'GATE52',b'jr-history',b'jr-apply',b'update-pick',b'logistics_visibility',b'jr-seat-',b'update-menu',b'statement-progress',b'customer-shipments',b'parked',b'caseFeedback',b'carrier-reading',b'evidence-refused',b'jr-balance-',b'freight-event-',b'statement-empty')))
+          op('L140_ARCHIVE',archive)
+          unsigned=call('L142_143','apksigner','verify','in.apk',rc=1)
+          report('L143_UNSIGNED_MARKER',unsigned is not None and b'DOES NOT VERIFY' in unsigned.stderr+unsigned.stdout)
+          call('L144','zipalign','-c','4','in.apk')
+          op('L145_STORE',lambda:pathlib.Path('tools').write_text(str(tools)))
+          for name,code in [('history.apk','21'),('in.apk','61')]:
+              x=call('L147_'+code,'aapt','dump','badging',name)
+              rowcheck('L148_151_'+code,x,code)
+              call('L152_'+code,'zipalign','-c','-p','4',name)
+          prev=call('L153_154','apksigner','verify','--verbose','--print-certs','history.apk')
+          info=op('L155_DECODE',lambda:prev.stdout.decode()) if prev else None
+          if info is not None:
+              matches=re.findall(r'(?mi)^Signer #1 certificate SHA-256 digest:\s*([0-9a-fA-F]+)',info)
+              report('L156_COUNT',len(matches)==1)
+              report('L156_TEXT_EXACT',matches==[pin['cert256']])
+              print('COUNTS L156','exact_pattern',len(matches),'digest_lines',len(re.findall('(?i)certificate SHA-256 digest:',info)),'pin_occurrences',info.lower().count(pin['cert256']),'casefold_list_match',int([s.lower() for s in matches]==[pin['cert256']]))
+              report('L157_ONE',bool(re.search(r'(?m)^Number of signers: 1\s*$',info)))
+              for v in (2,3):
+                  report('L159_V'+str(v),bool(re.search(r"(?m)^Verified using v"+str(v)+r" scheme.*: true\s*$",info)))
+                  print('COUNTS V'+str(v),'explicit_false',int(bool(re.search(r"(?m)^Verified using v"+str(v)+r" scheme.*: false\s*$",info))))
+              print('COUNTS SIGNERS','literal',len(re.findall(r'Number of signers:',info)),'numeric',re.findall(r'Number of signers: ([0-9]{1,3})',info)[:2])
+              for line in info.splitlines():
+                  if 'certificate sha-256 digest:' in line.lower():
+                      label=line.rsplit(':',1)[0]
+                      print('LABEL_SHAPE',re.sub(r'[A-Za-z0-9_]+',lambda m:m[0] if m[0].lower() in ('signer','certificate','sha','256','digest','1','min','max','sdk','version','minSdkVersion'.lower(),'maxSdkVersion'.lower(),'v2','v3') else '*',label)[:110].encode('ascii','replace').decode())
+          else:skip('L156_159')
+          if info is not None and any(item.startswith('L159') for item in failed):
+              for sdklevel,scheme in [('26','2'),('35','3')]:
+                  focused=call('SCOPE21_API'+sdklevel,'apksigner','verify','--verbose','--min-sdk-version',sdklevel,'--max-sdk-version',sdklevel,'history.apk')
+                  if focused is not None:
+                      print('SCOPE21_API'+sdklevel,'version_flag',int(bool(re.search(r"(?m)^Verified using v"+scheme+r" scheme.*: true\s*$",focused.stdout.decode()))))
+          pem=call('DER21_PEM','apksigner','verify','--print-certs-pem','history.apk')
+          if pem is not None:
+              blocks=re.findall(rb'-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----',pem.stdout,re.S)
+              report('DER21_ONE',len(blocks)==1)
+              print('COUNTS PEM',len(blocks))
+              if len(blocks)==1:
+                  der=op('DER21_CONVERT',lambda:subprocess.run(['openssl','x509','-outform','DER'],input=blocks[0]+b'\n',capture_output=True,timeout=30))
+                  if der is not None:
+                      report('DER21_RC',der.returncode==0,der.returncode)
+                      report('DER21_SHA256',hashlib.sha256(der.stdout).hexdigest()==pin['cert256'])
+              else:skip('DER21_SHA256')
+          else:skip('DER21')
+          if failed:
+              print('DIAGNOSTIC_BLOCKED',*failed)
+              sys.exit(1)
+          print('DIAGNOSTIC_OK PUBLIC_CHECKS_ONLY')
+      - name: Nettoyage des entrées éphémères
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$RUNNER_TEMP"
+          rm -rf -- "$RUNNER_TEMP/sealed" "$RUNNER_TEMP/rx.key"
+          test ! -e "$RUNNER_TEMP/sealed"
+          test ! -e "$RUNNER_TEMP/rx.key"
+          echo CLEANUP_DONE
