@@ -1,4 +1,4 @@
-name: Collect 048 · S107 S122 · 2fd8d936
+name: Collect 048 · S154 filtre Debug · 6198990c
 on:
   push:
     branches: ['ci/naxa-collect-043-mandats-fdf54ce1']
@@ -9,9 +9,10 @@ jobs:
   bench:
     if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa-collect-043-mandats-fdf54ce1' && github.run_attempt == 1
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 42
     env:
-      EXPECTED: '74813191ba674cb06566abdf978ae958b323a83be62bd2f6c990ba9198c35825'
+      EXPECTED: '0f635c6cf7826b9a873cebff479307b21667dbbaa6c887b4fc8842c6d94d5c19'
+      COLLECT_CENTRAL: https://maven-central.storage-download.googleapis.com/maven2/
     steps:
       - name: Session
         id: session
@@ -61,7 +62,7 @@ jobs:
           priv=X25519PrivateKey.from_private_bytes(secret.read_bytes())
           secret.unlink()
           pub=priv.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)
-          for i in range(85):
+          for i in range(150):
               try:
                   meta=json.loads(base64.b64decode(api(where)['content']))
                   break
@@ -70,45 +71,170 @@ jobs:
               time.sleep(4)
           else:raise SystemExit('No envelope')
           assert meta['run']==rid and meta['tree']==tree and meta['recipient']==hashlib.sha256(pub).hexdigest()
-          packet=base64.b64decode(meta['packet'],validate=True)
-          shared=priv.exchange(X25519PublicKey.from_public_bytes(packet[:32]))
-          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'collect-session-v1').derive(shared)
-          payload=zlib.decompress(AESGCM(aes).decrypt(packet[32:44],packet[44:],(rid+'|'+tree+'|0').encode()))
-          assert hashlib.sha256(payload).hexdigest()==tree
-          files=json.loads(payload)
-          assert len(files)==5 and len({x[0] for x in files})==5
-          root=Path(os.environ['RUNNER_TEMP'])/'collect-desk'
-          root.mkdir(mode=0o700)
-          for name,oid,content in files:
-              assert re.fullmatch('[-A-Za-z0-9_./]+',name) and all(p not in ('','.','..') for p in name.split('/'))
-              b=content.encode()
-              assert hashlib.sha1(b'blob '+str(len(b)).encode()+bytes(1)+b).hexdigest()==oid
-              dest=root/name
-              dest.parent.mkdir(exist_ok=True,parents=True)
-              dest.write_bytes(b)
-          assert files[-1][0].endswith('.py')
-          (root.parent/'collect-entry').write_text(files[-1][0])
-          print("VERIFIED",tree,len(files))
+          assert 0<len(meta['chunks'])<12
+          body=bytearray()
+          counter=0
+          for sha in meta['chunks']:
+              assert re.fullmatch('[a-f0-9]{40}',sha)
+              data=base64.b64decode(api('git/blobs/'+sha)['content'])
+              assert hashlib.sha1(b'blob '+str(len(data)).encode()+bytes(1)+data).hexdigest()==sha
+              for line in data.splitlines():
+                  packet=base64.b64decode(line,validate=True)
+                  shared=priv.exchange(X25519PublicKey.from_public_bytes(packet[:32]))
+                  aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'collect-session-v1').derive(shared)
+                  aad=(rid+'|'+tree+'|'+str(counter)).encode()
+                  body.extend(zlib.decompress(AESGCM(aes).decrypt(packet[32:44],packet[44:],aad)))
+                  counter+=1
+                  assert len(body)<=2377610
+          assert counter==meta['count']==31 and len(body)==2377610
+          payload=json.loads(body)
+          assert len(payload)==117
+          ids=[p[:4] for p in payload]
+          assert len({p[0] for p in ids})==117
+          assert hashlib.sha256(json.dumps(ids,separators=(',',':')).encode()).hexdigest()==tree
+          root=Path("apps/android/naxa-collect")
+          root.mkdir(parents=True)
+          def put(name,sha,n,digest,raw):
+              assert re.fullmatch('[-A-Za-z0-9./_+@]+',name) and not set(('', '..', '.', '.git')) & set(name.split('/'))
+              assert len(raw)==n and hashlib.sha1(b'blob '+str(len(raw)).encode()+bytes(1)+raw).hexdigest()==sha
+              if digest:assert hashlib.sha256(raw).hexdigest()==digest
+              p=root/name
+              p.parent.mkdir(exist_ok=True,parents=True)
+              with p.open("xb") as fd:fd.write(raw)
+          assert sum(x[2] for x in ids[:114])==1725136
+          assert sum(bool(x[3]) for x in ids)==3
+          for name,oid,sz,digest,encoded in payload:
+              put(name,oid,sz,digest,base64.b64decode(encoded,validate=True))
+          # Reuse only the eight matching blobs already on the same Jobly branch.
+          present=[["app/src/debug/res/xml/ci_network.xml","7f6d8eed639ab8c6c80795d3fc0719807405af7c",189],["app/src/main/java/Domain.kt","87ca01e7c26821914d8e6a7f4e1373f5a8ec2877",1924],["app/src/main/java/Linked.kt","8976692ab9686751e525157e73fb04264e9c6c39",1426],["app/src/main/res/drawable-nodpi/brand.png","0e6b3e94f90c1ce5a0031f0b1e1541f12964428d",531367],["app/src/main/res/drawable-nodpi/collect_field.webp","90af43b53e800ffb85eb17e62c20555e72b3cb32",139982],["app/src/main/res/drawable-nodpi/naxa_family.png","35bcabde901a60c7e92f44e9003fb22a1e722007",70861],["gradle.properties","37b1b0c48a2dd25f9694b7f6ed64f82b846646d3",51],["settings.gradle.kts","3377f8c62e6821d42066f48dc192a950f4b4a659",208]]
+          for name,oid,sz in present:
+              blob=api('git/blobs/'+oid)
+              assert blob['sha']==oid and blob['encoding']=='base64'
+              put(name,oid,sz,'',base64.b64decode(blob['content']))
+          tests=list((root/'app/src/androidTest').rglob('*.kt'))
+          assert len(tests)==1 and tests[0].name=='ReceiptLookupS154Test.kt'
+          assert len([p for p in root.rglob('*') if p.is_file()])==125
+          print("S154 114+3+8 verified",tree,"6198990c0615acf9523c58ebde3fd1e920033744")
           PY
-      - name: Isolated PostgreSQL
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Compile Android
+        id: binary
+        working-directory: apps/android/naxa-collect
         run: |
-          set -euo pipefail
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          cat > "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/audrey-central.gradle" <<'GRADLE'
+          // QA-only fallback for a confirmed HTTP 429: same Maven Central artifacts, official alternate host.
+          gradle.settingsEvaluated { settings ->
+              def replaceCentral = { repositories ->
+                  repositories.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                      if (repo.url?.host == 'repo.maven.apache.org' && repo.url.path.replaceAll('/+$', '') == '/maven2') {
+                          repo.url = java.net.URI.create(System.getenv('COLLECT_CENTRAL'))
+                      }
+                  }
+              }
+              replaceCentral(settings.pluginManagement.repositories)
+              replaceCentral(settings.dependencyResolutionManagement.repositories)
+          }
+          GRADLE
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]
+          echo "Isolated dependencies configured"
           umask 077
-          entry="$(cat "$RUNNER_TEMP/collect-entry")"
-          report="$RUNNER_TEMP/collect-report"
-          rc=0
-          python3 -IB "$RUNNER_TEMP/collect-desk/$entry" >"$report" 2>&1 || rc=$?
-          grep -E '^(PASS S[0-9A-Za-z_]+|STOP [0-9A-Za-z_]+ [a-zA-Z]+ \[[0-9, ]*\]|SQLSTATE [0-9A-Z]+)$' "$report" || true
-          if [ "$rc" != 0 ]; then
-            grep -Eo 'line [0-9]+|SyntaxError|IndentationError|ImportError' "$report" | tail -5 || true
-            exit "$rc"
+          log="$RUNNER_TEMP/build-collect"
+          ok=false
+          for origin in maven-central.storage-download.googleapis.com repo1.maven.org repo.maven.apache.org; do
+            export COLLECT_CENTRAL="https://$origin/maven2/"
+            if gradle --quiet --max-workers=1 -Dorg.gradle.jvmargs="-Xmx6g -Xss4m" -Pkotlin.compiler.execution.strategy=in-process :app:assembleDebug :app:assembleDebugAndroidTest >"$log" 2>&1; then ok=true;break;fi
+            grep -Eiq '429|Too Many Requests|Could not resolve' "$log" || break
+          done
+          if [ "$ok" != true ];then
+            grep -Eo '([A-Za-z]+[.](kt|java):[0-9]+|Compilation error|Execution failed for task [^ ]+|BackendException|Method too large|[a-zA-Z]+Error|Duplicate class|OutOfMemoryError|Java heap space|StackOverflowError|Backend Internal error|compiler daemon|Daemon disappeared|Could not resolve|cannot find symbol|[A-Za-z]+[.]class|IllegalStateException|[a-zA-Z]+[.]kt|[a-zA-Z]+[.]java|[a-zA-Z]+Exception:)' "$log" | sort -u | head -42 || true
+            grep -Eo '[[:alnum:]_]+\.kt(s)?:[0-9]+(:[0-9]+)?|[[:alnum:]_]+Exception|[[:alnum:]_]+Error|Could not resolve|Compilation error|cannot find symbol|[a-zA-Z]+[.]java:[0-9]+|Argument type mismatch|Cannot infer type|Cannot access|Unresolved reference|Unresolved reference|No value passed|Type mismatch|HTTP 429|No space left|Manifest merger failed|Script compilation error|line: [0-9]+' "$log" | head -24 || true
+            exit 1
           fi
-          grep -qx "PASS S107_S122_cluster_removed" "$report"
-      - name: Clear
+          debugSha=$(sha256sum app/build/outputs/apk/debug/app-debug.apk | cut -d' ' -f1)
+          testSha=$(sha256sum app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk | cut -d' ' -f1)
+          echo "debug=$debugSha" >> "$GITHUB_OUTPUT"
+          echo "test=$testSha" >> "$GITHUB_OUTPUT"
+      - name: Debug ${{ steps.binary.outputs.debug }} test ${{ steps.binary.outputs.test }}
+        run: test -n "${{ steps.binary.outputs.debug }}" && test -n "${{ steps.binary.outputs.test }}"
+      - name: KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Préparer la mesure
+        id: probe
+        run: |
+          gradle --stop >/dev/null || true
+          cat > "$RUNNER_TEMP/check" <<'SH'
+          set -euo pipefail
+          export ANDROID_SERIAL=emulator-5554
+          api=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
+          test "$api" = "$1"
+          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$(sha256sum app/build/outputs/apk/debug/app-debug.apk | cut -d' ' -f1)" = "${{ steps.binary.outputs.debug }}"
+          test "$(sha256sum app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk | cut -d' ' -f1)" = "${{ steps.binary.outputs.test }}"
+          echo "Debug APK $api $(sha256sum app/build/outputs/apk/debug/app-debug.apk | cut -c1-64)"
+          echo "Test APK $api $(sha256sum app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk | cut -c1-64)"
+          adb shell input keyevent 82
+          adb install -t app/build/outputs/apk/debug/app-debug.apk >/dev/null
+          adb install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk >/dev/null
+          out="$RUNNER_TEMP/review-log"
+          adb shell am instrument -w -r -e collectS154 filter -e class 'cm.naxa.collect.ReceiptLookupS154Test#pasteDoesNotMatchShortReference' cm.naxa.collect.test/androidx.test.runner.AndroidJUnitRunner >"$out" 2>&1
+          tr -d '\r' < "$out" > "$out.clean"
+          out="$out.clean"
+          if ! grep -q '^INSTRUMENTATION_STATUS: test=pasteDoesNotMatchShortReference$' "$out" || ! grep -q '^INSTRUMENTATION_STATUS_CODE: 0$' "$out" || ! grep -Eq '^OK \(1 tests?\)' "$out" || grep -Eq 'INSTRUMENTATION_STATUS_CODE: -|INSTRUMENTATION_FAILED|FAILURES|Tests run:|assumptionFailure|assignedReceiptAndWithdrawal' "$out";then
+            grep -Eo 'INSTRUMENTATION_STATUS_CODE: -?[0-9]+|Tests run: [0-9]+,  Failures: [0-9]+|ReceiptLookupS154Test[.]kt:[0-9]+|[a-zA-Z]+(Exception|Error)|^OK \([0-9]+ tests?\)|INSTRUMENTATION_FAILED|work-[a-z0-9-]+' "$out" | head -25 || true
+            exit 1
+          fi
+          echo "S154 API $api OK 1/1"
+          echo "API$api=ok" >>"$GITHUB_ENV"
+          SH
+      - name: Matrice 35
+        if: always() && steps.binary.outcome == 'success' && steps.probe.outcome == 'success'
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          avd-name: proof35
+          arch: x86_64
+          force-avd-creation: true
+          target: default
+          emulator-port: 5554
+          emulator-options: -memory 3072 -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -wipe-data -camera-back none
+          disable-animations: true
+          working-directory: apps/android/naxa-collect
+          script: bash "$RUNNER_TEMP/check" 35
+      - name: Matrice 26
+        if: always() && steps.binary.outcome == 'success' && steps.probe.outcome == 'success'
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 26
+          avd-name: proof26
+          arch: x86_64
+          force-avd-creation: true
+          target: default
+          emulator-port: 5554
+          emulator-options: -memory 3072 -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -wipe-data -camera-back none
+          disable-animations: true
+          working-directory: apps/android/naxa-collect
+          script: bash "$RUNNER_TEMP/check" 26
+      - name: Clear and verify
         if: always()
         run: |
-          set -eu
-          rm -rf -- "$RUNNER_TEMP/collect-desk" "$RUNNER_TEMP/collect-entry" "$RUNNER_TEMP/collect-report" "$RUNNER_TEMP/collect.key" session.txt
-          test ! -e "$RUNNER_TEMP/collect-desk" && test ! -e "$RUNNER_TEMP/collect.key"
-          test -z "$(find /tmp -maxdepth 1 -type d -name 'collect-desk-*' -print -quit)"
-          echo "CLEARED"
+          rm -rf -- "$GITHUB_WORKSPACE/apps/android/naxa-collect" "$GITHUB_WORKSPACE/session.txt" "$RUNNER_TEMP"/{collect.key,review-log,review-log.clean,check,build-collect}
+          rm -f -- "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/audrey-central.gradle"
+          test ! -e "$GITHUB_WORKSPACE/apps/android/naxa-collect"
+          test ! -e "$RUNNER_TEMP/collect.key"
+          test ! -e "$RUNNER_TEMP/review-log" && test ! -e "$RUNNER_TEMP/review-log.clean"
+          test ! -e "$GITHUB_WORKSPACE/session.txt"
+          echo "Isolated inputs, log and recipient removed"
+      - name: Verdict S154 Debug
+        run: |
+          test "$API26" = ok && test "$API35" = ok
