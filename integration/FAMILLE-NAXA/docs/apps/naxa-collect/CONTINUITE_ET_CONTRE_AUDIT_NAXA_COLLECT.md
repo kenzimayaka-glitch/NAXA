@@ -1,5 +1,14 @@
 # NAXA Collect — continuité et contre-audit
 
+## 31/12/2026 — 18h17 Yaoundé · Profil JOIN/NOTICE rétabli
+
+**🟢 Configuration de compilation : 4/4 paramètres présents sur Jobly.** Les deux hôtes étaient déjà enregistrés. Les deux clés **publiques** RSA 3072 au format DER/SPKI ont été retrouvées dans la preuve de la [vérification indépendante du déploiement officiel](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/52815208724/job/163487354233), validées syntaxiquement et cryptographiquement, puis enregistrées dans les secrets du dépôt Jobly `NAXA` sous les noms `NAXA_COLLECT_JOIN_SPKI` et `NAXA_COLLECT_NOTICE_SPKI`. Les quatre noms JOIN/NOTICE ont été relus dans la liste des paramètres immédiatement après l'écriture.
+
+- Empreinte SHA-256 du profil historique canonique reconstitué : `46f405d73112a97bce07e191faafbdc825c86ab641632128df6146bebf01e498`, correspondance exacte.
+- Les clés sont distinctes ; aucune clé privée n'a été exportée, remplacée ou générée. Aucun changement Cloudflare, Supabase, Audrey ni code Android.
+- Le contrôle 0/4 antérieur décrit le run précédent, pas l'état de configuration actuel. Le contrôle CI sur les quatre valeurs enregistrées et la compilation connectée restent à exécuter sur la source `2e0bb47104b07895f3d6356b7b759dc222f9049b` (0.48/code48) via le [workflow de reprise](https://github.com/kenzimayaka-glitch/NAXA/actions/workflows/collect-048-profile-check.yml). Aucun APK de production code48 signé ni livré à ce stade. La recette sur terminal et les droits institutionnels restent distincts.
+
+
 ## 31/12/2026 — Audit Android 0.48, code 48
 
 **Livraison de production bloquée avant Gradle.** Le [contrôle du profil](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/53004393710) a trouvé 0 paramètre sur 4 dans le contexte de production. Le job de compilation a été ignoré. Le [lot de qualification](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/52983731145) avait compilé hors raccordement. Il ne constitue pas un APK de production.
