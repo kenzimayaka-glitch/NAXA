@@ -1,4 +1,4 @@
-name: GrillaD · Certificat et version du lecteur Google
+name: GrillaD · Installation ordinaire et annonce TalkBack sur Android 8
 on:
   push:
     branches: [ci/grillad-15-immersif-20261229]
@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - name: Certificat et version du lecteur Google
+      - name: Installation ordinaire et annonce TalkBack sur Android 8
         run: |
           set -euo pipefail
           umask 077
@@ -115,6 +115,7 @@ jobs:
                   "$bt/aapt" dump badging "$out" | grep -E "^(package:|sdkVersion:|targetSdkVersion:|native-code:)" | cut -c1-218 | sed 's/^/LAB_BADGE /'
                   unzip -Z1 "$out" | awk '/^classes[0-9]*\.dex$/{n++} /^lib\//{c++} END{print "LAB_DEX",n+0,"LIB",c+0}'
                   "$bt/apksigner" verify --verbose --print-certs "$out" 2>&1 | grep -E '^((Verified using v|Signer #1 certificate SHA-256 digest:|DOES NOT VERIFY|ERROR:))' | cut -c1-132 | sed 's/^/LAB_CERT /' || true
+                  if [ "$(basename "$out")" = talkback.apk ]; then cp "$out" "$work/reader.apk"; fi
                   echo "LAB_OK"
                 done < <(find "$work/volume" -type f -iname '*.apk' | grep -iE 'talkback|marvin|accessibilitysuite' || true)
                 rm -rf "$work/volume"
@@ -142,3 +143,99 @@ jobs:
             rm -f -- os-*.img
           }
           inspect 35 google_apis_playstore x86_64
+          test -f "$work/reader.apk"
+          cd "$work"
+          app=com.google.android.marvin.talkback
+          svc=$app/$app.TalkBackService
+          reader="$work/reader.apk"
+          echo "e8fc0dec840682f307539b16341097b900e68018ad75c89321a9ad99d68fa0bb  $reader" | sha256sum --check -
+          "$bt/aapt" dump badging "$reader" >badging
+          grep -Fq "package: name='com.google.android.marvin.talkback' versionCode='60138361' versionName='15.0.0.639625893'" badging
+          grep -Fxq "sdkVersion:'26'" badging
+          grep -Fxq "native-code: 'x86_64'" badging
+          for level in 26 35; do
+            "$bt/apksigner" verify --min-sdk-version "$level" --max-sdk-version "$level" --verbose --print-certs "$reader" >"sig-$level"
+            echo "LAB_API $level"
+            grep -Ei 'certificate SHA-256 digest|Verified using v[23] scheme' "sig-$level" | sed 's/^/LAB_SIGNER /'
+            grep -Eiq 'certificate SHA-256 digest: [0-9a-f]{64}' "sig-$level"
+          done
+          echo "LAB_AUTHENTIC"
+          target='system-images;android-26;google_apis;x86_64'
+          sdkmanager --install 'emulator' 'platform-tools' "$target" > "$work/install.log" 2>&1 || { tail -c 260 "$work/install.log"; exit 3; }
+          grep -E '^(Pkg.Revision|AndroidVersion.ApiLevel|SystemImage.Abi)' "$ANDROID_HOME/system-images/android-26/google_apis/x86_64/source.properties" | sed 's/^/LAB_DEST /'
+          export ANDROID_AVD_HOME="$work/avd"
+          mkdir "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd -n mobile26 --device pixel_2 -k "$target" >/dev/null
+          adb start-server
+          phone(){ timeout 22 adb -s emulator-5554 "$@"; }
+          remove_lab(){
+            set +e
+            if phone get-state 2>/dev/null | grep -q device; then
+              if [ -e "$work/active" ]; then
+                phone shell settings put secure accessibility_enabled 0
+                phone shell settings delete secure enabled_accessibility_services >/dev/null
+              fi
+              if [ -e "$work/installed" ]; then
+                phone uninstall "$app" | sed 's/^/LAB_UNINSTALL /'
+                if ! phone shell pm list packages "$app" | grep -Fq "$app"; then echo LAB_REMOVED; fi
+              fi
+              phone emu kill >/dev/null 2>&1
+            fi
+            if [ -n "${proc:-}" ]; then
+              for i in $(seq 1 10); do kill -0 "$proc" 2>/dev/null || break; sleep 1; done
+              kill "$proc" 2>/dev/null || true
+            fi
+            cd "$RUNNER_TEMP"
+            cleanup
+          }
+          trap remove_lab EXIT
+          emu=("$ANDROID_HOME/emulator/emulator" -avd mobile26 -port 5554 -accel on -gpu swiftshader_indirect -no-window -no-snapshot -noaudio -no-boot-anim -no-metrics)
+          if [ -w /dev/kvm ] && [ -r /dev/kvm ]; then
+            "${emu[@]}" >emulator.log 2>&1 &
+          else
+            test "$(stat -c %G /dev/kvm)" = kvm
+            sudo -n -u "$(id -un)" -g kvm -- env HOME="$HOME" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" ANDROID_HOME="$ANDROID_HOME" ANDROID_SDK_ROOT="$ANDROID_HOME" PATH="$PATH" "${emu[@]}" >emulator.log 2>&1 &
+          fi
+          proc=$!
+          for i in $(seq 1 85); do
+            if ! kill -0 "$proc" 2>/dev/null; then tail -c 520 emulator.log; exit 4; fi
+            if adb devices | grep -Eq 'emulator-5554[[:space:]]+device' && [ "$(phone shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; then break; fi
+            sleep 3
+          done
+          test "$(phone shell getprop sys.boot_completed | tr -d '\r')" = 1
+          test "$(phone shell getprop ro.build.version.sdk | tr -d '\r')" = 26
+          abi=$(phone shell getprop ro.product.cpu.abilist | tr -d '\r')
+          echo "LAB_TARGET_ABI $abi"
+          echo "$abi" | grep -qw x86_64
+          phone shell svc wifi disable
+          phone shell svc data disable
+          phone shell input keyevent 82
+          if phone shell pm list packages | grep -Fxq "package:$app"; then echo LAB_PREEXISTING; exit 5; fi
+          phone shell pm path com.google.android.tts | sed 's/^/LAB_TTS /'
+          test "$(phone shell settings get secure enabled_accessibility_services | tr -d '\r')" = null
+          echo "LAB_INSTALL normal debug-free API26"
+          timeout 90 adb -s emulator-5554 install "$reader" 2>&1 | tee result
+          grep -q Success result
+          touch installed
+          phone shell dumpsys package "$app" | grep -E 'versionCode=|versionName=|primaryCpuAbi=|secondaryCpuAbi=|userId=|pkgFlags=' | cut -c1-145 | sed 's/^/LAB_INSTALLED /'
+          uid=$(phone shell dumpsys package "$app" | sed -n 's/^ *userId=\([0-9]*\).*/\1/p' | head -1)
+          test -n "$uid"
+          echo "LAB_UID $uid"
+          phone shell settings get secure tts_default_synth | sed 's/^/LAB_TTS_DEFAULT /'
+          phone logcat -b events -c
+          touch active
+          phone shell settings put secure enabled_accessibility_services "$svc"
+          phone shell settings put secure accessibility_enabled 1
+          sleep 16
+          phone shell dumpsys accessibility | grep -iE 'bound services|TalkBackService|TouchExplorationEnabled|label=TalkBack' | cut -c1-165 | sed 's/^/LAB_SERVICE /' || true
+          phone shell settings get secure touch_exploration_enabled | sed 's/^/LAB_EXPLORE /'
+          phone shell input keyevent BACK
+          phone shell input keyevent HOME
+          phone shell am start -W -a android.settings.SETTINGS | grep -E '^Status:|Activity:' | sed 's/^/LAB_SCREEN /'
+          sleep 3
+          for n in 1 2 3 4; do phone shell input keyevent TAB; sleep 2; done
+          phone logcat -b events -d -v epoch >events
+          grep -Ei 'tts_(v2_)?speak_(success|failure)' events | cut -c1-170 | sed 's/^/LAB_VOICE /' | tail -n 10 || true
+          phone logcat -b crash -d -v tag | grep -Ei 'FATAL EXCEPTION|NoClassDefFound|UnsatisfiedLinkError|java.lang.*Exception|com.google.android.marvin.talkback' | head -10 | cut -c1-151 | sed 's/^/LAB_DIAG /' || true
+          grep -Eq "tts_(v2_)?speak_success.*\\[com.google.android.tts,$uid," events
+          echo LAB_SPEECH_OK
