@@ -143,3 +143,16 @@ Le propriétaire souhaite récupérer le candidat Release le plus avancé pour l
 Les 245 blobs Android/Gradle exacts du candidat `b1c89a1e5991cd3d37e283c4a0c4499897e46827` ont été vérifiés et transmis chiffrés au runner Jobly. Le contrôle 53018555713 a observé 82 tests réussis sur 83 ; le contrôle 53019623143 a identifié précisément `GrilladNavigationTest.fourTabsAndUniqueDestinationsForEveryRole`. Le test imposait quatre onglets à des profils inconnus ou non authentifiés alors que la politique de sécurité ferme leur espace métier. Le correctif [1d2e86197b8189da862f45fe29bf06bc68af8282](https://github.com/audreymendomo23-netizen/FAMILLE-NAXA/commit/1d2e86197b8189da862f45fe29bf06bc68af8282) modifie exclusivement le fichier de test : quatre onglets pour owner/manager/seller ; aucun accès ni destination autorisée pour null/unknown. Aucune ouverture de droits, aucun changement du code applicatif, aucun effacement des acquis.
 
 La qualification de cette révision est en cours [53020516379](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/53020516379), le circuit historique distinct de remise propriétaire attend sa réussite [53020560396](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/53020560396). Ni résultat final, ni APK signé, ni livraison Drive ne sont revendiqués à ce stade. Les sept suites d'homologation commerciale restent distinctes.
+
+
+## 31/12/2026 à 20h02 WAT — APK code 23 livré au propriétaire
+
+🟢 Remise privée finale vérifiée : version 1.0.4 code 23, package `cm.naxa.grillad`, révision Android `1d2e86197b8189da862f45fe29bf06bc68af8282`, arbre `2d7e9d992369e8c34f813e7a3952dc84fd71072c`. Seul le test contradictoire des profils a été corrigé ; le code applicatif et les protections existantes sont inchangés.
+
+- Qualification exacte : [53020516379](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/53020516379), 83/83 tests, zéro échec, erreur ou test ignoré.
+- Compilation et signature du circuit historique de remise propriétaire : [53020560396](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/53020560396), réussite complète, signature historique et alignement vérifiés.
+- APK : `GrillaD-1.0.4-code23.apk`, 58990979 octets ; SHA-256 `ca81798cf22073cfe8b810120d3793b8206862d115b29ac3d065935b589891a4`.
+- Certificat SHA-256 `26fc2d7c6fc9ed0bf0b358227971c5ad2450eab2a3f76c7c7b5aec9a5f923fe5` identique au certificat historique attesté.
+- Fichier déposé dans le dossier privé GrillaD de NAXA – APK commerciaux ; propriétaire NAXA et empreinte Drive concordante. Le lien privé figure dans l'index de reprise Drive. Les lanceurs temporaires ont été retirés.
+
+La remise de l'APK pour reprise est terminée. Les sept suites d'homologation commerciale, les preuves métier hébergées et l'essai physique ne sont pas assimilés à cette livraison.
