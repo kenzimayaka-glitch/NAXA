@@ -1,0 +1,314 @@
+name: NAXA Plus 17 · Annuler · deux confirmations sur API 35
+on:
+  push:
+    branches: [ci/np17-immersif-3012-c9fd06c8]
+    paths: [.github/workflows/np17-immersif-c9fd06c8.yml]
+permissions:
+  contents: read
+jobs:
+  entry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/np17-immersif-3012-c9fd06c8' && github.run_attempt == 1 && github.event.before == '525d9da4e171a11a8ff627ded9517dbf62d69a4d'
+    env:
+      APP: naxaplus17
+      SOURCE: beb87b04f31ca0745724098b5fc307c9f872d5dc6120a41dadfe65470d6f090e
+      CHECKSUM: 892862551d5dad1c5dd597d22c34b80c3e3cae887bccf0fd9803e3cb556b539cd57c62e100b039c7ea8fcb992f7cd5c86b15706818dc1bd6ed3f8140b1e73668
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 -m pip install --user PyNaCl==1.5.0 cryptography
+          python3 - <<'PY'
+          from nacl.public import PrivateKey
+          from pathlib import Path
+          import os
+          private=PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(bytes(private))
+          pub=bytes(private.public_key).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - uses: actions/checkout@v4
+        with:
+          ref: 19579ba43f11a0666ca7c0b6004f37a438b77807
+          path: inventory
+          persist-credentials: false
+          sparse-checkout: sources/NAXA
+      - name: Contrôler les empreintes de chaque entrée autorisée figée avant compilation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from nacl.public import Box,PrivateKey,PublicKey
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          print('SHA CI',os.environ['GITHUB_SHA'])
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=ci%2Fnp17-immersif-3012-c9fd06c8'
+          for i in range(90):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          data=b''.join(base64.b64decode(read("git/blobs/"+sha)['content']) for sha in ids)
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=PrivateKey(f.read_bytes())
+          f.unlink()
+          sealed_input=Box(key,PublicKey(data[:32])).decrypt(data[32:])
+          assert hashlib.sha256(sealed_input).hexdigest()=='e6e47b755a6bf989b50553528d56e82131272b8a41065c75caa239a6b286e2be'
+          source_bytes=zlib.decompress(sealed_input[61555:])
+          sealed_input=sealed_input[:61555]
+          plain=zlib.decompress(sealed_input)
+          assert hashlib.sha512(plain).hexdigest()==os.environ["CHECKSUM"]
+          pkg=json.loads(plain)
+          assert pkg['audrey']=='40edecfcfca09212b04ecce094b9fc1596124e4f' and pkg['jobly']=='7baf16f2a4fb091b84e1a9a7231461cf2505b6f7'
+          import subprocess,concurrent.futures,urllib.parse
+          def pack(x):return json.dumps(x,sort_keys=True,ensure_ascii=False,separators=(',',':')).encode()
+          manifest={k:pkg[k] for k in ['base','outputs','audrey','inventory','jobly']}
+          manifest['overlay']={p:hashlib.sha256(s.encode()).hexdigest() for p,s in dict(pkg['banc'],initial=pkg['patch'],delta=pkg['delta']).items()}
+          manifest['payload_sha512']=hashlib.sha512(plain).hexdigest()
+          manifest['payload_bytes']=len(plain)
+          manifest['compressed']=len(sealed_input)
+          assert hashlib.sha256(pack(manifest)).hexdigest()==os.environ['SOURCE']
+          def blob(b):return hashlib.sha1(b'blob %d\0'%len(b)+b).hexdigest()
+          parts={}
+          offset=0
+          for p,(h,n,cache) in sorted(pkg['base'].items()):
+              if cache is not None:continue
+              parts[p]=source_bytes[offset:offset+n]
+              offset+=n
+          assert offset==len(source_bytes)==5197230 and len(parts)==264
+          print('Combined input verified',len(parts),len(source_bytes),len(sealed_input))
+          def get(item):
+              p,(h,n,cache)=item
+              assert not Path(p).is_absolute() and '..' not in Path(p).parts
+              if cache:
+                  b=(Path('inventory/sources/NAXA')/cache).read_bytes()
+              else:
+                  b=parts[p]
+              assert len(b)==n and blob(b)==h
+              Path(p).parent.mkdir(parents=True,exist_ok=True)
+              Path(p).write_bytes(b)
+          with concurrent.futures.ThreadPoolExecutor(max_workers=5) as group:
+              list(group.map(get,pkg['base'].items()))
+          print('Base verified',len(pkg['base']))
+          for key in ['patch','delta']:
+              r=subprocess.run(['git','apply','--whitespace=nowarn','-'],input=pkg[key].encode(),capture_output=True)
+              assert not r.returncode,key
+          for p,value in pkg['banc'].items():Path(p).write_text(value)
+          assert len(pkg['outputs'])==352
+          for idx,(p,h) in enumerate(sorted(pkg['outputs'].items())):
+              assert blob(Path(p).read_bytes())==h,idx
+          Path('proof').mkdir()
+          Path('proof/source.json').write_bytes(pack(manifest))
+          print('Manifest OK',os.environ['SOURCE'],len(pkg['outputs']))
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Préparer les seuls instruments du pilote
+        run: |
+          mkdir -p android/app/src/androidTest/java/cm/naxa/app
+          cp docs/audits/20261230-ui-cumulative/RealRoutes17Test.kt android/app/src/androidTest/java/cm/naxa/app/
+          python3 -m py_compile docs/audits/20261230-ui-cumulative/pilot.py 2>proof/python.txt
+          npm install --silent --no-fund --no-audit --ignore-scripts @supabase/supabase-js@2.45.4 pg@8.13.1 esbuild@0.25.12
+          echo '{"compilerOptions":{"baseUrl":".","paths":{"@/*":["src/*"]}}}' > tsconfig.json
+          node_modules/.bin/esbuild screen.ts --bundle --packages=external --platform=node --outfile=screen.cjs --log-level=silent
+      - name: Assemble lab only
+        working-directory: android
+        run: |
+          mkdir -p app/src/debug/res/{raw,xml}
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout "$RUNNER_TEMP/qa.key" -out app/src/debug/res/raw/lab.pem -days 1 -subj '/CN=127.0.0.1' -addext 'subjectAltName=IP:127.0.0.1' >/dev/null 2>&1
+          sed -i 's|<application$|<application android:networkSecurityConfig="@xml/lab_trust"|' app/src/debug/AndroidManifest.xml
+          echo '<network-security-config><domain-config cleartextTrafficPermitted="false"><domain>127.0.0.1</domain><trust-anchors><certificates src="@raw/lab"/></trust-anchors></domain-config></network-security-config>' > app/src/debug/res/xml/lab_trust.xml
+          gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx5g -Pkotlin.compiler.execution.strategy=in-process -PNAXA_PARALLEL_ALPHA=true -PNAXA_BASE_URL=https://127.0.0.1:3000 -PSUPABASE_URL=https://127.0.0.1:3000 -PSUPABASE_ANON_KEY=lab-only :app:assembleDebug :app:assembleDebugAndroidTest >"$RUNNER_TEMP/compile.txt" 2>&1 || { grep '^e: ' "$RUNNER_TEMP/compile.txt" | sed -E 's|^.*[/]([^/]+.kt:[0-9]+:[0-9]+)|\1|' | head -40 >../proof/compiler.txt || true; grep -oE '[A-Za-z0-9_]+\.kt:[0-9]+:[0-9]+|[A-Za-z]+Exception|[A-Za-z]+Error' "$RUNNER_TEMP/compile.txt" | head -20; exit 1; }
+      - name: Préparer le banc éphémère
+        run: |
+          if ! test -w /dev/kvm; then stat -c "%u:%g" /dev/kvm > "$RUNNER_TEMP/kvm-owner"; sudo chown "$(id -u):$(id -g)" /dev/kvm; fi
+          sha256sum android/app/build/outputs/apk/debug/*.apk android/app/build/outputs/apk/androidTest/debug/*.apk | tee proof/apk.sha256
+          cat > run-tests.sh <<'RUN'
+          set -euo pipefail
+          pkg=cm.naxa.app.alpha4
+          out=$PWD/proof/$1
+          mkdir -p "$out"
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "$1"
+          adb install -t "$(find android/app/build/outputs/apk/debug -name '*.apk'|head -1)"
+          adb install -t "$(find android/app/build/outputs/apk/androidTest/debug -name '*.apk'|head -1)"
+          adb shell wm size 720x1560
+          adb shell wm density 320
+          adb shell settings put system font_scale 1.0
+          adb shell settings put global window_animation_scale 1
+          adb shell settings put global transition_animation_scale 1
+          adb shell settings put global animator_duration_scale 1
+          adb shell input keyevent 82
+          adb reverse tcp:3000 tcp:3000
+          export PATH="$(pg_config --bindir):$PATH" PGHOST="$RUNNER_TEMP/socket-$1" PGDATA="$RUNNER_TEMP/cluster-$1" PGDATABASE=np17_private
+          mkdir -m 700 "$PGHOST"
+          initdb -D "$PGDATA" --auth-local=peer --auth-host=reject >/dev/null
+          pg_ctl -D "$PGDATA" -o "-k $PGHOST -c listen_addresses='' -c timezone=Africa/Douala" -l "$RUNNER_TEMP/log-$1" -w start
+          stop_database(){ pg_ctl -D "$PGDATA" -m fast -w stop; }
+          trap stop_database EXIT
+          createdb np17_private
+          for f in fixtures.sql historical.sql pilot.sql; do
+            psql -X -q -v VERBOSITY=verbose -v ON_ERROR_STOP=1 -f "$f" >/dev/null 2>sql.log || { grep -oE '[a-z]+[.]sql:[0-9]+:|ERROR:  [0-9A-Z]{5}' sql.log; exit 1; }
+          done
+          # Disposable snapshots for the read-only UI exercise. Never run a transaction command.
+          test "$1" = 35
+          test "$PGDATABASE" = np17_private
+          snapshot(){
+            psql -XAtq -v ON_ERROR_STOP=1 <<'ROWS' | sha256sum | cut -d ' ' -f1
+          select format('select %L, coalesce(jsonb_agg(to_jsonb(t) order by to_jsonb(t)::text),''[]''::jsonb) from %I.%I t',schemaname||'.'||tablename,schemaname,tablename) from pg_tables where schemaname in ('public','private','auth') order by schemaname,tablename
+          \gexec
+          ROWS
+          }
+          template=np17_cancel_template
+          createdb -T np17_private "$template"
+          for phase in collect settle
+          do
+            test "$phase" = collect || createdb -T "$template" np17_private
+            psql -qX -v ON_ERROR_STOP=1 -v phase="$phase" <<'SEED' >/dev/null 2>sql.log || { grep -oE 'ERROR:  [0-9A-Z]{5}|LINE [0-9]+:' sql.log || true; exit 1; }
+          begin;
+          do $$begin if current_database()<>'np17_private' or inet_server_addr() is not null then raise exception 'local only'; end if; end$$;
+          update assurance_reservation_snapshots set controle_documents_statut='conforme',controle_documents_le=now(),controle_documents_par=lab(1) where reservation_id=lab(61);
+          update dossiers_assurance set statut='accepte',reference_externe='LAB-CLAIM',traite_at=now() where id=lab(71);
+          insert into vente_paiements(vente_id,mode,montant,reference,created_by) select lab(92),'autre',carrier,'ASSURANCE:LAB-CLAIM',lab(4) from private.lab_paper;
+          insert into vente_paiements(vente_id,mode,montant,created_by) select lab(92),'especes',cash,lab(4) from private.lab_paper;
+          insert into ventes(id,reservation_id,pharmacie_id,caisse_session_id,statut,remise,total_brut,total_net,created_by,paid_at)
+          select lab(92),reservation,lab(10),session_id,'payee',0,price,price,lab(4),now() from private.lab_paper;
+          insert into private.lab_match(line,sale,actor,reviewer,reviewed) select line,lab(92),lab(4),lab(1),now() from private.lab_paper;
+          insert into assurance_reglements(id,dossier_id,pharmacie_id,assureur_id,montant_fcfa,date_encaissement,reference_encaissement,preuve_path,enregistre_par)
+          select lab(93),claim,site,lab(20),700,current_date,receipt,'lab/'||id,lab(5) from private.lab_proof where :'phase'='settle';
+          update private.lab_proof set used_by=lab(93) where :'phase'='settle' and claim=lab(71);
+          update dossiers_assurance set montant_rembourse=700,statut_remboursement='partiel',dernier_remboursement_at=now() where :'phase'='settle' and id=lab(71);
+          commit;
+          SEED
+            before=$(snapshot)
+            stage=comptable-cancel$phase
+            role=comptable
+            mode=cancel$phase
+            dir="$out/$stage"
+            mkdir -p "$dir"
+            echo "Profil $stage"
+            printf '%s\n' "$before" > "$dir/before.sha256"
+            home=$PWD
+            challenge=$(python3 -c "import secrets;print(100000+secrets.randbelow(900000))")
+            (cd "$dir" && export PGOPTIONS="-c default_transaction_read_only=on" && exec python3 -u "$home/docs/audits/20261230-ui-cumulative/pilot.py" "$home/android/app/src/debug/res/raw/lab.pem" "$RUNNER_TEMP/qa.key" "$challenge" --captions-limited) &
+            server=$!
+            cleanup(){
+              touch "$dir/stop"
+              wait "$server" || true
+              stop_database
+              adb reverse --remove tcp:3000 || true
+            }
+            trap cleanup EXIT
+            sleep 1
+            kill -0 "$server"
+            adb shell am force-stop "$pkg"
+            adb shell pm clear "$pkg" | grep -q Success
+            adb shell cmd uimode night no || true
+            adb shell settings put secure show_ime_with_hard_keyboard 0
+            adb shell input keyevent 82
+            timeout 420 adb shell am instrument -w -e profile "$role" -e case "$mode" -e challenge "$challenge" -e class cm.naxa.app.RealRoutes17Test "$pkg.test/androidx.test.runner.AndroidJUnitRunner" >"$dir/test.txt" 2>&1 || true
+            adb exec-out run-as "$pkg" tar -cf - files/naxa-observe 2>/dev/null | tar -xf - -C "$dir" --strip-components=2 || true
+            find "$dir" -name '*.png' | wc -l
+            touch "$dir/stop"
+            wait "$server"
+            trap stop_database EXIT
+            after=$(snapshot)
+            printf '%s\n' "$after" > "$dir/after.sha256"
+            test "$after" = "$before"
+            echo "Snapshot unchanged $phase"
+            if test "$phase" = collect; then psql -Xq -v ON_ERROR_STOP=1 -d postgres -c 'alter database np17_private rename to saved_collect'; fi
+          done
+          adb reverse --remove tcp:3000
+          python3 - "$out" <<'CHECK'
+          import sys,pathlib,json
+          out=pathlib.Path(sys.argv[1])
+          for phase,due in [('collect',2500),('settle',1800)]:
+              root=out/('comptable-cancel'+phase)
+              assert 'OK (1 test)' in (root/'test.txt').read_text()
+              assert 'pass cancel-'+phase in (root/'steps.txt').read_text()
+              assert (root/'institution.tsv').read_text().splitlines()==['\t'.join(['comptable','screen','200',phase,'-'])]
+              for state in ['confirm','cancelled']:
+                  stem=root/('102-'+phase+'-'+state)
+                  assert stem.with_suffix('.png').stat().st_size>0
+                  d=json.loads(stem.with_suffix('.json').read_bytes())
+                  assert d['api']==35 and d['role']=='comptable' and d['focused']
+                  tags={e['tag']:e for e in d['entries'] if e.get('tag')}
+                  assert str(due) in tags['institution_due']['text']
+                  if state=='confirm':
+                      for name in ['institution_confirm','institution_cancel']:
+                          b=tags[name]
+                          assert b['action'] and b['enabled'] and not b['clipped'] and min(b['w'],b['h'])>=48*d['density']-1
+                          print('Visible',phase,name,b['x'],b['y'],b['w'],b['h'])
+                  else:
+                      assert 'institution_continue' in tags and 'institution_confirm' not in tags and 'institution_cancel' not in tags
+          print('UI OK',out.name,'2 cancellations, 0 writes, 2 unchanged snapshots')
+          CHECK
+          RUN
+      - uses: reactivecircus/android-emulator-runner@v2
+        if: ${{ success() && hashFiles('proof/apk.sha256') != '' }}
+        with:
+          api-level: 35
+          avd-name: npui35
+          cores: 2
+          disable-animations: false
+          ram-size: 3072M
+          target: google_apis
+          profile: pixel_2
+          arch: x86_64
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu off -feature -Vulkan -no-snapshot -camera-back none
+          script: timeout 2480 bash run-tests.sh 35
+      - name: Restituer le périphérique virtuel du runner
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/one-use.key"
+          if test -f "$RUNNER_TEMP/kvm-owner"; then sudo chown "$(cat "$RUNNER_TEMP/kvm-owner")" /dev/kvm; fi
+      - name: Sceller les relevés du seul pilote
+        if: ${{ always() && hashFiles('proof/source.json') != '' }}
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import io,zipfile,os,hashlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives import hashes,serialization
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          m=io.BytesIO()
+          files=[p for p in sorted(Path('proof').rglob('*')) if p.is_file() and not p.is_symlink() and p.suffix in ('.tsv','.json','.txt','.png','.mp4','.sha256','.csv','.xml','.webp')]
+          with zipfile.ZipFile(m,'w',zipfile.ZIP_DEFLATED,compresslevel=3) as z:
+              for p in files:z.write(p)
+          ep=X25519PrivateKey.generate()
+          shared=ep.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex('e6ef84760c25b3aa2d1d2df2d7d00b93916a1d8b4fc69b847d6d8e57686cf82d')))
+          key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'np17-visuals').derive(shared)
+          nonce=os.urandom(12)
+          sealed=ep.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)+nonce+AESGCM(key).encrypt(nonce,m.getvalue(),None)
+          Path("sealed.bin").write_bytes(sealed)
+          print("Visuels",sum(p.suffix=='.png' for p in files),"Vidéos",sum(p.suffix=='.mp4' for p in files),"Empreinte",hashlib.sha256(sealed).hexdigest(),len(sealed))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && hashFiles('sealed.bin') != '' }}
+        with:
+          name: np17-visual-${{ github.run_id }}
+          path: sealed.bin
+          compression-level: 0
+          retention-days: 1
