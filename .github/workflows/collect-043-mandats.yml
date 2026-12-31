@@ -1,114 +1,42 @@
-name: Collect 048 · S107 S122 · 2fd8d936
+name: Collect S154 · Inventaire à vide
 on:
   push:
     branches: ['ci/naxa-collect-043-mandats-fdf54ce1']
     paths: ['.github/workflows/collect-043-mandats.yml']
-permissions:
-  contents: read
+permissions: {}
 jobs:
-  bench:
+  readiness:
     if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/naxa-collect-043-mandats-fdf54ce1' && github.run_attempt == 1
     runs-on: ubuntu-latest
-    timeout-minutes: 12
-    env:
-      EXPECTED: '74813191ba674cb06566abdf978ae958b323a83be62bd2f6c990ba9198c35825'
+    timeout-minutes: 3
     steps:
-      - name: Session
-        id: session
-        run: |
-          umask 077
-          python3 - <<'PY'
-          import os,pathlib
-          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
-          from cryptography.hazmat.primitives import serialization as s
-          key=X25519PrivateKey.generate()
-          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'collect.key'
-          p.write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
-          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
-          with open(os.environ['GITHUB_OUTPUT'],'a') as out: print('pub='+pub,file=out)
-          pathlib.Path('session.txt').write_text(pub)
-          PY
-      - uses: actions/upload-artifact@v4
-        with:
-          name: collect-key-${{ steps.session.outputs.pub }}
-          path: session.txt
-          retention-days: 1
-      - name: Receive and authenticate tree
-        id: receive
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Empty workspace and tooling only
+        shell: bash
         run: |
           set -euo pipefail
-          umask 077
-          python3 - <<'PY'
-          import base64,os,hashlib,json,re,time,urllib.request,urllib.error,zlib,subprocess
-          from pathlib import Path
-          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
-          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-          from cryptography.hazmat.primitives import hashes,serialization
-          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-          rid=os.environ['GITHUB_RUN_ID']
-          repo='kenzimayaka-glitch/NAXA'
-          assert os.environ['GITHUB_REPOSITORY']==repo and os.environ['RUNNER_ENVIRONMENT']=='github-hosted'
-          tree=os.environ['EXPECTED']
-          token=os.environ.pop('GH_TOKEN')
-          def api(path):
-              req=urllib.request.Request("https://api.github.com/repos/"+repo+"/"+path,headers={'Authorization':'Bearer '+token,'Cache-Control':'no-cache'})
-              with urllib.request.urlopen(req,timeout=25) as r:
-                  return json.load(r)
-          where='contents/collect-recipient-'+rid+'.json?ref='+os.environ['GITHUB_REF_NAME'].replace('/','%2F')
-          secret=Path(os.environ['RUNNER_TEMP'])/'collect.key'
-          priv=X25519PrivateKey.from_private_bytes(secret.read_bytes())
-          secret.unlink()
-          pub=priv.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)
-          for i in range(85):
-              try:
-                  meta=json.loads(base64.b64decode(api(where)['content']))
-                  break
-              except urllib.error.HTTPError as e:
-                  if e.code!=404: raise
-              time.sleep(4)
-          else:raise SystemExit('No envelope')
-          assert meta['run']==rid and meta['tree']==tree and meta['recipient']==hashlib.sha256(pub).hexdigest()
-          packet=base64.b64decode(meta['packet'],validate=True)
-          shared=priv.exchange(X25519PublicKey.from_public_bytes(packet[:32]))
-          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=b'collect-session-v1').derive(shared)
-          payload=zlib.decompress(AESGCM(aes).decrypt(packet[32:44],packet[44:],(rid+'|'+tree+'|0').encode()))
-          assert hashlib.sha256(payload).hexdigest()==tree
-          files=json.loads(payload)
-          assert len(files)==5 and len({x[0] for x in files})==5
-          root=Path(os.environ['RUNNER_TEMP'])/'collect-desk'
-          root.mkdir(mode=0o700)
-          for name,oid,content in files:
-              assert re.fullmatch('[-A-Za-z0-9_./]+',name) and all(p not in ('','.','..') for p in name.split('/'))
-              b=content.encode()
-              assert hashlib.sha1(b'blob '+str(len(b)).encode()+bytes(1)+b).hexdigest()==oid
-              dest=root/name
-              dest.parent.mkdir(exist_ok=True,parents=True)
-              dest.write_bytes(b)
-          assert files[-1][0].endswith('.py')
-          (root.parent/'collect-entry').write_text(files[-1][0])
-          print("VERIFIED",tree,len(files))
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test -z "$(find "$GITHUB_WORKSPACE" -mindepth 1 -print -quit)"
+          echo 'PREFLIGHT EMPTY=1 CHECKOUT=0 SERVICE_CALLS=0'
+          python3 -B - <<'PY'
+          import os, pathlib, shutil
+          sdk = pathlib.Path(os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or "/nonexistent")
+          def flag(label, value):
+              print("PREFLIGHT", label, int(bool(value)))
+          def executable(p):
+              return p.is_file() and os.access(p, os.X_OK)
+          flag("jdk17", executable(pathlib.Path(os.environ.get("JAVA_HOME_17_X64") or "/nonexistent")/"bin/javac"))
+          flag("platform36", (sdk/"platforms/android-36/android.jar").is_file())
+          flag("adb_tool", executable(sdk/"platform-tools/adb"))
+          flag("emulator_tool", executable(sdk/"emulator/emulator"))
+          flag("kvm_device", pathlib.Path("/dev/kvm").exists())
+          flag("kvm_user_rw", os.access("/dev/kvm", os.R_OK | os.W_OK))
+          for cmd in ("apksigner","aapt2"):
+              flag(cmd, any(executable(x) for x in sdk.glob("build-tools/*/"+cmd)))
+          for api in (26,35):
+              flag("image_x86_64_"+str(api), any(sdk.glob("system-images/android-"+str(api)+"/*/x86_64/system.img")))
+          flag("gradle_command", shutil.which("gradle"))
+          print("PREFLIGHT APP_PAIR=NOT_SUPPLIED TERMINAL=NOT_SUPPLIED AUTHORITY=NOT_SUPPLIED SCOPE=NOT_SUPPLIED")
+          print("PREFLIGHT DECISION=HOLD APP_LAUNCH=0")
           PY
-      - name: Isolated PostgreSQL
-        run: |
-          set -euo pipefail
-          umask 077
-          entry="$(cat "$RUNNER_TEMP/collect-entry")"
-          report="$RUNNER_TEMP/collect-report"
-          rc=0
-          python3 -IB "$RUNNER_TEMP/collect-desk/$entry" >"$report" 2>&1 || rc=$?
-          grep -E '^(PASS S[0-9A-Za-z_]+|STOP [0-9A-Za-z_]+ [a-zA-Z]+ \[[0-9, ]*\]|SQLSTATE [0-9A-Z]+)$' "$report" || true
-          if [ "$rc" != 0 ]; then
-            grep -Eo 'line [0-9]+|SyntaxError|IndentationError|ImportError' "$report" | tail -5 || true
-            exit "$rc"
-          fi
-          grep -qx "PASS S107_S122_cluster_removed" "$report"
-      - name: Clear
-        if: always()
-        run: |
-          set -eu
-          rm -rf -- "$RUNNER_TEMP/collect-desk" "$RUNNER_TEMP/collect-entry" "$RUNNER_TEMP/collect-report" "$RUNNER_TEMP/collect.key" session.txt
-          test ! -e "$RUNNER_TEMP/collect-desk" && test ! -e "$RUNNER_TEMP/collect.key"
-          test -z "$(find /tmp -maxdepth 1 -type d -name 'collect-desk-*' -print -quit)"
-          echo "CLEARED"
+      - name: Check unchanged workspace
+        run: test -z "$(find "$GITHUB_WORKSPACE" -mindepth 1 -print -quit)"
