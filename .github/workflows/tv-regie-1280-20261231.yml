@@ -1,0 +1,83 @@
+name: TV regie 27 targeted resolution
+on:
+  push:
+    branches: ['qa/tv-regie-1280-20261231']
+    paths: ['.github/workflows/tv-regie-1280-20261231.yml']
+permissions:
+  contents: read
+jobs:
+  resolution:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: naxa_tv_rtc_ci
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: isolated-disposable-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d naxa_tv_rtc_ci"
+          --health-interval 5s --health-timeout 4s --health-retries 12
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGDATABASE: naxa_tv_rtc_ci
+      PGUSER: postgres
+      PGPASSWORD: isolated-disposable-only
+    steps:
+      - name: Receive exact encrypted private test inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${GITHUB_REPOSITORY}" = kenzimayaka-glitch/NAXA
+          test "${GITHUB_REF}" = refs/heads/qa/tv-regie-1280-20261231
+          /usr/bin/python3 - <<'PY'
+          import json,os,hashlib,base64,pathlib,time,urllib.request,urllib.error
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.serialization import Encoding,PublicFormat
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          pins=json.loads('{"web/rtc.mjs":"6956452a2683c081a2c07aebaeb4f1bfe1205e89","web/guest.mjs":"d5996bd079040172bba4d9e295dd940a1267e670","web/chat.mjs":"4aebb17a4828632891f5d59456c19c818ac8e7ca","my-naxa/regie.mjs":"cef7c1847aba9e659e2da1900e68719caa6e526a","my-naxa/mixer.mjs":"3bc6a7ff7ffffbc1b72c022df9872839df3fcebb","my-naxa/programme-peer.mjs":"2bba173a07008171afb13e8315ae291be5b906f2","my-naxa/host.mjs":"4dfe937c973f478a4e36559f2c091f6200680882","tests/shared.sql":"9a959b0a4bdc4a469e3a659761ae27a4955c44a7","tests/session-guard.sql":"b2be080e67a0b28dde885a6d9593fbfe038726f3","supabase/shared/hosted_install.py":"b112679d10a51aa678b3d9c5a7fe8cc0f41c0af5","tests/studio-programme.mjs":"9f669588c8fe214f8461ec496f775dedb781aed3","supabase/shared/fresh_install.py":"64ef8a6c48bad4da858eb65dd9338c971da271cc","supabase/shared/session_guard.sql":"22e82a263d3f2fa90e6684d5144e29ea8c1f3d3a","supabase/shared/naxa_tv.sql":"282cb43f4f2369d36fc24419ce9d48450957e29a","supabase/shared/catalog_policy.sql":"07a230822d5f54d885da7757b55e263d9799b949"}')
+          private=X25519PrivateKey.generate()
+          public=private.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)
+          run=os.environ['GITHUB_RUN_ID']
+          print('TV_REGIE_RECEIVER_PUBLIC '+base64.b64encode(public).decode(),flush=True)
+          url='https://raw.githubusercontent.com/kenzimayaka-glitch/NAXA/refs/heads/qa/tv-regie-1280-20261231/qa/tv-regie-1280-'+run+'.json'
+          for _ in range(90):
+              try:
+                  with urllib.request.urlopen(url+'?attempt='+str(_),timeout=10) as req:
+                      packet=json.load(req)
+                  if packet.get('run')==run: break
+              except urllib.error.HTTPError as e:
+                  if e.code!=404: raise
+              time.sleep(5)
+          else: raise RuntimeError('Encrypted input unavailable')
+          assert set(packet['files'])==set(pins)
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'tv-regie-inputs'
+          root.mkdir()
+          for name,blob_sha in pins.items():
+              item=packet['files'][name]
+              aad=(run+':'+name+':'+blob_sha).encode()
+              eph=base64.b64decode(item['sender'],validate=True)
+              key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=aad).derive(private.exchange(X25519PublicKey.from_public_bytes(eph)))
+              data=AESGCM(key).decrypt(base64.b64decode(item['nonce'],validate=True),base64.b64decode(item['ciphertext'],validate=True),aad)
+              assert hashlib.sha1(b'blob '+str(len(data)).encode()+b'\0'+data).hexdigest()==blob_sha
+              target=root/name
+              target.parent.mkdir(exist_ok=True,parents=True)
+              target.write_bytes(data)
+          print('Audrey exact source inputs verified:',len(pins))
+          PY
+      - name: Install pinned synthetic media harness
+        run: |
+          cd "$RUNNER_TEMP/tv-regie-inputs"
+          npm install --ignore-scripts --no-save --no-audit --no-fund pg@8.16.3 playwright@1.51.1
+          npx playwright install --with-deps chromium
+      - name: Isolated 1280 programme and source revocation
+        run: |
+          cd "$RUNNER_TEMP/tv-regie-inputs"
+          ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=320x240:rate=15 -t 3 -pix_fmt yuv420p -threads 1 "$RUNNER_TEMP/tv-synthetic.y4m"
+          TV_TEST_CAMERA_Y4M="$RUNNER_TEMP/tv-synthetic.y4m" node tests/studio-programme.mjs
