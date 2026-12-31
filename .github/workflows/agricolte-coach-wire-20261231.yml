@@ -1,0 +1,186 @@
+name: Agricolte · Contrat public du Coach isolé
+on:
+  push:
+    branches: ['ci/agricolte-bulk-20261230']
+    paths: ['.github/workflows/agricolte-coach-wire-20261231.yml']
+permissions:
+  contents: read
+jobs:
+  public-contract:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/agricolte-bulk-20261230' && github.event.repository.private == false && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /.github/workflows/agricolte-ai-server.yml
+      - name: Vérifier le passage des réponses et le retrait des droits sans réseau
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git hash-object .github/workflows/agricolte-ai-server.yml)" = f52be9cd17c3d7188cb721048bf451ec4174ce40
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          mkdir "$work/src" "$work/out"
+          python3 - "$work/src" <<'PY'
+          import base64,pathlib,sys,re,subprocess
+          src=pathlib.Path(sys.argv[1])
+          raw=pathlib.Path('.github/workflows/agricolte-ai-server.yml').read_text()
+          pins={"gateway.mjs":"78d906cd6677bdfeead2a28c6c86f85b14c46bd3","review.mjs":"dabb3ab028dd4b24f57c95ecc75cb07ed4823161","endpoint.mjs":"9d50969376dbd028ed23a728ebc0a23f1f9ceca7","endpoint.test.mjs":"15f4d4eb6cded464548be13e95f87ddd2565f887"}
+          for name,digest in pins.items():
+              rows=[line.strip() for line in raw.splitlines() if line.strip().endswith(" | base64 -d > "+name)]
+              assert len(rows)==1
+              token=re.fullmatch(r"echo '([0-9A-Za-z+/=]+)'",rows[0].split(" | ")[0])[1]
+              data=base64.b64decode(token,validate=True)
+              assert subprocess.check_output(['git','hash-object','--stdin'],input=data).decode().strip()==digest
+              if name=='endpoint.test.mjs':
+                  src.joinpath('fixture.mjs').write_text("const actor="+data.decode().split('const actor=',1)[1].split('function setup(',1)[0]+'\nexport {valid,actor,session,tenant}\n')
+              else:src.joinpath(name).write_bytes(data)
+          print('AGRI_PUBLIC_BLOBS_4_OK')
+          PY
+          cat > "$work/src/probe.mjs" <<'JS'
+          import assert from 'node:assert/strict'
+          import {writeFileSync,readFileSync} from 'node:fs'
+          import {agricolteEndpoint} from './endpoint.mjs'
+          import * as gateway from './gateway.mjs'
+          import {valid,actor,session,tenant} from './fixture.mjs'
+          let traffic=0
+          globalThis.fetch=async()=>{traffic++;throw Error("offline")}
+          const path='/functions/v1/agricolte-review'
+          const body='{"operation":"rank_known_signals","consent":true}'
+          const codes=['crop_review','weather_review','resource_review']
+          const orders=codes.flatMap(a=>codes.filter(b=>b!==a).map(b=>[a,b,codes.find(c=>c!==a&&c!==b)]))
+          const auth={getClaims:async()=>({data:{claims:valid}}),getUser:async()=>({data:{user:{id:actor,is_anonymous:false}}})}
+          function trial(mode,order){
+           let reads=0, local=0, central=0, accepted=0,produced=0
+           let leaked=false,invalid=false
+           const db={async query(stmt,args){
+             if(args[0]!==actor||args[1]!==session)invalid=true
+             if(stmt.includes('reserve')){
+               if(args[2]!==tenant||reads!==1||central!==0)invalid=true
+               local++
+               return {rows:[{value:true}]}
+             }
+             if(!stmt.includes('context_for'))invalid=true
+             reads++
+             const ctx={app:'agricolte',actor,tenant,active:true,entitled:true,regionEligible:true,consent:true,stage:'synthetic',audience:'adult_professional'}
+             if(reads>1){
+               if(mode==='lost-session')return {rows:[{value:null}]}
+               if(['consent','entitled','active','regionEligible'].includes(mode))ctx[mode]=false
+               if(mode==='role')ctx.audience='unassigned'
+             }
+             return {rows:[{value:ctx}]}
+           }}
+           const ai={async run(model,options){
+             central++
+             if(local!==1||reads!==1||central!==1)invalid=true
+             const fixed={messages:[{role:'system',content:'Rank the supplied synthetic review identifiers. Return only JSON with a single order array, containing the exact original identifiers, no other text or actions.'},{role:'user',content:JSON.stringify(codes)}],max_completion_tokens:256,temperature:0,store:false}
+             if(model!=='@cf/google/gemma-4-26b-a4b-it'||JSON.stringify(options)!==JSON.stringify(fixed))leaked=true
+             if(mode==='central-refusal')throw Error('synthetic refusal')
+             accepted++
+             if(mode==='timeout'){
+               await new Promise(resolve=>setTimeout(resolve,5750))
+             }
+             produced++
+             return {choices:[{finish_reason:'stop',message:{content:JSON.stringify({order})}}]}
+           }}
+           const binding={approved:true,freeOnly:true,app:'agricolte',stage:'synthetic',ai}
+           const fn=agricolteEndpoint({auth,db,gateway,binding,enabled:true})
+           return async()=>{
+             const r=await fn(new Request('https://fixture.invalid'+path,{method:'POST',headers:{
+               'content-type':'application/json','content-length':String(Buffer.byteLength(body)),
+               authorization:'Bearer synthetic.fixture.signature'},body}))
+             const txt=await r.text()
+             assert.equal(r.headers.get('cache-control'),'no-store')
+             if(mode==='valid'){
+               assert.equal(r.status,200)
+               assert.equal(txt,JSON.stringify({v:1,order,requiresHumanDecision:true}))
+               assert(Buffer.byteLength(txt)<=192)
+             } else {assert.equal(r.status,403);assert.equal(txt,'')}
+             if(mode==='timeout'){
+               assert.equal(produced,0)
+               await new Promise(resolve=>setTimeout(resolve,500))
+             }
+             const deny=mode==='central-refusal'
+             assert.deepEqual([reads,local,central,accepted,produced,invalid,leaked,traffic],
+               [deny||mode==='timeout'?1:2,1,1,deny?0:1,deny?0:1,false,false,0])
+             return txt
+           }
+          }
+          const out=[]
+          for(const o of orders)out.push(await trial('valid',o)())
+          assert.equal(new Set(out).size,6)
+          console.log('AGRI_WIRE_6_UNIQUE')
+          for(const mode of ['lost-session','consent','entitled','active','regionEligible','role']){
+           await trial(mode,orders[0])()
+          }
+          console.log('AGRI_PENDING_6_REFUSED')
+          await trial('central-refusal',orders[0])()
+          console.log('AGRI_PRODUCT_RESERVED_CENTRAL_DENIED')
+          await trial('timeout',orders[0])()
+          console.log('AGRI_LATE_RESULT_DISCARDED_NO_RETRY')
+          writeFileSync('/out/expected.txt',[path,body,...out].join('\n')+'\n')
+          JS
+          # Product reference f286f30e675af1a47afebdb321987ab8c0530c95
+          # HostedNotebook.kt 39cb1b84ad6894d606358478b0026bca52ef333a
+          # ReviewSignals.kt e98e234bcab51192a8f5e39ae8d01dd31059f4f2
+          cat > "$work/src/Wire.kt" <<'KT'
+          // Only the two public method bodies and code list are copied from the specified Android revision.
+          object BuildConfig { const val AGRI_REVIEW_PILOT=true } // offline harness only
+          object Wire {
+              lateinit var captured:String
+              fun request(path:String,access:String,body:ByteArray):ByteArray {
+                  check(access=="synthetic")
+                  captured=path
+                  return body
+              }
+              internal fun rankFixture(access:String):ByteArray {
+                  check(BuildConfig.AGRI_REVIEW_PILOT)
+                  return request("/functions/v1/agricolte-review",access,
+                      """{"operation":"rank_known_signals","consent":true}""".encodeToByteArray())
+              }
+              val codes=listOf("crop_review","weather_review","resource_review")
+              fun decode(raw:ByteArray):List<String>? {
+                  if(raw.size !in 1..192)return null
+                  val wire=raw.decodeToString()
+                  for(first in codes)for(second in codes)if(first!=second){
+                      val order=listOf(first,second,codes.single{it!=first&&it!=second})
+                      val expected="""{"v":1,"order":[${order.joinToString(","){"\"$it\""}}],"requiresHumanDecision":true}"""
+                      if(wire==expected)return order
+                  }
+                  return null
+              }
+          }
+          fun main(){
+              val lines=java.io.File("/out/expected.txt").readLines()
+              check(lines.size==8)
+              val bytes=Wire.rankFixture("synthetic")
+              check(Wire.captured==lines[0]&&bytes.contentEquals(lines[1].encodeToByteArray()))
+              val decoded=lines.drop(2).map{raw->
+                  val order=checkNotNull(Wire.decode(raw.encodeToByteArray()))
+                  check(order.size==3&&order.toSet()==Wire.codes.toSet())
+                  check(raw=="{\"v\":1,\"order\":["+order.joinToString(",") { "\""+it+"\"" }+"],\"requiresHumanDecision\":true}")
+                  order
+              }
+              check(decoded.distinct().size==6)
+              println("AGRI_KOTLIN_REQUEST_AND_6_RESPONSES")
+          }
+          KT
+          image=node@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202
+          docker pull --quiet "$image" >/dev/null
+          isolate=(docker run --pull=never --rm --user "$(id -u):$(id -g)" --network none --cap-drop=ALL --security-opt=no-new-privileges --read-only --tmpfs /tmp:rw,nosuid,nodev,size=256m -v "$work/src:/src:ro" -v "$work/out:/out:rw" -w /src)
+          "${isolate[@]}" "$image" node /src/probe.mjs
+          test -s "$work/out/expected.txt"
+          if command -v kotlinc >/dev/null && test -d "$JAVA_HOME_17_X64"; then
+            kotlin=$(dirname "$(dirname "$(readlink -f "$(command -v kotlinc)")")")
+            java=$(readlink -f "$JAVA_HOME_17_X64")
+            test -s "$kotlin/lib/kotlin-compiler.jar"
+            "${isolate[@]}" -v "$kotlin:/kotlin:ro" -v "$java:/jdk:ro" -e HOME=/tmp "$image" sh -ec '
+               /jdk/bin/java -Duser.home=/tmp -Xmx768m -cp "/kotlin/lib/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -kotlin-home /kotlin -no-reflect -d /out/wire.jar /src/Wire.kt
+               /jdk/bin/java -cp "/out/wire.jar:/kotlin/lib/kotlin-stdlib.jar" WireKt'
+          else
+            echo AGRI_KOTLIN_NOT_PRESENT
+          fi
