@@ -1,0 +1,264 @@
+name: Logistics 061 · Diagnostic du démarrage Android isolé
+on:
+  push:
+    branches: [qa/logistics-android-62e77a47]
+    paths: ['.github/workflows/logistics-boot-061.yml']
+permissions: {}
+concurrency:
+  group: logistics-061-boot-only
+  cancel-in-progress: false
+jobs:
+  diagnostic:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/qa/logistics-android-62e77a47' && github.actor == 'kenzimayaka-glitch' && github.event.before == 'a959442f77f2cbff1835a5e5535d87fd793f68e3' && github.run_attempt == 1
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    steps:
+      - name: Préparer le banc Android isolé
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="$ANDROID_HOME"
+          test -c /dev/kvm
+          test "$EUID" -ne 0
+          test -r /dev/kvm && test -w /dev/kvm && echo "HOST KVM_RW=yes" || echo "HOST KVM_RW=no"
+          if command -v bwrap >/dev/null && [[ ! -u $(command -v bwrap) ]]; then echo "HOST BWRAP=yes"; else echo "HOST BWRAP=no"; fi
+          test -x "$sdk/cmdline-tools/latest/bin/sdkmanager"
+          need=()
+          for level in 26; do
+            if ! test -f "$sdk/system-images/android-$level/google_apis/x86_64/system.img"; then need+=("system-images;android-$level;google_apis;x86_64"); fi
+          done
+          [[ -x "$sdk/emulator/emulator" ]] || need+=(emulator)
+          [[ -x "$sdk/platform-tools/adb" ]] || need+=(platform-tools)
+          if ((${#need[@]})); then
+            timeout -k 10s 9m "$sdk/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk" "${need[@]}" </dev/null >"$RUNNER_TEMP/sdk.log" 2>&1
+          fi
+          for level in 26; do test -f "$sdk/system-images/android-$level/google_apis/x86_64/system.img"; done
+          echo SDK_READY
+          path="$sdk/system-images/android-26/google_apis/x86_64"
+          grep -E '^(Pkg.Revision|AndroidVersion.ApiLevel|SystemImage.TagId|SystemImage.Abi)=' "$path/source.properties" | sed 's/^/IMAGE /'
+          echo "IMAGE sha256=$(sha256sum "$path/system.img" | cut -d' ' -f1)"
+          test "$(sha256sum "$path/system.img" | cut -d' ' -f1)" = 342348217f0bb8365bfc10b61f6d8533433a1cbb058de4ca0d52be5e1a7c5b9e
+          image="$path/system.img"
+          bt=$(ls -d "$sdk"/build-tools/* | sort -V | tail -1)
+          if command -v debugfs >/dev/null && debugfs -R stats "$image" 2>/dev/null | grep 'Filesystem features' >/dev/null; then
+            echo IMAGE readable_filesystem
+            found=no
+            for directory in /priv-app /app /system/priv-app /system/app; do
+              for component in Shell/Shell.apk Shell.apk; do
+                debugfs -R "cat $directory/$component" "$image" >"$RUNNER_TEMP/shell061.zip" 2>/dev/null
+                if [[ -s "$RUNNER_TEMP/shell061.zip" ]]; then
+                  "$bt/aapt" dump permissions "$RUNNER_TEMP/shell061.zip" >"$RUNNER_TEMP/check061"
+                  if grep -Eq "^package: (name=.)?com[.]android[.]shell([^a-zA-Z]|$)" "$RUNNER_TEMP/check061"; then
+                    echo "IMAGE shell_package_verified"
+                    if grep -Fq "android.permission.CHANGE_WIFI_STATE" "$RUNNER_TEMP/check061"; then
+                      echo "IMAGE wifi_permission_declared=yes"
+                    else
+                      echo "IMAGE wifi_permission_declared=no"
+                    fi
+                    found=yes
+                    break 2
+                  fi
+                fi
+              done
+            done
+            echo "IMAGE metadata=$found"
+          else
+            echo "IMAGE filesystem_metadata_unavailable"
+          fi
+          rm -f "$RUNNER_TEMP/shell061.zip" "$RUNNER_TEMP/check061"
+      - name: Vérifier Android 8 et le cycle Wi-Fi hors réseau
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$RUNNER_TEMP/boot061"
+          mkdir -p "$root"
+          sdk="$ANDROID_HOME"
+          export ANDROID_SDK_ROOT="$sdk" LC_ALL=C
+          [[ $EUID != 0 ]]
+          if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then echo HOST_KVM_UNAVAILABLE; exit 1; fi
+          if ! command -v bwrap >/dev/null || [[ -u $(command -v bwrap) ]]; then echo HOST_ISOLATION_UNAVAILABLE; exit 1; fi
+          device() { timeout -k 3s 70s "$sdk/platform-tools/adb" -s emulator-5554 "$@"; }
+          ready() {
+            local serial
+            serial=$(device shell getprop sys.boot_completed | tr -d '\r') || return 1
+            [[ "$serial" == 1 ]]
+          }
+          mark() {
+            printf 'BOOT %s %s %s\n' "$(cat expect)" "$(cut -d' ' -f1 /proc/uptime)" "$*" >>trace
+          }
+          memory() {
+            local cg=/sys/fs/cgroup sub cur peak mx
+            sub=$(awk -F: '$1=="0"{print $3}' /proc/self/cgroup)
+            if [[ -n "$sub" && -r "$cg$sub/memory.events" ]]; then cg="$cg$sub"; fi
+            mark "HOST_$1 $(awk '/^MemTotal:|^MemAvailable:|^SwapFree:/{printf "%s%s ",$1,$2}' /proc/meminfo)"
+            if [[ -r "$cg/memory.events" ]]; then
+              cur=$(cat "$cg/memory.current")
+              peak=$(cat "$cg/memory.peak" 2>/dev/null || echo NA)
+              mx=$(cat "$cg/memory.max")
+              mark "CGROUP_$1 current=$cur peak=$peak max=$mx $(awk '{printf "%s=%s ",$1,$2}' "$cg/memory.events")"
+            fi
+          }
+          run_step() {
+            local tag=$1 rc=0
+            shift
+            mark "BEGIN $tag"
+            "$@" || rc=$?
+            mark "END $tag rc=$rc"
+            return "$rc"
+          }
+          end_worker() {
+            local rc=$?
+            trap - EXIT
+            set +e
+            mark "WORKER_END rc=$rc"
+            memory END
+            if kill -0 "$child" 2>/dev/null; then
+              mark "EMU_ALIVE $(awk '/^VmRSS:|^VmHWM:/{printf "%s%s ",$1,$2}' /proc/"$child"/status)"
+              if [[ -e online ]]; then
+                device shell cat /proc/meminfo >guestmem
+                mark "GUEST $(awk '/^MemAvailable:|^MemTotal:|^MemFree:/{printf "%s%s ",$1,$2}' guestmem)"
+                device shell getprop sys.boot_completed >guestready
+                if grep -Eq '^1[[:space:]]*$' guestready; then mark STILL_BOOTED; fi
+                if ((rc!=0)); then
+                  device logcat -d -b all >guestlog
+                  mark "GUEST_EVENTS lmk=$(grep -Eic 'lowmemorykiller: Killing|lowmemorykiller: Kill process|Out of memory: Kill' guestlog) crash=$(grep -Ec 'FATAL EXCEPTION|Fatal signal' guestlog)"
+                  mark "DEVICE_COMMAND_KILLED $(grep -Ec '(^|[^a-z])Killed([^a-z]|$)' worker.log)"
+                fi
+              fi
+              device emu kill
+              kill "$child" 2>/dev/null
+            else
+              wait "$child"
+              mark "EMU_ALREADY_EXITED rc=$?"
+            fi
+            "$sdk/platform-tools/adb" kill-server
+            exit "$rc"
+          }
+          wifi_read() {
+            local enabled
+            device shell dumpsys wifi >radiostate
+            enabled=$(device shell settings get global wifi_on | tr -d '\r')
+            if grep -Eqi '^Wi-Fi is enabled[[:space:]]*$' radiostate && [[ $enabled == 1 ]]; then echo 1
+            elif grep -Eqi '^Wi-Fi is disabled[[:space:]]*$' radiostate && [[ $enabled == 0 ]]; then echo 0
+            else return 1; fi
+          }
+          wifi_wait() {
+            local target=$1 i value
+            for ((i=0;i<25;i++)); do
+              if value=$(wifi_read) && [[ "$value" == "$target" ]]; then mark "RADIO_STATE $value"; return 0; fi
+              sleep 1
+            done
+            mark RADIO_NOT_CONFIRMED
+            return 1
+          }
+          offline() {
+            set -eu -o pipefail
+            umask 077
+            sdk=$ANDROID_HOME
+            mark NAMESPACE
+            [[ $(id -u) != 0 && $(ip -o link show | wc -l) == 1 ]]
+            [[ -z $(ip route) && -z $(ip -6 route show default) ]]
+            ip link show lo | grep -Eq "([,<])UP[,>]"
+            mark NO_ROUTES_NONROOT
+            run_step SERVER "$sdk/platform-tools/adb" start-server
+            mark EMULATOR_LAUNCH
+            "$sdk/emulator/emulator" -avd smoketest -port 5554 -accel on -no-window -no-snapshot -no-boot-anim -noaudio -gpu swiftshader_indirect -camera-back none -camera-front none -cores 2 -memory 3072 </dev/null &
+            child=$!
+            trap end_worker EXIT
+            run_step WAIT timeout 180 "$sdk/platform-tools/adb" -s emulator-5554 wait-for-device
+            touch online
+            mark POLL_READY
+            for ((n=0;n<90;n++)); do kill -0 "$child"; if ready; then break; fi; sleep 3; done
+            run_step READY ready
+            mark SDK_CHECK
+            level=$(device shell getprop ro.build.version.sdk | tr -d '\r')
+            [[ "$level" == "$(cat expect)" ]]
+            release=$(device shell getprop ro.build.version.release | tr -d '\r')
+            uid=$(device shell id -u | tr -d '\r')
+            [[ "$level" == 26 && "$release" =~ ^8\.0(\.0)?$ && "$uid" == 2000 ]]
+            mark "SDK_OK release=$release shell=$uid"
+            original=$(wifi_read)
+            mark "INITIAL_WIFI $original"
+            if [[ "$original" == 0 ]]; then
+              run_step PREPARE_ON device shell svc wifi enable
+              wifi_wait 1
+            fi
+            if ((level>=30)); then run_step AIRPLANE device shell cmd connectivity airplane-mode enable; fi
+            run_step FEATURES device shell pm list features >features
+            run_step SERVICES device shell service list >services
+            checkrc=0
+            run_step WIFI_CHECK device shell service check wifi >wifiinfo || checkrc=$?
+            mark "GUEST_CAPS wifi_feature=$(grep -Ec '^feature:android.hardware.wifi[[:space:]]*$' features || true) wifi_service=$(grep -Ec '[[:space:]]wifi: ' services || true) wifi_found=$(grep -Ec 'wifi: found' wifiinfo || true) telephony=$(grep -Ec '[[:space:]]phone: ' services || true)"
+            device logcat -b crash -c
+            wifi_rc=0
+            run_step WIFI device shell svc wifi disable >wifiout 2>&1 || wifi_rc=$?
+            if ((wifi_rc!=0)); then
+              device logcat -d -b crash >wifilog
+              mark "SVC_CRASH wifi_stack=$(grep -c 'com.android.commands.svc.WifiCommand' wifilog || true) svc_stack=$(grep -c 'com.android.commands.svc.Svc' wifilog || true) wifi_api=$(grep -c 'IWifiManager.setWifiEnabled' wifilog || true) null=$(grep -c 'NullPointerException' wifilog || true) denied=$(grep -c 'SecurityException' wifilog || true)"
+              for reason in NullPointerException SecurityException IllegalArgumentException IllegalStateException DeadObjectException ClassNotFoundException UnsupportedOperationException RemoteException WifiService wifi.permission android.permission.CHANGE_WIFI_STATE android.permission.NETWORK_SETTINGS binder setWifiEnabled WifiCommand 'not found' 'not supported' 'not allowed' 'no such service' 'Permission Denial' 'Permission denied' 'Unknown package' 'null object reference'; do
+                if grep -Fqi "$reason" wifilog wifiout; then mark "EVIDENCE $reason"; fi
+              done
+              sleep 5
+              run_step CHECK_AGAIN device shell service check wifi >latecheck || mark SERVICE_UNAVAILABLE
+              mark "WIFI_LATE found=$(grep -Ec 'wifi: found' latecheck || true)"
+              return "$wifi_rc"
+            fi
+            test "$checkrc" -eq 0
+            wifi_wait 0
+            run_step WIFI_STATE device shell settings get global wifi_on >wifistate
+            grep -Eq '^0[[:space:]]*$' wifistate
+            mark WIFI_DISABLED
+            run_step DATA device shell svc data disable
+            run_step POWER device shell svc power stayon true
+            run_step WAKE device shell input keyevent KEYCODE_WAKEUP
+            run_step DISMISS device shell wm dismiss-keyguard || run_step FALLBACK device shell input keyevent 82
+            run_step MENU device shell input keyevent 82
+            mark ISOLATED
+            if [[ "$original" == 1 ]]; then
+              run_step RESTORE device shell svc wifi enable
+            fi
+            wifi_wait "$original"
+            mark "RESTORED_WIFI $original"
+            [[ -z $(ip route) && -z $(ip -6 route show default) ]]
+            ready
+            kill -0 "$child"
+            mark READY_CONFIRMED
+          }
+          failed=0
+          for level in 26; do
+            work=$(mktemp -d "$root/smoke.XXXXXXXX")
+            cd "$work"
+            mkdir home avds
+            export HOME="$work/home" ANDROID_USER_HOME="$work/home/.android" ANDROID_AVD_HOME="$work/avds"
+            mkdir -p "$ANDROID_USER_HOME"
+            echo "$level" >expect
+            mark START
+            memory START
+            result=0
+            run_step AVD timeout 90 "$sdk/cmdline-tools/latest/bin/avdmanager" create avd -n smoketest -k "system-images;android-$level;google_apis;x86_64" -p "$work/avds/smoketest.avd" <<<no >avd.log 2>&1 || result=$?
+            if ((result==0)); then
+              declare -f wifi_read wifi_wait device ready mark memory run_step end_worker offline >worker
+              printf '%s\n' 'offline' >>worker
+              mark WORKER_START
+              /usr/bin/env -i PATH="$PATH" HOME="$HOME" ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" ANDROID_USER_HOME="$ANDROID_USER_HOME" JAVA_HOME="${JAVA_HOME:-}" LC_ALL=C /usr/bin/timeout -k 20s 25m bwrap --unshare-net --die-with-parent --ro-bind / / --dev-bind /dev /dev --proc /proc --tmpfs /tmp --bind "$work" "$work" --chdir "$work" /bin/bash ./worker >worker.log 2>&1 || result=$?
+              if grep -Fq 'Operation not permitted' worker.log; then mark ISOLATION_DENIED; fi
+            fi
+            mark "RESULT rc=$result"
+            memory AFTER
+            grep -E '^BOOT (26|35) [0-9.]+ [a-zA-Z0-9_:.= -]+$' trace
+            if ((result!=0)) || ! grep -q ' READY_CONFIRMED$' trace; then failed=1; fi
+            cd "$root"
+            rm -rf -- "$work"
+          done
+          exit "$failed"
+      - name: Retirer les fichiers des bancs temporaires
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$RUNNER_TEMP"
+          rm -rf -- "$RUNNER_TEMP/catalog061" "$RUNNER_TEMP/shell061.zip" "$RUNNER_TEMP/check061" "$RUNNER_TEMP/boot061" "$RUNNER_TEMP/sdk.log"
+          test ! -e "$RUNNER_TEMP/boot061"
+          test ! -e "$RUNNER_TEMP/sdk.log"
+          echo CLEANUP_DONE
