@@ -1,12 +1,14 @@
-name: Collect 48 · Contrôle du profil institutionnel
+name: Collect 48 · Profil institutionnel et compilation protégée
 on:
   workflow_dispatch:
   push:
     branches: [main]
     paths: ['.github/workflows/collect-048-profile-check.yml']
-permissions: {}
+permissions:
+  contents: read
 jobs:
   profile:
+    permissions: {}
     if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main'
     environment: production
     runs-on: ubuntu-24.04
@@ -15,10 +17,10 @@ jobs:
       - name: Vérifier les quatre variables de compilation sans divulguer les valeurs
         shell: python
         env:
-          ORG_GRADLE_PROJECT_NAXA_COLLECT_JOIN_HOST: ${{ vars.NAXA_COLLECT_JOIN_HOST }}
-          ORG_GRADLE_PROJECT_NAXA_COLLECT_JOIN_SPKI: ${{ vars.NAXA_COLLECT_JOIN_SPKI }}
-          ORG_GRADLE_PROJECT_NAXA_COLLECT_NOTICE_HOST: ${{ vars.NAXA_COLLECT_NOTICE_HOST }}
-          ORG_GRADLE_PROJECT_NAXA_COLLECT_NOTICE_SPKI: ${{ vars.NAXA_COLLECT_NOTICE_SPKI }}
+          ORG_GRADLE_PROJECT_NAXA_COLLECT_JOIN_HOST: ${{ vars.NAXA_COLLECT_JOIN_HOST || secrets.NAXA_COLLECT_JOIN_HOST }}
+          ORG_GRADLE_PROJECT_NAXA_COLLECT_JOIN_SPKI: ${{ vars.NAXA_COLLECT_JOIN_SPKI || secrets.NAXA_COLLECT_JOIN_SPKI }}
+          ORG_GRADLE_PROJECT_NAXA_COLLECT_NOTICE_HOST: ${{ vars.NAXA_COLLECT_NOTICE_HOST || secrets.NAXA_COLLECT_NOTICE_HOST }}
+          ORG_GRADLE_PROJECT_NAXA_COLLECT_NOTICE_SPKI: ${{ vars.NAXA_COLLECT_NOTICE_SPKI || secrets.NAXA_COLLECT_NOTICE_SPKI }}
         run: |
           import os, sys
           keys = ['JOIN_HOST', 'JOIN_SPKI', 'NOTICE_HOST', 'NOTICE_SPKI']
@@ -26,3 +28,187 @@ jobs:
           print('COLLECT_PROFILE', 4 - len(missing), 'of 4')
           if missing:
               sys.exit('Variables absentes : ' + ', '.join(missing))
+  build:
+    needs: profile
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 40
+    name: Compilation institutionnelle / ${{ matrix.app }}
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include: [{"app":"naxa-collect","sha":"d6a045a72b946d555c8e113596e1e6494d3e27a3eaa57042f1b94d70821b58ee","size":1556199,"entries":137,"zip":138,"package":"cm.naxa.collect","version":48,"versionName":"0.48"}]
+    env:
+      SOURCE_SHA256: ${{ matrix.sha }}
+      SOURCE_SIZE: '${{ matrix.size }}'
+      EXPECTED_APP: ${{ matrix.app }}
+      ZIP_ENTRIES: '${{ matrix.zip }}'
+      MANIFEST_ENTRIES: '${{ matrix.entries }}'
+      EXPECTED_PACKAGE: ${{ matrix.package }}
+      EXPECTED_VERSION: '${{ matrix.version }}'
+      EXPECTED_NAME: '${{ matrix.versionName }}'
+      CHUNK_BYTES: '700000'
+    steps:
+      - name: Vérifier le certificat de transfert
+        env:
+          TRANSFER: ${{ secrets.ANDROID_TRANSPORT_CERT_B64 }}
+        shell: python
+        run: |
+          import base64, os, subprocess, sys
+          cert=base64.b64decode(os.environ.pop('TRANSFER'),validate=True)
+          if subprocess.run(['openssl','x509','-noout','-checkend','0'],input=cert,capture_output=True).returncode:sys.exit('CERTIFICAT_TRANSFERT_INDISPONIBLE')
+          print('CERTIFICAT_TRANSFERT_OK')
+      - name: Créer le destinataire public à usage unique
+        id: receive
+        shell: python
+        run: |
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          import os,pathlib
+          os.umask(0o077)
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'sealed-source'
+          root.mkdir(mode=0o700)
+          k=X25519PrivateKey.generate()
+          (root/'receiver.key').write_bytes(k.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=k.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f: print('pub='+pub,file=f)
+          (root/'request.txt').write_text(os.environ['SOURCE_SHA256'])
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: source-receiver-${{ matrix.app }}-${{ steps.receive.outputs.pub }}
+          path: ${{ runner.temp }}/sealed-source/request.txt
+          retention-days: 1
+          if-no-files-found: error
+      - name: Recevoir et vérifier exclusivement les fichiers cumulés attendus
+        env:
+          TOKEN: ${{ github.token }}
+        shell: python
+        run: |
+          import os, pathlib, json, hashlib, base64, time, urllib.request, urllib.error, math, zipfile, io
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives import hashes,serialization as s
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          os.umask(0o077)
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'sealed-source'
+          k=X25519PrivateKey.from_private_bytes((root/'receiver.key').read_bytes())
+          (root/'receiver.key').unlink()
+          pub=k.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw)
+          run=os.environ['GITHUB_RUN_ID']; app=os.environ['EXPECTED_APP']; digest=os.environ['SOURCE_SHA256']
+          expected=int(os.environ['SOURCE_SIZE'])
+          branch=f'transfer-{app}-{run}'
+          headers={'Authorization':'Bearer '+os.environ.pop('TOKEN'),'Accept':'application/vnd.github.raw+json'}
+          def part(i):
+              url=f'https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/part-{i:03d}.enc?ref={branch}'
+              with urllib.request.urlopen(urllib.request.Request(url,headers=headers),timeout=30) as r: return r.read()
+          for attempt in range(100):
+              try:
+                  first=part(0);break
+              except urllib.error.HTTPError as e:
+                  if e.code!=404:raise
+                  time.sleep(6)
+          else:raise SystemExit('SOURCE_TRANSFERT_TIMEOUT')
+          size=expected+60
+          count=math.ceil(size/int(os.environ['CHUNK_BYTES']))
+          data=first+b''.join(part(i) for i in range(1,count))
+          assert len(data)==size
+          aad=f'naxa-compilation/{app}/{run}/{digest}'.encode()
+          shared=k.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          key=HKDF(algorithm=hashes.SHA256(),length=32,salt=pub,info=aad).derive(shared)
+          plain=AESGCM(key).decrypt(data[32:44],data[44:],aad)
+          assert len(plain)==expected and hashlib.sha256(plain).hexdigest()==digest
+          dest=root/'source';dest.mkdir(mode=0o700)
+          with zipfile.ZipFile(io.BytesIO(plain)) as z:
+              names=z.namelist(); assert len(names)==int(os.environ['ZIP_ENTRIES']) and len(set(names))==len(names)
+              for i in z.infolist():
+                  p=pathlib.PurePosixPath(i.filename)
+                  assert not p.is_absolute() and '..' not in p.parts and not i.is_dir()
+                  assert i.file_size<20000000 and (i.external_attr>>16)&0o170000!=0o120000
+              z.extractall(dest)
+          entries=(dest/'INPUTS.sha256').read_text().splitlines()
+          assert len(entries)==int(os.environ['MANIFEST_ENTRIES'])
+          for line in entries:
+              h,p=line.split('  ',1); assert (dest/p).resolve().is_relative_to(dest.resolve())
+              assert hashlib.sha256((dest/p).read_bytes()).hexdigest()==h
+          print('SOURCE_AUTHENTIFIEE_ET_INVENTAIRE_VERIFIE')
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+          dependency-graph: disabled
+          build-scan-publish: false
+          add-job-summary: never
+      - name: Compiler Collect 48 avec les paramètres officiels
+        env:
+          ORG_GRADLE_PROJECT_NAXA_COLLECT_JOIN_HOST: ${{ vars.NAXA_COLLECT_JOIN_HOST || secrets.NAXA_COLLECT_JOIN_HOST }}
+          ORG_GRADLE_PROJECT_NAXA_COLLECT_JOIN_SPKI: ${{ vars.NAXA_COLLECT_JOIN_SPKI || secrets.NAXA_COLLECT_JOIN_SPKI }}
+          ORG_GRADLE_PROJECT_NAXA_COLLECT_NOTICE_HOST: ${{ vars.NAXA_COLLECT_NOTICE_HOST || secrets.NAXA_COLLECT_NOTICE_HOST }}
+          ORG_GRADLE_PROJECT_NAXA_COLLECT_NOTICE_SPKI: ${{ vars.NAXA_COLLECT_NOTICE_SPKI || secrets.NAXA_COLLECT_NOTICE_SPKI }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$RUNNER_TEMP/sealed-source"
+          cd "$root/source"
+          mkdir -p "$root/build-home" "$root/gradle"
+          test -f source/app/build.gradle.kts || test -f source/app/build.gradle
+          cd source
+          if ! env -i HOME="$root/build-home" PATH="$PATH" LANG=C.UTF-8 JAVA_HOME="$JAVA_HOME" ANDROID_HOME="$ANDROID_HOME" ANDROID_SDK_ROOT="$ANDROID_HOME" GRADLE_USER_HOME="$root/gradle" ORG_GRADLE_PROJECT_NAXA_COLLECT_JOIN_HOST="$ORG_GRADLE_PROJECT_NAXA_COLLECT_JOIN_HOST" ORG_GRADLE_PROJECT_NAXA_COLLECT_JOIN_SPKI="$ORG_GRADLE_PROJECT_NAXA_COLLECT_JOIN_SPKI" ORG_GRADLE_PROJECT_NAXA_COLLECT_NOTICE_HOST="$ORG_GRADLE_PROJECT_NAXA_COLLECT_NOTICE_HOST" ORG_GRADLE_PROJECT_NAXA_COLLECT_NOTICE_SPKI="$ORG_GRADLE_PROJECT_NAXA_COLLECT_NOTICE_SPKI" gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx6g -Xss4m" -Pkotlin.compiler.execution.strategy=in-process :app:assembleRelease >"$root/build.log" 2>&1; then
+            if grep -q 'Could not resolve' "$root/build.log"; then echo '::error::DEPENDENCY'; else echo '::error::GRADLE_BUILD_FAILED'; fi
+            exit 1
+          fi
+          apk="app/build/outputs/apk/release/app-release-unsigned.apk"
+          test -s "$apk"
+          tools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          "$tools/aapt" dump badging "$apk" > "$root/check"
+          grep -Fq "package: name='$EXPECTED_PACKAGE' versionCode='$EXPECTED_VERSION' versionName='$EXPECTED_NAME'" "$root/check"
+          grep -q "sdkVersion:'26'" "$root/check"
+          grep -q "targetSdkVersion:'36'" "$root/check"
+          if grep -qE 'application-debuggable|application-testOnly' "$root/check"; then exit 1; fi
+          if "$tools/apksigner" verify "$apk" >/dev/null 2>&1; then exit 1; fi
+          "$tools/zipalign" -c 4 "$apk" >/dev/null
+          python3 - "$apk" <<'PY'
+          import os,sys,zipfile
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              data=b''.join(z.read(f) for f in z.namelist() if f.endswith('.dex'))
+              if z.testzip() or not data or any(x in data for x in (b'10.0.2.2',b'collect_lab_finance',b'RemoteDepositTest')):
+                  sys.exit('COLLECT_RELEASE_CONTENT_INVALID')
+              for key in ('JOIN_HOST','JOIN_SPKI','NOTICE_HOST','NOTICE_SPKI'):
+                  value=os.getenv('ORG_GRADLE_PROJECT_NAXA_COLLECT_'+key,'').strip()
+                  if not value or value.encode() not in data:
+                      sys.exit('COLLECT_PROFILE_NOT_EMBEDDED_'+key)
+          print('COLLECT_PROFILE_IN_DEX_4_OF_4')
+          PY
+          cp "$apk" "$root/unsigned.apk"
+          printf 'COLLECT_UNSIGNED_READY '; sha256sum "$root/unsigned.apk" | cut -d' ' -f1
+          echo "Collect 48 non signé, quatre paramètres présents dans le DEX. Recette réseau à effectuer." >> "$GITHUB_STEP_SUMMARY"
+      - name: Sceller le résultat sans clé de signature
+        env:
+          TRANSFER: ${{ secrets.ANDROID_TRANSPORT_CERT_B64 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$RUNNER_TEMP/sealed-source"
+          printf %s "$TRANSFER" | base64 -d >"$root/cert"
+          unset TRANSFER
+          openssl cms -encrypt -binary -aes-256-gcm -in "$root/unsigned.apk" -outform DER -out "$root/unsigned.cms" "$root/cert" >/dev/null 2>&1
+          test -s "$root/unsigned.cms"
+          rm -f "$root/unsigned.apk"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: unsigned-${{ matrix.app }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/sealed-source/unsigned.cms
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+      - name: Nettoyer exclusivement le répertoire de compilation
+        if: always()
+        shell: bash
+        run: rm -rf -- "$RUNNER_TEMP/sealed-source"
