@@ -1,0 +1,114 @@
+name: Loyable empty DB-only selfhost compatibility diagnostic
+"on":
+  push:
+    branches: ['qa/loyable-accounting-w3-20261231']
+    paths: ['.github/workflows/loyable-http-v26-db-only-empty.yml']
+permissions:
+  contents: read
+jobs:
+  isolated-db-probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Exact official selfhost init with cloud-version image, network none
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$GITHUB_REPOSITORY" == kenzimayaka-glitch/NAXA && "$GITHUB_REF" == refs/heads/qa/loyable-accounting-w3-20261231 ]]
+          root="$(mktemp -d "$RUNNER_TEMP/ly-db-only.XXXXXXXX")"
+          name="ly-db-only-$GITHUB_RUN_ID"
+          data="$name-data"
+          cfg="$name-cfg"
+          cleanup() {
+            rc=$?
+            set +e
+            docker rm -fv "$name" >/dev/null 2>&1 || true
+            docker volume rm "$data" "$cfg" >/dev/null 2>&1 || true
+            if ! docker container inspect "$name" >/dev/null 2>&1 && ! docker volume inspect "$data" >/dev/null 2>&1 && ! docker volume inspect "$cfg" >/dev/null 2>&1; then
+              echo EMPTY_DB_ONLY_RESOURCES_REMOVED
+            else rc=1; fi
+            rm -rf -- "$root"
+            test ! -e "$root" && echo EMPTY_DB_ONLY_FILES_REMOVED || rc=1
+            exit "$rc"
+          }
+          trap cleanup EXIT
+          ref=9a003b4ac08434d9b2cdce9d024ebf3785f653ca
+          base="https://raw.githubusercontent.com/supabase/supabase/$ref/docker/volumes/db"
+          for f in realtime.sql webhooks.sql roles.sql jwt.sql _supabase.sql logs.sql pooler.sql privileges.sql; do
+            curl --fail --silent --show-error --proto '=https' --tlsv1.2 "$base/$f" -o "$root/$f"
+          done
+            test "$(git hash-object "$root/realtime.sql")" = 4d4b9ffb912b9312dd78257956c180f12913264d
+            test "$(git hash-object "$root/webhooks.sql")" = c3ddce5593f42ad9cc26d75938a8d70e2a9c99d4
+            test "$(git hash-object "$root/roles.sql")" = 8f7161a6db66d75288722b60577ed30c81cc4f62
+            test "$(git hash-object "$root/jwt.sql")" = 09a728366624abe35e2a54cdda333a5c5d5f3ebe
+            test "$(git hash-object "$root/_supabase.sql")" = 6236ae1bccc21f929362bb617947174ccd1519d3
+            test "$(git hash-object "$root/logs.sql")" = 255c0f407b8d5b1c72b75c4daad0ca4fe3ff3eef
+            test "$(git hash-object "$root/pooler.sql")" = 162c5b96aae50ab4c03b034a2d096898b1df4cd0
+            test "$(git hash-object "$root/privileges.sql")" = dfc1fc716a50bd441f1d3783c6810b5b4f5d4b7b
+          chmod 0444 "$root/"*.sql
+          echo EMPTY_DB_ONLY_OFFICIAL_INIT_PIN_OK
+          image=supabase/postgres@sha256:8630950b489ecc70563300180287a98c192a4a48f5ae00b4febdaeea1abe85de
+          docker pull "$image" >"$root/pull.log" 2>&1
+          test "$(docker image inspect --format '{{index .RepoDigests 0}}' "$image")" = "$image"
+          echo EMPTY_DB_ONLY_IMAGE_PIN_OK
+          docker volume create "$data" >/dev/null
+          docker volume create "$cfg" >/dev/null
+          python3 - "$root" <<'PY'
+          import secrets,sys
+          from pathlib import Path
+          p=secrets.token_hex(24)
+          d={'POSTGRES_HOST':'/var/run/postgresql','PGPORT':'5432','POSTGRES_PORT':'5432','PGPASSWORD':p,
+             'POSTGRES_PASSWORD':p,'PGDATABASE':'postgres','POSTGRES_DB':'postgres','JWT_EXP':'3600'}
+          Path(sys.argv[1],'db.env').write_text(''.join(f'{k}={v}\n' for k,v in d.items()))
+          PY
+          # Same upstream init mounts and command, isolated volumes, no published ports or restart loop.
+          docker create --name "$name" --network none --restart no --env-file "$root/db.env" \
+            --mount "type=volume,src=$data,dst=/var/lib/postgresql/data" \
+            --mount "type=volume,src=$cfg,dst=/etc/postgresql-custom" \
+            --mount "type=bind,src=$root/realtime.sql,dst=/docker-entrypoint-initdb.d/migrations/99-realtime.sql,readonly" \
+            --mount "type=bind,src=$root/webhooks.sql,dst=/docker-entrypoint-initdb.d/init-scripts/98-webhooks.sql,readonly" \
+            --mount "type=bind,src=$root/roles.sql,dst=/docker-entrypoint-initdb.d/init-scripts/99-roles.sql,readonly" \
+            --mount "type=bind,src=$root/jwt.sql,dst=/docker-entrypoint-initdb.d/init-scripts/99-jwt.sql,readonly" \
+            --mount "type=bind,src=$root/_supabase.sql,dst=/docker-entrypoint-initdb.d/migrations/97-_supabase.sql,readonly" \
+            --mount "type=bind,src=$root/logs.sql,dst=/docker-entrypoint-initdb.d/migrations/99-logs.sql,readonly" \
+            --mount "type=bind,src=$root/pooler.sql,dst=/docker-entrypoint-initdb.d/migrations/99-pooler.sql,readonly" \
+            --mount "type=bind,src=$root/privileges.sql,dst=/docker-entrypoint-initdb.d/migrations/99-privileges.sql,readonly" \
+            "$image" postgres -c config_file=/etc/postgresql/postgresql.conf -c log_min_messages=fatal >/dev/null
+          test "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$name")" = none
+          test "$(docker inspect --format '{{.HostConfig.Privileged}}' "$name")" = false
+          docker inspect --format '{{json .HostConfig.PortBindings}}' "$name" | grep -Eq '^(null|\{\})$'
+          echo EMPTY_DB_ONLY_NETWORK_NONE_NO_PORTS
+          docker start "$name" >/dev/null
+          ready=0
+          for i in $(seq 1 60); do
+            state="$(docker inspect --format '{{.State.Status}}' "$name")"
+            if [ "$state" != running ]; then break; fi
+            if docker exec "$name" pg_isready -U postgres -h localhost >/dev/null 2>&1; then ready=1; break; fi
+            sleep 2
+          done
+          if [ "$ready" != 1 ]; then
+            docker inspect --format 'EMPTY_DB_ONLY_STOPPED {{.State.Status}} exit={{.State.ExitCode}}' "$name"
+            docker logs "$name" >"$root/db.log" 2>&1 || true
+            python3 - "$root/db.log" <<'SAFELOG'
+          import re,sys
+          lines=open(sys.argv[1],errors='replace').read().splitlines()
+          chosen=[x for x in lines if re.search(r'error|fail|fatal|panic|invalid|not found|cannot|unable|permission|denied|initdb|warning|missing|could not|docker-entrypoint',x,re.I)]
+          if not chosen: chosen=lines[-15:]
+          for line in chosen[-30:]:
+              line=re.sub(r'\x1b\[[0-9;]*[A-Za-z]','',line)
+              if re.search(r'password|token|secret|apikey|api[_ -]?key|jwt|authorization|service[_ -]?role[_ -]?key|anon[_ -]?key|private[_ -]?key|db_url|env\s*[:=]',line,re.I):
+                  print('EMPTY_DB_DIAG [credential-bearing line omitted]'); continue
+              line=re.sub(r'(?:[a-z][a-z0-9+.-]*://)\S+','[URL redacted]',line,flags=re.I)
+              line=re.sub(r'\b[A-Za-z0-9_+/=-]{32,}\b','[long literal redacted]',line)
+              print('EMPTY_DB_DIAG',line[:240])
+          SAFELOG
+            exit 1
+          fi
+          # Init must have reached the final instance and remain ready; no project tables/users.
+          sleep 3
+          test "$(docker inspect --format '{{.State.Status}}' "$name")" = running
+          test "$(docker exec "$name" psql -XAt -U postgres -d postgres -v ON_ERROR_STOP=1 -c "select current_setting('server_version_num')")" = 170012
+          echo EMPTY_DB_ONLY_PG1712_READY
+          test "$(docker exec "$name" psql -XAt -U postgres -d postgres -v ON_ERROR_STOP=1 -c "select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='public' and c.relkind in ('r','p') and not exists(select 1 from pg_depend d where d.classid='pg_class'::regclass and d.objid=c.oid and d.deptype='e')")" = 0
+          echo EMPTY_DB_ONLY_ZERO_PROJECT_TABLES
