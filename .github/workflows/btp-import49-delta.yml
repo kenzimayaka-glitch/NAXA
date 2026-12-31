@@ -1,0 +1,121 @@
+name: BTP · Import inactif 49 · delta
+on:
+  push:
+    branches: [qa/btp-notices-029-199b6237]
+    paths: ['.github/workflows/btp-import49-delta.yml']
+permissions:
+  contents: read
+jobs:
+  delta:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CANDIDATE: 71b2b08ea1a34188899087c1e46632c5a16f2b8c
+      PAYLOAD_SHA: f8c6f217fe961d9c46c585441dd2f4f22ff32f6089c02116b4754cb41ea6dcf2
+    steps:
+      - name: Recipient ephemere
+        id: receiver
+        shell: python
+        run: |
+          import os,pathlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives.serialization import Encoding,PrivateFormat,NoEncryption,PublicFormat
+          os.umask(0o077)
+          d=pathlib.Path(os.environ['RUNNER_TEMP'])
+          k=X25519PrivateKey.generate()
+          (d/'import49.key').write_bytes(k.private_bytes(Encoding.Raw,PrivateFormat.Raw,NoEncryption()))
+          p=k.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw).hex()
+          (d/'import49-recipient.txt').write_text(p)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f: print('public='+p,file=f)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: import49-recipient-${{ steps.receiver.outputs.public }}
+          path: ${{ runner.temp }}/import49-recipient.txt
+          retention-days: 1
+      - name: Recevoir et verifier projection
+        env:
+          READ_TOKEN: ${{ github.token }}
+        shell: python
+        run: |
+          import os,pathlib,base64,hashlib,json,time,urllib.request,urllib.error,urllib.parse,copy
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.hashes import SHA256
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          os.umask(0o077)
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          endpoint='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/ci/btp/import49-envelope.b64?ref='+urllib.parse.quote('qa/btp-notices-relay-199b6237',safe='')
+          for _ in range(75):
+              try:
+                  obj=json.load(urllib.request.urlopen(urllib.request.Request(endpoint,headers={'Authorization':'Bearer '+os.environ['READ_TOKEN'],'Cache-Control':'no-cache'}),timeout=10))
+                  packet=base64.b64decode(base64.b64decode(obj["content"]),validate=True)
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503): raise
+              time.sleep(8)
+          else: raise RuntimeError('Capsule absente')
+          path=root/'import49.key'
+          sk=X25519PrivateKey.from_private_bytes(path.read_bytes())
+          path.unlink()
+          aad=(os.environ['GITHUB_RUN_ID']+'-'+os.environ['CANDIDATE']).encode()
+          shared=sk.exchange(X25519PublicKey.from_public_bytes(packet[:32]))
+          key=HKDF(algorithm=SHA256(),length=32,salt=hashlib.sha256(aad).digest(),info=b'BTP/v1').derive(shared)
+          raw=AESGCM(key).decrypt(packet[32:44],packet[44:],aad)
+          expected=os.environ['PAYLOAD_SHA']
+          def parse(payload):
+              if hashlib.sha256(payload).hexdigest()!=expected: raise ValueError('projection')
+              a=json.loads(payload)
+              if a['package']!='cm.naxa.btp' or a['active'] is not False: raise ValueError('scope')
+              rows=a['rows']
+              if len(rows)!=49 or len({r['code'] for r in rows})!=49: raise ValueError('cardinality')
+              for r in rows:
+                  if set(r)!={'code','category','audience','screen','priority','ttl','evidence'} or r['evidence']!='committed:'+r['code'] or r['priority'] not in ('NORMAL','HIGH') or not isinstance(r['ttl'],int) or not 1<=r['ttl']<=43200: raise ValueError('shape')
+              for k,h in [('migration','f8f256d4594c943943248b4cd9a4e08d5e7032ea'),('bridge','b91a35c0b1c045395fea66748cc704d7d38c2b26')]:
+                  b=a[k].encode()
+                  if hashlib.sha1(b'blob '+str(len(b)).encode()+b'\0'+b).hexdigest()!=h: raise ValueError('blob')
+              return a
+          a=parse(raw)
+          for mode in ('partial','duplicate','altered','active'):
+              b=copy.deepcopy(a)
+              if mode=='partial': b['rows'].pop()
+              if mode=='duplicate': b['rows'][-1]=b['rows'][0]
+              if mode=='altered': b['rows'][0]['ttl']=1
+              if mode=='active': b['active']=True
+              try: parse(json.dumps(b,separators=(',',':')).encode())
+              except ValueError: pass
+              else: raise AssertionError('divergence accepted')
+          print('BTP_IMPORT_SOURCE_OK 49 3_REF 4_DIVERGENCES_REFUSED')
+          print('BTP_IMPORT_PROJECTION_SHA256 '+expected)
+          rows=[{k:r[k] for k in ('code','category','audience','screen','priority','ttl')} for r in a['rows']]
+          schema=a['migration'].split('create table private.btp_push_rule (',1)[1].split('-- A grant is the live intersection',1)[0]
+          schema='create table private.btp_push_rule ('+schema
+          assert schema.count('create table private.btp_push_')==5
+          (root/'import49-schema.sql').write_text("create role anon; create role authenticated; create role service_role; create schema private;\n"+schema+"\nrevoke all on private.btp_push_device,private.btp_push_rule,private.btp_push_fact,private.btp_push_grant,private.btp_push_delivery from public,anon,authenticated,service_role;\n")
+          j=json.dumps(rows,ensure_ascii=True,separators=(',',':')).encode().hex()
+          checks="""
+          do $$ begin
+            if (select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='private' and c.relkind='r' and c.relrowsecurity)<>5 then raise exception 'RLS'; end if;
+            if exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace cross join (values('anon'),('authenticated'),('service_role')) as r(role_name) where n.nspname='private' and c.relkind='r' and (has_table_privilege(r.role_name,c.oid,'SELECT') or has_table_privilege(r.role_name,c.oid,'INSERT') or has_table_privilege(r.role_name,c.oid,'UPDATE') or has_table_privilege(r.role_name,c.oid,'DELETE'))) then raise exception 'ACL'; end if;
+            if (select count(*) from private.btp_push_device)+(select count(*) from private.btp_push_fact)+(select count(*) from private.btp_push_grant)+(select count(*) from private.btp_push_delivery)<>0 then raise exception 'activity'; end if;
+          end $$;
+          """
+          empty="do $$ begin if (select count(*) from private.btp_push_rule)<>0 then raise exception 'not empty'; end if; end $$;\n"
+          source="select * from jsonb_to_recordset(convert_from(decode('"+j+"','hex'),'UTF8')::jsonb) as x(code text,category text,audience text,screen text,priority text,ttl int)"
+          sql=checks+empty+"begin;\ncreate temp table expected as "+source+";\ndo $$ begin if (select count(*) from expected)<>49 or (select count(distinct code) from expected)<>49 then raise exception 'count'; end if; end $$;\n"
+          sql+="insert into private.btp_push_rule(code,category,audience,screen,priority,ttl) select code,category,audience,screen,priority,ttl from expected;\n"
+          sql+="do $$ begin if (select count(*) from private.btp_push_rule)<>49 or exists(select * from expected except select * from private.btp_push_rule) or exists(select * from private.btp_push_rule except select * from expected) then raise exception 'projection'; end if; end $$;\n"
+          sql+=checks+"select 'BTP_IMPORT_49_EXACT_INACTIVE_OK';\nrollback;\n"+checks+empty+"select 'BTP_IMPORT_ROLLBACK_EMPTY_ACL_OK';\n"
+          (root/'import49-test.sql').write_text(sql)
+      - name: Delta PostgreSQL jetable
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$(pg_config --bindir):$PATH"
+          export PGHOST="$RUNNER_TEMP" PGDATABASE=postgres PGPORT=56379
+          initdb -D "$RUNNER_TEMP/import49-db" -A trust >/dev/null
+          pg_ctl -D "$RUNNER_TEMP/import49-db" -o "-k $PGHOST -p $PGPORT -c listen_addresses=''" -l "$RUNNER_TEMP/import49.log" -w start
+          trap 'pg_ctl -D "$RUNNER_TEMP/import49-db" -m fast -w stop >/dev/null; rm -rf "$RUNNER_TEMP/import49-db" "$RUNNER_TEMP/import49.log" "$RUNNER_TEMP/import49-schema.sql" "$RUNNER_TEMP/import49-test.sql" "$RUNNER_TEMP/import49-result"' EXIT
+          psql -X -v ON_ERROR_STOP=1 -f "$RUNNER_TEMP/import49-schema.sql" > "$RUNNER_TEMP/import49-result" 2>&1
+          psql -X -A -t -v ON_ERROR_STOP=1 -f "$RUNNER_TEMP/import49-test.sql" >> "$RUNNER_TEMP/import49-result" 2>&1
+          grep -x 'BTP_IMPORT_49_EXACT_INACTIVE_OK' "$RUNNER_TEMP/import49-result"
+          grep -x 'BTP_IMPORT_ROLLBACK_EMPTY_ACL_OK' "$RUNNER_TEMP/import49-result"
