@@ -105,3 +105,15 @@ Le 24/12/2026 à 01 h 10–11, Mayak généralise la règle à toutes les applic
 - APK commercial non signé et non déposé à cette date ; dossier Drive vide. Google/OTP/SMTP et Cast ne sont pas revendiqués comme qualifiés. La signature de ce candidat n'a pas été lancée.
 
 La livraison d’un APK signé n’est pas une preuve d’homologation fonctionnelle intégrale, de test physique ou de mise en production des réserves restantes. Préserver les acquis, les versions et les identités historiques ; ne pas répéter un contrôle vert sans régression constatée. Les statuts métier/UI/UX ci-dessus restent distincts de la livraison du binaire.
+
+
+## 31 décembre 2026 — 20 h 41 WAT · Régie qualifiée hors inscription
+
+Mandat du propriétaire : traiter uniquement les réserves hors inscription, préserver les acquis. Sur la source Android cumulative `c259ba08868fb63c49b0359cc1ecbb11893ad173` :
+
+- 🟢 Régie, pilote fictif isolé : [Jobly 53026672293](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/53026672293/job/164192764316), 15/15 entrées Git conformes. Récepteur à 1280 pixels en 22 309 ms (seuil 30 s), trois flux simultanés, 354 images chacun, réception audio/vidéo, sourdine bidirectionnelle, remplacement, retrait et arrêt prouvés. Aucun changement de code de production.
+- 🟢 Contrat de mandat My NAXA : [Jobly 52628953093](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/52628953093/job/162862118757), cinq contrôles positifs sur deux bases fictives ; 14/14 blobs identiques à la consolidation. Preuve conservée sans rejeu.
+- 🟡 Raccordement institutionnel hébergé : distinct de la qualification isolée ; aucun régisseur affecté et structure du bail non constatée en production. Aucun mandat réel, activation ou migration effectués dans cette passe.
+- 🟡 Jeux distants : [recette Jobly 53026068704](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/53026068704), quatre participants fictifs sur deux émulateurs, transfert chiffré de 158 fichiers ; verdict en attente. UI/UX : reprise ciblée active.
+- 🟢 Compilation code 27 (0.3.24) [52999142372](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/52999142372), profil partiel identités désactivées, unsigned SHA-256 `2cd0510e1889dc7208ced036d376fa74b67a5cb25c9c073c4bbbbf61b87317ed`. Ne vaut ni signature ni homologation intégrale.
+- Inscription et récupération hors mandat ; décisions précédentes inchangées. Contrôles physiques différés demeurent non bloquants.
