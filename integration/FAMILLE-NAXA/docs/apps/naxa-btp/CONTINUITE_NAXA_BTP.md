@@ -1,5 +1,15 @@
 # Continuité NAXA BTP
 
+## 31/12/2026 — 18h21 Yaoundé · Confirmation de la livraison BTP 0.29
+
+**🟢 Rattachement institutionnel serveur, compilation Release, signature officielle et dépôt privé vérifiés.** La migration `20261231162208_btp_institution_bindings_and_site_access` est confirmée dans FAMILLE-NAXA. Révision Android cumulée `48290e3f0cb49e8b64a309919b70e8fd6020a77b`.
+
+- [Compilation Jobly réussie](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/53002887089/job/164113265178), puis [signature vérifiée](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/53004264461/job/164117931772).
+- Paquet `cm.naxa.btp`, version 0.29, code 29. APK `NAXA BTP-0.29-code29.apk`, 11 710 334 octets ; SHA-256 `78b50788322c439f55cdeb936b9e3ca5a81e84418c06b75565deff61c1273730`. Certificat officiel SHA-256 `a56c862edd5ef41f7bfc5c47fc07e254072a932959fbef29c1f6d19c7605cf7d`.
+- Dépôt dans le dossier Drive privé de reprise Claude ; taille, empreinte et accès restreint relus après dépôt. Index de reprise actualisé. La version 28 historique demeure préservée.
+- Le candidat inclut les travaux UI/UX présents dans la révision compilée. Ne pas assimiler la signature à une homologation complète du prompt maître : mise à niveau, notification réelle et parcours institutionnels sur appareil restent à vérifier ; aucune institution réelle créée, aucune régression déclarée sans preuve.
+
+
 ## 31/12/2026 — Livraison Android 0.29, code 29
 
 Le [réessai Gradle](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/53002887089) a abouti avec le même lot que le [premier essai](https://github.com/kenzimayaka-glitch/NAXA/actions/runs/53000339464). Le premier journal signale une erreur de résolution sans identifier la dépendance. La cause exacte reste inconnue. La migration institutionnelle est restée inchangée.
