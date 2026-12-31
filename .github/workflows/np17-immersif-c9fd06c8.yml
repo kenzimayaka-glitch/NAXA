@@ -1,0 +1,121 @@
+name: NAXA Plus 17 · Écritures isolées F25 à F30
+on:
+  push:
+    branches: [ci/np17-immersif-3012-c9fd06c8]
+    paths: [.github/workflows/np17-immersif-c9fd06c8.yml]
+permissions:
+  contents: read
+jobs:
+  entry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/ci/np17-immersif-3012-c9fd06c8' && github.run_attempt == 1 && github.event.before == '502e53b40519e4336db7d96795d0cdab4cca00e0'
+    env:
+      APP: naxaplus17
+      SOURCE: 24fce8130ddae765959fdcb231b4a17f394136fc
+      CHECKSUM: e80b435669e64527b8a9afdd945eaf197af7beb60a2056c67378fa82000a73623efa53af22c2d7fb8e09f63e728a24a0b6c072a381088923df5749e994c67ab2
+    steps:
+      - name: Préparer le canal éphémère du runner
+        id: delivery
+        run: |
+          set -eu
+          umask 077
+          python3 -m pip install --user PyNaCl==1.5.0 cryptography
+          python3 - <<'PY'
+          from nacl.public import PrivateKey
+          from pathlib import Path
+          import os
+          private=PrivateKey.generate()
+          (Path(os.environ["RUNNER_TEMP"])/"one-use.key").write_bytes(bytes(private))
+          pub=bytes(private.public_key).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recipient-${{ env.APP }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Contrôler les empreintes de chaque entrée privée figée avant compilation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,base64,time,zlib
+          from pathlib import Path
+          from nacl.public import Box,PrivateKey,PublicKey
+          def read(path):
+              req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/"+path,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as r:return json.load(r)
+          print('SHA CI',os.environ['GITHUB_SHA'])
+          app=os.environ["APP"]
+          dest='contents/.github/ci-audrey/'+os.environ['GITHUB_RUN_ID']+'-'+app+'.json?ref=ci%2Fnp17-immersif-3012-c9fd06c8'
+          for i in range(90):
+              try:
+                  ids=json.loads(base64.b64decode(read(dest)['content']))
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,502,503):raise
+                  time.sleep(8)
+          else: raise SystemExit('Entrée absente')
+          data=b''.join(base64.b64decode(read("git/blobs/"+sha)['content']) for sha in ids)
+          f=Path(os.environ["RUNNER_TEMP"])/"one-use.key"
+          key=PrivateKey(f.read_bytes())
+          f.unlink()
+          plain=zlib.decompress(Box(key,PublicKey(data[:32])).decrypt(data[32:]))
+          assert hashlib.sha512(plain).hexdigest()==os.environ["CHECKSUM"]
+          pkg=json.loads(plain)
+          assert pkg['ref']==os.environ["SOURCE"] and pkg['lab']=='28895588ce63ca9d5dd5612d5b0edb0472c5df3f'
+
+          Path('proof').mkdir(exist_ok=True)
+          prod=[]
+          for p,(mode,digest,size) in pkg['manifest'].items():
+              assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
+              source=Path('inventory/sources/NAXA')/pkg.get('cache',{}).get(p,p)
+              b=base64.b64decode(pkg['files'][p]) if p in pkg['files'] else source.read_bytes()
+              assert len(b)==size and hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()==digest, p
+              out=Path(p)
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(b)
+              if p.startswith(('docs/','android/app/src/debug/','android/app/src/androidTest/','android/app/src/test/')):continue
+              prod.append((p,digest,size))
+          Path("proof/source.json").write_text(json.dumps(dict(source=pkg['ref'],lab=pkg['lab'],inputs=prod)))
+          digest=hashlib.sha256(json.dumps(pkg['manifest'],sort_keys=True).encode()).hexdigest()
+          assert digest=='3369cbca6379b48603cf1824b9ec07f13836a54326b7bafc8c25ece321edbf89'
+          print('Inputs',len(prod),digest)
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Compiler les commandes Kotlin et le point d’entrée serveur
+        run: |
+          set -euo pipefail
+          npm install --no-fund --no-audit --ignore-scripts --silent esbuild@0.25.12 @supabase/supabase-js@2.45.4 pg@8.13.1
+          echo '{"compilerOptions":{"baseUrl":".","paths":{"@/*":["src/*"]}}}' > tsconfig.json
+          node_modules/.bin/esbuild boundary.ts --bundle --packages=external --platform=node --outfile=boundary.cjs --log-level=silent
+          lib="$(dirname "$(readlink -f "$(command -v gradle)")")/../lib"
+          std="$(find "$lib" -maxdepth 1 -name 'kotlin-stdlib-[0-9]*.jar' -print -quit)"
+          test -f "$std"
+          java -cp "$lib/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect -classpath "$std" -jvm-target 1.8 -d classes android/app/src/debug/java/cm/naxa/app/InstitutionCommand.kt Roles.kt Pilot.kt 2>compile.log || { grep -oE ':[0-9]+:[0-9]+: error:' compile.log; exit 1; }
+          java -cp "classes:$std" cm.naxa.app.PilotKt >commands.tsv
+          test "$(wc -l <commands.tsv)" -eq 9
+          echo 'Kotlin OK'
+      - name: Vérifier les écritures et les invariants dans un cluster jetable sans TCP
+        run: |
+          set -euo pipefail
+          export PATH="$(pg_config --bindir):$PATH" PGHOST="$RUNNER_TEMP/np17-socket" PGDATA="$RUNNER_TEMP/np17-db" PGDATABASE=np17_private
+          mkdir -m 700 "$PGHOST"
+          initdb -D "$PGDATA" --auth-local=peer --auth-host=reject > /dev/null
+          pg_ctl -D "$PGDATA" -o "-k $PGHOST -c listen_addresses='' -c timezone=Africa/Douala" -l "$RUNNER_TEMP/pg.log" -w start
+          trap 'pg_ctl -D "$PGDATA" -m fast -w stop' EXIT
+          createdb np17_private
+          for f in fixtures.sql historical.sql pilot.sql; do
+            psql -X -q -v ON_ERROR_STOP=1 -f "$f" > /dev/null 2>sql.log || { grep -oE 'sql:[0-9]+:' sql.log; exit 1; }
+          done
+          echo 'PostgreSQL OK'
+          node boundary.cjs 2>node.log || { grep -oE '(ERR_[A-Z_]+|[a-zA-Z]+Error|boundary.cjs:[0-9]+)' node.log | head; exit 1; }
