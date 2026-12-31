@@ -1,0 +1,124 @@
+name: Isolated synthetic interfaces
+on:
+  push:
+    branches: ['ci/mn-isolated-lab-31-20261231']
+    paths: ['.github/workflows/mn-disposable-contracts.yml']
+permissions: {}
+jobs:
+  persistence:
+    if: github.repository_id == '1403444880' && github.event.repository.private == false && github.ref == 'refs/heads/ci/mn-isolated-lab-31-20261231'
+    name: persistence-${{ matrix.lane }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        lane: [2, 3]
+    env:
+      LANE: ${{ matrix.lane }}
+      BASE: docker.io/library/postgres@sha256:a21b89cba8b1d2fde2c32d6bf5b50d540ab370ac05e93dfc63ad36a8893341ae
+      CFG: sha256:f67ed0fd71923a18e1e67a6a1a3592056b3b85616fdff9c8dc17ef2ea0ebc729
+    steps:
+      - name: Transaction receipt and restart on temporary storage
+        shell: bash
+        run: |
+          set -euo pipefail
+          id="public-store-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$LANE"
+          trap 'docker rm -f "$id" >/dev/null 2>&1 || true' EXIT
+          docker pull --platform linux/amd64 "$BASE" >/dev/null
+          test "$(docker image inspect "$BASE" --format '{{.Id}}')" = "$CFG"
+          test "$(docker image inspect "$BASE" --format '{{.Os}}/{{.Architecture}}')" = linux/amd64
+          echo "PERSIST_BASE_OK $LANE $CFG"
+          docker run --pull=never --rm -i --name "$id" --network none --log-driver none --read-only --pids-limit 96 --cap-drop ALL --security-opt no-new-privileges --user 70:70 --cpus 1 --memory 768m --ulimit core=0 --tmpfs "/lab:rw,noexec,nosuid,nodev,size=384m,mode=0700,uid=70,gid=70" --tmpfs "/var/lib/postgresql/data:rw,noexec,nosuid,nodev,size=8m,mode=0700,uid=70,gid=70" --tmpfs "/tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777" --entrypoint /bin/sh "$BASE" -s -- "$LANE" <<'SH'
+          set -eu
+          export PGHOST=/lab PGDATA=/lab/db PGUSER=postgres PGDATABASE=postgres LC_ALL=C
+          umask 077
+          test "$(id -u)" = 70
+          test "$(id -g)" = 70
+          test "$(ls /sys/class/net)" = lo
+          pg_ctl --version
+          cleanup() {
+            if test -f /lab/db/postmaster.pid; then pg_ctl -D /lab/db -m fast -w stop >/dev/null; fi
+          }
+          trap cleanup EXIT
+          initdb -D "$PGDATA" --auth-local=peer --auth-host=reject --encoding=UTF8 --no-locale >/dev/null
+          cat >> "$PGDATA/postgresql.conf" <<'CONF'
+          listen_addresses = ''
+          unix_socket_directories = '/lab'
+          unix_socket_permissions = 0700
+          shared_buffers = '16MB'
+          max_connections = 12
+          log_statement = 'none'
+          CONF
+          startdb() { pg_ctl -D "$PGDATA" -w -l /lab/only-local.log start >/dev/null; }
+          q() { psql -XqAt -w -v ON_ERROR_STOP=1 "$@"; }
+          startdb
+          test "$(q -c "select current_setting('server_version_num')='160016' and inet_server_addr() is null and current_setting('listen_addresses')=''")" = t
+          case "$1" in
+            1) initial=1; desired=0 ;;
+            2) initial=3; desired=4 ;;
+            3) initial=8; desired=9 ;;
+            *) exit 9 ;;
+          esac
+          q -v from_state="$initial" -v to_state="$desired" <<'SQL'
+          CREATE TABLE sample (n int PRIMARY KEY, version int, state int, target int, available boolean);
+          INSERT INTO sample VALUES (1,5,:from_state,:to_state,true);
+          CREATE TABLE effects (item int PRIMARY KEY, after_state int);
+          CREATE TABLE receipts (item int PRIMARY KEY, seat int, zone int, details int, v int, answer int);
+          CREATE FUNCTION example(p int,who_ int,where_ int,r int,d int,v0 int)
+          RETURNS int LANGUAGE plpgsql SECURITY INVOKER AS $$
+          DECLARE b sample%ROWTYPE; old receipts%ROWTYPE;
+          BEGIN
+            SELECT * INTO STRICT b FROM sample WHERE n=1 FOR UPDATE;
+            IF NOT b.available OR p<>1 OR who_<>2 OR where_<>3 THEN RETURN -1; END IF;
+            SELECT * INTO old FROM receipts WHERE item=r;
+            IF FOUND THEN
+              IF (old.seat,old.zone,old.details,old.v) IS DISTINCT FROM (who_,where_,d,v0)
+                 THEN RETURN -2;
+              END IF;
+              RETURN old.answer;
+            END IF;
+            IF b.version <> v0 OR b.state = b.target THEN RETURN -3; END IF;
+            UPDATE sample SET state=target,version=version+1 WHERE n=1;
+            INSERT INTO effects VALUES(r,b.target);
+            INSERT INTO receipts VALUES(r,who_,where_,d,v0,b.version+1);
+            RETURN b.version+1;
+          END
+          $$;
+          SQL
+          case "$1" in
+            1) q -c 'create view local_visible as select n from sample where state=1 and available' ;;
+            2) q -c 'create table blocks(period int4range); create function add_once() returns trigger language plpgsql as $body$ begin insert into blocks values(int4range(20,30)); return new; end $body$; create trigger record_slot after insert on effects for each row execute function add_once()' ;;
+            3) q -c 'create table papers(sheet int primary key,edition int,mark text); insert into papers values(1,6,$$example$$); create view committed_only as select n from sample join papers on sheet=n and edition=version where state=9 and available' ;;
+          esac
+          # Commit the synthetic change, discard the answer and close that client.
+          q -c "select example(1,2,3,11,44,5)" >/dev/null
+          cleanup
+          startdb
+          test "$(q -c 'select example(1,2,3,11,44,5)')" = 6
+          test "$(q -c 'select example(1,2,3,11,45,5)')" = -2
+          test "$(q -c 'select example(1,4,3,11,44,5)')" = -1
+          test "$(q -c 'select example(1,2,4,11,44,5)')" = -1
+          test "$(q -c 'select example(1,2,3,12,44,5)')" = -3
+          test "$(q -c "select count(*) from sample where version=6 and state=$desired")" = 1
+          test "$(q -c 'select count(*) from receipts')" = 1
+          test "$(q -c 'select count(*) from effects')" = 1
+          case "$1" in
+            1) test "$(q -c 'select count(*) from local_visible')" = 0 ;;
+            2) test "$(q -c 'select count(*) from blocks where period && int4range(21,25)')" = 1 ;;
+            3) test "$(q -c 'select count(*) from committed_only')" = 1
+               q -c 'update papers set edition=7'
+               test "$(q -c 'select count(*) from committed_only')" = 0 ;;
+          esac
+          echo "PERSIST_DOMAIN $1 post_restart_check=ok"
+          q -c 'update sample set available=false' >/dev/null
+          test "$(q -c 'select example(1,2,3,11,44,5)')" = -1
+          test "$(q -c 'select count(*) from effects')" = 1
+          echo "PERSIST_RESULT $1 lost_reply=restored stop_start=ok conflict=refused other_seat=refused other_zone=refused stale=refused retired=refused effects=1"
+          cleanup
+          test ! -e /lab/db/postmaster.pid
+          echo "PERSIST_STOP $1 socket_only=1"
+          SH
+          test -z "$(docker ps -aq --filter "name=^/$id$")"
+          echo "PERSIST_CONTAINER_REMOVED $LANE"
