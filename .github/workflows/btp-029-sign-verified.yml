@@ -1,0 +1,198 @@
+name: NAXA BTP 0.29 · Signature officielle et livraison privée
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/btp-029-sign-verified.yml']
+permissions:
+  actions: read
+concurrency:
+  group: btp-029-signed-delivery
+  cancel-in-progress: false
+jobs:
+  sign:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    name: Signature privée / ${{ matrix.app }}
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      max-parallel: 9
+      matrix:
+        include: [{"app":"naxa-btp","job_id":164113265178,"run_id":53002887089,"apk_sha":"81ed3e94e2047c0b8132ead0d2e622f2911f5fc48b0cad53fe0eb9811c9c7129","head_sha":"19ab7451da3eb33e67a64b8e1fd095898b70ba09","path":".github/workflows/btp29-attested-client-retry.yml","artifact_name":"unsigned-naxa-btp-53002887089","artifact_id":18345866489,"artifact_digest":"sha256:8b9f950de95dff147eba2fd1fe207306b42871e2688096221e672dd66204e2a3","artifact_size":11687234,"job_name":"Compilation cumulée / naxa-btp","success":true,"repo":"kenzimayaka-glitch/NAXA","branch":"main","event":"workflow_dispatch","attempt":1,"pkg":"cm.naxa.btp","version":29,"versionName":"0.29","min":26,"target":36,"cert256":"a56c862edd5ef41f7bfc5c47fc07e254072a932959fbef29c1f6d19c7605cf7d","pinkey":"naxa-btp"}]
+    env:
+      ROW: ${{ toJSON(matrix) }}
+    steps:
+      - name: Authentifier provenance, job et archive de compilation
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import os,sys,json,hashlib,zipfile,io,subprocess,pathlib
+          os.umask(0o077)
+          row=json.loads(os.environ['ROW'])
+          base='repos/kenzimayaka-glitch/NAXA/actions/'
+          def request(path):
+              for _ in range(2):
+                  p=subprocess.run(['gh','api',base+path],capture_output=True,timeout=180)
+                  if p.returncode==0:return p.stdout
+              raise SystemExit('LECTURE_ACTIONS_REFUSEE')
+          try:
+              run=str(row['run_id'])
+              src='runs/'+run
+              ref=json.loads(request(src))
+              assert str(ref['id'])==run and ref['head_sha']==row['head_sha'] and ref['head_branch']=='main'
+              assert ref['path']==row['path'] and ref['event']=='workflow_dispatch' and ref['run_attempt']==1
+              assert ref['head_repository']['full_name']=='kenzimayaka-glitch/NAXA' and ref['status']=='completed'
+              jobs=json.loads(request(src+'/jobs?per_page=100'))['jobs']
+              js=[j for j in jobs if j['id']==row['job_id'] and j['name']==row['job_name'] and j['status']=='completed' and j['conclusion']=='success']
+              if len(js)!=1:raise SystemExit('JOB_SOURCE_NON_ADMIS')
+              items=[i for i in json.loads(request(src+'/artifacts?per_page=100'))['artifacts'] if i['id']==row['artifact_id'] and i['name']==row['artifact_name'] and not i['expired']]
+              if len(items)!=1:raise SystemExit('TRANSFERT_ABSENT')
+              item=items[0]
+              assert item['digest']==row['artifact_digest'] and item['size_in_bytes']==row['artifact_size'] and item['size_in_bytes']<400000000
+              data=request('artifacts/'+str(item['id'])+'/zip')
+              assert 'sha256:'+hashlib.sha256(data).hexdigest()==row['artifact_digest']
+              with zipfile.ZipFile(io.BytesIO(data)) as z:
+                  assert z.namelist()==['unsigned.cms'] and z.infolist()[0].file_size<400000000
+                  root=pathlib.Path(os.environ['RUNNER_TEMP'])/'sealed'
+                  root.mkdir(mode=0o700)
+                  (root/'in.cms').write_bytes(z.read('unsigned.cms'))
+              print('ORIGIN_JOB_ARTIFACT_DIGEST_OK')
+          except SystemExit:raise
+          except Exception:raise SystemExit('PROVENANCE_OU_FORMAT_REFUSE')
+      - name: Vérifier paquet, version, empreinte, absence de signature et contenu
+        env:
+          TRANSPORT_KEY: ${{ secrets.ANDROID_TRANSPORT_KEY_B64 }}
+          TRANSPORT_CERT: ${{ secrets.ANDROID_TRANSPORT_CERT_B64 }}
+        shell: python
+        run: |
+          import os,sys,json,hashlib,pathlib,subprocess,base64,re,zipfile
+          os.umask(0o077)
+          row=json.loads(os.environ['ROW'])
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'sealed'
+          os.chdir(root)
+          try:
+              pathlib.Path('transport').write_bytes(base64.b64decode(os.environ.pop('TRANSPORT_KEY'),validate=True))
+              pathlib.Path('cert').write_bytes(base64.b64decode(os.environ.pop('TRANSPORT_CERT'),validate=True))
+              p=subprocess.run(['openssl','cms','-decrypt','-binary','-inform','DER','-in','in.cms','-out','in.apk','-inkey','transport','-recip','cert'],capture_output=True,timeout=120)
+              pathlib.Path('transport').unlink(missing_ok=True)
+              if p.returncode:raise SystemExit('TRANSPORT_NON_AUTHENTIFIE')
+              if hashlib.sha256(pathlib.Path('in.apk').read_bytes()).hexdigest()!=row['apk_sha']:raise SystemExit('APK_UNSIGNED_HASH_MISMATCH')
+              sdk=pathlib.Path(os.environ['ANDROID_HOME'])/'build-tools'
+              tools=max([p for p in sdk.iterdir() if re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+',p.name) and (p/'apksigner').is_file()],key=lambda p:tuple(map(int,p.name.split('.'))))
+              def call(*args):return subprocess.run([tools/args[0],*args[1:]],capture_output=True,timeout=120)
+              detail=call('aapt','dump','badging','in.apk')
+              hdr=re.search(rb"(?m)^package: name='([^']+)' versionCode='([^']+)' versionName='([^']+)'",detail.stdout)
+              if detail.returncode or not hdr or [x.decode() for x in hdr.groups()]!=[row['pkg'],str(row['version']),row['versionName']]:raise SystemExit('PACKAGE_VERSION_REFUSE')
+              if ("sdkVersion:'"+str(row['min'])+"'").encode() not in detail.stdout or ("targetSdkVersion:'"+str(row['target'])+"'").encode() not in detail.stdout:raise SystemExit('SDK_REFUSE')
+              if b'application-debuggable' in detail.stdout or b'application-testOnly' in detail.stdout:raise SystemExit('APPLICATION_TEST_REFUSEE')
+              with zipfile.ZipFile('in.apk') as z:
+                  if any(re.search(r'(?i)(?:^META-INF/[^/]+\.(?:SF|RSA|DSA|EC)$|\.(?:jks|keystore|p12|pfx|pem|key)$|(?:^|/)(?:\.env|google-services\.json|service-account\.json|key\.properties)$)',n) for n in z.namelist()):raise SystemExit('CONTENU_APK_REFUSE')
+              unsigned=call('apksigner','verify','in.apk')
+              if unsigned.returncode!=1 or b'DOES NOT VERIFY' not in unsigned.stdout+unsigned.stderr:raise SystemExit('SIGNATURE_PREEXISTANTE')
+              if call('zipalign','-c','4','in.apk').returncode:raise SystemExit('ALIGNEMENT_REFUSE')
+              pathlib.Path('tools').write_text(str(tools))
+              print('RELEASE_UNSIGNED_PACKAGE_VERSION_HASH_OK')
+          except SystemExit:raise
+          except Exception:raise SystemExit('CONTROLE_APK_IMPOSSIBLE')
+          finally:pathlib.Path('transport').unlink(missing_ok=True)
+      - name: Signature avec identité officielle, contrôle du certificat et enveloppe privée
+        shell: python
+        env:
+          KS64: ${{ secrets.NAXA_BTP_ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.NAXA_BTP_ANDROID_KEYSTORE_PASSWORD }}
+          PINS: ${{ secrets.ANDROID_RELEASE_PINS_B64 }}
+          DELIVERY_CERT_B64: 'LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUVNekNDQXB1Z0F3SUJBZ0lVQ2F4eUFXeHU5L3JlTmR0RjZLZVFpWmlJVkI4d0RRWUpLb1pJaHZjTkFRRUwKQlFBd0tURW5NQ1VHQTFVRUF3d2VUa0ZZUVNCQ1ZGQWdNamtnZEhKaGJuTnBaVzUwSUdSbGJHbDJaWEo1TUI0WApEVEkyTVRJek1URTJOVFUwTjFvWERUSTNNREV3TWpFMk5UVTBOMW93S1RFbk1DVUdBMVVFQXd3ZVRrRllRU0JDClZGQWdNamtnZEhKaGJuTnBaVzUwSUdSbGJHbDJaWEo1TUlJQm9qQU5CZ2txaGtpRzl3MEJBUUVGQUFPQ0FZOEEKTUlJQmlnS0NBWUVBeHB1M0d0aFNmcnVVdHpiakpnTmRUdmxwVWlzSjZQVXFMN2c4RFkwMW1VQ1RqWHU4S1BHVwpUNmhYS0FLbVdlNkJzQW5TUklxaEJGNlJvUHVaaEo2WjlweVZ3cjBTRk9iOE4rV1ZFTWNvK2owRFFNOHZtV0dpCnBwQ0NZVHVYZ1gyVUpVTEZlcWwxQTF3Q2Q0TnJoRHVUYlM4bVNjK0FNeEFSMmQwRVhRb2h1bVR0T3FNNVlwNlEKdkp0STZ3VFBFWGJpMWZvRldlVGRHNWs5L0l2aU9DcENaRDh2SWJrdE0xM0FQRUxqS2YrUThPUDZoYzVHS3FoaQpzUTZaR2MzaDhta1ZiY0dQWE5LdERTTHgzUkVjbUdGaFhnbjRuOWcxeEJVZjBJYWV3OWs3anJrVk52R0R3Ly9MCjQvaURYU0pVelRqZVhPL2pRMm5pU1BEbUhJbXk2NDVzNS9jc3lqR2ExOHF6MU16Z2plelloUDkzcEFCOStGRXQKSzJ1NFAxUER5Sjk5VmJndXZCcTZmVXpiSUhzWUpkY0RDa2NHQjcybktTc3kveWg4L3BnOVNMcUJLanBDRE45egp4dkVtNWE0YzVYenYxR3czTDZ0cDdyb1RoRWN0S2Y2bkpyUitETVVhV2ZHUHovT0o3S3duSTVndnNVc0s1TTFpCkU1VHB4V09HMnlMcEFnTUJBQUdqVXpCUk1CMEdBMVVkRGdRV0JCUm1jNlhNRldsZEJFb25yM1pIcUhhZ295bFIKUmpBZkJnTlZIU01FR0RBV2dCUm1jNlhNRldsZEJFb25yM1pIcUhhZ295bFJSakFQQmdOVkhSTUJBZjhFQlRBRApBUUgvTUEwR0NTcUdTSWIzRFFFQkN3VUFBNElCZ1FCLzZlemJoQWFUN2cwbnRjMTQ4NFBVSnBZVlBjb3V2ZitjCnpiMnR5L3d2OWF1eGV5QUE4Z2x2ZEtvYVB5clF5VEZLY3k0UFZsWnh6MTljNWN4dVFzNDBnMDRuQlRoWmFXTEsKdG5lUkdSOS9VY3J0eGxyNlF0Ti9IRnR2T2lXbnltaFJwbUFhNFljTHFTQnA5TVBFSFhwU25rTnBwaFpoVVRkWQpmQndEWEc3Wnk2STFJUkQyQW9RS3dZakh0TjJpNk4way9VbEUwNFdsMVhyTE1kTTRhaktpMkhPcEhvK3lUV3VMCjRoVUJxU0tFcE9ZaUZWVWNVanBnVS9jSlh2TG0zVGFPdXJCMDNkZkNZeXNSUjZ2RTNtVjJLNzQ3MGgyRTBjWGcKTy9ZbFhrdkU3OEl3OEFKZWFlWktGbkRlWUl0czVhcVRUVUZmaEIxWFFzNHJNenRoaDZOY3duSjBQTkJ3TzJCTgphalhNeWUrNkpXK0VONlN3WVNscEs5dUhhc2JlWXJjWTh5cDVjQnM1SjMyTjVGWDVrWEJKWDJDc1A2a04vZ2xHCnhaanJOci9ZVytFWDBvdzFCOE1NVlFiR0ZPQU1yK0xITG84SFpqM3grcUQ2SmVqM0dUME1qc2lad0NnaWxmZnUKYm5wWWxHcW8rZFlsZXk3OEtTLzhVZDZZK1Q2S3l1TT0KLS0tLS1FTkQgQ0VSVElGSUNBVEUtLS0tLQo='
+        run: |
+          import os,sys,json,hashlib,pathlib,subprocess,base64,re
+          os.umask(0o077)
+          row=json.loads(os.environ['ROW'])
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'sealed'
+          os.chdir(root)
+          def norm(s):return s.lower().replace(':','').replace(' ','').replace('-','')
+          try:
+              if not os.environ.get('KS64') or not os.environ.get('KS_PASS'):raise SystemExit('IDENTITE_OFFICIELLE_ABSENTE')
+              if os.environ.get('PIN_VAR') and norm(os.environ['PIN_VAR'])!=row['cert256']:raise SystemExit('PIN_VARIABLE_INCOHERENT')
+              expected1=''
+              if row['pinkey']:
+                  pins=json.loads(base64.b64decode(os.environ.pop('PINS'),validate=True))
+                  pin=pins[row['pinkey']]
+                  if pin['package']!=row['pkg'] or norm(pin['cert256'])!=row['cert256']:raise SystemExit('PIN_OFFICIEL_INCOHERENT')
+                  expected1=norm(pin['cert1'])
+                  if not re.fullmatch(r'[0-9a-f]{40}',expected1):raise SystemExit('PIN_SHA1_INDISPONIBLE')
+              else:os.environ.pop('PINS',None)
+              store=pathlib.Path('identity.p12')
+              store.write_bytes(base64.b64decode(os.environ.pop('KS64'),validate=True))
+              alias=os.environ.pop('KS_ALIAS','')
+              env={k:os.environ[k] for k in ('PATH','JAVA_HOME','HOME','LANG') if k in os.environ}
+              env['KS_PASS']=os.environ.pop('KS_PASS')
+              env['ENTRY_PASS']=os.environ.pop('ENTRY_PASS','') or env['KS_PASS']
+              typ=[] if row['app']=='jobly' else ['-storetype','PKCS12']
+              styp=[] if row['app']=='jobly' else ['--ks-type','PKCS12']
+              if alias:
+                  der=subprocess.run(['keytool','-exportcert','-keystore',str(store),*typ,'-storepass:env','KS_PASS','-alias',alias],capture_output=True,timeout=40,env=env)
+                  if der.returncode or not der.stdout:raise SystemExit('CERTIFICAT_ALIAS_NON_LISIBLE')
+                  cert=der.stdout
+              else:
+                  if row['app']=='jobly':raise SystemExit('ALIAS_JOBLY_ABSENT')
+                  p=subprocess.run(['openssl','pkcs12','-clcerts','-nokeys','-in',str(store),'-passin','env:KS_PASS'],capture_output=True,timeout=40,env=env)
+                  if p.returncode or p.stdout.count(b'-----BEGIN CERTIFICATE-----')!=1:raise SystemExit('IDENTITE_NON_UNIQUE')
+                  d=subprocess.run(['openssl','x509','-outform','DER'],input=p.stdout,capture_output=True,timeout=25)
+                  if d.returncode:raise SystemExit('CERTIFICAT_NON_LISIBLE')
+                  cert=d.stdout
+              if hashlib.sha256(cert).hexdigest()!=row['cert256'] or (expected1 and hashlib.sha1(cert).hexdigest()!=expected1):raise SystemExit('CERTIFICAT_OFFICIEL_DIFFERENT')
+              print('CERT_REF_VERIFIED',row['cert256'])
+              tools=pathlib.Path(pathlib.Path('tools').read_text())
+              args=[tools/'apksigner','sign','--ks',str(store),*styp,'--ks-pass','env:KS_PASS','--key-pass','env:ENTRY_PASS','--v2-signing-enabled','true','--v3-signing-enabled','true']
+              if alias:args.extend(['--ks-key-alias',alias])
+              args.extend(['--out','signed.apk','in.apk'])
+              p=subprocess.run(args,capture_output=True,timeout=180,env=env,stdin=subprocess.DEVNULL)
+              env.clear()
+              store.unlink(missing_ok=True)
+              if p.returncode:raise SystemExit('SIGNATURE_IMPOSSIBLE')
+              p=subprocess.run([tools/'apksigner','verify','--verbose','--print-certs','signed.apk'],capture_output=True,timeout=120)
+              o=p.stdout.decode(errors='replace')
+              if p.returncode or not re.search(r'(?m)^Verified using v[23](?:\.1)? scheme.*: true\s*$',o) or not re.search(r'(?m)^Number of signers: 1\s*$',o):raise SystemExit('SIGNATURE_ANDROID_INVALIDE')
+              proof_cert=subprocess.run([tools/'apksigner','verify','--print-certs-pem','signed.apk'],capture_output=True,timeout=90)
+              if proof_cert.returncode==0 and proof_cert.stdout.count(b'-----BEGIN CERTIFICATE-----')==1:
+                  d=subprocess.run(['openssl','x509','-outform','DER'],input=proof_cert.stdout,capture_output=True,timeout=25)
+                  if d.returncode or d.stdout!=cert or hashlib.sha256(d.stdout).hexdigest()!=row['cert256']:raise SystemExit('SIGNER_DER_MISMATCH')
+                  if expected1 and hashlib.sha1(d.stdout).hexdigest()!=expected1:raise SystemExit('SIGNER_SHA1_MISMATCH')
+                  print('SIGNER_DER_OK')
+              else:
+                  def digests(alg):
+                      found=[]
+                      for line in o.splitlines():
+                          clean=line.strip().lower().replace('-','').replace(' ','')
+                          prefix='signer#1certificate'+alg+'digest:'
+                          if clean.startswith(prefix):found.append(clean[len(prefix):].replace(':',''))
+                      return found
+                  if digests('sha256')!=[row['cert256']]:raise SystemExit('SIGNER_ERROR_SHA256')
+                  if expected1 and digests('sha1') and digests('sha1')!=[expected1]:raise SystemExit('SIGNER_ERROR_SHA1')
+                  print('SIGNER_DER_MATCHED_BY_SHA256')
+              sha=hashlib.sha256(pathlib.Path('signed.apk').read_bytes()).hexdigest()
+              proof={'application':row['app'],'package':row['pkg'],'versionCode':row['version'],'versionName':row['versionName'],'input_run':row['run_id'],'input_job':row['job_id'],'unsigned_sha256':row['apk_sha'],'signed_sha256':sha,'cert_sha256':row['cert256'],'cert_sha1':hashlib.sha1(cert).hexdigest(),'status':'SIGNATURE_VERIFIED_PRIVATE_RELEASE','commercial_admission':'not_asserted'}
+              pathlib.Path('proof.json').write_text(json.dumps(proof,indent=2)+'\n')
+              pathlib.Path('delivery.crt').write_bytes(base64.b64decode(os.environ.pop('DELIVERY_CERT_B64'),validate=True))
+              if subprocess.run(['openssl','cms','-encrypt','-binary','-aes-256-gcm','-in','signed.apk','-outform','DER','-out','release.cms','delivery.crt'],capture_output=True,timeout=180).returncode:raise SystemExit('ENVELOPPE_PRIVEE_ECHOUEE')
+              print('SIGNED_APK_VERIFIED',sha,row['cert256'])
+          except SystemExit:raise
+          except Exception:raise SystemExit('SIGNATURE_OU_VERIFICATION_IMPOSSIBLE')
+          finally:
+              for name in ['identity.p12','signed.apk','signed.apk.idsig','in.apk','transport']:
+                  pathlib.Path(name).unlink(missing_ok=True)
+      - name: Transmettre uniquement APK chiffré et preuve
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: signed-private-${{ matrix.app }}-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/sealed/release.cms
+            ${{ runner.temp }}/sealed/proof.json
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+      - name: Nettoyer le répertoire temporaire
+        if: always()
+        shell: bash
+        run: rm -rf -- "$RUNNER_TEMP/sealed"
