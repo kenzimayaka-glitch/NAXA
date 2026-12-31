@@ -1,0 +1,61 @@
+name: Loyable accounting empty PG preflight
+"on":
+  push:
+    branches: ['qa/loyable-accounting-w3-20261231']
+    paths: ['.github/workflows/loyable-accounting-w3-isolated.yml']
+permissions:
+  contents: read
+concurrency:
+  group: loyable-accounting-w3-isolated
+  cancel-in-progress: false
+jobs:
+  empty-postgresql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Official exact PostgreSQL image and empty isolated probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == kenzimayaka-glitch/NAXA && "$GITHUB_REF" == refs/heads/qa/loyable-accounting-w3-20261231 ]]
+          tag=docker.io/library/postgres:17.12
+          docker pull "$tag" || { echo OFFICIAL_IMAGE_UNAVAILABLE; exit 1; }
+          digest="$(docker image inspect --format '{{index .RepoDigests 0}}' "$tag")"
+          [[ "$digest" =~ ^(docker.io/library/)?postgres@sha256:[a-f0-9]{64}$ ]] || { echo IMAGE_DIGEST_UNAVAILABLE; exit 1; }
+          echo "OFFICIAL_IMAGE_DIGEST $digest"
+          name="empty-loyable-pg-$GITHUB_RUN_ID"
+          cleanup() {
+            docker rm -f "$name" >/dev/null 2>&1 || true
+            if ! docker container inspect "$name" >/dev/null 2>&1; then echo EMPTY_CONTAINER_REMOVED; else return 1; fi
+          }
+          trap cleanup EXIT
+          docker create --name "$name" --network none --user postgres --read-only \
+            --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777 \
+            --entrypoint /bin/sh "$digest" -ec '
+              umask 077
+              root="$(mktemp -d /tmp/ly-empty.XXXXXXXX)"
+              cleanup_inner() {
+                if [ -f "$root/db/postmaster.pid" ]; then pg_ctl -D "$root/db" -m immediate -w stop >/dev/null; fi
+                rm -rf "$root"
+                test ! -e "$root" && echo EMPTY_CLUSTER_REMOVED
+              }
+              trap cleanup_inner EXIT
+              test "$(postgres --version)" = "postgres (PostgreSQL) 17.12" || { postgres --version; echo EXACT_VERSION_UNAVAILABLE; exit 1; }
+              postgres --version
+              initdb -A trust -D "$root/db" --no-locale -E UTF8 >/dev/null
+              pg_ctl -D "$root/db" -l "$root/log" -o "-c listen_addresses='\'''\'' -c unix_socket_permissions=0700 -k $root" -w start >/dev/null
+              export PGHOST="$root" PGUSER=postgres PGDATABASE=postgres
+              test "$(psql -qXAt -v ON_ERROR_STOP=1 -c "show server_version_num")" = 170012
+              test "$(psql -qXAt -v ON_ERROR_STOP=1 -c "select inet_server_addr() is null")" = t
+              test -z "$(psql -qXAt -v ON_ERROR_STOP=1 -c "show listen_addresses")"
+              test "$(stat -c %a "$root")" = 700
+              test "$(stat -c %a "$root/.s.PGSQL.5432")" = 700
+              echo EMPTY_PG1712_SOCKET_ONLY_OK
+              psql -X -v ON_ERROR_STOP=1 -c "begin; create temp table empty_probe(x integer); rollback;"
+              test "$(psql -qXAt -v ON_ERROR_STOP=1 -c "select to_regclass('\''public.empty_probe'\'') is null")" = t
+              echo EMPTY_PROBE_ROLLBACK_OK
+            ' >/dev/null
+          test "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$name")" = none
+          test "$(docker inspect --format '{{.Config.User}}' "$name")" = postgres
+          echo CONTAINER_NETWORK_NONE_NONROOT_OK
+          docker start -a "$name"
