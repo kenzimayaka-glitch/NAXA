@@ -490,7 +490,7 @@ jobs:
           export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
           mkdir -p "$ANDROID_AVD_HOME"
           adb start-server
-          for release in 37.2; do
+          for release in 35 37.2; do
             echo "VUX emulator $release"
             img="system-images;android-$release;google_apis;x86_64"
             sdkmanager "$img" "emulator" >sdklog 2>&1 || { echo "VUX image unavailable";exit 1; }
@@ -517,25 +517,32 @@ jobs:
             fi
             adb shell input keyevent 82
             # API 37.2 reports boot_completed while user services are still initializing.
-            sleep 90
+            if [ "$release" = "37.2" ]; then sleep 90; fi
             ready=0
-            for i in {1..45}; do
-              if adb shell pm path android 2>/dev/null | grep -q "^package:" && adb shell dumpsys user | grep -i "RUNNING_UNLOCKED" >/dev/null; then
+            for i in {1..20}; do
+              if adb shell pm path android >pmlog 2>&1 && grep -q "^package:" pmlog; then
                 ready=$((ready+1))
                 if [ "$ready" -ge 2 ]; then break; fi
               else ready=0; fi
               sleep 3
             done
-            [ "$ready" -ge 2 ] || { echo 'VUX profile not unlocked'; exit 1; }
-            echo 'VUX PackageManager and profile ready'
-            adb install --no-streaming -t build/outputs/apk/androidTest/debug/*apk >inst || { tail -4 inst | sed "s/^/VUX /"; exit 1; }
+            if [ "$ready" -lt 2 ]; then
+              echo "VUX package manager not ready"
+              head -2 pmlog | cut -c1-120 | sed 's/^/VUX /'
+              exit 1
+            fi
+            echo 'VUX package manager ready'
+            uid_test=$(adb shell am get-current-user | tr -d '\r')
+            [[ "$uid_test" =~ ^[0-9]+$ ]] || exit 1
+            adb shell am get-started-user-state "$uid_test" | head -1 | cut -c1-50 | sed 's/^/VUX status /' || :
+            adb install --user "$uid_test" --no-streaming -t build/outputs/apk/androidTest/debug/*apk >inst || { tail -4 inst | sed "s/^/VUX /"; exit 1; }
             adb shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER cm.naxa.naxasecurity.test | sed 's/^/VUX /'
             name=$(adb shell pm list instrumentation | tr -d '\r' | sed -n 's/^instrumentation:\(cm.naxa.naxasecurity[^ ]*\/androidx.test.runner.AndroidJUnitRunner\) .*/\1/p')
             test -n "$name" || { echo 'VUX instrumentation absent'; exit 1; }
             if [ "$release" = "26" ]; then
               adb shell am instrument -w -e class 'cm.naxa.naxasecurity.DisplayTest#openAndReturn' "$name" >resultlog
             else
-              adb shell am instrument -w "$name" >resultlog
+              adb shell am instrument --user "$uid_test" -w "$name" >resultlog
             fi
             head -24 resultlog | cut -c1-180 | sed 's/^/VUX /'
             grep -E '^OK |^Tests run|^FAIL|^java.lang|^java.util|^android.content|^kotlin|^android.view|^android.app|^android.os|^androidx.compose.ui.test|^INSTRUMENTATION_' resultlog | head -15 | sed 's/^/VUX /'
