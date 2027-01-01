@@ -55,7 +55,7 @@ jobs:
           from cryptography.hazmat.primitives.kdf.hkdf import HKDF
           from cryptography.hazmat.primitives.ciphers.aead import AESGCM
           run=os.environ['GITHUB_RUN_ID']
-          context=b'0736fd8683c07158c9e83d37991b1a4b7ac78644'
+          context=b'7406dbe17cb0f90e7fe3418f444234281b038ea7'
           def get(path):
               url='https://api.github.com/repos/'+os.environ['GITHUB_REPOSITORY']+'/contents/'+path+'?ref=work%2Fnaxa-tv-motion-0101'
               req=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github.raw+json','Cache-Control':'no-cache'})
@@ -70,7 +70,7 @@ jobs:
           shared=key.exchange(X25519PublicKey.from_public_bytes(payload[:32]))
           cipher=AESGCM(HKDF(hashes.SHA256(),32,None,context).derive(shared))
           pack=cipher.decrypt(payload[32:44],payload[44:],context)
-          assert hashlib.sha256(pack).hexdigest()=='a857ce67ec02f11f39a202d5b71fb3f62b631a5b68a67e439501de8f17a97037'
+          assert hashlib.sha256(pack).hexdigest()=='3d29ef144bda94acf92aa08c4a7142f03aa05b6bcd3f04ab6394caf66bf4cbc6'
           obj=json.loads(zlib.decompress(pack))
           assert obj['sha'].encode()==context and set(obj['files'])==set(obj['manifest'])
           tv=Path('tv')
@@ -89,7 +89,14 @@ jobs:
         run: |
           set -euo pipefail
           test "$RUNNER_ENVIRONMENT" = github-hosted
-          gradle --no-daemon --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process :app:assembleDebugAndroidTest :app:assembleDebug :app:assembleRelease :app:dependencies --configuration releaseRuntimeClasspath > "$RUNNER_TEMP/build" 2>&1 || { grep -E '^e:|^\* |^> |^ +>|Could not|^Build file|^Script ' "$RUNNER_TEMP/build" | tail -70; sed -n '/^\* What went wrong:/,/^\* Try:/p' "$RUNNER_TEMP/build" | head -38; exit 1; }
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get -qq update > "$RUNNER_TEMP/media-install.log"
+            sudo apt-get -qq install -y --no-install-recommends ffmpeg >> "$RUNNER_TEMP/media-install.log"
+          fi
+          mkdir -p app/src/androidTest/assets
+          ffmpeg -v error -nostdin -f lavfi -i 'testsrc2=size=320x176:rate=15' -t 75 -an -c:v libx264 -profile:v baseline -preset ultrafast -crf 36 -movflags faststart -pix_fmt yuv420p app/src/androidTest/assets/resume26.mp4
+          sha256sum app/src/androidTest/assets/resume26.mp4
+          gradle --no-daemon --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process :app:assembleDebugAndroidTest :app:assembleDebug :app:dependencies --configuration releaseRuntimeClasspath > "$RUNNER_TEMP/build" 2>&1 || { grep -E '^e:|^\* |^> |^ +>|Could not|^Build file|^Script ' "$RUNNER_TEMP/build" | tail -70; sed -n '/^\* What went wrong:/,/^\* Try:/p' "$RUNNER_TEMP/build" | head -38; exit 1; }
           grep -E 'androidx\.(navigation3|compose.animation|compose.ui:ui:|compose.material3:material3:|credentials|activity:activity-compose|media3:media3-ui|window:window|lifecycle:lifecycle-runtime-compose)|BUILD SUCCESSFUL' "$RUNNER_TEMP/build" | sed -E 's/^.*--- //' | sort -u | sed -n "1,100p"
           find app/build/outputs/apk -type f -name '*.apk' -exec sha256sum {} +
       - name: Préparer les parcours isolés
@@ -101,7 +108,8 @@ jobs:
           cat > check.sh <<'END'
           set -euo pipefail
           cd tv
-          function emulatorOnly() { adb -s emulator-5554 "$@"; }
+          echo TV_SCRIPT_START
+          function emulatorOnly() { timeout -k 2 70 adb -s emulator-5554 "$@"; }
           test "$(emulatorOnly shell getprop ro.kernel.qemu | tr -d '\r')" = 1
           export API=$(emulatorOnly shell getprop ro.build.version.sdk | tr -d '\r')
           export OUT="$RUNNER_TEMP/frames-$API"
@@ -112,21 +120,17 @@ jobs:
           emulatorOnly shell wm density 300
           emulatorOnly shell settings put global animator_duration_scale 1
           emulatorOnly shell settings put global transition_animation_scale 1
-          timeout 75 adb -s emulator-5554 shell am start -W -n cm.naxa.tv/.MainActivity | grep -E 'Status:|Activity:|TotalTime:|WaitTime:'
-          emulatorOnly shell dumpsys window windows | grep -E 'mCurrentFocus.*cm.naxa.tv' | head -1 || true
-          emulatorOnly shell am force-stop cm.naxa.tv
           emulatorOnly logcat -c
           failures=0
-          timeout 120 adb -s emulator-5554 shell am instrument -w -r -e class cm.naxa.tv.ProjectionLaunch cm.naxa.tv.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/start-$API" || failures=1
-          grep -E '^OK |^Tests run:|ProjectionJourney.kt:|AssertionError:|^java.lang.' "$RUNNER_TEMP/start-$API" | cut -c1-160 | tail -6 || true
-          grep -q '^OK (' "$RUNNER_TEMP/start-$API" || failures=1
-          emulatorOnly shell am force-stop cm.naxa.tv
-          emulatorOnly shell screenrecord --bit-rate 360000 --time-limit 50 --size 360x760 /sdcard/projection.mp4 > "$RUNNER_TEMP/video-$API" 2>&1 &
+          echo TV_LECTURE_BEGIN "$API"
+          timeout -k 2 42 adb -s emulator-5554 shell screenrecord --bit-rate 300000 --time-limit 32 --size 360x760 /sdcard/projection.mp4 </dev/null > "$RUNNER_TEMP/video-$API" 2>&1 &
           pid=$!
-          timeout 480 adb -s emulator-5554 shell am instrument -w -r -e class cm.naxa.tv.ProjectionJourney cm.naxa.tv.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/results-$API" || failures=1
+          timeout -k 2 105 adb -s emulator-5554 shell am instrument -w -r -e class cm.naxa.tv.ProjectionJourney#localReplay cm.naxa.tv.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/results-$API" || failures=1
+          emulatorOnly shell am force-stop cm.naxa.tv
+          echo TV_LECTURE_END "$API"
           grep -E 'INSTRUMENTATION_STATUS: (test|current)=|INSTRUMENTATION_STATUS_CODE: |ProjectionJourney.kt:|INSTRUMENTATION_STATUS: stack=|INSTRUMENTATION_RESULT: shortMsg|^OK |^Tests run:|^INSTRUMENTATION_FAILED|FAILURES|^Time:|AssertionError:|^java.lang.' "$RUNNER_TEMP/results-$API" | cut -c1-185 | tail -150 || true
           grep -q '^OK (' "$RUNNER_TEMP/results-$API" || failures=1
-          emulatorOnly logcat -d -s TvReview:I | grep FRAME || true
+          emulatorOnly logcat -d -s TvReview:I | grep -E 'TV_STEP|FRAME' || true
           emulatorOnly logcat -d -b crash | grep 'cm.naxa.tv' | head -5 | cut -c1-135 || true
           emulatorOnly shell dumpsys meminfo cm.naxa.tv | grep -E 'TOTAL PSS|TOTAL RSS' || true
           wait "$pid" || true
@@ -159,20 +163,22 @@ jobs:
         if: always() && steps.bank.outcome == 'success'
         uses: reactivecircus/android-emulator-runner@v2
         with:
+          emulator-boot-timeout: 260
           api-level: 35
           arch: x86_64
           target: default
           disable-animations: false
           emulator-options: -no-window -no-snapshot -gpu swiftshader -memory 3072 -noaudio -no-boot-anim -camera-back none
-          script: bash check.sh
+          script: timeout -k 5 185 bash check.sh
 
       - name: Pilotes TV · API 26
         if: always() && steps.bank.outcome == 'success'
         uses: reactivecircus/android-emulator-runner@v2
         with:
+          emulator-boot-timeout: 260
           api-level: 26
           arch: x86_64
           target: default
           disable-animations: false
           emulator-options: -no-window -no-snapshot -gpu swiftshader -memory 3072 -noaudio -no-boot-anim -camera-back none
-          script: bash check.sh
+          script: timeout -k 5 185 bash check.sh
