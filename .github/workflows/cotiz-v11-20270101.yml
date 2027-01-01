@@ -12,8 +12,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
-      SOURCE: 355d1f0b585f922be9f3ef590507e1e741c00d18
-      CHECKSUM: 8cc5782588f3af3c1f7e272fdbf308fd56385c34f6df88a0bfbbb8c5fae99f90
+      SOURCE: 336582f3da7bea7403bdca07bc5ee713f067e837
+      CHECKSUM: 65e5d844c4d8d792be607c5949eb93e77448d6f5b068ee33bea51de1f4a14c2d
       APP: rc-cotiz
     steps:
       - name: Préparer le canal éphémère du runner
@@ -73,9 +73,9 @@ jobs:
           pkg=json.loads(zlib.decompress(plain))
           assert pkg['ref']==os.environ["SOURCE"]
           pairs=[[p,entry[1]] for p,entry in sorted(pkg['manifest'].items())]
-          assert len(pairs)==90 and hashlib.sha256(json.dumps(pairs,separators=(',',':')).encode()).hexdigest()=="70bec475bf96f5c101e5d40f564d042a20d5894a1aa80a48ffa0c417a9d80556"
+          assert len(pairs)==93 and hashlib.sha256(json.dumps(pairs,separators=(',',':')).encode()).hexdigest()=="07a564ee262c1985608317bf4e6b597c0cf1aaa864d416f10be29967126b1492"
           assert not any(Path(p).name in ['local.properties','.env'] for p,_ in pairs)
-          print('INPUT_MANIFEST_90_VERIFIED')
+          print('INPUT_MANIFEST_93_VERIFIED')
           for p,(mode,digest,size) in pkg['manifest'].items():
               assert not Path(p).is_absolute() and '..' not in Path(p).parts and mode in ('100644','100755')
               b=base64.b64decode(pkg['files'][p])
@@ -97,13 +97,60 @@ jobs:
         run: |
           echo "CHECK_SOURCE_$SOURCE"
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.2" >/dev/null
+      - name: Banc local HTTPS sans compte ni service tiers
+        run: |
+          set -eu
+          umask 077
+          tmp="$RUNNER_TEMP"
+          root=apps/android/cotiz
+          lab="$root/src/lab"
+          mkdir -p "$lab/res/raw" "$lab/res/xml" "$root/src/androidTest/java/cm/naxa/cotiz"
+          cp docs/cotiz/deployment/2027-01-01/CotizJourney.kt "$root/src/androidTest/java/cm/naxa/cotiz/"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=localhost' -addext 'subjectAltName=DNS:localhost' -keyout "$tmp/lab.key" -out "$tmp/lab.pem" 2>/dev/null
+          cp "$tmp/lab.pem" "$lab/res/raw/lab_ca.pem"
+          echo '<network-security-config><base-config cleartextTrafficPermitted="false"><trust-anchors><certificates src="@raw/lab_ca"/></trust-anchors></base-config></network-security-config>' > "$lab/res/xml/lab_only.xml"
+          echo '<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:networkSecurityConfig="@xml/lab_only"/></manifest>' > "$lab/AndroidManifest.xml"
+          cat >> "$root/build.gradle.kts" <<'KTS'
+          android {
+              buildTypes {
+                  create("lab") {
+                      initWith(getByName("release"))
+                      isDebuggable=false
+                      matchingFallbacks+=listOf("release")
+                      signingConfig=signingConfigs.getByName("debug")
+                      buildConfigField("String","COTIZ_B1_ENDPOINT","\"https://localhost:18443/ui\"")
+                  }
+              }
+              testBuildType="lab"
+          }
+          KTS
+          cat > "$tmp/ui.sh" <<'SCRIPT'
+          #!/bin/bash
+          set -euo pipefail
+          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "$1"
+          python3 -B docs/cotiz/deployment/2027-01-01/loopback.py "$RUNNER_TEMP/lab.pem" "$RUNNER_TEMP/lab.key" >/dev/null 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || :; adb reverse --remove tcp:18443 >/dev/null || :' EXIT
+          adb reverse tcp:18443 tcp:18443
+          adb install -r -t apps/android/cotiz/build/outputs/apk/lab/*-lab.apk >/dev/null
+          adb install -r -t apps/android/cotiz/build/outputs/apk/androidTest/lab/*-lab-androidTest.apk >/dev/null
+          echo "TEST_API_$1"
+          echo "TEST_APK_$(sha256sum apps/android/cotiz/build/outputs/apk/lab/*-lab.apk | cut -d' ' -f1)"
+          log="$RUNNER_TEMP/test$1"
+          adb shell am instrument -w -e class cm.naxa.cotiz.CotizJourney cm.naxa.cotiz.test/androidx.test.runner.AndroidJUnitRunner > "$log" 2>&1 || true
+          grep -oE 'PROOF_[A-Z0-9_]+|CotizJourney.kt:[0-9]+|[A-Za-z]+(Error|Exception)|^OK \(1 test\)' "$log" | sed 's/^/RESULT_/' | head -35 || :
+          grep -qE '^OK \(1 test\)' "$log"
+          SCRIPT
       - name: Vérifier la compilation et les versions résolues
         run: |
           set -euo pipefail
           for pass in 1 2; do
-            if gradle --stacktrace -p apps/android/cotiz/isolated --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process --console=plain :cotiz:cotizUiVersions :cotiz:assembleRelease > "$RUNNER_TEMP/compile" 2>&1; then
+            if gradle --stacktrace -p apps/android/cotiz/isolated --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process --console=plain :cotiz:cotizUiVersions :cotiz:assembleRelease :cotiz:assembleLab :cotiz:assembleLabAndroidTest > "$RUNNER_TEMP/compile" 2>&1; then
               grep '^ARTIFACT_' "$RUNNER_TEMP/compile"
               echo "BUILD_UNSIGNED_$(sha256sum apps/android/cotiz/build/outputs/apk/release/*-unsigned.apk | cut -d' ' -f1)"
+              if unzip -Z1 apps/android/cotiz/build/outputs/apk/release/*-unsigned.apk | grep -E 'lab_ca|lab_only'; then exit 1; fi
+              echo "CHECK_RELEASE_SEPARATE"
               exit 0
             fi
             grep -Eq 'Could not GET|Could not HEAD|429 Too Many|timed out|Bad Gateway|Connection reset' "$RUNNER_TEMP/compile" || break
@@ -118,3 +165,27 @@ jobs:
               print('ERROR:',re.sub(r'.*/([^/ ]+\.kts?)',r'\1',l)[:280])
           PY
           exit 1
+      - name: Parcours par l’activité installée API 35
+        id: recent
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          avd-name: circle35
+          disable-animations: false
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -camera-back none
+          script: bash "$RUNNER_TEMP/ui.sh" 35
+      - name: Parcours par l’activité installée API 26
+        if: always() && !cancelled() && (steps.recent.outcome == 'success' || steps.recent.outcome == 'failure')
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 26
+          target: google_apis
+          arch: x86
+          profile: pixel_2
+          avd-name: circle26
+          disable-animations: false
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -camera-back none
+          script: bash "$RUNNER_TEMP/ui.sh" 26
