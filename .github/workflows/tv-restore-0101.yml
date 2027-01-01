@@ -1,0 +1,96 @@
+name: TV scoped restore TEST
+on:
+  push:
+    branches: ['qa/tv-schema-0101']
+    paths: ['.github/workflows/tv-restore-0101.yml']
+permissions: {}
+jobs:
+  relay:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    steps:
+      - name: Prepare isolated recipient
+        id: recipient
+        run: |
+          set -eu
+          ulimit -c 0
+          umask 077
+          cd "$RUNNER_TEMP"
+          mkdir transport
+          /usr/bin/python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives.serialization import Encoding,PublicFormat,PrivateFormat,NoEncryption
+          import os,pathlib
+          key=X25519PrivateKey.generate()
+          pathlib.Path('transport.key').write_bytes(key.private_bytes(Encoding.Raw,PrivateFormat.Raw,NoEncryption()))
+          pub=key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)
+          pathlib.Path('transport.pub').write_bytes(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f: print('pub='+pub.hex(),file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tv-recipient-${{ steps.recipient.outputs.pub }}
+          path: ${{ runner.temp }}/transport.pub
+          if-no-files-found: error
+          retention-days: 1
+      - name: Receive and verify isolated inputs only
+        run: |
+          cd "$RUNNER_TEMP/transport"
+          /usr/bin/python3 - <<'RECEIVE'
+          import sys,os,json,hashlib,pathlib,base64,urllib.request,urllib.error,time,re,subprocess
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def receive():
+              run=os.environ['GITHUB_RUN_ID']
+              root=pathlib.Path(os.environ['RUNNER_TEMP'])
+              purpose='link'
+              url='https://raw.githubusercontent.com/kenzimayaka-glitch/NAXA/refs/heads/qa/tv-schema-0101/qa/tv-'+purpose+'-'+run+'.json'
+              for i in range(52):
+                  try:
+                      with urllib.request.urlopen(url+'?attempt='+str(i),timeout=6) as response:
+                          packet=json.loads(response.read(160000))
+                      if packet['run']==run: break
+                  except (urllib.error.URLError,TimeoutError):pass
+                  time.sleep(5)
+              else:raise ValueError()
+              keypath=root/'transport.key'
+              private=X25519PrivateKey.from_private_bytes(keypath.read_bytes())
+              keypath.unlink()
+              aad=(run+':'+purpose+':'+os.environ['GITHUB_SHA']).encode()
+              get=lambda name:base64.b64decode(packet[name],validate=True)
+              key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=aad).derive(private.exchange(X25519PublicKey.from_public_bytes(get('sender'))))
+              payload=json.loads(AESGCM(key).decrypt(get('nonce'),get('ciphertext'),aad))
+              import gzip
+              pins={"sql/02_TV_controle_sans_DDL.sql":"8f5c4e10ba1c1f02e3045f1158d377a6105ff157","sql/10_TV_bail_reçus.sql":"ce932ded4f480739b0a5dc3f6927c71a2fbc07ab","sql/20_TV_repli_vierge.sql":"b11503c08c99ce6f5ecbe69edbbee864da51b485","sql/11_TV_post_controle.sql":"885767d6f177fbf30cba383dc3e36abf35e6094d","base/hosted_install.py":"b112679d10a51aa678b3d9c5a7fe8cc0f41c0af5","base/fresh_install.py":"64ef8a6c48bad4da858eb65dd9338c971da271cc","base/session_guard.sql":"22e82a263d3f2fa90e6684d5144e29ea8c1f3d3a","base/naxa_tv.sql":"282cb43f4f2369d36fc24419ce9d48450957e29a","base/catalog_policy.sql":"07a230822d5f54d885da7757b55e263d9799b949","base/tv-before.sql":"566af5565df98111ed9d66e9cca3cf46da6b1acc","base/tv-after.sql":"dc7fa40c93adc65794388322ffea0ac15a254886","archive/registry.sql":"0bd45b7bdffa911fddeccdcb3a674c08ba0e74e6","archive/dependent-view.sql":"3e20af2f7555a1f0708994f7be6d53ec1fcaeb52","archive/captured.json":"3c4231256cb219e9f5244cababc4c752af05c4d3","archive/compare.sql":"78c1a71c7da9783db7b918416953ee8a0229fe1c","base/notice-fixtures.sql":"d2e391b2bf6c7152abeb66b778ed53f251cd863b","lab.py":"b44f60453630147d6998c47fbdf233562ee990f5"}
+              sources={}
+              for p in payload:sources.update(json.loads(gzip.decompress(base64.b64decode(p,validate=True))))
+              assert set(sources)==set(pins)
+              for path,sha in pins.items():
+                  b=sources[path].encode()
+                  assert hashlib.sha1(b'blob '+str(len(b)).encode()+b'\0'+b).hexdigest()==sha
+                  target=pathlib.Path(path)
+                  target.parent.mkdir(parents=True,exist_ok=True)
+                  target.write_bytes(b)
+              print('Verified pinned files',len(pins))
+          receive()
+          RECEIVE
+      - name: Restore only the empty TV registry on a disposable offline cluster
+        run: |
+          cd "$RUNNER_TEMP/transport"
+          ulimit -c 0
+          timeout 235s python3 -u lab.py
+      - name: Dispose of ephemeral inputs
+        if: always()
+        run: |
+          /usr/bin/python3 - <<'PY'
+          import os,pathlib,shutil,subprocess
+          ids=subprocess.check_output(['docker','ps','-aq','--filter','label=naxa.disposable='+os.environ['GITHUB_RUN_ID']],text=True).split()
+          for cid in ids: subprocess.run(['docker','rm','-f',cid],check=True)
+          print('Disposable containers remaining after normal exit',len(ids))
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          (root/'transport.key').unlink(missing_ok=True)
+          shutil.rmtree(root/'transport',ignore_errors=True)
+          PY
