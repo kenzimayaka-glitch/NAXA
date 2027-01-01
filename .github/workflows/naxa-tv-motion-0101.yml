@@ -55,7 +55,7 @@ jobs:
           from cryptography.hazmat.primitives.kdf.hkdf import HKDF
           from cryptography.hazmat.primitives.ciphers.aead import AESGCM
           run=os.environ['GITHUB_RUN_ID']
-          context=b'024a59b0a3c33d03b7869f96680765c52d093c79'
+          context=b'a932dbef7606887d390b860bfcfa2730ef61d8e8'
           def get(path):
               url='https://api.github.com/repos/'+os.environ['GITHUB_REPOSITORY']+'/contents/'+path+'?ref=work%2Fnaxa-tv-motion-0101'
               req=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github.raw+json','Cache-Control':'no-cache'})
@@ -70,7 +70,7 @@ jobs:
           shared=key.exchange(X25519PublicKey.from_public_bytes(payload[:32]))
           cipher=AESGCM(HKDF(hashes.SHA256(),32,None,context).derive(shared))
           pack=cipher.decrypt(payload[32:44],payload[44:],context)
-          assert hashlib.sha256(pack).hexdigest()=='9046c7a5bc15bad178423b9cb8745cb61463be2a5a7e755e51087c313510d2a5'
+          assert hashlib.sha256(pack).hexdigest()=='4b1ecc21fb7cf5bffd2839715dc7e0919cc7f4e3a69ade8e20fb683380c64b62'
           obj=json.loads(zlib.decompress(pack))
           assert obj['sha'].encode()==context and set(obj['files'])==set(obj['manifest'])
           tv=Path('tv')
@@ -96,9 +96,28 @@ jobs:
           mkdir -p app/src/androidTest/assets
           ffmpeg -v error -nostdin -f lavfi -i 'testsrc2=size=320x176:rate=15' -t 75 -an -c:v libx264 -profile:v baseline -preset ultrafast -crf 36 -movflags faststart -pix_fmt yuv420p app/src/androidTest/assets/resume26.mp4
           sha256sum app/src/androidTest/assets/resume26.mp4
-          gradle --no-daemon --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process :app:assembleDebugAndroidTest :app:assembleDebug :app:assembleRelease :app:dependencies --configuration releaseRuntimeClasspath > "$RUNNER_TEMP/build" 2>&1 || { grep -E '^e:|^\* |^> |^ +>|Could not|^Build file|^Script ' "$RUNNER_TEMP/build" | tail -70; sed -n '/^\* What went wrong:/,/^\* Try:/p' "$RUNNER_TEMP/build" | head -38; exit 1; }
+          gradle --no-daemon --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process :app:assembleDebugAndroidTest :app:assembleDebug :app:assembleRelease :app:testDebugUnitTest :app:dependencies --configuration releaseRuntimeClasspath > "$RUNNER_TEMP/build" 2>&1 || { grep -E '^e:|^\* |^> |^ +>|Could not|^Build file|^Script ' "$RUNNER_TEMP/build" | tail -70; sed -n '/^\* What went wrong:/,/^\* Try:/p' "$RUNNER_TEMP/build" | head -38; exit 1; }
           grep -E 'androidx\.(navigation3|compose.animation|compose.ui:ui:|compose.material3:material3:|credentials|activity:activity-compose|media3:media3-ui|window:window|lifecycle:lifecycle-runtime-compose)|BUILD SUCCESSFUL' "$RUNNER_TEMP/build" | sed -E 's/^.*--- //' | sort -u | sed -n "1,100p"
           find app/build/outputs/apk -type f -name '*.apk' -exec sha256sum {} +
+      - name: Vérifier les contrats de présentation et aligner les versions
+        working-directory: tv
+        run: |
+          python3 - <<'PY'
+          import os,re,pathlib,xml.etree.ElementTree as ET
+          x=ET.parse('app/build/test-results/testDebugUnitTest/TEST-cm.naxa.tv.ProjectionContractTest.xml').getroot()
+          assert len(x.findall('testcase'))==3 and x.attrib['failures']=='0' and x.attrib['errors']=='0' and x.attrib['skipped']=='0'
+          for n in x.findall('testcase'):print("TV_UNIT_OK",n.attrib["name"])
+          allowed=set(re.findall(r'(?:implementation|platform)\("([a-zA-Z0-9._-]+:[a-zA-Z0-9._-]+):',pathlib.Path('app/build.gradle.kts').read_text()))
+          seen=set()
+          for line in (pathlib.Path(os.environ['RUNNER_TEMP'])/'build').read_text().splitlines():
+              line=line.split('--- ')[-1].strip()
+              ref=':'.join(line.split(':')[:2])
+              if ref not in allowed or '(c)' in line or 'FAILED' in line: continue
+              actual=line.split(' -> ')[-1].split(':')[-1].split(' ')[0]
+              if re.fullmatch('[A-Za-z0-9._-]+',actual) and (ref,actual) not in seen:
+                  seen.add((ref,actual))
+                  print(ref+':'+actual)
+          PY
       - name: Préparer les parcours isolés
         id: bank
         run: |
@@ -161,6 +180,13 @@ jobs:
                 emulatorOnly exec-out run-as cm.naxa.tv cat "files/projection/$name" > "$OUT/$name" || failures=1
               fi
             done
+            for name in $(emulatorOnly shell run-as cm.naxa.tv ls files/surface 2>/dev/null | tr -d '\r'); do
+              [[ "$name" =~ ^S0(23|25)-[a-z-]+\.jpg$ ]] || continue
+              copy="matrix-${name,,}"
+              if [[ ! -s "$OUT/$copy" ]]; then
+                emulatorOnly exec-out run-as cm.naxa.tv cat "files/surface/$name" > "$OUT/$copy" || failures=1
+              fi
+            done
           }
           function exercise() {
             label="$1"
@@ -175,36 +201,40 @@ jobs:
             echo "TV_CHECK_END $API $label"
             collect
           }
-          exercise launcher cm.naxa.tv.ProjectionLaunch#publicGate 57
-          exercise routes cm.naxa.tv.ProjectionJourney#directSelection,cm.naxa.tv.ProjectionJourney#platformActions,cm.naxa.tv.ProjectionJourney#familyScope 120
-          exercise console cm.naxa.tv.ProjectionJourney#consoleStates 90
-          exercise public cm.naxa.tv.ProjectionJourney#publicNight,cm.naxa.tv.ProjectionJourney#publicLarge 90
-          if [[ "$API" = 35 ]]; then
-            exercise missing cm.naxa.tv.ProjectionJourney#menuAndSearch,cm.naxa.tv.ProjectionJourney#dayGuide,cm.naxa.tv.ProjectionJourney#restoringChapter,cm.naxa.tv.ProjectionJourney#offlineScope 120
-            exercise chapter cm.naxa.tv.ProjectionJourney#profileChapters,cm.naxa.tv.ProjectionJourney#rtlLarge 98
+          exercise actual cm.naxa.tv.ProjectionLaunch#launcherHelp 76
+          exercise returns cm.naxa.tv.ProjectionJourney#returnFromHelp 96
+          exercise spoken cm.naxa.tv.ProjectionJourney#platformActions 73
+          exercise chapter cm.naxa.tv.ProjectionJourney#profileChapters 72
+          exercise layout cm.naxa.tv.ProjectionJourney#rtlLarge,cm.naxa.tv.ProjectionJourney#publicLarge 75
+          exercise console cm.naxa.tv.ProjectionJourney#consoleStates 80
+          exercise player cm.naxa.tv.ProjectionJourney#directReplay 92
+          if [[ "$API" = 26 ]]; then
+            emulatorOnly shell wm size 640x534
+            emulatorOnly shell wm density 120
+          else
+            emulatorOnly shell wm size 1460x1190
+            emulatorOnly shell wm density 222
           fi
-          exercise library cm.naxa.tv.ProjectionJourney#shelves 75
-          exercise game cm.naxa.tv.ProjectionJourney#catalogueRules,cm.naxa.tv.ProjectionJourney#localScore,cm.naxa.tv.ProjectionJourney#gameRules 168
-          emulatorOnly shell wm size 1460x1190
-          emulatorOnly shell wm density 222
           emulatorOnly shell settings put global animator_duration_scale 0
           emulatorOnly shell settings put global transition_animation_scale 0
-          sleep 1
-          exercise wide cm.naxa.tv.ProjectionJourney#widePublic,cm.naxa.tv.ProjectionJourney#wideConnected 97
+          sleep 2
+          emulatorOnly shell wm size
+          emulatorOnly shell wm density
+          exercise wide cm.naxa.tv.ProjectionJourney#widePublic,cm.naxa.tv.ProjectionJourney#wideConnected 105
           emulatorOnly shell wm size 720x1520
           emulatorOnly shell wm density 300
+          sleep 1
+          exercise filters cm.naxa.tv.LibraryHomeDeviceTest#library 145
           emulatorOnly shell settings put global animator_duration_scale 1
           emulatorOnly shell settings put global transition_animation_scale 1
-          sleep 1
-          exercise player cm.naxa.tv.ProjectionJourney#directReplay 100
           emulatorOnly shell wm size reset
           physical=$(emulatorOnly shell wm size | sed -n 's/^Physical size: \([0-9]*\)x.*/\1/p' | tr -d '\r')
           if [[ "$physical" =~ ^[0-9]+$ ]]; then emulatorOnly shell wm density "$((physical*160/384))"; fi
           sleep 2
           emulatorOnly shell wm size
-          timeout -k 2 33 adb -s emulator-5554 shell screenrecord --bit-rate 1600000 --time-limit 25 /sdcard/projection.mp4 </dev/null > "$RUNNER_TEMP/video-$API" 2>&1 &
+          timeout -k 2 36 adb -s emulator-5554 shell screenrecord --bit-rate 1600000 --time-limit 24 /sdcard/projection.mp4 </dev/null > "$RUNNER_TEMP/video-$API" 2>&1 &
           pid=$!
-          exercise editorial cm.naxa.tv.ProjectionJourney#editorial 101
+          exercise care cm.naxa.tv.ProjectionJourney#personalSpace,cm.naxa.tv.ProjectionJourney#publicHelp 145
           timeout -k 2 10 adb -s emulator-5554 logcat -d -s TvReview:I | grep -E 'TV_STEP|FRAME' || true
           timeout -k 2 10 adb -s emulator-5554 logcat -d -b crash | grep 'cm.naxa.tv' | head -9 | cut -c1-135 || true
           wait "$pid" || true
