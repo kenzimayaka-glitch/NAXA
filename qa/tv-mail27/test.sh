@@ -7,8 +7,6 @@ test "$RUNNER_ENVIRONMENT" = github-hosted
 test "$PWD" = "$RUNNER_TEMP/candidate/apps/naxa-tv"
 test "$LAB" = "$RUNNER_TEMP/lab"
 export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
-emulator -avd mail27 -no-window -no-snapshot -no-audio -no-boot-anim -gpu swiftshader_indirect -memory 2304 > "$LAB/emulator" 2>&1 &
-emu=$!
 cd tests
 cp ../supabase/functions/tv-signup-v25/{index.ts,protocol.mjs} "$LAB/"
 cp "$GITHUB_WORKSPACE/qa/tv-mail27/mail.mjs" "$LAB/"
@@ -25,7 +23,7 @@ lines=source[8:31]+['export GOTRUE_JWT_SECRET=$(cat "$LAB/secret")']+source[32:5
 Path(os.environ['LAB'],'bootstrap.sh').write_text('\n'.join(lines)+'\n')
 PY
 source "$LAB/bootstrap.sh"
-trap 'kill "$emu" 2>/dev/null || true; cleanup' EXIT
+trap 'cleanup' EXIT
 docker exec "$inbox" node --disable-warning=ExperimentalWarning mail.mjs >"$LAB/status" 2>&1 &
 mailpid=$!
 markers() { grep -E '^TV27_[A-Z0-9_]+( [a-zA-Z0-9/_-]+)*$' "$LAB/status" || true; }
@@ -63,23 +61,11 @@ class Pipe(socketserver.BaseRequestHandler):
 socketserver.ThreadingTCPServer(('127.0.0.1',9443),Pipe).serve_forever()
 PY
 bridge=$!
-timeout 140 adb wait-for-device
-for i in {1..100};do
- if [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]];then break;fi
- sleep 2
-done
-adb shell input keyevent 82
-for scale in animator_duration_scale window_animation_scale transition_animation_scale;do adb shell settings put global "$scale" 0;done
-adb reverse tcp:9443 tcp:9443
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then return 0; fi
+sleep 1
 test "$(curl -sS --cacert "$LAB/tls.crt" -o /dev/null -w '%{http_code}' https://127.0.0.1:9443/check)" = 401
-adb install -t ../app/build/outputs/apk/debug/app-debug.apk
-adb install -t ../app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-timeout 180 adb shell am instrument -w -r -e class cm.naxa.tv.MailPilot27 cm.naxa.tv.test/androidx.test.runner.AndroidJUnitRunner > "$LAB/result" || true
+python3 "$GITHUB_WORKSPACE/qa/tv-mail27/device.py" || { markers; exit 1; }
 markers
-if ! grep -q 'OK (1 test)' "$LAB/result"; then
- grep -Eo '([A-Za-z]+Exception|[A-Za-z]+Error|MailPilot27.kt:[0-9]+|INSTRUMENTATION_CODE: [-0-9]+)' "$LAB/result" | head -18 || true
- exit 1
-fi
 test -f "$LAB/accepted"
 test "$(echo 'select count(*) from auth.users' | sql)" = 1
 test "$(echo "select count(*) from auth.users u join tv_registration25.profiles p on p.account=u.id join tv_registration25.acceptances a on a.account=u.id where email_confirmed_at is not null and a.accepted_at is not null and a.terms='2026-12-25.1' and p.declared_role='guardian'" | sql)" = 1

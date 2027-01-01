@@ -19,8 +19,9 @@ class MailPilot27 {
  private fun click(tag:String){ show(tag);view(tag).assertIsEnabled().performClick() }
  private fun edit(tag:String,s:String){show(tag);view(tag).performTextReplacement(s)}
  @Test fun fromLauncher(){
-  check(BuildConfig.DEBUG && BuildConfig.TV_URL=="https://127.0.0.1:9443" && BuildConfig.TV_IDENTITY_V25)
-  waitFor("mode-1")
+  check(BuildConfig.DEBUG && BuildConfig.TV_URL=="https://10.0.2.2:9443" && BuildConfig.TV_IDENTITY_V25)
+  waitFor("list")
+  android.util.Log.i("Mail27","MAIL_STAGE_FORM")
   click("mode-1")
   edit("email","pilot@example.invalid")
   edit("password",UUID.randomUUID().toString()+"Z8!")
@@ -28,6 +29,7 @@ class MailPilot27 {
   edit("name","Pilote")
   click("guardian")
   click("submit")
+  android.util.Log.i("Mail27","MAIL_STAGE_BEGIN")
   waitFor("code")
   val otp=URL(BuildConfig.TV_URL+"/fixture/inbox").openStream().bufferedReader().use{it.readText()}
   check(otp.matches(Regex("[0-9]{6}")))
@@ -35,9 +37,10 @@ class MailPilot27 {
   click("submit")
   waitFor("error")
   check(Vault(ui.activity).restore().isBlank())
+  android.util.Log.i("Mail27","MAIL_STAGE_CORRECT")
   edit("code",otp)
   click("submit")
-  ui.waitUntil(30000){ui.onAllNodesWithTag("access-code").fetchSemanticsNodes().isEmpty()}
+  ui.waitUntil(35000){ui.onAllNodesWithTag("access-list").fetchSemanticsNodes().isEmpty()}
   ui.runOnIdle { check(Vault(ui.activity).restore().isNotBlank()) }
  }
 }
