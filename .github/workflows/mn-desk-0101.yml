@@ -599,6 +599,17 @@ jobs:
                   Column(Modifier.fillMaxWidth().padding(top=6.dp)) {
                       Text(name,Modifier.fillMaxWidth().semantics { heading() }.padding(bottom=8.dp),
                           style=type.titleLarge,color=c.primary)
+                      val a=members.count { it.mark==RegistryMark.ACTIVE }
+                      val p=members.count { it.mark==RegistryMark.PLANNED }
+                      val other=members.size-a-p
+                      val totals=buildList {
+                          add(en.copyIn(if(a==1) "1 active" else "$a actives","$a active","نشطة $a"))
+                          add(en.copyIn(if(p==1) "1 planifiée" else "$p planifiées","$p planned","مخطّط لها $p"))
+                          if(other!=0) add(en.copyIn(if(other==1) "1 autre état" else "$other autres états",
+                              "$other other","حالات أخرى $other"))
+                      }
+                      Text(totals.joinToString(" · "),Modifier.fillMaxWidth().padding(bottom=10.dp),
+                          style=type.bodyMedium,color=c.onSurfaceVariant)
                       for(item in members) {
                           val state=item.mark
                           val status=en.words(state.fr,state.english)
@@ -886,19 +897,29 @@ jobs:
               private fun tap(x:String) {
                   tag(x).performScrollTo().assertHasClickAction().assertHeightIsAtLeast(48.dp).performSemanticsAction(SemanticsActions.OnClick)
               }
+              private val spills=mutableListOf<String>()
               private fun checkLayout(where:String) {
                   ui.waitForIdle()
                   val nodes=ui.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult),useUnmergedTree=true)
                   for(i in nodes.fetchSemanticsNodes().indices) {
                       val lines=mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
                       nodes[i].performSemanticsAction(SemanticsActions.GetTextLayoutResult){it(lines)}
-                      for(t in lines) check(!t.hasVisualOverflow && (0 until t.lineCount).none { t.isLineEllipsized(it) }) {
-                          where+" "+i+" "+t.layoutInput.text.text.take(28)+" "+t.size+" "+t.multiParagraph.width+"x"+t.multiParagraph.height
+                      for(t in lines) {
+                          // TextLayoutResult.multiParagraph.width includes unused parent width for wrap-content.
+                          // Check actual line extents, visible content and the complete text height.
+                          val span=0 until t.lineCount
+                          val problem=t.didOverflowHeight || t.multiParagraph.didExceedMaxLines ||
+                              span.any {t.isLineEllipsized(it) || t.getLineRight(it)-t.getLineLeft(it)>t.size.width+1f ||
+                                  t.getLineLeft(it)<-1f || t.getLineRight(it)>t.multiParagraph.width+1f || t.getLineBottom(it)>t.size.height+1f }
+                          if (problem) spills.add(where+" "+i+" "+t.layoutInput.text.text.take(22)+" "+t.size+
+                              " right="+span.maxOf{t.getLineRight(it)}+" left="+span.minOf{t.getLineLeft(it)}+
+                              " bottom="+span.maxOf{t.getLineBottom(it)})
                       }
                   }
               }
               // Detached display-only activity, no accounts, secrets, service, photo, or data feed.
               private fun snapshot(name:String) {
+                  if(android.os.Build.VERSION.SDK_INT<35) return
                   val b=ui.onRoot().captureToImage().asAndroidBitmap()
                   val ctx=androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
                   ctx.openFileOutput(name+".jpg",0).use { stream ->
@@ -934,7 +955,7 @@ jobs:
                                               .padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
                                               if(page!=HOME) DeskHeader(page,en,picking)
                                               if(page==HOME) {
-                                                  Text(en.copyIn("Administration","Administration","الإدارة"),style=MaterialTheme.typography.headlineMedium)
+                                                  Text(en.copyIn("Administration","Administration","الإدارة"),Modifier.fillMaxWidth(),style=MaterialTheme.typography.headlineMedium)
                                                   DeskPriority(ACCOUNTS,en,null,en.copyIn("Personnel ou client ?","Staff or customer?","موظف أم عميل؟"),
                                                       title,true,{page=ACCOUNTS;picking=true}) {}
                                                   for(p in listOf(ACCOUNTS,ACCESS,APPS,PORTFOLIO,PAY,TICKETS,ALERTS,KYC))
@@ -990,6 +1011,7 @@ jobs:
                   tag("catalogue-empty").assertExists()
                   tap("catalogue-search-clear")
                   checkLayout("catalogue")
+                  if(scale==1f) snapshot("fr-catalogue")
                   for(group in groups) {
                       ui.runOnIdle {tabs=group; page=group[2]}
                       ui.waitForIdle()
@@ -1010,6 +1032,7 @@ jobs:
                       ui.runOnIdle {page=p}
                       tag("desk-title-"+p.name).assertIsDisplayed().assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading))
                   }
+                  check(spills.isEmpty()) { spills.distinct().take(12).joinToString("\njava.lang.IllegalStateException: ") }
               }
               @Test fun french()=exercise(false,false,1f,false,"fr")
               @Test fun english()=exercise(true,false,1.5f,true,"en")
@@ -1041,13 +1064,15 @@ jobs:
           adb install -t android/build/outputs/apk/androidTest/debug/*-debug-androidTest.apk
           out="$RUNNER_TEMP/results$1"
           adb shell am instrument -w -e class "$cases" "$pk.test/androidx.test.runner.AndroidJUnitRunner" > "$out"
-          grep -E '(^OK |^Tests run:|^[0-9]+\)|[.]kt:[0-9]+\)|^[a-zA-Z.]+(Error|Exception):)' "$out" | cut -c1-125 | head -60
+          grep -E '(^OK |^Tests run:|^[0-9]+\)|[.]kt:[0-9]+\)|^([a-z]+ )?[a-zA-Z.]+(Error|Exception):)' "$out" | cut -c1-125 | head -60
           mkdir -p previews
-          for n in fr-home fr-access en-access ar-access; do
+          if [ "$1" = 35 ]; then
+          for n in fr-home fr-access en-access ar-access fr-catalogue; do
             if adb shell run-as "$pk" test -f "files/$n.jpg"; then
               adb exec-out run-as "$pk" cat "files/$n.jpg" > "previews/api$1-$n.jpg"
             fi
           done
+          fi
           grep -q "^OK (4 tests)" "$out"
           SH
       - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
