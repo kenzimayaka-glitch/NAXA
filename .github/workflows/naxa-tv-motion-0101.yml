@@ -9,7 +9,7 @@ jobs:
   motion:
     if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/work/naxa-tv-motion-0101'
     runs-on: ubuntu-24.04
-    timeout-minutes: 48
+    timeout-minutes: 65
     steps:
       - uses: actions/setup-java@v4
         with:
@@ -55,7 +55,7 @@ jobs:
           from cryptography.hazmat.primitives.kdf.hkdf import HKDF
           from cryptography.hazmat.primitives.ciphers.aead import AESGCM
           run=os.environ['GITHUB_RUN_ID']
-          context=b'838abaa4085b749afeed70d12cbcbaa5d232eda2'
+          context=b'560eb89685c7bd73b83733d1d3e5827e0ef0b896'
           def get(path):
               url='https://api.github.com/repos/'+os.environ['GITHUB_REPOSITORY']+'/contents/'+path+'?ref=work%2Fnaxa-tv-motion-0101'
               req=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github.raw+json','Cache-Control':'no-cache'})
@@ -70,7 +70,7 @@ jobs:
           shared=key.exchange(X25519PublicKey.from_public_bytes(payload[:32]))
           cipher=AESGCM(HKDF(hashes.SHA256(),32,None,context).derive(shared))
           pack=cipher.decrypt(payload[32:44],payload[44:],context)
-          assert hashlib.sha256(pack).hexdigest()=='0837c6cd622c450bfc0f624a0ee43837e7e6c266e1453f14bc62c114e741b461'
+          assert hashlib.sha256(pack).hexdigest()=='8e9ca6dbed41d4cf47228f59e0a20671e320c7942b5f63db446160c252a07bd3'
           obj=json.loads(zlib.decompress(pack))
           assert obj['sha'].encode()==context and set(obj['files'])==set(obj['manifest'])
           tv=Path('tv')
@@ -123,6 +123,7 @@ jobs:
           (base/'tab.pcm').write_bytes(sound('ar','راديو'))
           (base/'choice.pcm').write_bytes(sound('ar','استمع')+sound('fr','Écoute'))
           VOICE
+          ffmpeg -v error -nostdin -f lavfi -i anullsrc=r=16000:cl=mono -t 35 -c:a pcm_s16le -n app/src/androidTest/assets/silence13.wav
           function buildTV() {
           gradle --no-daemon --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process :app:assembleDebugAndroidTest :app:assembleDebug -x :app:assembleStationGuide > "$RUNNER_TEMP/build" 2>&1
           }
@@ -234,22 +235,58 @@ jobs:
           mkdir -p "$RUNNER_TEMP/tv-perf"
           # Standalone evidence only. Never change a device outside this fresh emulator.
           test "$(emulatorOnly shell getprop ro.kernel.qemu | tr -d '\r')" = 1
-          bits=$(emulatorOnly shell pm query-services --brief -a android.accessibilityservice.AccessibilityService | tr -d '\r')
-          radioPkg=none
-          if grep -Fq 'com.google.android.marvin.talkback/.TalkBackService' <<<"$bits"; then
-            radioPkg=com.google.android.marvin.talkback
-            reader="$radioPkg/.TalkBackService"
-          elif [[ "$API" = 26 ]] && grep -qF cm.naxa.tv.test/cm.naxa.tv.FocusLabService <<<"$bits"; then
-            radioPkg=cm.naxa.tv.test
-            reader="$radioPkg/cm.naxa.tv.FocusLabService"
-          fi
           function takeStats() {
             emulatorOnly logcat -d -s TvMetrics:I | sed -nE 's/^.*(TV_(RAW|U28) [a-zA-Z0-9]+ [0-9.,; -]+)$/\1/p' >> "$RUNNER_TEMP/tv-perf/$API.raw"
             emulatorOnly logcat -d -s TvReview:I TvRadioVoice:I | grep -E 'TV_STEP (U27 |READER_STATE |A11Y_|NODE_STATE |RADIO_FLOW_DONE|UTTERANCE |UI_PLANE_ONLY)' | cut -c1-170 || true
 
+            sort -u "$RUNNER_TEMP/tv-perf/$API.raw" > "$OUT/frames.tsv"
           }
           # One method per unproved journey on the same synthetic host. No catalogue, network account or real contact.
           TV_ARGS=""
+          if [[ "$API" =~ ^(26|35)$ ]]; then
+          radioPkg=none
+          if [[ "$API" == 26 ]]; then
+            if emulatorOnly shell pm path cm.naxa.tv.test | grep -Fq 'package:'; then
+              reader=cm.naxa.tv.test/cm.naxa.tv.FocusLabService
+              radioPkg=cm.naxa.tv.test
+            fi
+          else
+            if ! emulatorOnly shell pm query-services --brief -a android.accessibilityservice.AccessibilityService | grep -Fq "TalkBackService"; then
+              if test -s "$RUNNER_TEMP/talkback/talkback.apk"; then
+                emulatorOnly install -t "$RUNNER_TEMP/talkback/talkback.apk"
+              fi
+            fi
+            bits=$(emulatorOnly shell pm query-services --brief -a android.accessibilityservice.AccessibilityService | tr -d '\r')
+            reader=$(grep -E '^(com.android.talkback|com.google.android.marvin.talkback)/[.a-zA-Z]+TalkBackService$' <<<"$bits" | head -1 || true)
+            if [[ -n "$reader" ]]; then radioPkg=$(cut -d/ -f1 <<<"$reader"); fi
+          fi
+          echo TV_SELECTED_READER "$radioPkg"
+          if [[ "$radioPkg" != none ]]; then
+            emulatorOnly shell settings put secure tts_default_synth cm.naxa.tv.test
+            emulatorOnly shell settings put secure enabled_accessibility_services "$reader"
+            emulatorOnly shell settings put secure accessibility_enabled 1
+            sleep 20
+            emulatorOnly shell input keyevent 3
+            sleep 4
+            emulatorOnly shell dumpsys accessibility | grep -Eq 'TalkBackService|FocusLabService' && echo TV_READER_LISTED || echo TV_READER_UNCONFIRMED
+            TV_ARGS="-e tvReader $radioPkg"
+            cases radio ProjectionJourney 145 "platformActions"
+            takeStats
+            if [[ "$radioPkg" != cm.naxa.tv.test ]]; then
+              emulatorOnly logcat -d -s TvRadioVoice:I | grep -F 'TV_STEP UTTERANCE ' > "$RUNNER_TEMP/voice-$API" || true
+              grep -q 'UTTERANCE tab bytes=' "$RUNNER_TEMP/voice-$API" || failures=1
+              grep -q 'UTTERANCE choice bytes=' "$RUNNER_TEMP/voice-$API" || failures=1
+            fi
+          else
+            echo TV_NO_READER_AVAILABLE
+            failures=1
+          fi
+          emulatorOnly shell settings delete secure enabled_accessibility_services
+          emulatorOnly shell settings put secure accessibility_enabled 0
+          emulatorOnly shell settings delete secure tts_default_synth
+          sleep 3
+          TV_ARGS=""
+          fi
           if [[ "$API" = 26 ]]; then
             cases pass0 ProjectionJourney 516 "mediaEvening13 mediaSeason13 mediaSport13 mediaLocalNews13 mediaAudio13 mediaAgenda13 mediaCopy13"
             takeStats
@@ -259,41 +296,37 @@ jobs:
             takeStats
             cases pass21 ProjectionJourney 516 "play13MediaConsent play13Audience play13Duo play13Registration play13Ruling viewerDraftJourney13 viewerLocalProfile13"
             takeStats
-            cases pass28 ProjectionJourney 448 "viewerSupportUnavailable13 familyRefusal13 childResumeRecoveryExit13 supportCopy13 operatorRoute13 inboxRoute13"
+            cases pass28 ProjectionJourney 516 "viewerSupportUnavailable13 familyRefusal13 childResumeRecoveryExit13 supportCopy13 operatorRoute13 inboxRoute13 micSubject13"
+            takeStats
+            cases pass35 ProjectionJourney 516 "guestInvited13 guestMuted13 privateCamera13 agendaChannel13 bulletinRoute13 offlineSync13 readableHistory13"
+            takeStats
+            cases pass42 ProjectionJourney 448 "updatePostpone13 liveWindowRoute13 socialVote13 liveRoom13 localRadio13 dictationRefusal13"
             takeStats
           fi
           if [[ "$API" = 35 ]]; then
-            cases pass0 ProjectionJourney 516 "mediaEvening13 mediaSeason13 mediaSport13 mediaLocalNews13 mediaAudio13 mediaAgenda13 mediaCopy13"
+            cases pass0 ProjectionJourney 516 "mediaEvening13 mediaSeason13 mediaLocalNews13 mediaAudio13 mediaAgenda13 mediaMosaic13 mediaShare13"
             takeStats
-            cases pass7 ProjectionJourney 516 "mediaMosaic13 mediaShare13 mediaDuo13 play13Fleet play13Race play13Oware play13Solitaire"
+            cases pass7 ProjectionJourney 516 "mediaDuo13 play13Fleet play13Race play13Oware play13Solitaire play13Eights play13Domino"
             takeStats
-            cases pass14 ProjectionJourney 516 "play13Eights play13Domino play13Cards play13Regional play13General play13Invitation play13Resume"
+            cases pass14 ProjectionJourney 516 "play13Cards play13Regional play13General play13Invitation play13Resume play13MediaConsent play13Audience"
             takeStats
-            cases pass21 ProjectionJourney 516 "play13MediaConsent play13Audience play13Duo play13Registration play13Ruling viewerDraftJourney13 viewerLocalProfile13"
+            cases pass21 ProjectionJourney 516 "play13Duo play13Registration play13Ruling viewerDraftJourney13 viewerLocalProfile13 viewerSupportUnavailable13 familyRefusal13"
             takeStats
-            cases pass28 ProjectionJourney 448 "viewerSupportUnavailable13 familyRefusal13 childResumeRecoveryExit13 supportCopy13 operatorRoute13 inboxRoute13"
+            cases pass28 ProjectionJourney 516 "childResumeRecoveryExit13 supportCopy13 operatorRoute13 inboxRoute13 micSubject13 guestInvited13 guestMuted13"
+            takeStats
+            cases pass35 ProjectionJourney 516 "privateCamera13 agendaChannel13 bulletinRoute13 offlineSync13 readableHistory13 updatePostpone13 liveWindowRoute13"
+            takeStats
+            cases pass42 ProjectionJourney 312 "socialVote13 liveRoom13 localRadio13 dictationRefusal13"
             takeStats
           fi
-          echo TV_SELECTED_READER "$radioPkg"
-          if [[ "$radioPkg" != none ]]; then
-            emulatorOnly shell settings put secure tts_default_synth cm.naxa.tv.test
-            emulatorOnly shell settings put secure enabled_accessibility_services "$reader"
-            emulatorOnly shell settings put secure accessibility_enabled 1
-            sleep 16
-            emulatorOnly shell input keyevent 3
+          if [[ "$API" == 35 ]]; then
+            test "$(emulatorOnly shell settings get global overlay_display_devices | tr -d '\r')" = null
+            displaySetting settings put global overlay_display_devices 640x480/160
             sleep 4
-            emulatorOnly shell dumpsys accessibility | grep -Eq 'TalkBackService|FocusLabService' && echo TV_READER_LISTED || echo TV_READER_UNCONFIRMED
-            TV_ARGS="-e tvReader $radioPkg"
-            cases radio ProjectionJourney 145 "platformActions"
+            TV_ARGS=""
+            cases display ProjectionJourney 132 "screenRoute13"
             takeStats
-            if [[ "$radioPkg" = com.google.android.marvin.talkback ]]; then
-              emulatorOnly logcat -d -s TvRadioVoice:I | grep -F 'TV_STEP UTTERANCE ' > "$RUNNER_TEMP/voice-$API" || true
-              grep -q 'UTTERANCE tab bytes=' "$RUNNER_TEMP/voice-$API" || failures=1
-              grep -q 'UTTERANCE choice bytes=' "$RUNNER_TEMP/voice-$API" || failures=1
-            fi
-          else
-            echo TV_NO_READER_AVAILABLE
-            failures=1
+            emulatorOnly shell settings delete global overlay_display_devices
           fi
           sort -u "$RUNNER_TEMP/tv-perf/$API.raw" > "$RUNNER_TEMP/tv-perf/$API.tsv"
 
@@ -309,11 +342,37 @@ jobs:
           emulator-boot-timeout: 260
           api-level: 26
           arch: x86_64
-          target: google_apis
+          target: default
           disable-animations: false
-          emulator-options: -no-window -no-snapshot -gpu swiftshader -feature -Vulkan -cores 2 -memory 2200 -noaudio -no-boot-anim -camera-back none
-          script: timeout -k 5 1320 bash check.sh
+          emulator-options: -no-window -no-snapshot -gpu swiftshader_indirect -feature -Vulkan -cores 2 -memory 2200 -noaudio -no-boot-anim -camera-back none
+          script: timeout -k 5 1770 bash check.sh
 
+      - name: Lecteur Android pour le seul émulateur 35
+        if: always() && steps.bank.outcome == 'success'
+        uses: actions/checkout@v4
+        with:
+          repository: google/talkback
+          ref: 229212fdf5842191d0a93fc95d9ca1423b346866
+          path: talkback
+          persist-credentials: false
+      - name: Compiler le lecteur indépendant du produit
+        if: always() && steps.bank.outcome == 'success'
+        working-directory: talkback
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          cd "$RUNNER_TEMP"
+          base=https://services.gradle.org/distributions/gradle-8.14.3-bin.zip
+          curl -fsSL --retry 2 "$base" -o reader.zip
+          echo "$(curl -fsSL --retry 2 "$base.sha256")  reader.zip" | sha256sum -c -
+          unzip -qo reader.zip
+          cd "$GITHUB_WORKSPACE/talkback"
+          "$RUNNER_TEMP/gradle-8.14.3/bin/gradle" --no-daemon --max-workers=2 :assemblePhoneDebug > "$RUNNER_TEMP/tb-build" 2>&1 || { grep -E '^e:|^> |Could not|FAILURE|What went wrong' "$RUNNER_TEMP/tb-build" | cut -c1-154 | tail -25; exit 1; }
+          mkdir -p "$RUNNER_TEMP/talkback"
+          cp build/outputs/apk/phone/debug/*.apk "$RUNNER_TEMP/talkback/talkback.apk"
+          sha256sum "$RUNNER_TEMP/talkback/talkback.apk"
       - name: Pilotes TV · API 35
         if: always() && steps.bank.outcome == 'success'
         uses: reactivecircus/android-emulator-runner@v2
@@ -323,8 +382,8 @@ jobs:
           arch: x86_64
           target: google_apis
           disable-animations: false
-          emulator-options: -no-window -no-snapshot -gpu swiftshader -feature -Vulkan -cores 2 -memory 2600 -noaudio -no-boot-anim -camera-back none
-          script: timeout -k 5 1280 bash check.sh
+          emulator-options: -no-window -no-snapshot -gpu swiftshader_indirect -feature -Vulkan -cores 2 -memory 3072 -noaudio -no-boot-anim -camera-back none
+          script: timeout -k 5 1770 bash check.sh
 
       - name: Conserver uniquement les relevés de recette chiffrés
         if: always() && steps.bank.outcome == 'success'
