@@ -1,5 +1,5 @@
-name: Edu Android · Référentiel natif
-run-name: Edu Android · versions et API
+name: Edu Android · Banc isolé
+run-name: Edu Android · Pilote de compatibilité
 on:
   push:
     branches: [work/edu-alpha07-0101]
@@ -7,53 +7,75 @@ on:
 permissions:
   contents: read
 jobs:
-  published:
+  android:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 40
     steps:
-      - name: Publications AndroidX, Kotlin et AGP
-        shell: python
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          cache-disabled: true
+          gradle-version: '9.9.4'
+      - name: Installer Android 37.2
         run: |
-          import hashlib,urllib.request as http,xml.etree.ElementTree as ET,re,concurrent.futures as cf
-          google='https://dl.google.com/dl/android/maven2/'
-          central='https://maven-central.storage-download.googleapis.com/maven2/'
-          lines="""androidx.navigation3 navigation3-runtime 1.3.0-alpha07
-          androidx.navigation3 navigation3-ui 1.3.0-alpha07
-          androidx.compose.animation animation 1.14.0-alpha03
-          androidx.compose.ui ui 1.14.0-alpha03
-          androidx.compose.runtime runtime 1.14.0-alpha03
-          androidx.compose.foundation foundation 1.14.0-alpha03
-          androidx.compose compose-bom-alpha 2026.12.00
-          androidx.compose.material3 material3 1.6.0-alpha03
-          androidx.compose.material3.adaptive adaptive 1.4.0-alpha03
-          androidx.activity activity-compose 1.14.0-alpha03
-          androidx.lifecycle lifecycle-runtime-compose 2.12.0-rc01
-          androidx.savedstate savedstate 1.6.0-rc01
-          androidx.navigationevent navigationevent 1.2.0
-          androidx.core core-ktx 1.20.0
-          androidx.room room-runtime 2.8.5
-          com.android.tools.build gradle 9.7.0-alpha02
-          org.jetbrains.kotlin kotlin-gradle-plugin 2.5.20-Beta1
-          org.jetbrains.kotlinx kotlinx-serialization-core 1.13.0""".splitlines()
-          def check(line):
-              group,artifact,target=line.split()
-              base=(central if group.startswith('org.') else google)+group.replace('.','/')+'/'+artifact+'/'
-              try:
-                  xml=http.urlopen(base+'maven-metadata.xml',timeout=40).read()
-                  versions=[e.text for e in ET.fromstring(xml).findall('.//version')]
-                  preview=[v for v in versions if re.search(r'alpha|beta|rc',v,re.I)]
-                  head=ET.fromstring(xml).findtext('.//latest')
-                  result=f"{artifact} target={target} latest={head} preview={preview[-1:]}"
-                  if target not in versions:return result+" ABSENT"
-                  pom=http.urlopen(base+target+'/'+artifact+'-'+target+'.pom',timeout=30).read()
-                  return result+' OK '+hashlib.sha256(pom).hexdigest()
-              except Exception as e:return artifact+' failed '+str(e)
-          with cf.ThreadPoolExecutor(4) as pool:results=list(pool.map(check,lines))
-          for r in results:print('PUBLICATION',r)
-          if not all(' OK ' in r for r in results):raise SystemExit('Exigences non résolues')
-      - name: Plateforme disponible
-        if: always()
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.2" "build-tools;37.0.0"
+      - name: Vérifier la chaîne sans code applicatif
         run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --list --channel=3 | grep -E 'platforms;android-37|build-tools;37|system-images;android-37' | head -40
-          curl -fsSL https://services.gradle.org/versions/current | grep '"version"'
-          curl -fsSL https://services.gradle.org/distributions/gradle-9.9.4-bin.zip.sha256
+          base=https://maven-central.storage-download.googleapis.com/maven2/
+          curl -fsSL "${base}com/google/devtools/ksp/symbol-processing-gradle-plugin/maven-metadata.xml" -o ksp.xml
+          ksp=$(python3 -c 'import xml.etree.ElementTree as e;print(e.parse("ksp.xml").findtext(".//latest"))')
+          echo "KSP=$ksp"
+          cat >settings.gradle.kts <<'END'
+          pluginManagement { repositories {google();maven("https://maven-central.storage-download.googleapis.com/maven2/");gradlePluginPortal()} }
+          dependencyResolutionManagement { repositories {google();maven("https://maven-central.storage-download.googleapis.com/maven2/")} }
+          rootProject.name="Bench"
+          END
+          mkdir -p src/main/java/cm/lab
+          echo '<manifest/>' >src/main/AndroidManifest.xml
+          echo 'android.useAndroidX=true' > gradle.properties
+          cat >build.gradle.kts <<'END'
+          plugins {
+              id("com.android.application") version "9.7.0-alpha03"
+              id("org.jetbrains.kotlin.plugin.compose") version "2.5.20-Beta1"
+              id("org.jetbrains.kotlin.plugin.serialization") version "2.5.20-Beta1"
+              id("com.google.devtools.ksp") version "KSP_TARGET"
+          }
+          android {
+              namespace="cm.lab"
+              compileSdk { version=release(37){minorApiLevel=2} }
+              defaultConfig { minSdk=26;targetSdk=37 }
+              compileOptions { sourceCompatibility=JavaVersion.VERSION_17;targetCompatibility=JavaVersion.VERSION_17 }
+              buildFeatures { compose=true;buildConfig=true;resValues=true }
+          }
+          dependencies {
+              implementation(platform("androidx.compose:compose-bom-alpha:2026.12.01"))
+              implementation("androidx.compose.material3:material3:1.6.0-alpha03")
+              implementation("androidx.activity:activity-compose:1.14.0-alpha03")
+              implementation("androidx.compose.animation:animation:1.14.0-alpha03")
+              implementation("androidx.navigation3:navigation3-ui:1.3.0-alpha07")
+              implementation("androidx.navigation3:navigation3-runtime:1.3.0-alpha07")
+              implementation("androidx.room:room-runtime:2.8.5")
+              ksp("androidx.room:room-compiler:2.8.5")
+              implementation("org.jetbrains.kotlinx:kotlinx-serialization-core:1.13.0")
+          }
+          END
+          sed -i "s/KSP_TARGET/$ksp/g" build.gradle.kts
+          cat >src/main/java/cm/lab/Pilot.kt <<'END'
+          package cm.lab
+          import androidx.navigation3.runtime.*
+          import androidx.navigation3.ui.NavDisplay
+          import androidx.compose.runtime.Composable
+          import kotlinx.serialization.Serializable
+          @Serializable data object Root:NavKey
+          @Composable fun Pilot(){
+              val path=rememberNavBackStack(Root)
+              NavDisplay(backStack=path,onBack={if(path.size>1)path.removeAt(path.lastIndex)},entryProvider=entryProvider{
+                  entry<Root>{androidx.compose.material3.Text("Android")}
+              })
+          }
+          END
+          gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g assembleRelease
+          gradle -q dependencies --configuration releaseRuntimeClasspath | grep -E 'androidx.navigation3:|androidx.compose.animation:animation:|kotlin-stdlib:' | sort -u | head -22
