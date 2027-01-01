@@ -55,7 +55,7 @@ jobs:
           from cryptography.hazmat.primitives.kdf.hkdf import HKDF
           from cryptography.hazmat.primitives.ciphers.aead import AESGCM
           run=os.environ['GITHUB_RUN_ID']
-          context=b'7406dbe17cb0f90e7fe3418f444234281b038ea7'
+          context=b'9bcbacb1b5148264a7f38027fa57451d1b63169b'
           def get(path):
               url='https://api.github.com/repos/'+os.environ['GITHUB_REPOSITORY']+'/contents/'+path+'?ref=work%2Fnaxa-tv-motion-0101'
               req=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github.raw+json','Cache-Control':'no-cache'})
@@ -70,7 +70,7 @@ jobs:
           shared=key.exchange(X25519PublicKey.from_public_bytes(payload[:32]))
           cipher=AESGCM(HKDF(hashes.SHA256(),32,None,context).derive(shared))
           pack=cipher.decrypt(payload[32:44],payload[44:],context)
-          assert hashlib.sha256(pack).hexdigest()=='3d29ef144bda94acf92aa08c4a7142f03aa05b6bcd3f04ab6394caf66bf4cbc6'
+          assert hashlib.sha256(pack).hexdigest()=='26d6b2ee45699e32c3a4c739de67ebf71ee68df8f6dd820e36eb9cee52608349'
           obj=json.loads(zlib.decompress(pack))
           assert obj['sha'].encode()==context and set(obj['files'])==set(obj['manifest'])
           tv=Path('tv')
@@ -96,7 +96,7 @@ jobs:
           mkdir -p app/src/androidTest/assets
           ffmpeg -v error -nostdin -f lavfi -i 'testsrc2=size=320x176:rate=15' -t 75 -an -c:v libx264 -profile:v baseline -preset ultrafast -crf 36 -movflags faststart -pix_fmt yuv420p app/src/androidTest/assets/resume26.mp4
           sha256sum app/src/androidTest/assets/resume26.mp4
-          gradle --no-daemon --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process :app:assembleDebugAndroidTest :app:assembleDebug :app:dependencies --configuration releaseRuntimeClasspath > "$RUNNER_TEMP/build" 2>&1 || { grep -E '^e:|^\* |^> |^ +>|Could not|^Build file|^Script ' "$RUNNER_TEMP/build" | tail -70; sed -n '/^\* What went wrong:/,/^\* Try:/p' "$RUNNER_TEMP/build" | head -38; exit 1; }
+          gradle --no-daemon --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process :app:assembleDebugAndroidTest :app:assembleDebug :app:assembleRelease :app:dependencies --configuration releaseRuntimeClasspath > "$RUNNER_TEMP/build" 2>&1 || { grep -E '^e:|^\* |^> |^ +>|Could not|^Build file|^Script ' "$RUNNER_TEMP/build" | tail -70; sed -n '/^\* What went wrong:/,/^\* Try:/p' "$RUNNER_TEMP/build" | head -38; exit 1; }
           grep -E 'androidx\.(navigation3|compose.animation|compose.ui:ui:|compose.material3:material3:|credentials|activity:activity-compose|media3:media3-ui|window:window|lifecycle:lifecycle-runtime-compose)|BUILD SUCCESSFUL' "$RUNNER_TEMP/build" | sed -E 's/^.*--- //' | sort -u | sed -n "1,100p"
           find app/build/outputs/apk -type f -name '*.apk' -exec sha256sum {} +
       - name: Préparer les parcours isolés
@@ -120,19 +120,29 @@ jobs:
           emulatorOnly shell wm density 300
           emulatorOnly shell settings put global animator_duration_scale 1
           emulatorOnly shell settings put global transition_animation_scale 1
-          emulatorOnly logcat -c
+          # Clean emulator from this job only. Never rely on log clearing for test execution.
           failures=0
-          echo TV_LECTURE_BEGIN "$API"
-          timeout -k 2 42 adb -s emulator-5554 shell screenrecord --bit-rate 300000 --time-limit 32 --size 360x760 /sdcard/projection.mp4 </dev/null > "$RUNNER_TEMP/video-$API" 2>&1 &
+          function exercise() {
+            label="$1"
+            tests="$2"
+            budget="$3"
+            result="$RUNNER_TEMP/result-$API-$1"
+            echo "TV_CHECK_BEGIN $API $label"
+            timeout -k 3 "$budget" adb -s emulator-5554 shell am instrument -w -r -e class "$tests" cm.naxa.tv.test/androidx.test.runner.AndroidJUnitRunner | tr -d '\r' > "$result" || failures=1
+            grep -E '^INSTRUMENTATION_STATUS: (test|current|stack)=|^INSTRUMENTATION_STATUS_CODE: |ProjectionJourney.kt:|INSTRUMENTATION_RESULT: shortMsg|^OK |^Tests run:|^INSTRUMENTATION_FAILED|^FAILURES|^Time:|AssertionError:|^java.lang.' "$result" | cut -c1-154 | tail -160 || true
+            grep -q '^OK (' "$result" || failures=1
+            timeout -k 2 9 adb -s emulator-5554 shell am force-stop cm.naxa.tv || failures=1
+            echo "TV_CHECK_END $API $label"
+          }
+          exercise launcher cm.naxa.tv.ProjectionLaunch 55
+          timeout -k 2 102 adb -s emulator-5554 shell screenrecord --bit-rate 340000 --time-limit 92 --size 360x760 /sdcard/projection.mp4 </dev/null > "$RUNNER_TEMP/video-$API" 2>&1 &
           pid=$!
-          timeout -k 2 105 adb -s emulator-5554 shell am instrument -w -r -e class cm.naxa.tv.ProjectionJourney#localReplay cm.naxa.tv.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/results-$API" || failures=1
-          emulatorOnly shell am force-stop cm.naxa.tv
-          echo TV_LECTURE_END "$API"
-          grep -E 'INSTRUMENTATION_STATUS: (test|current)=|INSTRUMENTATION_STATUS_CODE: |ProjectionJourney.kt:|INSTRUMENTATION_STATUS: stack=|INSTRUMENTATION_RESULT: shortMsg|^OK |^Tests run:|^INSTRUMENTATION_FAILED|FAILURES|^Time:|AssertionError:|^java.lang.' "$RUNNER_TEMP/results-$API" | cut -c1-185 | tail -150 || true
-          grep -q '^OK (' "$RUNNER_TEMP/results-$API" || failures=1
-          emulatorOnly logcat -d -s TvReview:I | grep -E 'TV_STEP|FRAME' || true
-          emulatorOnly logcat -d -b crash | grep 'cm.naxa.tv' | head -5 | cut -c1-135 || true
-          emulatorOnly shell dumpsys meminfo cm.naxa.tv | grep -E 'TOTAL PSS|TOTAL RSS' || true
+          exercise player cm.naxa.tv.ProjectionJourney#localReplay 92
+          exercise access cm.naxa.tv.ProjectionJourney#publicNight,cm.naxa.tv.ProjectionJourney#publicLarge,cm.naxa.tv.ProjectionJourney#settingsAndPrivacy 85
+          exercise discovery cm.naxa.tv.ProjectionJourney#editorial,cm.naxa.tv.ProjectionJourney#menuAndSearch,cm.naxa.tv.ProjectionJourney#dayGuide,cm.naxa.tv.ProjectionJourney#restoringChapter 113
+          exercise profile cm.naxa.tv.ProjectionJourney#shelves,cm.naxa.tv.ProjectionJourney#gameRules,cm.naxa.tv.ProjectionJourney#rtlLarge,cm.naxa.tv.ProjectionJourney#offlineScope,cm.naxa.tv.ProjectionJourney#familyScope 125
+          timeout -k 2 10 adb -s emulator-5554 logcat -d -s TvReview:I | grep -E 'TV_STEP|FRAME' || true
+          timeout -k 2 10 adb -s emulator-5554 logcat -d -b crash | grep 'cm.naxa.tv' | head -9 | cut -c1-135 || true
           wait "$pid" || true
           emulatorOnly pull /sdcard/projection.mp4 "$OUT/movie.mp4" || true
           for name in $(emulatorOnly shell run-as cm.naxa.tv ls files/projection | tr -d '\r'); do
@@ -155,7 +165,10 @@ jobs:
               crypt=AESGCM(hashlib.sha256(b'tv-motion'+shared).digest()).encrypt(salt,raw,name.encode())
               data=base64.b64encode(key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw)+salt+crypt).decode()
               print('PROOF27',name,len(raw),hashlib.sha256(raw).hexdigest())
-              for n in range(0,len(data),4500):print('FRAME27',name,n,data[n:n+4500])
+              safe=Path(os.environ['RUNNER_TEMP'])/'projection-sealed'
+              safe.mkdir(exist_ok=True)
+              (safe/(name+'.sealed')).write_bytes(base64.b64decode(data))
+              (safe/(name+'.sha256')).write_text(hashlib.sha256(raw).hexdigest()+'  '+name+'\n')
           FRAMES
           exit "$failures"
           END
@@ -169,7 +182,7 @@ jobs:
           target: default
           disable-animations: false
           emulator-options: -no-window -no-snapshot -gpu swiftshader -memory 3072 -noaudio -no-boot-anim -camera-back none
-          script: timeout -k 5 185 bash check.sh
+          script: timeout -k 5 531 bash check.sh
 
       - name: Pilotes TV · API 26
         if: always() && steps.bank.outcome == 'success'
@@ -181,4 +194,13 @@ jobs:
           target: default
           disable-animations: false
           emulator-options: -no-window -no-snapshot -gpu swiftshader -memory 3072 -noaudio -no-boot-anim -camera-back none
-          script: timeout -k 5 185 bash check.sh
+          script: timeout -k 5 531 bash check.sh
+
+      - name: Conserver uniquement les relevés de recette chiffrés
+        if: always() && steps.bank.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: tv-projection-27-sealed
+          path: ${{ runner.temp }}/projection-sealed
+          if-no-files-found: warn
+          retention-days: 4
