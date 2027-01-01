@@ -44,3 +44,25 @@ class MailPilot27 {
   ui.runOnIdle { check(Vault(ui.activity).restore().isNotBlank()) }
  }
 }
+
+class PilotWindow27 : android.app.Activity(){
+ override fun onCreate(state:android.os.Bundle?){
+  super.onCreate(state)
+  val args=android.os.Bundle().apply{
+   putString("class","cm.naxa.tv.MailPilot27")
+   putString("listener","cm.naxa.tv.PilotResult27")
+  }
+  val started=startInstrumentation(android.content.ComponentName("cm.naxa.tv.test","androidx.test.runner.AndroidJUnitRunner"),null,args)
+  android.util.Log.i("Mail27","TEST_START_"+started)
+ }
+}
+class PilotResult27 : org.junit.runner.notification.RunListener(){
+ override fun testFailure(f:org.junit.runner.notification.Failure){
+  val pos=f.exception.stackTrace.firstOrNull{it.fileName=="MailPilot27.kt"}?.lineNumber
+  android.util.Log.i("Mail27","FAIL_"+f.exception.javaClass.simpleName+"_"+pos)
+ }
+ override fun testRunFinished(r:org.junit.runner.Result){
+  val done=r.runCount==1 && r.failureCount==0 && r.ignoreCount==0 && r.assumptionFailureCount==0
+  android.util.Log.i("Mail27","TEST_DONE_"+done)
+ }
+}

@@ -35,11 +35,15 @@ def run():
         call('cp /storage/'+mount.group(1)+'/'+name+'.apk '+apk)
         assert 'Success' in call('pm install -t '+apk)
     print('TV27_INSTALLED',flush=True)
-    result=call('am instrument -w -r -e class cm.naxa.tv.MailPilot27 cm.naxa.tv.test/androidx.test.runner.AndroidJUnitRunner')
-    if 'OK (1 test)' not in result:
-        print(re.findall(r'[A-Za-z]+Exception|[A-Za-z]+Error|MailPilot27.kt:[0-9]+|INSTRUMENTATION_CODE: [-0-9]+|Permission Denial|Process crashed|not found',result)[:18])
-        traces=call("logcat -d -v brief -s Mail27:I AndroidRuntime:E TestRunner:E")
-        print(re.findall(r'MAIL_STAGE_[A-Z_]+|[A-Za-z]+Exception|[A-Za-z]+Error|MailPilot27.kt:[0-9]+',traces)[-18:])
+    call("am start -n cm.naxa.tv.test/cm.naxa.tv.PilotWindow27")
+    for attempt in range(145):
+        time.sleep(1)
+        result=call('logcat -d -v brief -s Mail27:I')
+        if 'TEST_DONE_' in result or 'TEST_START_false' in result:break
+    print(re.findall(r'TEST_(?:START|DONE)_(?:true|false)|MAIL_STAGE_[A-Z_]+|FAIL_[A-Za-z]+_[0-9a-z]+',result),flush=True)
+    if "TEST_DONE_true" not in result or 'MAIL_STAGE_CORRECT' not in result:
+        traces=call("logcat -d -v brief -s AndroidRuntime:E TestRunner:E AndroidJUnitRunner:E")
+        print(re.findall(r'[A-Za-z]+Exception|[A-Za-z]+Error|MailPilot27.kt:[0-9]+',traces)[-18:])
         raise RuntimeError('test failed')
     print('TV27_UI_SUCCESS')
 try:
