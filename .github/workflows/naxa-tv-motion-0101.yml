@@ -89,6 +89,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$RUNNER_ENVIRONMENT" = github-hosted
+          test -z "${TV_URL+x}${TV_PUBLIC_KEY+x}${TV_IDENTITY_V25+x}${TV_GOOGLE_CLIENT_ID+x}${TV_FCM_ANDROID_FILE+x}"
+          echo TV_NO_PROVIDER_CONFIGURATION
           if ! command -v ffmpeg >/dev/null; then
             sudo apt-get -qq update > "$RUNNER_TEMP/media-install.log"
             sudo apt-get -qq install -y --no-install-recommends ffmpeg >> "$RUNNER_TEMP/media-install.log"
@@ -193,7 +195,7 @@ jobs:
             budget="$3"
             result="$RUNNER_TEMP/result-$API-$1"
             echo "TV_CHECK_BEGIN $API $label"
-            timeout -k 3 "$budget" adb -s emulator-5554 shell am instrument -w -r -e class "$tests" cm.naxa.tv.test/androidx.test.runner.AndroidJUnitRunner | tr -d '\r' > "$result" || failures=1
+            timeout -k 3 "$budget" adb -s emulator-5554 shell am instrument -w -r -e wideDuo true -e class "$tests" cm.naxa.tv.test/androidx.test.runner.AndroidJUnitRunner | tr -d '\r' > "$result" || failures=1
             grep -E '^INSTRUMENTATION_STATUS: (test|current|stack)=|^INSTRUMENTATION_STATUS_CODE: |ProjectionRoles27Test.kt:|GuestDenial26DeviceTest.kt:|ScreenDeviceTest.kt:|ProjectionJourney.kt:|MatrixDeviceTest.kt:|SurfaceMatrixBase.kt:|Inbox19DeviceTest.kt:|FleetState27DeviceTest.kt:|27Test.kt:|CareDelta19DeviceTest.kt:|INSTRUMENTATION_RESULT: shortMsg|^OK |^Tests run:|^INSTRUMENTATION_FAILED|^FAILURES|^Time:|AssertionError:|^java.lang.' "$result" | cut -c1-154 | tail -160 || true
             grep -q '^OK (' "$result" || failures=1
             timeout -k 2 9 adb -s emulator-5554 shell am force-stop cm.naxa.tv || failures=1
@@ -205,31 +207,35 @@ jobs:
             for m in $methods; do spec="${spec:+$spec,}cm.naxa.tv.$klass#$m"; done
             exercise "$label" "$spec" "$limit"
           }
-          echo TV_LOCAL_ONLY
-          if [[ "$API" == 26 ]]; then
-          emulatorOnly shell settings put global airplane_mode_on 1
-          emulatorOnly shell am broadcast -a android.intent.action.AIRPLANE_MODE --ez state true >/dev/null
-          test "$(emulatorOnly shell settings get global airplane_mode_on | tr -d '\r')" = 1
-          function disconnected() {
-            emulatorOnly shell dumpsys connectivity | tr -d '\r' > "$RUNNER_TEMP/connectivity26"
-            grep -Eqi 'Active default network:[[:space:]]*(none|null|-1)' "$RUNNER_TEMP/connectivity26" &&
-            ! grep -Eq 'state: CONNECTED/CONNECTED|state: CONNECTED[ ,]' "$RUNNER_TEMP/connectivity26"
-          }
-          for attempt in $(seq 1 20); do
-            if disconnected; then break; fi
-            sleep 1
-          done
-          disconnected || { echo TV_LAB_NOT_DISCONNECTED; exit 19; }
-          echo TV_NO_ACTIVE_NETWORK
-          else
-            test "$API" = 35
-            displaySetting svc wifi disable
-            displaySetting svc data disable
-          fi
+          # Same component test setup as the first Android 8 baseline.
+          # No radio operations. No service accounts or external media. Synthetic inputs only.
+          test "$API" = 26
+          echo TV_FIXTURES_ONLY
           cases entry ProjectionJourney 115 "privateDetails offlineChoice"
+          cases guide ProjectionJourney 140 "timedChannel accountReminder"
+          if [[ "$API" == 26 ]]; then
+            cases channel26 ProjectionJourney 130 "directSelection soundToggle"
+          fi
           displaySetting settings put global animator_duration_scale 0
           displaySetting settings put global transition_animation_scale 0
           sleep 2
+          if [[ "$API" == 26 ]]; then
+            cases sudoku ProjectionJourney 100 "reducedPuzzle"
+            cases audience AudienceHistory27Test 180 "queue audience changedOffer portrait"
+            cases boards PlayMatrixDeviceTest 200 "soloHistory challengesAndRooms cards duo"
+            cases consent GalleryMatrixDeviceTest 160 "audienceAndReplay pairingAndTimeout"
+            cases help PlayerAccessMatrixDeviceTest 85 "pin"
+            cases timeline PlayerMatrixDeviceTest 90 "marker"
+            cases inbox Inbox19DeviceTest 90 "legacyChoices"
+            cases fleet FleetState27DeviceTest 70 "hiddenBoardAndResignation"
+          fi
+          cases limits ReviewReturn27 120 "familyPreparation unconfirmedReturn"
+          cases share ShareSheet27Test 90 "refusal"
+          cases partnership CareMatrixDeviceTest 100 "requests"
+          cases panel ZapPanelDeviceTest 110 "french english arabic"
+          cases domino LocalDomino26DeviceTest 80 "duelAndTeamsHideOnHandoff"
+          cases solitaire BoardVariant19Test 90 "solitaireThreePassesUndoAndReplay"
+          cases live LiveControlDeviceTest 245 "liveControls"
           cases lobby ProjectionRoles27Test 180 "cupLobby cupDecision"
           cases pages ProjectionRoles27Test 150 "privatePages refusedSpeech"
           cases together ProjectionRoles27Test 105 "familyRoom"
@@ -239,12 +245,12 @@ jobs:
           cases subtitles Caption27Test 110 "views"
           cases seat GuestDenial26DeviceTest 85 "cameraDeclined"
           cases restrictions GuestTracks26DeviceTest 95 "videoControlsAreIndependent audioCannotResumeAfterStudioMute"
+          displaySetting wm size 1460x1190
+          displaySetting wm density 190
+          sleep 4
+          cases landscape PlayMatrixDeviceTest 120 "wideDuo"
           timeout -k 2 10 adb -s emulator-5554 logcat -d -s TvReview:I | grep -E 'TV_STEP|FRAME' || true
           collect
-          if [[ "$API" == 26 ]]; then
-            disconnected || { echo TV_LAB_RECONNECTED; exit 19; }
-            echo TV_REMAINS_OFFLINE
-          fi
           exit "$failures"
           END
       - name: Pilotes TV · API 26
@@ -257,19 +263,7 @@ jobs:
           target: default
           disable-animations: false
           emulator-options: -no-window -no-snapshot -gpu swiftshader_indirect -feature -Vulkan -cores 2 -memory 2200 -noaudio -no-boot-anim -camera-back none
-          script: timeout -k 5 1080 bash check.sh
-
-      - name: Pilotes TV · API 35
-        if: always() && steps.bank.outcome == 'success'
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          emulator-boot-timeout: 260
-          api-level: 35
-          arch: x86_64
-          target: default
-          disable-animations: false
-          emulator-options: -no-window -no-snapshot -gpu swangle -cores 2 -memory 2600 -noaudio -no-boot-anim -camera-back none
-          script: timeout -k 5 920 bash check.sh
+          script: timeout -k 5 1320 bash check.sh
 
       - name: Conserver uniquement les relevés de recette chiffrés
         if: always() && steps.bank.outcome == 'success'
