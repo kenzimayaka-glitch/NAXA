@@ -19,6 +19,7 @@ class MailPilot27 {
  private fun click(tag:String){ show(tag);view(tag).assertIsEnabled().performClick() }
  private fun edit(tag:String,s:String){show(tag);view(tag).performTextReplacement(s)}
  @Test fun fromLauncher(){
+  android.util.Log.i("Mail27","MAIL_STAGE_MAIN")
   check(BuildConfig.DEBUG && BuildConfig.TV_URL=="https://10.0.2.2:9443" && BuildConfig.TV_IDENTITY_V25)
   waitFor("list")
   android.util.Log.i("Mail27","MAIL_STAGE_FORM")
@@ -30,7 +31,8 @@ class MailPilot27 {
   click("guardian")
   click("submit")
   android.util.Log.i("Mail27","MAIL_STAGE_BEGIN")
-  waitFor("code")
+  ui.waitUntil(30000){ui.onAllNodesWithTag("access-code").fetchSemanticsNodes().isNotEmpty() || ui.onAllNodesWithTag("access-error").fetchSemanticsNodes().isNotEmpty()}
+  view("code").assertExists()
   val otp=URL(BuildConfig.TV_URL+"/fixture/inbox").openStream().bufferedReader().use{it.readText()}
   check(otp.matches(Regex("[0-9]{6}")))
   edit("code",(if(otp.first()=='0')"1" else "0")+otp.drop(1))
@@ -57,6 +59,13 @@ class PilotWindow27 : android.app.Activity(){
  }
 }
 class PilotResult27 : org.junit.runner.notification.RunListener(){
+ override fun testStarted(d:org.junit.runner.Description){
+  if(!HostedWindow.foreground)android.util.Log.i("Mail27","MAIL_STAGE_FOREGROUND")
+  val until=android.os.SystemClock.elapsedRealtime()+24000L
+  while(!HostedWindow.foreground && android.os.SystemClock.elapsedRealtime()<until)Thread.sleep(100)
+  check(HostedWindow.foreground)
+  android.util.Log.i("Mail27","MAIL_STAGE_VISIBLE")
+ }
  override fun testFailure(f:org.junit.runner.notification.Failure){
   val pos=f.exception.stackTrace.firstOrNull{it.fileName=="MailPilot27.kt"}?.lineNumber
   android.util.Log.i("Mail27","FAIL_"+f.exception.javaClass.simpleName+"_"+pos)

@@ -36,9 +36,13 @@ def run():
         assert 'Success' in call('pm install -t '+apk)
     print('TV27_INSTALLED',flush=True)
     call("am start -n cm.naxa.tv.test/cm.naxa.tv.PilotWindow27")
+    foreground=False
     for attempt in range(145):
         time.sleep(1)
         result=call('logcat -d -v brief -s Mail27:I')
+        if not foreground and 'MAIL_STAGE_FOREGROUND' in result:
+            call('am start -W -n cm.naxa.tv/.HostedWindow')
+            foreground=True
         if 'TEST_DONE_' in result or 'TEST_START_false' in result:break
     print(re.findall(r'TEST_(?:START|DONE)_(?:true|false)|MAIL_STAGE_[A-Z_]+|FAIL_[A-Za-z]+_[0-9a-z]+',result),flush=True)
     if "TEST_DONE_true" not in result or 'MAIL_STAGE_CORRECT' not in result:
