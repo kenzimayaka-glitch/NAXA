@@ -10,53 +10,66 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
-      - name: Official toolchain and AndroidX metadata
+      - name: Android 37.2 and Gradle
         run: |
-          python3 - <<'PY'
-          from urllib.request import urlopen
-          import hashlib,re,concurrent.futures as cf
-          from xml.etree import ElementTree as et
-          def read(url):
-              with urlopen(url,timeout=25) as data: return data.read()
-          def check(q):
-              coord,ref=q.split()
-              group,a=coord.split(':')
-              base=('https://dl.google.com/dl/android/maven2/' if group.startswith(('androidx','com.android')) else 'https://repo.maven.apache.org/maven2/')+group.replace('.','/')+'/'+a+'/'
-              try:
-                  m=et.fromstring(read(base+'maven-metadata.xml'))
-                  versions=[n.text for n in m.findall('versioning/versions/version')]
-                  last=[v for v in versions if re.search('(?i)alpha|beta|rc',v)]
-                  print('GDDEP',coord,ref,ref in versions,last[-1:] or '-',versions[-1],flush=True)
-                  if ref in versions and (a in ['navigation3-runtime','navigation3-ui','animation','animation-core','material3']):
-                      b=read(base+ref+'/'+a+'-'+ref+'-sources.jar')
-                      print('GDAPI',a,len(b),hashlib.sha256(b).hexdigest())
-                      import zipfile,io
-                      z=zipfile.ZipFile(io.BytesIO(b))
-                      for p in z.namelist():
-                          if p.endswith(('NavDisplay.kt','MutableContentTransform.kt','NavEntry.kt')):
-                              txt=z.read(p).decode()
-                              for ln in txt.splitlines():
-                                  if re.search(r'public (fun|class|var|val)|predictivePopTransformSpec:|predictivePopTransitionSpec:',ln): print('GDSIG',a,ln.strip()[:145])
-              except Exception as e: print('GDERR',coord,str(e)[:80])
-          with cf.ThreadPoolExecutor(4) as pool:
-              list(pool.map(check,'''androidx.navigation3:navigation3-ui 1.3.0-alpha07
-          androidx.navigation3:navigation3-runtime 1.3.0-alpha07
-          androidx.compose:compose-bom-alpha 2026.12.00
-          androidx.compose.animation:animation 1.14.0-alpha03
-          androidx.compose.animation:animation-core 1.14.0-alpha03
-          androidx.compose.ui:ui 1.14.0-alpha03
-          androidx.compose.runtime:runtime 1.14.0-alpha03
-          androidx.compose.foundation:foundation 1.14.0-alpha03
-          androidx.compose.material3:material3 1.6.0-alpha03
-          androidx.activity:activity-compose 1.14.0-alpha03
-          androidx.lifecycle:lifecycle-runtime 2.12.0-rc01
-          androidx.savedstate:savedstate 1.6.0-rc01
-          androidx.navigationevent:navigationevent 1.2.0
-          androidx.compose.material3.adaptive:adaptive 1.4.0-alpha03
-          androidx.room:room-runtime 2.8.5
-          com.android.tools.build:gradle 9.7.0-alpha02
-          org.jetbrains.kotlin:kotlin-gradle-plugin 2.5.20-Beta1
-          com.google.devtools.ksp:symbol-processing-gradle-plugin 2.2.21-2.0.4'''.splitlines()))
-          PY
-          curl -fsSL https://services.gradle.org/versions/current | python3 -c 'import json,sys;print("GDGRADLE",json.load(sys.stdin)["version"])'
-          sdkmanager --list | grep -F 'platforms;android-37' | head -10
+          set -euo pipefail
+          sdk="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          "$sdk" --list > available
+          grep 'platforms;android-37' available
+          "$sdk" --install 'platforms;android-37.2'
+          curl -fsSL https://services.gradle.org/distributions/gradle-9.9.4-bin.zip -o g.zip
+          echo "$(curl -fsSL https://services.gradle.org/distributions/gradle-9.9.4-bin.zip.sha256)  g.zip" | tee checksum | sha256sum -c -
+          cat checksum
+          unzip -q g.zip
+      - name: Compile isolated preview and report resolved artifacts
+        run: |
+          set -eu
+          echo 'pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name="PreviewProbe"' > settings.gradle.kts
+          printf 'android.useAndroidX=true\norg.gradle.jvmargs=-Xmx4g\n' >gradle.properties
+          cat >build.gradle.kts <<'GRADLE'
+          plugins {
+            id("com.android.application") version "9.7.0-alpha03"
+            id("org.jetbrains.kotlin.plugin.compose") version "2.5.20-Beta1"
+            id("com.google.devtools.ksp") version "2.3.16"
+          }
+          android {
+            namespace="example.probe"
+            compileSdk { version=release(37){minorApiLevel=2} }
+            defaultConfig { minSdk=26; targetSdk=35 }
+            buildFeatures { compose=true }
+            compileOptions { sourceCompatibility=JavaVersion.VERSION_17;targetCompatibility=JavaVersion.VERSION_17 }
+          }
+          dependencies {
+            implementation(platform("androidx.compose:compose-bom-alpha:2026.12.01"))
+            implementation("androidx.compose.animation:animation:1.14.0-alpha03")
+            implementation("androidx.compose.material3:material3:1.6.0-alpha03")
+            implementation("androidx.compose.material3.adaptive:adaptive:1.4.0-alpha03")
+            implementation("androidx.activity:activity-compose:1.14.0-alpha03")
+            implementation("androidx.navigation3:navigation3-runtime:1.3.0-alpha07")
+            implementation("androidx.navigation3:navigation3-ui:1.3.0-alpha07")
+            implementation("androidx.room:room-runtime:2.8.5")
+            ksp("androidx.room:room-compiler:2.8.5")
+          }
+          GRADLE
+          mkdir -p src/main/java/example/probe
+          echo '<manifest><application/></manifest>' >src/main/AndroidManifest.xml
+          cat >src/main/java/example/probe/P.kt <<'KT'
+          package example.probe
+          import androidx.compose.runtime.Composable
+          import androidx.compose.material3.Text
+          import androidx.navigation3.runtime.*
+          import androidx.navigation3.ui.NavDisplay
+          import androidx.compose.animation.*
+          import androidx.compose.animation.core.*
+          data object Root : NavKey
+          @Composable fun Host() {
+              NavDisplay(backStack=listOf(Root),onBack={},entryProvider={NavEntry(it){Text("A")}},
+                 predictivePopTransitionSpec={ fadeIn(tween(150)) togetherWith fadeOut(tween(150)) })
+          }
+          KT
+          gradle-9.9.4/bin/gradle --no-daemon --console plain :compileReleaseKotlin :checkReleaseAarMetadata
+          gradle-9.9.4/bin/gradle --no-daemon dependencies --configuration releaseRuntimeClasspath > report
+          grep -oE 'androidx\.[a-z.0-9-]+:[a-z0-9.-]+:[^ ]+( -> [^ ]+)?' report | sort -u
+          find ~/.gradle/caches/modules-2/files-2.1 -type f -name '*.aar' | sort | xargs sha256sum | sed 's|  .*/|  |'
