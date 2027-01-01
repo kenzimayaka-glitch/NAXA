@@ -1,49 +1,111 @@
-name: My NAXA · compatibilité Navigation 3 depuis Google Maven
+name: My NAXA · piles de présentation sans session
 on:
   push:
     branches: [qualification/my-naxa-ui-20270101]
     paths: ['.github/workflows/mn-desk-0101.yml']
 permissions: {}
 jobs:
-  metadata:
+  stacks:
     runs-on: ubuntu-24.04
-    timeout-minutes: 4
+    timeout-minutes: 5
     steps:
-      - name: POM Android, API published and minimum build requirements
+      - name: Kotlin destination keys only
+        run: |
+          cat > DeskStacks.kt <<'KT'
+          package cm.naxa.mynaxa
+          
+          // Per-window history contains destination keys only. Never put form values, contacts,
+          // link arguments or receipts in it. Recreate the object when the set of screens changes.
+          internal class DeskStacks<T:Any> private constructor(
+              private val destinations:List<T>,
+              val tab:T,
+              private val branches:Map<T,List<T>>
+          ) {
+              constructor(ordered:List<T>):this(ordered.toList(),ordered.first(),emptyMap()) {
+                  require(ordered.size>=5 && ordered.distinct().size==ordered.size)
+              }
+              private val home=destinations.first()
+              private val tabs=destinations.take(5)
+              val stack:List<T> = branches[tab] ?: root(tab)
+          
+              private fun root(t:T):List<T> = if(t==home) listOf(home) else listOf(home,t)
+          
+              // Selecting an inactive tab resumes its last location. A shortcut or a
+              // link always goes to exactly the requested screen, never to an old child.
+              fun open(destination:T,fromTab:Boolean=false):DeskStacks<T> {
+                  if(destination !in destinations || fromTab && destination !in tabs) return this
+                  if(destination in tabs) {
+                      if(fromTab && destination!=tab && destination!=home)
+                          return DeskStacks(destinations,destination,branches)
+                      return DeskStacks(destinations,destination,branches+(destination to root(destination)))
+                  }
+                  val index=stack.indexOf(destination)
+                  val next=if(index<0) stack+destination else stack.take(index+1)
+                  return DeskStacks(destinations,tab,branches+(tab to next))
+              }
+          
+              // A result from an interrupted transition may not pop a newer destination.
+              fun pop(expected:DeskStacks<T>):DeskStacks<T> {
+                  if(expected!==this || stack.size<=1) return this
+                  val next=stack.dropLast(1)
+                  if(next.size==1) return DeskStacks(destinations,home,branches-tab-home)
+                  return DeskStacks(destinations,tab,branches+(tab to next))
+              }
+          }
+          KT
+          cat > Demo.kt <<'KT'
+          package cm.naxa.mynaxa
+          fun main() {
+              val keys=(0..9).toList()
+              val origin=DeskStacks(keys)
+              check(origin.stack==listOf(0))
+              val nested=origin.open(1,true).open(6).open(7)
+              check(nested.stack==listOf(0,1,6,7))
+              val second=nested.open(2,true).open(8)
+              val resumed=second.open(1,true)
+              check(resumed.stack==nested.stack && resumed.tab==1)
+              check(resumed.open(2,true).stack==second.stack)
+              check(resumed.open(2).stack==listOf(0,2))
+              check(resumed.open(1,true).stack==listOf(0,1))
+              check(resumed.open(6).stack==listOf(0,1,6))
+              check(resumed.pop(nested)===resumed)
+              val back=resumed.pop(resumed)
+              check(back.stack==listOf(0,1,6))
+              check(back.open(0,true).stack==listOf(0))
+              check(back.open(-1)===back && back.open(6,true)===back)
+              val changed=DeskStacks(keys.take(5))
+              check(changed.open(8)===changed && changed.stack==listOf(0))
+              check(runCatching{DeskStacks(listOf(1,2,3,4,4))}.isFailure)
+              println("STACKS initial+resume+independent+shortcut+root+pop+stale+scope OK")
+              val rng=java.util.Random(29)
+              var stack=origin
+              repeat(10000) {
+                  val previous=stack
+                  stack=when(rng.nextInt(4)) {
+                      0 -> stack.open(rng.nextInt(13))
+                      1 -> stack.open(rng.nextInt(5),true)
+                      2 -> stack.pop(stack)
+                      else -> stack.pop(nested)
+                  }
+                  check(stack.tab in keys.take(5))
+                  check(stack.stack.first()==0 && stack.stack.distinct()==stack.stack && stack.stack.all{it in keys})
+                  check(stack.tab==0 || stack.stack[1]==stack.tab)
+                  if(previous!==stack) check(stack.pop(previous)===stack)
+              }
+              println("STACKS 10000 sequences OK")
+          }
+          KT
+          sha256sum DeskStacks.kt
+          kotlinc -version
+          kotlinc DeskStacks.kt Demo.kt -include-runtime -d demo.jar
+          java -jar demo.jar
+      - name: Check platform availability for the exact build requirement
         run: |
           python3 - <<'PY'
           from urllib.request import urlopen
-          from urllib.error import HTTPError
-          import xml.etree.ElementTree as ET,zipfile,io,re,hashlib
-          def get(path):
-              try: return urlopen("https://dl.google.com/dl/android/maven2/"+path,timeout=24).read()
-              except HTTPError as e:
-                  print(path,e.code)
-                  if e.code!=404: raise
-          def check(group,name,v):
-              base=group+'/'+name+'/'
-              xml=get(base+'maven-metadata.xml')
-              if xml is None: return None
-              versions=[x.text for x in ET.fromstring(xml).findall('.//version')]
-              print("PUBLIC",name,v,v in versions,"latest",versions[-4:])
-              base+=v+'/'+name+'-'+v
-              pom=get(base+'.pom')
-              if not pom:return None
-              libs={d.findtext('{*}artifactId'):d.findtext('{*}version') for d in ET.fromstring(pom).findall('./{*}dependencies/{*}dependency')}
-              print("DEPS",name,libs)
-              aar=get(base+'.aar')
-              if aar:
-                  z=zipfile.ZipFile(io.BytesIO(aar))
-                  print("AAR",name,hashlib.sha256(aar).hexdigest(),re.findall('minSdkVersion="[^"]+"',z.read("AndroidManifest.xml").decode()))
-                  print("META",name,z.read('META-INF/com/android/build/gradle/aar-metadata.properties').decode().replace('\n',' '))
-                  j=zipfile.ZipFile(io.BytesIO(z.read("classes.jar")))
-                  print("API",name,[x.split('/')[-1][:-6] for x in j.namelist() if '$' not in x and x.endswith('class') and any(y in x for y in ['Scene','BackStack','NavDisplay','Transition','Result'])][:55])
-              return libs
-          v='1.3.0-alpha07'
-          deps=check('androidx/navigation3','navigation3-ui-android',v)
-          if deps:
-              check('androidx/navigation3','navigation3-runtime-android',v)
-              a=deps.get('animation-android') or deps.get('animation')
-              if a: check('androidx/compose/animation','animation-android',a.strip('[]'))
-          else: check('androidx/navigation3','navigation3-ui',v)
+          import xml.etree.ElementTree as ET
+          for k in ['com/android/tools/build/gradle','com/android/tools/build/gradle-api']:
+              root=ET.fromstring(urlopen("https://dl.google.com/dl/android/maven2/"+k+"/maven-metadata.xml",timeout=30).read())
+              print('AGP',k,'9.4.0 available',any(x.text=='9.4.0' for x in root.findall('.//version')))
           PY
+          sdkmanager --list | grep -E 'platforms;android-37|platforms;android-36' | head -20
