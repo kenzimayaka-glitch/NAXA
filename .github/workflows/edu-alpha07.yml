@@ -1,16 +1,130 @@
-name: Edu Android · Banc isolé
-run-name: Edu Android · Pilote de compatibilité
+name: Edu Android · Journée scolaire
+run-name: "Edu Android · Journée scolaire b9547a9b"
 on:
   push:
     branches: [work/edu-alpha07-0101]
     paths: ['.github/workflows/edu-alpha07.yml']
 permissions:
   contents: read
+  actions: read
+env:
+  SOURCE: "b9547a9b279ac66c520fafd7372a9e1d7ebca729"
 jobs:
-  android:
+  verify:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/work/edu-alpha07-0101'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: ea
+            title: Edu Android
+            pack: "787ded9446160af08e54e55d7c350a05abc24fc87dab403be8d3b714df2bc8b6"
+            api: 35
+    name: ${{ matrix.title }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 45
+    env:
+      LANE: ${{ matrix.lane }}
+      PACK: ${{ matrix.pack }}
     steps:
+      # The Jobly revisions are read-only caches. Every output byte must match an Audrey blob.
+      - name: Préparer une réception à usage unique
+        id: delivery
+        run: |
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          from pathlib import Path
+          import os
+          k=X25519PrivateKey.generate()
+          (Path(os.environ['RUNNER_TEMP'])/'recipient.key').write_bytes(k.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=k.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          Path('recipient.txt').write_text(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:print('pub='+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: delivery-${{ matrix.lane }}-${{ steps.delivery.outputs.pub }}
+          path: recipient.txt
+          retention-days: 1
+      - name: Vérifier la révision et chaque fichier source Audrey
+        id: verified
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, os, urllib.request, urllib.error, time, base64, json, zlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from pathlib import Path
+          env=os.environ
+          lane=env['LANE']
+          context=(':'.join([env['GITHUB_RUN_ID'],lane,env['SOURCE'],env['PACK']])).encode()
+          prefix='# receipt '+env['GITHUB_RUN_ID']+' '+lane+' '
+          url='https://api.github.com/repos/'+env['GITHUB_REPOSITORY']+'/contents/review/edu-alpha07-0101/receipt-0.txt?ref=work%2Fedu-alpha07-0101'
+          request=urllib.request.Request(url,headers={'Authorization':'Bearer '+env['GH_TOKEN'],'Accept':'application/vnd.github.raw+json','Cache-Control':'no-cache'})
+          for attempt in range(120):
+              try:
+                  pieces=[]
+                  for part in [0,1]:
+                      u=url.replace('receipt-0.txt','receipt-'+str(part)+'.txt')
+                      rq=urllib.request.Request(u,headers={'Authorization':'Bearer '+env['GH_TOKEN'],'Accept':'application/vnd.github.raw+json','Cache-Control':'no-cache'})
+                      with urllib.request.urlopen(rq,timeout=20) as response: text=response.read().decode()
+                      pieces.append(''.join(s[len(prefix):] for s in text.splitlines() if s.startswith(prefix)))
+                  if all(pieces):
+                      record=''.join(pieces)
+                      break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (404,429,500,502,503,504):raise
+              except (TimeoutError,urllib.error.URLError):pass
+              time.sleep(6)
+          else:raise SystemExit('Reception Audrey timeout')
+          data=base64.b64decode(record,validate=True)
+          secret=Path(env['RUNNER_TEMP'])/'recipient.key'
+          private=X25519PrivateKey.from_private_bytes(secret.read_bytes())
+          secret.unlink()
+          shared=private.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=context).derive(shared)
+          raw=AESGCM(key).decrypt(data[32:44],data[44:],context)
+          if hashlib.sha256(raw).hexdigest()!=env['PACK']:raise SystemExit('Unexpected input')
+          payload=json.loads(zlib.decompress(raw))
+          if payload['source']!=env['SOURCE'] or not payload['entries']:raise SystemExit('Wrong source')
+          cache=Path('objects')
+          if lane.startswith('e'):cache=cache/'integration'/'FAMILLE-NAXA'
+          output=Path('audrey')
+          output.mkdir()
+          for name,(digest,base,body) in payload['entries'].items():
+              for path in (name,base):
+                  if path and (Path(path).is_absolute() or '..' in Path(path).parts or '.git' in Path(path).parts):raise SystemExit('Path denied')
+              if base and name.startswith('apps/android/campus237/src/main/res/drawable-nodpi/edu_start_'):
+                  assert name==base and name.endswith('.webp')
+                  content=base64.b64decode(body,validate=True)
+              elif base:
+                  if len(digest)!=40 or not all(c in '0123456789abcdef' for c in digest):raise SystemExit('invalid object')
+                  endpoint='https://api.github.com/repos/'+env['GITHUB_REPOSITORY']+'/git/blobs/'+digest
+                  for retry in range(4):
+                      try:
+                          with urllib.request.urlopen(urllib.request.Request(endpoint,headers={'Authorization':'Bearer '+env['GH_TOKEN'],'Accept':'application/vnd.github+json'}),timeout=40) as resp:
+                              obj=json.load(resp)
+                          if obj['sha']!=digest or obj['encoding']!='base64':raise SystemExit('Blob mismatch')
+                          content=base64.b64decode(obj['content'])
+                          break
+                      except urllib.error.HTTPError as err:
+                          if retry==3 or err.code not in [429,500,502,503,504]:raise
+                          time.sleep(5)
+              else:content=body.encode()
+              git=hashlib.sha1(b'blob '+str(len(content)).encode()+b'\0'+content).hexdigest()
+              if digest!=git:raise SystemExit('Mismatch for '+name)
+              dest=output/name
+              dest.parent.mkdir(parents=True,exist_ok=True)
+              dest.write_bytes(content)
+          assert len(payload['entries'])==242
+          print('AUDREY VERIFIED',env['SOURCE'],lane,len(payload['entries']),'blobs')
+          with open(env['GITHUB_STEP_SUMMARY'],'a') as out:print('Audrey',env['SOURCE'],lane,len(payload['entries']),'fichiers conformes',file=out)
+          PY
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
         with:
           distribution: temurin
@@ -22,60 +136,97 @@ jobs:
       - name: Installer Android 37.2
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.2" "build-tools;37.0.0"
-      - name: Vérifier la chaîne sans code applicatif
+
+      - name: Compiler Edu et ses seuls modules partagés
+        id: compile
         run: |
-          base=https://maven-central.storage-download.googleapis.com/maven2/
-          curl -fsSL "${base}com/google/devtools/ksp/symbol-processing-gradle-plugin/maven-metadata.xml" -o ksp.xml
-          ksp=$(python3 -c 'import xml.etree.ElementTree as e;print(e.parse("ksp.xml").findtext(".//latest"))')
-          echo "KSP=$ksp"
-          cat >settings.gradle.kts <<'END'
-          pluginManagement { repositories {google();maven("https://maven-central.storage-download.googleapis.com/maven2/");gradlePluginPortal()} }
-          dependencyResolutionManagement { repositories {google();maven("https://maven-central.storage-download.googleapis.com/maven2/")} }
-          rootProject.name="Bench"
-          END
-          mkdir -p src/main/java/cm/lab
-          echo '<manifest/>' >src/main/AndroidManifest.xml
-          echo 'android.useAndroidX=true' > gradle.properties
-          cat >build.gradle.kts <<'END'
-          plugins {
-              id("com.android.application") version "9.7.0-alpha03"
-              id("org.jetbrains.kotlin.plugin.compose") version "2.5.20-Beta1"
-              id("org.jetbrains.kotlin.plugin.serialization") version "2.5.20-Beta1"
-              id("com.google.devtools.ksp") version "KSP_TARGET"
-          }
-          android {
-              namespace="cm.lab"
-              compileSdk { version=release(37){minorApiLevel=2} }
-              defaultConfig { minSdk=26;targetSdk=37 }
-              compileOptions { sourceCompatibility=JavaVersion.VERSION_17;targetCompatibility=JavaVersion.VERSION_17 }
-              buildFeatures { compose=true;buildConfig=true;resValues=true }
-          }
-          dependencies {
-              implementation(platform("androidx.compose:compose-bom-alpha:2026.12.01"))
-              implementation("androidx.compose.material3:material3:1.6.0-alpha03")
-              implementation("androidx.activity:activity-compose:1.14.0-alpha03")
-              implementation("androidx.compose.animation:animation:1.14.0-alpha03")
-              implementation("androidx.navigation3:navigation3-ui:1.3.0-alpha07")
-              implementation("androidx.navigation3:navigation3-runtime:1.3.0-alpha07")
-              implementation("androidx.room:room-runtime:2.8.5")
-              ksp("androidx.room:room-compiler:2.8.5")
-              implementation("org.jetbrains.kotlinx:kotlinx-serialization-core:1.13.0")
-          }
-          END
-          sed -i "s/KSP_TARGET/$ksp/g" build.gradle.kts
-          cat >src/main/java/cm/lab/Pilot.kt <<'END'
-          package cm.lab
-          import androidx.navigation3.runtime.*
-          import androidx.navigation3.ui.NavDisplay
-          import androidx.compose.runtime.Composable
-          import kotlinx.serialization.Serializable
-          @Serializable data object Root:NavKey
-          @Composable fun Pilot(){
-              val path=rememberNavBackStack(Root)
-              NavDisplay(backStack=path,onBack={if(path.size>1)path.removeAt(path.lastIndex)},entryProvider=entryProvider{
-                  entry<Root>{androidx.compose.material3.Text("Android")}
-              })
-          }
-          END
-          gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g assembleRelease
-          gradle -q dependencies --configuration releaseRuntimeClasspath | grep -E 'androidx.navigation3:|androidx.compose.animation:animation:|kotlin-stdlib:' | sort -u | head -22
+          set -euo pipefail
+          cd audrey/apps/android/campus237
+          gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g --console=plain :assembleDebug :assembleDebugAndroidTest :compileReleaseKotlin > "$RUNNER_TEMP/log-compile" 2>&1
+          sha256sum build/outputs/apk/debug/*.apk build/outputs/apk/androidTest/debug/*.apk
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 600 /dev/kvm
+          cat > "$RUNNER_TEMP/consolidated.sh" <<'SH'
+          set -euo pipefail
+          [[ "$(adb get-serialno)" == emulator-* ]]
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "$1"
+          cd audrey/apps/android/campus237
+          adb install -t build/outputs/apk/debug/*.apk
+          adb install -t build/outputs/apk/androidTest/debug/*.apk
+          adb shell am instrument -w -e class cm.naxa.campus237.EduJourneyTest,cm.naxa.campus237.EduLoginJourneyTest cm.naxa.campus237.test/androidx.test.runner.AndroidJUnitRunner | tr -d '\r' > "$RUNNER_TEMP/log-$1"
+          dest="$RUNNER_TEMP/images-$1"
+          mkdir -p "$dest"
+          adb shell run-as cm.naxa.campus237 ls files | tr -d '\r' | grep -E '^proof-[a-zA-Z0-9-]+\.jpg$' | while read -r pic; do
+            adb exec-out run-as cm.naxa.campus237 cat "files/$pic" > "$dest/$pic"
+          done
+          python3 - "$dest" "$RUNNER_TEMP/view-$1.jpg" <<'PY'
+          import sys,subprocess,shutil,os,hashlib
+          from pathlib import Path
+          files=sorted(Path(sys.argv[1]).glob('proof-*.jpg'))
+          print("VIEWS",len(files))
+          for f in files: print(f.name,hashlib.sha256(f.read_bytes()).hexdigest())
+          if not files:raise SystemExit(1)
+          chosen=[f for f in files if f.name in ['proof-front.jpg','proof-auth-visitor.jpg','proof-auth-school.jpg','proof-teacher-classes.jpg','proof-student-timetable.jpg','proof-parent-grades.jpg','proof-closed.jpg','proof-edu-link-Prices.jpg','proof-registrar-identity.jpg']]
+          selected=chosen or files[:4]
+          from PIL import Image
+          img=Image.new("RGB",(3*238,((len(selected)+2)//3)*505),(108,107,104))
+          for i,f in enumerate(selected):
+              item=Image.open(f)
+              item.thumbnail((236,503))
+              img.paste(item,((i%3)*238,(i//3)*505))
+          img.save(sys.argv[2],quality=77)
+          PY
+          grep -Fx 'OK (3 tests)' "$RUNNER_TEMP/log-$1"
+          echo "EDU_UI_API_$1 PASS"
+          SH
+          python3 -c 'import PIL' || sudo apt-get install -y python3-pil
+      - name: Parcours sur émulateur Android
+        if: steps.compile.outcome == 'success'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          arch: x86_64
+          target: default
+          profile: pixel_6
+          disk-size: 4096M
+          emulator-boot-timeout: 420
+          disable-animations: false
+          script: bash "$RUNNER_TEMP/consolidated.sh" 35
+      - name: Contrôler les mêmes parcours sur API 26
+        if: always() && steps.compile.outcome == 'success'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 26
+          arch: x86
+          target: default
+          avd-name: eduOreo
+          profile: pixel
+          emulator-boot-timeout: 420
+          disable-animations: false
+          script: bash "$RUNNER_TEMP/consolidated.sh" 26
+
+      - name: Sceller les planches synthétiques et diagnostics
+        if: always()
+        shell: python
+        run: |
+          from pathlib import Path
+          import os,base64,hashlib
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives import hashes,serialization as s
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          for ext in ['view-26.jpg','view-35.jpg','log-26','log-35','log-compile']:
+              path=Path(os.environ['RUNNER_TEMP'])/ext
+              if not path.is_file():continue
+              raw=path.read_bytes()
+              if ext.startswith("log"):raw=raw[-28000:]
+              print("SHEET",ext,len(raw),hashlib.sha256(raw).hexdigest())
+              ctx=(os.environ["GITHUB_RUN_ID"]+ext).encode()
+              k=X25519PrivateKey.generate()
+              shared=k.exchange(X25519PublicKey.from_public_bytes(bytes.fromhex("e8c1a3bec8031922a1565df0a4464da2afb3d457ad1d91350387093977dce056")))
+              key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=ctx).derive(shared)
+              nonce=os.urandom(12)
+              cipher=k.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw)+nonce+AESGCM(key).encrypt(nonce,raw,ctx)
+              data=base64.b64encode(cipher).decode()
+              for pos in range(0,len(data),3000):print("SEALED-"+ext,data[pos:pos+3000])
+              path.unlink()
