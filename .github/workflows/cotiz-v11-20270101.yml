@@ -12,8 +12,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
-      SOURCE: 336582f3da7bea7403bdca07bc5ee713f067e837
-      CHECKSUM: 65e5d844c4d8d792be607c5949eb93e77448d6f5b068ee33bea51de1f4a14c2d
+      SOURCE: 9c67a29a03ede8c837b31df2942384cf65dc5e83
+      CHECKSUM: 7337e17464539efc696b4255499acfdb2183814a6049bedee268670bcf9a8d1c
       APP: rc-cotiz
     steps:
       - name: Préparer le canal éphémère du runner
@@ -73,7 +73,7 @@ jobs:
           pkg=json.loads(zlib.decompress(plain))
           assert pkg['ref']==os.environ["SOURCE"]
           pairs=[[p,entry[1]] for p,entry in sorted(pkg['manifest'].items())]
-          assert len(pairs)==93 and hashlib.sha256(json.dumps(pairs,separators=(',',':')).encode()).hexdigest()=="07a564ee262c1985608317bf4e6b597c0cf1aaa864d416f10be29967126b1492"
+          assert len(pairs)==93 and hashlib.sha256(json.dumps(pairs,separators=(',',':')).encode()).hexdigest()=="80f68cfd56b0d80140974597ddbce2ed4be3aca9814f85ff861baaf581a68a7d"
           assert not any(Path(p).name in ['local.properties','.env'] for p,_ in pairs)
           print('INPUT_MANIFEST_93_VERIFIED')
           for p,(mode,digest,size) in pkg['manifest'].items():
@@ -137,7 +137,102 @@ jobs:
           adb install -r -t apps/android/cotiz/build/outputs/apk/androidTest/lab/*-lab-androidTest.apk >/dev/null
           echo "TEST_API_$1"
           echo "TEST_APK_$(sha256sum apps/android/cotiz/build/outputs/apk/lab/*-lab.apk | cut -d' ' -f1)"
-          log="$RUNNER_TEMP/test$1"
+          result=0
+          tests=(journey)
+          if [ "$1" = 35 ]; then tests+=(reading); fi
+          for method in "${tests[@]}"; do
+          if [ "$method" = reading ]; then
+
+              adb shell settings put system font_scale 2.0
+              adb shell settings put global window_animation_scale 0
+              adb shell settings put global transition_animation_scale 0
+              adb shell settings put global animator_duration_scale 0
+              adb shell cmd media_session volume --stream 3 --set 0 >/dev/null
+          p=com.google.android.marvin.talkback
+          svc=$(adb shell cmd package query-services --brief --components -a android.accessibilityservice.AccessibilityService -p "$p" | tr -d '\r' | grep -Ei '^com.google.android.marvin.talkback/.*talkbackservice$' | head -1 || true)
+          if [ -z "$svc" ]; then svc="$p/$p.TalkBackService"; fi
+          adb shell settings put secure enabled_accessibility_services "$svc"
+          adb shell settings put secure accessibility_enabled 1
+          sleep 14
+          adb shell input keyevent KEYCODE_HOME
+          sleep 3
+          adb shell dumpsys accessibility > "$RUNNER_TEMP/reader"
+          if grep -qi 'talkback' "$RUNNER_TEMP/reader"; then echo TALKBACK_LISTED; fi
+          if grep -Eqi 'touchExplorationEnabled[=: ]+true|touchExploration[=: ]+true' "$RUNNER_TEMP/reader"; then echo TOUCH_EXPLORATION; fi
+
+          fi
+          adb shell am force-stop cm.naxa.cotiz
+          echo "TEST_METHOD_$method"
+          log="$RUNNER_TEMP/test$1-$method"
+          adb shell am instrument -w -e class "cm.naxa.cotiz.CotizJourney#$method" cm.naxa.cotiz.test/androidx.test.runner.AndroidJUnitRunner > "$log" 2>&1 || true
+          grep -oE 'PROOF_[A-Z0-9_]+|CotizJourney.kt:[0-9]+|[A-Za-z]+(Error|Exception)|^OK \(1 test\)' "$log" | sed 's/^/RESULT_/' | head -35 || :
+          grep -qE '^OK \(1 test\)' "$log" || result=1
+          done
+          exit "$result"
+          SCRIPT
+      - name: Vérifier la compilation et les versions résolues
+        run: |
+          set -euo pipefail
+          for pass in 1 2; do
+            if gradle --stacktrace -p apps/android/cotiz/isolated --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process --console=plain :cotiz:cotizUiVersions :cotiz:assembleRelease :cotiz:assembleLab :cotiz:assembleLabAndroidTest > "$RUNNER_TEMP/compile" 2>&1; then
+              grep '^ARTIFACT_' "$RUNNER_TEMP/compile"
+              echo "BUILD_UNSIGNED_$(sha256sum apps/android/cotiz/build/outputs/apk/release/*-unsigned.apk | cut -d' ' -f1)"
+              if unzip -Z1 apps/android/cotiz/build/outputs/apk/release/*-unsigned.apk | grep -E 'lab_ca|lab_only'; then exit 1; fi
+              echo "CHECK_RELEASE_SEPARATE"
+              exit 0
+            fi
+            grep -Eq 'Could not GET|Could not HEAD|429 Too Many|timed out|Bad Gateway|Connection reset' "$RUNNER_TEMP/compile" || break
+          done
+          python3 - <<'PY'
+          import re,os,pathlib
+          d=(pathlib.Path(os.environ["RUNNER_TEMP"])/"compile").read_text(errors='replace')
+          for l in d.splitlines():
+            l=l.strip()
+            if l.startswith("> Task ") and "FAILED" not in l: continue
+            if l.startswith('ARTIFACT_'):print(l)
+            if re.match(r'^([ew]: .*?(?:\.kt|\.kts):[0-9]+:[0-9]+|> |Caused by:|.*[Vv]ersion .*required|.*is no longer|Execution failed|Could not |Script compilation|Plugin \[|A problem occurred|Build file |Settings file |.*requires Java|.*requires Gradle|.*must be |.*AGP version|.*deprecated DSL|.*is not supported)',l) and not l.startswith('w:') and not 'https://' in l and not re.search(r'(?i)(token|password|secret|authorization|keystore|BEGIN PRIVATE|[A-Za-z0-9_-]{54,})',l):
+              print('ERROR:',re.sub(r'.*/([^/ ]+\.kts?)',r'\1',l)[:280])
+          PY
+          exit 1
+      - name: Parcours par l’activité installée API 35
+        id: recent
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis_playstore
+          arch: x86_64
+          profile: pixel_6
+          avd-name: circle35
+          disable-animations: false
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -camera-back none
+          script: bash "$RUNNER_TEMP/ui.sh" 35
+      - name: Parcours par l’activité installée API 26
+        if: always() && !cancelled() && (steps.recent.outcome == 'success' || steps.recent.outcome == 'failure')
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 26
+          target: google_apis
+          arch: x86
+          profile: pixel_2
+          avd-name: circle26
+          disable-animations: false
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -camera-back none
+          script: bash "$RUNNER_TEMP/ui.sh" 26
+ | head -1 || true)
+          if [ -z "$svc" ]; then svc="$p/$p.TalkBackService"; fi
+          adb shell settings put secure enabled_accessibility_services "$svc"
+          adb shell settings put secure accessibility_enabled 1
+          sleep 14
+          adb shell input keyevent KEYCODE_HOME
+          sleep 3
+          adb shell dumpsys accessibility > "$RUNNER_TEMP/reader"
+          if grep -qi 'talkback' "$RUNNER_TEMP/reader"; then echo TALKBACK_LISTED; fi
+          if grep -Eqi 'touchExplorationEnabled[=: ]+true|touchExploration[=: ]+true' "$RUNNER_TEMP/reader"; then echo TOUCH_EXPLORATION; fi
+
+          fi
+          adb shell am force-stop cm.naxa.cotiz
+          echo "TEST_METHOD_$method"
+          log="$RUNNER_TEMP/test$1-$method"
           adb shell am instrument -w -e class cm.naxa.cotiz.CotizJourney cm.naxa.cotiz.test/androidx.test.runner.AndroidJUnitRunner > "$log" 2>&1 || true
           grep -oE 'PROOF_[A-Z0-9_]+|CotizJourney.kt:[0-9]+|[A-Za-z]+(Error|Exception)|^OK \(1 test\)' "$log" | sed 's/^/RESULT_/' | head -35 || :
           grep -qE '^OK \(1 test\)' "$log"
@@ -170,7 +265,7 @@ jobs:
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
-          target: google_apis
+          target: google_apis_playstore
           arch: x86_64
           profile: pixel_6
           avd-name: circle35
