@@ -1,0 +1,148 @@
+name: TV 27 - preuve SMTP et Auth isolées
+on:
+  push:
+    branches: ['test/tv-email-otp-27-20270101']
+    paths: ['.github/workflows/tv-otp-service-27.yml']
+permissions:
+  contents: read
+jobs:
+  email:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    env:
+      REVISION: 113a2f562d4f8372ae079991eb9da171144f108f
+    steps:
+      - name: Préparer la réception à usage unique
+        run: |
+          set -eu
+          umask 077
+          cd "$RUNNER_TEMP"
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          import os,pathlib
+          k=X25519PrivateKey.generate()
+          pathlib.Path("key").write_bytes(k.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=k.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          pathlib.Path("public").write_text(pub)
+          with open(os.environ["GITHUB_ENV"],"a") as f: print("RECIPIENT="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mail27-${{ env.RECIPIENT }}
+          path: ${{ runner.temp }}/public
+          retention-days: 1
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: qa/tv-mail27
+      - name: Vérifier les 151 entrées du candidat et du banc
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_REPOSITORY" = kenzimayaka-glitch/NAXA
+          branch="test/mail27-receipt-$GITHUB_RUN_ID"
+          for i in $(seq 1 150); do
+            if git ls-remote --exit-code origin "refs/heads/$branch" >/dev/null 2>&1; then
+              git fetch -q --depth=1 origin "refs/heads/$branch"
+              break
+            fi
+            sleep 4
+          done
+          python3 - <<'PY'
+          import os,json,base64,subprocess,gzip,hashlib
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          p=Path(os.environ['RUNNER_TEMP'])
+          k=X25519PrivateKey.from_private_bytes((p/'key').read_bytes())
+          (p/'key').unlink()
+          lines=subprocess.check_output(['git','show','FETCH_HEAD:mail27.bundle']).splitlines()
+          def unzip(i,line):
+              v=base64.b64decode(line,validate=True)
+              ctx=('MAIL27:'+os.environ['GITHUB_RUN_ID']+':'+str(i)).encode()
+              shared=k.exchange(X25519PublicKey.from_public_bytes(v[:32]))
+              key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=ctx).derive(shared)
+              return gzip.decompress(AESGCM(key).decrypt(v[32:44],v[44:],ctx))
+          files=json.loads(b''.join(unzip(i,l) for i,l in enumerate(lines)))
+          manifest=json.dumps([[n,h] for n,h,_ in files],separators=(',',':')).encode()
+          assert hashlib.sha256(manifest).hexdigest()=='e4b1c1be8d38fdfc6f90bb9379b003332424260645c888bea9f069c398f4c37f'
+          assert len(files)==151
+          for n,h,x in files:
+              b=base64.b64decode(x,validate=True)
+              assert hashlib.sha1(b'blob %d\0'%len(b)+b).hexdigest()==h
+              out=p/'candidate'/n
+              out.parent.mkdir(exist_ok=True,parents=True)
+              out.write_bytes(b)
+          print('TV27_SOURCE',os.environ['REVISION'],len(files))
+          PY
+          cd "$RUNNER_TEMP/candidate/apps/naxa-tv"
+          sha256sum supabase/functions/tv-signup-v25/{index.ts,protocol.mjs}
+      - name: Préparer le certificat SMTP et client
+        run: |
+          set -euo pipefail
+          export LAB="$RUNNER_TEMP/lab"
+          mkdir -m 700 "$LAB"
+          echo "LAB=$LAB" >> "$GITHUB_ENV"
+          cd "$LAB"
+          umask 077
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=inbox -addext 'subjectAltName=DNS:inbox,IP:127.0.0.1' -keyout tls.key -out tls.crt 2>/dev/null
+          openssl rand -hex 40 > secret
+          python3 - <<'PY'
+          import hmac,hashlib,base64,json,time
+          def enc(x):return base64.urlsafe_b64encode(x).rstrip(b'=')
+          msg=enc(b'{"alg":"HS256","typ":"JWT"}')+b'.'+enc(json.dumps(dict(role='anon',aud='authenticated',exp=int(time.time())+2700)).encode())
+          open('anon','wb').write(msg+b'.'+enc(hmac.digest(open('secret','rb').read().strip(),msg,'sha256')))
+          PY
+          npm install --no-audit --no-fund --ignore-scripts --save-exact nodemailer@11.4.1 smtp-server@3.13.6 mailparser@3.7.4
+      - name: Confirmer les refus, le courrier et l’ouverture par le point HTTP
+        run: |
+          cd "$RUNNER_TEMP/candidate/apps/naxa-tv"
+          set -euo pipefail
+          src="$GITHUB_WORKSPACE/qa/tv-mail27/test.sh"
+          sed '/^emulator /d; /^emu=/d; /^kill "\$bridge"/d; /^timeout 140 adb/,$d; s/kill "\$emu" 2>\/dev\/null || true; //' "$src" > "$LAB/http.sh"
+          source "$LAB/http.sh"
+          trap 'markers | sed "s/ANDROID/HTTP/g"; cleanup' EXIT
+          sleep 1
+          cd "$LAB"
+          python3 - <<'PY'
+          import ssl,urllib.request as req,urllib.error as err,json,secrets,pathlib
+          ctx=ssl.create_default_context(cafile='tls.crt')
+          origin='https://127.0.0.1:9443'
+          def call(path,body=None,token=None,status=200):
+              anon=pathlib.Path('anon').read_text()
+              h={'Content-Type':'application/json','apikey':anon,'Authorization':'Bearer '+(token or anon)}
+              r=req.Request(origin+path,None if body is None else json.dumps(body).encode(),h)
+              try:
+                  with req.urlopen(r,context=ctx,timeout=15) as response:
+                      assert response.status==status
+                      return response.read().decode()
+              except err.HTTPError as e:
+                  assert e.code==status
+                  return e.read().decode()
+          route='/functions/v1/tv-signup-v25'
+          email='pilot@example.invalid'
+          ticket=json.loads(call(route,dict(action='begin',email=email)))['challenge']
+          code=call('/fixture/inbox')
+          assert len(code)==6 and code.isdigit()
+          data=dict(action='verify',email=email,challenge=ticket,role='guardian',accepted=True,name='Pilote',terms='2026-12-25.1',locale='fr',password=secrets.token_hex(20)+'Aa8!')
+          bad=('0' if code[0]!='0' else '1')+code[1:]
+          assert json.loads(call(route,dict(data,code=bad),status=403))=={'error':'not_verified'}
+          ok=json.loads(call(route,dict(data,code=code)))
+          user=json.loads(call('/auth/v1/user',token=ok['access_token']))
+          assert user['id']==ok['id'] and user['email_confirmed_at'] and user['email']==email
+          assert call('/rest/v1/rpc/tv_confirm_terms_v25',dict(p_terms=data['terms'],p_accepted=True,p_locale='fr',p_name='Pilote',p_role='guardian'),ok['access_token'])=='true'
+          PY
+          test -f "$LAB/accepted"
+          test "$(echo 'select count(*) from auth.users where email_confirmed_at is not null' | sql)" = 1
+          test "$(echo 'select count(*) from tv_registration25.acceptances' | sql)" = 1
+          test "$(echo 'select count(*) from tv_registration25.profiles' | sql)" = 1
+          test "$(echo 'select count(*) from tv_internal.memberships' | sql)" = 0
+          echo TV27_HTTP_ONE_ACCOUNT_ONE_ACCEPTANCE_ZERO_GRANTS
+          kill "$bridge"
+      - name: Effacer la copie éphémère
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/candidate" "$RUNNER_TEMP/lab" "$RUNNER_TEMP/key"
