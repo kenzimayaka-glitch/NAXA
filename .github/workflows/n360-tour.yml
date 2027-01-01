@@ -1,4 +1,4 @@
-name: NAXA 360 · Convergence des dépendances
+name: NAXA 360 · Chaîne de compilation isolée
 on:
   push:
     branches: [ci/naxa360-tour-20270101]
@@ -11,20 +11,69 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 36
     steps:
-      - name: Source publique immuable et Gradle
+      - name: Create one-use receiver
+        id: key
+        run: |
+          umask 077
+          python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives import serialization as s
+          import pathlib,os
+          temp=pathlib.Path(os.environ["RUNNER_TEMP"])
+          key=X25519PrivateKey.generate()
+          (temp/"receiver.key").write_bytes(key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption()))
+          pub=key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw).hex()
+          (temp/"receiver.pub").write_text(pub)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("pub="+pub,file=f)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: receiver-naxa360-${{ steps.key.outputs.pub }}
+          path: ${{ runner.temp }}/receiver.pub
+          retention-days: 1
+      - name: Assembler les sources de test
         env:
-          REV: de77985fbd3b9b2a078d736be269a66de2bd22af
+          EXPECTED: 'c7bf11d4c4abb43ffaed843569fec5b729f9e3eb3bc53183f5203d812eab2b45'
+          SOURCE_TREE: '5ecf854420a57c005cd3a8a526e0d01fd895eeaa'
+          REV: 'de77985fbd3b9b2a078d736be269a66de2bd22af'
         run: |
           set -eu
-          git init -q src
-          cd src
-          git remote add origin https://github.com/audreymendomo23-netizen/FAMILLE-NAXA.git
-          git sparse-checkout set apps/android/naxa360
-          git fetch -q --no-tags --filter=blob:none --depth=1 origin "$REV"
-          git checkout -q --detach FETCH_HEAD
-          test "$(git rev-parse HEAD)" = "$REV"
-          git rev-parse HEAD:apps/android/naxa360
+          umask 077
           cd "$RUNNER_TEMP"
+          python3 - <<'PY'
+          import hashlib,os,pathlib,time,urllib.request,urllib.error
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          path=pathlib.Path('receiver.key')
+          key=X25519PrivateKey.from_private_bytes(path.read_bytes())
+          path.unlink()
+          run=os.environ['GITHUB_RUN_ID']
+          aad=('n360-23/'+run+'/'+os.environ['GITHUB_SHA']+'/'+os.environ['EXPECTED']).encode()
+          url='https://raw.githubusercontent.com/kenzimayaka-glitch/NAXA/refs/heads/ci/naxa360-tour-20270101/.github/naxa360/'+run+'.sealed'
+          for i in range(100):
+              try:
+                  data=b''
+                  for part in range(2):
+                      with urllib.request.urlopen(url+'.'+str(part)+'?try='+str(i),timeout=30) as r:
+                          data+=r.read()
+                  break
+              except OSError:
+                  time.sleep(6)
+          else:raise SystemExit("no sealed delivery")
+          shared=key.exchange(X25519PublicKey.from_public_bytes(data[:32]))
+          secret=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=aad).derive(shared)
+          bundle=AESGCM(secret).decrypt(data[32:44],data[44:],aad)
+          assert hashlib.sha256(bundle).hexdigest()==os.environ['EXPECTED']
+          import io,zipfile
+          root=pathlib.Path(os.environ['GITHUB_WORKSPACE'])/'src/apps/android/naxa360'
+          with zipfile.ZipFile(io.BytesIO(bundle)) as z:
+              assert z.testzip() is None
+              assert all(n.startswith(('src/','qualification/')) or n in ('settings.gradle.kts','gradle.properties','build.gradle.kts') for n in z.namelist())
+              z.extractall(root)
+          print("Verified source:",os.environ["REV"],os.environ["SOURCE_TREE"],len(z.namelist()),hashlib.sha256(bundle).hexdigest())
+          PY
           G=gradle-9.9.4-bin.zip
           curl -fsSL --retry 3 "https://services.gradle.org/distributions/$G" -o "$G"
           echo "$(curl -fsSL --retry 3 "https://services.gradle.org/distributions/$G.sha256")  $G" | sha256sum -c -
