@@ -18,14 +18,54 @@ jobs:
           work=$(mktemp -d)
           trap 'rm -rf -- "$work"' EXIT
           cd "$work"
-          python3 - <<'PY'
-          from urllib.request import urlopen
-          from xml.etree import ElementTree as et
-          import json
-          for path in ['com/android/tools/build/gradle','androidx/navigation3/navigation3-ui','androidx/compose/animation/animation','androidx/compose/material3/material3','androidx/activity/activity-compose','androidx/room/room-runtime','androidx/compose/compose-bom-alpha','androidx/lifecycle/lifecycle-runtime-compose','androidx/compose/material3/adaptive/adaptive','org/jetbrains/kotlin/kotlin-gradle-plugin','org/jetbrains/kotlinx/kotlinx-serialization-core']:
-           url=('https://repo.maven.apache.org/maven2/' if path.startswith('org/') else 'https://dl.google.com/dl/android/maven2/')+path+'/maven-metadata.xml'
-           versions=[v.text for v in et.fromstring(urlopen(url,timeout=20).read()).findall('versioning/versions/version')]
-           print('VUX',path,versions[-4:])
-          print('VUX gradle',json.load(urlopen('https://services.gradle.org/versions/current'))['version'])
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          sdkmanager --list >available 2>sdkerr
+          awk -F'|' '/platforms;android-37|system-images;android-37.*google_apis;x86_64/ {print "VUX "$1}' available | sort -u
+          sdkmanager 'platforms;android-37.2' >setup 2>&1 || { echo 'VUX SDK failure'; tail -c 350 setup | tr '\r' '\n' | sed 's/^/VUX /'; exit 1; }
+          curl --fail -sSL https://services.gradle.org/distributions/gradle-9.9.4-bin.zip -o gradle.zip
+          curl --fail -sSL https://services.gradle.org/distributions/gradle-9.9.4-bin.zip.sha256 -o sum
+          echo "$(cat sum)  gradle.zip" | sha256sum -c -
+          echo "VUX gradle $(cat sum)"
+          unzip -q gradle.zip
+          export PATH="$work/gradle-9.9.4/bin:$PATH"
+          mkdir -p pilot/src/main
+          cd pilot
+          echo '<manifest/>' > src/main/AndroidManifest.xml
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement {repositories {google();mavenCentral();gradlePluginPortal()}}
+          dependencyResolutionManagement {repositories {google();mavenCentral()}}
+          rootProject.name="UxPilot"
+          EOF
+          cat > build.gradle.kts <<'EOF'
+          plugins {
+           id("com.android.library") version "9.7.0-alpha03"
+           id("org.jetbrains.kotlin.plugin.compose") version "2.5.20-Beta1"
+           id("org.jetbrains.kotlin.android") version "2.5.20-Beta1"
+          }
+          android {
+           namespace="test.vigil.pilot"
+           compileSdk { version = release(37) { minorApiLevel = 2 } }
+           defaultConfig { minSdk=26 }
+           buildFeatures { compose=true }
+          }
+          dependencies {
+           implementation(platform("androidx.compose:compose-bom-alpha:2026.12.01"))
+           implementation("androidx.navigation3:navigation3-ui:1.3.0-alpha07")
+           implementation("androidx.compose.animation:animation:1.14.0-alpha03")
+           implementation("androidx.compose.material3:material3:1.6.0-alpha03")
+          }
+          EOF
+          printf 'android.useAndroidX=true\nandroid.builtInKotlin=false\norg.gradle.jvmargs=-Xmx3500m\n' >gradle.properties
+          echo 'package test.vigil.pilot
+          import androidx.compose.runtime.Composable
+          import androidx.compose.material3.Text
+          @Composable fun Title(){ Text("Pilot") }' >src/main/Title.kt
+          mkdir -p src/main/java; mv src/main/Title.kt src/main/java/
+          rc=0; gradle --no-daemon --console=plain assembleRelease >"$work/report" 2>&1 || rc=$?
+          python3 - "$work/report" <<'PY'
+          import re,sys
+          for l in [s.strip() for s in open(sys.argv[1]) if re.search(r'^e: |^> |^Build file|^Script compilation|^Could not|^Plugin |^An exception|^Execution failed|^A problem|^Failed to |^The project|^Invalid |^Cannot |^FAILURE|^What went|^BUILD |^VUX ',s.strip())][-34:]:
+           if not re.search(r'(?i)secret|password|credential|https|token|key=',l): print("VUX",l[:215])
           PY
-          sdkmanager --list 2>/dev/null | grep -E 'platforms;android-37|system-images;android-37.*google_apis;x86_64' | cut -d'|' -f1 | sort -u | sed 's/^/VUX /'
+          exit "$rc"
