@@ -170,6 +170,7 @@ jobs:
           import androidx.compose.foundation.*
           import androidx.compose.foundation.interaction.MutableInteractionSource
           import androidx.compose.foundation.interaction.collectIsPressedAsState
+          import androidx.compose.foundation.interaction.collectIsFocusedAsState
           import androidx.compose.foundation.layout.*
           import androidx.compose.foundation.selection.selectable
           import androidx.compose.foundation.selection.selectableGroup
@@ -316,7 +317,8 @@ jobs:
               val colors=MaterialTheme.colorScheme
               val input=remember { MutableInteractionSource() }
               val pressed by input.collectIsPressedAsState()
-              val mark by animateColorAsState(if(pressed) colors.primaryContainer else Color.Transparent,
+              val focused by input.collectIsFocusedAsState()
+              val mark by animateColorAsState(if(pressed || focused) colors.primaryContainer else Color.Transparent,
                   tween(if(LocalDeskReduced.current) 0 else 110),label="task press")
               Row(Modifier.fillMaxWidth().heightIn(min=60.dp).testTag(tag)
                   .clip(RoundedCornerShape(14.dp)).background(mark)
@@ -779,10 +781,8 @@ jobs:
                       val style=size.copy(fontFamily=FontFamily.Serif,fontWeight=FontWeight.Bold,letterSpacing=0.sp)
                       val measure=androidx.compose.ui.text.rememberTextMeasurer()
                       val fits=measure.measure(title,style=style,softWrap=false).size.width<=constraints.maxWidth
-                      // Full title stays on the page and in spoken output. Avoid breaking a role into syllables.
-                      Text(title,Modifier.fillMaxWidth().testTag("desk-bar-name")
-                          .semantics { if(!fits) contentDescription=title },maxLines=if(fits)1 else 2,
-                          overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,textAlign=TextAlign.Start,
+                      // Never truncate a mission, including at 200% font scale.
+                      Text(title,Modifier.fillMaxWidth().testTag("desk-bar-name"),textAlign=TextAlign.Start,
                           style=if(fits)style else style.copy(fontSize=14.sp,lineHeight=20.sp,hyphens=Hyphens.Auto),color=c.onSurface)
                   }
                   options()
@@ -796,8 +796,10 @@ jobs:
           
           @Composable
           internal fun DeskOptions() {
-              Box(Modifier.size(32.dp).background(MaterialTheme.colorScheme.primaryContainer,RoundedCornerShape(50)),
-                  contentAlignment=Alignment.Center) { DeskMark(ME,MaterialTheme.colorScheme.deskAccent,Modifier.size(22.dp)) }
+              val ink=MaterialTheme.colorScheme.deskAccent
+              Canvas(Modifier.size(26.dp)) {
+                  for(i in -1..1) drawCircle(ink,2.1.dp.toPx(),center+Offset(0f,i*7.dp.toPx()))
+              }
           }
           COMPONENT
           cat > android/src/main/java/DeskCatalogue.kt <<'COMPONENT'
@@ -897,7 +899,7 @@ jobs:
                           val status=en.words(state.fr,state.english)
                           val color=when(state) {
                               RegistryMark.ACTIVE -> c.primary
-                              RegistryMark.PLANNED -> c.tertiary
+                              RegistryMark.PLANNED -> c.onSurface
                               RegistryMark.CHECK -> c.error
                               else -> c.onSurfaceVariant
                           }
@@ -1278,7 +1280,7 @@ jobs:
           // Animate the arrival, never substitute an intermediate number for an exact count.
           @Composable internal fun DeskNumber(value:String,tag:String) {
               val level by deskReveal(value,320)
-              Text(value,Modifier.testTag(tag).graphicsLayer {
+              Text("\u2066"+value+"\u2069",Modifier.testTag(tag).graphicsLayer {
                   translationY=(1f-level)*5.dp.toPx()
                   scaleX=.96f+.04f*level
                   scaleY=scaleX
@@ -1350,11 +1352,11 @@ jobs:
               val type=MaterialTheme.typography
               val label=en.copyIn("Accès par jour","Grants per day","الصلاحيات الممنوحة يوميًا")
               val dateLabel=en.copyIn("Jour du registre","Registry date","يوم السجل")
-              val selected="\u2066"+days[active].date+"\u2069 · "+days[active].value
+              val selected="\u2066"+days[active].date+" · "+days[active].value+"\u2069"
               Column(Modifier.fillMaxWidth().testTag("daily-detail"),verticalArrangement=Arrangement.spacedBy(4.dp)) {
                   Text(label,style=type.titleMedium,modifier=Modifier.semantics { heading() })
                   if(peak>0) {
-                      Text(en.copyIn("Échelle","Scale","المقياس")+" · 0 – "+peak,style=type.bodyMedium)
+                      Text(en.copyIn("Échelle","Scale","المقياس")+" · \u20660 – "+peak+"\u2069",style=type.bodyMedium)
                       Canvas(Modifier.fillMaxWidth().height(116.dp).pointerInput(days,rtl) {
                           detectTapGestures { touch ->
                               val pad=8.dp.toPx()
@@ -1507,6 +1509,37 @@ jobs:
                   }
               }
               return reduce
+          }
+          COMPONENT
+          cat > android/src/main/java/DeskReturn.kt <<'COMPONENT'
+          package cm.naxa.mynaxa
+          
+          import android.os.Build
+          import androidx.activity.BackEventCompat
+          import androidx.activity.compose.BackHandler
+          import androidx.activity.compose.PredictiveBackHandler
+          import androidx.compose.runtime.*
+          import kotlinx.coroutines.flow.collect
+          
+          // Keep only the current form drawn. Do not expose another record during the gesture.
+          // A cancelled flow skips commit, resets translation and leaves the draft in memory.
+          @Composable internal fun DeskReturn(enabled:Boolean,offset:MutableFloatState,commit:()->Unit) {
+              val reduced by rememberUpdatedState(LocalDeskReduced.current)
+              val current by rememberUpdatedState(commit)
+              val permitted by rememberUpdatedState(enabled)
+              if(Build.VERSION.SDK_INT<34) {
+                  BackHandler(enabled) { if(permitted) current() }
+              } else key(offset) {
+                  PredictiveBackHandler(enabled) { events ->
+                      try {
+                          events.collect { event ->
+                              val edge=if(event.swipeEdge==BackEventCompat.EDGE_RIGHT) -1f else 1f
+                              offset.floatValue=if(reduced || !permitted) 0f else edge*event.progress.coerceIn(0f,1f)
+                          }
+                          if(permitted) current()
+                      } finally { offset.floatValue=0f }
+                  }
+              }
           }
           COMPONENT
           cat > android/src/main/java/LabTheme.kt <<'COMPONENT'
@@ -1687,7 +1720,7 @@ jobs:
                   val b=ui.onRoot().captureToImage().asAndroidBitmap()
                   val ctx=androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
                   ctx.openFileOutput(name+".jpg",0).use { stream ->
-                      android.graphics.Bitmap.createScaledBitmap(b,360,360*b.height/b.width,true)
+                      android.graphics.Bitmap.createScaledBitmap(b,if(b.width>b.height)720 else 360,(if(b.width>b.height)720 else 360)*b.height/b.width,true)
                           .compress(android.graphics.Bitmap.CompressFormat.JPEG,86,stream)
                   }
               }
@@ -1775,6 +1808,7 @@ jobs:
                   tag("daily-back").assertIsNotEnabled()
                   tap("daily-next")
                   tag("daily-value").assertTextContains("2026-12-02",substring=true)
+                  tag("measure").assertTextEquals("\u206652 / 80\u2069")
                   tag("desk-target").performScrollTo()
                   tag("split").performScrollTo()
                   view("target")
@@ -1787,6 +1821,168 @@ jobs:
               @Test fun night()=checkEdition("en",1.5f,true)
               @Test fun rtl()=checkEdition("ar",2f,false)
               @Test fun expanded()=checkEdition("wide",1f,true,true)
+              @Test fun gesture() {
+                  TestLang.rtl=false
+                  val edge=mutableFloatStateOf(0f)
+                  var moved=0
+                  var reduced by mutableStateOf(false)
+                  var step by mutableStateOf("A")
+                  lateinit var dispatcher:androidx.activity.OnBackPressedDispatcher
+                  ui.setContent {
+                      dispatcher=androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current!!.onBackPressedDispatcher
+                      CompositionLocalProvider(LocalDeskReduced provides reduced) {
+                          DeskReturn(true,edge) { moved++;step="B" }
+                          Text(step,Modifier.testTag("step"))
+                      }
+                  }
+                  fun progress(side:Int) {
+                      val start=androidx.activity.BackEventCompat(0f,10f,0f,side)
+                      val middle=androidx.activity.BackEventCompat(50f,10f,.6f,side)
+                      ui.runOnIdle {dispatcher.dispatchOnBackStarted(start)}
+                      ui.runOnIdle {dispatcher.dispatchOnBackProgressed(middle)}
+                      ui.waitForIdle()
+                  }
+                  if(android.os.Build.VERSION.SDK_INT>=34) {
+                      for(side in 0..1) {
+                          progress(side)
+                          ui.waitUntil(3000) { edge.floatValue==(if(side==0).6f else -.6f) }
+                          ui.runOnIdle {dispatcher.dispatchOnBackCancelled()}
+                          ui.waitUntil(3000) { edge.floatValue==0f }
+                          tag("step").assertTextEquals("A")
+                      }
+                      ui.runOnIdle {reduced=true}
+                      progress(0)
+                      ui.runOnIdle {check(edge.floatValue==0f && moved==0)}
+                  }
+                  ui.runOnIdle {dispatcher.onBackPressed()}
+                  ui.waitForIdle()
+                  tag("step").assertTextEquals("B")
+                  ui.runOnIdle {check(edge.floatValue==0f && moved==1)}
+              }
+          
+              @Test fun missions() {
+                  TestLang.rtl=false
+                  val names=listOf("Administration","Commercial","Supervision commerciale","Finance","Support","Technique","Ambassadeur")
+                  val calls=listOf("Créer un accès","Suivre mes activités","Consulter le portefeuille","Vérifier les paiements",
+                      "Traiter les tickets","Voir les indicateurs","Voir mes commissions")
+                  val hints=listOf("Personnel ou compte produit","Retrouvez vos visites ou préparez une relance.",
+                      "Retrouvez les clients et les suivis de votre secteur.","Contrôlez le rapprochement avant de confirmer un encaissement.",
+                      "Identifiez la demande, puis prenez le ticket en charge.","Ces chiffres concernent les droits d’accès. L’usage se mesure séparément.",
+                      "Vérifiez les montants inscrits. Le versement nécessite une confirmation distincte.")
+                  var profile by mutableIntStateOf(0)
+                  var page by mutableStateOf(HOME)
+                  var preview by mutableStateOf(false)
+                  val records=listOf(CatalogueRow("A","alpha","Alpha",RegistryMark.ACTIVE),
+                      CatalogueRow("A","gamma","Gamma",RegistryMark.PLANNED))
+                  ui.setContent {
+                      val tabs=groups[profile]
+                      val main=tabs[2]
+                      val density=LocalDensity.current
+                      CompositionLocalProvider(LocalDeskReduced provides false,
+                          LocalDensity provides Density(density.density,if(preview)2f else 1f)) {
+                          MaterialTheme(colorScheme=if(profile%2==1) Night else Day,typography=StaffType) {
+                              DeskEdition {
+                                  Surface(Modifier.fillMaxSize()) {
+                                      Column(Modifier.safeDrawingPadding()) {
+                                          DeskToolbar(if(page==HOME)"My NAXA" else names[profile],"Menu",{page=HOME},MaterialTheme.colorScheme.surface) {
+                                              IconButton({page=ME}){DeskOptions()}
+                                          }
+                                          key(profile,page) {
+                                              Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
+                                                  .padding(horizontal=20.dp,vertical=14.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
+                                                  if(page==HOME) {
+                                                      MissionLead(main,names[profile],"",if(profile==0) "2" to "Accès en attente" else null,
+                                                          hints[profile],calls[profile],false,3 to 5,profile==0) {page=main}
+                                                      MissionLinks("Suivi",listOf(DeskLink(tabs[1],tabs[1].label(false),null,"link")){page=it}
+                                                  } else {
+                                                      DeskHeader(page,false,false)
+                                                      if(page==APPS) DeskCatalogue(records,false,setOf("alpha")){}
+                                                      else DeskEmpty(page,"Aucun dossier à afficher.")
+                                                  }
+                                              }
+                                          }
+                                          DeskTabs(tabs,page,false){page=it}
+                                      }
+                                  }
+                              }
+                          }
+                      }
+                  }
+                  for(i in groups.indices) {
+                      ui.runOnIdle {profile=i;page=HOME;preview=false}
+                      val main=groups[i][2]
+                      checkLayout("mission-"+i)
+                      snapshot("mission-"+i)
+                      for(p in groups[i]) tag("tab-"+p.name).assertHeightIsAtLeast(48.dp)
+                          .assertContentDescriptionEquals(p.label(false))
+                      if(i!=0) tag("priority-ACCOUNTS").assertDoesNotExist()
+                      tap("priority-"+main.name)
+                      tag("desk-title-"+main.name).assertExists()
+                      tag("tab-"+main.name).assertIsSelected()
+                      ui.runOnIdle {preview=true}
+                      checkLayout("large-"+i)
+                  }
+                  ui.runOnIdle {preview=false;profile=0;page=APPS}
+                  snapshot("directory")
+                  tap("catalogue-filter-1")
+                  ui.onNodeWithText("Gamma").assertDoesNotExist()
+                  ui.onNodeWithText("Alpha").assertExists()
+                  for(p in DeskPage.entries.drop(1)) {
+                      ui.runOnIdle {page=p}
+                      tag("desk-title-"+p.name).assertExists()
+                      checkLayout(p.name)
+                      snapshot("head-"+p.name)
+                  }
+                  check(spills.isEmpty()) {spills.distinct().take(12).joinToString("\njava.lang.IllegalStateException: ")}
+              }
+          
+              @Test fun rotatedLayout() {
+                  TestLang.rtl=false
+                  val driver=androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().uiAutomation
+                  try {
+                      check(driver.setRotation(android.app.UiAutomation.ROTATION_FREEZE_90))
+                      ui.waitUntil(10000) {
+                          val metrics=androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext.resources.displayMetrics
+                          metrics.widthPixels>metrics.heightPixels
+                      }
+                      var open by mutableStateOf(false)
+                      ui.setContent {
+                          val density=LocalDensity.current
+                          CompositionLocalProvider(LocalDensity provides Density(density.density,2f),LocalDeskReduced provides true) {
+                              MaterialTheme(colorScheme=Night,typography=StaffType) {
+                                  DeskEdition {
+                                      Surface(Modifier.fillMaxSize()) {
+                                          Column(Modifier.safeDrawingPadding()) {
+                                              DeskToolbar("My NAXA","Menu",{},MaterialTheme.colorScheme.surface) {
+                                                  IconButton({open=true},Modifier.testTag("options")){ DeskOptions() }
+                                              }
+                                              Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
+                                                  .padding(horizontal=20.dp)) {
+                                                  if(!open) DeskHeader(APPS,false,false)
+                                                  else DeskHeader(ME,false,false)
+                                              }
+                                              DeskTabs(groups[0],if(open) ME else APPS,false){}
+                                          }
+                                      }
+                                  }
+                              }
+                          }
+                      }
+                      tag("tab-APPS").assertIsSelected().assertHeightIsAtLeast(48.dp)
+                      checkLayout("rotation")
+                      snapshot("landscape")
+                      tag("options").assertHeightIsAtLeast(48.dp).performClick()
+                      tag("tab-ME").assertIsSelected()
+                      tag("desk-title-ME").assertExists()
+                  } finally {
+                      driver.setRotation(android.app.UiAutomation.ROTATION_FREEZE_0)
+                      ui.waitUntil(10000) {
+                          val m=androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext.resources.displayMetrics
+                          m.heightPixels>m.widthPixels
+                      }
+                      driver.setRotation(android.app.UiAutomation.ROTATION_UNFREEZE)
+                  }
+              }
           }
           COMPONENT
           mkdir -p android/src/main/res/drawable-nodpi
@@ -1817,13 +2013,13 @@ jobs:
           grep -E '(^OK |^Tests run:|^[0-9]+\)|[.]kt:[0-9]+\)|^([a-z]+ )?[a-zA-Z.]+(Error|Exception):)' "$out" | cut -c1-125 | head -60
           mkdir -p previews
           if [ "$1" = 35 ]; then
-          for n in {fr,ar,en,wide}-{cover,access,products,rise,curve,target} fr-{PORTFOLIO,PLANS,TICKETS}; do
+          for n in {fr,ar,en,wide}-{cover,access,products,rise,curve,target} fr-{PORTFOLIO,PLANS,TICKETS} mission-{0..6} directory landscape head-{APPS,ACCOUNTS,STAFF,ACCESS,INVENTORY,ME,PORTFOLIO,CRM,REPORTS,TEAM,PLANS,SUBS,PAY,MATCH,BA,CHAT,TICKETS,RECOVERY,METRICS,ALERTS,KYC,ORGS,HISTORY,SCOPE}; do
             if adb shell run-as "$pk" test -f "files/$n.jpg"; then
               adb exec-out run-as "$pk" cat "files/$n.jpg" > "previews/api$1-$n.jpg"
             fi
           done
           fi
-          grep -q "^OK (4 tests)" "$out"
+          grep -q "^OK (7 tests)" "$out"
           SH
       - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         if: ${{ !cancelled() && hashFiles('bench.sh') != '' }}
