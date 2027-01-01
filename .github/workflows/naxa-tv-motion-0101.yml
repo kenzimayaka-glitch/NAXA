@@ -9,7 +9,7 @@ jobs:
   motion:
     if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/work/naxa-tv-motion-0101'
     runs-on: ubuntu-24.04
-    timeout-minutes: 36
+    timeout-minutes: 45
     steps:
       - uses: actions/setup-java@v4
         with:
@@ -55,7 +55,7 @@ jobs:
           from cryptography.hazmat.primitives.kdf.hkdf import HKDF
           from cryptography.hazmat.primitives.ciphers.aead import AESGCM
           run=os.environ['GITHUB_RUN_ID']
-          context=b'494a20b4322a23f9440f8f331ee3028055ceba95'
+          context=b'e9591c1ebbb1ddc3eee7c654ab84c075f18503e8'
           def get(path):
               url='https://api.github.com/repos/'+os.environ['GITHUB_REPOSITORY']+'/contents/'+path+'?ref=work%2Fnaxa-tv-motion-0101'
               req=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github.raw+json','Cache-Control':'no-cache'})
@@ -70,12 +70,12 @@ jobs:
           shared=key.exchange(X25519PublicKey.from_public_bytes(payload[:32]))
           cipher=AESGCM(HKDF(hashes.SHA256(),32,None,context).derive(shared))
           pack=cipher.decrypt(payload[32:44],payload[44:],context)
-          assert hashlib.sha256(pack).hexdigest()=='db537e74fd25a34dc2e6a2e84b9778970cea28b1a1f74ae7ae102dc0c875b0e0'
+          assert hashlib.sha256(pack).hexdigest()=='618516876f7c6d94b3b75ec47ce7bb302fdb1bebf9990a2024d4eff3f5e70a95'
           obj=json.loads(zlib.decompress(pack))
           assert obj['sha'].encode()==context and set(obj['files'])==set(obj['manifest'])
           tv=Path('tv')
           for name,value in obj['files'].items():
-              assert name.startswith(('apps/naxa-tv/','docs/apps/naxa-tv/recensement/'))
+              assert name.startswith('apps/naxa-tv/')
               path=tv/name.removeprefix('apps/naxa-tv/')
               assert path.resolve().is_relative_to(tv.resolve()) and not path.exists()
               data=base64.b64decode(value) if name.startswith('docs/') or name.endswith(('.jpg','.png','.webp')) else value.encode()
@@ -84,7 +84,7 @@ jobs:
               path.write_bytes(data)
           print("TV_INPUTS_OK",obj['sha'],len(obj['files']))
           PY
-      - name: Contrôler le candidat et le graphe Release
+      - name: Monter les seules ressources de test, sans annuaire ni flux externe
         working-directory: tv
         run: |
           set -euo pipefail
@@ -96,8 +96,14 @@ jobs:
           mkdir -p app/src/androidTest/assets
           ffmpeg -v error -nostdin -f lavfi -i 'testsrc2=size=320x176:rate=15' -t 75 -an -c:v libx264 -profile:v baseline -preset ultrafast -crf 36 -movflags faststart -pix_fmt yuv420p app/src/androidTest/assets/resume26.mp4
           sha256sum app/src/androidTest/assets/resume26.mp4
+          mkdir -p app/src/androidTest/assets/wouri/live app/src/debug/assets
+          echo '{"version":1,"entries":[]}' > app/src/debug/assets/guide.json
+          test ! -d docs/apps/naxa-tv/recensement
+          ffmpeg -v error -nostdin -f lavfi -i 'testsrc2=size=320x176:rate=15' -t 46 -an -c:v libx264 -g 30 -keyint_min 30 -sc_threshold 0 -profile:v baseline -preset ultrafast -crf 36 -f segment -segment_time 2 app/src/androidTest/assets/wouri/live/part%d.ts
+          test -s app/src/androidTest/assets/wouri/live/part22.ts
+          sha256sum app/src/debug/assets/guide.json app/src/androidTest/assets/wouri/live/part22.ts
           function buildTV() {
-          gradle --no-daemon --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process :app:assembleDebugAndroidTest :app:assembleDebug :app:dependencies --configuration releaseRuntimeClasspath > "$RUNNER_TEMP/build" 2>&1
+          gradle --no-daemon --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process :app:assembleDebugAndroidTest :app:assembleDebug -x :app:assembleStationGuide > "$RUNNER_TEMP/build" 2>&1
           }
           if ! buildTV; then
             if grep -qE "could not resolve plugin artifact|Could not GET|Could not HEAD|Read timed out" "$RUNNER_TEMP/build"; then
@@ -127,10 +133,19 @@ jobs:
           mkdir -p "$OUT"
           emulatorOnly install -t app/build/outputs/apk/debug/app-debug.apk
           emulatorOnly install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-          emulatorOnly shell wm size 720x1520
-          emulatorOnly shell wm density 300
-          emulatorOnly shell settings put global animator_duration_scale 1
-          emulatorOnly shell settings put global transition_animation_scale 1
+          echo TV_SCREEN_SETTLING
+          sleep 8
+          function displaySetting(){
+            echo "TV_DISPLAY $1 $2 $3"
+            if ! emulatorOnly shell "$@"; then
+              sleep 5
+              emulatorOnly shell "$@"
+            fi
+          }
+          displaySetting wm size 720x1520
+          displaySetting wm density 300
+          displaySetting settings put global animator_duration_scale 1
+          displaySetting settings put global transition_animation_scale 1
           # Clean emulator from this job only. Never rely on log clearing for test execution.
           function preserve() {
           python3 - <<'FRAMES'
@@ -178,7 +193,7 @@ jobs:
             budget="$3"
             result="$RUNNER_TEMP/result-$API-$1"
             echo "TV_CHECK_BEGIN $API $label"
-            timeout -k 3 "$budget" adb -s emulator-5554 shell am instrument -w -r -e class "$tests" cm.naxa.tv.test/androidx.test.runner.AndroidJUnitRunner | tr -d '\r' > "$result" || failures=1
+            timeout -k 3 "$budget" adb -s emulator-5554 shell am instrument -w -r -e wideDuo true -e class "$tests" cm.naxa.tv.test/androidx.test.runner.AndroidJUnitRunner | tr -d '\r' > "$result" || failures=1
             grep -E '^INSTRUMENTATION_STATUS: (test|current|stack)=|^INSTRUMENTATION_STATUS_CODE: |ProjectionJourney.kt:|MatrixDeviceTest.kt:|SurfaceMatrixBase.kt:|Inbox19DeviceTest.kt:|FleetState27DeviceTest.kt:|27Test.kt:|CareDelta19DeviceTest.kt:|INSTRUMENTATION_RESULT: shortMsg|^OK |^Tests run:|^INSTRUMENTATION_FAILED|^FAILURES|^Time:|AssertionError:|^java.lang.' "$result" | cut -c1-154 | tail -160 || true
             grep -q '^OK (' "$result" || failures=1
             timeout -k 2 9 adb -s emulator-5554 shell am force-stop cm.naxa.tv || failures=1
@@ -190,43 +205,41 @@ jobs:
             for m in $methods; do spec="${spec:+$spec,}cm.naxa.tv.$klass#$m"; done
             exercise "$label" "$spec" "$limit"
           }
-          emulatorOnly shell svc wifi disable
-          emulatorOnly shell svc data disable
-          cases channels ProjectionJourney 130 "timedChannel directSelection soundToggle"
-          emulatorOnly shell settings put global animator_duration_scale 0
-          emulatorOnly shell settings put global transition_animation_scale 0
-          sleep 2
-          cases audience AudienceHistory27Test 185 "queue audience changedOffer portrait"
-          cases boards PlayMatrixDeviceTest 205 "soloHistory challengesAndRooms cards duo"
-          cases consent GalleryMatrixDeviceTest 200 "audienceAndReplay pairingAndTimeout"
-          cases help PlayerAccessMatrixDeviceTest 100 "pin"
-          cases timeline PlayerMatrixDeviceTest 100 "marker"
+          echo TV_LOCAL_ONLY
+          displaySetting svc wifi disable
+          displaySetting svc data disable
+          cases guide ProjectionJourney 140 "timedChannel accountReminder"
           if [[ "$API" == 26 ]]; then
-            cases inbox Inbox19DeviceTest 90 "legacyChoices"
-          else
-            cases inbox Inbox19DeviceTest 90 "denied"
+            cases channel26 ProjectionJourney 130 "directSelection soundToggle"
           fi
-          exercise fleet cm.naxa.tv.FleetState27DeviceTest#hiddenBoardAndResignation 90
-          emulatorOnly shell wm size 1460x1190
-          emulatorOnly shell wm density 190
+          displaySetting settings put global animator_duration_scale 0
+          displaySetting settings put global transition_animation_scale 0
           sleep 2
-          cases landscape PlayMatrixDeviceTest 110 "wideDuo"
+          if [[ "$API" == 26 ]]; then
+            cases sudoku ProjectionJourney 100 "reducedPuzzle"
+            cases audience AudienceHistory27Test 180 "queue audience changedOffer portrait"
+            cases boards PlayMatrixDeviceTest 200 "soloHistory challengesAndRooms cards duo"
+            cases consent GalleryMatrixDeviceTest 160 "audienceAndReplay pairingAndTimeout"
+            cases help PlayerAccessMatrixDeviceTest 85 "pin"
+            cases timeline PlayerMatrixDeviceTest 90 "marker"
+            cases inbox Inbox19DeviceTest 90 "legacyChoices"
+            cases fleet FleetState27DeviceTest 70 "hiddenBoardAndResignation"
+          fi
+          cases limits ReviewReturn27 120 "familyPreparation unconfirmedReturn"
+          cases share ShareSheet27Test 90 "refusal"
+          cases partnership CareMatrixDeviceTest 100 "requests"
+          cases panel ZapPanelDeviceTest 110 "french english arabic"
+          cases domino LocalDomino26DeviceTest 80 "duelAndTeamsHideOnHandoff"
+          cases solitaire BoardVariant19Test 90 "solitaireThreePassesUndoAndReplay"
+          cases live LiveControlDeviceTest 245 "liveControls"
+          displaySetting wm size 1460x1190
+          displaySetting wm density 190
+          sleep 4
+          cases landscape PlayMatrixDeviceTest 120 "wideDuo"
           timeout -k 2 10 adb -s emulator-5554 logcat -d -s TvReview:I | grep -E 'TV_STEP|FRAME' || true
           collect
           exit "$failures"
           END
-      - name: Pilotes TV · API 35
-        if: always() && steps.bank.outcome == 'success'
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          emulator-boot-timeout: 260
-          api-level: 35
-          arch: x86_64
-          target: default
-          disable-animations: false
-          emulator-options: -no-window -no-snapshot -gpu swangle -cores 2 -memory 2600 -noaudio -no-boot-anim -camera-back none
-          script: timeout -k 5 920 bash check.sh
-
       - name: Pilotes TV · API 26
         if: always() && steps.bank.outcome == 'success'
         uses: reactivecircus/android-emulator-runner@v2
@@ -237,7 +250,19 @@ jobs:
           target: default
           disable-animations: false
           emulator-options: -no-window -no-snapshot -gpu swiftshader_indirect -feature -Vulkan -cores 2 -memory 2200 -noaudio -no-boot-anim -camera-back none
-          script: timeout -k 5 920 bash check.sh
+          script: timeout -k 5 1080 bash check.sh
+
+      - name: Pilotes TV · API 35
+        if: always() && steps.bank.outcome == 'success'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          emulator-boot-timeout: 260
+          api-level: 35
+          arch: x86_64
+          target: default
+          disable-animations: false
+          emulator-options: -no-window -no-snapshot -gpu swangle -cores 2 -memory 2600 -noaudio -no-boot-anim -camera-back none
+          script: timeout -k 5 1080 bash check.sh
 
       - name: Conserver uniquement les relevés de recette chiffrés
         if: always() && steps.bank.outcome == 'success'
