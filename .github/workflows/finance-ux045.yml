@@ -11,8 +11,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     env:
-      SOURCE: bf8b6a879eed6e0e29147220cf3863652a7f189a
-      DIGEST: 88ce53ae02cebf8e859cfeaaed2b7eab7674df018d28e2d3969c9f0bcf29f12e
+      SOURCE: d30bf6f651de6bc6b3e609b14e8b36114a23c473
+      DIGEST: ae7df90955dd4df302a6d9cdf94198f00361e28177af99194fd4683a920761b7
     steps:
       - uses: actions/checkout@v4
         with:
@@ -203,13 +203,7 @@ jobs:
           setting secure show_ime_with_hard_keyboard 1
           setting global window_animation_scale 0
           setting global transition_animation_scale 0
-          if [ "$api" = 26 ];then
-            setting system accelerometer_rotation 0
-            setting system user_rotation 0
-            a shell wm size 1080x1600
-          else
-            a shell wm size 480x1040
-          fi
+          a shell wm size 480x1040
           a shell wm density 160
           setting system font_scale 2.0
           a shell settings get system font_scale | tr -d '\r' | grep -Eq '^2([.]0+)?$'
@@ -219,38 +213,38 @@ jobs:
           failed=0
           trap 'echo "Configuration $api error line $LINENO"' ERR
           echo "APK $api $(sha256sum debug/app-debug.apk | cut -d ' ' -f1)"
-          echo "Configuration $api isolating before installation"
-          if [ "$api" = 37 ]; then
-            a shell cmd connectivity airplane-mode enable
-            a emu gsm data off >/dev/null
-            a shell svc wifi disable
-            a shell svc data disable
-            setting global wifi_on 0
-            setting global mobile_data 0
+          echo "Configuration $api isolating"
+          if [ "$api" = 37 ];then
+            # A successful shell request alone is not proof of radio state.
+            # Do not install or launch anything unless each gate reads back.
+            offline(){
+              [ "$(a shell getprop sys.boot_completed | tr -d '\r')" = 1 ] &&
+              [ "$(a shell settings get global airplane_mode_on | tr -d '\r')" = 1 ] &&
+              [ "$(a shell settings get global wifi_on | tr -d '\r')" = 0 ] &&
+              [ "$(a shell settings get global mobile_data | tr -d '\r')" = 0 ] &&
+              a shell service check connectivity | grep -q ': found' &&
+              a shell dumpsys connectivity | grep -Eiq 'Active default network: (none|null|[[:space:]]*$)'
+            }
             stable=0
-            for attempt in {1..30}; do
-              sleep 4
-              if [ "$(a shell getprop sys.boot_completed | tr -d '\r')" != "1" ] || ! a shell service check connectivity | grep -q ': found'; then
-                stable=0
-                continue
+            for attempt in {1..24};do
+              if [ "$stable" = 0 ];then
+                a shell cmd connectivity airplane-mode enable || { echo "Waiting for ConnectivityService";sleep 5;continue; }
+                a emu gsm data off >/dev/null || { echo "Waiting for modem"; sleep 4;continue; }
+                a shell cmd wifi set-wifi-enabled disabled || echo "WiFi control return $?"
+                a shell svc data disable || echo "Mobile control return $?"
+                setting global mobile_data 0
               fi
-              if [ "$(a shell settings get global airplane_mode_on | tr -d '\r')" != "1" ];then
-                a shell cmd connectivity airplane-mode enable || { stable=0; continue; }
-                a emu gsm data off >/dev/null
-                sleep 4
-              fi
-              if [ "$(a shell settings get global airplane_mode_on | tr -d '\r')" = "1" ] && a shell dumpsys connectivity | grep -Eiq 'Active default network: (none|null|[[:space:]]*$)' ;then
+              sleep 5
+              if offline;then
                 stable=$((stable+1))
-                if [ "$stable" -ge 4 ]; then break; fi
+                if [ "$stable" -ge 4 ];then break;fi
               else
                 stable=0
-                a shell svc wifi disable || echo "Waiting for the emulated radio"
-                a shell svc data disable || echo "Waiting for the emulated modem"
               fi
             done
-            echo "Configuration $api isolation observations $stable"
+            echo "Configuration 37 isolation observations $stable"
             test "$stable" -ge 4
-            test "$(a shell settings get global airplane_mode_on | tr -d '\r')" = "1"
+            offline
           elif [ "$api" -ge 35 ]; then
             a shell cmd connectivity airplane-mode enable
             a emu gsm data off >/dev/null
@@ -276,34 +270,24 @@ jobs:
           a shell dumpsys connectivity > "$RUNNER_TEMP/network-$api"
           if ! grep -Eiq 'Active default network: (none|null|[[:space:]]*$)' "$RUNNER_TEMP/network-$api"; then echo "Configuration $api no proof of isolation"; exit 1; fi
           rm -f "$RUNNER_TEMP/network-$api"
-          if [ "$api" = 37 ]; then
-            a shell cmd connectivity airplane-mode enable
-            a emu gsm data off >/dev/null
-            a shell svc wifi disable
-            a shell svc data disable
-            setting global wifi_on 0
-            setting global mobile_data 0
-            test "$(a shell settings get global airplane_mode_on | tr -d '\r')" = "1"
-          fi
           a install -t debug/app-debug.apk >/dev/null
           a install -t androidTest/debug/app-debug-androidTest.apk >/dev/null
-          a shell dumpsys connectivity > "$RUNNER_TEMP/verify-$api"
-          grep -Eiq 'Active default network: (none|null|[[:space:]]*$)' "$RUNNER_TEMP/verify-$api"
-          rm -f "$RUNNER_TEMP/verify-$api"
-          echo "Configuration $api isolated before and after install"
+          if [ "$api" = 37 ];then offline;fi
+          echo "Configuration $api isolated"
           if [ "$api" = 35 ]; then
-            tests=""
+            tests="FinanceCockpit45Test#choicesArReduced FinanceCockpit45Test#doublePaneEn"
           elif [ "$api" = 37 ]; then
             tests="FinanceCockpit45Test#launcher FinanceBreakdown43Test#budgetAr"
           else
-            tests="FinanceCockpit45Test#doublePaneEn"
+            tests="FinanceCockpit45Test#choicesFr FinanceCockpit45Test#choicesEn"
           fi
           mkdir -p "$RUNNER_TEMP/finance-frames"
           for test in $tests; do
             a shell am force-stop "$app"
             if a shell pidof "$app" | grep -q '[0-9]'; then exit 1; fi
+            if [ "$api" = 37 ];then offline;fi
             echo "Gate $api cold $test"
-            if [[ "$test" = FinanceCockpit45Test#register* ]];then
+            if [[ "$test" = FinanceCockpit45Test#choices* ]];then
               a shell wm size 480x1120
               setting system font_scale 1.0
               if [[ "$test" = *Reduced ]];then setting system font_scale 1.5;fi
@@ -320,14 +304,12 @@ jobs:
               setting system font_scale 1.5
               sleep 3
             elif [[ "$test" = FinanceCockpit45Test#doublePane* ]];then
-              a shell wm size 1080x1600
+              a shell wm size 1280x960
               a shell wm density 160
               a shell wm size
               a shell wm density
               setting system font_scale 1.0
               sleep 3
-              a shell am start -W -a android.settings.SETTINGS >/dev/null
-              sleep 4
             elif [[ "$test" = FinanceCockpit45Test#launcher ]];then
               a shell wm size 320x820
               setting system font_scale 2.0
@@ -404,14 +386,25 @@ jobs:
           LAB
           trap 'if [ -f apps/android/naxa-finance/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk ] && [ -f apps/android/naxa-finance/app/build/outputs/apk/debug/app-debug.apk ]; then echo ready=yes >> "$GITHUB_OUTPUT"; fi' EXIT
           root=apps/android/naxa-finance
-          bash "$RUNNER_TEMP/finance.sh" :app:assembleDebug :app:assembleDebugAndroidTest
+          bash "$RUNNER_TEMP/finance.sh" :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease
           echo "Gate debug Kotlin pass"
+      - name: Android API 35 · Pilotes
+        if: ${{ !cancelled() && steps.build.outputs.ready == 'yes' }}
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -feature -Wifi -memory 2048
+          target: google_apis
+          emulator-port: 5554
+          arch: x86_64
+          disable-animations: false
+          script: bash "$RUNNER_TEMP/journal.sh" 35
+
       - name: Android API 26 · Pilotes
         if: ${{ !cancelled() && steps.build.outputs.ready == 'yes' }}
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
           api-level: 26
-          profile: Nexus 10
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -feature -Wifi -memory 2048
           target: google_apis
           emulator-port: 5554
@@ -465,6 +458,53 @@ jobs:
           adb -s emulator-5554 shell df -h /data
           test "$(adb -s emulator-5554 shell df -k /data | tr -d '\r' | awk 'END{print $4}')" -gt 700000
           bash "$RUNNER_TEMP/journal.sh" 37
+      - name: Finance · Release non signée sans profil (banc uniquement)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          set -eu
+          export FINANCE_ANDROID=1
+          python3 - <<'PY'
+          import json,pathlib,os,re,sys,zipfile,hashlib,subprocess
+          root=pathlib.Path("apps/android/naxa-finance")
+          path=root/"app/build/outputs/apk/release/app-release-unsigned.apk"
+          tools=sorted((pathlib.Path(os.environ['ANDROID_HOME'])/'build-tools').glob('*/aapt'))[-1].parent
+          def read(*args):
+              return subprocess.check_output([str(tools/"aapt"),"dump",*args],stderr=subprocess.DEVNULL).decode()
+          app=read("badging",str(path))
+          assert "package: name='cm.naxa.finance' versionCode='45' versionName='0.45'" in app
+          assert "sdkVersion:'26'" in app and "targetSdkVersion:'36'" in app
+          manifest=read("xmltree",str(path),"AndroidManifest.xml")
+          assert re.search(r'android:allowBackup\([^)]*\)=\(type 0x12\)0x0\b',manifest)
+          assert "android:debuggable" not in manifest and "android:testOnly" not in manifest
+          assert "android.permission.REQUEST_INSTALL_PACKAGES" in manifest and "android.permission.POST_NOTIFICATIONS" in manifest
+          assert "cm.naxa.finance.FinanceMessaging" in manifest and "cm.naxa.finance.MainActivity" in manifest
+          print("Gate identity manifest SDK OK")
+          with zipfile.ZipFile(path) as z:
+              assert not z.testzip()
+              assert not any(n.lower().endswith((".xlsx",".xlsm",".pem",".jks",".keystore",".p12",".sql",".json.orig","mobile.json","client.json","google-services.json","ci_network.xml",".sf",".rsa")) for n in z.namelist())
+              dex=[z.read(n) for n in z.namelist() if re.fullmatch("classes[0-9]*[.]dex",n)]
+              for name in ("FinanceCockpitKt","FinanceCentralReadSession","FinanceTariffV2","OrganisationDossierKt","FinanceScope","SheetDeskKt","PlanGuideKt","WorkingSheetKt","FinanceSessions","FinanceNavigation","FinanceMessaging"):
+                  assert any(("Lcm/naxa/finance/"+name+";").encode() in block for block in dex)
+              for name in (b"reader_context_v2",b"sources_read_v2",b"navigation_v2",b"scope_v2",b"dossier_v2",b"centralReader",b"bundleRead",b"scopeHealth",b"bundleSave",b"scopePlan",b"scopeLimit",b"scopePrice",b"budgetChart-",b"navigationDenied",b"readSources",b"archiveRequired",b"termsRetention",b"cashTill",b"reportsUnassigned",b"cashUnassigned"):
+                  assert any(name in block for block in dex)
+              for name in (b"FinanceReportDelta44Test",b"FinanceRecordDelta44Test",b"FinanceBankDelta44Test",b"FinanceCashDetail44Test",b"FinanceTreasury44Test",b"FinancePanel44Test",b"FinanceDossier44Test",b"FinanceWriterTest",b"FinanceCumulativeTest",b"FinanceBreakdown43Test",b"FinanceNavigation43Test",b"FinanceVisibilityTest",b"LAB!A",b"Internal statement XAF",b"MockWebServer"):
+                  assert not any(name in block for block in dex)
+              print("Gate institutional routes and no fixture OK")
+              resources=subprocess.check_output([str(tools/"aapt2"),"dump","resources",str(path)],stderr=subprocess.DEVNULL).decode()
+              blocks=re.split(r'(?m)^\s*resource 0x[a-f0-9A-F]+\s+',resources)
+              originals=list((root/"app/src/main/res/drawable-nodpi").glob("*"))
+              assert len(originals)==6
+              for f in originals:
+                  assert f.suffix in (".png",".webp")
+                  b=next((block for block in blocks if re.match(r'(?:[^\s:]+:)?drawable/'+re.escape(f.stem)+r'\b',block)),None)
+                  assert b, "drawable"
+                  refs=re.findall(r'(res/[^\s()]+\.(?:png|webp))',b)
+                  assert refs and all(n in z.namelist() and z.read(n).startswith((b"\x89PNG",b"RIFF")) for n in refs)
+                  print("Gate drawable and content OK",f.stem)
+              print("Gate embedded brand assets OK")
+          subprocess.run([str(tools/"zipalign"),"-c","4",str(path)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+          print("Gate unsigned aligned",path.stat().st_size,hashlib.sha256(path.read_bytes()).hexdigest())
+          PY
       - name: Chiffrer uniquement les vues synthétiques
         if: ${{ !cancelled() && steps.build.outputs.ready == 'yes' }}
         id: images
