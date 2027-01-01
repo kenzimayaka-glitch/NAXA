@@ -1,0 +1,93 @@
+name: TV private cutoff TEST
+on:
+  push:
+    branches: ['qa/tv-schema-0101']
+    paths: ['.github/workflows/tv-cut-0101.yml']
+permissions: {}
+jobs:
+  relay:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    steps:
+      - name: Prepare isolated recipient
+        id: recipient
+        run: |
+          set -eu
+          ulimit -c 0
+          umask 077
+          cd "$RUNNER_TEMP"
+          mkdir transport
+          /usr/bin/python3 - <<'PY'
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives.serialization import Encoding,PublicFormat,PrivateFormat,NoEncryption
+          import os,pathlib
+          key=X25519PrivateKey.generate()
+          pathlib.Path('transport.key').write_bytes(key.private_bytes(Encoding.Raw,PrivateFormat.Raw,NoEncryption()))
+          pub=key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)
+          pathlib.Path('transport.pub').write_bytes(pub)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f: print('pub='+pub.hex(),file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tv-recipient-${{ steps.recipient.outputs.pub }}
+          path: ${{ runner.temp }}/transport.pub
+          if-no-files-found: error
+          retention-days: 1
+      - name: Receive and verify isolated inputs only
+        run: |
+          cd "$RUNNER_TEMP/transport"
+          /usr/bin/python3 - <<'RECEIVE'
+          import sys,os,json,hashlib,pathlib,base64,urllib.request,urllib.error,time,re,subprocess
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          def receive():
+              run=os.environ['GITHUB_RUN_ID']
+              root=pathlib.Path(os.environ['RUNNER_TEMP'])
+              purpose='link'
+              url='https://raw.githubusercontent.com/kenzimayaka-glitch/NAXA/refs/heads/qa/tv-schema-0101/qa/tv-'+purpose+'-'+run+'.json'
+              for i in range(52):
+                  try:
+                      with urllib.request.urlopen(url+'?attempt='+str(i),timeout=6) as response:
+                          packet=json.loads(response.read(160000))
+                      if packet['run']==run: break
+                  except (urllib.error.URLError,TimeoutError):pass
+                  time.sleep(5)
+              else:raise ValueError()
+              keypath=root/'transport.key'
+              private=X25519PrivateKey.from_private_bytes(keypath.read_bytes())
+              keypath.unlink()
+              aad=(run+':'+purpose+':'+os.environ['GITHUB_SHA']).encode()
+              get=lambda name:base64.b64decode(packet[name],validate=True)
+              key=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=aad).derive(private.exchange(X25519PublicKey.from_public_bytes(get('sender'))))
+              payload=json.loads(AESGCM(key).decrypt(get('nonce'),get('ciphertext'),aad))
+              import gzip
+              pins={"apps/server/naxa-control/tv-programme-gate.mjs":"f0390e7127f45089b8f00af66c8fcc16d08b70d6","apps/naxa-tv/my-naxa/regie-receipt.mjs":"529859a311de03f955ec85c480e0e3f23266d9fd","cut-test.mjs":"8100277eb69d8915e9f9c42f294fbf49d1f25d66"}
+              sources={}
+              for p in payload:sources.update(json.loads(gzip.decompress(base64.b64decode(p,validate=True))))
+              assert set(sources)==set(pins)
+              for path,sha in pins.items():
+                  b=sources[path].encode()
+                  assert hashlib.sha1(b'blob '+str(len(b)).encode()+b'\0'+b).hexdigest()==sha
+                  target=pathlib.Path(path)
+                  target.parent.mkdir(parents=True,exist_ok=True)
+                  target.write_bytes(b)
+              print('Verified pinned files',len(pins))
+          receive()
+          RECEIVE
+      - name: Exercise receiver cutoffs with synthetic callbacks only
+        run: |
+          cd "$RUNNER_TEMP/transport"
+          ulimit -c 0
+          timeout 20s node --unhandled-rejections=strict cut-test.mjs
+      - name: Dispose of ephemeral inputs
+        if: always()
+        run: |
+          /usr/bin/python3 - <<'PY'
+          import os,pathlib,shutil
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          (root/'transport.key').unlink(missing_ok=True)
+          shutil.rmtree(root/'transport',ignore_errors=True)
+          PY
