@@ -1,0 +1,136 @@
+name: GrillaD · Instrumenter Navigation 3 sans source produit
+on:
+  push:
+    branches: [ci/grillad-15-immersif-20261229]
+    paths: ['.github/workflows/grillad-ui-qualification.yml']
+permissions: {}
+jobs:
+  ui:
+    if: github.repository_id == '1403444880' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    steps:
+      - name: Vérifier les API de test et le retour annulé sur un exemple A et B
+        shell: bash
+        run: |
+          set -eu
+          SDK="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          "$SDK" --install 'platforms;android-37.2'
+          curl -fsSL https://services.gradle.org/distributions/gradle-9.9.4-bin.zip -o g.zip
+          echo "b2e9488498a2495d12f499d55c9a16fc48b1961ef051d384e13276e333de9f9b  g.zip" | sha256sum -c -
+          unzip -q g.zip
+          mkdir -p probe/src/{main,androidTest/java}
+          cd probe
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name="Control"
+          EOF
+          echo 'android.useAndroidX=true' > gradle.properties
+          echo 'org.gradle.jvmargs=-Xmx3g' >> gradle.properties
+          cat > build.gradle.kts <<'EOF'
+          buildscript {
+           repositories { google(); mavenCentral() }
+           dependencies { classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:2.5.20-Beta1") }
+          }
+          plugins {
+           id("com.android.application") version "9.7.0-alpha03"
+           id("org.jetbrains.kotlin.plugin.compose") version "2.5.20-Beta1"
+          }
+          android {
+           namespace="org.example.navprobe"
+           compileSdk { version=release(37){minorApiLevel=2} }
+           defaultConfig { minSdk=26; targetSdk=35; testInstrumentationRunner="androidx.test.runner.AndroidJUnitRunner" }
+           buildFeatures { compose=true }
+          }
+          dependencies {
+           implementation(platform("androidx.compose:compose-bom-alpha:2026.12.01"))
+           implementation("androidx.compose.animation:animation:1.14.0-alpha03")
+           implementation("androidx.compose.runtime:runtime:1.14.0-alpha03")
+           implementation("androidx.compose.material3:material3")
+           implementation("androidx.activity:activity-compose:1.14.0-alpha03")
+           implementation("androidx.navigation3:navigation3-ui:1.3.0-alpha07")
+           debugImplementation("androidx.compose.ui:ui-test-manifest")
+           androidTestImplementation(platform("androidx.compose:compose-bom-alpha:2026.12.01"))
+           androidTestImplementation("androidx.compose.runtime:runtime:1.14.0-alpha03")
+           androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+           androidTestImplementation("androidx.test.ext:junit:1.2.1")
+           androidTestImplementation("androidx.test:runner:1.6.2")
+          }
+          EOF
+          echo '<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:enableOnBackInvokedCallback="true" /></manifest>' > src/main/AndroidManifest.xml
+          cat > src/androidTest/java/Control.kt <<'EOF'
+          package org.example.navprobe
+          import androidx.activity.ComponentActivity
+          import androidx.activity.BackEventCompat
+          import androidx.compose.material3.Text
+          import androidx.compose.runtime.*
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.semantics.*
+          import androidx.compose.ui.test.*
+          import androidx.compose.ui.test.junit4.createAndroidComposeRule
+          import androidx.navigation3.runtime.NavEntry
+          import androidx.navigation3.ui.NavDisplay
+          import org.junit.Rule
+          import org.junit.Test
+          class Control {
+           @get:Rule val rule=createAndroidComposeRule<ComponentActivity>()
+           @Test fun cancelThenCommit(){
+            val stack=mutableStateListOf("A","B")
+            rule.setContent {
+             NavDisplay(backStack=stack,onBack={stack.removeAt(stack.lastIndex)},entryProvider={ label ->
+              NavEntry(label){Text(label,Modifier.semantics{
+               expand {true}
+               progressBarRangeInfo=ProgressBarRangeInfo(.5f,0f..1f)
+               setProgress { true }
+              })}
+             })
+            }
+            rule.onNodeWithText("B").assertIsDisplayed().assertRangeInfoEquals(ProgressBarRangeInfo(.5f,0f..1f)).performSemanticsAction(SemanticsActions.SetProgress){it(0f)}
+            val dispatcher=rule.activity.onBackPressedDispatcher
+            fun gesture(){
+             rule.runOnIdle {dispatcher.dispatchOnBackStarted(BackEventCompat(0f,20f,0f,BackEventCompat.EDGE_LEFT))}
+             rule.runOnIdle {dispatcher.dispatchOnBackProgressed(BackEventCompat(60f,20f,.5f,BackEventCompat.EDGE_LEFT))}
+            }
+            if(android.os.Build.VERSION.SDK_INT>=34){
+             gesture()
+             rule.runOnIdle{dispatcher.dispatchOnBackCancelled()}
+             rule.onNodeWithText("B").assertIsDisplayed()
+             check(stack.size==2)
+             gesture()
+            }
+            rule.runOnIdle {dispatcher.onBackPressed()}
+            rule.onNodeWithText("A").assertIsDisplayed()
+            check(stack.toList()==listOf("A"))
+           }
+          }
+          EOF
+          ../gradle-9.9.4/bin/gradle --no-daemon --console plain assembleDebug assembleDebugAndroidTest
+          sha256sum build/outputs/apk/{debug,androidTest/debug}/*.apk
+          echo GD_INSTRUMENTATION_COMPILED
+          test -r /dev/kvm && test -w /dev/kvm || { echo GD_KVM_NOT_AVAILABLE; exit 12; }
+          export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          for version in 26 35; do
+           arch=x86_64
+           image="system-images;android-$version;google_apis;$arch"
+           "$SDK" --install "$image"
+           echo no | avdmanager create avd -n "probe$version" -k "$image" --force
+           emulator -avd "probe$version" -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -cores 2 -memory 2048 > "$RUNNER_TEMP/probe-em.log" 2>&1 &
+           pid=$!
+           timeout 160 adb wait-for-device || { tail -12 "$RUNNER_TEMP/probe-em.log"; exit 14; }
+           timeout 160 sh -c 'until adb shell getprop sys.boot_completed | grep -q 1; do sleep 2; done'
+           test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "$version"
+           adb shell input keyevent 82
+           adb install -t build/outputs/apk/debug/*.apk
+           adb install -t build/outputs/apk/androidTest/debug/*.apk
+           timeout 120 adb shell am instrument -w org.example.navprobe.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/probe-test.log"
+           grep -q 'OK (1 test)' "$RUNNER_TEMP/probe-test.log"
+           echo "GD_INSTRUMENTATION_API_$version"
+           adb emu kill
+           wait "$pid" || true
+          done
+      - name: Retirer le projet synthétique
+        if: always()
+        run: |
+          rm -rf -- probe gradle-9.9.4 g.zip "$RUNNER_TEMP/probe-em.log" "$RUNNER_TEMP/probe-test.log"
+          test ! -e probe && echo GD_PURGED
