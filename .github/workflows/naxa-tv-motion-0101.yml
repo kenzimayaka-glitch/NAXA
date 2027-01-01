@@ -55,7 +55,7 @@ jobs:
           from cryptography.hazmat.primitives.kdf.hkdf import HKDF
           from cryptography.hazmat.primitives.ciphers.aead import AESGCM
           run=os.environ['GITHUB_RUN_ID']
-          context=b'560eb89685c7bd73b83733d1d3e5827e0ef0b896'
+          context=b'4edf988b59d0d5529f66ec946b38ddbc48ed16f1'
           def get(path):
               url='https://api.github.com/repos/'+os.environ['GITHUB_REPOSITORY']+'/contents/'+path+'?ref=work%2Fnaxa-tv-motion-0101'
               req=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github.raw+json','Cache-Control':'no-cache'})
@@ -70,7 +70,7 @@ jobs:
           shared=key.exchange(X25519PublicKey.from_public_bytes(payload[:32]))
           cipher=AESGCM(HKDF(hashes.SHA256(),32,None,context).derive(shared))
           pack=cipher.decrypt(payload[32:44],payload[44:],context)
-          assert hashlib.sha256(pack).hexdigest()=='8e9ca6dbed41d4cf47228f59e0a20671e320c7942b5f63db446160c252a07bd3'
+          assert hashlib.sha256(pack).hexdigest()=='cc321b918bdaa1b1f74008b22714df006a29ca90f8d987439a08fb6ab0d43754'
           obj=json.loads(zlib.decompress(pack))
           assert obj['sha'].encode()==context and set(obj['files'])==set(obj['manifest'])
           tv=Path('tv')
@@ -124,6 +124,59 @@ jobs:
           (base/'choice.pcm').write_bytes(sound('ar','استمع')+sound('fr','Écoute'))
           VOICE
           ffmpeg -v error -nostdin -f lavfi -i anullsrc=r=16000:cl=mono -t 35 -c:a pcm_s16le -n app/src/androidTest/assets/silence13.wav
+          # Only the locally generated pattern and silent samples. No external media.
+          ffmpeg -nostdin -v error -f lavfi -i anullsrc=r=44100:cl=mono -t 72 -codec:a libmp3lame -b:a 80k -map_metadata -1 -id3v2_version 0 -n "$RUNNER_TEMP/silent.mp3"
+          python3 - <<'TESTMEDIA'
+          import os,struct
+          from pathlib import Path
+          root=Path("app/src/androidTest/assets")
+          def tag(kind,body):
+              b=kind+struct.pack(">I",len(body))+b'\0\0'+body
+              assert len(b)<128
+              return b'ID3\x04\x00\x00\x00\x00\x00'+bytes([len(b)])+b
+          c=tag(b'CHAP',b'intro\0'+struct.pack(">IIII",0,42000,0xffffffff,0xffffffff))
+          (root/"episode13.mp3").write_bytes(c+(Path(os.environ["RUNNER_TEMP"])/"silent.mp3").read_bytes())
+          (root/"match13").mkdir()
+          def crc(payload):
+              value=0xffffffff
+              for b in payload:
+                  value ^= b<<24
+                  for _ in range(8):
+                      value=((value<<1)^(0x04c11db7 if value&0x80000000 else 0)) & 0xffffffff
+              return value.to_bytes(4,'big')
+          def pid(p):return (p[1]&31)*256+p[2]
+          for n in range(12):
+              data=(root/"wouri/live"/("part%d.ts"%n)).read_bytes()
+              assert len(data)%188==0
+              packets=[data[j:j+188] for j in range(0,len(data),188)]
+              changed=0
+              for i,p in enumerate(packets):
+                  if pid(p)!=4096:continue
+                  assert p[4:6]==b'\0\x02'
+                  size=((p[6]&15)<<8)+p[7]
+                  end=8+size
+                  sec=bytearray(p[5:end-4])
+                  sec[2]+=5
+                  sec+=bytes.fromhex("15e101f000")
+                  packets[i]=(p[:5]+sec+crc(sec)).ljust(188,b'\xff')
+                  changed+=1
+              assert changed
+              i=next(i for i,p in enumerate(packets) if pid(p)==256 and p[1]&64)
+              p=packets[i]
+              offset=4+(p[4]+1 if p[3]&32 else 0)
+              assert p[offset:offset+3]==b'\x00\x00\x01' and p[offset+7]&128
+              pts=bytes([(p[offset+9]&15)|32])+p[offset+10:offset+14]
+              text="NAXA_SCORE\0"+"1234567890123|2–1|7"
+              meta=tag(b'TXXX',b'\x03'+text.encode("utf-8"))
+              body=b'\x80\x80\x05'+pts+meta
+              pes=b'\x00\x00\x01\xbd'+len(body).to_bytes(2,'big')+body
+              pad=184-len(pes)
+              assert pad>=2
+              insert=bytes((0x47,0x41,0x01,0x30+n,pad-1,0))+b'\xff'*(pad-2)+pes
+              assert len(insert)==188
+              packets.insert(i+1,insert)
+              (root/"match13"/("part%d.ts"%n)).write_bytes(b''.join(packets))
+          TESTMEDIA
           function buildTV() {
           gradle --no-daemon --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process :app:assembleDebugAndroidTest :app:assembleDebug -x :app:assembleStationGuide > "$RUNNER_TEMP/build" 2>&1
           }
@@ -224,6 +277,19 @@ jobs:
             echo "TV_CHECK_END $API $label"
             collect
           }
+          function tvMovie() {
+            for timer in $(seq 1 55); do
+              if emulatorOnly logcat -d -s TvReview:I | grep -q 'TV_MOVIE_ALLOWED'; then
+                emulatorOnly shell screenrecord --time-limit 24 --bit-rate 1400000 /sdcard/tv-movie13.mp4 >/dev/null 2>&1 || return 0
+                emulatorOnly exec-out cat /sdcard/tv-movie13.mp4 > "$OUT/clip13.mp4" || return 0
+                if test -s "$OUT/clip13.mp4"; then
+                  ffprobe -v error -select_streams v:0 -show_entries stream=duration,width,height -of csv "$OUT/clip13.mp4" | sed 's/^/TV_CLIP /'
+                fi
+                return 0
+              fi
+              sleep 1
+            done
+          }
           function cases() {
             local label="$1" klass="$2" limit="$3" methods="$4" spec=""
             for m in $methods; do spec="${spec:+$spec,}cm.naxa.tv.$klass#$m"; done
@@ -243,7 +309,7 @@ jobs:
           }
           # One method per unproved journey on the same synthetic host. No catalogue, network account or real contact.
           TV_ARGS=""
-          if [[ "$API" =~ ^(26|35)$ ]]; then
+          if [[ "$API" =~ ^(35)$ ]]; then
           radioPkg=none
           if [[ "$API" == 26 ]]; then
             if emulatorOnly shell pm path cm.naxa.tv.test | grep -Fq 'package:'; then
@@ -257,7 +323,8 @@ jobs:
               fi
             fi
             bits=$(emulatorOnly shell pm query-services --brief -a android.accessibilityservice.AccessibilityService | tr -d '\r')
-            reader=$(grep -E '^(com.android.talkback|com.google.android.marvin.talkback)/[.a-zA-Z]+TalkBackService$' <<<"$bits" | head -1 || true)
+            echo "$bits" | grep -oE '[a-zA-Z0-9_.]+/[a-zA-Z0-9_.]+TalkBackService' | cut -c1-125 || true
+            reader=$(grep -oE '(com.android.talkback(\.debug)?|com.google.android.marvin.talkback)/[.a-zA-Z0-9_]+TalkBackService' <<<"$bits" | head -1 || true)
             if [[ -n "$reader" ]]; then radioPkg=$(cut -d/ -f1 <<<"$reader"); fi
           fi
           echo TV_SELECTED_READER "$radioPkg"
@@ -288,35 +355,33 @@ jobs:
           TV_ARGS=""
           fi
           if [[ "$API" = 26 ]]; then
-            cases pass0 ProjectionJourney 516 "mediaEvening13 mediaSeason13 mediaSport13 mediaLocalNews13 mediaAudio13 mediaAgenda13 mediaCopy13"
+            tvMovie & tvFilm=$!
+            cases pass0 ProjectionJourney 516 "replayChapter13 interruptedRoute13 expertRoute13 withdrawnAlbum13 missingUpdate13 podcastRoute13 viewerDraftJourney13"
+            wait "$tvFilm" || echo TV_CLIP_NA
             takeStats
-            cases pass7 ProjectionJourney 516 "mediaMosaic13 mediaShare13 mediaDuo13 play13Fleet play13Race play13Oware play13Solitaire"
+            cases pass7 ProjectionJourney 516 "viewerLocalProfile13 viewerSupportUnavailable13 operatorRoute13 guestInvited13 guestMuted13 agendaChannel13 liveWindowRoute13"
             takeStats
-            cases pass14 ProjectionJourney 516 "play13Eights play13Domino play13Cards play13Regional play13General play13Invitation play13Resume"
-            takeStats
-            cases pass21 ProjectionJourney 516 "play13MediaConsent play13Audience play13Duo play13Registration play13Ruling viewerDraftJourney13 viewerLocalProfile13"
-            takeStats
-            cases pass28 ProjectionJourney 516 "viewerSupportUnavailable13 familyRefusal13 childResumeRecoveryExit13 supportCopy13 operatorRoute13 inboxRoute13 micSubject13"
-            takeStats
-            cases pass35 ProjectionJourney 516 "guestInvited13 guestMuted13 privateCamera13 agendaChannel13 bulletinRoute13 offlineSync13 readableHistory13"
-            takeStats
-            cases pass42 ProjectionJourney 448 "updatePostpone13 liveWindowRoute13 socialVote13 liveRoom13 localRadio13 dictationRefusal13"
+            cases pass14 ProjectionJourney 244 "socialVote13 liveRoom13 dictationRefusal13"
             takeStats
           fi
           if [[ "$API" = 35 ]]; then
-            cases pass0 ProjectionJourney 516 "mediaEvening13 mediaSeason13 mediaLocalNews13 mediaAudio13 mediaAgenda13 mediaMosaic13 mediaShare13"
+            tvMovie & tvFilm=$!
+            cases pass0 ProjectionJourney 516 "replayChapter13 interruptedRoute13 expertRoute13 withdrawnAlbum13 missingUpdate13 podcastRoute13 mediaEvening13"
+            wait "$tvFilm" || echo TV_CLIP_NA
             takeStats
-            cases pass7 ProjectionJourney 516 "mediaDuo13 play13Fleet play13Race play13Oware play13Solitaire play13Eights play13Domino"
+            cases pass7 ProjectionJourney 516 "mediaSeason13 mediaLocalNews13 mediaAgenda13 mediaMosaic13 mediaShare13 mediaDuo13 play13Fleet"
             takeStats
-            cases pass14 ProjectionJourney 516 "play13Cards play13Regional play13General play13Invitation play13Resume play13MediaConsent play13Audience"
+            cases pass14 ProjectionJourney 516 "play13Race play13Oware play13Solitaire play13Eights play13Domino play13Cards play13Regional"
             takeStats
-            cases pass21 ProjectionJourney 516 "play13Duo play13Registration play13Ruling viewerDraftJourney13 viewerLocalProfile13 viewerSupportUnavailable13 familyRefusal13"
+            cases pass21 ProjectionJourney 516 "play13General play13Invitation play13Resume play13MediaConsent play13Audience play13Duo play13Registration"
             takeStats
-            cases pass28 ProjectionJourney 516 "childResumeRecoveryExit13 supportCopy13 operatorRoute13 inboxRoute13 micSubject13 guestInvited13 guestMuted13"
+            cases pass28 ProjectionJourney 516 "play13Ruling viewerDraftJourney13 viewerLocalProfile13 viewerSupportUnavailable13 familyRefusal13 childResumeRecoveryExit13 supportCopy13"
             takeStats
-            cases pass35 ProjectionJourney 516 "privateCamera13 agendaChannel13 bulletinRoute13 offlineSync13 readableHistory13 updatePostpone13 liveWindowRoute13"
+            cases pass35 ProjectionJourney 516 "operatorRoute13 inboxRoute13 micSubject13 guestInvited13 guestMuted13 privateCamera13 agendaChannel13"
             takeStats
-            cases pass42 ProjectionJourney 312 "socialVote13 liveRoom13 localRadio13 dictationRefusal13"
+            cases pass42 ProjectionJourney 516 "bulletinRoute13 offlineSync13 readableHistory13 updatePostpone13 liveWindowRoute13 socialVote13 liveRoom13"
+            takeStats
+            cases pass49 ProjectionJourney 176 "localRadio13 dictationRefusal13"
             takeStats
           fi
           if [[ "$API" == 35 ]]; then
@@ -327,6 +392,9 @@ jobs:
             cases display ProjectionJourney 132 "screenRoute13"
             takeStats
             emulatorOnly shell settings delete global overlay_display_devices
+            sleep 2
+            cases audio ProjectionJourney 158 "mediaAudio13"
+            takeStats
           fi
           sort -u "$RUNNER_TEMP/tv-perf/$API.raw" > "$RUNNER_TEMP/tv-perf/$API.tsv"
 
@@ -344,7 +412,7 @@ jobs:
           arch: x86_64
           target: default
           disable-animations: false
-          emulator-options: -no-window -no-snapshot -gpu swiftshader_indirect -feature -Vulkan -cores 2 -memory 2200 -noaudio -no-boot-anim -camera-back none
+          emulator-options: -no-window -no-snapshot -gpu swiftshader -feature -Vulkan -cores 2 -memory 2200 -noaudio -no-boot-anim -camera-back none
           script: timeout -k 5 1770 bash check.sh
 
       - name: Lecteur Android pour le seul émulateur 35
@@ -380,9 +448,9 @@ jobs:
           emulator-boot-timeout: 260
           api-level: 35
           arch: x86_64
-          target: google_apis
+          target: default
           disable-animations: false
-          emulator-options: -no-window -no-snapshot -gpu swiftshader_indirect -feature -Vulkan -cores 2 -memory 3072 -noaudio -no-boot-anim -camera-back none
+          emulator-options: -no-window -no-snapshot -gpu swiftshader -feature -Vulkan -cores 2 -memory 3072 -noaudio -no-boot-anim -camera-back none
           script: timeout -k 5 1770 bash check.sh
 
       - name: Conserver uniquement les relevés de recette chiffrés
