@@ -266,6 +266,47 @@ jobs:
                   modifier=Modifier.size(22.dp).graphicsLayer { scaleX=scale.value;scaleY=scale.value })
           }
           
+          @Composable
+          internal fun DutyMeasure(label:String,value:String) {
+              BoxWithConstraints(Modifier.fillMaxWidth().padding(vertical=12.dp)
+                  .semantics(mergeDescendants=true) {}) {
+                  val split = maxWidth>=480.dp && LocalDensity.current.fontScale<=1.3f
+                  if (split) {
+                      Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(18.dp),
+                          verticalAlignment=Alignment.CenterVertically) {
+                          Text(label,Modifier.weight(1f),style=MaterialTheme.typography.bodyLarge)
+                          Text(value,Modifier.weight(1f),textAlign=androidx.compose.ui.text.style.TextAlign.End,
+                              style=MaterialTheme.typography.titleLarge)
+                      }
+                  } else {
+                      Column(verticalArrangement=Arrangement.spacedBy(3.dp)) {
+                          Text(label,style=MaterialTheme.typography.bodyMedium)
+                          Text(value,style=MaterialTheme.typography.headlineSmall)
+                      }
+                  }
+              }
+          }
+          
+          @Composable
+          internal fun DutyPager(page:String,prev:String,next:String,tag:String,
+              canRetreat:Boolean,canAdvance:Boolean,back:()->Unit,forward:()->Unit) {
+              BoxWithConstraints(Modifier.fillMaxWidth()) {
+                  val stack=maxWidth<350.dp || LocalDensity.current.fontScale>=1.3f
+                  Column(Modifier.fillMaxWidth(),horizontalAlignment=Alignment.CenterHorizontally) {
+                      if(stack) Text(page,Modifier.semantics { liveRegion=LiveRegionMode.Polite })
+                      Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                          TextButton(back,Modifier.weight(1f).heightIn(min=48.dp).testTag(tag+"-prev"),enabled=canRetreat) {
+                              Text(prev)
+                          }
+                          if(!stack) Text(page,Modifier.semantics { liveRegion=LiveRegionMode.Polite })
+                          TextButton(forward,Modifier.weight(1f).heightIn(min=48.dp).testTag(tag+"-next"),enabled=canAdvance) {
+                              Text(next)
+                          }
+                      }
+                  }
+              }
+          }
+          
           SOURCE
           cat > src/main/java/Routes.kt <<'SOURCE'
           package cm.naxa.naxasecurity
@@ -393,6 +434,28 @@ jobs:
              rule.onNodeWithText("Pending",substring=true,useUnmergedTree=true).let { rule.onAllNodesWithText("Pending",useUnmergedTree=true).assertCountEquals(2) }
              rule.onNodeWithText("0 FCFA",useUnmergedTree=true).performScrollTo().assertIsDisplayed()
            }
+          
+           @Test fun pagingAt200(){
+             rule.setContent {
+               MaterialTheme(colorScheme=dutyColors(false),typography=DutyType) {
+                 CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density,2f),LocalLayoutDirection provides LayoutDirection.Rtl) {
+                   var last by remember { mutableStateOf(false) }
+                   Column(Modifier.width(300.dp).verticalScroll(rememberScrollState())){
+                     DutyPager(if(last) "5–6 / 6" else "1–4 / 6","السابق","التالي","events",
+                        last,!last,{ last=false },{ last=true })
+                     DutyMeasure("Pending","14")
+                   }
+                 }
+               }
+             }
+             rule.onNodeWithTag("events-prev").assertIsNotEnabled()
+             rule.onNodeWithTag("events-next").assertHeightIsAtLeast(48.dp).performClick()
+             rule.onNodeWithText("5–6 / 6").assertIsDisplayed()
+             rule.onNodeWithTag("events-next").assertIsNotEnabled()
+             rule.onNodeWithTag("events-prev").performClick()
+             rule.onNodeWithText("1–4 / 6").assertIsDisplayed()
+             rule.onNodeWithText("14",useUnmergedTree=true).performScrollTo().assertIsDisplayed()
+           }
           }
           SOURCE
           
@@ -406,12 +469,21 @@ jobs:
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
           test -c /dev/kvm
           sudo chmod 666 /dev/kvm
+          export ANDROID_USER_HOME="$work/test-user" ANDROID_EMULATOR_HOME="$work/test-user"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           adb start-server
           for release in 26 37.2; do
             echo "VUX emulator $release"
             img="system-images;android-$release;google_apis;x86_64"
             sdkmanager "$img" "emulator" >sdklog 2>&1 || { echo "VUX image unavailable";exit 1; }
             echo no | avdmanager create avd -n vtest -k "$img" --force >avdlog 2>&1
+            if ! test -f "$ANDROID_AVD_HOME/vtest.ini"; then
+              chosen=$(find "$HOME" "$work/test-user" -name 'vtest.ini' -type f -print -quit)
+              test -n "$chosen" || { echo "VUX avd file absent"; tail -c 280 avdlog | sed 's/^/VUX /';exit 1; }
+              export ANDROID_AVD_HOME="$(dirname "$chosen")"
+            fi
+            emulator -list-avds | grep -Fx vtest || { echo "VUX missing avd"; exit 1; }
             df -h . | tail -1 | sed "s/^/VUX disk /"
             emulator -avd vtest -no-boot-anim -no-audio -no-window -no-snapshot -gpu swiftshader -memory 2048 -cores 2 -camera-back none -camera-front none -partition-size 2048 -feature -Vulkan >elog 2>&1 &
             pid=$!
@@ -427,12 +499,13 @@ jobs:
               exit 1
             fi
             adb shell input keyevent 82
-            adb install -t build/outputs/apk/androidTest/debug/*apk >inst
+            adb install -t build/outputs/apk/androidTest/debug/*apk >inst || { tail -4 inst | sed "s/^/VUX /"; exit 1; }
             name=$(adb shell pm list instrumentation | tr -d '\r' | sed -n 's/^instrumentation:\(cm.naxa.naxasecurity[^ ]*\/androidx.test.runner.AndroidJUnitRunner\) .*/\1/p')
             test -n "$name" || { echo 'VUX instrumentation absent'; exit 1; }
             adb shell am instrument -w "$name" >resultlog
+            head -24 resultlog | cut -c1-180 | sed 's/^/VUX /'
             grep -E '^OK |^Tests run|^FAIL|^java.lang|^java.util|^android.content|^kotlin|^android.view|^android.app|^android.os|^androidx.compose.ui.test|^INSTRUMENTATION_' resultlog | head -15 | sed 's/^/VUX /'
             adb emu kill >/dev/null
             wait "$pid" || :
-            grep -q 'OK (2 tests)' resultlog || exit 1
+            grep -q 'OK (3 tests)' resultlog || exit 1
           done
