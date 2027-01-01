@@ -1,0 +1,168 @@
+name: TV · Galerie TEST · Contrat STAFF et rattrapage privé
+on:
+  push:
+    branches: [qa/tv-gallery-service-27-0101]
+    paths: ['docs/tv-gallery-service27/launch.txt']
+permissions:
+  contents: read
+jobs:
+  pair:
+    if: github.repository == 'kenzimayaka-glitch/NAXA' && github.ref == 'refs/heads/qa/tv-gallery-service-27-0101' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 38
+    steps:
+      - name: Contrôler les sources publiques épinglées
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$RUNNER_TEMP/sealed-source"
+          mkdir -p "$root"
+          cd "$root"
+          fetch_subset() {
+            local dest=$1 rev=$2
+            shift 2
+            git init -q "$dest"
+            git -C "$dest" remote add origin https://github.com/audreymendomo23-netizen/FAMILLE-NAXA.git
+            git -C "$dest" sparse-checkout init --no-cone
+            git -C "$dest" sparse-checkout set --no-cone "$@"
+            git -C "$dest" fetch -q --depth 1 --filter=blob:none origin "$rev"
+            git -C "$dest" checkout -q --detach FETCH_HEAD
+            test "$(git -C "$dest" rev-parse HEAD)" = "$rev"
+            test -z "$(git -C "$dest" status --porcelain)"
+          }
+          fetch_subset source 2d8ca1993a9ebba4818b6fc25ae48e9ab6e52aa7 '/apps/naxa-tv/app/src/main/' '/apps/naxa-tv/app/build.gradle.kts' '/apps/naxa-tv/gradle.properties' '/apps/naxa-tv/settings.gradle.kts' '/apps/naxa-tv/guide/' '/apps/naxa-tv/supabase/shared/' '/apps/naxa-tv/tests/preproduction/gallery-policy27/' '/apps/naxa-tv/tests/preproduction/gallery-service27/' '/docs/apps/naxa-tv/recensement/'
+          fetch_subset institution ec79690f65711f4d66593253ffec559e405e9762 '/supabase/drafts/naxa_control_staff_lifecycle_v3.sql' '/supabase/drafts/naxa_control_totp_v14.sql'
+          test "$(git -C source rev-parse HEAD:apps/naxa-tv/app/src/main)" = 4f0d2b59dd9a57e0ee44b91103feafdb679f232c
+          echo "TV_PAIR_INPUTS $(git -C source rev-parse HEAD) $(git -C institution rev-parse HEAD)"
+          cd source/apps/naxa-tv
+          mkdir -p app/src/androidTest/java/cm/naxa/tv
+          cp tests/preproduction/gallery-service27/PlayDelta27.kt app/src/androidTest/java/cm/naxa/tv/
+          sha256sum tests/preproduction/gallery-{policy,service}27/*.{py,sql,kt} 2>/dev/null | sed 's/^/TV_PAIR_HASH /' || true
+      - name: Session TV et moteur en réseau privé
+        run: |
+          set -eu
+          root="$RUNNER_TEMP/sealed-source"
+          cd "$root/source/apps/naxa-tv"
+          python3 -m venv "$root/venv"
+          "$root/venv/bin/pip" -q install psycopg2-binary==2.9.10 PyJWT==2.10.1
+          "$root/venv/bin/python" -B tests/preproduction/gallery-service27/bench.py init 2>"$root/diagnostic"
+          nohup "$root/venv/bin/python" -B tests/preproduction/gallery-service27/bench.py ticks >"$root/timer.log" 2>>"$root/diagnostic" </dev/null &
+          echo $! >> "$root/pids"
+          umask 077
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=Jobly-TEST -addext basicConstraints=critical,CA:TRUE -keyout "$root/ca.key" -out "$root/ca.crt" 2>/dev/null
+          openssl req -new -newkey rsa:2048 -nodes -subj /CN=10.0.2.2 -keyout "$root/local.key" -out "$root/csr" 2>/dev/null
+          printf '%s\n' 'subjectAltName=IP:10.0.2.2' 'extendedKeyUsage=serverAuth' 'basicConstraints=critical,CA:FALSE' > "$root/ext"
+          openssl x509 -req -in "$root/csr" -CA "$root/ca.crt" -CAkey "$root/ca.key" -CAcreateserial -out "$root/local.crt" -days 1 -extfile "$root/ext" 2>/dev/null
+          rm -f "$root/ca.key"
+          mkdir -p app/src/debug/res/{raw,xml}
+          cp "$root/ca.crt" app/src/debug/res/raw/jobly_ca.crt
+          echo '<network-security-config><base-config cleartextTrafficPermitted="false"><trust-anchors><certificates src="@raw/jobly_ca"/></trust-anchors></base-config></network-security-config>' > app/src/debug/res/xml/jobly_tls.xml
+          echo '<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:networkSecurityConfig="@xml/jobly_tls"/></manifest>' > app/src/debug/AndroidManifest.xml
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Compilation isolée des deux APK de test
+        run: |
+          set -eu
+          root="$RUNNER_TEMP/sealed-source"
+          cd "$root/source/apps/naxa-tv"
+          unset TV_URL TV_PUBLIC_KEY TV_FCM_ANDROID_FILE TV_IDENTITY_V25 TV_GOOGLE_CLIENT_ID
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          export TV_URL=https://10.0.2.2:38659 TV_PUBLIC_KEY=sb_publishable_tv_disposable TV_IDENTITY_V25=true
+          if ! gradle -PtvGalleryEditionTest=true --no-daemon --max-workers=2 :app:assembleDebug :app:assembleDebugAndroidTest >"$root/build.log" 2>&1; then
+            python3 - <<'PY'
+          from pathlib import Path
+          import os,re
+          lines=(Path(os.environ["RUNNER_TEMP"])/"sealed-source/build.log").read_text().splitlines()
+          for line in lines:
+              m=re.search(r'(?:PlayDelta27|EditionGallery|MainActivity).kt[:(](\d+)[,:]\s*(\d+)',line)
+              if m:print('TV_PAIR_KT',m.group(0).split('.')[0],m.groups(),re.findall(r'(?:Unresolved reference|Argument type mismatch|Cannot infer|Syntax error|No value passed|Overload resolution ambiguity|Type mismatch|Expecting|Conflicting declarations)',line))
+              if 'FAILED' in line:print('TV_PAIR_BUILD',re.findall(':[a-zA-Z0-9]+',line)[:3])
+          PY
+            exit 1
+          fi
+          unset TV_URL TV_PUBLIC_KEY TV_IDENTITY_V25
+          if ! gradle --no-daemon --max-workers=2 :app:assembleRelease >"$root/release.log" 2>&1; then
+            echo 'TV_PAIR_RELEASE build failed'
+            exit 1
+          fi
+          apk=app/build/outputs/apk/release/app-release-unsigned.apk
+          test -s "$apk"
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          if "$tools/apksigner" verify "$apk" >"$root/signature" 2>&1; then exit 1; fi
+          "$tools/aapt" dump badging "$apk" >"$root/badging"
+          grep -q "package: name='cm.naxa.tv' versionCode='27' versionName='0.3.24'" "$root/badging"
+          grep -q 'boolean TV_EDITION_GALLERY = false;' app/build/generated/source/buildConfig/release/cm/naxa/tv/BuildConfig.java
+          echo "TV_PAIR_RELEASE cm.naxa.tv 0.3.24 27 unsigned gallery=false services=off $(sha256sum "$apk" | cut -d' ' -f1)"
+          echo "TV_PAIR_BUILT $(sha256sum app/build/outputs/apk/debug/app-debug.apk | cut -d' ' -f1)"
+      - name: Créer un appareil API 35 sans profil de service
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/sealed-source"
+          cd "$root/source/apps/naxa-tv"
+          test -c /dev/kvm
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 600 /dev/kvm
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          export ANDROID_AVD_HOME="$root/avds"
+          mkdir -p "$ANDROID_AVD_HOME"
+          sdkmanager 'system-images;android-35;default;x86_64' emulator > "$root/sdk-report"
+          adb start-server
+          for i in 1; do
+            echo no | avdmanager create avd -n play$i -p "$ANDROID_AVD_HOME/play$i.avd" -k 'system-images;android-35;default;x86_64' -d pixel_6 --force >/dev/null
+            port=$((5552+2*i))
+            nohup "$ANDROID_HOME/emulator/emulator" -avd play$i -port "$port" -no-window -no-snapshot -no-audio -no-boot-anim -gpu swiftshader_indirect -cores 2 -memory 2048 -camera-front none -camera-back none -no-metrics >"$root/avd$i.log" 2>&1 </dev/null &
+            echo $! >> "$root/pids"
+          done
+          for i in 1; do
+            d="emulator-$((5552+2*i))"
+            timeout 170 adb -s "$d" wait-for-device
+            for n in {1..120}; do
+              if [[ "$(adb -s "$d" shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; then break; fi
+              sleep 2
+            done
+            test "$(adb -s "$d" shell getprop ro.build.version.sdk | tr -d '\r')" = 35
+            adb -s "$d" shell input keyevent 82
+            adb -s "$d" shell settings put system screen_off_timeout 1800000
+            for setting in window_animation_scale transition_animation_scale animator_duration_scale; do adb -s "$d" shell settings put global "$setting" 0; done
+            adb -s "$d" install -t app/build/outputs/apk/debug/app-debug.apk
+            adb -s "$d" install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+            echo "TV_PAIR_INSTALLED $i API35"
+          done
+      - name: Mesurer la disparition et vérifier le retour arrière
+        env:
+          CASES: 'private'
+        run: |
+          set -eu
+          root="$RUNNER_TEMP/sealed-source"
+          cd "$root/source/apps/naxa-tv"
+          for i in {1..125}; do
+            if test -f "$root/ticks" && test "$(wc -l < "$root/ticks")" -ge 2; then break; fi
+            if ! kill -0 "$(head -1 "$root/pids")" 2>/dev/null; then break; fi
+            sleep 5
+          done
+          grep '^TV_PAIR_SERVICE' "$root/timer.log" || true
+          "$root/venv/bin/python" -B tests/preproduction/gallery-service27/bench.py android 2>"$root/diagnostic"
+      - name: Retirer le banc
+        if: always()
+        run: |
+          root="$RUNNER_TEMP/sealed-source"
+          if test -f "$root/pids"; then while read -r pid; do kill "$pid" 2>/dev/null || true; done < "$root/pids"; fi
+          rm -f -- "/dev/shm/naxa-tv-lab-$GITHUB_RUN_ID"
+          set -eu
+          for s in rest auth pg; do
+            name="tv27-$GITHUB_RUN_ID-$s"
+            if docker container inspect "$name" >/dev/null 2>&1; then docker rm -fv "$name" >/dev/null; fi
+            test -z "$(docker ps -aq --filter "name=^/$name$")"
+          done
+          rm -rf -- "$root"
+          test ! -e "$root"
+          echo 'TV_PAIR_PURGE rest=absent auth=absent db_tmpfs=absent workspace=absent'
+
