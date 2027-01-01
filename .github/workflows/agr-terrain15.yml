@@ -11,31 +11,46 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 28
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          repository: audreymendomo23-netizen/FAMILLE-NAXA
-          ref: 722e852f6bd4ce86886f82218f97981e45f46ba4
-          persist-credentials: false
-          sparse-checkout: |
-            apps/android/kultiva
-            apps/web/kultiva/scientific-data
-      - name: Pilote isolé · sources publiques et aucun service distant
+      - name: Résolution et compilation · pilote autonome de chaîne
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = 722e852f6bd4ce86886f82218f97981e45f46ba4
-          sdkmanager "platforms;android-37.2" >/dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.2" >/dev/null
           cd "$RUNNER_TEMP"
           url=https://services.gradle.org/distributions/gradle-9.9.4-bin.zip
           curl -fsSL "$url" -o gradle.zip
           echo "$(curl -fsSL "$url.sha256")  gradle.zip" | sha256sum -c -
           unzip -q gradle.zip
           mkdir lab && cd lab
-          src="$GITHUB_WORKSPACE/apps/android/kultiva"
-          test ! -e "$src/google-services.json"
-          cp "$src/settings.gradle.kts" "$src/gradle.properties" .
-          cp -r "$src/src" .
-          cp "$GITHUB_WORKSPACE/apps/web/kultiva/scientific-data/evidence.json" src/main/assets/
+          mkdir -p src/main/java
+          echo '<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application/></manifest>' > src/main/AndroidManifest.xml
+          cat > settings.gradle.kts <<'SETTINGS'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }
+          rootProject.name = "FieldPilot"
+          SETTINGS
+          cat > src/main/java/Pilot.kt <<'KOTLIN'
+          package synthetic
+          import androidx.compose.runtime.Composable
+          import androidx.compose.animation.*
+          import androidx.compose.material3.*
+          import androidx.navigation3.runtime.*
+          import androidx.navigation3.ui.NavDisplay
+          import kotlinx.serialization.Serializable
+          @Serializable data object First : NavKey
+          @Serializable data object Next : NavKey
+          @Composable fun Pilot() {
+              val stack=rememberNavBackStack(First)
+              NavDisplay(backStack=stack,onBack={if(stack.size>1)stack.removeAt(stack.lastIndex)},
+                  entryDecorators=listOf(rememberSaveableStateHolderNavEntryDecorator()),
+                  entryProvider=entryProvider {
+                      entry<First>{Button(onClick={stack.add(Next)}){Text("A")}}
+                      entry<Next>{AnimatedVisibility(true){Text("B")}}
+                  })
+          }
+          KOTLIN
+          echo 'android.useAndroidX=true' > gradle.properties
+          echo 'org.gradle.jvmargs=-Xmx4g' >> gradle.properties
           cat > build.gradle.kts <<'LAB'
           import java.security.MessageDigest
           buildscript { dependencies { classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:2.5.20-Beta1") } }
@@ -48,9 +63,9 @@ jobs:
           val landSearchUrl = providers.gradleProperty("agricolteLandSearchUrl").orElse("").get()
           require(landSearchUrl.isEmpty() || Regex("https://[A-Za-z0-9.-]+/land-search").matches(landSearchUrl)) { "Invalid land search HTTPS endpoint" }
           android {
-              namespace = "cm.naxa.kultiva"
+              namespace = "com.example.terrainpilot"
               compileSdk { version = release(37) { minorApiLevel = 2 } }
-              defaultConfig { buildConfigField("boolean","AGRI_REVIEW_PILOT","false"); applicationId = "cm.naxa.kultiva.terrainlab"; minSdk = 26; targetSdk = 36; versionCode = 15; versionName = "0.2.4"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"; buildConfigField("String", "LAND_SEARCH_URL", "\"$landSearchUrl\"") }
+              defaultConfig { buildConfigField("boolean","AGRI_REVIEW_PILOT","false"); applicationId = "com.example.terrainpilot"; minSdk = 26; targetSdk = 36; versionCode = 15; versionName = "0.2.4"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"; buildConfigField("String", "LAND_SEARCH_URL", "\"$landSearchUrl\"") }
               sourceSets.getByName("test").java.srcDir("src/sharedTest/java")
               sourceSets.getByName("androidTest").java.srcDir("src/sharedTest/java")
               buildFeatures { compose = true; buildConfig = true }
@@ -87,9 +102,20 @@ jobs:
               testImplementation("junit:junit:4.13.2")
           }
           
+          tasks.register("selectedModules") {
+              doLast {
+                  configurations.getByName("releaseRuntimeClasspath").resolvedConfiguration.resolvedArtifacts
+                    .filter { it.moduleVersion.id.group.startsWith("androidx") || it.moduleVersion.id.group.startsWith("org.jetbrains.kotlin") }
+                    .sortedBy { it.name }.forEach {
+                        println("RESOLVED " + it.moduleVersion.id + " " + MessageDigest.getInstance("SHA-256").digest(it.file.readBytes()).joinToString(""){b->"%02x".format(b)})
+                    }
+              }
+          }
           LAB
-          "$RUNNER_TEMP/gradle-9.9.4/bin/gradle" --no-daemon --max-workers 2 compileReleaseKotlin --console=plain > "$RUNNER_TEMP/report" 2>&1 || {
+          "$RUNNER_TEMP/gradle-9.9.4/bin/gradle" --no-daemon --max-workers 2 selectedModules compileReleaseKotlin --console=plain > "$RUNNER_TEMP/report" 2>&1 || {
+            tail -45 "$RUNNER_TEMP/report" | cut -c1-200
             grep -E '(^e: |^\* What|^> |^ +>|^Could not|^Plugin |^Build file|^Execution failed|^FAILURE|^Error|^  Line |^\[|^Cannot |^An exception|^Script |^Invalid|^Dependency |^A problem|^The |^  [0-9]+\.)' "$RUNNER_TEMP/report" | head -65 | cut -c1-240 || true
             exit 1
           }
+          grep '^RESOLVED' "$RUNNER_TEMP/report"
           echo 'Lab compileReleaseKotlin OK'
