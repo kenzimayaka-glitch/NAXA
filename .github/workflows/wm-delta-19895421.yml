@@ -1,34 +1,111 @@
-name: WideMeet · disponibilité des outils Android
+name: WideMeet · qualification du parcours natif
 on:
   push:
     branches: ['qa/widemeet-delta-19895421']
     paths: ['.github/workflows/wm-delta-19895421.yml']
-permissions: {}
+permissions:
+  contents: read
 jobs:
-  versions:
+  delta:
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 49
+    env:
+      SOURCE: 271d289c9eecbd71979cf4166cc6cddf4c9e36a4
+      LAB: 271d289c9eecbd71979cf4166cc6cddf4c9e36a4
     steps:
-      - name: Vérifier les catalogues officiels
+      - name: Créer une clé de réception à usage unique
+        id: key
         run: |
-          python3 - <<'PY'
-          import urllib.request,zipfile,io,re,hashlib,xml.etree.ElementTree as ET
-          def get(path):
-            return urllib.request.urlopen("https://dl.google.com/dl/android/maven2/"+path,timeout=25).read()
-          for mod in ["navigation3-ui","navigation3-runtime"]:
-            try:
-              data=get(f"androidx/navigation3/{mod}/1.3.0-alpha07/{mod}-1.3.0-alpha07-sources.jar")
-              print('WM',mod,hashlib.sha256(data).hexdigest())
-              z=zipfile.ZipFile(io.BytesIO(data))
-              for f in z.namelist():
-                if f.endswith(('/NavDisplay.kt','/NavBackStack.kt','/NavEntry.kt','/NavMetadata.kt')):
-                  lines=z.read(f).decode().splitlines()
-                  print('WM_API',f.split('/')[-1])
-                  for i,l in enumerate(lines):
-                    if re.search(r'fun .*NavDisplay\(|class NavBackStack|class NavEntry<|predictivePopTransformSpec:|typealias|class MetadataScope|fun .*metadata\(',l):print('WM_API',l.strip()[:122],lines[i+1].strip()[:95])
-            except Exception as e: print('WM_ERROR',str(e)[:64])
-          for p in ['androidx/test/runner','androidx/test/ext/junit','androidx/test/uiautomator/uiautomator','androidx/test/core-ktx','androidx/work/work-runtime-ktx','androidx/biometric/biometric','androidx/fragment/fragment-ktx','androidx/core/core-ktx','androidx/security/security-crypto','androidx/compose/ui/ui-test-junit4','androidx/compose/ui/ui-test-junit4-v2']:
-            try: print('WM_V',p,[v.text for v in ET.fromstring(get(p+'/maven-metadata.xml')).findall('.//version')][-3:])
-            except: print('WM_MISSING',p)
+          umask 077
+          openssl genpkey -algorithm X25519 -out "$RUNNER_TEMP/receiver.pem"
+          openssl pkey -in "$RUNNER_TEMP/receiver.pem" -pubout -outform der | tail -c 32 | od -An -tx1 | tr -d ' \n' > "$RUNNER_TEMP/public.txt"
+          echo "pub=$(cat "$RUNNER_TEMP/public.txt")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wm-receive-${{ steps.key.outputs.pub }}
+          path: ${{ runner.temp }}/public.txt
+          retention-days: 1
+      - id: receive
+        name: Vérifier la capsule et les empreintes Git en mémoire
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          /usr/bin/python3 - <<'PY'
+          import base64, pathlib, os, hashlib, json, time, zlib, urllib.request, urllib.error, shutil
+          from cryptography.hazmat.primitives import serialization, hashes
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          keyfile=pathlib.Path(os.environ['RUNNER_TEMP'])/'receiver.pem'
+          private=serialization.load_pem_private_key(keyfile.read_bytes(),password=None)
+          keyfile.unlink()
+          name='wm-alpha17.capsule'
+          root='https://api.github.com/repos/kenzimayaka-glitch/NAXA/contents/'
+          headers={'Authorization':'Bearer '+os.environ.pop('GH_TOKEN'),'Accept':'application/vnd.github.raw+json'}
+          def read(path):
+              with urllib.request.urlopen(urllib.request.Request(root+path+'?ref=qa%2Fwidemeet-delta-19895421',headers=headers),timeout=30) as res:
+                  return json.loads(res.read())
+          for attempt in range(52):
+              try:
+                  envelope=read(name)
+                  break
+              except urllib.error.HTTPError as err:
+                  if err.code!=404:raise
+                  time.sleep(8)
+          else:raise SystemExit('Expired')
+          manifest=envelope['manifest']
+          assert hashlib.sha256(manifest.encode()).hexdigest()=='f32a5b6fc1d60a3c7a3e0129f1ec16d205c1dd5a2db76c97a794bb929c821cfd'
+          expected=json.loads(manifest)
+          assert len(expected)==100
+          os.umask(0o077)
+          seen=set()
+          for k in range(envelope['size']):
+              part=read(name+str(k))
+              for i,entry in enumerate(part):
+                  block=base64.b64decode(entry)
+                  key=HKDF(hashes.SHA256(),32,None,b'wm-archive-v1').derive(private.exchange(X25519PublicKey.from_public_bytes(block[:32])))
+                  payload=AESGCM(key).decrypt(block[32:44],block[44:],(str(k)+'-'+str(i)).encode())
+                  for path,b in json.loads(zlib.decompress(payload)).items():
+                      assert path in expected
+                      seen.add(path)
+                      file=pathlib.Path(path)
+                      assert not file.is_absolute() and '..' not in file.parts
+                      file.parent.mkdir(parents=True,exist_ok=True)
+                      with file.open('ab') as out:out.write(base64.b64decode(b))
+          assert seen==expected.keys()
+          for path,h in expected.items():
+              raw=pathlib.Path(path).read_bytes()
+              assert hashlib.sha1(b'blob '+str(len(raw)).encode()+bytes([0])+raw).hexdigest()==h
+          print("Verified files",len(seen))
           PY
-          sdkmanager --list | grep -E 'platforms;android-37.2|build-tools;37|platforms;android-36 ' | head -12 | sed 's/^/WM_SDK /'
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        if: ${{ !cancelled() && steps.receive.outcome == 'success' }}
+        with:
+          java-version: '17'
+          distribution: temurin
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        if: ${{ !cancelled() && steps.receive.outcome == 'success' }}
+        with:
+          gradle-version: '9.9.4'
+          cache-disabled: true
+      - id: compile
+        name: Compiler les variantes autonomes
+        working-directory: apps/android/widemeet/standalone
+        run: |
+          set -euo pipefail
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod 600 /dev/kvm
+          sdkmanager "platforms;android-37.2" </dev/null >/dev/null
+          timeout 17m gradle --no-daemon -PWM_AUTH_FUNCTION_URL=https://127.0.0.1:1/functions/v1/widemeet-auth --max-workers=1 -Dorg.gradle.internal.repository.initial.backoff=3000 -Dorg.gradle.internal.repository.max.retries=3 --stacktrace --console=plain -Dorg.gradle.jvmargs=-Xmx4200m -Pkotlin.compiler.execution.strategy=in-process -PWM_MEDIA_ENABLED=true -PWM_CONNECT_ENABLED=true -PWM_PUSH_ENABLED=true -PWM_MAIL_ENABLED=true -PWM_CHAT_MEDIA_ENABLED=true -PWM_SUPPORT_RECOVERY_ENABLED=true -PWM_RECOVERY_ENABLED=true -PWM_REPORTS_ENABLED=true -PWM_EXTERNAL_ENABLED=true -PWM_NOTICES_ENABLED=true -PWM_PRESENCE_ENABLED=true -PWM_RECORDING_STORAGE_ENABLED=true -PWM_SERIES_ENABLED=true -PWM_MINUTES_ENABLED=true :widemeet:assembleDebug :widemeet:assembleDebugAndroidTest :widemeet:assembleRelease :widemeet:dependencies --configuration releaseRuntimeClasspath > "$RUNNER_TEMP/g" 2>&1 || {
+            echo WM_BUILD_FAILURE
+            grep -Eo '(^> Task :widemeet:[a-zA-Z0-9]+|[a-zA-Z0-9_]+\.kt[s]?:[0-9:]+|[A-Za-z]+(Exception|Error)|[Cc]ould not resolve|[Tt]imed out|[Dd]aemon disappeared|[Nn]o space left|[Ss]tatus code [0-9]+|[Uu]nresolved reference|[Cc]onflicting overloads|[Oo]ut of memory|Java heap space|[Ff]ailed to transform|[Ff]ailed to apply|[Cc]annot access|[Dd]uplicate class|[Mm]anifest merger failed)' "$RUNNER_TEMP/g" | sort | uniq -c | tail -35 | sed 's/^/WM_STAGE /' || true
+            grep -E '^> Task :widemeet:' "$RUNNER_TEMP/g" | tail -6 | grep -Eo 'widemeet:[A-Za-z0-9]+' | sed 's/^/WM_TASK /' || true
+            grep -E '^(oom|oom_kill|oom_group_kill) ' /sys/fs/cgroup/memory.events | sed 's/^/WM_OOM /' || true
+            grep -oE '[A-Za-z0-9_]+\.kt:[0-9:]+( [A-Za-z ]+)?|^Execution failed for task [^ ]+' "$RUNNER_TEMP/g" | head -20 | sed 's/^/WM_COMPILE /' || true
+            grep -Ei '^(e: .*\.kt[s]?:[0-9]|[ >]+(Could not|Minimum supported|The Android Gradle|Failed to|Plugin |This version|Dependency |An exception|Inconsistent|A problem|Namespace |Android resource linking|Cannot |Required |Android Gradle|Couldn|Version |Unsupported|Starting with|The option|Using |Kotlin |Unable to|A failure))' "$RUNNER_TEMP/g" | sed -E 's|^e: .*[/]([^/]+\.kts?:[0-9]+:[0-9]+)|\1|;s|https?://[^ ]+|[url]|g;s/[^ ]{38,}/[redacted]/g' | cut -c 1-175 | head -45 | sed 's/^/WM_DIAG /' || true
+            exit 1
+          }
+          grep -Eo 'androidx\.(navigation3:navigation3-(ui|runtime)|compose\.(animation:animation|ui:ui)|lifecycle:lifecycle-viewmodel-navigation3|compose\.material3:material3):[0-9a-z.-]+( -> [0-9a-z.-]+)?' "$RUNNER_TEMP/g" | sort -u | sed 's/^/WM_RESOLVED /' | tail -25
+          sha256sum ../build/outputs/apk/release/*-unsigned.apk | cut -d ' ' -f1 | sed 's/^/WM_UNSIGNED_LAB /'
+      - if: always()
+        run: rm -rf apps packages "$RUNNER_TEMP"/{receiver.pem,g,test.log}
