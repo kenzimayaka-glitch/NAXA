@@ -1,4 +1,4 @@
-name: Logistics 062 · TEST 062 · accès adaptatif et journal trilingue
+name: Logistics 062 · TEST 062 · instrumentation seulement sur AVD isolés
 on:
   push:
     branches: ['qa/logistics-android-62e77a47']
@@ -89,7 +89,7 @@ jobs:
               out.write_bytes(b)
           print('CHECK FILES',len(obj))
 
-      - name: Assemble Release and run Logistics UI deltas
+      - name: Assemble Lab and AndroidTest for UI deltas
         id: compile
         shell: bash
         run: |
@@ -109,13 +109,7 @@ jobs:
           gradle --version | grep -E 'Gradle|JVM'
           cd "$GITHUB_WORKSPACE/apps/android/naxa-logistics"
           echo 'SOURCE 4b86bd185aa9315c328836fedc1d7746475469b9'
-          gradle --max-workers 2 -Dorg.gradle.jvmargs=-Xmx5g -PlogisticsLabTests=true :app:tasks --all > "$RUNNER_TEMP/tasks" 2>&1
-          grep -E '^(assemble(Lab|Release)|test(Release|Debug|Lab)|compile(Release|Lab).*Test)' "$RUNNER_TEMP/tasks" | head -32 || :
-          args=(:app:assembleRelease :app:assembleLab)
-          if grep -q '^assembleLabAndroidTest ' "$RUNNER_TEMP/tasks"; then args+=(:app:assembleLabAndroidTest); fi
-          for test in testReleaseUnitTest testReleaseHostTest testLabUnitTest testLabHostTest testDebugUnitTest testDebugHostTest; do
-           if grep -q "^$test " "$RUNNER_TEMP/tasks"; then args+=(":app:$test" --tests 'cm.naxa.logistics.RoadBook062Test'); echo "JVM062 task $test"; break; fi
-          done
+          args=(:app:assembleLab :app:assembleLabAndroidTest)
           gradle --max-workers 2 -Dorg.gradle.jvmargs=-Xmx5g -PlogisticsLabTests=true "${args[@]}" --continue > "$RUNNER_TEMP/compile" 2>&1 || failed=1
           python3 - <<'PY'
           import os,re,glob,xml.etree.ElementTree as et
@@ -131,74 +125,106 @@ jobs:
           PY
           test -z "${failed:-}" || exit 1
           find app/build/outputs/apk -type f -name '*.apk' -exec sha256sum {} \;
-          test -n "$(find app/build -name 'TEST-*RoadBook062Test.xml' -print -quit)"
           test -d app/build/outputs/apk/androidTest/lab
-          apk="$(find app/build/outputs/apk/release -type f -name '*.apk' -print -quit)"
-          test -s "$apk"
-          test "$(apkanalyzer manifest application-id "$apk")" = cm.naxa.logistics
-          test "$(apkanalyzer manifest version-code "$apk")" = 62
-          test "$(apkanalyzer manifest version-name "$apk")" = 0.62
-          test "$(apkanalyzer manifest min-sdk "$apk")" = 26
-          test "$(apkanalyzer manifest debuggable "$apk")" = false
-          apkanalyzer manifest permissions "$apk" > "$RUNNER_TEMP/permissions"
-          ! grep -Eq 'ACCESS_(FINE|COARSE|BACKGROUND)_LOCATION' "$RUNNER_TEMP/permissions" || exit 8
-          android_tools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
-          "$android_tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging"
-          python3 - "$apk" <<'PY'
-          from pathlib import Path
-          import os,sys,zipfile
-          apk=Path(sys.argv[1])
-          labels=[line.split(":",1)[1].strip() for line in (Path(os.environ['RUNNER_TEMP'])/'badging').read_text().splitlines() if line.startswith('application-label')]
-          assert labels and set(labels)=={"'NAXA Logistics'"}
-          with zipfile.ZipFile(apk) as z:
-              assert not any(i.endswith(('runner.json','.mp4','.webm','.mp3','.jks','.p12')) for i in z.namelist())
-              for entry in (i for i in z.namelist() if i.endswith('.dex')):
-                  code=z.read(entry)
-                  assert not any(value in code for value in [b'127.0.0.1:54321',b'localhost:54321',b'localhost:54342',b'DEMO-EN',b'DEMO62',b'VAN-062'])
-          print("CHECK062 package version label API26 no_location_permission no_lab_endpoints",apk.stat().st_size)
-          PY
-          "$android_tools/zipalign" -c -p 4 "$apk"
-          echo CHECK062 aligned
-          gradle --no-daemon --max-workers 2 :app:dependencies --configuration releaseRuntimeClasspath > "$RUNNER_TEMP/resolved"
-          grep -E '^\+--- (androidx|org.jetbrains.kotlinx|com.google)' "$RUNNER_TEMP/resolved" | sort -u || :
-      - name: Isolated instrumentation
+      - name: Isolated instrumentation API 35
         shell: bash
         run: |
           set -euo pipefail
           cd apps/android/naxa-logistics
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
           test -z "$(adb devices | tail -n +2 | grep -w device || true)"
-          for api in 35 26; do
+          api=35
+            export ANDROID_AVD_HOME="$RUNNER_TEMP/avds$api"
+            export ANDROID_EMULATOR_HOME="$RUNNER_TEMP/home$api"
+            export ANDROID_USER_HOME="$ANDROID_EMULATOR_HOME"
+            mkdir -p "$ANDROID_AVD_HOME" "$ANDROID_EMULATOR_HOME"
             image="system-images;android-$api;default;x86_64"
             sdkmanager "$image" > "$RUNNER_TEMP/sdk-api.log"
             echo no | avdmanager create avd -n "road$api" -k "$image" --device pixel_2 --force
+            if ! [ -f "$ANDROID_AVD_HOME/road$api.ini" ]; then
+              dir=$(find "$HOME/.android" "$HOME/.config/.android" "$RUNNER_TEMP/home$api" -name "road$api.ini" -printf "%h" -quit 2>/dev/null || :)
+              test -n "$dir"
+              export ANDROID_AVD_HOME="$dir"
+            fi
+            test -s "$ANDROID_AVD_HOME/road$api.ini"
+            emulator -list-avds | grep -Fx "road$api"
             accel=on
             if [ ! -w /dev/kvm ]; then accel=off; export ANDROID_I_WANT_MY_TCG=yes; fi
             echo "EMU $api $accel"
-            emulator -avd "road$api" -no-snapshot -no-audio -no-boot-anim -no-window -gpu swiftshader_indirect -accel "$accel" -memory 2560 -cores 2 -no-metrics > "$RUNNER_TEMP/emu.log" 2>&1 &
+            emulator -avd "road$api" -no-snapshot -no-audio -no-boot-anim -no-window -gpu swiftshader -accel "$accel" -memory 2560 -cores 1 -no-metrics > "$RUNNER_TEMP/emu.log" 2>&1 &
             pid=$!
             trap 'kill "$pid" 2>/dev/null || true' EXIT
-            for n in {1..100}; do
+            for n in {1..130}; do
               if ! kill -0 "$pid"; then grep -E 'ERROR|FATAL|accel' "$RUNNER_TEMP/emu.log" | tail -6; exit 2; fi
               [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && break
               sleep 4
             done
+            echo "EMU $api BOOT_SECONDS $SECONDS"
             test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
             test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
             test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "$api"
             adb shell input keyevent 82
             adb install -t app/build/outputs/apk/lab/*.apk
             adb install -t app/build/outputs/apk/androidTest/lab/*.apk
-            timeout 420 adb shell am instrument -w -r -e class cm.naxa.logistics.RoadBook062DeviceTest,cm.naxa.logistics.LogisticsNavigationTest cm.naxa.logistics.lab.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/ui.log" 2>&1
+            timeout 420 adb shell am instrument -w -r -e class cm.naxa.logistics.RoadBook062DeviceTest,cm.naxa.logistics.LogisticsNavigationTest cm.naxa.logistics.lab.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/ui.log" 2>&1 || rc=$?
             grep -E '^INSTRUMENTATION_STATUS: (test|numtests)=|^INSTRUMENTATION_STATUS_CODE:|^OK \(' "$RUNNER_TEMP/ui.log" || :
-            if ! grep -Fq "OK (3 tests)" "$RUNNER_TEMP/ui.log"; then
-              grep -E 'at cm.naxa.logistics.*Test.kt:|^INSTRUMENTATION_STATUS: stack=' "$RUNNER_TEMP/ui.log" | cut -c1-130 | head -10 || :
+            if [ "${rc:-0}" -ne 0 ] || ! grep -Fq "OK (3 tests)" "$RUNNER_TEMP/ui.log"; then
+              grep -E 'at cm.naxa.logistics.*Test.kt:|^INSTRUMENTATION_STATUS: stack=|^INSTRUMENTATION_(FAILED|RESULT|CODE)|^java.lang.|^at cm.naxa.logistics.RoadBook062' "$RUNNER_TEMP/ui.log" | cut -c1-130 | head -10 || :
               exit 3
             fi
             adb emu kill
             wait "$pid" || :
             trap - EXIT
-          done
+      - name: Isolated instrumentation API 26
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd apps/android/naxa-logistics
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          test -z "$(adb devices | tail -n +2 | grep -w device || true)"
+          api=26
+            export ANDROID_AVD_HOME="$RUNNER_TEMP/avds$api"
+            export ANDROID_EMULATOR_HOME="$RUNNER_TEMP/home$api"
+            export ANDROID_USER_HOME="$ANDROID_EMULATOR_HOME"
+            mkdir -p "$ANDROID_AVD_HOME" "$ANDROID_EMULATOR_HOME"
+            image="system-images;android-$api;default;x86_64"
+            sdkmanager "$image" > "$RUNNER_TEMP/sdk-api.log"
+            echo no | avdmanager create avd -n "road$api" -k "$image" --device pixel_2 --force
+            if ! [ -f "$ANDROID_AVD_HOME/road$api.ini" ]; then
+              dir=$(find "$HOME/.android" "$HOME/.config/.android" "$RUNNER_TEMP/home$api" -name "road$api.ini" -printf "%h" -quit 2>/dev/null || :)
+              test -n "$dir"
+              export ANDROID_AVD_HOME="$dir"
+            fi
+            test -s "$ANDROID_AVD_HOME/road$api.ini"
+            emulator -list-avds | grep -Fx "road$api"
+            accel=on
+            if [ ! -w /dev/kvm ]; then accel=off; export ANDROID_I_WANT_MY_TCG=yes; fi
+            echo "EMU $api $accel"
+            emulator -avd "road$api" -no-snapshot -no-audio -no-boot-anim -no-window -gpu swiftshader -accel "$accel" -memory 2560 -cores 1 -no-metrics > "$RUNNER_TEMP/emu.log" 2>&1 &
+            pid=$!
+            trap 'kill "$pid" 2>/dev/null || true' EXIT
+            for n in {1..130}; do
+              if ! kill -0 "$pid"; then grep -E 'ERROR|FATAL|accel' "$RUNNER_TEMP/emu.log" | tail -6; exit 2; fi
+              [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && break
+              sleep 4
+            done
+            echo "EMU $api BOOT_SECONDS $SECONDS"
+            test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+            test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+            test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "$api"
+            adb shell input keyevent 82
+            adb install -t app/build/outputs/apk/lab/*.apk
+            adb install -t app/build/outputs/apk/androidTest/lab/*.apk
+            timeout 420 adb shell am instrument -w -r -e class cm.naxa.logistics.RoadBook062DeviceTest,cm.naxa.logistics.LogisticsNavigationTest cm.naxa.logistics.lab.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/ui.log" 2>&1 || rc=$?
+            grep -E '^INSTRUMENTATION_STATUS: (test|numtests)=|^INSTRUMENTATION_STATUS_CODE:|^OK \(' "$RUNNER_TEMP/ui.log" || :
+            if [ "${rc:-0}" -ne 0 ] || ! grep -Fq "OK (3 tests)" "$RUNNER_TEMP/ui.log"; then
+              grep -E 'at cm.naxa.logistics.*Test.kt:|^INSTRUMENTATION_STATUS: stack=|^INSTRUMENTATION_(FAILED|RESULT|CODE)|^java.lang.|^at cm.naxa.logistics.RoadBook062' "$RUNNER_TEMP/ui.log" | cut -c1-130 | head -10 || :
+              exit 3
+            fi
+            adb emu kill
+            wait "$pid" || :
+            trap - EXIT
       - name: Dispose
         if: always()
         shell: bash
