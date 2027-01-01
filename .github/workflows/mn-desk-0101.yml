@@ -1,0 +1,73 @@
+name: My NAXA · Bureau Android
+on:
+  push:
+    branches: [qualification/my-naxa-ui-20270101]
+    paths: ['.github/workflows/mn-desk-0101.yml']
+permissions: {}
+jobs:
+  desk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 32
+    steps:
+      - name: Check pinned public module only
+        env:
+          REV: b00e92c84328d01637dfe797fb7dcbd0bd5cf44f
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -eu
+          git init -q source
+          git -C source fetch --depth=1 --filter=blob:none --no-tags https://github.com/audreymendomo23-netizen/FAMILLE-NAXA.git "$REV" 2>"$RUNNER_TEMP/fetch" || { grep -Eo 'repository .*not found|could not read Username|HTTP [0-9]{3}|not our ref|access denied|error: [a-zA-Z ]+' "$RUNNER_TEMP/fetch" | head; echo SOURCE_NOT_AVAILABLE; exit 1; }
+          test "$(git -C source rev-parse FETCH_HEAD)" = "$REV"
+          git -C source remote add origin https://github.com/audreymendomo23-netizen/FAMILLE-NAXA.git
+          git -C source config remote.origin.promisor true
+          git -C source config remote.origin.partialclonefilter blob:none
+          git -C source checkout -q "$REV" -- apps/android/my-naxa
+          mv source/apps/android/my-naxa android
+          cd android
+          find src/androidTest -type f ! -name PilotLedgerTest.kt ! -name FixtureToken.kt ! -name StaffRootDeviceTest.kt ! -name SupportJourneyDeviceTest.kt -delete
+          echo "$REV"
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Assemble isolated pilot
+        run: |
+          sudo chown "$USER" /dev/kvm
+          gradle --no-daemon -p android --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -PMY_NAXA_AUTH_ORIGIN=https://fixture.invalid -PMY_NAXA_PUBLISHABLE_KEY=sb_publishable_fixture assembleDebug assembleDebugAndroidTest > "$RUNNER_TEMP/build" 2>&1 || { grep -Eo '[a-zA-Z_]+[.]java:[0-9]+|[a-zA-Z_]+[.]kt:[0-9]+(:[0-9]+)?|Unresolved reference [a-zA-Z_]+|[A-Za-z]+Exception|Could not resolve|failed linking|error: [a-zA-Z ]+|^e: .{1,180}' "$RUNNER_TEMP/build" | tail -24; exit 1; }
+          sha256sum android/build/outputs/apk/debug/*-debug.apk
+          cat > bench.sh <<'SH'
+          set -eu
+          pk=cm.naxa.mynaxa.nativeqa
+          b=cm.naxa.mynaxa
+          cases="$b.AccessJourneyTest"
+          if [ "$1" = 26 ]; then cases="$cases,$b.StaffSurfaceProof#francais,$b.StaffSurfaceProof#viewsFrench"; else cases="$cases,$b.StaffSurfaceProof#english,$b.StaffSurfaceProof#viewsEnglish,$b.StaffSurfaceProof#arabic,$b.StaffSurfaceProof#viewsArabic"; fi
+          adb install -t android/build/outputs/apk/debug/*-debug.apk
+          adb install -t android/build/outputs/apk/androidTest/debug/*-debug-androidTest.apk
+          out="$RUNNER_TEMP/results$1"
+          adb shell am instrument -w -e class "$cases" "$pk.test/androidx.test.runner.AndroidJUnitRunner" > "$out"
+          grep -E '(^OK |^Tests run:|^[0-9]+\)|[.]kt:[0-9]+\)|^[a-zA-Z.]+(Error|Exception):)' "$out" | cut -c1-125 | head -60
+          adb exec-out run-as "$pk" sh -c "'cat files/mn-render/*.txt 2>/dev/null'" | grep -Eo '(en|fr|ar)-[a-zA-Z0-9-]+(,[0-9]+){5},[0-9a-f]{64}' || true
+          grep -q "^OK (" "$out"
+          SH
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        if: ${{ !cancelled() && hashFiles('bench.sh') != '' }}
+        with:
+          api-level: 26
+          arch: x86
+          target: google_apis
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: bash bench.sh 26
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        if: ${{ !cancelled() && hashFiles('bench.sh') != '' }}
+        with:
+          api-level: 35
+          arch: x86_64
+          target: default
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: bash bench.sh 35
