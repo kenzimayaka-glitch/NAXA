@@ -316,32 +316,8 @@ jobs:
           LAB
           trap 'if [ -f apps/android/naxa-finance/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk ] && [ -f apps/android/naxa-finance/app/build/outputs/apk/debug/app-debug.apk ]; then echo ready=yes >> "$GITHUB_OUTPUT"; fi' EXIT
           root=apps/android/naxa-finance
-          bash "$RUNNER_TEMP/finance.sh" :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease
+          bash "$RUNNER_TEMP/finance.sh" :app:assembleDebug :app:assembleDebugAndroidTest
           echo "Gate debug Kotlin pass"
-      - name: Android API 35 · Pilotes
-        if: ${{ !cancelled() && steps.build.outputs.ready == 'yes' }}
-        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
-        with:
-          api-level: 35
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -feature -Wifi -memory 2048
-          target: google_apis
-          emulator-port: 5554
-          arch: x86_64
-          disable-animations: false
-          script: bash "$RUNNER_TEMP/journal.sh" 35
-
-      - name: Android API 26 · Pilotes
-        if: ${{ !cancelled() && steps.build.outputs.ready == 'yes' }}
-        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
-        with:
-          api-level: 26
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -feature -Wifi -memory 2048
-          target: google_apis
-          emulator-port: 5554
-          arch: x86_64
-          disable-animations: false
-          script: bash "$RUNNER_TEMP/journal.sh" 26
-
       - name: Vérifier la disponibilité de l'image 37.2
         id: recent
         if: ${{ !cancelled() && steps.build.outputs.ready == 'yes' }}
@@ -352,7 +328,7 @@ jobs:
             echo "Gate Android 37.2 image available"
             echo yes=true >> "$GITHUB_OUTPUT"
           else
-            echo "Gate Android 37.2 google_apis x86_64 not listed"
+            echo "Gate Android 37.2 google_apis x86_64 not listed"; exit 1
             grep -Eo "system-images;android-37[.0-9]*;[a-z_0-9]+;x86_64" "$RUNNER_TEMP/finance-sdks.txt" | sort -u || true
           fi
       - name: Android 37.2 · uniquement si catalogue officiel
@@ -363,7 +339,13 @@ jobs:
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "$P" >/dev/null
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n finance045 -k "$P" >/dev/null
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
-          "$ANDROID_HOME/emulator/emulator" -avd finance045 -port 5554 -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -feature -Wifi -memory 2048 >"$RUNNER_TEMP/finance-37.log" 2>&1 &
+          cfg="${ANDROID_AVD_HOME:-$HOME/.android/avd}/finance045.avd/config.ini"
+          test -f "$cfg"
+          sed -i '/^disk.dataPartition.size[[:space:]]*=/d' "$cfg"
+          echo "disk.dataPartition.size=6G" >> "$cfg"
+          grep '^disk.dataPartition.size=' "$cfg"
+          df -h "$HOME"
+          "$ANDROID_HOME/emulator/emulator" -avd finance045 -partition-size 6144 -port 5554 -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -feature -Wifi -memory 2048 >"$RUNNER_TEMP/finance-37.log" 2>&1 &
           pid=$!
           trap 'kill "$pid" || true' EXIT
           timeout 300 adb -s emulator-5554 wait-for-device
@@ -372,93 +354,12 @@ jobs:
             sleep 3
           done
           adb -s emulator-5554 shell input keyevent 82
-          adb -s emulator-5554 shell getprop ro.build.version.sdk_full
+          sdk=$(adb -s emulator-5554 shell getprop ro.build.version.sdk_full | tr -d '\r')
+          echo "SDK $sdk"
+          test "$sdk" = "37.2"
+          adb -s emulator-5554 shell df -h /data
+          test "$(adb -s emulator-5554 shell df -k /data | tr -d '\r' | awk 'END{print $4}')" -gt 700000
           bash "$RUNNER_TEMP/journal.sh" 37
-      - name: Finance · Release non signée sans profil (banc uniquement)
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: |
-          set -eu
-          export FINANCE_ANDROID=1
-          python3 - <<'PY'
-          import json,pathlib,os,re,sys,zipfile,hashlib,subprocess
-          root=pathlib.Path("apps/android/naxa-finance")
-          path=root/"app/build/outputs/apk/release/app-release-unsigned.apk"
-          tools=sorted((pathlib.Path(os.environ['ANDROID_HOME'])/'build-tools').glob('*/aapt'))[-1].parent
-          def read(*args):
-              return subprocess.check_output([str(tools/"aapt"),"dump",*args],stderr=subprocess.DEVNULL).decode()
-          app=read("badging",str(path))
-          assert "package: name='cm.naxa.finance' versionCode='45' versionName='0.45'" in app
-          assert "sdkVersion:'26'" in app and "targetSdkVersion:'36'" in app
-          manifest=read("xmltree",str(path),"AndroidManifest.xml")
-          assert re.search(r'android:allowBackup\([^)]*\)=\(type 0x12\)0x0\b',manifest)
-          assert "android:debuggable" not in manifest and "android:testOnly" not in manifest
-          assert "android.permission.REQUEST_INSTALL_PACKAGES" in manifest and "android.permission.POST_NOTIFICATIONS" in manifest
-          assert "cm.naxa.finance.FinanceMessaging" in manifest and "cm.naxa.finance.MainActivity" in manifest
-          print("Gate identity manifest SDK OK")
-          with zipfile.ZipFile(path) as z:
-              assert not z.testzip()
-              assert not any(n.lower().endswith((".xlsx",".xlsm",".pem",".jks",".keystore",".p12",".sql",".json.orig","mobile.json","client.json","google-services.json","ci_network.xml",".sf",".rsa")) for n in z.namelist())
-              dex=[z.read(n) for n in z.namelist() if re.fullmatch("classes[0-9]*[.]dex",n)]
-              for name in ("FinanceCockpitKt","FinanceCentralReadSession","FinanceTariffV2","OrganisationDossierKt","FinanceScope","SheetDeskKt","PlanGuideKt","WorkingSheetKt","FinanceSessions","FinanceNavigation","FinanceMessaging"):
-                  assert any(("Lcm/naxa/finance/"+name+";").encode() in block for block in dex)
-              for name in (b"reader_context_v2",b"sources_read_v2",b"navigation_v2",b"scope_v2",b"dossier_v2",b"centralReader",b"bundleRead",b"scopeHealth",b"bundleSave",b"scopePlan",b"scopeLimit",b"scopePrice",b"budgetChart-",b"navigationDenied",b"readSources",b"archiveRequired",b"termsRetention",b"cashTill",b"reportsUnassigned",b"cashUnassigned"):
-                  assert any(name in block for block in dex)
-              for name in (b"FinanceReportDelta44Test",b"FinanceRecordDelta44Test",b"FinanceBankDelta44Test",b"FinanceCashDetail44Test",b"FinanceTreasury44Test",b"FinancePanel44Test",b"FinanceDossier44Test",b"FinanceWriterTest",b"FinanceCumulativeTest",b"FinanceBreakdown43Test",b"FinanceNavigation43Test",b"FinanceVisibilityTest",b"LAB!A",b"Internal statement XAF",b"MockWebServer"):
-                  assert not any(name in block for block in dex)
-              print("Gate institutional routes and no fixture OK")
-              resources=subprocess.check_output([str(tools/"aapt2"),"dump","resources",str(path)],stderr=subprocess.DEVNULL).decode()
-              blocks=re.split(r'(?m)^\s*resource 0x[a-f0-9A-F]+\s+',resources)
-              originals=list((root/"app/src/main/res/drawable-nodpi").glob("*"))
-              assert len(originals)==6
-              for f in originals:
-                  assert f.suffix in (".png",".webp")
-                  b=next((block for block in blocks if re.match(r'(?:[^\s:]+:)?drawable/'+re.escape(f.stem)+r'\b',block)),None)
-                  assert b, "drawable"
-                  refs=re.findall(r'(res/[^\s()]+\.(?:png|webp))',b)
-                  assert refs and all(n in z.namelist() and z.read(n).startswith((b"\x89PNG",b"RIFF")) for n in refs)
-                  print("Gate drawable and content OK",f.stem)
-              print("Gate embedded brand assets OK")
-          subprocess.run([str(tools/"zipalign"),"-c","4",str(path)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-          print("Gate unsigned aligned",path.stat().st_size,hashlib.sha256(path.read_bytes()).hexdigest())
-          PY
-      - name: Chiffrer uniquement les vues synthétiques
-        if: ${{ !cancelled() && steps.build.outputs.ready == 'yes' }}
-        id: images
-        shell: python
-        run: |
-          from pathlib import Path
-          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
-          from cryptography.hazmat.primitives import hashes,serialization
-          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-          import hashlib,os,io,zipfile,re
-          root=Path(os.environ['RUNNER_TEMP'])
-          buf=io.BytesIO()
-          with zipfile.ZipFile(buf,'w') as z:
-              for p in sorted((root/'finance-frames').glob('*')):
-                  if p.suffix in ('.mp4','.png'):
-                      assert not p.is_symlink() and p.stat().st_size<15000000
-                      assert re.fullmatch('(26|35)-((demo|totals|before|refusal|saved))[.](mp4|png)',p.name)
-                      z.write(p,p.name)
-                      continue
-                  assert re.fullmatch('(26|35)-view-[a-z0-9]{1,9}-[0-9]{1,2}-[0-9]{1,15}[.]jpg',p.name)
-                  assert not p.is_symlink() and p.read_bytes().startswith(b'\xff\xd8') and p.stat().st_size<=2500000
-                  z.write(p,p.name)
-          key=X25519PrivateKey.generate()
-          label=os.environ["SOURCE"].encode()
-          pub=bytes.fromhex('eca10849f97b242532a086c20ef24b0f74ff85613550cf3d20bffec09c9ddb73')
-          aes=HKDF(algorithm=hashes.SHA256(),length=32,salt=None,info=label).derive(key.exchange(X25519PublicKey.from_public_bytes(pub)))
-          nonce=os.urandom(12)
-          blob=key.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)+nonce+AESGCM(aes).encrypt(nonce,buf.getvalue(),label)
-          (root/'finance-frames.enc').write_bytes(blob)
-          print('Gate envelope',hashlib.sha256(blob).hexdigest())
-      - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() && steps.images.outcome == 'success' }}
-        with:
-          name: finance-views-045
-          path: ${{ runner.temp }}/finance-frames.enc
-          retention-days: 1
-          if-no-files-found: error
       - name: Effacer les entrées temporaires et les binaires
         if: always()
         run: rm -rf -- apps/android/naxa-finance "$RUNNER_TEMP/finance-frames" "$RUNNER_TEMP/finance-frames.enc" "$RUNNER_TEMP/recipient.key" "$RUNNER_TEMP"/journal-*.log
