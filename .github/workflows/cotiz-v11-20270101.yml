@@ -1,36 +1,58 @@
-name: CotiZ · Graphe isolé des préversions
+name: CotiZ · Android isolé
 on:
   push:
     branches: [qa/cotiz-v11-20270101]
     paths: ['.github/workflows/cotiz-v11-20270101.yml']
-permissions: {}
+permissions:
+  contents: read
 jobs:
-  versions:
+  compile:
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 32
+    env:
+      SOURCE: c0ed7dfa8f2559c5d575b6d49aed1a719a686754
     steps:
-      - name: Vérifier les publications Google et Kotlin
+      - uses: actions/checkout@v4
+        with:
+          repository: audreymendomo23-netizen/FAMILLE-NAXA
+          ref: c0ed7dfa8f2559c5d575b6d49aed1a719a686754
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /apps/android/cotiz/build.gradle.kts
+            /apps/android/cotiz/isolated/
+            /apps/android/cotiz/src/main/
+            /packages/core-android/src/main/
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.9.4'
+          cache-disabled: true
+      - name: SDK 37.2
         run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          echo "CHECK_SOURCE_$SOURCE"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.2" >/dev/null
+      - name: Vérifier la compilation et les versions résolues
+        run: |
+          set -euo pipefail
+          for pass in 1 2; do
+            if gradle -p apps/android/cotiz/isolated --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process --console=plain :cotiz:cotizUiVersions :cotiz:assembleRelease > "$RUNNER_TEMP/compile" 2>&1; then
+              grep '^ARTIFACT_' "$RUNNER_TEMP/compile"
+              echo "BUILD_UNSIGNED_$(sha256sum apps/android/cotiz/build/outputs/apk/release/*-unsigned.apk | cut -d' ' -f1)"
+              exit 0
+            fi
+            grep -Eq 'Could not GET|Could not HEAD|429 Too Many|timed out|Bad Gateway|Connection reset' "$RUNNER_TEMP/compile" || break
+          done
           python3 - <<'PY'
-          import urllib.request as u, xml.etree.ElementTree as ET, hashlib
-          def check(artifact,v):
-              g,a=artifact.split(':')
-              root='https://dl.google.com/dl/android/maven2/' if not g.startswith(("org.","com.google.devtools","com.squareup")) else 'https://repo.maven.apache.org/maven2/'
-              p=root+g.replace('.','/')+'/'+a+'/'
-              try:
-                  data=u.urlopen(p+'maven-metadata.xml',timeout=10).read()
-                  vv=[x.text for x in ET.fromstring(data).findall('.//version')]
-                  print('CATALOG',a,v in vv,vv[-3:])
-                  if v in vv:
-                      print('POM',a,v,hashlib.sha256(u.urlopen(p+v+'/'+a+'-'+v+'.pom',timeout=10).read()).hexdigest())
-                      return True
-              except Exception as e: print('UNAVAILABLE',a,type(e).__name__,getattr(e,'code',0))
-              return False
-          wanted={'androidx.compose:compose-bom-alpha':'2026.12.01','com.android.tools.build:gradle':'9.7.0-alpha03','androidx.room:room-compiler':'2.8.5','androidx.biometric:biometric':'1.4.0','androidx.work:work-runtime-ktx':'2.12.0','androidx.core:core-ktx':'1.20.0','androidx.test:runner':'1.8.0-alpha04','androidx.test.ext:junit':'1.4.0-alpha04','androidx.lifecycle:lifecycle-runtime-compose':'2.12.0-rc01','com.google.devtools.ksp:symbol-processing-gradle-plugin':'2.3.7','androidx.compose.material3.adaptive:adaptive':'1.4.0-alpha03'}
-          ok=[check(a,v) for a,v in wanted.items()]
-          if not all(ok):raise SystemExit(1)
+          import re,os,pathlib
+          d=(pathlib.Path(os.environ["RUNNER_TEMP"])/"compile").read_text(errors='replace')
+          for l in d.splitlines():
+            if l.startswith('ARTIFACT_'):print(l)
+            if re.match(r'^([ew]: .*?(?:\.kt|\.kts):[0-9]+:[0-9]+|> |Execution failed|Could not |Script compilation|Plugin \[|A problem occurred|Build file |Settings file |.*requires Java|.*requires Gradle|.*must be |.*AGP version|.*deprecated DSL|.*is not supported)',l) and not l.startswith('w:') and not 'https://' in l:
+              print('ERROR:',re.sub(r'.*/([^/ ]+\.kts?)',r'\1',l)[:182])
           PY
-      - name: Lire le contrat Gradle du plugin
-        if: always()
-        run: |
-          curl -fsSL https://dl.google.com/dl/android/maven2/com/android/tools/build/gradle/9.7.0-alpha03/gradle-9.7.0-alpha03.pom | grep -A1 -E 'kotlin-gradle-plugin|kotlin-stdlib' || true
+          exit 1
